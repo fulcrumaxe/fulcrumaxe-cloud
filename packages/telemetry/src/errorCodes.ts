@@ -718,6 +718,9 @@ export const OWN_ERROR_CODES: readonly string[] = [
   "interview_limit",
   // The interview's turn ledger (PI-2b): a settle for a hold that is unknown, another session's or already settled.
   "interview_hold_refused",
+  // The interview's finish (D#291 PI-5a): a required section still empty, and a deployment with no usable template bundle.
+  "finish_incomplete",
+  "interview_unconfigured",
   // Envelope edits and the weekly auto-start envelope (D#483 S5-e2): the one new code the routes throw.
   "confirmation_required",
 ];
