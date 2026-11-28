@@ -261,6 +261,23 @@ describe('interview turn ledger (PI-2b) [pg]', () => {
     });
   });
 
+  describe('a turn row always carries a hold', () => {
+    // The migration role is the only one that can write turns directly (app_user has no INSERT), so these run on the admin client.
+    it('refuses a turn inserted without a hold, and refuses clearing the hold of a turn that has one', async () => {
+      const id = await begin(A, A.m1);
+      const h = await admit(ctx(A, A.m1), id);
+      await expect(admin.query('INSERT INTO interview_turns (account_id, session_id, seq, hold_id) VALUES ($1, $2, 2, NULL)', [A.accountId, id])).rejects.toMatchObject({
+        code: '23514',
+        constraint: 'interview_turns_hold_required',
+      });
+      await expect(admin.query('UPDATE interview_turns SET hold_id = NULL WHERE session_id = $1 AND seq = 1', [id])).rejects.toMatchObject({
+        code: '23514',
+        constraint: 'interview_turns_hold_required',
+      });
+      expect((await admin.query('SELECT seq, hold_id FROM interview_turns WHERE session_id = $1', [id])).rows).toEqual([{ seq: 1, hold_id: h.holdId }]);
+    });
+  });
+
   describe('runMeteredTurn: no model call outside a hold', () => {
     const okCall = (usage: { inputTokens: number; outputTokens: number } | null) => vi.fn(async () => ({ value: 'reply', usage }));
 
