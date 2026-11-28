@@ -13,3 +13,15 @@ export {
   startSession,
   type CapsState,
 } from './sessions.js';
+export {
+  InterviewHoldRefusedError,
+  admitTurn,
+  releaseTurn,
+  runMeteredTurn,
+  settleTurn,
+  type AdmitResult,
+  type LedgerCtx,
+  type RanTurn,
+  type TurnRefusal,
+  type TurnUsage,
+} from './turnLedger.js';

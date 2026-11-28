@@ -716,6 +716,8 @@ export const OWN_ERROR_CODES: readonly string[] = [
   "stale_rev",
   "session_not_active",
   "interview_limit",
+  // The interview's turn ledger (PI-2b): a settle for a hold that is unknown, another session's or already settled.
+  "interview_hold_refused",
   // Envelope edits and the weekly auto-start envelope (D#483 S5-e2): the one new code the routes throw.
   "confirmation_required",
 ];

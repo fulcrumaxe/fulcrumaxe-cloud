@@ -1679,15 +1679,16 @@ check_engine_halt_definer_role_shape() {
   fi
 }
 
-# D#291 PI-3 (1065): the four SECURITY DEFINER functions owned by interview_session_definer, matched by exact signature. Prints their oids when each is pinned to
-# search_path=pg_catalog, public, pg_temp, has no PUBLIC entry and no grant option, and an ACL that holds exactly who calls it besides the owner: start, abandon and counts
-# app_user; the person guard nobody. SHAPE_FAIL:<count> when a definer owned by the role is not one of these; nothing when the role owns none.
+# D#291 PI-3 (1065) and PI-2b (1126): the six SECURITY DEFINER functions owned by interview_session_definer, matched by exact signature. Prints their oids when each is pinned to
+# search_path=pg_catalog, public, pg_temp, has no PUBLIC entry and no grant option, and an ACL that holds exactly who calls it besides the owner: start, abandon, counts,
+# turn_charge and turn_settle app_user; the person guard nobody. SHAPE_FAIL:<count> when a definer owned by the role is not one of these; nothing when the role owns none.
 check_interview_session_definer_exception_shape() {
   local dbname="$1" row rc=0 oids bad
   row="$("${PSQL[@]}" -U fx_migrator -d "$dbname" -tA -F'|' -c "
     SELECT coalesce(string_agg(oid::text, ', ') FILTER (WHERE ok), ''), count(*) FILTER (WHERE NOT ok) FROM (
       SELECT p.oid, (p.oid = ANY (ARRAY['public.interview_session_start(text,text,uuid)'::regprocedure, 'public.interview_session_abandon(uuid,integer)'::regprocedure,
-                                        'public.interview_session_counts()'::regprocedure, 'public.interview_assert_person(text)'::regprocedure])
+                                        'public.interview_session_counts()'::regprocedure, 'public.interview_assert_person(text)'::regprocedure,
+                                        'public.interview_turn_charge(uuid,bigint)'::regprocedure, 'public.interview_turn_settle(uuid,uuid,bigint,integer,integer)'::regprocedure])
         AND p.proconfig = ARRAY['search_path=pg_catalog, public, pg_temp'] AND p.proacl IS NOT NULL
         AND NOT EXISTS (SELECT 1 FROM aclexplode(p.proacl) a WHERE a.grantee = 0 OR a.is_grantable)
         AND coalesce((SELECT array_agg(DISTINCT pg_get_userbyid(a.grantee) ORDER BY pg_get_userbyid(a.grantee))
@@ -1700,16 +1701,17 @@ check_interview_session_definer_exception_shape() {
   fi
   IFS='|' read -r oids bad <<<"$row"
   if [ "$bad" != "0" ]; then
-    echo "SHAPE_FAIL:$bad SECURITY DEFINER function(s) owned by interview_session_definer fail the exception shape (not one of the four 1065 functions, a loose search_path, an EXECUTE grant beyond the ones 1065 makes, or a grant option)"
+    echo "SHAPE_FAIL:$bad SECURITY DEFINER function(s) owned by interview_session_definer fail the exception shape (not one of the four 1065 functions or the two 1126 turn-ledger functions, a loose search_path, an EXECUTE grant beyond the ones those migrations make, or a grant option)"
     return 0
   fi
   echo "$oids"
 }
 
 # D#291 PI-3 (1065): role shape of interview_session_definer. A no-op when the role does not exist. Every problem is named: NOLOGIN and unprivileged, no member but the migration
-# role and no live membership for it, a member of no role, privileges exactly the 10 granted by 1065 (interview_sessions SELECT, INSERT and UPDATE; account_members account_id,
-# user_id and role SELECT; accounts id, deleted_at and hosted_plan_paid SELECT; USAGE on public), owning exactly its four functions and nothing else, no CREATE on public, its five
-# policies (interview_sessions select, insert and update; account_members and accounts select), and neither app_user nor platform_ops able to insert or delete a session directly.
+# role and no live membership for it, a member of no role, privileges exactly the 23 granted by 1065 and 1126 (interview_sessions SELECT, INSERT and UPDATE; account_members account_id,
+# user_id and role SELECT; accounts id, deleted_at and hosted_plan_paid SELECT; USAGE on public; interview_session_holds SELECT, INSERT of three columns and UPDATE of two; interview_turns
+# SELECT, INSERT of four columns and UPDATE of two), owning exactly its six functions and nothing else, no CREATE on public, its seven policies (interview_sessions select, insert and
+# update; account_members and accounts select; one ALL policy each on the holds and the turns), and neither app_user nor platform_ops able to insert or delete a session directly.
 check_interview_session_definer_role_shape() {
   local dbname="$1" out rc=0
   out="$("${PSQL[@]}" -U fx_migrator -d "$dbname" -tA -c "
@@ -1727,24 +1729,37 @@ check_interview_session_definer_role_shape() {
       CASE WHEN coalesce((SELECT bool_or(inherit_option OR set_option) FROM pg_auth_members WHERE roleid = r.oid AND member = 'fx_migrator'::regrole), false)
                 OR pg_has_role('fx_migrator', 'interview_session_definer', 'USAGE') THEN 'fx_migrator holds a live membership' END,
       CASE WHEN EXISTS (SELECT 1 FROM pg_auth_members WHERE member = r.oid) THEN 'is a member of another role' END,
-      CASE WHEN (SELECT count(*) FROM held) <> 10 OR EXISTS (SELECT 1 FROM held WHERE x <> ALL (ARRAY[
+      CASE WHEN (SELECT count(*) FROM held) <> 23 OR EXISTS (SELECT 1 FROM held WHERE x <> ALL (ARRAY[
               'table interview_sessions SELECT','table interview_sessions INSERT','table interview_sessions UPDATE',
               'column account_members.account_id SELECT','column account_members.user_id SELECT','column account_members.role SELECT',
               'column accounts.id SELECT','column accounts.deleted_at SELECT','column accounts.hosted_plan_paid SELECT',
-              'schema public USAGE']))
-           THEN 'privileges are not exactly the 10 granted by 1065' END,
-      CASE WHEN (SELECT count(*) FROM mine) <> 4 OR EXISTS (SELECT 1 FROM mine WHERE oid <> ALL (ARRAY['public.interview_session_start(text,text,uuid)'::regprocedure,
-                'public.interview_session_abandon(uuid,integer)'::regprocedure, 'public.interview_session_counts()'::regprocedure, 'public.interview_assert_person(text)'::regprocedure]))
+              'schema public USAGE',
+              'table interview_session_holds SELECT','column interview_session_holds.account_id INSERT','column interview_session_holds.session_id INSERT',
+              'column interview_session_holds.held_micro_usd INSERT','column interview_session_holds.settled_at UPDATE','column interview_session_holds.released_at UPDATE',
+              'table interview_turns SELECT','column interview_turns.account_id INSERT','column interview_turns.session_id INSERT','column interview_turns.seq INSERT',
+              'column interview_turns.hold_id INSERT','column interview_turns.input_tokens UPDATE','column interview_turns.output_tokens UPDATE']))
+           THEN 'privileges are not exactly the 23 granted by 1065 and 1126' END,
+      CASE WHEN (SELECT count(*) FROM mine) <> 6 OR EXISTS (SELECT 1 FROM mine WHERE oid <> ALL (ARRAY['public.interview_session_start(text,text,uuid)'::regprocedure,
+                'public.interview_session_abandon(uuid,integer)'::regprocedure, 'public.interview_session_counts()'::regprocedure, 'public.interview_assert_person(text)'::regprocedure,
+                'public.interview_turn_charge(uuid,bigint)'::regprocedure, 'public.interview_turn_settle(uuid,uuid,bigint,integer,integer)'::regprocedure]))
               OR EXISTS (SELECT 1 FROM pg_class c WHERE c.relowner = r.oid) OR EXISTS (SELECT 1 FROM pg_namespace n WHERE n.nspowner = r.oid)
-              OR EXISTS (SELECT 1 FROM pg_type t WHERE t.typowner = r.oid) THEN 'does not own exactly its four functions and nothing else' END,
+              OR EXISTS (SELECT 1 FROM pg_type t WHERE t.typowner = r.oid) THEN 'does not own exactly its six functions and nothing else' END,
       CASE WHEN has_schema_privilege('interview_session_definer', 'public', 'CREATE') THEN 'still has CREATE on public' END,
-      CASE WHEN (SELECT count(*) FROM pol) <> 5
+      CASE WHEN (SELECT count(*) FROM pol) <> 7
               OR (SELECT count(*) FROM pol WHERE tablename = 'interview_sessions') <> 3
               OR (SELECT count(*) FROM pol WHERE tablename IN ('accounts', 'account_members') AND cmd = 'SELECT') <> 2
-           THEN 'its five policies are not interview_sessions select, insert and update plus accounts and account_members select' END,
+              OR (SELECT count(*) FROM pol WHERE tablename IN ('interview_session_holds', 'interview_turns') AND cmd = 'ALL') <> 2
+           THEN 'its seven policies are not interview_sessions select, insert and update, accounts and account_members select, and one ALL policy each on the holds and the turns' END,
       CASE WHEN has_table_privilege('app_user', 'public.interview_sessions', 'INSERT,DELETE,TRUNCATE')
               OR has_table_privilege('platform_ops', 'public.interview_sessions', 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
-           THEN 'app_user can insert or delete, or platform_ops can touch, interview_sessions directly' END)
+           THEN 'app_user can insert or delete, or platform_ops can touch, interview_sessions directly' END,
+      CASE WHEN has_table_privilege('app_user', 'public.interview_session_holds', 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+              OR has_table_privilege('platform_ops', 'public.interview_session_holds', 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+              OR has_table_privilege('app_user', 'public.interview_turns', 'INSERT,UPDATE,DELETE,TRUNCATE')
+              OR has_table_privilege('app_user', 'public.interview_sessions', 'UPDATE')
+              OR EXISTS (SELECT 1 FROM pg_attribute t, aclexplode(t.attacl) a WHERE t.attrelid = 'public.interview_sessions'::regclass AND a.grantee = 'app_user'::regrole
+                      AND a.privilege_type = 'UPDATE' AND t.attname <> ALL (ARRAY['answers', 'followups', 'repo_id']))
+           THEN 'app_user or platform_ops can reach the holds or write a turn or a money column directly' END)
     FROM r;" 2>&1)" || rc=$?
   if [ "$rc" -ne 0 ]; then
     echo "neon-shape ($dbname): psql failed for check 'interview_session_definer-shape' (exit $rc): $out" >&2
