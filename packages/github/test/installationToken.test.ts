@@ -11,6 +11,7 @@ import {
   InstallationTokenError,
   MintTimeoutError,
   getInstallationToken,
+  assertIssueReadToken,
   assertRetractionToken,
   mintAppJwt,
   type AccessTokenRequester,
@@ -814,5 +815,24 @@ describe("assertRetractionToken (D#7 DP7b-w)", () => {
     ["no permissions object", { repositories: ok.repositories }],
   ])("refuses a mint answering %s", (_n, minted) => {
     expect(() => assertRetractionToken(minted as never, "site", asked)).toThrow("token_scope_mismatch");
+  });
+});
+
+describe("assertIssueReadToken", () => {
+  const ok = { permissions: { metadata: "read", issues: "read" }, repositories: ["widgets"] };
+  it("accepts exactly metadata read and issues read on exactly the one repository", () => {
+    expect(() => assertIssueReadToken(ok, "widgets")).not.toThrow();
+  });
+  it.each([
+    ["metadata write with issues read", { ...ok, permissions: { metadata: "write", issues: "read" } }],
+    ["issues write", { ...ok, permissions: { metadata: "read", issues: "write" } }],
+    ["no issues key", { ...ok, permissions: { metadata: "read" } }],
+    ["an extra read key", { ...ok, permissions: { metadata: "read", issues: "read", contents: "read" } }],
+    ["another repository", { ...ok, repositories: ["other"] }],
+    ["two repositories", { ...ok, repositories: ["widgets", "other"] }],
+    ["no repository list", { permissions: ok.permissions }],
+    ["no permissions object", { repositories: ok.repositories }],
+  ])("refuses a mint answering %s", (_n, minted) => {
+    expect(() => assertIssueReadToken(minted as never, "widgets")).toThrow("token_scope_mismatch");
   });
 });
