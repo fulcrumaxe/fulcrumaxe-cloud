@@ -247,13 +247,13 @@ describe('interview sessions (migration 1065) [pg]', () => {
     it('interview_turns follows the session\'s visibility and takes no write from app_user', async () => {
       await wipe(A);
       const s = await insert(A, A.m1);
-      const run = (await admin.query<{ id: string }>(`INSERT INTO agent_runs (account_id, role, runtime, status) VALUES ($1, 'executor', 'local', 'running') RETURNING id`, [A.accountId])).rows[0]!.id;
-      await admin.query('INSERT INTO interview_turns (account_id, session_id, seq, agent_run_id) VALUES ($1, $2, 1, $3)', [A.accountId, s, run]);
+      const hold = (await admin.query<{ hold_id: string }>(`INSERT INTO interview_session_holds (account_id, session_id, held_micro_usd) VALUES ($1, $2, 5) RETURNING hold_id`, [A.accountId, s])).rows[0]!.hold_id;
+      await admin.query('INSERT INTO interview_turns (account_id, session_id, seq, hold_id) VALUES ($1, $2, 1, $3)', [A.accountId, s, hold]);
       const count = (user: string) => as(A, user, async (c) => (await c.query('SELECT 1 FROM interview_turns')).rowCount);
       expect(await count(A.m1)).toBe(1);
       expect(await count(A.a1)).toBe(1);
       expect(await count(A.m2)).toBe(0);
-      await expect(as(A, A.m1, (c) => c.query('INSERT INTO interview_turns (account_id, session_id, seq, agent_run_id) VALUES ($1, $2, 2, $3)', [A.accountId, s, randomUUID()]))).rejects.toMatchObject({ code: PG_ERROR.INSUFFICIENT_PRIVILEGE });
+      await expect(as(A, A.m1, (c) => c.query('INSERT INTO interview_turns (account_id, session_id, seq, hold_id) VALUES ($1, $2, 2, $3)', [A.accountId, s, randomUUID()]))).rejects.toMatchObject({ code: PG_ERROR.INSUFFICIENT_PRIVILEGE });
     });
 
     it('v_interview_funnel is security_invoker and shows each caller only the sessions they can read', async () => {
