@@ -30,6 +30,10 @@ export interface InterviewSession {
   spentUsd: number;
   turnCount: number;
   projectDiscussionId: string | null;
+  /** The new-project setup the interview was started from, if any. */
+  setupId: string | null;
+  /** The plan draft the finish made; set once, with the finish. */
+  projectDraftId: string | null;
   startedAt: Date;
   finishedAt: Date | null;
   updatedAt: Date;
@@ -46,6 +50,12 @@ export interface ManifestView {
   sections: ReadonlyArray<{ id: string; questions: ReadonlyArray<{ id: string; max_bytes: number }> }>;
 }
 export type ManifestLookup = (id: string, version: string) => ManifestView | undefined;
+
+/** What finishing needs of a template, on top of `ManifestView`: the headings, the prompts and which sections must be answered. A real manifest satisfies it as it is. */
+export interface FinishManifest extends ManifestView {
+  sections: ReadonlyArray<{ id: string; heading: string; required: boolean; questions: ReadonlyArray<{ id: string; prompt: string; max_bytes: number }> }>;
+}
+export type FinishManifestLookup = (id: string, version: string) => FinishManifest | undefined;
 
 export interface InterviewCtx {
   pool: Pool;
@@ -89,11 +99,30 @@ export type ValidationCode =
   | 'answer_too_large'
   | 'already_answered'
   | 'not_answered'
-  | 'document_too_large';
+  | 'document_too_large'
+  | 'no_repo';
 /** The write was refused for its content; nothing was stored. */
 export class InterviewValidationError extends Error {
   constructor(readonly code: ValidationCode, message?: string) {
     super(message ?? code);
     this.name = 'InterviewValidationError';
+  }
+}
+
+/** Finish was asked before every required section had an answer. `sections` are the ids still empty; nothing was stored. */
+export class FinishIncompleteError extends Error {
+  readonly code = 'finish_incomplete';
+  constructor(readonly sections: readonly string[]) {
+    super(`finish_incomplete: ${sections.join(', ')}`);
+    this.name = 'FinishIncompleteError';
+  }
+}
+
+/** The manifest bundle this deployment reads is missing or unusable, so no interview can start or finish. The app says so in plain words. */
+export class InterviewUnconfiguredError extends Error {
+  readonly code = 'interview_unconfigured';
+  constructor(why: string) {
+    super(`interview_unconfigured: ${why}`);
+    this.name = 'InterviewUnconfiguredError';
   }
 }

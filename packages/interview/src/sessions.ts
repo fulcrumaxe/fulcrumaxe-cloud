@@ -18,7 +18,7 @@ import {
 } from './types.js';
 
 const COLS = `id, account_id, created_by, status, manifest_id, manifest_version, repo_id, answers, followups, rev, spent_usd, turn_count,
-  project_discussion_id, started_at, finished_at, updated_at`;
+  project_discussion_id, setup_id, project_draft_id, started_at, finished_at, updated_at`;
 
 interface Row {
   id: string;
@@ -34,6 +34,8 @@ interface Row {
   spent_usd: string;
   turn_count: number;
   project_discussion_id: string | null;
+  setup_id: string | null;
+  project_draft_id: string | null;
   started_at: Date;
   finished_at: Date | null;
   updated_at: Date;
@@ -54,6 +56,8 @@ function toSession(r: Row): InterviewSession {
     spentUsd: Number(r.spent_usd),
     turnCount: r.turn_count,
     projectDiscussionId: r.project_discussion_id,
+    setupId: r.setup_id,
+    projectDraftId: r.project_draft_id,
     startedAt: r.started_at,
     finishedAt: r.finished_at,
     updatedAt: r.updated_at,
@@ -63,7 +67,7 @@ function toSession(r: Row): InterviewSession {
 const pgCode = (e: unknown): string | undefined => (e as { code?: string }).code;
 
 /** Every read names the account itself, on top of row security. */
-async function load(client: PoolClient, ctx: InterviewCtx, id: string, mineOnly: boolean): Promise<InterviewSession | null> {
+export async function load(client: PoolClient, ctx: InterviewCtx, id: string, mineOnly: boolean): Promise<InterviewSession | null> {
   const { accountId, userId } = ctx.principal;
   const { rows } = await client.query<Row>(
     `SELECT ${COLS} FROM interview_sessions WHERE id = $1 AND account_id = $2 AND ($3::boolean IS FALSE OR created_by = $4)`,

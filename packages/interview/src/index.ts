@@ -25,3 +25,6 @@ export {
   type TurnRefusal,
   type TurnUsage,
 } from './turnLedger.js';
+export { finishSession, answersForRender, missingSections, type FinishCtx } from './finish.js';
+export { MANIFEST_BUNDLE_ENV, loadManifests } from './manifests.js';
+export { MAX_BODY_BYTES, MAX_TITLE_BYTES, PayloadTooLargeError, assertTitleWithinLimit, escapeAnswer, renderPrd, type AnswerInput, type Answers, type RenderManifest } from './renderPrd.js';
