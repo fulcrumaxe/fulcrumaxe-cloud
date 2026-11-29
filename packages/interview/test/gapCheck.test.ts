@@ -64,7 +64,23 @@ describe('heading matcher on hostile input', () => {
   it('a section with a NUL byte is a gap and is never matched', () => {
     const m = matchUpload(synthetic, doc('## Alpha heading', 'bad\u0000text', '## Beta heading', 'fine'));
     expect(m.matched).toEqual([{ sectionId: 'beta', text: 'fine' }]);
-    expect(m.gaps).toContainEqual({ sectionId: 'alpha', reason: 'empty' });
+    expect(m.gaps).toContainEqual({ sectionId: 'alpha', reason: 'invalid_text' });
+  });
+  it('a section with an unpaired surrogate is a gap; a real emoji pair is fine', () => {
+    const m = matchUpload(synthetic, doc('## Alpha heading', 'half \ud83d only', '## Beta heading', 'whole \u{1F600} pair'));
+    expect(m.matched).toEqual([{ sectionId: 'beta', text: 'whole \u{1F600} pair' }]);
+    expect(m.gaps).toContainEqual({ sectionId: 'alpha', reason: 'invalid_text' });
+  });
+  it('60 sections over a 64 KiB document of one-line headings stay fast (each section heading is normalized once)', () => {
+    const sections = Array.from({ length: 60 }, (_, i) => ({ ...synthetic.sections[0]!, id: `s${i}`, heading: `Section ${i} heading` }));
+    const big = { ...synthetic, sections };
+    const line = '# h\n';
+    const md = line.repeat(Math.floor(MAX_UPLOAD_BYTES / line.length));
+    const t0 = performance.now();
+    const m = matchUpload(big, md);
+    const ms = performance.now() - t0;
+    expect(m.gaps).toHaveLength(60);
+    expect(ms).toBeLessThan(50);
   });
   it('follows CommonMark fences: a closer is as long as the opener, with no info string', () => {
     const inner = (open: string, ...mid: string[]) => matchUpload(synthetic, doc('## Alpha heading', 'real', open, ...mid, '## Beta heading', 'inside', open, '## Gamma heading', 'g'));

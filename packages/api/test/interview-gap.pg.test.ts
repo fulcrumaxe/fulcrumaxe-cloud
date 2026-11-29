@@ -204,7 +204,19 @@ describe('interview upload gap-check and fill-gaps [pg]', () => {
     const r = await fill(p, s.id, s.rev, PRD.replace(ALPHA, 'bad\u0000text'));
     expect(r.status).toBe(200);
     expect(r.json.prefilled).toEqual(['beta']);
-    expect(r.json.gaps).toContainEqual({ section_id: 'alpha', reason: 'empty' });
+    expect(r.json.gaps).toContainEqual({ section_id: 'alpha', reason: 'invalid_text' });
+    expect(((await sess(s.id)).answers as Json).alpha).toBeUndefined();
+  });
+  it('an unpaired surrogate is a gap on fill-gaps, never a 500, and the answer path refuses it as invalid_text (422)', async () => {
+    const p = await world.person();
+    const s = await open(p);
+    const r = await fill(p, s.id, s.rev, PRD.replace(ALPHA, 'lone \ud800 half'));
+    expect(r.status).toBe(200);
+    expect(r.json.prefilled).toEqual(['beta']);
+    expect(r.json.gaps).toContainEqual({ section_id: 'alpha', reason: 'invalid_text' });
+    expect(((await sess(s.id)).answers as Json).alpha).toBeUndefined();
+    const a = await call(p, 'POST', `/interview-sessions/${s.id}/answer`, { rev: r.json.rev, section_id: 'alpha', question_id: 'alpha_one', text: 'lone \udc00 half' });
+    expect([a.status, a.json.details]).toEqual([422, [{ path: 'text', code: 'invalid_text' }]]);
     expect(((await sess(s.id)).answers as Json).alpha).toBeUndefined();
   });
   it('logs neither the document, the answers nor the key, even when the provider echoes them back', async () => {

@@ -32,7 +32,7 @@ import { NO_KEY_WORDS, REFUSED_STATUS, UNAVAILABLE_WORDS, interviewTurnDeps, sta
  */
 const idParams = z.object({ id: z.string().uuid() });
 const bodySchema = z.object({ rev: z.number().int().min(1), markdown: z.string().max(200_000) }).strict();
-const gapRow = z.object({ section_id: z.string(), reason: z.enum(["missing", "empty", "too_long"]) });
+const gapRow = z.object({ section_id: z.string(), reason: z.enum(["missing", "empty", "invalid_text", "too_long"]) });
 const checkResponse = z.object({
   outcome: z.enum(["checked", "skipped"]),
   reason: z.enum(["no_key", "nothing_matched"]).nullable(),
@@ -43,7 +43,7 @@ const checkResponse = z.object({
 const fillResponse = z.object({ rev: z.number().int(), prefilled: z.array(z.string()), gaps: z.array(gapRow) });
 
 const tooLarge = (): ApiError => new ApiError(413, "payload_too_large", `That document is over ${MAX_UPLOAD_BYTES / 1024} KiB, which is more than the check can read. Cut it down and try again.`);
-const toGap = (g: { sectionId: string; reason: "missing" | "empty" | "too_long" }) => ({ section_id: g.sectionId, reason: g.reason });
+const toGap = (g: { sectionId: string; reason: "missing" | "empty" | "invalid_text" | "too_long" }) => ({ section_id: g.sectionId, reason: g.reason });
 const common = {
   minRole: "member",
   idempotency: "never",

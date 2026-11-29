@@ -1,3 +1,4 @@
+import { isWellFormed } from './wellFormed.js';
 import type { PoolClient } from 'pg';
 import { withTenant } from '@fx/db/src/withTenant.js';
 import { ForbiddenError } from '@fx/core/src/tenancy/errors.js';
@@ -130,7 +131,7 @@ type Op = { kind: 'answer' | 'edit'; text: string; source?: AnswerSource } | { k
 
 function checkText(text: string, maxBytes: number): void {
   if (text.trim() === '') throw new InterviewValidationError('empty_answer');
-  if (text.includes('\u0000')) throw new InterviewValidationError('invalid_text');
+  if (text.includes('\u0000') || !isWellFormed(text)) throw new InterviewValidationError('invalid_text');
   if (Buffer.byteLength(text, 'utf8') > Math.min(MAX_ANSWER_BYTES, maxBytes)) throw new InterviewValidationError('answer_too_large');
 }
 

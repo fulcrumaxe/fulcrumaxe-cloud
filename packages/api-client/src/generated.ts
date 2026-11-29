@@ -7143,7 +7143,7 @@ export interface Operations {
       }>;
       gaps: Array<{
         section_id: string;
-        reason: "missing" | "empty" | "too_long";
+        reason: "missing" | "empty" | "invalid_text" | "too_long";
       }>;
       spent_micro_usd: (number) | (null);
     };
@@ -7162,7 +7162,7 @@ export interface Operations {
       prefilled: Array<string>;
       gaps: Array<{
         section_id: string;
-        reason: "missing" | "empty" | "too_long";
+        reason: "missing" | "empty" | "invalid_text" | "too_long";
       }>;
     };
   };

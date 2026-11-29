@@ -62875,6 +62875,7 @@
                             "enum": [
                               "missing",
                               "empty",
+                              "invalid_text",
                               "too_long"
                             ]
                           }
@@ -63105,6 +63106,7 @@
                             "enum": [
                               "missing",
                               "empty",
+                              "invalid_text",
                               "too_long"
                             ]
                           }

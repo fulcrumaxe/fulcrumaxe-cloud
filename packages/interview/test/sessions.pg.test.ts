@@ -150,6 +150,7 @@ describe('interview sessions service [pg]', () => {
       await expect(w({ sectionId: 'users' })).rejects.toMatchObject({ code: 'unknown_question' });
       await expect(w({ text: '  \n ' })).rejects.toMatchObject({ code: 'empty_answer' });
       await expect(w({ text: 'a\u0000b' })).rejects.toMatchObject({ code: 'invalid_text' });
+      await expect(w({ text: 'a\ud800b' })).rejects.toMatchObject({ code: 'invalid_text' });
       await expect(w({ questionId: 'q_short', text: 'x'.repeat(11) })).rejects.toMatchObject({ code: 'answer_too_large' });
       await expect(w({ questionId: 'q_short', text: 'é'.repeat(6) })).rejects.toMatchObject({ code: 'answer_too_large' });
       await expect(w({ sectionId: 'users', questionId: 'q_users', text: 'x'.repeat(8 * 1024 + 1) })).rejects.toBeInstanceOf(InterviewValidationError);

@@ -1,3 +1,4 @@
+import { isWellFormed } from './wellFormed.js';
 import type { ZodType } from 'zod';
 import { z } from 'zod';
 import { sanitize } from '@fx/trust';
@@ -16,7 +17,7 @@ import { InterviewValidationError, NotFoundError, SessionNotActiveError, StaleRe
 
 /** D#291 PI-8: the gap-check of a PRD the person already has. The matching is plain code; one model call (on their own key) only judges the sections that matched. */
 export const MAX_UPLOAD_BYTES = 64 * 1024;
-export type GapReason = 'missing' | 'empty' | 'too_long';
+export type GapReason = 'missing' | 'empty' | 'invalid_text' | 'too_long';
 export interface Matched {
   sectionId: string;
   text: string;
@@ -61,7 +62,7 @@ export const normalizeHeading = (h: string): string =>
 
 /**
  * Pairs each manifest section with the text under the same heading (normalized) in the person's Markdown: the first such heading wins, and its text runs to the next heading
- * of the same or a higher level. A heading inside a code fence is text. A section that is absent, empty (or only the renderer's own "Not answered"), unusable (a NUL byte, which the answer path refuses; reported as empty) or too long to
+ * of the same or a higher level. A heading inside a code fence is text. A section that is absent, empty (or only the renderer's own "Not answered"), unusable (a NUL byte or an unpaired UTF-16 surrogate, which the answer path refuses; reported as `invalid_text`) or too long to
  * carry into the section's first answer is a gap. Over 64 KiB is refused here, before anything else is done with the document.
  */
 export function matchUpload(manifest: FinishManifest, markdown: string): { matched: Matched[]; gaps: Gap[] } {
@@ -82,15 +83,21 @@ export function matchUpload(manifest: FinishManifest, markdown: string): { match
   });
   const matched: Matched[] = [];
   const gaps: Gap[] = [];
+  // Each document heading is looked up by its normalized key once, and each section heading is normalized once, so the work is linear in headings plus sections.
+  const firstAt = new Map<string, number>();
+  heads.forEach((h, i) => {
+    if (h.key !== '' && !firstAt.has(h.key)) firstAt.set(h.key, i);
+  });
   for (const s of manifest.sections) {
-    const at = heads.findIndex((h) => h.key !== '' && h.key === normalizeHeading(s.heading));
+    const at = firstAt.get(normalizeHeading(s.heading)) ?? -1;
     if (at < 0) {
       gaps.push({ sectionId: s.id, reason: 'missing' });
       continue;
     }
     const end = heads.slice(at + 1).find((h) => h.level <= heads[at]!.level)?.idx ?? lines.length;
     const text = lines.slice(heads[at]!.idx + 1, end).join('\n').trim();
-    if (text === '' || text.includes('\u0000') || /^_?not answered\.?_?$/i.test(text)) gaps.push({ sectionId: s.id, reason: 'empty' });
+    if (text.includes('\u0000') || !isWellFormed(text)) gaps.push({ sectionId: s.id, reason: 'invalid_text' });
+    else if (text === '' || /^_?not answered\.?_?$/i.test(text)) gaps.push({ sectionId: s.id, reason: 'empty' });
     else if (Buffer.byteLength(text, 'utf8') > Math.min(MAX_ANSWER_BYTES, s.questions[0]!.max_bytes)) gaps.push({ sectionId: s.id, reason: 'too_long' });
     else matched.push({ sectionId: s.id, text });
   }
