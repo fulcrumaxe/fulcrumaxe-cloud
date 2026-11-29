@@ -17,8 +17,8 @@ function cloud(unknown: string[]) {
   }) as unknown as typeof fetch;
   return { client: createRunnerClient({ origin: "https://cloud.example.test", key: generateRunnerKey(), now: () => new Date(), fetchFn }), sent };
 }
-// the build behind `engine_session_v1` (D#845 ON-13b2, Ruling 128.2: it is listed last and dropped second, pinned in engineSessionHello.test.ts)
-const BUILD = RUNNER_BUILD_CAPABILITIES.filter((c) => c !== "engine_session_v1");
+// the build behind `engine_session_v1` and `repo_token_refresh_v1` (D#845 ON-13b2 and ON-18, Ruling 128: they are listed last and dropped right after `platform_fact_v1`, pinned in engineSessionHello.test.ts)
+const BUILD = RUNNER_BUILD_CAPABILITIES.filter((c) => c !== "engine_session_v1" && c !== "repo_token_refresh_v1");
 const caps = [...BUILD, ENGINE_CARRY_CAPABILITY];
 
 describe("engine_carry_v1 on the hello", () => {
