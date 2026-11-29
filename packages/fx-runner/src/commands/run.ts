@@ -40,6 +40,7 @@ import { createTwinPublishHandler } from "../setup/twinPublish.js";
 import { createTwinSyncHandler } from "../setup/twinSync.js";
 import { createProjectSetupHandler, setupHandlerFor } from "../setup/projectSetup.js";
 import { createHostSetupVm, type HostGuestDeps } from "../setup/hostGuest.js";
+import { carryCapabilityArmed, createStateCarryClient } from "../engineSession/carryClient.js";
 import { createEngineLeaseGuard, createEngineSessionHandlers, createSessionLock, lockSessionHandlers, sessionStopperOf, type SessionStopper } from "../engineSession/lifecycle.js";
 import { createRepoTokenRefresher } from "../engineSession/repoToken.js";
 import { createStandardSessionParts, sessionHandlersFor } from "../engineSession/standardTier.js";
@@ -78,7 +79,7 @@ import { computeConflictAttestation } from "../daemon/conflictAttest.js";
 import { createPlaneBaseLedger, createPlanePushHook, type PlaneBaseLedger } from "../daemon/planePush.js";
 import { createPlanePushGithub } from "../daemon/planePushGithub.js";
 import { createPlaneMergeHandler } from "../daemon/planeMerge.js";
-import { CONFLICT_FACTS_CAPABILITY, ENGINE_BRIDGE_CAPABILITY, ENGINE_LEASE_HELLO_CAPABILITY, ENGINE_SESSION_CAPABILITY, REPO_TOKEN_REFRESH_CAPABILITY, HEARTBEAT_INVENTORY_HELLO_CAPABILITY, GH_LOGIN_CAPABILITY, KVM_FACT_HELLO_CAPABILITY, PLATFORM_FACT_HELLO_CAPABILITY, MACHINE_LOGIN_CAPABILITY, PREFLIGHT_HELLO_CAPABILITY, MEMORY_LIMIT_CAPABILITY, ORDERED_FACTS_CAPABILITY, OVERLAP_FACTS_CAPABILITY, PROJECT_SETUP_CAPABILITY, SANDBOX_COMMAND_CAPABILITY, TIP_PUBLISH_CAPABILITY, MEM_PROPOSAL_CAPABILITY, type LimitedBy, type PreflightCode } from "@fulcrumaxe/runner-protocol";
+import { CONFLICT_FACTS_CAPABILITY, ENGINE_BRIDGE_CAPABILITY, ENGINE_CARRY_CAPABILITY, ENGINE_LEASE_HELLO_CAPABILITY, ENGINE_SESSION_CAPABILITY, REPO_TOKEN_REFRESH_CAPABILITY, HEARTBEAT_INVENTORY_HELLO_CAPABILITY, GH_LOGIN_CAPABILITY, KVM_FACT_HELLO_CAPABILITY, PLATFORM_FACT_HELLO_CAPABILITY, MACHINE_LOGIN_CAPABILITY, PREFLIGHT_HELLO_CAPABILITY, MEMORY_LIMIT_CAPABILITY, ORDERED_FACTS_CAPABILITY, OVERLAP_FACTS_CAPABILITY, PROJECT_SETUP_CAPABILITY, SANDBOX_COMMAND_CAPABILITY, TIP_PUBLISH_CAPABILITY, MEM_PROPOSAL_CAPABILITY, type LimitedBy, type PreflightCode } from "@fulcrumaxe/runner-protocol";
 import { createGitTransport, createPublicHeadsReader } from "@fulcrumaxe/runner-protocol/planePush";
 import { createNixShell, findNix, findTool, identityVia } from "../daemon/nixShell.js";
 import { createDepsInstaller } from "../daemon/depsInstall.js";
@@ -804,8 +805,10 @@ export async function runCommand(ctx: CommandContext, host: RunHost, hooks: RunH
       // D#845 ON-8f2c: `project_setup_v1` is advertised only when the setup and update handlers exist further down (a microVM guest, or the host guest on the standard tier); they are built from the same two parts, which are known by now.
       const setupJobsPossible = vmDeps !== undefined || (host.engine.installCapture !== undefined && host.selfCommand !== undefined);
       // D#845 ON-13b2: `engine_session_v1` is listed only by a host that has what a session needs: the live microVM stack (its channel dial, its credential source and its snapshot deps, without which no session VM can be persistent) and a user id. The same condition builds `microvmSessions` below, so the first hello already says it.
+      // D#845 MC-9b2: the signed calls of a state carry, from this runner's own key (the same origin, clock, fetch and bypass as `client`).
+      const stateCarry = createStateCarryClient({ origin: registration.cloud_origin, key, now: ctx.now, fetchFn: ctx.fetchFn, bypass: requireUsable(ctx.bypass) });
       const engineSessionArmed = vm !== undefined && vmDeps !== undefined && host.uid !== undefined && host.microvm?.deps?.snapshots !== undefined;
-      const capabilityList = async () => [...RUNNER_BUILD_CAPABILITIES.filter((c) => ((c !== MACHINE_LOGIN_CAPABILITY && c !== GH_LOGIN_CAPABILITY) || host.managedServer?.() === true) && (c !== PROJECT_SETUP_CAPABILITY || setupJobsPossible) && (c !== ENGINE_SESSION_CAPABILITY || engineSessionArmed) && (c !== REPO_TOKEN_REFRESH_CAPABILITY || engineSessionArmed)), SANDBOX_COMMAND_CAPABILITY, ...(factsWithKvm?.kvm === undefined ? [] : [KVM_FACT_HELLO_CAPABILITY]), ...(platformFact === undefined ? [] : [PLATFORM_FACT_HELLO_CAPABILITY]), ...(preflightReporter === undefined ? [] : [PREFLIGHT_HELLO_CAPABILITY]), ...(inventoryReporter === undefined ? [] : [HEARTBEAT_INVENTORY_HELLO_CAPABILITY]), ...(engineLeaseArmed ? [ENGINE_LEASE_HELLO_CAPABILITY] : []), ...(await verifyLocal.capabilities())];
+      const capabilityList = async () => [...RUNNER_BUILD_CAPABILITIES.filter((c) => ((c !== MACHINE_LOGIN_CAPABILITY && c !== GH_LOGIN_CAPABILITY) || host.managedServer?.() === true) && (c !== PROJECT_SETUP_CAPABILITY || setupJobsPossible) && (c !== ENGINE_SESSION_CAPABILITY || engineSessionArmed) && (c !== REPO_TOKEN_REFRESH_CAPABILITY || engineSessionArmed)), ...(carryCapabilityArmed(engineSessionArmed, stateCarry) ? [ENGINE_CARRY_CAPABILITY] : []), SANDBOX_COMMAND_CAPABILITY, ...(factsWithKvm?.kvm === undefined ? [] : [KVM_FACT_HELLO_CAPABILITY]), ...(platformFact === undefined ? [] : [PLATFORM_FACT_HELLO_CAPABILITY]), ...(preflightReporter === undefined ? [] : [PREFLIGHT_HELLO_CAPABILITY]), ...(inventoryReporter === undefined ? [] : [HEARTBEAT_INVENTORY_HELLO_CAPABILITY]), ...(engineLeaseArmed ? [ENGINE_LEASE_HELLO_CAPABILITY] : []), ...(await verifyLocal.capabilities())];
       const helloBody = async (facts: typeof factsPlain) => ({ protocol_version: RUNNER_PROTOCOL_VERSION, binary_version: RUNNER_VERSION, model_auth_present: await modelAuth(), isolation: "host_sandbox" as const, ...(facts === undefined ? {} : { facts }), capabilities: await capabilityList() });
       const firstHello = await helloMessage();
       let advertised = JSON.stringify(firstHello.capabilities);
@@ -889,6 +892,7 @@ export async function runCommand(ctx: CommandContext, host: RunHost, hooks: RunH
               mark: createOperateMark({ stateDir, uid: host.uid, log: (event) => ctx.out(`fx-runner: ${event.event}`) }),
               runnerId: registration.runner_id,
               cloudOrigin: registration.cloud_origin,
+              carry: stateCarry,
             };
       // D#845 ON-14a: the sessions that are up, which the bridge below reads and forwards commands to (the microVM tier only: it is the one with a channel).
       const sessionRegistry = createSessionRegistry();
@@ -924,7 +928,7 @@ export async function runCommand(ctx: CommandContext, host: RunHost, hooks: RunH
           ? undefined
           : (() => {
               const parts = createStandardSessionParts({ guest: { ...guestDeps, jobsRoot: path.join(path.dirname(mirrorsRoot), "engine-sessions", "roots"), cacheDir: path.dirname(mirrorsRoot), scope: { tools: scopes.tools, runtimeDir: scopes.runtimeDir, budget: budgets().heavy } }, xdgRuntimeDir: host.xdgRuntimeDir, capture: host.engine.capture, supervise: host.engineSupervise === true ? { claudePath: binaryPath } : undefined });
-              return createEngineSessionHandlers({ vm: parts.vm, port: () => parts.port, state: parts.state, wipeToken: parts.wipeToken, tier: "unit", minGuestMb: 1, get paths() { return parts.paths(); }, ...sessionCommon });
+              return createEngineSessionHandlers({ vm: parts.vm, port: () => parts.port, state: parts.state, wipeToken: parts.wipeToken, tier: "unit", minGuestMb: 1, get paths() { return parts.paths(); }, get engineDir() { return path.join(path.dirname(parts.paths().workspace), ".fx-engine"); }, ...sessionCommon });
             })();
       const sessionHandlers = sessionHandlersFor({ microvm: microvmSessions, standard: standardSessions }, () => effectiveEngine(engine, loadSettings(stateDir).sandboxEngine));
       // D#845 ON-13c3: the same stop path a signed stop job takes, for the guard's own stop of a session whose lease ran out.

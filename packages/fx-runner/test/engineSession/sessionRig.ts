@@ -4,6 +4,7 @@ import { createMachineJobDispatcher, type MachineJobEvent } from "../../src/daem
 import path from "node:path";
 import { createSessionRegistry, type SessionRegistry } from "../../src/engineSession/registry.js";
 import { createEngineSessionHandlers, sessionNameOf, type EngineSessionDeps, type SessionStopReport } from "../../src/engineSession/lifecycle.js";
+import type { StateCarryClient } from "../../src/engineSession/carryClient.js";
 import type { RepoTokenRefresher } from "../../src/engineSession/repoToken.js";
 import type { FakeChannel } from "../helpers/fakeChannel.js";
 import { createOperateMark, type OperateMarkEvent } from "../../src/engineSession/operateMark.js";
@@ -38,7 +39,7 @@ export interface Rig {
   markDir: string;
   /** Names `state` answers wrongly, to model a disk that vanished between the state read and the wake. */
   lie: Map<string, SandboxComputeState>;
-  fail: { stop?: boolean; delete?: boolean; create?: boolean; repoOf?: boolean; repoOpen?: boolean };
+  fail: { stop?: boolean; delete?: boolean; create?: boolean; repoOf?: boolean; repoOpen?: boolean; guestOf?: boolean };
   freeBytes: { value: number };
   inventory(): SandboxInventoryRow[];
   evict(name: string): void;
@@ -52,6 +53,8 @@ export interface Rig {
   token: string | undefined;
   /** ON-18: the repo token refresh loop the deps carry (a spy in the tests). */
   repoToken: RepoTokenRefresher | undefined;
+  /** MC-9b2: the state carry's signed calls the deps carry (a fake cloud in the tests). */
+  carry: StateCarryClient | undefined;
   /** Every buffer the credential source handed out, to see each one zeroed. */
   issued: Buffer[];
   tier: "vm_stop" | "unit" | undefined;
@@ -146,6 +149,7 @@ export function sessionRig(): Rig {
   const makeDeps = (): EngineSessionDeps => ({
     vm: {
       guestOf: async (handle) => {
+        if (fail.guestOf === true) throw new Error("guest_unreachable");
         const m = machines.get(handle.sandboxName);
         if (m === undefined) throw new SandboxNotFoundError(handle.sandboxName);
         if (m.state !== "running") throw new Error("not_running");
@@ -178,6 +182,7 @@ export function sessionRig(): Rig {
           },
         }),
     ...(rig.repoToken === undefined ? {} : { repoToken: rig.repoToken }),
+    ...(rig.carry === undefined ? {} : { carry: rig.carry }),
     ...(rig.tier === undefined ? {} : { tier: rig.tier }),
     stopped: (report) => void rig.stopReports.push(report),
     sessions: rig.sessions,
@@ -221,6 +226,7 @@ export function sessionRig(): Rig {
     writeTimedOut: new Set<string>(),
     token: undefined,
     repoToken: undefined,
+    carry: undefined,
     issued: [],
     tier: undefined,
     stopReports: [],

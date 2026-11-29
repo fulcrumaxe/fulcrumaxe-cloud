@@ -7,8 +7,9 @@
  *  - A symbolic link is allowed only when its target is relative and, resolved lexically from the link's own directory, stays inside the tree.
  *  - A hard link, a device, a FIFO or any other entry type is refused, as is a set-id or sticky mode.
  *  - Sizes are checked as the headers are read (entry count, one body, the total), and every header's checksum is verified.
- *  - Only plain ustar headers and the two pax records (`path`, `linkpath`) are understood. A pax record this reader does not know is ignored, never
- *    obeyed: it cannot change a size, a type or a mode.
+ *  - Only plain ustar headers and the two pax records (`path`, `linkpath`) are understood. Any other pax record is REFUSED, not ignored: GNU tar obeys `size` (and the `GNU.sparse.*` keys), so a reader that
+ *    skipped them would see a different archive than the tar that unpacks it. The one exception is the archive-wide `g` header's `comment` (git's commit id), which no tar acts on. GNU long-name and
+ *    long-link entries (`L`, `K`) are an unknown type and refused. The ustar `prefix` field is used only for a header whose magic is `ustar\0` (an old-GNU header keeps other data there).
  * It reads a buffer the caller already holds and decides nothing about the tree: whether the archive IS the tree is `verifyTree` (the host side).
  */
 import path from "node:path";
@@ -26,6 +27,9 @@ export class ArchiveRefused extends Error {
 export const MAX_PATH_BYTES = 4096;
 export const MAX_ENTRIES = 250_000;
 const BLOCK = 512;
+/** The only key an archive-wide (`g`) pax header may hold: a repository export writes its commit id as `comment`. Such a `size` or `path` would apply to every later entry in GNU tar. */
+const ARCHIVE_WIDE_PAX_KEYS: readonly string[] = ["comment"];
+const USTAR_MAGIC = Buffer.from("ustar\0", "latin1");
 
 export interface TarEntry {
   path: string;
@@ -82,8 +86,8 @@ function checksumOk(block: Buffer): boolean {
   return sum === octal(block, 148, 8);
 }
 
-/** The `path` and `linkpath` records of a pax extended header (`<length> <key>=<value>\n` each); anything else is ignored. */
-function paxRecords(body: Buffer): { path?: string; linkpath?: string } {
+/** The `path` and `linkpath` records of a pax extended header (`<length> <key>=<value>\n` each). Any other key is refused (`only` names the keys a header may hold instead): GNU tar obeys `size`, so none is "ignored". */
+function paxRecords(body: Buffer, only?: readonly string[]): { path?: string; linkpath?: string } {
   const out: { path?: string; linkpath?: string } = {};
   let at = 0;
   while (at < body.length) {
@@ -93,11 +97,13 @@ function paxRecords(body: Buffer): { path?: string; linkpath?: string } {
     if (!Number.isSafeInteger(len) || len < space - at + 2 || at + len > body.length || body[at + len - 1] !== 0x0a) throw new ArchiveRefused("archive_malformed");
     const record = body.subarray(space + 1, at + len - 1).toString("utf8");
     const eq = record.indexOf("=");
-    if (eq > 0) {
-      const key = record.slice(0, eq);
-      if (key === "path") out.path = record.slice(eq + 1);
-      else if (key === "linkpath") out.linkpath = record.slice(eq + 1);
-    }
+    if (eq <= 0) throw new ArchiveRefused("archive_malformed");
+    const key = record.slice(0, eq);
+    if (only !== undefined) {
+      if (!only.includes(key)) throw new ArchiveRefused("archive_type");
+    } else if (key === "path") out.path = record.slice(eq + 1);
+    else if (key === "linkpath") out.linkpath = record.slice(eq + 1);
+    else throw new ArchiveRefused("archive_type");
     at += len;
   }
   return out;
@@ -133,12 +139,12 @@ export function readTar(tar: Buffer, limits: TarLimits): TarEntry[] {
     if (type === "g") {
       // the archive-wide pax header (git writes the commit id into it) is checked for shape and then dropped: it changes nothing this reader returns
       if (size > 64 * 1024) throw new ArchiveRefused("archive_malformed");
-      paxRecords(tar.subarray(bodyAt, bodyAt + size));
+      paxRecords(tar.subarray(bodyAt, bodyAt + size), ARCHIVE_WIDE_PAX_KEYS);
       at = next;
       continue;
     }
     if (entries.length >= limits.maxEntries) throw new ArchiveRefused("archive_too_large");
-    const prefix = field(block, 345, 155);
+    const prefix = block.subarray(257, 263).equals(USTAR_MAGIC) ? field(block, 345, 155) : "";
     const named = pax.path ?? (prefix === "" ? field(block, 0, 100) : `${prefix}/${field(block, 0, 100)}`);
     const linked = pax.linkpath ?? field(block, 157, 100);
     pax = {};
@@ -173,4 +179,55 @@ export function readTar(tar: Buffer, limits: TarLimits): TarEntry[] {
     for (let i = 1; i < parts.length; i++) if (links.has(parts.slice(0, i).join("/"))) throw new ArchiveRefused("archive_link");
   }
   return entries;
+}
+
+const octalField = (value: number, width: number): string => value.toString(8).padStart(width - 1, "0") + "\0";
+
+/** A ustar name split at a `/` into (prefix <= 155 bytes, name <= `nameRoom` bytes). Undefined when no split fits. */
+function splitName(name: string, nameRoom: number): { prefix: string; name: string } | undefined {
+  const bytes = Buffer.from(name, "utf8");
+  if (bytes.length <= nameRoom) return { prefix: "", name };
+  for (let i = 0; i < bytes.length; i++) {
+    if (bytes[i] !== 0x2f) continue;
+    const rest = bytes.length - i - 1;
+    if (i <= 155 && rest > 0 && rest <= nameRoom) return { prefix: bytes.subarray(0, i).toString("utf8"), name: bytes.subarray(i + 1).toString("utf8") };
+  }
+  return undefined;
+}
+
+/**
+ * A canonical ustar archive of `entries`, every header written here and nothing copied from where the entries came from: plain files and directories only (a link is refused), no pax and no GNU extension,
+ * owner 0:0 with no names, mtime 0, the mode folded to 0644 / 0755 (0755 for a directory or a file with an execute bit). A name that cannot be written without an extension is `archive_path`.
+ * Whatever the original bytes hid from the reader, this archive holds only what `readTar` returned, so every tar reads it the same way.
+ */
+export function buildCanonicalTar(entries: readonly TarEntry[]): Buffer {
+  const parts: Buffer[] = [];
+  for (const entry of entries) {
+    if (entry.kind !== "file" && entry.kind !== "dir") throw new ArchiveRefused("archive_type");
+    const clean = confinedPath(entry.path);
+    if (clean === undefined || clean !== entry.path) throw new ArchiveRefused("archive_path");
+    const isDir = entry.kind === "dir";
+    const split = splitName(clean, isDir ? 99 : 100);
+    if (split === undefined) throw new ArchiveRefused("archive_path");
+    const body = isDir ? Buffer.alloc(0) : (entry.data ?? Buffer.alloc(0));
+    if (!isDir && body.length !== entry.size) throw new ArchiveRefused("archive_malformed");
+    const block = Buffer.alloc(BLOCK);
+    block.write(isDir ? `${split.name}/` : split.name, 0, 100, "utf8");
+    block.write(octalField(isDir || (entry.mode & 0o111) !== 0 ? 0o755 : 0o644, 8), 100, "latin1");
+    block.write(octalField(0, 8), 108, "latin1");
+    block.write(octalField(0, 8), 116, "latin1");
+    block.write(octalField(body.length, 12), 124, "latin1");
+    block.write(octalField(0, 12), 136, "latin1");
+    block.fill(0x20, 148, 156);
+    block.write(isDir ? "5" : "0", 156, "latin1");
+    USTAR_MAGIC.copy(block, 257);
+    block.write("00", 263, "latin1");
+    block.write(split.prefix, 345, 155, "utf8");
+    let sum = 0;
+    for (const b of block) sum += b;
+    block.write(`${sum.toString(8).padStart(6, "0")}\0 `, 148, "latin1");
+    parts.push(block, body, Buffer.alloc((BLOCK - (body.length % BLOCK)) % BLOCK));
+  }
+  parts.push(Buffer.alloc(BLOCK * 2));
+  return Buffer.concat(parts);
 }
