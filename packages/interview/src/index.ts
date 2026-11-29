@@ -27,6 +27,8 @@ export {
 } from './turnLedger.js';
 export { finishSession, answersForRender, missingSections, type FinishCtx } from './finish.js';
 export { MANIFEST_BUNDLE_ENV, loadManifests } from './manifests.js';
+export { currentQuestion, type CurrentQuestion } from './question.js';
+export { getMembersMayStart, setMembersMayStart } from './settings.js';
 export { MAX_BODY_BYTES, MAX_TITLE_BYTES, PayloadTooLargeError, assertTitleWithinLimit, escapeAnswer, renderPrd, type AnswerInput, type Answers, type RenderManifest } from './renderPrd.js';
 export { ACCOUNT_DAY_USD, INTERVIEW_MAX_TURNS, USER_CALLS_PER_MINUTE, checkBounds, countUserCallsLastMinute, refusalWords, type BoundInput, type BoundRefusal } from './caps.js';
 export { FOLLOW_UP_MAX_CHARS, FOLLOW_UP_MAX_OUTPUT_TOKENS, buildPrompt, followUpSchema, inputTokensUpperBound, isThinAnswer, validateFollowUp, type BuiltPrompt, type FollowUp, type FollowUpReply, type SectionAnswer } from './followUp.js';

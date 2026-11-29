@@ -38,6 +38,8 @@ describe('interview sessions (migration 1065) [pg]', () => {
     opsPool = createPool(process.env.DATABASE_URL_PLATFORM_OPS!);
     A = await seedF2(admin);
     B = await seedF2(admin);
+    // These tests start sessions as plain members, so the members' switch (off by default, 1128) is on for their accounts.
+    await admin.query(`INSERT INTO account_interview_settings (account_id, members_may_start, updated_by) SELECT id, true, gen_random_uuid() FROM accounts WHERE id = ANY($1)`, [[A.accountId, B.accountId]]);
   });
   afterAll(async () => {
     admin.release();

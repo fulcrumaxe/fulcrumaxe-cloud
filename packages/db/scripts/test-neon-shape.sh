@@ -1686,7 +1686,7 @@ check_interview_session_definer_exception_shape() {
   local dbname="$1" row rc=0 oids bad
   row="$("${PSQL[@]}" -U fx_migrator -d "$dbname" -tA -F'|' -c "
     SELECT coalesce(string_agg(oid::text, ', ') FILTER (WHERE ok), ''), count(*) FILTER (WHERE NOT ok) FROM (
-      SELECT p.oid, (p.oid = ANY (ARRAY['public.interview_session_start(text,text,uuid)'::regprocedure, 'public.interview_session_abandon(uuid,integer)'::regprocedure,
+      SELECT p.oid, (p.oid = ANY (ARRAY['public.interview_session_start(text,text,uuid)'::regprocedure, 'public.interview_session_start(text,text,uuid,uuid)'::regprocedure, 'public.interview_session_abandon(uuid,integer)'::regprocedure,
                                         'public.interview_session_counts()'::regprocedure, 'public.interview_assert_person(text)'::regprocedure,
                                         'public.interview_turn_charge(uuid,bigint)'::regprocedure, 'public.interview_turn_settle(uuid,uuid,bigint,integer,integer)'::regprocedure])
         AND p.proconfig = ARRAY['search_path=pg_catalog, public, pg_temp'] AND p.proacl IS NOT NULL
@@ -1701,7 +1701,7 @@ check_interview_session_definer_exception_shape() {
   fi
   IFS='|' read -r oids bad <<<"$row"
   if [ "$bad" != "0" ]; then
-    echo "SHAPE_FAIL:$bad SECURITY DEFINER function(s) owned by interview_session_definer fail the exception shape (not one of the four 1065 functions or the two 1126 turn-ledger functions, a loose search_path, an EXECUTE grant beyond the ones those migrations make, or a grant option)"
+    echo "SHAPE_FAIL:$bad SECURITY DEFINER function(s) owned by interview_session_definer fail the exception shape (not one of the four 1065 functions, the 1128 four-argument start or the two 1126 turn-ledger functions, a loose search_path, an EXECUTE grant beyond the ones those migrations make, or a grant option)"
     return 0
   fi
   echo "$oids"
@@ -1710,7 +1710,7 @@ check_interview_session_definer_exception_shape() {
 # D#291 PI-3 (1065): role shape of interview_session_definer. A no-op when the role does not exist. Every problem is named: NOLOGIN and unprivileged, no member but the migration
 # role and no live membership for it, a member of no role, privileges exactly the 23 granted by 1065 and 1126 (interview_sessions SELECT, INSERT and UPDATE; account_members account_id,
 # user_id and role SELECT; accounts id, deleted_at and hosted_plan_paid SELECT; USAGE on public; interview_session_holds SELECT, INSERT of three columns and UPDATE of two; interview_turns
-# SELECT, INSERT of four columns and UPDATE of two), owning exactly its six functions and nothing else, no CREATE on public, its seven policies (interview_sessions select, insert and
+# SELECT, INSERT of four columns and UPDATE of two), owning exactly its seven functions and nothing else, no CREATE on public, its seven policies (interview_sessions select, insert and
 # update; account_members and accounts select; one ALL policy each on the holds and the turns), and neither app_user nor platform_ops able to insert or delete a session directly.
 check_interview_session_definer_role_shape() {
   local dbname="$1" out rc=0
@@ -1739,11 +1739,11 @@ check_interview_session_definer_role_shape() {
               'table interview_turns SELECT','column interview_turns.account_id INSERT','column interview_turns.session_id INSERT','column interview_turns.seq INSERT',
               'column interview_turns.hold_id INSERT','column interview_turns.input_tokens UPDATE','column interview_turns.output_tokens UPDATE']))
            THEN 'privileges are not exactly the 23 granted by 1065 and 1126' END,
-      CASE WHEN (SELECT count(*) FROM mine) <> 6 OR EXISTS (SELECT 1 FROM mine WHERE oid <> ALL (ARRAY['public.interview_session_start(text,text,uuid)'::regprocedure,
+      CASE WHEN (SELECT count(*) FROM mine) <> 7 OR EXISTS (SELECT 1 FROM mine WHERE oid <> ALL (ARRAY['public.interview_session_start(text,text,uuid)'::regprocedure, 'public.interview_session_start(text,text,uuid,uuid)'::regprocedure,
                 'public.interview_session_abandon(uuid,integer)'::regprocedure, 'public.interview_session_counts()'::regprocedure, 'public.interview_assert_person(text)'::regprocedure,
                 'public.interview_turn_charge(uuid,bigint)'::regprocedure, 'public.interview_turn_settle(uuid,uuid,bigint,integer,integer)'::regprocedure]))
               OR EXISTS (SELECT 1 FROM pg_class c WHERE c.relowner = r.oid) OR EXISTS (SELECT 1 FROM pg_namespace n WHERE n.nspowner = r.oid)
-              OR EXISTS (SELECT 1 FROM pg_type t WHERE t.typowner = r.oid) THEN 'does not own exactly its six functions and nothing else' END,
+              OR EXISTS (SELECT 1 FROM pg_type t WHERE t.typowner = r.oid) THEN 'does not own exactly its seven functions and nothing else' END,
       CASE WHEN has_schema_privilege('interview_session_definer', 'public', 'CREATE') THEN 'still has CREATE on public' END,
       CASE WHEN (SELECT count(*) FROM pol) <> 7
               OR (SELECT count(*) FROM pol WHERE tablename = 'interview_sessions') <> 3

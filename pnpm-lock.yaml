@@ -338,6 +338,9 @@ importers:
       '@fx/hetzner':
         specifier: workspace:*
         version: link:../hetzner
+      '@fx/interview':
+        specifier: workspace:*
+        version: link:../interview
       '@fx/model-call':
         specifier: workspace:*
         version: link:../model-call
