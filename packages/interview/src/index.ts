@@ -35,3 +35,4 @@ export { ACCOUNT_DAY_USD, INTERVIEW_MAX_TURNS, USER_CALLS_PER_MINUTE, checkBound
 export { FOLLOW_UP_MAX_CHARS, FOLLOW_UP_MAX_OUTPUT_TOKENS, buildPrompt, followUpSchema, inputTokensUpperBound, isThinAnswer, validateFollowUp, type BuiltPrompt, type FollowUp, type FollowUpReply, type SectionAnswer } from './followUp.js';
 export { FOLLOW_UP_CALL_TIMEOUT_MS, FOLLOW_UP_SETTLE_MARGIN_MS, requestFollowUp, type CompleteFollowUp, type TurnDeps, type TurnOutcome } from './turn.js';
 export { storeFollowUp, type StoredFollowUp } from './followUpStore.js';
+export { MAX_UPLOAD_BYTES, buildGapPrompt, checkGaps, fillGaps, gapSchema, matchUpload, normalizeHeading, validateGaps, type CompleteGapCheck, type Gap, type GapDeps, type GapJudgement, type GapOutcome, type GapReason, type GapReply, type Matched } from './gapCheck.js';

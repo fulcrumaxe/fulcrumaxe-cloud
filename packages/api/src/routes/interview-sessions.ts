@@ -112,7 +112,7 @@ const LIMIT_WORDS: Record<LimitBound, string> = {
 };
 
 /** The service's own refusals as API answers; anything else (a not-found, a forbidden, a bug) is left to the dispatcher's mapping. */
-async function guarded<T>(run: () => Promise<T>): Promise<T> {
+export async function guarded<T>(run: () => Promise<T>): Promise<T> {
   try {
     return await run();
   } catch (e) {

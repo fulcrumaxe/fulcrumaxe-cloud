@@ -65,6 +65,7 @@ import { engineWatchRoutes } from "./engine-watch.js";
 import { enginePlanRoutes } from "./enginePlan.js";
 import { repoGithubIdentityRoutes } from "./repo-github-identity.js";
 import { interviewSessionRoutes } from "./interview-sessions.js";
+import { interviewGapRoutes } from "./interview-gap.js";
 import { interviewTurnRoutes } from "./interview-turn.js";
 
 /**
@@ -156,6 +157,7 @@ export const ROUTES: RouteEntry[] = [
   ...repoGithubIdentityRoutes,
   ...interviewSessionRoutes,
   ...interviewTurnRoutes,
+  ...interviewGapRoutes,
 ];
 
 // Fails fast (at import time, so both the test suite and `next start`

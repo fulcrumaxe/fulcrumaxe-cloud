@@ -7123,6 +7123,49 @@ export interface Operations {
       spent_micro_usd: (number) | (null);
     };
   };
+  checkInterviewUpload: {
+    path: {
+      id: string;
+    };
+    query: undefined;
+    body: {
+      rev: number;
+      markdown: string;
+    };
+    response: {
+      outcome: "checked" | "skipped";
+      reason: ("no_key" | "nothing_matched") | (null);
+      matched: Array<{
+        section_id: string;
+        status: ("ok" | "thin" | "contradiction") | (null);
+        note: string | null;
+        conflicts_with: string | null;
+      }>;
+      gaps: Array<{
+        section_id: string;
+        reason: "missing" | "empty" | "too_long";
+      }>;
+      spent_micro_usd: (number) | (null);
+    };
+  };
+  fillInterviewGaps: {
+    path: {
+      id: string;
+    };
+    query: undefined;
+    body: {
+      rev: number;
+      markdown: string;
+    };
+    response: {
+      rev: number;
+      prefilled: Array<string>;
+      gaps: Array<{
+        section_id: string;
+        reason: "missing" | "empty" | "too_long";
+      }>;
+    };
+  };
 }
 
 /** Every operation by operationId. scope is the scope a token needs (null when it needs none or cannot be used). */
@@ -10155,6 +10198,28 @@ export const operations = {
   checkInterviewSection: {
     method: "POST",
     path: "/api/v1/interview-sessions/{id}/follow-up",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: ["id"],
+    queryParams: [],
+    hasBody: true,
+  },
+  checkInterviewUpload: {
+    method: "POST",
+    path: "/api/v1/interview-sessions/{id}/gap-check",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: ["id"],
+    queryParams: [],
+    hasBody: true,
+  },
+  fillInterviewGaps: {
+    method: "POST",
+    path: "/api/v1/interview-sessions/{id}/fill-gaps",
     tokenAccess: false,
     scope: null,
     tokenSelfOnly: false,

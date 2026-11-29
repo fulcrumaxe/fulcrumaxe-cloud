@@ -39,7 +39,7 @@ const responseSchema = z.object({
 /** Test seam: the key-encryption source, the provider transport and the platform_ops pool. Production leaves all unset (the environment's KEK, the global fetch, the shared pool). */
 export const interviewTurnDeps: { kek?: KekSource; fetchImpl?: typeof fetch; platformOpsPool?: Pool } = {};
 
-const REFUSED_STATUS: Record<BoundRefusal, number> = {
+export const REFUSED_STATUS: Record<BoundRefusal, number> = {
   budget_reached: 409,
   turn_in_flight: 409,
   session_not_active: 409,
@@ -47,13 +47,13 @@ const REFUSED_STATUS: Record<BoundRefusal, number> = {
   account_day_limit: 429,
   too_many_requests: 429,
 };
-const staleRev = (rev: number): ApiError => new ApiError(409, "stale_rev", "This interview changed somewhere else. Reload it to see the latest answers.", undefined, { current_rev: rev });
-const unconfigured = (): ApiError => new ApiError(503, "interview_unconfigured", "The project interview is not set up here yet.");
-const NO_KEY_WORDS: Record<string, string> = {
+export const staleRev = (rev: number): ApiError => new ApiError(409, "stale_rev", "This interview changed somewhere else. Reload it to see the latest answers.", undefined, { current_rev: rev });
+export const unconfigured = (): ApiError => new ApiError(503, "interview_unconfigured", "The project interview is not set up here yet.");
+export const NO_KEY_WORDS: Record<string, string> = {
   key_rejected: "Your model provider refused your key, so follow-up questions are off. Check the key in your model settings. The fixed questions still work.",
   credits_exhausted: "Your model provider says there is no credit left on your key, so follow-up questions are off. The fixed questions still work.",
 };
-const UNAVAILABLE_WORDS = "The model could not be reached just now, so there is no follow-up question. Try again in a moment. The fixed questions still work.";
+export const UNAVAILABLE_WORDS = "The model could not be reached just now, so there is no follow-up question. Try again in a moment. The fixed questions still work.";
 
 export const interviewTurnRoutes: RouteEntry[] = [
   {

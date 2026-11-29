@@ -52,7 +52,7 @@ export type TurnOutcome =
 const refused = (code: BoundRefusal): TurnOutcome => ({ kind: 'refused', code, words: refusalWords(code) });
 const codeOf = (err: unknown): string | undefined => (err as { code?: string } | null)?.code;
 /** A provider refusal (bad key, no credit, no call made) cost nothing; a timeout or a half-read call may have. */
-const FREE_FAILURES = new Set(['forbidden', 'subscription_credential', 'key_rejected', 'unsupported_provider', 'unpriced_model', 'credits_exhausted']);
+export const FREE_FAILURES = new Set(['forbidden', 'subscription_credential', 'key_rejected', 'unsupported_provider', 'unpriced_model', 'credits_exhausted']);
 
 /**
  * One section's follow-up check. Cheap tests first and no model call for them: an unknown section, a follow-up already asked, answers all too thin.
