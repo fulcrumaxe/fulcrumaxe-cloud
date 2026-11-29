@@ -4219,6 +4219,7 @@ export interface Operations {
           state: "started" | "ok" | "failed" | "skipped";
           survey_run_id: (string) | (null);
           repo_id: string;
+          kind: "existing" | "new";
         }) | (null);
       }];
     };
@@ -6712,6 +6713,18 @@ export interface Operations {
       machine: string | null;
     };
   };
+  listInterviewManifests: {
+    path: undefined;
+    query: undefined;
+    body: undefined;
+    response: {
+      manifests: Array<{
+        id: string;
+        version: string;
+        title: string;
+      }>;
+    };
+  };
   listInterviewSessions: {
     path: undefined;
     query: {
@@ -6816,7 +6829,9 @@ export interface Operations {
     path: {
       id: string;
     };
-    query: undefined;
+    query: {
+      question_id?: string;
+    };
     body: undefined;
     response: {
       session_id: string;
@@ -6828,11 +6843,35 @@ export interface Operations {
         required: boolean;
         question_id: string;
         prompt: string;
+        why: string | null;
         max_bytes: number;
         position: number;
         total: number;
       }) | (null);
       finish_ready: boolean;
+      unanswered_required: Array<string>;
+    };
+  };
+  getInterviewPrd: {
+    path: {
+      id: string;
+    };
+    query: undefined;
+    body: undefined;
+    response: {
+      session_id: string;
+      rev: number;
+      status: "active" | "capped" | "finished" | "abandoned";
+      markdown: string;
+      title: string;
+      unanswered_required: Array<string>;
+      finish_ready: boolean;
+      sections: Array<{
+        section_id: string;
+        heading: string;
+        required: boolean;
+        question_ids: Array<string>;
+      }>;
     };
   };
   answerInterviewQuestion: {
@@ -7099,6 +7138,136 @@ export interface Operations {
     response: {
       members_may_start: boolean;
       can_change: boolean;
+    };
+  };
+  getInterviewRepoSignals: {
+    path: {
+      id: string;
+    };
+    query: undefined;
+    body: {
+      facts_target?: {
+        section_id: string;
+        question_id: string;
+      };
+      readme_target?: {
+        section_id: string;
+        question_id: string;
+      };
+    };
+    response: {
+      outcome: "inferred" | "skipped";
+      reason: ("no_repo" | "not_connected" | "write_app_only" | "unreadable") | (null);
+      note: string | null;
+      facts: Array<string>;
+      suggestions: Array<{
+        kind: "facts" | "readme";
+        section_id: string;
+        question_id: string;
+        text: string;
+        source: "repo_signal";
+      }>;
+    };
+  };
+  acceptInterviewSignal: {
+    path: {
+      id: string;
+    };
+    query: undefined;
+    body: {
+      rev: number;
+      section_id: string;
+      question_id: string;
+      text: string;
+    };
+    response: {
+      id: string;
+      created_by: string;
+      status: "active" | "capped" | "finished" | "abandoned";
+      manifest_id: string;
+      manifest_version: string;
+      repo_id: (string) | (null);
+      setup_id: (string) | (null);
+      project_draft_id: (string) | (null);
+      rev: number;
+      answers: {
+        [key: string]: {
+          [key: string]: {
+            status: "answered" | "skipped" | "not_sure";
+            text?: string;
+            source: "user" | "upload" | "repo_signal";
+            at: string;
+          };
+        };
+      };
+      started_at: string;
+      finished_at: string | null;
+      updated_at: string;
+    };
+  };
+  checkInterviewSection: {
+    path: {
+      id: string;
+    };
+    query: undefined;
+    body: {
+      rev: number;
+      section_id: string;
+    };
+    response: {
+      outcome: "followup" | "checked" | "thin" | "skipped";
+      rev: number;
+      follow_up: ({
+        status: "ok" | "thin" | "contradiction";
+        text: string;
+        conflicts_with: string | null;
+      }) | (null);
+      thin_question_ids: Array<string>;
+      reason: ("already_asked" | "no_key") | (null);
+      spent_micro_usd: (number) | (null);
+    };
+  };
+  checkInterviewUpload: {
+    path: {
+      id: string;
+    };
+    query: undefined;
+    body: {
+      rev: number;
+      markdown: string;
+    };
+    response: {
+      outcome: "checked" | "skipped";
+      reason: ("no_key" | "nothing_matched") | (null);
+      matched: Array<{
+        section_id: string;
+        status: ("ok" | "thin" | "contradiction") | (null);
+        note: string | null;
+        conflicts_with: string | null;
+      }>;
+      gaps: Array<{
+        section_id: string;
+        reason: "missing" | "empty" | "invalid_text" | "too_long";
+      }>;
+      spent_micro_usd: (number) | (null);
+    };
+  };
+  fillInterviewGaps: {
+    path: {
+      id: string;
+    };
+    query: undefined;
+    body: {
+      rev: number;
+      markdown: string;
+    };
+    response: {
+      rev: number;
+      prefilled: Array<string>;
+      gaps: Array<{
+        section_id: string;
+        reason: "missing" | "empty" | "invalid_text" | "too_long";
+      }>;
     };
   };
 }
@@ -9987,6 +10156,17 @@ export const operations = {
     queryParams: [],
     hasBody: true,
   },
+  listInterviewManifests: {
+    method: "GET",
+    path: "/api/v1/interview-manifests",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: [],
+    queryParams: [],
+    hasBody: false,
+  },
   listInterviewSessions: {
     method: "GET",
     path: "/api/v1/interview-sessions",
@@ -10023,6 +10203,17 @@ export const operations = {
   getInterviewQuestion: {
     method: "GET",
     path: "/api/v1/interview-sessions/{id}/question",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: ["id"],
+    queryParams: ["question_id"],
+    hasBody: false,
+  },
+  getInterviewPrd: {
+    method: "GET",
+    path: "/api/v1/interview-sessions/{id}/prd",
     tokenAccess: false,
     scope: null,
     tokenSelfOnly: false,
@@ -10127,6 +10318,61 @@ export const operations = {
     tokenSelfOnly: false,
     idempotency: "never",
     pathParams: [],
+    queryParams: [],
+    hasBody: true,
+  },
+  getInterviewRepoSignals: {
+    method: "POST",
+    path: "/api/v1/interview-sessions/{id}/signals",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: ["id"],
+    queryParams: [],
+    hasBody: true,
+  },
+  acceptInterviewSignal: {
+    method: "POST",
+    path: "/api/v1/interview-sessions/{id}/signals/accept",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: ["id"],
+    queryParams: [],
+    hasBody: true,
+  },
+  checkInterviewSection: {
+    method: "POST",
+    path: "/api/v1/interview-sessions/{id}/follow-up",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: ["id"],
+    queryParams: [],
+    hasBody: true,
+  },
+  checkInterviewUpload: {
+    method: "POST",
+    path: "/api/v1/interview-sessions/{id}/gap-check",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: ["id"],
+    queryParams: [],
+    hasBody: true,
+  },
+  fillInterviewGaps: {
+    method: "POST",
+    path: "/api/v1/interview-sessions/{id}/fill-gaps",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: ["id"],
     queryParams: [],
     hasBody: true,
   },

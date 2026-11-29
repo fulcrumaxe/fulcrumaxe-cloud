@@ -1,0 +1,6 @@
+{
+  "id": "project-interview",
+  "group": "Onboarding",
+  "entry": "project-interview-app.js",
+  "styles": ["project-interview-app.css"]
+}

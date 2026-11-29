@@ -17,9 +17,11 @@ import {
   finishSession,
   getMembersMayStart,
   getSession,
+  listManifests,
   listSessions,
   loadManifests,
   markNotSure,
+  renderedPrd,
   setMembersMayStart,
   skipQuestion,
   startSession,
@@ -37,7 +39,7 @@ import type { RouteContext, RouteEntry } from "../registry.js";
  * does the work; this file only reads the input, names the refusals in plain words, and shapes the answer.
  */
 
-const idParams = z.object({ id: z.string().uuid() });
+export const idParams = z.object({ id: z.string().uuid() });
 const answerEntry = z.object({ status: z.enum(["answered", "skipped", "not_sure"]), text: z.string().optional(), source: z.enum(["user", "upload", "repo_signal"]), at: z.string() });
 const sessionSchema = z.object({
   id: z.string().uuid(),
@@ -59,10 +61,23 @@ const questionSchema = z.object({
   rev: z.number().int(),
   status: z.enum(["active", "capped", "finished", "abandoned"]),
   question: z
-    .object({ section_id: z.string(), heading: z.string(), required: z.boolean(), question_id: z.string(), prompt: z.string(), max_bytes: z.number().int(), position: z.number().int(), total: z.number().int() })
+    .object({ section_id: z.string(), heading: z.string(), required: z.boolean(), question_id: z.string(), prompt: z.string(), why: z.string().nullable(), max_bytes: z.number().int(), position: z.number().int(), total: z.number().int() })
     .nullable(),
   finish_ready: z.boolean(),
+  unanswered_required: z.array(z.string()),
 });
+const prdSchema = z.object({
+  session_id: z.string().uuid(),
+  rev: z.number().int(),
+  status: z.enum(["active", "capped", "finished", "abandoned"]),
+  markdown: z.string(),
+  title: z.string(),
+  unanswered_required: z.array(z.string()),
+  finish_ready: z.boolean(),
+  sections: z.array(z.object({ section_id: z.string(), heading: z.string(), required: z.boolean(), question_ids: z.array(z.string()) })),
+});
+const manifestsSchema = z.object({ manifests: z.array(z.object({ id: z.string(), version: z.string(), title: z.string() })) });
+const questionQuery = z.object({ question_id: z.string().min(1).max(64).optional() });
 const finishSchema = z.object({ session: sessionSchema, project_draft_id: z.string().uuid().nullable() });
 const settingsSchema = z.object({ members_may_start: z.boolean(), can_change: z.boolean() });
 
@@ -70,7 +85,7 @@ const startBody = z
   .object({ manifest_id: z.string().max(64), manifest_version: z.string().max(64), repo_id: z.string().uuid(), setup_id: z.string().uuid().optional() })
   .strict();
 const targetBody = z.object({ rev: z.number().int().min(1), section_id: z.string().min(1).max(64), question_id: z.string().min(1).max(64) });
-const textBody = targetBody.extend({ text: z.string().max(MAX_ANSWER_BYTES) }).strict();
+export const textBody = targetBody.extend({ text: z.string().max(MAX_ANSWER_BYTES) }).strict();
 const markBody = targetBody.strict();
 const revBody = z.object({ rev: z.number().int().min(1) }).strict();
 const listQuery = z.object({ scope: z.enum(["mine", "visible"]).optional(), live: z.enum(["true", "false"]).optional(), limit: z.string().regex(/^[0-9]{1,3}$/).optional() });
@@ -112,7 +127,7 @@ const LIMIT_WORDS: Record<LimitBound, string> = {
 };
 
 /** The service's own refusals as API answers; anything else (a not-found, a forbidden, a bug) is left to the dispatcher's mapping. */
-async function guarded<T>(run: () => Promise<T>): Promise<T> {
+export async function guarded<T>(run: () => Promise<T>): Promise<T> {
   try {
     return await run();
   } catch (e) {
@@ -137,7 +152,7 @@ const withManifests = (ctx: RouteContext): FinishCtx => ({ ...who(ctx), manifest
 const bare = (ctx: RouteContext): FinishCtx => ({ ...who(ctx), manifests: () => undefined });
 
 type Write = (ctx: FinishCtx, t: { sessionId: string; rev: number; sectionId: string; questionId: string; text: string }) => Promise<InterviewSession>;
-function writeRoute(slug: string, operationId: string, summary: string, bodySchema: z.ZodType, run: Write): RouteEntry {
+export function writeRoute(slug: string, operationId: string, summary: string, bodySchema: z.ZodType, run: Write): RouteEntry {
   return {
     method: "POST",
     path: `/api/v1/interview-sessions/{id}/${slug}`,
@@ -159,6 +174,23 @@ function writeRoute(slug: string, operationId: string, summary: string, bodySche
 }
 
 export const interviewSessionRoutes: RouteEntry[] = [
+  {
+    method: "GET",
+    path: "/api/v1/interview-manifests",
+    operationId: "listInterviewManifests",
+    summary: "The interviews this deployment offers",
+    description:
+      "Session only. Each template's id, version and title, so a person can pick which interview to start. It carries no section, question or explanation text: the template's words are served only for an interview of the caller's own, by the question read. " +
+      "503 `interview_unconfigured` when this deployment has no template bundle.",
+    minRole: "member",
+    idempotency: "never",
+    rateClass: "read",
+    extraResponses: { "503": "`interview_unconfigured`." },
+    responseSchema: manifestsSchema,
+    async handler() {
+      return guarded(async () => ({ manifests: listManifests() }));
+    },
+  },
   {
     method: "POST",
     path: "/api/v1/interview-sessions",
@@ -220,21 +252,54 @@ export const interviewSessionRoutes: RouteEntry[] = [
     summary: "The question an interview is on",
     description:
       "Session only, and only the caller's OWN interview: another member's is 404 even for an owner or admin. This is the one place the template's words are served. `question` is null when every question has an answer, a skip or a not-sure, " +
-      "and for an interview that is finished or abandoned. 503 `interview_unconfigured` when this deployment has no template bundle.",
+      "and for an interview that is finished or abandoned. `question_id` re-opens one question of the template to edit it, whether or not it has an answer; one the template does not have is 422. " +
+      "`unanswered_required` lists the required sections with no answer yet, which is what Finish would refuse for. 503 `interview_unconfigured` when this deployment has no template bundle.",
     minRole: "member",
     idempotency: "never",
     rateClass: "read",
-    extraResponses: { "404": "No such interview of the caller's.", "503": "`interview_unconfigured`." },
+    extraResponses: { "404": "No such interview of the caller's.", "422": "`question_id` is not a question of this interview.", "503": "`interview_unconfigured`." },
     paramsSchema: idParams,
+    querySchema: questionQuery,
     responseSchema: questionSchema,
     async handler(ctx, input) {
-      const r = await guarded(() => currentQuestion(withManifests(ctx), input.params.id!));
+      const reopen = ((input.query ?? {}) as z.infer<typeof questionQuery>).question_id;
+      const r = await guarded(() => currentQuestion(withManifests(ctx), input.params.id!, reopen));
       return {
         session_id: r.sessionId,
         rev: r.rev,
         status: r.status,
-        question: r.question && { section_id: r.question.sectionId, heading: r.question.heading, required: r.question.required, question_id: r.question.questionId, prompt: r.question.prompt, max_bytes: r.question.maxBytes, position: r.question.position, total: r.question.total },
+        question: r.question && { section_id: r.question.sectionId, heading: r.question.heading, required: r.question.required, question_id: r.question.questionId, prompt: r.question.prompt, why: r.question.why, max_bytes: r.question.maxBytes, position: r.question.position, total: r.question.total },
         finish_ready: r.finishReady,
+        unanswered_required: r.unansweredRequired,
+      };
+    },
+  },
+  {
+    method: "GET",
+    path: "/api/v1/interview-sessions/{id}/prd",
+    operationId: "getInterviewPrd",
+    summary: "The document an interview has built so far",
+    description:
+      "Session only, and only the caller's OWN interview: another member's is 404 even for an owner or admin. The document is rendered on the server from the answers, by the same renderer Finish uses, " +
+      "for a live or a finished interview; the template itself is never sent. `title` is the template's title, else its first heading. `sections` is the outline (ids, headings, which are required) for editing a section through the question read. " +
+      "503 `interview_unconfigured` when this deployment has no template bundle, 413 `payload_too_large` when the document is over its limit.",
+    minRole: "member",
+    idempotency: "never",
+    rateClass: "read",
+    extraResponses: { "404": "No such interview of the caller's.", "413": "`payload_too_large`.", "503": "`interview_unconfigured`." },
+    paramsSchema: idParams,
+    responseSchema: prdSchema,
+    async handler(ctx, input) {
+      const r = await guarded(() => renderedPrd(withManifests(ctx), input.params.id!));
+      return {
+        session_id: r.sessionId,
+        rev: r.rev,
+        status: r.status,
+        markdown: r.markdown,
+        title: r.title,
+        unanswered_required: r.unansweredRequired,
+        finish_ready: r.finishReady,
+        sections: r.sections.map((x) => ({ section_id: x.sectionId, heading: x.heading, required: x.required, question_ids: x.questionIds })),
       };
     },
   },

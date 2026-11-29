@@ -13,6 +13,7 @@ export const VERIFY_START_APPS: Readonly<Record<string, string>> = {
   'needs-you': 'Needs you',
   onboarding: 'Onboarding',
   pipeline: 'Pipeline',
+  'project-interview': 'New project',
   repos: 'Repos',
   roles: 'Roles',
   runners: 'Machines',

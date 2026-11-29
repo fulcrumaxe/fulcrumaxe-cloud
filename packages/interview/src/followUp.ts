@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { sanitize } from '@fx/trust';
 import { MAX_ANSWER_BYTES } from './limits.js';
+import { factsPromptBlock, type RepoFacts } from './repoSignals.js';
 import type { FinishManifest } from './types.js';
 
 /** One follow-up per section, at most this long. The model's wording is shown, never stored in the body. */
@@ -68,7 +69,7 @@ export interface BuiltPrompt {
   messages: [{ role: 'user'; content: string }];
 }
 /** The request for one section: only that section's manifest entry and the answers so far, each answer fenced as data. Never the whole template. Null for an unknown section. */
-export function buildPrompt(manifest: FinishManifest, sectionId: string, answers: readonly SectionAnswer[]): BuiltPrompt | null {
+export function buildPrompt(manifest: FinishManifest, sectionId: string, answers: readonly SectionAnswer[], facts?: RepoFacts): BuiltPrompt | null {
   const section = manifest.sections.find((s) => s.id === sectionId);
   if (!section) return null;
   const given = new Map(answers.map((a) => [a.questionId, a.text]));
@@ -78,7 +79,9 @@ export function buildPrompt(manifest: FinishManifest, sectionId: string, answers
     const body = sanitize(clampBytes(text, Math.min(q.max_bytes, MAX_ANSWER_BYTES)));
     return [`Question id: ${q.id}\nQuestion: ${cut(q.prompt)}\nAnswer:\n${body}`];
   });
-  return { system: SYSTEM_PROMPT, messages: [{ role: 'user', content: `Section: ${cut(section.heading)}\n\n${blocks.join('\n\n')}` }] };
+  // Repository facts are fixed phrases from enum tables (PI-6): no repository text, and never the README, reaches this request.
+  const detected = factsPromptBlock(facts);
+  return { system: SYSTEM_PROMPT, messages: [{ role: 'user', content: `Section: ${cut(section.heading)}\n\n${detected === '' ? '' : `${detected}\n\n`}${blocks.join('\n\n')}` }] };
 }
 
 /** Tokens a request adds around its text (role markers, framing). Generous on purpose. */

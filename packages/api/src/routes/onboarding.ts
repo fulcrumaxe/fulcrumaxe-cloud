@@ -68,7 +68,7 @@ const engineStepsSchema = z.array(
     failure: z.object({ code: z.string(), at: z.string() }).nullable(),
   }),
 );
-const engineSetupSchema = z.object({ id: z.string().uuid(), phase: z.enum(SETUP_PHASES), state: z.enum(SETUP_STATES), survey_run_id: z.string().uuid().nullable(), repo_id: z.string().uuid() }).nullable();
+const engineSetupSchema = z.object({ id: z.string().uuid(), phase: z.enum(SETUP_PHASES), state: z.enum(SETUP_STATES), survey_run_id: z.string().uuid().nullable(), repo_id: z.string().uuid(), kind: z.enum(["existing", "new"]) }).nullable();
 const onboardingSchema = z.object({
   started_at: z.string(),
   steps: pipelineStepsSchema,
