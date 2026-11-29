@@ -391,6 +391,12 @@ export function engineSection(steps, env) {
 // the second draws it with h() only. Nothing is stored in the browser: the state lives in this closure, and what the server decides (the placement, the setup) is read again after.
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const REPO_NAME_RE = /^[A-Za-z0-9._-]{1,100}$/;
+/**
+ * The create-intent body for a repo made from this picker. The picker's "Create new" is the new-project flow, so the repo is made EMPTY (`auto_init: false`):
+ * with no GitHub-made first commit the install runs in direct mode and the rendered `docs/PRD.md` is the first commit on the default branch. The route's own
+ * default (`auto_init` true) stays for every other caller.
+ */
+export const createIntentBody = (ownerGhId, name, visibility) => ({ owner_gh_id: ownerGhId, name, visibility, auto_init: false });
 export const PUBLIC_COPY = "Anyone can open issues on a public repo, and the engine reads them. The engine starts work only from collaborators' items.";
 export const COULDNT_CHECK = "Couldn't check";
 export const NO_OWNERS = "Install the GitHub app first";
@@ -603,7 +609,7 @@ export function mountProjectPicker(host, env) {
     if (!owner || !REPO_NAME_RE.test(S.name)) { S.err = { text: !owner ? "Choose who will own the repo." : createRefusal({ code: "validation_failed" }) }; draw(); return; }
     S.busy = true; S.err = null; draw();
     try {
-      const res = await api("POST", "/api/v1/repos/create-intent", { owner_gh_id: owner.gh_id, name: S.name, visibility: S.vis }, env.signal);
+      const res = await api("POST", "/api/v1/repos/create-intent", createIntentBody(owner.gh_id, S.name, S.vis), env.signal);
       if (res && typeof res.authorize_url === "string" && res.authorize_url.startsWith("https://github.com/")) { window.location.assign(res.authorize_url); return; } // GitHub's own page; it returns here with ?create=<outcome>
       throw new Error("link");
     } catch (e) {
