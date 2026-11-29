@@ -5,6 +5,7 @@ import path from "node:path";
 import type { EngineCommand } from "@fulcrumaxe/runner-protocol";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createChannelInbox } from "../../src/engineBridge/channelInbox.js";
+import { createRepoTokenRefresher } from "../../src/engineSession/repoToken.js";
 import { InboxRefused, type CommandInbox } from "../../src/engineBridge/inbox.js";
 import { fakeGuest, type FakeGuest } from "../helpers/fakeGuestStreams.js";
 
@@ -264,5 +265,38 @@ describe("an outcome's ack goes through the runner's secrets redaction before it
     guest.append("outcomes", outcome(c, { outcome: "refused", refusal: "checkout_ambiguous", result: "ambiguous", candidates: [`/a/${SECRET}`, "/b"] }));
     await box.settle(`1-${first.command_id}`, { outcome: "applied" });
     expect(JSON.stringify((await box.consumed())[0]!.ack)).not.toContain(SECRET);
+  });
+
+  it("a repository token the runner really handed out (through the refresher's list) is replaced in candidates, skipped and root_tail alike", async () => {
+    const TOKEN = "fake-repo-token-Zq81mN4w";
+    let fire: (() => void) | undefined;
+    const refresher = createRepoTokenRefresher({
+      client: { engineRepoToken: async () => ({ kind: "token", token: TOKEN }) as never, engineRepoTokenStop: async () => ({ kind: "reported", result: "recorded" }) as never },
+      after: (_ms, fn) => {
+        fire = fn;
+        return () => undefined;
+      },
+      exhausted: () => undefined,
+      log: () => undefined,
+    });
+    refresher.begin(77, "session-1", async () => undefined);
+    fire!();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(refresher.redactValues()).toEqual([TOKEN]);
+    const box = createChannelInbox({ channel: guest.channel, dir, uid, now: () => now, secrets: () => refresher.redactValues(), log: () => undefined });
+    const acks = [
+      { outcome: "refused", refusal: "checkout_ambiguous", result: "ambiguous", candidates: [`/work/${TOKEN}/a`, "/work/b"] },
+      { outcome: "refused", refusal: "checkout_not_found", result: "not_found", skipped: [`/work/y/${TOKEN}`] },
+      { outcome: "applied", result: "connected", root_tail: `home/${TOKEN}` },
+    ];
+    for (const [i, ack] of acks.entries()) {
+      const c = command(i + 1);
+      await box.write(c, signed(c));
+      box.saveState({ repos: { "77": i + 1 }, seen: { [c.command_id]: now } });
+      guest.append("outcomes", outcome(c, ack));
+      const got = await box.consumed();
+      expect(got, `ack ${i}`).toHaveLength(1);
+      expect(JSON.stringify(got[0]!.ack), `ack ${i}`).not.toContain(TOKEN);
+    }
   });
 });

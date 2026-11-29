@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { RepoTokenResult } from "../../src/daemon/client.js";
-import { REPO_TOKEN_FIRST_MS, REPO_TOKEN_MAX_FAILURES, REPO_TOKEN_REDACT_WINDOW_MS, REPO_TOKEN_REFRESH_MS, REPO_TOKEN_RETRY_MS, createRepoTokenRefresher } from "../../src/engineSession/repoToken.js";
+import { REPO_TOKEN_FIRST_MS, REPO_TOKEN_MAX_FAILURES, REPO_TOKEN_REDACT_MAX, REPO_TOKEN_REDACT_WINDOW_MS, REPO_TOKEN_REFRESH_MS, REPO_TOKEN_RETRY_MS, createRepoTokenRefresher } from "../../src/engineSession/repoToken.js";
 
 /**
  * D#845 ON-18: the repo token's refresh loop. The clock is a list of timers the test fires by hand, the cloud is a queue of answers, and the guest is a function that records the bytes it was given (and the buffer, to
@@ -263,14 +263,17 @@ describe("the repo token refresh loop", () => {
   });
 
   it("the default clock is monotonic: a step of the wall clock does not age a live token out of the list", async () => {
-    const r = rig([token("ghs_steady")]);
-    r.begin();
-    await r.fire();
-    const wall = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 3 * REPO_TOKEN_REDACT_WINDOW_MS);
+    // the spy goes in BEFORE the refresher is made, so a default that held `Date.now` (by reference or by a call) would read the stepped clock
+    let wall = 1_700_000_000_000;
+    const spy = vi.spyOn(Date, "now").mockImplementation(() => wall);
     try {
+      const r = rig([token("ghs_steady")]);
+      r.begin();
+      await r.fire();
+      wall += 3 * REPO_TOKEN_REDACT_WINDOW_MS; // the wall clock jumps far past the window; no monotonic time has passed
       expect(r.refresher.redactValues()).toEqual(["ghs_steady"]);
     } finally {
-      wall.mockRestore();
+      spy.mockRestore();
     }
   });
 
@@ -368,5 +371,19 @@ describe("the redaction list covers every token still alive, however many reposi
     await f.round(0); // two more now
     f.advance(120_000); // the first two are now past the window, the newer two are not
     expect(f.refresher.redactValues()).toEqual(f.minted.slice(2));
+  });
+
+  it("the list is bounded: past the ceiling the oldest go first and the newest stay, and the same text twice is one entry", async () => {
+    const f = fleet(REPO_TOKEN_REDACT_MAX + 5);
+    await f.round(0);
+    const kept = f.refresher.redactValues();
+    expect(kept).toHaveLength(REPO_TOKEN_REDACT_MAX);
+    expect(kept).toEqual(f.minted.slice(-REPO_TOKEN_REDACT_MAX));
+    const r = rig([token("ghs_same"), token("ghs_same")]);
+    r.begin();
+    await r.fire();
+    r.failGuest();
+    await r.fire();
+    expect(r.refresher.redactValues()).toEqual(["ghs_same"]);
   });
 });
