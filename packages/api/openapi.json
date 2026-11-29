@@ -59232,6 +59232,120 @@
         }
       }
     },
+    "/api/v1/interview-manifests": {
+      "get": {
+        "operationId": "listInterviewManifests",
+        "summary": "The interviews this deployment offers",
+        "description": "Session only. Each template's id, version and title, so a person can pick which interview to start. It carries no section, question or explanation text: the template's words are served only for an interview of the caller's own, by the question read. 503 `interview_unconfigured` when this deployment has no template bundle.",
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The interviews this deployment offers",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "type": "object",
+                  "properties": {
+                    "manifests": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "version": {
+                            "type": "string"
+                          },
+                          "title": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "version",
+                          "title"
+                        ],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": [
+                    "manifests"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`interview_unconfigured`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/interview-sessions": {
       "post": {
         "operationId": "startInterviewSession",
@@ -60017,7 +60131,7 @@
       "get": {
         "operationId": "getInterviewQuestion",
         "summary": "The question an interview is on",
-        "description": "Session only, and only the caller's OWN interview: another member's is 404 even for an owner or admin. This is the one place the template's words are served. `question` is null when every question has an answer, a skip or a not-sure, and for an interview that is finished or abandoned. 503 `interview_unconfigured` when this deployment has no template bundle.",
+        "description": "Session only, and only the caller's OWN interview: another member's is 404 even for an owner or admin. This is the one place the template's words are served. `question` is null when every question has an answer, a skip or a not-sure, and for an interview that is finished or abandoned. `question_id` re-opens one question of the template to edit it, whether or not it has an answer; one the template does not have is 422. `unanswered_required` lists the required sections with no answer yet, which is what Finish would refuse for. 503 `interview_unconfigured` when this deployment has no template bundle.",
         "security": [
           {
             "session": []
@@ -60032,6 +60146,16 @@
               "type": "string",
               "format": "uuid",
               "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
+          {
+            "name": "question_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
             }
           }
         ],
@@ -60083,6 +60207,12 @@
                             "prompt": {
                               "type": "string"
                             },
+                            "why": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
                             "max_bytes": {
                               "type": "integer",
                               "minimum": -9007199254740991,
@@ -60105,6 +60235,7 @@
                             "required",
                             "question_id",
                             "prompt",
+                            "why",
                             "max_bytes",
                             "position",
                             "total"
@@ -60118,6 +60249,12 @@
                     },
                     "finish_ready": {
                       "type": "boolean"
+                    },
+                    "unanswered_required": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     }
                   },
                   "required": [
@@ -60125,7 +60262,8 @@
                     "rev",
                     "status",
                     "question",
-                    "finish_ready"
+                    "finish_ready",
+                    "unanswered_required"
                   ],
                   "additionalProperties": false
                 }
@@ -60163,7 +60301,7 @@
             }
           },
           "422": {
-            "description": "Error",
+            "description": "`question_id` is not a question of this interview.",
             "content": {
               "application/json": {
                 "schema": {

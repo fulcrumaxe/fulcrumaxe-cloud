@@ -17,6 +17,7 @@ import {
   finishSession,
   getMembersMayStart,
   getSession,
+  listManifests,
   listSessions,
   loadManifests,
   markNotSure,
@@ -59,10 +60,13 @@ const questionSchema = z.object({
   rev: z.number().int(),
   status: z.enum(["active", "capped", "finished", "abandoned"]),
   question: z
-    .object({ section_id: z.string(), heading: z.string(), required: z.boolean(), question_id: z.string(), prompt: z.string(), max_bytes: z.number().int(), position: z.number().int(), total: z.number().int() })
+    .object({ section_id: z.string(), heading: z.string(), required: z.boolean(), question_id: z.string(), prompt: z.string(), why: z.string().nullable(), max_bytes: z.number().int(), position: z.number().int(), total: z.number().int() })
     .nullable(),
   finish_ready: z.boolean(),
+  unanswered_required: z.array(z.string()),
 });
+const manifestsSchema = z.object({ manifests: z.array(z.object({ id: z.string(), version: z.string(), title: z.string() })) });
+const questionQuery = z.object({ question_id: z.string().min(1).max(64).optional() });
 const finishSchema = z.object({ session: sessionSchema, project_draft_id: z.string().uuid().nullable() });
 const settingsSchema = z.object({ members_may_start: z.boolean(), can_change: z.boolean() });
 
@@ -160,6 +164,23 @@ function writeRoute(slug: string, operationId: string, summary: string, bodySche
 
 export const interviewSessionRoutes: RouteEntry[] = [
   {
+    method: "GET",
+    path: "/api/v1/interview-manifests",
+    operationId: "listInterviewManifests",
+    summary: "The interviews this deployment offers",
+    description:
+      "Session only. Each template's id, version and title, so a person can pick which interview to start. It carries no section, question or explanation text: the template's words are served only for an interview of the caller's own, by the question read. " +
+      "503 `interview_unconfigured` when this deployment has no template bundle.",
+    minRole: "member",
+    idempotency: "never",
+    rateClass: "read",
+    extraResponses: { "503": "`interview_unconfigured`." },
+    responseSchema: manifestsSchema,
+    async handler() {
+      return guarded(async () => ({ manifests: listManifests() }));
+    },
+  },
+  {
     method: "POST",
     path: "/api/v1/interview-sessions",
     operationId: "startInterviewSession",
@@ -220,21 +241,25 @@ export const interviewSessionRoutes: RouteEntry[] = [
     summary: "The question an interview is on",
     description:
       "Session only, and only the caller's OWN interview: another member's is 404 even for an owner or admin. This is the one place the template's words are served. `question` is null when every question has an answer, a skip or a not-sure, " +
-      "and for an interview that is finished or abandoned. 503 `interview_unconfigured` when this deployment has no template bundle.",
+      "and for an interview that is finished or abandoned. `question_id` re-opens one question of the template to edit it, whether or not it has an answer; one the template does not have is 422. " +
+      "`unanswered_required` lists the required sections with no answer yet, which is what Finish would refuse for. 503 `interview_unconfigured` when this deployment has no template bundle.",
     minRole: "member",
     idempotency: "never",
     rateClass: "read",
-    extraResponses: { "404": "No such interview of the caller's.", "503": "`interview_unconfigured`." },
+    extraResponses: { "404": "No such interview of the caller's.", "422": "`question_id` is not a question of this interview.", "503": "`interview_unconfigured`." },
     paramsSchema: idParams,
+    querySchema: questionQuery,
     responseSchema: questionSchema,
     async handler(ctx, input) {
-      const r = await guarded(() => currentQuestion(withManifests(ctx), input.params.id!));
+      const reopen = ((input.query ?? {}) as z.infer<typeof questionQuery>).question_id;
+      const r = await guarded(() => currentQuestion(withManifests(ctx), input.params.id!, reopen));
       return {
         session_id: r.sessionId,
         rev: r.rev,
         status: r.status,
-        question: r.question && { section_id: r.question.sectionId, heading: r.question.heading, required: r.question.required, question_id: r.question.questionId, prompt: r.question.prompt, max_bytes: r.question.maxBytes, position: r.question.position, total: r.question.total },
+        question: r.question && { section_id: r.question.sectionId, heading: r.question.heading, required: r.question.required, question_id: r.question.questionId, prompt: r.question.prompt, why: r.question.why, max_bytes: r.question.maxBytes, position: r.question.position, total: r.question.total },
         finish_ready: r.finishReady,
+        unanswered_required: r.unansweredRequired,
       };
     },
   },

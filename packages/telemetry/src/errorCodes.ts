@@ -787,6 +787,7 @@ export const CLIENT_WINDOW_IDS: readonly string[] = [
   "needs-you",
   "onboarding",
   "pipeline",
+  "project-interview",
   "repos",
   "roles",
   "runners",

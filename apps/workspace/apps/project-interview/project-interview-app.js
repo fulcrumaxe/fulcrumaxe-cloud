@@ -1,0 +1,203 @@
+// D#291 PI-7a: the Project interview app. A person answers the template's questions one at a time; the server keeps the answers and the template's words.
+//
+// Rules this file keeps:
+//   * The server owns the interview. The question shown, its position, the answers and the revision come from the server on every read; nothing is stored in
+//     web storage. The only thing held here is the unsent text of the question on screen (the draft), so a refused save never loses what was typed.
+//   * Every write names the revision it was made against. A 409 stale_rev says so in words and keeps the draft; "Reload" re-reads and puts the draft back.
+//   * The template's words (heading, question, why) reach the page only through h(), which sets text and never markup. The follow-up area draws only data the server sends.
+//   * Finish is disabled while the server lists required sections without an answer. Skipping or "Not sure yet" does not fill a required section.
+//   * It starts from the repo picker, or from `?setup=<id>` (the onboarding hand-over), which fixes the repo to the setup's own.
+import { h } from "../_lib/dom.js";
+import { api } from "../_lib/api.js";
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+// Plain words for every refusal the interview routes make, by code. A code not listed falls back to the server's own sentence.
+const WORDS = {
+  interview_members_disabled: "Only an owner or admin can start an interview in this account. Ask one of them to turn it on for members.",
+  stale_rev: "This interview changed somewhere else, so your answer was not saved. Reload to see the latest answers; what you typed is kept.",
+  session_not_active: "This interview is finished or was abandoned, so it can no longer change.",
+  interview_limit: "You have reached a limit on interviews. Finish or abandon one that is in progress, or try again tomorrow.",
+  invalid_input: "That answer could not be saved. Check it and try again.",
+  finish_incomplete: "Answer every required section before you finish.",
+  interview_unconfigured: "The project interview is not set up here yet.",
+};
+const words = (e) => (e && WORDS[e.code]) || (e && e.message) || "Something went wrong. Try again.";
+const left = (n) => n + (n === 1 ? " section left" : " sections left");
+const abortish = (e) => e && e.name === "AbortError";
+const handled = (session, q) => (((session.answers || {})[q.section_id]) || {})[q.question_id];
+
+function mountInterview(host, launchArg) {
+  const abort = new AbortController();
+  const sig = abort.signal;
+  const setupArg = (() => { const v = new URLSearchParams(window.location.search).get("setup") || (launchArg && launchArg.setup_id) || ""; return UUID.test(v) ? v.toLowerCase() : ""; })();
+  const st = { view: "loading", manifests: [], repos: [], live: [], setup: null, setupMissing: false, pick: { manifest: "", repo: "" }, session: null, q: null, trail: [], drafts: {}, error: "", last: null, busy: false };
+  let destroyed = false;
+
+  const root = h("div", { class: "pi-app", role: "region", "aria-label": "Project interview", tabindex: 0, "data-testid": "pi-app" });
+  host.replaceChildren(root);
+  const say = (s) => { st.error = s; };
+  const draw = () => { if (!destroyed) root.replaceChildren(h("h2", { class: "pi-title" }, "Plan a new project"), h("p", { class: "pi-error", role: "alert", "data-testid": "pi-error" }, st.error), screen()); };
+  const safe = async (fn) => {
+    st.busy = true; st.last = null; say(""); draw();
+    try { await fn(); } catch (e) { if (abortish(e)) return; say(words(e)); st.last = e; }
+    st.busy = false; draw();
+  };
+
+  /** Reads what the start screen shows. `quiet` is the focus refresh: a failed read there changes nothing on screen. */
+  async function load(quiet) {
+    const soft = (p) => p.catch((e) => { if (abortish(e)) throw e; return null; });
+    const [ms, repos, live, onb] = await Promise.all([
+      api("GET", "/api/v1/interview-manifests", undefined, sig).catch((e) => { if (abortish(e)) throw e; if (!quiet) say(words(e)); return null; }),
+      soft(api("GET", "/api/v1/repos", undefined, sig)),
+      soft(api("GET", "/api/v1/interview-sessions?live=true&limit=5", undefined, sig)),
+      setupArg ? soft(api("GET", "/api/v1/onboarding", undefined, sig)) : null,
+    ]);
+    const setup = onb && Array.isArray(onb.tracks) && onb.tracks[1] ? onb.tracks[1].setup : null;
+    const ok = setup && setup.id === setupArg && setup.repo_id ? setup : null;
+    return { failed: !ms, manifests: ms ? ms.manifests : [], repos: repos ? repos.data.filter((r) => r.full_name) : [], live: live ? live.sessions : [], setup: ok, setupMissing: !!setupArg && !ok };
+  }
+  const shown = (d) => JSON.stringify([d.manifests, d.repos, d.live, d.setup, d.setupMissing]);
+
+  async function begin() {
+    st.view = "loading"; draw();
+    try {
+      const d = await load(false);
+      Object.assign(st, { manifests: d.manifests, repos: d.repos, live: d.live, setup: d.setup, setupMissing: d.setupMissing });
+      st.pick.manifest = st.manifests.length === 1 ? 0 : "";
+    } catch (e) { if (abortish(e)) return; say(words(e)); }
+    st.view = "start"; draw();
+  }
+
+  // The window gaining focus re-reads the start screen's data. The screen is only redrawn when that data changed, and never while a pointer is down or a
+  // field is focused: a redraw there replaces the button under the press (no click) or the select under the person's choice.
+  let pointerDown = false;
+  root.addEventListener("pointerdown", () => { pointerDown = true; });
+  const release = () => { pointerDown = false; };
+  window.addEventListener("pointerup", release); window.addEventListener("pointercancel", release);
+  const editing = () => { const a = document.activeElement; return !!a && root.contains(a) && /^(SELECT|TEXTAREA|INPUT)$/.test(a.tagName); };
+  let refreshing = false;
+  async function refresh() {
+    if (st.view !== "start" || st.busy || refreshing) return;
+    refreshing = true;
+    try {
+      const d = await load(true);
+      if (d.failed || destroyed || st.view !== "start" || st.busy || pointerDown || editing()) return;
+      if (shown(d) === shown(st)) return;
+      Object.assign(st, { manifests: d.manifests, repos: d.repos, live: d.live, setup: d.setup, setupMissing: d.setupMissing });
+      if (st.manifests.length === 1) st.pick.manifest = 0;
+      draw();
+    } catch (e) { if (!abortish(e)) say(words(e)); } finally { refreshing = false; }
+  }
+
+  async function open(session, questionId) {
+    const q = await api("GET", "/api/v1/interview-sessions/" + session.id + "/question" + (questionId ? "?question_id=" + encodeURIComponent(questionId) : ""), undefined, sig);
+    st.q = q; st.session = { ...session, rev: q.rev }; st.view = "question";
+  }
+  const start = () => safe(async () => {
+    const m = st.manifests[st.pick.manifest];
+    const repoId = st.setup ? st.setup.repo_id : st.pick.repo;
+    if (!m || !repoId) { say("Choose the interview and the repository first."); return; }
+    const s = await api("POST", "/api/v1/interview-sessions", { manifest_id: m.id, manifest_version: m.version, repo_id: repoId, ...(st.setup ? { setup_id: st.setup.id } : {}) }, sig);
+    st.trail = [];
+    await open(s);
+  });
+  const resume = (s) => safe(async () => { st.trail = []; await open(s); });
+  const abandon = (s) => safe(async () => { await api("POST", "/api/v1/interview-sessions/" + s.id + "/abandon", { rev: s.rev }, sig); await begin(); });
+
+  const post = (slug, body) => api("POST", "/api/v1/interview-sessions/" + st.session.id + "/" + slug, body, sig);
+  /** Writes the question on screen. An existing answer is edited; any other handled state is cleared first, because a write refuses a question that already has one. */
+  function save(kind, text) {
+    const q = st.q.question, prior = handled(st.session, q);
+    return safe(async () => {
+      let s = st.session;
+      const target = { section_id: q.section_id, question_id: q.question_id };
+      const editing = kind === "answer" && prior && prior.status === "answered";
+      if (prior && !editing) s = await post("clear", { rev: s.rev, ...target });
+      s = await post(editing ? "edit" : kind, { rev: s.rev, ...target, ...(kind === "answer" ? { text } : {}) });
+      delete st.drafts[q.question_id];
+      st.trail.push(q.question_id);
+      await open(s);
+    });
+  }
+  const back = () => safe(async () => { await open(st.session, st.trail.pop()); });
+  const reload = () => safe(async () => {
+    const q = st.q.question;
+    await open(await api("GET", "/api/v1/interview-sessions/" + st.session.id, undefined, sig), q ? q.question_id : undefined);
+  });
+  /** A question the person skipped, in a required section that still has no answer: the way back to it once the walk is over. */
+  const skippedRequired = () => {
+    const need = new Set(st.q.unanswered_required);
+    for (const sec of Object.keys(st.session.answers || {})) if (need.has(sec)) for (const id of Object.keys(st.session.answers[sec])) if (st.session.answers[sec][id].status !== "answered") return id;
+    return "";
+  };
+  const finish = () => safe(async () => {
+    try { const r = await post("finish", { rev: st.session.rev }); st.session = r.session; st.view = "done"; }
+    catch (e) {
+      if (!(e && e.code === "finish_incomplete")) throw e;
+      // The server's own list is the fallback for a read that was out of date: say how many are left, then show the walk again.
+      say(WORDS.finish_incomplete + (Array.isArray(e.sections) ? " " + left(e.sections.length) + "." : ""));
+      await open(st.session);
+    }
+  });
+
+  function startScreen() {
+    const one = st.manifests.length === 1, fixed = !!st.setup;
+    const sel = (key, items, label, testid) => h("label", { class: "pi-field" }, label, h("select", { class: "pi-select", "data-testid": testid, onChange: (ev) => { st.pick[key] = ev.target.value; } }, h("option", { value: "" }, "Choose…"), items.map(([v, t]) => h("option", { value: String(v), selected: String(st.pick[key]) === String(v) }, t))));
+    const repoName = fixed && (st.repos.find((r) => r.id === st.setup.repo_id) || {}).full_name;
+    return h("div", { class: "pi-start" },
+      st.live.length ? h("div", { class: "pi-card", "data-testid": "pi-resume" }, h("h3", { class: "pi-sub" }, "Pick up where you left off"), st.live.map((s) => h("div", { class: "pi-row" }, h("span", {}, "Started " + new Date(s.started_at).toLocaleDateString()), h("button", { type: "button", class: "pi-btn", "data-testid": "pi-resume-btn", onClick: () => resume(s) }, "Continue"), h("button", { type: "button", class: "pi-btn", onClick: () => abandon(s) }, "Abandon")))) : null,
+      st.setupMissing ? h("p", { class: "pi-note", "data-testid": "pi-setup-missing" }, "That setup isn't available, so choose a repository here instead.") : null,
+      st.manifests.length ? (one ? h("p", { class: "pi-muted", "data-testid": "pi-manifest-one" }, "Interview: " + st.manifests[0].title) : sel("manifest", st.manifests.map((m, i) => [i, m.title]), "Interview", "pi-manifest")) : null,
+      fixed ? h("p", { class: "pi-muted", "data-testid": "pi-repo-fixed" }, "For the repository " + (repoName || "of your setup")) : sel("repo", st.repos.map((r) => [r.id, r.full_name]), "Repository", "pi-repo"),
+      h("button", { type: "button", class: "pi-btn pi-primary", disabled: st.busy || !st.manifests.length, "data-testid": "pi-start", onClick: start }, "Start the interview"));
+  }
+
+  function questionScreen() {
+    const q = st.q.question, n = st.q.unanswered_required.length;
+    const fin = h("button", { type: "button", class: "pi-btn pi-primary", disabled: st.busy || n > 0 || (st.q.status !== "active" && st.q.status !== "capped"), "data-testid": "pi-finish", onClick: finish }, n ? "Finish · " + left(n) : "Finish");
+    const leftNote = n ? h("span", { class: "pi-muted", "data-testid": "pi-left" }, left(n)) : null;
+    if (!q) {
+      const skipped = n ? skippedRequired() : "";
+      return h("div", { class: "pi-q" }, h("p", { "data-testid": "pi-walk-over" }, "You've been through every question."),
+        skipped ? h("button", { type: "button", class: "pi-btn", "data-testid": "pi-back-skipped", onClick: () => safe(async () => open(st.session, skipped)) }, "Go to a skipped question") : null,
+        st.trail.length ? h("button", { type: "button", class: "pi-btn", onClick: back }, "Back") : null, h("div", { class: "pi-finish" }, fin, leftNote));
+    }
+    const prior = handled(st.session, q);
+    const text = Object.hasOwn(st.drafts, q.question_id) ? st.drafts[q.question_id] : (prior && prior.text) || "";
+    const ta = h("textarea", { class: "pi-text", rows: 6, value: text, "data-testid": "pi-text", "aria-label": q.prompt, onInput: (ev) => { st.drafts[q.question_id] = ev.target.value; } });
+    const fu = Array.isArray(st.q.followups) && st.q.followups.length ? h("ul", { class: "pi-followups", "data-testid": "pi-followups" }, st.q.followups.map((f) => h("li", {}, String(f)))) : null;
+    const btn = (label, testid, run) => h("button", { type: "button", class: "pi-btn", disabled: st.busy, "data-testid": testid, onClick: run }, label);
+    return h("div", { class: "pi-q" },
+      h("h3", { class: "pi-sub", "data-testid": "pi-heading" }, q.heading, q.required ? " (required)" : ""),
+      h("p", { class: "pi-count", "data-testid": "pi-count" }, "Question " + q.position + " of " + q.total),
+      h("p", { class: "pi-prompt", "data-testid": "pi-prompt" }, q.prompt),
+      q.why ? h("p", { class: "pi-why", "data-testid": "pi-why" }, "Why we ask: " + q.why) : null,
+      ta, fu,
+      h("div", { class: "pi-actions" }, btn("Save answer", "pi-save", () => save("answer", ta.value)), btn("Skip", "pi-skip", () => save("skip")), btn("Not sure yet", "pi-not-sure", () => save("not-sure")), st.trail.length ? btn("Back", "pi-back", back) : null,
+        st.last && st.last.code === "stale_rev" ? btn("Reload", "pi-reload", reload) : null),
+      h("div", { class: "pi-finish" }, fin, leftNote));
+  }
+
+  function screen() {
+    if (st.view === "loading") return h("p", { class: "pi-muted", role: "status" }, "Loading…");
+    if (st.view === "question") return questionScreen();
+    if (st.view === "done") return h("div", { "data-testid": "pi-done" }, h("p", {}, "Your interview is finished. Your plan draft is ready to review."), h("button", { type: "button", class: "pi-btn pi-primary", onClick: () => window.FULCWM && window.FULCWM.open("onboarding") }, "Open Onboarding"));
+    return startScreen();
+  }
+
+  begin();
+  return { refresh, destroy() { destroyed = true; abort.abort(); window.removeEventListener("pointerup", release); window.removeEventListener("pointercancel", release); host.replaceChildren(); } };
+}
+
+let current = null;
+const FULC = window.FULC;
+if (!FULC || typeof FULC.register !== "function") throw new Error("Project interview app: the FULC SDK global is missing");
+FULC.register({
+  id: "project-interview",
+  title: "New project",
+  icon: "✎",
+  defaultSize: { w: 640, h: 560 },
+  onOpen({ contentEl, launchArg }) { if (current) current.destroy(); current = mountInterview(contentEl, launchArg); },
+  onFocus() { if (current) current.refresh(); },
+  onClose() { if (current) current.destroy(); current = null; },
+});

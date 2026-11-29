@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, sy
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { InterviewUnconfiguredError, MANIFEST_BUNDLE_ENV, loadManifests } from '../src/index.js';
+import { InterviewUnconfiguredError, MANIFEST_BUNDLE_ENV, listManifests, loadManifests } from '../src/index.js';
 import { synthetic } from './fixtures/syntheticManifest.js';
 
 describe('loadManifests, the deploy-time bundle [pure]', () => {
@@ -81,6 +81,17 @@ describe('loadManifests, the deploy-time bundle [pure]', () => {
       expect(find('prd', '2')).toBeUndefined();
       expect(find('other', '1')).toBeUndefined();
     }
+  });
+
+  it('lists the templates by title with nothing else, falls back to the id, and refuses what loadManifests refuses', () => {
+    const bare = { ...synthetic, id: 'alpha-doc', title: undefined };
+    const list = listManifests({ [MANIFEST_BUNDLE_ENV]: write('list.json', [synthetic, bare]) });
+    expect(list).toEqual([{ id: 'alpha-doc', version: '1', title: 'alpha-doc' }, { id: 'prd', version: '1', title: 'Product requirements' }]);
+    expect(Object.keys(list[0]!).sort()).toEqual(['id', 'title', 'version']);
+    expect(() => listManifests({})).toThrow(InterviewUnconfiguredError);
+    expect(() => listManifests({ [MANIFEST_BUNDLE_ENV]: write('badtitle.json', [{ ...synthetic, title: 'two\nlines' }]) })).toThrow(InterviewUnconfiguredError);
+    const q = { ...synthetic.sections[0]!.questions[0]!, why: 'two\nlines' };
+    expect(() => loadManifests({ [MANIFEST_BUNDLE_ENV]: write('badwhy.json', [{ ...synthetic, sections: [{ ...synthetic.sections[0], questions: [q] }] }]) })).toThrow(InterviewUnconfiguredError);
   });
 
   it('keeps manifest text out of every public file: no manifest-shaped file under src, and no template JSON beside the sources', () => {

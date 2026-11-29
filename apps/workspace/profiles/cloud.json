@@ -1,10 +1,11 @@
 {
   "name": "cloud",
-  "app_modules": ["themes", "heritage", "developer", "repos", "runners", "model-key", "pipeline", "needs-you", "team", "runs", "memory", "roles", "site-review", "budget-billing", "vercel", "onboarding"],
+  "app_modules": ["themes", "heritage", "developer", "repos", "runners", "model-key", "pipeline", "needs-you", "team", "runs", "memory", "roles", "site-review", "budget-billing", "vercel", "onboarding", "project-interview"],
   "excluded_themes": ["windows-aero", "ubuntu-gnome"],
   "default_theme": "classic-crt",
   "dock_order": [
     "onboarding",
+    "project-interview",
     "pipeline",
     "needs-you",
     "team",

@@ -6711,6 +6711,18 @@ export interface Operations {
       machine: string | null;
     };
   };
+  listInterviewManifests: {
+    path: undefined;
+    query: undefined;
+    body: undefined;
+    response: {
+      manifests: Array<{
+        id: string;
+        version: string;
+        title: string;
+      }>;
+    };
+  };
   listInterviewSessions: {
     path: undefined;
     query: {
@@ -6815,7 +6827,9 @@ export interface Operations {
     path: {
       id: string;
     };
-    query: undefined;
+    query: {
+      question_id?: string;
+    };
     body: undefined;
     response: {
       session_id: string;
@@ -6827,11 +6841,13 @@ export interface Operations {
         required: boolean;
         question_id: string;
         prompt: string;
+        why: string | null;
         max_bytes: number;
         position: number;
         total: number;
       }) | (null);
       finish_ready: boolean;
+      unanswered_required: Array<string>;
     };
   };
   answerInterviewQuestion: {
@@ -9986,6 +10002,17 @@ export const operations = {
     queryParams: [],
     hasBody: true,
   },
+  listInterviewManifests: {
+    method: "GET",
+    path: "/api/v1/interview-manifests",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: [],
+    queryParams: [],
+    hasBody: false,
+  },
   listInterviewSessions: {
     method: "GET",
     path: "/api/v1/interview-sessions",
@@ -10027,7 +10054,7 @@ export const operations = {
     tokenSelfOnly: false,
     idempotency: "never",
     pathParams: ["id"],
-    queryParams: [],
+    queryParams: ["question_id"],
     hasBody: false,
   },
   answerInterviewQuestion: {

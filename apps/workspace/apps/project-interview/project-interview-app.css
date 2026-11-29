@@ -1,0 +1,20 @@
+/* D#291 PI-7a: Project interview app. Theme variables come from the shell. Every control is at least 44px and nothing scrolls sideways. */
+.pi-app { box-sizing: border-box; height: 100%; overflow-x: hidden; overflow-y: auto; padding: 14px; background: var(--bg-base, #000); color: var(--text-primary, #1aff80); font-family: var(--font-mono, monospace); font-size: 0.85rem; line-height: 1.45; overflow-wrap: anywhere; }
+.pi-title { margin: 0 0 8px; font-size: 1rem; letter-spacing: 0.06em; font-weight: 600; }
+.pi-sub { margin: 10px 0 4px; font-size: 0.9rem; }
+.pi-muted, .pi-count, .pi-why { margin: 4px 0; opacity: 0.9; }
+.pi-prompt { margin: 8px 0; font-size: 0.95rem; }
+.pi-error:empty { display: none; }
+.pi-error { margin: 0 0 10px; padding: 6px 10px; border: 1px solid #ff6b6b; color: #ff6b6b; }
+.pi-note { margin: 6px 0; padding: 6px 10px; border: 1px solid var(--border, rgba(26, 255, 128, 0.3)); }
+.pi-card { margin: 0 0 12px; padding: 8px 10px; border: 1px solid var(--accent, #1aff80); }
+.pi-row, .pi-actions, .pi-finish { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; }
+.pi-field { display: block; margin: 8px 0; }
+.pi-select, .pi-text { display: block; box-sizing: border-box; width: 100%; max-width: 100%; margin-top: 4px; padding: 6px 8px; background: var(--bg-surface, #0a0a0a); border: 1px solid var(--border, rgba(26, 255, 128, 0.3)); color: inherit; font: inherit; }
+.pi-select { min-height: 44px; }
+.pi-text { min-height: 120px; resize: vertical; }
+.pi-btn { min-width: 44px; min-height: 44px; margin: 6px 0; padding: 6px 14px; background: var(--bg-surface, #0a0a0a); border: 1px solid var(--border, rgba(26, 255, 128, 0.3)); border-radius: var(--border-radius-sm, 0); color: var(--text-primary, #1aff80); font: inherit; cursor: pointer; }
+.pi-btn:hover:not(:disabled), .pi-btn:focus-visible { border-color: var(--accent, #1aff80); }
+.pi-primary { border-color: var(--accent, #1aff80); }
+.pi-btn:disabled { opacity: 0.5; cursor: default; }
+.pi-finish { margin-top: 14px; padding-top: 8px; border-top: 1px solid var(--border, rgba(26, 255, 128, 0.3)); }

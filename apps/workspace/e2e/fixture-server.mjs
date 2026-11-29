@@ -389,6 +389,16 @@ export function startFixtureServer({ distDir = DEFAULT_DIST_DIR, port = DEFAULT_
       return;
     }
 
+    // D#291 PI-7a: opening the Project interview app lists the templates and the caller's live interviews (GET only, the contract fixtures; project-interview.spec.ts fakes the rest).
+    if (req.method === "GET" && (urlPath === "/api/v1/interview-manifests" || urlPath === "/api/v1/interview-sessions")) {
+      const op = urlPath === "/api/v1/interview-manifests" ? "listInterviewManifests" : "listInterviewSessions";
+      readFile(join(V1_FIXTURES_DIR, op, "200-ok.json")).then(
+        (body) => res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" }).end(body),
+        () => res.writeHead(500, { "Content-Type": "application/json" }).end(JSON.stringify({ error: "fixture unreadable" }))
+      );
+      return;
+    }
+
     // D#749: opening the Needs you app also asks which repositories need the checking account signed in again (GET only). None here: the rows of the other lists are what these tests look at.
     if (urlPath === "/api/v1/verify-sign-in" && req.method === "GET") {
       res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" }).end(JSON.stringify({ items: [] }));
