@@ -14,6 +14,11 @@ export const REPO_TOKEN_RETRY_MS = 60_000;
 export const REPO_TOKEN_MAX_FAILURES = 3;
 /** How long a handed-over token stays in the redaction list: its hour of life plus a margin, counted from the moment it was handed out. Kept by time, never by count, because the list is shared by every repo on a runner: a count would push a still-valid token of one session out by the refreshes of the others. */
 export const REPO_TOKEN_REDACT_WINDOW_MS = 2 * 60 * 60_000;
+/**
+ * The most tokens the list ever holds, a safety valve for memory only. Time alone already bounds it: a loop asks at most once in 15 seconds, once in a minute while failing and once in 45 minutes otherwise, and a token leaves two hours after it
+ * was handed out, so even hundreds of repositories on one runner stay far below this. Reaching it is not expected; if it ever happens the OLDEST go first (the ones closest to their end), never a newer one.
+ */
+export const REPO_TOKEN_REDACT_MAX = 4096;
 
 export interface RepoTokenRefresher {
   /** Starts (or restarts) the loop of this repository's session; `put` hands one token to the guest. */
@@ -48,7 +53,9 @@ export function createRepoTokenRefresher(deps: RepoTokenRefresherDeps): RepoToke
   };
   const remember = (token: string): void => {
     prune();
+    recent = recent.filter((r) => r.token !== token); // the same text twice is one entry, with the later time
     recent.push({ token, at: now() });
+    if (recent.length > REPO_TOKEN_REDACT_MAX) recent = recent.slice(recent.length - REPO_TOKEN_REDACT_MAX);
   };
   /** Best effort and never waited for: a token that cannot be revoked lapses at its hour. Only a fixed code is logged. */
   const revoke = (token: string | undefined): void => {
