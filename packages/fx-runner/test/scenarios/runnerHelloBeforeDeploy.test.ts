@@ -38,6 +38,9 @@ describe("scenario: a runner's hello predates a cloud deploy that added a capabi
   let cloud: StrictRunnerCloud;
   let fake: Fake;
   let toolbin: string;
+  // The waits below are for real events (the daemon's hellos and claims, which spawn real processes), so they only bound a hang: the 3 s default of `until` was a fixed deadline
+  // that a loaded host overran while the daemon was still starting. What the test asserts is the sequence of hellos, which does not depend on how long they take.
+  const UNTIL_MS = 60_000;
   const GB = 1024 ** 3;
   const ROOMY: ResourceProbe = { read: () => ({ totalMemBytes: 64 * GB, availMemBytes: 60 * GB, load1: 0, cores: 32, freeDiskBytes: 500 * GB }) };
   type Signals = EventEmitter & RunHost["signals"];
@@ -118,7 +121,7 @@ describe("scenario: a runner's hello predates a cloud deploy that added a capabi
     // D#845 MC-8b: machine_login_v1 sits between sandbox_commands_v1 and watch_mode_v1 on the ladder: one more refusal.
     cloud.force.hello.push({ status: 400, body: { error: { code: "invalid_message", message: "invalid_message" } } });
     const run = start({ clock, onOverlapFactsAccepted: (a: boolean) => void overlap.push(a) });
-    await until(() => claims() >= 1);
+    await until(() => claims() >= 1, UNTIL_MS);
     // The first hello listed every capability and was refused; the second dropped only the newest (sandbox_commands_v1) and was refused; the third also dropped survey_v1 (D#845 ON-10c, the newest, so first after sandbox_commands_v1) and was refused; the fourth also dropped machine_login_v1 and was refused; the fifth also dropped watch_mode_v1 and was refused; the sixth also dropped engine_bridge_v1 and was refused; the seventh went without overlap_facts_v1 and was answered.
     expect(hellos()).toHaveLength(12);
     expect(listed(hellos()[0]!.body)).toContain("platform_fact_v1");
@@ -159,12 +162,12 @@ describe("scenario: a runner's hello predates a cloud deploy that added a capabi
 
     // A restart is a fresh hello to the deployed cloud, which keeps the capability.
     const restarted = start({ clock: manualClock(), onOverlapFactsAccepted: (a: boolean) => void overlap.push(a) });
-    await until(() => hellos().length >= 13 && overlap.length >= 2);
+    await until(() => hellos().length >= 13 && overlap.length >= 2, UNTIL_MS);
     expect(listed(hellos()[12]!.body)).toContain(OVERLAP_FACTS_CAPABILITY);
     expect(listed(hellos()[12]!.body)).toContain("sandbox_commands_v1");
     expect(overlap).toEqual([false, true]);
     expect(await stop(restarted)).toMatchObject({ code: 0 });
-  });
+  }, 150_000);
 
   it.todo("RUNNER-REHELLO-ON-CLOUD-CHANGE: a running runner says hello again when a claim reply shows the cloud's capability set changed, so the overlap verdict is sent without a restart");
 });
