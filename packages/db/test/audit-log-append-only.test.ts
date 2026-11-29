@@ -541,6 +541,8 @@ describe('audit_write / audit_write_system: append-only, unforgeable audit_log (
         '1124_state_carry_start.sql',
         // 1125 (D#845 ON-19c) alters 1035's machine_login_requests kind check and 1070's machine_commands, and replaces 1070's machine_login_report, so it goes with them.
         '1125_gh_login.sql',
+        // 1130 (D#845 ON-14a2) adds a reader to 1100's role over 1036's project_setups, so it goes with 1100.
+        '1130_engine_start_version.sql',
       ];
       const AUDIT_WRITE_MIGRATIONS = allFiles.filter(
         (f) => BUILDS_ON_HELD_BACK.includes(f) || isAuditWriteMigration(readFileSync(path.join(DEFAULT_MIGRATIONS_DIR, f), 'utf8')),

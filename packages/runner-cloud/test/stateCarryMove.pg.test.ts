@@ -298,6 +298,56 @@ describe("moving the team's memory with a project [pg]", () => {
       expect((await carries(r))[0]).toMatchObject({ closed_reason: null, failure_code: null });
     });
 
+    // ON-14a2: a start that carries state names the engine version the install recorded, as a plain start does (the runner's bridge refuses a start with none).
+    const setupVersion = (r: Rig, version: string | null) =>
+      h.admin.query("INSERT INTO project_setups (account_id, repo_id, kind, created_by, phase, state, sub_step, engine_version) VALUES ($1, $2, 'existing', $3, 'finish', 'ok', 'pr_merged', $4)", [r.who.accountId, r.who.repoId, r.who.userId, version]);
+    const sealedMove = async (r: Rig) => {
+      const to = await machine(r.who);
+      const out = await move(r, to.runnerId);
+      await seal(out.carry!.id);
+      return { to, out };
+    };
+    it("signs the repo's engine version into the carry start, and the protocol (the bridge's parse of the job) takes it beside the carry", async () => {
+      const r = await rig();
+      await setupVersion(r, "3.4.5");
+      const { to, out } = await sealedMove(r);
+      expect((await pass(r.who.accountId)).issued).toBe(1);
+      const [start] = await jobs(r);
+      expect(verifyMachineJob(start!.job, keyring, to.runnerId)).toMatchObject({
+        kind: "engine_session_start", args: { at_sha: HEAD, resume: false, operate_epoch: 1, engine_version: "3.4.5", carry: { id: out.carry!.id, bytes: 5, chunks: 1, sha256: WHOLE } },
+      });
+      expect(start!.job.job.args).toEqual({ at_sha: HEAD, resume: false, operate_epoch: 1, carry: { id: out.carry!.id, bytes: 5, chunks: 1, sha256: WHOLE }, engine_version: "3.4.5" });
+    });
+    it("signs no version when the repo has none, or one the runner would refuse (1.2.3.4), exactly as a plain start does, and the start is still issued", async () => {
+      for (const version of [null, "1.2.3.4"]) {
+        const r = await rig();
+        await setupVersion(r, version);
+        const { out } = await sealedMove(r);
+        expect((await pass(r.who.accountId)).issued).toBe(1);
+        expect((await jobs(r)).map((j) => j.job.job.args)).toEqual([{ at_sha: HEAD, resume: false, operate_epoch: 1, carry: { id: out.carry!.id, bytes: 5, chunks: 1, sha256: WHOLE } }]);
+      }
+    });
+    it("takes the version of this account's repo only: a sibling repo's setup is not used", async () => {
+      const r = await rig();
+      const y = await otherRepo(r);
+      await setupVersion(r, "3.4.5");
+      await h.admin.query("INSERT INTO project_setups (account_id, repo_id, kind, created_by, phase, state, sub_step, engine_version) VALUES ($1, $2, 'existing', $3, 'finish', 'ok', 'pr_merged', '9.9.9')", [r.who.accountId, y.repoId, r.who.userId]);
+      await sealedMove(r);
+      expect((await pass(r.who.accountId)).issued).toBe(1);
+      expect((await jobs(r)).map((j) => (j.job.job.args as { engine_version?: string }).engine_version)).toEqual(["3.4.5"]);
+    });
+    it("the definer takes an optional well-formed engine_version and refuses a malformed one (wrong shape, a number, an empty string) without writing", async () => {
+      const r = await rig();
+      const { to, out } = await sealedMove(r);
+      const base = { runnerId: to.runnerId, ghRepoId: r.ghRepoId, carry: { id: out.carry!.id } };
+      for (const bad of ["1.2.3.4", "1.2", "v1.2.3", "1.2.3 ", "", 123, null, ["1.2.3"]]) {
+        expect(await issueCode(issueDirect(r, r.who.repoId, out.carry!.id, carryJob({ ...base, args: { engine_version: bad } }))), JSON.stringify(bad)).toBe("raised 22023");
+      }
+      expect(await jobs(r)).toEqual([]);
+      expect(await issueCode(issueDirect(r, r.who.repoId, out.carry!.id, carryJob({ ...base, args: { engine_version: "12.0.7" } })))).toBe("issued");
+      expect((await jobs(r)).map((j) => (j.job.job.args as { engine_version?: string }).engine_version)).toEqual(["12.0.7"]);
+    });
+
     it("never signs while the carry is open and not sealed, or failed, however often it is asked", async () => {
       const r = await rig();
       const to = await machine(r.who);
