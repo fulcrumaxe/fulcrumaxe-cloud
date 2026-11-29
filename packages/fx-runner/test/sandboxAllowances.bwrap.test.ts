@@ -164,10 +164,22 @@ describe.skipIf(!usable)("R7b: the runner's roots with the cache directory outsi
   let weakened: Record<string, unknown>;
   const OTHER = { workspace: "workspaces/run-2", tempDir: "tmp/rn-2", store: "pnpm-store/other-repo-id" };
 
-  function run(block: Record<string, unknown>, script: string): { code: number | null; stdout: string } {
+  function run(block: Record<string, unknown>, script: string): { code: number | null; stdout: string; stderr: string } {
     const args = [...bwrapArgs(block, (target) => existsSync(target) && statSync(target).isDirectory(), (target) => existsSync(target) && statSync(target).isFile()), "--", "/bin/sh", "-c", script];
     const out = spawnSync(BWRAP!, args, { env: { PATH: "/run/current-system/sw/bin:/usr/bin:/bin", HOME: path.join(base, "home") }, encoding: "utf8", timeout: 20_000 });
-    return { code: out.status, stdout: out.stdout };
+    return { code: out.status, stdout: out.stdout, stderr: out.stderr };
+  }
+
+  /**
+   * A control that must succeed: bubblewrap itself can fail to start for a moment on a loaded shared host (other suites start sandboxes at the same time),
+   * which leaves empty output and no sign of a denial. A real denial of the job's own path fails the same way on every attempt, so a few attempts keep that
+   * visible; the failure message carries bubblewrap's own words instead of an empty string.
+   */
+  function runControl(block: Record<string, unknown>, script: string, label: string): { code: number | null; stdout: string; stderr: string } {
+    let out = run(block, script);
+    for (let attempt = 1; attempt < 3 && out.code !== 0; attempt += 1) out = run(block, script);
+    expect(out.code, `${label}: ${out.stderr}`).toBe(0);
+    return out;
   }
 
   beforeAll(() => {
@@ -205,8 +217,8 @@ describe.skipIf(!usable)("R7b: the runner's roots with the cache directory outsi
 
   it("control: this job's own workspace, temp directory and store are readable and writable", () => {
     for (const dir of [own.workspace, own.tempDir, own.store]) {
-      expect(run(blocks, `cat ${dir}/mine`).stdout, dir).toMatch(/^own-/);
-      expect(run(blocks, `echo more > ${dir}/new && cat ${dir}/new`).stdout.trim(), dir).toBe("more");
+      expect(runControl(blocks, `cat ${dir}/mine`, dir).stdout, dir).toMatch(/^own-/);
+      expect(runControl(blocks, `echo more > ${dir}/new && cat ${dir}/new`, dir).stdout.trim(), dir).toBe("more");
     }
   });
 
