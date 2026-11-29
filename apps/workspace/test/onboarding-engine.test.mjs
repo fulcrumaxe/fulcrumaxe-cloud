@@ -12,7 +12,7 @@ import { PREFLIGHT_CODES, PREFLIGHT_FIX, preflightView } from "../../../packages
 import { parseSteps, parseTracks, shownTracks } from "../shell/core/onboarding-mode.js";
 import {
   ASK_OWNER, LABELS, NO_KVM, OPERATE_OFF, STATE_WORDS, TIME_TO_LIVE,
-  CHECKING_MACHINE, CHECK_TRIES, CHECK_WAIT_MS, COULDNT_CHECK, NEW_PRESET, NO_MACHINE, NO_OWNERS, PUBLIC_COPY, PUBLIC_OPERATE, createRefusal, dialsLine, isLoadPending, linkedLine, machineChoices, operateBox, parseReturn, pickVisibility, placeRefusal, presetName, readPicker,
+  CHECKING_MACHINE, CHECK_TRIES, CHECK_WAIT_MS, COULDNT_CHECK, NEW_PRESET, NO_MACHINE, NO_OWNERS, PUBLIC_COPY, PUBLIC_OPERATE, createIntentBody, createRefusal, dialsLine, isLoadPending, linkedLine, machineChoices, operateBox, parseReturn, pickVisibility, placeRefusal, presetName, readPicker,
   cleanOrigin, copyText, describeStep, enginePrice, installDetail, surveyDetail, twinDetail, fixFor, machineChoiceLine, machineCommands, machineContext, prerequisites, visibilityLabel,
   approveWords, approvedLine, draftRefusal, engineSection, planProblems, readDraft, retryRefusal, toRoadmap,
 } from "../apps/onboarding/onboarding-engine.js";
@@ -711,6 +711,11 @@ describe("the project picker's reads and words (ON-7b)", () => {
     expect(CHECK_TRIES).toBeGreaterThanOrEqual(1);
     expect(CHECK_TRIES * CHECK_WAIT_MS).toBeGreaterThanOrEqual(20_000); // the wake poll is every 20 seconds
     expect(CHECK_TRIES * CHECK_WAIT_MS).toBeLessThanOrEqual(60_000);
+  });
+
+  it("the picker creates a new-project repo empty: auto_init is false, so the install goes in direct mode", () => {
+    expect(createIntentBody(77, "fresh-repo", "private")).toStrictEqual({ owner_gh_id: 77, name: "fresh-repo", visibility: "private", auto_init: false });
+    expect(createIntentBody(6, "x1", "public").auto_init).toBe(false);
   });
 
   it("create-intent refusals and the outcomes GitHub's return carries each have a sentence", () => {

@@ -1,11 +1,12 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, lstatSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { EMPTY_BASE_COMMIT, type MachineJobOf } from "@fulcrumaxe/runner-protocol";
 import { createSetupRepos } from "../../src/setup/setupRepos.js";
 import { pushSetup, type SetupPushInput } from "../../src/setup/setupPush.js";
-import { jobOf } from "../helpers/machineJobFixture.js";
+import { jobOf, samplePlan } from "../helpers/machineJobFixture.js";
+import { renderPlanFiles } from "../../src/setup/render.js";
 import { PUSH_TOKEN, pushWorld, type PushWorld } from "../helpers/pushWorld.js";
 import { fixtureRepo, git, hostDeps, hostWorkspace, scratchDir } from "../vm/workspace/helpers.js";
 
@@ -166,14 +167,17 @@ describe("PR mode", () => {
 
 describe("direct mode", () => {
   /** An empty remote, and the host copy the real `createSetupRepos` makes for it: a scratch repository holding the fixed empty base. */
-  async function directWorld() {
+  async function directWorld(files: readonly { path: string; content: string }[] = [{ path: "README.md", content: "installed\n" }]) {
     const w = await pushWorld();
     worlds.push(w);
     const deps = hostDeps();
     const root = path.join(scratchDir("fxw-direct-"), "ws");
     const repos = createSetupRepos({ git: deps.git, gitLarge: deps.gitLarge, mirrors: { sync: async () => { throw new Error("an empty remote has no mirror"); } }, workspaceRoot: root, scratchDir: () => deps.scratchDir });
     const copy = await repos.open({ repoId: 77, owner: "acme", name: "Widgets.Service", baseSha: EMPTY_BASE_COMMIT, mode: "direct", signal: new AbortController().signal });
-    writeFileSync(path.join(copy.workspace, "README.md"), "installed\n");
+    for (const f of files) {
+      mkdirSync(path.dirname(path.join(copy.workspace, f.path)), { recursive: true });
+      writeFileSync(path.join(copy.workspace, f.path), f.content);
+    }
     git(copy.workspace, "add", "-A");
     git(copy.workspace, "commit", "-q", "-m", "Install the fulcrumaxe engine 1.2.3");
     const tip = git(copy.workspace, "rev-parse", "HEAD");
@@ -201,6 +205,17 @@ describe("direct mode", () => {
     expect(git(copy.mirrorDir, "commit-tree", `${tip}^{tree}`, "-m", "Install the fulcrumaxe engine 1.2.3")).not.toBe("");
     await copy.release();
     expect(existsSync(copy.mirrorDir)).toBe(false);
+  }, 60_000);
+
+  it("the one root commit on an empty remote holds the rendered docs/PRD.md, byte for byte (a new project's first commit)", async () => {
+    const files = renderPlanFiles(samplePlan({ prd_md: "# Fresh\n\nWhat the interview settled.\n" }), ["Context"]);
+    const { w, input } = await directWorld(files);
+    const out = await pushSetup(w.deps, input);
+    expect(out.ok).toBe(true);
+    const head = (out as { head: string }).head;
+    expect(git(w.remote, "rev-list", "--parents", "-n", "1", head)).toBe(head);
+    expect(git(w.remote, "ls-tree", "-r", "--name-only", head).split("\n")).toContain("docs/PRD.md");
+    expect(git(w.remote, "show", `${head}:docs/PRD.md`)).toBe("# Fresh\n\nWhat the interview settled.");
   }, 60_000);
 
   it("is direct_raced when the branch already has a commit, whether it is seen before the push or the push is rejected, and leaves their commit alone", async () => {

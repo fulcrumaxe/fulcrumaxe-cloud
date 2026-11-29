@@ -302,7 +302,7 @@ test.describe("the project picker and confirm (D#845 ON-7b)", () => {
     await tid(page, "name").fill("fresh-repo");
     await tid(page, "continue").click();
     await page.waitForURL("https://github.com/**");
-    expect(m.intents).toEqual([{ owner_gh_id: 77, name: "fresh-repo", visibility: "private" }]);
+    expect(m.intents).toEqual([{ owner_gh_id: 77, name: "fresh-repo", visibility: "private", auto_init: false }]);
   });
 
   test("create new with several owners asks which; with none it says to install the GitHub app and links to the install; with the read failed it offers Try again", async ({ page }) => {
@@ -317,7 +317,7 @@ test.describe("the project picker and confirm (D#845 ON-7b)", () => {
     await tid(page, "vis").selectOption("public");
     await tid(page, "continue").click();
     await page.waitForURL("https://github.com/**");
-    expect(many.intents).toEqual([{ owner_gh_id: 6, name: "x1", visibility: "public" }]);
+    expect(many.intents).toEqual([{ owner_gh_id: 6, name: "x1", visibility: "public", auto_init: false }]);
 
     const none = mock({ picker: { repos: [], owners: [] } });
     const p2 = await page.context().newPage();

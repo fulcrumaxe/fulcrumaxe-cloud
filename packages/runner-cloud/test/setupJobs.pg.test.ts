@@ -50,7 +50,7 @@ describe("issuing project_setup and the plan route [pg]", () => {
     ]);
   }
   /** A fresh account: a repo with a name, a machine (hello at protocol 22) holding the placement, a setup, and an approved draft whose approver has a login. */
-  async function rig(o: { login?: string | null; draft?: boolean; place?: boolean; roadmap?: unknown; phase?: string } = {}): Promise<Rig> {
+  async function rig(o: { login?: string | null; draft?: boolean; place?: boolean; roadmap?: unknown; phase?: string; source?: "survey" | "interview"; kind?: "new" | "existing"; prd?: string } = {}): Promise<Rig> {
     const who = await seedAccount(h.admin, randomUUID());
     await h.admin.query("UPDATE repos SET gh_owner = 'acme', gh_name = 'widgets' WHERE id = $1", [who.repoId]);
     await h.admin.query("UPDATE users SET github_login = $2 WHERE id = $1", [who.userId, o.login === undefined ? "boss-login" : o.login]);
@@ -61,12 +61,12 @@ describe("issuing project_setup and the plan route [pg]", () => {
     })));
     expect(hello.status).toBe(200);
     if (o.place !== false) await h.admin.query("INSERT INTO project_placements (repo_id, account_id, runner_id, placed_by) VALUES ($1, $2, $3, 'auto')", [who.repoId, who.accountId, runnerId]);
-    const setupId = (await h.admin.query<{ id: string }>("INSERT INTO project_setups (account_id, repo_id, kind, created_by, phase) VALUES ($1, $2, 'existing', $3, $4) RETURNING id", [who.accountId, who.repoId, who.userId, o.phase ?? "plan"])).rows[0]!.id;
+    const setupId = (await h.admin.query<{ id: string }>("INSERT INTO project_setups (account_id, repo_id, kind, created_by, phase) VALUES ($1, $2, $5, $3, $4) RETURNING id", [who.accountId, who.repoId, who.userId, o.phase ?? "plan", o.kind ?? "existing"])).rows[0]!.id;
     const draftId = randomUUID();
     if (o.draft !== false) {
       await h.admin.query(
-        "INSERT INTO project_drafts (id, account_id, repo_id, setup_id, source, prd_md, roadmap, status, approved_by, approved_at, final_at) VALUES ($1, $2, $3, $4, 'survey', $5, $6::jsonb, 'approved', $7, now(), now())",
-        [draftId, who.accountId, who.repoId, setupId, "# Widgets\n\nA small thing.", JSON.stringify(o.roadmap ?? ROADMAP), who.userId],
+        "INSERT INTO project_drafts (id, account_id, repo_id, setup_id, source, prd_md, roadmap, status, approved_by, approved_at, final_at) VALUES ($1, $2, $3, $4, $8, $5, $6::jsonb, 'approved', $7, now(), now())",
+        [draftId, who.accountId, who.repoId, setupId, o.prd ?? "# Widgets\n\nA small thing.", JSON.stringify(o.roadmap ?? ROADMAP), who.userId, o.source ?? "survey"],
       );
     }
     return { who, key, runnerId, setupId, draftId };
@@ -190,6 +190,23 @@ describe("issuing project_setup and the plan route [pg]", () => {
     if (second.kind !== "project_setup") throw new Error("kind");
     expect(second.args).toMatchObject({ mode: "pr", base_sha: HEAD });
     expect((await h.admin.query("SELECT install_head_sha, attempt FROM project_setups WHERE id = $1", [r.setupId])).rows[0]).toEqual({ install_head_sha: null, attempt: 2 });
+  });
+
+  it("a new project made empty by the picker (an interview plan, a default branch with no commit) is issued in direct mode and the plan it serves carries the interview's PRD", async () => {
+    await h.admin.query("DELETE FROM engine_releases");
+    await release("2.2.0");
+    const prd = "# Fresh\n\nWhat the interview settled.";
+    const r = await rig({ source: "interview", kind: "new", prd });
+    await issue(r, { pullRequests: github({ head: null }) });
+    const job = verifyMachineJob((await lastJob(r.setupId)).job, keyring, r.runnerId);
+    if (job.kind !== "project_setup") throw new Error("kind");
+    expect(job.args).toMatchObject({ mode: "direct", base_sha: EMPTY_BASE_COMMIT });
+    expect((await h.admin.query("SELECT source FROM project_drafts WHERE id = $1", [r.draftId])).rows[0]).toEqual({ source: "interview" });
+    const res = await fetchPlan(r, 1);
+    expect(res.status).toBe(200);
+    const plan = PlanFile.parse(res.body);
+    expect(plan.prd_md).toBe(prd);
+    expect(plan.setup).toMatchObject({ kind: "new", default_branch: "main" });
   });
 
   it("writes nothing when the plan changes while the job is made", async () => {
