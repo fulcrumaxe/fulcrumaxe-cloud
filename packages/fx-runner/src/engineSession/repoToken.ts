@@ -12,15 +12,15 @@ export const REPO_TOKEN_FIRST_MS = 15_000;
 export const REPO_TOKEN_REFRESH_MS = 45 * 60_000;
 export const REPO_TOKEN_RETRY_MS = 60_000;
 export const REPO_TOKEN_MAX_FAILURES = 3;
-/** How many handed-over tokens are remembered for redaction: a token lives an hour and is replaced every 45 minutes, so a few cover every one a guest could still hold or echo. */
-export const REPO_TOKEN_REDACT_KEEP = 8;
+/** How long a handed-over token stays in the redaction list: its hour of life plus a margin, counted from the moment it was handed out. Kept by time, never by count, because the list is shared by every repo on a runner: a count would push a still-valid token of one session out by the refreshes of the others. */
+export const REPO_TOKEN_REDACT_WINDOW_MS = 2 * 60 * 60_000;
 
 export interface RepoTokenRefresher {
   /** Starts (or restarts) the loop of this repository's session; `put` hands one token to the guest. */
   begin(repoGhId: number, sessionId: string, put: (token: Buffer) => Promise<void>): void;
   /** Ends the loop of this repository, if any: a stop, a delete or a session that is over. */
   end(repoGhId: number): void;
-  /** The tokens this runner handed to a guest lately (the newest few, whatever became of them), for the redaction of what the guest's engine writes: a token's exact value is never sent on, even where its shape alone would not give it away. */
+  /** Every token this runner handed to a guest within `REPO_TOKEN_REDACT_WINDOW_MS` (whatever became of them), oldest first, for the redaction of what the guest's engine writes: a token's exact value is never sent on, even where its shape alone would not give it away. */
   redactValues(): readonly string[];
 }
 
@@ -34,14 +34,21 @@ export interface RepoTokenRefresherDeps {
   enabled?: () => boolean;
   /** Revokes one token at GitHub with the token itself; it never throws a cause. Left out, nothing is revoked and a token lapses at its hour. */
   revoke?: (token: string) => Promise<boolean>;
+  /** The clock of the redaction window, in milliseconds. Left out, a monotonic clock, so a step of the wall clock never ages a live token out of the list early. */
+  now?: () => number;
 }
 
 export function createRepoTokenRefresher(deps: RepoTokenRefresherDeps): RepoTokenRefresher {
   const loops = new Map<number, { cancel: () => void; held?: string }>();
-  const recent: string[] = [];
+  const now = deps.now ?? (() => performance.now());
+  let recent: { token: string; at: number }[] = [];
+  const prune = (): void => {
+    const cutoff = now() - REPO_TOKEN_REDACT_WINDOW_MS;
+    recent = recent.filter((r) => r.at > cutoff);
+  };
   const remember = (token: string): void => {
-    recent.push(token);
-    if (recent.length > REPO_TOKEN_REDACT_KEEP) recent.shift();
+    prune();
+    recent.push({ token, at: now() });
   };
   /** Best effort and never waited for: a token that cannot be revoked lapses at its hour. Only a fixed code is logged. */
   const revoke = (token: string | undefined): void => {
@@ -58,7 +65,7 @@ export function createRepoTokenRefresher(deps: RepoTokenRefresherDeps): RepoToke
   };
   return {
     end,
-    redactValues: () => [...recent],
+    redactValues: () => (prune(), recent.map((r) => r.token)),
     begin(repoGhId, sessionId, put) {
       end(repoGhId);
       if (deps.enabled !== undefined && !deps.enabled()) return;

@@ -6,7 +6,7 @@
  */
 import { lstatSync, mkdirSync } from "node:fs";
 import path from "node:path";
-import { EngineCommandAck, type EngineCommand } from "@fulcrumaxe/runner-protocol";
+import { EngineCommandAck, redactDeep, type EngineCommand } from "@fulcrumaxe/runner-protocol";
 import type { SessionChannel } from "../engineHost/channelClient.js";
 import { loadCursor, saveTextAtomic } from "./cursor.js";
 import { Inbox, InboxRefused, type CommandInbox, type Consumed, type Waiting } from "./inbox.js";
@@ -20,6 +20,8 @@ export interface ChannelInboxOptions {
   dir: string;
   uid: number | undefined;
   now: () => number;
+  /** The runner's secrets: an outcome's ack is redacted with them before it goes to the cloud, as every event of the streams is. */
+  secrets: () => readonly string[];
   /** Gets fixed text only. */
   log: (line: string) => void;
 }
@@ -110,9 +112,15 @@ export function createChannelInbox(options: ChannelInboxOptions): CommandInbox {
           if (prefix) advanced = read.ends[i]!;
           return;
         }
+        // the folders an ack names come from the guest's disk: a secret's exact value in one is replaced, and what no longer fits the ack's shape is no outcome (it is passed over like a line that is not one)
+        const clean = EngineCommandAck.safeParse(redactDeep(ack.data, options.secrets()));
+        if (!clean.success) {
+          if (prefix) advanced = read.ends[i]!;
+          return;
+        }
         prefix = false;
         written.delete(name);
-        out.push({ name, commandId: name.slice(name.indexOf("-") + 1), ack: ack.data });
+        out.push({ name, commandId: name.slice(name.indexOf("-") + 1), ack: clean.data });
       });
       if (advanced !== committed) {
         committed = advanced;

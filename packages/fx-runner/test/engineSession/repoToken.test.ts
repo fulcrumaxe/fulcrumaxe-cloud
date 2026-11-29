@@ -1,6 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { RepoTokenResult } from "../../src/daemon/client.js";
-import { REPO_TOKEN_FIRST_MS, REPO_TOKEN_MAX_FAILURES, REPO_TOKEN_REDACT_KEEP, REPO_TOKEN_REFRESH_MS, REPO_TOKEN_RETRY_MS, createRepoTokenRefresher } from "../../src/engineSession/repoToken.js";
+import { REPO_TOKEN_FIRST_MS, REPO_TOKEN_MAX_FAILURES, REPO_TOKEN_REDACT_WINDOW_MS, REPO_TOKEN_REFRESH_MS, REPO_TOKEN_RETRY_MS, createRepoTokenRefresher } from "../../src/engineSession/repoToken.js";
 
 /**
  * D#845 ON-18: the repo token's refresh loop. The clock is a list of timers the test fires by hand, the cloud is a queue of answers, and the guest is a function that records the bytes it was given (and the buffer, to
@@ -262,27 +262,24 @@ describe("the repo token refresh loop", () => {
     expect(r.refresher.redactValues()).toEqual(["ghs_first", "ghs_second"]);
   });
 
+  it("the default clock is monotonic: a step of the wall clock does not age a live token out of the list", async () => {
+    const r = rig([token("ghs_steady")]);
+    r.begin();
+    await r.fire();
+    const wall = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 3 * REPO_TOKEN_REDACT_WINDOW_MS);
+    try {
+      expect(r.refresher.redactValues()).toEqual(["ghs_steady"]);
+    } finally {
+      wall.mockRestore();
+    }
+  });
+
   it("a token stays covered after its session stops: lines the engine wrote before the stop may still be on their way", async () => {
     const r = rig([token("ghs_gone")]);
     r.begin();
     await r.fire();
     r.refresher.end(GH);
     expect(r.refresher.redactValues()).toEqual(["ghs_gone"]);
-  });
-
-  it("holds at most REPO_TOKEN_REDACT_KEEP values, newest last", async () => {
-    const many = Array.from({ length: REPO_TOKEN_REDACT_KEEP + 3 }, (_, i) => token(`ghs_t${i}`));
-    const total = many.length; // the rig takes its answers off this list
-    const r = rig(many);
-    r.begin();
-    for (let i = 0; i < total; i++) {
-      await r.fire();
-      await new Promise<void>((resolve) => setImmediate(resolve)); // lets the revoke of the token it replaced settle
-    }
-    const kept = r.refresher.redactValues();
-    expect(kept).toHaveLength(REPO_TOKEN_REDACT_KEEP);
-    expect(kept.at(-1)).toBe(`ghs_t${total - 1}`);
-    expect(kept[0]).toBe("ghs_t3");
   });
 
   it("an older cloud (a 404 with none of the route's own codes) ends the loop quietly: no strike, no report, no stop", async () => {
@@ -303,5 +300,73 @@ describe("the repo token refresh loop", () => {
     for (let i = 0; i < REPO_TOKEN_MAX_FAILURES; i++) await r.fire();
     expect(r.exhausted).toEqual([GH]);
     expect(r.reports).toEqual([[GH, SESSION]]);
+  });
+});
+
+/** Several repositories on one runner share one redaction list: the clock is the test's own, so an hour is a number. */
+function fleet(repos: number) {
+  let t = 1_000_000;
+  let n = 0;
+  const minted: string[] = [];
+  const refresher = createRepoTokenRefresher({
+    client: {
+      engineRepoTokenStop: async () => ({ kind: "reported", result: "recorded" }),
+      engineRepoToken: async () => {
+        const text = `ghs_fleet_${n++}`;
+        minted.push(text);
+        return token(text);
+      },
+    },
+    after: (_ms, fn) => {
+      const timer = { fn, live: true };
+      pending.push(timer);
+      return () => void (timer.live = false);
+    },
+    exhausted: () => undefined,
+    log: () => undefined,
+    now: () => t,
+  });
+  const pending: Array<{ fn: () => void; live: boolean }> = [];
+  for (let repo = 1; repo <= repos; repo++) refresher.begin(repo, SESSION, async () => undefined);
+  /** One round: every repository's live timer fires (its ask answers a fresh token), then the clock moves on. */
+  const round = async (advanceMs: number): Promise<void> => {
+    const due = pending.splice(0).filter((x) => x.live);
+    for (const timer of due) {
+      timer.live = false;
+      timer.fn();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+    t += advanceMs;
+  };
+  return { refresher, round, minted, advance: (ms: number) => void (t += ms) };
+}
+
+describe("the redaction list covers every token still alive, however many repositories share the runner", () => {
+  it("seven sessions each refreshing three times: every token handed out within the window is still redacted", async () => {
+    const f = fleet(7);
+    await f.round(REPO_TOKEN_REFRESH_MS); // 7 first tokens, at t0
+    await f.round(REPO_TOKEN_REFRESH_MS); // 7 more, 45 min on
+    await f.round(0); // 7 more, 90 min on
+    expect(f.minted).toHaveLength(21);
+    expect(f.refresher.redactValues()).toEqual(f.minted);
+  });
+
+  it("a token leaves the list only after its hour plus the margin, counted from when it was handed out", async () => {
+    const f = fleet(2);
+    await f.round(0);
+    const first = [...f.minted];
+    f.advance(REPO_TOKEN_REDACT_WINDOW_MS - 1);
+    expect(f.refresher.redactValues()).toEqual(first);
+    f.advance(1);
+    expect(f.refresher.redactValues()).toEqual([]);
+    expect(REPO_TOKEN_REDACT_WINDOW_MS).toBeGreaterThan(60 * 60_000);
+  });
+
+  it("an old token is dropped while a newer one of another repository stays", async () => {
+    const f = fleet(2);
+    await f.round(REPO_TOKEN_REDACT_WINDOW_MS - 60_000); // two tokens at t0, then almost the whole window passes
+    await f.round(0); // two more now
+    f.advance(120_000); // the first two are now past the window, the newer two are not
+    expect(f.refresher.redactValues()).toEqual(f.minted.slice(2));
   });
 });
