@@ -213,8 +213,13 @@ export function readGraph(repoRoot, head, extraEdges = []) {
     if (err instanceof FailClosed) throw err;
     throw new FailClosed(`dependency graph unreadable: ${String(err.message).split("\n")[0]}`);
   }
-  const matchers = globs.map((g) => globToRegExp(`${g}/package.json`));
-  const dirs = files.filter((f) => matchers.some((re) => re.test(f))).map((f) => f.slice(0, -"/package.json".length));
+  // A `!glob` entry excludes what it matches, as pnpm does: an excluded package is not in the workspace, so it
+  // is no node in the graph and no edge of it is read. The exclusion wins over every inclusion.
+  const matchers = globs.filter((g) => !g.startsWith("!")).map((g) => globToRegExp(`${g}/package.json`));
+  const excluders = globs.filter((g) => g.startsWith("!")).map((g) => globToRegExp(`${g.slice(1)}/package.json`));
+  const dirs = files
+    .filter((f) => matchers.some((re) => re.test(f)) && !excluders.some((re) => re.test(f)))
+    .map((f) => f.slice(0, -"/package.json".length));
   if (dirs.length === 0) throw new FailClosed("dependency graph unreadable: no workspace packages found");
   const names = new Map();
   const manifests = new Map();

@@ -23,6 +23,7 @@ import {
   globToRegExp,
   loadTriggers,
   prNumberOfSubject,
+  readGraph,
   scopeLine,
 } from "./affected.mjs";
 import { parseList, projectsFor } from "./vitest-projects.mjs";
@@ -41,8 +42,14 @@ const git = (dir, ...args) => execFileSync("git", [...ID, "-C", dir, ...args], {
 /** The repository's own workspace manifests, found without the code under test. */
 function realWorkspace() {
   const pkgs = new Map(); // dir -> { name, manifest }
+  // pnpm leaves out a directory named by a `!` entry of pnpm-workspace.yaml (a private package that has its own
+  // install), so it is no workspace package here either.
+  const excluded = new Set(
+    [...readFileSync(path.join(repoRoot, "pnpm-workspace.yaml"), "utf8").matchAll(/^\s+-\s+["']!([^"']+)["']\s*$/gm)].map((m) => m[1]),
+  );
   for (const top of ["apps", "packages"]) {
     for (const d of readdirSync(path.join(repoRoot, top))) {
+      if (excluded.has(`${top}/${d}`)) continue;
       const f = path.join(repoRoot, top, d, "package.json");
       if (existsSync(f)) {
         const manifest = JSON.parse(readFileSync(f, "utf8"));
@@ -272,6 +279,48 @@ test("the workspace manifests have no workspace edge that the independent walk w
         if (names.has(dep)) assert.ok(String(spec).startsWith("workspace:"), `${dir} depends on ${dep} without workspace:`);
       }
     }
+  }
+});
+
+test("a package excluded by a `!` entry of pnpm-workspace.yaml is no node and no edge of the graph", () => {
+  // pnpm leaves such a package out of the workspace (a private package with its own install). If the walk read
+  // it anyway, it would select it as a dependent of a package pnpm never links it to.
+  const dir = mkdtempSync(path.join(tmpdir(), "d507a-excl-"));
+  try {
+    git(dir, "init", "-q", "-b", "main");
+    const put = (p, content) => {
+      mkdirSync(path.dirname(path.join(dir, p)), { recursive: true });
+      writeFileSync(path.join(dir, p), content);
+    };
+    const commit = (m) => {
+      git(dir, "add", "-A");
+      git(dir, "commit", "-q", "-m", m);
+    };
+    put("pnpm-workspace.yaml", 'packages:\n  - "packages/*"\n  # kept out on purpose\n  - "!packages/priv"\n');
+    put("packages/lib/package.json", JSON.stringify({ name: "@t/lib" }));
+    put("packages/app/package.json", JSON.stringify({ name: "@t/app", dependencies: { "@t/lib": "workspace:*" } }));
+    put("packages/priv/package.json", JSON.stringify({ name: "@t/priv", dependencies: { "@t/lib": "workspace:*" } }));
+    commit("base");
+    const graph = readGraph(dir, "HEAD");
+    assert.deepEqual([...graph.packages.keys()].sort(), ["packages/app", "packages/lib"]);
+    assert.equal(graph.deps.has("packages/priv"), false);
+    assert.deepEqual([...graph.deps.get("packages/app")], ["packages/lib"]);
+    // A change inside the excluded directory belongs to no workspace package, so it is not silently narrowed:
+    // the run falls back to full.
+    const base = git(dir, "rev-parse", "HEAD");
+    put("packages/priv/src/x.ts", "export {};\n");
+    commit("change in excluded package");
+    const bare = path.join(aux, "excluded-package-rules.json");
+    writeFileSync(bare, JSON.stringify({ ...rules, extra_edges: [], repo_wide_scans: [] }));
+    const r = classify({ repoRoot: dir, base, head: git(dir, "rev-parse", "HEAD"), triggerFile: bare });
+    assert.equal(r.mode, "full");
+    assert.match(r.reason, /packages\/priv\/src\/x\.ts/);
+    // Without the exclusion the same tree has the package, so the assertions above prove the entry's effect.
+    put("pnpm-workspace.yaml", 'packages:\n  - "packages/*"\n');
+    commit("no exclusion");
+    assert.deepEqual([...readGraph(dir, "HEAD").packages.keys()].sort(), ["packages/app", "packages/lib", "packages/priv"]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 
