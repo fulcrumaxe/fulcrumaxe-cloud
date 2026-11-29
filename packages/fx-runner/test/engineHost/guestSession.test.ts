@@ -4,7 +4,7 @@ import net from "node:net";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { guestRuntime, runEngineSupervise } from "../../scripts/engine-supervise-host.mjs";
-import { CHANNEL_OPS, CHANNEL_SOCKET, SESSION_READY_LINE, createGuestSession, writeAll, EVENTS_READ_MAX, FRAME_MAX, SESSION_CONFIG_FILE, TOKEN_MAX, type ChannelReply, type GuestRuntime, type GuestSession } from "../../src/engineHost/guestSession.js";
+import { CHANNEL_OPS, CHANNEL_SOCKET, ENGINE_STATE_SUBDIR, SESSION_READY_LINE, createGuestSession, writeAll, EVENTS_READ_MAX, FRAME_MAX, SESSION_CONFIG_FILE, TOKEN_MAX, type ChannelReply, type GuestRuntime, type GuestSession } from "../../src/engineHost/guestSession.js";
 import { EngineCommand, signEngineCommand } from "@fulcrumaxe/runner-protocol";
 import { originHash, type PinnedKeyrings } from "../../src/keyring.js";
 import { renderPrompt } from "../../src/engineHost/prompts.js";
@@ -30,7 +30,7 @@ const out = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
 const token = process.env.CLAUDE_CODE_OAUTH_TOKEN;
 const repoFile = process.env.FX_ENGINE_REPO_TOKEN_FILE;
 const repoText = repoFile && fs.existsSync(repoFile) ? fs.readFileSync(repoFile, "utf8") : null;
-log({ event: "start", repoFile: repoFile || null, repoText, repoInEnv: Object.values(process.env).some((v) => typeof v === "string" && v.includes("ghs_sentinel_repo")), pid: process.pid, argv: process.argv.slice(2), cwd: process.cwd(), tokenSeen: token === ${JSON.stringify(TOKEN)}, tokenEnvSet: token !== undefined });
+log({ event: "start", stateDir: process.env.AUTONOMOUS_TEAM_STATE_DIR || null, repoFile: repoFile || null, repoText, repoInEnv: Object.values(process.env).some((v) => typeof v === "string" && v.includes("ghs_sentinel_repo")), pid: process.pid, argv: process.argv.slice(2), cwd: process.cwd(), tokenSeen: token === ${JSON.stringify(TOKEN)}, tokenEnvSet: token !== undefined });
 out({ type: "system", subtype: "init", session_id: "${SID}", apiKeySource: "none" });
 if (mode === "echo") {
   // a tool output that echoes the credential: whole on stdout, split across two writes, and on stderr
@@ -372,6 +372,16 @@ describe("token_put github (the repository token file)", () => {
     expect(r.starts()[0]?.tokenSeen).toBe(true);
   });
 
+  it("D#845 MC-9b2: the host's state directory is pinned to <dir>/team (0700, made when the session is made)", async () => {
+    const plain = rig("ok");
+    await plain.ask({ op: "tick", kind: "loop" });
+    await until(() => plain.starts().length === 1, "the host to start");
+    const pinned = path.join(plain.dir, ENGINE_STATE_SUBDIR);
+    expect(hostStarts(plain)[0]).toMatchObject({ stateDir: pinned });
+    expect(statSync(pinned).isDirectory()).toBe(true);
+    expect(statSync(pinned).mode & 0o777).toBe(0o700);
+  });
+
   it("a guest with no token file starts a host with no such variable, and a claude put leaves the repository file alone (and the other way round)", async () => {
     const plain = rig("ok");
     await plain.ask({ op: "tick", kind: "loop" });
@@ -406,7 +416,7 @@ describe("token_put github (the repository token file)", () => {
     const replies = [await r.ask(...github()), await r.ask({ op: "tick", kind: "loop" })];
     await until(() => r.users().length === 1, "the message");
     replies.push(await r.ask({ op: "stop" }));
-    const seen = [JSON.stringify(replies), ...readdirSync(r.dir).filter((n) => n !== CHANNEL_SOCKET).map((n) => readFileSync(path.join(r.dir, n), "latin1"))].join("\n");
+    const seen = [JSON.stringify(replies), ...readdirSync(r.dir).filter((n) => n !== CHANNEL_SOCKET && n !== ENGINE_STATE_SUBDIR).map((n) => readFileSync(path.join(r.dir, n), "latin1"))].join("\n");
     expect(seen).not.toContain(REPO_TOKEN);
   });
 });
@@ -438,7 +448,7 @@ describe("token_put and the wipe", () => {
     expect(r.starts()[0]?.tokenSeen).toBe(true);
     replies.push(await r.ask({ op: "stop" }));
     expect(JSON.stringify(replies)).not.toContain(TOKEN);
-    const all = (d: string): string[] => readdirSync(d).map((f) => path.join(d, f));
+    const all = (d: string): string[] => readdirSync(d).filter((f) => f !== ENGINE_STATE_SUBDIR).map((f) => path.join(d, f));
     for (const file of all(r.dir)) expect(readFileSync(file, "latin1"), file).not.toContain(TOKEN);
   });
 

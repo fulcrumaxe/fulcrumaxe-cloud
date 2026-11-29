@@ -132,6 +132,9 @@ export const ALLOWED_BUILTINS: Readonly<Record<string, readonly string[]>> = {
   "src/daemon/conflictAttest.ts": ["fs", "path"], // D#519 MQ4-e2-c1: the same throwaway object store as the conflict facts, in a directory the caller supplies; every program runs through the shared reader
   "src/daemon/conflictFacts.ts": ["fs", "path"], // D#519 MQ4-e2-a: the throwaway object store of a conflict check gets an alternates file (mkdir, write) and its path is joined; every program runs through the shared reader
   "src/daemon/planeMerge.ts": ["fs", "path"], // D#6 PUBLIC-MERGE PR3: the merge order's throwaway repository directory under the state directory: lstat of the work root and of each work directory (a link is never followed or deleted), a 0700 create, and a sweep of leftovers; every program runs through the shared git reader
+  "src/vm/workspace/stateOut.ts": ["path"], // D#845 MC-9b2: lexical checks of the state directory's name (absolute, already normal) before a script is run; no file system call
+  "src/engineSession/carryClient.ts": ["crypto"], // D#845 MC-9b2: the sha256 of a chunk (sent in its header and checked on a take) and a nonce for each signed request; no file, no process, no environment
+  "src/engineSession/lifecycle.ts": ["crypto"], // D#845 MC-9b2: the sha256 of the whole carried bundle, compared with the signed job's own
   "src/vm/workspace/tar.ts": ["path"], // D#587 B-5b: lexical path work on names read from an archive (normalise and join, never a file system call)
   "src/vm/workspace/tree.ts": ["crypto"], // D#587 B-5b: the SHA-1 git gives a blob or a commit, to hold an archive to the tree it claims
   "src/vm/workspace/packScan.ts": ["zlib"], // D#587 B-5b: inflates each object of a guest's pack, bounded by the size its own header declared, to read its declared sizes before git sees the pack (no file or process access, nothing written)

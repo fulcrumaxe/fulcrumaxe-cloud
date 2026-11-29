@@ -14,12 +14,16 @@
  * too little memory (`vm_memory_low`), and never queues. The guest starts `deny-all` and is given `engineSessionPolicy()` and awaited before anything is sent into it. The repository goes in as the host's own
  * archive of `at_sha`, through the setup's crossing, and the host never reads the guest's files. Everything reported or kept about a session is the closed words of the protocol and the sandbox's own name (an id).
  */
-import type { MachineJobOf, SessionJobKind, SessionJobProgressBody } from "@fulcrumaxe/runner-protocol";
+import { createHash } from "node:crypto";
+import { STATE_CARRY_CHUNK_BYTES, stateCarryChunkCount, stateCarryChunkSize, type MachineJobOf, type SessionJobKind, type SessionJobProgressBody } from "@fulcrumaxe/runner-protocol";
 import { createChannelClient, type SessionChannel } from "../engineHost/channelClient.js";
-import type { ChannelStopReason } from "../engineHost/guestSession.js";
+import { ENGINE_STATE_SUBDIR, type ChannelStopReason } from "../engineHost/guestSession.js";
 import type { JobHandlerDeps } from "../daemon/jobHandler.js";
 import type { MachineJobHandler, SessionReporter } from "../daemon/machineJobs.js";
 import { SandboxNotFoundError, type SandboxComputeState, type SandboxHandle } from "../sandbox/port.js";
+import type { SdkSandbox } from "../vm/sandboxd/sdkSlice.js";
+import { pullStateTar, sendStateTar, StateOutError } from "../vm/workspace/stateOut.js";
+import type { StateCarryClient } from "./carryClient.js";
 import type { SetupRepoCopy, SetupRepos } from "../setup/projectSetup.js";
 import { admitVm } from "../vm/limits.js";
 import { DEFAULT_GUEST_PATHS, GuestWorkspaceError, runInGuest, sendWorkspace, type GuestPaths } from "../vm/workspace/guestWorkspace.js";
@@ -96,6 +100,11 @@ export interface EngineSessionDeps {
   supervisorExit?: { totalMs: number; pollMs: number };
   /** D#845 ON-14a: the sessions the bridge reads. A start that ran its supervisor registers its repository, job and channel once it is `done`; a stop or a delete clears it as it begins. */
   sessions?: SessionRegistry;
+  /**
+   * D#845 MC-9b2: the signed calls of a state carry. With it a stop that names a carry exports the session's state directory (`<engineDir>/team`) and uploads it, and a start that names one fetches it, checks it against the
+   * signed bundle sha256 and unpacks it before the session boots. Left out, a stop that names a carry reports `export_failed` and a start that names one fails its `seed` step: a carry is never silently skipped.
+   */
+  carry?: StateCarryClient;
   /** Told once when a stop of a RUNNING session ended well (never for a stop that found nothing up, and never for a failed one). */
   stopped?: (report: SessionStopReport) => void;
 }
@@ -135,6 +144,85 @@ export function createEngineSessionHandlers(deps: EngineSessionDeps): { engine_s
         if (!(error instanceof Reported) && !reporter.closed && !signal.aborted) await reporter.report({ step: current, state: "failed", failure_code: FALLBACK[current] ?? "vm_boot_failed" });
       }
     })();
+  }
+
+  const stateDir = (): string => `${deps.engineDir ?? GUEST_ENGINE_DIR}/${ENGINE_STATE_SUBDIR}`;
+  const stage = (): string => (deps.paths ?? DEFAULT_GUEST_PATHS).stage;
+  const sha256 = (bytes: Buffer): string => createHash("sha256").update(bytes).digest("hex");
+
+  /**
+   * The stop's export, after the host has ended and while the guest is still up (or woken with no way out). Never throws and never fails the stop (the session did stop): whatever goes wrong is told to the cloud on the carry's own `fail`
+   * route, which keeps the carry open so a person decides. No guest to ask is `export_failed`.
+   */
+  async function exportCarry(guest: SdkSandbox | undefined, jobId: string): Promise<void> {
+    const carry = deps.carry;
+    const failed = async (code: "too_large" | "link" | "export_failed"): Promise<void> => void (await carry?.fail(jobId, code).catch(() => false)); // fx-swallow-ok: a report that failed leaves the carry unsealed, which is the same refusal
+    if (carry === undefined || guest === undefined) return failed("export_failed");
+    let tar: Buffer;
+    try {
+      tar = await pullStateTar(guest, stateDir(), { stage: stage() });
+    } catch (error) {
+      // fx-swallow-ok: reported as the closed code; the error's text is never kept
+      return failed(error instanceof StateOutError ? error.code : "export_failed");
+    }
+    const chunks = stateCarryChunkCount(tar.length);
+    let ok = await carry.begin(jobId, { bytes: tar.length, chunks, sha256: sha256(tar) });
+    for (let i = 0; ok && i < chunks; i++) ok = await carry.putChunk(jobId, i, tar.subarray(i * STATE_CARRY_CHUNK_BYTES, i * STATE_CARRY_CHUNK_BYTES + stateCarryChunkSize(tar.length, i)));
+    if (ok) ok = await carry.seal(jobId);
+    if (!ok) await failed("export_failed");
+  }
+
+  /** The start's import, in `seed`: every chunk, then the whole bundle against the SIGNED size and sha256, then the host's own parse, then the unpack. Any failure ends the start (`seed` failed, one closed reason). */
+  async function importCarry(p: Parts, guest: SdkSandbox, job: MachineJobOf<"engine_session_start">): Promise<void> {
+    const wanted = job.args.carry;
+    if (wanted === undefined) return;
+    const carry = deps.carry;
+    if (carry === undefined) await p.fail("seed", "vm_workspace_failed", "carry_fetch");
+    const parts: Buffer[] = [];
+    for (let i = 0; i < wanted.chunks; i++) {
+      const part = await (carry as StateCarryClient).take(job.job_id, i);
+      if (part === undefined || part.length !== stateCarryChunkSize(wanted.bytes, i)) await p.fail("seed", "vm_workspace_failed", "carry_fetch");
+      parts.push(part as Buffer);
+    }
+    const bundle = Buffer.concat(parts);
+    if (bundle.length !== wanted.bytes || sha256(bundle) !== wanted.sha256) await p.fail("seed", "vm_workspace_failed", "carry_hash");
+    try {
+      // `sendStateTar` parses the bundle again and sends a rebuilt archive, never these bytes
+      await sendStateTar(guest, stateDir(), bundle, stage());
+    } catch {
+      // fx-swallow-ok: replaced by the one closed reason; the bundle's own words could name a path
+      await p.fail("seed", "vm_workspace_failed", "carry_unpack");
+    }
+  }
+
+  /** A stop that finds the session already stopped: the kept disk is woken with NO egress (the guest has no way out), exported, and stopped again. A name nothing is kept under has nothing to read: `export_failed`. */
+  async function exportStopped(p: Parts, jobId: string, known: SandboxComputeState): Promise<void> {
+    if (known !== "stopped") return exportCarry(undefined, jobId);
+    track(p.name);
+    let guest: SdkSandbox | undefined;
+    let woken = false;
+    try {
+      await p.port.resume(p.name);
+      woken = true;
+      guest = await deps.vm.guestOf(handleOf(p.name));
+    } catch {
+      // fx-swallow-ok: a disk that would not wake has nothing to read; it is reported as the closed `export_failed`
+      guest = undefined;
+    }
+    try {
+      await exportCarry(guest, jobId);
+    } finally {
+      if (!woken) life.registry.remove(p.name);
+      else {
+        await p.port.stop(p.name).catch(() => undefined); // fx-swallow-ok: a VM that will not stop stays in the table for the reaper and the next stop job
+        await p.port.releaseEgress(p.name).catch(() => undefined); // fx-swallow-ok: as above
+        life.registry.markStopped(p.name);
+      }
+    }
+  }
+
+  async function tellImported(jobId: string): Promise<void> {
+    for (let tries = 0; tries < 2; tries++) if (await deps.carry?.imported(jobId)) return;
   }
 
   interface Parts {
@@ -273,6 +361,7 @@ export function createEngineSessionHandlers(deps: EngineSessionDeps): { engine_s
           if (who === undefined) await p.fail("seed", "vm_workspace_failed", "repo");
           copy = await deps.repos.open({ repoId: job.repo_gh_id, owner: (who as { owner: string }).owner, name: (who as { name: string }).name, baseSha: job.args.at_sha, mode: "pr", signal }).catch(() => p.fail("seed", "vm_workspace_failed", "repo"));
           await sendWorkspace(guest, (copy as SetupRepoCopy).archive, deps.paths ?? DEFAULT_GUEST_PATHS).catch((error: unknown) => p.fail("seed", "vm_workspace_failed", error instanceof GuestWorkspaceError ? error.code : "workspace"));
+          await importCarry(p, guest, job);
           await p.say("seed", "ok");
         }
 
@@ -302,6 +391,8 @@ export function createEngineSessionHandlers(deps: EngineSessionDeps): { engine_s
         // the session now outlives this job
         await p.say("done", "ok", { start_mode: mode });
         made = "none";
+        // the memory is in and the session is up: the cloud may delete its copy now (a call that fails twice leaves the rows to the 24 h sweep)
+        if (job.args.carry !== undefined) await tellImported(job.job_id);
         // the bridge now reads the session's events and forwards its commands; the repository is the signed job's own
         if (p.channel !== undefined && deps.readToken !== undefined) deps.sessions?.register({ repo_gh_id: job.repo_gh_id, job_id: job.job_id, engine_version: job.args.engine_version, fresh: mode !== "resumed", channel: p.channel });
         // the guest holds the model credential and runs the host: the repo token comes next, at the start job's own id, which the cloud takes as the session's
@@ -338,6 +429,7 @@ export function createEngineSessionHandlers(deps: EngineSessionDeps): { engine_s
         await deps.wipeToken?.(name).catch(() => p.fail("session_stop", "vm_teardown_incomplete", "token"));
         await p.say("session_stop", "skipped");
         await p.say("snapshot", "skipped");
+        if (job.args.carry !== undefined) await exportStopped(p, job.job_id, known);
       } else {
         await p.say("session_stop", "started");
         // the credential is wiped and the host ended through the supervisor BEFORE anything else touches the VM, so no snapshot is taken of a guest that holds either
@@ -359,6 +451,8 @@ export function createEngineSessionHandlers(deps: EngineSessionDeps): { engine_s
         if (!vmDown) await deps.vm.quiesce(handleOf(name));
         // the guest's file systems are flushed while it still runs: what a park's snapshot reads is not a half-written file
         const synced = p.channel === undefined || vmDown ? false : await runInGuest(await deps.vm.guestOf(handleOf(name)), { cmd: "sync", args: [] }, SYNC_MS).then((r) => r.exitCode === 0 && !r.timedOut, () => false);
+        // the host has ended and nothing is writing: the state directory goes to the cloud while the guest is still up (a VM that went down has nothing to read)
+        if (job.args.carry !== undefined) await exportCarry(vmDown ? undefined : await deps.vm.guestOf(handleOf(name)).catch(() => undefined), job.job_id); // fx-swallow-ok: no guest is the closed `export_failed`
         await p.say("session_stop", "ok");
         await p.say("snapshot", "started");
         if (vmDown) {

@@ -51,6 +51,11 @@ export const CONNECTION_IDLE_MS = 30_000;
 export const SESSION_READY_LINE = "fx-engine-session-ready";
 export const SESSION_CONFIG_FILE = "session.json";
 export const CHANNEL_SOCKET = "channel.sock";
+/**
+ * D#845 MC-9b2: the engine's state directory inside a session is `<dir>/team`, pinned for the host as `AUTONOMOUS_TEAM_STATE_DIR` (the engine's own first rule for where it keeps its memory) and made 0700 here. It holds only the
+ * team's notes; the supervisor's own files (log, spool, lock, socket, session config) stay beside it in `<dir>`, so a move carries the one and never the other.
+ */
+export const ENGINE_STATE_SUBDIR = "team";
 
 export type ChannelCode = "bad_request" | "command_unverified" | "no_session_config" | "stopped" | "refused" | "host_not_running" | "host_ended" | "internal";
 export type ChannelReply = { ok: true; [key: string]: unknown } | { ok: false; code: ChannelCode; reason?: string };
@@ -109,6 +114,8 @@ export function writeAll(fd: number, data: Buffer, write: (fd: number, buffer: B
 export function createGuestSession(options: GuestSessionOptions): GuestSession {
   const { dir, runtime: rt } = options;
   ensurePrivateDir(dir, rt.uid);
+  const stateDir = path.join(dir, ENGINE_STATE_SUBDIR);
+  ensurePrivateDir(stateDir, rt.uid);
   const log = openHostLog(dir, rt.uid);
   const spool = createEventSpool({ dir, uid: rt.uid, now: rt.now });
   let secret: Buffer | undefined;
@@ -215,7 +222,7 @@ export function createGuestSession(options: GuestSessionOptions): GuestSession {
       return c === undefined ? undefined : { ...c, bridge_enabled: true, operate_enabled: operating, written_at: rt.now() };
     },
     launch: rt.launch,
-    env: rt.repoTokenFile === undefined ? rt.env : { ...rt.env, FX_ENGINE_REPO_TOKEN_FILE: rt.repoTokenFile },
+    env: { ...rt.env, AUTONOMOUS_TEAM_STATE_DIR: stateDir, ...(rt.repoTokenFile === undefined ? {} : { FX_ENGINE_REPO_TOKEN_FILE: rt.repoTokenFile }) },
     redactValues: () => repoTokensSeen,
     secretEnv: () => (secret === undefined ? undefined : { [SUBSCRIPTION_TOKEN_VAR]: secret.toString("latin1") }),
     log,
