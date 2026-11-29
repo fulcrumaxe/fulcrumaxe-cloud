@@ -7101,6 +7101,71 @@ export interface Operations {
       can_change: boolean;
     };
   };
+  getInterviewRepoSignals: {
+    path: {
+      id: string;
+    };
+    query: undefined;
+    body: {
+      facts_target?: {
+        section_id: string;
+        question_id: string;
+      };
+      readme_target?: {
+        section_id: string;
+        question_id: string;
+      };
+    };
+    response: {
+      outcome: "inferred" | "skipped";
+      reason: ("no_repo" | "not_connected" | "write_app_only" | "unreadable") | (null);
+      note: string | null;
+      facts: Array<string>;
+      suggestions: Array<{
+        kind: "facts" | "readme";
+        section_id: string;
+        question_id: string;
+        text: string;
+        source: "repo_signal";
+      }>;
+    };
+  };
+  acceptInterviewSignal: {
+    path: {
+      id: string;
+    };
+    query: undefined;
+    body: {
+      rev: number;
+      section_id: string;
+      question_id: string;
+      text: string;
+    };
+    response: {
+      id: string;
+      created_by: string;
+      status: "active" | "capped" | "finished" | "abandoned";
+      manifest_id: string;
+      manifest_version: string;
+      repo_id: (string) | (null);
+      setup_id: (string) | (null);
+      project_draft_id: (string) | (null);
+      rev: number;
+      answers: {
+        [key: string]: {
+          [key: string]: {
+            status: "answered" | "skipped" | "not_sure";
+            text?: string;
+            source: "user" | "upload" | "repo_signal";
+            at: string;
+          };
+        };
+      };
+      started_at: string;
+      finished_at: string | null;
+      updated_at: string;
+    };
+  };
   checkInterviewSection: {
     path: {
       id: string;
@@ -10149,6 +10214,28 @@ export const operations = {
     tokenSelfOnly: false,
     idempotency: "never",
     pathParams: [],
+    queryParams: [],
+    hasBody: true,
+  },
+  getInterviewRepoSignals: {
+    method: "POST",
+    path: "/api/v1/interview-sessions/{id}/signals",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: ["id"],
+    queryParams: [],
+    hasBody: true,
+  },
+  acceptInterviewSignal: {
+    method: "POST",
+    path: "/api/v1/interview-sessions/{id}/signals/accept",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: ["id"],
     queryParams: [],
     hasBody: true,
   },

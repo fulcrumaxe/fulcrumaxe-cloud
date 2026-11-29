@@ -37,7 +37,7 @@ import type { RouteContext, RouteEntry } from "../registry.js";
  * does the work; this file only reads the input, names the refusals in plain words, and shapes the answer.
  */
 
-const idParams = z.object({ id: z.string().uuid() });
+export const idParams = z.object({ id: z.string().uuid() });
 const answerEntry = z.object({ status: z.enum(["answered", "skipped", "not_sure"]), text: z.string().optional(), source: z.enum(["user", "upload", "repo_signal"]), at: z.string() });
 const sessionSchema = z.object({
   id: z.string().uuid(),
@@ -70,7 +70,7 @@ const startBody = z
   .object({ manifest_id: z.string().max(64), manifest_version: z.string().max(64), repo_id: z.string().uuid(), setup_id: z.string().uuid().optional() })
   .strict();
 const targetBody = z.object({ rev: z.number().int().min(1), section_id: z.string().min(1).max(64), question_id: z.string().min(1).max(64) });
-const textBody = targetBody.extend({ text: z.string().max(MAX_ANSWER_BYTES) }).strict();
+export const textBody = targetBody.extend({ text: z.string().max(MAX_ANSWER_BYTES) }).strict();
 const markBody = targetBody.strict();
 const revBody = z.object({ rev: z.number().int().min(1) }).strict();
 const listQuery = z.object({ scope: z.enum(["mine", "visible"]).optional(), live: z.enum(["true", "false"]).optional(), limit: z.string().regex(/^[0-9]{1,3}$/).optional() });
@@ -112,7 +112,7 @@ const LIMIT_WORDS: Record<LimitBound, string> = {
 };
 
 /** The service's own refusals as API answers; anything else (a not-found, a forbidden, a bug) is left to the dispatcher's mapping. */
-async function guarded<T>(run: () => Promise<T>): Promise<T> {
+export async function guarded<T>(run: () => Promise<T>): Promise<T> {
   try {
     return await run();
   } catch (e) {
@@ -137,7 +137,7 @@ const withManifests = (ctx: RouteContext): FinishCtx => ({ ...who(ctx), manifest
 const bare = (ctx: RouteContext): FinishCtx => ({ ...who(ctx), manifests: () => undefined });
 
 type Write = (ctx: FinishCtx, t: { sessionId: string; rev: number; sectionId: string; questionId: string; text: string }) => Promise<InterviewSession>;
-function writeRoute(slug: string, operationId: string, summary: string, bodySchema: z.ZodType, run: Write): RouteEntry {
+export function writeRoute(slug: string, operationId: string, summary: string, bodySchema: z.ZodType, run: Write): RouteEntry {
   return {
     method: "POST",
     path: `/api/v1/interview-sessions/{id}/${slug}`,

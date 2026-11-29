@@ -5,6 +5,7 @@ import { reportError } from "@fx/telemetry";
 import { envKekSource, getStatus, NotFoundError as KeyNotFoundError, type KekSource } from "@fx/model-connection";
 import { ModelCallError, completeJson, defaultModelFor, pricedModelOf, type ModelCallCtx } from "@fx/model-call";
 import {
+  FOLLOW_UP_FACTS_DEADLINE_MS,
   InterviewUnconfiguredError,
   NotFoundError,
   accountDaySpentMicroUsd,
@@ -19,6 +20,7 @@ import {
 import { ApiError } from "../errors.js";
 import type { RouteEntry } from "../registry.js";
 import { platformOpsPool } from "../sse/pools.js";
+import { signalFacts, signalFactsPossible } from "./interview-signals.js";
 
 /**
  * D#291 PI-4b: the interview's model check of one section. Session only, and only the caller's own live interview: `startsRun: true` is what makes the registry refuse a token on it.
@@ -82,6 +84,7 @@ export const interviewTurnRoutes: RouteEntry[] = [
     bodySchema,
     responseSchema,
     async handler(ctx, input) {
+      const startedAt = Date.now();
       const body = input.body as z.infer<typeof bodySchema>;
       const { accountId, userId } = ctx.principal;
       const lctx = { pool: ctx.pool, principal: { accountId, userId } };
@@ -133,6 +136,10 @@ export const interviewTurnRoutes: RouteEntry[] = [
             hostedPlanPaid: (await getCapsState({ ...lctx, manifests })).hostedPlanPaid,
             daySpentMicroUsd: () => accountDaySpentMicroUsd(lctx),
             store: { rev: body.rev },
+            // Enum facts of the person's repository, when the read-only App serves it: fixed phrases only, never repository text (PI-6b). Read only once the hold is taken, after every
+            // check and bound (a refused or skipped request touches nothing of GitHub's), under ONE deadline; what it spends shortens the model call (`startedAt`).
+            ...(signalFactsPossible(session) ? { getFacts: () => signalFacts({ ...lctx, manifests }, session, FOLLOW_UP_FACTS_DEADLINE_MS) } : {}),
+            startedAt,
           },
           session,
           body.section_id,

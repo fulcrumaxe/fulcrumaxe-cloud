@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { README_MAX_BYTES, SIGNAL_FILES, buildPrompt, buildSuggestions, factPhrases, factsPromptBlock, parseFacts, readRepoSignals, signalPath, type RepoFacts, type SignalRead } from '../src/index.js';
+import { FACTS_PROMPT_MAX_BYTES, README_MAX_BYTES, SIGNAL_FILES, buildPrompt, buildSuggestions, factPhrases, factsPromptBlock, parseFacts, readRepoSignals, signalPath, type RepoFacts, type SignalRead } from '../src/index.js';
 import { synthetic } from './fixtures/syntheticManifest.js';
 import { HOSTILE, TS_REPO, fakeReader, type FakeRepo } from './repoSignals.support.js';
 
@@ -140,6 +140,29 @@ describe('readRepoSignals reads only the allowed list', () => {
     expect(result).toMatchObject({ kind: 'inferred', facts: { language: 'typescript', packageManager: 'pnpm' } });
     expect(opened).toEqual([{ owner: 'fictional-org', name: 'candle-shop', appKind: 'team_readonly', purpose: 'preview_read' }]);
     expect(reader.closed).toBe(1);
+  });
+  it('does not read the README when no readme target will use it (the follow-up path), and still reads it when one does', async () => {
+    const reader = fakeReader(TS_REPO);
+    const r = await readRepoSignals({ openReader: async () => reader }, readOnlyRepo, undefined, {});
+    expect(r).toMatchObject({ kind: 'inferred', facts: { language: 'typescript' } });
+    expect(reader.ops.map((o) => o.kind)).toEqual(['languages', 'root_tree', 'file']);
+    const factsOnly = fakeReader(TS_REPO);
+    await readRepoSignals({ openReader: async () => factsOnly }, readOnlyRepo, synthetic, { facts: targets.facts });
+    expect(factsOnly.ops.some((o) => o.kind === 'readme')).toBe(false);
+    const both = fakeReader(TS_REPO);
+    await readRepoSignals({ openReader: async () => both }, readOnlyRepo, synthetic, targets);
+    expect(both.ops.some((o) => o.kind === 'readme')).toBe(true);
+  });
+  it('the largest facts block fits what a follow-up hold reserves for facts it has not read yet', () => {
+    const all: RepoFacts = {
+      language: 'csharp',
+      packageManager: 'go_modules',
+      frameworks: ['next', 'react', 'vue', 'svelte', 'express', 'nestjs', 'django', 'flask', 'fastapi', 'gin', 'axum', 'actix'],
+      testRunners: ['vitest', 'jest', 'mocha', 'pytest', 'go_test', 'cargo_test'],
+    };
+    const big = Buffer.byteLength(factsPromptBlock(all), 'utf8') + 2;
+    expect(big).toBeLessThanOrEqual(FACTS_PROMPT_MAX_BYTES);
+    expect(big).toBeGreaterThan(200);
   });
   it('an injected README changes nothing: the facts are the same with and without it, and its words stay a suggestion', async () => {
     const withReadme = await run(TS_REPO);

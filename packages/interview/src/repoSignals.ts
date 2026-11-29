@@ -172,6 +172,8 @@ export function factPhrases(facts: RepoFacts): string[] {
     ['Test runners', list(TEST_RUNNERS, facts.testRunners)],
   ].flatMap(([k, v]) => (v ? [`${k}: ${v}`] : []));
 }
+/** More than the largest block `factsPromptBlock` can make (every table value at its cap, plus its two-line break); a test pins that. A follow-up's hold reserves this much for facts it has not read yet. */
+export const FACTS_PROMPT_MAX_BYTES = 1024;
 /** What a prompt may say about the repository: the phrases above and nothing else. Empty when nothing was detected. */
 export function factsPromptBlock(facts: RepoFacts | undefined): string {
   const p = facts ? factPhrases(facts) : [];
@@ -280,7 +282,8 @@ export async function readRepoSignals(
       const text = await go({ kind: 'file', name });
       if (text !== null) files[name] = clampBytes(text, FILE_MAX_BYTES);
     }
-    const readmeName = tree.find((e) => e.type === 'file' && README_NAME.test(e.name))?.name;
+    // The README is read only when a target will use it: the follow-up path names none and never needs it.
+    const readmeName = targets.readme === undefined ? undefined : tree.find((e) => e.type === 'file' && README_NAME.test(e.name))?.name;
     const readme = readmeName === undefined ? null : await go({ kind: 'readme', name: readmeName });
     const facts = parseFacts({ languages, tree, files });
     return { kind: 'inferred', facts, suggestions: manifest ? buildSuggestions(manifest, facts, readme === null ? null : clampBytes(readme, README_MAX_BYTES), targets) : [] };
