@@ -58,6 +58,9 @@ afterEach(async () => {
   rmSync(fake.dir, { recursive: true, force: true });
 });
 
+// The waits below are for real events (a claim, a run held, a link switched) and only bound a hang: the 3 s default of `until` was a fixed deadline a loaded host can overrun while
+// the daemon is still starting. What the tests assert (what was claimed, applied, fetched) does not depend on how long that takes.
+const UNTIL_MS = 60_000;
 const claims = (): number => cloud.seen.filter((s) => s.path === "/api/runner/claim").length;
 const T = (v: string): string => `v${v}/fx-runner-linux-x64`;
 
@@ -74,7 +77,7 @@ describe("self-update in the claim loop", () => {
   it("in the foreground: applies between jobs, prints the restart line, and keeps claiming on the old process", async () => {
     w.tuf.add(T("1.1.0"), program("1.1.0"));
     const run = start();
-    await until(() => claims() >= 1);
+    await until(() => claims() >= 1, UNTIL_MS);
     expect(linkedVersion(w.stateDir)).toBe("1.1.0");
     expect(run.out.join("\n")).toContain("Updated to 1.1.0. Restart `fx-runner run` to use it.");
     expect(w.tuf.fetchCalls).toEqual([T("1.1.0")]);
@@ -97,7 +100,7 @@ describe("self-update in the claim loop", () => {
   it("an expired timestamp leaves jobs claimable, and doctor shows 'paused' with the reason", async () => {
     w.tuf.listOutcome = { ok: false, state: "paused", code: "metadata_expired", expiredOn: "2026-10-01", message: "updates paused: release metadata expired on 2026-10-01" };
     const run = start();
-    await until(() => claims() >= 1);
+    await until(() => claims() >= 1, UNTIL_MS);
     expect(w.tuf.listCalls).toBe(1);
     expect(w.tuf.fetchCalls).toEqual([]);
     const line = updatesLine(w.stateDir, { version: "1.0.0", execPath: w.host.execPath }, true);
@@ -110,7 +113,7 @@ describe("self-update in the claim loop", () => {
   it("a Homebrew path never stages or switches, and claims as usual", async () => {
     w.tuf.add(T("1.1.0"), program("1.1.0"));
     const run = start({ execPath: "/opt/homebrew/Cellar/fx-runner/1.0.0/bin/fx-runner", inService: true });
-    await until(() => claims() >= 1);
+    await until(() => claims() >= 1, UNTIL_MS);
     expect(w.tuf.listCalls).toBe(0);
     expect(w.tuf.fetchCalls).toEqual([]);
     expect(readdirSync(path.join(w.stateDir, "versions"))).toEqual(["1.0.0"]);
@@ -122,14 +125,14 @@ describe("self-update in the claim loop", () => {
     w.tuf.add(T("1.1.0"), program("1.1.0", { versionLine: "fx-runner 0.0.1" }));
     saveUpdateState(w.stateDir, { version: 1, autoUpdate: false });
     const off = start();
-    await until(() => claims() >= 1);
+    await until(() => claims() >= 1, UNTIL_MS);
     expect(w.tuf.listCalls).toBe(0);
     off.signals.emit("SIGTERM");
     await off.done;
 
     saveUpdateState(w.stateDir, { version: 1, autoUpdate: true });
     const bad = start();
-    await until(() => claims() >= 2);
+    await until(() => claims() >= 2, UNTIL_MS);
     expect(linkedVersion(w.stateDir)).toBe("1.0.0");
     expect(loadUpdateState(w.stateDir).failed).toBe("1.1.0");
     bad.signals.emit("SIGTERM");
@@ -142,7 +145,7 @@ describe("self-update in the claim loop", () => {
     mkdirSync(path.join(w.stateDir, "versions", ".staging-deadbeef"));
     saveUpdateState(w.stateDir, { version: 1, autoUpdate: false, applying: { version: "1.1.0", from: "1.0.0" } });
     const run = start();
-    await until(() => claims() >= 1);
+    await until(() => claims() >= 1, UNTIL_MS);
     expect(readdirSync(path.join(w.stateDir, "versions"))).toEqual(["1.0.0"]);
     expect(linkedVersion(w.stateDir)).toBe("1.0.0");
     run.signals.emit("SIGTERM");
@@ -173,7 +176,7 @@ describe("several jobs in hand in the composed daemon (D#6 C43-4)", () => {
 
     const run = start({}, { probe: roomy, remoteUrl: () => pathToFileURL(remote).href });
     // Both runs are claimed back to back and held at once. The loop's first pass found no update and recorded the check.
-    await until(() => cloud.runs.size === 2, 20_000);
+    await until(() => cloud.runs.size === 2, UNTIL_MS);
     expect(loadUpdateState(w.stateDir).lastCheck).toBeDefined();
     // An update appears, and the check is due again.
     w.tuf.add(T("1.1.0"), program("1.1.0"));
@@ -187,9 +190,9 @@ describe("several jobs in hand in the composed daemon (D#6 C43-4)", () => {
 
     // The last one ends: the update is applied with no job in hand.
     cloud.stopRun(two.job.run_id, "run_terminal");
-    await until(() => linkedVersion(w.stateDir) === "1.1.0", 40_000);
+    await until(() => linkedVersion(w.stateDir) === "1.1.0", UNTIL_MS);
     expect(w.tuf.fetchCalls).toEqual([T("1.1.0")]);
     run.signals.emit("SIGTERM");
     expect(await run.done).toBe(0);
-  }, 90_000);
+  }, 150_000);
 });
