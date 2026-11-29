@@ -5,6 +5,7 @@ import { checkBounds, countUserCallsLastMinute, refusalWords, type BoundRefusal 
 import { FOLLOW_UP_MAX_OUTPUT_TOKENS, buildPrompt, followUpSchema, inputTokensUpperBound, isThinAnswer, validateFollowUp, type FollowUp, type FollowUpReply } from './followUp.js';
 import { runMeteredTurn, type LedgerCtx, type TurnUsage } from './turnLedger.js';
 import { storeFollowUp } from './followUpStore.js';
+import type { RepoFacts } from './repoSignals.js';
 import type { FinishManifestLookup, InterviewSession } from './types.js';
 
 /** The model call, injected: the API passes `completeJson` over the account's own key. Thinking is always asked off, and the reply is JSON of the follow-up schema. */
@@ -39,6 +40,8 @@ export interface TurnDeps {
   /** Where a follow-up is stored: the caller's own session, at the rev the request was made at. Left unset, nothing is stored. The database re-decides every bound in the charge; the pre-checks here only answer early. */
   store?: { rev: number };
   timeoutMs?: number;
+  /** Enum facts read from the session's repository (PI-6), if any. Only these ever describe the repository to the model. */
+  facts?: RepoFacts;
 }
 
 export type TurnOutcome =
@@ -63,7 +66,7 @@ export async function requestFollowUp(deps: TurnDeps, session: InterviewSession,
   if (!manifest) return { kind: 'skipped', reason: 'unknown_manifest' };
   if (Object.hasOwn(session.followups, sectionId)) return { kind: 'skipped', reason: 'already_asked' };
   const entries = Object.entries(session.answers[sectionId] ?? {}).flatMap(([questionId, e]) => (e.status === 'answered' && e.text !== undefined ? [{ questionId, text: e.text }] : []));
-  const prompt = buildPrompt(manifest, sectionId, entries);
+  const prompt = buildPrompt(manifest, sectionId, entries, deps.facts);
   if (!prompt) return { kind: 'skipped', reason: 'unknown_section' };
   const thin = entries.filter((e) => isThinAnswer(e.text)).map((e) => e.questionId);
   if (thin.length === entries.length) return { kind: 'thin', thinQuestionIds: thin };

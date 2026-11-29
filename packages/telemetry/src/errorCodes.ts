@@ -730,6 +730,8 @@ export const OWN_ERROR_CODES: readonly string[] = [
   "turn_in_flight",
   "empty_reply",
   "interview_model_unavailable",
+  // The interview repo-signal read (D#291 PI-6): a read refused before any byte is fetched.
+  "signal_read_refused",
   // Envelope edits and the weekly auto-start envelope (D#483 S5-e2): the one new code the routes throw.
   "confirmation_required",
 ];
