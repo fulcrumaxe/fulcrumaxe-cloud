@@ -15,6 +15,8 @@ export interface RequestParams {
   messages: ProviderMessage[];
   maxOutputTokens: number;
   model?: string;
+  /** Opt-in: 'off' asks the provider not to spend the output cap thinking (a billed, empty reply otherwise). Unset leaves the request as it was. */
+  thinking?: 'off';
 }
 
 export function hostFor(provider: string): string {
@@ -31,13 +33,13 @@ export function requestFor(provider: string, key: string, p: RequestParams): { u
     return {
       url: `https://${host}/v1/messages`,
       headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
-      body: JSON.stringify({ model, max_tokens: p.maxOutputTokens, system: p.system, messages: p.messages }),
+      body: JSON.stringify({ model, max_tokens: p.maxOutputTokens, system: p.system, messages: p.messages, ...(p.thinking === 'off' ? { thinking: { type: 'disabled' } } : {}) }),
     };
   }
   return {
     url: `https://${host}/v1/chat/completions`,
     headers: { Authorization: `Bearer ${key}`, 'content-type': 'application/json' },
-    body: JSON.stringify({ model, max_tokens: p.maxOutputTokens, messages: [{ role: 'system', content: p.system }, ...p.messages] }),
+    body: JSON.stringify({ model, max_tokens: p.maxOutputTokens, messages: [{ role: 'system', content: p.system }, ...p.messages], ...(p.thinking === 'off' ? { reasoning: { enabled: false } } : {}) }),
   };
 }
 
@@ -136,11 +138,26 @@ export function streamRequestFor(provider: string, key: string, p: StreamRequest
   };
 }
 
-/** Assistant text and token usage from either provider's response JSON; null if the shape is wrong. */
-export function replyFrom(provider: string, json: unknown) {
-  const j = (json ?? {}) as { content?: { type?: string; text?: string }[]; choices?: { message?: { content?: string } }[]; usage?: Record<string, number> };
-  const u = j.usage ?? {};
-  const text = provider === 'anthropic' ? j.content?.filter((c) => c.type === 'text').map((c) => c.text ?? '').join('') : j.choices?.[0]?.message?.content;
-  if (typeof text !== 'string') return null;
-  return { text, usage: { inputTokens: Number(u.input_tokens ?? u.prompt_tokens) || 0, outputTokens: Number(u.output_tokens ?? u.completion_tokens) || 0 } };
+/**
+ * Assistant text and token usage from either provider's response JSON, read independently.
+ * `text` is null when the reply carries no readable string; `usage` is null when the provider did not report BOTH token counts as numbers
+ * (unknown, never zero). The whole result is null only when the body is not an object.
+ */
+export function replyFrom(provider: string, json: unknown): { text: string | null; usage: { inputTokens: number; outputTokens: number } | null } | null {
+  if (typeof json !== 'object' || json === null || Array.isArray(json)) return null;
+  const j = json as { content?: unknown; choices?: { message?: { content?: unknown } }[]; usage?: unknown };
+  const u = (typeof j.usage === 'object' && j.usage !== null ? j.usage : {}) as Record<string, unknown>;
+  const count = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null);
+  const inTok = count(u.input_tokens) ?? count(u.prompt_tokens);
+  const outTok = count(u.output_tokens) ?? count(u.completion_tokens);
+  // Both counts or none: a missing side is unknown, not zero, so the caller never books less than the call cost.
+  const usage = inTok === null || outTok === null ? null : { inputTokens: inTok, outputTokens: outTok };
+  let text: string | null = null;
+  if (provider === 'anthropic') {
+    if (Array.isArray(j.content)) text = (j.content as { type?: string; text?: unknown }[]).filter((c) => c?.type === 'text').map((c) => (typeof c.text === 'string' ? c.text : '')).join('');
+  } else {
+    const c = j.choices?.[0]?.message?.content;
+    if (typeof c === 'string') text = c;
+  }
+  return { text, usage };
 }

@@ -34,3 +34,6 @@ export const AUTO_RESUME_DEFAULT = true;
 
 /** C49: at most this many continuations of one work item, automatic and manual together (H14c-5d). */
 export const MAX_CONTINUATIONS_PER_WORK_ITEM = 10;
+
+/** D#291 PI-4: the project interviewer's role default. Both mean per interview, not per call: $2 in all, and 30 model calls in all. */
+export const PROJECT_INTERVIEWER_LIMITS = { role: 'project-interviewer', per_run_usd: 2, max_turns: 30 } as const;

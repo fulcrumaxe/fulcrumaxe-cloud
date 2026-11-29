@@ -79,13 +79,13 @@ describe('completeJson (fake provider only)', () => {
     expect(fake.requestedHosts).toHaveLength(0);
   });
 
-  it('invalid output (not JSON, wrong schema, wrong envelope) is "no follow-up", not an error, and is not retried', async () => {
+  it('invalid output (not JSON, wrong schema) is "no follow-up", not an error, and is not retried', async () => {
     const gw = await tenant('vck_invalid_0123456789');
-    for (const body of [gatewayReply('not json'), gatewayReply(JSON.stringify({ status: 'bogus', follow_up: null })), { unexpected: true }]) {
+    for (const body of [gatewayReply('not json'), gatewayReply(JSON.stringify({ status: 'bogus', follow_up: null }))]) {
       fake.reply(body);
       expect((await completeJson(gw.ctx, params)).value).toBeNull();
     }
-    expect(fake.seen).toHaveLength(3);
+    expect(fake.seen).toHaveLength(2);
   });
 
   it('S2a: the account comes from ctx only -- each tenant sends its own key; a non-member principal gets NotFound', async () => {
@@ -254,5 +254,102 @@ describe('completeJson (fake provider only)', () => {
     fake.reply(answer.body, answer.status);
     await expect(completeJson(t.ctx, params)).rejects.toThrow();
     expect((await row(t.accountId)).last_error_code).not.toBe('credits_exhausted');
+  });
+  it('PI-4 carry 3: thinking-off is sent only when asked, in each provider shape, and an empty reply is a failure that carries what it was billed', async () => {
+    const gw = await tenant('vck_thinkgw_0123456789');
+    fake.reply(gatewayReply(GOOD));
+    await completeJson(gw.ctx, params);
+    await completeJson(gw.ctx, { ...params, thinking: 'off' });
+    expect(JSON.parse(fake.seen[0]!.body)).not.toHaveProperty('reasoning');
+    expect(JSON.parse(fake.seen[1]!.body)).toMatchObject({ reasoning: { enabled: false } });
+    const an = await tenant('sk-ant-api03-thinkkey_0123456789', 'anthropic');
+    fake.reply(anthropicReply(GOOD));
+    await completeJson(an.ctx, params);
+    await completeJson(an.ctx, { ...params, thinking: 'off' });
+    expect(JSON.parse(fake.seen[2]!.body)).not.toHaveProperty('thinking');
+    expect(JSON.parse(fake.seen[3]!.body)).toMatchObject({ thinking: { type: 'disabled' } });
+    fake.reply(anthropicReply('  '));
+    await expect(completeJson(an.ctx, params)).rejects.toMatchObject({ code: 'empty_reply', usage: { inputTokens: 11, outputTokens: 7 } });
+    fake.reply(gatewayReply(''));
+    await expect(completeJson(gw.ctx, params)).rejects.toMatchObject({ code: 'empty_reply' });
+  });
+
+  // PI-4a fix: a billed reply with no readable text is never booked as free.
+  it('a reply with no readable text throws empty_reply carrying the REPORTED usage, in both provider shapes', async () => {
+    const gw = await tenant('vck_nulltext_0123456789');
+    const an = await tenant('sk-ant-api03-nulltext_0123456789', 'anthropic');
+    const gwUsage = { prompt_tokens: 500, completion_tokens: 1024 };
+    const cases: Array<[typeof gw, unknown, { inputTokens: number; outputTokens: number }]> = [
+      [gw, { choices: [{ message: { content: null, reasoning: 'thinking it over' } }], usage: gwUsage }, { inputTokens: 500, outputTokens: 1024 }],
+      [gw, { choices: [{ message: { content: { not: 'a string' } } }], usage: gwUsage }, { inputTokens: 500, outputTokens: 1024 }],
+      [gw, { choices: [], usage: gwUsage }, { inputTokens: 500, outputTokens: 1024 }],
+      [gw, gatewayReply(''), { inputTokens: 5, outputTokens: 3 }],
+      [an, { content: null, usage: { input_tokens: 40, output_tokens: 900 } }, { inputTokens: 40, outputTokens: 900 }],
+      [an, { content: [{ type: 'thinking', thinking: 'hmm' }], usage: { input_tokens: 40, output_tokens: 900 } }, { inputTokens: 40, outputTokens: 900 }],
+      [an, { content: [{ type: 'text', text: 7 }], usage: { input_tokens: 40, output_tokens: 900 } }, { inputTokens: 40, outputTokens: 900 }],
+      [an, anthropicReply(''), { inputTokens: 11, outputTokens: 7 }],
+    ];
+    for (const [t, body, usage] of cases) {
+      fake.reply(body);
+      await expect(completeJson(t.ctx, params)).rejects.toMatchObject({ code: 'empty_reply', usage });
+    }
+  });
+
+  // PI-4a fix round 2: usage the provider did not fully report is unknown (null), never zero or half-zero.
+  it('a reply WITH text but missing, partial or unreadable usage returns usage null; a full count is passed through', async () => {
+    const gw = await tenant('vck_nousage_0123456789');
+    const an = await tenant('sk-ant-api03-nousage_0123456789', 'anthropic');
+    const gwText = (usage?: unknown) => ({ choices: [{ message: { content: GOOD } }], ...(usage === undefined ? {} : { usage }) });
+    const anText = (usage?: unknown) => ({ content: [{ type: 'text', text: GOOD }], ...(usage === undefined ? {} : { usage }) });
+    const cases: Array<[typeof gw, unknown]> = [
+      [gw, gwText()],
+      [gw, gwText({ prompt_tokens: 500 })],
+      [gw, gwText({ completion_tokens: 9 })],
+      [gw, gwText({ prompt_tokens: '500', completion_tokens: '9' })],
+      [gw, gwText('lots')],
+      [an, anText()],
+      [an, anText({ input_tokens: 40 })],
+      [an, anText({ output_tokens: 9 })],
+      [an, anText({ input_tokens: '500', output_tokens: '9' })],
+    ];
+    for (const [t, body] of cases) {
+      fake.reply(body);
+      const r = await completeJson(t.ctx, params);
+      expect(r.value).toEqual({ status: 'thin', follow_up: 'Who is it for?' });
+      expect(r.usage).toBeNull();
+    }
+    fake.reply(gwText({ prompt_tokens: 500, completion_tokens: 9 }));
+    expect((await completeJson(gw.ctx, params)).usage).toEqual({ inputTokens: 500, outputTokens: 9 });
+    fake.reply(anText({ input_tokens: 40, output_tokens: 9 }));
+    expect((await completeJson(an.ctx, params)).usage).toEqual({ inputTokens: 40, outputTokens: 9 });
+  });
+
+  it('empty text with a partial or string usage throws empty_reply with NO usage, so the caller holds the worst case', async () => {
+    const gw = await tenant('vck_partialempty_0123456789');
+    const an = await tenant('sk-ant-api03-partialempty_0123456789', 'anthropic');
+    const bodies: Array<[typeof gw, unknown]> = [
+      [gw, { choices: [{ message: { content: null } }], usage: { prompt_tokens: 500 } }],
+      [gw, { choices: [{ message: { content: '' } }], usage: { prompt_tokens: '500', completion_tokens: '9' } }],
+      [an, { content: [], usage: { output_tokens: 9 } }],
+      [an, { content: [{ type: 'text', text: ' ' }], usage: { input_tokens: '40', output_tokens: '9' } }],
+    ];
+    for (const [t, body] of bodies) {
+      fake.reply(body);
+      const err = await completeJson(t.ctx, params).then(() => null, (e: unknown) => e);
+      expect(err).toMatchObject({ code: 'empty_reply' });
+      expect((err as { usage?: unknown }).usage).toBeUndefined();
+    }
+  });
+
+  it('an envelope that cannot be read at all is empty_reply with NO usage (unknown, so the caller holds the worst case, never zero)', async () => {
+    const gw = await tenant('vck_unreadable_0123456789');
+    const an = await tenant('sk-ant-api03-unreadable_0123456789', 'anthropic');
+    const raws: Array<[typeof gw, string]> = [[gw, '<html>bad gateway</html>'], [an, 'not json'], [gw, 'null'], [gw, '[]'], [an, '{"content":[],"usage":"lots"}']];
+    for (const [t, raw] of raws) {
+      fake.handler = (_req, res) => res.writeHead(200, { 'content-type': 'application/json' }).end(raw);
+      const err = await completeJson(t.ctx, params).then(() => null, (e: unknown) => e);
+      expect(err).toMatchObject({ code: 'empty_reply' });
+      expect((err as { usage?: unknown }).usage).toBeUndefined();
+    }
   });
 });
