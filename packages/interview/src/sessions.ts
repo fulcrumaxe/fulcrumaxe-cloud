@@ -4,6 +4,7 @@ import { ForbiddenError } from '@fx/core/src/tenancy/errors.js';
 import { MAX_ANSWER_BYTES, boundsFor, type SessionBounds } from './limits.js';
 import {
   InterviewLimitError,
+  InterviewMembersDisabledError,
   InterviewValidationError,
   NotFoundError,
   SessionNotActiveError,
@@ -76,18 +77,25 @@ export async function load(client: PoolClient, ctx: InterviewCtx, id: string, mi
   return rows[0] ? toSession(rows[0]) : null;
 }
 
-/** Starts an interview. The pinned manifest must exist; the bounds are applied inside the database under an account lock. */
-export async function startSession(ctx: InterviewCtx, input: { manifestId: string; manifestVersion: string; repoId?: string | null }): Promise<InterviewSession> {
+/**
+ * Starts an interview. The pinned manifest must exist; the bounds and the members' switch are applied inside the database (a member while the switch is off gets
+ * InterviewMembersDisabledError). `setupId` is the new-project setup the interview starts from; the database accepts only one of this account and this repo.
+ */
+export async function startSession(
+  ctx: InterviewCtx,
+  input: { manifestId: string; manifestVersion: string; repoId?: string | null; setupId?: string | null },
+): Promise<InterviewSession> {
   if (!ctx.manifests(input.manifestId, input.manifestVersion)) throw new InterviewValidationError('unknown_manifest');
   const { accountId, userId } = ctx.principal;
   return withTenant(ctx.pool, accountId, userId, async (client) => {
     let id: string;
     try {
-      const { rows } = await client.query<{ id: string }>('SELECT interview_session_start($1, $2, $3) AS id', [input.manifestId, input.manifestVersion, input.repoId ?? null]);
+      const { rows } = await client.query<{ id: string }>('SELECT interview_session_start($1, $2, $3, $4) AS id', [input.manifestId, input.manifestVersion, input.repoId ?? null, input.setupId ?? null]);
       id = rows[0]!.id;
     } catch (e) {
       if (pgCode(e) === 'IV429') throw new InterviewLimitError((e as { detail: string }).detail as LimitBound);
-      if (pgCode(e) === '23503') throw new NotFoundError('interview: no such repo');
+      if (pgCode(e) === 'IV403') throw new InterviewMembersDisabledError();
+      if (pgCode(e) === '23503') throw new NotFoundError('interview: no such repo or setup');
       if (pgCode(e) === '42501') throw new ForbiddenError('interview: not a member of this account');
       throw e;
     }
@@ -103,13 +111,15 @@ export async function getSession(ctx: InterviewCtx, id: string): Promise<Intervi
 }
 
 /** The caller's own sessions, newest first. `visible` adds, for an owner or admin, the account's other sessions. */
-export async function listSessions(ctx: InterviewCtx, opts: { scope?: 'mine' | 'visible'; liveOnly?: boolean } = {}): Promise<InterviewSession[]> {
+export async function listSessions(ctx: InterviewCtx, opts: { scope?: 'mine' | 'visible'; liveOnly?: boolean; limit?: number } = {}): Promise<InterviewSession[]> {
   const { accountId, userId } = ctx.principal;
+  // A whole number, so it is safe to write into the statement.
+  const cap = opts.limit !== undefined && Number.isFinite(opts.limit) ? Math.max(1, Math.trunc(opts.limit)) : 60;
   return withTenant(ctx.pool, accountId, userId, async (client) => {
     const { rows } = await client.query<Row>(
       `SELECT ${COLS} FROM interview_sessions
         WHERE account_id = $1 AND ($2::boolean OR created_by = $3) AND (NOT $4::boolean OR status IN ('active', 'capped'))
-        ORDER BY started_at DESC, id`,
+        ORDER BY started_at DESC, id LIMIT ${cap}`,
       [accountId, opts.scope === 'visible', userId, opts.liveOnly === true],
     );
     return rows.map(toSession);

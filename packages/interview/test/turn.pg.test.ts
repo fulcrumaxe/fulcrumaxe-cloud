@@ -52,6 +52,8 @@ describe('interview turn: the follow-up check [pg]', () => {
     appPool = createPool(process.env.DATABASE_URL_APP_USER!);
     A = await seedF2(admin);
     B = await seedF2(admin);
+    // These tests start sessions as plain members, so the members' switch (off by default, 1128) is on for their accounts.
+    await admin.query(`INSERT INTO account_interview_settings (account_id, members_may_start, updated_by) SELECT id, true, gen_random_uuid() FROM accounts WHERE id = ANY($1)`, [[A.accountId, B.accountId]]);
     usePlanData(planDataWith(2));
   });
   beforeEach(() => admin.query('DELETE FROM interview_sessions WHERE account_id = ANY($1)', [[A.accountId, B.accountId]]));

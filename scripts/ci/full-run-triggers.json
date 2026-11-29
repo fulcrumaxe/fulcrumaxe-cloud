@@ -69,6 +69,7 @@
     {"package":"packages/core","watch":["packages/**","apps/**"],"reason":"packages/core/test/unit/halt-writers.test.ts and other source scans walk packages and apps"},
     {"package":"packages/db","watch":["packages/**","apps/**"],"reason":"packages/db/test/audit-log-guard.test.ts and dial-start-definers.pg.test.ts walk packages and apps"},
     {"package":"packages/github","watch":["packages/**","apps/**"],"reason":"packages/github/test/revert-pr.test.ts lists git-tracked source under apps and packages"},
+    {"package":"packages/interview","watch":["packages/**","apps/**"],"reason":"packages/interview/test/noManifestText.test.ts walks apps and packages for a template manifest in a public directory or a JSON file"},
     {"package":"packages/model-call","watch":["packages/**","apps/**"],"reason":"packages/model-call/test/boundary.test.ts walks apps"},
     {"package":"packages/notify","watch":["packages/**","apps/**"],"reason":"packages/notify/test/notify.test.ts walks packages and apps for the mail key"},
     {"package":"packages/pipeline","watch":["packages/**","apps/**"],"reason":"packages/pipeline/test/childPairedBuild.pg.test.ts and other guards walk packages and apps"},
