@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { afterEach, describe, expect, it } from "vitest";
 import { CHANNEL_PORT, CHANNEL_SOCKET, SESSION_READY_LINE, type ChannelReply } from "../../src/engineHost/guestSession.js";
+import { findOnPath } from "../helpers/findOnPath.js";
 import { unixSocketsRefused } from "../helpers/needsHostSockets.js";
 import { socketTmpRoot } from "../helpers/tmpRoot.js";
 import { tempDir } from "../helpers/tempTree.js";
@@ -71,7 +72,7 @@ describe.skipIf(skip)("engine-bridge.py", () => {
     const sockDir = path.join(dir, "run");
     mkdirSync(sockDir, { mode: 0o700 });
     const child = spawn("python3", ["-I", path.join(GUEST_DIR, "engine-bridge.py"), "--unix", sock], {
-      env: { PATH: path.dirname(spawnSync("which", ["python3"]).stdout.toString().trim()), FX_ENGINE_NODE: process.execPath, FX_ENGINE_ENTRY: entry, FX_ENGINE_SOCK_DIR: sockDir, FX_ENGINE_DIR: path.join(dir, "state"), FX_ENGINE_UID: String(process.getuid?.() ?? 0) },
+      env: { PATH: path.dirname(findOnPath("python3", process.env["PATH"] ?? "") ?? "python3"), FX_ENGINE_NODE: process.execPath, FX_ENGINE_ENTRY: entry, FX_ENGINE_SOCK_DIR: sockDir, FX_ENGINE_DIR: path.join(dir, "state"), FX_ENGINE_UID: String(process.getuid?.() ?? 0) },
       stdio: "ignore",
     });
     kids.push(child);

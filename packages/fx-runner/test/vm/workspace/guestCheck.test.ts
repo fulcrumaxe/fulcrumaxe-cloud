@@ -8,12 +8,17 @@ import { runInGuest } from "../../../src/vm/workspace/guestWorkspace.js";
 import type { SdkSandbox } from "../../../src/vm/sandboxd/sdkSlice.js";
 import { buildWorkspaceArchive } from "../../../src/daemon/vmArchive.js";
 import { createGit } from "../../../src/daemon/git.js";
+import { findOnPath } from "../../helpers/findOnPath.js";
 import { fixtureRepo, GIT_ENV, localGuest, scratchDir } from "./helpers.js";
 import { MICROVM_PINNED_ENV } from "../../../src/vm/sandboxd/guestEnv.js";
 
 const NOW = (): Date => new Date();
 /** The guest's `PATH` is its own (`/usr/bin` and the like), which a Nix host does not have: the few programs a test script needs are named by absolute path. */
-const BIN = (name: string): string => execFileSync("which", [name], { encoding: "utf8" }).trim();
+const BIN = (name: string): string => {
+  const found = findOnPath(name, process.env["PATH"] ?? "");
+  if (found === undefined) throw new Error(`${name} is not on PATH`);
+  return found;
+};
 
 /** A guest whose workspace holds `files` (path to content, mode). */
 function guestWith(files: Record<string, string | { body: string; mode: number }>) {

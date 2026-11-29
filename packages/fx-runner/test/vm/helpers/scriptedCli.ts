@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { findOnPath } from "../../helpers/findOnPath.js";
 import { REQUIRED_FLAGS } from "../../../src/engines/claude/argv.js";
 import { SUBSCRIPTION_TOKEN_VAR } from "../../../src/job/cleanEnv.js";
 
@@ -123,8 +124,7 @@ emit(r)
 
 /** The path of a tool on this machine, or undefined. */
 export function onPath(name: string): string | undefined {
-  const out = spawnSync("which", [name], { encoding: "utf8" });
-  return out.status === 0 && out.stdout.trim() !== "" ? out.stdout.trim() : undefined;
+  return findOnPath(name, process.env["PATH"] ?? "");
 }
 
 /** Whether this machine's bubblewrap can make the namespaces a job's sandbox needs (a hosted Ubuntu may refuse them). */

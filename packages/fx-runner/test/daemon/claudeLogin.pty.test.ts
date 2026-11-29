@@ -11,6 +11,7 @@ import type { MachineLoginReport } from "@fulcrumaxe/runner-protocol";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { CLAUDE_CLI_NAME, CLAUDE_LOGIN_ARGS, createClaudeLoginRunner, killLoginTree, loginArgsFor, readProcessTable, CLAUDE_LOGIN_LIMIT_MS, type ClaudeLoginHost, type LoginChild } from "../../src/daemon/claudeLogin.js";
 import { findOnPath } from "../helpers/findOnPath.js";
+import { PTY_SKIP_REASON, ptyUnavailable } from "../helpers/needsPty.js";
 
 // The search path the child gets: only where `script` and the shell are, never the host's own PATH, so the real CLI on this machine can never be found by it.
 const script = findOnPath("script", ["/run/current-system/sw/bin", "/usr/bin", "/bin"].join(path.delimiter));
@@ -207,7 +208,9 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-describe.skipIf(script === undefined || rm === undefined || sleep === undefined || process.platform !== "linux")("the sign-in through a real pty and a real process group", () => {
+const noPty = ptyUnavailable(script);
+if (noPty && script !== undefined) console.info(`[skip] ${PTY_SKIP_REASON}`);
+describe.skipIf(script === undefined || rm === undefined || sleep === undefined || process.platform !== "linux" || noPty)("the sign-in through a real pty and a real process group", () => {
   it("the child's search path is private: no real CLI, gh or git credential helper can be reached", () => {
     assertPrivatePath();
   });
@@ -281,7 +284,7 @@ done
 const pidOf = (name: string): number => Number(readFileSync(path.join(dir, name), "utf8").trim());
 const written = (name: string): boolean => existsSync(path.join(dir, name)) && readFileSync(path.join(dir, name), "utf8").trim() !== "";
 
-describe.skipIf(script === undefined || rm === undefined || sleep === undefined || process.platform !== "linux")("a CLI that will not hang up is ended, with everything it started", () => {
+describe.skipIf(script === undefined || rm === undefined || sleep === undefined || process.platform !== "linux" || noPty)("a CLI that will not hang up is ended, with everything it started", () => {
   const cases: Array<[string, string]> = [
     ["ignores the hang-up", "HUP"],
     ["ignores the hang-up and the terminate signal", "HUP TERM"],

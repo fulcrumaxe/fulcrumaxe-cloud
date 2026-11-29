@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { outcomeOf } from "../../../src/engines/claude/engine.js";
 import { TAIL_CHARS, describeStartFailure, earlyExit, redactedTail } from "../../../src/sandbox/startFailure.js";
@@ -41,7 +42,9 @@ describe("an agent that fails to start says why (cause, exit, stderr tail)", () 
     const rig = makeRig({ fake });
     // The probes (--version, --help, auth status) reach the real shim; only the agent run itself is pointed at a path that does not exist.
     const probing = new Set(["--version", "--help", "auth"]);
-    const spawnFn = ((command: string, args: readonly string[], options: unknown) => (probing.has(args[0] ?? "") ? spawn(command, args, options as never) : spawn("/home/nobody-fx/missing-agent", args, options as never))) as unknown as SpawnFn;
+    // The missing path sits under the rig's own home, under a user directory that does not exist (the redaction looks for the /home/<user> form anywhere in the text): a path under the real /home answers EACCES, not ENOENT, on a host whose unit hides /home (ProtectHome).
+    const missing = path.join(rig.root, "home", "nobody-fx", "missing-agent");
+    const spawnFn = ((command: string, args: readonly string[], options: unknown) => (probing.has(args[0] ?? "") ? spawn(command, args, options as never) : spawn(missing, args, options as never))) as unknown as SpawnFn;
     const { handle } = await createClaudeEngine({ ...rig.config, spawn: spawnFn }).start(rig.startOptions());
     const outcome = await outcomeOf(handle);
     expect(outcome.failureReason).toBe("agent_exit");

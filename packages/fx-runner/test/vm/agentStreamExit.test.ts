@@ -51,13 +51,17 @@ describe.skipIf(skip)("agent.py streaming exec: output after the leader exits, a
     rmSync(dir, { recursive: true, force: true });
   });
 
-  it("frames every byte the leader wrote before the exit frame, even when the host reads far slower than the post-exit bound", async () => {
+  it("frames every byte the leader wrote before the exit frame, even when the host reads far slower than the post-exit bound", async (ctx) => {
     // The leader enlarges its stdout and stderr pipes to 1 MiB each, fills both, and exits at once: all 2 MiB is in the pipes when the leader is
     // seen gone, more than the socket buffers between the agent and the host can take. The host takes 400 ms per frame, so draining takes about
     // 13 s, far longer than POST_EXIT_S (5 s), and the output is above GRACE_BYTES.
     const per = 1 << 20;
     const total = 2 * per;
-    const code = `import fcntl,os\nfor fd in (1,2):\n    fcntl.fcntl(fd,1031,${per})\n    os.write(fd,b"x"*${per})\n`;
+    // The enlarging (F_SETPIPE_SZ) is refused (EPERM) to an unprivileged process once the user's pipe pages pass fs.pipe-user-pages-soft, which a loaded host can reach. The claim cannot be
+    // held on the default 64 KiB pipes: the leader is then still writing while the slow host drains, and the command's own 60 s timeout cuts it before 2 MiB is framed (1.3 MiB measured). So
+    // the leader exits with RESIZE_REFUSED before writing a byte when it cannot enlarge, and the test skips by name instead of failing.
+    const RESIZE_REFUSED = 97;
+    const code = `import fcntl,os,sys\nfor fd in (1,2):\n    try:\n        fcntl.fcntl(fd,1031,${per})\n    except OSError:\n        sys.exit(${RESIZE_REFUSED})\nfor fd in (1,2):\n    os.write(fd,b"x"*${per})\n`;
     const s = await ExecStream.open(connect, { id: "late1", argv: [bin("python3"), "-I", "-c", code], timeout_s: 60 });
     const items: StreamItem[] = [];
     try {
@@ -68,6 +72,10 @@ describe.skipIf(skip)("agent.py streaming exec: output after the leader exits, a
       }
     } finally {
       s.socket.destroy();
+    }
+    if (exits(items).some((i) => (i as { exit?: number }).exit === RESIZE_REFUSED)) {
+      console.info("[skip] this host refuses to enlarge a pipe (fs.pipe-user-pages-soft is used up), so the 2 MiB backlog cannot be set up");
+      ctx.skip();
     }
     const got = items.filter((i) => i.ev === "data").reduce((n, i) => n + (i as { data: Buffer }).data.length, 0);
     expect(got, JSON.stringify(items.filter((i) => i.ev !== "data"))).toBe(total);

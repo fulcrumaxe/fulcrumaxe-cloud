@@ -4,6 +4,7 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync }
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { findOnPath } from "../helpers/findOnPath.js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 /**
@@ -94,7 +95,7 @@ describe.skipIf(!hasGrep)("the host token search script", () => {
   // A running VM's jail removes files while the walk is under way. A stand-in for grep runs the real one over the directory under test and then adds the error line a vanished file
   // gives (and exit 2), so the case is the same on every machine and for every user.
   describe("a file that vanishes mid-walk", () => {
-    const realGrep = spawnSync("which", ["grep"], { encoding: "utf8" }).stdout.trim();
+    const realGrep = findOnPath("grep", process.env["PATH"] ?? "") ?? "";
     const withFakeGrep = (dir: string, named: string): { status: number | null; stdout: string; stderr: string } => {
       const bin = path.join(root, "fakebin");
       mkdirSync(bin, { recursive: true });

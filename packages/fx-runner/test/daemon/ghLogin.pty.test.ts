@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { killLoginTree, readProcessTable, type ClaudeLoginHost, type LoginChild } from "../../src/daemon/claudeLogin.js";
 import { createGhLoginRunner } from "../../src/daemon/ghLogin.js";
 import { findOnPath } from "../helpers/findOnPath.js";
+import { PTY_SKIP_REASON, ptyUnavailable } from "../helpers/needsPty.js";
 
 const SYSTEM = ["/run/current-system/sw/bin", "/usr/bin", "/bin"].join(path.delimiter);
 const script = findOnPath("script", SYSTEM);
@@ -138,7 +139,9 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-describe.skipIf(script === undefined || sleepBin === undefined)("gh_login_start against a real pty [pty]", () => {
+const noPty = ptyUnavailable(script);
+if (noPty && script !== undefined) console.info(`[skip] ${PTY_SKIP_REASON}`);
+describe.skipIf(script === undefined || sleepBin === undefined || noPty)("gh_login_start against a real pty [pty]", () => {
   it("the real gh, the real model CLI and every git credential helper are unreachable on the child's private path; only the fake gh is first on it", () => {
     for (const name of ["gh", "git", "claude"]) expect(findOnPath(name, search())).toBeUndefined();
     expect(findOnPath("gh", [path.join(dir, "bin"), search()].join(path.delimiter))).toBe(path.join(dir, "bin", "gh"));
