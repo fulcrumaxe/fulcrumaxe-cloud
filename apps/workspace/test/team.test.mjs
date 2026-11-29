@@ -1127,10 +1127,16 @@ describe("operate: who sees controls and when they are locked", () => {
     const gone = await operating({ ["GET " + REPOS_URL]: F.list([F.repo({ operate_enabled: true, liveness: "runner_removed" })]) });
     await gone.t.refresh();
     expect(gone.t.view().operate).toMatchObject({ removed: OP_WORDS.removed, commands: null, dials: null });
-    const off = await operating({ ["GET " + REPOS_URL]: F.list([F.repo({ operate_enabled: true, liveness: "stale" })]) });
+    const off = await operating({ ["GET " + REPOS_URL]: F.list([F.repo({ operate_enabled: true, liveness: "stale", machine: "offline" })]) });
     await off.t.refresh();
     expect(off.t.view().operate.offline).toBe("Machine offline; commands will expire in 10 min.");
     expect(OP_WORDS.offline).toBe("Machine offline; commands will expire in 10 min.");
+    // The engine's silence is not the machine's: the machine is up, so commands are not said to expire; with no machine at all there is nothing to say it of.
+    for (const machine of ["online", "none"]) {
+      const quiet = await operating({ ["GET " + REPOS_URL]: F.list([F.repo({ operate_enabled: true, liveness: "stale", machine, last_heard_at: F.iso(3600) })]) });
+      await quiet.t.refresh();
+      expect(quiet.t.view().operate.offline, machine).toBe("");
+    }
     const live = await operating();
     expect(live.t.view().operate).toMatchObject({ offline: "", removed: "", reason: "" });
   });

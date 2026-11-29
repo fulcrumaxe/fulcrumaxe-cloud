@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { PoolClient } from "pg";
-import { WAKE_STAMP_MAX_DB_AGE_S, heardAgeWithSeen, readRepoWakeSeen } from "@fx/core/src/engine/panels.js";
+import { heardAgeWithSeen, readRepoWakeSeen } from "@fx/core/src/engine/panels.js";
 import { markRunnerWork } from "@fx/core/src/pendingWork.js";
 import { assertRepoIdShape } from "@fx/core/src/repos/read.js";
 import { findEngineTarget } from "@fx/db/src/engineCommands.js";
@@ -10,6 +10,7 @@ import { effectivePlan } from "@fx/plan-data";
 import { RUNNER_PLAN_ID, watchLimitsFor } from "@fx/spend";
 import { ApiError } from "../errors.js";
 import type { RouteEntry } from "../registry.js";
+import { readRepoMachines } from "@fx/runner-cloud";
 
 /**
  * D#845 ON-24b: the watch route. A person who opens a repo's engine in the Team app asks here for a live view: the route takes a lease for (account, repo, user, browser) under the
@@ -59,7 +60,10 @@ async function lastKnownRunner(client: Pick<PoolClient, "query">, accountId: str
   return rows[0]?.runner_id ?? null;
 }
 
-/** Whether the machine has been heard from lately, and when, from the database's word and the wake route's newer `seen` stamp (a quiet runner speaks every 5 minutes, its daemon checks every 20 s). */
+/**
+ * `machine` is the Machines list's own word for the repo's machine (the runner-presence rule), so a machine that is up reads `online` whatever its engine does. `last_seen` and `detail_as_of` are
+ * the ENGINE's: when it last reported, from the database's word and the wake route's newer `seen` stamp (a quiet runner speaks every 5 minutes, its daemon checks every 20 s).
+ */
 async function readLiveness(client: Pick<PoolClient, "query">, accountId: string, repoId: string) {
   const { rows } = await client.query<{ heard: number | null; detail_as_of: Date | null }>(
     `SELECT EXTRACT(EPOCH FROM (now() - max(last_heard_at)))::float8 AS heard,
@@ -71,8 +75,9 @@ async function readLiveness(client: Pick<PoolClient, "query">, accountId: string
   const dbAge = rows[0]?.heard == null ? null : Math.max(0, Math.round(rows[0].heard));
   const seen = (await readRepoWakeSeen(client, accountId, [repoId], now)).get(repoId) ?? null;
   const age = heardAgeWithSeen(dbAge, seen, now);
+  const machine = (await readRepoMachines(client, accountId, [repoId], now)).get(repoId);
   return {
-    machine: age !== null && age <= WAKE_STAMP_MAX_DB_AGE_S ? ("online" as const) : ("offline" as const),
+    machine: machine === "online" ? ("online" as const) : ("offline" as const), // no machine at all: the command waits in the queue, as for an offline one
     last_seen: age === null ? null : new Date(now.getTime() - age * 1000).toISOString(),
     detail_as_of: rows[0]?.detail_as_of?.toISOString() ?? null,
   };

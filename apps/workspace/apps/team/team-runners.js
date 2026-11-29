@@ -333,6 +333,10 @@ export const TICK_MS = 15000;
 /** After a reconnect the lease is asked about once more this long after: the server's by-id delete from the old stream's cleanup may land after the re-take, and "Live" waits for that answer. */
 export const CONFIRM_MS = 10000;
 const DEAD_STREAM_MS = 50000;
+/** The engine reads as quiet when it was last heard from longer ago than this (the same figure as team-model's STALE_HEARD_S; a test pins them equal), once the view has had this long to hear from it. */
+export const ENGINE_QUIET_S = 450;
+const ENGINE_QUIET_GRACE_MS = 20000;
+const clockOf = (ms) => { const d = new Date(ms), p = (n) => String(n).padStart(2, "0"); return p(d.getHours()) + ":" + p(d.getMinutes()); };
 const BROWSER_KEY = "fx-team-watch-browser";
 
 export const WATCH_WORDS = {
@@ -340,6 +344,7 @@ export const WATCH_WORDS = {
   live: "Live",
   polling: "Updating every minute",
   offline: "The machine is offline. Details appear when it reconnects.",
+  engineQuiet: (at) => "The engine on this machine has not reported since " + at + ". Details appear when it reports again; if it stays quiet, restart the runner there. Commands sent now are carried out only when the engine reports again, and can expire first.",
   cap: (inUse, limit, cap) => (cap === "account" ? "Your account has " + inUse + " live views open" : "Live view is in use by " + inUse + " people on this repo") + " (your plan allows " + limit + "). You're seeing the summary; it refreshes every 2 minutes.",
   tryAgain: "Try again",
   ended: "The live view has ended. You're seeing the summary.",
@@ -377,7 +382,7 @@ function browserId(store) {
 export const NO_WATCH = { repoId: "", leaseId: "", leaseUntil: 0, startedAt: 0, posting: false, command: "", machine: "", postedAt: 0, cap: null, ended: false, summary: false, streamOpen: false, streamHealthy: false, leaseOk: false, polling: false, older: "", tickAt: 0 };
 
 /**
- * What the page draws about the live view: `state` is one of connecting, live, offline, cap, ended, polling, summary; `pill` the one status word; `banner` the sentence for offline, the cap or
+ * What the page draws about the live view: `state` is one of connecting, live, offline, engine_quiet, cap, ended, polling, summary; `pill` the one status word; `banner` the sentence for offline, a quiet engine, the cap or
  * an ended view; `retry` the Try again label when the person may ask again. Pure: the clock and the repo's last-heard time are arguments, so every state is a fixture.
  */
 export function watchView(w, repo, nowMs) {
@@ -396,6 +401,8 @@ export function watchView(w, repo, nowMs) {
   else if (w.leaseId === "" && w.posting) { state = "connecting"; pill = WATCH_WORDS.connecting; }
   else if (offline) { state = "offline"; banner = WATCH_WORDS.offline; }
   else if (w.command === "runner_too_old") banner = WATCH_WORDS.tooOld;
+  // The machine is up (the Machines list's word) but the engine on it last reported long ago: said apart from "offline". A view only just opened gets 20 s to hear from it first.
+  else if (w.leaseId !== "" && heardS !== null && heardS > ENGINE_QUIET_S && nowMs - w.startedAt > ENGINE_QUIET_GRACE_MS) { state = "engine_quiet"; banner = WATCH_WORDS.engineQuiet(clockOf(heardMs)); }
   else if (w.leaseId !== "" && !streaming) { state = "connecting"; pill = WATCH_WORDS.connecting; }
   else if (w.leaseId !== "" && held && streaming && w.streamHealthy && heardS !== null && heardS < INGEST_LIVE_S) { state = "live"; pill = WATCH_WORDS.live; }
   return { state, pill, banner, retry, older: w.older };

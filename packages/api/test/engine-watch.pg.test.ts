@@ -71,7 +71,7 @@ describe('engine watch route, leases and caps [pg]', () => {
   const start = (who: Who | null, repo: string, browser: string, extra: object = {}) => call(who, 'POST', watchPath(repo), { browser_id: browser, active: true, ...extra });
 
   /** An account on `plan` with an owner, two members, two ticked runner_local repos covered by one runner (protocol 23) and a live engine session on each. */
-  async function world(plan: Plan = 'starter', opts: { protocol?: number | null; sessions?: boolean } = {}) {
+  async function world(plan: Plan = 'starter', opts: { protocol?: number | null; sessions?: boolean; runnerSeenAgoS?: number | null } = {}) {
     const owner = await seedAccountWithMember(admin, { role: 'owner', plan });
     const mk = async (): Promise<Who> => {
       const userId = randomUUID();
@@ -87,6 +87,8 @@ describe('engine watch route, leases and caps [pg]', () => {
     await q(`INSERT INTO runners (id, account_id, registered_by, public_key_jwk, jkt, credential_mode, protocol_version, allowed_repo_ids) VALUES ($1, $2, $3, '{"kty":"OKP","crv":"Ed25519","x":"AAAA"}', $4, 'subscription', $5, $6::uuid[])`, [
       runner, owner.accountId, owner.userId, randomBytes(32).toString('base64url'), opts.protocol === undefined ? 23 : opts.protocol, [r1, r2],
     ]);
+    // The machine's own liveness is the runner's last word to the cloud (runners.last_seen_at), not the engine's: by default the runner was heard just now.
+    if (opts.runnerSeenAgoS !== null) await q(`UPDATE runners SET last_seen_at = now() - make_interval(secs => $2) WHERE id = $1`, [runner, opts.runnerSeenAgoS ?? 0]);
     await q(`INSERT INTO engine_bridge_settings (account_id, watch_enabled) VALUES ($1, true)`, [owner.accountId]);
     for (const r of [r1, r2]) {
       await q(`INSERT INTO engine_bridge_repos (account_id, repo_id) VALUES ($1, $2)`, [owner.accountId, r]);
@@ -311,7 +313,7 @@ describe('engine watch route, leases and caps [pg]', () => {
     });
 
     it('says when the machine is offline, keeps the command waiting for it, and gives the last upload of detail', async () => {
-      const w = await world('starter', { sessions: false });
+      const w = await world('starter', { sessions: false, runnerSeenAgoS: 3600 }); // the runner itself was last heard an hour ago
       await engineSession(w.accountId, w.runner, w.r1, 1200); // last heard 20 minutes ago
       await engineSession(w.accountId, w.runner, w.r1, 900, 'detail', 5);
       const res = await start(w.a, w.r1, randomUUID());
@@ -325,6 +327,23 @@ describe('engine watch route, leases and caps [pg]', () => {
       // A runner that is removed is no machine to wait for.
       await q(`UPDATE runners SET revoked_at = now() WHERE id = $1`, [w.runner]);
       expect((await start(w.b, w.r1, randomUUID())).status).toBe(409);
+    });
+
+    it('a machine that is up reads online even when its engine reported 20 minutes ago: machine is the runner\'s word, last_seen the engine\'s', async () => {
+      const w = await world('starter', { sessions: false }); // the runner was heard just now
+      const browser = randomUUID(); // one browser renews its one lease, so the plan's cap is never reached
+      await engineSession(w.accountId, w.runner, w.r1, 1200);
+      const res = await start(w.a, w.r1, browser);
+      expect(res.status).toBe(200);
+      expect(res.body.machine).toBe('online');
+      expect(Date.now() - Date.parse(res.body.last_seen)).toBeGreaterThan(1_180_000);
+      // A runner never heard from, and one heard just outside the 120 s window, read offline whatever the engine does.
+      await q(`UPDATE runners SET last_seen_at = NULL WHERE id = $1`, [w.runner]);
+      expect((await start(w.a, w.r1, browser)).body.machine).toBe('offline');
+      await q(`UPDATE runners SET last_seen_at = now() - interval '130 seconds' WHERE id = $1`, [w.runner]);
+      expect((await start(w.a, w.r1, browser)).body.machine).toBe('offline');
+      await q(`UPDATE runners SET last_seen_at = now() - interval '100 seconds' WHERE id = $1`, [w.runner]);
+      expect((await start(w.a, w.r1, browser)).body.machine).toBe('online');
     });
 
     it('a member cannot use the insert rule to issue any other kind of command', async () => {

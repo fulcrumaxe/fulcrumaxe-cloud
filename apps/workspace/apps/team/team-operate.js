@@ -240,6 +240,8 @@ export const NEXT_WORDS = {
   move: "Move to another machine", stopped: (at) => (at ? "Stopped " + at : "The engine is stopped."),
   operateOff: (at) => (at ? "Stopped at " + at + " because operate was turned off" : "Stopped because operate was turned off"),
   idleOperateOff: ["Operate is off, so the engine isn't running on ", ""], idle: ["The engine isn't running on ", ""], starting: ["Starting the engine on ", "…"], runner: ["Start the runner on ", ""],
+  // The machine is up but its engine has gone quiet: a fact about the engine, apart from the machine's own liveness (the Machines list).
+  engineQuiet: (m, at) => ["The engine on ", { bdi: m || "this machine" }, at ? " has not reported since " + at + ". If it stays quiet, restart the runner there." : " has not reported yet."],
   fresh: (at) => "Started fresh at " + at, quota: (inw) => "Today's event limit is reached. Updates resume at 00:00 UTC (" + inw + ")",
   ask: { carry: ASK("start without the memory"), turnOn: ASK("turn on operate"), start: ASK("start the engine"), setup: ASK("set up the engine"), renew: "Ask an owner to renew the plan", move: ASK("move it") },
   phases: { survey: "surveying the project", plan: "writing the plan", install: "installing the engine", await_merge: "waiting for the install pull request", finish: "finishing the install" },
@@ -326,7 +328,8 @@ export function describeNext(st, repo, nowMs) {
     parts = carry.parts;
     if (can) acts = carry.acts; else if (carry.acts.length) ask = W.ask.carry;
   } else if (winding) {
-    if (s.state === "stale") parts = m ? ["Stopping when ", { bdi: m }, " comes back"] : ["Stopping when the machine comes back"];
+    if (s.state === "stale" && repo.machine === "online") parts = W.engineQuiet(m, clock(repo.lastHeard));
+    else if (s.state === "stale") parts = m ? ["Stopping when ", { bdi: m }, " comes back"] : ["Stopping when the machine comes back"];
     else if (s.state === "stopped" && s.reason === "operate_off") { parts = [W.operateOff(clock(s.at))]; act("operate", "Turn on operate", "turnOn"); }
     else if (s.state === "runner_removed") { parts = ["Its machine was removed, and operate is off"]; act("operate", "Turn on operate", "turnOn"); }
     else { parts = named(W.idleOperateOff) || ["Operate is off, so the engine isn't running"]; act("operate", "Turn on operate", "turnOn"); }
@@ -342,6 +345,7 @@ export function describeNext(st, repo, nowMs) {
     else if (s.state === "never" && f.setup.status === "none") { parts = ["This repo isn't set up on a machine yet"]; act("setup", "Set up the engine", "setup"); }
     else if (s.state === "never" && f.setup.status === "done") {
       if (repo.operate) { parts = named(W.idle) || ["The engine isn't running"]; act("start", "Start engine", "start"); } else { parts = named(W.idleOperateOff) || ["Operate is off, so the engine isn't running"]; act("operate", "Turn on operate", "turnOn"); }
+    } else if (s.state === "stale" && repo.machine === "online") { parts = W.engineQuiet(m, clock(repo.lastHeard)); action = { id: "machines", label: "Open Machines" };
     } else if (s.state === "stale") { parts = named(W.runner) || ["Start the runner on your machine"]; action = { id: "machines", label: "Open Machines" }; }
   }
   const fresh = s && s.state === "running" && s.mode === "fresh" && clock(s.startAt) ? W.fresh(clock(s.startAt)) : "";
@@ -464,7 +468,7 @@ export function describeOperate(st, nowMs, repo, asOf, agentRows) {
   const live = !!repo && !removed && s.watch;
   const list = (items, at, failed, empty, rows) => ({ asOf: at ? asOf(at) : OP_WORDS.noData, failed, empty, rows: items ? rows(items) : [] });
   return {
-    show: true, reason, removed: removed ? OP_WORDS.removed : "", offline: live && repo.liveness !== "live" ? OP_WORDS.offline : "", saving: op.saving, notice: op.notice,
+    show: true, reason, removed: removed ? OP_WORDS.removed : "", offline: live && repo.machine === "offline" ? OP_WORDS.offline : "", saving: op.saving, notice: op.notice,
     sw: { on: s.operate, enabled: s.watch && !op.saving, why: s.watch ? "" : OP_WORDS.watchFirst },
     // The question closes with its agent: once the agent is no longer a running one with a Stop control, there is nothing left to confirm.
     confirm: op.confirmStop && (!agentRows || agentRows.some((a) => a.stopId === op.confirmStop.id && a.stop))

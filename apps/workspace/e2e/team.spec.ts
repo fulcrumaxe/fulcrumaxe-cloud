@@ -1114,7 +1114,7 @@ test.describe("Team app", () => {
 
   test("a removed runner hides the controls; an offline machine says commands will expire in 10 min", async ({ page }) => {
     const F = makeFixtures(Date.now());
-    const m = operateOn({ repos: [F.repo({ operate_enabled: true, liveness: "runner_removed" }), F.repo({ repo_id: REPO_B, full_name: "acme-labs/site", operate_enabled: true, liveness: "stale", last_heard_at: F.iso(600) })] });
+    const m = operateOn({ repos: [F.repo({ operate_enabled: true, liveness: "runner_removed" }), F.repo({ repo_id: REPO_B, full_name: "acme-labs/site", operate_enabled: true, liveness: "stale", machine: "offline", last_heard_at: F.iso(600) })] });
     const { errors } = await setup(page, m);
     await open(page);
     await expect(t(page, "tm-op-removed")).toHaveText("The runner for this repository was removed, so commands can't be sent.");
@@ -2713,7 +2713,7 @@ test.describe("Team app", () => {
   });
 
   test("stale: the card says to start the runner, and Open Machines opens the Machines window", async ({ page }) => {
-    await setup(page, stepRepo({ liveness: "stale", session: sess("stale"), last_heard_at: new Date(Date.now() - 3600_000).toISOString() }));
+    await setup(page, stepRepo({ liveness: "stale", machine: "offline", session: sess("stale"), last_heard_at: new Date(Date.now() - 3600_000).toISOString() }));
     await open(page);
     await expect(t(page, "tm-chip")).toContainText("Stale since");
     await expect(nextText(page)).toHaveText("Start the runner on Studio laptop");
@@ -2810,7 +2810,7 @@ test.describe("Team app", () => {
   // Operate off while a cloud session is listed: the engine is stopping or stopped, so the card offers Turn on operate (never a start the server refuses) and the chip is never Live or Stale.
   const OFF_LINE = "Operate is off, so the engine isn't running on Studio laptop";
   for (const [name, over, sentence, chip, action] of [
-    ["stale (machine offline)", { liveness: "stale", last_heard_at: new Date(Date.now() - 3600_000).toISOString(), session: sess("stale") }, "Stopping when Studio laptop comes back", "Operate off", null],
+    ["stale (machine offline)", { liveness: "stale", machine: "offline", last_heard_at: new Date(Date.now() - 3600_000).toISOString(), session: sess("stale") }, "Stopping when Studio laptop comes back", "Operate off", null],
     ["running (stop in transit)", { liveness: "live", session: sess("running") }, OFF_LINE, "Operate off", "operate"],
     ["stopped by a person", { session: sess("stopped", { stopped_reason: "person" }) }, OFF_LINE, "Stopped", "operate"],
     ["stopped by a halt", { session: sess("stopped", { stopped_reason: "halt" }) }, OFF_LINE, "Stopped", "operate"],
@@ -3081,6 +3081,32 @@ test.describe("Team app", () => {
       for (const k of ["agents", "lanes", "log", "stats", "usage", "plan"]) await expect(t(page, `tm-${k}-asof`)).toHaveText(/^As of \d\d:\d\d \(\d+ min ago\)$/);
       await expect(page.locator(`${WIN} [data-state="live"]`)).toHaveCount(0);
       await expect(page.locator(WIN)).not.toContainText(/\bLive\b(?! view)/); // the chip says "Stale", never Live
+      await noSideways(page);
+      await clean(page, errors);
+    });
+
+    test("machine online, engine quiet since hours ago: each part says so in its own words, and nothing says the machine is offline", async ({ page }) => {
+      // The page runs on bootToDesktop's fake clock (2026-01-01), not the test's real one, so "six hours ago" is counted from the page's own time.
+      const F = makeFixtures(Date.now());
+      const heard = new Date(Date.parse("2026-01-01T00:00:00Z") - 6 * 3600 * 1000).toISOString();
+      const clockOf = (iso: string) => { const d = new Date(iso); return String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0"); };
+      const stale = { state: "stale", last_start_mode: "created", last_start_at: heard, stopped_reason: null, state_at: heard };
+      const mock = fresh({
+        settings: F.settings({ operate_enabled: true }),
+        repos: [F.repo({ operate_enabled: true, liveness: "stale", machine: "online", last_heard_at: heard, machine_name: "Studio laptop", session: stale }), F.repo({ repo_id: REPO_B, full_name: "acme-labs/site" })],
+      });
+      mock.watch.answer = { ...mock.watch.answer, machine: "online", command: "issued", last_seen: heard };
+      const { errors } = await setup(page, mock, { clock: true });
+      await open(page);
+      await page.clock.runFor(40_000); // the view has had its 20 s to hear from the engine
+      const quiet = `The engine on this machine has not reported since ${clockOf(heard)}. Details appear when it reports again; if it stays quiet, restart the runner there. Commands sent now are carried out only when the engine reports again, and can expire first.`;
+      await expect(t(page, "tm-watch-engine-quiet")).toHaveText(quiet);
+      await expect(pill(page)).toHaveAttribute("data-state", "engine_quiet");
+      await expect(t(page, "tm-chip")).toHaveText(`Engine connection: Stale since ${clockOf(heard)}`);
+      await expect(t(page, "tm-next-text")).toHaveText(`The engine on Studio laptop has not reported since ${clockOf(heard)}. If it stays quiet, restart the runner there.`);
+      await expect(t(page, "tm-op-offline")).toHaveCount(0); // commands wait for a machine that is there: no expiry warning
+      await expect(t(page, "tm-watch-offline")).toHaveCount(0);
+      for (const gone of [/machine is offline/i, /Machine offline/, /Start the runner on/, /DETAILS APPEAR WHEN IT RECONNECTS/i]) await expect(page.locator(WIN)).not.toContainText(gone);
       await noSideways(page);
       await clean(page, errors);
     });

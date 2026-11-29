@@ -75,7 +75,9 @@ describe("the chip rows: exact copy and action", () => {
     ["never + no setup", { liveness: "never", setup: setup("none"), session: session("never") }, "This repo isn't set up on a machine yet", "setup", "Set up the engine", NEXT_WORDS.ask.setup],
     ["never + setup done, operate off", { liveness: "never", operate_enabled: false, setup: setup("done"), session: session("never") }, "Operate is off, so the engine isn't running on Studio laptop", "operate", "Turn on operate", NEXT_WORDS.ask.turnOn],
     ["never + setup done, operate on", { liveness: "never", setup: setup("done"), session: session("never") }, "The engine isn't running on Studio laptop", "start", "Start engine", NEXT_WORDS.ask.start],
-    ["stale", { liveness: "stale", session: session("stale") }, "Start the runner on Studio laptop", "machines", "Open Machines", ""],
+    ["stale, machine offline", { liveness: "stale", machine: "offline", session: session("stale") }, "Start the runner on Studio laptop", "machines", "Open Machines", ""],
+    ["stale, machine online: the engine is quiet, not the machine", { liveness: "stale", machine: "online", last_heard_at: AT, session: session("stale") }, "The engine on Studio laptop has not reported since " + clock(AT) + ". If it stays quiet, restart the runner there.", "machines", "Open Machines", ""],
+    ["stale, no machine at all", { liveness: "stale", machine: "none", session: session("stale") }, "Start the runner on Studio laptop", "machines", "Open Machines", ""],
     ["runner_removed", { liveness: "runner_removed", session: session("runner_removed") }, "Its machine was removed", "move", "Move to another machine", NEXT_WORDS.ask.move],
     ["session stopped by a person", { session: session("stopped", { stopped_reason: "person" }) }, "Stopped " + clock(AT), "start", "Start engine", NEXT_WORDS.ask.start],
     ["session stopped by a halt", { session: session("stopped", { stopped_reason: "halt" }) }, "Stopped " + clock(AT), "start", "Start engine", NEXT_WORDS.ask.start],
@@ -101,10 +103,19 @@ describe("the chip rows: exact copy and action", () => {
   }
   it("a running engine has no sentence, and an unknown machine name falls back to words without one", async () => {
     expect((await rig(item())).t.view().next).toBeNull();
-    expect((await rig(item({ liveness: "stale", machine_name: null, session: session("stale") }))).t.view().next.text).toBe("Start the runner on your machine");
+    expect((await rig(item({ liveness: "stale", machine: "offline", machine_name: null, session: session("stale") }))).t.view().next.text).toBe("Start the runner on your machine");
     expect((await rig(item({ session: session("starting"), machine_name: null }))).t.view().next.text).toBe("Starting the engine…");
     expect((await rig(item({ liveness: "never", machine_name: null, setup: setup("done"), session: session("never") }))).t.view().next.text).toBe("The engine isn't running");
     expect((await rig(item({ liveness: "never", operate_enabled: false, machine_name: null, setup: setup("done"), session: session("never") }))).t.view().next.text).toBe("Operate is off, so the engine isn't running");
+  });
+  it("the machine's own word is read apart from the engine's: online, offline, else none", () => {
+    const m = (machine) => readRepos([item({ machine })])[0].machine;
+    expect([m("online"), m("offline"), m("none"), m("other"), m(undefined)]).toEqual(["online", "offline", "none", "none", "none"]);
+    expect(readRepos([item({ liveness: "stale", machine: "online" })])[0]).toMatchObject({ liveness: "stale", machine: "online" });
+  });
+  it("an engine that never reported while its machine is online says so without a time", async () => {
+    const r = await rig(item({ liveness: "stale", machine: "online", last_heard_at: null, session: session("stale") }));
+    expect(r.t.view().next.text).toBe("The engine on Studio laptop has not reported yet.");
   });
   it("the operate-off line and the member's ask read exactly as specified", async () => {
     const m = await rig(item({ liveness: "never", operate_enabled: false, setup: setup("done"), session: session("never") }), { canEdit: false });
@@ -116,12 +127,17 @@ describe("operate off while a cloud session is listed", () => {
   const off = (over) => item({ operate_enabled: false, ...over });
   const OFF_LINE = "Operate is off, so the engine isn't running on Studio laptop";
   it("a stale session says it is stopping when the machine comes back, with no button and no Live or Stale chip", async () => {
-    const r = await rig(off({ liveness: "stale", last_heard_at: AT, session: session("stale") }));
+    const r = await rig(off({ liveness: "stale", machine: "offline", last_heard_at: AT, session: session("stale") }));
     const nx = r.t.view().next;
     expect(nx.text).toBe("Stopping when Studio laptop comes back");
     expect(nx.action).toBeNull();
     expect(nx.ask).toBe("");
     expect(r.t.view().chip).toBe("Operate off");
+  });
+  it("a stale session on a machine that is up says the engine is quiet, never that it waits for the machine", async () => {
+    const r = await rig(off({ liveness: "stale", machine: "online", last_heard_at: AT, session: session("stale") }));
+    expect(r.t.view().next.text).toBe("The engine on Studio laptop has not reported since " + clock(AT) + ". If it stays quiet, restart the runner there.");
+    expect(r.t.view().next.text).not.toMatch(/comes back/);
   });
   it("a running session says operate is off and offers Turn on operate; the chip is never Live", async () => {
     const r = await rig(off({ liveness: "live", session: session("running") }));
