@@ -29,8 +29,8 @@ export interface SessionChannel {
   stop(reason: ChannelStopReason): Promise<{ survivors: number; tokenWiped: boolean; pid: number | undefined }>;
   /** `ends[i]` is the byte offset just past `lines[i]` in the guest's file; `next` is the end of the last one. */
   eventsRead(after: number, stream?: "events" | "outcomes" | "engine"): Promise<{ lines: string[]; ends: number[]; next: number; reset: boolean }>;
-  /** Hands the credential over (1 to 4096 printable ASCII bytes). */
-  tokenPut(token: Buffer): Promise<void>;
+  /** Hands a credential over (1 to 4096 printable ASCII bytes): the model credential (`claude`, the default) or, ON-18, the repository token (`github`, which the guest keeps in a 0600 tmpfs file). */
+  tokenPut(token: Buffer, name?: "claude" | "github"): Promise<void>;
 }
 
 function frameOf(header: Record<string, unknown>, body?: Buffer): Buffer {
@@ -136,9 +136,9 @@ export function createChannelClient(connect: () => Promise<Duplex>, options: { t
       if (ends.length > 0 && prev !== next) throw new ChannelError("bad_reply");
       return { lines: lines as string[], ends: ends as number[], next, reset: reply["reset"] === true };
     },
-    async tokenPut(token) {
+    async tokenPut(token, name = "claude") {
       if (token.length < 1 || token.length > TOKEN_MAX) throw new ChannelError("bad_request");
-      okOr(await ask({ op: "token_put", name: "claude", size: token.length }, token));
+      okOr(await ask({ op: "token_put", name, size: token.length }, token));
     },
   };
 }

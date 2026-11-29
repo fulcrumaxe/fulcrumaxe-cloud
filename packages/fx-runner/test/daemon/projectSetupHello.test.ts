@@ -18,8 +18,8 @@ function cloud(unknown: string[]) {
   return { client: createRunnerClient({ origin: "https://cloud.example.test", key: generateRunnerKey(), now: () => new Date(), fetchFn }), sent };
 }
 
-/** The build behind `engine_session_v1` (D#845 ON-13b2, Ruling 128.2), which is listed last of all and dropped second (right after `platform_fact_v1`, which these tests do not send): the ladders below start behind it. */
-const BUILD = RUNNER_BUILD_CAPABILITIES.filter((c) => c !== "engine_session_v1");
+/** The build behind `engine_session_v1` (D#845 ON-13b2, Ruling 128.2), and `repo_token_refresh_v1` (D#845 ON-18), which are listed last and dropped second and third (right after `platform_fact_v1`, which these tests do not send): the ladders below start behind it. */
+const BUILD = RUNNER_BUILD_CAPABILITIES.filter((c) => c !== "engine_session_v1" && c !== "repo_token_refresh_v1");
 
 describe("project_setup_v1 on the build and on the hello", () => {
   it("is on the build, behind `twin_v1` (D#845 ON-27d4c) and `gh_login_v1` (D#845 ON-19c), and the hello it makes is a valid one at this protocol version", () => {

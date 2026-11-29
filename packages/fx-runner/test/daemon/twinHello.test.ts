@@ -19,8 +19,8 @@ function cloud(unknown: string[]) {
   return { client: createRunnerClient({ origin: "https://cloud.example.test", key: generateRunnerKey(), now: () => new Date(), fetchFn }), sent };
 }
 
-/** The build behind `engine_session_v1` (D#845 ON-13b2, Ruling 128.2), which is listed last of all and dropped second (right after `platform_fact_v1`, which these tests do not send): the ladders below start behind it. */
-const BUILD = RUNNER_BUILD_CAPABILITIES.filter((c) => c !== "engine_session_v1");
+/** The build behind `engine_session_v1` (D#845 ON-13b2, Ruling 128.2), and `repo_token_refresh_v1` (D#845 ON-18), which are listed last and dropped second and third (right after `platform_fact_v1`, which these tests do not send): the ladders below start behind it. */
+const BUILD = RUNNER_BUILD_CAPABILITIES.filter((c) => c !== "engine_session_v1" && c !== "repo_token_refresh_v1");
 
 describe("twin_v1 on the build and on the hello", () => {
   it("is last on the build and the hello it makes is a valid one", () => {
@@ -28,7 +28,9 @@ describe("twin_v1 on the build and on the hello", () => {
     expect(RUNNER_BUILD_CAPABILITIES.indexOf(TWIN_CAPABILITY)).toBe(RUNNER_BUILD_CAPABILITIES.indexOf(GH_LOGIN_CAPABILITY) - 1);
     // D#845 ON-13b2 (Ruling 128.2): `engine_session_v1` is the newest of all and is listed last, after `gh_login_v1`.
     expect(RUNNER_BUILD_CAPABILITIES.indexOf("engine_session_v1")).toBe(RUNNER_BUILD_CAPABILITIES.indexOf(GH_LOGIN_CAPABILITY) + 1);
-    expect(RUNNER_BUILD_CAPABILITIES.indexOf("engine_session_v1")).toBe(RUNNER_BUILD_CAPABILITIES.length - 1);
+    // D#845 ON-18: `repo_token_refresh_v1` is newer still and is the last of the build list, right after `engine_session_v1`.
+    expect(RUNNER_BUILD_CAPABILITIES.indexOf("repo_token_refresh_v1")).toBe(RUNNER_BUILD_CAPABILITIES.indexOf("engine_session_v1") + 1);
+    expect(RUNNER_BUILD_CAPABILITIES.indexOf("repo_token_refresh_v1")).toBe(RUNNER_BUILD_CAPABILITIES.length - 1);
     expect(HelloMessage.safeParse({ ...base, capabilities: [...RUNNER_BUILD_CAPABILITIES] }).success).toBe(true);
   });
 
