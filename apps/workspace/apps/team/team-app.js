@@ -461,7 +461,7 @@ function mountApp(contentEl) {
     const wv = hasRepos ? d.watch : null;
     watchBar.hidden = !wv;
     swap("watch", watchBar, wv, () => (wv ? [h("span", { class: "tm-pill", "data-testid": "tm-watch-pill", "data-state": wv.state }, wv.pill),
-      wv.banner ? h("span", { class: "tm-watch-note", role: "status", "data-testid": "tm-watch-" + (wv.state === "cap" ? "cap" : wv.state === "offline" ? "offline" : "note") }, " " + wv.banner) : null,
+      wv.banner ? h("span", { class: "tm-watch-note", role: "status", "data-testid": "tm-watch-" + (wv.state === "cap" ? "cap" : wv.state === "offline" ? "offline" : wv.state === "engine_quiet" ? "engine-quiet" : "note") }, " " + wv.banner) : null,
       wv.retry ? h("button", { type: "button", class: "tm-btn", "data-testid": "tm-watch-retry", "data-focus": "watch-retry", onClick: () => { want = "watch-retry"; team.watch.again(); } }, wv.retry) : null] : null));
     setText(banner, hasRepos ? d.banner : "");
     banner.hidden = !(hasRepos && d.banner);

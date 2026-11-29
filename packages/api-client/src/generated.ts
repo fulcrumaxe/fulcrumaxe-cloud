@@ -6162,6 +6162,7 @@ export interface Operations {
           at: string;
         }) | (null);
         machine_name: string | null;
+        machine: "online" | "offline" | "none";
         carry: ({
           state: "waiting_machine" | "exporting" | "starting" | "failed";
           failure_code: string | null;

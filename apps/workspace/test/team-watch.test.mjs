@@ -6,8 +6,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { api } from "../apps/_lib/api.js";
 import { HEALTHY_MS } from "../shell/core/cloud-live.js";
-import { REPOS_URL, SETTINGS_URL, createTeam, createTeamApi, describe as describeState, panelUrl, watchUrl } from "../apps/team/team-model.js";
-import { FAILED_ATTEMPTS, HIDE_RELEASE_MS, INGEST_LIVE_S, CONFIRM_MS, POLL_MS, REPOST_MS, TICK_MS, WATCH_WORDS, createWatch, updatedWords, watchView } from "../apps/team/team-runners.js";
+import { REPOS_URL, SETTINGS_URL, createTeam, createTeamApi, describe as describeState, panelUrl, watchUrl, STALE_HEARD_S } from "../apps/team/team-model.js";
+import { ENGINE_QUIET_S, FAILED_ATTEMPTS, HIDE_RELEASE_MS, INGEST_LIVE_S, CONFIRM_MS, POLL_MS, REPOST_MS, TICK_MS, WATCH_WORDS, createWatch, updatedWords, watchView } from "../apps/team/team-runners.js";
 import { REPO_A, REPO_B, makeFixtures } from "./fixtures/team/fixtures.mjs";
 
 const T0 = Date.parse("2026-11-16T15:00:00.000Z");
@@ -130,6 +130,17 @@ describe("watchView: the Live rule, one condition at a time", () => {
     expect(v).toMatchObject({ state: "offline", banner: "The machine is offline. Details appear when it reconnects." });
     expect(v.pill).toBe("Updated 10 min ago");
     expect(view({ machine: "offline", postedAt: T0 - 400_000 }, repo(20)).state).not.toBe("offline");
+  });
+  it("the machine is online but the engine last reported long ago: its own banner with the time, not the offline one", () => {
+    const hm = (ms) => { const d = new Date(ms); return String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0"); };
+    const v = view({ machine: "online" }, repo(ENGINE_QUIET_S + 60));
+    expect(v).toMatchObject({ state: "engine_quiet", pill: "Updated 8 min ago" });
+    expect(v.banner).toBe("The engine on this machine has not reported since " + hm(T0 - (ENGINE_QUIET_S + 60) * 1000) + ". Details appear when it reports again; if it stays quiet, restart the runner there." + " Commands sent now are carried out only when the engine reports again, and can expire first.");
+    expect(v.banner).not.toMatch(/offline/);
+    expect(view({ machine: "online" }, repo(ENGINE_QUIET_S)).state).not.toBe("engine_quiet"); // at the limit it is still fresh enough
+    expect(view({ machine: "online", startedAt: T0 - 10_000 }, repo(ENGINE_QUIET_S + 60)).state).not.toBe("engine_quiet"); // a view opened seconds ago waits for the engine first
+    expect(view({ machine: "offline" }, repo(ENGINE_QUIET_S + 60)).state).toBe("offline"); // a machine that is down says that, whatever its engine did
+    expect(ENGINE_QUIET_S).toBe(STALE_HEARD_S);
   });
   it("at the cap: the exact sentence with both numbers, and Try again", () => {
     const v = view({ cap: { cap: "repo", limit: 2, inUse: 2 }, leaseId: "" });

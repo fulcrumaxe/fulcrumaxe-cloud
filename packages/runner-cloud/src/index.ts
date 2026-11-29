@@ -1,4 +1,5 @@
 /** @fx/runner-cloud: the cloud side of the local runner (private). R2a is runner identity; see README.md. */
+export { readRepoMachines, type RepoMachine } from "./repoMachine.js";
 export * from "./http.js";
 export {
   isUsableEd25519Key,

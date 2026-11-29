@@ -54800,6 +54800,14 @@
                               "null"
                             ]
                           },
+                          "machine": {
+                            "type": "string",
+                            "enum": [
+                              "online",
+                              "offline",
+                              "none"
+                            ]
+                          },
                           "carry": {
                             "anyOf": [
                               {
@@ -55161,6 +55169,7 @@
                           "github_identity",
                           "stop_failed",
                           "machine_name",
+                          "machine",
                           "carry",
                           "setup",
                           "session",
