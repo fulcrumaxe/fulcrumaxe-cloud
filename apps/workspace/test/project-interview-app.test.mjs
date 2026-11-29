@@ -43,6 +43,7 @@ vi.mock("../apps/_lib/api.js", () => ({
     if (path.startsWith("/api/v1/interview-sessions?")) return { sessions: live };
     if (method === "POST" && path === "/api/v1/interview-sessions") return { id: "s1", rev: 1, answers: {} };
     if (path.startsWith("/api/v1/interview-sessions/s1/question")) return { rev: 1, status: "active", unanswered_required: ["a"], followups: [], question: { section_id: "a", question_id: "q1", heading: "Goals", prompt: "What is it for?", required: true, position: 1, total: 2 } };
+    if (path === "/api/v1/interview-sessions/s1/prd") return { session_id: "s1", rev: 1, status: "active", markdown: "## Goals\n\n_Not answered._\n", title: "Plan a project", unanswered_required: ["a"], finish_ready: false, sections: [{ section_id: "a", heading: "Goals", required: true, question_ids: ["q1"] }] };
     throw new Error("unexpected " + method + " " + path);
   },
 }));
@@ -126,5 +127,21 @@ describe("project-interview focus refresh", () => {
     registered.onFocus(); await settle();
     expect(host.byId("pi-text")).toBe(ta);
     expect(ta.value).toBe("half an answ");
+  });
+});
+
+describe("project-interview preview", () => {
+  beforeEach(() => { calls.length = 0; live = []; document.activeElement = null; });
+
+  it("draws the server's document beside the question, and a section's Edit re-opens that section's first question", async () => {
+    const host = await mountStart();
+    host.byId("pi-start").fire("click");
+    await until(() => host.byId("pi-doc"));
+    expect(calls.some((c) => c.method === "GET" && c.path === "/api/v1/interview-sessions/s1/prd")).toBe(true);
+    expect(host.find((e) => e.tag === "h4")[0].children[0].text).toBe("Goals");
+    expect(host.byId("pi-tab-preview")).toBeTruthy();
+    host.byId("pi-edit-a").fire("click");
+    await until(() => calls.some((c) => c.path === "/api/v1/interview-sessions/s1/question?question_id=q1"));
+    await until(() => host.byId("pi-edit-done"));
   });
 });

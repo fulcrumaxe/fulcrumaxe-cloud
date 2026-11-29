@@ -28,5 +28,6 @@ export {
 export { finishSession, answersForRender, missingSections, type FinishCtx } from './finish.js';
 export { MANIFEST_BUNDLE_ENV, listManifests, loadManifests, type ManifestSummary } from './manifests.js';
 export { currentQuestion, type CurrentQuestion } from './question.js';
+export { renderedPrd, type PrdView } from './prd.js';
 export { getMembersMayStart, setMembersMayStart } from './settings.js';
 export { MAX_BODY_BYTES, MAX_TITLE_BYTES, PayloadTooLargeError, assertTitleWithinLimit, escapeAnswer, renderPrd, type AnswerInput, type Answers, type RenderManifest } from './renderPrd.js';

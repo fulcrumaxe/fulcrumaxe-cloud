@@ -18,3 +18,22 @@
 .pi-primary { border-color: var(--accent, #1aff80); }
 .pi-btn:disabled { opacity: 0.5; cursor: default; }
 .pi-finish { margin-top: 14px; padding-top: 8px; border-top: 1px solid var(--border, rgba(26, 255, 128, 0.3)); }
+
+/* D#291 PI-7b: the document beside the flow. Below a 560px window the flow and the preview are two tabs; at or above it they sit side by side. */
+.pi-app { container-type: inline-size; }
+.pi-tabs { display: flex; gap: 8px; margin: 0 0 8px; }
+.pi-tab { flex: 1 1 0; margin: 0; }
+.pi-tab.pi-on { border-color: var(--accent, #1aff80); }
+.pi-body[data-tab="flow"] .pi-preview, .pi-body[data-tab="preview"] .pi-flow { display: none; }
+.pi-flow, .pi-preview { min-width: 0; }
+.pi-preview { padding: 0 10px 8px; border: 1px solid var(--border, rgba(26, 255, 128, 0.3)); }
+.pi-doc { overflow-wrap: anywhere; }
+.pi-doc pre { white-space: pre-wrap; }
+.pi-sec { display: flex; flex-wrap: wrap; gap: 0 10px; align-items: center; margin: 10px 0 4px; font-size: 0.9rem; }
+.pi-edit { margin: 0; }
+.pi-req { margin: 4px 0 8px; padding-left: 18px; }
+@container (min-width: 560px) {
+  .pi-tabs { display: none; }
+  .pi-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; align-items: start; }
+  .pi-body[data-tab] .pi-flow, .pi-body[data-tab] .pi-preview { display: block; }
+}

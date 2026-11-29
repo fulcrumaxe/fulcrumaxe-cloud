@@ -99,6 +99,7 @@ describe('interview session routes [pg]', () => {
       ['POST', '/interview-sessions', { manifest_id: 'prd', manifest_version: '1', repo_id: A.repoId }],
       ['GET', `/interview-sessions/${id}`],
       ['GET', `/interview-sessions/${id}/question`],
+      ['GET', `/interview-sessions/${id}/prd`],
       ['POST', `/interview-sessions/${id}/answer`, { rev: 1, section_id: 'alpha', question_id: 'alpha_one', text: 'x' }],
       ['POST', `/interview-sessions/${id}/finish`, { rev: 1 }],
       ['POST', `/interview-sessions/${id}/abandon`, { rev: 1 }],
@@ -170,6 +171,60 @@ describe('interview session routes [pg]', () => {
       const gone = await call(m1, 'GET', `/interview-sessions/${s.id}/question`);
       expect([gone.status, gone.json.error?.code]).toEqual([503, 'interview_unconfigured']);
       expect((await call(m1, 'GET', `/interview-sessions/${s.id}`)).status).toBe(200);
+    } finally {
+      process.env.FX_INTERVIEW_MANIFESTS_FILE = saved;
+    }
+  });
+
+  it('serves the rendered document to the session owner alone, for a live and a finished interview, and never the raw template', async () => {
+    const repo = await repoFor(A);
+    let s = (await start(m1, repo)).json as { id: string; rev: number };
+    const prd = (who: Who | string | null = m1) => call(who, 'GET', `/interview-sessions/${s.id}/prd`);
+    const fresh = await prd();
+    expect(fresh.status).toBe(200);
+    expect(fresh.json).toMatchObject({
+      session_id: s.id,
+      rev: 1,
+      status: 'active',
+      title: 'Product requirements',
+      unanswered_required: ['alpha', 'beta'],
+      finish_ready: false,
+      markdown: '## Alpha heading\n\n_Not answered._\n\n## Beta heading\n\n_Not answered._\n\n## Gamma heading\n\n_Not answered._\n',
+    });
+    // A fresh interview sends no prompt and no why text, only the outline of headings and ids.
+    for (const word of ['First alpha prompt', 'Second alpha prompt', 'Beta prompt', 'Gamma prompt', 'Alpha one is asked', 'Beta explains']) expect(JSON.stringify(fresh.json)).not.toContain(word);
+    expect((fresh.json as { sections: unknown }).sections).toEqual([
+      { section_id: 'alpha', heading: 'Alpha heading', required: true, question_ids: ['alpha_one', 'alpha_two'] },
+      { section_id: 'beta', heading: 'Beta heading', required: true, question_ids: ['beta_one'] },
+      { section_id: 'gamma', heading: 'Gamma heading', required: false, question_ids: ['gamma_one'] },
+    ]);
+    s = (await write(m1, s.id, 'answer', 1, 'alpha/alpha_one', 'Mine kept')).json as typeof s;
+    s = (await write(m1, s.id, 'not-sure', s.rev, 'beta/beta_one')).json as typeof s;
+    const part = (await prd()).json as { markdown: string; unanswered_required: string[]; rev: number };
+    expect([part.rev, part.unanswered_required]).toEqual([3, ['beta']]);
+    expect(part.markdown).toContain('**First alpha prompt?**');
+    expect(part.markdown).toContain('## Open questions');
+    // The document is the finish's own: after Finish the same read answers the same markdown, and the status says finished.
+    s = (await write(m1, s.id, 'clear', s.rev, 'beta/beta_one')).json as typeof s;
+    s = (await write(m1, s.id, 'answer', s.rev, 'beta/beta_one', 'Beta one')).json as typeof s;
+    const live = (await prd()).json as { markdown: string; finish_ready: boolean };
+    expect(live.finish_ready).toBe(true);
+    expect((await call(m1, 'POST', `/interview-sessions/${s.id}/finish`, { rev: s.rev })).status).toBe(200);
+    const done = (await prd()).json as { markdown: string; status: string; finish_ready: boolean };
+    expect([done.status, done.finish_ready, done.markdown]).toEqual(['finished', true, live.markdown]);
+    // Another member, an admin or owner of the same account, and another account all get 404, with none of the document.
+    for (const who of [m2, adminA, owner(A), owner(B)]) {
+      const r = await prd(who);
+      expect(r.status).toBe(404);
+      expect(JSON.stringify(r.json)).not.toContain('Mine kept');
+    }
+    expect((await call(m1, 'GET', `/interview-sessions/${randomUUID()}/prd`)).status).toBe(404);
+    // Without the bundle the read says so in plain words.
+    const saved = process.env.FX_INTERVIEW_MANIFESTS_FILE;
+    delete process.env.FX_INTERVIEW_MANIFESTS_FILE;
+    try {
+      const gone = await prd();
+      expect([gone.status, gone.json.error?.code]).toEqual([503, 'interview_unconfigured']);
     } finally {
       process.env.FX_INTERVIEW_MANIFESTS_FILE = saved;
     }

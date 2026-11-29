@@ -6850,6 +6850,28 @@ export interface Operations {
       unanswered_required: Array<string>;
     };
   };
+  getInterviewPrd: {
+    path: {
+      id: string;
+    };
+    query: undefined;
+    body: undefined;
+    response: {
+      session_id: string;
+      rev: number;
+      status: "active" | "capped" | "finished" | "abandoned";
+      markdown: string;
+      title: string;
+      unanswered_required: Array<string>;
+      finish_ready: boolean;
+      sections: Array<{
+        section_id: string;
+        heading: string;
+        required: boolean;
+        question_ids: Array<string>;
+      }>;
+    };
+  };
   answerInterviewQuestion: {
     path: {
       id: string;
@@ -10055,6 +10077,17 @@ export const operations = {
     idempotency: "never",
     pathParams: ["id"],
     queryParams: ["question_id"],
+    hasBody: false,
+  },
+  getInterviewPrd: {
+    method: "GET",
+    path: "/api/v1/interview-sessions/{id}/prd",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: ["id"],
+    queryParams: [],
     hasBody: false,
   },
   answerInterviewQuestion: {

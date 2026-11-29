@@ -21,6 +21,7 @@ import {
   listSessions,
   loadManifests,
   markNotSure,
+  renderedPrd,
   setMembersMayStart,
   skipQuestion,
   startSession,
@@ -64,6 +65,16 @@ const questionSchema = z.object({
     .nullable(),
   finish_ready: z.boolean(),
   unanswered_required: z.array(z.string()),
+});
+const prdSchema = z.object({
+  session_id: z.string().uuid(),
+  rev: z.number().int(),
+  status: z.enum(["active", "capped", "finished", "abandoned"]),
+  markdown: z.string(),
+  title: z.string(),
+  unanswered_required: z.array(z.string()),
+  finish_ready: z.boolean(),
+  sections: z.array(z.object({ section_id: z.string(), heading: z.string(), required: z.boolean(), question_ids: z.array(z.string()) })),
 });
 const manifestsSchema = z.object({ manifests: z.array(z.object({ id: z.string(), version: z.string(), title: z.string() })) });
 const questionQuery = z.object({ question_id: z.string().min(1).max(64).optional() });
@@ -260,6 +271,35 @@ export const interviewSessionRoutes: RouteEntry[] = [
         question: r.question && { section_id: r.question.sectionId, heading: r.question.heading, required: r.question.required, question_id: r.question.questionId, prompt: r.question.prompt, why: r.question.why, max_bytes: r.question.maxBytes, position: r.question.position, total: r.question.total },
         finish_ready: r.finishReady,
         unanswered_required: r.unansweredRequired,
+      };
+    },
+  },
+  {
+    method: "GET",
+    path: "/api/v1/interview-sessions/{id}/prd",
+    operationId: "getInterviewPrd",
+    summary: "The document an interview has built so far",
+    description:
+      "Session only, and only the caller's OWN interview: another member's is 404 even for an owner or admin. The document is rendered on the server from the answers, by the same renderer Finish uses, " +
+      "for a live or a finished interview; the template itself is never sent. `title` is the template's title, else its first heading. `sections` is the outline (ids, headings, which are required) for editing a section through the question read. " +
+      "503 `interview_unconfigured` when this deployment has no template bundle, 413 `payload_too_large` when the document is over its limit.",
+    minRole: "member",
+    idempotency: "never",
+    rateClass: "read",
+    extraResponses: { "404": "No such interview of the caller's.", "413": "`payload_too_large`.", "503": "`interview_unconfigured`." },
+    paramsSchema: idParams,
+    responseSchema: prdSchema,
+    async handler(ctx, input) {
+      const r = await guarded(() => renderedPrd(withManifests(ctx), input.params.id!));
+      return {
+        session_id: r.sessionId,
+        rev: r.rev,
+        status: r.status,
+        markdown: r.markdown,
+        title: r.title,
+        unanswered_required: r.unansweredRequired,
+        finish_ready: r.finishReady,
+        sections: r.sections.map((x) => ({ section_id: x.sectionId, heading: x.heading, required: x.required, question_ids: x.questionIds })),
       };
     },
   },

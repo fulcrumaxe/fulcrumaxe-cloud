@@ -31,6 +31,28 @@ interface Fake { rev: number; status: string; answers: Record<string, Record<str
 const fake = (): Fake => ({ rev: 1, status: "active", answers: {}, started: [], writes: [], staleNext: false, live: false, finished: false });
 const sessionJson = (f: Fake) => ({ id: SID, created_by: REPO, status: f.status, manifest_id: "prd", manifest_version: "1", repo_id: REPO, setup_id: null, project_draft_id: null, rev: f.rev, answers: f.answers, started_at: "2026-11-28T10:00:00.000Z", finished_at: null, updated_at: "2026-11-28T10:00:00.000Z" });
 const left = (f: Fake) => ["alpha", "beta"].filter((s) => !Object.values(f.answers[s] ?? {}).some((a) => a.status === "answered"));
+// The document the fake serves: the same shape of text the server's renderer writes (headings, bold prompts, the not-answered line, the open questions).
+const SECS = [
+  { section_id: "alpha", heading: "Alpha heading", required: true, question_ids: ["alpha_one", "alpha_two"] },
+  { section_id: "beta", heading: "Beta heading", required: true, question_ids: ["beta_one"] },
+  { section_id: "gamma", heading: "Gamma heading", required: false, question_ids: ["gamma_one"] },
+];
+const prdJson = (f: Fake) => {
+  const parts: string[] = [];
+  const open: string[] = [];
+  for (const sec of SECS) {
+    parts.push(`## ${sec.heading}`);
+    const blocks: string[] = [];
+    for (const q of QS.filter((x) => x.section_id === sec.section_id)) {
+      const a = f.answers[sec.section_id]?.[q.question_id];
+      if (a?.status === "not_sure") open.push(`- ${sec.heading}: ${q.prompt}`);
+      if (a?.status === "answered" && a.text) blocks.push(`**${q.prompt}**`, a.text, "_Source: your answer_");
+    }
+    parts.push(...(blocks.length ? blocks : ["_Not answered._"]));
+  }
+  if (open.length) parts.push("## Open questions", open.join("\n"));
+  return { session_id: SID, rev: f.rev, status: f.status, markdown: parts.join("\n\n") + "\n", title: "Product requirements", unanswered_required: left(f), finish_ready: left(f).length === 0, sections: SECS };
+};
 const err = (status: number, code: string, data?: unknown) => ({ status, json: { error: { code, message: "SERVER WORDS", request_id: "r" }, ...(data ? { data } : {}) } });
 
 async function setup(page: Page, f: Fake, o: { manifests?: unknown[] } = {}) {
@@ -64,6 +86,7 @@ async function setup(page: Page, f: Fake, o: { manifests?: unknown[] } = {}) {
       const q = at < 0 || f.status !== "active" ? null : { ...QS[at], max_bytes: 4096, position: at + 1, total: QS.length };
       return route.fulfill({ json: { session_id: SID, rev: f.rev, status: f.status, question: q, finish_ready: left(f).length === 0, unanswered_required: left(f) } });
     }
+    if (slug === "prd") return route.fulfill({ json: prdJson(f) });
     const b = route.request().postDataJSON() as { rev: number; section_id: string; question_id: string; text?: string };
     f.writes.push(slug);
     if (f.staleNext) { f.staleNext = false; f.rev += 1; return route.fulfill(err(409, "stale_rev", { current_rev: f.rev })); }
@@ -125,7 +148,12 @@ test("one question at a time, with Finish held back and counting the sections le
   await expect(t(page, "pi-left")).toHaveCount(0);
   expect(f.writes).toEqual(["answer", "skip", "not-sure", "skip", "clear", "answer"]);
   await t(page, "pi-finish").click();
+  await expect(t(page, "pi-finish-screen")).toBeVisible(); // Finish is its own screen; nothing is written until "Send to plan review"
+  expect(f.writes).toEqual(["answer", "skip", "not-sure", "skip", "clear", "answer"]);
+  await spyOpen(page); // on a phone the plan review's window would cover this one
+  await t(page, "pi-send").click();
   await expect(t(page, "pi-done")).toBeVisible();
+  expect(f.writes.at(-1)).toBe("finish");
   expect(await win(page).innerText()).not.toMatch(PLACEHOLDER);
   expect(problems).toEqual([]);
 });
@@ -173,4 +201,192 @@ test("at 390 px the question screen does not scroll sideways", async ({ page }, 
   expect(m.sw).toBeLessThanOrEqual(m.cw);
   expect(m.doc).toBe(true);
   for (const box of await win(page).locator('[data-testid="pi-app"] button:visible').evaluateAll((els) => els.map((e) => e.getBoundingClientRect().toJSON()))) expect(box.height).toBeGreaterThanOrEqual(44);
+});
+
+// ── D#291 PI-7b: the preview, click-to-edit, the Finish screen ──────────────────────────────────────────────────────────────────────────────────────────────
+const tab = async (page: Page, id: "flow" | "preview") => { const b = t(page, "pi-tab-" + id); if (await b.isVisible()) await b.click(); }; // a phone shows one pane; a wide window shows both
+const doc = (page: Page) => t(page, "pi-doc");
+const notAnswered = (page: Page) => doc(page).locator("em", { hasText: "Not answered." });
+const spyOpen = (page: Page) => page.evaluate(() => { const w = window as unknown as { __opened: unknown[]; FULCWM: { open: (id: string, arg?: unknown) => void } }; w.__opened = []; w.FULCWM.open = (id, arg) => { w.__opened.push([id, arg]); }; });
+const opened = (page: Page) => page.evaluate(() => (window as unknown as { __opened: unknown[] }).__opened);
+
+test("the preview is the server's document: 3 not-answered sections at the start, one fewer after an answer, and Open questions after a not-sure", async ({ page }) => {
+  const f = fake();
+  const problems = await boot(page, f);
+  await start(page);
+  await expect(t(page, "pi-preview")).toHaveCount(1);
+  await expect(notAnswered(page)).toHaveCount(3);
+  await expect(doc(page).locator("h4")).toHaveCount(3);
+  expect(await doc(page).textContent()).not.toContain("First alpha prompt"); // a question nobody answered is not in the document
+  await t(page, "pi-text").fill("<b>x</b> literal");
+  await t(page, "pi-save").click();
+  await expect(notAnswered(page)).toHaveCount(2);
+  await expect(doc(page).locator("strong", { hasText: "First alpha prompt?" })).toHaveCount(1);
+  await expect(doc(page).locator("b")).toHaveCount(0); // model or person text never becomes markup
+  expect(await doc(page).textContent()).toContain("<b>x</b> literal");
+  await t(page, "pi-skip").click();
+  await t(page, "pi-not-sure").click(); // beta_one
+  await expect(doc(page).locator("h4", { hasText: "Open questions" })).toHaveCount(1);
+  expect(await doc(page).textContent()).toContain("Beta heading: Beta prompt?");
+  expect(await win(page).innerText()).not.toMatch(PLACEHOLDER);
+  expect(problems).toEqual([]);
+});
+
+test("click-to-edit changes the answer through an edit write, walks the section's questions, and never writes free Markdown", async ({ page }) => {
+  const f = fake();
+  await boot(page, f);
+  await start(page);
+  await t(page, "pi-text").fill("First");
+  await t(page, "pi-save").click(); // alpha_one answered; the walk is on alpha_two
+  await tab(page, "preview");
+  await t(page, "pi-edit-alpha").click();
+  await expect(t(page, "pi-editing")).toBeVisible();
+  await expect(t(page, "pi-count")).toHaveText("Question 1 of 4");
+  await expect(t(page, "pi-text")).toHaveValue("First");
+  await expect(t(page, "pi-back")).toHaveCount(0); // the Back trail is not used while editing
+  await t(page, "pi-text").fill("Changed");
+  await t(page, "pi-save").click();
+  expect(f.writes).toEqual(["answer", "edit"]);
+  expect(f.answers.alpha!.alpha_one!.text).toBe("Changed");
+  await expect(t(page, "pi-count")).toHaveText("Question 2 of 4"); // the section's next question, still editing
+  await expect(t(page, "pi-editing")).toBeVisible();
+  await tab(page, "preview");
+  await expect(doc(page)).toContainText("Changed");
+  await tab(page, "flow");
+  await t(page, "pi-edit-done").click();
+  await expect(t(page, "pi-editing")).toHaveCount(0);
+  await expect(t(page, "pi-count")).toHaveText("Question 2 of 4"); // back on the interview's own current question
+  expect(f.writes).toEqual(["answer", "edit"]); // leaving wrote nothing
+});
+
+test("two tabs: an edit refused as stale keeps the draft, and a Finish refused as stale says so and Reload brings the screen back", async ({ page }) => {
+  const f = fake();
+  await boot(page, f);
+  await start(page);
+  await t(page, "pi-text").fill("First");
+  await t(page, "pi-save").click();
+  await expect(t(page, "pi-count")).toHaveText("Question 2 of 4");
+  await tab(page, "preview");
+  await t(page, "pi-edit-alpha").click();
+  await expect(t(page, "pi-count")).toHaveText("Question 1 of 4");
+  await expect(t(page, "pi-text")).toHaveValue("First");
+  f.staleNext = true; // the other tab wrote in between
+  await t(page, "pi-text").fill("Half of a change");
+  await t(page, "pi-save").click();
+  await expect(t(page, "pi-error")).toContainText("changed somewhere else");
+  await expect(t(page, "pi-text")).toHaveValue("Half of a change");
+  expect(f.answers.alpha!.alpha_one!.text).toBe("First"); // nothing was stored
+  await t(page, "pi-reload").click();
+  await expect(t(page, "pi-text")).toHaveValue("Half of a change");
+  await t(page, "pi-save").click();
+  expect(f.answers.alpha!.alpha_one!.text).toBe("Half of a change");
+  await expect(t(page, "pi-count")).toHaveText("Question 2 of 4");
+  await t(page, "pi-edit-done").click();
+  // Fill the other required section, reach the Finish screen, then let "the other tab" change an answer before Send.
+  await t(page, "pi-skip").click(); // alpha_two
+  await expect(t(page, "pi-count")).toHaveText("Question 3 of 4");
+  await t(page, "pi-text").fill("Beta");
+  await t(page, "pi-save").click();
+  await expect(t(page, "pi-count")).toHaveText("Question 4 of 4");
+  await t(page, "pi-skip").click(); // gamma_one
+  await expect(t(page, "pi-walk-over")).toBeVisible();
+  await t(page, "pi-finish").click();
+  await expect(t(page, "pi-finish-screen")).toBeVisible();
+  await spyOpen(page);
+  f.rev += 1;
+  await t(page, "pi-send").click();
+  await expect(t(page, "pi-error")).toContainText("changed somewhere else");
+  expect(f.status).toBe("active"); // nothing finished
+  await t(page, "pi-reload").click();
+  await expect(t(page, "pi-walk-over")).toBeVisible();
+  await t(page, "pi-finish").click();
+  await t(page, "pi-send").click();
+  await expect(t(page, "pi-done")).toBeVisible();
+  expect(f.status).toBe("finished");
+});
+
+test("the Finish screen shows the title, each required section's state and the gap count, then sends to the plan review", async ({ page }) => {
+  const f = fake();
+  await boot(page, f);
+  await start(page);
+  await t(page, "pi-text").fill("First");
+  await t(page, "pi-save").click();
+  await expect(t(page, "pi-count")).toHaveText("Question 2 of 4");
+  await t(page, "pi-skip").click(); // alpha_two
+  await expect(t(page, "pi-count")).toHaveText("Question 3 of 4");
+  await t(page, "pi-text").fill("Beta");
+  await t(page, "pi-save").click();
+  await expect(t(page, "pi-count")).toHaveText("Question 4 of 4");
+  await t(page, "pi-skip").click(); // gamma_one: the one optional section stays unanswered
+  await expect(t(page, "pi-walk-over")).toBeVisible();
+  await spyOpen(page);
+  await t(page, "pi-finish").click();
+  await expect(t(page, "pi-fin-title")).toHaveText("Product requirements");
+  await expect(t(page, "pi-req").locator("li")).toHaveCount(2);
+  await expect(t(page, "pi-req").locator("li").first()).toHaveText("Alpha heading: answered");
+  await expect(t(page, "pi-gaps")).toHaveText("1 section has no answer yet. You can fill them in during plan review.");
+  await expect(t(page, "pi-send")).toBeEnabled();
+  await t(page, "pi-fin-back").click();
+  await expect(t(page, "pi-walk-over")).toBeVisible();
+  await t(page, "pi-finish").click();
+  await t(page, "pi-send").click();
+  await expect(t(page, "pi-done")).toBeVisible();
+  expect(await opened(page)).toEqual([["onboarding", { repo_id: REPO }]]); // the plan review of the setup lives in the onboarding app
+  // The post-Finish view is read-only: the document and a link into the plan review, no edit and no save.
+  await tab(page, "flow");
+  await expect(t(page, "pi-done-title")).toHaveText("Product requirements");
+  await expect(doc(page)).toContainText("First");
+  await expect(win(page).locator("button", { hasText: /^Edit$/ })).toHaveCount(0);
+  await expect(t(page, "pi-save")).toHaveCount(0);
+  await t(page, "pi-open-plan").click();
+  expect((await opened(page)).length).toBe(2);
+});
+
+test("Copy puts the document's Markdown on the clipboard and Download saves it as a .md file", async ({ page, context }, info) => {
+  test.skip(info.project.name !== "desktop", "the clipboard permission is a desktop-browser fact");
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  const f = fake();
+  await boot(page, f);
+  await start(page);
+  await t(page, "pi-text").fill("Copy me");
+  await t(page, "pi-save").click();
+  const want = prdJson(f).markdown;
+  await t(page, "pi-copy").click();
+  await expect(t(page, "pi-copy-note")).toHaveText("Copied.");
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(want);
+  expect(want).toContain("_Not answered._"); // the file keeps the Markdown, underscores included
+  const [file] = await Promise.all([page.waitForEvent("download"), t(page, "pi-download").click()]);
+  expect(file.suggestedFilename()).toBe("product-requirements.md");
+  expect(readFileSync((await file.path())!, "utf8")).toBe(want);
+});
+
+test("at 390 px the preview is a tab: one pane at a time, and nothing scrolls sideways in either", async ({ page }, info) => {
+  test.skip(info.project.name !== "phone", "a window is only full-width, and tabbed, in the phone layout");
+  await page.setViewportSize({ width: 390, height: 800 });
+  const f = fake();
+  await boot(page, f);
+  await start(page);
+  await win(page).evaluate((el) => Promise.all(el.getAnimations({ subtree: true }).map((a) => a.finished)));
+  const m = () => t(page, "pi-app").evaluate((el) => ({ sw: el.scrollWidth, cw: el.clientWidth, doc: document.documentElement.scrollWidth <= document.documentElement.clientWidth }));
+  await expect(t(page, "pi-tab-preview")).toBeVisible();
+  await expect(t(page, "pi-preview")).toBeHidden(); // the flow tab is first
+  await expect(t(page, "pi-prompt")).toBeVisible();
+  const flow = await m();
+  await t(page, "pi-tab-preview").click();
+  await expect(t(page, "pi-preview")).toBeVisible();
+  await expect(t(page, "pi-prompt")).toBeHidden();
+  await expect(notAnswered(page)).toHaveCount(3);
+  const prev = await m();
+  for (const x of [flow, prev]) { expect(x.cw).toBeGreaterThan(0); expect(x.sw).toBeLessThanOrEqual(x.cw); expect(x.doc).toBe(true); }
+  for (const box of await win(page).locator('[data-testid="pi-app"] button:visible').evaluateAll((els) => els.map((e) => e.getBoundingClientRect().toJSON()))) expect(box.height).toBeGreaterThanOrEqual(44);
+});
+
+test("in a wide window the flow and the preview sit side by side and the tabs are gone", async ({ page }, info) => {
+  test.skip(info.project.name !== "desktop", "a desktop window is wide enough");
+  await boot(page, fake());
+  await start(page);
+  await expect(t(page, "pi-tab-preview")).toBeHidden();
+  await expect(t(page, "pi-preview")).toBeVisible();
+  const [a, b] = await Promise.all([t(page, "pi-prompt").boundingBox(), t(page, "pi-preview").boundingBox()]);
+  expect(b!.x).toBeGreaterThan(a!.x + a!.width - 1);
 });
