@@ -126,3 +126,12 @@ export class InterviewUnconfiguredError extends Error {
     this.name = 'InterviewUnconfiguredError';
   }
 }
+
+/** A member started an interview while the account's switch is off: only an owner or admin may. 403 `interview_members_disabled`. */
+export class InterviewMembersDisabledError extends Error {
+  readonly code = 'interview_members_disabled';
+  constructor() {
+    super('interview_members_disabled');
+    this.name = 'InterviewMembersDisabledError';
+  }
+}

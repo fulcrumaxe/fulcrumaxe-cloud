@@ -19,6 +19,7 @@
     "@fx/decisions": "workspace:*",
     "@fx/discussions": "workspace:*",
     "@fx/hetzner": "workspace:*",
+    "@fx/interview": "workspace:*",
     "@fx/model-call": "workspace:*",
     "@fx/model-connection": "workspace:*",
     "@fx/model-router": "workspace:*",
