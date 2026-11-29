@@ -1856,7 +1856,11 @@ const queueRef = (sha, n = 7, branch = "main") => `refs/heads/gh-readonly-queue/
 function mgRepo(entries) {
   const dir = mkdtempSync(path.join(tmpdir(), "d848-mg-"));
   git(dir, "init", "-q", "-b", "main");
-  git(dir, "config", "gc.auto", "0"); // no background gc left writing into the directory while it is removed
+  // `git commit` ends with `git maintenance run --auto --detach`. Git 2.54 repacks there (cruft pack, midx) even when
+  // gc.auto is 0, so a detached repack can still be writing .git/objects/pack/tmp_* while the test removes the
+  // directory (ENOTEMPTY). maintenance.auto=false is the switch that stops it; gc.auto alone does not.
+  git(dir, "config", "maintenance.auto", "false");
+  git(dir, "config", "gc.auto", "0");
   copyFileSync(path.join(repoRoot, "pnpm-workspace.yaml"), path.join(dir, "pnpm-workspace.yaml"));
   for (const d of WORKSPACE.keys()) {
     mkdirSync(path.join(dir, d), { recursive: true });
@@ -1877,7 +1881,7 @@ function mgRepo(entries) {
   }
   return { dir, shas };
 }
-const mgDone = (repo) => rmSync(repo.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+const mgDone = (repo) => rmSync(repo.dir, { recursive: true, force: true });
 
 /**
  * The API as the workflow sees it. `compare` answers branch...head: the commits entries[0..to) (everything ahead of
@@ -2112,7 +2116,7 @@ test("merge group: a merge base that is not in the shallow checkout is fetched a
   const src = mgRepo([WEB, DOC]);
   git(src.dir, "config", "uploadpack.allowAnySHA1InWant", "true");
   const clone = path.join(mkdtempSync(path.join(tmpdir(), "d848-mg-shallow-")), "clone");
-  execFileSync("git", ["clone", "-q", "--depth=1", `file://${src.dir}`, clone]);
+  execFileSync("git", ["clone", "-q", "--depth=1", "-c", "maintenance.auto=false", "-c", "gc.auto=0", `file://${src.dir}`, clone]);
   const has = (sha) => spawnSync("git", ["-C", clone, "cat-file", "-e", `${sha}^{commit}`]).status === 0;
   assert.equal(has(src.shas[0]), false, "the merge base is absent before");
   const fetched = [];
