@@ -15,6 +15,7 @@ export {
 } from './sessions.js';
 export {
   InterviewHoldRefusedError,
+  accountDaySpentMicroUsd,
   admitTurn,
   releaseTurn,
   runMeteredTurn,
@@ -32,4 +33,5 @@ export { getMembersMayStart, setMembersMayStart } from './settings.js';
 export { MAX_BODY_BYTES, MAX_TITLE_BYTES, PayloadTooLargeError, assertTitleWithinLimit, escapeAnswer, renderPrd, type AnswerInput, type Answers, type RenderManifest } from './renderPrd.js';
 export { ACCOUNT_DAY_USD, INTERVIEW_MAX_TURNS, USER_CALLS_PER_MINUTE, checkBounds, countUserCallsLastMinute, refusalWords, type BoundInput, type BoundRefusal } from './caps.js';
 export { FOLLOW_UP_MAX_CHARS, FOLLOW_UP_MAX_OUTPUT_TOKENS, buildPrompt, followUpSchema, inputTokensUpperBound, isThinAnswer, validateFollowUp, type BuiltPrompt, type FollowUp, type FollowUpReply, type SectionAnswer } from './followUp.js';
-export { requestFollowUp, type CompleteFollowUp, type TurnDeps, type TurnOutcome } from './turn.js';
+export { FOLLOW_UP_CALL_TIMEOUT_MS, FOLLOW_UP_SETTLE_MARGIN_MS, requestFollowUp, type CompleteFollowUp, type TurnDeps, type TurnOutcome } from './turn.js';
+export { storeFollowUp, type StoredFollowUp } from './followUpStore.js';

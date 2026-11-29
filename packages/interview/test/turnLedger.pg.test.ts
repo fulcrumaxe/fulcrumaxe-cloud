@@ -175,20 +175,31 @@ describe('interview turn ledger (PI-2b) [pg]', () => {
   });
 
   describe('a crashed turn', () => {
-    it('is released by the next charge after the TTL; a late settle still books its real cost once and frees nothing twice', async () => {
-      const id = await begin(A, A.m1, 5000);
+    it('is released by the next charge after the TTL, its worst case moving into spent; a late settle replaces that with its real cost once and frees nothing twice', async () => {
+      const id = await begin(A, A.m1, 7000);
       const dead = await admit(ctx(A, A.m1), id);
       await admin.query("UPDATE interview_session_holds SET created_at = now() - interval '21 minutes' WHERE hold_id = $1", [dead.holdId]);
       await clearInFlight(id);
-      const next = await admit(ctx(A, A.m1), id); // would not fit under 5000 with the dead hold still counted
+      const next = await admit(ctx(A, A.m1), id); // spent 3000 (the dead turn, cost unknown) + reserved 3000 fits under 7000
       expect((await holds(id)).map((r) => [r.released_at !== null, r.settled_at !== null])).toEqual([[true, false], [false, false]]);
-      expect(await row(id)).toMatchObject({ reserved: HELD, turn_count: 2 });
+      expect(await row(id)).toMatchObject({ spent: HELD, reserved: HELD, turn_count: 2 });
       await settleTurn(ctx(A, A.m1), { sessionId: id, holdId: dead.holdId, model: TURN.model, usage: { inputTokens: 10, outputTokens: 10 } });
       expect(await row(id)).toMatchObject({ spent: 200, reserved: HELD });
       expect((await row(id)).turn_in_flight_until).not.toBeNull(); // the late settle did not free the newer turn
       await expect(settleTurn(ctx(A, A.m1), { sessionId: id, holdId: dead.holdId, model: TURN.model, usage: null })).rejects.toBeInstanceOf(InterviewHoldRefusedError);
       await settleTurn(ctx(A, A.m1), { sessionId: id, holdId: next.holdId, model: TURN.model, usage: { inputTokens: 1, outputTokens: 1 } });
       expect(await row(id)).toMatchObject({ spent: 220, reserved: 0 });
+    });
+
+    it('a released turn keeps counting at its worst case against the session cap until it settles', async () => {
+      const id = await begin(A, A.m1, 5000);
+      await admit(ctx(A, A.m1), id);
+      await admin.query("UPDATE interview_session_holds SET created_at = now() - interval '21 minutes' WHERE session_id = $1", [id]);
+      await clearInFlight(id);
+      // 3000 of unknown cost + 3000 more would pass 5000: the dead turn is not free room.
+      expect(await admitTurn(ctx(A, A.m1), { sessionId: id, ...TURN })).toEqual({ admitted: false, code: 'budget_reached' });
+      expect(await row(id)).toMatchObject({ spent: HELD, reserved: 0 });
+      expect((await holds(id))[0]!.released_at).not.toBeNull();
     });
 
     it('an open hold younger than the TTL is not released', async () => {

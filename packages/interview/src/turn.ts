@@ -4,6 +4,7 @@ import { PROJECT_INTERVIEWER_LIMITS } from '@fx/core/src/run-limits/limits.js';
 import { checkBounds, countUserCallsLastMinute, refusalWords, type BoundRefusal } from './caps.js';
 import { FOLLOW_UP_MAX_OUTPUT_TOKENS, buildPrompt, followUpSchema, inputTokensUpperBound, isThinAnswer, validateFollowUp, type FollowUp, type FollowUpReply } from './followUp.js';
 import { runMeteredTurn, type LedgerCtx, type TurnUsage } from './turnLedger.js';
+import { storeFollowUp } from './followUpStore.js';
 import type { FinishManifestLookup, InterviewSession } from './types.js';
 
 /** The model call, injected: the API passes `completeJson` over the account's own key. Thinking is always asked off, and the reply is JSON of the follow-up schema. */
@@ -18,6 +19,14 @@ export type CompleteFollowUp = (p: {
   thinking: 'off';
 }) => Promise<{ value: FollowUpReply | null; usage: TurnUsage | null }>;
 
+/**
+ * The model call's own deadline. The route runs in a function the platform kills at its `maxDuration` (30 s), and the settle must run before that: a call that is
+ * killed unsettled is booked at its worst case only after the hold's TTL, so the deadline leaves `FOLLOW_UP_SETTLE_MARGIN_MS` for everything around the call (opening the
+ * key, the checks before it, storing the follow-up and the settle). A test pins `FOLLOW_UP_CALL_TIMEOUT_MS + FOLLOW_UP_SETTLE_MARGIN_MS` under the route's `maxDuration`.
+ */
+export const FOLLOW_UP_CALL_TIMEOUT_MS = 20_000;
+export const FOLLOW_UP_SETTLE_MARGIN_MS = 8_000;
+
 export interface TurnDeps {
   ctx: LedgerCtx;
   manifests: FinishManifestLookup;
@@ -27,6 +36,8 @@ export interface TurnDeps {
   hostedPlanPaid: boolean;
   /** What the account's last 24 hours hold or spent, in micro-USD, summed from the hold table. */
   daySpentMicroUsd: () => Promise<number>;
+  /** Where a follow-up is stored: the caller's own session, at the rev the request was made at. Left unset, nothing is stored. The database re-decides every bound in the charge; the pre-checks here only answer early. */
+  store?: { rev: number };
   timeoutMs?: number;
 }
 
@@ -34,6 +45,7 @@ export type TurnOutcome =
   | { kind: 'followup'; followUp: FollowUp; spentMicroUsd: number }
   | { kind: 'thin'; thinQuestionIds: string[] }
   | { kind: 'skipped'; reason: 'already_asked' | 'unknown_section' | 'unknown_manifest' }
+  | { kind: 'stale'; spentMicroUsd: number }
   | { kind: 'refused'; code: BoundRefusal; words: string }
   | { kind: 'failed'; reason: 'empty_reply'; spentMicroUsd: number };
 
@@ -70,7 +82,7 @@ export async function requestFollowUp(deps: TurnDeps, session: InterviewSession,
 
   const ran = await runMeteredTurn(
     deps.ctx,
-    { sessionId: session.id, model: deps.model.priced, inputTokensEstimate, maxOutputTokens: FOLLOW_UP_MAX_OUTPUT_TOKENS },
+    { sessionId: session.id, model: deps.model.priced, inputTokensEstimate, maxOutputTokens: FOLLOW_UP_MAX_OUTPUT_TOKENS, sectionId },
     async () => {
       try {
         const r = await deps.complete({
@@ -78,11 +90,14 @@ export async function requestFollowUp(deps: TurnDeps, session: InterviewSession,
           ...prompt,
           schema: followUpSchema,
           maxOutputTokens: FOLLOW_UP_MAX_OUTPUT_TOKENS,
-          timeoutMs: deps.timeoutMs ?? 30_000,
+          timeoutMs: Math.min(deps.timeoutMs ?? FOLLOW_UP_CALL_TIMEOUT_MS, FOLLOW_UP_CALL_TIMEOUT_MS),
           ...(deps.model.callId ? { model: deps.model.callId } : {}),
           thinking: 'off',
         });
-        return { value: validateFollowUp(r.value, manifest) as FollowUp | null, usage: r.usage };
+        const followUp = validateFollowUp(r.value, manifest);
+        // Stored before the turn settles, while the session still shows a turn in flight: nothing can ask this section again in between.
+        const stored = deps.store && followUp.followUp !== null ? await storeFollowUp(deps.ctx, { sessionId: session.id, rev: deps.store.rev, sectionId, followUp }) : 'stored';
+        return { value: { followUp, stored } as { followUp: FollowUp; stored: 'stored' | 'stale' } | null, usage: r.usage };
       } catch (err) {
         // An empty reply was billed: settle at what it really used, and tell the caller it failed.
         const usage = (err as { usage?: TurnUsage } | null)?.usage;
@@ -92,6 +107,7 @@ export async function requestFollowUp(deps: TurnDeps, session: InterviewSession,
     },
     (err) => (FREE_FAILURES.has(codeOf(err) ?? '') ? 'free' : 'held'),
   );
-  if (!ran.ran) return refused(ran.code);
-  return ran.value === null ? { kind: 'failed', reason: 'empty_reply', spentMicroUsd: ran.spentMicroUsd } : { kind: 'followup', followUp: ran.value, spentMicroUsd: ran.spentMicroUsd };
+  if (!ran.ran) return ran.code === 'already_asked' ? { kind: 'skipped', reason: 'already_asked' } : refused(ran.code);
+  if (ran.value === null) return { kind: 'failed', reason: 'empty_reply', spentMicroUsd: ran.spentMicroUsd };
+  return ran.value.stored === 'stale' ? { kind: 'stale', spentMicroUsd: ran.spentMicroUsd } : { kind: 'followup', followUp: ran.value.followUp, spentMicroUsd: ran.spentMicroUsd };
 }

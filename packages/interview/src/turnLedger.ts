@@ -19,11 +19,19 @@ export class InterviewHoldRefusedError extends Error {
   }
 }
 
-export type TurnRefusal = 'budget_reached' | 'turn_in_flight' | 'session_not_active' | 'interview_unpriced';
+export type TurnRefusal = 'budget_reached' | 'turn_in_flight' | 'session_not_active' | 'interview_unpriced' | 'account_day_limit' | 'too_many_requests' | 'already_asked';
 export type AdmitResult = { admitted: true; holdId: string; heldMicroUsd: number } | { admitted: false; code: TurnRefusal };
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const REFUSAL: Record<string, TurnRefusal> = { cap: 'budget_reached', in_flight: 'turn_in_flight', not_active: 'session_not_active' };
+const REFUSAL: Record<string, TurnRefusal> = {
+  cap: 'budget_reached',
+  max_turns: 'budget_reached',
+  in_flight: 'turn_in_flight',
+  not_active: 'session_not_active',
+  already_asked: 'already_asked',
+  rate: 'too_many_requests',
+  day: 'account_day_limit',
+};
 
 function mapDbError(err: unknown): unknown {
   if ((err as { message?: string } | null)?.message === 'interview_hold_refused') return new InterviewHoldRefusedError();
@@ -32,10 +40,13 @@ function mapDbError(err: unknown): unknown {
   return err;
 }
 
-/** Admit a turn only if its worst case (input estimate plus max output, priced from the plan-data table) fits under the session's cap. */
+/**
+ * Admit a turn only if its worst case (input estimate plus max output, priced from the plan-data table) fits under the session's cap. The database decides every
+ * other bound in the same call and under its own locks (migration 1132): 30 calls, one follow-up per `sectionId`, 10 calls a minute, the account's day. Nothing the caller measured is trusted.
+ */
 export async function admitTurn(
   ctx: LedgerCtx,
-  input: { sessionId: string; model: string; inputTokensEstimate: number; maxOutputTokens: number },
+  input: { sessionId: string; model: string; inputTokensEstimate: number; maxOutputTokens: number; sectionId?: string },
 ): Promise<AdmitResult> {
   if (!UUID_RE.test(input.sessionId)) throw new NotFoundError('interview: no such session');
   const worst = worstCaseMicroUsd(input.model, input.inputTokensEstimate, input.maxOutputTokens);
@@ -43,7 +54,7 @@ export async function admitTurn(
   const { accountId, userId } = ctx.principal;
   try {
     return await withTenant(ctx.pool, accountId, userId, async (client) => {
-      const { rows } = await client.query<{ out_hold: string | null; out_refused: string | null }>('SELECT * FROM interview_turn_charge($1, $2)', [input.sessionId, worst]);
+      const { rows } = await client.query<{ out_hold: string | null; out_refused: string | null }>('SELECT * FROM interview_turn_charge($1, $2, $3::text)', [input.sessionId, worst, input.sectionId ?? null]);
       const r = rows[0];
       if (r?.out_hold) return { admitted: true, holdId: r.out_hold, heldMicroUsd: worst };
       return { admitted: false, code: REFUSAL[r?.out_refused ?? ''] ?? 'budget_reached' };
@@ -85,6 +96,16 @@ export async function releaseTurn(ctx: LedgerCtx, input: { sessionId: string; ho
   return settle(ctx, input.sessionId, input.holdId, 0, null);
 }
 
+/** What the caller's account holds or spent on interview turns in the last 24 hours, in micro-USD: the figure the charge itself bounds. */
+export async function accountDaySpentMicroUsd(ctx: LedgerCtx): Promise<number> {
+  const { accountId, userId } = ctx.principal;
+  try {
+    return await withTenant(ctx.pool, accountId, userId, async (client) => Number((await client.query<{ v: string }>('SELECT interview_account_day_spent() AS v')).rows[0]!.v));
+  } catch (err) {
+    throw mapDbError(err);
+  }
+}
+
 export type RanTurn<T> = { ran: true; value: T; spentMicroUsd: number } | { ran: false; code: TurnRefusal };
 
 /**
@@ -95,7 +116,7 @@ export type RanTurn<T> = { ran: true; value: T; spentMicroUsd: number } | { ran:
  */
 export async function runMeteredTurn<T>(
   ctx: LedgerCtx,
-  input: { sessionId: string; model: string; inputTokensEstimate: number; maxOutputTokens: number },
+  input: { sessionId: string; model: string; inputTokensEstimate: number; maxOutputTokens: number; sectionId?: string },
   call: (hold: { holdId: string; heldMicroUsd: number }) => Promise<{ value: T; usage: TurnUsage | null }>,
   costOfFailure: (err: unknown) => 'free' | 'held' = () => 'held',
 ): Promise<RanTurn<T>> {

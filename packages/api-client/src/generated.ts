@@ -7101,6 +7101,28 @@ export interface Operations {
       can_change: boolean;
     };
   };
+  checkInterviewSection: {
+    path: {
+      id: string;
+    };
+    query: undefined;
+    body: {
+      rev: number;
+      section_id: string;
+    };
+    response: {
+      outcome: "followup" | "checked" | "thin" | "skipped";
+      rev: number;
+      follow_up: ({
+        status: "ok" | "thin" | "contradiction";
+        text: string;
+        conflicts_with: string | null;
+      }) | (null);
+      thin_question_ids: Array<string>;
+      reason: ("already_asked" | "no_key") | (null);
+      spent_micro_usd: (number) | (null);
+    };
+  };
 }
 
 /** Every operation by operationId. scope is the scope a token needs (null when it needs none or cannot be used). */
@@ -10127,6 +10149,17 @@ export const operations = {
     tokenSelfOnly: false,
     idempotency: "never",
     pathParams: [],
+    queryParams: [],
+    hasBody: true,
+  },
+  checkInterviewSection: {
+    method: "POST",
+    path: "/api/v1/interview-sessions/{id}/follow-up",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: ["id"],
     queryParams: [],
     hasBody: true,
   },

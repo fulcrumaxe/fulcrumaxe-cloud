@@ -4,7 +4,7 @@ import { worstCaseMicroUsd } from '@fx/core/src/assistant/conversations.js';
 import { createPool } from '@fx/db/src/pool.js';
 import { seedF2, type F2Fixture } from '@fx/db/test/helpers/members.js';
 import { planDataWith, restorePlanData, usePlanData } from '../../core/test/assistantConversation.support.js';
-import { answerQuestion, countUserCallsLastMinute, getSession, inputTokensUpperBound, requestFollowUp, startSession, type CompleteFollowUp, type InterviewCtx, type TurnDeps } from '../src/index.js';
+import { FOLLOW_UP_CALL_TIMEOUT_MS, answerQuestion, countUserCallsLastMinute, getSession, inputTokensUpperBound, requestFollowUp, startSession, type CompleteFollowUp, type InterviewCtx, type TurnDeps } from '../src/index.js';
 import { lookup } from './fixtures/syntheticManifest.js';
 
 /** Test rates: 7 micro-USD an input token, 13 an output token (17 cache-write). The fake provider here is a function: no network, no model. */
@@ -149,6 +149,77 @@ describe('interview turn: the follow-up check [pg]', () => {
     expect(await requestFollowUp(deps(A, A.m1, never), s, 'alpha')).toMatchObject({ kind: 'refused', code: 'too_many_requests' });
   });
 
+  it('stores the follow-up on the session at the rev it was asked at, before the turn settles, and never in the answers', async () => {
+    const id = await begin(A, A.m1);
+    const before = await getSession(ictx(A, A.m1), id);
+    const out = await requestFollowUp(deps(A, A.m1, async () => ok, { store: { rev: before.rev } }), before, 'alpha');
+    expect(out).toMatchObject({ kind: 'followup', spentMicroUsd: 9600 });
+    const after = await getSession(ictx(A, A.m1), id);
+    expect(after.rev).toBe(before.rev + 1);
+    expect(after.followups).toEqual({ alpha: { status: 'thin', text: 'Which shops, exactly?', conflicts_with: 'beta_one', at: expect.any(String) } });
+    expect(JSON.stringify(after.answers)).not.toContain('Which shops, exactly?');
+    // The follow-up is written while its hold is still open: its stamp is taken before the settle transaction starts, so the session still showed a turn in flight when it landed.
+    const h = (await admin.query('SELECT settled_at FROM interview_session_holds WHERE session_id = $1', [id])).rows[0];
+    expect(new Date((after.followups.alpha as { at: string }).at).getTime()).toBeLessThanOrEqual(h.settled_at.getTime());
+    const id2 = await begin(A, A.m2);
+    const s2 = await getSession(ictx(A, A.m2), id2);
+    await requestFollowUp(deps(A, A.m2, async () => ok, { store: { rev: s2.rev } }), s2, 'alpha');
+    expect(await row(id2)).toMatchObject({ spent: 9600, reserved: 0 });
+  });
+
+  it('a session that moved since the request keeps nothing: the turn is billed at its real cost and the outcome is stale', async () => {
+    const id = await begin(A, A.m1);
+    const s = await getSession(ictx(A, A.m1), id);
+    const out = await requestFollowUp(deps(A, A.m1, async () => ok, { store: { rev: s.rev - 1 } }), s, 'alpha');
+    expect(out).toEqual({ kind: 'stale', spentMicroUsd: 9600 });
+    expect((await getSession(ictx(A, A.m1), id)).followups).toEqual({});
+    expect(await row(id)).toMatchObject({ spent: 9600, reserved: 0 });
+    expect(await openHolds(id)).toBe(0);
+  });
+
+  it('a caller snapshot that is behind cannot ask a section twice: the charge reads the stored follow-up, and no call is made', async () => {
+    const id = await begin(A, A.m1);
+    const stale = await getSession(ictx(A, A.m1), id);
+    const first = await requestFollowUp(deps(A, A.m1, async () => ok, { store: { rev: stale.rev } }), stale, 'alpha');
+    expect(first.kind).toBe('followup');
+    const calls = vi.fn(never);
+    expect(await requestFollowUp(deps(A, A.m1, calls, { store: { rev: stale.rev + 1 } }), stale, 'alpha')).toEqual({ kind: 'skipped', reason: 'already_asked' });
+    expect(calls).not.toHaveBeenCalled();
+    expect(await holds(id)).toBe(1);
+  });
+
+  it('a section whose first call is still running cannot be asked again, even when the in-flight mark has run out', async () => {
+    const id = await begin(A, A.m1);
+    const s = await getSession(ictx(A, A.m1), id);
+    let second: unknown;
+    const calls = vi.fn(never);
+    const complete: CompleteFollowUp = async () => {
+      await admin.query('UPDATE interview_sessions SET turn_in_flight_until = NULL WHERE id = $1', [id]);
+      second = await requestFollowUp(deps(A, A.m1, calls, { store: { rev: s.rev } }), s, 'alpha');
+      return ok;
+    };
+    expect(await requestFollowUp(deps(A, A.m1, complete, { store: { rev: s.rev } }), s, 'alpha')).toMatchObject({ kind: 'followup' });
+    expect(second).toEqual({ kind: 'skipped', reason: 'already_asked' });
+    expect(calls).not.toHaveBeenCalled();
+  });
+
+  it('two requests for one section racing from the same snapshot make one model call', async () => {
+    for (let i = 0; i < 6; i += 1) {
+      const id = await begin(A, A.m1);
+      const s = await getSession(ictx(A, A.m1), id);
+      let calls = 0;
+      const complete: CompleteFollowUp = async () => {
+        calls += 1;
+        await new Promise((r) => setTimeout(r, 30));
+        return ok;
+      };
+      const [x, y] = await Promise.all([requestFollowUp(deps(A, A.m1, complete, { store: { rev: s.rev } }), s, 'alpha'), requestFollowUp(deps(A, A.m1, complete, { store: { rev: s.rev } }), s, 'alpha')]);
+      expect(calls, `round ${i}`).toBe(1);
+      expect([x.kind, y.kind].sort()).toEqual([expect.stringMatching(/^(followup)$/), expect.stringMatching(/^(refused|skipped)$/)].sort());
+      await admin.query('DELETE FROM interview_sessions WHERE id = $1', [id]);
+    }
+  });
+
   it('counts only the person\'s own calls in the last minute: not a colleague\'s, not another account\'s, not older ones', async () => {
     const mine = await begin(A, A.m1);
     const theirs = await begin(A, A.m2);
@@ -182,6 +253,20 @@ describe('interview turn: the follow-up check [pg]', () => {
     await expect(requestFollowUp(deps(A, A.m1, async () => Promise.reject(Object.assign(new Error('x'), { code: 'timeout' }))), s, 'alpha')).rejects.toMatchObject({ code: 'timeout' });
     expect((await row(id)).spent).toBeGreaterThan(heldBefore);
     expect(await openHolds(id)).toBe(0);
+  });
+
+  it("the model call gets a deadline that leaves time for the settle, and a caller's longer one is clamped to it", async () => {
+    const id = await begin(A, A.m1);
+    const s = await getSession(ictx(A, A.m1), id);
+    const seen: number[] = [];
+    const spy: CompleteFollowUp = async (p) => {
+      seen.push(p.timeoutMs);
+      return { value: { status: 'ok' as const, follow_up: null, conflicts_with: null }, usage: { inputTokens: 10, outputTokens: 10 } };
+    };
+    await requestFollowUp(deps(A, A.m1, spy), s, 'alpha');
+    await requestFollowUp(deps(A, A.m1, spy, { timeoutMs: 120_000 }), s, 'alpha');
+    await requestFollowUp(deps(A, A.m1, spy, { timeoutMs: 5_000 }), s, 'alpha');
+    expect(seen).toEqual([FOLLOW_UP_CALL_TIMEOUT_MS, FOLLOW_UP_CALL_TIMEOUT_MS, 5_000]);
   });
 
   it('a reply with text but unknown usage settles at the held worst case, never at zero; a full count settles at the real cost', async () => {

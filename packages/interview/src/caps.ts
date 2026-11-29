@@ -8,7 +8,7 @@ export const INTERVIEW_MAX_TURNS = PROJECT_INTERVIEWER_LIMITS.max_turns;
 export const ACCOUNT_DAY_USD = { unpaid: 10, paid: 40 } as const;
 export const USER_CALLS_PER_MINUTE = 10;
 
-export type BoundRefusal = TurnRefusal | 'account_day_limit' | 'too_many_requests';
+export type BoundRefusal = Exclude<TurnRefusal, 'already_asked'>;
 
 /** What the caller measured before a call. `worstMicroUsd` is the hold this turn would take; `daySpentMicroUsd` is what the account's last 24 hours already hold or spent. */
 export interface BoundInput {
