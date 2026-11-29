@@ -4219,6 +4219,7 @@ export interface Operations {
           state: "started" | "ok" | "failed" | "skipped";
           survey_run_id: (string) | (null);
           repo_id: string;
+          kind: "existing" | "new";
         }) | (null);
       }];
     };

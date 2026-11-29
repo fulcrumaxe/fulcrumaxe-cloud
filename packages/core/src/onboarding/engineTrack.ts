@@ -57,6 +57,8 @@ export interface EngineSetup {
   survey_run_id: string | null;
   /** D#845 FU-297: the setup's repository, so a page reload can still tell which repo the survey and plan choice belong to. */
   repo_id: string;
+  /** D#845 ON-12: whether the setup places an existing repository or starts a new project. The door into the project interview shows for a new one only. */
+  kind: 'existing' | 'new';
 }
 
 /** What each step's source says: its time when true, null when false. */
@@ -139,7 +141,7 @@ export async function readEngineSources(
   const one = async (sql: string): Promise<string | null> => iso((await client.query<{ t: Date | null }>(sql, [accountId])).rows[0]?.t);
   const project = await one(`SELECT min(placed_at) AS t FROM project_placements WHERE account_id = $1`);
   // D#845 Ruling 102.1: the one live setup (any phase but done or removed, the newest), else null. After `done` the track's own step states carry the history.
-  const setup = (await client.query<EngineSetup>(`SELECT id, phase, state, survey_run_id, repo_id FROM project_setups WHERE account_id = $1 AND phase NOT IN ('done', 'removed') ORDER BY created_at DESC, id LIMIT 1`, [accountId])).rows[0] ?? null;
+  const setup = (await client.query<EngineSetup>(`SELECT id, phase, state, survey_run_id, repo_id, kind FROM project_setups WHERE account_id = $1 AND phase NOT IN ('done', 'removed') ORDER BY created_at DESC, id LIMIT 1`, [accountId])).rows[0] ?? null;
   // FU-308: the plan and install steps read the CURRENT setup only. With a live setup that is its own approved draft and its own phase; with none, the history of setups that were not removed (a removed project's approval is not this one's).
   const plan = setup
     ? iso((await client.query<{ t: Date | null }>(`SELECT min(approved_at) AS t FROM project_drafts WHERE account_id = $1 AND status = 'approved' AND setup_id = $2`, [accountId, setup.id])).rows[0]?.t)

@@ -277,6 +277,7 @@ function mountInterview(host, launchArg) {
 }
 
 let current = null;
+let mountedAt = null;
 const FULC = window.FULC;
 if (!FULC || typeof FULC.register !== "function") throw new Error("Project interview app: the FULC SDK global is missing");
 FULC.register({
@@ -284,7 +285,9 @@ FULC.register({
   title: "New project",
   icon: "✎",
   defaultSize: { w: 640, h: 560 },
-  onOpen({ contentEl, launchArg }) { if (current) current.destroy(); current = mountInterview(contentEl, launchArg); },
+  onOpen({ contentEl, launchArg }) { if (current) current.destroy(); mountedAt = contentEl; current = mountInterview(contentEl, launchArg); },
+  // D#845 ON-12: the onboarding door opens this app again while it is already open: start over from the hand-over it carries.
+  onLaunch({ launchArg }) { if (!mountedAt) return; if (current) current.destroy(); current = mountInterview(mountedAt, launchArg); },
   onFocus() { if (current) current.refresh(); },
-  onClose() { if (current) current.destroy(); current = null; },
+  onClose() { if (current) current.destroy(); current = null; mountedAt = null; },
 });

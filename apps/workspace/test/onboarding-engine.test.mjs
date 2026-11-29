@@ -14,7 +14,7 @@ import {
   ASK_OWNER, LABELS, NO_KVM, OPERATE_OFF, STATE_WORDS, TIME_TO_LIVE,
   CHECKING_MACHINE, CHECK_TRIES, CHECK_WAIT_MS, COULDNT_CHECK, NEW_PRESET, NO_MACHINE, NO_OWNERS, PUBLIC_COPY, PUBLIC_OPERATE, createRefusal, dialsLine, isLoadPending, linkedLine, machineChoices, operateBox, parseReturn, pickVisibility, placeRefusal, presetName, readPicker,
   cleanOrigin, copyText, describeStep, enginePrice, installDetail, surveyDetail, twinDetail, fixFor, machineChoiceLine, machineCommands, machineContext, prerequisites, visibilityLabel,
-  approveWords, approvedLine, draftRefusal, engineSection, planProblems, readDraft, retryRefusal, toRoadmap,
+  approveWords, approvedLine, draftRefusal, engineSection, INTERVIEW_APP, interviewDoorView, interviewOffered, liveInterviewFor, planProblems, readDraft, retryRefusal, toRoadmap,
 } from "../apps/onboarding/onboarding-engine.js";
 
 const V1 = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "packages", "api", "fixtures", "v1", "getOnboarding");
@@ -1019,5 +1019,73 @@ describe("the failed install step (FU-313, FU-307)", () => {
     expect(install).not.toContain("survey");
     expect(retryRefusal({ code: "public_repo" }).text).not.toContain("survey");
     expect(draftRefusal({ code: "public_repo" }).text).toBe("This repo is public, so the survey can't run again. Write your own plan instead.");
+  });
+});
+
+// D#845 ON-12: the door into the project interview. It is offered for a NEW project's setup in plan stage not_started, and for nothing else.
+describe("the project interview door (ON-12)", () => {
+  const S1 = "6f1d2c3e-4a5b-4c6d-8e7f-0a1b2c3d4e5f";
+  const RUN = "0f8a4c2e-9d1b-4e7a-8c35-6a1f2b3c4d5e";
+  const setup = (over = {}) => ({ id: S1, phase: "survey", state: "started", survey_run_id: null, repo_id: null, kind: "new", ...over });
+  const states = (plan) => track({ machine: "done", claude: "done", github_app: "done", project: "done", plan });
+
+  it("is offered only for a new project's setup waiting at the survey with no run", () => {
+    expect(interviewOffered(setup())).toBe(true);
+    expect(interviewOffered(setup({ kind: "existing" }))).toBe(false); // an existing repo gets the survey, never the interview
+    expect(interviewOffered(setup({ kind: undefined }))).toBe(false);
+    expect(interviewOffered(setup({ survey_run_id: RUN }))).toBe(false); // a survey is running
+    for (const over of [{ phase: "plan", state: "ok" }, { phase: "install", state: "ok" }, { phase: "survey", state: "failed" }, { phase: "survey", state: "ok" }]) expect(interviewOffered(setup(over)), JSON.stringify(over)).toBe(false);
+    for (const none of [null, undefined, {}]) expect(interviewOffered(none)).toBe(false);
+  });
+
+  it("the section carries the interview host, and not the survey card, for a new project; the survey card stays for an existing one", () => {
+    const find = (n, f, out = []) => (f(n) && out.push(n), (n.children || []).forEach((c) => find(c, f, out)), out);
+    withFakeDom((mk) => {
+      const interviewHost = mk("div"), surveyHost = mk("div");
+      const count = (st, state, host) => find(engineSection(states(state), { ctx: { setup: st, isAdmin: true }, interviewHost, surveyHost, canOpen: () => true, openApp() {}, runAction() {}, announce() {} }), (n) => n === host).length;
+      expect(count(setup(), "active", interviewHost)).toBe(1);
+      expect(count(setup(), "active", surveyHost)).toBe(0);
+      expect(count(setup({ kind: "existing" }), "active", interviewHost)).toBe(0);
+      expect(count(setup({ kind: "existing" }), "active", surveyHost)).toBe(1);
+      expect(count(setup({ phase: "plan", state: "ok" }), "active", interviewHost)).toBe(0);
+      expect(count(setup(), "done", interviewHost)).toBe(0);
+    });
+  });
+
+  it("the plan step names the interview for a new project, and keeps the survey line for an existing one", () => {
+    const lines = (st) => at(states("active"), "plan", { setup: st, plan: { stage: "not_started" } }).lines;
+    expect(lines(setup())).toEqual(["Answer a few questions and your plan is drafted from them."]);
+    expect(lines(setup({ kind: "existing" }))).toEqual(["The survey didn't start. Try again, or write your own plan."]);
+  });
+
+  it("the live interview is the setup's own, still in progress; another setup's, a finished one and junk never count", () => {
+    const row = (over) => ({ id: "x", setup_id: S1, status: "active", ...over });
+    expect(liveInterviewFor({ sessions: [row()] }, S1)).toMatchObject({ id: "x" });
+    expect(liveInterviewFor({ sessions: [row({ status: "capped" })] }, S1)).not.toBeNull();
+    for (const sessions of [[row({ setup_id: "other" })], [row({ setup_id: null })], [row({ status: "finished" })], [row({ status: "abandoned" })], [null, 7, "x"], [], undefined]) expect(liveInterviewFor({ sessions }, S1), JSON.stringify(sessions)).toBeNull();
+    for (const bad of [null, undefined, {}, { sessions: "x" }]) expect(liveInterviewFor(bad, S1)).toBeNull();
+  });
+
+  it("the door keeps Start off until the live list is read, then shows Start or the resume card; a failed read is Start with a note", () => {
+    const base = { canOpen: true, settled: false, failed: false, live: null };
+    expect(interviewDoorView(base)).toEqual({ kind: "checking", note: "" });
+    expect(interviewDoorView({ ...base, live: { id: "x" } }).kind).toBe("checking");
+    expect(interviewDoorView({ ...base, settled: true })).toEqual({ kind: "start", note: "" });
+    expect(interviewDoorView({ ...base, settled: true, live: { id: "x" } })).toEqual({ kind: "resume", note: "" });
+    const failed = interviewDoorView({ ...base, settled: true, failed: true });
+    expect(failed.kind).toBe("start");
+    expect(failed.note).toMatch(/still start one/);
+    expect(interviewDoorView({ ...base, canOpen: false, settled: true }).kind).toBe("none");
+  });
+
+  it("opens the interview app", () => {
+    expect(INTERVIEW_APP).toBe("project-interview");
+  });
+
+  it("reads the draft's source, and an unknown one as empty", () => {
+    const body = (source) => ({ setup: { phase: "plan", state: "ok" }, draft: { id: "d1", version: 1, source, status: "draft", prd_md: "# PRD", roadmap: [], created_at: "2026-11-24T10:00:00.000Z" }, review_mode: "standard" });
+    expect(readDraft(body("interview")).source).toBe("interview");
+    expect(readDraft(body("survey")).source).toBe("survey");
+    expect(readDraft(body(undefined)).source).toBe("");
   });
 });

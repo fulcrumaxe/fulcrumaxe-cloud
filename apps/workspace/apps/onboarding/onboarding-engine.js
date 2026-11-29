@@ -223,6 +223,9 @@ export function surveyDetail(row) {
   if (row.state === "failed" && (row.failure_code === "survey_failed" || row.failure_code === "survey_timeout") && typeof row.failure_reason === "string" && Object.hasOwn(SURVEY_REASONS, row.failure_reason)) return { detail: { reason: SURVEY_REASONS[row.failure_reason] } };
   return {};
 }
+/** D#845 ON-12: the project interview is offered for a NEW project's setup in plan stage `not_started` (waiting at the survey, no run), and for nothing else. A survey belongs to an existing repo. */
+export const interviewOffered = (setup) => !!setup && setup.kind === "new" && (surveyDetail(setup).plan || {}).stage === "not_started";
+export const INTERVIEW_APP = "project-interview";
 /** D#845 ON-11a1: the plan step's stage from the engine track's `setup` ({ id, phase, state }): a survey that is running, or a plan waiting for review. Anything else is empty. */
 const stageOf = (setup) => (setup && setup.phase === "survey" && setup.state === "started" ? { stage: "surveying" } : setup && setup.phase === "plan" ? { stage: "draft" } : {});
 // D#845 ON-27a/ON-27e: the twin's words and view-model are shared with the Repos app, so they live in ../_lib/dom.js.
@@ -306,7 +309,7 @@ export function describeStep(steps, i, ctx = {}) {
       const p = ctx.plan || stageOf(ctx.setup);
       if (step.state === "done") v.lines.push("Your plan is approved");
       else if (p.stage === "surveying") { v.lines.push("Reading your code and docs…"); if (p.run_id) v.actions.push(act("open_run", "Open the run", "runs")); }
-      else if (p.stage === "not_started") v.lines.push("The survey didn't start. Try again, or write your own plan.");
+      else if (p.stage === "not_started") v.lines.push(ctx.setup && ctx.setup.kind === "new" ? "Answer a few questions and your plan is drafted from them." : "The survey didn't start. Try again, or write your own plan.");
       else if (p.stage === "draft") v.lines.push("Your plan is ready to review");
       break;
     }
@@ -376,7 +379,9 @@ export function engineSection(steps, env) {
       // D#845 ON-11b: the plan review lives in a host the app keeps across redraws, while the setup waits at the plan.
       s.step === "plan" && (s.state === "active" || s.state === "done") && env.ctx.setup && env.ctx.setup.phase === "plan" ? env.planHost || null : null,
       // D#845 ON-10e2b: the survey's start card, while the setup waits at the survey with no run (the app mounts it; a public repo's consent is asked there).
-      s.step === "plan" && s.state !== "done" && env.ctx.setup && env.ctx.setup.phase === "survey" && env.ctx.setup.state === "started" && env.ctx.setup.survey_run_id === null ? env.surveyHost || null : null,
+      s.step === "plan" && s.state !== "done" && env.ctx.setup && env.ctx.setup.phase === "survey" && env.ctx.setup.state === "started" && env.ctx.setup.survey_run_id === null && env.ctx.setup.kind !== "new" ? env.surveyHost || null : null,
+      // D#845 ON-12: a new project has no survey; its door into the project interview takes that place.
+      s.step === "plan" && s.state !== "done" && interviewOffered(env.ctx.setup) ? env.interviewHost || null : null,
       // D#845 ON-27e (FU-297): the twin's plan choice, in a host the app keeps across redraws, while the setup still waits at the survey with no run.
       s.step === "plan" && s.state !== "done" && env.ctx.setup && env.ctx.setup.phase === "survey" && env.ctx.setup.state === "started" && env.ctx.setup.survey_run_id === null && env.ctx.setup.repo_id ? env.twinHost || null : null);
   });
@@ -944,7 +949,7 @@ export function readDraft(body) {
     rows.push({ key: r.row_key, title: r.title, summary: r.summary, size: r.size, deps: r.depends_on.join(", "), keep: r.keep });
   }
   const at = typeof d.approved_at === "string" && !Number.isNaN(Date.parse(d.approved_at)) ? d.approved_at : null, by = typeof d.approved_by === "string" && d.approved_by !== "" ? d.approved_by : null;
-  return { version: d.version, status: d.status, phase: st.phase, prd: d.prd_md, rows, approvedAt: at, approvedBy: by, mode: body.review_mode === "standard" ? "standard" : "public" };
+  return { version: d.version, status: d.status, phase: st.phase, source: typeof d.source === "string" ? d.source : "", prd: d.prd_md, rows, approvedAt: at, approvedBy: by, mode: body.review_mode === "standard" ? "standard" : "public" };
 }
 /** What would stop a save (`save`) or an Approve (`approve`), in words. The server judges again. */
 export function planProblems(prd, rows) {
@@ -1163,13 +1168,14 @@ export function mountPlanReview(host, env) {
       S.footEl = h("div", { "data-testid": "ob-plan-foot" });
       if (S.d.mode === "public") body.push(h("p", { class: "ob-error", "data-testid": "ob-plan-banner" }, PUBLIC_BANNER));
       if (!admin) body.push(p(PLAN_MEMBER, "member"));
+      if (S.d.source === "interview") body.push(p("Drafted from your project interview.", "from-interview"));
       if (S.d.status === "approved") body.push(p(approvedLine(S.d), "approved"));
       if (S.words) body.push(...S.words.lines.map((t) => p(t, "result")), ...S.words.actions.filter((a) => a.run).map((a) => btn("buy-" + a.id, a.label, () => env.runAction(a.id), { primary: true })));
       body.push(prdSection(), h("h4", { class: "ob-sub" }, "Roadmap"), S.rows.length ? h("ul", { class: "ob-issues", "aria-label": "Roadmap rows" }, S.rows.map(rowView)) : p("There are no rows yet.", "no-rows"),
         editable() ? btn("add", "Add a row", addRow) : "", S.footEl);
       if (editable()) body.push(btn("discard", "Discard this plan", discard), btn("blank", "Write my own", blank), btn("restart", "Start over", restart));
     }
-    host.replaceChildren(h("div", { class: "ob-plan", "data-testid": "ob-plan", "data-stage": S.stage }, body));
+    host.replaceChildren(h("div", { class: "ob-plan", "data-testid": "ob-plan", "data-route": "onboarding/plan-review", "data-stage": S.stage, "data-source": S.d ? S.d.source : "" }, body));
     if (S.stage === "ready") foot();
     const f = focus && host.querySelector('[data-focus="' + focus + '"]');
     if (f) f.focus();
@@ -1180,6 +1186,47 @@ export function mountPlanReview(host, env) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+// D#845 ON-12: the door into the project interview, for a new project's setup. A button opens the interview app with the setup (it fixes the repository and links the session to the setup); when that setup already has
+// a live interview, a resume card says so first. The test ids and `data-route` markers are stable: the journey tests drive the door, the card and the plan review by them.
+/** The setup's own live interview from the list the interview routes serve (`sessions`), or null. Another setup's, a finished one and a malformed row never count. */
+export function liveInterviewFor(body, setupId) {
+  const rows = body && Array.isArray(body.sessions) ? body.sessions : [];
+  return rows.find((r) => r && r.setup_id === setupId && (r.status === "active" || r.status === "capped")) || null;
+}
+/** What the door shows. Until the first read of the live list settles it is "checking" (Start stays disabled, so a quick click cannot start a second interview); then "resume" or "start", and "none" when the interview app is not open to this viewer. A failed read is "start" with a plain note, so the door is never stuck. */
+export function interviewDoorView(s) {
+  if (!s.canOpen) return { kind: "none", note: "" };
+  if (!s.settled) return { kind: "checking", note: "" };
+  if (s.live) return { kind: "resume", note: "" };
+  return { kind: "start", note: s.failed ? "Couldn't check for an interview in progress. You can still start one." : "" };
+}
+/** Draws the door into `host`. `env`: { setupId, canOpen(id), openApp(id, arg), signal }. Returns { refresh, destroy }. */
+export function mountInterviewDoor(host, env) {
+  const S = { live: null, settled: false, failed: false };
+  let dead = false;
+  const open = () => env.openApp(INTERVIEW_APP, { setup_id: env.setupId });
+  const btn = (id, label) => h("button", { type: "button", class: "ob-btn ob-btn-primary", "data-testid": "ob-interview-" + id, onClick: open }, label);
+  function draw() {
+    if (dead) return;
+    const v = interviewDoorView({ canOpen: env.canOpen(INTERVIEW_APP), settled: S.settled, failed: S.failed, live: S.live });
+    const body = v.kind === "none" ? []
+      : v.kind === "checking" ? [h("p", { class: "ob-muted", role: "status" }, "Checking for an interview in progress…"), h("button", { type: "button", class: "ob-btn ob-btn-primary", disabled: true, "data-testid": "ob-interview-checking" }, "Checking…")]
+      : v.kind === "resume"
+        ? [h("div", { class: "ob-card", "data-testid": "ob-interview-resume", "data-route": "onboarding/interview-resume" }, h("p", { class: "ob-muted" }, "Your project interview is in progress. Pick up where you left off."), btn("continue", "Continue the interview"))]
+        : [h("p", { class: "ob-muted" }, "Answer a few questions about the project, and the plan is drafted from your answers."), ...(v.note ? [h("p", { class: "ob-muted", "data-testid": "ob-interview-note" }, v.note)] : []), btn("start", "Start the project interview")];
+    host.replaceChildren(h("div", { class: "ob-interview", "data-testid": "ob-interview-door", "data-route": "onboarding/interview-door", "data-state": v.kind === "none" ? "start" : v.kind }, body));
+  }
+  async function read() {
+    try { S.live = liveInterviewFor(await api("GET", "/api/v1/interview-sessions?live=true&limit=5", undefined, env.signal), env.setupId); S.failed = false; }
+    catch { S.live = null; S.failed = true; } // fx-swallow-ok: the card is a convenience; without the list the door still starts a new interview, with a note
+    S.settled = true;
+    draw();
+  }
+  draw();
+  read();
+  return { refresh: read, destroy() { dead = true; host.replaceChildren(); } };
+}
+
 // D#845 ON-10e2b: the survey's start card. A setup waiting at the survey with no run shows "Start the survey". For a private repo that starts it. A public repo's start answers 409 `public_survey_consent_required`
 // (with the commit's first seven characters and the machine's name), and the card then shows the fixed consent copy and a second button that sends the consent. Nothing is stored in the browser.
 export const SURVEY_CONSENT_VALUE = "public_repo_v1";
