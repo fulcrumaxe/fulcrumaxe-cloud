@@ -27,4 +27,6 @@ export {
 } from './turnLedger.js';
 export { finishSession, answersForRender, missingSections, type FinishCtx } from './finish.js';
 export { MANIFEST_BUNDLE_ENV, loadManifests } from './manifests.js';
+export { currentQuestion, type CurrentQuestion } from './question.js';
+export { getMembersMayStart, setMembersMayStart } from './settings.js';
 export { MAX_BODY_BYTES, MAX_TITLE_BYTES, PayloadTooLargeError, assertTitleWithinLimit, escapeAnswer, renderPrd, type AnswerInput, type Answers, type RenderManifest } from './renderPrd.js';
