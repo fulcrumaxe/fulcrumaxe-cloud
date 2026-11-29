@@ -2,7 +2,7 @@ import { withOpenedKey, type KeyAccessCtx } from '@fx/model-connection/keyAccess
 import { matchesShape, redactText, SK_ANT_OAT_PATTERN_SOURCE } from '@fx/runtime/src/redact.js';
 import { requestFor, type RequestParams } from './hosts.js';
 
-export type ModelCallErrorCode = 'forbidden' | 'subscription_credential' | 'key_rejected' | 'timeout' | 'fetch_failed' | 'http_error' | 'credits_exhausted' | 'unsupported_provider' | 'stream_error' | 'unpriced_model';
+export type ModelCallErrorCode = 'forbidden' | 'subscription_credential' | 'key_rejected' | 'timeout' | 'fetch_failed' | 'http_error' | 'credits_exhausted' | 'unsupported_provider' | 'stream_error' | 'unpriced_model' | 'empty_reply';
 
 /** Every message is fixed text or redacted provider text -- never the key, never a raw fetch/undici error. */
 export class ModelCallError extends Error {
@@ -10,6 +10,8 @@ export class ModelCallError extends Error {
     public readonly code: ModelCallErrorCode,
     message: string,
     public readonly status?: number,
+    /** Set only on 'empty_reply': the provider billed this much for a reply with no text, so the caller can settle at the real cost. Absent when the reply reported none: the cost is then unknown, not zero. */
+    public readonly usage?: { inputTokens: number; outputTokens: number },
   ) {
     super(message);
     this.name = 'ModelCallError';
