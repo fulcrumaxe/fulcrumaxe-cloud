@@ -1,0 +1,13 @@
+{
+  "session_id": "33333333-3333-4333-8333-333333333333",
+  "rev": 1,
+  "status": "active",
+  "markdown": "## Alpha heading\n\n_Not answered._\n\n## Beta heading\n\n_Not answered._\n",
+  "title": "Product requirements",
+  "unanswered_required": ["alpha", "beta"],
+  "finish_ready": false,
+  "sections": [
+    { "section_id": "alpha", "heading": "Alpha heading", "required": true, "question_ids": ["alpha_one", "alpha_two"] },
+    { "section_id": "beta", "heading": "Beta heading", "required": true, "question_ids": ["beta_one"] }
+  ]
+}

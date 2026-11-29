@@ -69,12 +69,31 @@ describe('interview current question and members switch [pg]', () => {
     expect(await currentQuestion(ctx(A, A.userId), s.id)).toMatchObject({ status: 'abandoned', question: null });
   });
 
+  it('carries the why text and the required sections left, and re-opens a question of the own session by id', async () => {
+    let s = await startSession(ctx(A, A.userId), { manifestId: 'prd', manifestVersion: '1', repoId: A.repoId });
+    const q = (reopen?: string) => currentQuestion(ctx(A, A.userId), s.id, reopen);
+    expect(await q()).toMatchObject({ unansweredRequired: ['alpha', 'beta'], question: { why: 'Alpha one is asked so the plan has a goal.' } });
+    s = await answerQuestion(ctx(A, A.userId), { sessionId: s.id, rev: s.rev, sectionId: 'alpha', questionId: 'alpha_one', text: 'one' });
+    expect((await q()).unansweredRequired).toEqual(['beta']);
+    s = await skipQuestion(ctx(A, A.userId), { sessionId: s.id, rev: s.rev, sectionId: 'beta', questionId: 'beta_one' });
+    expect(await q()).toMatchObject({ unansweredRequired: ['beta'], question: { questionId: 'alpha_two', why: null } });
+    s = await clearAnswer(ctx(A, A.userId), { sessionId: s.id, rev: s.rev, sectionId: 'alpha', questionId: 'alpha_one' });
+    expect((await q()).unansweredRequired).toEqual(['alpha', 'beta']);
+    expect((await q('beta_one')).question).toMatchObject({ questionId: 'beta_one', position: 3 });
+    await expect(q('nope')).rejects.toMatchObject({ code: 'unknown_question' });
+    s = await abandonSession(ctx(A, A.userId), { sessionId: s.id, rev: s.rev });
+    expect((await q('beta_one')).question).toBeNull();
+  });
+
   it('serves a session to its own person only: another member, an admin and another account all get not found, with no question', async () => {
     const s = await startSession(ctx(A, admA), { manifestId: 'prd', manifestVersion: '1', repoId: A.repoId });
     for (const who of [A.userId, memA, memA2]) await expect(currentQuestion(ctx(A, who), s.id)).rejects.toBeInstanceOf(NotFoundError);
     await expect(currentQuestion(ctx(A, admA), s.id)).resolves.toMatchObject({ question: { questionId: 'alpha_one' } });
     const B = await seedAccount(admin, randomUUID());
     await expect(currentQuestion(ctx(B, B.userId), s.id)).rejects.toBeInstanceOf(NotFoundError);
+    // Naming a question changes none of this.
+    for (const who of [A.userId, memA, memA2]) await expect(currentQuestion(ctx(A, who), s.id, 'alpha_one')).rejects.toBeInstanceOf(NotFoundError);
+    await expect(currentQuestion(ctx(B, B.userId), s.id, 'alpha_one')).rejects.toBeInstanceOf(NotFoundError);
   });
 
   it('names the account itself on every read: through the RLS-bypassing admin pool with a foreign account id it still finds nothing', async () => {

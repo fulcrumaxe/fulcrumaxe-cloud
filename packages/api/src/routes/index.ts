@@ -65,6 +65,9 @@ import { engineWatchRoutes } from "./engine-watch.js";
 import { enginePlanRoutes } from "./enginePlan.js";
 import { repoGithubIdentityRoutes } from "./repo-github-identity.js";
 import { interviewSessionRoutes } from "./interview-sessions.js";
+import { interviewGapRoutes } from "./interview-gap.js";
+import { interviewSignalsRoutes } from "./interview-signals.js";
+import { interviewTurnRoutes } from "./interview-turn.js";
 
 /**
  * The one array every other piece of API-1 reads from: the catch-all's
@@ -154,6 +157,9 @@ export const ROUTES: RouteEntry[] = [
   ...enginePlanRoutes,
   ...repoGithubIdentityRoutes,
   ...interviewSessionRoutes,
+  ...interviewSignalsRoutes,
+  ...interviewTurnRoutes,
+  ...interviewGapRoutes,
 ];
 
 // Fails fast (at import time, so both the test suite and `next start`

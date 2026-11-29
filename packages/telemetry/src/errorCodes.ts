@@ -723,6 +723,15 @@ export const OWN_ERROR_CODES: readonly string[] = [
   "interview_unconfigured",
   // PI-5b: a member started an interview while the owner/admin switch is off.
   "interview_members_disabled",
+  // PI-4b: the interview's model check. Each is a refusal or a failure the route answers with plain words; none carries a prompt, an answer or a key.
+  "interview_unpriced",
+  "account_day_limit",
+  "too_many_requests",
+  "turn_in_flight",
+  "empty_reply",
+  "interview_model_unavailable",
+  // The interview repo-signal read (D#291 PI-6): a read refused before any byte is fetched.
+  "signal_read_refused",
   // Envelope edits and the weekly auto-start envelope (D#483 S5-e2): the one new code the routes throw.
   "confirmation_required",
 ];
@@ -787,6 +796,7 @@ export const CLIENT_WINDOW_IDS: readonly string[] = [
   "needs-you",
   "onboarding",
   "pipeline",
+  "project-interview",
   "repos",
   "roles",
   "runners",

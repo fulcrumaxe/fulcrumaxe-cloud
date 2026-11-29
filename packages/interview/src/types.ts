@@ -53,7 +53,9 @@ export type ManifestLookup = (id: string, version: string) => ManifestView | und
 
 /** What finishing needs of a template, on top of `ManifestView`: the headings, the prompts and which sections must be answered. A real manifest satisfies it as it is. */
 export interface FinishManifest extends ManifestView {
-  sections: ReadonlyArray<{ id: string; heading: string; required: boolean; questions: ReadonlyArray<{ id: string; prompt: string; max_bytes: number }> }>;
+  /** What the person sees when choosing between templates; a bundle that carries none is listed by its id. */
+  title?: string;
+  sections: ReadonlyArray<{ id: string; heading: string; required: boolean; questions: ReadonlyArray<{ id: string; prompt: string; why?: string; max_bytes: number }> }>;
 }
 export type FinishManifestLookup = (id: string, version: string) => FinishManifest | undefined;
 

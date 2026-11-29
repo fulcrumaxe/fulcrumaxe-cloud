@@ -94,10 +94,12 @@ describe('interview session routes [pg]', () => {
     const plaintext = generateToken();
     await insertApiToken(appPool, { accountId: A.accountId, createdBy: A.userId, tokenHash: hashToken(plaintext), displayHint: 'fxat_...test', scopes: ['read', 'work_items:write'], expiresAt: new Date(Date.now() + 86_400_000) });
     const calls: [string, string, unknown?][] = [
+      ['GET', '/interview-manifests'],
       ['GET', '/interview-sessions'],
       ['POST', '/interview-sessions', { manifest_id: 'prd', manifest_version: '1', repo_id: A.repoId }],
       ['GET', `/interview-sessions/${id}`],
       ['GET', `/interview-sessions/${id}/question`],
+      ['GET', `/interview-sessions/${id}/prd`],
       ['POST', `/interview-sessions/${id}/answer`, { rev: 1, section_id: 'alpha', question_id: 'alpha_one', text: 'x' }],
       ['POST', `/interview-sessions/${id}/finish`, { rev: 1 }],
       ['POST', `/interview-sessions/${id}/abandon`, { rev: 1 }],
@@ -172,6 +174,103 @@ describe('interview session routes [pg]', () => {
     } finally {
       process.env.FX_INTERVIEW_MANIFESTS_FILE = saved;
     }
+  });
+
+  it('serves the rendered document to the session owner alone, for a live and a finished interview, and never the raw template', async () => {
+    const repo = await repoFor(A);
+    let s = (await start(m1, repo)).json as { id: string; rev: number };
+    const prd = (who: Who | string | null = m1) => call(who, 'GET', `/interview-sessions/${s.id}/prd`);
+    const fresh = await prd();
+    expect(fresh.status).toBe(200);
+    expect(fresh.json).toMatchObject({
+      session_id: s.id,
+      rev: 1,
+      status: 'active',
+      title: 'Product requirements',
+      unanswered_required: ['alpha', 'beta'],
+      finish_ready: false,
+      markdown: '## Alpha heading\n\n_Not answered._\n\n## Beta heading\n\n_Not answered._\n\n## Gamma heading\n\n_Not answered._\n',
+    });
+    // A fresh interview sends no prompt and no why text, only the outline of headings and ids.
+    for (const word of ['First alpha prompt', 'Second alpha prompt', 'Beta prompt', 'Gamma prompt', 'Alpha one is asked', 'Beta explains']) expect(JSON.stringify(fresh.json)).not.toContain(word);
+    expect((fresh.json as { sections: unknown }).sections).toEqual([
+      { section_id: 'alpha', heading: 'Alpha heading', required: true, question_ids: ['alpha_one', 'alpha_two'] },
+      { section_id: 'beta', heading: 'Beta heading', required: true, question_ids: ['beta_one'] },
+      { section_id: 'gamma', heading: 'Gamma heading', required: false, question_ids: ['gamma_one'] },
+    ]);
+    s = (await write(m1, s.id, 'answer', 1, 'alpha/alpha_one', 'Mine kept')).json as typeof s;
+    s = (await write(m1, s.id, 'not-sure', s.rev, 'beta/beta_one')).json as typeof s;
+    const part = (await prd()).json as { markdown: string; unanswered_required: string[]; rev: number };
+    expect([part.rev, part.unanswered_required]).toEqual([3, ['beta']]);
+    expect(part.markdown).toContain('**First alpha prompt?**');
+    expect(part.markdown).toContain('## Open questions');
+    // The document is the finish's own: after Finish the same read answers the same markdown, and the status says finished.
+    s = (await write(m1, s.id, 'clear', s.rev, 'beta/beta_one')).json as typeof s;
+    s = (await write(m1, s.id, 'answer', s.rev, 'beta/beta_one', 'Beta one')).json as typeof s;
+    const live = (await prd()).json as { markdown: string; finish_ready: boolean };
+    expect(live.finish_ready).toBe(true);
+    expect((await call(m1, 'POST', `/interview-sessions/${s.id}/finish`, { rev: s.rev })).status).toBe(200);
+    const done = (await prd()).json as { markdown: string; status: string; finish_ready: boolean };
+    expect([done.status, done.finish_ready, done.markdown]).toEqual(['finished', true, live.markdown]);
+    // Another member, an admin or owner of the same account, and another account all get 404, with none of the document.
+    for (const who of [m2, adminA, owner(A), owner(B)]) {
+      const r = await prd(who);
+      expect(r.status).toBe(404);
+      expect(JSON.stringify(r.json)).not.toContain('Mine kept');
+    }
+    expect((await call(m1, 'GET', `/interview-sessions/${randomUUID()}/prd`)).status).toBe(404);
+    // Without the bundle the read says so in plain words.
+    const saved = process.env.FX_INTERVIEW_MANIFESTS_FILE;
+    delete process.env.FX_INTERVIEW_MANIFESTS_FILE;
+    try {
+      const gone = await prd();
+      expect([gone.status, gone.json.error?.code]).toEqual([503, 'interview_unconfigured']);
+    } finally {
+      process.env.FX_INTERVIEW_MANIFESTS_FILE = saved;
+    }
+  });
+
+  it('lists the interviews by name for a session, with no template text, and says so when the bundle is missing', async () => {
+    const r = await call(m2, 'GET', '/interview-manifests');
+    expect([r.status, r.json]).toEqual([200, { manifests: [{ id: 'prd', version: '1', title: 'Product requirements' }] }]);
+    const text = JSON.stringify(r.json);
+    for (const word of ['Alpha heading', 'prompt', 'First alpha', 'Alpha one is asked', 'why', 'sections']) expect(text).not.toContain(word);
+    const saved = process.env.FX_INTERVIEW_MANIFESTS_FILE;
+    delete process.env.FX_INTERVIEW_MANIFESTS_FILE;
+    try {
+      const gone = await call(m2, 'GET', '/interview-manifests');
+      expect([gone.status, gone.json.error?.code]).toEqual([503, 'interview_unconfigured']);
+    } finally {
+      process.env.FX_INTERVIEW_MANIFESTS_FILE = saved;
+    }
+  });
+
+  it('serves the why text, re-opens an earlier question of the own session only, and counts the required sections left', async () => {
+    const repo = await repoFor(A);
+    let s = (await start(m1, repo)).json as { id: string; rev: number };
+    const q = (qs = '', who: Who = m1) => call(who, 'GET', `/interview-sessions/${s.id}/question${qs}`);
+    expect((await q()).json).toMatchObject({ question: { question_id: 'alpha_one', why: 'Alpha one is asked so the plan has a goal.' }, unanswered_required: ['alpha', 'beta'] });
+    s = (await write(m1, s.id, 'answer', s.rev, 'alpha/alpha_one', 'One')).json as typeof s;
+    s = (await write(m1, s.id, 'skip', s.rev, 'alpha/alpha_two')).json as typeof s;
+    expect((await q()).json).toMatchObject({ question: { question_id: 'beta_one', why: 'Beta explains itself.' }, unanswered_required: ['beta'] });
+    s = (await write(m1, s.id, 'not-sure', s.rev, 'beta/beta_one')).json as typeof s;
+    // A not-sure does not satisfy a required section, and a question with no why text says null.
+    expect((await q()).json).toMatchObject({ question: { question_id: 'gamma_one', why: null }, unanswered_required: ['beta'], finish_ready: false });
+    s = (await write(m1, s.id, 'clear', s.rev, 'alpha/alpha_one')).json as typeof s;
+    expect((await q()).json).toMatchObject({ unanswered_required: ['alpha', 'beta'] });
+    s = (await write(m1, s.id, 'answer', s.rev, 'alpha/alpha_one', 'One again')).json as typeof s;
+    // Re-opening names a question the caller already handled; the current one is unchanged for a read without it.
+    expect((await q('?question_id=alpha_one')).json).toMatchObject({ question: { question_id: 'alpha_one', position: 1, total: 4 }, unanswered_required: ['beta'] });
+    expect((await q('?question_id=beta_one')).json).toMatchObject({ question: { question_id: 'beta_one', position: 3 } });
+    const unknown = await q('?question_id=nope');
+    expect([unknown.status, unknown.json.details]).toEqual([422, [{ path: 'question_id', code: 'unknown_question' }]]);
+    // Same 404s as the plain read: another member, an admin and another account get no question through question_id either.
+    for (const who of [m2, adminA, owner(A), owner(B)]) {
+      const r = await q('?question_id=alpha_one', who);
+      expect([r.status, JSON.stringify(r.json)].join(' ')).not.toContain('One again');
+      expect(r.status).toBe(404);
+    }
+    expect((await call(m1, 'GET', `/interview-sessions/${randomUUID()}/question?question_id=alpha_one`)).status).toBe(404);
   });
 
   it('runs the whole flow with plain refusals: stale rev, bad text, incomplete finish, one draft, then read-only', async () => {

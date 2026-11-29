@@ -4,7 +4,7 @@ import { worstCaseMicroUsd } from '@fx/core/src/assistant/conversations.js';
 import { createPool } from '@fx/db/src/pool.js';
 import { seedF2, type F2Fixture } from '@fx/db/test/helpers/members.js';
 import { planDataWith, restorePlanData, usePlanData } from '../../core/test/assistantConversation.support.js';
-import { answerQuestion, countUserCallsLastMinute, getSession, inputTokensUpperBound, requestFollowUp, startSession, type CompleteFollowUp, type InterviewCtx, type TurnDeps } from '../src/index.js';
+import { FOLLOW_UP_CALL_TIMEOUT_MS, FOLLOW_UP_MAX_OUTPUT_TOKENS, FOLLOW_UP_REQUEST_BUDGET_MS, FOLLOW_UP_SETTLE_MARGIN_MS, type RepoFacts, answerQuestion, countUserCallsLastMinute, getSession, inputTokensUpperBound, requestFollowUp, startSession, type CompleteFollowUp, type InterviewCtx, type TurnDeps } from '../src/index.js';
 import { lookup } from './fixtures/syntheticManifest.js';
 
 /** Test rates: 7 micro-USD an input token, 13 an output token (17 cache-write). The fake provider here is a function: no network, no model. */
@@ -149,6 +149,77 @@ describe('interview turn: the follow-up check [pg]', () => {
     expect(await requestFollowUp(deps(A, A.m1, never), s, 'alpha')).toMatchObject({ kind: 'refused', code: 'too_many_requests' });
   });
 
+  it('stores the follow-up on the session at the rev it was asked at, before the turn settles, and never in the answers', async () => {
+    const id = await begin(A, A.m1);
+    const before = await getSession(ictx(A, A.m1), id);
+    const out = await requestFollowUp(deps(A, A.m1, async () => ok, { store: { rev: before.rev } }), before, 'alpha');
+    expect(out).toMatchObject({ kind: 'followup', spentMicroUsd: 9600 });
+    const after = await getSession(ictx(A, A.m1), id);
+    expect(after.rev).toBe(before.rev + 1);
+    expect(after.followups).toEqual({ alpha: { status: 'thin', text: 'Which shops, exactly?', conflicts_with: 'beta_one', at: expect.any(String) } });
+    expect(JSON.stringify(after.answers)).not.toContain('Which shops, exactly?');
+    // The follow-up is written while its hold is still open: its stamp is taken before the settle transaction starts, so the session still showed a turn in flight when it landed.
+    const h = (await admin.query('SELECT settled_at FROM interview_session_holds WHERE session_id = $1', [id])).rows[0];
+    expect(new Date((after.followups.alpha as { at: string }).at).getTime()).toBeLessThanOrEqual(h.settled_at.getTime());
+    const id2 = await begin(A, A.m2);
+    const s2 = await getSession(ictx(A, A.m2), id2);
+    await requestFollowUp(deps(A, A.m2, async () => ok, { store: { rev: s2.rev } }), s2, 'alpha');
+    expect(await row(id2)).toMatchObject({ spent: 9600, reserved: 0 });
+  });
+
+  it('a session that moved since the request keeps nothing: the turn is billed at its real cost and the outcome is stale', async () => {
+    const id = await begin(A, A.m1);
+    const s = await getSession(ictx(A, A.m1), id);
+    const out = await requestFollowUp(deps(A, A.m1, async () => ok, { store: { rev: s.rev - 1 } }), s, 'alpha');
+    expect(out).toEqual({ kind: 'stale', spentMicroUsd: 9600 });
+    expect((await getSession(ictx(A, A.m1), id)).followups).toEqual({});
+    expect(await row(id)).toMatchObject({ spent: 9600, reserved: 0 });
+    expect(await openHolds(id)).toBe(0);
+  });
+
+  it('a caller snapshot that is behind cannot ask a section twice: the charge reads the stored follow-up, and no call is made', async () => {
+    const id = await begin(A, A.m1);
+    const stale = await getSession(ictx(A, A.m1), id);
+    const first = await requestFollowUp(deps(A, A.m1, async () => ok, { store: { rev: stale.rev } }), stale, 'alpha');
+    expect(first.kind).toBe('followup');
+    const calls = vi.fn(never);
+    expect(await requestFollowUp(deps(A, A.m1, calls, { store: { rev: stale.rev + 1 } }), stale, 'alpha')).toEqual({ kind: 'skipped', reason: 'already_asked' });
+    expect(calls).not.toHaveBeenCalled();
+    expect(await holds(id)).toBe(1);
+  });
+
+  it('a section whose first call is still running cannot be asked again, even when the in-flight mark has run out', async () => {
+    const id = await begin(A, A.m1);
+    const s = await getSession(ictx(A, A.m1), id);
+    let second: unknown;
+    const calls = vi.fn(never);
+    const complete: CompleteFollowUp = async () => {
+      await admin.query('UPDATE interview_sessions SET turn_in_flight_until = NULL WHERE id = $1', [id]);
+      second = await requestFollowUp(deps(A, A.m1, calls, { store: { rev: s.rev } }), s, 'alpha');
+      return ok;
+    };
+    expect(await requestFollowUp(deps(A, A.m1, complete, { store: { rev: s.rev } }), s, 'alpha')).toMatchObject({ kind: 'followup' });
+    expect(second).toEqual({ kind: 'skipped', reason: 'already_asked' });
+    expect(calls).not.toHaveBeenCalled();
+  });
+
+  it('two requests for one section racing from the same snapshot make one model call', async () => {
+    for (let i = 0; i < 6; i += 1) {
+      const id = await begin(A, A.m1);
+      const s = await getSession(ictx(A, A.m1), id);
+      let calls = 0;
+      const complete: CompleteFollowUp = async () => {
+        calls += 1;
+        await new Promise((r) => setTimeout(r, 30));
+        return ok;
+      };
+      const [x, y] = await Promise.all([requestFollowUp(deps(A, A.m1, complete, { store: { rev: s.rev } }), s, 'alpha'), requestFollowUp(deps(A, A.m1, complete, { store: { rev: s.rev } }), s, 'alpha')]);
+      expect(calls, `round ${i}`).toBe(1);
+      expect([x.kind, y.kind].sort()).toEqual([expect.stringMatching(/^(followup)$/), expect.stringMatching(/^(refused|skipped)$/)].sort());
+      await admin.query('DELETE FROM interview_sessions WHERE id = $1', [id]);
+    }
+  });
+
   it('counts only the person\'s own calls in the last minute: not a colleague\'s, not another account\'s, not older ones', async () => {
     const mine = await begin(A, A.m1);
     const theirs = await begin(A, A.m2);
@@ -182,6 +253,87 @@ describe('interview turn: the follow-up check [pg]', () => {
     await expect(requestFollowUp(deps(A, A.m1, async () => Promise.reject(Object.assign(new Error('x'), { code: 'timeout' }))), s, 'alpha')).rejects.toMatchObject({ code: 'timeout' });
     expect((await row(id)).spent).toBeGreaterThan(heldBefore);
     expect(await openHolds(id)).toBe(0);
+  });
+
+  it("the model call gets a deadline that leaves time for the settle, and a caller's longer one is clamped to it", async () => {
+    const id = await begin(A, A.m1);
+    const s = await getSession(ictx(A, A.m1), id);
+    const seen: number[] = [];
+    const spy: CompleteFollowUp = async (p) => {
+      seen.push(p.timeoutMs);
+      return { value: { status: 'ok' as const, follow_up: null, conflicts_with: null }, usage: { inputTokens: 10, outputTokens: 10 } };
+    };
+    await requestFollowUp(deps(A, A.m1, spy), s, 'alpha');
+    await requestFollowUp(deps(A, A.m1, spy, { timeoutMs: 120_000 }), s, 'alpha');
+    await requestFollowUp(deps(A, A.m1, spy, { timeoutMs: 5_000 }), s, 'alpha');
+    expect(seen).toEqual([FOLLOW_UP_CALL_TIMEOUT_MS, FOLLOW_UP_CALL_TIMEOUT_MS, 5_000]);
+  });
+
+  it('the call timeout is cut by the time the request already spent (the facts read included), never below one second', async () => {
+    const id = await begin(A, A.m1);
+    const s = await getSession(ictx(A, A.m1), id);
+    const seen: number[] = [];
+    const spy: CompleteFollowUp = async (p) => {
+      seen.push(p.timeoutMs);
+      return { value: { status: 'ok' as const, follow_up: null, conflicts_with: null }, usage: { inputTokens: 10, outputTokens: 10 } };
+    };
+    const slowFacts = async () => {
+      await new Promise((r) => setTimeout(r, 300));
+      return undefined;
+    };
+    await requestFollowUp(deps(A, A.m1, spy, { startedAt: Date.now(), getFacts: slowFacts }), s, 'alpha');
+    await requestFollowUp(deps(A, A.m1, spy, { startedAt: Date.now() - 15_000 }), s, 'alpha');
+    await requestFollowUp(deps(A, A.m1, spy, { startedAt: Date.now() - 600_000 }), s, 'alpha');
+    // Budget 28 s, settle margin 8 s: a fresh request keeps the 20 s cap less the 300 ms read; 15 s in leaves about 5 s; far past the budget leaves the one-second floor.
+    expect(seen[0]).toBeLessThanOrEqual(FOLLOW_UP_REQUEST_BUDGET_MS - FOLLOW_UP_SETTLE_MARGIN_MS);
+    expect(seen[0]).toBeGreaterThan(FOLLOW_UP_CALL_TIMEOUT_MS - 3_000);
+    expect(seen[1]).toBeGreaterThan(4_000);
+    expect(seen[1]).toBeLessThanOrEqual(5_000);
+    expect(seen[2]).toBe(1_000);
+  });
+
+  it('reads the repository only after every check and bound: a skipped or refused request never calls getFacts', async () => {
+    const getFacts = vi.fn(async () => undefined);
+    const d = (f: F2Fixture, user: string, over: Partial<TurnDeps> = {}) => deps(f, user, never, { getFacts, ...over });
+    const thin = await begin(A, A.m1, 2_000_000, ['idk', 'tbd']);
+    const ts = await getSession(ictx(A, A.m1), thin);
+    expect(await requestFollowUp(d(A, A.m1), ts, 'alpha')).toMatchObject({ kind: 'thin' });
+    expect(await requestFollowUp(d(A, A.m1), { ...ts, followups: { alpha: {} } }, 'alpha')).toEqual({ kind: 'skipped', reason: 'already_asked' });
+    expect(await requestFollowUp(d(A, A.m1), ts, 'omega')).toMatchObject({ kind: 'skipped', reason: 'unknown_section' });
+    expect(await requestFollowUp(d(A, A.m1), { ...ts, manifestVersion: '9' }, 'alpha')).toEqual({ kind: 'skipped', reason: 'unknown_manifest' });
+    const capped = await begin(A, A.m1, 10);
+    expect(await requestFollowUp(d(A, A.m1), await getSession(ictx(A, A.m1), capped), 'alpha')).toMatchObject({ kind: 'refused', code: 'budget_reached' });
+    const live = await begin(A, A.m2);
+    const ls = await getSession(ictx(A, A.m2), live);
+    expect(await requestFollowUp(d(A, A.m2, { model: { priced: 'no-such-model' } }), ls, 'alpha')).toMatchObject({ kind: 'refused', code: 'interview_unpriced' });
+    expect(await requestFollowUp(d(A, A.m2, { daySpentMicroUsd: async () => 10_000_000 }), ls, 'alpha')).toMatchObject({ kind: 'refused', code: 'account_day_limit' });
+    await admin.query(`UPDATE interview_sessions SET turn_in_flight_until = now() + interval '30 seconds' WHERE id = $1`, [live]);
+    expect(await requestFollowUp(d(A, A.m2), ls, 'alpha')).toMatchObject({ kind: 'refused', code: 'turn_in_flight' });
+    await admin.query(`UPDATE interview_sessions SET turn_in_flight_until = NULL WHERE id = $1`, [live]);
+    await admin.query(`INSERT INTO interview_session_holds (account_id, session_id, held_micro_usd, settled_at) SELECT $1, $2, 0, now() FROM generate_series(1, 10)`, [A.accountId, live]);
+    await admin.query(`INSERT INTO interview_turns (account_id, session_id, seq, hold_id) SELECT $1, $2, 100 + row_number() OVER (), hold_id FROM interview_session_holds WHERE session_id = $2 AND held_micro_usd = 0`, [A.accountId, live]);
+    expect(await requestFollowUp(d(A, A.m2), ls, 'alpha')).toMatchObject({ kind: 'refused', code: 'too_many_requests' });
+    expect(getFacts).not.toHaveBeenCalled();
+  });
+
+  it('reads the facts once for a request that passes, puts them in the prompt, and holds at least what was sent', async () => {
+    const id = await begin(A, A.m1);
+    const s = await getSession(ictx(A, A.m1), id);
+    const facts: RepoFacts = { language: 'typescript', packageManager: 'pnpm', frameworks: ['next'], testRunners: ['vitest'] };
+    const getFacts = vi.fn(async () => facts);
+    let sent = '';
+    let system = '';
+    let held = 0;
+    const complete: CompleteFollowUp = async (p) => {
+      sent = p.messages[0]?.content ?? '';
+      system = p.system;
+      held = Number((await admin.query('SELECT held_micro_usd FROM interview_session_holds WHERE session_id = $1 AND settled_at IS NULL', [id])).rows[0].held_micro_usd);
+      return { value: { status: 'ok' as const, follow_up: null, conflicts_with: null }, usage: { inputTokens: 10, outputTokens: 10 } };
+    };
+    await requestFollowUp(deps(A, A.m1, complete, { getFacts }), s, 'alpha');
+    expect(getFacts).toHaveBeenCalledTimes(1);
+    expect(sent).toContain('Language: TypeScript');
+    expect(held).toBeGreaterThanOrEqual(worstCaseMicroUsd('sonnet-5', inputTokensUpperBound({ system, messages: [{ content: sent }] }), FOLLOW_UP_MAX_OUTPUT_TOKENS)!);
   });
 
   it('a reply with text but unknown usage settles at the held worst case, never at zero; a full count settles at the real cost', async () => {

@@ -52,6 +52,9 @@ import { pinnedMergeGateBody, pinnedMergeQueueReadBody } from "./mergeGateGraphq
  *                  one the caller opened it for, which the cloud takes from the twin's own row.
  *   - `issue_read` D#845 ON-27f (FU-324): the read of a twin's PUBLIC repository's issues. Token: the `issue_read` purpose (`issues: read` and `metadata: read`, one repository, fresh, revoked by `close()`). GET alone, and exactly two
  *                  routes: `GET /repos/<owner>/<name>/issues` with `state=open` (and optionally `per_page`), and `GET /repos/<owner>/<name>/issues/<n>`. Everything else is `path_refused`; the shared `read` kind is not widened.
+ *   - `repo_signals` D#291 PI-6b: the project interview's read of the shape of ONE repository, on the read-only (`team_readonly`) App ONLY: a client for any other App kind is refused before a token is minted. Token: the
+ *                  `preview_read` purpose (cached like any `preview_read` one; the path list below is the boundary, since that token holds contents:read). GET alone, no query, no body, and
+ *                  exactly: `languages`, the root `contents` listing, `contents/<one of package.json, pyproject.toml, go.mod, Cargo.toml>` and `contents/<a README name>`. Everything else is `path_refused`, and its log line never carries GitHub's message.
  *   - `retraction` D#7 DP7b-w: a correction on the ONE surface a deprecation notice was recorded on. Token: the `retraction` purpose (one key, by surface: `contents: write` for a
  *                  release, `issues: write` for a comment, `discussions: write` for a Discussion; one repository, minted fresh and revoked by `close()`). The client is pinned to
  *                  the surface it was opened for and allows exactly: a release, `GET` it and `PATCH` it once with a body whose only key is `body`; a comment, `POST /issues/<n>/comments`
@@ -67,7 +70,7 @@ import { pinnedMergeGateBody, pinnedMergeQueueReadBody } from "./mergeGateGraphq
  *     GitHub's own `message` cut short. It never hears a token, a header or a request body.
  */
 
-export type InstallationHttpKind = "read" | "merge_gate" | "runner_pr" | "repo_map" | "branch_delete" | "branch_sync" | "receipt_block" | "retraction" | "revert_pr" | "plane_parity" | "setup_labels" | "twin_issue" | "issue_read" | "setup_finish" | "setup_ready";
+export type InstallationHttpKind = "read" | "merge_gate" | "runner_pr" | "repo_map" | "branch_delete" | "branch_sync" | "receipt_block" | "retraction" | "revert_pr" | "plane_parity" | "setup_labels" | "twin_issue" | "issue_read" | "setup_finish" | "setup_ready" | "repo_signals";
 
 export interface InstallationHttpRequest {
   method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
@@ -139,10 +142,22 @@ export const RETRACTION_BODY_MAX = 20_000;
 const NODE_ID_RE = /^[A-Za-z0-9_=-]{1,200}$/;
 const validRetractionSurface = (s: RetractionSurface): boolean =>
   s.kind === "release" ? Number.isSafeInteger(s.releaseId) && s.releaseId >= 1 : s.kind === "comment" ? Number.isSafeInteger(s.number) && s.number >= 1 : s.kind === "discussion" && NODE_ID_RE.test(s.discussionId);
+/** The files a `repo_signals` client may read at the repository root (mirrors `SIGNAL_FILES` and the README name in @fx/interview; a test in @fx/api holds the two together). */
+const SIGNAL_FILE_NAMES: ReadonlySet<string> = new Set(["package.json", "pyproject.toml", "go.mod", "Cargo.toml"]);
+const SIGNAL_README_RE = /^README(?:\.(?:md|markdown|txt|rst))?$/i;
+/** `repo_signals`: GET, no query, no body, and one of the fixed reads below the repository. Plain string checks, no backtracking. */
+export function repoSignalsAllowed(method: string, path: string, query: Readonly<Record<string, string>> | undefined, body: unknown, prefix: string): boolean {
+  if (method !== "GET" || query !== undefined || body !== undefined || !path.startsWith(prefix)) return false;
+  const rest = path.slice(prefix.length);
+  if (rest === "languages" || rest === "contents") return true;
+  if (!rest.startsWith("contents/")) return false;
+  const name = rest.slice("contents/".length);
+  return SIGNAL_FILE_NAMES.has(name) || (name.length <= 20 && SIGNAL_README_RE.test(name));
+}
 const MESSAGE_RE = /[^\x20-\x7e]/g;
 
 /** Kinds whose log line never carries GitHub's own `message` (method, masked path and status only). Per kind, so each new write kind opts in. Shared by `revert_pr` and `retraction`. */
-const QUIET_ERROR_KINDS: ReadonlySet<InstallationHttpKind> = new Set<InstallationHttpKind>(["revert_pr", "retraction", "plane_parity"]);
+const QUIET_ERROR_KINDS: ReadonlySet<InstallationHttpKind> = new Set<InstallationHttpKind>(["revert_pr", "retraction", "plane_parity", "repo_signals"]);
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
@@ -251,6 +266,8 @@ export function createInstallationHttp(deps: InstallationHttpDeps): (kind: Insta
     if ((kind === "retraction") !== (target.retraction !== undefined) || (target.retraction !== undefined && !validRetractionSurface(target.retraction))) throw new InstallationHttpError("invalid_coordinates");
     const installation = await deps.resolveInstallation(target.repoId);
     if (!installation) throw new InstallationHttpError("no_installation");
+    // `repo_signals` reads through the read-only App and no other: the kind checks the installation's own record, whatever the caller believed.
+    if (kind === "repo_signals" && installation.appKind !== "team_readonly") throw new InstallationHttpError("installation_not_readonly");
     const token = await getInstallationToken({
       installationId: installation.installationId,
       appKind: installation.appKind,
@@ -270,6 +287,8 @@ export function createInstallationHttp(deps: InstallationHttpDeps): (kind: Insta
       ...(kind === "setup_finish" ? { purpose: "setup_finish" as const, role: "setup_finish", scope: { repositories: [target.name] as [string], permissions: SETUP_FINISH_PERMISSIONS }, revoke: revokeInstallationToken } : {}),
       // D#845 ON-24a (FU-322): the `setup_ready` purpose (contents and pull requests write, one repository): fresh for each client, never cached, revoked by `close()`.
       ...(kind === "setup_ready" ? { purpose: "setup_ready" as const, role: "setup_ready", scope: { repositories: [target.name] as [string], permissions: SETUP_READY_PERMISSIONS }, revoke: revokeInstallationToken } : {}),
+      // D#291 PI-6b: the `preview_read` purpose for the read-only App, in its own cache role.
+      ...(kind === "repo_signals" ? { purpose: "preview_read" as const, role: "repo_signals" } : {}),
       ...(kind === "issue_read" ? { purpose: "issue_read" as const, role: "issue_read", scope: { repositories: [target.name] as [string], permissions: ISSUE_READ_PERMISSIONS }, revoke: revokeInstallationToken } : {}),
       ...(kind === "setup_labels" || kind === "twin_issue" ? { purpose: "setup_labels" as const, role: "setup_labels", scope: { repositories: [target.name] as [string], permissions: SETUP_LABELS_PERMISSIONS }, revoke: revokeInstallationToken } : {}),
     });
@@ -315,6 +334,8 @@ export function createInstallationHttp(deps: InstallationHttpDeps): (kind: Insta
         if (!allowed || (req.path.includes("..") && !((kind === "merge_gate" && mergeGateCompareAllowed(req.method, req.path, req.query, req.body, prefix)) || (kind === "runner_pr" && runnerPrCompareAllowed(req.method, req.path, req.query, req.body, prefix))))) throw new InstallationHttpError("path_refused");
         // `plane_parity` holds contents:read, so it gets its own EXACT list (no compare, no contents, no other ref).
         if (kind === "plane_parity" && !planeParityAllowed(req.method, req.path, req.query, prefix)) throw new InstallationHttpError("path_refused");
+        // `repo_signals` holds contents:read (and issues:read, which `preview_read` carries), so it gets its own EXACT list: the languages, the root listing and the few named files.
+        if (kind === "repo_signals" && !repoSignalsAllowed(req.method, req.path, req.query, req.body, prefix)) throw new InstallationHttpError("path_refused");
         // `runner_pr` holds contents:read, so it gets its own EXACT list rather than the prefix rule above (CWE-284): a caller that
         // names this kind must not be able to read file contents, patches or commits. Everything else is refused here, PUT included.
         if (kind === "runner_pr" && !(graphql || runnerPrAllowed(req.method, req.path, prefix) || runnerPrCompareAllowed(req.method, req.path, req.query, req.body, prefix))) throw new InstallationHttpError("path_refused");
@@ -428,7 +449,7 @@ export function createInstallationHttp(deps: InstallationHttpDeps): (kind: Insta
             headers: {
               accept: "application/vnd.github+json",
               authorization: `Bearer ${token}`,
-              ...(kind === "branch_delete" || kind === "receipt_block" || kind === "retraction" || kind === "revert_pr" || kind === "plane_parity" || kind === "setup_labels" || kind === "twin_issue" || kind === "issue_read" || kind === "setup_finish" || kind === "setup_ready" ? { "user-agent": "fulcrumaxe-cloud" } : {}),
+              ...(kind === "branch_delete" || kind === "receipt_block" || kind === "retraction" || kind === "revert_pr" || kind === "plane_parity" || kind === "setup_labels" || kind === "twin_issue" || kind === "issue_read" || kind === "repo_signals" || kind === "setup_finish" || kind === "setup_ready" ? { "user-agent": "fulcrumaxe-cloud" } : {}),
               "x-github-api-version": "2022-11-28",
               ...(sendBody !== undefined ? { "content-type": "application/json" } : {}),
             },

@@ -22,11 +22,13 @@ function parseManifest(raw: unknown): FinishManifest {
     const id = unique(s.id);
     const questions = s.questions.map((q: unknown) => {
       if (!isObj(q) || !line(q.prompt) || typeof q.max_bytes !== 'number' || !Number.isInteger(q.max_bytes) || q.max_bytes <= 0) return bad();
-      return { id: unique(q.id), prompt: q.prompt, max_bytes: q.max_bytes };
+      if (q.why !== undefined && !line(q.why)) return bad();
+      return { id: unique(q.id), prompt: q.prompt, ...(q.why === undefined ? {} : { why: q.why }), max_bytes: q.max_bytes };
     });
     return { id, heading: s.heading, required: s.required, questions };
   });
-  return { id: raw.id, version: raw.version, sections };
+  if (raw.title !== undefined && !line(raw.title)) return bad();
+  return { id: raw.id, version: raw.version, ...(raw.title === undefined ? {} : { title: raw.title }), sections };
 }
 
 /**
@@ -36,6 +38,25 @@ function parseManifest(raw: unknown): FinishManifest {
  * The path is opened without following a symlink, and a file over 4 MiB is refused.
  */
 export function loadManifests(env: Record<string, string | undefined> = process.env): FinishManifestLookup {
+  const byKey = readBundle(env);
+  return (id, version) => byKey.get(`${id}@${version}`);
+}
+
+/** One template as the start screen lists it: which one it is and its name, and none of its questions or sections. */
+export interface ManifestSummary {
+  id: string;
+  version: string;
+  title: string;
+}
+
+/** The deploy's templates by name, for a person choosing which interview to start. The same bundle and the same refusals as `loadManifests`; no template text but the title. */
+export function listManifests(env: Record<string, string | undefined> = process.env): ManifestSummary[] {
+  return [...readBundle(env).values()]
+    .map((m) => ({ id: m.id, version: m.version, title: m.title ?? m.id }))
+    .sort((a, b) => a.title.localeCompare(b.title) || a.id.localeCompare(b.id) || a.version.localeCompare(b.version));
+}
+
+function readBundle(env: Record<string, string | undefined>): Map<string, FinishManifest> {
   const path = env[MANIFEST_BUNDLE_ENV];
   if (!path) throw new InterviewUnconfiguredError('no manifest bundle is configured');
   let text: string;
@@ -67,5 +88,5 @@ export function loadManifests(env: Record<string, string | undefined> = process.
     if (byKey.has(`${m.id}@${m.version}`)) bad();
     byKey.set(`${m.id}@${m.version}`, m);
   }
-  return (id, version) => byKey.get(`${id}@${version}`);
+  return byKey;
 }

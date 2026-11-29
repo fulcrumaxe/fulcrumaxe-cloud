@@ -7,6 +7,7 @@ import { memoryEditDeps } from "@fx/api/src/routes/memory.js";
 import { publicChangeDeps, queueActionDeps } from "@fx/api/src/routes/work-item-actions.js";
 import { setupRequestDeps } from "@fx/api/src/routes/setupRequests.js";
 import { repoPairingDeps } from "@fx/api/src/routes/repoPairing.js";
+import { interviewSignalsDeps } from "@fx/api/src/routes/interview-signals.js";
 import { twinRouteDeps } from "@fx/api/src/routes/repoTwins.js";
 import { bringTwinIssue, closeTwinPublishPr, closeTwinSyncPr, listTwinIssues, mergeTwinPr } from "@fx/runner-cloud";
 import { createLivePlanePushPort } from "../../../../lib/github/planePushHosted";
@@ -84,6 +85,8 @@ let engineVisibility: ReturnType<typeof createAppRepoVisibility> | undefined;
 engineSettingsDeps.getVisibility = () => (accountId, repoId) => (engineVisibility ??= createAppRepoVisibility()).visibility({ accountId, repoId });
 // The engine panels count the runner's wake check (`seen:<rid>`) as hearing from it, so a quiet runner that uploads every 5 minutes still reads live.
 engineSeen.reader = () => runnerSeenFromCache();
+// D#291 PI-6b: the interview reads a repository's shape through the read-only App's `repo_signals` client (the kind refuses every other App itself).
+interviewSignalsDeps.open = (target) => openInstallationHttp("repo_signals", target);
 // D#598 PAIR-PICKER-API: the pairing routes ask GitHub (public, default branch, App installed) through this reader.
 repoPairingDeps.getInspector = () => getPairingInspector();
 // D#845 ON-27c2: removing a private twin closes the publish pull request it still has open on the public repository (a fixed comment; the live public-push port checks the branch is ours).
