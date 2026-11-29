@@ -141,6 +141,48 @@ describe("a channel that cannot be read, and lines that cannot be trusted", () =
   });
 });
 
+describe("the engine's own stream never carries a repository token it was handed", () => {
+  // `agent_id` takes up to 64 letters, digits, `_` and `-`: a free-form place a token's value could land in. This one has no shape the shape rules know, so only its exact value gives it away.
+  const TOKEN = "repo_tok_Q7x9ZkLm2VbN4cD8";
+  const linked = (seq: number, id: string, instance = INSTANCE_E): string => `${JSON.stringify({ v: 1, engine_instance_id: instance, seq, ts: "2026-11-16T15:00:00.000Z", kind: "agent_linked", spawn_id: "toolu_abc123", agent_id: id })}\n`;
+  const withSecrets = (secrets: () => string[], stream: ChannelStream = "engine"): ChannelTail =>
+    createChannelTail({ channel: guest.channel, stream, cursorPath: cursorFile(stream), uid, secrets, log: (l) => logs.push(l) });
+
+  it("a line holding the token's exact value is dropped as a redaction, and its neighbours still go", async () => {
+    guest.append("engine", engineLine(0) + linked(1, TOKEN) + engineLine(2));
+    const got = await withSecrets(() => [TOKEN]).poll();
+    expect(got.events.map((x) => x.seq)).toEqual([0, 2]);
+    expect(got.dropped.redaction).toBe(1);
+    expect(JSON.stringify(got)).not.toContain(TOKEN);
+  });
+
+  it("without the token among the secrets the same line is sent (the control: the drop is the secret's doing)", async () => {
+    guest.append("engine", linked(0, TOKEN));
+    const got = await withSecrets(() => []).poll();
+    expect(got.events.map((x) => x.seq)).toEqual([0]);
+  });
+
+  it("the runner's secrets are read at each poll, so a token handed over after the tail began is covered", async () => {
+    const known: string[] = [];
+    const tail = withSecrets(() => known);
+    guest.append("engine", linked(0, "plain-agent-id"));
+    expect((await tail.poll()).events.map((x) => x.seq)).toEqual([0]);
+    tail.ack(0);
+    known.push(TOKEN);
+    guest.append("engine", linked(1, TOKEN));
+    const got = await tail.poll();
+    expect(got.events).toEqual([]);
+    expect(got.dropped.redaction).toBe(1);
+  });
+
+  it("the host's own stream is held to the same secrets", async () => {
+    guest.append("events", linked(0, TOKEN, INSTANCE_H));
+    const got = await withSecrets(() => [TOKEN], "events").poll();
+    expect(got.events).toEqual([]);
+    expect(got.dropped.redaction).toBe(1);
+  });
+});
+
 describe("a reply with offsets the guest made up builds nothing from them", () => {
   const hostile = (read: (after: number) => unknown): ChannelTail =>
     createChannelTail({ channel: { eventsRead: async (after) => read(after) as never }, stream: "engine", cursorPath: cursorFile("engine"), uid, secrets: () => [], log: (l) => logs.push(l) });

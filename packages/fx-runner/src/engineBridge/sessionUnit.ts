@@ -87,7 +87,7 @@ export function createSessionUnit(deps: SessionUnitDeps, entry: SessionEntry, en
   });
   const puller = new CommandPuller({
     post: deps.post,
-    inbox: createChannelInbox({ channel: entry.channel, dir: inboxDirOf(runnerStateDir, id), uid, now: () => clock.now().getTime(), log }),
+    inbox: createChannelInbox({ channel: entry.channel, dir: inboxDirOf(runnerStateDir, id), uid, now: () => clock.now().getTime(), secrets: deps.secrets, log }),
     keyring: deps.keyring,
     runnerId: deps.runnerId,
     clock,

@@ -21,7 +21,7 @@ beforeEach(() => {
 });
 afterEach(() => rmSync(path.dirname(dir), { recursive: true, force: true }));
 
-const inbox = (): CommandInbox => createChannelInbox({ channel: guest.channel, dir, uid, now: () => now, log: (l) => logs.push(l) });
+const inbox = (secrets: readonly string[] = []): CommandInbox => createChannelInbox({ channel: guest.channel, dir, uid, now: () => now, secrets: () => secrets, log: (l) => logs.push(l) });
 const command = (seq: number): EngineCommand => ({ v: 1, purpose: "engine-command", command_id: randomUUID(), command_seq: seq, runner_id: randomUUID(), repo_gh_id: 77, kind: "pause_loop", args: {}, issued_by: randomUUID(), issued_at: new Date(now).toISOString(), expires_at: new Date(now + 600_000).toISOString(), halt_epoch: 0 }) as unknown as EngineCommand;
 const signed = (c: EngineCommand): unknown => ({ command: c, key_id: "k", signature: "s".repeat(86) });
 const outcome = (c: EngineCommand, ack: unknown): string => `${JSON.stringify({ name: `${c.command_seq}-${c.command_id}`, ack })}\n`;
@@ -173,7 +173,7 @@ describe("the directories the replay state lives in are looked at, never followe
     expect(mine).toBeDefined();
     let error: unknown;
     try {
-      createChannelInbox({ channel: guest.channel, dir, uid: (mine as number) + 1, now: () => now, log: () => undefined });
+      createChannelInbox({ channel: guest.channel, dir, uid: (mine as number) + 1, now: () => now, secrets: () => [], log: () => undefined });
     } catch (e) {
       error = e;
     }
@@ -198,5 +198,71 @@ describe("the directories the replay state lives in are looked at, never followe
     } finally {
       rmSync(elsewhere, { recursive: true, force: true });
     }
+  });
+});
+
+describe("an outcome's ack goes through the runner's secrets redaction before it is relayed", () => {
+  const SECRET = "plain-repo-token-0123456789";
+  const sent = async (box: CommandInbox, c: EngineCommand, ack: unknown) => {
+    await box.write(c, signed(c));
+    box.saveState({ repos: { "77": c.command_seq }, seen: { [c.command_id]: now } });
+    guest.append("outcomes", outcome(c, ack));
+    return box.consumed();
+  };
+
+  it("a secret in a candidate folder is replaced, and the rest of the ack is untouched", async () => {
+    const c = command(1);
+    const ack = { outcome: "refused", refusal: "checkout_ambiguous", result: "ambiguous", candidates: ["/work/one", `/work/${SECRET}/two`] };
+    const got = await sent(inbox([SECRET]), c, ack);
+    expect(got).toHaveLength(1);
+    const text = JSON.stringify(got[0]!.ack);
+    expect(text).not.toContain(SECRET);
+    expect(got[0]!.ack).toMatchObject({ outcome: "refused", refusal: "checkout_ambiguous", result: "ambiguous" });
+    expect(got[0]!.ack.candidates).toHaveLength(2);
+    expect(got[0]!.ack.candidates![0]).toBe("/work/one");
+  });
+
+  it("a secret in a skipped folder and in a root tail is replaced too, and a token-shaped value goes without being listed", async () => {
+    const shaped = ["ghs_", "0123456789abcdef", "ABCDEF0123456789abcd"].join(""); // gitleaks:allow
+    const skipped = await sent(inbox([SECRET]), command(1), { outcome: "refused", refusal: "checkout_not_found", result: "not_found", skipped: [`/srv/${SECRET}`, `/srv/${shaped}`] });
+    expect(JSON.stringify(skipped[0]!.ack)).not.toMatch(/plain-repo-token|ghs_0123/);
+    const tail = await sent(inbox([SECRET]), command(2), { outcome: "applied", result: "connected", root_tail: `parent/${SECRET}` });
+    expect(JSON.stringify(tail[0]!.ack)).not.toContain(SECRET);
+    expect(tail[0]!.ack).toMatchObject({ outcome: "applied", result: "connected" });
+  });
+
+  it("a redaction that would leave no valid ack passes the outcome over, and the offset moves past it", async () => {
+    const c = command(1);
+    const box = inbox([SECRET]);
+    // the secret is the whole folder, so its replacement is no longer an absolute path
+    const got = await sent(box, c, { outcome: "refused", refusal: "checkout_ambiguous", result: "ambiguous", candidates: [SECRET, "/work/x"] });
+    expect(got).toEqual([]);
+    expect(JSON.parse(readFileSync(path.join(dir, "outcomes-offset.json"), "utf8")).offset).toBeGreaterThan(0);
+  });
+
+  it("normal acks still flow unchanged, with or without secrets listed", async () => {
+    const [a, b] = [command(1), command(2)];
+    const box = inbox([SECRET]);
+    await box.write(a, signed(a));
+    await box.write(b, signed(b));
+    box.saveState({ repos: { "77": 2 }, seen: { [a.command_id]: now, [b.command_id]: now } });
+    guest.append("outcomes", outcome(a, { outcome: "applied" }) + outcome(b, { outcome: "applied", result: "connected", root_tail: "home/project" }));
+    const got = await box.consumed();
+    expect(got.map((x) => x.ack)).toEqual([{ outcome: "applied" }, { outcome: "applied", result: "connected", root_tail: "home/project" }]);
+  });
+
+  it("the secrets are asked for at the time of each read, not once at the start", async () => {
+    const live: string[] = [];
+    const [first, c] = [command(1), command(2)];
+    const box = createChannelInbox({ channel: guest.channel, dir, uid, now: () => now, secrets: () => live, log: () => undefined });
+    await box.write(first, signed(first));
+    await box.write(c, signed(c));
+    box.saveState({ repos: { "77": 2 }, seen: { [first.command_id]: now, [c.command_id]: now } });
+    guest.append("outcomes", outcome(first, { outcome: "applied" }));
+    expect(await box.consumed()).toHaveLength(1); // read once while the list is still empty
+    live.push(SECRET); // a token handed out since
+    guest.append("outcomes", outcome(c, { outcome: "refused", refusal: "checkout_ambiguous", result: "ambiguous", candidates: [`/a/${SECRET}`, "/b"] }));
+    await box.settle(`1-${first.command_id}`, { outcome: "applied" });
+    expect(JSON.stringify((await box.consumed())[0]!.ack)).not.toContain(SECRET);
   });
 });
