@@ -3,6 +3,7 @@ import type { Pool } from "pg";
 import { ENGINE_VERSION_PATTERN, MACHINE_JOB_MAX_LIFE_S, type MachineJob } from "@fulcrumaxe/runner-protocol";
 import type { EngineCommandSigner } from "./engineCommands.js";
 import { engineSessionSpendGuard } from "./engineSpendGuard.js";
+import { isParkStartGuardRefusal } from "./parkStartGuard.js";
 import { RunPullRequestError, type RunPullRequestPort } from "./runPullRequest.js";
 
 /**
@@ -169,7 +170,7 @@ export async function issueSystemStarts(deps: SystemStartDeps, scope: SystemStar
       note(row, result);
     } catch (error) {
       // The trigger on the job insert (migration 1133) refuses a start for a machine that is being stopped or is stopped: not a failure, the start is listed again once the machine is back.
-      if (error instanceof Error && error.message.startsWith("machine_park_start_guard")) {
+      if (isParkStartGuardRefusal(error)) {
         note(first, "machine_parking");
         continue;
       }

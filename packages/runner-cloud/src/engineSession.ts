@@ -10,6 +10,7 @@ import { RunnerHttpError, pgCode, type RunnerCloudDeps, type RunnerHttpResponse,
 import { requireMemberRole } from "./memberRole.js";
 import type { EngineCommandSigner } from "./engineCommands.js";
 import { RunPullRequestError } from "./runPullRequest.js";
+import { isParkStartGuardRefusal } from "./parkStartGuard.js";
 import { carryPending, openCarry } from "./stateCarryMove.js";
 
 /**
@@ -49,7 +50,11 @@ export interface IssuedSessionJob {
 }
 
 /** A test seam: runs inside the issuing transaction, right after the gates have read the epoch and still hold the settings row lock. Never set in production. */
-export interface IssueHooks { afterGate?: () => Promise<void> }
+export interface IssueHooks {
+  afterGate?: () => Promise<void>;
+  /** Tests only: called after the machine-stopping read and right before the job insert, so a park can land in that gap. */
+  beforeInsert?: () => Promise<void>;
+}
 
 export interface SessionTarget { accountId: string; repoId: string; ghRepoId: number; owner: string | null; name: string | null; runnerId: string }
 
@@ -159,7 +164,7 @@ export async function machineStopping(client: PoolClient, accountId: string, run
 }
 
 /** Signs and inserts one session job (no setup) through the definer, which re-checks the person and the runner. */
-export async function insertJob(client: PoolClient, deps: RunnerCloudDeps, signer: Awaited<ReturnType<typeof signerOf>>, t: SessionTarget, job: Pick<MachineJob, "kind" | "args">, at?: Date): Promise<string> {
+export async function insertJob(client: PoolClient, deps: RunnerCloudDeps, signer: Awaited<ReturnType<typeof signerOf>>, t: SessionTarget, job: Pick<MachineJob, "kind" | "args">, at?: Date, hooks: IssueHooks = {}): Promise<string> {
   if (job.kind === "engine_session_start" && (await machineStopping(client, t.accountId, t.runnerId))) throw refuse(409, "machine_parking", "this machine is being stopped, so the engine cannot be started on it");
   const jobId = randomUUID();
   const issued = at ?? (deps.now ?? (() => new Date()))();
@@ -175,7 +180,14 @@ export async function insertJob(client: PoolClient, deps: RunnerCloudDeps, signe
   const signed = signer.signMachineJob({
     v: 1, job_id: jobId, runner_id: t.runnerId, repo_gh_id: t.ghRepoId, requires_engine: "any", issued_at: issued.toISOString(), expires_at: expires.toISOString(), ...job,
   } as MachineJob);
-  await client.query("SELECT machine_job_issue($1, $2, $3, NULL::uuid, $4, $5::jsonb, $6, $7) AS attempt", [jobId, t.runnerId, t.repoId, job.kind, JSON.stringify(signed), issued, expires]);
+  await hooks.beforeInsert?.();
+  try {
+    await client.query("SELECT machine_job_issue($1, $2, $3, NULL::uuid, $4, $5::jsonb, $6, $7) AS attempt", [jobId, t.runnerId, t.repoId, job.kind, JSON.stringify(signed), issued, expires]);
+  } catch (error) {
+    // The machine was parked between the read above and this insert: the trigger on the insert (1133) is the gate of record, and the person gets the same answer as from the read.
+    if (job.kind === "engine_session_start" && isParkStartGuardRefusal(error)) throw refuse(409, "machine_parking", "this machine is being stopped, so the engine cannot be started on it");
+    throw error;
+  }
   return jobId;
 }
 
@@ -245,7 +257,7 @@ export async function issueEngineSessionStart(deps: RunnerCloudDeps, principal: 
     if ((await openCarry(client, accountId, repoId)) !== null) throw carryPending();
     // Resume when the machine still lists this engine's sandbox, or has started it before (a sandbox the machine evicted is then taken fresh and reported so).
     const resume = await hadSession(client, accountId, target);
-    const jobId = await insertJob(client, deps, signer, target, { kind: "engine_session_start", args: { at_sha: head, resume, operate_epoch: operate.epoch } });
+    const jobId = await insertJob(client, deps, signer, target, { kind: "engine_session_start", args: { at_sha: head, resume, operate_epoch: operate.epoch } }, undefined, hooks);
     await client.query("SELECT audit_write('engine_session.started', $1::jsonb)", [JSON.stringify({ repo_id: repoId, job_id: jobId, resume })]);
     return { job_id: jobId, kind: "engine_session_start" as const, operate_epoch: operate.epoch, already_issued: false };
   }));
@@ -271,13 +283,17 @@ export async function issueStopOrDeleteLocked(
 export const lockEngineSession = (client: PoolClient, accountId: string, repoId: string): Promise<unknown> =>
   client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`engine_session:${accountId}:${repoId}`]);
 
+/** A check run in the issuer's own transaction, before anything is written: false means the caller's ground is gone and nothing is issued. It may take a row lock that lasts until the stop is committed. */
+export type StopHold = (client: PoolClient) => Promise<boolean>;
+
 async function issueStopOrDelete(
-  deps: RunnerCloudDeps, principal: SessionPrincipal, repoId: string, kind: "engine_session_stop" | "engine_session_delete", reason: PersonStopReason | null,
-): Promise<IssuedSessionJob> {
+  deps: RunnerCloudDeps, principal: SessionPrincipal, repoId: string, kind: "engine_session_stop" | "engine_session_delete", reason: PersonStopReason | null, hold?: StopHold,
+): Promise<IssuedSessionJob | null> {
   const signer = await signerOf(deps);
   const { accountId } = principal;
   return asPerson(() => withTenant(deps.appUserPool, accountId, principal.userId, async (client) => {
     await requireOwnerOrAdmin(client);
+    if (hold !== undefined && !(await hold(client))) return null;
     await lockEngineSession(client, accountId, repoId);
     const target = await loadSessionTarget(client, accountId, repoId);
     return issueStopOrDeleteLocked(client, deps, signer, accountId, target, kind, reason);
@@ -287,12 +303,21 @@ async function issueStopOrDelete(
 /** Issues `engine_session_stop` for a placed repo, with the person's reason (person, halt, move, remove). `operate_off` and `plan` are the system's alone (Ruling 82) and throw here. Never gated. */
 export const issueEngineSessionStop = async (deps: RunnerCloudDeps, principal: SessionPrincipal, repoId: string, reason: PersonStopReason): Promise<IssuedSessionJob> => {
   if (SYSTEM_STOP_REASONS.includes(reason)) throw new Error(`engine session stop reason ${reason} is system-only`);
-  return issueStopOrDelete(deps, principal, repoId, "engine_session_stop", reason);
+  return (await issueStopOrDelete(deps, principal, repoId, "engine_session_stop", reason)) as IssuedSessionJob;
+};
+
+/**
+ * The same stop, issued only while `hold` still says yes, and checked in the stop's own transaction (a `hold` that locks its row FOR SHARE keeps that row from changing until the stop is committed). Returns null when `hold` said no and nothing
+ * was issued. A park uses it so a Cancel cannot land between "this park is still live" and the stop it issued.
+ */
+export const issueEngineSessionStopWhile = async (deps: RunnerCloudDeps, principal: SessionPrincipal, repoId: string, reason: PersonStopReason, hold: StopHold): Promise<IssuedSessionJob | null> => {
+  if (SYSTEM_STOP_REASONS.includes(reason)) throw new Error(`engine session stop reason ${reason} is system-only`);
+  return issueStopOrDelete(deps, principal, repoId, "engine_session_stop", reason, hold);
 };
 
 /** Issues `engine_session_delete` (the sandbox and its snapshots go) for a placed repo. Never gated. */
-export const issueEngineSessionDelete = (deps: RunnerCloudDeps, principal: SessionPrincipal, repoId: string): Promise<IssuedSessionJob> =>
-  issueStopOrDelete(deps, principal, repoId, "engine_session_delete", null);
+export const issueEngineSessionDelete = async (deps: RunnerCloudDeps, principal: SessionPrincipal, repoId: string): Promise<IssuedSessionJob> =>
+  (await issueStopOrDelete(deps, principal, repoId, "engine_session_delete", null)) as IssuedSessionJob;
 
 /**
  * POST /api/v1/engine/repos/:id/start. An owner or admin on a session (the route takes no token): issues `engine_session_start` for the repo's placed engine, behind the coverage and operate gates.

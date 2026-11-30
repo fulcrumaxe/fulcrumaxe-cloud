@@ -68,6 +68,7 @@ describe('machine servers: park', () => {
     delete machineServerDeps.startPark;
     delete parkHooks.beforeMove;
     delete parkHooks.afterRead;
+    delete parkHooks.afterHold;
     await fake.close();
   });
 
@@ -708,6 +709,65 @@ describe('machine servers: park', () => {
       expect(await drive(who, s.id, deps)).toBe('cancelled');
       expect(await row(s.id)).toMatchObject({ status: 'ready' });
       expect(await startsOf()).toBe(before + 1);
+    });
+
+    /** A ready server with a placed repo that is due a start, and the person's issuer for it. */
+    async function startRig() {
+      const who = await owner();
+      const s = await ready(who, newKey());
+      const repoId = await placedOn(who, s.runnerId);
+      await admin.query(`UPDATE accounts SET engine_quantity = 1, stripe_subscription_status = 'active' WHERE id = $1`, [who.accountId]);
+      await admin.query('INSERT INTO engine_bridge_repos (account_id, repo_id) VALUES ($1, $2)', [who.accountId, repoId]);
+      const github = { defaultBranch: async () => 'main', branchState: async () => ({ exists: true, headOid: 'e'.repeat(40), aheadBy: 0, defaultBranch: 'main' }) };
+      const deps = depsFor({ pullRequests: github as never });
+      const startsOf = async () => Number((await admin.query(`SELECT count(*) AS n FROM machine_jobs WHERE repo_id = $1 AND kind = 'engine_session_start'`, [repoId])).rows[0].n);
+      return { who, s, repoId, deps, startsOf, audits: () => audit(who.accountId, 'engine_session.started') };
+    }
+
+    it('FU-362 (b): a start that loses the race to a park, after the gate and after the read, is 409 machine_parking and writes nothing', async () => {
+      const r = await startRig();
+      // Through afterGate: the park lands after the gates, so the read just before the insert sees it.
+      const viaGate = issueEngineSessionStart(r.deps, r.who, r.repoId, { afterGate: async () => { await admin.query(`UPDATE managed_servers SET status = 'parking' WHERE id = $1`, [r.s.id]); } });
+      await expect(viaGate).rejects.toMatchObject({ status: 409, code: 'machine_parking' });
+      // Past the read: only the trigger on the insert (1133) can still refuse. It raises 55000 with its own message, and the issuer turns exactly that into the same answer.
+      await admin.query(`UPDATE managed_servers SET status = 'ready' WHERE id = $1`, [r.s.id]);
+      const viaTrigger = issueEngineSessionStart(r.deps, r.who, r.repoId, { beforeInsert: async () => { await admin.query(`UPDATE managed_servers SET status = 'parking' WHERE id = $1`, [r.s.id]); } });
+      await expect(viaTrigger).rejects.toMatchObject({ status: 409, code: 'machine_parking' });
+      expect(await r.startsOf()).toBe(0);
+      expect(await r.audits()).toBe(0);
+      // The refusal is the park's alone: once the machine is back, the same start is issued.
+      await admin.query(`UPDATE managed_servers SET status = 'ready' WHERE id = $1`, [r.s.id]);
+      await expect(issueEngineSessionStart(r.deps, r.who, r.repoId)).resolves.toMatchObject({ kind: 'engine_session_start' });
+      expect(await r.startsOf()).toBe(1);
+    });
+
+    it('FU-362 (c): the stop of a pausing look holds the job row until it is written, so a Cancel waits for it and is never between the check and the stop', async () => {
+      const who = await owner();
+      const s = await ready(who, newKey());
+      const repoId = await placedOn(who, s.runnerId);
+      await park(who, s.id);
+      await lookAt(who, s.id); // pausing -> sub-step stop
+      expect((await jobOf(s.id)).substep).toBe('stop');
+      let outcome: unknown = 'not run';
+      parkHooks.afterHold = async () => {
+        parkHooks.afterHold = undefined;
+        // A Cancel's own write, from another connection, while the look is inside its stop transaction: it must wait on the row the look holds.
+        const other = await adminPool.connect();
+        try {
+          await other.query('BEGIN');
+          await other.query(`SET LOCAL lock_timeout = '300ms'`);
+          outcome = await other.query(`UPDATE machine_park_jobs SET cancel_requested_at = now() WHERE server_id = $1 AND finished_at IS NULL`, [s.id]).then(() => 'wrote', (e: { code?: string }) => e.code);
+        } finally {
+          await other.query('ROLLBACK').catch(() => undefined);
+          other.release();
+        }
+      };
+      await lookAt(who, s.id);
+      expect(outcome).toBe('55P03');
+      expect((await admin.query(`SELECT 1 FROM machine_jobs WHERE repo_id = $1 AND kind = 'engine_session_stop' AND stop_reason = 'park'`, [repoId])).rowCount).toBe(1);
+      // Once the stop has committed the lock is gone, and the Cancel goes through.
+      await admin.query(`UPDATE machine_park_jobs SET cancel_requested_at = now() WHERE server_id = $1 AND finished_at IS NULL`, [s.id]);
+      expect((await jobOf(s.id)).cancel_requested_at).not.toBeNull();
     });
 
     it('Delete refuses a parking or park_failed server with 409 park_in_progress and touches nothing at Hetzner', async () => {
