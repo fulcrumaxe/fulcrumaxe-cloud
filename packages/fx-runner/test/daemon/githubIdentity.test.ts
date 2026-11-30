@@ -66,12 +66,13 @@ function fakeApi(reply: { status: number; body?: unknown; scopes?: string | null
 
 function fakeCloud(status = 200, body: unknown = { recorded: true }) {
   const seen: Array<{ path: string; raw: string }> = [];
+  const state = { status };
   const fetchFn = (async (url: string, init: RequestInit) => {
     seen.push({ path: new URL(url).pathname, raw: String(init.body) });
-    return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+    return new Response(JSON.stringify(body), { status: state.status, headers: { "content-type": "application/json" } });
   }) as unknown as typeof fetch;
   const client = createRunnerClient({ origin: "https://cloud.example.test", key: generateRunnerKey(), now: () => new Date("2026-11-30T12:00:00Z"), fetchFn });
-  return { seen, client };
+  return { seen, client, state };
 }
 
 const OK_USER = { status: 200, body: { id: 4242, login: "octo-person" }, scopes: "repo, workflow, read:org" };
@@ -249,6 +250,20 @@ describe("matchesRecorded", () => {
     expect(await m.identity.matchesRecorded(SENTINEL)).toBe(false);
     id = 4242;
     expect(await m.identity.matchesRecorded(SENTINEL)).toBe(true);
+  });
+
+  it("a later report that goes out and is not confirmed forgets the recorded id: a lost answer or a 5xx leaves nothing to match", async () => {
+    for (const status of [500, 502, 503]) {
+      const m = make({ api: fakeApi(OK_USER) });
+      expect(await m.identity.report()).toBe("recorded");
+      expect(await m.identity.matchesRecorded(SENTINEL)).toBe(true);
+      m.cloud.state.status = status;
+      expect(await m.identity.report()).toBe("unsent");
+      expect(await m.identity.matchesRecorded(SENTINEL)).toBe(false);
+      m.cloud.state.status = 200; // the cloud is back, and the next confirmed report records again
+      expect(await m.identity.report()).toBe("recorded");
+      expect(await m.identity.matchesRecorded(SENTINEL)).toBe(true);
+    }
   });
 
   it("a GET /user that fails or answers 401 or an odd body is false, with no word of it logged", async () => {
