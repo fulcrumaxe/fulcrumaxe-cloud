@@ -17,8 +17,13 @@ describe("the repo token messages", () => {
     }
   });
   it("the reply is a token and an expiry, nothing else, and is the setup push's shape", () => {
-    expect(RepoTokenReply).toBe(SetupPushTokenReply);
-    expect(RepoTokenReply.safeParse({ token: "ghs_x", expires_at: "2026-11-27T20:00:00.000Z" }).success).toBe(true);
+    expect(RepoTokenReply).not.toBe(SetupPushTokenReply);
+    // no `identity` reads as the app's (an older cloud, or an app project); the field is closed to app and personal
+    expect(RepoTokenReply.parse({ token: "ghs_x", expires_at: "2026-11-27T20:00:00.000Z" }).identity).toBe("app");
+    for (const identity of ["app", "personal"]) expect(RepoTokenReply.parse({ token: "ghs_x", expires_at: "2026-11-27T20:00:00.000Z", identity }).identity).toBe(identity);
+    for (const identity of ["team", "", null, 1]) expect(RepoTokenReply.safeParse({ token: "ghs_x", expires_at: "2026-11-27T20:00:00.000Z", identity }).success, String(identity)).toBe(false);
+    // the setup push's reply is untouched and still refuses the field (an older runner parses the repo token reply the same way)
+    expect(SetupPushTokenReply.safeParse({ token: "ghs_x", expires_at: "2026-11-27T20:00:00.000Z", identity: "personal" }).success).toBe(false);
     for (const bad of [{ token: "", expires_at: "2026-11-27T20:00:00.000Z" }, { token: "t".repeat(513), expires_at: "2026-11-27T20:00:00.000Z" }, { token: "t", expires_at: "tomorrow" }, { token: "t", expires_at: "2026-11-27T20:00:00.000Z", permissions: {} }, { token: "t" }]) {
       expect(RepoTokenReply.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
     }
