@@ -71,6 +71,13 @@ const nextConfig = {
   // crashed on its first request. scripts/check-next-trace.mjs (run by
   // scripts/check.sh after the build) fails if that happens again.
   outputFileTracingRoot: path.join(__dirname, "../.."),
+  // The interview API reads the template bundle the deploy writes next to this app (interview-bundle.json, named by
+  // FX_INTERVIEW_MANIFESTS_FILE) at request time. Output tracing only packs files the code imports, so the bundle is
+  // listed for the one function that serves the API: every /api/v1 route is the catch-all handler. A glob that matches
+  // no file is not an error, so the public tree, which never has the bundle, builds as before.
+  outputFileTracingIncludes: {
+    "/api/v1/[...path]": ["./interview-bundle.json"],
+  },
   // Root-level ESLint (flat config) is the lint pass/fail check; keep the
   // Next.js build focused on building.
   eslint: {
@@ -127,4 +134,7 @@ const nextConfig = {
 // directives in apps/web/workflows. `withWorkflow` returns an async (phase, ctx) function,
 // which would hide `headers` from apps/web/test/headers.test.ts, so `headers` is re-attached
 // to the exported function and the wrap leaves headers() itself untouched.
-export default Object.assign((phase, ctx) => withWorkflow(nextConfig)(phase, ctx), { headers: nextConfig.headers });
+export default Object.assign((phase, ctx) => withWorkflow(nextConfig)(phase, ctx), {
+  headers: nextConfig.headers,
+  outputFileTracingIncludes: nextConfig.outputFileTracingIncludes,
+});
