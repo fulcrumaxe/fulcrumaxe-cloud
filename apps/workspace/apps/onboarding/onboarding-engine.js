@@ -170,6 +170,49 @@ export function planRefusal(e) {
   return { text: PLAN_FAILED, link: false, code };
 }
 
+/** FU-371: said when the per-engine price can't be read. Nothing is bought; "Budget & billing" opens as a link (planLink). */
+export const ENGINE_NO_PRICE = "The price of an engine isn't shown here right now. Add an engine in Budget & billing.";
+/** FU-371: the confirm shown before an engine is added. The price is plan data, never a literal here. */
+export const engineConfirmText = (price) => "Add one engine for " + usd(price) + " a month? The charge is prorated, so you pay part of a month now, then " + usd(price) + " every month until you lower it in Budget & billing.";
+const priceNumber = (n) => (typeof n === "number" && Number.isFinite(n) && n >= 0 ? n : null);
+/** A failed read is "unknown" (null); an abort is rethrown. */
+const softCall = (call, method, path, signal) => call(method, path, undefined, signal).catch((e) => { if (e && e.name === "AbortError") throw e; return null; });
+const countNumber = (n) => (typeof n === "number" && Number.isInteger(n) && n >= 0 ? n : null);
+/** One fresh read of the engine billing: { price, paid }. price is price_usd_month, else GET /api/plans engine_plan.price_usd_month; paid is the engine billing read's paid_quantity only. Either is null when unknown. */
+export async function readEngineBilling({ call, signal }) {
+  const now = await softCall(call, "GET", "/api/v1/billing/engine", signal);
+  const paid = countNumber(now && now.paid_quantity);
+  const first = priceNumber(now && now.price_usd_month);
+  if (first !== null) return { price: first, paid };
+  return { price: enginePrice(await softCall(call, "GET", "/api/plans", signal)), paid };
+}
+/** The per-engine monthly price alone (see readEngineBilling). */
+export async function readEnginePrice({ call, signal }) {
+  return (await readEngineBilling({ call, signal })).price;
+}
+/** How many times the question is asked when the paid count moved while the person was deciding. */
+const ENGINE_ASKS = 3;
+/**
+ * FU-371: the one way an engine is added. Reads the price and the paid count, asks the person, reads again, and only then posts paid + 1
+ * (the route sets an absolute total, so the count is never taken from an older read). If the count moved during the question, it asks again with the fresh figures.
+ * Resolves to "no_price" (no price or no paid count known: nothing asked, nothing posted), "declined" (nothing posted) or "added". A failed post throws to the caller.
+ */
+export async function addEngineConfirmed({ call, signal, confirm }) {
+  let seen = await readEngineBilling({ call, signal });
+  for (let ask = 0; ask < ENGINE_ASKS; ask += 1) {
+    if (seen.price === null || seen.paid === null) return "no_price";
+    if ((await confirm(engineConfirmText(seen.price))) !== true) return "declined";
+    const fresh = await readEngineBilling({ call, signal });
+    if (fresh.paid === null || fresh.price === null) return "no_price";
+    if (fresh.paid === seen.paid && fresh.price === seen.price) {
+      await call("POST", "/api/v1/billing/engine-quantity", { quantity: fresh.paid + 1 }, signal);
+      return "added";
+    }
+    seen = fresh;
+  }
+  return "declined";
+}
+
 /** A refusal's sentence with "Budget & billing" as a link that opens that app (text only, never markup). */
 function budgetLinked(text, env) {
   const [pre, post] = text.split(BUDGET_PHRASE);
@@ -470,6 +513,8 @@ const PLACE_BY_CODE = {
   operate_consent_stale: ["The repos operate would also run have changed. Read the list again and confirm again."],
   operate_public_pending: [PUBLIC_OPERATE],
   placement_busy: ["The machine was busy with another change. Try again."],
+  // The confirm route's 402: the plan has no free engine. The step's own gate says the same sentence and offers the same "add_engine" action.
+  engine_quantity: ["Every engine on your plan is in use. Add an engine to place another project.", "engine"],
 };
 // A 409 machine_not_eligible names why, beside its code, as a word from the server's closed list. Each has its own sentence; a word this build does not know falls back to the plain one above.
 // The thresholds are the placement rule's (4 GB of free memory, 10 GB of free disk).
@@ -530,7 +575,7 @@ export function mountProjectPicker(host, env) {
   const go = (stage) => { S.stage = stage; S.err = null; S.note = ""; draw(); };
   function draw(focus) {
     if (dead) return;
-    host.replaceChildren(h("div", { class: "ob-picker", "data-testid": "ob-picker", "data-stage": S.stage }, S.err ? h("p", { class: "ob-error", role: "alert", "data-testid": "ob-pick-error" }, S.err.text) : "", S.err && S.err.also === "setup" ? btn("see-setup", "See that setup", env.onPlaced) : "", S.err && S.err.also === "machine" && env.canOpen("runners") ? btn("add-machine", "Add a machine", () => env.openApp("runners")) : "", S.note ? p(S.note, "ob-pick-note") : "", view()));
+    host.replaceChildren(h("div", { class: "ob-picker", "data-testid": "ob-picker", "data-stage": S.stage }, S.err ? h("p", { class: "ob-error", role: "alert", "data-testid": "ob-pick-error" }, S.err.text) : "", S.err && S.err.also === "setup" ? btn("see-setup", "See that setup", env.onPlaced) : "", S.err && S.err.also === "machine" && env.canOpen("runners") ? btn("add-machine", "Add a machine", () => env.openApp("runners")) : "", S.err && S.err.also === "engine" && typeof env.runAction === "function" ? btn("add-engine", "Add an engine", () => env.runAction("add_engine")) : "", S.note ? p(S.note, "ob-pick-note") : "", view()));
     const f = focus && host.querySelector('[data-focus="' + focus + '"]');
     if (f) f.focus();
   }

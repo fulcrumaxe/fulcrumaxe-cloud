@@ -201,6 +201,7 @@ test.describe("the project picker and confirm (D#845 ON-7b)", () => {
     [409, "operate_consent_stale", /have changed/],
     [409, "operate_public_pending", /Operate isn't available for public repos yet/],
     [409, "placement_busy", /busy with another change/],
+    [402, "engine_quantity", /Every engine on your plan is in use/],
   ];
   for (const [status, code, text] of REFUSALS) {
     test(`a ${status} ${code} shows its own sentence, never the server's words, and leaves the confirm open to try again`, async ({ page }) => {
@@ -217,6 +218,33 @@ test.describe("the project picker and confirm (D#845 ON-7b)", () => {
       await noOverflow(page);
     });
   }
+
+  test("a 402 engine_quantity refusal's Add an engine button opens a confirm with the monthly price; declining posts nothing and accepting posts once (FU-371)", async ({ page }) => {
+    const m = mock({ place: err(402, "engine_quantity") });
+    await boot(page, m);
+    const posts: unknown[] = [];
+    await page.route((u) => u.pathname === "/api/v1/billing/engine", (route) => route.fulfill({ json: { paid_quantity: 1, live_count: 1, price_usd_month: 37 } }));
+    await page.route((u) => u.pathname === "/api/v1/billing/engine-quantity", (route) => { posts.push(route.request().postDataJSON()); return route.fulfill({ json: { quantity: 2 } }); });
+    await page.evaluate(() => {
+      const w = window as unknown as { fulcConfirm: (m: string) => Promise<boolean>; __asked: string[]; __answer: boolean };
+      w.__asked = [];
+      w.__answer = false;
+      w.fulcConfirm = async (msg: string) => { w.__asked.push(msg); return w.__answer; };
+    });
+    await pickRepo(page, R1);
+    await tid(page, "confirm").click();
+    await expect(tid(page, "error")).toContainText(/Every engine on your plan is in use/);
+    await tid(page, "add-engine").click();
+    await expect.poll(() => page.evaluate(() => (window as unknown as { __asked: string[] }).__asked.length)).toBe(1);
+    const asked = await page.evaluate(() => (window as unknown as { __asked: string[] }).__asked[0]);
+    expect(asked).toContain("$37.00 a month");
+    expect(asked).toMatch(/prorated/);
+    expect(posts).toEqual([]);
+    await page.evaluate(() => { (window as unknown as { __answer: boolean }).__answer = true; });
+    await tid(page, "add-engine").click();
+    await expect.poll(() => posts.length).toBe(1);
+    expect(posts).toEqual([{ quantity: 2 }]);
+  });
 
   const REASONS: Array<[string, RegExp]> = [
     ["not_live", /That machine is offline/],
