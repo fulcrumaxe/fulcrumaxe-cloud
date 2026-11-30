@@ -582,6 +582,22 @@ describe("engine repo token [pg]", () => {
         expect(minted, label).toEqual([]);
       }
     });
+    it("an ask over the hourly limit on a personal project is a 429 and costs no GitHub read (FU-364)", async () => {
+      const r = await rig();
+      await personal(r, { reports: 4242 });
+      let reads = 0;
+      const clock = new Date();
+      const withReader = (v: "private" | "public"): RunnerCloudDeps => depsFor({ now: () => clock, repoVisibility: async () => (reads++, v) });
+      // the first twelve asks pass the cap, so each reads the visibility once; a public answer refuses them but they still count
+      for (let i = 0; i < REPO_TOKEN_MINTS_PER_HOUR; i++) expect(await ask(r, { deps: withReader("public") }), `ask ${i + 1}`).toMatchObject(refusedAs(409, "personal_identity_public_repo"));
+      expect(reads).toBe(REPO_TOKEN_MINTS_PER_HOUR);
+      minted.length = 0;
+      const over = await ask(r, { deps: withReader("private") });
+      expect(over).toMatchObject(refusedAs(429, "rate_limited"));
+      expect(JSON.stringify(over.body)).toMatch(/retry_after/);
+      expect(reads).toBe(REPO_TOKEN_MINTS_PER_HOUR); // zero reads for the over-limit ask
+      expect(minted).toEqual([]);
+    });
     it("a personal project on a public or unclear repository gets no token whichever issuer started it; a private one gets `personal`; an app project asks GitHub nothing (ON-19b1c)", async () => {
       const r = await rig();
       await personal(r, { reports: 4242 });

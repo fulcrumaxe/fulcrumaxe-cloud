@@ -26,6 +26,8 @@ export class ArchiveRefused extends Error {
 
 export const MAX_PATH_BYTES = 4096;
 export const MAX_ENTRIES = 250_000;
+/** The most segments a path may have. With `MAX_PATH_BYTES` it keeps every per-path walk short, whatever an archive holds. */
+export const MAX_PATH_DEPTH = 256;
 const BLOCK = 512;
 /** The only key an archive-wide (`g`) pax header may hold: a repository export writes its commit id as `comment`. Such a `size` or `path` would apply to every later entry in GNU tar. */
 const ARCHIVE_WIDE_PAX_KEYS: readonly string[] = ["comment"];
@@ -52,6 +54,7 @@ export interface TarLimits {
 export function confinedPath(name: string): string | undefined {
   if (typeof name !== "string" || name === "" || Buffer.byteLength(name) > MAX_PATH_BYTES || /[\u0000-\u001f\u007f\\]/.test(name) || name.startsWith("/")) return undefined;
   const parts = name.replace(/\/$/, "").split("/");
+  if (parts.length > MAX_PATH_DEPTH) return undefined;
   for (const part of parts) if (part === "" || part === "." || part === ".." || part.toLowerCase() === ".git") return undefined;
   return parts.join("/");
 }
@@ -93,8 +96,11 @@ function paxRecords(body: Buffer, only?: readonly string[]): { path?: string; li
   while (at < body.length) {
     const space = body.indexOf(0x20, at);
     if (space < 0) throw new ArchiveRefused("archive_malformed");
-    const len = Number(body.subarray(at, space).toString("ascii"));
-    if (!Number.isSafeInteger(len) || len < space - at + 2 || at + len > body.length || body[at + len - 1] !== 0x0a) throw new ArchiveRefused("archive_malformed");
+    const digits = body.subarray(at, space).toString("latin1");
+    // decimal digits only: `Number()` would also take `0x10`, ` 12` and `1e1`, which a tar that unpacks the archive may read differently
+    if (digits.length > 7 || !/^[0-9]+$/.test(digits)) throw new ArchiveRefused("archive_malformed");
+    const len = Number.parseInt(digits, 10);
+    if (len < space - at + 2 || at + len > body.length || body[at + len - 1] !== 0x0a) throw new ArchiveRefused("archive_malformed");
     const record = body.subarray(space + 1, at + len - 1).toString("utf8");
     const eq = record.indexOf("=");
     if (eq <= 0) throw new ArchiveRefused("archive_malformed");
@@ -173,11 +179,26 @@ export function readTar(tar: Buffer, limits: TarLimits): TarEntry[] {
   }
   if (!ended && at !== tar.length) throw new ArchiveRefused("archive_malformed");
   // An entry below a symbolic link would be written through it: a tree made this way is not one a checkout makes, so it is refused whatever the link points at.
-  const links = new Set(entries.filter((e) => e.kind === "symlink").map((e) => e.path));
+  // A file used as a parent directory (`a` and `a/b`) cannot be unpacked either: refuse it here rather than let the host's tar fail with exit 2.
+  // One sorted pass: everything below `p` sorts right after `p + "/"`, so one binary search per link or file finds a descendant without walking any path's ancestors.
+  const sorted = entries.map((e) => e.path).sort();
+  let fileHasChild = false;
   for (const entry of entries) {
-    const parts = entry.path.split("/");
-    for (let i = 1; i < parts.length; i++) if (links.has(parts.slice(0, i).join("/"))) throw new ArchiveRefused("archive_link");
+    if (entry.kind === "dir") continue;
+    const below = `${entry.path}/`;
+    let lo = 0;
+    let hi = sorted.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if ((sorted[mid] as string) < below) lo = mid + 1;
+      else hi = mid;
+    }
+    if (lo === sorted.length || !(sorted[lo] as string).startsWith(below)) continue;
+    if (entry.kind === "symlink") throw new ArchiveRefused("archive_link");
+    fileHasChild = true;
   }
+  // a link anywhere wins over a file, as when the two were checked one after the other
+  if (fileHasChild) throw new ArchiveRefused("archive_path");
   return entries;
 }
 
