@@ -65,15 +65,15 @@ describe("the elapsed-time states", () => {
 describe("the buttons each state offers", () => {
   const ids = (patch, o = {}) => serverActions(one(patch), { stuck: false, isAdmin: true, ...o }).map((a) => a.id);
   it("offers each state its own buttons", () => {
-    expect(ids({ status: "ready" })).toEqual(["reboot", "delete"]);
-    expect(ids({ status: "needs_claude_login" })).toEqual(["reboot", "delete"]);
+    expect(ids({ status: "ready" })).toEqual(["stop", "reboot", "delete"]);
+    expect(ids({ status: "needs_claude_login" })).toEqual(["stop", "reboot", "delete"]);
     expect(ids({ status: "failed" })).toEqual(["delete"]);
     expect(ids({ status: "orphaned", kept: false })).toEqual(["keep", "delete-orphan"]);
     expect(ids({ status: "orphaned", kept: true })).toEqual(["delete-orphan"]);
     expect(ids({ status: "installing" }, { stuck: true })).toEqual(["retry"]);
     expect(ids({ status: "installing" })).toEqual([]);
     expect(ids({ status: "deleting" })).toEqual([]);
-    expect(serverActions(one({ status: "ready" }), { stuck: false, isAdmin: true }).map((a) => a.label)).toEqual(["Reboot", "Delete server"]);
+    expect(serverActions(one({ status: "ready" }), { stuck: false, isAdmin: true }).map((a) => a.label)).toEqual(["Stop (keeps your engine, stops server billing)", "Reboot", "Delete server"]);
   });
   it("disables every button for anyone but an owner or admin, with a reason", () => {
     for (const status of ["ready", "failed", "orphaned"]) {

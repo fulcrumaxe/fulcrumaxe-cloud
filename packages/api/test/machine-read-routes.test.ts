@@ -217,6 +217,25 @@ describe('machine read routes', () => {
       expect(listed).toEqual(one.body);
     });
 
+    it('answers the open stop or start (`job`) on the server it belongs to, and null once it has finished or for any other server (ON-26)', async () => {
+      const a = await owner();
+      const one = await serverWithRunner(a);
+      const other = await serverWithRunner(a);
+      expect((await getJson(a, `/machine-servers/${one.id}`)).body.job).toBeNull();
+      const park = (await admin.query<{ id: string }>(
+        `INSERT INTO machine_park_jobs (account_id, server_id, direction, step, prior_status, created_by) VALUES ($1, $2, 'park', 'snapshotting', 'ready', $3) RETURNING id`, [a.accountId, one.id, a.userId])).rows[0]!.id;
+      const open = (await getJson(a, `/machine-servers/${one.id}`)).body;
+      expect(serverSchema.safeParse(open).success).toBe(true);
+      expect(open.job).toEqual({ direction: 'park', step: 'snapshotting', failed_step: null, cancel_requested: false });
+      expect((await getJson(a, `/machine-servers/${other.id}`)).body.job).toBeNull();
+      await admin.query(`UPDATE machine_park_jobs SET failed_step = 'snapshotting', failure_code = 'snapshot_empty', cancel_requested_at = now() WHERE id = $1`, [park]);
+      const listed = (await getJson(a, '/machine-servers')).body.servers as Array<{ id: string; job: unknown }>;
+      expect(listed.find((x) => x.id === one.id)!.job).toEqual({ direction: 'park', step: 'snapshotting', failed_step: 'snapshotting', cancel_requested: true });
+      expect(listed.find((x) => x.id === other.id)!.job).toBeNull();
+      await admin.query(`UPDATE machine_park_jobs SET outcome = 'cancelled', finished_at = now() WHERE id = $1`, [park]);
+      expect((await getJson(a, `/machine-servers/${one.id}`)).body.job).toBeNull();
+    });
+
     it("lists the projects placed on that server's runner only: not the account's other repos, not another server's, and a repo with no name shows its product label", async () => {
       const a = await owner();
       const one = await serverWithRunner(a);

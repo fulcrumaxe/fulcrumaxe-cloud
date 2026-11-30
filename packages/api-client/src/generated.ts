@@ -1709,6 +1709,12 @@ export interface Operations {
         status_at: string;
         kept: boolean;
         last_seen_at: string | null;
+        job: ({
+          direction: "park" | "unpark";
+          step: string;
+          failed_step: string | null;
+          cancel_requested: boolean;
+        }) | (null);
         placed_projects?: Array<{
           repo_id: string;
           name: string;
@@ -1753,6 +1759,12 @@ export interface Operations {
       status_at: string;
       kept: boolean;
       last_seen_at: string | null;
+      job: ({
+        direction: "park" | "unpark";
+        step: string;
+        failed_step: string | null;
+        cancel_requested: boolean;
+      }) | (null);
       placed_projects?: Array<{
         repo_id: string;
         name: string;
@@ -1845,6 +1857,12 @@ export interface Operations {
       status_at: string;
       kept: boolean;
       last_seen_at: string | null;
+      job: ({
+        direction: "park" | "unpark";
+        step: string;
+        failed_step: string | null;
+        cancel_requested: boolean;
+      }) | (null);
       placed_projects?: Array<{
         repo_id: string;
         name: string;

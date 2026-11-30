@@ -90,3 +90,6 @@
 .runners-signin .runners-link { display: inline-block; min-height: 24px; margin-bottom: 6px; }
 .runners-row .runners-tokens { margin: 6px 0; }
 .runners-row .runners-tokens bdi { overflow-wrap: anywhere; }
+
+/* D#845 ON-26: the stop and start announcer: read by assistive tech, never drawn. */
+.runners-sr { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }

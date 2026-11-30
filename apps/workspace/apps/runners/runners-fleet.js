@@ -605,6 +605,7 @@ export const SLOW_DOWN = "That was too fast.";
 export const SERVER_WORDS = {
   creating: "Creating", booting: "Starting up", installing: "Installing", registering: "Registering", needs_claude_login: "Needs a Claude sign-in", ready: "Ready",
   offline: "Offline", deleting: "Deleting…", failed: "Failed", orphaned: "A server we created that isn't linked any more",
+  parking: "Stopping", parked: "Stopped", starting: "Starting", park_failed: "Stop failed", // D#845 ON-26
 };
 
 /** One plain sentence for the code a failed server carries (a delete that stopped, or a create that did). A code not listed gets the last one, never the code itself. */
@@ -999,7 +1000,7 @@ export function readServerMore(s) {
   const t = (v) => (typeof v === "string" ? v : "");
   const known = Array.isArray(s.placed_projects);
   const placed = known ? s.placed_projects.filter((p) => p && typeof p.repo_id === "string" && UUID.test(p.repo_id)).map((p) => ({ id: p.repo_id, name: t(p.name).trim() || "Unnamed project" })) : [];
-  return { state: Object.hasOwn(SERVER_WORDS, s.status) ? s.status : "", runnerId: typeof s.runner_id === "string" && UUID.test(s.runner_id) ? s.runner_id : "", statusAt: t(s.status_at), lastSeen: t(s.last_seen_at), kept: s.kept === true, ghLogin: s.gh_login === true, claudeIn: s.claude_signed_in === true ? "yes" : s.claude_signed_in === false ? "no" : "", placed, placedKnown: known, cost: costOf(s.price) };
+  return { state: Object.hasOwn(SERVER_WORDS, s.status) ? s.status : "", runnerId: typeof s.runner_id === "string" && UUID.test(s.runner_id) ? s.runner_id : "", statusAt: t(s.status_at), lastSeen: t(s.last_seen_at), kept: s.kept === true, ...jobField(s.job), failureCode: t(s.failure_code), ghLogin: s.gh_login === true, claudeIn: s.claude_signed_in === true ? "yes" : s.claude_signed_in === false ? "no" : "", placed, placedKnown: known, cost: costOf(s.price) };
 }
 const minutesSince = (iso, nowMs) => {
   const t = Date.parse(iso);
@@ -1013,14 +1014,131 @@ export function serverLines(s, offline, nowMs) {
   if (s.state === "ready" && offline) return [ago(s.lastSeen) ? "Last seen " + ago(s.lastSeen) : "Not heard from yet"];
   return s.state === "orphaned" && s.kept ? ["You chose to keep it. We leave it alone."] : [];
 }
-const ACTION_LABELS = { keep: "Keep it", "delete-orphan": "Delete it in Hetzner", retry: "Delete and retry", delete: "Delete server", reboot: "Reboot" };
+// ── D#845 ON-26: Stop and Start (park and unpark) on a server's card ─────────────────────────────────────────────────────────────────────────────────────────
+// The cloud reads `status` (parking, parked, starting, park_failed) and `job` (the open stop or start: its step, the step it failed at, whether a cancel is waiting). Every sentence is chosen
+// here from those closed words and the closed `failure_code`; nothing the server wrote is shown. A start that failed reads `parked` with a job that has failed.
+export const PARK_STEPS = ["pausing", "powering_off", "snapshotting", "verifying", "revoking", "deleting", "pruning"];
+export const START_STEPS = ["creating", "booting", "registering", "running"];
+/** A stop can be cancelled until the machine's access is removed (the `revoking` step). */
+const PARK_CANCELLABLE = PARK_STEPS.slice(0, 4);
+export const STEP_WORDS = {
+  pausing: "pausing the engine at a safe point", powering_off: "powering the server off", snapshotting: "taking a snapshot", verifying: "checking the snapshot", revoking: "removing the server's access",
+  deleting: "deleting the server", pruning: "removing older snapshots", creating: "creating a server from the snapshot", booting: "booting the server", registering: "waiting for the machine to register", running: "bringing the engine back",
+};
+export const STOP_START_LABELS = { stop: "Stop (keeps your engine, stops server billing)", "park-cancel": "Cancel", "park-retry": "Retry", start: "Start", "start-cancel": "Cancel", "start-retry": "Retry" };
+export const STOP_SENTENCE = ["The engine stops at a safe point.", "A snapshot of this server is taken and checked.", "The server is deleted, so Hetzner stops billing for it. The snapshot stays in your Hetzner project and is billed to you by Hetzner.", "Press Start later to bring the server and your engine back."];
+export const START_SENTENCE = "A new server is made from your snapshot in your Hetzner project, and your engine comes back on it. This needs a free engine on your plan.";
+export const DELETE_WAITS = "Delete isn't available while a stop or start is open. Cancel it or let it finish first.";
+export const RETAIN_NOTE = "A server this start made may still exist. Hetzner keeps billing your Hetzner project for it until you press Retry or Cancel.";
+export const ENGINE_FULL = "Every engine on your plan is in use";
+export const ADD_ENGINE = "Add an engine";
+function readJob(j) {
+  if (!j || typeof j !== "object" || (j.direction !== "park" && j.direction !== "unpark")) return null;
+  const known = (v) => (typeof v === "string" && Object.hasOwn(STEP_WORDS, v) ? v : "");
+  return { direction: j.direction, step: known(j.step), failedStep: known(j.failed_step), cancelling: j.cancel_requested === true };
+}
+/** The row's `job`, present only while a stop or start is open (an absent key, never a null on the row). */
+const jobField = (j) => {
+  const r = readJob(j);
+  return r ? { job: r } : {};
+};
+/** The ids of the buttons a stopping, stopped or starting server offers. */
+export function stopStartActions(s) {
+  const j = s.job;
+  if (s.state === "parking") return j && j.direction === "park" && !j.failedStep && !j.cancelling && PARK_CANCELLABLE.includes(j.step) ? ["park-cancel"] : [];
+  if (s.state === "park_failed") return ["park-retry", ...(j && !j.cancelling && PARK_CANCELLABLE.includes(j.failedStep || j.step) ? ["park-cancel"] : [])];
+  if (s.state === "parked") return j && j.direction === "unpark" && j.failedStep ? ["start-retry", "start-cancel"] : j ? [] : ["start"];
+  return [];
+}
+const FAILURE_WORDS = {
+  snapshot_missing: "The snapshot is missing at Hetzner.", snapshot_unavailable: "The snapshot isn't ready at Hetzner.", snapshot_mismatch: "The snapshot doesn't belong to this server.", snapshot_empty: "The snapshot was empty.", snapshot_not_ready: "The snapshot wasn't ready in time.",
+  boot_timed_out: "The new server didn't boot in time.", registration_timeout: "The new server didn't register in time.", engine_not_heard: "The engine didn't report back in time.", power_off_failed: "The server wouldn't power off.", delete_timed_out: "The server wasn't deleted in time.",
+  credential_changed: "The Hetzner token that made this server isn't the connected one.", server_missing: "Hetzner no longer has the server.", server_gone: "Hetzner no longer has the server.", placement_conflict: "A project was placed on the machine meanwhile.",
+};
+const failureLine = (code) => (typeof code === "string" && Object.hasOwn(FAILURE_WORDS, code) ? FAILURE_WORDS[code] : typeof code === "string" && code.startsWith("hetzner_") ? HETZNER_DOWN + "." : "The step didn't finish.");
+/** The lines a stopping, stopped, starting or failed server shows under its name. `failureCode` is the cloud's closed word for why it stopped. */
+export function stopStartLines(s, failureCode) {
+  const j = s.job;
+  const at = (list, step) => (list.indexOf(step) >= 0 ? "step " + (list.indexOf(step) + 1) + " of " + list.length + ", " + STEP_WORDS[step] : "getting started");
+  const waiting = j && j.cancelling ? " Cancelling…" : "";
+  if (s.state === "parking") return ["Stopping: " + at(PARK_STEPS, j && j.step) + "." + waiting, DELETE_WAITS];
+  if (s.state === "starting") return ["Starting: " + at(START_STEPS, j && j.step) + "." + waiting, DELETE_WAITS];
+  if (s.state === "park_failed") {
+    const step = (j && (j.failedStep || j.step)) || "";
+    const verified = PARK_STEPS.indexOf(step) >= PARK_STEPS.indexOf("revoking");
+    return ["Stopping failed" + (STEP_WORDS[step] ? " while " + STEP_WORDS[step] : "") + ". " + failureLine(failureCode), verified ? "Your snapshot is safe. The server may still exist, and Hetzner keeps billing for it until you press Retry." : "Your server still exists and is still billed.", DELETE_WAITS];
+  }
+  if (s.state === "parked" && j && j.direction === "unpark" && j.failedStep) return ["Starting failed while " + STEP_WORDS[j.failedStep] + ". " + failureLine(failureCode), "Your snapshot is safe.", RETAIN_NOTE, DELETE_WAITS];
+  if (s.state === "parked") return ["Stopped. Your engine is saved.", "Hetzner no longer bills for this server. Your snapshot stays in your Hetzner project and is billed to you by Hetzner."];
+  return [];
+}
+const STOP_START_PATH = { stop: "/park", "park-cancel": "/park/cancel", "park-retry": "/park/retry", start: "/start", "start-cancel": "/start/cancel", "start-retry": "/start/retry" };
+/** One Stop or Start button: resolves to { said: "" } when it was recorded (the queued job does the rest), else { said: <sentence>, engineFull } (engineFull: 402 engine_quantity, which offers Add an engine). */
+export async function stopStartAct(kind, id, { call = api, signal } = {}) {
+  if (!Object.hasOwn(STOP_START_PATH, kind)) return { said: actionSentence(null), engineFull: false };
+  try {
+    await call("POST", serverUrl(id, STOP_START_PATH[kind]), undefined, signal);
+    return { said: "", engineFull: false };
+  } catch (e) {
+    return cancelled(e) ? { said: "", engineFull: false } : { said: actionSentence(e), engineFull: !!e && e.code === "engine_quantity" };
+  }
+}
+export const ENGINE_ONLY_OWNER = "Only the account owner can add an engine.";
+export const ENGINE_NO_PRICE = "We couldn't read the price of an engine, so nothing was added. Add an engine in Budget & Billing.";
+const engineMoney = (n) => "$" + (Number.isInteger(n) ? String(n) : n.toFixed(2));
+const priceOf = (n) => (typeof n === "number" && Number.isFinite(n) && n >= 0 ? n : null);
+/** The sheet's sentence: the monthly price per engine, and that the change is prorated. */
+export const engineSheetLine = (price) => "This adds one engine to your plan for " + engineMoney(price) + " a month. The charge is prorated, so you pay part of a month now, then " + engineMoney(price) + " every month until you lower it in Budget & Billing.";
+/** What an engine costs and how many are paid for: { paid, price } or null. The price is plan data (the engine read Budget & Billing prints it from, else GET /api/plans), never a literal here. */
+export async function readEnginePlan({ call = api, signal } = {}) {
+  const now = await call("GET", "/api/v1/billing/engine", undefined, signal);
+  if (!now || !Number.isInteger(now.paid_quantity) || now.paid_quantity < 0) return null;
+  let price = priceOf(now.price_usd_month);
+  if (price === null) {
+    const plans = await call("GET", "/api/plans", undefined, signal);
+    price = priceOf(plans && plans.engine_plan && plans.engine_plan.price_usd_month);
+  }
+  return price === null ? null : { paid: now.paid_quantity, price };
+}
+/** Adds one engine to the plan. Called only from the confirm sheet. It reads the plan again and refuses, without any POST, when the price can't be read or differs from the one the sheet showed. Resolves to "" when done, else the sentence. */
+export async function addEngine({ call = api, signal, shownPrice } = {}) {
+  try {
+    const plan = await readEnginePlan({ call, signal });
+    if (!plan) return ENGINE_NO_PRICE;
+    if (shownPrice !== plan.price) return "The price of an engine changed. Close this and press Add an engine again.";
+    await call("POST", "/api/v1/billing/engine-quantity", { quantity: plan.paid + 1 }, signal);
+    return "";
+  } catch (e) {
+    return cancelled(e) ? "" : statusOf(e) === 403 ? ENGINE_ONLY_OWNER : "That didn't work. Add an engine in Budget & Billing.";
+  }
+}
+const ACTION_LABELS = { keep: "Keep it", "delete-orphan": "Delete it in Hetzner", retry: "Delete and retry", delete: "Delete server", reboot: "Reboot", ...STOP_START_LABELS };
 /** The buttons a server row offers, in order: [{ id, label, why }]. `why` is non-empty (and the button is disabled) for anyone but an owner or admin. */
 export function serverActions(s, { stuck, isAdmin }) {
-  const ids = s.state === "orphaned" ? [s.kept ? "" : "keep", "delete-orphan"] : stuck ? ["retry"] : s.state === "failed" ? ["delete"] : ["ready", "needs_claude_login"].includes(s.state) ? ["reboot", "delete"] : [];
+  const ids = s.state === "orphaned" ? [s.kept ? "" : "keep", "delete-orphan"] : stuck ? ["retry"] : s.state === "failed" ? ["delete"] : ["ready", "needs_claude_login"].includes(s.state) ? ["stop", "reboot", "delete"] : stopStartActions(s);
   return ids.filter(Boolean).map((id) => ({ id, label: ACTION_LABELS[id], why: isAdmin ? "" : ONLY_ADMINS_ACT }));
 }
 
+/** D#845 ON-26: why a stop or start was refused (nothing was written). */
+const STOP_START_REFUSALS = {
+  machine_offline: "Can't stop cleanly while the machine is offline. Bring it online first",
+  park_in_progress: "A stop or start is already open on this server. Cancel it or let it finish first",
+  unpark_in_progress: "A start is already open on this server. Cancel it or let it finish first",
+  server_not_parkable: "This server can't be stopped in its current state",
+  server_not_parked: "This server isn't stopped. Refresh the list",
+  server_not_startable: "This server can't be started in its current state. Refresh the list",
+  snapshot_missing: "Your snapshot is missing at Hetzner. Delete the server instead",
+  park_too_late: "It's too late to cancel: the machine's access was already removed. Let the stop finish",
+  no_park: "There's no stop to cancel. Refresh the list",
+  no_unpark: "There's no start to cancel. Refresh the list",
+  park_not_failed: "That stop hasn't failed. Refresh the list",
+  unpark_not_failed: "That start hasn't failed. Refresh the list",
+  engine_quantity: ENGINE_FULL,
+  plan_required: "The engine needs the Engine plan. Choose it in Onboarding",
+  account_held: "Your account is on hold, so the engine can't start. Resolve the hold first",
+};
 const ACTION_BY_CODE = {
+  ...STOP_START_REFUSALS,
   server_not_rebootable: "This server can't be restarted in its current state",
   server_gone: "Hetzner no longer has this server. Refresh the list",
   not_an_orphan: "This server isn't an orphan any more. Refresh the list",
