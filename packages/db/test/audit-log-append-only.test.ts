@@ -547,6 +547,8 @@ describe('audit_write / audit_write_system: append-only, unforgeable audit_log (
         '1131_engine_repo_token_stop_report.sql',
         // 1134 (D#845 ON-19b1) replaces 1121's repo_github_identity_set and adds columns to 1121's repo_github_identity, so it goes with 1121.
         '1134_runner_github_identity.sql',
+        // 1135 (D#845 MC-6a2) adds a table over 1035's machine_provider_credentials and a function to 1100's role, so it goes with them.
+        '1135_machine_snapshot_orphans.sql',
       ];
       const AUDIT_WRITE_MIGRATIONS = allFiles.filter(
         (f) => BUILDS_ON_HELD_BACK.includes(f) || isAuditWriteMigration(readFileSync(path.join(DEFAULT_MIGRATIONS_DIR, f), 'utf8')),

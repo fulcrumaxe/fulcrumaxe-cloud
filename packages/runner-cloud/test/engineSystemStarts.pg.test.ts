@@ -447,6 +447,8 @@ describe("system engine first start [pg]", () => {
         const gh = fakeGithub();
         const pass = await issueSystemStarts(deps(gh), { accountId: r.who.accountId });
         expect(pass, status).toEqual({ not_configured: false, issued: 0, results: [{ account_id: r.who.accountId, repo_id: r.who.repoId, result: "machine_parking" }] });
+        // MC-6a2 (P-13): zero requests. GitHub is never asked and no client is built for a machine that is being stopped or is stopped.
+        expect(gh.calls, status).toEqual({ defaultBranch: 0, branchState: 0 });
         await untouched(r);
       }
       expect(reports.slice(before)).toEqual([]);

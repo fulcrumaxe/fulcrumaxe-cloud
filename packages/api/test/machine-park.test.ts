@@ -13,7 +13,7 @@ import { handleApiRequest } from '../src/handler.js';
 import { ROUTES } from '../src/routes/index.js';
 import { machineServerDeps, type PriceTriple, type ServerCtx } from '../src/machines/servers.js';
 import { PARK_WAITS, advancePark, cancelPark, giveUpPark, parkHooks, requestPark, retryPark } from '../src/machines/park.js';
-import { deleteManagedServer, sweepOrphans } from '../src/machines/lifecycle.js';
+import { advanceServer, deleteManagedServer, sweepOrphans } from '../src/machines/lifecycle.js';
 import { issueEngineSessionStart } from '../../runner-cloud/src/engineSession.js';
 import { seedAccountWithMember } from './helpers/seed.js';
 
@@ -832,6 +832,133 @@ describe('machine servers: park', () => {
       machineServerDeps.startPark = async (a) => { started.push(a); };
       expect((await call(who, 'POST', `/${s.id}/park/cancel`)).status).toBe(202);
       expect(await drive(who, s.id)).toBe('cancelled');
+    });
+  });
+
+  describe('snapshots in Delete, the sweep and the status worker (MC-6a2, P-13 and P-14)', () => {
+    const image = (id: number, labels: Record<string, string>) => ({ id, status: 'available', type: 'snapshot', name: null, description: 'x', image_size: 1.5, disk_size: 40, created: '2026-01-01T00:00:00+00:00', created_from: { id: 1, name: 'x' }, bound_to: null, os_flavor: 'ubuntu', os_version: null, rapid_deploy: false, protection: { delete: false }, labels, deprecated: null });
+    const parked = async (who: Who): Promise<{ id: string; imageId: number }> => {
+      const s = await ready(who, newKey());
+      await park(who, s.id);
+      expect(await drive(who, s.id)).toBe('parked');
+      return { id: s.id, imageId: Number((await jobOf(s.id)).snapshot_image_id) };
+    };
+    const del = (who: Who, id: string, over: { fromRun?: boolean } = {}) => deleteManagedServer(ctxOf(who), id, { removeProjects: false, ...over });
+    const imageWrites = () => world.requests.filter((r) => r.method === 'DELETE' && /^\/v1\/images\//.test(r.path));
+    const orphans = async (accountId: string) => (await admin.query('SELECT provider_image_id, labels, credential_id FROM machine_orphan_snapshots WHERE account_id = $1 ORDER BY provider_image_id', [accountId])).rows;
+
+    it('Delete of a parked machine deletes its own snapshots and nothing else: another machine\'s image, an unrelated one and one that lost the label survive, and a repeat calls nothing', async () => {
+      const who = await owner();
+      const a = await parked(who);
+      const b = await parked(who);
+      world.images.push(image(7002, { team: 'other' }), image(7004, { team: 'moved-on' }));
+      await admin.query('INSERT INTO machine_snapshots (account_id, server_id, park_id, provider_image_id, size_bytes) VALUES ($1, $2, $3, $4, 1400000000)', [who.accountId, a.id, randomUUID(), '7004']);
+      world.requests.length = 0;
+      expect(await del(who, a.id)).toMatchObject({ status: 'deleted', already_deleted: false });
+      expect(world.images.map((i) => i.id).sort()).toEqual([b.imageId, 7002, 7004].sort());
+      expect(imageWrites()).toHaveLength(1);
+      const marks = (await admin.query('SELECT server_id, provider_image_id, deleted_at FROM machine_snapshots WHERE account_id = $1', [who.accountId])).rows;
+      expect(marks.filter((m) => m.server_id === a.id).every((m) => m.deleted_at !== null)).toBe(true); // the relabelled one is retired without being touched
+      expect(marks.filter((m) => m.server_id === b.id).every((m) => m.deleted_at === null)).toBe(true);
+      expect(await row(a.id)).toMatchObject({ status: 'deleted' });
+      expect(await row(b.id)).toMatchObject({ status: 'parked' });
+      world.requests.length = 0;
+      expect(await del(who, a.id)).toMatchObject({ already_deleted: true });
+      expect(world.requests).toEqual([]);
+    });
+
+    it('a snapshot that Hetzner will not delete leaves the row deleting and the rest for the next try, which finishes; an image already gone is fine', async () => {
+      const who = await owner();
+      const a = await parked(who);
+      world.images.push(image(7010, { 'fx-server-id': a.id }));
+      await admin.query('INSERT INTO machine_snapshots (account_id, server_id, park_id, provider_image_id, size_bytes) VALUES ($1, $2, $3, $4, 1400000000)', [who.accountId, a.id, randomUUID(), '7010']);
+      await admin.query('INSERT INTO machine_snapshots (account_id, server_id, park_id, provider_image_id, size_bytes) VALUES ($1, $2, $3, $4, 1400000000)', [who.accountId, a.id, randomUUID(), '7011']); // never existed at Hetzner
+      world.failNext.push({ status: 423, code: 'locked', method: 'DELETE', path: `/images/${a.imageId}` });
+      await expect(del(who, a.id)).rejects.toMatchObject({ status: 409 });
+      expect(await row(a.id)).toMatchObject({ status: 'deleting' });
+      expect(world.images.some((i) => i.id === a.imageId)).toBe(true);
+      expect(await del(who, a.id, { fromRun: true })).toMatchObject({ status: 'deleted' });
+      expect(world.images).toEqual([]);
+      expect(Number((await admin.query('SELECT count(*) AS n FROM machine_snapshots WHERE server_id = $1 AND deleted_at IS NULL', [a.id])).rows[0].n)).toBe(0);
+    });
+
+    it('Delete refuses a machine that is starting or has an unfinished job, and deletes no snapshot a live park or start still needs', async () => {
+      const who = await owner();
+      const a = await parked(who);
+      world.requests.length = 0;
+      await admin.query('UPDATE managed_servers SET status = $2 WHERE id = $1', [a.id, 'starting']);
+      await expect(del(who, a.id)).rejects.toMatchObject({ status: 409, code: 'park_in_progress' });
+      await admin.query('UPDATE managed_servers SET status = $2 WHERE id = $1', [a.id, 'parked']);
+      await admin.query(`INSERT INTO machine_park_jobs (account_id, server_id, direction, step, prior_status, created_by) VALUES ($1, $2, 'unpark', 'pausing', 'ready', $3)`, [who.accountId, a.id, who.userId]);
+      await expect(del(who, a.id)).rejects.toMatchObject({ status: 409, code: 'park_in_progress' });
+      expect(world.requests.filter((r) => r.method !== 'GET')).toEqual([]);
+      expect(world.images.some((i) => i.id === a.imageId)).toBe(true);
+      expect((await admin.query('SELECT deleted_at FROM machine_snapshots WHERE server_id = $1', [a.id])).rows.every((r) => r.deleted_at === null)).toBe(true);
+    });
+
+    it('another account cannot delete this machine or its snapshots, with or without row security', async () => {
+      const who = await owner();
+      const other = await owner();
+      const a = await parked(who);
+      for (const pool of [appUserPool, adminPool]) {
+        await expect(deleteManagedServer({ pool, principal: other }, a.id, { removeProjects: false })).rejects.toMatchObject({ status: 404 });
+      }
+      expect(world.images.some((i) => i.id === a.imageId)).toBe(true);
+      expect(imageWrites()).toHaveLength(0);
+    });
+
+    it('the sweep records an image with our park labels that no row and no open job holds, and calls no delete; tracked, in-flight and foreign images are left out', async () => {
+      const who = await owner();
+      const a = await parked(who);
+      const open = randomUUID();
+      world.images.push(
+        image(7100, { 'fx-park-id': randomUUID(), 'fx-server-id': randomUUID() }), // ours, no machine row, no snapshot row
+        image(7101, { 'fx-server-id': a.id }), // no park label: not one of the park's images
+        image(7102, { team: 'other' }),
+        image(7103, { 'fx-park-id': open, 'fx-server-id': a.id }), // a park in flight
+      );
+      await admin.query(`INSERT INTO machine_park_jobs (account_id, server_id, direction, step, prior_status, created_by, park_id) VALUES ($1, $2, 'park', 'snapshotting', 'ready', $3, $4)`, [who.accountId, a.id, who.userId, open]);
+      world.requests.length = 0;
+      const credId = (await row(a.id)).credential_id;
+      expect(await sweepOrphans(ctxOf(who), credId)).toEqual({ orphaned: 0, deleted: 0 });
+      expect((await orphans(who.accountId)).map((o) => o.provider_image_id)).toEqual(['7100']);
+      expect(Object.keys((await orphans(who.accountId))[0].labels).sort()).toEqual(['fx-park-id', 'fx-server-id']);
+      expect(world.requests.filter((r) => r.method !== 'GET')).toEqual([]);
+      expect(world.images).toHaveLength(5);
+      await sweepOrphans(ctxOf(who), credId);
+      expect(await orphans(who.accountId)).toHaveLength(1);
+      // the image is later tracked by a row, and another one is deleted by the person: both rows go
+      world.images.push(image(7104, { 'fx-park-id': randomUUID(), 'fx-server-id': a.id }));
+      await sweepOrphans(ctxOf(who), credId);
+      expect((await orphans(who.accountId)).map((o) => o.provider_image_id)).toEqual(['7100', '7104']);
+      await admin.query('INSERT INTO machine_snapshots (account_id, server_id, park_id, provider_image_id, size_bytes) VALUES ($1, $2, $3, $4, 1400000000)', [who.accountId, a.id, randomUUID(), '7104']);
+      world.images.splice(world.images.findIndex((i) => i.id === 7100), 1);
+      await sweepOrphans(ctxOf(who), credId);
+      expect(await orphans(who.accountId)).toEqual([]);
+    });
+
+    it('a sweep writes only its own account\'s rows, whatever the other account\'s sweep found in the same project', async () => {
+      const who = await owner();
+      const other = await owner();
+      world.images.push(image(7200, { 'fx-park-id': randomUUID(), 'fx-server-id': randomUUID() }));
+      const credOf = async (accountId: string) => (await admin.query('SELECT id FROM machine_provider_credentials WHERE account_id = $1', [accountId])).rows[0].id;
+      await sweepOrphans(ctxOf(who), await credOf(who.accountId));
+      expect((await orphans(who.accountId)).map((o) => o.provider_image_id)).toEqual(['7200']);
+      expect(await orphans(other.accountId)).toEqual([]);
+      world.images.length = 0;
+      await sweepOrphans(ctxOf(other), await credOf(other.accountId));
+      expect((await orphans(who.accountId)).map((o) => o.provider_image_id)).toEqual(['7200']);
+    });
+
+    it('the status worker makes no request for a machine that is parking, parked, starting or park_failed', async () => {
+      const who = await owner();
+      const a = await parked(who);
+      world.requests.length = 0;
+      for (const status of ['parking', 'parked', 'starting', 'park_failed']) {
+        await admin.query('UPDATE managed_servers SET status = $2 WHERE id = $1', [a.id, status]);
+        expect(await advanceServer(ctxOf(who), a.id), status).toMatchObject({ final: true, status });
+      }
+      expect(world.requests).toEqual([]);
     });
   });
 });

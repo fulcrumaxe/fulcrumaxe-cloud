@@ -242,6 +242,7 @@ describe('machine servers: quote and create', () => {
       expect((post.user_data as string).split(secret!)).toHaveLength(2);
       expect(post.user_data).toContain(ORIGIN);
 
+      expect((await admin.query(`SELECT provider_ssh_key_id FROM managed_servers WHERE id = $1`, [body.id])).rows).toEqual([{ provider_ssh_key_id: null }]);
       const [row] = await serversOf(who.accountId);
       expect(row).toMatchObject({ id: body.id, kind: 'hetzner_cloud', status: 'creating', name: `fx-${body.id.slice(0, 8)}`, provider_server_id: String(made.id), provider_firewall_id: String((world.firewalls[0] as unknown as Wall).id), public_ipv4: '203.0.113.7', currency: 'EUR', idempotency_key: 'k-happy', created_by: who.userId });
       expect([row.price_hourly_gross, row.price_monthly_gross, row.ipv4_monthly_gross]).toEqual(['0.007000', '4.5101', '0.5950']);
@@ -269,6 +270,8 @@ describe('machine servers: quote and create', () => {
       expect(await res.json()).toMatchObject({ name: 'build-box' });
       expect((world.firewalls[0] as unknown as Wall).rules).toEqual([expect.objectContaining({ direction: 'in', protocol: 'tcp', port: '22' })]);
       expect(JSON.parse(postsTo('/servers')[0]!.body).ssh_keys).toEqual([4242]);
+      // MC-6b1a: the key's id is stamped on the row so an unpark can add the same one.
+      expect((await admin.query(`SELECT provider_ssh_key_id FROM managed_servers WHERE account_id = $1`, [who.accountId])).rows).toEqual([{ provider_ssh_key_id: '4242' }]);
     });
 
     it('refuses a malformed body with 422 and creates nothing: an extra field, a bad name, a price that is not a decimal, a missing key', async () => {
