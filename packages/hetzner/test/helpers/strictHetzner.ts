@@ -56,6 +56,9 @@ export interface FakeWorld {
   imageSteps: number;
   /** A new image never leaves `creating`. */
   imageStuck?: boolean;
+  /** A server's ACPI `shutdown` leaves it running (MC-6a1), and a `poweroff` leaves it running. */
+  shutdownIgnored?: boolean;
+  poweroffIgnored?: boolean;
   /** The image action ends `error`. */
   imageActionError?: boolean;
   /** Image actions by id: the polls seen and the image they build. */
@@ -222,7 +225,12 @@ export async function startStrictHetzner(world: FakeWorld): Promise<StrictHetzne
           world.imageActions.set(aid, a);
           return { status: 201, body: { image, action: imgAction(a, aid, s.id as number) } };
         }
-        if (sub === "actions" && ["reboot", "poweron", "poweroff"].includes(sub2 ?? "")) return only("POST") ?? { status: 201, body: { action: world.malformedAction ? { id: "not-a-number" } : act(`${sub2}_server`, s.id as number) } };
+        if (sub === "actions" && ["reboot", "poweron", "poweroff", "shutdown"].includes(sub2 ?? "")) {
+          // MC-6a1: power state is modelled, so a park can wait for `off`. `shutdownIgnored` is a guest that ignores the ACPI request; `poweroffIgnored` is a power-off that does nothing.
+          if (method === "POST" && ((sub2 === "shutdown" && !world.shutdownIgnored) || (sub2 === "poweroff" && !world.poweroffIgnored))) s.status = "off";
+          else if (method === "POST" && sub2 === "poweron") s.status = "running";
+        }
+        if (sub === "actions" && ["reboot", "poweron", "poweroff", "shutdown"].includes(sub2 ?? "")) return only("POST") ?? { status: 201, body: { action: world.malformedAction ? { id: "not-a-number" } : act(`${sub2}_server`, s.id as number) } };
         return notFound;
       }
       case "firewalls": {

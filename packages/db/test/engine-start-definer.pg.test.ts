@@ -79,6 +79,8 @@ describe('engine_start_definer [pg]', () => {
       // 1109: the lister of the restart that follows a merged engine update.
       { proname: 'engine_update_starts_due', prosecdef: true, proconfig: pinned, app: false, ops: true, pub: false },
       // 1123: the state carry's start guard (a trigger function on machine_jobs) and its sweep; 1124: the lister and issuer of the start that follows a sealed carry.
+      // 1133: the machine park's start guard (a trigger function on machine_jobs).
+      { proname: 'machine_park_start_guard', prosecdef: true, proconfig: pinned, app: true, ops: false, pub: false },
       { proname: 'state_carry_start_guard', prosecdef: true, proconfig: pinned, app: true, ops: false, pub: false },
       { proname: 'state_carry_start_issue', prosecdef: true, proconfig: pinned, app: false, ops: true, pub: false },
       { proname: 'state_carry_starts_due', prosecdef: true, proconfig: pinned, app: false, ops: true, pub: false },

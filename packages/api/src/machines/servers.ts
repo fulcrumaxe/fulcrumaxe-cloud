@@ -90,6 +90,8 @@ export const machineServerDeps: {
   removeProjects?: (ctx: ServerCtx, runnerId: string) => Promise<void>;
   /** MC-12: starts the one Workflow run that removes a project's cloud parts and then deletes its server (wired by the web app). Absent: the route answers 503 `not_configured`. */
   startServerDelete?: (a: { accountId: string; userId: string; serverId: string; repoId: string; removalPr: boolean }) => Promise<unknown>;
+  /** MC-6a1: starts the queued worker that walks a park job (a Workflow in production, wired by the web app). Absent: the park routes answer 503 `not_configured` before anything is written. */
+  startPark?: (a: { accountId: string; userId: string; serverId: string; jobId: string }) => Promise<unknown>;
   /** MC-7: how long a delete waits between two looks at Hetzner's delete action. */
   actionWaitMs?: number;
 } = {

@@ -64,6 +64,13 @@ describe('audit_write allowlist carries the engine bridge actions', () => {
     for (const action of ENGINE_AUDIT_ACTIONS) expect(one121).toContain(action);
   });
 
+  it("1133 lists exactly 1121's actions plus the four machine.park_* actions (MC-6a1), and every engine action is still on it", () => {
+    const one121 = allowlistOf('1121_repo_github_identity.sql');
+    const one133 = allowlistOf('1133_machine_park.sql');
+    expect(one133).toEqual([...one121, 'machine.park_requested', 'machine.park_completed', 'machine.park_failed', 'machine.park_cancelled']);
+    for (const action of ENGINE_AUDIT_ACTIONS) expect(one133).toContain(action);
+  });
+
   it('the action names are exactly the ones later rows depend on', () => {
     expect([...ENGINE_AUDIT_ACTIONS].sort()).toEqual([
       'engine_bridge.data_deleted',

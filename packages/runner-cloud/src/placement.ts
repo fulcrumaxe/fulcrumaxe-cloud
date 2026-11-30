@@ -102,7 +102,7 @@ export async function readMachineCapacity(client: PoolClient, accountId: string,
   const live = runnerLiveSql({ runner: "rn", now: "$2", onlineSeconds: "$3", wakeEnabled: o.wakeEnabled === true });
   const { rows } = await client.query<MachineRow>(
     `SELECT rn.id AS runner_id, st.name, f.sandbox_engine, rn.kvm, COALESCE(${live}, false) AS live, (st.paused_at IS NOT NULL) AS paused, COALESCE(st.draining, false) AS draining, p.repo_id,
-            EXISTS (SELECT 1 FROM managed_servers ms WHERE ms.account_id = rn.account_id AND ms.runner_id = rn.id AND ms.status = 'deleting') AS deleting,
+            EXISTS (SELECT 1 FROM managed_servers ms WHERE ms.account_id = rn.account_id AND ms.runner_id = rn.id AND ms.status IN ('deleting', 'parking', 'park_failed', 'parked', 'starting')) AS deleting,
             COALESCE(NULLIF(g.gh_owner || '/' || g.gh_name, ''), 'a repository') AS repo_name
        FROM runners rn
             LEFT JOIN runner_settings st ON st.account_id = rn.account_id AND st.runner_id = rn.id

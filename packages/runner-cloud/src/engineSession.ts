@@ -144,8 +144,18 @@ export async function signerOf(deps: RunnerCloudDeps): Promise<EngineCommandSign
   return signer as EngineCommandSigner & Required<Pick<EngineCommandSigner, "signMachineJob">>;
 }
 
+/**
+ * Whether the machine's managed server is being stopped or is stopped (migration 1133: `parking`, `park_failed`, `parked`, `starting`). An engine start for it is refused: the park stops the engine at a safe point, and a start
+ * issued after that point would be killed by the power-off. The system starts have the same gate in the database (a trigger on the job insert), which is the gate of record.
+ */
+export async function machineStopping(client: PoolClient, accountId: string, runnerId: string): Promise<boolean> {
+  return (await client.query(
+    "SELECT 1 FROM managed_servers WHERE account_id = $1 AND runner_id = $2 AND status IN ('parking', 'park_failed', 'parked', 'starting') LIMIT 1", [accountId, runnerId])).rowCount === 1;
+}
+
 /** Signs and inserts one session job (no setup) through the definer, which re-checks the person and the runner. */
 export async function insertJob(client: PoolClient, deps: RunnerCloudDeps, signer: Awaited<ReturnType<typeof signerOf>>, t: SessionTarget, job: Pick<MachineJob, "kind" | "args">, at?: Date): Promise<string> {
+  if (job.kind === "engine_session_start" && (await machineStopping(client, t.accountId, t.runnerId))) throw refuse(409, "machine_parking", "this machine is being stopped, so the engine cannot be started on it");
   const jobId = randomUUID();
   const issued = at ?? (deps.now ?? (() => new Date()))();
   const expires = new Date(issued.getTime() + MACHINE_JOB_MAX_LIFE_S * 1000);

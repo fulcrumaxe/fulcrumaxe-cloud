@@ -296,6 +296,8 @@ export function createHetznerClient(options: HetznerOptions) {
     },
     rebootServer: async (id: number): Promise<P.Action> => parsed(await send("POST", `/servers/${int(id)}/actions/reboot`, undefined, {}, false), action),
     powerOnServer: async (id: number): Promise<P.Action> => parsed(await send("POST", `/servers/${int(id)}/actions/poweron`, undefined, {}, false), action),
+    /** ACPI shutdown (a clean stop that lets the guest flush its disks); `powerOffServer` is the hard cut for a guest that ignores it. */
+    shutdownServer: async (id: number): Promise<P.Action> => parsed(await send("POST", `/servers/${int(id)}/actions/shutdown`, undefined, {}, false), action),
     powerOffServer: async (id: number): Promise<P.Action> => parsed(await send("POST", `/servers/${int(id)}/actions/poweroff`, undefined, {}, false), action),
     renameServer: async (id: number, name: string): Promise<P.Server> => parsed(await send("PUT", `/servers/${int(id)}`, undefined, { name }, false), (v) => P.field(v, "server", P.parseServer)),
     listFirewalls: (f: { labelSelector?: string; name?: string } = {}) => listAll("/firewalls", "firewalls", P.parseFirewall, { ...sel(f.labelSelector), ...(f.name ? { name: f.name } : {}) }),

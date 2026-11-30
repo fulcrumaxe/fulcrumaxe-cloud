@@ -44,6 +44,12 @@ const ALLOWLIST: ReadonlyArray<{ fn: string; owner: string; reason: string }> = 
       "1123 (D#845 MC-9b2a): the BEFORE INSERT trigger on machine_jobs that refuses an engine_session_start while the repo has an open state carry that is not the start's own. It must read state_carries across accounts (the system issuer has no account in its session), which no tenant role may. SECURITY DEFINER, owned by the NOLOGIN role that holds that column-only read, pinned search_path; called outside a trigger it only raises.",
   },
   {
+    fn: 'machine_park_start_guard()',
+    owner: 'engine_start_definer',
+    reason:
+      "1133 (D#845 MC-6a1): the BEFORE INSERT trigger on machine_jobs that refuses an engine_session_start for a machine whose managed server is parking, park_failed, parked or starting. Every start (the person's, the four system causes, a move's) is one insert there, and the system issuer has no account in its session, so it must read managed_servers across accounts, which no tenant role may. SECURITY DEFINER, owned by the NOLOGIN role that holds that four-column read (the same shape as 1123's state_carry_start_guard), pinned search_path; called outside a trigger it only raises.",
+  },
+  {
     fn: 'engine_operate_off_supersede()',
     owner: 'machine_jobs_owner',
     reason:
