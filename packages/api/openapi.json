@@ -59422,11 +59422,36 @@
                         "string",
                         "null"
                       ]
+                    },
+                    "github_login": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "github_scopes": {
+                      "anyOf": [
+                        {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "github_invalid": {
+                      "type": "boolean"
                     }
                   },
                   "required": [
                     "github_identity",
-                    "machine"
+                    "machine",
+                    "github_login",
+                    "github_scopes",
+                    "github_invalid"
                   ],
                   "additionalProperties": false
                 }
@@ -59507,7 +59532,7 @@
       "put": {
         "operationId": "setRepoGithubIdentity",
         "summary": "Switch a project's GitHub identity (an owner or admin, on a session)",
-        "description": "`personal` is refused on a public repo with 409 `personal_identity_public_repo`, and with 409 `repo_visibility_unknown` when GitHub does not say. A real change writes `project.github_identity_changed`; a repeat writes nothing. Owner or admin, session only: no API token.",
+        "description": "`personal` is refused on a public repo with 409 `personal_identity_public_repo`, and with 409 `repo_visibility_unknown` when GitHub does not say. It is refused with 409 `personal_identity_other_person` unless the GitHub account signed in on the machine the project is placed on is the caller's own (numeric ids), and with 409 `github_personal_invalid` when GitHub refused that machine's token. The switch records who consented and for which machine; a move to another machine puts the project back on the app. A real change writes `project.github_identity_changed`; a repeat writes nothing. Owner or admin, session only: no API token.",
         "security": [
           {
             "session": []
@@ -59568,11 +59593,36 @@
                         "string",
                         "null"
                       ]
+                    },
+                    "github_login": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "github_scopes": {
+                      "anyOf": [
+                        {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "github_invalid": {
+                      "type": "boolean"
                     }
                   },
                   "required": [
                     "github_identity",
-                    "machine"
+                    "machine",
+                    "github_login",
+                    "github_scopes",
+                    "github_invalid"
                   ],
                   "additionalProperties": false
                 }
@@ -59610,7 +59660,7 @@
             }
           },
           "409": {
-            "description": "The repo is public (`personal_identity_public_repo`), or GitHub did not say whether it is (`repo_visibility_unknown`).",
+            "description": "The repo is public (`personal_identity_public_repo`), GitHub did not say whether it is (`repo_visibility_unknown`), the GitHub account on the placed machine is not the caller's or the project has no live placed machine (`personal_identity_other_person`), or GitHub refused that machine's token (`github_personal_invalid`).",
             "content": {
               "application/json": {
                 "schema": {

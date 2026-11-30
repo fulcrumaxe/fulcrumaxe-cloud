@@ -32,6 +32,7 @@ export * from "./verifierGuard.js";
 export * from "./structuredRoles.js";
 export * from "./deployVerifier.js";
 export * from "./deployOrder.js";
+export * from "./githubIdentity.js";
 export * from "./wake.js";
 export * from "./pinRules.js";
 export * from "./acceptanceScope.js";

@@ -2,6 +2,7 @@ import type { PoolClient } from "pg";
 import { HOST_LOAD_MIN_INTERVAL_SECONDS, STATE_CARRY_MAX_BYTES } from "@fulcrumaxe/runner-protocol";
 import { RUNNER_ONLINE_SECONDS, runnerLiveSql } from "@fx/runner";
 import { assertMayAddReposToRunner, PlanHolderOnlyError } from "@fx/db/src/runnerPlanLoosen.js";
+import { readRepoGithubIdentity, setRepoGithubIdentity } from "@fx/db/src/repoGithubIdentity.js";
 import { RunnerHttpError, pgCode } from "./http.js";
 import { cleanupOpen } from "./machineCleanups.js";
 import { readMachineFactsIn } from "./machineFacts.js";
@@ -248,6 +249,10 @@ export async function moveProject(client: PoolClient, a: Actor, input: { repoId:
   try {
     const moved = await client.query("UPDATE project_placements SET runner_id = $3, placed_by = 'person', placed_at = now() WHERE account_id = $1 AND repo_id = $2", [a.accountId, input.repoId, input.toRunnerId]);
     if (moved.rowCount !== 1) throw new Error("the placement row vanished under its own lock");
+    // A personal GitHub identity was agreed for the old machine (ON-19b1): on the new one the project starts on the app again, in this same transaction.
+    if ((await readRepoGithubIdentity(client, a.accountId, input.repoId)) === "personal" && (await setRepoGithubIdentity(client, input.repoId, "app")).changed) {
+      await client.query("SELECT audit_write('project.github_identity_changed', $1::jsonb)", [JSON.stringify({ repo_id: input.repoId, github_identity: "app" })]);
+    }
     // A machine that is already removed has no list to edit and is refused by ingest anyway.
     const lists = await client.query<{ id: string; revoked: boolean; allowed: string[] }>("SELECT id, revoked_at IS NOT NULL AS revoked, allowed_repo_ids AS allowed FROM runners WHERE account_id = $1 AND id = ANY ($2::uuid[])", [a.accountId, [from, input.toRunnerId]]);
     for (const r of lists.rows) {

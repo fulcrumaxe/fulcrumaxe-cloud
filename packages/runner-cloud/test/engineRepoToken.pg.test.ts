@@ -538,4 +538,55 @@ describe("engine repo token [pg]", () => {
     expect(answer.status).toBeGreaterThanOrEqual(400);
     expect(revoked).toEqual([""]);
   });
+
+  describe("a personal GitHub identity (ON-19b1) is backed by the person who agreed, on the machine placed for it", () => {
+    const CHANGED = refusedAs(409, "personal_identity_changed");
+    /** The machine's facts row and what it reports; `consent` is the id and machine the person agreed for (null = a switch that recorded none). */
+    async function personal(r: Rig, o: { reports?: number | null; consent?: { uid: number; runner: string } | null; identity?: "app" | "personal" } = {}) {
+      await h.admin.query("INSERT INTO runner_facts (runner_id, account_id, os, arch, mem_gb_bucket, cpus, sandbox_engine) VALUES ($1, $2, 'linux', 'x64', 16, 8, 'os_sandbox') ON CONFLICT DO NOTHING", [r.runnerId, r.who.accountId]);
+      if (o.reports !== null && o.reports !== undefined) await h.admin.query("UPDATE runner_facts SET github_state = 'ok', github_user_id = $2, github_login = 'octo-cat', github_scopes = ARRAY['repo'], github_reported_at = now() WHERE runner_id = $1", [r.runnerId, o.reports]);
+      const consent = o.consent === undefined ? { uid: 4242, runner: r.runnerId } : o.consent;
+      await h.admin.query("INSERT INTO repo_github_identity (account_id, repo_id, identity, consent_github_user_id, consent_runner_id) VALUES ($1, $2, $3, $4, $5)", [r.who.accountId, r.who.repoId, o.identity ?? "personal", consent?.uid ?? null, consent?.runner ?? null]);
+    }
+    it("a token is handed over only while the placed machine still shows the GitHub account that agreed, on the machine that was agreed", async () => {
+      const r = await rig();
+      await personal(r, { reports: 4242 });
+      minted.length = 0;
+      expect((await ask(r)).status).toBe(200);
+      // someone else signs in on that machine: refused, and nothing is minted
+      await h.admin.query("UPDATE runner_facts SET github_user_id = 9999 WHERE runner_id = $1", [r.runnerId]);
+      expect(await ask(r)).toMatchObject(CHANGED);
+      // the same person signed in again: allowed again
+      await h.admin.query("UPDATE runner_facts SET github_user_id = 4242 WHERE runner_id = $1", [r.runnerId]);
+      expect((await ask(r)).status).toBe(200);
+      expect(minted).toHaveLength(2);
+    });
+    it("no report, a refused token, a sign-out, an agreement that recorded nobody, and an agreement made for another machine are all refused", async () => {
+      const cases: Array<[string, (r: Rig) => Promise<void>, Parameters<typeof personal>[1]]> = [
+        ["no report", async () => undefined, { reports: null }],
+        ["refused token", async (r) => void (await h.admin.query("UPDATE runner_facts SET github_state = 'invalid', github_user_id = NULL, github_login = NULL, github_scopes = NULL WHERE runner_id = $1", [r.runnerId])), { reports: 4242 }],
+        ["signed out", async (r) => void (await h.admin.query("UPDATE runner_facts SET github_state = NULL, github_user_id = NULL, github_login = NULL, github_scopes = NULL, github_reported_at = NULL WHERE runner_id = $1", [r.runnerId])), { reports: 4242 }],
+        ["no recorded consent", async () => undefined, { reports: 4242, consent: null }],
+        ["agreed for another machine", async () => undefined, { reports: 4242, consent: { uid: 4242, runner: randomUUID() } }],
+      ];
+      for (const [label, change, o] of cases) {
+        const r = await rig();
+        await personal(r, o);
+        await change(r);
+        minted.length = 0;
+        expect(await ask(r), label).toMatchObject(CHANGED);
+        expect(minted, label).toEqual([]);
+      }
+    });
+    it("a project on the app needs no report, and the stop report is never held back by the identity", async () => {
+      const r = await rig();
+      await personal(r, { identity: "app", consent: null });
+      expect((await ask(r)).status).toBe(200);
+      const p = await rig();
+      await personal(p, { reports: 9999 });
+      expect(await ask(p)).toMatchObject(CHANGED);
+      const stop = await respond(() => engineRepoTokenStopRun(depsFor(), signed(p.key, REPO_TOKEN_STOP_PATH, { repo_gh_id: p.ghRepoId, session_id: p.startId })));
+      expect(stop.status).toBe(200);
+    });
+  });
 });

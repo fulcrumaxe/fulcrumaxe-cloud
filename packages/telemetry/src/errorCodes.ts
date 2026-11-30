@@ -717,6 +717,11 @@ export const OWN_ERROR_CODES: readonly string[] = [
   "operate_public_pending",
   // A personal GitHub identity is refused on a public repo (D#845 ON-19a, 409).
   "personal_identity_public_repo",
+  // The GitHub account signed in on the serving machine is not the caller's (409), and GitHub refused that machine's token (401); D#845 ON-19b1.
+  "personal_identity_other_person",
+  "github_personal_invalid",
+  // A project on a personal GitHub identity is refused a token or a start once its placed machine no longer shows the person who agreed (409); D#845 ON-19b1.
+  "personal_identity_changed",
   // The plan draft and Approve (D#845 ON-11a): a stale edit, a plan that cannot be approved, and a public-repo plan not yet read in full.
   "draft_conflict",
   "plan_invalid",
