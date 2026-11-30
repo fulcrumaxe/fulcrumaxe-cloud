@@ -38,6 +38,7 @@ export async function startProjectServerDelete(ctx: ServerCtx, a: ProjectServerA
   const state = await projectServerState(ctx, a.serverId, a.repoId);
   check(state, false);
   if (state.status === "deleting") throw new ApiError(409, "server_deleting", "This server is already being deleted");
+  if (state.status === "parking" || state.status === "park_failed") throw new ApiError(409, "park_in_progress", "This server is being stopped. Cancel or finish that first");
   if (state.at_hetzner) state.credential_id = await ensureCredential(ctx, { id: a.serverId, credential_id: state.credential_id, provider_server_id: state.provider_server_id });
   const running = await withTenant(ctx.pool, accountId, userId, async (c) => (await c.query(
     "SELECT 1 FROM machine_jobs WHERE account_id = $1 AND repo_id = $2 AND kind IN ('project_setup', 'engine_update') AND state IN ('issued', 'delivered') LIMIT 1", [accountId, a.repoId])).rows.length > 0);

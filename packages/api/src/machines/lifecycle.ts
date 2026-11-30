@@ -16,7 +16,10 @@ import { machineServerDeps, toApiError, withHetznerClient, withHetznerServerClie
  *    `deleted`. It deletes nothing. It touches only servers that carry both of our labels, and only inside the Hetzner project of this account's own credential.
  */
 export const REGISTRATION_TIMEOUT_SECONDS = 35 * 60;
-const FINAL = new Set(["ready", "needs_claude_login", "deleting", "deleted", "failed", "orphaned"]);
+// MC-6a1: a parked server and one being parked or started belong to their own jobs; the status worker never writes over them.
+/** The statuses a park owns. The sweep leaves them alone (the server is gone from Hetzner on purpose, or the park is about to finish), and Delete refuses the first two. */
+const PARK_OWNED = new Set(["parking", "park_failed", "parked", "starting"]);
+const FINAL = new Set(["ready", "needs_claude_login", "deleting", "deleted", "failed", "orphaned", "parking", "parked", "starting", "park_failed"]);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 interface StatusRow {
@@ -71,9 +74,9 @@ export async function advanceServer(ctx: ServerCtx, serverId: string): Promise<{
   return { final: false, status: now.status, delaySeconds: now.age_seconds < 300 ? 15 : 60 };
 }
 
-const runnerDeps = (ctx: ServerCtx): RunnerCloudDeps => ({ appUserPool: ctx.pool, origin: machineServerDeps.getOrigin() ?? "", failRunnerLeases: machineServerDeps.failRunnerLeases ?? null });
+export const runnerDeps = (ctx: ServerCtx): RunnerCloudDeps => ({ appUserPool: ctx.pool, origin: machineServerDeps.getOrigin() ?? "", failRunnerLeases: machineServerDeps.failRunnerLeases ?? null });
 /** A runner or token that is already gone or used answers 404: it can no longer be redeemed, which is what a revoke is for. Anything else is an error. */
-async function revokeQuietly(f: () => Promise<unknown>, leasesMayWait = false): Promise<void> {
+export async function revokeQuietly(f: () => Promise<unknown>, leasesMayWait = false): Promise<void> {
   try { await f(); } catch (e) {
     if (e instanceof RunnerHttpError && e.status === 404) return;
     // The sweep: the runner is revoked and its server is gone; runs it held fail when the lease sweep reaches them, so that answer must not stop the sweep.
@@ -189,6 +192,8 @@ export async function deleteManagedServer(ctx: ServerCtx, id: string, input: Del
             (status = 'deleting' AND status_at > now() - make_interval(mins => $3::int)) AS run_owned FROM managed_servers WHERE account_id = $1 AND id = $2`, [accountId, id, DELETE_RUN_MAX_MINUTES])).rows[0]);
   if (!row) throw new ApiError(404, "not_found", "no such server");
   if (row.status === "deleted") return { id, status: "deleted", already_deleted: true };
+  // A park is walking this row (or failed and waits for Retry or Cancel): Delete would race it. Cancel the stop, or finish it, first.
+  if (row.status === "parking" || row.status === "park_failed") throw new ApiError(409, "park_in_progress", "This server is being stopped. Cancel or finish that first");
   // A `deleting` row inside the run's window belongs to a delete that is going on (the queued run, or another request): a plain Delete leaves it alone, so it cannot fail or re-mark it. The run itself
   // passes `fromRun`. An older row has no delete behind it (a killed run, a crashed request), and Delete finishes it.
   if (row.run_owned && input.fromRun !== true) throw new ApiError(409, "server_deleting", "This server is already being deleted");
@@ -324,7 +329,7 @@ export async function sweepOrphans(ctx: ServerCtx, credentialId: string): Promis
     // A row whose server is not among ours is checked at Hetzner by id before it is called gone: a server whose label was removed is still there, and still billed.
     let deleted = 0;
     for (const r of rows) {
-      if (r.provider_server_id === null || listed.has(r.provider_server_id) || r.status === "deleted") continue;
+      if (r.provider_server_id === null || listed.has(r.provider_server_id) || r.status === "deleted" || PARK_OWNED.has(r.status)) continue;
       try { await client.getServer(Number(r.provider_server_id)); continue; } catch (e) {
         if (!(e instanceof HetznerError && e.code === "not_found")) throw e;
       }

@@ -24,15 +24,16 @@ describe('stopFailedOf', () => {
     expect(stopFailedOf(facts(stop({ state, failureCode: code })), false)).toEqual({ reason: 'person', code, at: AT });
   });
 
-  it('answers each of the seven reasons as itself when its cause holds', () => {
+  it('answers each of the eight reasons as itself when its cause holds', () => {
     const holds: Record<(typeof ENGINE_STOP_REASONS)[number], Partial<StopFacts>> = {
-      person: {}, halt: {}, move: {}, remove: {}, operate_off: { operateEnabled: false }, plan: {}, token_refresh_failed: {},
+      person: {}, halt: {}, move: {}, remove: {}, operate_off: { operateEnabled: false }, plan: {}, token_refresh_failed: {}, park: {},
     };
     for (const reason of ENGINE_STOP_REASONS) expect(stopFailedOf(facts(stop({ stopReason: reason }), holds[reason]), true)?.reason, reason).toBe(reason);
   });
 
   it('answers a reason outside the closed list as reason null, and no reason the same', () => {
-    expect(stopFailedOf(facts(stop({ stopReason: 'park' })), true)).toEqual({ reason: null, code: 'snapshot_failed', at: AT });
+    expect(stopFailedOf(facts(stop({ stopReason: 'teleport' })), true)).toEqual({ reason: null, code: 'snapshot_failed', at: AT });
+    expect(stopFailedOf(facts(stop({ stopReason: 'park' })), true)?.reason).toBe('park'); // MC-6a1: a park's stop is on the closed list now
     expect(stopFailedOf(facts(stop({ stopReason: null })), true)?.reason).toBeNull();
   });
 

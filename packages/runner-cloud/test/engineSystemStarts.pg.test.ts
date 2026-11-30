@@ -436,6 +436,23 @@ describe("system engine first start [pg]", () => {
       expect(again).toEqual({ not_configured: false, issued: 0, results: [] });
       expect(gh.calls).toEqual({ defaultBranch: 1, branchState: 1 });
     });
+    it("issues no start for a machine whose server is being stopped or is stopped (the guard on the insert), says so without reporting an error, and starts it once the server is back", async () => {
+      const r = await rig();
+      const cred = (await h.admin.query<{ id: string }>("INSERT INTO machine_provider_credentials (account_id, provider, ciphertext, nonce, wrapped_dek, kek_version, token_hint, created_by) VALUES ($1, 'hetzner_cloud', '\\x01', '\\x0102030405060708090a0b0c', '\\x01', 1, 'a1b2', $2) RETURNING id", [r.who.accountId, r.who.userId])).rows[0]!.id;
+      const tok = (await h.admin.query<{ id: string }>("INSERT INTO runner_provisioning_tokens (account_id, created_by, token_sha256, credential_mode, expires_at) VALUES ($1, $2, $3, 'subscription', now() + interval '1 hour') RETURNING id", [r.who.accountId, r.who.userId, randomUUID().replace(/-/g, "").padEnd(64, "0")])).rows[0]!.id;
+      const server = (await h.admin.query<{ id: string }>("INSERT INTO managed_servers (account_id, kind, credential_id, name, provisioning_token_id, created_by, runner_id, status) VALUES ($1, 'hetzner_cloud', $2, 'box', $3, $4, $5, 'ready') RETURNING id", [r.who.accountId, cred, tok, r.who.userId, r.runnerId])).rows[0]!.id;
+      const before = reports.length;
+      for (const status of ["parking", "park_failed", "parked", "starting"]) {
+        await h.admin.query("UPDATE managed_servers SET status = $2 WHERE id = $1", [server, status]);
+        const gh = fakeGithub();
+        const pass = await issueSystemStarts(deps(gh), { accountId: r.who.accountId });
+        expect(pass, status).toEqual({ not_configured: false, issued: 0, results: [{ account_id: r.who.accountId, repo_id: r.who.repoId, result: "machine_parking" }] });
+        await untouched(r);
+      }
+      expect(reports.slice(before)).toEqual([]);
+      await h.admin.query("UPDATE managed_servers SET status = 'ready' WHERE id = $1", [server]);
+      expect((await issueSystemStarts(deps(fakeGithub()), { accountId: r.who.accountId })).issued).toBe(1);
+    });
     it("builds no GitHub client when nothing is due, and says not_configured with no signer", async () => {
       const r = await rig({ pending: false });
       const build = vi.fn(() => fakeGithub().port);

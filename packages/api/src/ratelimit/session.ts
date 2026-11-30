@@ -96,6 +96,8 @@ export const SESSION_LIMITS = {
   machineServerDelete: { name: "machine-server-delete", account: [{ limit: 5, seconds: 60 }, { limit: 60, seconds: 3600 }] },
   /** A reboot interrupts a running machine: a few a minute is plenty for a person. */
   machineServerReboot: { name: "machine-server-reboot", account: [{ limit: 3, seconds: 60 }, { limit: 30, seconds: 3600 }] },
+  /** MC-6a1: a stop, its retry and its cancel start queued compute and move a billed machine; a few a minute is plenty for a person. */
+  machineServerPark: { name: "machine-server-park", account: [{ limit: 5, seconds: 60 }, { limit: 60, seconds: 3600 }] },
   /** Keeping an orphan calls nothing outside; the limit only stops a loop. */
   machineServerKeep: { name: "machine-server-keep", account: [{ limit: 10, seconds: 60 }, { limit: 120, seconds: 3600 }] },
   /** Connecting a Hetzner token calls Hetzner three times (a read, a probe key made and deleted, a server list): same budget as a model key. */

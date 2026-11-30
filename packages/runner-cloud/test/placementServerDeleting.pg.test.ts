@@ -75,6 +75,25 @@ describe("a server that is being deleted takes no project [pg]", () => {
     expect(await at(m)).toEqual([r]);
   });
 
+  it("takes no project, by placement or by a move, while its server is parking, park_failed, parked or starting either", async () => {
+    const m = await machine();
+    const r = await repo();
+    const id = await serverOf(f, m, "ready");
+    const elsewhere = await machine();
+    const moving = await repo();
+    await place(f, moving, elsewhere);
+    for (const status of ["parking", "park_failed", "parked", "starting"]) {
+      await h.admin.query("UPDATE managed_servers SET status = $2 WHERE id = $1", [id, status]);
+      expect((await owner((c) => readMachineCapacity(c, f.accountId))).find((x) => x.runner_id === m), status).toMatchObject({ eligible: false, reason: "server_deleting" });
+      expect(await code(place(f, r, m)), status).toBe("409 machine_not_eligible");
+      expect(await code(owner((c) => moveProject(c, { accountId: f.accountId, userId: f.o1 }, { repoId: moving, toRunnerId: m }))), status).toBe("409 machine_not_eligible");
+    }
+    expect(await at(m)).toEqual([]);
+    await h.admin.query("UPDATE managed_servers SET status = 'ready' WHERE id = $1", [id]);
+    await place(f, r, m);
+    expect(await at(m)).toEqual([r]);
+  });
+
   it("RACE: the same repo cannot be placed or moved back onto the server between the removal's two steps", async () => {
     const m = await machine();
     const r = await repo();

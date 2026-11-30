@@ -101,7 +101,7 @@ export interface EngineSessionDeps {
 }
 
 /** What the guest's supervisor records as the reason its host ended: a halt and an operate-off say so; a person's own stop is theirs; the cloud's other causes are the machine's. */
-const CHANNEL_REASON: Readonly<Record<MachineJobOf<"engine_session_stop">["args"]["reason"], ChannelStopReason>> = { person: "stopped_by_person", halt: "halted", operate_off: "operate_off", move: "machine_shutdown", remove: "machine_shutdown", plan: "machine_shutdown", token_refresh_failed: "machine_shutdown" };
+const CHANNEL_REASON: Readonly<Record<MachineJobOf<"engine_session_stop">["args"]["reason"], ChannelStopReason>> = { person: "stopped_by_person", halt: "halted", operate_off: "operate_off", move: "machine_shutdown", remove: "machine_shutdown", plan: "machine_shutdown", token_refresh_failed: "machine_shutdown", park: "machine_shutdown" };
 
 /** A failure already reported: it unwinds the handler and nothing more is said. */
 class Reported extends Error {}

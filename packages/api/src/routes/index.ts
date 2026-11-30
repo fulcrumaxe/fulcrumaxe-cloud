@@ -16,6 +16,7 @@ import { modelConnectionRoutes } from "./model-connection.js";
 import { vercelConnectionRoutes } from "./vercel-connection.js";
 import { machineCredentialRoutes } from "./machine-credential.js";
 import { machineServerRoutes } from "./machine-servers.js";
+import { machineParkRoutes } from "./machine-park.js";
 import { repoRoutes } from "./repos.js";
 import { roleRoutes } from "./roles.js";
 import { decisionSettingRoutes } from "./decision-settings.js";
@@ -105,6 +106,7 @@ export const ROUTES: RouteEntry[] = [
   ...vercelConnectionRoutes,
   ...machineCredentialRoutes,
   ...machineServerRoutes,
+  ...machineParkRoutes,
   ...repoRoutes,
   ...roleRoutes,
   ...decisionSettingRoutes,

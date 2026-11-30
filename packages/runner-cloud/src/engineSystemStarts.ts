@@ -14,7 +14,7 @@ import { RunPullRequestError, type RunPullRequestPort } from "./runPullRequest.j
 export type SystemStartCause = "first_start" | "operate_on" | "engine_update" | "state_carry";
 export type SystemStartResult =
   | "issued" | "cause_gone" | "plan" | "busy" | "epoch_moved" | "not_placed"
-  | "github_unavailable" | "github_refused" | "default_branch_empty" | "hosted_engine_unavailable" | "carry_gone" | "import_failed" | "error";
+  | "github_unavailable" | "github_refused" | "default_branch_empty" | "hosted_engine_unavailable" | "carry_gone" | "import_failed" | "machine_parking" | "error";
 
 type HeadReader = Pick<RunPullRequestPort, "defaultBranch" | "branchState">;
 
@@ -152,6 +152,11 @@ export async function issueSystemStarts(deps: SystemStartDeps, scope: SystemStar
       if (result === "issued") pass.issued += 1;
       note(row, result);
     } catch (error) {
+      // The trigger on the job insert (migration 1133) refuses a start for a machine that is being stopped or is stopped: not a failure, the start is listed again once the machine is back.
+      if (error instanceof Error && error.message.startsWith("machine_park_start_guard")) {
+        note(first, "machine_parking");
+        continue;
+      }
       deps.reportError(error, { stage: "engine_system_starts.issue", route: ROUTE, code: "engine_system_start_failed" });
       note(first, "error");
     }

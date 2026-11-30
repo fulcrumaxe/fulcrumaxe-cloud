@@ -463,6 +463,10 @@ describe('ask_routes (0836)', () => {
       'machine_server.credential_rebound',
       'project.public_survey_consented',
       'project.github_identity_changed',
+      'machine.park_requested',
+      'machine.park_completed',
+      'machine.park_failed',
+      'machine.park_cancelled',
     ];
 
     it('audit_write accepts every expected action', async () => {

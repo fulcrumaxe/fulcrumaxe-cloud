@@ -27,7 +27,7 @@ export const MACHINE_JOB_MAX_LIFE_S = 1800;
 export const MACHINE_JOB_MAX_CLOCK_SKEW_S = 60;
 /** The only hosts an engine tarball may be fetched from. */
 export const ENGINE_TARBALL_HOSTS = ["codeload.github.com", "github.com"] as const;
-export const ENGINE_STOP_REASONS = ["person", "halt", "move", "remove", "operate_off", "plan", "token_refresh_failed"] as const; // MC-6a1 still adds "park"; `token_refresh_failed` (ON-18) is the runner's own, after three failed repo-token refreshes in a row
+export const ENGINE_STOP_REASONS = ["person", "halt", "move", "remove", "operate_off", "plan", "token_refresh_failed", "park"] as const; // `park` (MC-6a1) is a person's Stop of the whole machine; `token_refresh_failed` (ON-18) is the runner's own, after three failed repo-token refreshes in a row
 export const MACHINE_ENGINE_REQUIREMENTS = ["microvm", "any"] as const;
 export const SETUP_MODES = ["pr", "direct"] as const;
 /** The install and update branches: `fx/engine-install-<version>` and `fx/engine-update-<version>`, the version digits and dots only. */
@@ -254,7 +254,10 @@ export const SessionJobProgressBody = strict({
   failure_code: z.enum(SESSION_FAILURE_CODES).optional(),
   failure_reason: z.string().regex(SETUP_FAILURE_REASON_PATTERN).optional(),
   start_mode: z.enum(SESSION_START_MODES).optional(),
+  // D#845 MC-6a1 (Ruling 116): the report `paused {synced}` of a park's stop: whether the guest flushed its file systems before the VM stopped. It rides on the `done` step's `ok` report only. The park reads the stop's `done` state; the cloud keeps no copy of `synced` yet (the power-off before the snapshot is what makes the disk clean).
+  paused: strict({ synced: z.boolean() }).optional(),
 }).superRefine((body, ctx) => {
+  if (body.paused !== undefined && !(body.step === "done" && body.state === "ok")) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "paused rides on the done step's ok report only", path: ["paused"] });
   // A failed step names its code and no other does; a reason needs a code. A start's mode rides on its `done` `ok` and nowhere else (the definer, which knows the kind, requires it there and refuses it on a stop or a delete).
   if ((body.state === "failed") !== (body.failure_code !== undefined)) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "a failed step names its code and no other step does", path: ["failure_code"] });
   if (body.failure_reason !== undefined && body.failure_code === undefined) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "a reason needs a code", path: ["failure_reason"] });

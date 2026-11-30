@@ -27,7 +27,7 @@ import { operatorMode } from "@fx/worker";
 import { httpRunActionSignalFromEnv } from "@fx/api/src/runActions/httpSignal.js";
 import { machineServerDeps } from "@fx/api/src/machines/servers.js";
 import { failRunnerLeases, runnerDeps } from "../../../../lib/runnerRoutes";
-import { startServerDelete, startStatusWorker } from "../../../../lib/machineServers";
+import { startPark, startServerDelete, startStatusWorker } from "../../../../lib/machineServers";
 import { getWorker, previewEnabled, workerConfigured } from "../../../../lib/worker";
 import { createStartRetryPush, openPublicPullRequestViaWorker } from "../../../../lib/retryPush";
 import { dequeueQueuedItem } from "../../../../lib/mergeQueue";
@@ -76,6 +76,7 @@ publicChangeDeps.openPublicPullRequest = openPublicPullRequestViaWorker;
 machineServerDeps.startStatusWorker = startStatusWorker;
 // D#845 MC-12: Also delete server removes the project and deletes its server in one queued run.
 machineServerDeps.startServerDelete = startServerDelete;
+machineServerDeps.startPark = startPark;
 machineServerDeps.failRunnerLeases = failRunnerLeases;
 // D#694 B6-5: Remove from queue asks the host to take the pull request out, with the repository's merge-gate token.
 queueActionDeps.dequeue = (args) => dequeueQueuedItem(appUserPool(), args);

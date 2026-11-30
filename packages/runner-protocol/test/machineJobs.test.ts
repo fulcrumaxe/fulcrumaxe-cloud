@@ -318,10 +318,19 @@ describe("setup progress body", () => {
     expect(ok(jobOf("engine_session_delete", { args: { operate_epoch: 7 } }))).toBe(true);
     expect(ok(jobOf("engine_session_delete", { args: { operate_epoch: 0, extra: 1 } }))).toBe(false);
   });
-  it("pins the stop reasons, and the runner's own, token_refresh_failed (ON-18)", () => {
-    expect([...ENGINE_STOP_REASONS]).toEqual(["person", "halt", "move", "remove", "operate_off", "plan", "token_refresh_failed"]);
+  it("pins the stop reasons: the runner's own, token_refresh_failed (ON-18), and park (MC-6a1), a person's Stop of the whole machine", () => {
+    expect([...ENGINE_STOP_REASONS]).toEqual(["person", "halt", "move", "remove", "operate_off", "plan", "token_refresh_failed", "park"]);
     for (const reason of ENGINE_STOP_REASONS) expect(ok(jobOf("engine_session_stop", { args: { reason, operate_epoch: 3 } })), reason).toBe(true);
-    expect(ok(jobOf("engine_session_stop", { args: { reason: "park", operate_epoch: 3 } }))).toBe(false);
+    expect(ok(jobOf("engine_session_stop", { args: { reason: "park", operate_epoch: 3 } }))).toBe(true);
+    expect(ok(jobOf("engine_session_stop", { args: { reason: "parked", operate_epoch: 3 } }))).toBe(false);
+  });
+  it("carries the park stop's report `paused {synced}` on the done step's ok report only, closed and strict (Ruling 116)", () => {
+    const done = { seq: 3, step: "done", state: "ok" };
+    expect(SessionJobProgressBody.safeParse({ ...done, paused: { synced: true } }).success).toBe(true);
+    expect(SessionJobProgressBody.safeParse({ ...done, paused: { synced: false } }).success).toBe(true);
+    expect(SessionJobProgressBody.safeParse(done).success).toBe(true);
+    for (const bad of [{ synced: "yes" }, {}, { synced: true, extra: 1 }, { synced: 1 }]) expect(SessionJobProgressBody.safeParse({ ...done, paused: bad }).success, JSON.stringify(bad)).toBe(false);
+    for (const at of [{ step: "session_stop", state: "ok" }, { step: "done", state: "started" }, { step: "snapshot", state: "ok" }]) expect(SessionJobProgressBody.safeParse({ seq: 1, ...at, paused: { synced: true } }).success, JSON.stringify(at)).toBe(false);
   });
   it("lists each session kind's steps in order, inside the closed step list, and the kinds are the three session kinds", () => {
     expect([...SESSION_JOB_KINDS]).toEqual(MACHINE_JOB_KINDS.filter((k) => k.startsWith("engine_session_")));

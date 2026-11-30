@@ -1917,6 +1917,42 @@ export interface Operations {
       status: "deleting";
     };
   };
+  parkHetznerServer: {
+    path: {
+      id: string;
+    };
+    query: undefined;
+    body: undefined;
+    response: {
+      id: string;
+      status: "parking";
+      step: string;
+    };
+  };
+  cancelHetznerServerPark: {
+    path: {
+      id: string;
+    };
+    query: undefined;
+    body: undefined;
+    response: {
+      id: string;
+      status: "parking";
+      step: string;
+    };
+  };
+  retryHetznerServerPark: {
+    path: {
+      id: string;
+    };
+    query: undefined;
+    body: undefined;
+    response: {
+      id: string;
+      status: "parking";
+      step: string;
+    };
+  };
   listRepos: {
     path: undefined;
     query: {
@@ -7885,6 +7921,39 @@ export const operations = {
     pathParams: ["id"],
     queryParams: [],
     hasBody: true,
+  },
+  parkHetznerServer: {
+    method: "POST",
+    path: "/api/v1/machine-servers/{id}/park",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: ["id"],
+    queryParams: [],
+    hasBody: false,
+  },
+  cancelHetznerServerPark: {
+    method: "POST",
+    path: "/api/v1/machine-servers/{id}/park/cancel",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: ["id"],
+    queryParams: [],
+    hasBody: false,
+  },
+  retryHetznerServerPark: {
+    method: "POST",
+    path: "/api/v1/machine-servers/{id}/park/retry",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: ["id"],
+    queryParams: [],
+    hasBody: false,
   },
   listRepos: {
     method: "GET",

@@ -54,6 +54,7 @@ describe("typed calls", () => {
     expect((await c.getAction(5)).command).toBe("x");
     expect((await c.rebootServer(made.server.id)).command).toBe("reboot_server");
     expect((await c.powerOffServer(made.server.id)).command).toBe("poweroff_server");
+    expect((await c.shutdownServer(made.server.id)).command).toBe("shutdown_server"); // MC-6a1: the ACPI request a park makes before the power-off
     expect((await c.powerOnServer(made.server.id)).command).toBe("poweron_server");
     expect((await c.renameServer(made.server.id, "renamed")).name).toBe("renamed");
     for (let i = 0; i < 59; i++) world.servers.push({ ...world.servers[0]!, id: 5000 + i, name: `bulk-${i}`, labels: {} });
@@ -80,7 +81,7 @@ describe("typed calls", () => {
     world.malformedAction = true;
     const calls: Array<[string, () => Promise<unknown>]> = [
       ["reboot", () => c.rebootServer(made.server.id)], ["power on", () => c.powerOnServer(made.server.id)],
-      ["power off", () => c.powerOffServer(made.server.id)], ["delete", () => c.deleteServer(made.server.id)], // last: the fake removes the server on delete
+      ["power off", () => c.powerOffServer(made.server.id)], ["shutdown", () => c.shutdownServer(made.server.id)], ["delete", () => c.deleteServer(made.server.id)], // last: the fake removes the server on delete
     ];
     for (const [name, call] of calls) {
       const e = await thrown(call());
