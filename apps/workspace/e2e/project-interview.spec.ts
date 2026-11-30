@@ -153,10 +153,10 @@ test("one question at a time, with Finish held back and counting the sections le
   await t(page, "pi-save").click();
   await expect(t(page, "pi-finish")).toBeEnabled();
   await expect(t(page, "pi-left")).toHaveCount(0);
-  expect(f.writes).toEqual(["answer", "skip", "not-sure", "skip", "clear", "answer"]);
+  expect(f.writes).toEqual(["answer", "skip", "not-sure", "skip", "answer"]);
   await t(page, "pi-finish").click();
   await expect(t(page, "pi-finish-screen")).toBeVisible(); // Finish is its own screen; nothing is written until "Send to plan review"
-  expect(f.writes).toEqual(["answer", "skip", "not-sure", "skip", "clear", "answer"]);
+  expect(f.writes).toEqual(["answer", "skip", "not-sure", "skip", "answer"]);
   await spyOpen(page); // on a phone the plan review's window would cover this one
   await t(page, "pi-send").click();
   await expect(t(page, "pi-done")).toBeVisible();

@@ -139,6 +139,20 @@ describe('interview repo signals routes [pg]', () => {
     expect(a.json.answers.alpha.alpha_two).toMatchObject({ status: 'answered', source: 'repo_signal', text: 'We sell handmade candles. (edited)' });
   });
 
+  it('accepting over an existing answer or skip replaces it in one write', async () => {
+    const p = await personOn('team_readonly');
+    const s = await start(p, p.repoId);
+    const first = await call(p, 'POST', `/interview-sessions/${s.id}/answer`, { rev: s.rev, section_id: 'alpha', question_id: 'alpha_two', text: 'old answer' });
+    expect(first.status).toBe(200);
+    const a = await call(p, 'POST', `/interview-sessions/${s.id}/signals/accept`, { rev: first.json.rev, section_id: 'alpha', question_id: 'alpha_two', text: 'from the repo' });
+    expect(a.status).toBe(200);
+    expect(a.json.answers.alpha.alpha_two).toMatchObject({ status: 'answered', source: 'repo_signal', text: 'from the repo' });
+    const sk = await call(p, 'POST', `/interview-sessions/${s.id}/skip`, { rev: a.json.rev, section_id: 'alpha', question_id: 'alpha_two' });
+    const b = await call(p, 'POST', `/interview-sessions/${s.id}/signals/accept`, { rev: sk.json.rev, section_id: 'alpha', question_id: 'alpha_two', text: 'again' });
+    expect(b.json.answers.alpha.alpha_two).toMatchObject({ status: 'answered', text: 'again' });
+    expect(b.json.rev).toBe(sk.json.rev + 1);
+  });
+
   it('never reads a repository on the write App, or one whose App was removed, and says so in one line', async () => {
     const w = await personOn('team');
     expect((await signals(w, (await start(w, w.repoId)).id)).json).toMatchObject({ outcome: 'skipped', reason: 'write_app_only', facts: [], suggestions: [] });

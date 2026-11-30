@@ -165,16 +165,29 @@ describe("project-interview suggestions panel", () => {
     expect(host.byId("pi-sugg-accept-0")).toBeTruthy();
   });
 
-  it("clears an answer the question already has first, then accepts, each at the revision it was handed", async () => {
+  for (const [label, prior] of [["an answer", { status: "answered", text: "old" }], ["a skip", { status: "skipped" }]]) {
+    it("accepting over " + label + " is one write at the revision on screen, with no clear first", async () => {
+      fake.answers = { a: { q1: prior } };
+      fake.signals = inferred([sg({})]);
+      const host = await toQuestion();
+      await until(() => host.byId("pi-sugg-accept-0"));
+      host.byId("pi-sugg-accept-0").fire("click");
+      await until(() => calls.some((c) => c.path.endsWith("/signals/accept")));
+      const writes = calls.filter((c) => c.method === "POST" && /\/(clear|edit|answer|skip|not-sure|signals\/accept)$/.test(c.path));
+      expect(writes.map((c) => [c.path.split("/s1/")[1], c.body.rev])).toEqual([["signals/accept", 1]]);
+      expect(writes[0].body).toEqual({ rev: 1, section_id: "a", question_id: "q1", text: "It is a TypeScript project." });
+    });
+  }
+
+  it("a failed accept makes no earlier write, so the question keeps what it had", async () => {
     fake.answers = { a: { q1: { status: "answered", text: "old" } } };
     fake.signals = inferred([sg({})]);
+    fake.accept = new Error("network down");
     const host = await toQuestion();
     await until(() => host.byId("pi-sugg-accept-0"));
     host.byId("pi-sugg-accept-0").fire("click");
-    await until(() => calls.some((c) => c.path.endsWith("/signals/accept")));
-    const writes = calls.filter((c) => c.method === "POST" && /\/(clear|signals\/accept)$/.test(c.path));
-    expect(writes.map((c) => [c.path.endsWith("/accept") ? "accept" : "clear", c.body.rev])).toEqual([["clear", 1], ["accept", 2]]);
-    expect(writes[1].body).toEqual({ rev: 2, section_id: "a", question_id: "q1", text: "It is a TypeScript project." });
+    await until(() => host.byId("pi-error"));
+    expect(calls.filter((c) => c.method === "POST" && c.path.endsWith("/clear"))).toEqual([]);
   });
 
   it("shows the server's one-line note for a skip, and no list", async () => {

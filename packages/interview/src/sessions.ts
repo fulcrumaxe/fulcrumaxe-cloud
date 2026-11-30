@@ -127,7 +127,7 @@ export async function listSessions(ctx: InterviewCtx, opts: { scope?: 'mine' | '
   });
 }
 
-type Op = { kind: 'answer' | 'edit'; text: string; source?: AnswerSource } | { kind: 'skip' | 'not_sure' | 'clear' };
+type Op = { kind: 'answer' | 'edit'; text: string; source?: AnswerSource; replace?: boolean } | { kind: 'skip' | 'not_sure' | 'clear' };
 
 function checkText(text: string, maxBytes: number): void {
   if (text.trim() === '') throw new InterviewValidationError('empty_answer');
@@ -144,7 +144,7 @@ function apply(doc: AnswerDoc, manifest: ManifestView, sectionId: string, questi
   switch (op.kind) {
     case 'answer':
     case 'edit':
-      if (op.kind === 'answer' && current?.status === 'answered') throw new InterviewValidationError('already_answered');
+      if (op.kind === 'answer' && !op.replace && current?.status === 'answered') throw new InterviewValidationError('already_answered');
       if (op.kind === 'edit' && current?.status !== 'answered') throw new InterviewValidationError('not_answered');
       checkText(op.text, question.max_bytes);
       next = { status: 'answered', text: op.text, source: op.source ?? 'user', at };
@@ -201,7 +201,7 @@ async function write(ctx: InterviewCtx, input: { sessionId: string; rev: number;
 }
 
 type Target = { sessionId: string; rev: number; sectionId: string; questionId: string };
-export const answerQuestion = (ctx: InterviewCtx, t: Target & { text: string; source?: AnswerSource }) => write(ctx, t, { kind: 'answer', text: t.text, source: t.source });
+export const answerQuestion = (ctx: InterviewCtx, t: Target & { text: string; source?: AnswerSource; replace?: boolean }) => write(ctx, t, { kind: 'answer', text: t.text, source: t.source, replace: t.replace });
 export const editAnswer = (ctx: InterviewCtx, t: Target & { text: string; source?: AnswerSource }) => write(ctx, t, { kind: 'edit', text: t.text, source: t.source });
 export const skipQuestion = (ctx: InterviewCtx, t: Target) => write(ctx, t, { kind: 'skip' });
 export const markNotSure = (ctx: InterviewCtx, t: Target) => write(ctx, t, { kind: 'not_sure' });
