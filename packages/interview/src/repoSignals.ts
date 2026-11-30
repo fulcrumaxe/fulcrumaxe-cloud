@@ -314,4 +314,4 @@ export async function inferRepoSignals(ctx: SignalsCtx, input: { sessionId: stri
 
 /** The person accepted a suggestion (possibly edited). The answer is theirs from then on, recorded as coming from the repository, and fenced like any answer in a prompt. */
 export const acceptSuggestion = (ctx: InterviewCtx, input: { sessionId: string; rev: number } & Pick<Suggestion, 'sectionId' | 'questionId' | 'text'>): Promise<InterviewSession> =>
-  answerQuestion(ctx, { ...input, source: 'repo_signal' });
+  answerQuestion(ctx, { ...input, source: 'repo_signal', replace: true });

@@ -144,14 +144,13 @@ function mountInterview(host, launchArg) {
   const abandon = (s) => safe(async () => { await api("POST", "/api/v1/interview-sessions/" + s.id + "/abandon", { rev: s.rev }, sig); await begin(); });
 
   const post = (slug, body) => api("POST", "/api/v1/interview-sessions/" + st.session.id + "/" + slug, body, sig);
-  /** Writes the question on screen. An existing answer is edited; any other handled state is cleared first, because a write refuses a question that already has one. */
+  /** Writes the question on screen. An existing answer is edited; every other write replaces what the question has in one call, so a failed write leaves the earlier state as it was. */
   function save(kind, text) {
     const q = st.q.question, prior = handled(st.session, q);
     return safe(async () => {
       let s = st.session;
       const target = { section_id: q.section_id, question_id: q.question_id };
       const editing = kind === "answer" && prior && prior.status === "answered";
-      if (prior && !editing) s = await post("clear", { rev: s.rev, ...target });
       s = await post(editing ? "edit" : kind === "accept" ? "signals/accept" : kind, { rev: s.rev, ...target, ...(kind === "answer" || kind === "accept" ? { text } : {}) });
       delete st.drafts[q.question_id];
       const sec = st.edit && st.prd && st.prd.sections.find((x) => x.section_id === st.edit);
