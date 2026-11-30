@@ -23,7 +23,7 @@ class FakeEl extends FakeNode {
 globalThis.Node = FakeNode;
 globalThis.document = { createElement: (t) => new FakeEl(t), createTextNode: (t) => new FakeText(t) };
 globalThis.window = { FULC: { register: () => {} } };
-const { PAYMENT_PENDING, PAYMENT_PENDING_BILLING, ENGINE_COPY, ENGINE_REFUSED, ENGINE_BY_STATUS, ENGINE_FAILED, engineModel, engineNode, engineRefusal } = await import("../apps/budget-billing/budget-billing-app.js");
+const { engineRaiseQuestion, changeEngineTotal, ENGINE_PRICE_UNREADABLE, PAYMENT_PENDING, PAYMENT_PENDING_BILLING, ENGINE_COPY, ENGINE_REFUSED, ENGINE_BY_STATUS, ENGINE_FAILED, engineModel, engineNode, engineRefusal } = await import("../apps/budget-billing/budget-billing-app.js");
 const { ApiFailure } = await import("../apps/_lib/api.js");
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
@@ -76,7 +76,7 @@ describe("the Engines row, every state", () => {
     expect(v.byId("bb-engine-minus").attrs["aria-label"]).toBe("Remove an engine");
     click(v.byId("bb-engine-plus"));
     click(v.byId("bb-engine-minus"));
-    expect(v.calls).toEqual([["total", 4], ["total", 2]]);
+    expect(v.calls).toEqual([["total", 1], ["total", -1]]);
   });
   it("a fractional price keeps its cents", () => {
     expect(view({ price_usd_month: 26.5 }).byId("bb-engine-price").textContent).toBe("$26.50 a month per live engine");
@@ -181,5 +181,97 @@ describe("the refusal copy", () => {
     expect(ENGINE_COPY.alreadyHeld).toBe("You already have the Engine plan.");
     expect(ENGINE_COPY.added).toBe("Engine added. This updates when the provider confirms the change.");
     expect(ENGINE_COPY.removed).toBe("Engine removed. The unused part of this month is credited to your next invoice.");
+  });
+});
+
+describe("FU-371: raising the engine total asks first", () => {
+  const run = async (body, step, answer, fresh) => {
+    const posts = [];
+    const asked = [];
+    const out = await changeEngineTotal({ ...BODY, ...body }, step, { confirm: async (q) => (asked.push(q), answer), read: async () => (fresh === undefined ? { ...BODY, ...body } : fresh), post: async (q) => posts.push(q) });
+    return { out, posts, asked };
+  };
+  it("sends nothing before the answer: the post comes after the question", async () => {
+    const order = [];
+    await changeEngineTotal(BODY, 1, { confirm: async () => (order.push("ask"), true), read: async () => (order.push("read"), BODY), post: async () => order.push("post") });
+    expect(order).toEqual(["ask", "read", "post"]);
+  });
+  it("the posted total comes from the fresh read, and a moved count asks again with the new total", async () => {
+    const r = await run({}, 1, true, { ...BODY, paid_quantity: 3 });
+    expect(r.posts).toEqual([4]);
+    const reads = [{ ...BODY, paid_quantity: 5 }, { ...BODY, paid_quantity: 5 }];
+    const posts = [];
+    const asked = [];
+    const out = await changeEngineTotal(BODY, 1, { confirm: async (q) => (asked.push(q), true), read: async () => reads.shift(), post: async (q) => posts.push(q) });
+    expect(out).toBe("posted");
+    expect(posts).toEqual([6]);
+    expect(asked).toHaveLength(2);
+    expect(asked[1]).toContain("6 engines");
+  });
+  it("a count that keeps moving, or an unreadable fresh read, sends nothing", async () => {
+    let n = 3;
+    const posts = [];
+    const moving = await changeEngineTotal(BODY, 1, { confirm: async () => true, read: async () => ({ ...BODY, paid_quantity: ++n }), post: async (q) => posts.push(q) });
+    expect(moving).toBe("moved");
+    expect((await run({}, 1, true, null)).out).toBe("moved");
+    expect(posts).toEqual([]);
+  });
+  it("lowering also sends the fresh count minus one", async () => {
+    const r = await run({}, -1, true, { ...BODY, paid_quantity: 4 });
+    expect(r).toMatchObject({ out: "posted", posts: [3], asked: [] });
+  });
+  it("posts the total once on an explicit yes", async () => {
+    const r = await run({}, 1, true);
+    expect(r).toMatchObject({ out: "posted", posts: [4] });
+  });
+  it.each([false, undefined, "yes", null])("sends nothing when the answer is %s", async (answer) => {
+    const r = await run({}, 1, answer);
+    expect(r).toMatchObject({ out: "declined", posts: [] });
+  });
+  it("the question shows the new total, the price each, the proration and the renewal", async () => {
+    const r = await run({}, 1, true);
+    expect(r.asked).toEqual(["Add an engine? You will pay for 4 engines at $17 a month each. The extra engine is charged now, prorated for the rest of this month, and renews monthly."]);
+    expect(engineRaiseQuestion({ price_usd_month: 12.5 }, 1)).toContain("1 engine at $12.50 a month each");
+  });
+  it.each([undefined, null, "17", NaN, 0, -3, Infinity])("an unreadable price (%s) asks nothing and sends nothing", async (price) => {
+    const r = await run({ price_usd_month: price }, 1, true);
+    expect(r).toEqual({ out: "no_price", posts: [], asked: [] });
+    expect(ENGINE_PRICE_UNREADABLE).toMatch(/nothing was changed/);
+  });
+  it("the only POST to the engine-quantity route goes through the asking function, with the shared confirm", () => {
+    const src = readFileSync(join(ROOT, "apps", "workspace", "apps", "budget-billing", "budget-billing-app.js"), "utf8");
+    expect(src.match(/api\("POST", ENGINE_QTY/g)).toHaveLength(1);
+    expect(src).toMatch(/changeEngineTotal\(state\.engine, step, \{ confirm: confirmAction, read: \(\) => api\("GET", ENGINE, undefined, abort\.signal\), post: \(q\) => api\("POST", ENGINE_QTY/);
+  });
+  it("a + press when the stored count is ahead of the drawn count still asks and posts fresh + 1", async () => {
+    // Drawn at 3, a background read already moved the stored count to 5: the + must stay a raise.
+    const ahead = { ...BODY, paid_quantity: 5 };
+    const r = await run(ahead, 1, true, ahead);
+    expect(r.asked).toHaveLength(1);
+    expect(r.asked[0]).toContain("6 engines");
+    expect(r).toMatchObject({ out: "posted", posts: [6] });
+  });
+  it("a - press never asks the add question, even with the stored count behind", async () => {
+    const behind = { ...BODY, paid_quantity: 2 };
+    const r = await run(behind, -1, true, { ...BODY, paid_quantity: 4 });
+    expect(r.asked).toEqual([]);
+    expect(r.out).not.toBe("declined");
+    const stable = await run({}, -1, true);
+    expect(stable).toMatchObject({ out: "posted", posts: [2], asked: [] });
+  });
+  it("a price that changed after the question asks again with the new price", async () => {
+    const reads = [{ ...BODY, price_usd_month: 23 }, { ...BODY, price_usd_month: 23 }];
+    const posts = [];
+    const asked = [];
+    const out = await changeEngineTotal(BODY, 1, { confirm: async (q) => (asked.push(q), true), read: async () => reads.shift(), post: async (q) => posts.push(q) });
+    expect(out).toBe("posted");
+    expect(asked).toHaveLength(2);
+    expect(asked[0]).toContain("$17 a month");
+    expect(asked[1]).toContain("$23 a month");
+    expect(posts).toEqual([4]);
+  });
+  it("lowering is a credit that stops no engine: no question, one post", async () => {
+    const r = await run({}, -1, false);
+    expect(r).toEqual({ out: "posted", posts: [2], asked: [] });
   });
 });

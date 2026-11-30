@@ -14,7 +14,7 @@
 //     stays the enforcement.
 //   * Every node is built with the shared h(); nothing here parses markup.
 import { on, onRefresh } from "../../core/cloud-live.js";
-import { h, usd as money } from "../_lib/dom.js"; // money: 600 -> $600.00, 12.3456 -> $12.3456; the one currency formatter every screen shares
+import { h, confirmAction, usd as money } from "../_lib/dom.js"; // money: 600 -> $600.00, 12.3456 -> $12.3456; the one currency formatter every screen shares
 import { api, ApiFailure, createRetryGate, isRateLimited, retryWords, waitSeconds } from "../_lib/api.js";
 
 const USAGE = "/api/v1/usage";
@@ -132,6 +132,36 @@ export function engineRefusal(e) {
   const status = e && typeof e.status === "number" ? e.status : 0;
   return { text: Object.hasOwn(ENGINE_BY_STATUS, status) ? ENGINE_BY_STATUS[status] : ENGINE_FAILED };
 }
+/** The question asked before more engines are bought, or null when the price can't be read (then nothing is sent). Every figure comes from the synced read; the total is the one the click asks for. */
+export function engineRaiseQuestion(body, total) {
+  const price = body && body.price_usd_month;
+  if (typeof price !== "number" || !Number.isFinite(price) || price <= 0 || !Number.isInteger(total) || total < 1) return null;
+  const each = Number.isInteger(price) ? "$" + price : money(price);
+  return "Add an engine? You will pay for " + total + " engine" + (total === 1 ? "" : "s") + " at " + each + " a month each. The extra engine is charged now, prorated for the rest of this month, and renews monthly.";
+}
+export const ENGINE_PRICE_UNREADABLE = "The engine price couldn't be read, so nothing was changed. Try again in a moment.";
+/** Raising asks first and posts only on an explicit yes. Lowering is a credit (the server refuses a total below the engines running, so none is stopped) and posts at once. Returns "posted", "declined" or "no_price". */
+export async function changeEngineTotal(body, step, { confirm, post, read }) {
+  // `step` is +1 or -1: the button's own direction. The route sets an ABSOLUTE total, so the number sent is the freshly read paid count plus the step, never a count drawn earlier; the direction never comes from a stored count, which a background read may have moved.
+  let cur = body;
+  for (let i = 0; i < 3; i++) {
+    const want = cur.paid_quantity + step;
+    if (step > 0) {
+      const question = engineRaiseQuestion(cur, want);
+      if (question === null) return "no_price";
+      if ((await confirm(question)) !== true) return "declined";
+    }
+    const fresh = await read();
+    if (!fresh || !Number.isInteger(fresh.paid_quantity)) return "moved";
+    // A raise also needs the price the person saw: a changed price asks again instead of charging a price they did not see.
+    if (fresh.paid_quantity === cur.paid_quantity && (step < 0 || fresh.price_usd_month === cur.price_usd_month)) {
+      await post(want);
+      return "posted";
+    }
+    cur = fresh; // the count moved while the question was open: ask again with the new total
+  }
+  return "moved";
+}
 const priceWords = (n) => (typeof n === "number" && Number.isFinite(n) ? (Number.isInteger(n) ? "$" + n : money(n)) + " a month per live engine" : "");
 
 /**
@@ -181,8 +211,8 @@ export function engineNode(m, body, act, notice, busy) {
       m.paid === null ? null : h("p", { class: "bb-muted", "data-testid": "bb-engine-summary" }, body.paid_quantity + " paid, " + body.live_count + " live"),
       m.lines.map((t) => h("p", { class: "bb-muted", "data-testid": "bb-engine-line" }, t)),
       h("div", { class: "bb-inline" },
-        m.minus ? btn("minus", "-", { hold: m.minus.disabled, aria: "Remove an engine" }, () => act.total(body.paid_quantity - 1)) : null,
-        m.plus ? btn("plus", "+", { hold: m.plus.disabled, aria: "Add an engine" }, () => act.total(body.paid_quantity + 1)) : null,
+        m.minus ? btn("minus", "-", { hold: m.minus.disabled, aria: "Remove an engine" }, () => act.total(-1)) : null,
+        m.plus ? btn("plus", "+", { hold: m.plus.disabled, aria: "Add an engine" }, () => act.total(1)) : null,
         m.choose ? btn("choose", "Choose plan", {}, act.choose) : null,
         m.portal ? btn("portal", "Open billing portal", {}, act.portal) : null),
       m.hint ? h("p", { class: "bb-muted", "data-testid": "bb-engine-hint" }, m.hint) : null,
@@ -475,14 +505,17 @@ export function mountBudgetBilling(host) {
   }
 
   // The engine change routes answer for the owner only. After every answer, good or refused, the row reads the synced state again: what it shows is never a number worked out from the click.
-  function changeEngines(total) {
-    const raising = total > state.engine.paid_quantity;
+  function changeEngines(step) {
+    const raising = step > 0;
     run(async () => {
       state.engineHint = "";
       engineNotice.textContent = "";
       try {
-        await api("POST", ENGINE_QTY, { quantity: total }, abort.signal);
-        engineNotice.textContent = raising ? ENGINE_COPY.added : ENGINE_COPY.removed;
+        const out = await changeEngineTotal(state.engine, step, { confirm: confirmAction, read: () => api("GET", ENGINE, undefined, abort.signal), post: (q) => api("POST", ENGINE_QTY, { quantity: q }, abort.signal) });
+        if (out === "no_price") engineNotice.textContent = ENGINE_PRICE_UNREADABLE;
+        else if (out === "moved") engineNotice.textContent = "The number of engines changed while you were deciding, so nothing was changed. Check the count and try again.";
+        else if (out === "posted") engineNotice.textContent = raising ? ENGINE_COPY.added : ENGINE_COPY.removed;
+        else return; // declined: nothing was sent, nothing to re-read
       } catch (e) {
         if (e && e.name === "AbortError") throw e;
         if (isRateLimited(e)) startWait(e);

@@ -928,6 +928,15 @@ async function engineWorldRoutes(page: Page, w: EngineWorld) {
   });
 }
 const confirmPending = (w: EngineWorld) => { if (w.pending !== null) w.paid = w.pending; w.pending = null; };
+/** Replaces the shell's themed confirm with one that records each question and answers as told; a reload brings the real one back, so set it before each raise. */
+async function answerConfirm(page: Page, yes: boolean) {
+  await page.evaluate((answer) => {
+    const w = window as unknown as { fulcConfirm: (m: string) => Promise<boolean>; __asked: string[] };
+    w.__asked = [];
+    w.fulcConfirm = async (m: string) => { w.__asked.push(m); return answer; };
+  }, yes);
+}
+const asked = (page: Page) => page.evaluate(() => (window as unknown as { __asked: string[] }).__asked);
 async function reopen(page: Page) {
   await page.reload();
   await bootToDesktop(page, { keepPaused: false });
@@ -945,7 +954,15 @@ test.describe("D#845 ON-22c-2: Budget & Billing Engines row", () => {
     await expect(tid(page, "bb-engine-paid")).toHaveText("3");
     await expect(tid(page, "bb-engine-live")).toHaveText("2");
 
+    // Declining the price question sends nothing; the question names the new total, the monthly price and the proration.
+    await answerConfirm(page, false);
+    await tid(page, "bb-engine-plus").click();
+    await expect.poll(() => asked(page)).toHaveLength(1);
+    expect((await asked(page))[0]).toMatch(/4 engines at \$17 a month each.*charged now, prorated.*renews monthly/);
+    expect(w.posts).toEqual([]);
+
     // Raise: accepted, and the row keeps the synced 3 until the provider confirms.
+    await answerConfirm(page, true);
     await tid(page, "bb-engine-plus").click();
     await expect(tid(page, "bb-engine-notice")).toHaveText("Engine added. This updates when the provider confirms the change.");
     await expect(tid(page, "bb-engine-paid")).toHaveText("3");
@@ -955,6 +972,7 @@ test.describe("D#845 ON-22c-2: Budget & Billing Engines row", () => {
 
     // An unpaid raise changes nothing and offers the portal.
     w.declineNext = true;
+    await answerConfirm(page, true);
     await tid(page, "bb-engine-plus").click();
     await expect(tid(page, "bb-engine-notice")).toHaveText("The charge wasn't collected, so nothing changed. Update your payment method and try again.");
     await expect(tid(page, "bb-engine-portal")).toBeVisible();
@@ -989,6 +1007,7 @@ test.describe("D#845 ON-22c-2: Budget & Billing Engines row", () => {
     const gate = new Promise<void>((r) => (release = r));
     await page.route("**/api/v1/billing/engine-quantity", async (route) => { w.posts.push(route.request().postDataJSON()); await gate; await json(route, 200, { quantity: 4 }); });
     await reopen(page);
+    await answerConfirm(page, true);
     await tid(page, "bb-engine-plus").dblclick({ noWaitAfter: true });
     await expect(tid(page, "bb-engine-plus")).toBeDisabled();
     await expect(tid(page, "bb-engine-minus")).toBeDisabled();
