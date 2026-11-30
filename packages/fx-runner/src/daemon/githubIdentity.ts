@@ -120,6 +120,8 @@ export function createGithubIdentity(config: {
     }
     if (sent.kind === "recorded") recordedId = message.state === "ok" ? message.github_user_id : undefined;
     if (sent.kind === "recorded" || sent.kind === "no_facts") return sent.kind;
+    // The report went out and no answer confirmed it (lost answer, timeout, 5xx): the cloud may hold the new account or the old one, so the id kept from an earlier report is no longer known to match it.
+    recordedId = undefined;
     return "unsent";
   };
 

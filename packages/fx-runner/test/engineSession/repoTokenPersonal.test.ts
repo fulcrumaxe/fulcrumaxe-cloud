@@ -85,6 +85,22 @@ describe("personal identity in the repo token loop", () => {
     expect(r.revoked).not.toContain(OWN); // ending the session never revokes the person's own token
   });
 
+  it("checks exactly the token it puts: one host read per ask, the same string to ownMatches and to the put", async () => {
+    // the host answers a different string on every read, so a second read would check one token and put another
+    let reads = 0;
+    const checked: string[] = [];
+    const r = rig([personal(), personal("ghs_second_app")], { host: async () => `gho_read_${++reads}_0123456789`, matches: (t) => (checked.push(t), true) });
+    r.begin();
+    await r.fire();
+    expect(r.hostReads.n).toBe(1);
+    expect(checked).toEqual(["gho_read_1_0123456789"]);
+    expect(r.puts[0]).toEqual(checked);
+    await r.fire();
+    expect(r.hostReads.n).toBe(2); // one more read for the next ask, not two
+    expect(checked).toEqual(["gho_read_1_0123456789", "gho_read_2_0123456789"]);
+    expect(r.puts[0]).toEqual(checked);
+  });
+
   it("an App token the guest held is revoked once the person's token replaces it", async () => {
     const r = rig([app(), personal("ghs_next_app")]);
     r.begin();
