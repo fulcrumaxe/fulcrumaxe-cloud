@@ -41,6 +41,8 @@ export interface RepoIdentityView {
   /** The placed machine's runner id; null when the project is not placed or the runner was removed. Never shown. */
   runnerId: string | null;
   github: ServingGithub;
+  /** True from a switch back to the app until the restart of the engine session it asks for has been issued (migration 1137). */
+  restartPending: boolean;
 }
 
 /**
@@ -49,8 +51,8 @@ export interface RepoIdentityView {
  * Account predicates are explicit on every table.
  */
 export async function readRepoIdentityView(client: Pick<PoolClient, 'query'>, accountId: string, repoId: string): Promise<RepoIdentityView | null> {
-  const { rows } = await client.query<{ identity: GithubIdentity | null; rid: string | null; machine: string | null; state: 'ok' | 'invalid' | null; uid: string | null; login: string | null; scopes: string[] | null }>(
-    `SELECT i.identity, rn.id AS rid, NULLIF(rs.name, '') AS machine, f.github_state AS state, f.github_user_id::text AS uid, f.github_login AS login, f.github_scopes AS scopes
+  const { rows } = await client.query<{ identity: GithubIdentity | null; restart: boolean; rid: string | null; machine: string | null; state: 'ok' | 'invalid' | null; uid: string | null; login: string | null; scopes: string[] | null }>(
+    `SELECT i.identity, (i.restart_pending_at IS NOT NULL) AS restart, rn.id AS rid, NULLIF(rs.name, '') AS machine, f.github_state AS state, f.github_user_id::text AS uid, f.github_login AS login, f.github_scopes AS scopes
        FROM repos r
        LEFT JOIN repo_github_identity i ON i.account_id = r.account_id AND i.repo_id = r.id
        LEFT JOIN project_placements p ON p.account_id = r.account_id AND p.repo_id = r.id
@@ -61,7 +63,7 @@ export async function readRepoIdentityView(client: Pick<PoolClient, 'query'>, ac
     [accountId, repoId],
   );
   const r = rows[0];
-  return r ? { github_identity: r.identity ?? 'app', machine: r.machine, runnerId: r.rid, github: { state: r.state, userId: r.uid, login: r.login, scopes: r.scopes } } : null;
+  return r ? { github_identity: r.identity ?? 'app', machine: r.machine, runnerId: r.rid, github: { state: r.state, userId: r.uid, login: r.login, scopes: r.scopes }, restartPending: r.restart === true } : null;
 }
 
 /** Holds the repo's placement row `FOR SHARE` to the end of the caller's transaction. A move of the project takes the same row `FOR UPDATE`, so a move and a switch to `personal` never interleave. No row, nothing held. */

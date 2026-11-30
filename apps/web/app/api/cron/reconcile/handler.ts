@@ -312,10 +312,12 @@ export function defaultReconcileDeps(): ReconcileHandlerDeps {
       const restarted = await issueSystemStarts(deps, { ...scope, cause: "engine_update" });
       // D#845 MC-9b2d: the start of a move whose carry is sealed.
       const carried = await issueSystemStarts(deps, { ...scope, cause: "state_carry" });
+      // D#845 FU-365: the restart of a session the engine stopped because the project's identity on the code host went back to the app.
+      const switched = await issueSystemStarts(deps, { ...scope, cause: "identity_switched" });
       return {
-        not_configured: queued.not_configured && first.not_configured && restarted.not_configured && carried.not_configured,
-        issued: queued.issued + first.issued + restarted.issued + carried.issued,
-        results: [...queued.results, ...first.results, ...restarted.results, ...carried.results],
+        not_configured: queued.not_configured && first.not_configured && restarted.not_configured && carried.not_configured && switched.not_configured,
+        issued: queued.issued + first.issued + restarted.issued + carried.issued + switched.issued,
+        results: [...queued.results, ...first.results, ...restarted.results, ...carried.results, ...switched.results],
       };
     },
     getWorker,

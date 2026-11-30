@@ -12,14 +12,14 @@ vi.mock("@fx/runner-cloud", async (original) => ({
 
 const { defaultReconcileDeps } = await import("./handler.js");
 
-/** D#845 MC-9b2d: the start of a move whose carry is sealed rides the 60 s start job, after the first starts and the engine update restarts, on the same time budget. */
+/** D#845 MC-9b2d: the start of a move whose carry is sealed rides the 60 s start job, after the first starts and the engine update restarts, on the same time budget; FU-365: so does the restart after a switch back to the app, last. */
 describe("the reconcile tick's system starts", () => {
   afterEach(() => vi.unstubAllEnvs());
 
-  it("also runs the state carry pass, and counts what it issued", async () => {
+  it("also runs the state carry pass and the identity-switch restart pass, and counts what it issued", async () => {
     vi.stubEnv("DATABASE_URL_PLATFORM_OPS", "postgres://unused.invalid/none");
     const pass = await defaultReconcileDeps().engineSystemStarts!({ msLeft: () => 1000 });
-    expect(seen.causes).toEqual([undefined, "engine_update", "state_carry"]);
+    expect(seen.causes).toEqual([undefined, "engine_update", "state_carry", "identity_switched"]);
     expect(pass).toEqual({ not_configured: false, issued: 1, results: [{ account_id: "a", repo_id: "r", result: "issued" }] });
   });
 });

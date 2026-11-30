@@ -279,7 +279,7 @@ export function readRepos(raw) {
     id: idKey(r.repo_id), name: r.full_name, runner: typeof r.runner_name === "string" ? r.runner_name : "", liveness: typeof r.liveness === "string" ? r.liveness : "never", machine: r.machine === "online" || r.machine === "offline" ? r.machine : "none",
     lastHeard: typeof r.last_heard_at === "string" ? r.last_heard_at : "", operate: r.operate_enabled === true, halted: r.halted === true, haltPending: r.halt_pending === true,
     haltedAt: typeof r.halted_at === "string" ? r.halted_at : "", haltedBy: isObj(r.halted_by) && typeof r.halted_by.display_name === "string" && r.halted_by.display_name !== "" ? r.halted_by.display_name : "",
-    identity: r.github_identity === "personal" ? "personal" : "app", stopFailed: readStopFailed(r.stop_failed), engineUpdate: readEngineUpdate(r.engine_update), facts: readFacts(r), carry: readCarry(r.carry),
+    identity: r.github_identity === "personal" ? "personal" : "app", restartPending: r.restart_pending === true, stopFailed: readStopFailed(r.stop_failed), engineUpdate: readEngineUpdate(r.engine_update), facts: readFacts(r), carry: readCarry(r.carry),
   }));
 }
 export function readSettings(raw) {

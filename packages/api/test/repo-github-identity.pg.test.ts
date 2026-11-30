@@ -114,8 +114,8 @@ describe('ON-19a: GitHub identity setting', () => {
     await serve(owner.accountId, owner.userId, repoId, { state: 'ok', id: ghId });
     return { owner, adminUser, member, repoId, other, ghId };
   }
-  const SHOWN = { github_login: 'octo-cat', github_scopes: ['repo', 'read:org'], github_invalid: false };
-  const NOTHING = { github_login: null, github_scopes: null, github_invalid: false };
+  const SHOWN = { github_login: 'octo-cat', github_scopes: ['repo', 'read:org'], github_invalid: false, restart_pending: false };
+  const NOTHING = { github_login: null, github_scopes: null, github_invalid: false, restart_pending: false };
   const stored = async (repoId: string) => (await admin.query<{ identity: string }>(`SELECT identity FROM repo_github_identity WHERE repo_id = $1`, [repoId])).rows[0]?.identity;
   const audits = async (accountId: string) =>
     (await admin.query<{ actor: string; payload: Record<string, unknown> }>(`SELECT actor, payload FROM audit_log WHERE account_id = $1 AND action = 'project.github_identity_changed' ORDER BY created_at, id`, [accountId])).rows;
@@ -132,7 +132,7 @@ describe('ON-19a: GitHub identity setting', () => {
     expect(await audits(f.owner.accountId)).toHaveLength(1);
 
     const back = await put(f.adminUser, f.repoId, 'app');
-    expect(await json(back)).toEqual({ github_identity: 'app', machine: null, ...SHOWN });
+    expect(await json(back)).toEqual({ github_identity: 'app', machine: null, ...SHOWN, restart_pending: true });
     expect(await stored(f.repoId)).toBe('app');
     const rows = await audits(f.owner.accountId);
     expect(rows.map((r) => r.payload)).toEqual([
@@ -285,7 +285,7 @@ describe('ON-19a: GitHub identity setting', () => {
     expect([...(await readPersonalRepoIds(admin, f.other.accountId, [f.repoId, second]))]).toEqual([]);
     expect(await readRepoGithubIdentity(admin, f.owner.accountId, f.repoId)).toBe('personal');
     expect([...(await readPersonalRepoIds(admin, f.owner.accountId, [f.repoId, second]))]).toEqual([f.repoId]);
-    expect(await readRepoIdentityView(admin, f.owner.accountId, second)).toEqual({ github_identity: 'app', machine: null, runnerId: null, github: { state: null, userId: null, login: null, scopes: null } });
+    expect(await readRepoIdentityView(admin, f.owner.accountId, second)).toEqual({ github_identity: 'app', machine: null, runnerId: null, github: { state: null, userId: null, login: null, scopes: null }, restartPending: false });
   });
 
   it('a failed audit write rolls the change back, and the machine name is the one the person gave the repo\'s runner', async () => {
@@ -356,7 +356,7 @@ describe('ON-19a: GitHub identity setting', () => {
     const bad = await put(f.owner, refused, 'personal');
     expect(bad.status).toBe(409);
     expect((await json(bad)).error?.code).toBe('github_personal_invalid');
-    expect(await json(await call(f.owner, 'GET', `/repos/${refused}/github-identity`))).toEqual({ github_identity: 'app', machine: null, github_login: null, github_scopes: null, github_invalid: true });
+    expect(await json(await call(f.owner, 'GET', `/repos/${refused}/github-identity`))).toEqual({ github_identity: 'app', machine: null, github_login: null, github_scopes: null, github_invalid: true, restart_pending: false });
     await setGithubId(f.owner.userId, null);
     expect((await put(f.owner, f.repoId, 'personal')).status).toBe(409);
     expect((await put(f.owner, f.repoId, 'app')).status).toBe(200);
