@@ -4,6 +4,7 @@ import { RunnerHttpError, hashProvisioningToken, newProvisioningToken, revokePro
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { enginePlanOffered } from "@fx/billing";
 import { readEngineCoverage } from "@fx/core/src/onboarding/engineCoverage.js";
+import { lockEngineQuantity } from "@fx/core/src/onboarding/liveEngines.js";
 import { markRunnerWork } from "@fx/core/src/pendingWork.js";
 import { reportError } from "@fx/telemetry";
 import { ApiError } from "../errors.js";
@@ -171,8 +172,8 @@ async function running(ctx: ServerCtx, j: Job): Promise<Result> {
   if (!r.seen || r.signed_in === null) return j.step_age > UNPARK_WAITS.heard ? { fail: "engine_not_heard" } : { wait: 10 };
   try {
     const done = await tenant(ctx, async (c) => {
-      // The fence, once more, inside the move: a lock keyed on the account is taken first (the app role may not lock the account row itself), so two machines going live at once are counted one after the other, and a Retry that resumes here (or an adopted server, or a plan that ended while it booted) cannot go live uncovered.
-      await c.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`machine-unpark-move:${acct(ctx)}`]);
+      // The fence, once more, inside the move: the account's engine count lock (the shared key every path that counts engines takes; the app role may not lock the account row itself) is taken first, so two machines going live at once, a placement and a quantity change are counted one after the other, and a Retry that resumes here (or an adopted server, or a plan that ended while it booted) cannot go live uncovered. The private per-move key it replaces guarded nothing but this count.
+      await lockEngineQuantity(c, acct(ctx));
       const row = (await c.query<{ runner_id: string | null }>("SELECT runner_id FROM managed_servers WHERE account_id = $1 AND id = $2 AND status = 'starting' FOR UPDATE", [acct(ctx), j.server_id])).rows[0];
       if (row === undefined) return false;
       const refused = await startRefusal(c, acct(ctx), row.runner_id);

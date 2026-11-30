@@ -551,6 +551,8 @@ describe('audit_write / audit_write_system: append-only, unforgeable audit_log (
         '1135_machine_snapshot_orphans.sql',
         // 1137 (D#845 FU-365) restates 1109's issuer and alters 1121's repo_github_identity, so it goes with them.
         '1137_identity_switch_restart.sql',
+        // 1138 (D#845) adds a function over 1100's engine system start, so it goes with it.
+        '1138_engine_start_quantity_lock.sql',
       ];
       const AUDIT_WRITE_MIGRATIONS = allFiles.filter(
         (f) => BUILDS_ON_HELD_BACK.includes(f) || isAuditWriteMigration(readFileSync(path.join(DEFAULT_MIGRATIONS_DIR, f), 'utf8')),
