@@ -39,7 +39,11 @@ describe('machine unpark schema [pg]', () => {
     await fn((c) => c.query('UPDATE machine_park_jobs SET unpark_token_id = $3 WHERE account_id = $1 AND id = $2', [r.accountId, job, tokenId]));
     return { job, hash, tokenId };
   }
-  const closeJobs = (serverId: string) => admin.query('DELETE FROM machine_park_jobs WHERE server_id = $1', [serverId]);
+  const closeJobs = async (serverId: string) => {
+    await admin.query('DELETE FROM machine_park_jobs WHERE server_id = $1', [serverId]);
+    // 1139 caps outstanding unpark tokens at the open jobs, so what a test minted is cleared with its jobs.
+    await admin.query(`DELETE FROM runner_provisioning_tokens WHERE purpose = 'unpark' AND account_id = (SELECT account_id FROM managed_servers WHERE id = $1)`, [serverId]);
+  };
 
   beforeAll(async () => {
     adminPool = createPool(process.env.DATABASE_URL!);
@@ -116,6 +120,7 @@ describe('machine unpark schema [pg]', () => {
 
     it('mints an unpark token with a life of 600 s, no repositories and the unpark purpose, whatever the caller does', async () => {
       const hash = sha256Hex();
+      await unparkJob(a, serverA);
       const out = (await mint(asA, hash)).rows[0];
       const t = (await admin.query(`SELECT purpose, extract(epoch FROM expires_at - created_at)::int AS life, cardinality(allowed_repo_ids) AS repos, account_id, used_at FROM runner_provisioning_tokens WHERE id = $1`, [out.token_id])).rows[0];
       expect(t).toMatchObject({ purpose: 'unpark', life: 600, repos: 0, account_id: a.accountId, used_at: null });
@@ -124,6 +129,7 @@ describe('machine unpark schema [pg]', () => {
       expect(audit[0].payload).toMatchObject({ purpose: 'unpark', repo_count: 0 });
       expect(JSON.stringify(audit[0].payload)).not.toContain(hash);
       await expect(mint(asA, 'not-a-hash')).rejects.toMatchObject({ code: PG_ERROR.INVALID_PARAMETER_VALUE });
+      await closeJobs(serverA);
     });
 
     it('leaves the ordinary mint as it was: an enroll token with the life it asked for', async () => {
@@ -157,12 +163,14 @@ describe('machine unpark schema [pg]', () => {
     it('does not follow a job of another account that names the token', async () => {
       const other = await server(b);
       const hash = sha256Hex();
+      await unparkJob(a, serverA);
       const tokenId = (await mint(asA, hash)).rows[0].token_id as string;
       const jobB = await unparkJob(b, other.id);
       // A job of account B cannot be pointed at A's token by B (the definer reads through the caller's own account), and the stamp is made as the admin here to prove the join's own predicate.
       await admin.query('UPDATE machine_park_jobs SET unpark_token_id = $2, new_provider_server_id = $3, new_server_ipv4 = $4 WHERE id = $1', [jobB, tokenId, '77', '198.51.100.77']);
       expect(await boundIp(asA, hash)).toEqual({ bound: true, ip: null });
       await closeJobs(other.id);
+      await closeJobs(serverA);
     });
 
     it('is NULL once the job is finished, and for a token that is not of the 600 s shape', async () => {

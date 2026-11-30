@@ -553,6 +553,8 @@ describe('audit_write / audit_write_system: append-only, unforgeable audit_log (
         '1137_identity_switch_restart.sql',
         // 1138 (D#845) adds a function over 1100's engine system start, so it goes with it.
         '1138_engine_start_quantity_lock.sql',
+        // 1139 (D#845 FU-363) restates 1136's unpark token definers and 0786's mint, so it goes with them.
+        '1139_unpark_token_checks.sql',
       ];
       const AUDIT_WRITE_MIGRATIONS = allFiles.filter(
         (f) => BUILDS_ON_HELD_BACK.includes(f) || isAuditWriteMigration(readFileSync(path.join(DEFAULT_MIGRATIONS_DIR, f), 'utf8')),

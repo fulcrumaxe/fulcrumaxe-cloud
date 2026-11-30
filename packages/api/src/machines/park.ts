@@ -1,6 +1,6 @@
 import type { PoolClient } from "pg";
 import { HetznerError, MachineProviderError, createHetznerProvider, type HetznerClient } from "@fx/hetzner";
-import { RunnerHttpError, issueEngineSessionStart, issueEngineSessionStop, revokeProvisioningToken, revokeRunner, type RunnerCloudDeps } from "@fx/runner-cloud";
+import { RunnerHttpError, issueEngineSessionStart, issueEngineSessionStopWhile, revokeProvisioningToken, revokeRunner, type RunnerCloudDeps } from "@fx/runner-cloud";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { clearEngineHalt, setEngineHalt } from "@fx/db/src/engineHalt.js";
 import { writeEngineAudit } from "@fx/db/src/engineAudit.js";
@@ -25,7 +25,7 @@ export const PARK_WAITS = { stop: 10 * 60, halt: 5 * 60, shutdown: 120, poweroff
 const CANCELLABLE = ["pausing", "powering_off", "snapshotting", "verifying"];
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** Tests only: `afterRead` is called right after a look read its job, before it acts, so a Cancel can land in that gap; `beforeMove` is called after a step's side effect and before its move is written, so a throw there is a worker killed at that point. */
-export const parkHooks: { beforeMove?: (step: Step) => void | Promise<void>; afterRead?: (step: Step) => void | Promise<void> } = {};
+export const parkHooks: { beforeMove?: (step: Step) => void | Promise<void>; afterRead?: (step: Step) => void | Promise<void>; afterHold?: () => void | Promise<void> } = {};
 
 interface Job {
   id: string; step: Step; substep: "stop" | "halt" | "shutdown" | "poweroff" | null; step_at: string; step_age: number; cancel_age: number; failed_step: Step | null; park_id: string; snapshot_image_id: string | null;
@@ -68,6 +68,16 @@ const sub = async (ctx: ServerCtx, j: Job, name: NonNullable<Job["substep"]>): P
 const holds = async (ctx: ServerCtx, j: Job): Promise<boolean> =>
   (await tenant(ctx, (c) => c.query(
     "SELECT 1 FROM machine_park_jobs WHERE account_id = $1 AND id = $2 AND step = $3 AND failed_step IS NULL AND cancel_requested_at IS NULL AND finished_at IS NULL", [acct(ctx), j.id, j.step]))).rowCount === 1;
+/**
+ * The same check as `holds`, inside the transaction that then issues the stop, with the job row held FOR SHARE until that transaction commits: a Cancel (which updates the row) waits for the stop to be written, or finds it never was.
+ * Without the lock the job could be cancelled between the check and the stop, and the stop would land after the Cancel's own start.
+ */
+const holdsFor = (ctx: ServerCtx, j: Job) => async (c: PoolClient): Promise<boolean> => {
+  const open = await c.query("SELECT 1 FROM machine_park_jobs WHERE account_id = $1 AND id = $2 AND step = $3 AND failed_step IS NULL AND cancel_requested_at IS NULL AND finished_at IS NULL FOR SHARE", [acct(ctx), j.id, j.step]);
+  if (open.rowCount !== 1) return false;
+  if (process.env.NODE_ENV === "test") await parkHooks.afterHold?.();
+  return true;
+};
 /** A look that wrote a sub-step, or lost the job (cancelled, finished or moved), does nothing more and looks again at once. */
 const again: Result = { wait: 0 };
 const onServer = <T>(ctx: ServerCtx, j: Job, f: (c: HetznerClient, id: number) => Promise<T>): Promise<T> =>
@@ -87,8 +97,7 @@ async function pausing(ctx: ServerCtx, deps: RunnerCloudDeps, j: Job): Promise<R
       if (s === "done") continue;
       all = false;
       if (s === undefined) {
-        if (!(await holds(ctx, j))) return again;
-        await issueEngineSessionStop(deps, ctx.principal, repo, "park");
+        if ((await issueEngineSessionStopWhile(deps, ctx.principal, repo, "park", holdsFor(ctx, j))) === null) return again;
       }
       else if (s !== "issued" && s !== "delivered") failed = true;
     }

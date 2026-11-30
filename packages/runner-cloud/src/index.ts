@@ -244,9 +244,11 @@ export {
   issueEngineSessionDelete,
   issueEngineSessionStart,
   issueEngineSessionStop,
+  issueEngineSessionStopWhile,
   startEngine,
   type EngineStopReason,
   type IssuedSessionJob,
+  type StopHold,
   type PersonStopReason,
 } from "./engineSession.js";
 export { cancelGhLogin, ghLoginReportRun, readGhLogin, signOutOfGh, startGhLogin } from "./ghLogin.js";
