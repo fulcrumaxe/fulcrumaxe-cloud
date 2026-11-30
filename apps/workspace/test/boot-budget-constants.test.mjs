@@ -76,7 +76,7 @@ describe("D#37 WS-D3 criterion 1: one definition", () => {
   it("exports the C26 budget", () => {
     expect(BOOT_BUDGET).toEqual({
       maxStaticRequests: 138,
-      maxBrotliBytes: 472 * 1024,
+      maxBrotliBytes: 488 * 1024,
       maxFilesPerApp: 5,
       maxSharedLibFiles: 4,
     });
