@@ -62,7 +62,7 @@ import { createSandboxCommandReceiver } from "../daemon/sandboxCommands.js";
 import { createClaudeLoginRunner, type ClaudeLoginHost } from "../daemon/claudeLogin.js";
 import { createGhLoginRunner } from "../daemon/ghLogin.js";
 import { createMachineCommandReceiver } from "../daemon/machineCommands.js";
-import { createInventoryReporter } from "../daemon/sandboxInventory.js";
+import { createInventoryReporter, type InventoryReporter, type InventorySource } from "../daemon/sandboxInventory.js";
 import { createBridgeApply, type EngineBridgeCommandOptions } from "./engineBridge.js";
 import { createHostLoadReporter } from "../daemon/hostLoad.js";
 import { startEngineBridge, type EngineBridge, type EngineBridgePorts } from "../engineBridge/daemon.js";
@@ -488,7 +488,12 @@ export async function runCommand(ctx: CommandContext, host: RunHost, hooks: RunH
     /** The live stack only when this run's engine is `microvm`: an `os_sandbox` runner reports no inventory and takes no signed VM command. */
     const vm = engine === "microvm" ? built : undefined;
     // One reporter serves the claim and the heartbeat, so the two share what was last sent. A host with no VM stack has none.
-    const inventoryReporter = vm !== undefined && readHostFacts(engine)?.sandbox_engine === "microvm" ? createInventoryReporter({ source: daemonInventorySource(vm.sdk), now: ctx.now, every: () => leaseGuard.holding() }) : undefined;
+    const microvmReporter = vm !== undefined && readHostFacts(engine)?.sandbox_engine === "microvm" ? createInventoryReporter({ source: daemonInventorySource(vm.sdk), now: ctx.now, every: () => leaseGuard.holding() }) : undefined;
+    // D#845 ON-18b: the standard tier's engine sessions are listed the same way (a session this runner holds, running), from the parts built below; until they exist the reporter says nothing, and no capability is listed for it.
+    const standardInventory: { source?: InventorySource } = {};
+    const standardReporter = vm === undefined && host.uid !== undefined ? createInventoryReporter({ source: { list: async () => (await standardInventory.source?.list()) ?? [] }, now: ctx.now, every: () => leaseGuard.holding() }) : undefined;
+    const inventoryReporter: InventoryReporter | undefined = microvmReporter ?? (standardReporter === undefined ? undefined : { next: async () => (standardInventory.source === undefined ? undefined : standardReporter.next()) });
+    const inventoryListed = (): boolean => inventoryReporter !== undefined && (microvmReporter !== undefined || standardInventory.source !== undefined);
     // D#845 MC-8b: the Claude sign-in link. The receiver and the runner it drives are built before the client, and reach it only through these two calls (made later, from a claim).
     const claudeLogin = createClaudeLoginRunner({
       host: host.claudeLogin,
@@ -809,7 +814,9 @@ export async function runCommand(ctx: CommandContext, host: RunHost, hooks: RunH
       const stateCarry = createStateCarryClient({ origin: registration.cloud_origin, key, now: ctx.now, fetchFn: ctx.fetchFn, bypass: requireUsable(ctx.bypass) });
       const engineSessionArmed = vm !== undefined && vmDeps !== undefined && host.uid !== undefined && host.microvm?.deps?.snapshots !== undefined;
       const capabilityList = async () => [...RUNNER_BUILD_CAPABILITIES.filter((c) => ((c !== MACHINE_LOGIN_CAPABILITY && c !== GH_LOGIN_CAPABILITY) || host.managedServer?.() === true) && (c !== PROJECT_SETUP_CAPABILITY || setupJobsPossible) && (c !== ENGINE_SESSION_CAPABILITY || engineSessionArmed) && (c !== REPO_TOKEN_REFRESH_CAPABILITY || engineSessionArmed)), ...(carryCapabilityArmed(engineSessionArmed, stateCarry) ? [ENGINE_CARRY_CAPABILITY] : []), SANDBOX_COMMAND_CAPABILITY, ...(factsWithKvm?.kvm === undefined ? [] : [KVM_FACT_HELLO_CAPABILITY]), ...(platformFact === undefined ? [] : [PLATFORM_FACT_HELLO_CAPABILITY]), ...(preflightReporter === undefined ? [] : [PREFLIGHT_HELLO_CAPABILITY]), ...(inventoryReporter === undefined ? [] : [HEARTBEAT_INVENTORY_HELLO_CAPABILITY]), ...(engineLeaseArmed ? [ENGINE_LEASE_HELLO_CAPABILITY] : []), ...(await verifyLocal.capabilities())];
-      const helloBody = async (facts: typeof factsPlain) => ({ protocol_version: RUNNER_PROTOCOL_VERSION, binary_version: RUNNER_VERSION, model_auth_present: await modelAuth(), isolation: "host_sandbox" as const, ...(facts === undefined ? {} : { facts }), capabilities: await capabilityList() });
+      // The heartbeat-inventory capability is advertised only once a source is wired (a standard-tier machine lists none until its session parts exist).
+      const advertisedCapabilities = async () => (await capabilityList()).filter((c) => c !== HEARTBEAT_INVENTORY_HELLO_CAPABILITY || inventoryListed());
+      const helloBody = async (facts: typeof factsPlain) => ({ protocol_version: RUNNER_PROTOCOL_VERSION, binary_version: RUNNER_VERSION, model_auth_present: await modelAuth(), isolation: "host_sandbox" as const, ...(facts === undefined ? {} : { facts }), capabilities: await advertisedCapabilities() });
       const firstHello = await helloMessage();
       let advertised = JSON.stringify(firstHello.capabilities);
       let advertisedAuth = firstHello.model_auth_present;
@@ -927,8 +934,9 @@ export async function runCommand(ctx: CommandContext, host: RunHost, hooks: RunH
         guestDeps === undefined || sessionCommon === undefined || scopes?.ok !== true
           ? undefined
           : (() => {
-              const parts = createStandardSessionParts({ guest: { ...guestDeps, jobsRoot: path.join(path.dirname(mirrorsRoot), "engine-sessions", "roots"), cacheDir: path.dirname(mirrorsRoot), scope: { tools: scopes.tools, runtimeDir: scopes.runtimeDir, budget: budgets().heavy } }, xdgRuntimeDir: host.xdgRuntimeDir, capture: host.engine.capture, supervise: host.engineSupervise === true ? { claudePath: binaryPath } : undefined });
-              return createEngineSessionHandlers({ vm: parts.vm, port: () => parts.port, state: parts.state, wipeToken: parts.wipeToken, tier: "unit", minGuestMb: 1, get paths() { return parts.paths(); }, get engineDir() { return path.join(path.dirname(parts.paths().workspace), ".fx-engine"); }, ...sessionCommon });
+              const parts = createStandardSessionParts({ guest: { ...guestDeps, jobsRoot: path.join(path.dirname(mirrorsRoot), "engine-sessions", "roots"), cacheDir: path.dirname(mirrorsRoot), scope: { tools: scopes.tools, runtimeDir: scopes.runtimeDir, budget: budgets().heavy } }, xdgRuntimeDir: host.xdgRuntimeDir, capture: host.engine.capture, now: () => ctx.now(), supervise: host.engineSupervise === true ? { claudePath: binaryPath } : undefined });
+              standardInventory.source = { list: parts.inventory };
+              return createEngineSessionHandlers({ vm: parts.vm, port: () => parts.port, state: parts.state, wipeToken: parts.wipeToken, repoToken, putRepoToken: parts.putToken, tier: "unit", minGuestMb: 1, get paths() { return parts.paths(); }, get engineDir() { return path.join(path.dirname(parts.paths().workspace), ".fx-engine"); }, ...sessionCommon });
             })();
       const sessionHandlers = sessionHandlersFor({ microvm: microvmSessions, standard: standardSessions }, () => effectiveEngine(engine, loadSettings(stateDir).sandboxEngine));
       // D#845 ON-13c3: the same stop path a signed stop job takes, for the guard's own stop of a session whose lease ran out.
@@ -941,7 +949,7 @@ export async function runCommand(ctx: CommandContext, host: RunHost, hooks: RunH
       // D#845 ON-27d2: `twin_sync` runs on the host too (no guest, no model): it reads the public repository anonymously, builds one commit on the twin's tip from this machine's own mirror and pushes it to a branch of the twin with the job's own one-use credential. Same offer rule.
       const twinSyncHandler = createTwinSyncHandler({ git: setupParts.git, mirrors, client, revoke: (token) => setupRevoker.revokeToken(token), scratchRoot: path.join(stateDir, "twin-sync") });
       const sessionLock = createSessionLock();
-      const leaseOn = sessionHandlers !== undefined && inventoryReporter !== undefined;
+      const leaseOn = sessionHandlers !== undefined && inventoryListed();
       leaseGuard.bind(leaseOn ? sessionStopperOf(sessionHandlers.engine_session_stop, sessionLock) : undefined);
       if (leaseOn) repoTokenStop.stop = sessionStopperOf(sessionHandlers.engine_session_stop, sessionLock, "token_refresh_failed");
       engineLeaseArmed = leaseOn;
@@ -1009,7 +1017,7 @@ export async function runCommand(ctx: CommandContext, host: RunHost, hooks: RunH
           // D#845 ON-21b: a reading is due (this asks for it at most hourly and never waits on it), and the codes a hello would carry now differ from the ones the last hello sent: say so at once.
           void preflightReporter?.refresh();
           const preflightStale = helloAnswered && (preflightNow() === undefined ? undefined : JSON.stringify(preflightNow())) !== preflightSent;
-          if (kvmStale || platformStale || preflightStale || (due && (JSON.stringify(await capabilityList()) !== advertised || (await modelAuth()) !== advertisedAuth))) {
+          if (kvmStale || platformStale || preflightStale || (due && (JSON.stringify(await advertisedCapabilities()) !== advertised || (await modelAuth()) !== advertisedAuth))) {
             const changed = await helloMessage();
             advertised = JSON.stringify(changed.capabilities);
             advertisedAuth = changed.model_auth_present;

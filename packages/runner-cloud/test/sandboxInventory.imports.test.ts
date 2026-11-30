@@ -36,6 +36,7 @@ const ALLOWED: Record<string, string> = {
   "packages/db/migrations/1105_engine_operate_queue.sql": "the `operate_on` start list reads the inventory for the same one hint as 1100 (the signed start's `resume` flag, which the machine re-checks), and the issuer it restates carries 1100's own copy of that hint; no gate reads it, the gates are coverage, operate and the cause",
   "packages/db/migrations/1109_engine_update_pr.sql": "the `engine_update` start list reads the inventory for the same one hint as 1100 and 1105 (the signed start's `resume` flag, which the machine re-checks), and the issuer it restates carries 1105's own copy of that hint; no gate reads it, the gates are coverage, operate and the cause",
   "packages/runner-cloud/src/engineSession.ts":"reads the inventory for two hints only: whether an engine's sandbox is listed (the signed start's `resume` flag, which the machine re-checks) and which engines are up (the set a stop is issued for, the safe direction); no gate (coverage, operate, role) reads it",
+  "packages/fx-runner/src/engineSession/standardTier.ts": "builds this runner's own inventory rows for the standard-tier engine session on this machine; it decides nothing from them and reads no cloud inventory",
   "packages/fx-runner/src/vm/sandboxd/management.ts": "the daemon's own inventory and lifecycle views for the runner's sandbox reporter; reads the daemon's table, computes no permission from it",
 };
 
