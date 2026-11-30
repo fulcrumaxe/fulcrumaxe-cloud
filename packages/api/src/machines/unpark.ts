@@ -8,6 +8,7 @@ import { markRunnerWork } from "@fx/core/src/pendingWork.js";
 import { reportError } from "@fx/telemetry";
 import { ApiError } from "../errors.js";
 import { engineCoverageError } from "../engineCoverage.js";
+import { renderUnparkUserData } from "./unparkBoot.js";
 import { requireCredential, revokeQuietly } from "./lifecycle.js";
 import { machineServerDeps, withHetznerClient, withHetznerServerClient, type ServerCtx } from "./servers.js";
 /**
@@ -20,12 +21,8 @@ import { machineServerDeps, withHetznerClient, withHetznerServerClient, type Ser
  */
 type Step = "creating" | "booting" | "registering" | "running";
 export const UNPARK_WAITS = { boot: 10 * 60, register: 10 * 60, heard: 10 * 60, delete: 10 * 60 } as const;
-const TOKEN = /^fxrp_[A-Za-z0-9]{40}$/;
-/** The server's `user_data`: the link code in a root-only 0600 file. What the boot does with it (`fx-runner register --token-file`, then deleting it, P-17) is the runner row's (MC-6b2). */
-export function renderUnparkUserData(token: string): string {
-  if (!TOKEN.test(token)) throw new Error("renderUnparkUserData: not a provisioning token");
-  return `#cloud-config\n${JSON.stringify({ write_files: [{ path: "/root/.fx-unpark-token", owner: "root:root", permissions: "0600", content: token }] }, null, 2)}\n`;
-}
+/** The server's `user_data`: the link code in a root-only 0600 file and the boot script that registers with it, deletes it and starts the runner again (P-17; `unparkBoot.ts`). */
+export { renderUnparkUserData };
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** Tests only: `beforeMove` runs after a step's side effect and before its move is written (a throw there is a look that dies at that point). */
 export const unparkHooks: { beforeMove?: (step: Step) => void | Promise<void>; /** Between the definer call and the row update inside `record`'s one transaction. */ inRecord?: () => void | Promise<void> } = {};
