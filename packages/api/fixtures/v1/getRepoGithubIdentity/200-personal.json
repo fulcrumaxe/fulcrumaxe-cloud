@@ -1,4 +1,10 @@
 {
   "github_identity": "personal",
-  "machine": "Studio laptop"
+  "machine": "Studio laptop",
+  "github_login": "octo-cat",
+  "github_scopes": [
+    "repo",
+    "read:org"
+  ],
+  "github_invalid": false
 }

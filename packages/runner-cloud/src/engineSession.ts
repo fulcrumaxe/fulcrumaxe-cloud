@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import { ENGINE_VERSION_PATTERN, MACHINE_JOB_MAX_LIFE_S, type ENGINE_STOP_REASONS, type MachineJob } from "@fulcrumaxe/runner-protocol";
 import { engineCoverageRefusal, readEngineCoverage } from "@fx/core/src/onboarding/engineCoverage.js";
+import { personalBindingHolds } from "@fx/db/src/repoGithubIdentity.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { RunnerHttpError, pgCode, type RunnerCloudDeps, type RunnerHttpResponse, type SessionPrincipal } from "./http.js";
 import { requireMemberRole } from "./memberRole.js";
@@ -223,6 +224,8 @@ export async function issueEngineSessionStart(deps: RunnerCloudDeps, principal: 
     await requireEngineCoverage(client, accountId, repoId);
     const operate = await readOperate(client, accountId, true);
     if (!operate.enabled || operate.epoch < 1 || !(await repoOperated(client, accountId, repoId))) throw refuse(409, "operate_off", "operate is off, so the engine cannot be started");
+    // A personal GitHub identity holds only while the placed machine still shows the GitHub account that agreed to it (ON-19b1): otherwise no start, and the person switches again.
+    if (!(await personalBindingHolds(client, accountId, repoId))) throw refuse(409, "personal_identity_changed", "this project's personal GitHub identity no longer matches the machine it runs on; switch it again or go back to the app");
     await hooks.afterGate?.();
     if ((await pendingJob(client, accountId, repoId, "engine_session_start")) !== null) throw refuse(409, "start_pending", "a start is already waiting for the machine");
     // A carry that is open (being exported, or failed and waiting for the person) owns the next start: it is signed from the sealed carry, or the person abandons the carry first.

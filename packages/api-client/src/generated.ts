@@ -6734,6 +6734,9 @@ export interface Operations {
     response: {
       github_identity: "app" | "personal";
       machine: string | null;
+      github_login: string | null;
+      github_scopes: (Array<string>) | (null);
+      github_invalid: boolean;
     };
   };
   setRepoGithubIdentity: {
@@ -6747,6 +6750,9 @@ export interface Operations {
     response: {
       github_identity: "app" | "personal";
       machine: string | null;
+      github_login: string | null;
+      github_scopes: (Array<string>) | (null);
+      github_invalid: boolean;
     };
   };
   listInterviewManifests: {

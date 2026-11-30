@@ -93,6 +93,23 @@ describe("engine session issuers and gates [pg]", () => {
   const start = (r: Rig, who: "owner" | "admin" | "member" = "owner", over: Partial<RunnerCloudDeps> = {}) => issueEngineSessionStart(depsFor(over), as(r, who), r.who.repoId);
 
   describe("start", () => {
+    it("a project on a personal GitHub identity starts only while its placed machine shows the person who agreed (ON-19b1); the app needs nothing", async () => {
+      const r = await rig();
+      const agree = (uid: number | null, runner: string) => h.admin.query("INSERT INTO repo_github_identity (account_id, repo_id, identity, consent_github_user_id, consent_runner_id) VALUES ($1, $2, 'personal', $3, $4) ON CONFLICT (account_id, repo_id) DO UPDATE SET identity = 'personal', consent_github_user_id = $3, consent_runner_id = $4", [r.who.accountId, r.who.repoId, uid, uid === null ? null : runner]);
+      const report = (uid: number) => h.admin.query("UPDATE runner_facts SET github_state = 'ok', github_user_id = $2, github_login = 'octo-cat', github_scopes = ARRAY['repo'], github_reported_at = now() WHERE runner_id = $1", [r.runnerId, uid]);
+      await agree(4242, r.runnerId);
+      expect(await refusal(start(r))).toEqual({ status: 409, code: "personal_identity_changed" });
+      await report(9999);
+      expect(await refusal(start(r))).toEqual({ status: 409, code: "personal_identity_changed" });
+      await report(4242);
+      await agree(4242, randomUUID());
+      expect(await refusal(start(r))).toEqual({ status: 409, code: "personal_identity_changed" });
+      expect(await jobsOf(r.who.accountId, "engine_session_start")).toEqual([]);
+      await agree(4242, r.runnerId);
+      expect((await start(r)).kind).toBe("engine_session_start");
+      const app = await rig();
+      expect((await start(app)).kind).toBe("engine_session_start");
+    });
     it("issues a signed start the runner's keyring verifies, with the operate epoch, the default branch head and no setup, and the real claim route hands over those exact bytes", async () => {
       const r = await rig();
       const out = await start(r);

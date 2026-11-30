@@ -261,6 +261,33 @@ describe("placing and moving a project [pg]", () => {
       expect((await h.admin.query(`SELECT 1 FROM project_placements WHERE runner_id = $1`, [oldM])).rows).toHaveLength(0);
     });
 
+    it("a move puts a personal GitHub identity back on the app, clears who agreed, and says so in the audit; a project already on the app gets no row (ON-19b1)", async () => {
+      const acct = await seedF2(h.admin);
+      const [m1, m2, m3, m4] = [await machine({ account: acct, key: newKey() }), await machine({ account: acct, key: newKey() }), await machine({ account: acct, key: newKey() }), await machine({ account: acct, key: newKey() })];
+      await h.admin.query(`INSERT INTO engine_bridge_settings (account_id, watch_enabled) VALUES ($1, true) ON CONFLICT (account_id) DO UPDATE SET watch_enabled = true`, [acct.accountId]);
+      const mk = async (placedOn: string, gh: number) => {
+        const r = randomUUID();
+        await h.admin.query(`INSERT INTO repos (id, account_id, gh_repo_id, product, gh_owner, gh_name, execution_mode) VALUES ($1, $2, $3, 'team', 'acme', 'moved', 'runner_local')`, [r, acct.accountId, gh]);
+        await h.admin.query(`INSERT INTO engine_bridge_repos (account_id, repo_id) VALUES ($1, $2)`, [acct.accountId, r]);
+        await h.admin.query(`UPDATE runners SET allowed_repo_ids = ARRAY[$2]::uuid[] WHERE id = $1`, [placedOn, r]);
+        await h.admin.query(`INSERT INTO project_placements (account_id, repo_id, runner_id, placed_by) VALUES ($1, $2, $3, 'auto')`, [acct.accountId, r, placedOn]);
+        return r;
+      };
+      const move = (repoId: string, toRunnerId: string) => withTenant(h.appPool, acct.accountId, acct.o1, (c) => moveProject(c, { accountId: acct.accountId, userId: acct.o1 }, { repoId, toRunnerId }));
+      const identity = async (repoId: string) => (await h.admin.query(`SELECT identity, consent_github_user_id::text AS uid, consent_runner_id AS runner FROM repo_github_identity WHERE repo_id = $1`, [repoId])).rows;
+      const personal = await mk(m1, GH + 1);
+      await h.admin.query(`INSERT INTO repo_github_identity (account_id, repo_id, identity, consent_github_user_id, consent_runner_id) VALUES ($1, $2, 'personal', 4242, $3)`, [acct.accountId, personal, m1]);
+      await move(personal, m2);
+      expect(await identity(personal)).toEqual([{ identity: "app", uid: null, runner: null }]);
+      const audit = (await h.admin.query(`SELECT payload FROM audit_log WHERE account_id = $1 AND action = 'project.github_identity_changed'`, [acct.accountId])).rows;
+      expect(audit).toEqual([{ payload: { repo_id: personal, github_identity: "app" } }]);
+      // a project that was never switched moves without a setting row appearing, and without an audit row
+      const plain = await mk(m3, GH + 2);
+      await move(plain, m4);
+      expect(await identity(plain)).toEqual([]);
+      expect((await h.admin.query(`SELECT 1 FROM audit_log WHERE account_id = $1 AND action = 'project.github_identity_changed'`, [acct.accountId])).rows).toHaveLength(1);
+    });
+
     it("refuses with nothing changed: not placed, same machine, a member, carry requested, an occupied or ineligible target, another account's repo", async () => {
       const [a, b, c3] = [await machine(), await machine(), await machine({ mem: 10 })];
       const [rA, rB, rFree] = [await repo(), await repo(), await repo()];

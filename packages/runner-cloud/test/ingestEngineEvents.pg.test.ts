@@ -58,7 +58,7 @@ describe("engine events ingest [pg]", () => {
     const res = await post(batch([merged(0), merged(1), merged(2)]));
     expect(res).toMatchObject({ status: 200, body: { accepted: 3, duplicates: 0, last_accepted_seq: 2 } });
     expect(await rows("engine_events")).toBe(3);
-    const stored = (await h.admin.query(`SELECT body FROM engine_events ORDER BY seq`)).rows[0].body;
+    const stored = (await h.admin.query(`SELECT body FROM engine_events WHERE account_id = $1 ORDER BY seq`, [A.accountId])).rows[0].body;
     expect(stored).toEqual({ pr: 1, closes: false });
     expect(await post(batch([merged(1), merged(2)]))).toMatchObject({ status: 409, body: { error: "seq_not_increasing", last_accepted_seq: 2 } });
     expect(await rows("engine_events")).toBe(3);
@@ -129,11 +129,11 @@ describe("engine events ingest [pg]", () => {
   it("records a gap and keeps it: 0..9 then 15..20 is one gap 10..14, and a late resend of 10..14 is 409", async () => {
     await post(batch(Array.from({ length: 10 }, (_, i) => merged(i))));
     expect((await post(batch(Array.from({ length: 6 }, (_, i) => merged(15 + i))))).status).toBe(200);
-    const gaps = (await h.admin.query(`SELECT from_seq, to_seq, before_ts FROM engine_session_gaps`)).rows;
+    const gaps = (await h.admin.query(`SELECT from_seq, to_seq, before_ts FROM engine_session_gaps WHERE account_id = $1`, [A.accountId])).rows;
     expect(gaps.map((g) => [Number(g.from_seq), Number(g.to_seq)])).toEqual([[10, 14]]);
     expect(new Date(gaps[0].before_ts).toISOString()).toBe(T);
     expect((await post(batch(Array.from({ length: 5 }, (_, i) => merged(10 + i))))).status).toBe(409);
-    expect(Number((await h.admin.query(`SELECT seq_gaps FROM engine_sessions`)).rows[0].seq_gaps)).toBe(1);
+    expect(Number((await h.admin.query(`SELECT seq_gaps FROM engine_sessions WHERE account_id = $1`, [A.accountId])).rows[0].seq_gaps)).toBe(1);
     expect(await rows("engine_session_gaps")).toBe(1);
   });
 
@@ -154,11 +154,11 @@ describe("engine events ingest [pg]", () => {
     expect(res.body.retry_after_s).toBeLessThanOrEqual(86400);
     expect(await rows("engine_events")).toBe(5000);
     // A batch that straddles the cap stores only what fits.
-    await h.admin.query(`UPDATE engine_sessions SET quota_count = 4999`);
-    await h.admin.query(`DELETE FROM engine_events WHERE seq = 4999`);
-    await h.admin.query(`UPDATE engine_sessions SET last_seq = 4998`);
+    await h.admin.query(`UPDATE engine_sessions SET quota_count = 4999 WHERE account_id = $1`, [A.accountId]);
+    await h.admin.query(`DELETE FROM engine_events WHERE seq = 4999 AND account_id = $1`, [A.accountId]);
+    await h.admin.query(`UPDATE engine_sessions SET last_seq = 4998 WHERE account_id = $1`, [A.accountId]);
     expect((await post(batch([merged(4999), merged(5000)]))).status).toBe(429);
-    expect(Number((await h.admin.query(`SELECT max(seq) AS m FROM engine_events`)).rows[0].m)).toBe(4999);
+    expect(Number((await h.admin.query(`SELECT max(seq) AS m FROM engine_events WHERE account_id = $1`, [A.accountId])).rows[0].m)).toBe(4999);
   });
 
   it("caps a (account, repo) at 20000 events a day across every session, so opening sessions cannot multiply the per-session cap", async () => {
@@ -171,7 +171,7 @@ describe("engine events ingest [pg]", () => {
     const res = await post(batch([merged(0, second), merged(1, second), merged(2, second)], { instanceId: second }));
     expect(res.status).toBe(429);
     expect(res.body).toMatchObject({ error: "engine_event_quota" });
-    expect(Number((await h.admin.query(`SELECT count(*) AS n FROM engine_events e JOIN engine_sessions s ON s.id = e.session_id WHERE s.engine_instance_id = $1`, [second])).rows[0].n)).toBe(2);
+    expect(Number((await h.admin.query(`SELECT count(*) AS n FROM engine_events e JOIN engine_sessions s ON s.id = e.session_id WHERE s.engine_instance_id = $1 AND s.account_id = $2`, [second, A.accountId])).rows[0].n)).toBe(2);
     expect(Number((await h.admin.query(`SELECT quota_count FROM engine_repo_quota WHERE account_id = $1`, [A.accountId])).rows[0].quota_count)).toBe(20000);
     // At the cap, a new session is refused before it exists: nothing is written, not even the session.
     const third = randomUUID();
@@ -202,7 +202,7 @@ describe("engine events ingest [pg]", () => {
     expect((await post(batch([merged(0), ev(1, "bridge_heartbeat", instance)]))).status).toBe(400);
     expect((await post(batch([merged(2, bridge)], { instanceId: bridge }))).status).toBe(400);
     expect((await post(batch([merged(0)]))).status).toBe(200);
-    const kinds = (await h.admin.query(`SELECT engine_instance_id, session_kind FROM engine_sessions ORDER BY created_at`)).rows;
+    const kinds = (await h.admin.query(`SELECT engine_instance_id, session_kind FROM engine_sessions WHERE account_id = $1 ORDER BY created_at`, [A.accountId])).rows;
     expect(kinds.map((k) => [k.engine_instance_id, k.session_kind])).toEqual([[bridge, "bridge"], [instance, "engine"]]);
     expect(await rows("engine_events")).toBe(3);
   });
@@ -236,18 +236,18 @@ describe("engine events ingest [pg]", () => {
       ]),
     );
     expect(res.status).toBe(200);
-    const agents = (await h.admin.query(`SELECT spawn_id, agent_id, verdict, stopped_at, discussion FROM engine_agents`)).rows;
+    const agents = (await h.admin.query(`SELECT spawn_id, agent_id, verdict, stopped_at, discussion FROM engine_agents WHERE account_id = $1`, [A.accountId])).rows;
     expect(agents).toHaveLength(1);
     expect(agents[0]).toMatchObject({ spawn_id: "toolu_1", agent_id: "ag-1", verdict: "pass", discussion: "7" });
     expect(agents[0].stopped_at).not.toBeNull();
-    expect((await h.admin.query(`SELECT state FROM engine_lanes`)).rows).toEqual([{ state: "merged" }]);
+    expect((await h.admin.query(`SELECT state FROM engine_lanes WHERE account_id = $1`, [A.accountId])).rows).toEqual([{ state: "merged" }]);
     expect(await rows("engine_gate_receipts")).toBe(1);
-    expect((await h.admin.query(`SELECT cleared_at, how FROM engine_asks`)).rows[0]).toMatchObject({ how: "withdrawn" });
-    const s = (await h.admin.query(`SELECT last_seq, source_ages_s, last_heartbeat_at, last_heard_at FROM engine_sessions`)).rows[0];
+    expect((await h.admin.query(`SELECT cleared_at, how FROM engine_asks WHERE account_id = $1`, [A.accountId])).rows[0]).toMatchObject({ how: "withdrawn" });
+    const s = (await h.admin.query(`SELECT last_seq, source_ages_s, last_heartbeat_at, last_heard_at FROM engine_sessions WHERE account_id = $1`, [A.accountId])).rows[0];
     expect(Number(s.last_seq)).toBe(9);
     expect(s.source_ages_s).toEqual({ loop: 4 });
     expect(s.last_heartbeat_at).not.toBeNull();
-    const notes = (await h.admin.query(`SELECT payload FROM domain_events WHERE account_id = $1 AND type = 'engine.changed' AND payload->>'session_id' = (SELECT id::text FROM engine_sessions)`, [A.accountId])).rows;
+    const notes = (await h.admin.query(`SELECT payload FROM domain_events WHERE account_id = $1 AND type = 'engine.changed' AND payload->>'session_id' = (SELECT id::text FROM engine_sessions WHERE account_id = $1)`, [A.accountId])).rows;
     expect(notes).toHaveLength(1);
     expect(Object.keys(notes[0].payload).sort()).toEqual(["last_seq", "panels", "repo_id", "session_id"]);
     // The union of what the ten kinds touch (a stop with no usage still lists the agent as "not recorded" on the usage panel), in the closed set's order.
@@ -303,7 +303,7 @@ describe("engine events ingest [pg]", () => {
     await post(batch([stop(0, 10)]));
     await post(batch([stop(1, 10)]));
     expect(usageCalls[0]).toEqual([{ subject_kind: "agent", subject_id: "ag-2", model: "sonnet-5", input_tokens: "10", output_tokens: "2", cache_read_tokens: "0", cache_write_tokens: "0" }]);
-    const u = (await h.admin.query(`SELECT input_tokens, source_seqs FROM engine_agent_usage`)).rows;
+    const u = (await h.admin.query(`SELECT input_tokens, source_seqs FROM engine_agent_usage WHERE account_id = $1`, [A.accountId])).rows;
     expect(u).toHaveLength(1);
     expect(u[0].input_tokens).toBe("10");
     expect(u[0].source_seqs.map(Number)).toEqual([0, 1]);

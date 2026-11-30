@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import { MACHINE_JOB_MAX_LIFE_S, REPO_TOKEN_PATH, REPO_TOKEN_STOP_PATH, RepoTokenMessage, RepoTokenReply, RepoTokenStopMessage, RepoTokenStopReply, type MachineJob } from "@fulcrumaxe/runner-protocol";
+import { personalBindingHolds } from "@fx/db/src/repoGithubIdentity.js";
 import { readEngineCoverage } from "@fx/core/src/onboarding/engineCoverage.js";
 import { RunnerHttpError, asRunner, parseJsonBody, parseMessage, type RunnerCloudDeps, type RunnerHttpRequest, type RunnerHttpResponse } from "./http.js";
 import { readOperate, repoOperated, signerOf } from "./engineSession.js";
@@ -14,7 +15,7 @@ import { verifyRunnerRequest, withRunnerSession } from "./verifyRunnerRequest.js
  * A session is RUNNING (Ruling 126.2) when all of these hold, each read from our own rows and none from the message: the repository is the account's and is placed on THIS runner; `session_id` is the id of the repository's
  * newest delivered or done `engine_session_start` on this runner (a new start makes the old id invalid, which is the revocation); this runner's lease row for the repository has not expired and carries the account's current
  * operate epoch; the repository is operated; and the Engine plan has not ended. A foreign repository, or one placed on another runner, is 404; anything else that is not running is 409 `session_not_running`. Nothing of the
- * account, the repository or GitHub is in an error. A stop or delete of the repository on this runner issued after the start ends minting at once (409). At most 12 tokens an hour per runner and repository (429 `rate_limited`). Statuses: 401, 400, 404, 409 `session_not_running` | `app_not_installed` | `repo_unnamed`, 429, 502 `token_scope_mismatch`, 503.
+ * account, the repository or GitHub is in an error. A stop or delete of the repository on this runner issued after the start ends minting at once (409). At most 12 tokens an hour per runner and repository (429 `rate_limited`). A project on a personal GitHub identity (ON-19b1) gets a token only while its placed machine still shows the GitHub account that agreed to it: otherwise 409 `personal_identity_changed`. Statuses: 401, 400, 404, 409 `session_not_running` | `personal_identity_changed` | `app_not_installed` | `repo_unnamed`, 429, 502 `token_scope_mismatch`, 503.
  */
 const NO_STORE = { "cache-control": "no-store" } as const;
 
@@ -39,6 +40,7 @@ function mintAllowed(runnerId: string, repoId: string, at: number): number | nul
 }
 
 type Verdict = { ok: true; id: string; owner: string | null; name: string | null } | { ok: false; status: 404 | 409 };
+type TokenVerdict = Verdict | { ok: false; status: 409; personal: true };
 
 /**
  * Whether the session `sessionId` of the repository `ghId` is RUNNING for this runner, by the rules in the header, read from our own rows. Shared by the token route and the stop report.
@@ -73,7 +75,14 @@ export async function engineRepoTokenRun(deps: RunnerCloudDeps, req: RunnerHttpR
   const { repo_gh_id: ghId, session_id: sessionId } = parseMessage(RepoTokenMessage, parseJsonBody(req));
   const port = deps.engineRepoToken;
   if (!port) throw new RunnerHttpError(503, "not_configured", "the runner API has no repository credential configured");
-  const verdict = await asRunner(() => withRunnerSession(deps.appUserPool, runner, (client) => judgeSession(client, runner.accountId, runner.runnerId, ghId, sessionId)));
+  const verdict = await asRunner(() =>
+    withRunnerSession(deps.appUserPool, runner, async (client): Promise<TokenVerdict> => {
+      const v = await judgeSession(client, runner.accountId, runner.runnerId, ghId, sessionId);
+      // A project on a personal GitHub identity gets no token unless the machine it is placed on still shows the GitHub account that agreed to it (ON-19b1).
+      return v.ok && !(await personalBindingHolds(client, runner.accountId, v.id)) ? { ok: false, status: 409, personal: true } : v;
+    }),
+  );
+  if (!verdict.ok && "personal" in verdict) throw new RunnerHttpError(409, "personal_identity_changed", "the personal GitHub identity of this project is no longer backed by the person who agreed to it");
   if (!verdict.ok) throw verdict.status === 404 ? new RunnerHttpError(404, "not_found", "no such repository") : new RunnerHttpError(409, "session_not_running", "the repository has no running engine session");
   if (verdict.owner === null || verdict.name === null) throw new RunnerHttpError(409, "repo_unnamed", "the repository has no name on record");
   const wait = mintAllowed(runner.runnerId, verdict.id, (deps.now ?? (() => new Date()))().getTime());
