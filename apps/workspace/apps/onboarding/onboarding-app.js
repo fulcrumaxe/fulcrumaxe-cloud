@@ -14,7 +14,7 @@
 //   * Steps 1, 2 and 5 only open the app that does the step. Step 3 is onboarding-preview.js. Step 4 is the gate's own
 //     plan picker (FULCSubscriptionGate.mountPlans), not a copy. Step 6 opens Runs, where the first pull request shows; it is Done or Up next by its time, with no text of its own.
 //   * Every node comes from h(); the server's text is never parsed as markup.
-import { h, timeNode } from "../_lib/dom.js";
+import { h, timeNode, confirmAction } from "../_lib/dom.js";
 import { api, ApiFailure } from "../_lib/api.js";
 import { isOpenStep, parseTracks, shownTracks } from "../../core/onboarding-mode.js";
 import { on, onRefresh } from "../../core/cloud-live.js";
@@ -121,7 +121,7 @@ function mountOnboarding(host, launchArg) {
     const step = st.parsed && st.parsed.engine && shownTracks(st.parsed).includes("engine") ? st.parsed.engine.find((s) => s.step === "project") : null;
     const want = !destroyed && !!st.eng && !!step && step.state === "active" && !step.plan_gate && window.currentIsAdmin !== false;
     if (!want && picker) { picker.destroy(); picker = null; }
-    else if (want && !picker) picker = st.eng.mountProjectPicker(projectHost, { wanted: () => wanted, wantedDone: () => { wanted = ""; }, announce: (t) => (live.textContent = t), openApp, canOpen, onPlaced: load, search: window.location.search, signal: abort.signal, clearReturn: () => window.history.replaceState(null, "", window.location.pathname + window.location.hash) });
+    else if (want && !picker) picker = st.eng.mountProjectPicker(projectHost, { wanted: () => wanted, wantedDone: () => { wanted = ""; }, announce: (t) => (live.textContent = t), openApp, canOpen, runAction: runPlanAction, onPlaced: load, search: window.location.search, signal: abort.signal, clearReturn: () => window.history.replaceState(null, "", window.location.pathname + window.location.hash) });
   }
   /** The plan review is mounted while the setup waits at the plan (its draft to review, or the approved one waiting for its install), and goes when the setup moves on or is another one. */
   function syncPlan(reread) {
@@ -288,9 +288,16 @@ const ADDED_NOTE = "Engine added. This step updates when the provider confirms t
     }
     try {
       if (id === "add_engine") {
-        const project = st.parsed && st.parsed.engine ? st.parsed.engine.find((x) => x.step === "project") : null;
-        const quantity = project && project.engines ? project.engines.quantity + 1 : 1;
-        await api("POST", "/api/v1/billing/engine-quantity", { quantity }, abort.signal);
+        // FU-371: every caller (the step's gate and the picker's refusal) buys through this confirm; nothing is posted before it is accepted, and the quantity comes from the fresh billing read, never the onboarding one.
+        const eng = await loadEngine();
+        const outcome = await eng.addEngineConfirmed({ call: api, signal: abort.signal, confirm: confirmAction });
+        if (outcome !== "added") {
+          st.planBusy = false;
+          st.planNote = outcome === "no_price" ? eng.ENGINE_NO_PRICE : "";
+          st.planLink = outcome === "no_price";
+          render();
+          return;
+        }
         st.planBusy = false;
         st.planNote = ADDED_NOTE;
         st.planAdded = true;
