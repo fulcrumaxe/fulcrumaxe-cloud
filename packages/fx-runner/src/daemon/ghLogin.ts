@@ -21,6 +21,10 @@ export const GH_LOGOUT_LIMIT_MS = 60 * 1000;
 export const GH_LOGIN_CWD_DIR = "gh-login-cwd";
 /** What the CLI is told, over the host's fixed environment: no prompt, no update notice, no colour. */
 export const GH_LOGIN_ENV = Object.freeze({ GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1", NO_COLOR: "1" });
+/** The environment every `gh` child is started with: the host's fixed allowlist, the prompt-off words, and the CLI's own directory first on the search path. No token variable is ever in it. */
+export function ghEnvFor(host: Pick<ClaudeLoginHost, "env">, gh: string): Record<string, string> {
+  return { ...host.env(), ...GH_LOGIN_ENV, PATH: `${path.dirname(gh)}:${host.env()["PATH"] ?? ""}` };
+}
 const UUID_LOWER = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const CONTROL = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]|\r/g;
 
@@ -67,7 +71,7 @@ export function createGhLoginRunner(config: {
     }
     return last;
   };
-  const envFor = (gh: string): Record<string, string> => ({ ...config.host!.env(), ...GH_LOGIN_ENV, PATH: `${path.dirname(gh)}:${config.host!.env()["PATH"] ?? ""}` });
+  const envFor = (gh: string): Record<string, string> => ghEnvFor(config.host!, gh);
   /** `gh auth logout` for github.com, fixed arguments, the caller holds nothing: it takes the busy flag itself. */
   const signOut = async (): Promise<Outcome> => {
     const host = config.host;
