@@ -1,6 +1,6 @@
 import type { PoolClient } from "pg";
 import { withTenant } from "@fx/db/src/withTenant.js";
-import { RunnerHttpError, type RunnerCloudDeps, type SessionPrincipal } from "./http.js";
+import { RunnerHttpError, pgCode, type RunnerCloudDeps, type SessionPrincipal } from "./http.js";
 import { markRunnerWork } from "@fx/core/src/pendingWork.js";
 import { moveProject } from "./placement.js";
 import { carryPending, openCarry, requireCarryMove, requireCarryReady } from "./stateCarryMove.js";
@@ -97,6 +97,7 @@ export async function moveEngineProject(deps: RunnerCloudDeps, principal: Sessio
   if (!carry && (first.owner === null || first.name === null)) throw refuse(409, "default_branch_empty", "the repository has no name on record");
   const head = carry ? null : await defaultBranchHead(deps, { id: repoId, owner: first.owner!, name: first.name! });
 
+  // 40P01: a deadlock with another change to the same account or machine ended this transaction, which wrote nothing. Retrying is safe, so it is a closed refusal, not a 500.
   const moved = await asPerson(() => tenant(async (client) => {
     await requireOwnerOrAdmin(client);
     // The lock every session issuer takes, so a start, a stop and a move of this repo never interleave, and two clicks make one move.
@@ -130,6 +131,9 @@ export async function moveEngineProject(deps: RunnerCloudDeps, principal: Sessio
     const startJobId = await insertJob(client, deps, signer!, session, { kind: "engine_session_start", args: { at_sha: head!, resume: false, operate_epoch: operate.epoch } });
     await client.query("SELECT audit_write('engine_session.started', $1::jsonb)", [JSON.stringify({ repo_id: repoId, job_id: startJobId, resume: false })]);
     return { from_runner_id: out.from_runner_id, to_runner_id: out.to_runner_id, start_job_id: startJobId, carry: null, operate_epoch: operate.epoch, old_copy: needed ? ("queued" as const) : ("none" as const) };
+  }).catch((error: unknown) => {
+    if (pgCode(error) === "40P01") throw refuse(409, "placement_busy", "Another change to this machine is in progress. Try again.");
+    throw error;
   }));
   // The wake: the old machine claims within seconds and its claim issues the stop.
   if (moved.old_copy === "queued") void markRunnerWork(accountId);

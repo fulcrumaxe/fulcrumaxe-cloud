@@ -1,6 +1,7 @@
 import type { PoolClient } from "pg";
 import { HOST_LOAD_MIN_INTERVAL_SECONDS, STATE_CARRY_MAX_BYTES } from "@fulcrumaxe/runner-protocol";
 import { RUNNER_ONLINE_SECONDS, runnerLiveSql } from "@fx/runner";
+import { lockEngineQuantity } from "@fx/core/src/onboarding/liveEngines.js";
 import { assertMayAddReposToRunner, PlanHolderOnlyError } from "@fx/db/src/runnerPlanLoosen.js";
 import { readRepoGithubIdentity, setRepoGithubIdentity } from "@fx/db/src/repoGithubIdentity.js";
 import { RunnerHttpError, pgCode } from "./http.js";
@@ -193,6 +194,8 @@ export async function placeProject(client: PoolClient, a: Actor, input: { repoId
   if (!machine) throw refuse(404, "not_found", "no such machine");
   if (!machine.eligible) throw notEligible(machine);
   await refuseRemovalPending(client, a.accountId, input.repoId, machine);
+  // FU-367: the account-wide lock, before the count and the insert, in this transaction.
+  await lockEngineQuantity(client, a.accountId);
   await input.engineCoverage?.(client, { accountId: a.accountId, repoId: input.repoId });
   if (!(await insertPlacement(client, a, input.repoId, input.runnerId, "person"))) throw refuse(409, "machine_single_project", "this machine already runs a project");
 }
@@ -208,6 +211,7 @@ export async function autoPlaceProject(client: PoolClient, a: Actor, input: { re
   const order: MachineCapacity[] = [];
   for (const m of placementOrder(await readMachineCapacity(client, a.accountId, input))) if (!(await cleanupOpen(client, a.accountId, input.repoId, m.runner_id))) order.push(m);
   if (order.length === 0) throw refuse(409, "no_eligible_machine", "no machine can take a project right now");
+  await lockEngineQuantity(client, a.accountId);
   await input.engineCoverage?.(client, { accountId: a.accountId, repoId: input.repoId });
   for (const m of order) if (await insertPlacement(client, a, input.repoId, m.runner_id, "auto")) return m.runner_id;
   throw refuse(409, "no_eligible_machine", "no machine can take a project right now");
@@ -247,7 +251,7 @@ export async function moveProject(client: PoolClient, a: Actor, input: { repoId:
     throw error;
   }
   try {
-    const moved = await client.query("UPDATE project_placements SET runner_id = $3, placed_by = 'person', placed_at = now() WHERE account_id = $1 AND repo_id = $2", [a.accountId, input.repoId, input.toRunnerId]);
+    const moved = await client.query("UPDATE project_placements SET runner_id = $3, placed_by = 'person' WHERE account_id = $1 AND repo_id = $2", [a.accountId, input.repoId, input.toRunnerId]);
     if (moved.rowCount !== 1) throw new Error("the placement row vanished under its own lock");
     // A personal GitHub identity was agreed for the old machine (ON-19b1): on the new one the project starts on the app again, in this same transaction.
     if ((await readRepoGithubIdentity(client, a.accountId, input.repoId)) === "personal" && (await setRepoGithubIdentity(client, input.repoId, "app")).changed) {

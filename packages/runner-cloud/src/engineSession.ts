@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import { ENGINE_VERSION_PATTERN, MACHINE_JOB_MAX_LIFE_S, type ENGINE_STOP_REASONS, type MachineJob } from "@fulcrumaxe/runner-protocol";
+import { lockEngineQuantity } from "@fx/core/src/onboarding/liveEngines.js";
 import { engineCoverageRefusal, readEngineCoverage } from "@fx/core/src/onboarding/engineCoverage.js";
 import { personalBindingHolds, readRepoGithubIdentity } from "@fx/db/src/repoGithubIdentity.js";
 import { readRepoVisibility } from "./repoPrivacy.js";
@@ -90,6 +91,8 @@ export async function loadSessionTarget(client: PoolClient, accountId: string, r
  * and the plan having ended, never bought or an account on hold are.
  */
 export async function requireEngineCoverage(client: PoolClient, accountId: string, repoId?: string): Promise<void> {
+  // FU-367: the same account-wide lock a placement takes, so the count read here is not one a concurrent placement is about to change.
+  await lockEngineQuantity(client, accountId);
   const coverage = await readEngineCoverage(client, accountId, true);
   if (coverage.state === "covered") return;
   if (coverage.state === "engine_quantity") {

@@ -1,5 +1,7 @@
 import type { PoolClient } from "pg";
 import { markRunnerWork } from "@fx/core/src/pendingWork.js";
+import { engineCoverageRefusal, readEngineCoverage } from "@fx/core/src/onboarding/engineCoverage.js";
+import { lockEngineQuantity } from "@fx/core/src/onboarding/liveEngines.js";
 import { emitSetupChanged } from "@fx/core/src/onboarding/engineTrack.js";
 import { reportError } from "@fx/telemetry";
 import { writeEngineAudit } from "@fx/db/src/engineAudit.js";
@@ -8,7 +10,7 @@ import { assertMayAddReposToRunner, PlanHolderOnlyError } from "@fx/db/src/runne
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { RunnerHttpError, pgCode, type RunnerCloudDeps, type RunnerHttpResponse, type SessionPrincipal } from "./http.js";
 import { requireMemberRole } from "./memberRole.js";
-import { autoPlaceProject, lockRunners, placeProject } from "./placement.js";
+import { autoPlaceProject, lockRunners, placeProject, type EngineCoverageCheck } from "./placement.js";
 import { readRepoVisibility, type RepoVisibilityAnswer } from "./repoPrivacy.js";
 import { startSurvey } from "./surveyJobs.js";
 import { configuredWakeKey } from "./wakeToken.js";
@@ -50,6 +52,18 @@ function parse(body: unknown): Input {
   if (!Array.isArray(others) || others.length > 100 || others.some((x) => typeof x !== "string" || !UUID.test(x))) throw invalid();
   return { kind: b.kind, runnerId: typeof b.runner_id === "string" ? b.runner_id.toLowerCase() : null, turnOnOperate: b.turn_on_operate === true, operateOthers: (others as string[]).map((x) => x.toLowerCase()) };
 }
+
+/**
+ * FU-367: a placement is one more engine, so it is refused (402 `engine_quantity`, the closed code the "Add an engine" prompt reads) when every engine of the plan is already placed,
+ * including after a downgrade left more placements than units. Only that one state refuses here: an account with no plan yet places a project to onboard (starting its engine is
+ * what the plan gates), so `plan_required` is left to the start gate. The caller holds the account's quantity lock, so the count read here is the one the insert follows.
+ */
+const placementCoverage: EngineCoverageCheck = async (client, { accountId }) => {
+  const coverage = await readEngineCoverage(client, accountId, true);
+  if (coverage.state !== "engine_quantity") return;
+  const refusal = engineCoverageRefusal(coverage);
+  throw new RunnerHttpError(refusal?.status ?? 402, refusal?.code ?? "engine_quantity", refusal?.message ?? "Every engine on your plan is in use", refusal?.data ? { ...refusal.data } : {});
+};
 
 const sameSet = (a: readonly string[], b: readonly string[]): boolean => a.length === b.length && new Set(a).size === a.length && a.every((x) => b.includes(x));
 
@@ -111,6 +125,9 @@ export async function placeProjectRoute(deps: RunnerCloudDeps, principal: Sessio
       // The bridge's switches and ticks are read, decided on, then written. Every writer takes this same per-account lock first (`setEngineBridgeSettings` does too, so a settings
       // change cannot slip between the consent check below and its write), and holds it to commit.
       await lockEngineBridge(client);
+      // The global order, for every writer of a placement: engine_session, engine_bridge, engine_quantity, the placement row, runner_repos, runner_register. A move takes the quantity
+      // lock before the machine's locks (`requireEngineCoverage`, then `moveProject`), so a confirm that took the machine's locks first would deadlock with it (CWE-833).
+      await lockEngineQuantity(client, accountId);
 
       const first = await firstLiveSetup(client, accountId, repoId);
       if (first) throw setupExists(first);
@@ -134,7 +151,7 @@ export async function placeProjectRoute(deps: RunnerCloudDeps, principal: Sessio
       }
 
       // The placement (MC-9). Its own refusals pass through: nothing here repeats them.
-      const placed = { repoId, now, wakeEnabled };
+      const placed = { repoId, now, wakeEnabled, engineCoverage: placementCoverage };
       // The order a move takes (`moveProject`): the machine's locks first, then the placement row. A confirm that inserted the placement first and locked the machine after would
       // wait on a move to the same machine that waits on this insert (CWE-833). An automatic placement picks its machine inside, so it cannot lock first; a deadlock there is
       // answered 409 `placement_busy` below.
