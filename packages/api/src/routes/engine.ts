@@ -64,8 +64,8 @@ const nstr = z.string().nullable();
 const repoItem = z.object({
   repo_id: z.string(), full_name: z.string(), runner_id: nstr, runner_name: nstr, session_id: nstr, last_event_at: nstr, last_heard_at: nstr,
   liveness: z.enum(["live", "stale", "runner_removed", "never"]), watch_enabled: z.boolean(), operate_enabled: z.boolean(), halted: z.boolean(), halt_pending: z.boolean(),
-  halted_at: nstr, halted_by: z.object({ id: z.string(), display_name: z.string() }).nullable(), halt_epoch: z.number().int(), github_identity: z.enum(["app", "personal"]),
-  stop_failed: z.object({ reason: z.enum(["person", "halt", "move", "remove", "operate_off", "plan"]).nullable(), code: nstr, at: z.string() }).nullable(),
+  halted_at: nstr, halted_by: z.object({ id: z.string(), display_name: z.string() }).nullable(), halt_epoch: z.number().int(), github_identity: z.enum(["app", "personal"]), restart_pending: z.boolean(),
+  stop_failed: z.object({ reason: z.enum(["person", "halt", "move", "remove", "operate_off", "plan", "token_refresh_failed"]).nullable(), code: nstr, at: z.string() }).nullable(),
   machine_name: nstr,
   /** The machine's own liveness (the Machines list's rule), apart from `liveness`, which is the engine's: a machine can be online while its engine is stale. */
   machine: z.enum(["online", "offline", "none"]),

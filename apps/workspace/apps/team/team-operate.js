@@ -77,6 +77,8 @@ export const HALT_WORDS = {
 export const STOP_WORDS = {
   chipContext: "Engine stop: ", chip: "Stop failed", retry: "Try again", retrying: "Trying again…", forbidden: "Only an owner or admin can try again.",
   other: "The engine didn't stop",
+  /** A switch back to the GitHub App stops the session on purpose, and the cloud starts it again: the person is told that, never that access was lost. */
+  restarting: "Restarting on the GitHub App",
   base: {
     person: "The stop didn't finish. The engine may still be running",
     halt: "The halt didn't finish stopping the engine. It may still be running, and commands stay refused",
@@ -109,6 +111,10 @@ const stopAskable = (sf) => sf.reason !== "move" && sf.reason !== "remove";
 export function describeStopFailed(st, repo) {
   const sf = repo && repo.stopFailed;
   if (!st.settings || !sf) return null;
+  // A stop the runner made for the switch back to the App is not a failure: the cloud starts the engine again by itself, so there is nothing to retry.
+  if (sf.reason === "token_refresh_failed" && repo.restartPending === true) {
+    return { id: repo.id, chip: STOP_WORDS.restarting, text: STOP_WORDS.restarting + ".", after: "", button: false, canRetry: false, busy: false, label: STOP_WORDS.retry, forbidden: "", note: "" };
+  }
   const base = sf.reason !== "" ? STOP_WORDS.base[sf.reason] : STOP_WORDS.other;
   const why = Object.hasOwn(STOP_WORDS.why, sf.code) ? " (" + STOP_WORDS.why[sf.code] + ")" : "";
   const askable = stopAskable(sf), can = st.settings.canEdit === true;

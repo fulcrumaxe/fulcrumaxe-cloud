@@ -11,7 +11,7 @@ import { RunPullRequestError, type RunPullRequestPort } from "./runPullRequest.j
  * on every call. The default branch head is read through the App port outside any transaction, once per repo; a GitHub that cannot be asked leaves the repo due. The spend guard runs once per account's batch before anything is read or signed.
  */
 
-export type SystemStartCause = "first_start" | "operate_on" | "engine_update" | "state_carry";
+export type SystemStartCause = "first_start" | "operate_on" | "engine_update" | "state_carry" | "identity_switched";
 export type SystemStartResult =
   | "issued" | "cause_gone" | "plan" | "busy" | "epoch_moved" | "not_placed"
   | "github_unavailable" | "github_refused" | "default_branch_empty" | "hosted_engine_unavailable" | "carry_gone" | "import_failed" | "machine_parking" | "error";
@@ -55,9 +55,10 @@ const SHA40 = /^[0-9a-f]{40}$/;
 
 /**
  * `first_start` lists the finished installs that still hold `start_pending`; `operate_on` lists the repos whose queue row (ON-13c2) the drain has claimed; `engine_update` lists the repos whose merged update waits for its restart (ON-15c);
+ * `identity_switched` (D#845 FU-365) lists the repos whose identity on the code host went back to the app and whose session the runner then stopped (`token_refresh_failed`): the restart brings the engine up on the app token;
  * `state_carry` (D#845 MC-9b2d) lists the sealed carries of a move: its start has the carry's facts in its args and is written by `state_carry_start_issue` (1124), which also binds the carry to its repo and machine.
  */
-const LISTERS: Record<SystemStartCause, string> = { first_start: "engine_system_starts_due", operate_on: "engine_operate_on_starts_due", engine_update: "engine_update_starts_due", state_carry: "state_carry_starts_due" };
+const LISTERS: Record<SystemStartCause, string> = { first_start: "engine_system_starts_due", operate_on: "engine_operate_on_starts_due", engine_update: "engine_update_starts_due", state_carry: "state_carry_starts_due", identity_switched: "engine_identity_switch_starts_due" };
 const listDue = async (pool: Pool, cause: SystemStartCause, accountId: string | null, repoId: string | null, limit: number): Promise<DueRow[]> =>
   (await pool.query<DueRow>(`SELECT * FROM ${LISTERS[cause]}($1::uuid, $2::uuid, $3::integer)`, [accountId, repoId, limit])).rows;
 

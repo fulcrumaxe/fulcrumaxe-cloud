@@ -17,11 +17,11 @@ const flush = () => new Promise((r) => setTimeout(r, 0));
 const strings = (v) => (typeof v === "string" ? [v] : v && typeof v === "object" ? Object.values(v).flatMap(strings) : []);
 
 /** A Team whose repo list carries `stop_failed`; `answer` is what the retry route says (a function or an Error is used as in the other fakes). */
-async function failing(stopFailed, { canEdit = true, answer = { job_id: "j1", kind: "engine_session_stop", operate_epoch: 1, already_issued: false } } = {}) {
+async function failing(stopFailed, { canEdit = true, restartPending = false, answer = { job_id: "j1", kind: "engine_session_stop", operate_epoch: 1, already_issued: false } } = {}) {
   const log = [];
   const routes = {
     ["GET " + SETTINGS_URL]: F.settings({ can_edit: canEdit, operate_enabled: true }),
-    ["GET " + REPOS_URL]: F.list([F.repo({ operate_enabled: true, stop_failed: stopFailed })]),
+    ["GET " + REPOS_URL]: F.list([F.repo({ operate_enabled: true, stop_failed: stopFailed, restart_pending: restartPending })]),
     [RETRY]: answer,
   };
   const call = vi.fn(async (method, path, body) => {
@@ -87,6 +87,20 @@ describe("the row's sentence: every reason and every code", () => {
       }
     });
   }
+  it("a stop the runner made for the switch back to the GitHub App reads as a restart, never as lost access, and has no Try again", async () => {
+    const { t } = await failing(sf("token_refresh_failed"), { restartPending: true });
+    const v = t.view().stopFail;
+    expect(v).toMatchObject({ chip: "Restarting on the GitHub App", text: "Restarting on the GitHub App.", button: false, canRetry: false, id: REPO_A });
+    expect(STOP_WORDS.restarting).toBe("Restarting on the GitHub App");
+    expect(strings(v).join(" ")).not.toMatch(/lost|access|didn't finish/i);
+    // the same stop with no restart pending is still the failure it was
+    const plain = await failing(sf("token_refresh_failed"));
+    expect(plain.t.view().stopFail.text).toMatch(/lost its GitHub access/);
+    // a restart pending beside any other stop reason changes nothing
+    const other = await failing(sf("person"), { restartPending: true });
+    expect(other.t.view().stopFail.chip).toBe("Stop failed");
+  });
+
   it("the chip reads Stop failed, and nothing is drawn for a repo whose stop did not fail", async () => {
     const { t } = await failing(sf("person"));
     expect(t.view().stopFail).toMatchObject({ chip: "Stop failed", id: REPO_A });

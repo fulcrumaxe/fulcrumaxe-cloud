@@ -29,6 +29,8 @@ const view = z.object({
   github_scopes: z.array(z.string()).nullable(),
   /** True when GitHub refused the token on that machine: the person signs in again there. */
   github_invalid: z.boolean(),
+  /** True from a switch back to the app until the engine session it restarts has been started again. */
+  restart_pending: z.boolean(),
 });
 const toView = (v: RepoIdentityView): z.infer<typeof view> => ({
   github_identity: v.github_identity,
@@ -36,6 +38,7 @@ const toView = (v: RepoIdentityView): z.infer<typeof view> => ({
   github_login: v.github.state === "ok" ? v.github.login : null,
   github_scopes: v.github.state === "ok" ? v.github.scopes : null,
   github_invalid: v.github.state === "invalid",
+  restart_pending: v.restartPending,
 });
 
 /** One GitHub visibility question, failing closed: a missing reader, or one that throws or rejects, reads as "unknown" (the seam is the settings routes', registered by production). */

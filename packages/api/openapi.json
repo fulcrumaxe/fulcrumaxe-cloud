@@ -55581,6 +55581,9 @@
                               "personal"
                             ]
                           },
+                          "restart_pending": {
+                            "type": "boolean"
+                          },
                           "stop_failed": {
                             "anyOf": [
                               {
@@ -55596,7 +55599,8 @@
                                           "move",
                                           "remove",
                                           "operate_off",
-                                          "plan"
+                                          "plan",
+                                          "token_refresh_failed"
                                         ]
                                       },
                                       {
@@ -55999,6 +56003,7 @@
                           "halted_by",
                           "halt_epoch",
                           "github_identity",
+                          "restart_pending",
                           "stop_failed",
                           "machine_name",
                           "machine",
@@ -59856,6 +59861,9 @@
                     },
                     "github_invalid": {
                       "type": "boolean"
+                    },
+                    "restart_pending": {
+                      "type": "boolean"
                     }
                   },
                   "required": [
@@ -59863,7 +59871,8 @@
                     "machine",
                     "github_login",
                     "github_scopes",
-                    "github_invalid"
+                    "github_invalid",
+                    "restart_pending"
                   ],
                   "additionalProperties": false
                 }
@@ -60027,6 +60036,9 @@
                     },
                     "github_invalid": {
                       "type": "boolean"
+                    },
+                    "restart_pending": {
+                      "type": "boolean"
                     }
                   },
                   "required": [
@@ -60034,7 +60046,8 @@
                     "machine",
                     "github_login",
                     "github_scopes",
-                    "github_invalid"
+                    "github_invalid",
+                    "restart_pending"
                   ],
                   "additionalProperties": false
                 }

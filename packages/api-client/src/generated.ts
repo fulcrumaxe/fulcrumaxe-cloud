@@ -6229,8 +6229,9 @@ export interface Operations {
         }) | (null);
         halt_epoch: number;
         github_identity: "app" | "personal";
+        restart_pending: boolean;
         stop_failed: ({
-          reason: ("person" | "halt" | "move" | "remove" | "operate_off" | "plan") | (null);
+          reason: ("person" | "halt" | "move" | "remove" | "operate_off" | "plan" | "token_refresh_failed") | (null);
           code: string | null;
           at: string;
         }) | (null);
@@ -6773,6 +6774,7 @@ export interface Operations {
       github_login: string | null;
       github_scopes: (Array<string>) | (null);
       github_invalid: boolean;
+      restart_pending: boolean;
     };
   };
   setRepoGithubIdentity: {
@@ -6789,6 +6791,7 @@ export interface Operations {
       github_login: string | null;
       github_scopes: (Array<string>) | (null);
       github_invalid: boolean;
+      restart_pending: boolean;
     };
   };
   listInterviewManifests: {

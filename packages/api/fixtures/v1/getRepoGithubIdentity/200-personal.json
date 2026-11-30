@@ -6,5 +6,6 @@
     "repo",
     "read:org"
   ],
-  "github_invalid": false
+  "github_invalid": false,
+  "restart_pending": false
 }

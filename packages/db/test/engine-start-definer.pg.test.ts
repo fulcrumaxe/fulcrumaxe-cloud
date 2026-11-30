@@ -66,6 +66,9 @@ describe('engine_start_definer [pg]', () => {
          FROM pg_proc p WHERE p.proowner = 'engine_start_definer'::regrole ORDER BY 1`)).rows;
     const pinned = ['search_path=pg_catalog, public, pg_temp'];
     expect(rows).toEqual([
+      // 1137: the lister of the restart that follows a switch of the GitHub identity back to the app, and the reader both it and the issuer share (no grant).
+      { proname: 'engine_identity_restart_due', prosecdef: false, proconfig: pinned, app: false, ops: false, pub: false },
+      { proname: 'engine_identity_switch_starts_due', prosecdef: true, proconfig: pinned, app: false, ops: true, pub: false },
       { proname: 'engine_operate_on_starts_due', prosecdef: true, proconfig: pinned, app: false, ops: true, pub: false },
       { proname: 'engine_operate_queue_claim', prosecdef: true, proconfig: pinned, app: false, ops: true, pub: false },
       // 1105: the queue's trigger function, run by the writer's own session; called outside a trigger it only raises.
