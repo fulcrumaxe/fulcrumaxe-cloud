@@ -14,21 +14,23 @@
  */
 import { lstatSync, statfsSync } from "node:fs";
 import path from "node:path";
+import type { SandboxInventoryRow } from "@fulcrumaxe/runner-protocol";
 import type { JobHandlerDeps } from "../daemon/jobHandler.js";
 import type { GitCapture } from "../daemon/git.js";
 import { SESSION_READY_LINE } from "../engineHost/guestSession.js";
 import { engineHostUnit } from "../engineHost/supervisor.js";
 import { USER_RUNTIME_ROOT } from "../sandbox/hostSandbox.js";
 import { SandboxNotFoundError, type SandboxComputeState } from "../sandbox/port.js";
-import { createHostGuest, ensureRunnerDir, pathsOfRoot, putFile, removeRoot, rootNameOf, type HostGuest, type HostGuestDeps } from "../setup/hostGuest.js";
+import { createHostGuest, ensureRunnerDir, pathsOfRoot, removeRoot, rootNameOf, type HostGuest, type HostGuestDeps } from "../setup/hostGuest.js";
 import { VmRegistry } from "../vm/jobLifecycle.js";
 import type { ResumableVmPort } from "../vm/sandboxd/vmPort.js";
 import type { GuestPaths } from "../vm/workspace/guestWorkspace.js";
 import { SESSION_PREFIX, SESSION_VM_LIMIT_MS, type createEngineSessionHandlers } from "./lifecycle.js";
+import { writeTokenFile } from "./tokenFile.js";
 
 /** A refusal of the standard tier. Closed set; the lifecycle reports every one as the failed step's own word. */
 export class StandardSessionRefused extends Error {
-  constructor(readonly code: "runtime_dir_unusable" | "session_name" | "holder_failed" | "scope_not_ended" | "scope_state_unknown" | "scope_unavailable") {
+  constructor(readonly code: "runtime_dir_unusable" | "session_name" | "holder_failed" | "not_running" | "scope_not_ended" | "scope_state_unknown" | "scope_unavailable") {
     super(code);
     this.name = "StandardSessionRefused";
   }
@@ -73,6 +75,8 @@ export interface StandardSessionDeps {
    * The supervisor says the READY line once it listens and starts no host until its first tick, so the unit, the stop and the sentinel behave as they did with the holder.
    */
   supervise?: { claudePath: string } | undefined;
+  /** The clock of the lease inventory's times. Left out, the wall clock. */
+  now?: () => Date;
 }
 
 export type StandardSessionParts = {
@@ -83,6 +87,10 @@ export type StandardSessionParts = {
   state: (name: string) => Promise<SandboxComputeState>;
   /** Empties the session's token file (a stop that finds no scope up calls it: the content must not outlive the program that read it). */
   wipeToken: (name: string) => Promise<void>;
+  /** ON-18b: replaces the session's token file with these bytes (0600, atomically). Refused unless this runner holds the session's program; the write is made before any await, so a stop that follows can only wipe it. */
+  putToken: (name: string, token: Buffer) => Promise<void>;
+  /** ON-18b: the sandbox rows the cloud renews a session's lease from: a session this runner holds whose scope is active, as `running`. A scope the manager cannot answer for is left out (no renewal on a guess). */
+  inventory: () => Promise<SandboxInventoryRow[]>;
 };
 
 const isDir = (target: string): boolean => {
@@ -100,7 +108,8 @@ export function createStandardSessionParts(deps: StandardSessionDeps): StandardS
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const tmpfs = deps.isTmpfs ?? onTmpfs;
   let latest: GuestPaths | undefined;
-  const kept = new Map<string, { guest: HostGuest; command?: Awaited<ReturnType<HostGuest["hold"]>> }>();
+  const kept = new Map<string, { guest: HostGuest; command?: Awaited<ReturnType<HostGuest["hold"]>>; since?: Date }>();
+  const clock = deps.now ?? (() => new Date());
 
   const unitOf = (name: string): string => {
     const id = name.startsWith(SESSION_PREFIX) ? name.slice(SESSION_PREFIX.length).match(/^\d{1,15}$/) : null;
@@ -145,7 +154,7 @@ export function createStandardSessionParts(deps: StandardSessionDeps): StandardS
   function emptyToken(name: string): string {
     ensureRunnerDir(path.join(checkRuntime(), TOKEN_DIR), deps.guest.uid);
     ensureRunnerDir(tokenDirOf(name), deps.guest.uid);
-    putFile(tokenDirOf(name), path.join(tokenDirOf(name), TOKEN_FILE), "", 0o600);
+    writeTokenFile(path.join(tokenDirOf(name), TOKEN_FILE), Buffer.alloc(0), deps.guest.uid as number);
     return path.join(tokenDirOf(name), TOKEN_FILE);
   }
   /** A guest over the session's root (made 0700 when it is new; a kept root that is not this user's, or not 0700, refuses). */
@@ -206,6 +215,7 @@ export function createStandardSessionParts(deps: StandardSessionDeps): StandardS
       const aborted = new Promise<false>((resolve) => signal.addEventListener("abort", () => resolve(false), { once: true }));
       const up = await Promise.race([said, late, aborted]);
       clearTimeout(timer);
+      held.since = clock();
       if (!up || !(await scopeActive(name))) {
         await stop(name).catch(() => undefined); // fx-swallow-ok: the failure below is the word; a scope still up is the next stop's
         throw new StandardSessionRefused("holder_failed");
@@ -222,9 +232,27 @@ export function createStandardSessionParts(deps: StandardSessionDeps): StandardS
     if (deps.xdgRuntimeDir !== undefined && isDir(tokenDirOf(name))) emptyToken(name);
   };
 
+  const putToken = async (name: string, token: Buffer): Promise<void> => {
+    unitOf(name);
+    const uid = deps.guest.uid;
+    if (kept.get(name)?.command === undefined || uid === undefined) throw new StandardSessionRefused("not_running");
+    checkRuntime();
+    writeTokenFile(path.join(tokenDirOf(name), TOKEN_FILE), token, uid);
+  };
+  const inventory = async (): Promise<SandboxInventoryRow[]> => {
+    const rows: SandboxInventoryRow[] = [];
+    for (const [name, held] of kept) {
+      if (held.command === undefined || held.since === undefined) continue;
+      if (await scopeActive(name).catch(() => false)) rows.push({ name, state: "running", created_at: held.since.toISOString(), last_used_at: clock().toISOString(), disk_bytes: 0, snapshot_count: 0, snapshot_age_s: null }); // fx-swallow-ok: an unanswered scope is not running here
+    }
+    return rows;
+  };
+
   return {
     port,
     wipeToken,
+    putToken,
+    inventory,
     paths: () => {
       if (latest === undefined) throw new StandardSessionRefused("session_name");
       return latest;

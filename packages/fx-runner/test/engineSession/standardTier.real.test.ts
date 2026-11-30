@@ -12,6 +12,7 @@ import { buildWorkspaceArchive } from "../../src/daemon/vmArchive.js";
 import { engineHostUnit } from "../../src/engineHost/supervisor.js";
 import { runInstall } from "../../src/engines/claude/capture.js";
 import { createEngineSessionHandlers } from "../../src/engineSession/lifecycle.js";
+import type { RepoTokenRefresher } from "../../src/engineSession/repoToken.js";
 import { createOperateMark } from "../../src/engineSession/operateMark.js";
 import { createStandardSessionParts, onTmpfs, sessionHandlersFor } from "../../src/engineSession/standardTier.js";
 import { detectScopeSupport } from "../../src/sandbox/jobLimits.js";
@@ -69,7 +70,7 @@ afterAll(() => {
   if (usable) rmSync(base, { recursive: true, force: true });
 });
 
-function world(options: { xdg?: string | undefined; isTmpfs?: (dir: string) => boolean } = {}) {
+function world(options: { xdg?: string | undefined; isTmpfs?: (dir: string) => boolean; refresher?: RepoTokenRefresher } = {}) {
   // the runner's layout: `<cache>/engine-sessions/roots`, the cache directory two levels up
   const cacheDir = path.join(base, "sessions", `r${String(Math.random()).slice(2, 8)}`);
   const jobsRoot = path.join(cacheDir, "engine-sessions", "roots");
@@ -83,7 +84,7 @@ function world(options: { xdg?: string | undefined; isTmpfs?: (dir: string) => b
   const host = hostDeps();
   const reports: Array<Record<string, unknown> & { job_id: string }> = [];
   const handlers = createEngineSessionHandlers({
-    vm: parts.vm, port: () => parts.port, state: parts.state, wipeToken: parts.wipeToken, minGuestMb: 1,
+    vm: parts.vm, port: () => parts.port, state: parts.state, wipeToken: parts.wipeToken, ...(options.refresher === undefined ? {} : { repoToken: options.refresher, putRepoToken: parts.putToken }), minGuestMb: 1,
     get paths() {
       return parts.paths();
     },
@@ -240,6 +241,51 @@ describe.skipIf(!usable)("an engine session on the standard tier (real bubblewra
     // a stop of a session that was never kept makes nothing
     await w.go(del());
     await w.go(stop());
+    expect(existsSync(path.dirname(tokenFile))).toBe(false);
+  }, 120_000);
+
+  it("ON-18b: a start begins the token loop; its put fills the token file (0600, replaced atomically, read from inside the sandbox), the lease inventory lists the running session, a stop empties the file, and a put after the stop is refused", async () => {
+    const begun: Array<[number, string]> = [];
+    const puts: Array<(token: Buffer) => Promise<void>> = [];
+    const refresher: RepoTokenRefresher = { begin: (repo, session, put) => void (begun.push([repo, session]), puts.push(put)), end: () => undefined, redactValues: () => [] };
+    const w = world({ refresher });
+    const tokenFile = path.join(XDG as string, "fx-engine-session", NAME, "repo-token");
+    expect(await w.parts.inventory()).toEqual([]);
+    const job = start(w.repo.commit, false);
+    await w.go(job);
+    expect(begun).toEqual([[77, job.job_id]]);
+    expect(await w.parts.inventory()).toMatchObject([{ name: NAME, state: "running", disk_bytes: 0, snapshot_count: 0, snapshot_age_s: null }]);
+
+    await puts[0]!(Buffer.from("FX-ON18B-FIRST"));
+    const first = lstatSync(tokenFile).ino;
+    expect(readFileSync(tokenFile, "utf8")).toBe("FX-ON18B-FIRST");
+    await puts[0]!(Buffer.from("FX-ON18B-SECOND"));
+    expect(lstatSync(tokenFile).ino).not.toBe(first); // replaced, never written in place
+    expect(readFileSync(tokenFile, "utf8")).toBe("FX-ON18B-SECOND");
+    expect(lstatSync(tokenFile).mode & 0o777).toBe(0o600);
+    expect(readdirSync(path.dirname(tokenFile))).toEqual(["repo-token"]);
+
+    // the engine's side: the sandbox shows the directory read-only and the new content
+    const probe = await ((await w.parts.vm.guestOf({ runId: "", sandboxName: NAME, sessionId: "" })) as unknown as { hold(p: unknown): Promise<Held> }).hold({
+      cmd: "sh",
+      args: ["-c", 'cat "$FX_ENGINE_REPO_TOKEN_FILE"; echo; { echo x >> "$FX_ENGINE_REPO_TOKEN_FILE"; } 2>/dev/null && echo WRITABLE || echo READ_ONLY'],
+      unit: engineHostUnit(4243),
+      env: { FX_ENGINE_REPO_TOKEN_FILE: tokenFile },
+      readPaths: [path.dirname(tokenFile)],
+      limitMs: 30_000,
+    });
+    let said = "";
+    for await (const line of probe.logs()) said += line.data;
+    expect(said).toContain("FX-ON18B-SECOND");
+    expect(said).toContain("READ_ONLY");
+
+    w.last();
+    await w.go(stop());
+    expect(readFileSync(tokenFile, "utf8")).toBe(""); // the token's content does not outlive the session
+    expect(await w.parts.inventory()).toEqual([]);
+    await expect(puts[0]!(Buffer.from("FX-ON18B-LATE"))).rejects.toMatchObject({ code: "not_running" });
+    expect(readFileSync(tokenFile, "utf8")).toBe("");
+    await w.go(del());
     expect(existsSync(path.dirname(tokenFile))).toBe(false);
   }, 120_000);
 

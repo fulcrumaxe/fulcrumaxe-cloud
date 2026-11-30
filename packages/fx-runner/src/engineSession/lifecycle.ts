@@ -89,6 +89,8 @@ export interface EngineSessionDeps {
   readToken?: () => Buffer;
   /** D#845 ON-18: the refresh loop of the session's repo-scoped token. A start that handed the credential in begins it (after `done`, with this start job's id as the session id); a stop and a delete end it. Left out: no token is asked for. */
   repoToken?: RepoTokenRefresher;
+  /** D#845 ON-18b: the standard tier's way to hand the repo token over (it has no channel): it replaces the session's token file. A start on a port with no channel begins the same loop through it. */
+  putRepoToken?: (name: string, token: Buffer) => Promise<void>;
   /** The runner's id and the cloud address its keys are pinned for: `session.json`, which tells the guest which pinned key re-verifies a signed command and whose command it is. */
   runnerId: string;
   cloudOrigin?: string;
@@ -398,6 +400,10 @@ export function createEngineSessionHandlers(deps: EngineSessionDeps): { engine_s
         // the guest holds the model credential and runs the host: the repo token comes next, at the start job's own id, which the cloud takes as the session's
         const channel = p.channel;
         if (channel !== undefined && deps.readToken !== undefined) deps.repoToken?.begin(job.repo_gh_id, job.job_id, (token) => channel.tokenPut(token, "github"));
+        else if (channel === undefined && deps.putRepoToken !== undefined) {
+          const put = deps.putRepoToken;
+          deps.repoToken?.begin(job.repo_gh_id, job.job_id, (token) => put(name, token));
+        }
       } finally {
         await copy?.release().catch(() => undefined); // fx-swallow-ok: a host copy that cannot be removed now is swept with the runner's other workspaces
         // a start that did not reach `done` leaves nothing running: a VM it made is ended, a kept one it woke is stopped again (its snapshot is the disk it woke from)
