@@ -37,3 +37,11 @@
   .pi-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; align-items: start; }
   .pi-body[data-tab] .pi-flow, .pi-body[data-tab] .pi-preview { display: block; }
 }
+
+/* D#291 PI-6c: the repository's suggestions. The text wraps and is never clipped; each Accept is a full-size control. */
+.pi-sugg { margin: 10px 0; padding: 0 10px 6px; border: 1px solid var(--border, rgba(26, 255, 128, 0.3)); }
+.pi-sugg[hidden] { display: none; }
+.pi-sugg-list { margin: 0; padding: 0; list-style: none; }
+.pi-sugg-item { margin: 6px 0; padding-top: 6px; border-top: 1px solid var(--border, rgba(26, 255, 128, 0.3)); }
+.pi-sugg-text { margin: 4px 0; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 14em; overflow-y: auto; }
+.pi-sugg .pi-error { display: block; }
