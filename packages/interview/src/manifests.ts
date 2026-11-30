@@ -1,4 +1,5 @@
 import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs';
+import { isAbsolute, join } from 'node:path';
 import { InterviewUnconfiguredError, type FinishManifest, type FinishManifestLookup } from './types.js';
 
 /** Names the JSON file the deploy puts the templates in. The templates are private, so no file of this repository holds their text: the deploy writes it next to the build. */
@@ -56,14 +57,36 @@ export function listManifests(env: Record<string, string | undefined> = process.
     .sort((a, b) => a.title.localeCompare(b.title) || a.id.localeCompare(b.id) || a.version.localeCompare(b.version));
 }
 
+/**
+ * Where a configured path is tried. An absolute path is used as it is. A relative one (the deploy passes `interview-bundle.json`, which Next's output
+ * tracing packs next to the web app) is tried against the process directory first and then against `apps/web` under it: a function's working directory is
+ * the monorepo root in some layouts and the app directory in others, and a path must not depend on which.
+ */
+export function bundleCandidates(path: string, cwd: string = process.cwd()): string[] {
+  return isAbsolute(path) ? [path] : [join(cwd, path), join(cwd, 'apps', 'web', path)];
+}
+
+function openFirst(candidates: string[]): number {
+  let last: unknown;
+  for (const candidate of candidates) {
+    try {
+      // O_NONBLOCK so a pipe at the path cannot hold the open; the read is bounded by the cap whatever the file grows to.
+      return openSync(candidate, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    } catch (e) {
+      last = e;
+      if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
+    }
+  }
+  throw last;
+}
+
 function readBundle(env: Record<string, string | undefined>): Map<string, FinishManifest> {
   const path = env[MANIFEST_BUNDLE_ENV];
   if (!path) throw new InterviewUnconfiguredError('no manifest bundle is configured');
   let text: string;
   let fd: number | undefined;
   try {
-    // O_NONBLOCK so a pipe at the path cannot hold the open; the read is bounded by the cap whatever the file grows to.
-    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    fd = openFirst(bundleCandidates(path));
     if (!fstatSync(fd).isFile()) throw new Error('not a regular file');
     const buf = Buffer.alloc(MAX_BUNDLE_BYTES + 1);
     let n = 0;
