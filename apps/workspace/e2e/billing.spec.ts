@@ -491,15 +491,18 @@ test.describe("D#37 WS-F6: Budget & Billing (mocked API)", () => {
   test("criterion 7: budget.exhausted re-reads usage and shows the banner; refresh re-reads everything; no polling", async ({ page }) => {
     const seen = await boot(page);
     await live(page, "start");
+    // The window's own first reads can still be in flight under load; count only once each has landed.
+    await expect.poll(() => [seen.usage, seen.budgets, seen.account, seen.plans].every((n) => n >= 1)).toBe(true);
     const first = { ...seen };
     await sendEvent(page, "budget.exhausted");
     await expect(tid(page, "bb-exhausted")).toBeVisible();
     await expect.poll(() => seen.usage).toBe(first.usage + 1);
     expect([seen.budgets, seen.account, seen.plans]).toEqual([first.budgets, first.account, first.plans]);
     await online(page);
+    // The three reads go out together but land in any order: wait on each, not on the first one to arrive.
     await expect.poll(() => seen.account).toBe(first.account + 1);
-    expect(seen.budgets).toBe(first.budgets + 1);
-    expect(seen.plans).toBe(first.plans + 1);
+    await expect.poll(() => seen.budgets).toBe(first.budgets + 1);
+    await expect.poll(() => seen.plans).toBe(first.plans + 1);
     // Two virtual minutes with nothing happening: the app asks for nothing on its own.
     const quiet = { usage: seen.usage, budgets: seen.budgets, account: seen.account, plans: seen.plans };
     await page.clock.runFor(2 * 60_000);
@@ -512,6 +515,7 @@ test.describe("D#37 WS-F6: Budget & Billing (mocked API)", () => {
     const shown = await live(page, "count");
     await wm(page, "minimize");
     await expect.poll(() => live(page, "count")).toBe(shown - 2);
+    await expect.poll(() => seen.usage).toBeGreaterThanOrEqual(1); // the window's own first read has landed
     const before = seen.usage;
     await sendEvent(page, "budget.exhausted");
     await page.clock.runFor(1_000);
