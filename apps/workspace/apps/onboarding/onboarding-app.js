@@ -293,7 +293,7 @@ const ADDED_NOTE = "Engine added. This step updates when the provider confirms t
         const outcome = await eng.addEngineConfirmed({ call: api, signal: abort.signal, confirm: confirmAction });
         if (outcome !== "added") {
           st.planBusy = false;
-          st.planNote = outcome === "no_price" ? eng.ENGINE_NO_PRICE : "";
+          st.planNote = outcome === "no_price" ? eng.ENGINE_NO_PRICE : outcome === "changed" ? eng.ENGINE_CHANGED : "";
           st.planLink = outcome === "no_price";
           render();
           return;

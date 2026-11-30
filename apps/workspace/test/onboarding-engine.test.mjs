@@ -14,7 +14,7 @@ import {
   ASK_OWNER, LABELS, NO_KVM, OPERATE_OFF, STATE_WORDS, TIME_TO_LIVE,
   CHECKING_MACHINE, CHECK_TRIES, CHECK_WAIT_MS, COULDNT_CHECK, NEW_PRESET, NO_MACHINE, NO_OWNERS, PUBLIC_COPY, PUBLIC_OPERATE, createIntentBody, createRefusal, dialsLine, isLoadPending, linkedLine, machineChoices, operateBox, parseReturn, pickVisibility, placeRefusal, presetName, readPicker,
   cleanOrigin, copyText, describeStep, enginePrice, installDetail, surveyDetail, twinDetail, fixFor, machineChoiceLine, machineCommands, machineContext, prerequisites, visibilityLabel,
-  addEngineConfirmed, engineConfirmText, ENGINE_NO_PRICE, readEnginePrice, approveWords, approvedLine, draftRefusal, engineSection, INTERVIEW_APP, interviewDoorView, interviewOffered, liveInterviewFor, planProblems, readDraft, retryRefusal, toRoadmap,
+  addEngineConfirmed, engineConfirmText, ENGINE_NO_PRICE, ENGINE_CHANGED, readEngineBilling, approveWords, approvedLine, draftRefusal, engineSection, INTERVIEW_APP, interviewDoorView, interviewOffered, liveInterviewFor, planProblems, readDraft, retryRefusal, toRoadmap,
 } from "../apps/onboarding/onboarding-engine.js";
 
 const V1 = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "packages", "api", "fixtures", "v1", "getOnboarding");
@@ -1140,7 +1140,7 @@ describe("addEngineConfirmed", () => {
   });
   it("falls back to the plans read for the price", async () => {
     const f = fake({ [ENGINE_READ]: { paid_quantity: 1 }, [PLANS_READ]: { engine_plan: { price_usd_month: 30 } } });
-    expect(await readEnginePrice({ call: f.call })).toBe(30);
+    expect((await readEngineBilling({ call: f.call })).price).toBe(30);
   });
   it("posts nothing and never asks when the price can't be read (both reads empty or failing)", async () => {
     for (const answers of [{}, { [ENGINE_READ]: new Error("down"), [PLANS_READ]: new Error("down") }, { [ENGINE_READ]: { price_usd_month: "25" }, [PLANS_READ]: { engine_plan: { price_usd_month: NaN } } }]) {
@@ -1151,6 +1151,17 @@ describe("addEngineConfirmed", () => {
       expect(f.posts()).toHaveLength(0);
     }
     expect(ENGINE_NO_PRICE).toContain("Budget & billing");
+  });
+  it("treats a price of 0 or less, from either read, as no price: no ask, no post", async () => {
+    for (const bad of [0, -5, -0.01, Infinity]) {
+      for (const answers of [{ [ENGINE_READ]: { paid_quantity: 1, price_usd_month: bad } }, { [ENGINE_READ]: { paid_quantity: 1 }, [PLANS_READ]: { engine_plan: { price_usd_month: bad } } }]) {
+        const f = fake(answers);
+        const confirm = vi.fn(async () => true);
+        expect(await addEngineConfirmed({ call: f.call, confirm })).toBe("no_price");
+        expect(confirm).not.toHaveBeenCalled();
+        expect(f.posts()).toHaveLength(0);
+      }
+    }
   });
   it("posts the billing read's paid_quantity + 1, never a count from elsewhere, and lets a failed post reach the caller", async () => {
     const f = fake({ [ENGINE_READ]: { paid_quantity: 4, price_usd_month: 37 }, ["POST " + POST]: Object.assign(new Error("x"), { status: 403 }) });
@@ -1186,7 +1197,9 @@ describe("addEngineConfirmed", () => {
     let paid = 1;
     const posts = [];
     const moving = async (m, p) => (m === "POST" ? posts.push(1) : p === "/api/v1/billing/engine" ? { paid_quantity: (paid += 1), price_usd_month: 37 } : null);
-    expect(await addEngineConfirmed({ call: moving, confirm: async () => true })).toBe("declined");
+    expect(await addEngineConfirmed({ call: moving, confirm: async () => true })).toBe("changed");
+    expect(ENGINE_CHANGED).toContain("Try again");
+    expect(ENGINE_CHANGED).not.toBe(ENGINE_NO_PRICE);
     let reads = 0;
     const failing = async (m, p) => { if (m === "POST") { posts.push(1); return null; } if (p === "/api/v1/billing/engine" && (reads += 1) === 1) return { paid_quantity: 1, price_usd_month: 37 }; throw new Error("down"); };
     expect(await addEngineConfirmed({ call: failing, confirm: async () => true })).toBe("no_price");
