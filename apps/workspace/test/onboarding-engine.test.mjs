@@ -1047,6 +1047,27 @@ describe("the project interview door (ON-12)", () => {
     for (const none of [null, undefined, {}]) expect(interviewOffered(none)).toBe(false);
   });
 
+  it("a real new project at the plan step is offered the interview only while its draft read found no draft", () => {
+    const plan = setup({ phase: "plan", state: "started" }); // projectConfirm's real state: plan, started, no draft
+    expect(interviewOffered(plan, true)).toBe(true);
+    expect(interviewOffered(setup({ phase: "plan", state: "ok" }), true)).toBe(true); // after Start over on an interview draft
+    for (const draft of [false, null, undefined]) expect(interviewOffered(plan, draft), String(draft)).toBe(false); // a draft exists, or it is not read yet
+    expect(interviewOffered({ ...plan, kind: "existing" }, true)).toBe(false);
+    expect(interviewOffered(setup({ phase: "install", state: "ok" }), true)).toBe(false);
+    expect(interviewOffered(setup({ phase: "survey", state: "failed" }), true)).toBe(false);
+    expect(interviewOffered(setup(), false)).toBe(true); // the survey-waiting condition is unchanged
+  });
+
+  it("the section shows the interview host at the plan step only with no draft", () => {
+    const find = (n, f, out = []) => (f(n) && out.push(n), (n.children || []).forEach((c) => find(c, f, out)), out);
+    withFakeDom((mk) => {
+      const interviewHost = mk("div");
+      const shown = (planNoDraft) => find(engineSection(states("active"), { ctx: { setup: setup({ phase: "plan", state: "started" }), isAdmin: true, planNoDraft }, interviewHost, canOpen: () => true, openApp() {}, runAction() {}, announce() {} }), (n) => n === interviewHost).length;
+      expect(shown(true)).toBe(1);
+      expect(shown(false)).toBe(0);
+    });
+  });
+
   it("the section carries the interview host, and not the survey card, for a new project; the survey card stays for an existing one", () => {
     const find = (n, f, out = []) => (f(n) && out.push(n), (n.children || []).forEach((c) => find(c, f, out)), out);
     withFakeDom((mk) => {
@@ -1076,7 +1097,7 @@ describe("the project interview door (ON-12)", () => {
   });
 
   it("the door keeps Start off until the live list is read, then shows Start or the resume card; a failed read is Start with a note", () => {
-    const base = { canOpen: true, settled: false, failed: false, live: null };
+    const base = { canOpen: true, isAdmin: true, settled: false, failed: false, unconfigured: false, live: null };
     expect(interviewDoorView(base)).toEqual({ kind: "checking", note: "" });
     expect(interviewDoorView({ ...base, live: { id: "x" } }).kind).toBe("checking");
     expect(interviewDoorView({ ...base, settled: true })).toEqual({ kind: "start", note: "" });
@@ -1085,6 +1106,15 @@ describe("the project interview door (ON-12)", () => {
     expect(failed.kind).toBe("start");
     expect(failed.note).toMatch(/still start one/);
     expect(interviewDoorView({ ...base, canOpen: false, settled: true }).kind).toBe("none");
+  });
+
+  it("a plain member gets the ask line and no button; no bundle gets the not-set-up state", () => {
+    const base = { canOpen: true, isAdmin: true, settled: true, failed: false, unconfigured: false, live: null };
+    for (const over of [{}, { settled: false }, { live: { id: "x" } }]) expect(interviewDoorView({ ...base, ...over, isAdmin: false }).kind).toBe("member");
+    expect(interviewDoorView({ ...base, unconfigured: true }).kind).toBe("unconfigured");
+    expect(interviewDoorView({ ...base, unconfigured: true, live: { id: "x" } }).kind).toBe("unconfigured");
+    expect(interviewDoorView({ ...base, unconfigured: true, settled: false }).kind).toBe("checking");
+    expect(interviewDoorView({ ...base, canOpen: false, isAdmin: false }).kind).toBe("none");
   });
 
   it("opens the interview app", () => {

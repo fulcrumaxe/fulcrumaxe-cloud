@@ -128,10 +128,10 @@ function mountOnboarding(host, launchArg) {
     const step = st.parsed && st.parsed.engine && shownTracks(st.parsed).includes("engine") ? st.parsed.engine.find((s) => s.step === "plan") : null;
     const setup = st.parsed ? st.parsed.setup : null;
     const want = !destroyed && !!st.eng && !!step && (step.state === "active" || step.state === "done") && !!setup && setup.phase === "plan";
-    if (plan && (!want || planFor !== setup.id)) { plan.destroy(); plan = null; }
+    if (plan && (!want || planFor !== setup.id)) { plan.destroy(); plan = null; st.planNoDraft = null; }
     if (want && !plan) {
       planFor = setup.id;
-      plan = st.eng.mountPlanReview(planHost, { setupId: setup.id, isAdmin: () => window.currentIsAdmin !== false, announce: (t) => (live.textContent = t), signal: abort.signal, onChanged: load, runAction: runPlanAction, ctx: () => engineEnv().ctx });
+      plan = st.eng.mountPlanReview(planHost, { setupId: setup.id, isAdmin: () => window.currentIsAdmin !== false, announce: (t) => (live.textContent = t), signal: abort.signal, onChanged: load, runAction: runPlanAction, ctx: () => engineEnv().ctx, onDraft: (none) => { if (st.planNoDraft !== none) { st.planNoDraft = none; render(); } } });
     } else if (plan && reread) plan.refresh(); // a setup change read the steps again: the draft may have moved too
   }
   /** D#845 ON-10e2b: the survey's start card is mounted while the setup waits at the survey with no run (a public repo's survey starts only here, after consent), and goes when the setup moves on. */
@@ -157,12 +157,12 @@ function mountOnboarding(host, launchArg) {
   /** D#845 ON-12: the door into the project interview is mounted while a new project's setup waits with no survey (plan stage not_started), and goes when the setup moves on. */
   function syncInterview(reread) {
     const setup = st.parsed ? st.parsed.setup : null;
-    const want = !destroyed && !!st.eng && st.eng.interviewOffered(setup) && shownTracks(st.parsed).includes("engine");
+    const want = !destroyed && !!st.eng && st.eng.interviewOffered(setup, st.planNoDraft) && shownTracks(st.parsed).includes("engine");
     const key = want ? setup.id : "";
     if (interviewKey === key) { if (interview && reread) interview.refresh(); return; }
     if (interview) { interview.destroy(); interview = null; }
     interviewKey = key;
-    if (key) interview = st.eng.mountInterviewDoor(interviewHost, { setupId: setup.id, canOpen, openApp, signal: abort.signal });
+    if (key) interview = st.eng.mountInterviewDoor(interviewHost, { setupId: setup.id, isAdmin: () => window.currentIsAdmin !== false, canOpen, openApp, announce: (t) => (live.textContent = t), onChanged: load, signal: abort.signal });
   }
   function renderBody() {
     if (destroyed) return;
@@ -239,7 +239,7 @@ function mountOnboarding(host, launchArg) {
   };
   // D#845 ON-20b: the install step's pull request (number and state) from the engine track, into the view-model's `install.pr`.
   const installCtx = () => { const pr = st.parsed && st.parsed.engine && st.eng ? st.eng.installPr(st.parsed.engine) : null; return pr ? { ...(st.ctx.install || {}), pr } : st.ctx.install; };
-  const engineEnv = () => ({ projectHost, installHost, planHost, surveyHost, interviewHost, twinHost, ctx: { ...st.ctx, install: installCtx(), setup: st.parsed ? st.parsed.setup : null, machine: machineFacts(), origin: window.location.origin, isAdmin: window.currentIsAdmin !== false, price: st.price, planBusy: st.planBusy, installNote: st.installNote, planNote: st.planNote, planAdded: st.planAdded === true, planLink: st.planLink }, price: st.price, announce: (t) => (live.textContent = t), canOpen, openApp, runAction: runPlanAction });
+  const engineEnv = () => ({ projectHost, installHost, planHost, surveyHost, interviewHost, twinHost, ctx: { ...st.ctx, install: installCtx(), setup: st.parsed ? st.parsed.setup : null, machine: machineFacts(), origin: window.location.origin, isAdmin: window.currentIsAdmin !== false, price: st.price, planBusy: st.planBusy, installNote: st.installNote, planNote: st.planNote, planNoDraft: st.planNoDraft === true, planAdded: st.planAdded === true, planLink: st.planLink }, price: st.price, announce: (t) => (live.textContent = t), canOpen, openApp, runAction: runPlanAction });
   // D#845 ON-22: the project step's purchase buttons. Checkout is the existing one (the server never sells a second subscription: an account that already pays gets the item added, and the answer is its own success path).
   // Returning from Stripe reloads the app, which reads the step again. "Add an engine" changes the quantity on the subscription and reads now; the account follows the provider's confirmation, so the step says so and refreshes when the app is shown again (no timer here).
 const HELD_NOTE = "You already have the Engine plan.";

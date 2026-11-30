@@ -23,6 +23,9 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // Plain words for every refusal the interview routes make, by code. A code not listed falls back to the server's own sentence.
 const WORDS = {
   interview_members_disabled: "Only an owner or admin can start an interview in this account. Ask one of them to turn it on for members.",
+  interview_setup_forbidden: "Only an owner or admin can start the interview for a project's plan. Ask one of them to start it.",
+  interview_exists: "This project already has an interview in progress.",
+  setup_moved: "This project has already moved past the plan step, so the interview can't replace its plan. Your answers and the document are kept here.",
   stale_rev: "This interview changed somewhere else, so your answer was not saved. Reload to see the latest answers; what you typed is kept.",
   session_not_active: "This interview is finished or was abandoned, so it can no longer change.",
   interview_limit: "You have reached a limit on interviews. Finish or abandon one that is in progress, or try again tomorrow.",
@@ -136,7 +139,14 @@ function mountInterview(host, launchArg) {
     const m = st.manifests[st.pick.manifest];
     const repoId = st.setup ? st.setup.repo_id : st.pick.repo;
     if (!m || !repoId) { say("Choose the interview and the repository first."); return; }
-    const s = await api("POST", "/api/v1/interview-sessions", { manifest_id: m.id, manifest_version: m.version, repo_id: repoId, ...(st.setup ? { setup_id: st.setup.id } : {}) }, sig);
+    let s;
+    try { s = await api("POST", "/api/v1/interview-sessions", { manifest_id: m.id, manifest_version: m.version, repo_id: repoId, ...(st.setup ? { setup_id: st.setup.id } : {}) }, sig); }
+    catch (e) {
+      // A second start for one setup (another tab, an API call): open the live interview the server names.
+      if (!(e && e.code === "interview_exists" && e.sessionId)) throw e;
+      s = await api("GET", "/api/v1/interview-sessions/" + e.sessionId, undefined, sig);
+      say(WORDS.interview_exists + " Continuing it.");
+    }
     st.trail = [];
     await open(s);
   });
