@@ -84,7 +84,7 @@ const settingsSchema = z.object({ members_may_start: z.boolean(), can_change: z.
 const startBody = z
   .object({ manifest_id: z.string().max(64), manifest_version: z.string().max(64), repo_id: z.string().uuid(), setup_id: z.string().uuid().optional() })
   .strict();
-const targetBody = z.object({ rev: z.number().int().min(1), section_id: z.string().min(1).max(64), question_id: z.string().min(1).max(64) });
+export const targetBody = z.object({ rev: z.number().int().min(1), section_id: z.string().min(1).max(64), question_id: z.string().min(1).max(64) });
 export const textBody = targetBody.extend({ text: z.string().max(MAX_ANSWER_BYTES) }).strict();
 const markBody = targetBody.strict();
 const revBody = z.object({ rev: z.number().int().min(1) }).strict();
@@ -92,7 +92,7 @@ const listQuery = z.object({ scope: z.enum(["mine", "visible"]).optional(), live
 const settingsBody = z.object({ members_may_start: z.boolean() }).strict();
 
 const iso = (d: Date | null): string | null => (d ? d.toISOString() : null);
-const toJson = (s: InterviewSession): z.infer<typeof sessionSchema> => ({
+export const toJson = (s: InterviewSession): z.infer<typeof sessionSchema> => ({
   id: s.id,
   created_by: s.createdBy,
   status: s.status,
@@ -119,6 +119,7 @@ const VALIDATION: Record<ValidationCode, { path: string; message: string }> = {
   not_answered: { path: "question_id", message: "That question has no answer to edit yet." },
   document_too_large: { path: "text", message: "Your answers together are too long to save. Shorten some of them." },
   no_repo: { path: "repo_id", message: "Pick the repository this project belongs to before you finish." },
+  unknown_suggestion: { path: "suggestion_id", message: "That suggestion is no longer available. Reload the suggestions and try again." },
 };
 const LIMIT_WORDS: Record<LimitBound, string> = {
   active_per_account: "Your account already has the most interviews in progress it can have. Finish or abandon one first.",

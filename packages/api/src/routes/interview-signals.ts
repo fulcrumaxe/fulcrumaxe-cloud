@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { NotFoundError, acceptSuggestion, factPhrases, getSession, inferRepoSignals, loadManifests, type FinishCtx, type InterviewSession, type RepoFacts, type SignalsCtx } from "@fx/interview";
 import { createSignalReader, type SignalHttp } from "../github/signalReader.js";
-import { guarded, idParams, textBody, writeRoute } from "./interview-sessions.js";
+import { guarded, idParams, targetBody, toJson, writeRoute } from "./interview-sessions.js";
 import type { RouteEntry } from "../registry.js";
 
 /**
@@ -56,8 +56,35 @@ const responseSchema = z.object({
   reason: z.enum(["no_repo", "not_connected", "write_app_only", "unreadable"]).nullable(),
   note: z.string().nullable(),
   facts: z.array(z.string()),
-  suggestions: z.array(z.object({ kind: z.enum(["facts", "readme"]), section_id: z.string(), question_id: z.string(), text: z.string(), source: z.literal("repo_signal") })),
+  suggestions: z.array(z.object({ id: z.string(), kind: z.enum(["facts", "readme"]), section_id: z.string(), question_id: z.string(), text: z.string(), source: z.literal("repo_signal") })),
 });
+
+const acceptBody = targetBody.extend({ suggestion_id: z.string().min(1).max(64) }).strict();
+
+/**
+ * Accepting names a suggestion by its `id`, never by text. The session and question come from the path and body, the suggestion is read again for exactly them, and what is written is the
+ * server's own text; an id that does not match one of those is 422 and nothing is stored. The rev check is the write's own.
+ */
+function acceptRoute(): RouteEntry {
+  const base = writeRoute("signals/accept", "acceptInterviewSignal", "Accept a suggestion from the repository", acceptBody, () => Promise.reject(new Error("unreachable")));
+  return {
+    ...base,
+    description:
+      "Session only, and only the caller's own live interview. The body names the `rev` the caller last read (a different one is 409 `stale_rev` and nothing is stored), the question, and the `suggestion_id` a signals answer gave for it. " +
+      "The suggestion is read again for that session and question and its own text is written as the answer, replacing any earlier one; free text is not accepted. An id that is unknown, stale or another question's is 422 and nothing is stored.",
+    async handler(ctx, input) {
+      const b = input.body as z.infer<typeof acceptBody>;
+      const { accountId, userId } = ctx.principal;
+      const lctx = { pool: ctx.pool, principal: { accountId, userId } };
+      const manifests = await guarded(async () => loadManifests());
+      const session = await getSession({ ...lctx, manifests }, input.params.id!);
+      if (session.createdBy !== userId) throw new NotFoundError("interview: no such session");
+      return guarded(async () =>
+        toJson(await acceptSuggestion(signalsCtx({ ...lctx, manifests }, session), { sessionId: session.id, rev: b.rev, sectionId: b.section_id, questionId: b.question_id, suggestionId: b.suggestion_id })),
+      );
+    },
+  };
+}
 
 export const interviewSignalsRoutes: RouteEntry[] = [
   {
@@ -92,9 +119,9 @@ export const interviewSignalsRoutes: RouteEntry[] = [
         reason: null,
         note: null,
         facts: factPhrases(r.facts),
-        suggestions: r.suggestions.map((s) => ({ kind: s.kind, section_id: s.sectionId, question_id: s.questionId, text: s.text, source: s.source })),
+        suggestions: r.suggestions.map((s) => ({ id: s.id, kind: s.kind, section_id: s.sectionId, question_id: s.questionId, text: s.text, source: s.source })),
       };
     },
   },
-  writeRoute("signals/accept", "acceptInterviewSignal", "Accept a suggestion from the repository", textBody, (c, t) => acceptSuggestion(c, t)),
+  acceptRoute(),
 ];

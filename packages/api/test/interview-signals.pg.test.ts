@@ -131,26 +131,115 @@ describe('interview repo signals routes [pg]', () => {
     expect((await call(p, 'GET', `/interview-sessions/${s.id}`)).json.answers).toEqual({});
   });
 
-  it('accepting a suggestion records the answer as coming from the repository, and the person may edit it first', async () => {
+  /** The suggestion the server offers for a question, by kind. */
+  const offered = async (p: { cookie: string }, id: string, kind: 'facts' | 'readme') => {
+    const r = await signals(p, id);
+    const x = r.json.suggestions.find((y: Json) => y.kind === kind);
+    expect(x, kind).toBeTruthy();
+    return x as { id: string; text: string; section_id: string; question_id: string };
+  };
+  const accept = (p: { cookie: string } | { bearer: string } | null, sid: string, body: Json) => call(p, 'POST', `/interview-sessions/${sid}/signals/accept`, body);
+  const answersOf = async (p: { cookie: string }, sid: string) => (await call(p, 'GET', `/interview-sessions/${sid}`)).json.answers;
+
+  it('every suggestion carries an id that is stable for the same session and question, and differs across sessions and questions', async () => {
+    const p = await personOn('team_readonly');
+    const s1 = await start(p, p.repoId);
+    const s2 = await start(p, p.repoId);
+    const a = await offered(p, s1.id, 'readme');
+    expect((await offered(p, s1.id, 'readme')).id).toBe(a.id);
+    expect((await offered(p, s2.id, 'readme')).id).not.toBe(a.id);
+    expect((await offered(p, s1.id, 'facts')).id).not.toBe(a.id);
+    const other = await signals(p, s1.id, { readme_target: { section_id: 'alpha', question_id: 'alpha_one' } });
+    expect(other.json.suggestions[0].id).not.toBe(a.id);
+  });
+
+  it('accepting a suggestion by its id writes the server\'s own text, recorded as coming from the repository', async () => {
     const p = await personOn('team_readonly');
     const s = await start(p, p.repoId);
-    const a = await call(p, 'POST', `/interview-sessions/${s.id}/signals/accept`, { rev: s.rev, section_id: 'alpha', question_id: 'alpha_two', text: 'We sell handmade candles. (edited)' });
+    const sug = await offered(p, s.id, 'readme');
+    const a = await accept(p, s.id, { rev: s.rev, section_id: sug.section_id, question_id: sug.question_id, suggestion_id: sug.id });
     expect(a.status).toBe(200);
-    expect(a.json.answers.alpha.alpha_two).toMatchObject({ status: 'answered', source: 'repo_signal', text: 'We sell handmade candles. (edited)' });
+    expect(a.json.answers.alpha.alpha_two).toMatchObject({ status: 'answered', source: 'repo_signal', text: sug.text });
   });
 
   it('accepting over an existing answer or skip replaces it in one write', async () => {
     const p = await personOn('team_readonly');
     const s = await start(p, p.repoId);
-    const first = await call(p, 'POST', `/interview-sessions/${s.id}/answer`, { rev: s.rev, section_id: 'alpha', question_id: 'alpha_two', text: 'old answer' });
+    const sug = await offered(p, s.id, 'readme');
+    const target = { section_id: sug.section_id, question_id: sug.question_id };
+    const first = await call(p, 'POST', `/interview-sessions/${s.id}/answer`, { rev: s.rev, ...target, text: 'old answer' });
     expect(first.status).toBe(200);
-    const a = await call(p, 'POST', `/interview-sessions/${s.id}/signals/accept`, { rev: first.json.rev, section_id: 'alpha', question_id: 'alpha_two', text: 'from the repo' });
+    const a = await accept(p, s.id, { rev: first.json.rev, ...target, suggestion_id: sug.id });
     expect(a.status).toBe(200);
-    expect(a.json.answers.alpha.alpha_two).toMatchObject({ status: 'answered', source: 'repo_signal', text: 'from the repo' });
-    const sk = await call(p, 'POST', `/interview-sessions/${s.id}/skip`, { rev: a.json.rev, section_id: 'alpha', question_id: 'alpha_two' });
-    const b = await call(p, 'POST', `/interview-sessions/${s.id}/signals/accept`, { rev: sk.json.rev, section_id: 'alpha', question_id: 'alpha_two', text: 'again' });
-    expect(b.json.answers.alpha.alpha_two).toMatchObject({ status: 'answered', text: 'again' });
+    expect(a.json.answers.alpha.alpha_two).toMatchObject({ status: 'answered', source: 'repo_signal', text: sug.text });
+    const sk = await call(p, 'POST', `/interview-sessions/${s.id}/skip`, { rev: a.json.rev, ...target });
+    const b = await accept(p, s.id, { rev: sk.json.rev, ...target, suggestion_id: sug.id });
+    expect(b.json.answers.alpha.alpha_two).toMatchObject({ status: 'answered', source: 'repo_signal', text: sug.text });
     expect(b.json.rev).toBe(sk.json.rev + 1);
+  });
+
+  it('refuses free text: no text field, and an id that no suggestion has, write nothing', async () => {
+    const p = await personOn('team_readonly');
+    const s = await start(p, p.repoId);
+    const sug = await offered(p, s.id, 'readme');
+    const target = { section_id: sug.section_id, question_id: sug.question_id };
+    // The old shape (text only), a text beside a valid id, and the text itself passed as the id.
+    for (const body of [{ rev: s.rev, ...target, text: 'my own words' }, { rev: s.rev, ...target, suggestion_id: sug.id, text: 'my own words' }]) {
+      expect((await accept(p, s.id, body)).status).toBe(422);
+    }
+    for (const id of ['my own words', 'readme:00000000000000000000000000000000', 'facts:' + sug.id.split(':')[1], sug.id.split(':')[1]!]) {
+      const r = await accept(p, s.id, { rev: s.rev, ...target, suggestion_id: id });
+      expect(r.status, id).toBe(422);
+      expect(r.json.error.code).toBe('invalid_input');
+    }
+    expect(await answersOf(p, s.id)).toEqual({});
+  });
+
+  it('refuses another question\'s suggestion, and writes nothing', async () => {
+    const p = await personOn('team_readonly');
+    const s = await start(p, p.repoId);
+    const sug = await offered(p, s.id, 'readme'); // for alpha_two
+    const r = await accept(p, s.id, { rev: s.rev, section_id: 'alpha', question_id: 'alpha_one', suggestion_id: sug.id });
+    expect(r.status).toBe(422);
+    expect(r.json.error.code).toBe('invalid_input');
+    expect(await answersOf(p, s.id)).toEqual({});
+  });
+
+  it('refuses another session\'s suggestion (same account, same repository), and another account\'s session is not found', async () => {
+    const p = await personOn('team_readonly');
+    const s1 = await start(p, p.repoId);
+    const s2 = await start(p, p.repoId);
+    const fromS1 = await offered(p, s1.id, 'readme');
+    const target = { section_id: fromS1.section_id, question_id: fromS1.question_id };
+    expect((await accept(p, s2.id, { rev: s2.rev, ...target, suggestion_id: fromS1.id })).status).toBe(422);
+    expect(await answersOf(p, s2.id)).toEqual({});
+    // Another account: its own session refuses the id; this account's session is a 404 for it. Neither writes.
+    const q = await personOn('team_readonly');
+    const qs = await start(q, q.repoId);
+    expect((await accept(q, qs.id, { rev: qs.rev, ...target, suggestion_id: fromS1.id })).status).toBe(422);
+    expect((await accept(q, s1.id, { rev: s1.rev, ...target, suggestion_id: fromS1.id })).status).toBe(404);
+    expect(await answersOf(q, qs.id)).toEqual({});
+    expect(await answersOf(p, s1.id)).toEqual({});
+  });
+
+  it('keeps the revision check: a stale rev is 409 and nothing is written, while the same id at the current rev works', async () => {
+    const p = await personOn('team_readonly');
+    const s = await start(p, p.repoId);
+    const sug = await offered(p, s.id, 'readme');
+    const target = { section_id: sug.section_id, question_id: sug.question_id };
+    const moved = await call(p, 'POST', `/interview-sessions/${s.id}/skip`, { rev: s.rev, section_id: 'alpha', question_id: 'alpha_one' });
+    const r = await accept(p, s.id, { rev: s.rev, ...target, suggestion_id: sug.id });
+    expect(r.status).toBe(409);
+    expect(r.json.error.code).toBe('stale_rev');
+    expect((await answersOf(p, s.id)).alpha.alpha_two).toBeUndefined();
+    expect((await accept(p, s.id, { rev: moved.json.rev, ...target, suggestion_id: sug.id })).status).toBe(200);
+  });
+
+  it('refuses to accept when the repository cannot be read for suggestions (write App only, or a failed read)', async () => {
+    const w = await personOn('team');
+    const ws = await start(w, w.repoId);
+    expect((await accept(w, ws.id, { rev: ws.rev, section_id: 'alpha', question_id: 'alpha_two', suggestion_id: 'readme:0' })).status).toBe(422);
+    expect(opened).toEqual([]);
   });
 
   it('never reads a repository on the write App, or one whose App was removed, and says so in one line', async () => {
@@ -183,7 +272,7 @@ describe('interview repo signals routes [pg]', () => {
     const s = await start(p, p.repoId);
     const plaintext = generateToken();
     await insertApiToken(world.app, { accountId: p.accountId, createdBy: p.userId, tokenHash: hashToken(plaintext), displayHint: 'fxat_...test', scopes: ['read', 'work_items:write'], expiresAt: new Date(Date.now() + 86_400_000) });
-    for (const [slug, body] of [['signals', TARGETS], ['signals/accept', { rev: s.rev, section_id: 'alpha', question_id: 'alpha_two', text: 'x' }]] as const) {
+    for (const [slug, body] of [['signals', TARGETS], ['signals/accept', { rev: s.rev, section_id: 'alpha', question_id: 'alpha_two', suggestion_id: 'readme:0' }]] as const) {
       expect((await call(null, 'POST', `/interview-sessions/${s.id}/${slug}`, body)).status, `${slug} none`).toBe(401);
       expect((await call({ bearer: plaintext }, 'POST', `/interview-sessions/${s.id}/${slug}`, body)).status, `${slug} token`).toBe(403);
     }

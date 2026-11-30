@@ -27,8 +27,8 @@ const QS = [
   { section_id: "gamma", heading: "Gamma heading", required: false, question_id: "gamma_one", prompt: "Gamma prompt?", why: null },
 ];
 type Entry = { status: string; text?: string; source: string; at: string };
-interface Fake { rev: number; status: string; answers: Record<string, Record<string, Entry>>; started: unknown[]; writes: string[]; staleNext: boolean; live: boolean; finished: boolean; signals: { status: number; json: unknown } | null; signalReads: { question_id: string }[]; signalHold: Promise<void> | null }
-const fake = (): Fake => ({ rev: 1, status: "active", answers: {}, started: [], writes: [], staleNext: false, live: false, finished: false, signals: null, signalReads: [], signalHold: null });
+interface Fake { rev: number; status: string; answers: Record<string, Record<string, Entry>>; started: unknown[]; writes: string[]; staleNext: boolean; live: boolean; finished: boolean; signals: { status: number; json: unknown } | null; signalReads: { question_id: string }[]; acceptBodies: unknown[]; signalHold: Promise<void> | null }
+const fake = (): Fake => ({ rev: 1, status: "active", answers: {}, started: [], writes: [], staleNext: false, live: false, finished: false, signals: null, signalReads: [], acceptBodies: [], signalHold: null });
 const sessionJson = (f: Fake) => ({ id: SID, created_by: REPO, status: f.status, manifest_id: "prd", manifest_version: "1", repo_id: REPO, setup_id: null, project_draft_id: null, rev: f.rev, answers: f.answers, started_at: "2026-11-28T10:00:00.000Z", finished_at: null, updated_at: "2026-11-28T10:00:00.000Z" });
 const left = (f: Fake) => ["alpha", "beta"].filter((s) => !Object.values(f.answers[s] ?? {}).some((a) => a.status === "answered"));
 // The document the fake serves: the same shape of text the server's renderer writes (headings, bold prompts, the not-answered line, the open questions).
@@ -99,6 +99,14 @@ async function setup(page: Page, f: Fake, o: { manifests?: unknown[] } = {}) {
     if (f.staleNext) { f.staleNext = false; f.rev += 1; return route.fulfill(err(409, "stale_rev", { current_rev: f.rev })); }
     if (b.rev !== f.rev) return route.fulfill(err(409, "stale_rev", { current_rev: f.rev }));
     if (slug === "finish") { f.status = "finished"; f.finished = true; f.rev += 1; return route.fulfill({ json: { session: sessionJson(f), project_draft_id: SETUP } }); }
+    // Accepting names a suggestion by id; the server writes ITS stored text, never the client's.
+    if (slug === "signals/accept") {
+      const ab = b as { suggestion_id?: string; text?: string };
+      const hit = ((f.signals?.json as { suggestions?: { id: string; text: string }[] } | undefined)?.suggestions ?? []).find((x) => x.id === ab.suggestion_id);
+      f.acceptBodies.push({ ...b });
+      if (!hit || ab.text !== undefined) return route.fulfill(err(422, "invalid_input"));
+      b.text = hit.text;
+    }
     const sec = (f.answers[b.section_id] ??= {});
     if (slug === "clear") delete sec[b.question_id];
     else sec[b.question_id] = { status: slug === "skip" ? "skipped" : slug === "not-sure" ? "not_sure" : "answered", ...(b.text === undefined ? {} : { text: b.text }), source: "user", at: "2026-11-28T10:00:00.000Z" };
@@ -399,7 +407,7 @@ test("in a wide window the flow and the preview sit side by side and the tabs ar
 });
 
 // ── D#291 PI-6c: the repository's suggestions beside the question ──────────────────────────────────────────────────────────────────────────────────────────
-const sugg = (o: object = {}) => ({ kind: "facts", section_id: "alpha", question_id: "alpha_one", text: "A TypeScript project with a Postgres database.", source: "repo_signal", ...o });
+const sugg = (o: object = {}) => ({ id: "facts:0123abcd", kind: "facts", section_id: "alpha", question_id: "alpha_one", text: "A TypeScript project with a Postgres database.", source: "repo_signal", ...o });
 const inferred = (suggestions: unknown[]) => ({ status: 200, json: { outcome: "inferred", reason: null, note: null, facts: [], suggestions } });
 const panel = (page: Page) => t(page, "pi-sugg");
 
@@ -443,6 +451,7 @@ test("suggestions: Accept posts the suggestion as the answer at the revision on 
   await t(page, "pi-sugg-accept-0").click();
   await expect(t(page, "pi-count")).toHaveText("Question 2 of 4");
   expect(f.writes).toEqual(["signals/accept"]);
+  expect(f.acceptBodies).toEqual([{ rev: 1, section_id: "alpha", question_id: "alpha_one", suggestion_id: "facts:0123abcd" }]);
   expect(f.answers.alpha.alpha_one.text).toBe("A TypeScript project with a Postgres database.");
   expect(f.signalReads.map((r) => r.question_id)).toEqual(["alpha_one", "alpha_two"]);
 });

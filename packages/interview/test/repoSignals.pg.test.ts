@@ -3,7 +3,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import type { Pool, PoolClient } from 'pg';
 import { createPool } from '@fx/db/src/pool.js';
 import { seedAccount, type SeedRefs } from '@fx/db/test/helpers/seed.js';
-import { NotFoundError, SessionNotActiveError, abandonSession, acceptSuggestion, buildPrompt, getSession, inferRepoSignals, startSession, type RepoAccess, type SignalsCtx } from '../src/index.js';
+import { InterviewValidationError, NotFoundError, SessionNotActiveError, abandonSession, acceptSuggestion, buildPrompt, getSession, inferRepoSignals, startSession, type RepoAccess, type SignalsCtx } from '../src/index.js';
 import { synthetic, lookup } from './fixtures/syntheticManifest.js';
 import { HOSTILE, TS_REPO, fakeReader } from './repoSignals.support.js';
 
@@ -116,6 +116,20 @@ describe('repo signals for a session [pg]', () => {
     expect(opened).toEqual([]);
   });
 
+  it('refuses a malformed suggestion id before any repository read: an unknown kind, a wrong length, non-hex or extra text open nothing', async () => {
+    const s = await startSession(ctx(A, admA), { manifestId: 'prd', manifestVersion: '1', repoId: readOnlyRepo });
+    opened.length = 0;
+    const good = 'a'.repeat(32);
+    for (const id of ['', 'zzz', 'other:' + good, 'facts', 'facts:', 'facts:' + good.slice(1), 'facts:' + good + 'a', 'readme:' + 'g'.repeat(32), 'FACTS:' + good, 'facts:' + good + ':x', 'facts:' + good + '\n']) {
+      await expect(acceptSuggestion(ctx(A, admA), { sessionId: s.id, rev: s.rev, sectionId: 'alpha', questionId: 'alpha_two', suggestionId: id }), id).rejects.toMatchObject({ code: 'unknown_suggestion' });
+    }
+    expect(opened).toEqual([]);
+    // A well-formed id that matches nothing still reads, then refuses, and writes nothing.
+    await expect(acceptSuggestion(ctx(A, admA), { sessionId: s.id, rev: s.rev, sectionId: 'alpha', questionId: 'alpha_two', suggestionId: 'facts:' + good })).rejects.toBeInstanceOf(InterviewValidationError);
+    expect(opened).toHaveLength(1);
+    expect((await getSession(ctx(A, admA), s.id)).answers).toEqual({});
+  });
+
   it('an accepted suggestion is the person\'s answer, recorded as from the repository, and fenced like any answer in a prompt', async () => {
     const s = await startSession(ctx(A, admA), { manifestId: 'prd', manifestVersion: '1', repoId: readOnlyRepo });
     const r = await inferRepoSignals(ctx(A, admA), { sessionId: s.id, targets });
@@ -123,7 +137,7 @@ describe('repo signals for a session [pg]', () => {
     // Nothing was written by reading.
     expect((await getSession(ctx(A, admA), s.id)).answers).toEqual({});
     const readme = r.suggestions.find((x) => x.kind === 'readme')!;
-    const after = await acceptSuggestion(ctx(A, admA), { sessionId: s.id, rev: s.rev, sectionId: readme.sectionId, questionId: readme.questionId, text: readme.text });
+    const after = await acceptSuggestion(ctx(A, admA), { sessionId: s.id, rev: s.rev, sectionId: readme.sectionId, questionId: readme.questionId, suggestionId: readme.id });
     expect(after.answers.alpha!.alpha_two).toMatchObject({ status: 'answered', source: 'repo_signal' });
     const entries = Object.entries(after.answers.alpha!).map(([questionId, e]) => ({ questionId, text: e.text! }));
     const body = buildPrompt(synthetic, 'alpha', entries, r.facts)!.messages[0].content;
