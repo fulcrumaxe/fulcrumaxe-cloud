@@ -5,7 +5,7 @@ import { signMachineJob, type MachineJob } from '@fulcrumaxe/runner-protocol';
 import { createPool } from '@fx/db/src/pool.js';
 import { SESSION_COOKIE_NAME, signSession } from '@fx/core/src/auth/session.js';
 import { connectHetznerCredential, machineKekSource } from '@fx/model-connection';
-import { HELLO_PATH, REGISTER_PATH, registerRunner, runnerHello, toResponse, type RunnerCloudDeps } from '@fx/runner-cloud';
+import { HELLO_PATH, REGISTER_PATH, placeProject, registerRunner, runnerHello, toResponse, type RunnerCloudDeps } from '@fx/runner-cloud';
 import { createHetznerCredentialProbe } from '../../hetzner/src/index.js';
 import { newWorld, startStrictHetzner, type FakeWorld, type StrictHetzner } from '../../hetzner/test/helpers/strictHetzner.js';
 import { newKey, signed, ORIGIN, type TestKey } from '../../runner-cloud/test/helpers.js';
@@ -17,6 +17,9 @@ import { configureErrorReporter } from '@fx/telemetry';
 import { sweepOrphans } from '../src/machines/lifecycle.js';
 import { advanceUnpark, cancelUnpark, retryUnpark, requestUnpark, unparkHooks } from '../src/machines/unpark.js';
 import { seedAccountWithMember } from './helpers/seed.js';
+import { lockEngineQuantity } from '@fx/core/src/onboarding/liveEngines.js';
+import { withTenant } from '@fx/db/src/withTenant.js';
+import { insertRunner } from '@fx/db/test/helpers/runnerFixtures.js';
 
 const offered = vi.hoisted(() => ({ v: true }));
 vi.mock('@fx/billing', async (orig) => ({ ...(await orig<typeof import('@fx/billing')>()), enginePlanOffered: () => offered.v }));
@@ -362,6 +365,67 @@ describe('machine servers: unpark', () => {
       expect(await placedOn(a.repoId)).toBe(a.runnerId);
       expect(await row(b.id)).toMatchObject({ status: 'starting' });
       expect(await audit(who.accountId, 'machine.unpark_completed')).toBe(0);
+    });
+
+    /** FU-369: a transaction that takes the shared engine count lock (the key every counting path takes) and, when given, writes the new quantity before it commits. */
+    async function quantityChange(accountId: string, quantity: number | null, hold: Promise<void> = Promise.resolve()): Promise<string> {
+      const c = await adminPool.connect();
+      try {
+        await c.query('BEGIN');
+        await lockEngineQuantity(c, accountId);
+        await hold;
+        await c.query('UPDATE accounts SET engine_quantity = COALESCE($2, engine_quantity + 1) WHERE id = $1', [accountId, quantity]);
+        await c.query('COMMIT');
+        return 'ok';
+      } catch (e) {
+        await c.query('ROLLBACK').catch(() => undefined);
+        return (e as { code?: string }).code ?? String(e);
+      } finally {
+        c.release();
+      }
+    }
+
+    it("takes the shared engine count lock in the final move: a quantity drop that holds it makes the move wait, and the move then sees the drop", async () => {
+      const who = await owner(2);
+      const m = await parked(who);
+      const k = await toRunning(who, m.id);
+      expect((await hello(k)).status).toBe(200);
+      let release!: () => void;
+      const gate = new Promise<void>((r) => (release = r));
+      const drop = quantityChange(who.accountId, 0, gate);
+      await new Promise((r) => setTimeout(r, 300));
+      let done = false;
+      const look = lookAt(who, m.id).finally(() => { done = true; });
+      await new Promise((r) => setTimeout(r, 600));
+      expect(done).toBe(false);
+      expect(await audit(who.accountId, 'machine.unpark_completed')).toBe(0);
+      release();
+      expect(await drop).toBe('ok');
+      await look;
+      expect(await jobOf(m.id)).toMatchObject({ failed_step: 'running', failure_code: 'plan_required', outcome: null });
+      expect(await row(m.id)).toMatchObject({ status: 'parked', runner_id: m.runnerId });
+      expect(await audit(who.accountId, 'machine.unpark_completed')).toBe(0);
+    });
+
+    it('does not deadlock with a placement and a quantity change: the final move, a placement and a raise run together, repeatedly', async () => {
+      const codes: string[] = [];
+      for (let i = 0; i < 4; i++) {
+        const who = await owner(3);
+        const m = await parked(who);
+        const k = await toRunning(who, m.id);
+        expect((await hello(k)).status).toBe(200);
+        const second = await insertRunner(admin, who.accountId, who.userId, {});
+        await admin.query('UPDATE runners SET protocol_version = 22, model_auth_present = true, last_seen_at = now() WHERE id = $1', [second]);
+        await admin.query("INSERT INTO runner_facts (runner_id, account_id, os, arch, mem_gb_bucket, cpus, sandbox_engine, host_mem_avail_mb, host_disk_free_mb, host_setups_running, host_load_at) VALUES ($1, $2, 'linux', 'x64', 16, 8, 'microvm', 9000, 50000, 0, now())", [second, who.accountId]);
+        const repo2 = randomUUID();
+        await admin.query("INSERT INTO repos (id, account_id, gh_repo_id, product, gh_owner, gh_name) VALUES ($1, $2, floor(random() * 2000000000)::bigint + 1, 'team', 'Acme', 'r2')", [repo2, who.accountId]);
+        const place = (): Promise<string> =>
+          withTenant(appUserPool, who.accountId, who.userId, (c) => placeProject(c, { accountId: who.accountId, userId: who.userId }, { repoId: repo2, runnerId: second })).then(() => 'ok', (e: { code?: string }) => e.code ?? String(e));
+        const move = (): Promise<string> => lookAt(who, m.id).then(() => 'ok', (e: { code?: string }) => e.code ?? String(e));
+        codes.push(...(await Promise.all([move(), place(), quantityChange(who.accountId, null)])));
+        expect(await jobOf(m.id)).toMatchObject({ outcome: 'unparked' });
+      }
+      expect(codes.filter((c) => c === '40P01' || c === '40001')).toEqual([]);
     });
 
     it('fences the final move: a plan that ended while the server booted and registered does not go live', async () => {
