@@ -92,6 +92,8 @@ export const machineServerDeps: {
   startServerDelete?: (a: { accountId: string; userId: string; serverId: string; repoId: string; removalPr: boolean }) => Promise<unknown>;
   /** MC-6a1: starts the queued worker that walks a park job (a Workflow in production, wired by the web app). Absent: the park routes answer 503 `not_configured` before anything is written. */
   startPark?: (a: { accountId: string; userId: string; serverId: string; jobId: string }) => Promise<unknown>;
+  /** MC-6b1: starts the queued worker that walks an unpark job (a Workflow in production). Absent: the start routes answer 503 `not_configured` before anything is written. */
+  startUnpark?: (a: { accountId: string; userId: string; serverId: string; jobId: string }) => Promise<unknown>;
   /** MC-7: how long a delete waits between two looks at Hetzner's delete action. */
   actionWaitMs?: number;
 } = {

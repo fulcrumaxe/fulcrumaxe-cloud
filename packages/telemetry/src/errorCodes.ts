@@ -84,6 +84,13 @@ export const OWN_ERROR_CODES: readonly string[] = [
   "server_not_parkable",
   "power_on_timeout",
   "machine_parking",
+  // D#845 MC-6b1: start a parked server.
+  "unpark_in_progress",
+  "unpark_not_failed",
+  "no_unpark",
+  "server_not_parked",
+  "server_not_startable",
+  "snapshot_missing",
   "hetzner_unauthorized",
   "hetzner_forbidden",
   "hetzner_resource_limit_exceeded",
