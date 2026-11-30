@@ -137,3 +137,30 @@ export class InterviewMembersDisabledError extends Error {
     this.name = 'InterviewMembersDisabledError';
   }
 }
+
+/** A plain member tried to start an interview from a setup: a setup's plan is for an owner or admin. 403 `interview_setup_forbidden`. */
+export class InterviewSetupForbiddenError extends Error {
+  readonly code = 'interview_setup_forbidden';
+  constructor() {
+    super('interview_setup_forbidden');
+    this.name = 'InterviewSetupForbiddenError';
+  }
+}
+
+/** The setup already has a live interview; `sessionId` is that interview (null only when it ended in the same instant). 409 `interview_exists`. */
+export class InterviewExistsError extends Error {
+  readonly code = 'interview_exists';
+  constructor(readonly sessionId: string | null) {
+    super('interview_exists');
+    this.name = 'InterviewExistsError';
+  }
+}
+
+/** The setup is past the plan draft (approved, installing, or its survey is live), so the interview cannot replace its plan. The session stays active. 409 `setup_moved`. */
+export class SetupMovedError extends Error {
+  readonly code = 'setup_moved';
+  constructor() {
+    super('setup_moved');
+    this.name = 'SetupMovedError';
+  }
+}

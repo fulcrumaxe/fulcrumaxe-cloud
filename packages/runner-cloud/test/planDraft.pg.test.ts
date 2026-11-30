@@ -15,14 +15,14 @@ describe("plan draft [pg]", () => {
   afterAll(() => h.close());
 
   interface Rig { f: F2Fixture; repoId: string; setupId: string; draftId: string; deps: (over?: Partial<RunnerCloudDeps>) => RunnerCloudDeps }
-  async function rig(o: { phase?: string; roadmap?: unknown[]; prd?: string; plan?: boolean; visibility?: "private" | "public" } = {}): Promise<Rig> {
+  async function rig(o: { phase?: string; roadmap?: unknown[]; prd?: string; plan?: boolean; visibility?: "private" | "public"; kind?: string; source?: string } = {}): Promise<Rig> {
     const f = await seedF2(h.admin);
     const repoId = randomUUID();
     await h.admin.query("INSERT INTO repos (id, account_id, gh_repo_id, product, gh_owner, gh_name, execution_mode) VALUES ($1, $2, $3, 'team', 'acme', 'widgets', 'runner_local')", [repoId, f.accountId, Math.floor(Math.random() * 1e12)]);
     const setupId = randomUUID();
-    await h.admin.query("INSERT INTO project_setups (id, account_id, repo_id, kind, phase, state, created_by) VALUES ($1, $2, $3, 'existing', $4, 'ok', $5)", [setupId, f.accountId, repoId, o.phase ?? "plan", f.o1]);
+    await h.admin.query("INSERT INTO project_setups (id, account_id, repo_id, kind, phase, state, created_by) VALUES ($1, $2, $3, $6, $4, 'ok', $5)", [setupId, f.accountId, repoId, o.phase ?? "plan", f.o1, o.kind ?? "existing"]);
     const draftId = randomUUID();
-    await h.admin.query("INSERT INTO project_drafts (id, account_id, repo_id, setup_id, source, prd_md, roadmap, version) VALUES ($1, $2, $3, $4, 'survey', $5, $6::jsonb, 1)", [draftId, f.accountId, repoId, setupId, o.prd ?? "# PRD", JSON.stringify(o.roadmap ?? [row("A"), row("B", { depends_on: ["A"] })])]);
+    await h.admin.query("INSERT INTO project_drafts (id, account_id, repo_id, setup_id, source, prd_md, roadmap, version) VALUES ($1, $2, $3, $4, $7, $5, $6::jsonb, 1)", [draftId, f.accountId, repoId, setupId, o.prd ?? "# PRD", JSON.stringify(o.roadmap ?? [row("A"), row("B", { depends_on: ["A"] })]), o.source ?? "survey"]);
     if (o.plan !== false) await h.admin.query("UPDATE accounts SET engine_quantity = 3, stripe_subscription_status = 'active' WHERE id = $1", [f.accountId]);
     return { f, repoId, setupId, draftId, deps: (over = {}) => h.deps({ repoVisibility: async () => o.visibility ?? "private", ...over }) };
   }
@@ -283,6 +283,23 @@ describe("plan draft [pg]", () => {
       const done = await rig({ plan: false });
       await call(done, "POST", "approve", { version: 1 });
       await refused(call(done, "POST", "blank"), 409, "setup_phase");
+    });
+
+    it("start over on a new project never starts a survey, whatever the draft's source, even on a public repo; an existing setup still tries one", async () => {
+      for (const source of ["interview", "blank", "survey"]) {
+        const r = await rig({ kind: "new", source, visibility: "public" });
+        await refused(call(r, "POST", "restart", null, r.f.m1), 403, "forbidden");
+        expect((await call(r, "POST", "restart")).body).toEqual({ setup_id: r.setupId, run_id: null });
+        expect((await draftRow(r.draftId)).status).toBe("discarded");
+        expect((await h.admin.query("SELECT phase, state, survey_run_id FROM project_setups WHERE id = $1", [r.setupId])).rows[0]).toEqual({ phase: "plan", state: "ok", survey_run_id: null });
+        expect((await h.admin.query("SELECT count(*)::int AS n FROM agent_runs WHERE account_id = $1", [r.f.accountId])).rows[0].n).toBe(0);
+        await refused(call(r, "GET", null), 404, "not_found");
+      }
+      // An existing repo's setup, whatever its draft: the survey start is tried (no ports here, so it refuses and the plan step is put back).
+      const t = await rig({ kind: "existing", source: "interview" });
+      await refused(call(t, "POST", "restart"), 503, "not_configured");
+      expect([(await draftRow(t.draftId)).status, (await h.admin.query("SELECT phase FROM project_setups WHERE id = $1", [t.setupId])).rows[0].phase]).toEqual(["draft", "plan"]);
+      await refused(call(await rig({ kind: "existing", visibility: "public" }), "POST", "restart"), 409, "public_repo");
     });
 
     it("start over on a public repo is refused before anything is written; when the survey cannot start, the draft and the plan step are put back", async () => {

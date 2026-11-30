@@ -4,8 +4,10 @@ import { renderPrd, type Answers } from './renderPrd.js';
 import { load } from './sessions.js';
 import {
   FinishIncompleteError,
+  InterviewSetupForbiddenError,
   InterviewValidationError,
   NotFoundError,
+  SetupMovedError,
   SessionNotActiveError,
   StaleRevError,
   type AnswerDoc,
@@ -58,6 +60,7 @@ export async function finishSession(ctx: FinishCtx, input: { sessionId: string; 
     try {
       r = (await client.query<{ o_result: string; o_draft: string | null }>('SELECT * FROM interview_session_finish($1, $2, $3)', [s.id, input.rev, prd])).rows[0]!;
     } catch (e) {
+      if (pgCode(e) === 'IV403') throw new InterviewSetupForbiddenError();
       if (pgCode(e) === '42501') throw new ForbiddenError('interview: not a member of this account');
       throw e;
     }
@@ -65,6 +68,7 @@ export async function finishSession(ctx: FinishCtx, input: { sessionId: string; 
     if (r.o_result === 'ok') return { session: after, draftId: r.o_draft };
     if (r.o_result === 'stale_rev') throw new StaleRevError(after.rev);
     if (r.o_result === 'not_active') throw new SessionNotActiveError(after.status);
+    if (r.o_result === 'setup_moved') throw new SetupMovedError();
     if (r.o_result === 'no_repo') throw new InterviewValidationError('no_repo');
     throw new NotFoundError(`interview_sessions: no session ${s.id}`);
   });

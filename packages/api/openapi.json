@@ -60254,7 +60254,7 @@
       "post": {
         "operationId": "startInterviewSession",
         "summary": "Start a project interview",
-        "description": "Session only. Starts an interview of the named template for one repo of the account, optionally from one of that repo's new-project setups. A plain member may start one only while an owner or admin has turned that on (403 `interview_members_disabled`). 409 `interview_limit` names the bound reached. 503 `interview_unconfigured` when this deployment has no template bundle.",
+        "description": "Session only. Starts an interview of the named template for one repo of the account, optionally from one of that repo's new-project setups. A plain member may start one only while an owner or admin has turned that on (403 `interview_members_disabled`). A start from a setup is for an owner or admin only (403 `interview_setup_forbidden`), and one live interview per setup (409 `interview_exists`, with the live `session_id`). 409 `interview_limit` names the bound reached. 503 `interview_unconfigured` when this deployment has no template bundle.",
         "security": [
           {
             "session": []
@@ -60461,7 +60461,7 @@
             }
           },
           "403": {
-            "description": "`interview_members_disabled`.",
+            "description": "`interview_members_disabled` or `interview_setup_forbidden`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -60471,7 +60471,7 @@
             }
           },
           "404": {
-            "description": "No such repo or setup in this account.",
+            "description": "No such repo or setup in this account (or a setup that is not a new project's at its survey step).",
             "content": {
               "application/json": {
                 "schema": {
@@ -60481,7 +60481,7 @@
             }
           },
           "409": {
-            "description": "`interview_limit`.",
+            "description": "`interview_limit` or `interview_exists`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -63169,7 +63169,7 @@
       "post": {
         "operationId": "finishInterviewSession",
         "summary": "Finish an interview",
-        "description": "Session only, on the caller's own interview. Renders the document from the answers at `rev` and hands it to the plan review as one draft; asking again after it finished answers the first draft. 422 `finish_incomplete` lists the required sections still empty, 413 `payload_too_large` when the document is over its limit (it is never cut).",
+        "description": "Session only, on the caller's own interview. Renders the document from the answers at `rev` and hands it to the plan review as one draft; asking again after it finished answers the first draft. 409 `setup_moved` when the project's plan was already approved or moved on: nothing is written and the interview stays open. 422 `finish_incomplete` lists the required sections still empty, 413 `payload_too_large` when the document is over its limit (it is never cut).",
         "security": [
           {
             "session": []
@@ -63395,7 +63395,7 @@
             }
           },
           "403": {
-            "description": "Error",
+            "description": "`interview_setup_forbidden`: the interview is linked to a setup and the caller is no longer an owner or admin.",
             "content": {
               "application/json": {
                 "schema": {
@@ -63415,7 +63415,7 @@
             }
           },
           "409": {
-            "description": "`stale_rev` or `session_not_active`.",
+            "description": "`stale_rev`, `session_not_active` or `setup_moved`.",
             "content": {
               "application/json": {
                 "schema": {

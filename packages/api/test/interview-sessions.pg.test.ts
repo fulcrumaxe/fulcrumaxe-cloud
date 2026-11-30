@@ -149,6 +149,29 @@ describe('interview session routes [pg]', () => {
     expect((await call(adminA, 'POST', '/interview-sessions', { manifest_id: 'prd', manifest_version: '1' })).status).toBe(422);
   });
 
+  it('a setup-linked interview: members are refused, a second live one answers the first, and finish after the setup moved on answers 409 and keeps the session open', async () => {
+    const repo = await repoFor(A);
+    const setup = await setupFor(A, repo);
+    const denied = await start(m1, repo, { setup_id: setup });
+    expect([denied.status, denied.json.error?.code]).toEqual([403, 'interview_setup_forbidden']);
+    const first = await start(adminA, repo, { setup_id: setup });
+    expect(first.status).toBe(201);
+    const second = await start(adminA, repo, { setup_id: setup });
+    expect([second.status, second.json.error?.code, second.json.data]).toEqual([409, 'interview_exists', { session_id: first.json.id }]);
+    let s = first.json as { id: string; rev: number };
+    s = (await write(adminA, s.id, 'answer', s.rev, 'alpha/alpha_one', 'Alpha one')).json as typeof s;
+    s = (await write(adminA, s.id, 'answer', s.rev, 'beta/beta_one', 'Beta one')).json as typeof s;
+    await admin.query(`UPDATE project_setups SET phase = 'install' WHERE id = $1`, [setup]);
+    const moved = await call(adminA, 'POST', `/interview-sessions/${s.id}/finish`, { rev: s.rev });
+    expect([moved.status, moved.json.error?.code, moved.json.error?.message]).toEqual([409, 'setup_moved', "This project has already moved past the plan step, so the interview can't replace its plan."]);
+    expect((await call(adminA, 'GET', `/interview-sessions/${s.id}/prd`)).status).toBe(200);
+    expect((await admin.query('SELECT status, rev FROM interview_sessions WHERE id = $1', [s.id])).rows[0]).toEqual({ status: 'active', rev: s.rev });
+    await admin.query(`UPDATE project_setups SET phase = 'survey' WHERE id = $1`, [setup]);
+    const done = await call(adminA, 'POST', `/interview-sessions/${s.id}/finish`, { rev: s.rev });
+    expect(done.status).toBe(200);
+    expect((await admin.query('SELECT phase FROM project_setups WHERE id = $1', [setup])).rows[0].phase).toBe('plan');
+  });
+
   it('serves the current question to the session owner alone, and the session reads carry none of the template text', async () => {
     const repo = await repoFor(A);
     const s = (await start(m1, repo)).json as { id: string; rev: number };

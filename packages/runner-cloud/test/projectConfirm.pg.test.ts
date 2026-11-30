@@ -99,6 +99,7 @@ describe("confirming a project [pg]", () => {
     const w = await world();
     const res = await confirm(w, w.r1, { kind: "new" });
     expect(res.body).toMatchObject({ kind: "new", phase: "plan", runner_id: w.m1 });
+    expect(await q(`SELECT phase, survey_run_id, (SELECT count(*)::int FROM project_drafts WHERE account_id = $1) AS drafts FROM project_setups WHERE account_id = $1`, [w.a.accountId])).toEqual([{ phase: "plan", survey_run_id: null, drafts: 0 }]);
   });
 
   it("makes each write raise in turn and leaves nothing behind", async () => {

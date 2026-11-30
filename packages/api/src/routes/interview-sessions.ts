@@ -2,7 +2,10 @@ import { z } from "zod";
 import {
   FinishIncompleteError,
   InterviewLimitError,
+  InterviewExistsError,
   InterviewMembersDisabledError,
+  InterviewSetupForbiddenError,
+  SetupMovedError,
   InterviewUnconfiguredError,
   InterviewValidationError,
   MAX_ANSWER_BYTES,
@@ -135,6 +138,9 @@ export async function guarded<T>(run: () => Promise<T>): Promise<T> {
     if (e instanceof SessionNotActiveError) throw new ApiError(409, "session_not_active", "This interview is finished or was abandoned, so it can no longer change.", undefined, { status: e.status });
     if (e instanceof InterviewLimitError) throw new ApiError(409, "interview_limit", LIMIT_WORDS[e.bound], undefined, { bound: e.bound });
     if (e instanceof InterviewMembersDisabledError) throw new ApiError(403, "interview_members_disabled", "Only an owner or admin can start an interview in this account. Ask one of them to turn it on for members.");
+    if (e instanceof InterviewSetupForbiddenError) throw new ApiError(403, "interview_setup_forbidden", "Only an owner or admin can start the interview for a project's plan.");
+    if (e instanceof InterviewExistsError) throw new ApiError(409, "interview_exists", "This project already has an interview in progress. Continue that one.", undefined, { session_id: e.sessionId });
+    if (e instanceof SetupMovedError) throw new ApiError(409, "setup_moved", "This project has already moved past the plan step, so the interview can't replace its plan.");
     if (e instanceof FinishIncompleteError) throw new ApiError(422, "finish_incomplete", "Answer every required question before you finish.", undefined, { sections: [...e.sections] });
     if (e instanceof InterviewUnconfiguredError) throw new ApiError(503, "interview_unconfigured", "The project interview is not set up here yet.");
     if (e instanceof PayloadTooLargeError) throw new ApiError(413, "payload_too_large", "The finished document is too long to hand on. Shorten some answers and finish again.");
@@ -198,11 +204,11 @@ export const interviewSessionRoutes: RouteEntry[] = [
     summary: "Start a project interview",
     description:
       "Session only. Starts an interview of the named template for one repo of the account, optionally from one of that repo's new-project setups. A plain member may start one only while an owner or admin has turned that on (403 `interview_members_disabled`). " +
-      "409 `interview_limit` names the bound reached. 503 `interview_unconfigured` when this deployment has no template bundle.",
+      "A start from a setup is for an owner or admin only (403 `interview_setup_forbidden`), and one live interview per setup (409 `interview_exists`, with the live `session_id`). 409 `interview_limit` names the bound reached. 503 `interview_unconfigured` when this deployment has no template bundle.",
     minRole: "member",
     idempotency: "never",
     rateClass: "write",
-    extraResponses: { "403": "`interview_members_disabled`.", "404": "No such repo or setup in this account.", "409": "`interview_limit`.", "503": "`interview_unconfigured`." },
+    extraResponses: { "403": "`interview_members_disabled` or `interview_setup_forbidden`.", "404": "No such repo or setup in this account (or a setup that is not a new project's at its survey step).", "409": "`interview_limit` or `interview_exists`.", "503": "`interview_unconfigured`." },
     bodySchema: startBody,
     responseSchema: sessionSchema,
     successStatus: 201,
@@ -332,11 +338,11 @@ export const interviewSessionRoutes: RouteEntry[] = [
     summary: "Finish an interview",
     description:
       "Session only, on the caller's own interview. Renders the document from the answers at `rev` and hands it to the plan review as one draft; asking again after it finished answers the first draft. " +
-      "422 `finish_incomplete` lists the required sections still empty, 413 `payload_too_large` when the document is over its limit (it is never cut).",
+      "409 `setup_moved` when the project's plan was already approved or moved on: nothing is written and the interview stays open. 422 `finish_incomplete` lists the required sections still empty, 413 `payload_too_large` when the document is over its limit (it is never cut).",
     minRole: "member",
     idempotency: "never",
     rateClass: "write",
-    extraResponses: { "404": "No such interview of the caller's.", "409": "`stale_rev` or `session_not_active`.", "413": "`payload_too_large`.", "422": "`finish_incomplete`, or no repo.", "503": "`interview_unconfigured`." },
+    extraResponses: { "403": "`interview_setup_forbidden`: the interview is linked to a setup and the caller is no longer an owner or admin.", "404": "No such interview of the caller's.", "409": "`stale_rev`, `session_not_active` or `setup_moved`.", "413": "`payload_too_large`.", "422": "`finish_incomplete`, or no repo.", "503": "`interview_unconfigured`." },
     paramsSchema: idParams,
     bodySchema: revBody,
     responseSchema: finishSchema,
