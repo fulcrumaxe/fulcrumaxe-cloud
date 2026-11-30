@@ -1,4 +1,4 @@
-import { HetznerError, MANAGED_LABEL, MANAGED_LABEL_VALUE, type HetznerClient } from "@fx/hetzner";
+import { HetznerError, MANAGED_LABEL, MANAGED_LABEL_VALUE, createHetznerProvider, type HetznerClient } from "@fx/hetzner";
 import { RunnerHttpError, revokeProvisioningToken, revokeRunner, type RunnerCloudDeps } from "@fx/runner-cloud";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { ApiError } from "../errors.js";
@@ -193,7 +193,12 @@ export async function deleteManagedServer(ctx: ServerCtx, id: string, input: Del
   if (!row) throw new ApiError(404, "not_found", "no such server");
   if (row.status === "deleted") return { id, status: "deleted", already_deleted: true };
   // A park is walking this row (or failed and waits for Retry or Cancel): Delete would race it. Cancel the stop, or finish it, first.
-  if (row.status === "parking" || row.status === "park_failed") throw new ApiError(409, "park_in_progress", "This server is being stopped. Cancel or finish that first");
+  // MC-6a2: `starting` is a start in progress, and an open park job is a park or start that still needs its snapshot: neither is deleted under it.
+  if (row.status === "parking" || row.status === "park_failed" || row.status === "starting") throw new ApiError(409, "park_in_progress", "This server is being stopped or started. Cancel or finish that first");
+  if ((await inTx((c) => c.query("SELECT 1 FROM machine_park_jobs WHERE account_id = $1 AND server_id = $2 AND finished_at IS NULL LIMIT 1", [accountId, id]))).rowCount === 1) throw new ApiError(409, "park_in_progress", "This server is being stopped or started. Cancel or finish that first");
+  // MC-6a2 (P-14): the machine's own snapshots, by the account's own rows. A parked machine has no server, only these (and its firewall); a running one may hold the restore point the last start kept.
+  const snapshots = await inTx(async (c) => (await c.query<{ id: string; provider_image_id: string }>(
+    "SELECT id, provider_image_id FROM machine_snapshots WHERE account_id = $1 AND server_id = $2 AND deleted_at IS NULL ORDER BY created_at, id", [accountId, id])).rows);
   // A `deleting` row inside the run's window belongs to a delete that is going on (the queued run, or another request): a plain Delete leaves it alone, so it cannot fail or re-mark it. The run itself
   // passes `fromRun`. An older row has no delete behind it (a killed run, a crashed request), and Delete finishes it.
   if (row.run_owned && input.fromRun !== true) throw new ApiError(409, "server_deleting", "This server is already being deleted");
@@ -215,7 +220,7 @@ export async function deleteManagedServer(ctx: ServerCtx, id: string, input: Del
 
   // 0. The token. The server belongs to the Hetzner project of the credential that made it; another token (or none) must never be used to delete it. This is checked before anything
   // is changed (projects, runner, token), so a refusal leaves everything as it was and the person can connect the right token and try again.
-  if (row.provider_server_id !== null || row.provider_firewall_id !== null || byLabel) await ensureCredential(ctx, { id, credential_id: row.credential_id, provider_server_id: row.provider_server_id });
+  if (row.provider_server_id !== null || row.provider_firewall_id !== null || byLabel || snapshots.length > 0) await ensureCredential(ctx, { id, credential_id: row.credential_id, provider_server_id: row.provider_server_id });
 
   // 1. Projects. A server whose runner holds a placement is not deleted unless the person said to remove them too.
   if (row.runner_id !== null) {
@@ -267,6 +272,25 @@ export async function deleteManagedServer(ctx: ServerCtx, id: string, input: Del
           }
         }
         for (const firewallId of firewalls) await client.deleteFirewall(firewallId);
+      });
+    } catch (e) {
+      throw toApiError(e);
+    }
+  }
+
+  // 3b. The snapshots (MC-6a2). Only an image id the account's own rows hold for THIS server, and only while it still carries this server's label: an image that lost it is no longer ours to delete, and its row is retired
+  // without touching it. A 404 is gone. A repeat finds the rows already marked and does nothing; a failure leaves the rest for the next try (the row is still `deleting` or unchanged).
+  if (snapshots.length > 0) {
+    try {
+      await withHetznerClient(ctx, async (client) => {
+        for (const snap of snapshots) {
+          const image = await client.getImage(Number(snap.provider_image_id)).catch((e: unknown) => {
+            if (e instanceof HetznerError && e.code === "not_found") return null;
+            throw e;
+          });
+          if (image !== null && image.type === "snapshot" && image.labels["fx-server-id"] === id) await client.deleteImage(image.id);
+          await inTx((c) => c.query("UPDATE machine_snapshots SET deleted_at = now() WHERE account_id = $1 AND server_id = $2 AND id = $3 AND deleted_at IS NULL", [accountId, id, snap.id]));
+        }
       });
     } catch (e) {
       throw toApiError(e);
@@ -339,6 +363,33 @@ export async function sweepOrphans(ctx: ServerCtx, credentialId: string): Promis
         `UPDATE managed_servers SET status = 'deleted', status_at = now(), deleted_at = now() WHERE account_id = $1 AND id = $2 AND status <> 'deleted'`, [accountId, r.id]));
       deleted += gone.rowCount ?? 0;
     }
+    await markOrphanSnapshots(ctx, client, credentialId);
     return { orphaned, deleted };
   });
+}
+
+/**
+ * MC-6a2 (P-14): the sweep's look at snapshots. An image in the person's Hetzner project that carries both of our park labels (`fx-park-id`, `fx-server-id`), is in none of this account's `machine_snapshots` rows and belongs to no
+ * unfinished park job is recorded in `machine_orphan_snapshots` (one row per account and image). Rows for images that are gone, or have since become tracked, are removed. It reads Hetzner and writes those rows, and calls no delete, ever:
+ * the person decides about a snapshot we cannot place. An image in a job that is still open is a park in flight, never an orphan.
+ */
+export async function markOrphanSnapshots(ctx: ServerCtx, client: HetznerClient, credentialId: string): Promise<number> {
+  const { accountId, userId } = ctx.principal;
+  const images = (await createHetznerProvider(client).listSnapshots("fx-park-id")).filter((i) => i.labels["fx-park-id"] !== undefined && i.labels["fx-server-id"] !== undefined);
+  const known = await withTenant(ctx.pool, accountId, userId, async (c) => ({
+    tracked: new Set((await c.query<{ provider_image_id: string }>("SELECT provider_image_id FROM machine_snapshots WHERE account_id = $1", [accountId])).rows.map((r) => r.provider_image_id)),
+    open: new Set((await c.query<{ park_id: string }>("SELECT park_id FROM machine_park_jobs WHERE account_id = $1 AND finished_at IS NULL", [accountId])).rows.map((r) => r.park_id)),
+  }));
+  const orphans = images.filter((i) => !known.tracked.has(i.id) && !known.open.has(i.labels["fx-park-id"]!));
+  let marked = 0;
+  await withTenant(ctx.pool, accountId, userId, async (c) => {
+    for (const o of orphans) {
+      const made = await c.query(
+        "INSERT INTO machine_orphan_snapshots (account_id, credential_id, provider_image_id, labels) VALUES ($1, $2, $3, $4::jsonb) ON CONFLICT (account_id, provider_image_id) DO NOTHING",
+        [accountId, credentialId, o.id, JSON.stringify({ "fx-park-id": o.labels["fx-park-id"], "fx-server-id": o.labels["fx-server-id"] })]);
+      marked += made.rowCount ?? 0;
+    }
+    await c.query("DELETE FROM machine_orphan_snapshots WHERE account_id = $1 AND credential_id = $2 AND provider_image_id <> ALL($3::text[])", [accountId, credentialId, orphans.map((o) => o.id)]);
+  });
+  return marked;
 }

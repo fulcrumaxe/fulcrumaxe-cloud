@@ -61,6 +61,10 @@ const LISTERS: Record<SystemStartCause, string> = { first_start: "engine_system_
 const listDue = async (pool: Pool, cause: SystemStartCause, accountId: string | null, repoId: string | null, limit: number): Promise<DueRow[]> =>
   (await pool.query<DueRow>(`SELECT * FROM ${LISTERS[cause]}($1::uuid, $2::uuid, $3::integer)`, [accountId, repoId, limit])).rows;
 
+/** True when the due row's machine has a managed server that is parking, park_failed, parked or starting (the definer `machine_server_stopped`, 1135). */
+const machineStopped = async (pool: Pool, row: DueRow): Promise<boolean> =>
+  (await pool.query<{ stopped: boolean }>("SELECT machine_server_stopped($1::uuid, $2::uuid) AS stopped", [row.o_account, row.o_runner])).rows[0]?.stopped === true;
+
 /** The head of the default branch, or the reason it could not be read. */
 async function readHead(port: HeadReader, row: DueRow): Promise<{ head: string } | { refused: SystemStartResult }> {
   if (row.o_owner === null || row.o_name === null) return { refused: "github_refused" };
@@ -117,9 +121,20 @@ export async function issueSystemStarts(deps: SystemStartDeps, scope: SystemStar
   const pass: SystemStartPass = { not_configured: false, issued: 0, results: [] };
   if (signer?.signMachineJob === undefined) return { ...pass, not_configured: true };
   const cause = scope.cause ?? "first_start";
-  const rows = await listDue(deps.pool, cause, scope.accountId ?? null, scope.repoId ?? null, scope.limit ?? 200);
+  const listed = await listDue(deps.pool, cause, scope.accountId ?? null, scope.repoId ?? null, scope.limit ?? 200);
   const sign = (job: MachineJob): unknown => signer.signMachineJob?.(job);
   const note = (row: DueRow, result: SystemStartResult): void => void pass.results.push({ account_id: row.o_account, repo_id: row.o_repo, result });
+  // MC-6a2 (P-13): a machine whose server is being stopped or is stopped makes no request at all: it is dropped here, before the spend guard and before GitHub is asked for anything. The trigger on the job insert (1133)
+  // stays the gate of record for a start that races a park; this only keeps the idle machine silent. A failed look leaves the row in, and the trigger refuses it.
+  const rows: DueRow[] = [];
+  for (const row of listed) {
+    const stopped = await machineStopped(deps.pool, row).catch((error: unknown) => {
+      deps.reportError(error, { stage: "engine_system_starts.machine_stopped", route: ROUTE, code: "engine_system_start_failed" });
+      return false;
+    });
+    if (stopped) note(row, "machine_parking");
+    else rows.push(row);
+  }
   const allowed = new Map<string, boolean>();
   let port: HeadReader | undefined;
   for (const first of rows) {
