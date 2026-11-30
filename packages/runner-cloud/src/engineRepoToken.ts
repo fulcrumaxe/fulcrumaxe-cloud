@@ -22,7 +22,7 @@ const NO_STORE = { "cache-control": "no-store" } as const;
 
 /**
  * A cap on how often one runner may be given a token for one repository: 12 an hour (a healthy loop asks about 1.3 times an hour, and three failed asks in a row end it). Kept in this process's memory, so it bounds a looping
- * runner on one instance and is not shared between instances. Only an ask that reaches the mint counts; a refused one does not.
+ * runner on one instance and is not shared between instances. An ask that passes the session checks counts, even when the visibility read then refuses it, so that an ask over the limit never costs a GitHub read.
  */
 export const REPO_TOKEN_MINTS_PER_HOUR = 12;
 const WINDOW_MS = 3600_000;
@@ -89,6 +89,9 @@ export async function engineRepoTokenRun(deps: RunnerCloudDeps, req: RunnerHttpR
   if (!verdict.ok && "personal" in verdict) throw new RunnerHttpError(409, "personal_identity_changed", "the personal GitHub identity of this project is no longer backed by the person who agreed to it");
   if (!verdict.ok) throw verdict.status === 404 ? new RunnerHttpError(404, "not_found", "no such repository") : new RunnerHttpError(409, "session_not_running", "the repository has no running engine session");
   if (verdict.owner === null || verdict.name === null) throw new RunnerHttpError(409, "repo_unnamed", "the repository has no name on record");
+  // The cap comes BEFORE the live GitHub read below: an ask over the limit costs no GitHub call.
+  const wait = mintAllowed(runner.runnerId, verdict.id, (deps.now ?? (() => new Date()))().getTime());
+  if (wait !== null) throw new RunnerHttpError(429, "rate_limited", "too many tokens were asked for this repository; try again later", { retry_after: wait });
   if (verdict.identity === "personal") {
     // D#845 ON-19b1c (R71.2 item 1): this route is the only way a personal credential reaches the engine, so it is where a personal project on a public or unclear repository is stopped, whichever issuer made the start. The visibility is read live,
     // before the transaction, and only for a personal project (an app project makes no extra call); then the identity and the binding are read again, so a switch back to the app, or a sign-in as someone else, in between ends it.
@@ -98,8 +101,6 @@ export async function engineRepoTokenRun(deps: RunnerCloudDeps, req: RunnerHttpR
     const still = await asRunner(() => withRunnerSession(deps.appUserPool, runner, async (client) => (await readRepoGithubIdentity(client, runner.accountId, verdict.id)) === "personal" && (await personalBindingHolds(client, runner.accountId, verdict.id))));
     if (!still) throw new RunnerHttpError(409, "session_changed", "the project's GitHub identity changed while the token was made; ask again");
   }
-  const wait = mintAllowed(runner.runnerId, verdict.id, (deps.now ?? (() => new Date()))().getTime());
-  if (wait !== null) throw new RunnerHttpError(429, "rate_limited", "too many tokens were asked for this repository; try again later", { retry_after: wait });
   let minted: { token: string; expiresAt: Date };
   try {
     minted = await port.mint({ id: verdict.id, owner: verdict.owner, name: verdict.name });

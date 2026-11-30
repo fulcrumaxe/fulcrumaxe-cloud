@@ -83,6 +83,82 @@ describe("the archive reader keeps every entry inside the workspace", () => {
   });
 
   it.each([
+    ["a file then an entry below it", [{ name: "a", body: "x" }, { name: "a/b", body: "y" }]],
+    ["an entry below a file that comes later", [{ name: "a/b", body: "y" }, { name: "a", body: "x" }]],
+    ["a file used as a deeper parent", [{ name: "d/a", body: "x" }, { name: "d/a/b/c", body: "y" }]],
+  ] as Array<[string, Spec[]]>)("refuses a file used as a parent directory: %s", (_name, specs) => {
+    expect(refusal(tarOf(specs))).toBe("archive_path");
+  });
+
+  it("refuses a path with more than 256 segments, and takes one with exactly 256", () => {
+    const deep = (n: number): string => Array.from({ length: n }, () => "d").join("/");
+    expect(refusal(tarOf([{ name: "x", pax: { path: deep(257) } }]))).toBe("archive_path");
+    expect(confinedPath(deep(257))).toBeUndefined();
+    expect(refusal(tarOf([{ name: "x", pax: { path: deep(256) } }]))).toBeUndefined();
+  });
+
+  it("refuses a path of more than 4096 bytes", () => {
+    expect(refusal(tarOf([{ name: "x", pax: { path: "a".repeat(4097) } }]))).toBe("archive_path");
+  });
+
+  it("refuses deep paths quickly: 500 entries of 2,040 segments are refused on the first", () => {
+    const deep = Array.from({ length: 2040 }, () => "d").join("/");
+    const started = performance.now();
+    expect(refusal(tarOf(Array.from({ length: 500 }, (_, i) => ({ name: "x", pax: { path: `${String(i)}/${deep}` } }))), { maxEntries: 1000, maxTotalBytes: 1 << 20 })).toBe("archive_path");
+    expect(performance.now() - started).toBeLessThan(2000);
+  });
+
+  it("checks ancestors in bounded time with many entries at the deepest allowed path", () => {
+    const deep = Array.from({ length: 255 }, () => "dd").join("/");
+    const specs: Spec[] = Array.from({ length: 500 }, (_, i) => ({ name: "x", pax: { path: `${String(i)}/${deep}` } }));
+    const started = performance.now();
+    expect(readTar(tarOf(specs), { maxEntries: 1000, maxTotalBytes: 1 << 20 })).toHaveLength(500);
+    expect(performance.now() - started).toBeLessThan(2000);
+  });
+
+  it("still finds a file or link used as a parent at the deepest allowed path", () => {
+    const deep = Array.from({ length: 254 }, () => "d").join("/");
+    expect(refusal(tarOf([{ name: "x", pax: { path: deep } }, { name: "x", pax: { path: `${deep}/e` } }]))).toBe("archive_path");
+    expect(refusal(tarOf([{ name: "x", type: "2", link: "t", pax: { path: deep } }, { name: "x", pax: { path: `${deep}/e` } }]))).toBe("archive_link");
+  });
+
+  it("reports a link under a link as archive_link even when a file used as a parent comes first", () => {
+    expect(refusal(tarOf([{ name: "f", body: "x" }, { name: "f/g", body: "y" }, { name: "l", type: "2", link: "f" }, { name: "l/m", body: "z" }]))).toBe("archive_link");
+  });
+
+  it("still takes a directory with entries below it, and sibling names that only share a prefix", () => {
+    const got = readTar(tarOf([{ name: "a", type: "5", mode: 0o755 }, { name: "a/b", body: "y" }, { name: "ab", body: "z" }, { name: "a.c", body: "w" }]), LIMITS);
+    expect(got.map((e) => e.path)).toEqual(["a", "a/b", "ab", "a.c"]);
+  });
+
+  /** A pax header whose record text is written by hand, so the length field can be anything. */
+  const rawPax = (text: string): Buffer => Buffer.concat([header("pax", "x", Buffer.byteLength(text), 0o644), pad(Buffer.from(text)), header("f", "0", 1, 0o644), pad(Buffer.from("x")), Buffer.alloc(1024)]);
+
+  it.each([
+    ["a hex length", "0x0c path=p\n"],
+    ["a length with a leading tab", "\t11 path=p\n"],
+    ["an exponent length", "1e1 path=\n"],
+    ["an empty length", " path=p\n"],
+    ["a signed length", "+11 path=p\n"],
+    ["a decimal point", "11.0 path=p\n"],
+    ["a length past the remaining bytes", "99 path=p\n"],
+    ["a length of more than seven digits", "00000000011 path=p\n"],
+  ])("refuses a pax record length that is not plain decimal digits within the body: %s", (_name, text) => {
+    expect(refusal(rawPax(text))).toBe("archive_malformed");
+  });
+
+  it("takes a plain decimal pax length", () => {
+    expect(readTar(rawPax("11 path=pp\n"), LIMITS)[0]?.path).toBe("pp");
+  });
+
+  it("reads 64 KiB of hostile pax text in under 50 ms", () => {
+    const text = "9".repeat(64 * 1024 - 2) + " ";
+    const started = performance.now();
+    expect(refusal(rawPax(text))).toBe("archive_malformed");
+    expect(performance.now() - started).toBeLessThan(50);
+  });
+
+  it.each([
     ["an absolute target", "/etc/passwd"],
     ["a target that climbs out", "../../etc/passwd"],
     ["a target that climbs out after going in", "../a/../../x"],
