@@ -391,6 +391,15 @@ export function ciWorkflowEffect(repoRoot, base, head, cw) {
 export const OVERLAY_NOT_SKIPPABLE = new Set(["private-package"]);
 
 /**
+ * Private packages that sit OUTSIDE the root pnpm workspace (own install, own lockfile; pnpm-workspace.yaml
+ * excludes them with a `!` entry). The product suites cannot see them, so selecting a "package" for a change to
+ * one is meaningless: it ended in a fail-closed full run, with the Node 22 runner suites on. Their own tests run
+ * from scripts/ci/overlay-checks.sh, so a change set made only of such paths and overlay paths is an overlay
+ * answer, whatever authority the list gives them. A path of any other private package stays not skippable.
+ */
+export const OVERLAY_OUTSIDE_WORKSPACE = ["packages/doc-templates/"];
+
+/**
  * Parses the overlay list (scripts/ci/publish-denylist.local): `<path><TAB><authority>` per line, `#` comments
  * and blank lines ignored; a trailing `/` makes a prefix, anything else is an exact path. Any malformed line
  * throws FailClosed, so a damaged list can never narrow a run.
@@ -429,7 +438,8 @@ export function overlayOnly(repoRoot, base, changed, listPath) {
   for (const f of changed) {
     const hits = entries.filter((e) => (e.prefix ? f.startsWith(e.path) : f === e.path));
     if (hits.length === 0) return null;
-    if (hits.some((h) => OVERLAY_NOT_SKIPPABLE.has(h.authority))) return null;
+    const outside = OVERLAY_OUTSIDE_WORKSPACE.some((d) => f.startsWith(d));
+    if (!outside && hits.some((h) => OVERLAY_NOT_SKIPPABLE.has(h.authority))) return null;
   }
   return changed;
 }

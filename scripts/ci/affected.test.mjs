@@ -1618,6 +1618,7 @@ const LIST_TEXT = [
   "tests/\tengine-tooling",
   "config/private/\tprivate-config",
   `${PRIV_PKG}/\tprivate-package`,
+  "packages/doc-templates/\tprivate-package",
   "CLAUDE.md\tteam-state",
   "scripts/ci/publish-denylist.local\tthe-list-itself",
   "packages/db/test/pgTls.test.ts\ttests-an-overlay-script",
@@ -2366,4 +2367,46 @@ test("pull request runs are unchanged: --event pull_request and no --event give 
   assert.equal("mergeGroup" in JSON.parse(a.stdout), false);
   assert.equal(scopeLine({ mode: "affected", packages: [], reason: "x", e2e: false, lint: [], trigger: null }), "CI scope: affected — 0 packages (ignored paths only)");
   mgDone(repo);
+});
+
+// ---- a private package outside the root workspace (templates): its own tests, not the runner suites ----
+test("outside-workspace package: a change set of only its paths is an overlay answer and turns the runner suites off", () => {
+  const s = overlayStep({ "packages/doc-templates/src/a.ts": "x", "packages/doc-templates/test/a.test.ts": "x" }, { CI_OVERLAY_LIST: LIST_PATH });
+  const r = JSON.parse(s.out.stdout);
+  assert.equal(r.mode, "overlay");
+  assert.deepEqual(r.overlay, ["packages/doc-templates/src/a.ts", "packages/doc-templates/test/a.test.ts"]);
+  assert.equal(s.vars.CI_SCOPE_OVERLAY, "true");
+  assert.equal(s.vars.CI_SCOPE_RUNNER_PROTOCOL, "false");
+  assert.equal(s.vars.CI_SCOPE_E2E, "false");
+  assert.equal("FX_CHECK_AFFECTED" in s.vars, false);
+  // with other overlay paths the answer is the same
+  assert.equal(overlayChange({ "packages/doc-templates/src/a.ts": "x", "docs/ops/ci.md": "x" }, WITH_LIST).mode, "overlay");
+});
+
+test("outside-workspace package: plus a runner package the runner suites stay on", () => {
+  for (const other of ["packages/fx-runner/src/a.ts", "packages/runner-protocol/src/a.ts"]) {
+    const s = overlayStep({ "packages/doc-templates/src/a.ts": "x", [other]: "x" }, { CI_OVERLAY_LIST: LIST_PATH });
+    assert.notEqual(JSON.parse(s.out.stdout).mode, "overlay", other);
+    assert.equal(s.vars.CI_SCOPE_RUNNER_PROTOCOL, "true", other);
+  }
+});
+
+test("outside-workspace package: plus another product package keeps today's answer exactly", () => {
+  for (const other of [{ "packages/env-spec/src/a.ts": "x" }, { "apps/web/app/page.tsx": "x" }, { "pnpm-lock.yaml": "x" }]) {
+    const mixed = overlayChange({ "packages/doc-templates/src/a.ts": "x", ...other }, WITH_LIST);
+    assert.notEqual(mixed.mode, "overlay", JSON.stringify(other));
+    // what the same product change alone gives, plus the template file that belongs to no workspace package
+    const without = overlayChange({ "packages/doc-templates/src/a.ts": "x", ...other });
+    assert.deepEqual(mixed, without, JSON.stringify(other));
+  }
+});
+
+test("outside-workspace package: without the list (the public plane) nothing answers overlay", () => {
+  const r = overlayChange({ "packages/doc-templates/src/a.ts": "x" });
+  assert.notEqual(r.mode, "overlay");
+});
+
+test("outside-workspace package: another private package is still not skippable", () => {
+  const pkg = overlayChange({ [`${PRIV_PKG}/src/a.ts`]: "x" }, WITH_LIST);
+  assert.notEqual(pkg.mode, "overlay");
 });
