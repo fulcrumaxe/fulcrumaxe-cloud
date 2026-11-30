@@ -58,6 +58,8 @@ export interface FakeWorld {
   imageStuck?: boolean;
   /** A server's ACPI `shutdown` leaves it running (MC-6a1), and a `poweroff` leaves it running. */
   shutdownIgnored?: boolean;
+  /** The IPv4 the next created server gets (default 203.0.113.7): a machine that comes back at another address (MC-6b1). */
+  nextIpv4?: string;
   poweroffIgnored?: boolean;
   /** The image action ends `error`. */
   imageActionError?: boolean;
@@ -94,7 +96,7 @@ export async function startStrictHetzner(world: FakeWorld): Promise<StrictHetzne
     const id = ++nextId;
     // `public_net.enable_ipv4` / `enable_ipv6` default to true; false leaves that address out, as the real API does.
     const pn = (b.public_net ?? {}) as { enable_ipv4?: boolean; enable_ipv6?: boolean };
-    return { id, name: b.name, status: "initializing", created: "2026-01-01T00:00:00+00:00", public_net: { ipv4: pn.enable_ipv4 === false ? null : { id: id + 1, ip: "203.0.113.7", blocked: false, dns_ptr: "x.example" }, ipv6: pn.enable_ipv6 === false ? null : { id: id + 2, ip: "2001:db8::/64", blocked: false, dns_ptr: [] }, floating_ips: [], firewalls: (b.firewalls ?? []).map((f: { firewall: number }) => ({ id: f.firewall, status: "pending" })) }, private_net: [], server_type: t, location: l, image: null, rescue_enabled: false, locked: false, protection: { delete: false, rebuild: false }, labels: b.labels ?? {}, volumes: [], load_balancers: [], primary_disk_size: t.disk };
+    return { id, name: b.name, status: "initializing", created: "2026-01-01T00:00:00+00:00", public_net: { ipv4: pn.enable_ipv4 === false ? null : { id: id + 1, ip: world.nextIpv4 ?? "203.0.113.7", blocked: false, dns_ptr: "x.example" }, ipv6: pn.enable_ipv6 === false ? null : { id: id + 2, ip: "2001:db8::/64", blocked: false, dns_ptr: [] }, floating_ips: [], firewalls: (b.firewalls ?? []).map((f: { firewall: number }) => ({ id: f.firewall, status: "pending" })) }, private_net: [], server_type: t, location: l, image: null, rescue_enabled: false, locked: false, protection: { delete: false, rebuild: false }, labels: b.labels ?? {}, volumes: [], load_balancers: [], primary_disk_size: t.disk };
   };
   const page = (url: URL, key: string, all: Array<Record<string, unknown>>): Reply => {
     const per = Number(url.searchParams.get("per_page"));

@@ -43,7 +43,7 @@ async function readJob(ctx: ServerCtx, serverId: string, jobId: string): Promise
     `SELECT j.id, j.step, j.substep, j.step_at::text AS step_at, extract(epoch FROM now() - j.step_at)::float8 AS step_age, COALESCE(extract(epoch FROM now() - j.cancel_requested_at), 0)::float8 AS cancel_age, j.failed_step, j.park_id, j.snapshot_image_id, j.prior_status, j.halted_repos::text[] AS halted_repos,
             (j.cancel_requested_at IS NOT NULL) AS cancel, j.server_id, s.provider_server_id, s.runner_id, s.provisioning_token_id, s.snapshots_to_keep AS keep
        FROM machine_park_jobs j JOIN managed_servers s ON s.account_id = j.account_id AND s.id = j.server_id
-      WHERE j.account_id = $1 AND j.server_id = $2 AND j.id = $3 AND j.finished_at IS NULL`, [acct(ctx), serverId, jobId])).rows[0]));
+      WHERE j.account_id = $1 AND j.server_id = $2 AND j.id = $3 AND j.direction = 'park' AND j.finished_at IS NULL`, [acct(ctx), serverId, jobId])).rows[0]));
 }
 const placed = (ctx: ServerCtx, j: Job): Promise<string[]> => j.runner_id === null ? Promise.resolve([]) : tenant(ctx, async (c) => (await c.query<{ repo_id: string }>(
   "SELECT repo_id FROM project_placements WHERE account_id = $1 AND runner_id = $2 ORDER BY repo_id", [acct(ctx), j.runner_id])).rows.map((r) => r.repo_id));
@@ -371,7 +371,7 @@ export async function retryPark(ctx: ServerCtx, rawId: string): Promise<ParkView
   needWorker();
   const got = await tenant(ctx, async (c) => {
     const before = (await c.query<{ id: string; failed_step: Step; failure_code: string }>(
-      "SELECT id, failed_step, failure_code FROM machine_park_jobs WHERE account_id = $1 AND server_id = $2 AND finished_at IS NULL AND failed_step IS NOT NULL AND cancel_requested_at IS NULL FOR UPDATE", [acct(ctx), id])).rows[0];
+      "SELECT id, failed_step, failure_code FROM machine_park_jobs WHERE account_id = $1 AND server_id = $2 AND direction = 'park' AND finished_at IS NULL AND failed_step IS NOT NULL AND cancel_requested_at IS NULL FOR UPDATE", [acct(ctx), id])).rows[0];
     if (before !== undefined) {
       await c.query("UPDATE machine_park_jobs SET step = failed_step, failed_step = NULL, failure_code = NULL, substep = NULL, step_at = now(), attempt = attempt + 1 WHERE account_id = $1 AND id = $2", [acct(ctx), before.id]);
       await c.query("UPDATE managed_servers SET status = 'parking', status_at = now(), failure_code = NULL WHERE account_id = $1 AND id = $2 AND status = 'park_failed'", [acct(ctx), id]);
@@ -399,7 +399,7 @@ export async function cancelPark(ctx: ServerCtx, rawId: string): Promise<ParkVie
   needWorker();
   const r = await tenant(ctx, async (c) => {
     const was = (await c.query<{ id: string; at: string | null }>(
-      "SELECT id, cancel_requested_at::text AS at FROM machine_park_jobs WHERE account_id = $1 AND server_id = $2 AND finished_at IS NULL AND step = ANY ($3::text[]) FOR UPDATE", [acct(ctx), id, CANCELLABLE])).rows[0];
+      "SELECT id, cancel_requested_at::text AS at FROM machine_park_jobs WHERE account_id = $1 AND server_id = $2 AND direction = 'park' AND finished_at IS NULL AND step = ANY ($3::text[]) FOR UPDATE", [acct(ctx), id, CANCELLABLE])).rows[0];
     if (was === undefined) return undefined;
     // A job that failed (a power-on that did not settle) is asked again with a fresh clock for its waits.
     const set = await c.query<{ step: Step }>(
@@ -407,7 +407,7 @@ export async function cancelPark(ctx: ServerCtx, rawId: string): Promise<ParkVie
     return { ...was, step: set.rows[0]!.step };
   });
   if (r === undefined) {
-    const open = await tenant(ctx, async (c) => (await c.query("SELECT 1 FROM machine_park_jobs WHERE account_id = $1 AND server_id = $2 AND finished_at IS NULL", [acct(ctx), id])).rowCount);
+    const open = await tenant(ctx, async (c) => (await c.query("SELECT 1 FROM machine_park_jobs WHERE account_id = $1 AND server_id = $2 AND direction = 'park' AND finished_at IS NULL", [acct(ctx), id])).rowCount);
     throw open === 1 ? new ApiError(409, "park_too_late", "The stop can't be cancelled any more: the machine's key is already gone") : new ApiError(404, "no_park", "There is no stop to cancel");
   }
   try { await startWorker(ctx, id, r.id); } catch (e) {

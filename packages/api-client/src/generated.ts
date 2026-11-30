@@ -1953,6 +1953,42 @@ export interface Operations {
       step: string;
     };
   };
+  startParkedHetznerServer: {
+    path: {
+      id: string;
+    };
+    query: undefined;
+    body: undefined;
+    response: {
+      id: string;
+      status: "starting";
+      step: string;
+    };
+  };
+  cancelParkedHetznerServerStart: {
+    path: {
+      id: string;
+    };
+    query: undefined;
+    body: undefined;
+    response: {
+      id: string;
+      status: "starting";
+      step: string;
+    };
+  };
+  retryParkedHetznerServerStart: {
+    path: {
+      id: string;
+    };
+    query: undefined;
+    body: undefined;
+    response: {
+      id: string;
+      status: "starting";
+      step: string;
+    };
+  };
   listRepos: {
     path: undefined;
     query: {
@@ -8122,6 +8158,39 @@ export const operations = {
   retryHetznerServerPark: {
     method: "POST",
     path: "/api/v1/machine-servers/{id}/park/retry",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: ["id"],
+    queryParams: [],
+    hasBody: false,
+  },
+  startParkedHetznerServer: {
+    method: "POST",
+    path: "/api/v1/machine-servers/{id}/start",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: ["id"],
+    queryParams: [],
+    hasBody: false,
+  },
+  cancelParkedHetznerServerStart: {
+    method: "POST",
+    path: "/api/v1/machine-servers/{id}/start/cancel",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: ["id"],
+    queryParams: [],
+    hasBody: false,
+  },
+  retryParkedHetznerServerStart: {
+    method: "POST",
+    path: "/api/v1/machine-servers/{id}/start/retry",
     tokenAccess: false,
     scope: null,
     tokenSelfOnly: false,
