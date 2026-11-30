@@ -27,8 +27,8 @@ const QS = [
   { section_id: "gamma", heading: "Gamma heading", required: false, question_id: "gamma_one", prompt: "Gamma prompt?", why: null },
 ];
 type Entry = { status: string; text?: string; source: string; at: string };
-interface Fake { rev: number; status: string; answers: Record<string, Record<string, Entry>>; started: unknown[]; writes: string[]; staleNext: boolean; live: boolean; finished: boolean }
-const fake = (): Fake => ({ rev: 1, status: "active", answers: {}, started: [], writes: [], staleNext: false, live: false, finished: false });
+interface Fake { rev: number; status: string; answers: Record<string, Record<string, Entry>>; started: unknown[]; writes: string[]; staleNext: boolean; live: boolean; finished: boolean; signals: { status: number; json: unknown } | null; signalReads: { question_id: string }[]; signalHold: Promise<void> | null }
+const fake = (): Fake => ({ rev: 1, status: "active", answers: {}, started: [], writes: [], staleNext: false, live: false, finished: false, signals: null, signalReads: [], signalHold: null });
 const sessionJson = (f: Fake) => ({ id: SID, created_by: REPO, status: f.status, manifest_id: "prd", manifest_version: "1", repo_id: REPO, setup_id: null, project_draft_id: null, rev: f.rev, answers: f.answers, started_at: "2026-11-28T10:00:00.000Z", finished_at: null, updated_at: "2026-11-28T10:00:00.000Z" });
 const left = (f: Fake) => ["alpha", "beta"].filter((s) => !Object.values(f.answers[s] ?? {}).some((a) => a.status === "answered"));
 // The document the fake serves: the same shape of text the server's renderer writes (headings, bold prompts, the not-answered line, the open questions).
@@ -87,6 +87,13 @@ async function setup(page: Page, f: Fake, o: { manifests?: unknown[] } = {}) {
       return route.fulfill({ json: { session_id: SID, rev: f.rev, status: f.status, question: q, finish_ready: left(f).length === 0, unanswered_required: left(f) } });
     }
     if (slug === "prd") return route.fulfill({ json: prdJson(f) });
+    if (slug === "signals") {
+      // The repository's suggestions. By default the repository is on the write App only, so the panel is hidden and every earlier spec is unchanged.
+      const want = route.request().postDataJSON() as { facts_target: { question_id: string } };
+      f.signalReads.push(want.facts_target);
+      if (f.signalHold) await f.signalHold;
+      return route.fulfill(f.signals ?? { status: 200, json: { outcome: "skipped", reason: "write_app_only", note: "This repository is connected with write access only, so we skip suggestions from it.", facts: [], suggestions: [] } });
+    }
     const b = route.request().postDataJSON() as { rev: number; section_id: string; question_id: string; text?: string };
     f.writes.push(slug);
     if (f.staleNext) { f.staleNext = false; f.rev += 1; return route.fulfill(err(409, "stale_rev", { current_rev: f.rev })); }
@@ -389,4 +396,113 @@ test("in a wide window the flow and the preview sit side by side and the tabs ar
   await expect(t(page, "pi-preview")).toBeVisible();
   const [a, b] = await Promise.all([t(page, "pi-prompt").boundingBox(), t(page, "pi-preview").boundingBox()]);
   expect(b!.x).toBeGreaterThan(a!.x + a!.width - 1);
+});
+
+// ── D#291 PI-6c: the repository's suggestions beside the question ──────────────────────────────────────────────────────────────────────────────────────────
+const sugg = (o: object = {}) => ({ kind: "facts", section_id: "alpha", question_id: "alpha_one", text: "A TypeScript project with a Postgres database.", source: "repo_signal", ...o });
+const inferred = (suggestions: unknown[]) => ({ status: 200, json: { outcome: "inferred", reason: null, note: null, facts: [], suggestions } });
+const panel = (page: Page) => t(page, "pi-sugg");
+
+test("suggestions: a loading state, then the suggestion with its source, drawn as text and keyboard reachable", async ({ page }) => {
+  const f = fake();
+  let release!: () => void;
+  f.signalHold = new Promise<void>((r) => { release = r; });
+  f.signals = inferred([sugg(), sugg({ kind: "readme", text: "<b>Not bold</b> <img src=x onerror=alert(1)>" })]);
+  const problems = await boot(page, f);
+  await start(page);
+  await expect(t(page, "pi-sugg-loading")).toBeVisible();
+  await expect(panel(page)).toHaveAttribute("aria-busy", "true");
+  release();
+  await expect(t(page, "pi-sugg-list")).toBeVisible();
+  await expect(panel(page)).toHaveAttribute("aria-busy", "false");
+  expect(f.signalReads).toEqual([{ section_id: "alpha", question_id: "alpha_one" }]);
+  await expect(t(page, "pi-sugg-text")).toHaveCount(2);
+  // Markup in a suggestion is literal text: no element came of it.
+  await expect(t(page, "pi-sugg-text").nth(1)).toHaveText("<b>Not bold</b> <img src=x onerror=alert(1)>");
+  await expect(panel(page).locator("b, img, script")).toHaveCount(0);
+  // The panel has a name, and each Accept is a named button reached by Tab.
+  await expect(panel(page)).toHaveAccessibleName("Suggestions from your repository");
+  await expect(t(page, "pi-sugg-accept-0")).toHaveAccessibleName(/Use this suggestion as my answer: Facts from your repository/);
+  await t(page, "pi-text").focus();
+  const seen: string[] = [];
+  for (let i = 0; i < 12 && seen.length < 2; i++) {
+    await page.keyboard.press("Tab");
+    const id = await page.evaluate(() => document.activeElement?.getAttribute("data-testid") ?? "");
+    if (id.startsWith("pi-sugg-accept-")) seen.push(id);
+  }
+  expect(seen).toEqual(["pi-sugg-accept-0", "pi-sugg-accept-1"]);
+  expect(await page.evaluate(() => document.body.innerText)).not.toMatch(PLACEHOLDER);
+  expect(problems).toEqual([]);
+});
+
+test("suggestions: Accept posts the suggestion as the answer at the revision on screen, then the next question reads its own", async ({ page }) => {
+  const f = fake();
+  f.signals = inferred([sugg()]);
+  await boot(page, f);
+  await start(page);
+  await t(page, "pi-sugg-accept-0").click();
+  await expect(t(page, "pi-count")).toHaveText("Question 2 of 4");
+  expect(f.writes).toEqual(["signals/accept"]);
+  expect(f.answers.alpha.alpha_one.text).toBe("A TypeScript project with a Postgres database.");
+  expect(f.signalReads.map((r) => r.question_id)).toEqual(["alpha_one", "alpha_two"]);
+});
+
+test("suggestions: a stale revision on Accept says so in words, keeps the draft, and Reload brings the panel back", async ({ page }) => {
+  const f = fake();
+  f.signals = inferred([sugg()]);
+  await boot(page, f);
+  await start(page);
+  await t(page, "pi-text").fill("Half of a long answer");
+  f.staleNext = true;
+  await t(page, "pi-sugg-accept-0").click();
+  await expect(t(page, "pi-error")).toContainText("changed somewhere else");
+  await expect(t(page, "pi-error")).not.toContainText("SERVER WORDS");
+  await expect(t(page, "pi-text")).toHaveValue("Half of a long answer");
+  await t(page, "pi-reload").click();
+  await expect(t(page, "pi-error")).toHaveText("");
+  await expect(t(page, "pi-sugg-accept-0")).toBeVisible();
+  await expect(t(page, "pi-text")).toHaveValue("Half of a long answer");
+});
+
+test("suggestions: empty, skipped-with-a-note and error each say so, and the walk goes on", async ({ page }) => {
+  const f = fake();
+  f.signals = inferred([]);
+  await boot(page, f);
+  await start(page);
+  await expect(t(page, "pi-sugg-empty")).toContainText("Nothing in your repository");
+  // The next question reads again; make that read a skip with a note, then an error.
+  f.signals = { status: 200, json: { outcome: "skipped", reason: "not_connected", note: "This repository is no longer connected, so there are no suggestions from it.", facts: [], suggestions: [] } };
+  await t(page, "pi-skip").click();
+  await expect(t(page, "pi-count")).toHaveText("Question 2 of 4");
+  await expect(t(page, "pi-sugg-note")).toHaveText("This repository is no longer connected, so there are no suggestions from it.");
+  f.signals = { status: 503, json: { error: { code: "interview_unconfigured", message: "SERVER WORDS", request_id: "r" } } };
+  await t(page, "pi-skip").click();
+  await expect(t(page, "pi-count")).toHaveText("Question 3 of 4");
+  await expect(t(page, "pi-sugg-error")).toContainText("not set up here yet");
+  await expect(t(page, "pi-sugg-error")).not.toContainText("SERVER WORDS");
+  await expect(t(page, "pi-save")).toBeEnabled();
+  f.signals = inferred([sugg({ section_id: "beta", question_id: "beta_one" })]);
+  await t(page, "pi-sugg-retry").click();
+  await expect(t(page, "pi-sugg-accept-0")).toBeVisible();
+});
+
+test("suggestions: a repository on the write App only hides the panel", async ({ page }) => {
+  await boot(page, fake()); // the default answer of the fake is write_app_only
+  await start(page);
+  await expect(panel(page)).toBeHidden();
+  await expect(t(page, "pi-sugg-note")).toHaveCount(0);
+});
+
+test("suggestions: at phone, tablet and desktop widths nothing scrolls sideways and every control is at least 44px", async ({ page }) => {
+  const f = fake();
+  f.signals = inferred([sugg({ text: "x".repeat(300) }), sugg({ kind: "readme", text: "A README line\n".repeat(30) })]);
+  await boot(page, f);
+  await start(page);
+  await expect(t(page, "pi-sugg-list")).toBeVisible();
+  await win(page).evaluate((el) => Promise.all(el.getAnimations({ subtree: true }).map((a) => a.finished)));
+  const m = await t(page, "pi-app").evaluate((el) => ({ sw: el.scrollWidth, cw: el.clientWidth, doc: document.documentElement.scrollWidth <= document.documentElement.clientWidth }));
+  expect(m.cw).toBeGreaterThan(0);
+  expect(m.sw).toBeLessThanOrEqual(m.cw);
+  expect(m.doc).toBe(true);
+  for (const box of await panel(page).locator("button:visible").evaluateAll((els) => els.map((e) => e.getBoundingClientRect().toJSON()))) expect(box.height).toBeGreaterThanOrEqual(44);
 });

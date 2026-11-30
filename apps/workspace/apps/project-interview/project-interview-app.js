@@ -7,6 +7,10 @@
 //   * The template's words (heading, question, why) reach the page only through h(), which sets text and never markup. The follow-up area draws only data the server sends.
 //   * Finish is disabled while the server lists required sections without an answer. Skipping or "Not sure yet" does not fill a required section.
 //   * It starts from the repo picker, or from `?setup=<id>` (the onboarding hand-over), which fixes the repo to the setup's own.
+// D#291 PI-6c adds the repository's suggestions beside the question on screen:
+//   * They come from the signals route for the person's own session (a read through the read-only App; nothing is stored, no model is called). Every word of a suggestion is set as text, never markup.
+//   * Accept is an ordinary write at the revision on screen, through the signals/accept route; a stale revision is answered exactly as for any other write (words, Reload, the draft kept).
+//   * A repository on the write App only hides the panel; any other skip shows the server's one-line note. Loading, empty and error each say so in words.
 // D#291 PI-7b adds the document beside the flow:
 //   * The preview is the server's own rendering of the answers (GET .../prd, the one renderer Finish uses), drawn with the shared markdown renderer. Nothing here
 //     composes the document, and a section's Edit changes answers through the question read and the edit write, never free Markdown.
@@ -38,7 +42,7 @@ function mountInterview(host, launchArg) {
   const abort = new AbortController();
   const sig = abort.signal;
   const setupArg = (() => { const v = new URLSearchParams(window.location.search).get("setup") || (launchArg && launchArg.setup_id) || ""; return UUID.test(v) ? v.toLowerCase() : ""; })();
-  const st = { view: "loading", manifests: [], repos: [], live: [], setup: null, setupMissing: false, pick: { manifest: "", repo: "" }, session: null, q: null, trail: [], drafts: {}, error: "", last: null, busy: false, prd: null, prdError: "", tab: "flow", edit: "" };
+  const st = { view: "loading", manifests: [], repos: [], live: [], setup: null, setupMissing: false, pick: { manifest: "", repo: "" }, session: null, q: null, trail: [], drafts: {}, error: "", last: null, busy: false, prd: null, prdError: "", tab: "flow", edit: "", sig: { key: "", state: "hidden", note: "", items: [], error: "" }, sigEl: null };
   let destroyed = false;
 
   const root = h("div", { class: "pi-app", role: "region", "aria-label": "Project interview", tabindex: 0, "data-testid": "pi-app" });
@@ -106,7 +110,28 @@ function mountInterview(host, launchArg) {
     ]);
     st.q = q; st.session = { ...session, rev: q.rev }; st.view = "question";
     st.prd = prd.failed ? null : prd; st.prdError = prd.failed || "";
+    loadSignals();
   }
+  /** Asks for the repository's suggestions for the question on screen. Not awaited: the walk never waits on it, and a late answer for a question that is no longer on screen is dropped. */
+  function loadSignals() {
+    const q = st.q && st.q.question;
+    if (!q || st.q.status !== "active") { st.sig = { key: "", state: "hidden", note: "", items: [], error: "" }; return; }
+    const key = st.session.id + ":" + q.question_id;
+    st.sig = { key, state: "loading", note: "", items: [], error: "" };
+    const ref = { section_id: q.section_id, question_id: q.question_id };
+    api("POST", "/api/v1/interview-sessions/" + st.session.id + "/signals", { facts_target: ref, readme_target: ref }, sig).then((r) => {
+      if (st.sig.key !== key) return;
+      if (r.outcome === "skipped") st.sig = r.reason === "write_app_only" ? { key, state: "hidden", note: "", items: [], error: "" } : { key, state: "note", note: String(r.note || "There are no suggestions from this repository."), items: [], error: "" };
+      else {
+        const items = (r.suggestions || []).filter((x) => x.question_id === q.question_id && x.section_id === q.section_id && typeof x.text === "string" && x.text !== "");
+        st.sig = { key, state: items.length ? "ready" : "empty", note: "", items, error: "" };
+      }
+    }, (e) => {
+      if (abortish(e) || st.sig.key !== key) return;
+      st.sig = { key, state: "error", note: "", items: [], error: words(e) };
+    }).then(() => { if (!destroyed && st.sigEl && root.contains(st.sigEl)) paintSignals(st.sigEl); });
+  }
+  const retrySignals = () => { loadSignals(); if (st.sigEl) paintSignals(st.sigEl); };
   const start = () => safe(async () => {
     const m = st.manifests[st.pick.manifest];
     const repoId = st.setup ? st.setup.repo_id : st.pick.repo;
@@ -127,7 +152,7 @@ function mountInterview(host, launchArg) {
       const target = { section_id: q.section_id, question_id: q.question_id };
       const editing = kind === "answer" && prior && prior.status === "answered";
       if (prior && !editing) s = await post("clear", { rev: s.rev, ...target });
-      s = await post(editing ? "edit" : kind, { rev: s.rev, ...target, ...(kind === "answer" ? { text } : {}) });
+      s = await post(editing ? "edit" : kind === "accept" ? "signals/accept" : kind, { rev: s.rev, ...target, ...(kind === "answer" || kind === "accept" ? { text } : {}) });
       delete st.drafts[q.question_id];
       const sec = st.edit && st.prd && st.prd.sections.find((x) => x.section_id === st.edit);
       const next = sec && sec.question_ids[sec.question_ids.indexOf(q.question_id) + 1];
@@ -135,6 +160,30 @@ function mountInterview(host, launchArg) {
       if (!next) st.edit = "";
       await open(s, next || undefined);
     });
+  }
+  const KIND = { facts: "Facts from your repository", readme: "From your README" };
+  /** Draws the panel's contents for the state in st.sig into `el`. Only ever text: a suggestion is the repository's words, and a README is anyone's. */
+  function paintSignals(el) {
+    const s = st.sig;
+    el.hidden = s.state === "hidden";
+    el.setAttribute("aria-busy", String(s.state === "loading"));
+    if (s.state === "hidden") { el.replaceChildren(); return; }
+    const head = h("h3", { class: "pi-sub", id: "pi-sugg-title" }, "Suggestions from your repository");
+    let body;
+    if (s.state === "loading") body = h("p", { class: "pi-muted", role: "status", "data-testid": "pi-sugg-loading" }, "Looking at your repository…");
+    else if (s.state === "error") body = h("div", { "data-testid": "pi-sugg-error" }, h("p", { class: "pi-error", role: "alert" }, s.error || "Suggestions could not be loaded."), h("button", { type: "button", class: "pi-btn", "data-testid": "pi-sugg-retry", onClick: retrySignals }, "Try again"));
+    else if (s.state === "note") body = h("p", { class: "pi-muted", role: "status", "data-testid": "pi-sugg-note" }, s.note);
+    else if (s.state === "empty") body = h("p", { class: "pi-muted", role: "status", "data-testid": "pi-sugg-empty" }, "Nothing in your repository suggests an answer to this question.");
+    else body = h("ul", { class: "pi-sugg-list", "data-testid": "pi-sugg-list" }, s.items.map((x, i) => h("li", { class: "pi-sugg-item", "data-testid": "pi-sugg-item" },
+      h("p", { class: "pi-muted" }, KIND[x.kind] || "From your repository"),
+      h("p", { class: "pi-sugg-text", "data-testid": "pi-sugg-text" }, x.text),
+      h("button", { type: "button", class: "pi-btn", disabled: st.busy, "aria-label": "Use this suggestion as my answer: " + (KIND[x.kind] || "from your repository"), "data-testid": "pi-sugg-accept-" + i, onClick: () => save("accept", x.text) }, "Use as my answer"))));
+    el.replaceChildren(head, body);
+  }
+  function suggestionsPanel() {
+    const el = h("section", { class: "pi-sugg", role: "region", "aria-labelledby": "pi-sugg-title", "data-testid": "pi-sugg" });
+    st.sigEl = el; paintSignals(el);
+    return el;
   }
   const back = () => safe(async () => { await open(st.session, st.trail.pop()); });
   const reload = () => safe(async () => {
@@ -200,7 +249,7 @@ function mountInterview(host, launchArg) {
       h("p", { class: "pi-count", "data-testid": "pi-count" }, "Question " + q.position + " of " + q.total),
       h("p", { class: "pi-prompt", "data-testid": "pi-prompt" }, q.prompt),
       q.why ? h("p", { class: "pi-why", "data-testid": "pi-why" }, "Why we ask: " + q.why) : null,
-      ta, fu,
+      ta, fu, suggestionsPanel(),
       h("div", { class: "pi-actions" }, btn("Save answer", "pi-save", () => save("answer", ta.value)), btn("Skip", "pi-skip", () => save("skip")), btn("Not sure yet", "pi-not-sure", () => save("not-sure")), st.trail.length && !st.edit ? btn("Back", "pi-back", back) : null,
         st.last && st.last.code === "stale_rev" ? btn("Reload", "pi-reload", reload) : null),
       h("div", { class: "pi-finish" }, fin, leftNote)));
