@@ -286,8 +286,12 @@ export type SetupPushTokenReply = z.infer<typeof SetupPushTokenReply>;
  */
 export const REPO_TOKEN_PATH = "/api/runner/engine/repo-token";
 export const RepoTokenMessage = strict({ repo_gh_id: safeInt.min(1), session_id: z.string().uuid() });
-export const RepoTokenReply = SetupPushTokenReply;
-export type RepoTokenReply = SetupPushTokenReply;
+/**
+ * `identity` says whose GitHub identity the project runs as (ON-19b1c): `personal` only while the project's personal binding holds, otherwise `app`. The cloud sends the field ONLY for `personal`; an absent field reads as `app`.
+ * Runners built before this field parse the reply strictly and refuse an unknown key, so an `app` reply stays byte-identical to the old one and only a personal project, which an old runner cannot serve safely, fails its refresh.
+ */
+export const RepoTokenReply = strict({ token: z.string().min(1).max(512), expires_at: z.string().datetime(), identity: z.enum(["app", "personal"]).default("app") });
+export type RepoTokenReply = z.infer<typeof RepoTokenReply>;
 
 /**
  * D#845 ON-18 (Ruling 126.2): where the runner reports that it is stopping a session because its repository token could not be refreshed three times in a row. The message is the token route's. The cloud records one stop of

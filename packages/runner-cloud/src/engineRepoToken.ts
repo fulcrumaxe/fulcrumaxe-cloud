@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import { MACHINE_JOB_MAX_LIFE_S, REPO_TOKEN_PATH, REPO_TOKEN_STOP_PATH, RepoTokenMessage, RepoTokenReply, RepoTokenStopMessage, RepoTokenStopReply, type MachineJob } from "@fulcrumaxe/runner-protocol";
-import { personalBindingHolds } from "@fx/db/src/repoGithubIdentity.js";
+import { personalBindingHolds, readRepoGithubIdentity } from "@fx/db/src/repoGithubIdentity.js";
 import { readEngineCoverage } from "@fx/core/src/onboarding/engineCoverage.js";
 import { RunnerHttpError, asRunner, parseJsonBody, parseMessage, type RunnerCloudDeps, type RunnerHttpRequest, type RunnerHttpResponse } from "./http.js";
+import { readRepoVisibility } from "./repoPrivacy.js";
 import { readOperate, repoOperated, signerOf } from "./engineSession.js";
 import { verifyRunnerRequest, withRunnerSession } from "./verifyRunnerRequest.js";
 
@@ -40,7 +41,7 @@ function mintAllowed(runnerId: string, repoId: string, at: number): number | nul
 }
 
 type Verdict = { ok: true; id: string; owner: string | null; name: string | null } | { ok: false; status: 404 | 409 };
-type TokenVerdict = Verdict | { ok: false; status: 409; personal: true };
+type TokenVerdict = (Verdict & { identity?: "app" | "personal" }) | { ok: false; status: 409; personal: true };
 
 /**
  * Whether the session `sessionId` of the repository `ghId` is RUNNING for this runner, by the rules in the header, read from our own rows. Shared by the token route and the stop report.
@@ -79,12 +80,24 @@ export async function engineRepoTokenRun(deps: RunnerCloudDeps, req: RunnerHttpR
     withRunnerSession(deps.appUserPool, runner, async (client): Promise<TokenVerdict> => {
       const v = await judgeSession(client, runner.accountId, runner.runnerId, ghId, sessionId);
       // A project on a personal GitHub identity gets no token unless the machine it is placed on still shows the GitHub account that agreed to it (ON-19b1).
-      return v.ok && !(await personalBindingHolds(client, runner.accountId, v.id)) ? { ok: false, status: 409, personal: true } : v;
+      if (!v.ok) return v;
+      if (!(await personalBindingHolds(client, runner.accountId, v.id))) return { ok: false, status: 409, personal: true };
+      // `personal` only when the row says so AND the binding holds (just checked, in this same transaction); everything else is the app's.
+      return { ...v, identity: (await readRepoGithubIdentity(client, runner.accountId, v.id)) === "personal" ? "personal" : "app" };
     }),
   );
   if (!verdict.ok && "personal" in verdict) throw new RunnerHttpError(409, "personal_identity_changed", "the personal GitHub identity of this project is no longer backed by the person who agreed to it");
   if (!verdict.ok) throw verdict.status === 404 ? new RunnerHttpError(404, "not_found", "no such repository") : new RunnerHttpError(409, "session_not_running", "the repository has no running engine session");
   if (verdict.owner === null || verdict.name === null) throw new RunnerHttpError(409, "repo_unnamed", "the repository has no name on record");
+  if (verdict.identity === "personal") {
+    // D#845 ON-19b1c (R71.2 item 1): this route is the only way a personal credential reaches the engine, so it is where a personal project on a public or unclear repository is stopped, whichever issuer made the start. The visibility is read live,
+    // before the transaction, and only for a personal project (an app project makes no extra call); then the identity and the binding are read again, so a switch back to the app, or a sign-in as someone else, in between ends it.
+    const seen = await readRepoVisibility(deps, runner.accountId, verdict.id);
+    if (seen === "public") throw new RunnerHttpError(409, "personal_identity_public_repo", "a personal GitHub identity cannot be used on a public repository");
+    if (seen !== "private") throw new RunnerHttpError(409, "repo_visibility_unknown", "GitHub did not say whether the repository is public or private");
+    const still = await asRunner(() => withRunnerSession(deps.appUserPool, runner, async (client) => (await readRepoGithubIdentity(client, runner.accountId, verdict.id)) === "personal" && (await personalBindingHolds(client, runner.accountId, verdict.id))));
+    if (!still) throw new RunnerHttpError(409, "session_changed", "the project's GitHub identity changed while the token was made; ask again");
+  }
   const wait = mintAllowed(runner.runnerId, verdict.id, (deps.now ?? (() => new Date()))().getTime());
   if (wait !== null) throw new RunnerHttpError(429, "rate_limited", "too many tokens were asked for this repository; try again later", { retry_after: wait });
   let minted: { token: string; expiresAt: Date };
@@ -99,7 +112,9 @@ export async function engineRepoTokenRun(deps: RunnerCloudDeps, req: RunnerHttpR
     throw new RunnerHttpError(503, "github_unavailable", "GitHub could not be asked");
   }
   try {
-    return { status: 200, body: RepoTokenReply.parse({ token: minted.token, expires_at: minted.expiresAt.toISOString() }), headers: NO_STORE };
+    const { identity, ...old } = RepoTokenReply.parse({ token: minted.token, expires_at: minted.expiresAt.toISOString(), identity: verdict.identity ?? "app" });
+    // `identity` goes out only for `personal`: an app reply keeps the exact old shape, which a runner built before the field parses strictly.
+    return { status: 200, body: identity === "personal" ? { ...old, identity } : old, headers: NO_STORE };
   } catch (error) {
     await port.revoke(minted.token);
     throw error;

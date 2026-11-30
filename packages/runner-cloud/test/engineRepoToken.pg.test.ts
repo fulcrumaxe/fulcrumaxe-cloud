@@ -37,7 +37,7 @@ describe("engine repo token [pg]", () => {
     },
   });
   const signer = { keyId: "job-key-1", signMachineJob: (job: MachineJob) => signMachineJob(job, "job-key-1", keys.privateKey) };
-  const depsFor = (over: Partial<RunnerCloudDeps> = {}): RunnerCloudDeps => h.deps({ engineRepoToken: port(), engineCommandSigner: async () => signer as never, ...over });
+  const depsFor = (over: Partial<RunnerCloudDeps> = {}): RunnerCloudDeps => h.deps({ engineRepoToken: port(), repoVisibility: async () => "private", engineCommandSigner: async () => signer as never, ...over });
 
   interface Rig { who: SeedRefs; key: TestKey; runnerId: string; ghRepoId: number; startId: string }
   /** A fresh account: one named repo placed on one machine, an engine plan, watch and operate on (epoch 1), the repo ticked, a delivered start and a live lease for that machine. Each can be turned off. */
@@ -552,7 +552,11 @@ describe("engine repo token [pg]", () => {
       const r = await rig();
       await personal(r, { reports: 4242 });
       minted.length = 0;
-      expect((await ask(r)).status).toBe(200);
+      const held = await ask(r);
+      expect(held.status).toBe(200);
+      // ON-19b1c: the reply says `personal` only because the binding holds, and the field parses back as the closed value
+      expect((held.body as { identity?: string }).identity).toBe("personal");
+      expect(RepoTokenReply.parse(held.body).identity).toBe("personal");
       // someone else signs in on that machine: refused, and nothing is minted
       await h.admin.query("UPDATE runner_facts SET github_user_id = 9999 WHERE runner_id = $1", [r.runnerId]);
       expect(await ask(r)).toMatchObject(CHANGED);
@@ -578,10 +582,39 @@ describe("engine repo token [pg]", () => {
         expect(minted, label).toEqual([]);
       }
     });
+    it("a personal project on a public or unclear repository gets no token whichever issuer started it; a private one gets `personal`; an app project asks GitHub nothing (ON-19b1c)", async () => {
+      const r = await rig();
+      await personal(r, { reports: 4242 });
+      const withVis = (v: "private" | "public" | "unknown" | "throws" | "none"): RunnerCloudDeps =>
+        depsFor(v === "none" ? { repoVisibility: undefined } : { repoVisibility: async () => (v === "throws" ? Promise.reject(new Error("github down")) : v) });
+      minted.length = 0;
+      expect(await ask(r, { deps: withVis("public") })).toMatchObject(refusedAs(409, "personal_identity_public_repo"));
+      for (const v of ["unknown", "throws", "none"] as const) expect(await ask(r, { deps: withVis(v) }), v).toMatchObject(refusedAs(409, "repo_visibility_unknown"));
+      expect(minted).toEqual([]);
+      const ok = await ask(r, { deps: withVis("private") });
+      expect(ok.status).toBe(200);
+      expect((ok.body as { identity?: string }).identity).toBe("personal");
+      const app = await rig();
+      let reads = 0;
+      expect((await ask(app, { deps: depsFor({ repoVisibility: async () => (reads++, "public") }) })).status).toBe(200);
+      expect(reads).toBe(0);
+    });
+    it("a project switched back to the app while its visibility was read gets no token (the in-transaction recheck)", async () => {
+      const r = await rig();
+      await personal(r, { reports: 4242 });
+      minted.length = 0;
+      const flipping = depsFor({ repoVisibility: async () => (await h.admin.query("UPDATE repo_github_identity SET identity = 'app', consent_github_user_id = NULL, consent_runner_id = NULL WHERE repo_id = $1", [r.who.repoId]), "private") });
+      expect(await ask(r, { deps: flipping })).toMatchObject(refusedAs(409, "session_changed"));
+      expect(minted).toEqual([]);
+    });
     it("a project on the app needs no report, and the stop report is never held back by the identity", async () => {
       const r = await rig();
       await personal(r, { identity: "app", consent: null });
-      expect((await ask(r)).status).toBe(200);
+      const app = await ask(r);
+      expect(app.status).toBe(200);
+      // an app project's reply is the old one, byte for byte (an older runner parses it strictly), and reads as `app`
+      expect(Object.keys(app.body as object).sort()).toEqual(["expires_at", "token"]);
+      expect(RepoTokenReply.parse(app.body).identity).toBe("app");
       const p = await rig();
       await personal(p, { reports: 9999 });
       expect(await ask(p)).toMatchObject(CHANGED);

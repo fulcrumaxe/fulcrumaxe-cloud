@@ -38,6 +38,7 @@ describe("engine session issuers and gates [pg]", () => {
   const depsFor = (over: Partial<RunnerCloudDeps> = {}): RunnerCloudDeps =>
     h.deps({
       pullRequests: github(),
+      repoVisibility: async () => "private",
       engineCommandSigner: async () => ({ keyId: "job-key-1", signMachineJob: (job: MachineJob) => signMachineJob(job, "job-key-1", jobKeys.privateKey) }) as never,
       ...over,
     });
@@ -557,6 +558,41 @@ describe("engine session issuers and gates [pg]", () => {
       const seen = await withTenant(h.appPool, r.who.accountId, r.who.userId, async (c) => (await c.query<{ stop_reason: string }>("SELECT stop_reason FROM machine_jobs WHERE id = $1", [stop.job_id])).rows[0]!.stop_reason);
       expect(seen).toBe("person");
       await expect(withTenant(h.appPool, r.who.accountId, r.who.userId, (c) => c.query("SELECT job FROM machine_jobs WHERE id = $1", [stop.job_id]))).rejects.toMatchObject({ code: "42501" });
+    });
+  });
+
+  describe("a personal GitHub identity never starts on a public or unclear repository (ON-19b1c)", () => {
+    /** A personal project whose binding holds: the person agreed for this machine, and it shows the same GitHub account. */
+    async function personal(r: Rig): Promise<void> {
+      await h.admin.query("UPDATE runner_facts SET github_state = 'ok', github_user_id = 4242, github_login = 'octo-cat', github_scopes = ARRAY['repo'], github_reported_at = now() WHERE runner_id = $1", [r.runnerId]);
+      await h.admin.query("INSERT INTO repo_github_identity (account_id, repo_id, identity, consent_github_user_id, consent_runner_id) VALUES ($1, $2, 'personal', 4242, $3)", [r.who.accountId, r.who.repoId, r.runnerId]);
+    }
+    const seen = (v: "private" | "public" | "unknown" | "throws" | "none"): Partial<RunnerCloudDeps> =>
+      v === "none" ? { repoVisibility: undefined } : { repoVisibility: async () => (v === "throws" ? Promise.reject(new Error("github down")) : v) };
+
+    it("starts a personal project on a private repo, and refuses public with its own code, and unknown, a failed read and no reader with repo_visibility_unknown; nothing is issued by a refusal", async () => {
+      const r = await rig();
+      await personal(r);
+      expect(await refusal(start(r, "owner", seen("public")))).toEqual({ status: 409, code: "personal_identity_public_repo" });
+      for (const v of ["unknown", "throws", "none"] as const) expect(await refusal(start(r, "owner", seen(v)))).toEqual({ status: 409, code: "repo_visibility_unknown" });
+      expect(await jobsOf(r.who.accountId, "engine_session_start")).toEqual([]);
+      expect((await start(r, "owner", seen("private"))).kind).toBe("engine_session_start");
+    });
+
+    it("an app project is unaffected: it starts whatever the visibility says and asks GitHub nothing", async () => {
+      const r = await rig();
+      let reads = 0;
+      expect((await start(r, "owner", { repoVisibility: async () => (reads++, "public") })).kind).toBe("engine_session_start");
+      expect(reads).toBe(0);
+    });
+
+    it("a project switched to personal after the visibility step is refused for a retry, not started unread", async () => {
+      const r = await rig();
+      // The identity turns personal between the cheap refusals and the locked transaction: the visibility was skipped for the app project, so the start must not go through.
+      // An app project reads no visibility, so the flip happens in the head read, which sits between the two transactions.
+      const gh = { ...github(), branchState: async () => { await personal(r); return { exists: true, headOid: HEAD, aheadBy: 0, defaultBranch: "main" }; } } as unknown as RunPullRequestPort;
+      expect(await refusal(start(r, "owner", { pullRequests: gh }))).toEqual({ status: 409, code: "session_changed" });
+      expect(await jobsOf(r.who.accountId, "engine_session_start")).toEqual([]);
     });
   });
 });
