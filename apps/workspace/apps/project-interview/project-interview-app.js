@@ -23,7 +23,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // Plain words for every refusal the interview routes make, by code. A code not listed falls back to the server's own sentence.
 const WORDS = {
   interview_members_disabled: "Only an owner or admin can start an interview in this account. Ask one of them to turn it on for members.",
-  interview_setup_forbidden: "Only an owner or admin can start the interview for a project's plan. Ask one of them to start it.",
+  interview_setup_forbidden: "Only an owner or admin can run this project's interview.",
   interview_exists: "This project already has an interview in progress.",
   setup_moved: "This project has already moved past the plan step, so the interview can't replace its plan. Your answers and the document are kept here.",
   stale_rev: "This interview changed somewhere else, so your answer was not saved. Reload to see the latest answers; what you typed is kept.",

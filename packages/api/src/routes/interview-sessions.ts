@@ -138,7 +138,7 @@ export async function guarded<T>(run: () => Promise<T>): Promise<T> {
     if (e instanceof SessionNotActiveError) throw new ApiError(409, "session_not_active", "This interview is finished or was abandoned, so it can no longer change.", undefined, { status: e.status });
     if (e instanceof InterviewLimitError) throw new ApiError(409, "interview_limit", LIMIT_WORDS[e.bound], undefined, { bound: e.bound });
     if (e instanceof InterviewMembersDisabledError) throw new ApiError(403, "interview_members_disabled", "Only an owner or admin can start an interview in this account. Ask one of them to turn it on for members.");
-    if (e instanceof InterviewSetupForbiddenError) throw new ApiError(403, "interview_setup_forbidden", "Only an owner or admin can start the interview for a project's plan.");
+    if (e instanceof InterviewSetupForbiddenError) throw new ApiError(403, "interview_setup_forbidden", "Only an owner or admin can run this project's interview.");
     if (e instanceof InterviewExistsError) throw new ApiError(409, "interview_exists", "This project already has an interview in progress. Continue that one.", undefined, { session_id: e.sessionId });
     if (e instanceof SetupMovedError) throw new ApiError(409, "setup_moved", "This project has already moved past the plan step, so the interview can't replace its plan.");
     if (e instanceof FinishIncompleteError) throw new ApiError(422, "finish_incomplete", "Answer every required question before you finish.", undefined, { sections: [...e.sections] });

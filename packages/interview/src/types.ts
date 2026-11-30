@@ -138,7 +138,7 @@ export class InterviewMembersDisabledError extends Error {
   }
 }
 
-/** A plain member tried to start an interview from a setup: a setup's plan is for an owner or admin. 403 `interview_setup_forbidden`. */
+/** A plain member tried to start, or to finish, an interview linked to a setup: a setup's plan is for an owner or admin. 403 `interview_setup_forbidden`. */
 export class InterviewSetupForbiddenError extends Error {
   readonly code = 'interview_setup_forbidden';
   constructor() {

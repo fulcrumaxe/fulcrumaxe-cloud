@@ -313,7 +313,7 @@ test.describe("the door into the project interview (D#845 ON-12)", () => {
     await boot(page, w);
     await ob(page).locator('[data-testid="ob-interview-start"]').click();
     await pi(page).locator('[data-testid="pi-start"]').click();
-    await expect(pi(page).locator('[data-testid="pi-error"]')).toHaveText("Only an owner or admin can start the interview for a project's plan. Ask one of them to start it.");
+    await expect(pi(page).locator('[data-testid="pi-error"]')).toHaveText("Only an owner or admin can run this project's interview.");
   });
 
   test("Finish answered setup_moved says the project moved on, and the answers and the document stay readable", async ({ page }) => {
