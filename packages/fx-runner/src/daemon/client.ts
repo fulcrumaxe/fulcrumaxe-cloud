@@ -11,6 +11,7 @@ import {
   BROWSER_CHROME_CAPABILITY, BROWSER_PLAYWRIGHT_CAPABILITY, DEPLOY_ORDER_CAPABILITY, DEPLOY_ORDER_CLAIM_PATH, DEPLOY_ORDER_REPORT_PATH, DeployOrderClaimMessage, DeployOrderClaimReply, DeployOrderReportMessage, DeployOrderReportReply,
   PLANE_PUSH_PAIRING_PATH, PLANE_PUSH_REPORT_PATH, PLANE_PUSH_TOKEN_PATH, PlanePushPairingMessage, PlanePushPairingReply, PlanePushReportMessage, PlanePushReportReply, PlanePushTokenMessage, PlanePushTokenReply, type ClaimCapacity, type ContextLedgerWire, type DoneCheck, type LocalOnlyEvent, type SandboxUnavailableReason, type SignedJob, type StopReason,
   MACHINE_JOB_CLAIM_PATH, MachineJobClaimMessage, MachineJobClaimReply, MAX_PLAN_BYTES, SessionJobProgressBody, SetupProgressBody, SetupProgressReply, SetupPushTokenMessage, SetupPushTokenReply, REPO_TOKEN_PATH, REPO_TOKEN_STOP_PATH, RepoTokenMessage, RepoTokenReply, RepoTokenStopReply, machineJobProgressPath, setupPlanPath, setupProgressPath, setupPushTokenPath, type SignedMachineJob,
+  GITHUB_IDENTITY_PATH, GithubIdentityMessage, GithubIdentityReply,
 } from "@fulcrumaxe/runner-protocol";
 import { errorCodeOf, signedGet, signedPost, type CloudReply } from "../cloud.js";
 import { WAKE_PATH, parseWakeReply } from "./wake.js";
@@ -101,7 +102,9 @@ export type MachineJobProgressResult = SetupProgressResult;
 /** D#845 ON-8f: the one push credential of a setup job. `refused` carries the cloud's closed code (`already_issued`, `push_not_started`, `app_not_installed`, ...). Held in memory only; nothing here is logged. */
 export type SetupPushTokenResult = { kind: "token"; token: string; expiresAt: string } | { kind: "refused"; status: 404 | 409 | 502; code?: string } | CallError;
 /** D#845 ON-18: the repo-scoped token of a running session. `refused` carries the cloud's closed code (`session_not_running`, `app_not_installed`, ...). Held in memory only; nothing here is logged. */
-export type RepoTokenResult = SetupPushTokenResult;
+export type RepoTokenResult = Exclude<SetupPushTokenResult, { kind: "token" }> | { kind: "token"; token: string; expiresAt: string; /** ON-19b2: present only when the cloud said `personal`; the token is then the App's, which the runner revokes and does not hand on. */ identity?: "personal" };
+/** D#845 ON-19b2: the cloud's answer to the GitHub identity report. `unsupported` is an older cloud's 404; `no_facts` is its 409 "hello first". */
+export type GithubIdentityResult = { kind: "recorded" } | { kind: "unsupported" } | { kind: "no_facts" } | CallError;
 /** D#845 ON-18: the cloud's answer to the report of a stop for `token_refresh_failed`. `refused` carries its closed code (`session_not_running`, `not_found`); a 404 without `not_found` is a cloud that has no such route. */
 export type RepoTokenStopResult = { kind: "reported"; result: "recorded" | "already" } | { kind: "refused"; status: 404 | 409; code?: string } | CallError;
 export type SetupPlanResult = { kind: "plan"; text: string } | { kind: "missing" } | { kind: "too_large" } | CallError;
@@ -171,6 +174,8 @@ export interface RunnerClient {
   engineRepoToken(repoGhId: number, sessionId: string): Promise<RepoTokenResult>;
   /** D#845 ON-18: tells the cloud this runner is stopping the session because its repository token could not be refreshed. Signed; the message is the token route's. */
   engineRepoTokenStop(repoGhId: number, sessionId: string): Promise<RepoTokenStopResult>;
+  /** D#845 ON-19b2: tells the cloud which GitHub account is signed in on this machine (the numeric id, the login and the scope names; never the token). Signed. */
+  githubIdentity(message: GithubIdentityMessage): Promise<GithubIdentityResult>;
 }
 
 export interface RunnerClientConfig {
@@ -541,12 +546,22 @@ export function createRunnerClient(config: RunnerClientConfig): RunnerClient {
       const reply = await send(REPO_TOKEN_PATH, message.data);
       if (reply?.status === 200) {
         const parsed = RepoTokenReply.safeParse(reply.body);
-        return parsed.success ? { kind: "token", token: parsed.data.token, expiresAt: parsed.data.expires_at } : fail(reply, "invalid_reply");
+        return parsed.success ? { kind: "token", token: parsed.data.token, expiresAt: parsed.data.expires_at, ...(parsed.data.identity === "personal" ? { identity: "personal" as const } : {}) } : fail(reply, "invalid_reply");
       }
       if (reply?.status === 404 || reply?.status === 409 || reply?.status === 502) {
         const code = errorCodeOf(reply.body);
         return { kind: "refused", status: reply.status, ...(code === undefined ? {} : { code }) };
       }
+      return fail(reply);
+    },
+
+    async githubIdentity(message) {
+      const parsed = GithubIdentityMessage.safeParse(message);
+      if (!parsed.success) return fail(undefined, "invalid_message");
+      const reply = await send(GITHUB_IDENTITY_PATH, parsed.data);
+      if (reply?.status === 200) return GithubIdentityReply.safeParse(reply.body).success ? { kind: "recorded" } : fail(reply, "invalid_reply");
+      if (reply?.status === 404) return { kind: "unsupported" };
+      if (reply?.status === 409 && errorCodeOf(reply.body) === "no_facts") return { kind: "no_facts" };
       return fail(reply);
     },
 

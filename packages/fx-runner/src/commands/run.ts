@@ -61,6 +61,7 @@ import { RUNNER_BUILD_CAPABILITIES, RUNNER_PROTOCOL_VERSION, RUNNER_VERSION } fr
 import { createSandboxCommandReceiver } from "../daemon/sandboxCommands.js";
 import { createClaudeLoginRunner, type ClaudeLoginHost } from "../daemon/claudeLogin.js";
 import { createGhLoginRunner } from "../daemon/ghLogin.js";
+import { createGithubIdentity } from "../daemon/githubIdentity.js";
 import { createMachineCommandReceiver } from "../daemon/machineCommands.js";
 import { createInventoryReporter, type InventoryReporter, type InventorySource } from "../daemon/sandboxInventory.js";
 import { createBridgeApply, type EngineBridgeCommandOptions } from "./engineBridge.js";
@@ -905,8 +906,13 @@ export async function runCommand(ctx: CommandContext, host: RunHost, hooks: RunH
       const sessionRegistry = createSessionRegistry();
       // D#845 ON-18: the repo token's refresh loop; three failed asks in a row stop the session through the runner's own stop path (bound below, once the handlers exist), with the reason `token_refresh_failed`.
       const repoTokenStop: { stop?: SessionStopper } = {};
+      // D#845 ON-19b2: who is signed in to `gh` on this machine; reported at a session's start and on a switch back to the App, and the source of the person's own token when the cloud allows it.
+      const githubIdentity = createGithubIdentity({ host: host.claudeLogin, client, fetchFn: ctx.fetchFn, stateDir: ctx.stateDir, uid: ctx.uid, after: (ms, fn) => { const timer = setTimeout(fn, ms); return () => clearTimeout(timer); }, log: (line) => ctx.out(line) });
       const repoToken = createRepoTokenRefresher({
         client,
+        hostToken: async () => { const read = await githubIdentity.readGhHostToken(); return read.kind === "token" ? read.token : undefined; },
+        reportIdentity: () => githubIdentity.report(),
+        ownMatches: (token) => githubIdentity.matchesRecorded(token),
         enabled: () => repoTokenAccepted,
         revoke: (token) => setupRevoker.revokeToken(token),
         after: (ms, fn) => {

@@ -4,6 +4,12 @@
  * next ask 45 minutes on, well inside the token's hour. A failed ask (any refusal, an error, a guest that did not take the token) is tried again a minute later; THREE IN A ROW end the session: `exhausted` stops it with the
  * closed reason `token_refresh_failed`, and the loop is over. A stop, a delete or a newer start of the same repository ends the loop first (`end`, `begin`), so a late answer is never put into a session that is gone.
  * The token passes through one buffer that is zeroed after the put; the string the HTTP reply made cannot be (the same limit every route that hands a credential on has, which the guest's own exit-on-stop answers).
+ * ON-19b2: a reply that says `identity: "personal"` carries the App's token only as the cloud's "yes": it is revoked, never handed on, and the token `gh` holds on this machine (`hostToken`) goes through the same `put` instead. It is never
+ * revoked here (it is the person's own); it joins the redaction list like any handed-over token. Only that reply moves a session to the person's identity: a refusal (the project changed identity, the repository is public or unclear, the
+ * session changed) puts nothing and counts as a failed ask. Before the person's token is put, `ownMatches` must confirm it belongs to the account the cloud last recorded (the cloud's `personal` answer was based on that account; a `gh auth switch`
+ * on the machine, or a report that was late or failed, would otherwise hand over an account the cloud never compared): on a mismatch nothing is put, the ask fails and the identity is reported again. The token joins the redaction list BEFORE the
+ * put, so the guest can never print it unredacted. A later `app` reply (the project went back to the App) puts the App's token over it and reports the identity again; the session is then STOPPED, not restarted (the runner has no restart of its own,
+ * and the cloud starts only on a person's or system cause): the cloud is told through the same stop report as an exhausted refresh (`token_refresh_failed`, whose Team card offers Try again), and `exhausted` stops the session.
  * Nothing about a token, an error or the cloud's words is logged: the log line names the repository's id and the count.
  */
 import type { RunnerClient } from "../daemon/client.js";
@@ -39,12 +45,18 @@ export interface RepoTokenRefresherDeps {
   enabled?: () => boolean;
   /** Revokes one token at GitHub with the token itself; it never throws a cause. Left out, nothing is revoked and a token lapses at its hour. */
   revoke?: (token: string) => Promise<boolean>;
+  /** ON-19b2: the token `gh` holds on this machine, or undefined when there is none. Left out, a `personal` reply is a failed ask and nothing is put. */
+  hostToken?: () => Promise<string | undefined>;
+  /** ON-19b2: whether the token `hostToken` read belongs to the account the cloud last recorded (one `GET /user` with it). Left out or false, the person's token is never put and the ask fails. */
+  ownMatches?: (token: string) => Promise<boolean>;
+  /** ON-19b2: tells the cloud who is signed in here; started at a session's start, on a mismatch and on a switch back to the App. Never throws a cause. The first personal ask waits for the start's report to settle. */
+  reportIdentity?: () => Promise<unknown>;
   /** The clock of the redaction window, in milliseconds. Left out, a monotonic clock, so a step of the wall clock never ages a live token out of the list early. */
   now?: () => number;
 }
 
 export function createRepoTokenRefresher(deps: RepoTokenRefresherDeps): RepoTokenRefresher {
-  const loops = new Map<number, { cancel: () => void; held?: string }>();
+  const loops = new Map<number, { cancel: () => void; held?: string; personal?: boolean; reported?: Promise<void> }>();
   const now = deps.now ?? (() => performance.now());
   let recent: { token: string; at: number }[] = [];
   const prune = (): void => {
@@ -63,6 +75,7 @@ export function createRepoTokenRefresher(deps: RepoTokenRefresherDeps): RepoToke
     const failed = (): void => deps.log("fx-runner: a repository token could not be revoked (repo_token_revoke_failed)");
     deps.revoke(token).then((done) => done || failed(), failed); // the code is the whole record; nothing of the cause is kept
   };
+  const tell = (): Promise<void> => Promise.resolve(deps.reportIdentity?.()).then(() => undefined, () => undefined); // fx-swallow-ok: a report that threw changes nothing here; the cloud keeps what it had
   const end = (repoGhId: number): void => {
     const loop = loops.get(repoGhId);
     loop?.cancel();
@@ -76,7 +89,7 @@ export function createRepoTokenRefresher(deps: RepoTokenRefresherDeps): RepoToke
     begin(repoGhId, sessionId, put) {
       end(repoGhId);
       if (deps.enabled !== undefined && !deps.enabled()) return;
-      const loop: { cancel: () => void; held?: string } = { cancel: () => undefined };
+      const loop: { cancel: () => void; held?: string; personal?: boolean; reported?: Promise<void> } = { cancel: () => undefined };
       loops.set(repoGhId, loop);
       const live = (): boolean => loops.get(repoGhId) === loop;
       const schedule = (ms: number, failures: number): void => {
@@ -85,6 +98,7 @@ export function createRepoTokenRefresher(deps: RepoTokenRefresherDeps): RepoToke
       async function attempt(failures: number): Promise<void> {
         if (!live()) return;
         let ok = false;
+        let switchedBack = false;
         try {
           const got = await deps.client.engineRepoToken(repoGhId, sessionId);
           // a 404 that does not carry the route's own `not_found` is a cloud that has no such route (an older one): no strike, no stop, the loop just ends and the session keeps running
@@ -97,7 +111,28 @@ export function createRepoTokenRefresher(deps: RepoTokenRefresherDeps): RepoToke
           }
           if (got.kind === "token") remember(got.token); // before it goes anywhere: from here on the engine's own lines are checked for its exact value
           if (got.kind === "token" && !live()) revoke(got.token); // asked before a stop, answered after it: it is not kept
-          if (got.kind === "token" && live()) {
+          if (got.kind === "token" && got.identity === "personal" && live()) {
+            // the cloud allowed the person's identity: the App's token it minted goes unused, and the machine's own `gh` token is what the guest gets, through the same put
+            revoke(got.token);
+            await loop.reported; // the start's report settles first, so the check below compares against what the cloud actually recorded
+            const own = await deps.hostToken?.().catch(() => undefined); // fx-swallow-ok: no token is read as none, which fails this ask
+            const same = own !== undefined && (await deps.ownMatches?.(own).catch(() => false)) === true; // fx-swallow-ok: a check that threw is "not the same account"
+            if (own !== undefined && !same && live()) await tell(); // another account than the recorded one: nothing is put, and the cloud's own binding check runs on the new report
+            if (own !== undefined && same && live()) {
+              remember(own); // before the put: from the first byte the guest holds it, its exact value is redacted
+              const buffer = Buffer.from(own, "latin1");
+              try {
+                await put(buffer);
+                ok = true;
+                const previous = loop.held; // an App token the guest held before is replaced
+                delete loop.held; // the person's own token is never a thing this loop revokes
+                loop.personal = true;
+                revoke(previous);
+              } finally {
+                buffer.fill(0);
+              }
+            }
+          } else if (got.kind === "token" && live()) {
             const buffer = Buffer.from(got.token, "latin1");
             try {
               try {
@@ -111,6 +146,11 @@ export function createRepoTokenRefresher(deps: RepoTokenRefresherDeps): RepoToke
               const previous = loop.held;
               loop.held = got.token;
               revoke(previous);
+              if (loop.personal === true) {
+                loop.personal = false;
+                await tell();
+                switchedBack = true;
+              }
             } finally {
               buffer.fill(0);
             }
@@ -120,10 +160,10 @@ export function createRepoTokenRefresher(deps: RepoTokenRefresherDeps): RepoToke
           ok = false;
         }
         if (!live()) return;
-        if (ok) return schedule(REPO_TOKEN_REFRESH_MS, 0);
-        if (failures + 1 >= REPO_TOKEN_MAX_FAILURES) {
+        if (ok && !switchedBack) return schedule(REPO_TOKEN_REFRESH_MS, 0);
+        if (switchedBack || failures + 1 >= REPO_TOKEN_MAX_FAILURES) {
           end(repoGhId);
-          deps.log(`fx-runner: the repository token of repository ${repoGhId} could not be refreshed ${REPO_TOKEN_MAX_FAILURES} times in a row; stopping its session (token_refresh_failed)`);
+          deps.log(switchedBack ? `fx-runner: repository ${repoGhId} went back to the App's identity; stopping its session (token_refresh_failed)` : `fx-runner: the repository token of repository ${repoGhId} could not be refreshed ${REPO_TOKEN_MAX_FAILURES} times in a row; stopping its session (token_refresh_failed)`);
           // the cloud is told first, so its Team card can say why; a report that cannot be made never keeps the session from stopping
           const report = await deps.client.engineRepoTokenStop(repoGhId, sessionId).then((r) => r.kind === "reported", () => false);
           if (!report) deps.log(`fx-runner: the cloud could not be told why repository ${repoGhId} stopped (repo_token_stop_unreported)`);
@@ -133,6 +173,7 @@ export function createRepoTokenRefresher(deps: RepoTokenRefresherDeps): RepoToke
         schedule(REPO_TOKEN_RETRY_MS, failures + 1);
       }
       schedule(REPO_TOKEN_FIRST_MS, 0);
+      loop.reported = tell();
     },
   };
 }
