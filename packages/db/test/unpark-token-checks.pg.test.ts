@@ -41,7 +41,7 @@ function diffOf(before: string[], after: string[]): { added: string[]; removed: 
   return { added, removed };
 }
 
-/** FU-363 (migration 1139): the unpark token cap, the enroll count that leaves unpark tokens out, and the caller check in record_server. */
+/** FU-363 (migration 1139): the enroll count that leaves unpark tokens out, and the caller check in record_server. */
 describe('unpark token checks [pg]', () => {
   let adminPool: Pool;
   let admin: PoolClient;
@@ -56,7 +56,7 @@ describe('unpark token checks [pg]', () => {
   }
   const unparkJob = async (r: SeedRefs, serverId: string): Promise<string> =>
     (await admin.query(`INSERT INTO machine_park_jobs (account_id, server_id, direction, step, prior_status, created_by) VALUES ($1, $2, 'unpark', 'creating', 'parked', $3) RETURNING id`, [r.accountId, serverId, r.userId])).rows[0].id;
-  const mintUnpark = async (r: SeedRefs): Promise<string> => (await asOf(r)((c) => c.query('SELECT * FROM runner_provisioning_token_mint_unpark($1)', [sha256Hex()]))).rows[0].token_id as string;
+  const mintUnpark = async (r: SeedRefs, job: string): Promise<string> => (await asOf(r)((c) => c.query('SELECT * FROM runner_provisioning_token_mint_unpark($1::uuid, $2)', [job, sha256Hex()]))).rows[0].token_id as string;
   const mintEnroll = (r: SeedRefs) => asOf(r)((c) => c.query(`SELECT * FROM runner_provisioning_token_mint($1, NULL, 'subscription', '{}'::uuid[], '{}'::text[], 1800)`, [sha256Hex()]));
   const record = async (r: SeedRefs, job: string, id = '4242', ip = '198.51.100.20') => (await asOf(r)((c) => c.query('SELECT runner_unpark_record_server($1, $2, $3::inet) AS ok', [job, id, ip]))).rows[0].ok as boolean;
   const bind = (r: SeedRefs, job: string, tokenId: string) => asOf(r)((c) => c.query('UPDATE machine_park_jobs SET unpark_token_id = $3 WHERE account_id = $1 AND id = $2', [r.accountId, job, tokenId]));
@@ -139,7 +139,7 @@ describe('unpark token checks [pg]', () => {
       expect(text.indexOf('-- FU-363 (c)')).toBeLessThan(text.indexOf('UPDATE public.machine_park_jobs'));
     });
     it('keeps the owner, the pinned search_path and the grants of the three definers', async () => {
-      for (const sig of ['runner_provisioning_token_mint(text,text,text,uuid[],text[],integer)', 'runner_provisioning_token_mint_unpark(text)', 'runner_unpark_record_server(uuid,text,inet)']) {
+      for (const sig of ['runner_provisioning_token_mint(text,text,text,uuid[],text[],integer)', 'runner_provisioning_token_mint_unpark(uuid,text)', 'runner_unpark_record_server(uuid,text,inet)']) {
         const r = (await adminPool.query(
           `SELECT p.prosecdef, p.proowner::regrole::text AS owner, p.proconfig, has_function_privilege('app_user', p.oid, 'EXECUTE') AS app, has_function_privilege('public', p.oid, 'EXECUTE') AS pub, has_function_privilege('platform_ops', p.oid, 'EXECUTE') AS ops
              FROM pg_proc p WHERE p.oid = 'public.${sig}'::regprocedure`)).rows[0];
@@ -152,7 +152,7 @@ describe('unpark token checks [pg]', () => {
     it('writes nothing once the job\'s token has been redeemed, and keeps the values it had', async () => {
       const { r, jobs } = await rig(1);
       const job = jobs[0]!;
-      const tokenId = await mintUnpark(r);
+      const tokenId = await mintUnpark(r, job);
       await bind(r, job, tokenId);
       expect(await record(r, job, '4242', '198.51.100.20')).toBe(true);
       await admin.query('UPDATE runner_provisioning_tokens SET used_at = now() WHERE id = $1', [tokenId]);
@@ -161,7 +161,7 @@ describe('unpark token checks [pg]', () => {
     });
     it('writes nothing for a revoked token either', async () => {
       const { r, jobs } = await rig(1);
-      const tokenId = await mintUnpark(r);
+      const tokenId = await mintUnpark(r, jobs[0]!);
       await bind(r, jobs[0]!, tokenId);
       await admin.query('UPDATE runner_provisioning_tokens SET revoked_at = now(), revoked_by = $2 WHERE id = $1', [tokenId, r.userId]);
       expect(await record(r, jobs[0]!)).toBe(false);
@@ -169,49 +169,12 @@ describe('unpark token checks [pg]', () => {
     });
   });
 
-  describe('FU-363 (b): one outstanding unpark token per open job', () => {
-    it('mints one token for one open job and refuses the second, whatever the caller', async () => {
-      const { r } = await rig(1);
-      await mintUnpark(r);
-      await expect(mintUnpark(r)).rejects.toMatchObject({ code: LIMIT, message: expect.stringContaining('too many outstanding tokens') });
-      expect((await admin.query(`SELECT count(*)::int AS n FROM runner_provisioning_tokens WHERE account_id = $1 AND purpose = 'unpark'`, [r.accountId])).rows[0].n).toBe(1);
-    });
-    it('refuses a mint when the account has no open unpark job at all', async () => {
-      const { r } = await rig(0);
-      await expect(mintUnpark(r)).rejects.toMatchObject({ code: LIMIT });
-    });
-    it('allows as many outstanding tokens as there are open jobs, and not one more', async () => {
-      const { r } = await rig(3);
-      for (let i = 0; i < 3; i += 1) await mintUnpark(r);
-      await expect(mintUnpark(r)).rejects.toMatchObject({ code: LIMIT });
-    });
-    it('counts a token only while it could still be redeemed: a used, revoked or expired one makes room, a finished job takes it away', async () => {
-      const { r, jobs } = await rig(1);
-      for (const o of [{ used: true }, { revoked: true }, { expired: true }]) {
-        await plantToken(r, o);
-        await mintUnpark(r);
-        await admin.query(`UPDATE runner_provisioning_tokens SET revoked_at = now(), revoked_by = $2 WHERE account_id = $1 AND purpose = 'unpark' AND used_at IS NULL AND revoked_at IS NULL AND expires_at > now()`, [r.accountId, r.userId]);
-      }
-      await admin.query(`UPDATE machine_park_jobs SET outcome = 'cancelled', finished_at = now() WHERE id = $1`, [jobs[0]]);
-      await expect(mintUnpark(r)).rejects.toMatchObject({ code: LIMIT });
-    });
-    it('counts only the caller\'s own account: another account\'s open job gives no room', async () => {
-      const a = await rig(0);
-      await rig(2);
-      await expect(mintUnpark(a.r)).rejects.toMatchObject({ code: LIMIT });
-    });
-    it('is serialised per account: two mints at once for one open job make one token', async () => {
-      const { r } = await rig(1);
-      const results = await Promise.allSettled([mintUnpark(r), mintUnpark(r), mintUnpark(r)]);
-      expect(results.filter((x) => x.status === 'fulfilled')).toHaveLength(1);
-      expect(results.filter((x) => x.status === 'rejected')).toHaveLength(2);
-    });
-  });
+  // FU-363 (b), the per-account cap, is replaced by the per-job rule of 1141 (FU-373): see unpark-token-per-job.pg.test.ts.
 
   describe('FU-363 (c): the caller check inside record_server', () => {
     async function bound(): Promise<{ r: SeedRefs; job: string }> {
       const { r, jobs } = await rig(1);
-      await bind(r, jobs[0]!, await mintUnpark(r));
+      await bind(r, jobs[0]!, await mintUnpark(r, jobs[0]!));
       return { r, job: jobs[0]! };
     }
     it('refuses a plain member of the account, and writes nothing', async () => {
@@ -257,10 +220,10 @@ describe('unpark token checks [pg]', () => {
       await expect(mintEnroll(r)).rejects.toMatchObject({ code: LIMIT, message: expect.stringContaining('too many outstanding tokens') });
     });
     it('and an enroll token never uses up the unpark cap', async () => {
-      const { r } = await rig(1);
+      const { r, jobs } = await rig(1);
       for (let i = 0; i < 4; i += 1) await mintEnroll(r); // the server's own enroll token is the fifth
       await expect(mintEnroll(r)).rejects.toMatchObject({ code: LIMIT });
-      await mintUnpark(r);
+      await mintUnpark(r, jobs[0]!);
     });
   });
 });

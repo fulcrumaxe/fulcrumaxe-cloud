@@ -81,7 +81,7 @@ async function mintCode(ctx: ServerCtx, deps: RunnerCloudDeps, j: Job): Promise<
   const bound = await tenant(ctx, async (c) => {
     const open = await c.query(`SELECT 1 FROM machine_park_jobs WHERE account_id = $1 AND id = $2 AND step = 'creating' AND substep = 'creating' AND ${OPEN} AND unpark_token_id IS NOT DISTINCT FROM $3::uuid FOR UPDATE`, [acct(ctx), j.id, j.unpark_token_id]);
     if (open.rowCount !== 1) return false;
-    const made = await c.query<{ token_id: string }>("SELECT token_id FROM runner_provisioning_token_mint_unpark($1)", [hashProvisioningToken(secret)]);
+    const made = await c.query<{ token_id: string }>("SELECT token_id FROM runner_provisioning_token_mint_unpark($1::uuid, $2)", [j.id, hashProvisioningToken(secret)]);
     await c.query("UPDATE machine_park_jobs SET unpark_token_id = $3 WHERE account_id = $1 AND id = $2", [acct(ctx), j.id, made.rows[0]!.token_id]);
     return true;
   });

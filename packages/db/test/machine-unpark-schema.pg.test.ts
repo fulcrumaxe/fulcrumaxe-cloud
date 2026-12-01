@@ -28,14 +28,14 @@ describe('machine unpark schema [pg]', () => {
   }
   const unparkJob = async (r: SeedRefs, serverId: string): Promise<string> =>
     (await admin.query(`INSERT INTO machine_park_jobs (account_id, server_id, direction, step, prior_status, created_by) VALUES ($1, $2, 'unpark', 'creating', 'parked', $3) RETURNING id`, [r.accountId, serverId, r.userId])).rows[0].id;
-  const mint = (fn: typeof asA, hash: string) => fn((c) => c.query('SELECT * FROM runner_provisioning_token_mint_unpark($1)', [hash]));
+  const mint = (fn: typeof asA, hash: string, job: string) => fn((c) => c.query('SELECT * FROM runner_provisioning_token_mint_unpark($1::uuid, $2)', [job, hash]));
   const boundIp = async (fn: typeof asA, hash: string) => (await fn((c) => c.query('SELECT * FROM runner_provisioning_token_bound_ip($1)', [hash]))).rows[0] as { bound: boolean; ip: string | null };
   const record = async (fn: typeof asA, job: string, id: string, ip: string) => (await fn((c) => c.query('SELECT runner_unpark_record_server($1, $2, $3::inet) AS ok', [job, id, ip]))).rows[0].ok as boolean;
   /** An unpark job with a freshly minted token bound to it, as the workflow will set it up. */
   async function boundJob(r: SeedRefs, fn: typeof asA, serverId: string): Promise<{ job: string; hash: string; tokenId: string }> {
     const job = await unparkJob(r, serverId);
     const hash = sha256Hex();
-    const tokenId = (await mint(fn, hash)).rows[0].token_id as string;
+    const tokenId = (await mint(fn, hash, job)).rows[0].token_id as string;
     await fn((c) => c.query('UPDATE machine_park_jobs SET unpark_token_id = $3 WHERE account_id = $1 AND id = $2', [r.accountId, job, tokenId]));
     return { job, hash, tokenId };
   }
@@ -99,7 +99,7 @@ describe('machine unpark schema [pg]', () => {
 
     it('lets the tenant write the token id and the sealed pair, and not the provider id or the address', async () => {
       const job = await unparkJob(a, serverA);
-      const tok = (await mint(asA, sha256Hex())).rows[0].token_id;
+      const tok = (await mint(asA, sha256Hex(), job)).rows[0].token_id;
       await asA((c) => c.query('UPDATE machine_park_jobs SET unpark_token_id = $3, link_code_ciphertext = $4, link_code_nonce = $5 WHERE account_id = $1 AND id = $2', [a.accountId, job, tok, randomBytes(30), randomBytes(12)]));
       for (const col of ['new_provider_server_id', 'new_server_ipv4']) {
         await expect(asA((c) => c.query(`UPDATE machine_park_jobs SET ${col} = $3 WHERE account_id = $1 AND id = $2`, [a.accountId, job, col === 'new_server_ipv4' ? '198.51.100.9' : '55']))).rejects.toMatchObject({ code: PG_ERROR.INSUFFICIENT_PRIVILEGE });
@@ -120,15 +120,15 @@ describe('machine unpark schema [pg]', () => {
 
     it('mints an unpark token with a life of 600 s, no repositories and the unpark purpose, whatever the caller does', async () => {
       const hash = sha256Hex();
-      await unparkJob(a, serverA);
-      const out = (await mint(asA, hash)).rows[0];
+      const job = await unparkJob(a, serverA);
+      const out = (await mint(asA, hash, job)).rows[0];
       const t = (await admin.query(`SELECT purpose, extract(epoch FROM expires_at - created_at)::int AS life, cardinality(allowed_repo_ids) AS repos, account_id, used_at FROM runner_provisioning_tokens WHERE id = $1`, [out.token_id])).rows[0];
       expect(t).toMatchObject({ purpose: 'unpark', life: 600, repos: 0, account_id: a.accountId, used_at: null });
       const audit = (await admin.query(`SELECT payload FROM audit_log WHERE account_id = $1 AND action = 'runner.provisioning_token.minted' AND payload->>'token_id' = $2`, [a.accountId, out.token_id])).rows;
       expect(audit).toHaveLength(1);
       expect(audit[0].payload).toMatchObject({ purpose: 'unpark', repo_count: 0 });
       expect(JSON.stringify(audit[0].payload)).not.toContain(hash);
-      await expect(mint(asA, 'not-a-hash')).rejects.toMatchObject({ code: PG_ERROR.INVALID_PARAMETER_VALUE });
+      await expect(mint(asA, 'not-a-hash', job)).rejects.toMatchObject({ code: PG_ERROR.INVALID_PARAMETER_VALUE });
       await closeJobs(serverA);
     });
 
@@ -163,8 +163,8 @@ describe('machine unpark schema [pg]', () => {
     it('does not follow a job of another account that names the token', async () => {
       const other = await server(b);
       const hash = sha256Hex();
-      await unparkJob(a, serverA);
-      const tokenId = (await mint(asA, hash)).rows[0].token_id as string;
+      const jobA = await unparkJob(a, serverA);
+      const tokenId = (await mint(asA, hash, jobA)).rows[0].token_id as string;
       const jobB = await unparkJob(b, other.id);
       // A job of account B cannot be pointed at A's token by B (the definer reads through the caller's own account), and the stamp is made as the admin here to prove the join's own predicate.
       await admin.query('UPDATE machine_park_jobs SET unpark_token_id = $2, new_provider_server_id = $3, new_server_ipv4 = $4 WHERE id = $1', [jobB, tokenId, '77', '198.51.100.77']);
@@ -233,7 +233,7 @@ describe('machine unpark schema [pg]', () => {
   });
 
   describe('grants', () => {
-    const fns = ['runner_provisioning_token_mint_unpark(text)', 'runner_unpark_record_server(uuid,text,inet)', 'runner_provisioning_token_bound_ip(text)'];
+    const fns = ['runner_provisioning_token_mint_unpark(uuid,text)', 'runner_unpark_record_server(uuid,text,inet)', 'runner_provisioning_token_bound_ip(text)'];
     it('is owned by runner_provisioning_definer, is a pinned security definer and is executable by app_user and nobody else', async () => {
       for (const fn of fns) {
         const r = (await admin.query(
