@@ -14,6 +14,7 @@ import { SESSION_LIMITS } from "../ratelimit/session.js";
 import { ApiError } from "../errors.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { refuseWhileDeleting } from "../machines/projectServer.js";
+import { hetznerFakeOptions } from "../machines/hetznerFake.js";
 
 /**
  * D#845 MC-2: `POST|DELETE /api/v1/machine-credentials/hetzner`, thin wrappers over the sealed Hetzner Cloud token (`@fx/model-connection` machineOps).
@@ -33,7 +34,7 @@ export const hetznerCredentialResponseSchema = z.object({
 
 /** Test seam and production wiring: the probe is real Hetzner over TLS unless a test replaces it; the KEK is read from the environment by the machine_ops module only. */
 export const machineCredentialDeps: { getProbe: () => HetznerTokenProbe | null; getKek: () => KekSource } = {
-  getProbe: () => createHetznerCredentialProbe(),
+  getProbe: () => createHetznerCredentialProbe(hetznerFakeOptions()),
   getKek: () => machineKekSource(),
 };
 

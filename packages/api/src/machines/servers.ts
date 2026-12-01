@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import { HetznerError, MANAGED_LABEL, MANAGED_LABEL_VALUE, createHetznerClient, type HetznerClient, type HetznerCode, type HetznerOptions } from "@fx/hetzner";
+import { hetznerFakeOptions } from "./hetznerFake.js";
 import { MachineOpsError, machineKekSource, withHetznerToken, withManagedServer, type KekSource } from "@fx/model-connection";
 import { reportError } from "@fx/telemetry";
 import { RunnerHttpError, mintServerProvisioningToken, removeProjectsOnRunner, renderUserData, revokeProvisioningToken, type RunnerCloudDeps } from "@fx/runner-cloud";
@@ -102,7 +103,7 @@ export const machineServerDeps: {
 } = {
   getKek: () => machineKekSource(),
   getOrigin: () => process.env.FX_APP_ORIGIN,
-  hetznerOptions: () => ({}),
+  hetznerOptions: () => hetznerFakeOptions(),
   removeProjects: removeProjectsOfServer,
 };
 export type CreateStep = "price" | "firewall" | "token" | "render" | "insert" | "server" | "finalize" | "audit";
