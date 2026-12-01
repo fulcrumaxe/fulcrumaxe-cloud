@@ -558,6 +558,25 @@ describe('machine servers: unpark', () => {
       expect(world.servers).toHaveLength(1);
     });
 
+    it("mints each job's own link code: a second mint for a job that holds a live code is refused, and another job's code never blocks", async () => {
+      const who = await owner(2);
+      const m1 = await parked(who);
+      const m2 = await parked(who);
+      await start(who, m1.id);
+      await until(who, m1.id, 'booting');
+      await start(who, m2.id);
+      await until(who, m2.id, 'booting');
+      const [j1, j2] = [await jobOf(m1.id), await jobOf(m2.id)];
+      expect(j1.unpark_token_id).not.toBeNull();
+      expect(j2.unpark_token_id).not.toBeNull();
+      expect(j1.unpark_token_id).not.toBe(j2.unpark_token_id);
+      expect((await tokens(who.accountId)).filter((t) => t.used_at === null && t.revoked_at === null)).toHaveLength(2);
+      // The caller passed each job's id: the definer now refuses a further mint for either job, and the code each job holds is the one bound to it.
+      const mint = (job: string) => withTenant(appUserPool, who.accountId, who.userId, (c) => c.query('SELECT * FROM runner_provisioning_token_mint_unpark($1::uuid, $2)', [job, 'a'.repeat(64)]));
+      await expect(mint(j1.id)).rejects.toMatchObject({ code: '53400' });
+      await expect(mint(j2.id)).rejects.toMatchObject({ code: '53400' });
+      expect(await jobOf(m1.id)).toMatchObject({ unpark_token_id: j1.unpark_token_id });
+    });
     it('fails at creating with snapshot_missing, making nothing, when the snapshot was deleted at Hetzner; Cancel then leaves the machine parked', async () => {
       const who = await owner();
       const m = await parked(who);
