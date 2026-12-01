@@ -76,7 +76,9 @@ const nextConfig = {
   // listed for the one function that serves the API: every /api/v1 route is the catch-all handler. A glob that matches
   // no file is not an error, so the public tree, which never has the bundle, builds as before.
   outputFileTracingIncludes: {
-    "/api/v1/[...path]": ["./interview-bundle.json"],
+    // Next matches these keys as picomatch globs against "/app/api/v1/[...path]", so the brackets are escaped: unescaped,
+    // "[...path]" is a character class and the key never matches the route.
+    "/api/v1/\\[...path\\]": ["./interview-bundle.json"],
   },
   // Root-level ESLint (flat config) is the lint pass/fail check; keep the
   // Next.js build focused on building.

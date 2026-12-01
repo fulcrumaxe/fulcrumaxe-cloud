@@ -82,7 +82,11 @@ export const interviewGapRoutes: RouteEntry[] = [
       try {
         manifests = loadManifests();
       } catch (err) {
-        throw err instanceof InterviewUnconfiguredError ? unconfigured() : err;
+        if (err instanceof InterviewUnconfiguredError) {
+          reportError(err, { stage: "interview.unconfigured" });
+          throw unconfigured();
+        }
+        throw err;
       }
       const session = await getSession({ ...lctx, manifests }, input.params.id!);
       if (session.createdBy !== userId) throw new NotFoundError("interview: no such session");

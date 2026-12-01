@@ -92,7 +92,11 @@ export const interviewTurnRoutes: RouteEntry[] = [
       try {
         manifests = loadManifests();
       } catch (err) {
-        throw err instanceof InterviewUnconfiguredError ? unconfigured() : err;
+        if (err instanceof InterviewUnconfiguredError) {
+          reportError(err, { stage: "interview.unconfigured" });
+          throw unconfigured();
+        }
+        throw err;
       }
       const session = await getSession({ ...lctx, manifests }, input.params.id!);
       // An owner or admin may read another member's interview but never spend on it: it is the caller's own, or it is not there.
