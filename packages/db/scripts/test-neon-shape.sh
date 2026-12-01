@@ -1730,7 +1730,7 @@ check_interview_session_definer_role_shape() {
       CASE WHEN coalesce((SELECT bool_or(inherit_option OR set_option) FROM pg_auth_members WHERE roleid = r.oid AND member = 'fx_migrator'::regrole), false)
                 OR pg_has_role('fx_migrator', 'interview_session_definer', 'USAGE') THEN 'fx_migrator holds a live membership' END,
       CASE WHEN EXISTS (SELECT 1 FROM pg_auth_members WHERE member = r.oid) THEN 'is a member of another role' END,
-      CASE WHEN (SELECT count(*) FROM held) <> 25 OR EXISTS (SELECT 1 FROM held WHERE x <> ALL (ARRAY[
+      CASE WHEN (SELECT count(*) FROM held) <> 33 OR EXISTS (SELECT 1 FROM held WHERE x <> ALL (ARRAY[
               'table interview_sessions SELECT','table interview_sessions INSERT','table interview_sessions UPDATE',
               'column account_members.account_id SELECT','column account_members.user_id SELECT','column account_members.role SELECT',
               'column accounts.id SELECT','column accounts.deleted_at SELECT','column accounts.hosted_plan_paid SELECT',
@@ -1739,8 +1739,9 @@ check_interview_session_definer_role_shape() {
               'column interview_session_holds.held_micro_usd INSERT','column interview_session_holds.settled_at UPDATE','column interview_session_holds.released_at UPDATE',
               'column interview_session_holds.section_id INSERT','column interview_session_holds.settled_micro_usd UPDATE',
               'table interview_turns SELECT','column interview_turns.account_id INSERT','column interview_turns.session_id INSERT','column interview_turns.seq INSERT',
-              'column interview_turns.hold_id INSERT','column interview_turns.input_tokens UPDATE','column interview_turns.output_tokens UPDATE']))
-           THEN 'privileges are not exactly the 25 granted by 1065, 1126 and 1132' END,
+              'column interview_turns.hold_id INSERT','column interview_turns.input_tokens UPDATE','column interview_turns.output_tokens UPDATE',
+              'column project_setups.id SELECT','column project_setups.account_id SELECT','column project_setups.repo_id SELECT','column project_setups.kind SELECT','column project_setups.phase SELECT','column project_drafts.account_id SELECT','column project_drafts.setup_id SELECT','column project_drafts.status SELECT']))
+           THEN 'privileges are not exactly the 33 granted by 1065, 1126, 1132 and 1143' END,
       CASE WHEN (SELECT count(*) FROM mine) <> 9 OR EXISTS (SELECT 1 FROM mine WHERE oid <> ALL (ARRAY['public.interview_session_start(text,text,uuid)'::regprocedure, 'public.interview_session_start(text,text,uuid,uuid)'::regprocedure,
                 'public.interview_session_abandon(uuid,integer)'::regprocedure, 'public.interview_session_counts()'::regprocedure, 'public.interview_assert_person(text)'::regprocedure,
                 'public.interview_turn_charge(uuid,bigint)'::regprocedure, 'public.interview_turn_charge(uuid,bigint,text)'::regprocedure, 'public.interview_account_day_spent()'::regprocedure,
@@ -1748,11 +1749,11 @@ check_interview_session_definer_role_shape() {
               OR EXISTS (SELECT 1 FROM pg_class c WHERE c.relowner = r.oid) OR EXISTS (SELECT 1 FROM pg_namespace n WHERE n.nspowner = r.oid)
               OR EXISTS (SELECT 1 FROM pg_type t WHERE t.typowner = r.oid) THEN 'does not own exactly its nine functions and nothing else' END,
       CASE WHEN has_schema_privilege('interview_session_definer', 'public', 'CREATE') THEN 'still has CREATE on public' END,
-      CASE WHEN (SELECT count(*) FROM pol) <> 7
+      CASE WHEN (SELECT count(*) FROM pol) <> 9
               OR (SELECT count(*) FROM pol WHERE tablename = 'interview_sessions') <> 3
               OR (SELECT count(*) FROM pol WHERE tablename IN ('accounts', 'account_members') AND cmd = 'SELECT') <> 2
               OR (SELECT count(*) FROM pol WHERE tablename IN ('interview_session_holds', 'interview_turns') AND cmd = 'ALL') <> 2
-           THEN 'its seven policies are not interview_sessions select, insert and update, accounts and account_members select, and one ALL policy each on the holds and the turns' END,
+           THEN 'its nine policies are not interview_sessions select, insert and update, accounts, account_members, project_setups and project_drafts select, and one ALL policy each on the holds and the turns' END,
       CASE WHEN has_table_privilege('app_user', 'public.interview_sessions', 'INSERT,DELETE,TRUNCATE')
               OR has_table_privilege('platform_ops', 'public.interview_sessions', 'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
            THEN 'app_user can insert or delete, or platform_ops can touch, interview_sessions directly' END,

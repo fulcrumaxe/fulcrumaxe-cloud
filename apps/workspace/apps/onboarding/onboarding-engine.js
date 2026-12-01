@@ -266,8 +266,8 @@ export function surveyDetail(row) {
   if (row.state === "failed" && (row.failure_code === "survey_failed" || row.failure_code === "survey_timeout") && typeof row.failure_reason === "string" && Object.hasOwn(SURVEY_REASONS, row.failure_reason)) return { detail: { reason: SURVEY_REASONS[row.failure_reason] } };
   return {};
 }
-/** D#845 ON-12: the project interview is offered for a NEW project's setup in plan stage `not_started` (waiting at the survey, no run), and for nothing else. A survey belongs to an existing repo. */
-export const interviewOffered = (setup) => !!setup && setup.kind === "new" && (surveyDetail(setup).plan || {}).stage === "not_started";
+/** D#845 ON-12: the project interview is offered for a NEW project's setup waiting at the survey with no run, and for one at the plan step whose draft read found no draft (`noDraft`, a real new project's state). A survey belongs to an existing repo. */
+export const interviewOffered = (setup, noDraft) => !!setup && setup.kind === "new" && ((surveyDetail(setup).plan || {}).stage === "not_started" || (setup.phase === "plan" && noDraft === true));
 export const INTERVIEW_APP = "project-interview";
 /** D#845 ON-11a1: the plan step's stage from the engine track's `setup` ({ id, phase, state }): a survey that is running, or a plan waiting for review. Anything else is empty. */
 const stageOf = (setup) => (setup && setup.phase === "survey" && setup.state === "started" ? { stage: "surveying" } : setup && setup.phase === "plan" ? { stage: "draft" } : {});
@@ -424,7 +424,7 @@ export function engineSection(steps, env) {
       // D#845 ON-10e2b: the survey's start card, while the setup waits at the survey with no run (the app mounts it; a public repo's consent is asked there).
       s.step === "plan" && s.state !== "done" && env.ctx.setup && env.ctx.setup.phase === "survey" && env.ctx.setup.state === "started" && env.ctx.setup.survey_run_id === null && env.ctx.setup.kind !== "new" ? env.surveyHost || null : null,
       // D#845 ON-12: a new project has no survey; its door into the project interview takes that place.
-      s.step === "plan" && s.state !== "done" && interviewOffered(env.ctx.setup) ? env.interviewHost || null : null,
+      s.step === "plan" && s.state !== "done" && interviewOffered(env.ctx.setup, env.ctx.planNoDraft) ? env.interviewHost || null : null,
       // D#845 ON-27e (FU-297): the twin's plan choice, in a host the app keeps across redraws, while the setup still waits at the survey with no run.
       s.step === "plan" && s.state !== "done" && env.ctx.setup && env.ctx.setup.phase === "survey" && env.ctx.setup.state === "started" && env.ctx.setup.survey_run_id === null && env.ctx.setup.repo_id ? env.twinHost || null : null);
   });
@@ -1106,11 +1106,13 @@ export function mountPlanReview(host, env) {
       if (e && e.name === "AbortError") return;
       if (mark !== seq || dead || (quiet && !(e && e.status === 404))) return;
       if (e && e.status === 404) { S.stage = "none"; S.d = null; } else S.stage = "failed";
+      if (env.onDraft) env.onDraft(S.stage === "none");
       draw();
       return;
     }
     if (mark !== seq || dead) return;
     const d = readDraft(body);
+    if (env.onDraft) env.onDraft(false);
     if (quiet && d && S.stage === "ready" && S.d && d.version === S.d.version && d.status === S.d.status && d.phase === S.d.phase) return;
     if (!d) S.stage = "failed";
     else {
@@ -1162,8 +1164,9 @@ export function mountPlanReview(host, env) {
     if (await act(() => post("blank"), "Working…")) { say("An empty plan is ready."); env.onChanged(); await read(false); }
   }
   async function restart() {
-    if (!(await confirmAction("Throw this plan away and run the survey again?"))) return;
-    if (await act(() => post("restart"), "Working…")) { say("The survey started again."); env.onChanged(); }
+    const fromInterview = S.d && S.d.source === "interview" && env.ctx().setup.kind === "new";
+    if (!(await confirmAction(fromInterview ? "Throw this plan away and start the project interview again?" : "Throw this plan away and run the survey again?"))) return;
+    if (await act(() => post("restart"), "Working…")) { say(fromInterview ? "The plan was thrown away. You can start the interview again." : "The survey started again."); env.onChanged(); if (fromInterview) await read(false); }
   }
   function prdSection() {
     const count = h("span", { "data-testid": "ob-plan-count" });
@@ -1214,7 +1217,7 @@ export function mountPlanReview(host, env) {
     if (S.conflict) body.push(btn("theirs", "Load theirs", () => read(false), { primary: true }), btn("mine", "Keep mine", () => read(true)));
     if (S.stage === "loading") body.push(p("Loading the plan…", "loading"));
     else if (S.stage === "failed") body.push(p("The plan couldn't be loaded.", "load-failed"), btn("retry", "Try again", () => { S.stage = "loading"; draw(); read(false); }, { primary: true }));
-    else if (S.stage === "none") body.push(p(PLAN_NONE, "none"), ...(admin ? [btn("blank", "Write my own", blank, { primary: true }), ...(planStep() ? [btn("restart", "Start over", restart)] : [])] : [p(PLAN_MEMBER, "member")]));
+    else if (S.stage === "none") body.push(p(PLAN_NONE, "none"), ...(admin ? [btn("blank", "Write my own", blank, { primary: true }), ...(planStep() && env.ctx().setup.kind !== "new" ? [btn("restart", "Start over", restart)] : [])] : [p(PLAN_MEMBER, "member")]));
     else {
       S.footEl = h("div", { "data-testid": "ob-plan-foot" });
       if (S.d.mode === "public") body.push(h("p", { class: "ob-error", "data-testid": "ob-plan-banner" }, PUBLIC_BANNER));
@@ -1244,38 +1247,53 @@ export function liveInterviewFor(body, setupId) {
   const rows = body && Array.isArray(body.sessions) ? body.sessions : [];
   return rows.find((r) => r && r.setup_id === setupId && (r.status === "active" || r.status === "capped")) || null;
 }
-/** What the door shows. Until the first read of the live list settles it is "checking" (Start stays disabled, so a quick click cannot start a second interview); then "resume" or "start", and "none" when the interview app is not open to this viewer. A failed read is "start" with a plain note, so the door is never stuck. */
+/** What the door shows. A viewer who cannot open the app sees nothing, and a plain member sees who to ask (the server refuses a member's start too). Until both reads settle it is "checking" (Start stays disabled, so a quick click cannot start a second interview); then "unconfigured" (no template bundle on this deploy: only Write my own), "resume" or "start". A failed read is "start" with a plain note, so the door is never stuck. */
 export function interviewDoorView(s) {
   if (!s.canOpen) return { kind: "none", note: "" };
+  if (!s.isAdmin) return { kind: "member", note: "" };
   if (!s.settled) return { kind: "checking", note: "" };
+  if (s.unconfigured) return { kind: "unconfigured", note: "" };
   if (s.live) return { kind: "resume", note: "" };
   return { kind: "start", note: s.failed ? "Couldn't check for an interview in progress. You can still start one." : "" };
 }
-/** Draws the door into `host`. `env`: { setupId, canOpen(id), openApp(id, arg), signal }. Returns { refresh, destroy }. */
+/** Draws the door into `host`. `env`: { setupId, isAdmin(), canOpen(id), openApp(id, arg), announce, onChanged(), signal }. Returns { refresh, destroy }. */
 export function mountInterviewDoor(host, env) {
-  const S = { live: null, settled: false, failed: false };
+  const S = { live: null, settled: false, failed: false, unconfigured: false, busy: false, err: "" };
   let dead = false;
   const open = () => env.openApp(INTERVIEW_APP, { setup_id: env.setupId });
-  const btn = (id, label) => h("button", { type: "button", class: "ob-btn ob-btn-primary", "data-testid": "ob-interview-" + id, onClick: open }, label);
+  const btn = (id, label, fn) => h("button", { type: "button", class: "ob-btn ob-btn-primary", "data-testid": "ob-interview-" + id, disabled: S.busy, onClick: fn }, label);
+  async function writeOwn() {
+    S.busy = true; S.err = ""; draw();
+    try { await api("POST", "/api/v1/setups/" + encodeURIComponent(env.setupId) + "/draft/blank", undefined, env.signal); S.busy = false; env.announce("An empty plan is ready."); env.onChanged(); return; }
+    catch (e) { if (e && e.name === "AbortError") return; S.busy = false; S.err = "The empty plan couldn't be made. Try again."; env.announce(S.err); }
+    draw();
+  }
   function draw() {
     if (dead) return;
-    const v = interviewDoorView({ canOpen: env.canOpen(INTERVIEW_APP), settled: S.settled, failed: S.failed, live: S.live });
+    const v = interviewDoorView({ canOpen: env.canOpen(INTERVIEW_APP), isAdmin: env.isAdmin(), settled: S.settled, failed: S.failed, unconfigured: S.unconfigured, live: S.live });
     const body = v.kind === "none" ? []
+      : v.kind === "member" ? [h("p", { class: "ob-muted", "data-testid": "ob-interview-member" }, "Ask an owner or admin to start the interview.")]
       : v.kind === "checking" ? [h("p", { class: "ob-muted", role: "status" }, "Checking for an interview in progress…"), h("button", { type: "button", class: "ob-btn ob-btn-primary", disabled: true, "data-testid": "ob-interview-checking" }, "Checking…")]
+      : v.kind === "unconfigured" ? [h("p", { class: "ob-muted", "data-testid": "ob-interview-unconfigured" }, "The project interview is not set up here yet."), btn("write-own", "Write my own", writeOwn), ...(S.err ? [h("p", { class: "ob-error", role: "alert", "data-testid": "ob-interview-error" }, S.err)] : [])]
       : v.kind === "resume"
-        ? [h("div", { class: "ob-card", "data-testid": "ob-interview-resume", "data-route": "onboarding/interview-resume" }, h("p", { class: "ob-muted" }, "Your project interview is in progress. Pick up where you left off."), btn("continue", "Continue the interview"))]
-        : [h("p", { class: "ob-muted" }, "Answer a few questions about the project, and the plan is drafted from your answers."), ...(v.note ? [h("p", { class: "ob-muted", "data-testid": "ob-interview-note" }, v.note)] : []), btn("start", "Start the project interview")];
+        ? [h("div", { class: "ob-card", "data-testid": "ob-interview-resume", "data-route": "onboarding/interview-resume" }, h("p", { class: "ob-muted" }, "Your project interview is in progress. Pick up where you left off."), btn("continue", "Continue the interview", open))]
+        : [h("p", { class: "ob-muted" }, "Answer a few questions about the project, and the plan is drafted from your answers."), ...(v.note ? [h("p", { class: "ob-muted", "data-testid": "ob-interview-note" }, v.note)] : []), btn("start", "Start the project interview", open)];
     host.replaceChildren(h("div", { class: "ob-interview", "data-testid": "ob-interview-door", "data-route": "onboarding/interview-door", "data-state": v.kind === "none" ? "start" : v.kind }, body));
   }
   async function read() {
-    try { S.live = liveInterviewFor(await api("GET", "/api/v1/interview-sessions?live=true&limit=5", undefined, env.signal), env.setupId); S.failed = false; }
-    catch { S.live = null; S.failed = true; } // fx-swallow-ok: the card is a convenience; without the list the door still starts a new interview, with a note
+    const [live, manifests] = await Promise.allSettled([api("GET", "/api/v1/interview-sessions?live=true&limit=5", undefined, env.signal), api("GET", "/api/v1/interview-manifests", undefined, env.signal)]);
+    if (dead) return;
+    const lost = [live, manifests].filter((r) => r.status === "rejected").map((r) => r.reason);
+    if (lost.some((e) => e && e.name === "AbortError")) return;
+    S.unconfigured = lost.some((e) => e && e.code === "interview_unconfigured");
+    S.live = live.status === "fulfilled" ? liveInterviewFor(live.value, env.setupId) : null;
+    S.failed = !S.unconfigured && lost.length > 0;
     S.settled = true;
     draw();
   }
   draw();
-  read();
-  return { refresh: read, destroy() { dead = true; host.replaceChildren(); } };
+  if (env.isAdmin()) read(); else S.settled = true;
+  return { refresh() { if (env.isAdmin()) return read(); }, destroy() { dead = true; host.replaceChildren(); } };
 }
 
 // D#845 ON-10e2b: the survey's start card. A setup waiting at the survey with no run shows "Start the survey". For a private repo that starts it. A public repo's start answers 409 `public_survey_consent_required`

@@ -60371,7 +60371,7 @@
       "post": {
         "operationId": "startInterviewSession",
         "summary": "Start a project interview",
-        "description": "Session only. Starts an interview of the named template for one repo of the account, optionally from one of that repo's new-project setups. A plain member may start one only while an owner or admin has turned that on (403 `interview_members_disabled`). 409 `interview_limit` names the bound reached. 503 `interview_unconfigured` when this deployment has no template bundle.",
+        "description": "Session only. Starts an interview of the named template for one repo of the account, optionally from one of that repo's new-project setups. A plain member may start one only while an owner or admin has turned that on (403 `interview_members_disabled`). A start from a setup is for an owner or admin only (403 `interview_setup_forbidden`), and one live interview per setup (409 `interview_exists`, with the live `session_id`). 409 `interview_limit` names the bound reached. 503 `interview_unconfigured` when this deployment has no template bundle.",
         "security": [
           {
             "session": []
@@ -60578,7 +60578,7 @@
             }
           },
           "403": {
-            "description": "`interview_members_disabled`.",
+            "description": "`interview_members_disabled` or `interview_setup_forbidden`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -60588,7 +60588,7 @@
             }
           },
           "404": {
-            "description": "No such repo or setup in this account.",
+            "description": "No such repo or setup in this account (or a setup that is not a new project's at its survey step).",
             "content": {
               "application/json": {
                 "schema": {
@@ -60598,7 +60598,7 @@
             }
           },
           "409": {
-            "description": "`interview_limit`.",
+            "description": "`interview_limit` or `interview_exists`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -63286,7 +63286,7 @@
       "post": {
         "operationId": "finishInterviewSession",
         "summary": "Finish an interview",
-        "description": "Session only, on the caller's own interview. Renders the document from the answers at `rev` and hands it to the plan review as one draft; asking again after it finished answers the first draft. 422 `finish_incomplete` lists the required sections still empty, 413 `payload_too_large` when the document is over its limit (it is never cut).",
+        "description": "Session only, on the caller's own interview. Renders the document from the answers at `rev` and hands it to the plan review as one draft; asking again after it finished answers the first draft. 409 `setup_moved` when the project's plan was already approved or moved on: nothing is written and the interview stays open. 422 `finish_incomplete` lists the required sections still empty, 413 `payload_too_large` when the document is over its limit (it is never cut).",
         "security": [
           {
             "session": []
@@ -63512,7 +63512,7 @@
             }
           },
           "403": {
-            "description": "Error",
+            "description": "`interview_setup_forbidden`: the interview is linked to a setup and the caller is no longer an owner or admin.",
             "content": {
               "application/json": {
                 "schema": {
@@ -63532,7 +63532,7 @@
             }
           },
           "409": {
-            "description": "`stale_rev` or `session_not_active`.",
+            "description": "`stale_rev`, `session_not_active` or `setup_moved`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -63805,6 +63805,324 @@
           },
           "500": {
             "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/repos/{id}/new-project-interview": {
+      "post": {
+        "operationId": "startNewProjectInterview",
+        "summary": "Start an interview for a new project",
+        "description": "Session only, owner or admin. Reads the repository's state and does exactly one thing: starts the project as new (the project confirm, kind `new`) and an interview linked to its setup, or starts an interview for the new project's setup that is waiting at the plan step, or refuses before anything is written. 409 `plan_has_draft`, `setup_past_plan`, `project_not_new` or `another_setup_live`; 409 `interview_exists` carries the live interview's `session_id`; the confirm's own refusals pass through (`no_eligible_machine`, `machine_not_eligible`, `engine_quantity` as 402, `repo_visibility_unknown`, `account_not_active`). 503 `interview_unconfigured` when this deployment has no template bundle (checked before anything is written).",
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {
+                  "manifest_id": {
+                    "type": "string",
+                    "maxLength": 64
+                  },
+                  "manifest_version": {
+                    "type": "string",
+                    "maxLength": 64
+                  }
+                },
+                "required": [
+                  "manifest_id",
+                  "manifest_version"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Start an interview for a new project",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "type": "object",
+                  "properties": {
+                    "setup_id": {
+                      "type": "string",
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                    },
+                    "session": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string",
+                          "format": "uuid",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                        },
+                        "created_by": {
+                          "type": "string",
+                          "format": "uuid",
+                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                        },
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "active",
+                            "capped",
+                            "finished",
+                            "abandoned"
+                          ]
+                        },
+                        "manifest_id": {
+                          "type": "string"
+                        },
+                        "manifest_version": {
+                          "type": "string"
+                        },
+                        "repo_id": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "format": "uuid",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "setup_id": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "format": "uuid",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "project_draft_id": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "format": "uuid",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "rev": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
+                        "answers": {
+                          "type": "object",
+                          "propertyNames": {
+                            "type": "string"
+                          },
+                          "additionalProperties": {
+                            "type": "object",
+                            "propertyNames": {
+                              "type": "string"
+                            },
+                            "additionalProperties": {
+                              "type": "object",
+                              "properties": {
+                                "status": {
+                                  "type": "string",
+                                  "enum": [
+                                    "answered",
+                                    "skipped",
+                                    "not_sure"
+                                  ]
+                                },
+                                "text": {
+                                  "type": "string"
+                                },
+                                "source": {
+                                  "type": "string",
+                                  "enum": [
+                                    "user",
+                                    "upload",
+                                    "repo_signal"
+                                  ]
+                                },
+                                "at": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "status",
+                                "source",
+                                "at"
+                              ],
+                              "additionalProperties": false
+                            }
+                          }
+                        },
+                        "started_at": {
+                          "type": "string"
+                        },
+                        "finished_at": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "updated_at": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "created_by",
+                        "status",
+                        "manifest_id",
+                        "manifest_version",
+                        "repo_id",
+                        "setup_id",
+                        "project_draft_id",
+                        "rev",
+                        "answers",
+                        "started_at",
+                        "finished_at",
+                        "updated_at"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "setup_id",
+                    "session"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "402": {
+            "description": "`engine_quantity`: every engine of the plan is in use.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such repository in this account.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A refusal named in the description.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The interview named is not offered.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Error `rate_limited`: this account or user made too many calls to this operation in a short time. Carries an integer `Retry-After` in seconds; nothing was done.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before trying again.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`interview_unconfigured`.",
             "content": {
               "application/json": {
                 "schema": {

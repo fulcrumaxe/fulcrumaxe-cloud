@@ -29,7 +29,7 @@ const bad = (): RunnerHttpError => refuse(400, "invalid_message", "the request b
 
 interface Row { row_key: string; title: string; summary: string; size: string; depends_on: string[]; keep: boolean }
 interface Draft { id: string; version: number; source: string; status: string; prd_md: string; roadmap: Row[]; created_at: Date }
-interface Setup { id: string; repo_id: string; phase: string; state: string; survey_live: boolean }
+interface Setup { id: string; repo_id: string; kind: string; phase: string; state: string; survey_live: boolean }
 
 const DRAFT_COLUMNS = "id, version, source, status, prd_md, roadmap, created_at";
 const tenant = <T>(deps: RunnerCloudDeps, p: SessionPrincipal, fn: (client: PoolClient) => Promise<T>) => withTenant(deps.appUserPool, p.accountId, p.userId, fn);
@@ -45,7 +45,7 @@ const object = (body: unknown): Record<string, unknown> => { if (typeof body !==
 
 async function loadSetup(client: PoolClient, accountId: string, setupId: string, lock: boolean): Promise<Setup> {
   const { rows } = await client.query<Setup>(
-    `SELECT s.id, s.repo_id, s.phase, s.state, EXISTS (SELECT 1 FROM agent_runs a WHERE a.account_id = s.account_id AND a.id = s.survey_run_id AND a.status IN ('pending', 'running', 'paused')) AS survey_live
+    `SELECT s.id, s.repo_id, s.kind, s.phase, s.state, EXISTS (SELECT 1 FROM agent_runs a WHERE a.account_id = s.account_id AND a.id = s.survey_run_id AND a.status IN ('pending', 'running', 'paused')) AS survey_live
        FROM project_setups s WHERE s.account_id = $1 AND s.id = $2${lock ? " FOR UPDATE OF s" : ""}`,
     [accountId, setupId],
   );
@@ -221,21 +221,30 @@ async function restartableDraft(client: PoolClient, accountId: string, setup: Se
   return draft;
 }
 
-/** POST .../draft/restart ("Start over"): the open draft (if it was not thrown away already) is thrown away and a new survey starts. A public repo, or one whose visibility cannot be read, is refused before anything is written; a start that fails after the move puts the draft and the step back. */
+/** A new project's repo has nothing to survey, so Start over on it never starts one, whatever the draft's source. */
+const noSurveyFor = (setup: Setup): boolean => setup.kind === "new";
+
+/** POST .../draft/restart ("Start over"): the open draft (if it was not thrown away already) is thrown away and a new survey starts. A public repo, or one whose visibility cannot be read, is refused before anything is written; a start that fails after the move puts the draft and the step back.
+ * On a new project the draft is thrown away and the setup goes back to the plan step with no draft and no survey (run_id null, no visibility read). */
 async function restart(deps: RunnerCloudDeps, p: SessionPrincipal, setupId: string): Promise<RunnerHttpResponse> {
   const first = await tenant(deps, p, async (client) => (await asOwner(client), loadSetup(client, p.accountId, setupId, false)));
-  const block = blockFor(await readRepoVisibility(deps, p.accountId, first.repo_id));
+  const noSurvey = noSurveyFor(first);
+  const block = noSurvey ? null : blockFor(await readRepoVisibility(deps, p.accountId, first.repo_id));
   if (block !== null) throw blockError(block);
   const old = await tenant(deps, p, async (client) => {
     await asOwner(client);
     const setup = await loadSetup(client, p.accountId, setupId, true);
     const draft = await restartableDraft(client, p.accountId, setup);
+    // The kind of start was decided before the lock; if the setup's kind changed since, nothing is written (a survey would skip the visibility check).
+    if (noSurveyFor(setup) !== noSurvey) throw refuse(409, "setup_phase", "the plan changed while it was started over");
     if (draft.status === "draft") await discard(client, p.accountId, draft.id);
-    await client.query("UPDATE project_setups SET phase = 'survey', state = 'ok', updated_at = now() WHERE account_id = $1 AND id = $2", [p.accountId, setup.id]);
+    // An interview draft's start over leaves the new project as a fresh one is: at the plan step with no draft, so the door shows again.
+    await client.query(`UPDATE project_setups SET ${noSurvey ? "" : "phase = 'survey', "}state = 'ok', updated_at = now() WHERE account_id = $1 AND id = $2`, [p.accountId, setup.id]);
     await changed(client, p.accountId, setup);
     // Only a draft this call threw away is put back when the start fails; one that was already discarded stays so.
     return draft.status === "draft" ? draft.id : null;
   });
+  if (noSurvey) return ok({ setup_id: setupId, run_id: null });
   try {
     return ok(await startSurvey(deps, p, setupId));
   } catch (error) {

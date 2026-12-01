@@ -4,8 +4,10 @@ import { withTenant } from '@fx/db/src/withTenant.js';
 import { ForbiddenError } from '@fx/core/src/tenancy/errors.js';
 import { MAX_ANSWER_BYTES, boundsFor, type SessionBounds } from './limits.js';
 import {
+  InterviewExistsError,
   InterviewLimitError,
   InterviewMembersDisabledError,
+  InterviewSetupForbiddenError,
   InterviewValidationError,
   NotFoundError,
   SessionNotActiveError,
@@ -88,6 +90,20 @@ export async function startSession(
 ): Promise<InterviewSession> {
   if (!ctx.manifests(input.manifestId, input.manifestVersion)) throw new InterviewValidationError('unknown_manifest');
   const { accountId, userId } = ctx.principal;
+  try {
+    return await startInTx(ctx, input);
+  } catch (e) {
+    if (!(e instanceof InterviewExistsError)) throw e;
+    // The failed statement aborted its transaction, so the live session is read in a new one. The caller is an owner or admin here (a member is refused first).
+    const live = await withTenant(ctx.pool, accountId, userId, (client) =>
+      client.query<{ id: string }>(`SELECT id FROM interview_sessions WHERE account_id = $1 AND setup_id = $2 AND status IN ('active', 'capped') ORDER BY started_at DESC LIMIT 1`, [accountId, input.setupId]),
+    );
+    throw new InterviewExistsError(live.rows[0]?.id ?? null);
+  }
+}
+
+function startInTx(ctx: InterviewCtx, input: { manifestId: string; manifestVersion: string; repoId?: string | null; setupId?: string | null }): Promise<InterviewSession> {
+  const { accountId, userId } = ctx.principal;
   return withTenant(ctx.pool, accountId, userId, async (client) => {
     let id: string;
     try {
@@ -95,7 +111,8 @@ export async function startSession(
       id = rows[0]!.id;
     } catch (e) {
       if (pgCode(e) === 'IV429') throw new InterviewLimitError((e as { detail: string }).detail as LimitBound);
-      if (pgCode(e) === 'IV403') throw new InterviewMembersDisabledError();
+      if (pgCode(e) === 'IV403') throw (e as Error).message === 'interview_setup_forbidden' ? new InterviewSetupForbiddenError() : new InterviewMembersDisabledError();
+      if (pgCode(e) === 'IV409') throw new InterviewExistsError(null);
       if (pgCode(e) === '23503') throw new NotFoundError('interview: no such repo or setup');
       if (pgCode(e) === '42501') throw new ForbiddenError('interview: not a member of this account');
       throw e;

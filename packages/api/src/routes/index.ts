@@ -67,6 +67,7 @@ import { engineWatchRoutes } from "./engine-watch.js";
 import { enginePlanRoutes } from "./enginePlan.js";
 import { repoGithubIdentityRoutes } from "./repo-github-identity.js";
 import { interviewSessionRoutes } from "./interview-sessions.js";
+import { newProjectInterviewRoutes } from "./new-project-interview.js";
 import { interviewGapRoutes } from "./interview-gap.js";
 import { interviewSignalsRoutes } from "./interview-signals.js";
 import { interviewTurnRoutes } from "./interview-turn.js";
@@ -161,6 +162,7 @@ export const ROUTES: RouteEntry[] = [
   ...enginePlanRoutes,
   ...repoGithubIdentityRoutes,
   ...interviewSessionRoutes,
+  ...newProjectInterviewRoutes,
   ...interviewSignalsRoutes,
   ...interviewTurnRoutes,
   ...interviewGapRoutes,

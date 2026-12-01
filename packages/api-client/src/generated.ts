@@ -7239,6 +7239,43 @@ export interface Operations {
       can_change: boolean;
     };
   };
+  startNewProjectInterview: {
+    path: {
+      id: string;
+    };
+    query: undefined;
+    body: {
+      manifest_id: string;
+      manifest_version: string;
+    };
+    response: {
+      setup_id: string;
+      session: {
+        id: string;
+        created_by: string;
+        status: "active" | "capped" | "finished" | "abandoned";
+        manifest_id: string;
+        manifest_version: string;
+        repo_id: (string) | (null);
+        setup_id: (string) | (null);
+        project_draft_id: (string) | (null);
+        rev: number;
+        answers: {
+          [key: string]: {
+            [key: string]: {
+              status: "answered" | "skipped" | "not_sure";
+              text?: string;
+              source: "user" | "upload" | "repo_signal";
+              at: string;
+            };
+          };
+        };
+        started_at: string;
+        finished_at: string | null;
+        updated_at: string;
+      };
+    };
+  };
   getInterviewRepoSignals: {
     path: {
       id: string;
@@ -10483,6 +10520,17 @@ export const operations = {
     tokenSelfOnly: false,
     idempotency: "never",
     pathParams: [],
+    queryParams: [],
+    hasBody: true,
+  },
+  startNewProjectInterview: {
+    method: "POST",
+    path: "/api/v1/repos/{id}/new-project-interview",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: ["id"],
     queryParams: [],
     hasBody: true,
   },

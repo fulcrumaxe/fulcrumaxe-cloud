@@ -72,6 +72,7 @@ async function setup(page: Page, f: Fake, o: { manifests?: unknown[] } = {}) {
   await page.route("**/api/plans", (route) => route.fulfill({ json: { ...PLANS, plans: PLANS.plans, viewer: { is_owner: true, partner_billed: false } } }));
   await page.route((u) => u.pathname === "/api/v1/repos", (route) => route.fulfill({ json: { data: [{ id: REPO, full_name: "acme/web" }], next_cursor: null } }));
   await page.route((u) => u.pathname === "/api/v1/interview-manifests", (route) => route.fulfill({ json: { manifests: o.manifests ?? [{ id: "prd", version: "1", title: "Product requirements" }] } }));
+  await page.route((u) => u.pathname === `/api/v1/repos/${REPO}/new-project-interview`, (route) => { f.started.push(route.request().postDataJSON()); f.live = true; return route.fulfill({ status: 201, json: { setup_id: SETUP, session: sessionJson(f) } }); });
   await page.route((u) => u.pathname === "/api/v1/interview-sessions", async (route: Route) => {
     if (route.request().method() === "POST") { f.started.push(route.request().postDataJSON()); f.live = true; return route.fulfill({ status: 201, json: sessionJson(f) }); }
     return route.fulfill({ json: { sessions: f.live && !f.finished ? [sessionJson(f)] : [] } });
@@ -125,7 +126,7 @@ test("one question at a time, with Finish held back and counting the sections le
   const problems = await boot(page, f);
   await expect(t(page, "pi-manifest-one")).toHaveText("Interview: Product requirements"); // one template: nothing to pick
   await start(page);
-  expect(f.started).toEqual([{ manifest_id: "prd", manifest_version: "1", repo_id: REPO }]);
+  expect(f.started).toEqual([{ manifest_id: "prd", manifest_version: "1" }]);
   await expect(t(page, "pi-heading")).toHaveText("Alpha heading (required)");
   await expect(t(page, "pi-count")).toHaveText("Question 1 of 4");
   await expect(t(page, "pi-prompt")).toHaveText("First alpha prompt?");

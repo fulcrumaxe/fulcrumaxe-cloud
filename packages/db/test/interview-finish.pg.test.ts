@@ -86,8 +86,8 @@ describe('interview finish [pg]', () => {
   it('makes one interview draft with the fixed roadmap row, links it, and finishes the session', async () => {
     const setupRepo = await repoFor(a);
     const setup = await setupFor(a, setupRepo);
-    const s = await session(a, memberA, { repo: setupRepo, setup });
-    const r = await finish(a, memberA, s, 1, '# The PRD\n');
+    const s = await session(a, a.userId, { repo: setupRepo, setup });
+    const r = await finish(a, a.userId, s, 1, '# The PRD\n');
     expect(r.o_result).toBe('ok');
     const d = (await admin.query('SELECT * FROM project_drafts WHERE id = $1', [r.o_draft])).rows[0];
     expect(d).toMatchObject({ account_id: a.accountId, repo_id: setupRepo, setup_id: setup, source: 'interview', prd_md: '# The PRD\n', status: 'draft' });

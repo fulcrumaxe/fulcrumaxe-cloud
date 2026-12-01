@@ -744,6 +744,16 @@ export const OWN_ERROR_CODES: readonly string[] = [
   "interview_unconfigured",
   // PI-5b: a member started an interview while the owner/admin switch is off.
   "interview_members_disabled",
+  // ON-12a: a setup-linked start by a member, a second live interview for one setup, and a finish after the setup moved on.
+  "interview_setup_forbidden",
+  "interview_exists",
+  "setup_moved",
+  // FU-383: Start for a new project, refused by what the repository is.
+  "plan_has_draft",
+  "setup_past_plan",
+  "project_not_new",
+  "another_setup_live",
+  "setup_exists",
   // PI-4b: the interview's model check. Each is a refusal or a failure the route answers with plain words; none carries a prompt, an answer or a key.
   "interview_unpriced",
   "account_day_limit",
