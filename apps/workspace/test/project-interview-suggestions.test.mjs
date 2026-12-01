@@ -20,6 +20,7 @@ vi.mock("../apps/_lib/api.js", () => ({
     if (path === "/api/v1/repos") return { data: [{ id: "r1", full_name: "acme/api" }] };
     if (path.startsWith("/api/v1/interview-sessions?")) return { sessions: [] };
     if (method === "POST" && path === "/api/v1/interview-sessions") return { id: "s1", rev: fake.rev, answers: fake.answers };
+    if (method === "POST" && path === "/api/v1/repos/r1/new-project-interview") return { setup_id: "u1", session: { id: "s1", rev: fake.rev, answers: fake.answers, setup_id: "u1", repo_id: "r1" } };
     if (path.startsWith("/api/v1/interview-sessions/s1/question")) return questionBody(new URL("http://x" + path).searchParams.get("question_id"));
     if (path === "/api/v1/interview-sessions/s1/prd") return { session_id: "s1", rev: fake.rev, status: "active", markdown: "## Goals\n\n_Not answered._\n", title: "Plan", unanswered_required: ["a"], finish_ready: false, sections: [{ section_id: "a", heading: "Goals", required: true, question_ids: ["q1", "q2"] }] };
     if (method === "POST" && path === "/api/v1/interview-sessions/s1/signals") {

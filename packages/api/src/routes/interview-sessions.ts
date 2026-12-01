@@ -44,7 +44,7 @@ import type { RouteContext, RouteEntry } from "../registry.js";
 
 export const idParams = z.object({ id: z.string().uuid() });
 const answerEntry = z.object({ status: z.enum(["answered", "skipped", "not_sure"]), text: z.string().optional(), source: z.enum(["user", "upload", "repo_signal"]), at: z.string() });
-const sessionSchema = z.object({
+export const sessionSchema = z.object({
   id: z.string().uuid(),
   created_by: z.string().uuid(),
   status: z.enum(["active", "capped", "finished", "abandoned"]),
@@ -95,7 +95,7 @@ const listQuery = z.object({ scope: z.enum(["mine", "visible"]).optional(), live
 const settingsBody = z.object({ members_may_start: z.boolean() }).strict();
 
 const iso = (d: Date | null): string | null => (d ? d.toISOString() : null);
-const toJson = (s: InterviewSession): z.infer<typeof sessionSchema> => ({
+export const toJson = (s: InterviewSession): z.infer<typeof sessionSchema> => ({
   id: s.id,
   created_by: s.createdBy,
   status: s.status,
@@ -154,7 +154,7 @@ export async function guarded<T>(run: () => Promise<T>): Promise<T> {
 
 /** The interview's manifests, read from the deploy's bundle on each call that needs the template's words; a call that does not need them never touches the bundle. */
 const who = (ctx: RouteContext) => ({ pool: ctx.pool, principal: { accountId: ctx.principal.accountId, userId: ctx.principal.userId } });
-const withManifests = (ctx: RouteContext): FinishCtx => ({ ...who(ctx), manifests: loadManifests() });
+export const withManifests = (ctx: RouteContext): FinishCtx => ({ ...who(ctx), manifests: loadManifests() });
 const bare = (ctx: RouteContext): FinishCtx => ({ ...who(ctx), manifests: () => undefined });
 
 type Write = (ctx: FinishCtx, t: { sessionId: string; rev: number; sectionId: string; questionId: string; text: string }) => Promise<InterviewSession>;

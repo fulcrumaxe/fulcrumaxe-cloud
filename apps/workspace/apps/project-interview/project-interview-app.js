@@ -35,6 +35,26 @@ const WORDS = {
   payload_too_large: "Your answers together are too long to turn into one document. Shorten some of them.",
 };
 const words = (e) => (e && WORDS[e.code]) || (e && e.message) || "Something went wrong. Try again.";
+// D#291 FU-383: Start for a new project, refused by what the repository is. By the server's closed code: [words, where to go]. A null sentence is the server's own (it names the other project).
+const GO = { plan: ["Open the plan review", "onboarding"], onb: ["Open Onboarding", "onboarding"], runners: ["Open Runners", "runners"], billing: ["Open Budget & billing", "budget-billing"] };
+const REFUSED = {
+  plan_has_draft: ["This project already has a plan draft. Open the plan review to edit it, or choose Start over there.", "plan"],
+  setup_past_plan: ["This project has already moved past the plan step.", "onb"],
+  project_not_new: ["This repository is already set up as a project, so it can't be started as a new one. Choose a repository you haven't set up."],
+  another_setup_live: [null, "onb"],
+  forbidden: ["Ask an owner or admin to start a new project."],
+  no_eligible_machine: ["Every machine is full or offline. Add a machine, or free one up.", "runners"],
+  machine_not_eligible: ["That machine can't take a project right now. Add a machine, or try again in a minute.", "runners"],
+  engine_quantity: ["Every engine on your plan is in use. Add an engine to place another project.", "billing"],
+  repo_visibility_unknown: ["GitHub didn't say whether this repository is public or private. Try again in a minute."],
+  account_not_active: ["This account isn't active, so it can't start a project."],
+};
+export function newProjectStartView(e) {
+  const r = e && Object.hasOwn(REFUSED, e.code) ? REFUSED[e.code] : null;
+  if (!r) return { words: words(e), button: null };
+  const g = r[1] && GO[r[1]];
+  return { words: r[0] || (e.message && !/null|undefined/.test(e.message) ? e.message : "Onboarding handles one project at a time. Finish or remove the other project first."), button: g ? { label: g[0], app: g[1] } : null };
+}
 const left = (n) => n + (n === 1 ? " section left" : " sections left");
 const abortish = (e) => e && e.name === "AbortError";
 const SECTION = /^## (.+)$/;
@@ -45,15 +65,15 @@ function mountInterview(host, launchArg) {
   const abort = new AbortController();
   const sig = abort.signal;
   const setupArg = (() => { const v = new URLSearchParams(window.location.search).get("setup") || (launchArg && launchArg.setup_id) || ""; return UUID.test(v) ? v.toLowerCase() : ""; })();
-  const st = { view: "loading", manifests: [], repos: [], live: [], setup: null, setupMissing: false, pick: { manifest: "", repo: "" }, session: null, q: null, trail: [], drafts: {}, error: "", last: null, busy: false, prd: null, prdError: "", tab: "flow", edit: "", sig: { key: "", state: "hidden", note: "", items: [], error: "" }, sigEl: null };
+  const st = { fix: null, moved: false, view: "loading", manifests: [], repos: [], live: [], setup: null, setupMissing: false, pick: { manifest: "", repo: "" }, session: null, q: null, trail: [], drafts: {}, error: "", last: null, busy: false, prd: null, prdError: "", tab: "flow", edit: "", sig: { key: "", state: "hidden", note: "", items: [], error: "" }, sigEl: null };
   let destroyed = false;
 
   const root = h("div", { class: "pi-app", role: "region", "aria-label": "Project interview", tabindex: 0, "data-testid": "pi-app" });
   host.replaceChildren(root);
   const say = (s) => { st.error = s; };
-  const draw = () => { if (!destroyed) root.replaceChildren(h("h2", { class: "pi-title" }, "Plan a new project"), h("p", { class: "pi-error", role: "alert", "data-testid": "pi-error" }, st.error), screen()); };
+  const draw = () => { if (!destroyed) root.replaceChildren(h("h2", { class: "pi-title" }, "Plan a new project"), h("p", { class: "pi-error", role: "alert", "data-testid": "pi-error" }, st.error), ...(st.fix ? [h("button", { type: "button", class: "pi-btn", "data-testid": "pi-fix", onClick: () => { if (window.FULCWM) window.FULCWM.open(st.fix.app, st.fix.app === "onboarding" ? { repo_id: st.fix.repo } : undefined); } }, st.fix.label)] : []), screen()); };
   const safe = async (fn) => {
-    st.busy = true; st.last = null; say(""); draw();
+    st.busy = true; st.last = null; st.fix = null; say(""); draw();
     try { await fn(); } catch (e) { if (abortish(e)) return; say(words(e)); st.last = e; }
     st.busy = false; draw();
   };
@@ -111,7 +131,7 @@ function mountInterview(host, launchArg) {
       api("GET", base + "/question" + (questionId ? "?question_id=" + encodeURIComponent(questionId) : ""), undefined, sig),
       api("GET", base + "/prd", undefined, sig).catch((e) => { if (abortish(e)) throw e; return { failed: words(e) }; }),
     ]);
-    st.q = q; st.session = { ...session, rev: q.rev }; st.view = "question";
+    st.q = q; st.session = { ...session, rev: q.rev }; st.view = "question"; st.moved = false;
     st.prd = prd.failed ? null : prd; st.prdError = prd.failed || "";
     loadSignals();
   }
@@ -140,8 +160,12 @@ function mountInterview(host, launchArg) {
     const repoId = st.setup ? st.setup.repo_id : st.pick.repo;
     if (!m || !repoId) { say("Choose the interview and the repository first."); return; }
     let s;
-    try { s = await api("POST", "/api/v1/interview-sessions", { manifest_id: m.id, manifest_version: m.version, repo_id: repoId, ...(st.setup ? { setup_id: st.setup.id } : {}) }, sig); }
-    catch (e) {
+    try {
+      // From the onboarding hand-over the setup is already known; from the repo picker the server decides what the repository is (FU-383).
+      s = st.setup ? await api("POST", "/api/v1/interview-sessions", { manifest_id: m.id, manifest_version: m.version, repo_id: repoId, setup_id: st.setup.id }, sig)
+        : (await api("POST", "/api/v1/repos/" + repoId + "/new-project-interview", { manifest_id: m.id, manifest_version: m.version }, sig)).session;
+    } catch (e) {
+      if (!st.setup && e && Object.hasOwn(REFUSED, e.code)) { const v = newProjectStartView(e); say(v.words); st.fix = v.button && { ...v.button, repo: repoId }; return; }
       // A second start for one setup (another tab, an API call): open the live interview the server names.
       if (!(e && e.code === "interview_exists" && e.sessionId)) throw e;
       s = await api("GET", "/api/v1/interview-sessions/" + e.sessionId, undefined, sig);
@@ -215,25 +239,30 @@ function mountInterview(host, launchArg) {
       st.view = "done"; st.edit = "";
       toPlanReview();
     } catch (e) {
+      // The plan moved on while the interview was open: the document stays readable here, and Onboarding is where the project is.
+      if (e && e.code === "setup_moved") { st.moved = true; st.view = "done"; say(WORDS.setup_moved); return; }
       if (!(e && e.code === "finish_incomplete")) throw e;
       // The server's own list is the fallback for a read that was out of date: say how many are left, then show the walk again.
       say(WORDS.finish_incomplete + (Array.isArray(e.sections) ? " " + left(e.sections.length) + "." : ""));
       await open(st.session);
     }
   });
-  const toPlanReview = () => { if (window.FULCWM) window.FULCWM.open("onboarding", st.session.repo_id ? { repo_id: st.session.repo_id } : undefined); };
+  const toPlanReview = () => { if (window.FULCWM) window.FULCWM.open("onboarding", st.session.repo_id ? { repo_id: st.session.repo_id, ...(st.session.setup_id ? { setup_id: st.session.setup_id } : {}) } : undefined); };
   const editSection = (sec) => safe(async () => { st.edit = sec.section_id; st.tab = "flow"; await open(st.session, sec.question_ids[0]); });
   const leaveEdit = () => safe(async () => { st.edit = ""; await open(st.session); });
 
   function startScreen() {
     const one = st.manifests.length === 1, fixed = !!st.setup;
-    const sel = (key, items, label, testid) => h("label", { class: "pi-field" }, label, h("select", { class: "pi-select", "data-testid": testid, onChange: (ev) => { st.pick[key] = ev.target.value; } }, h("option", { value: "" }, "Choose…"), items.map(([v, t]) => h("option", { value: String(v), selected: String(st.pick[key]) === String(v) }, t))));
+    const hint = h("p", { class: "pi-muted", "data-testid": "pi-new-hint" });
+    const showHint = () => { const r = st.repos.find((x) => x.id === st.pick.repo); hint.textContent = r ? "Start a new project in " + r.full_name : ""; };
+    showHint();
+    const sel = (key, items, label, testid) => h("label", { class: "pi-field" }, label, h("select", { class: "pi-select", "data-testid": testid, onChange: (ev) => { st.pick[key] = ev.target.value; showHint(); } }, h("option", { value: "" }, "Choose…"), items.map(([v, t]) => h("option", { value: String(v), selected: String(st.pick[key]) === String(v) }, t))));
     const repoName = fixed && (st.repos.find((r) => r.id === st.setup.repo_id) || {}).full_name;
     return h("div", { class: "pi-start" },
       st.live.length ? h("div", { class: "pi-card", "data-testid": "pi-resume" }, h("h3", { class: "pi-sub" }, "Pick up where you left off"), st.live.map((s) => h("div", { class: "pi-row" }, h("span", {}, "Started " + new Date(s.started_at).toLocaleDateString()), h("button", { type: "button", class: "pi-btn", "data-testid": "pi-resume-btn", onClick: () => resume(s) }, "Continue"), h("button", { type: "button", class: "pi-btn", onClick: () => abandon(s) }, "Abandon")))) : null,
       st.setupMissing ? h("p", { class: "pi-note", "data-testid": "pi-setup-missing" }, "That setup isn't available, so choose a repository here instead.") : null,
       st.manifests.length ? (one ? h("p", { class: "pi-muted", "data-testid": "pi-manifest-one" }, "Interview: " + st.manifests[0].title) : sel("manifest", st.manifests.map((m, i) => [i, m.title]), "Interview", "pi-manifest")) : null,
-      fixed ? h("p", { class: "pi-muted", "data-testid": "pi-repo-fixed" }, "For the repository " + (repoName || "of your setup")) : sel("repo", st.repos.map((r) => [r.id, r.full_name]), "Repository", "pi-repo"),
+      fixed ? h("p", { class: "pi-muted", "data-testid": "pi-repo-fixed" }, "For the repository " + (repoName || "of your setup")) : [sel("repo", st.repos.map((r) => [r.id, r.full_name]), "Repository", "pi-repo"), hint],
       h("button", { type: "button", class: "pi-btn pi-primary", disabled: st.busy || !st.manifests.length, "data-testid": "pi-start", onClick: start }, "Start the interview"));
   }
 
@@ -317,8 +346,8 @@ function mountInterview(host, launchArg) {
   }
   /** After Finish: the same document, read-only, with the way into the plan review. */
   function doneScreen() {
-    return h("div", { "data-testid": "pi-done" }, h("p", {}, "Your interview is finished. Your plan draft is ready to review."),
-      h("button", { type: "button", class: "pi-btn pi-primary", "data-testid": "pi-open-plan", onClick: toPlanReview }, "Open the plan review"),
+    return h("div", { "data-testid": "pi-done" }, h("p", {}, st.moved ? "Your answers and the document are kept below." : "Your interview is finished. Your plan draft is ready to review."),
+      h("button", { type: "button", class: "pi-btn pi-primary", "data-testid": "pi-open-plan", onClick: toPlanReview }, st.moved ? "Open Onboarding" : "Open the plan review"),
       st.prd ? [h("h3", { class: "pi-sub", "data-testid": "pi-done-title" }, st.prd.title), saveBar(), h("div", { class: "pi-doc", "data-testid": "pi-doc" }, docNodes(st.prd.markdown, false))] : h("p", { class: "pi-muted" }, st.prdError));
   }
 

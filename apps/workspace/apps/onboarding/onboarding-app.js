@@ -400,7 +400,8 @@ const ADDED_NOTE = "Engine added. This step updates when the provider confirms t
 
   return {
     refresh: load,
-    launch(arg) { wanted = wantedRepo(arg); if (picker) picker.preselect(); },
+    // FU-383: the interview hands over its setup, and the track it belongs to may be older than the setup (a project made a moment ago): read it again.
+    launch(arg) { wanted = wantedRepo(arg); if (picker) picker.preselect(); if (arg && typeof arg.setup_id === "string") load(); },
     destroy() {
       destroyed = true;
       abort.abort();

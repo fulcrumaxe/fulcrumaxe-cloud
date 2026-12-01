@@ -35,6 +35,7 @@ describe("project-interview registration", () => {
 // button under the pointer and the click would never fire. Run against a small stand-in for the DOM calls the app makes (there is no jsdom in this package).
 const calls = [];
 let live = [];
+let refusal = null;
 vi.mock("../apps/_lib/api.js", () => ({
   api: async (method, path, body) => {
     calls.push({ method, path, body });
@@ -42,6 +43,7 @@ vi.mock("../apps/_lib/api.js", () => ({
     if (path === "/api/v1/repos") return { data: [{ id: "r1", full_name: "acme/api" }] };
     if (path.startsWith("/api/v1/interview-sessions?")) return { sessions: live };
     if (method === "POST" && path === "/api/v1/interview-sessions") return { id: "s1", rev: 1, answers: {} };
+    if (method === "POST" && path === "/api/v1/repos/r1/new-project-interview") { if (refusal) throw refusal; return { setup_id: "u1", session: { id: "s1", rev: 1, answers: {}, setup_id: "u1", repo_id: "r1" } }; }
     if (path.startsWith("/api/v1/interview-sessions/s1/question")) return { rev: 1, status: "active", unanswered_required: ["a"], followups: [], question: { section_id: "a", question_id: "q1", heading: "Goals", prompt: "What is it for?", required: true, position: 1, total: 2 } };
     if (path === "/api/v1/interview-sessions/s1/prd") return { session_id: "s1", rev: 1, status: "active", markdown: "## Goals\n\n_Not answered._\n", title: "Plan a project", unanswered_required: ["a"], finish_ready: false, sections: [{ section_id: "a", heading: "Goals", required: true, question_ids: ["q1"] }] };
     throw new Error("unexpected " + method + " " + path);
@@ -66,7 +68,7 @@ let registered = null;
 globalThis.Node = FakeNode;
 globalThis.document = { createElement: (t) => new FakeEl(t), createTextNode: (t) => new FakeText(t), activeElement: null };
 globalThis.window = { location: { search: "" }, FULC: { register: (spec) => { registered = spec; } }, addEventListener: (t, f) => { (winListeners[t] ||= []).push(f); }, removeEventListener: () => {} };
-await import("../apps/project-interview/project-interview-app.js");
+const { newProjectStartView } = await import("../apps/project-interview/project-interview-app.js");
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
 async function until(fn) { for (let i = 0; i < 200; i++) { if (fn()) return; await tick(); } throw new Error("timed out"); }
@@ -81,7 +83,7 @@ async function mountStart() {
 }
 
 describe("project-interview focus refresh", () => {
-  beforeEach(() => { calls.length = 0; live = []; document.activeElement = null; });
+  beforeEach(() => { calls.length = 0; live = []; refusal = null; document.activeElement = null; });
 
   it("keeps the Start button when the window gains focus between pointerdown and click, so the click still starts the interview", async () => {
     const host = await mountStart();
@@ -92,7 +94,7 @@ describe("project-interview focus refresh", () => {
     expect(host.byId("pi-start")).toBe(button);
     for (const f of winListeners.pointerup) f({});
     button.fire("click");
-    await until(() => calls.some((c) => c.method === "POST" && c.path === "/api/v1/interview-sessions"));
+    await until(() => calls.some((c) => c.method === "POST" && c.path === "/api/v1/repos/r1/new-project-interview"));
     await until(() => host.byId("pi-prompt"));
   });
 
@@ -143,5 +145,50 @@ describe("project-interview preview", () => {
     host.byId("pi-edit-a").fire("click");
     await until(() => calls.some((c) => c.path === "/api/v1/interview-sessions/s1/question?question_id=q1"));
     await until(() => host.byId("pi-edit-done"));
+  });
+});
+
+// D#291 FU-383: Start from the repo picker asks the server what the repository is; the app never decides from its list.
+const CODES = ["plan_has_draft", "setup_past_plan", "project_not_new", "another_setup_live", "forbidden", "no_eligible_machine", "machine_not_eligible", "engine_quantity", "repo_visibility_unknown", "account_not_active"];
+const BUTTONS = { plan_has_draft: "Open the plan review", setup_past_plan: "Open Onboarding", another_setup_live: "Open Onboarding", no_eligible_machine: "Open Runners", machine_not_eligible: "Open Runners", engine_quantity: "Open Budget & billing" };
+describe("newProjectStartView (FU-383)", () => {
+  it("maps every code the route can refuse with to words and, where there is a way on, one button; no placeholder text", () => {
+    for (const code of CODES) {
+      const v = newProjectStartView({ code, message: "Finish or remove acme/other first." });
+      expect(v.words, code).toMatch(/\S/);
+      expect(v.words, code).not.toMatch(/\b(null|undefined|nan)\b/i);
+      expect(v.button && v.button.label, code).toBe(BUTTONS[code] || null);
+    }
+    expect(newProjectStartView({ code: "another_setup_live", message: "Finish or remove acme/other first." }).words).toContain("acme/other");
+    expect(newProjectStartView({ code: "another_setup_live", message: null }).words).not.toMatch(/null|undefined/);
+    expect(newProjectStartView({ code: "interview_unconfigured" })).toEqual({ words: "The project interview is not set up here yet.", button: null });
+  });
+
+  it("calls the new route with the interview and no setup, and shows a refusal in words with its button, without opening an interview", async () => {
+    refusal = Object.assign(new Error("x"), { code: "plan_has_draft", status: 409 });
+    const host = await mountStart();
+    host.byId("pi-start").fire("click");
+    await until(() => host.byId("pi-fix"));
+    const post = calls.find((c) => c.method === "POST");
+    expect(post).toEqual({ method: "POST", path: "/api/v1/repos/r1/new-project-interview", body: { manifest_id: "m1", manifest_version: 1 } });
+    expect(host.byId("pi-error").children[0].text).toMatch(/already has a plan draft/);
+    expect(host.byId("pi-fix").children[0].text).toBe("Open the plan review");
+    expect(host.byId("pi-prompt")).toBeUndefined();
+    expect(host.byId("pi-new-hint").textContent).toBe("Start a new project in acme/api");
+  });
+
+  it("opens the interview the server names when Start answers interview_exists", async () => {
+    refusal = Object.assign(new Error("x"), { code: "interview_exists", status: 409, sessionId: "s1" });
+    const host = await mountStart();
+    host.byId("pi-start").fire("click");
+    await until(() => calls.some((c) => c.method === "GET" && c.path === "/api/v1/interview-sessions/s1"));
+  });
+});
+
+describe("the onboarding launch handler (FU-383)", () => {
+  it("re-reads the track when the interview hands over a setup, and passes the setup on from the finished screen", () => {
+    const onb = read("apps/onboarding/onboarding-app.js");
+    expect(onb).toMatch(/launch\(arg\) \{[^}]*typeof arg\.setup_id === "string"\) load\(\)/);
+    expect(read("apps/project-interview/project-interview-app.js")).toMatch(/repo_id: st\.session\.repo_id, \.\.\.\(st\.session\.setup_id \? \{ setup_id: st\.session\.setup_id \} : \{\}\)/);
   });
 });

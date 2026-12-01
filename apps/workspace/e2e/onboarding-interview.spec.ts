@@ -325,7 +325,7 @@ test.describe("the door into the project interview (D#845 ON-12)", () => {
     await pi(page).locator('[data-testid="pi-send"]').click();
     await expect(pi(page).locator('[data-testid="pi-error"]')).toContainText("already moved past the plan step");
     await expect(pi(page).locator('[data-testid="pi-doc"]')).toContainText("An answer");
-    await expect(pi(page).locator('[data-testid="pi-send"]')).toBeVisible();
+    await expect(pi(page).locator('[data-testid="pi-open-plan"]')).toHaveText("Open Onboarding");
     expect(await pi(page).innerText()).not.toMatch(PLACEHOLDER);
     expect(w.finished).toBe(false);
   });
