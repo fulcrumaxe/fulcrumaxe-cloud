@@ -2,6 +2,7 @@ import { reportError } from '@fx/telemetry';
 import type { PoolClient } from 'pg';
 import type Stripe from 'stripe';
 import { planFor } from '@fx/spend';
+import { lockEngineQuantity } from '@fx/core/src/onboarding/liveEngines.js';
 import { withPlatformOps } from './pg.js';
 import { applyCheckoutCompletedInTx, resolveAccountByCustomerId } from './accountLifecycle.js';
 import { buildPriceMap, engineQuantityOf, resolveSubscriptionPlan, type PriceMap } from './priceMap.js';
@@ -238,6 +239,9 @@ async function applySubscriptionInTx(
   client: PoolClient,
   { accountId, subscription, customerId, clock, session, resolution, engineQuantity }: ApplyArgs,
 ): Promise<{ outcome: Outcome; applied: boolean }> {
+  // FU-374: the write below mirrors the engine item's quantity, so it takes the account-wide engine count lock every placement and start takes, and takes it FIRST: before the accounts row lock, so the global order (engine_quantity, then the row) holds on both sides. The rule for every other transaction: take `engine_quantity` before any write that references `accounts` through a foreign key (an audit insert holds the account row FOR KEY SHARE, which this write's FOR UPDATE waits on), or the two cycle (CWE-833).
+  // A placement or a start that holds the key finishes first and this write then counts the committed engines; a start that comes after sees the new quantity. Only a write that carries a quantity takes it.
+  if (engineQuantity !== null) await lockEngineQuantity(client, accountId);
   const { rows } = await client.query<{
     stripe_subscription_id: string | null;
     stripe_subscription_status: string | null;
