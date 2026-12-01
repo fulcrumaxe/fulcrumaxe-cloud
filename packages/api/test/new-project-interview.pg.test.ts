@@ -289,5 +289,11 @@ describe('classify (pure)', () => {
     expect(code({ ...base, newest: { id: 'other', name: 'acme/y' } })).toBe('another_setup_live');
     expect(code({ ...base, live: live(), newest: { id: 'newer', name: null } })).toBe('another_setup_live');
     expect(classify({ ...base, newest: { id: 'other', name: null } })).toMatchObject({ message: expect.not.stringMatching(/null|undefined/) });
+    // FU-390: another project stuck at the finish step is named as still finishing, and the way out (Onboarding) is the one that exists.
+    const fin = classify({ ...base, newest: { id: 'other', name: 'acme/y', phase: 'finish' } }) as { code?: string; message?: string };
+    expect(fin.code).toBe('another_setup_live');
+    expect(fin.message).toBe('acme/y is still finishing. Open Onboarding to retry it, or remove it in Repos.');
+    expect((classify({ ...base, newest: { id: 'other', name: null, phase: 'finish' } }) as { message: string }).message).toMatch(/^The other project is still finishing/);
+    expect((classify({ ...base, newest: { id: 'other', name: 'acme/y', phase: 'install' } }) as { message: string }).message).toContain('Finish or remove acme/y first');
   });
 });

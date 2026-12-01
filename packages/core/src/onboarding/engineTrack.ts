@@ -149,7 +149,8 @@ export async function readEngineSources(
   const install = setup
     ? iso((await client.query<{ t: Date | null }>(`SELECT min(updated_at) AS t FROM project_setups WHERE account_id = $1 AND id = $2 AND phase IN ('finish', 'done')`, [accountId, setup.id])).rows[0]?.t)
     : await one(`SELECT min(updated_at) AS t FROM project_setups WHERE account_id = $1 AND phase IN ('finish', 'done')`);
-  const live = await one(`SELECT min(last_heartbeat_at) AS t FROM engine_sessions WHERE account_id = $1 AND session_kind = 'engine' AND last_heartbeat_at IS NOT NULL`);
+  // FU-390: `live` is the CURRENT project's go-live. While a setup is still open (any phase before `done`) an engine heartbeat stamped by an earlier setup does not count; the step then reads as in progress or failed.
+  const live = setup ? null : await one(`SELECT min(last_heartbeat_at) AS t FROM engine_sessions WHERE account_id = $1 AND session_kind = 'engine' AND last_heartbeat_at IS NOT NULL`);
   const setups = (
     await client.query<{ phase: string; failure_code: string; failure_at: Date }>(
       `SELECT phase, failure_code, failure_at FROM project_setups WHERE account_id = $1 AND failure_code IS NOT NULL ORDER BY failure_at DESC`,

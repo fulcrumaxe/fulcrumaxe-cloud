@@ -286,6 +286,22 @@ const ADDED_NOTE = "Engine added. This step updates when the provider confirms t
       await load();
       return;
     }
+    if (id === "retry_finish") {
+      // FU-390: the server starts the finish pass for this setup and answers at once; the step is read again for what it did.
+      try {
+        await api("POST", "/api/v1/setups/" + st.parsed.setup.id + "/finish/retry", undefined, abort.signal);
+        st.installNote = "";
+        live.textContent = "Finishing again.";
+      } catch (e) {
+        if (e && e.name === "AbortError") return;
+        const r = (await loadEngine()).finishRetryRefusal(e instanceof ApiFailure ? e : null);
+        st.installNote = r.text;
+        live.textContent = r.text;
+      }
+      st.planBusy = false;
+      await load();
+      return;
+    }
     try {
       if (id === "add_engine") {
         // FU-371: every caller (the step's gate and the picker's refusal) buys through this confirm; nothing is posted before it is accepted, and the quantity comes from the fresh billing read, never the onboarding one.
