@@ -22,6 +22,7 @@
       "status_at": "2026-11-23T10:21:00.000Z",
       "kept": false,
       "last_seen_at": null,
+      "job": null,
       "placed_projects": []
     },
     {
@@ -41,6 +42,7 @@
       "status_at": "2026-11-20T08:05:00.000Z",
       "kept": false,
       "last_seen_at": "2026-11-24T09:59:30.000Z",
+      "job": null,
       "placed_projects": [
         {
           "repo_id": "9e4b7d21-0a63-4c58-8d17-2b6f3a9c5e80",

@@ -55,6 +55,7 @@ const sandboxView = (over: Record<string, unknown> = {}) => ({
 interface Mock {
   runners: unknown[];
   role: "owner" | "admin" | "member";
+  billing: { paid: number; price: number | null; posts: Array<{ quantity: number }> };
   account: Record<string, unknown>;
   tokens: Array<Record<string, unknown>>;
   posts: Array<{ path: string; body: unknown }>;
@@ -120,7 +121,7 @@ async function setup(page: Page, tweak: Omit<Partial<Mock>, "hz"> & { hz?: Parti
   page.on("pageerror", (e) => errors.push(`pageerror: ${e.message}`));
   await page.addInitScript(() => document.addEventListener("securitypolicyviolation", (e) => console.error(`CSP ${e.violatedDirective}`)));
   const mock: Mock = {
-    runners: [runner()], role: "admin", account: { limit: 16, capacity: 8, running: 1, runner_count: 1, runner_limit: 5 }, tokens: [], posts: [], deletes: [], mintStatus: 201, mintDelay: 0, runFetches: [], isAdmin: true, gets: 0, getFails: false, checkReplies: [], sandboxRefusal: null, machines: [], machinesFail: false, ...tweak, hz: { ...hzDefaults(), ...tweak.hz },
+    runners: [runner()], role: "admin", billing: { paid: 2, price: 13, posts: [] }, account: { limit: 16, capacity: 8, running: 1, runner_count: 1, runner_limit: 5 }, tokens: [], posts: [], deletes: [], mintStatus: 201, mintDelay: 0, runFetches: [], isAdmin: true, gets: 0, getFails: false, checkReplies: [], sandboxRefusal: null, machines: [], machinesFail: false, ...tweak, hz: { ...hzDefaults(), ...tweak.hz },
   };
   const hz = mock.hz;
   await page.route((u) => u.pathname === "/", async (route) => {
@@ -175,7 +176,7 @@ async function setup(page: Page, tweak: Omit<Partial<Mock>, "hz"> & { hz?: Parti
       return hz.quoteFail ? refusal(route, 503, "price_unavailable") : json(route, 200, { ...fx("quoteHetznerServer", "200-cx32-fsn1.json"), server_type: q.get("server_type"), location: q.get("location"), ...hz.quotePatch });
     }
     // D#845 MC-10b2: the server actions, the Claude sign-in and move. Each is recorded; the next queued refusal answers it instead.
-    const sa = p.match(/^\/api\/v1\/machine-servers\/([^/]+)(?:\/(reboot|keep|delete-orphan))?$/);
+    const sa = p.match(/^\/api\/v1\/machine-servers\/([^/]+)(?:\/(reboot|keep|delete-orphan|park|park\/cancel|park\/retry|start|start\/cancel|start\/retry))?$/);
     const ra = p.match(/^\/api\/runners\/([^/]+)\/(claude-login|claude-login\/code|claude-logout)$/);
     const gr = p.match(/^\/api\/runners\/([^/]+)\/(gh-login|gh-login\/cancel|gh-logout)$/);
     if (gr && req.method() === "GET") return json(route, 200, hz.ghLogin[gr[1]!] ?? { request: null });
@@ -191,10 +192,17 @@ async function setup(page: Page, tweak: Omit<Partial<Mock>, "hz"> & { hz?: Parti
       hz.acts.push({ method: req.method(), path: p + new URL(req.url()).search, body: req.postData() ? JSON.parse(req.postData()!) : undefined });
       const no = hz.actRefusals.shift();
       if (no) return refusal(route, no.status, no.code, no.retryAfter, no.reason);
-      if (sa) hz.servers = hz.servers.map((s) => ((s as { id: string }).id !== sa[1] ? s : sa[2] === "keep" ? { ...(s as object), kept: true } : sa[2] === "reboot" ? s : { ...(s as object), status: "deleting" }));
+      if (sa) hz.servers = hz.servers.map((s) => ((s as { id: string }).id !== sa[1] ? s : sa[2] === "keep" ? { ...(s as object), kept: true } : sa[2] === "delete-orphan" || !sa[2] ? { ...(s as object), status: "deleting" } : s));
       if (ra && ra[2] !== "claude-logout") hz.login[ra[1]!] = { request: { request_id: "66666666-6666-4666-8666-666666666666", status: ra[2] === "claude-login" ? "pending" : "code_ready", expires_at: "2099-01-01T00:00:00.000Z", auth_url: null, failure_code: null } };
       return json(route, 200, {});
     }
+    // D#845 ON-26: the engine plan read, the plan prices and the quantity POST (recorded; the sheet is the only thing that may send it).
+    if (p === "/api/v1/billing/engine") return json(route, 200, { paid_quantity: mock.billing.paid, live_count: mock.billing.paid, ...(mock.billing.price === null ? {} : { price_usd_month: mock.billing.price }) });
+    if (p === "/api/v1/billing/engine-quantity") {
+      mock.billing.posts.push(JSON.parse(req.postData() ?? "{}"));
+      return json(route, 200, {});
+    }
+    if (p === "/api/plans") return json(route, 200, { plans: [], engine_plan: mock.billing.price === null ? null : { price_usd_month: mock.billing.price } });
     if (p === "/api/runners") {
       mock.gets++;
       if (mock.getFails) return json(route, 503, { error: { code: "unavailable", message: SERVER_TEXT, request_id: "r" } });
@@ -1763,6 +1771,146 @@ test.describe("D#845 MC-10b2: text only, members, and the whole tab under axe", 
         await expect(from).toBeFocused();
       }
     }
+    expect(await page.locator(`${WIN} .runners-app`).evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await clean(page, errors);
+  });
+});
+
+// ── D#845 ON-26: Stop and Start on a server's card. These specs were written but not run by the builder (a worktree-isolated agent cannot start Playwright here): the reviewer or tester runs them. ──
+const job = (direction: "park" | "unpark", step: string, over: Record<string, unknown> = {}) => ({ direction, step, failed_step: null, cancel_requested: false, ...over });
+const parked = (n: number, over: Record<string, unknown> = {}) => sv(n, { status: "parked", job: null, ...over });
+const A1 = "/api/v1/machine-servers/aaaaaaaa-0000-4000-8000-000000000001";
+
+test.describe("D#845 ON-26: Stop and Start", () => {
+  test("a ready server offers Stop first; the sheet lists what happens, Cancel sends nothing, Stop sends one POST /park and the card says so", async ({ page }) => {
+    const { mock, errors } = await setup(page, { machines: [mach(RUN, "fx-s1")], hz: { credential: CONNECTED, servers: [sv(1, { runner_id: RUN, last_seen_at: ago(0) })] } });
+    await openServers(page);
+    const stop = row(page, 0).locator('[data-testid="runners-srv-stop"]');
+    await expect(stop).toHaveText("Stop (keeps your engine, stops server billing)");
+    await press(stop);
+    const dlg = dlgOf(page);
+    await expect(dlg.locator("h2")).toHaveText("Stop fx-s1?");
+    await expect(dlg.locator('[data-testid="runners-stop-list"] li')).toHaveCount(4);
+    await press(dlg.locator('[data-testid="runners-confirm-cancel"]'));
+    await expect(stop).toBeFocused();
+    expect(mock.hz.acts).toEqual([]);
+    await press(stop);
+    await press(yes(page));
+    await expect(dlg).toHaveCount(0);
+    expect(mock.hz.acts.map((a) => `${a.method} ${a.path}`)).toEqual([`POST ${A1}/park`]);
+    await expect(row(page, 0).locator('[data-testid="runners-server-note"]')).toHaveText("Stopping…");
+    await clean(page, errors);
+  });
+
+  test("a stop in progress shows its step and a Cancel until the access is removed, and no Delete; a reload keeps the step", async ({ page }) => {
+    const { mock, errors } = await setup(page, { hz: { credential: CONNECTED, servers: [sv(1, { status: "parking", job: job("park", "snapshotting") }), sv(2, { status: "parking", job: job("park", "revoking") })] } });
+    await openServers(page);
+    await expect(row(page, 0).locator('[data-testid="runners-server-status"]')).toHaveText("Stopping");
+    await expect(row(page, 0).locator('[data-testid="runners-stopstart-line"]').first()).toHaveText("Stopping: step 3 of 7, taking a snapshot.");
+    await expect(row(page, 0).locator('[data-testid="runners-srv-delete"]')).toHaveCount(0);
+    await expect(row(page, 0)).toContainText("Delete isn't available while a stop or start is open.");
+    await expect(row(page, 1).locator('[data-testid="runners-stopstart-line"]').first()).toHaveText("Stopping: step 5 of 7, removing the server's access.");
+    await expect(row(page, 1).locator('[data-testid="runners-srv-park-cancel"]')).toHaveCount(0);
+    await press(row(page, 0).locator('[data-testid="runners-srv-park-cancel"]'));
+    expect(mock.hz.acts.map((a) => `${a.method} ${a.path}`)).toEqual([`POST ${A1}/park/cancel`]);
+    await expect(t(page, "runners-live")).toContainText("fx-s1: Stopping: step 3 of 7");
+    await clean(page, errors);
+  });
+
+  test("a failed stop says whether the server is still running, offers Retry, and Cancel only before the access is removed", async ({ page }) => {
+    const { mock, errors } = await setup(page, { hz: { credential: CONNECTED, servers: [sv(1, { status: "park_failed", failure_code: "snapshot_empty", job: job("park", "snapshotting", { failed_step: "snapshotting" }) }), sv(2, { status: "park_failed", failure_code: "delete_timed_out", job: job("park", "deleting", { failed_step: "deleting" }) })] } });
+    await openServers(page);
+    await expect(row(page, 0)).toContainText("Your server still exists and is still billed.");
+    await expect(row(page, 0).locator('[data-testid="runners-srv-park-retry"]')).toBeVisible();
+    await expect(row(page, 0).locator('[data-testid="runners-srv-park-cancel"]')).toBeVisible();
+    await expect(row(page, 1)).toContainText("Your snapshot is safe.");
+    await expect(row(page, 1).locator('[data-testid="runners-srv-park-cancel"]')).toHaveCount(0);
+    await press(row(page, 0).locator('[data-testid="runners-srv-park-retry"]'));
+    expect(mock.hz.acts.map((a) => `${a.method} ${a.path}`)).toEqual([`POST ${A1}/park/retry`]);
+    await clean(page, errors);
+  });
+
+  test("a stopped server says its engine is saved and offers Start; a refused Start is a sentence, and a full plan offers Add an engine, which asks first with the price and sends nothing until confirmed", async ({ page }) => {
+    const { mock, errors } = await setup(page, { role: "owner", hz: { credential: CONNECTED, servers: [parked(1)] } });
+    await openServers(page);
+    await expect(row(page, 0).locator('[data-testid="runners-server-status"]')).toHaveText("Stopped");
+    await expect(row(page, 0)).toContainText("Stopped. Your engine is saved.");
+    await press(row(page, 0).locator('[data-testid="runners-srv-start"]'));
+    const dlg = dlgOf(page);
+    await expect(dlg.locator("h2")).toHaveText("Start fx-s1?");
+    mock.hz.actRefusals = [{ status: 409, code: "unpark_in_progress" }, { status: 402, code: "engine_quantity" }];
+    await press(yes(page));
+    await expect(dlg.locator('[data-testid="runners-confirm-error"]')).toHaveText("A start is already open on this server. Cancel it or let it finish first");
+    await press(yes(page));
+    await expect(dlg).toHaveCount(0);
+    await expect(row(page, 0).locator('[data-testid="runners-server-note"]')).toHaveText("Every engine on your plan is in use.");
+    const add = row(page, 0).locator('[data-testid="runners-srv-add-engine"]');
+    await expect(add).toBeFocused();
+    // Pressing it opens a sheet with the monthly price and the proration; nothing is sent yet. Cancel sends nothing either.
+    await press(add);
+    await expect(dlg.locator("h2")).toHaveText("Add an engine?");
+    await expect(dlg.locator('[data-testid="runners-engine-sheet"]')).toHaveText(/\$13 a month.*prorated/);
+    expect(mock.billing.posts).toEqual([]);
+    await press(dlg.locator('[data-testid="runners-confirm-cancel"]'));
+    await expect(dlg).toHaveCount(0);
+    expect(mock.billing.posts).toEqual([]);
+    // Confirming sends one POST with the paid number plus one, and the card says so.
+    await press(add);
+    await press(yes(page));
+    await expect(dlg).toHaveCount(0);
+    expect(mock.billing.posts).toEqual([{ quantity: 3 }]);
+    await expect(row(page, 0).locator('[data-testid="runners-server-note"]')).toHaveText("An engine was added. Press Start again.");
+    await clean(page, errors);
+  });
+
+  test("Add an engine with no readable price: the sheet points to Budget & Billing and its button cannot send anything", async ({ page }) => {
+    const { mock, errors } = await setup(page, { role: "owner", billing: { paid: 2, price: null, posts: [] }, hz: { credential: CONNECTED, servers: [parked(1)] } });
+    await openServers(page);
+    await press(row(page, 0).locator('[data-testid="runners-srv-start"]'));
+    mock.hz.actRefusals = [{ status: 402, code: "engine_quantity" }];
+    await press(yes(page));
+    await press(row(page, 0).locator('[data-testid="runners-srv-add-engine"]'));
+    const dlg = dlgOf(page);
+    await expect(dlg.locator('[data-testid="runners-engine-sheet"]')).toContainText("Budget & Billing");
+    await expect(yes(page)).toHaveAttribute("aria-disabled", "true");
+    await yes(page).click({ force: true }); // aria-disabled: press() waits for enabled and would time out
+    expect(mock.billing.posts).toEqual([]);
+    await clean(page, errors);
+  });
+
+  test("an admin who is not the owner sees Add an engine disabled with the reason, and pressing it opens nothing", async ({ page }) => {
+    const { mock, errors } = await setup(page, { role: "admin", hz: { credential: CONNECTED, servers: [parked(1)] } });
+    await openServers(page);
+    await press(row(page, 0).locator('[data-testid="runners-srv-start"]'));
+    mock.hz.actRefusals = [{ status: 402, code: "engine_quantity" }];
+    await press(yes(page));
+    const add = row(page, 0).locator('[data-testid="runners-srv-add-engine"]');
+    await expect(add).toHaveAttribute("aria-disabled", "true");
+    await expect(row(page, 0)).toContainText("Only the account owner can add an engine.");
+    await add.click({ force: true }); // aria-disabled: press() waits for enabled
+    await expect(dlgOf(page)).toHaveCount(0);
+    expect(mock.billing.posts).toEqual([]);
+    await clean(page, errors);
+  });
+
+  test("a failed start shows from Stopped with Retry and Cancel and says the server it left is still billed until one is pressed", async ({ page }) => {
+    const { mock, errors } = await setup(page, { hz: { credential: CONNECTED, servers: [parked(1, { failure_code: "registration_timeout", job: job("unpark", "registering", { failed_step: "registering" }) })] } });
+    await openServers(page);
+    await expect(row(page, 0).locator('[data-testid="runners-server-status"]')).toHaveText("Stopped");
+    await expect(row(page, 0)).toContainText("Hetzner keeps billing your Hetzner project for it until you press Retry or Cancel.");
+    await expect(row(page, 0).locator('[data-testid="runners-srv-start"]')).toHaveCount(0);
+    await press(row(page, 0).locator('[data-testid="runners-srv-start-cancel"]'));
+    await press(row(page, 0).locator('[data-testid="runners-srv-start-retry"]'));
+    expect(mock.hz.acts.map((a) => `${a.method} ${a.path}`)).toEqual([`POST ${A1}/start/cancel`, `POST ${A1}/start/retry`]);
+    await clean(page, errors);
+  });
+
+  test("a starting server shows its step with no buttons; the card fits a phone with no sideways scroll", async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 740 });
+    const { errors } = await setup(page, { hz: { credential: CONNECTED, servers: [sv(1, { status: "starting", job: job("unpark", "booting") })] } });
+    await openServers(page);
+    await expect(row(page, 0).locator('[data-testid="runners-stopstart-line"]').first()).toHaveText("Starting: step 2 of 4, booting the server.");
+    await expect(row(page, 0).locator("button")).toHaveCount(0);
     expect(await page.locator(`${WIN} .runners-app`).evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
     await clean(page, errors);
   });

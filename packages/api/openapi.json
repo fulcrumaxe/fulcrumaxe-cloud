@@ -14979,6 +14979,44 @@
                               "null"
                             ]
                           },
+                          "job": {
+                            "anyOf": [
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "direction": {
+                                    "type": "string",
+                                    "enum": [
+                                      "park",
+                                      "unpark"
+                                    ]
+                                  },
+                                  "step": {
+                                    "type": "string"
+                                  },
+                                  "failed_step": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "cancel_requested": {
+                                    "type": "boolean"
+                                  }
+                                },
+                                "required": [
+                                  "direction",
+                                  "step",
+                                  "failed_step",
+                                  "cancel_requested"
+                                ],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
                           "placed_projects": {
                             "type": "array",
                             "items": {
@@ -15017,7 +15055,8 @@
                           "runner_id",
                           "status_at",
                           "kept",
-                          "last_seen_at"
+                          "last_seen_at",
+                          "job"
                         ],
                         "additionalProperties": false
                       }
@@ -15276,6 +15315,44 @@
                         "null"
                       ]
                     },
+                    "job": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "direction": {
+                              "type": "string",
+                              "enum": [
+                                "park",
+                                "unpark"
+                              ]
+                            },
+                            "step": {
+                              "type": "string"
+                            },
+                            "failed_step": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "cancel_requested": {
+                              "type": "boolean"
+                            }
+                          },
+                          "required": [
+                            "direction",
+                            "step",
+                            "failed_step",
+                            "cancel_requested"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "placed_projects": {
                       "type": "array",
                       "items": {
@@ -15314,7 +15391,8 @@
                     "runner_id",
                     "status_at",
                     "kept",
-                    "last_seen_at"
+                    "last_seen_at",
+                    "job"
                   ],
                   "additionalProperties": false
                 }
@@ -16004,6 +16082,44 @@
                         "null"
                       ]
                     },
+                    "job": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "direction": {
+                              "type": "string",
+                              "enum": [
+                                "park",
+                                "unpark"
+                              ]
+                            },
+                            "step": {
+                              "type": "string"
+                            },
+                            "failed_step": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "cancel_requested": {
+                              "type": "boolean"
+                            }
+                          },
+                          "required": [
+                            "direction",
+                            "step",
+                            "failed_step",
+                            "cancel_requested"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "placed_projects": {
                       "type": "array",
                       "items": {
@@ -16042,7 +16158,8 @@
                     "runner_id",
                     "status_at",
                     "kept",
-                    "last_seen_at"
+                    "last_seen_at",
+                    "job"
                   ],
                   "additionalProperties": false
                 }

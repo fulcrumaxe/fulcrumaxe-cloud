@@ -12,7 +12,7 @@ import {
   KVM_NOTE, MACHINES_UNAVAILABLE, NO_MACHINES, ONLY_ADMINS_ADD, TABS, addSteps, createMachines, tierText, needsVmInstall, vmInstallLine, VM_INSTALL_COMMAND, needsVmToken, VM_TOKEN_COMMAND, VM_TOKEN_LINE, VM_TOKEN_STAYS,
   BILLED_BY, CONNECT_FIRST, HETZNER_REFUSED, HETZNER_STEPS, ONLY_ADMINS_CREATE, ONLY_ADMINS_HETZNER, ONLY_ADMINS_SEE, PRICES_FAILED, SLOW_DOWN, TIER_NOTICE, availableIn, connectedText, createCreator, createSentence, createServers, offeredIn, priceLine, specsText, totalText, unlabelledText,
 } from "./runners-fleet.js";
-import { LOGOUT_SENTENCE, ONLY_ADMINS_ACT, REBOOT_SENTENCE, SERVER_WORDS, SLOW_WORDS, createGhSignIn, GH_LOGOUT_SENTENCE, createSignIn, deleteSentence, isStuck, moveProject, moveTargets, notConnectedYet, orphanSentence, serverAct, serverActions, serverLines } from "./runners-fleet.js";
+import { LOGOUT_SENTENCE, ONLY_ADMINS_ACT, REBOOT_SENTENCE, SERVER_WORDS, SLOW_WORDS, createGhSignIn, GH_LOGOUT_SENTENCE, createSignIn, deleteSentence, isStuck, moveProject, moveTargets, notConnectedYet, orphanSentence, serverAct, serverActions, serverLines, ADD_ENGINE, ENGINE_FULL, ENGINE_NO_PRICE, ENGINE_ONLY_OWNER, START_SENTENCE, STOP_SENTENCE, addEngine, engineSheetLine, readEnginePlan, stopStartAct, stopStartLines } from "./runners-fleet.js";
 import { retryWords } from "../_lib/api.js";
 
 const FULC = window.FULC;
@@ -582,6 +582,46 @@ function mountApp(contentEl) {
       h("span", { class: "runners-control" }, button(v.words ? "Start again" : "Sign in to GitHub on " + s.name, { id: sid(s, "gh-start"), "aria-disabled": off ? "true" : "false", "aria-describedby": admin ? null : sid(s, "gh-why"), "data-testid": "runners-gh-start" }, () => !off && gh.start(id)),
         admin ? null : h("span", { id: sid(s, "gh-why"), class: "runners-reason runners-muted", "data-testid": "runners-reason" }, ONLY_ADMINS_ACT)), said);
   }
+  /** D#845 ON-26: Stop and Start. Stop and Start ask first; Retry and Cancel act at once. A 402 engine_quantity keeps the card's own Add an engine button until it is pressed. */
+  const engineFull = new Set(); // a server id whose last Start was refused because every engine is in use
+  const PENDING = { "park-cancel": "Cancelling the stop…", "park-retry": "Retrying the stop…", "start-cancel": "Cancelling the start…", "start-retry": "Retrying the start…" };
+  async function stopStart(kind, s) {
+    const r = await stopStartAct(kind, s.id, { signal: ac.signal });
+    if (r.engineFull) return engineFull.add(s.id), ""; // the sheet closes and the card says it, with its own Add an engine
+    if (!r.said) engineFull.delete(s.id);
+    return r.said;
+  }
+  function stopStartSheet(s, kind, from) {
+    const stop = kind === "stop";
+    confirmSheet({
+      from, title: (stop ? "Stop " : "Start ") + s.name + "?", label: stop ? "Stop" : "Start",
+      body: stop ? h("div", null, h("p", null, "What happens when you stop it:"), h("ul", { "data-testid": "runners-stop-list" }, STOP_SENTENCE.map((t) => h("li", null, t)))) : h("p", null, START_SENTENCE),
+      run: () => stopStart(kind, s),
+      done: () => (engineFull.has(s.id) ? (note(s, ENGINE_FULL + ".", true), focusId(sid(s, "add-engine"))) : afterAction(s, stop ? "Stopping…" : "Starting…")()),
+    });
+  }
+  async function stopStartNow(s, kind) {
+    const said = await stopStart(kind, s);
+    if (said) return note(s, said, true);
+    note(s, PENDING[kind]);
+    servers.loadList();
+  }
+  /** Add an engine is a recurring charge, so it goes through the sheet: the price and the proration first, the POST only from the sheet's button. No readable price: the sheet points to Budget & Billing and cannot post. */
+  let engineBusy = false; // the plan read is in flight, so a second press does nothing
+  async function addOneEngine(s, from) {
+    if (engineBusy) return;
+    engineBusy = true;
+    try {
+      let plan = null;
+      try { plan = await readEnginePlan({ signal: ac.signal }); } catch { plan = null; } // an unreadable plan is the same answer: no price, no sheet button
+      confirmSheet({
+        from, title: "Add an engine?", label: ADD_ENGINE, off: !plan,
+        body: h("p", { "data-testid": "runners-engine-sheet" }, plan ? engineSheetLine(plan.price) : ENGINE_NO_PRICE),
+        run: () => addEngine({ signal: ac.signal, shownPrice: plan && plan.price }),
+        done: () => (engineFull.delete(s.id), note(s, "An engine was added. Press Start again."), focusId(sid(s, "start"))),
+      });
+    } finally { engineBusy = false; }
+  }
   function serverExtras(s) {
     const admin = isAdmin();
     if (s.runnerId && s.state === "ready" && s.claudeIn === "yes") signin.forget(s.runnerId); // the list shows it signed in: what was seen of its request is spent
@@ -589,10 +629,16 @@ function mountApp(contentEl) {
     const n = notes.get(s.id);
     const acts = serverActions(s, { stuck, isAdmin: admin }).map((a) => {
       const from = sid(s, a.id);
-      const go = () => (a.id === "keep" ? keepIt(s) : a.id === "reboot" ? reboot(s, from) : deleteSheet(s, a.id, from));
+      const go = () => (a.id === "keep" ? keepIt(s) : a.id === "reboot" ? reboot(s, from) : a.id === "stop" || a.id === "start" ? stopStartSheet(s, a.id, from) : Object.hasOwn(PENDING, a.id) ? stopStartNow(s, a.id) : deleteSheet(s, a.id, from));
       return h("span", { class: "runners-control" }, button(a.label, { id: from, "aria-disabled": a.why ? "true" : "false", "aria-describedby": a.why ? from + "-why" : null, "data-testid": "runners-srv-" + a.id }, () => !a.why && go()),
         a.why ? h("span", { id: from + "-why", class: "runners-reason runners-muted", "data-testid": "runners-reason" }, a.why) : null);
     });
+    if (engineFull.has(s.id) && s.state === "parked" && admin) {
+      const owner = !!(fleet.state.fleet && fleet.state.fleet.role === "owner"); // the billing route is owner-only
+      const eid = sid(s, "add-engine");
+      acts.push(h("span", { class: "runners-control" }, button(ADD_ENGINE, { id: eid, "aria-disabled": owner ? "false" : "true", "aria-describedby": owner ? null : eid + "-why", "data-testid": "runners-srv-add-engine" }, () => owner && addOneEngine(s, eid)),
+        owner ? null : h("span", { id: eid + "-why", class: "runners-reason runners-muted", "data-testid": "runners-reason" }, ENGINE_ONLY_OWNER)));
+    }
     if (s.state === "ready" && s.claudeIn === "yes" && s.runnerId && admin) acts.push(button("Sign out of Claude", { id: sid(s, "signout"), "data-testid": "runners-srv-signout" }, () => signOut(s, sid(s, "signout"))));
     const ghOn = s.ghLogin && s.runnerId && ["ready", "needs_claude_login"].includes(s.state);
     if (ghOn && admin) acts.push(button("Sign out of GitHub", { id: sid(s, "gh-signout"), "data-testid": "runners-srv-gh-signout" }, () => ghSignOut(s, sid(s, "gh-signout"))));
@@ -601,6 +647,7 @@ function mountApp(contentEl) {
       : h("ul", { class: "runners-tokens", "data-testid": "runners-srv-projects" }, s.placed.map((p) => h("li", null, h("bdi", null, p.name), h("span", { class: "runners-control" }, button("Move to another machine", { id: sid(s, "move-" + p.id), "aria-label": "Move to another machine: " + p.name, "aria-disabled": admin ? "false" : "true", "aria-describedby": admin ? null : sid(s, "move-" + p.id) + "-why", "data-testid": "runners-srv-move" }, () => admin && moveSheet(s, p, sid(s, "move-" + p.id))),
         admin ? null : h("span", { id: sid(s, "move-" + p.id) + "-why", class: "runners-reason runners-muted", "data-testid": "runners-reason" }, ONLY_ADMINS_ACT)))));
     return [
+      ...stopStartLines(s, s.failureCode).map((t, i) => h("p", { class: i === 0 && ["park_failed", "parked"].includes(s.state) && s.job ? "runners-error" : i === 0 && ["parking", "starting"].includes(s.state) ? "runners-note" : "runners-muted", "data-testid": "runners-stopstart-line" }, t)),
       ...serverLines(s, offlineOf(s), Date.now()).map((t) => h("p", { class: t === SLOW_WORDS ? "runners-note" : "runners-muted", "data-testid": "runners-server-line" }, t)),
       hosted, needsSignIn(s) ? signInPanel(s, admin) : null, ghOn ? ghPanel(s, admin) : null,
       acts.length ? h("div", { class: "runners-controls" }, acts) : null,
@@ -709,6 +756,15 @@ function mountApp(contentEl) {
     else root.replaceChildren(h("div", { class: "runners-page" }, tabBar(), tab === "machines" ? paintMachines() : paintServers()));
     if (held) focusId(held);
     if (sheetEl) paintSheet();
+    announce();
+  }
+  /** D#845 ON-26: a stop or start changing step is said once, by a node that survives every repaint (the page is rebuilt each time, so a status inside it would never be read out). */
+  const live = h("p", { class: "runners-sr", role: "status", "aria-live": "polite", "data-testid": "runners-live" });
+  let lastSaid = "";
+  function announce() {
+    if (!root.contains(live)) root.append(live);
+    const now = tab === "servers" ? servers.list.items.filter((x) => ["parking", "starting", "park_failed"].includes(x.state) || (x.state === "parked" && x.job)).map((x) => x.name + ": " + stopStartLines(x, x.failureCode)[0]).join(" ") : "";
+    if (now !== lastSaid) live.textContent = lastSaid = now;
   }
 
   function paintFleet() {

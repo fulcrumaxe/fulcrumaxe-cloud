@@ -64,6 +64,7 @@ export const serverSchema = z.object({
   status_at: z.string(),
   kept: z.boolean(),
   last_seen_at: z.string().nullable(),
+  job: z.object({ direction: z.enum(["park", "unpark"]), step: z.string(), failed_step: z.string().nullable(), cancel_requested: z.boolean() }).nullable(),
   placed_projects: z.array(z.object({ repo_id: z.string().uuid(), name: z.string() })).optional(),
 });
 

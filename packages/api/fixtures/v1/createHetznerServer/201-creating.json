@@ -20,5 +20,6 @@
   "status_at": "2026-11-23T10:20:00.000Z",
   "kept": false,
   "last_seen_at": null,
+  "job": null,
   "placed_projects": []
 }
