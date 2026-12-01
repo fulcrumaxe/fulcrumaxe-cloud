@@ -21,7 +21,9 @@ import { createVercelTokenValidator } from "@fx/model-connection";
 import { createPinnedVercelFetch } from "../../../../lib/vercelPinnedFetch";
 import { productionVercelEnvSource, productionVercelNames } from "../../../../lib/setupRequestEnvSource";
 import { contextRuleDeps } from "@fx/api/src/routes/context-rules.js";
-import { createRepoTreeSource, liveInstallationTokens } from "@fx/github";
+import { createRepoTreeSource, liveInstallationTokens, loadAppCredentials, type SyncRepos } from "@fx/github";
+import { githubRouteDeps } from "@fx/api/src/routes/github.js";
+import { buildSyncRepos } from "../../../../lib/github/repoSync";
 import { openInstallationHttp } from "../../../../lib/github/installationHttp";
 import { parsePreviewResult } from "@fx/pipeline";
 import { operatorMode } from "@fx/worker";
@@ -100,6 +102,9 @@ twinRouteDeps.mergePr = ({ accountId, userId, twinId }) => mergeTwinPr({ appUser
 // D#845 ON-27f: the card's list of the public repo's open issues, and Bring into the private repo (the App's issues write on the twin's private repo; the visibility is read live before the write).
 twinRouteDeps.listIssues = ({ accountId, userId, twinId }) => listTwinIssues(runnerDeps(), { accountId, userId }, twinId);
 twinRouteDeps.bringIssue = ({ accountId, userId, twinId, issue }) => bringTwinIssue(runnerDeps(), { accountId, userId }, twinId, issue);
+// FU-387: Refresh from GitHub runs the same repo sync the webhook and the install callback run, one installation at a time.
+let resyncRepos: SyncRepos | undefined;
+githubRouteDeps.syncInstallation = (id) => (resyncRepos ??= buildSyncRepos({ platformOpsPool: platformOpsPool(), appUserPool: appUserPool(), appCredentials: loadAppCredentials(process.env) }))(id);
 // D#694 B7-2: the Repos screen's merge queue line, read through the hosted `read` client (one reader per process, so its five-minute cache is shared).
 let mergeQueueReader: ReturnType<typeof createMergeQueueModeReader> | undefined;
 mergeQueueModeDeps.getReader = () => (mergeQueueReader ??= createMergeQueueModeReader(appUserPool()));

@@ -105,6 +105,8 @@ export const SESSION_LIMITS = {
   /** Building a GitHub install link, and minting a repo-create link (which also has its own hour and day count). */
   githubInstallUrl: { name: "github-install-url", account: TEN_PER_MINUTE },
   githubCreateIntent: { name: "github-create-intent", account: TEN_PER_MINUTE },
+  /** Resync lists every repository of the account's installations from GitHub: a few a minute is plenty for a person. */
+  githubResync: { name: "github-resync", account: [{ limit: 3, seconds: 60 }, { limit: 30, seconds: 3600 }] },
   /** Every route that makes a Stripe portal, checkout or cancel call shares one budget. */
   stripe: { name: "stripe", account: TEN_PER_MINUTE },
   /** Sends a real HTTP request to the customer's webhook URL. */

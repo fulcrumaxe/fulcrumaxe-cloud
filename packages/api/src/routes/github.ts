@@ -11,7 +11,22 @@ import { buildInstallUrl, GithubAppNotConfiguredError, isInstallationAppKind } f
 import { platformOpsPool } from "../sse/pools.js";
 
 /** Test seam for the platform_ops pool the create intent's account, installation and quota reads run on. */
-export const githubRouteDeps: { getPlatformOpsPool: () => Pool } = { getPlatformOpsPool: platformOpsPool };
+export const githubRouteDeps: {
+  getPlatformOpsPool: () => Pool;
+  /** The web app installs the production repo sync (the one the webhook and the install callback run); null until then. */
+  syncInstallation: ((installationId: string) => Promise<unknown>) | null;
+} = { getPlatformOpsPool: platformOpsPool, syncInstallation: null };
+
+/** Most installations one account resyncs in one call (each is at least one GitHub request). */
+const RESYNC_MAX_INSTALLATIONS = 10;
+const resyncResponseSchema = z.object({
+  installations: z.number().int().nonnegative(),
+  added: z.number().int().nonnegative(),
+  removed: z.number().int().nonnegative(),
+  failed: z.number().int().nonnegative(),
+});
+
+const count = (v: unknown): number => (typeof v === "number" && Number.isInteger(v) && v > 0 ? v : 0);
 
 /** Loose types on purpose: `validateNewRepo` is the one rule set and names the failing field (`code: "invalid"`). */
 const createIntentBodySchema = z
@@ -141,6 +156,47 @@ export const githubRoutes: RouteEntry[] = [
         ...(description ? { description } : {}),
         auto_init: autoInit,
       });
+    },
+  },
+  {
+    method: "POST",
+    path: "/api/v1/github/resync",
+    operationId: "resyncGithubRepos",
+    sessionLimit: SESSION_LIMITS.githubResync,
+    summary: "Read the account's GitHub App repositories again from GitHub",
+    description:
+      "Session only, owner or admin. For each of the account's own installations, lists the repositories GitHub says the App can reach and records them through the same sync the webhook and the install callback run, so a repository granted while a webhook was lost appears. Repositories GitHub no longer lists are detached. Safe to repeat. `failed` counts installations GitHub could not be read for.",
+    extraResponses: { "503": "`github_app_not_configured`: the repo sync is not available on this deployment." },
+    minRole: "admin",
+    idempotency: "never",
+    rateClass: "write",
+    responseSchema: resyncResponseSchema,
+    async handler(ctx) {
+      const sync = githubRouteDeps.syncInstallation;
+      if (!sync) throw new ApiError(503, "github_app_not_configured", "the GitHub App install is not configured");
+      const accountId = ctx.principal.accountId;
+      // Only this account's rows: the id comes from our own table, never from the request.
+      const ids = await withPlatformOps(githubRouteDeps.getPlatformOpsPool(), async (client) => {
+        const r = await client.query<{ id: string }>(
+          "SELECT id FROM installations WHERE account_id = $1 AND app_kind IN ('team', 'team_readonly') ORDER BY id LIMIT $2",
+          [accountId, RESYNC_MAX_INSTALLATIONS],
+        );
+        return r.rows.map((row) => row.id);
+      });
+      let added = 0;
+      let removed = 0;
+      let failed = 0;
+      for (const id of ids) {
+        try {
+          const res = (await sync(id)) as Record<string, unknown> | undefined;
+          added += count(res?.inserted) + count(res?.repointed);
+          removed += count(res?.detached);
+        } catch {
+          // fx-swallow-ok: one installation GitHub cannot be read for is counted in `failed` and the others still run; no GitHub text is returned
+          failed += 1;
+        }
+      }
+      return { installations: ids.length, added, removed, failed };
     },
   },
 ];

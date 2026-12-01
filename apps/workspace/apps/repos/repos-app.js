@@ -81,7 +81,7 @@ function mountRepos(host, installNote) {
     repos: [], loading: true, loadFailed: false, isAdmin: false,
     openId: null, settings: null, settingsState: "idle", // idle | loading | ok | error
     saving: false, saveError: "", pendingOff: false, ack: false, ackError: false,
-    installBusy: false, note: installNote || "", queueHelp: false,
+    installBusy: false, resyncBusy: false, note: installNote || "", queueHelp: false,
   };
   let destroyed = false, listGen = 0, settingsGen = 0;
   // D#6 R7d: the sandbox allowance panel for the open repo. Its own state survives the detail pane being rebuilt.
@@ -181,6 +181,7 @@ function mountRepos(host, installNote) {
         KINDS.map((k) => button(k.label, "repos-install-" + k.kind, () => startInstall(k.kind), {
           disabled: !st.isAdmin || st.installBusy || waiting(), "aria-describedby": st.isAdmin ? null : "repos-admin-only",
         }))),
+      button(st.resyncBusy ? "Refreshing..." : "Refresh from GitHub", "repos-resync", resyncRepos, { disabled: !st.isAdmin || st.resyncBusy, "aria-busy": st.resyncBusy ? "true" : null }),
       ...(st.isAdmin ? [] : [h("p", { id: "repos-admin-only", class: "repos-muted", "data-testid": "repos-install-admin-only" }, ADMIN_ONLY)])
     );
     noteEl.textContent = st.note;
@@ -389,6 +390,31 @@ function mountRepos(host, installNote) {
     }
     st.installBusy = false;
     render();
+  }
+
+  // Refresh from GitHub: the server lists the account's installations again from GitHub (a webhook lost while the cloud was down never re-sends), then the list is read again.
+  async function resyncRepos() {
+    if (st.resyncBusy) return;
+    st.resyncBusy = true; st.note = ""; waitOwnsNote = false;
+    render();
+    const n = (v, one, many) => v + " " + (v === 1 ? one : many);
+    try {
+      const r = await api("POST", "/api/v1/github/resync", undefined, abort.signal);
+      if (destroyed) return;
+      const added = r && r.added | 0, removed = r && r.removed | 0, failed = r && r.failed | 0;
+      st.note = r && r.installations === 0 ? "No GitHub App installation found. Install the App first."
+        : failed > 0 && added + removed === 0 ? "GitHub couldn't be reached for " + n(failed, "installation", "installations") + ". Try again in a minute."
+        : (added + removed === 0 ? "Already up to date." : "Added " + n(added, "repo", "repos") + ", removed " + n(removed, "repo", "repos") + ".")
+          + (failed > 0 ? " " + n(failed, "installation", "installations") + " couldn't be read." : "");
+    } catch (e) {
+      if (cancelled(e)) return;
+      if (isRateLimited(e)) st.note = "Too many tries. " + retryWords(waitSeconds(e));
+      else if (e instanceof ApiFailure && e.status === 403) { st.isAdmin = false; st.note = ADMIN_ONLY; }
+      else st.note = "Couldn't refresh from GitHub. Try again.";
+    }
+    st.resyncBusy = false;
+    render();
+    await loadRepos();
   }
 
   const unsubscribe = onRefresh(() => {
