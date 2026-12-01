@@ -173,8 +173,10 @@ export function planRefusal(e) {
 /** FU-371: said when the per-engine price can't be read. Nothing is bought; "Budget & billing" opens as a link (planLink). */
 export const ENGINE_NO_PRICE = "The price of an engine isn't shown here right now. Add an engine in Budget & billing.";
 /** FU-371: the confirm shown before an engine is added. The price is plan data, never a literal here. */
+/** FU-372: said when the paid count kept changing while the person was deciding. Nothing is bought. */
+export const ENGINE_CHANGED = "The engine count changed. Try again.";
 export const engineConfirmText = (price) => "Add one engine for " + usd(price) + " a month? The charge is prorated, so you pay part of a month now, then " + usd(price) + " every month until you lower it in Budget & billing.";
-const priceNumber = (n) => (typeof n === "number" && Number.isFinite(n) && n >= 0 ? n : null);
+const priceNumber = (n) => (typeof n === "number" && Number.isFinite(n) && n > 0 ? n : null);
 /** A failed read is "unknown" (null); an abort is rethrown. */
 const softCall = (call, method, path, signal) => call(method, path, undefined, signal).catch((e) => { if (e && e.name === "AbortError") throw e; return null; });
 const countNumber = (n) => (typeof n === "number" && Number.isInteger(n) && n >= 0 ? n : null);
@@ -184,22 +186,16 @@ export async function readEngineBilling({ call, signal }) {
   const paid = countNumber(now && now.paid_quantity);
   const first = priceNumber(now && now.price_usd_month);
   if (first !== null) return { price: first, paid };
-  return { price: enginePrice(await softCall(call, "GET", "/api/plans", signal)), paid };
+  return { price: priceNumber(enginePrice(await softCall(call, "GET", "/api/plans", signal))), paid };
 }
-/** The per-engine monthly price alone (see readEngineBilling). */
-export async function readEnginePrice({ call, signal }) {
-  return (await readEngineBilling({ call, signal })).price;
-}
-/** How many times the question is asked when the paid count moved while the person was deciding. */
-const ENGINE_ASKS = 3;
 /**
  * FU-371: the one way an engine is added. Reads the price and the paid count, asks the person, reads again, and only then posts paid + 1
  * (the route sets an absolute total, so the count is never taken from an older read). If the count moved during the question, it asks again with the fresh figures.
- * Resolves to "no_price" (no price or no paid count known: nothing asked, nothing posted), "declined" (nothing posted) or "added". A failed post throws to the caller.
+ * Resolves to "no_price" (no price or no paid count known: nothing asked, nothing posted), "declined" (nothing posted), "changed" (the count moved on every one of the 3 asks; nothing posted) or "added". A failed post throws to the caller.
  */
 export async function addEngineConfirmed({ call, signal, confirm }) {
   let seen = await readEngineBilling({ call, signal });
-  for (let ask = 0; ask < ENGINE_ASKS; ask += 1) {
+  for (let ask = 0; ask < 3; ask += 1) {
     if (seen.price === null || seen.paid === null) return "no_price";
     if ((await confirm(engineConfirmText(seen.price))) !== true) return "declined";
     const fresh = await readEngineBilling({ call, signal });
@@ -210,7 +206,7 @@ export async function addEngineConfirmed({ call, signal, confirm }) {
     }
     seen = fresh;
   }
-  return "declined";
+  return "changed";
 }
 
 /** A refusal's sentence with "Budget & billing" as a link that opens that app (text only, never markup). */
