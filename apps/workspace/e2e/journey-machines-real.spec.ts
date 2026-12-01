@@ -249,6 +249,16 @@ test("the spend guard deletes only what the run made (dry run: a failed baseline
     const r = await sp.cleanup();
     expect(r.left.sort()).toEqual(["twin-a (ready)", "twin-b (ready)"]);
     expect(await m.list()).toHaveLength(2); }
+  // Two matching candidates AND a server this run registered: the registered one is still deleted; both candidates are kept and reported as left.
+  { const { m, sp } = fresh(); await sp.start(); sp.beginCreate("cx22", "fsn1");
+    const mineId = m.make("made-here"); sp.register(mineId, "made-here");
+    const twinA = m.make("twin-a", "ready", SAME); const twinB = m.make("twin-b", "ready", SAME);
+    const r = await sp.cleanup();
+    expect(r.left.sort()).toEqual(["twin-a (ready)", "twin-b (ready)"]);
+    expect(r.foreign).toEqual([]);
+    const rest = (await m.list()).map((x) => x.id);
+    expect(rest).not.toContain(mineId);
+    expect(rest.sort()).toEqual([twinA, twinB].sort()); }
   // A server that appears after the first cleanup list is not a candidate, even if it matches the window, size and place.
   { const m = new MockHz(); m.stepMs = 20; let armed = false; let calls = 0;
     const sp = new Spend(() => Promise.resolve({ list: async () => { if (armed && ++calls === 2) m.make("late", "ready", SAME); return m.list(); }, del: (id: string) => m.del(id) }));
@@ -263,7 +273,7 @@ test("the spend guard deletes only what the run made (dry run: a failed baseline
     const r = await sp.cleanup();
     expect(r.foreign).toEqual(["outside (ready)"]);
     expect((await m.list()).some((x) => x.id === outside)).toBe(true); }
-  ledger("spend-guard", "cases_passed", 7);
+  ledger("spend-guard", "cases_passed", 8);
 });
 
 test("J6 Hetzner is connected: the state and the 4-character hint, and the token text is nowhere", async ({ page }) => {

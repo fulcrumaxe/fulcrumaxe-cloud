@@ -31458,7 +31458,7 @@
       "post": {
         "operationId": "resyncGithubRepos",
         "summary": "Read the account's GitHub App repositories again from GitHub",
-        "description": "Session only, owner or admin. For each of the account's own installations, lists the repositories GitHub says the App can reach and records them through the same sync the webhook and the install callback run, so a repository granted while a webhook was lost appears. Repositories GitHub no longer lists are detached. Safe to repeat. `failed` counts installations GitHub could not be read for.",
+        "description": "Session only, owner or admin. For each of the account's own installations, lists the repositories GitHub says the App can reach and records them through the same sync the webhook and the install callback run, so a repository granted while a webhook was lost appears. Repositories GitHub no longer lists are detached. Safe to repeat. `failed` counts installations GitHub could not be read for. `truncated` is true when the account has more installations than one call refreshes (the first 10 by id are refreshed).",
         "security": [
           {
             "session": []
@@ -31492,13 +31492,17 @@
                       "type": "integer",
                       "minimum": 0,
                       "maximum": 9007199254740991
+                    },
+                    "truncated": {
+                      "type": "boolean"
                     }
                   },
                   "required": [
                     "installations",
                     "added",
                     "removed",
-                    "failed"
+                    "failed",
+                    "truncated"
                   ],
                   "additionalProperties": false
                 }

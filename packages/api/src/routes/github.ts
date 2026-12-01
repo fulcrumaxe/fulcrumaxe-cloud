@@ -24,6 +24,7 @@ const resyncResponseSchema = z.object({
   added: z.number().int().nonnegative(),
   removed: z.number().int().nonnegative(),
   failed: z.number().int().nonnegative(),
+  truncated: z.boolean(),
 });
 
 const count = (v: unknown): number => (typeof v === "number" && Number.isInteger(v) && v > 0 ? v : 0);
@@ -165,7 +166,7 @@ export const githubRoutes: RouteEntry[] = [
     sessionLimit: SESSION_LIMITS.githubResync,
     summary: "Read the account's GitHub App repositories again from GitHub",
     description:
-      "Session only, owner or admin. For each of the account's own installations, lists the repositories GitHub says the App can reach and records them through the same sync the webhook and the install callback run, so a repository granted while a webhook was lost appears. Repositories GitHub no longer lists are detached. Safe to repeat. `failed` counts installations GitHub could not be read for.",
+      "Session only, owner or admin. For each of the account's own installations, lists the repositories GitHub says the App can reach and records them through the same sync the webhook and the install callback run, so a repository granted while a webhook was lost appears. Repositories GitHub no longer lists are detached. Safe to repeat. `failed` counts installations GitHub could not be read for. `truncated` is true when the account has more installations than one call refreshes (the first 10 by id are refreshed).",
     extraResponses: { "503": "`github_app_not_configured`: the repo sync is not available on this deployment." },
     minRole: "admin",
     idempotency: "never",
@@ -175,14 +176,16 @@ export const githubRoutes: RouteEntry[] = [
       const sync = githubRouteDeps.syncInstallation;
       if (!sync) throw new ApiError(503, "github_app_not_configured", "the GitHub App install is not configured");
       const accountId = ctx.principal.accountId;
-      // Only this account's rows: the id comes from our own table, never from the request.
-      const ids = await withPlatformOps(githubRouteDeps.getPlatformOpsPool(), async (client) => {
+      // Only this account's rows: the id comes from our own table, never from the request. One row past the cap tells us whether the account has more.
+      const found = await withPlatformOps(githubRouteDeps.getPlatformOpsPool(), async (client) => {
         const r = await client.query<{ id: string }>(
           "SELECT id FROM installations WHERE account_id = $1 AND app_kind IN ('team', 'team_readonly') ORDER BY id LIMIT $2",
-          [accountId, RESYNC_MAX_INSTALLATIONS],
+          [accountId, RESYNC_MAX_INSTALLATIONS + 1],
         );
         return r.rows.map((row) => row.id);
       });
+      const truncated = found.length > RESYNC_MAX_INSTALLATIONS;
+      const ids = truncated ? found.slice(0, RESYNC_MAX_INSTALLATIONS) : found;
       let added = 0;
       let removed = 0;
       let failed = 0;
@@ -196,7 +199,7 @@ export const githubRoutes: RouteEntry[] = [
           failed += 1;
         }
       }
-      return { installations: ids.length, added, removed, failed };
+      return { installations: ids.length, added, removed, failed, truncated };
     },
   },
 ];

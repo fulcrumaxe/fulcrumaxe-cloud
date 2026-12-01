@@ -107,12 +107,12 @@ export class Spend {
       const ids = frozen;
       const ambiguous = ids.size > 1;
       if (ambiguous) say("spend", `${ids.size} servers match the lost create; deleting NONE of them`);
+      // The servers this run registered are always deleted, even when a lost create is ambiguous: the ambiguity only holds back the unregistered candidates.
       const targets = now.filter((s) => this.made.has(s.id) || (!ambiguous && ids.has(s.id)));
       const hold = now.filter((s) => ambiguous && ids.has(s.id));
       foreign = now.filter((s) => !targets.includes(s) && !hold.includes(s)).map((s) => `${s.name} (${s.status})`);
       left = [...targets, ...hold].map((s) => `${s.name} (${s.status})`);
-      if (hold.length > 0) return { left, foreign };
-      if (targets.length === 0) return { left: [], foreign };
+      if (targets.length === 0) return { left: hold.map((s) => `${s.name} (${s.status})`), foreign };
       for (const s of targets) {
         if (s.status === "deleting") continue;
         const code = await b.del(s.id).catch(() => 0);
