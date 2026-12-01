@@ -146,7 +146,7 @@ function mountInterview(host, launchArg) {
       if (st.sig.key !== key) return;
       if (r.outcome === "skipped") st.sig = r.reason === "write_app_only" ? { key, state: "hidden", note: "", items: [], error: "" } : { key, state: "note", note: String(r.note || "There are no suggestions from this repository."), items: [], error: "" };
       else {
-        const items = (r.suggestions || []).filter((x) => x.question_id === q.question_id && x.section_id === q.section_id && typeof x.text === "string" && x.text !== "");
+        const items = (r.suggestions || []).filter((x) => x.question_id === q.question_id && x.section_id === q.section_id && x.text);
         st.sig = { key, state: items.length ? "ready" : "empty", note: "", items, error: "" };
       }
     }, (e) => {
@@ -185,7 +185,7 @@ function mountInterview(host, launchArg) {
       let s = st.session;
       const target = { section_id: q.section_id, question_id: q.question_id };
       const editing = kind === "answer" && prior && prior.status === "answered";
-      s = await post(editing ? "edit" : kind === "accept" ? "signals/accept" : kind, { rev: s.rev, ...target, ...(kind === "answer" || kind === "accept" ? { text } : {}) });
+      s = await post(editing ? "edit" : kind === "accept" ? "signals/accept" : kind, { rev: s.rev, ...target, [kind === "accept" ? "suggestion_id" : "text"]: text });
       delete st.drafts[q.question_id];
       const sec = st.edit && st.prd && st.prd.sections.find((x) => x.section_id === st.edit);
       const next = sec && sec.question_ids[sec.question_ids.indexOf(q.question_id) + 1];
@@ -210,7 +210,7 @@ function mountInterview(host, launchArg) {
     else body = h("ul", { class: "pi-sugg-list", "data-testid": "pi-sugg-list" }, s.items.map((x, i) => h("li", { class: "pi-sugg-item", "data-testid": "pi-sugg-item" },
       h("p", { class: "pi-muted" }, KIND[x.kind] || "From your repository"),
       h("p", { class: "pi-sugg-text", "data-testid": "pi-sugg-text" }, x.text),
-      h("button", { type: "button", class: "pi-btn", disabled: st.busy, "aria-label": "Use this suggestion as my answer: " + (KIND[x.kind] || "from your repository"), "data-testid": "pi-sugg-accept-" + i, onClick: () => save("accept", x.text) }, "Use as my answer"))));
+      h("button", { type: "button", class: "pi-btn", disabled: st.busy, "aria-label": "Use this suggestion as my answer: " + (KIND[x.kind] || "from your repository"), "data-testid": "pi-sugg-accept-" + i, onClick: () => save("accept", x.id) }, "Use as my answer"))));
     el.replaceChildren(head, body);
   }
   function suggestionsPanel() {

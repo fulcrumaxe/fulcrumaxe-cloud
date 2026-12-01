@@ -64259,6 +64259,9 @@
                       "items": {
                         "type": "object",
                         "properties": {
+                          "id": {
+                            "type": "string"
+                          },
                           "kind": {
                             "type": "string",
                             "enum": [
@@ -64281,6 +64284,7 @@
                           }
                         },
                         "required": [
+                          "id",
                           "kind",
                           "section_id",
                           "question_id",
@@ -64399,7 +64403,7 @@
       "post": {
         "operationId": "acceptInterviewSignal",
         "summary": "Accept a suggestion from the repository",
-        "description": "Session only, and only on the caller's own live interview. The body names the `rev` the caller last read: a different one is 409 `stale_rev` and nothing is stored.",
+        "description": "Session only, and only the caller's own live interview. The body names the `rev` the caller last read (a different one is 409 `stale_rev` and nothing is stored), the question, and the `suggestion_id` a signals answer gave for it. The suggestion is read again for that session and question and its own text is written as the answer, replacing any earlier one; free text is not accepted. An id that is unknown, stale or another question's is 422 and nothing is stored.",
         "security": [
           {
             "session": []
@@ -64440,16 +64444,17 @@
                     "minLength": 1,
                     "maxLength": 64
                   },
-                  "text": {
+                  "suggestion_id": {
                     "type": "string",
-                    "maxLength": 8192
+                    "minLength": 1,
+                    "maxLength": 64
                   }
                 },
                 "required": [
                   "rev",
                   "section_id",
                   "question_id",
-                  "text"
+                  "suggestion_id"
                 ],
                 "additionalProperties": false
               }

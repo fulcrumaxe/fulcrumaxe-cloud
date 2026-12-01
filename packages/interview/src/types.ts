@@ -102,7 +102,8 @@ export type ValidationCode =
   | 'already_answered'
   | 'not_answered'
   | 'document_too_large'
-  | 'no_repo';
+  | 'no_repo'
+  | 'unknown_suggestion';
 /** The write was refused for its content; nothing was stored. */
 export class InterviewValidationError extends Error {
   constructor(readonly code: ValidationCode, message?: string) {

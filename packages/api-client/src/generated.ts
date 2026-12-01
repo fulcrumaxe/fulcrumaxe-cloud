@@ -7297,6 +7297,7 @@ export interface Operations {
       note: string | null;
       facts: Array<string>;
       suggestions: Array<{
+        id: string;
         kind: "facts" | "readme";
         section_id: string;
         question_id: string;
@@ -7314,7 +7315,7 @@ export interface Operations {
       rev: number;
       section_id: string;
       question_id: string;
-      text: string;
+      suggestion_id: string;
     };
     response: {
       id: string;

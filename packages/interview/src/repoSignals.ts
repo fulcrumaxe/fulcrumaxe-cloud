@@ -1,6 +1,7 @@
+import { createHash } from 'node:crypto';
 import { withTenant } from '@fx/db/src/withTenant.js';
 import { answerQuestion, load } from './sessions.js';
-import { NotFoundError, SessionNotActiveError, type FinishManifest, type InterviewCtx, type InterviewSession } from './types.js';
+import { InterviewValidationError, NotFoundError, SessionNotActiveError, type FinishManifest, type InterviewCtx, type InterviewSession } from './types.js';
 
 /**
  * D#291 PI-6: facts about an existing repository, so the interview does not ask what it already answers. Reads go only through a `preview_read` client of the
@@ -190,6 +191,8 @@ export interface SignalTargets {
   readme?: QuestionRef;
 }
 export interface Suggestion extends QuestionRef {
+  /** Names this one suggestion for this session and question (a digest that binds the session, question, kind and text); the client sends it back to accept, never the text. */
+  id: string;
   kind: 'facts' | 'readme';
   /** Shown to the person with `textContent`, editable, and written only when they accept. */
   text: string;
@@ -208,15 +211,20 @@ function clampBytes(s: string, max: number): string {
 }
 // Controls other than tab and newline (C0 and C1), the bidirectional marks, embeddings, overrides and isolates, and the line and paragraph separators never reach a screen.
 const UNSAFE_CHARS = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g;
-export function buildSuggestions(manifest: FinishManifest, facts: RepoFacts, readme: string | null, targets: SignalTargets): Suggestion[] {
+const suggestionId = (sessionId: string, kind: Suggestion['kind'], r: QuestionRef, text: string): string =>
+  `${kind}:${createHash('sha256').update(JSON.stringify([sessionId, kind, r.sectionId, r.questionId, text])).digest('hex').slice(0, 32)}`;
+export function buildSuggestions(manifest: FinishManifest, facts: RepoFacts, readme: string | null, targets: SignalTargets, sessionId = ''): Suggestion[] {
   const limit = (r: QuestionRef): number | undefined => manifest.sections.find((s) => s.id === r.sectionId)?.questions.find((q) => q.id === r.questionId)?.max_bytes;
   const out: Suggestion[] = [];
   const phrases = factPhrases(facts);
   const fMax = targets.facts ? limit(targets.facts) : undefined;
-  if (targets.facts && fMax !== undefined && phrases.length > 0) out.push({ kind: 'facts', ...targets.facts, text: clampBytes(`${phrases.join('. ')}.`, fMax), source: 'repo_signal' });
+  if (targets.facts && fMax !== undefined && phrases.length > 0) {
+    const text = clampBytes(`${phrases.join('. ')}.`, fMax);
+    out.push({ id: suggestionId(sessionId, 'facts', targets.facts, text), kind: 'facts', ...targets.facts, text, source: 'repo_signal' });
+  }
   const rMax = targets.readme ? limit(targets.readme) : undefined;
   const excerpt = clampBytes((readme ?? '').replace(UNSAFE_CHARS, ''), Math.min(README_MAX_BYTES, rMax ?? 0)).trim();
-  if (targets.readme && rMax !== undefined && excerpt !== '') out.push({ kind: 'readme', ...targets.readme, text: excerpt, source: 'repo_signal' });
+  if (targets.readme && rMax !== undefined && excerpt !== '') out.push({ id: suggestionId(sessionId, 'readme', targets.readme, excerpt), kind: 'readme', ...targets.readme, text: excerpt, source: 'repo_signal' });
   return out;
 }
 
@@ -262,6 +270,7 @@ export async function readRepoSignals(
   repo: { owner: string; name: string; appKind: string },
   manifest: FinishManifest | undefined,
   targets: SignalTargets = {},
+  sessionId = '',
 ): Promise<SignalsResult> {
   let reader: Awaited<ReturnType<SignalsCtx['openReader']>> | undefined;
   try {
@@ -286,7 +295,7 @@ export async function readRepoSignals(
     const readmeName = targets.readme === undefined ? undefined : tree.find((e) => e.type === 'file' && README_NAME.test(e.name))?.name;
     const readme = readmeName === undefined ? null : await go({ kind: 'readme', name: readmeName });
     const facts = parseFacts({ languages, tree, files });
-    return { kind: 'inferred', facts, suggestions: manifest ? buildSuggestions(manifest, facts, readme === null ? null : clampBytes(readme, README_MAX_BYTES), targets) : [] };
+    return { kind: 'inferred', facts, suggestions: manifest ? buildSuggestions(manifest, facts, readme === null ? null : clampBytes(readme, README_MAX_BYTES), targets, sessionId) : [] };
   } catch {
     // fx-swallow-ok: a failed read answers with a fixed note; the error may carry repository text, so it is neither kept nor logged
     return skipped('unreadable');
@@ -309,9 +318,21 @@ export async function inferRepoSignals(ctx: SignalsCtx, input: { sessionId: stri
   // No installation row: the App was removed (`repos.installation_id` is set to NULL), which is not the same as a write-only connection.
   if (access === null) return skipped('not_connected');
   if (access.appKind !== 'team_readonly') return skipped('write_app_only');
-  return readRepoSignals(ctx, access, ctx.manifests(s.manifestId, s.manifestVersion), input.targets);
+  return readRepoSignals(ctx, access, ctx.manifests(s.manifestId, s.manifestVersion), input.targets, s.id);
 }
 
-/** The person accepted a suggestion (possibly edited). The answer is theirs from then on, recorded as coming from the repository, and fenced like any answer in a prompt. */
-export const acceptSuggestion = (ctx: InterviewCtx, input: { sessionId: string; rev: number } & Pick<Suggestion, 'sectionId' | 'questionId' | 'text'>): Promise<InterviewSession> =>
-  answerQuestion(ctx, { ...input, source: 'repo_signal', replace: true });
+/**
+ * The person accepted a suggestion. The client names it by `suggestionId`, never by text: the suggestions are not stored, so they are read again here for this session and this one question, and only
+ * an exact match is written, with the server's own text. An unknown, stale or other question's or session's id writes nothing. The answer is theirs from then on, recorded as coming from the repository.
+ */
+export async function acceptSuggestion(ctx: SignalsCtx, input: { sessionId: string; rev: number } & QuestionRef & { suggestionId: string }): Promise<InterviewSession> {
+  const ref = { sectionId: input.sectionId, questionId: input.questionId };
+  // Only an id of the exact `<kind>:<32 hex>` shape can match; anything else is refused before the repository is read.
+  const m = /^(facts|readme):[0-9a-f]{32}$/.exec(input.suggestionId);
+  if (!m) throw new InterviewValidationError('unknown_suggestion');
+  const targets: SignalTargets = m[1] === 'facts' ? { facts: ref } : { readme: ref };
+  const r = await inferRepoSignals(ctx, { sessionId: input.sessionId, targets });
+  const hit = r.kind === 'inferred' ? r.suggestions.find((x) => x.id === input.suggestionId) : undefined;
+  if (!hit) throw new InterviewValidationError('unknown_suggestion');
+  return answerQuestion(ctx, { sessionId: input.sessionId, rev: input.rev, ...ref, text: hit.text, source: 'repo_signal', replace: true });
+}

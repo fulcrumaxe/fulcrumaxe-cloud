@@ -32,7 +32,7 @@ vi.mock("../apps/_lib/api.js", () => ({
     if (method === "POST" && path === "/api/v1/interview-sessions/s1/signals/accept") {
       if (fake.accept instanceof Error) throw fake.accept;
       fake.rev += 1;
-      return { id: "s1", rev: fake.rev, answers: { a: { q1: { status: "answered", text: body.text } } } };
+      return { id: "s1", rev: fake.rev, answers: { a: { q1: { status: "answered", text: "stored text for " + body.suggestion_id } } } };
     }
     if (method === "POST" && path === "/api/v1/interview-sessions/s1/clear") { fake.rev += 1; return { id: "s1", rev: fake.rev, answers: {} }; }
     if (path === "/api/v1/interview-sessions/s1") return { id: "s1", rev: fake.rev, answers: {} };
@@ -75,7 +75,7 @@ async function toQuestion() {
   return host;
 }
 const inferred = (suggestions) => ({ outcome: "inferred", reason: null, note: null, facts: [], suggestions });
-const sg = (o) => ({ kind: "facts", section_id: "a", question_id: "q1", text: "It is a TypeScript project.", source: "repo_signal", ...o });
+const sg = (o) => ({ id: "facts:default", kind: "facts", section_id: "a", question_id: "q1", text: "It is a TypeScript project.", source: "repo_signal", ...o });
 const signalCalls = () => calls.filter((c) => c.path.endsWith("/signals"));
 
 describe("project-interview suggestions panel", () => {
@@ -139,16 +139,17 @@ describe("project-interview suggestions panel", () => {
     expect(host.find((e) => ["img", "script", "a"].includes(e.tag))).toHaveLength(0);
   });
 
-  it("Accept posts exactly {rev, section_id, question_id, text} to the accept route and moves on to the next question", async () => {
-    fake.signals = inferred([sg({ text: "Edited by nobody." })]);
+  it("Accept posts exactly {rev, section_id, question_id, suggestion_id} to the accept route, with the id and never the text and moves on to the next question", async () => {
+    fake.signals = inferred([sg({ id: "facts:abc123", text: "Edited by nobody." })]);
     const host = await toQuestion();
     await until(() => host.byId("pi-sugg-accept-0"));
     host.byId("pi-sugg-accept-0").fire("click");
     await until(() => calls.some((c) => c.path === "/api/v1/interview-sessions/s1/signals/accept"));
     const post = calls.find((c) => c.path === "/api/v1/interview-sessions/s1/signals/accept");
     expect(post.method).toBe("POST");
-    expect(post.body).toEqual({ rev: 1, section_id: "a", question_id: "q1", text: "Edited by nobody." });
-    expect(Object.keys(post.body).sort()).toEqual(["question_id", "rev", "section_id", "text"]);
+    expect(post.body).toEqual({ rev: 1, section_id: "a", question_id: "q1", suggestion_id: "facts:abc123" });
+    expect(Object.keys(post.body).sort()).toEqual(["question_id", "rev", "section_id", "suggestion_id"]);
+    expect(JSON.stringify(post.body)).not.toContain("Edited by nobody.");
     await until(() => signalCalls().length === 2); // the next question gets its own read
   });
 
@@ -176,7 +177,7 @@ describe("project-interview suggestions panel", () => {
       await until(() => calls.some((c) => c.path.endsWith("/signals/accept")));
       const writes = calls.filter((c) => c.method === "POST" && /\/(clear|edit|answer|skip|not-sure|signals\/accept)$/.test(c.path));
       expect(writes.map((c) => [c.path.split("/s1/")[1], c.body.rev])).toEqual([["signals/accept", 1]]);
-      expect(writes[0].body).toEqual({ rev: 1, section_id: "a", question_id: "q1", text: "It is a TypeScript project." });
+      expect(writes[0].body).toEqual({ rev: 1, section_id: "a", question_id: "q1", suggestion_id: "facts:default" });
     });
   }
 
