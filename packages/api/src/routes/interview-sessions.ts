@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { reportError } from "@fx/telemetry";
 import {
   FinishIncompleteError,
   InterviewLimitError,
@@ -136,7 +137,10 @@ export async function guarded<T>(run: () => Promise<T>): Promise<T> {
     if (e instanceof InterviewLimitError) throw new ApiError(409, "interview_limit", LIMIT_WORDS[e.bound], undefined, { bound: e.bound });
     if (e instanceof InterviewMembersDisabledError) throw new ApiError(403, "interview_members_disabled", "Only an owner or admin can start an interview in this account. Ask one of them to turn it on for members.");
     if (e instanceof FinishIncompleteError) throw new ApiError(422, "finish_incomplete", "Answer every required question before you finish.", undefined, { sections: [...e.sections] });
-    if (e instanceof InterviewUnconfiguredError) throw new ApiError(503, "interview_unconfigured", "The project interview is not set up here yet.");
+    if (e instanceof InterviewUnconfiguredError) {
+      reportError(e, { stage: "interview.unconfigured" });
+      throw new ApiError(503, "interview_unconfigured", "The project interview is not set up here yet.");
+    }
     if (e instanceof PayloadTooLargeError) throw new ApiError(413, "payload_too_large", "The finished document is too long to hand on. Shorten some answers and finish again.");
     if (e instanceof InterviewValidationError) {
       const v = VALIDATION[e.code];
