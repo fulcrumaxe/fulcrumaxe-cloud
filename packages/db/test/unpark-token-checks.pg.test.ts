@@ -59,7 +59,6 @@ describe('unpark token checks [pg]', () => {
   const mintUnpark = async (r: SeedRefs, job: string): Promise<string> => (await asOf(r)((c) => c.query('SELECT * FROM runner_provisioning_token_mint_unpark($1::uuid, $2)', [job, sha256Hex()]))).rows[0].token_id as string;
   const mintEnroll = (r: SeedRefs) => asOf(r)((c) => c.query(`SELECT * FROM runner_provisioning_token_mint($1, NULL, 'subscription', '{}'::uuid[], '{}'::text[], 1800)`, [sha256Hex()]));
   const record = async (r: SeedRefs, job: string, id = '4242', ip = '198.51.100.20') => (await asOf(r)((c) => c.query('SELECT runner_unpark_record_server($1, $2, $3::inet) AS ok', [job, id, ip]))).rows[0].ok as boolean;
-  const bind = (r: SeedRefs, job: string, tokenId: string) => asOf(r)((c) => c.query('UPDATE machine_park_jobs SET unpark_token_id = $3 WHERE account_id = $1 AND id = $2', [r.accountId, job, tokenId]));
   const jobRow = async (id: string) => (await admin.query(`SELECT new_provider_server_id, host(new_server_ipv4) AS ip FROM machine_park_jobs WHERE id = $1`, [id])).rows[0] as { new_provider_server_id: string | null; ip: string | null };
   /** A fresh account with a parked server and the given number of open unpark jobs. */
   async function rig(jobs: number): Promise<{ r: SeedRefs; jobs: string[] }> {
@@ -153,7 +152,6 @@ describe('unpark token checks [pg]', () => {
       const { r, jobs } = await rig(1);
       const job = jobs[0]!;
       const tokenId = await mintUnpark(r, job);
-      await bind(r, job, tokenId);
       expect(await record(r, job, '4242', '198.51.100.20')).toBe(true);
       await admin.query('UPDATE runner_provisioning_tokens SET used_at = now() WHERE id = $1', [tokenId]);
       expect(await record(r, job, '9999', '198.51.100.99')).toBe(false);
@@ -162,7 +160,6 @@ describe('unpark token checks [pg]', () => {
     it('writes nothing for a revoked token either', async () => {
       const { r, jobs } = await rig(1);
       const tokenId = await mintUnpark(r, jobs[0]!);
-      await bind(r, jobs[0]!, tokenId);
       await admin.query('UPDATE runner_provisioning_tokens SET revoked_at = now(), revoked_by = $2 WHERE id = $1', [tokenId, r.userId]);
       expect(await record(r, jobs[0]!)).toBe(false);
       expect(await jobRow(jobs[0]!)).toEqual({ new_provider_server_id: null, ip: null });
@@ -174,7 +171,7 @@ describe('unpark token checks [pg]', () => {
   describe('FU-363 (c): the caller check inside record_server', () => {
     async function bound(): Promise<{ r: SeedRefs; job: string }> {
       const { r, jobs } = await rig(1);
-      await bind(r, jobs[0]!, await mintUnpark(r, jobs[0]!));
+      await mintUnpark(r, jobs[0]!);
       return { r, job: jobs[0]! };
     }
     it('refuses a plain member of the account, and writes nothing', async () => {

@@ -74,15 +74,15 @@ async function startRefusal(c: PoolClient, accountId: string, runnerId: string |
   return others + own <= cov.quantity ? null : engineCoverageError({ ...cov, live: others + own });
 }
 const labelsOf = (j: Job): Record<string, string> => ({ [MANAGED_LABEL]: MANAGED_LABEL_VALUE, "fx-server": j.server_id, "fx-park-id": j.park_id, "fx-unpark-attempt": String(j.attempt) });
-/** Makes the link code and binds it to the job in one transaction: the job's old code (a resume that never reached the create) is revoked first, so an open job holds one outstanding code. The plaintext is returned, never stored. */
+/** Makes the link code, which the mint binds to the job, in one transaction: the job's old code (a resume that never reached the create) is revoked first, so an open job holds one outstanding code. The plaintext is returned, never stored. */
 async function mintCode(ctx: ServerCtx, deps: RunnerCloudDeps, j: Job): Promise<string | null> {
   if (j.unpark_token_id !== null) await revokeQuietly(() => revokeProvisioningToken(deps, ctx.principal, j.unpark_token_id!));
   const secret = newProvisioningToken();
   const bound = await tenant(ctx, async (c) => {
     const open = await c.query(`SELECT 1 FROM machine_park_jobs WHERE account_id = $1 AND id = $2 AND step = 'creating' AND substep = 'creating' AND ${OPEN} AND unpark_token_id IS NOT DISTINCT FROM $3::uuid FOR UPDATE`, [acct(ctx), j.id, j.unpark_token_id]);
     if (open.rowCount !== 1) return false;
-    const made = await c.query<{ token_id: string }>("SELECT token_id FROM runner_provisioning_token_mint_unpark($1::uuid, $2)", [j.id, hashProvisioningToken(secret)]);
-    await c.query("UPDATE machine_park_jobs SET unpark_token_id = $3 WHERE account_id = $1 AND id = $2", [acct(ctx), j.id, made.rows[0]!.token_id]);
+    // The mint binds the new token to the job itself (1142), under its per-job lock; this transaction does not write the binding. The row lock and the check above stay: they hold the job at this step, open and with the token it was read with, until the mint has run.
+    await c.query("SELECT token_id FROM runner_provisioning_token_mint_unpark($1::uuid, $2)", [j.id, hashProvisioningToken(secret)]);
     return true;
   });
   return bound ? secret : null;

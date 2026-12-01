@@ -42,7 +42,7 @@ function diffOf(before: string[], after: string[]): { added: string[]; removed: 
   return { added, removed };
 }
 
-/** FU-373 (migration 1141): the unpark token is minted for one open job of the caller's account, and a job holds one live token at a time. */
+/** FU-373 (migration 1141) and FU-378 (1142): the unpark token is minted for one open job of the caller's account, and a job holds one live token at a time. */
 describe('unpark token per job [pg]', () => {
   let adminPool: Pool;
   let admin: PoolClient;
@@ -58,12 +58,8 @@ describe('unpark token per job [pg]', () => {
   const unparkJob = async (r: SeedRefs): Promise<string> =>
     (await admin.query(`INSERT INTO machine_park_jobs (account_id, server_id, direction, step, prior_status, created_by) VALUES ($1, $2, 'unpark', 'creating', 'parked', $3) RETURNING id`, [r.accountId, await server(r), r.userId])).rows[0].id;
   const mint = async (r: SeedRefs, job: string | null): Promise<string> => (await asOf(r)((c) => c.query('SELECT * FROM runner_provisioning_token_mint_unpark($1::uuid, $2)', [job, sha256Hex()]))).rows[0].token_id as string;
-  /** The caller's transaction: the mint and the bind in one, as the workflow does it. */
-  const mintAndBind = (r: SeedRefs, job: string) => asOf(r)(async (c) => {
-    const id = (await c.query('SELECT * FROM runner_provisioning_token_mint_unpark($1::uuid, $2)', [job, sha256Hex()])).rows[0].token_id as string;
-    await c.query('UPDATE machine_park_jobs SET unpark_token_id = $3 WHERE account_id = $1 AND id = $2', [r.accountId, job, id]);
-    return id;
-  });
+  /** One mint; the mint binds the job itself, so there is no caller-side bind. */
+  const mintAndBind = mint;
   const unparkTokens = async (r: SeedRefs) => (await admin.query(`SELECT id FROM runner_provisioning_tokens WHERE account_id = $1 AND purpose = 'unpark'`, [r.accountId])).rows;
 
   beforeAll(async () => {
@@ -112,6 +108,90 @@ describe('unpark token per job [pg]', () => {
         `SELECT p.prosecdef, p.proowner::regrole::text AS owner, p.proconfig, has_function_privilege('app_user', p.oid, 'EXECUTE') AS app, has_function_privilege('public', p.oid, 'EXECUTE') AS pub, has_function_privilege('platform_ops', p.oid, 'EXECUTE') AS ops
            FROM pg_proc p WHERE p.oid = 'public.runner_provisioning_token_mint_unpark(uuid,text)'::regprocedure`)).rows[0];
       expect(r).toEqual({ prosecdef: true, owner: 'runner_provisioning_definer', proconfig: ['search_path=pg_catalog, public, pg_temp'], app: true, pub: false, ops: false });
+    });
+  });
+
+  describe('1142 (FU-378): the mint binds its own token', () => {
+    it("1142 keeps every line of 1141's unpark mint but the CREATE line and the binding", () => {
+      const before = functionBody('1141_unpark_token_per_job.sql', 'runner_provisioning_token_mint_unpark');
+      const after = functionBody('1142_unpark_token_binds_itself.sql', 'runner_provisioning_token_mint_unpark');
+      const d = diffOf(before, after);
+      expect(d.removed).toEqual(['CREATE FUNCTION runner_provisioning_token_mint_unpark(p_job uuid, p_token_sha256 text)']);
+      expect(d.added.filter((l) => !l.trim().startsWith('--'))).toEqual([
+        'CREATE OR REPLACE FUNCTION runner_provisioning_token_mint_unpark(p_job uuid, p_token_sha256 text)',
+        '  v_n    integer;',
+        "  UPDATE public.machine_park_jobs j SET unpark_token_id = v_id WHERE j.id = p_job AND j.account_id = acct AND j.direction = 'unpark' AND j.finished_at IS NULL;",
+        '  GET DIAGNOSTICS v_n = ROW_COUNT;',
+        '  IF v_n <> 1 THEN',
+        "    RAISE EXCEPTION 'runner_provisioning_token_mint_unpark: not an open unpark job of this account' USING ERRCODE = 'no_data_found';",
+        '  END IF;',
+      ]);
+      // the binding is written after the insert and before the audit row, so it is in the lock's scope
+      const kept = after.join('\n');
+      expect(kept.indexOf('pg_advisory_xact_lock')).toBeLessThan(kept.indexOf('SET unpark_token_id = v_id'));
+      expect(kept.indexOf('INSERT INTO public.runner_provisioning_tokens')).toBeLessThan(kept.indexOf('SET unpark_token_id = v_id'));
+    });
+    it('gives the definer role the one column UPDATE it needs on the job, and nothing else is widened', async () => {
+      const cols = await admin.query(
+        `SELECT column_name FROM information_schema.column_privileges WHERE table_name = 'machine_park_jobs' AND grantee = 'runner_provisioning_definer' AND privilege_type = 'UPDATE'`);
+      expect(cols.rows.map((r) => r.column_name).sort()).toEqual(['new_provider_server_id', 'new_server_ipv4', 'unpark_token_id']);
+      const tbl = await admin.query(`SELECT privilege_type FROM information_schema.table_privileges WHERE table_name = 'machine_park_jobs' AND grantee = 'runner_provisioning_definer'`);
+      expect(tbl.rows).toEqual([]);
+    });
+    it('a mint alone, with no bind by the caller, leaves the job bound to the new token and refuses a second', async () => {
+      const r = await seedAccount(admin, randomUUID());
+      const job = await unparkJob(r);
+      const first = await mint(r, job);
+      expect((await admin.query('SELECT unpark_token_id FROM machine_park_jobs WHERE id = $1', [job])).rows[0].unpark_token_id).toBe(first);
+      await expect(mint(r, job)).rejects.toMatchObject({ code: LIMIT, message: expect.stringContaining('already holds a live token') });
+      expect(await unparkTokens(r)).toEqual([{ id: first }]);
+    });
+    it('app_user cannot clear or change the binding, so a cleared binding and a second mint is not possible', async () => {
+      const r = await seedAccount(admin, randomUUID());
+      const job = await unparkJob(r);
+      const first = await mint(r, job);
+      for (const value of [null, randomUUID(), first]) {
+        await expect(asOf(r)((c) => c.query('UPDATE machine_park_jobs SET unpark_token_id = $3 WHERE account_id = $1 AND id = $2', [r.accountId, job, value])))
+          .rejects.toMatchObject({ code: PG_ERROR.INSUFFICIENT_PRIVILEGE });
+      }
+      expect((await admin.query('SELECT unpark_token_id FROM machine_park_jobs WHERE id = $1', [job])).rows[0].unpark_token_id).toBe(first);
+      await expect(mint(r, job)).rejects.toMatchObject({ code: LIMIT });
+      expect(await unparkTokens(r)).toEqual([{ id: first }]);
+    });
+    it('rebinds the job when its earlier token is dead, and touches no other job', async () => {
+      const r = await seedAccount(admin, randomUUID());
+      const a = await unparkJob(r);
+      const b = await unparkJob(r);
+      const tokB = await mint(r, b);
+      const tokA1 = await mint(r, a);
+      await admin.query('UPDATE runner_provisioning_tokens SET revoked_at = now(), revoked_by = $2 WHERE id = $1', [tokA1, r.userId]);
+      const tokA2 = await mint(r, a);
+      const rows = (await admin.query('SELECT id, unpark_token_id FROM machine_park_jobs WHERE id = ANY($1::uuid[])', [[a, b]])).rows;
+      expect(Object.fromEntries(rows.map((x) => [x.id, x.unpark_token_id]))).toEqual({ [a]: tokA2, [b]: tokB });
+    });
+    it('a job closed between the open check and the bind makes the mint refuse, and leaves no token and no binding', async () => {
+      const r = await seedAccount(admin, randomUUID());
+      const job = await unparkJob(r);
+      // A trigger on the token insert closes the job: that is the gap between the function's check and its bind, which a concurrent session could hit.
+      await admin.query(`CREATE FUNCTION fx1406b_close_job() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER AS $f$ BEGIN UPDATE machine_park_jobs SET outcome = 'cancelled', finished_at = now() WHERE account_id = NEW.account_id AND direction = 'unpark' AND finished_at IS NULL; RETURN NEW; END $f$`);
+      await admin.query(`CREATE TRIGGER fx1406b_close_job AFTER INSERT ON runner_provisioning_tokens FOR EACH ROW WHEN (NEW.purpose = 'unpark' AND NEW.account_id = '${r.accountId}') EXECUTE FUNCTION fx1406b_close_job()`);
+      try {
+        await expect(mint(r, job)).rejects.toMatchObject({ code: NO_JOB, message: expect.stringContaining('not an open unpark job') });
+      } finally {
+        await admin.query('DROP TRIGGER fx1406b_close_job ON runner_provisioning_tokens');
+        await admin.query('DROP FUNCTION fx1406b_close_job()');
+      }
+      expect(await unparkTokens(r)).toEqual([]);
+      const row = (await admin.query('SELECT unpark_token_id, outcome FROM machine_park_jobs WHERE id = $1', [job])).rows[0];
+      expect(row.unpark_token_id).toBeNull();
+      expect(row.outcome).toBeNull();
+    });
+    it('writes no binding for a job of another account (the mint refuses it first)', async () => {
+      const a = await seedAccount(admin, randomUUID());
+      const b = await seedAccount(admin, randomUUID());
+      const jobB = await unparkJob(b);
+      await expect(mint(a, jobB)).rejects.toMatchObject({ code: NO_JOB });
+      expect((await admin.query('SELECT unpark_token_id FROM machine_park_jobs WHERE id = $1', [jobB])).rows[0].unpark_token_id).toBeNull();
     });
   });
 
