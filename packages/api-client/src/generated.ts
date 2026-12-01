@@ -3543,6 +3543,17 @@ export interface Operations {
       authorize_url: string;
     };
   };
+  resyncGithubRepos: {
+    path: undefined;
+    query: undefined;
+    body: undefined;
+    response: {
+      installations: number;
+      added: number;
+      removed: number;
+      failed: number;
+    };
+  };
   getMachineSpend: {
     path: undefined;
     query: undefined;
@@ -8972,6 +8983,17 @@ export const operations = {
     pathParams: [],
     queryParams: [],
     hasBody: true,
+  },
+  resyncGithubRepos: {
+    method: "POST",
+    path: "/api/v1/github/resync",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: [],
+    queryParams: [],
+    hasBody: false,
   },
   getMachineSpend: {
     method: "GET",

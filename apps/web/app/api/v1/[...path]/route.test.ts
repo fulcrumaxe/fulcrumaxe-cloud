@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { runActionDeps } from "@fx/api/src/routes/run-actions.js";
 import { onboardingDeps } from "@fx/api/src/routes/onboarding.js";
+import { githubRouteDeps } from "@fx/api/src/routes/github.js";
 import { parsePreviewResult } from "@fx/pipeline";
 import { HttpRunActionSignal } from "@fx/api/src/runActions/httpSignal.js";
 import { previewEnabled, setWorkerWiringForTests } from "../../../../lib/worker";
@@ -51,6 +52,14 @@ describe("the run-action signal seam", () => {
     env({ ...WORKER, ...KICK });
     setWorkerWiringForTests({ provider: () => null });
     expect(runActionDeps.getRunActionSignal()).toBeNull();
+  });
+});
+
+/** FU-387: the resync route runs the production repo sync (the webhook's), installed by the catch-all; the default is null. */
+describe("the GitHub resync seam", () => {
+  it("is installed by the catch-all route, not the null default", () => {
+    expect(githubRouteDeps.syncInstallation).toBeTypeOf("function");
+    expect(githubRouteDeps.syncInstallation!.toString()).toContain("buildSyncRepos");
   });
 });
 

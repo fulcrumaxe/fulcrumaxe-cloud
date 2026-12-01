@@ -415,3 +415,75 @@ test.describe("D#37 WS-F3: Repos app (mocked API)", () => {
     expect(src).not.toMatch(/innerHTML|outerHTML|insertAdjacentHTML|document\.write|\bfetch\(|401|\.message/);
   });
 });
+
+// FU-387: Refresh from GitHub. packages/api/src/routes/github.ts, resyncGithubRepos: 200 { installations, added, removed, failed }; 403 insufficient_role for a member.
+test.describe("FU-387: Refresh from GitHub (mocked API)", () => {
+  const listReads = (m: Mock) => m.sent.filter((s) => s.method === "GET" && s.path === "/api/v1/repos").length;
+
+  test("an admin refreshes: the button is busy while it runs, the list is read again, and the note counts what changed", async ({ page }) => {
+    const { mock, appErrors } = await setup(page, { admin: true });
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    let posts = 0;
+    await page.route("**/api/v1/github/resync", async (route) => {
+      posts += 1;
+      await gate;
+      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ installations: 1, added: 2, removed: 1, failed: 0 }) });
+    });
+    await openRepos(page);
+    await expect(tid(page, "repos-resync")).toBeEnabled();
+    const before = listReads(mock);
+    await tid(page, "repos-resync").click();
+    await expect(tid(page, "repos-resync")).toBeDisabled();
+    await expect(tid(page, "repos-resync")).toHaveText("Refreshing...");
+    release();
+    await expect(tid(page, "repos-note")).toHaveText("Added 2 repos, removed 1 repo.");
+    await expect(tid(page, "repos-resync")).toBeEnabled();
+    await expect(tid(page, "repos-resync")).toHaveText("Refresh from GitHub");
+    expect(posts).toBe(1);
+    expect(listReads(mock)).toBeGreaterThan(before);
+    await expect(page.locator(APP)).not.toContainText(/undefined|null|NaN/);
+    expect(appErrors).toEqual([]);
+  });
+
+  test("nothing changed, no installation, a failed installation and a server error each say so in words", async ({ page }) => {
+    const { appErrors } = await setup(page, { admin: true });
+    let reply: { status: number; json: unknown } = { status: 200, json: { installations: 1, added: 0, removed: 0, failed: 0 } };
+    await page.route("**/api/v1/github/resync", (route) => route.fulfill({ status: reply.status, contentType: "application/json", body: JSON.stringify(reply.json) }));
+    await openRepos(page);
+    const note = tid(page, "repos-note");
+    await tid(page, "repos-resync").click();
+    await expect(note).toHaveText("Already up to date.");
+    reply = { status: 200, json: { installations: 0, added: 0, removed: 0, failed: 0 } };
+    await tid(page, "repos-resync").click();
+    await expect(note).toHaveText("No GitHub App installation found. Install the App first.");
+    reply = { status: 200, json: { installations: 2, added: 1, removed: 0, failed: 1 } };
+    await tid(page, "repos-resync").click();
+    await expect(note).toHaveText("Added 1 repo, removed 0 repos. 1 installation couldn't be read.");
+    reply = { status: 200, json: { installations: 1, added: 0, removed: 0, failed: 1 } };
+    await tid(page, "repos-resync").click();
+    await expect(note).toHaveText("GitHub couldn't be reached for 1 installation. Try again in a minute.");
+    reply = { status: 500, json: { error: { code: "internal", message: "SECRET-SERVICE-TEXT", request_id: "r1" } } };
+    await tid(page, "repos-resync").click();
+    await expect(note).toHaveText("Couldn't refresh from GitHub. Try again.");
+    expect(await page.locator("body").innerText()).not.toMatch(/SECRET-SERVICE-TEXT|undefined|NaN/);
+    expect(appErrors).toEqual([]);
+  });
+
+  test("a member sees the button off", async ({ page }) => {
+    const { appErrors } = await setup(page, { admin: false });
+    await openRepos(page);
+    await expect(tid(page, "repos-resync")).toBeDisabled();
+    expect(appErrors).toEqual([]);
+  });
+
+  test("a demoted admin: the 403 answer turns the button off and says who can change it", async ({ page }) => {
+    const { appErrors } = await setup(page, { admin: true });
+    await page.route("**/api/v1/github/resync", (route) => route.fulfill({ status: 403, contentType: "application/json", body: JSON.stringify(ROLE_403) }));
+    await openRepos(page);
+    await tid(page, "repos-resync").click();
+    await expect(tid(page, "repos-note")).toHaveText(ADMIN_ONLY);
+    await expect(tid(page, "repos-resync")).toBeDisabled();
+    expect(appErrors).toEqual([]);
+  });
+});
