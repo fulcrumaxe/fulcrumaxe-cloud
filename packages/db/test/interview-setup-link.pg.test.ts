@@ -206,7 +206,7 @@ describe('interview setup link [pg]', () => {
       // The statements of the blank route (planDraft.ts): setup lock, discard the open draft, the repo's draft lock, the blank draft, the setup to plan.
       const blank = withTenant(appPool, a.accountId, a.userId, async (c) => {
         await c.query('SELECT 1 FROM project_setups WHERE account_id = $1 AND id = $2 FOR UPDATE', [a.accountId, setup]);
-        await c.query(`UPDATE project_drafts SET status = 'discarded', final_at = now() WHERE account_id = $1 AND setup_id = $2 AND status = 'draft'`, [a.accountId, setup]);
+        await c.query(`UPDATE project_drafts SET status = 'discarded', final_at = clock_timestamp() WHERE account_id = $1 AND setup_id = $2 AND status = 'draft'`, [a.accountId, setup]);
         await c.query(`SELECT pg_advisory_xact_lock(hashtextextended('project_draft:' || $1::text, 0))`, [repo]);
         await c.query(`INSERT INTO project_drafts (account_id, repo_id, setup_id, source, prd_md, roadmap, version) VALUES ($1, $2, $3, 'blank', '', '[]'::jsonb, (SELECT COALESCE(max(m.version), 0) + 1 FROM project_drafts m WHERE m.account_id = $1 AND m.repo_id = $2))`, [a.accountId, repo, setup]);
         await c.query(`UPDATE project_setups SET phase = 'plan', state = 'ok' WHERE account_id = $1 AND id = $2`, [a.accountId, setup]);
@@ -215,6 +215,29 @@ describe('interview setup link [pg]', () => {
       expect(f.o_result).toBe('ok');
       expect((await drafts(setup)).filter((d) => d.status === 'draft')).toHaveLength(1);
     }
+  });
+
+  it('finish discards an open draft made after the finish transaction began: final_at is never before created_at (1144)', async () => {
+    const { repo, setup } = await mk(a);
+    const s = await live(a, a.userId, repo, setup);
+    let began!: () => void;
+    let release!: () => void;
+    const hasBegun = new Promise<void>((r) => (began = r));
+    const gate = new Promise<void>((r) => (release = r));
+    // The finish transaction starts first (now() is fixed here) and waits; a draft is then made and committed by another connection; only then does the finish run.
+    const finishing = withTenant(appPool, a.accountId, a.userId, async (c) => {
+      await c.query('SELECT now()');
+      began();
+      await gate;
+      return (await c.query<{ o_result: string }>('SELECT * FROM interview_session_finish($1, $2, $3)', [s, 1, '# PRD\n'])).rows[0]!;
+    });
+    await hasBegun;
+    await new Promise((r) => setTimeout(r, 30));
+    const late = await addDraft(a, repo, setup, 'draft', 'blank');
+    release();
+    expect((await finishing).o_result).toBe('ok');
+    const row = (await admin.query<{ status: string; ok: boolean }>('SELECT status, final_at >= created_at AS ok FROM project_drafts WHERE id = $1', [late])).rows[0]!;
+    expect(row).toEqual({ status: 'discarded', ok: true });
   });
 
   it('app_user still cannot write the session links, and the internal draft insert is executable by no login role', async () => {

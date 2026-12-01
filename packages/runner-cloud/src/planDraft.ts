@@ -80,7 +80,7 @@ async function openDraft(client: PoolClient, accountId: string, setup: Setup): P
 
 const lockRepoDrafts = (client: PoolClient, repoId: string) => client.query("SELECT pg_advisory_xact_lock(hashtextextended('project_draft:' || $1::text, 0))", [repoId]);
 const changed = (client: PoolClient, accountId: string, setup: Setup) => emitSetupChanged(client, { accountId, setupId: setup.id, repoId: setup.repo_id });
-const discard = (client: PoolClient, accountId: string, id: string) => client.query("UPDATE project_drafts SET status = 'discarded', final_at = now() WHERE account_id = $1 AND id = $2 AND status = 'draft'", [accountId, id]);
+const discard = (client: PoolClient, accountId: string, id: string) => client.query("UPDATE project_drafts SET status = 'discarded', final_at = clock_timestamp() WHERE account_id = $1 AND id = $2 AND status = 'draft'", [accountId, id]);
 const toPlan = (client: PoolClient, accountId: string, setupId: string) =>
   client.query("UPDATE project_setups SET phase = 'plan', state = 'ok', sub_step = NULL, failure_code = NULL, failure_reason = NULL, failure_at = NULL, updated_at = now() WHERE account_id = $1 AND id = $2", [accountId, setupId]);
 
@@ -143,7 +143,7 @@ async function approveInTx(client: PoolClient, p: SessionPrincipal, setup: Setup
     const missing = [...all].filter((k) => !given.has(k)).length + [...given].filter((k) => !all.has(k)).length + (b["prd_reviewed"] === true ? 0 : 1);
     if (missing > 0) throw refuse(409, "plan_not_reviewed", "read every item before you approve", { missing });
   }
-  const moved = await client.query("UPDATE project_drafts SET status = 'approved', approved_by = $3, approved_at = now(), final_at = now(), setup_id = $4 WHERE account_id = $1 AND id = $2 AND status = 'draft'", [p.accountId, draft.id, p.userId, setup.id]);
+  const moved = await client.query("UPDATE project_drafts SET status = 'approved', approved_by = $3, approved_at = now(), final_at = clock_timestamp(), setup_id = $4 WHERE account_id = $1 AND id = $2 AND status = 'draft'", [p.accountId, draft.id, p.userId, setup.id]);
   // No audit row for an approval that did not land.
   if (moved.rowCount !== 1) throw refuse(409, "setup_phase", "the plan was changed while it was approved");
   await client.query("SELECT audit_write('project.plan_approved', $1::jsonb)", [JSON.stringify({ setup_id: setup.id, repo_id: setup.repo_id, draft_id: draft.id, version: draft.version, review_mode: mode, reviewed_count: mode === "public" ? draft.roadmap.length : 0, kept_count: kept.length })]);
