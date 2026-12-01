@@ -185,7 +185,7 @@ function mountInterview(host, launchArg) {
       let s = st.session;
       const target = { section_id: q.section_id, question_id: q.question_id };
       const editing = kind === "answer" && prior && prior.status === "answered";
-      s = await post(editing ? "edit" : kind === "accept" ? "signals/accept" : kind, { rev: s.rev, ...target, [kind === "accept" ? "suggestion_id" : "text"]: text });
+      s = await post(editing ? "edit" : kind === "accept" ? "signals/accept" : kind, { rev: s.rev, ...target, [kind === "accept" ? "suggestion_id" : "text"]: text }).catch((e) => { if (e && e.status === 422 && e.code === "unknown_suggestion") loadSignals(); throw e; });
       delete st.drafts[q.question_id];
       const sec = st.edit && st.prd && st.prd.sections.find((x) => x.section_id === st.edit);
       const next = sec && sec.question_ids[sec.question_ids.indexOf(q.question_id) + 1];
