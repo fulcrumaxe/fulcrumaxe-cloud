@@ -249,6 +249,37 @@ describe("project-interview suggestions panel", () => {
     expect(ta.value).toBe("typing");
   });
 
+  it("a stale Accept (422 unknown_suggestion) re-fetches the suggestions exactly once", async () => {
+    fake.signals = inferred([sg({})]);
+    const host = await toQuestion();
+    await until(() => host.byId("pi-sugg-accept-0"));
+    const before = signalCalls().length;
+    fake.accept = Object.assign(new Error("SERVER WORDS"), { code: "unknown_suggestion", status: 422 });
+    host.byId("pi-sugg-accept-0").fire("click");
+    await until(() => signalCalls().length === before + 1);
+    for (let i = 0; i < 20; i++) await tick(); // let any second read show up before judging
+    expect(signalCalls()).toHaveLength(before + 1);
+    expect(calls.filter((c) => c.path.endsWith("/signals/accept"))).toHaveLength(1);
+  });
+
+  for (const err of [
+    Object.assign(new Error("SERVER WORDS"), { code: "stale_rev", status: 409 }),
+    Object.assign(new Error("SERVER WORDS"), { code: "invalid_body", status: 422 }),
+    new Error("network down"),
+  ]) {
+    it("a failed Accept with " + (err.code || "no code") + " does not re-fetch the suggestions", async () => {
+      fake.signals = inferred([sg({})]);
+      const host = await toQuestion();
+      await until(() => host.byId("pi-sugg-accept-0"));
+      const before = signalCalls().length;
+      fake.accept = err;
+      host.byId("pi-sugg-accept-0").fire("click");
+      await until(() => host.byId("pi-error"));
+      for (let i = 0; i < 20; i++) await tick();
+      expect(signalCalls()).toHaveLength(before);
+    });
+  }
+
   it("source keeps text-only rendering and no web storage for the panel", () => {
     const src = readFileSync(new URL("../apps/project-interview/project-interview-app.js", import.meta.url), "utf8");
     expect(src).not.toMatch(/innerHTML|outerHTML|insertAdjacentHTML|localStorage|sessionStorage|indexedDB|dangerouslySet/);
