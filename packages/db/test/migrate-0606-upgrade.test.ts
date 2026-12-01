@@ -25,6 +25,8 @@ const AFTER_0606 = ['0660_subscription_sync.sql', '0692_onboarding_progress_mark
 AFTER_0606.push('1139_unpark_token_checks.sql');
 // 1141 (D#845 FU-373) replaces 1136's unpark mint again, so it also runs after 0606.
 AFTER_0606.push('1141_unpark_token_per_job.sql');
+// 1142 (D#845 FU-378) restates the same mint, so it also runs after 0606.
+AFTER_0606.push('1142_unpark_token_binds_itself.sql');
 const UPGRADE_APPLIED = ['0606_derived_account_status.sql', ...AFTER_0606];
 
 describe('migrate: the 0606 upgrade path (D#69 fail-closed backfill)', () => {

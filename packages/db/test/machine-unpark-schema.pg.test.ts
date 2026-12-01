@@ -31,12 +31,11 @@ describe('machine unpark schema [pg]', () => {
   const mint = (fn: typeof asA, hash: string, job: string) => fn((c) => c.query('SELECT * FROM runner_provisioning_token_mint_unpark($1::uuid, $2)', [job, hash]));
   const boundIp = async (fn: typeof asA, hash: string) => (await fn((c) => c.query('SELECT * FROM runner_provisioning_token_bound_ip($1)', [hash]))).rows[0] as { bound: boolean; ip: string | null };
   const record = async (fn: typeof asA, job: string, id: string, ip: string) => (await fn((c) => c.query('SELECT runner_unpark_record_server($1, $2, $3::inet) AS ok', [job, id, ip]))).rows[0].ok as boolean;
-  /** An unpark job with a freshly minted token bound to it, as the workflow will set it up. */
+  /** An unpark job with a freshly minted token; the mint binds it to the job. */
   async function boundJob(r: SeedRefs, fn: typeof asA, serverId: string): Promise<{ job: string; hash: string; tokenId: string }> {
     const job = await unparkJob(r, serverId);
     const hash = sha256Hex();
     const tokenId = (await mint(fn, hash, job)).rows[0].token_id as string;
-    await fn((c) => c.query('UPDATE machine_park_jobs SET unpark_token_id = $3 WHERE account_id = $1 AND id = $2', [r.accountId, job, tokenId]));
     return { job, hash, tokenId };
   }
   const closeJobs = async (serverId: string) => {
@@ -97,12 +96,13 @@ describe('machine unpark schema [pg]', () => {
       await closeJobs(serverA);
     });
 
-    it('lets the tenant write the token id and the sealed pair, and not the provider id or the address', async () => {
+    it('lets the tenant write the sealed pair, and not the token id, the provider id or the address', async () => {
       const job = await unparkJob(a, serverA);
       const tok = (await mint(asA, sha256Hex(), job)).rows[0].token_id;
-      await asA((c) => c.query('UPDATE machine_park_jobs SET unpark_token_id = $3, link_code_ciphertext = $4, link_code_nonce = $5 WHERE account_id = $1 AND id = $2', [a.accountId, job, tok, randomBytes(30), randomBytes(12)]));
-      for (const col of ['new_provider_server_id', 'new_server_ipv4']) {
-        await expect(asA((c) => c.query(`UPDATE machine_park_jobs SET ${col} = $3 WHERE account_id = $1 AND id = $2`, [a.accountId, job, col === 'new_server_ipv4' ? '198.51.100.9' : '55']))).rejects.toMatchObject({ code: PG_ERROR.INSUFFICIENT_PRIVILEGE });
+      await asA((c) => c.query('UPDATE machine_park_jobs SET link_code_ciphertext = $3, link_code_nonce = $4 WHERE account_id = $1 AND id = $2', [a.accountId, job, randomBytes(30), randomBytes(12)]));
+      expect((await admin.query('SELECT unpark_token_id FROM machine_park_jobs WHERE id = $1', [job])).rows[0].unpark_token_id).toBe(tok);
+      for (const col of ['new_provider_server_id', 'new_server_ipv4', 'unpark_token_id']) {
+        await expect(asA((c) => c.query(`UPDATE machine_park_jobs SET ${col} = $3 WHERE account_id = $1 AND id = $2`, [a.accountId, job, col === 'new_server_ipv4' ? '198.51.100.9' : col === 'unpark_token_id' ? null : '55']))).rejects.toMatchObject({ code: PG_ERROR.INSUFFICIENT_PRIVILEGE });
       }
       await expect(asA((c) => c.query(`UPDATE machine_park_jobs SET direction = 'park' WHERE account_id = $1 AND id = $2`, [a.accountId, job]))).rejects.toMatchObject({ code: PG_ERROR.INSUFFICIENT_PRIVILEGE });
       await closeJobs(serverA);
@@ -250,17 +250,18 @@ describe('machine unpark schema [pg]', () => {
       }
     });
 
-    it('gives app_user no write on the provider id, the address or the purpose, and the definer role only the two job columns', async () => {
+    it('gives app_user no write on the provider id, the address, the purpose or the token binding, and the definer role only the two address columns and the token binding', async () => {
       const cols = await admin.query(
         `SELECT grantee, column_name, privilege_type FROM information_schema.column_privileges
           WHERE table_name = 'machine_park_jobs' AND grantee IN ('app_user', 'PUBLIC', 'platform_ops', 'runner_provisioning_definer') AND privilege_type IN ('UPDATE', 'INSERT')`);
       const key = (g: string) => cols.rows.filter((r) => r.grantee === g).map((r) => `${r.privilege_type}:${r.column_name}`).sort();
       expect(key('app_user')).not.toContain('UPDATE:new_server_ipv4');
       expect(key('app_user')).not.toContain('UPDATE:new_provider_server_id');
-      expect(key('app_user')).toEqual(expect.arrayContaining(['UPDATE:unpark_token_id', 'UPDATE:link_code_ciphertext', 'UPDATE:link_code_nonce']));
+      expect(key('app_user')).not.toContain('UPDATE:unpark_token_id');
+      expect(key('app_user')).toEqual(expect.arrayContaining(['UPDATE:link_code_ciphertext', 'UPDATE:link_code_nonce']));
       expect(key('PUBLIC')).toEqual([]);
       expect(key('platform_ops')).toEqual([]);
-      expect(key('runner_provisioning_definer')).toEqual(['UPDATE:new_provider_server_id', 'UPDATE:new_server_ipv4']);
+      expect(key('runner_provisioning_definer')).toEqual(['UPDATE:new_provider_server_id', 'UPDATE:new_server_ipv4', 'UPDATE:unpark_token_id']);
     });
   });
 

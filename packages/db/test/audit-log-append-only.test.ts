@@ -559,6 +559,8 @@ describe('audit_write / audit_write_system: append-only, unforgeable audit_log (
         '1140_state_carry_start_quantity_lock.sql',
         // 1141 (D#845 FU-373) replaces 1136's unpark mint again, so it goes with it.
         '1141_unpark_token_per_job.sql',
+        // 1142 (D#845 FU-378) restates the same mint, so it goes with it.
+        '1142_unpark_token_binds_itself.sql',
       ];
       const AUDIT_WRITE_MIGRATIONS = allFiles.filter(
         (f) => BUILDS_ON_HELD_BACK.includes(f) || isAuditWriteMigration(readFileSync(path.join(DEFAULT_MIGRATIONS_DIR, f), 'utf8')),

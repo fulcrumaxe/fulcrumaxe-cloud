@@ -26,6 +26,8 @@ const AFTER_MIGRATION = ['0692_onboarding_progress_marks.sql', '0720_trigger_fun
 AFTER_MIGRATION.push('1139_unpark_token_checks.sql');
 // 1141 (D#845 FU-373) replaces 1136's unpark mint again, so it also runs after the partial database.
 AFTER_MIGRATION.push('1141_unpark_token_per_job.sql');
+// 1142 (D#845 FU-378) restates the same mint, so it also runs after the partial database.
+AFTER_MIGRATION.push('1142_unpark_token_binds_itself.sql');
 
 describe('accounts subscription schema (D#69 migration 0660)', () => {
   let adminPool: Pool;
