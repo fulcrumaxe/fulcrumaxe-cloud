@@ -1,6 +1,7 @@
 import type { PoolClient } from "pg";
 import { reportError } from "@fx/telemetry";
 import { emitSetupChanged } from "@fx/core/src/onboarding/engineTrack.js";
+import { lockEngineQuantity } from "@fx/core/src/onboarding/liveEngines.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { requireEngineCoverage } from "./engineSession.js";
 import { RunnerHttpError, pgCode, type RunnerCloudDeps, type RunnerHttpResponse, type SessionPrincipal } from "./http.js";
@@ -157,6 +158,10 @@ async function approve(deps: RunnerCloudDeps, p: SessionPrincipal, setupId: stri
   const mode = await reviewMode(deps, p, repoId);
   const done = await tenant(deps, p, async (client) => {
     await asOwner(client);
+    // The account's engine count lock comes before any write of this transaction: the approval's audit insert holds the account row (FOR KEY SHARE, through its FK), and the subscription
+    // write takes this lock and then that row FOR UPDATE, so taking the lock after the insert is a cycle (CWE-833). `engine_quantity` goes before any write that references `accounts`.
+    // `requireEngineCoverage` below takes it again, which is free in the same transaction.
+    await lockEngineQuantity(client, p.accountId);
     const setup = await loadSetup(client, p.accountId, setupId, true);
     const draft = await approveInTx(client, p, setup, b, mode);
     let gate: { code: string; message: string; data?: unknown } | null = null;
