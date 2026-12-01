@@ -65,10 +65,12 @@ export function prerequisites(priceUsd) {
   ];
 }
 
+/** A price that may be shown: a finite number above 0, else null. A zero price is not shown. */
+const priceNumber = (n) => (typeof n === "number" && Number.isFinite(n) && n > 0 ? n : null);
 /** The Engine plan's monthly price from a GET /api/plans body (`engine_plan`, beside the hosted plans), or null. */
 export function enginePrice(body) {
   const p = body && body.engine_plan;
-  return p && typeof p.price_usd_month === "number" && Number.isFinite(p.price_usd_month) ? p.price_usd_month : null;
+  return p ? priceNumber(p.price_usd_month) : null;
 }
 
 // §4: each closed failure code's sentence, with its command when it has one. d is the optional detail ({ repo, free_gb, need_gb, reason, sub_step }).
@@ -172,11 +174,10 @@ export function planRefusal(e) {
 
 /** FU-371: said when the per-engine price can't be read. Nothing is bought; "Budget & billing" opens as a link (planLink). */
 export const ENGINE_NO_PRICE = "The price of an engine isn't shown here right now. Add an engine in Budget & billing.";
-/** FU-371: the confirm shown before an engine is added. The price is plan data, never a literal here. */
 /** FU-372: said when the paid count kept changing while the person was deciding. Nothing is bought. */
 export const ENGINE_CHANGED = "The engine count changed. Try again.";
+/** FU-371: the confirm shown before an engine is added. The price is plan data, never a literal here. */
 export const engineConfirmText = (price) => "Add one engine for " + usd(price) + " a month? The charge is prorated, so you pay part of a month now, then " + usd(price) + " every month until you lower it in Budget & billing.";
-const priceNumber = (n) => (typeof n === "number" && Number.isFinite(n) && n > 0 ? n : null);
 /** A failed read is "unknown" (null); an abort is rethrown. */
 const softCall = (call, method, path, signal) => call(method, path, undefined, signal).catch((e) => { if (e && e.name === "AbortError") throw e; return null; });
 const countNumber = (n) => (typeof n === "number" && Number.isInteger(n) && n >= 0 ? n : null);

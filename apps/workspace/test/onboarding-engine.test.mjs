@@ -471,6 +471,13 @@ describe("prerequisites (item 13)", () => {
       expect(prerequisites(enginePrice(body))[3]).toBe("Price: shown when you choose a plan");
     }
   });
+  it("a zero or negative Engine plan price is not shown (same rule as the confirm text): no price, no $0.00", () => {
+    for (const price of [0, -5, -0]) {
+      const body = { engine_plan: { price_usd_month: price } };
+      expect(enginePrice(body)).toBeNull();
+      expect(prerequisites(enginePrice(body))[3]).toBe("Price: shown when you choose a plan");
+    }
+  });
 });
 
 describe("the machine named in the copy (ruling 26.2)", () => {
