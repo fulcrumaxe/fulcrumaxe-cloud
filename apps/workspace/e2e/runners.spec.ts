@@ -1035,8 +1035,10 @@ test.describe("D#845 MC-10b1: the server list and the create dialog", () => {
     await expect(dlg.locator('label[for="runners-size-cx42"]')).toContainText("Medium · CX42 · 8 vCPU, 16 GB memory");
     await expect(dlg.locator('[data-testid="runners-create-price"]')).toHaveText("€4.5101 a month for the server and €0.595 a month for its IPv4. Hetzner bills you directly");
     await expect(go(page)).toHaveText("Create server, €5.1051 a month");
+    const quotesBefore = mock.hz.quotes.length;
     await press(dlg.locator("#runners-size-cx42"));
     await expect(dlg.locator("#runners-size-cx42")).toBeChecked();
+    await expect.poll(() => mock.hz.quotes.length).toBeGreaterThan(quotesBefore); // the quote for the new size has reached the mock
     expect(mock.hz.quotes.at(-1)).toBe("cx42 fsn1");
     await press(dlg.locator('[data-testid="runners-create-all"]'));
     await expect(dlg.locator('[data-testid="runners-create-types"] input')).toHaveCount(3); // the rest: CX22, CCX13, CAX21
