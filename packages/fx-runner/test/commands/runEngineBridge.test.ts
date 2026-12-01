@@ -16,7 +16,7 @@ import { originHash } from "../../src/keyring.js";
 import type { ResourceProbe } from "../../src/daemon/resources.js";
 import { runCommand, type RunHooks, type RunHost } from "../../src/commands/run.js";
 import { fixtureText, makeFake, type Fake } from "../engines/claude/harness.js";
-import { manualClock, until } from "../helpers/manualClock.js";
+import { manualClock } from "../helpers/manualClock.js";
 import { fakeSandboxHost } from "../helpers/fakeSandboxHost.js";
 import { startStrictRunnerCloud, type StrictRunnerCloud } from "../helpers/strictRunnerCloud.js";
 import { KEYRING } from "../helpers/signedJob.js";
@@ -110,6 +110,22 @@ function start(over: { host?: Partial<RunHost>; hooks?: RunHooks; ctx?: Partial<
   return { signals, done, out };
 }
 
+/**
+ * Waits until `condition` holds, or fails at once if the daemon ended first. There is no deadline of its own here: the daemon's start-up does real file work
+ * (the ledger, the spill sweep, the live list) that a busy host can stall for seconds, so a short fixed budget bounced a merge (FU-384); a daemon that really
+ * never comes up is caught by the test's own timeout, and one that exited is caught here by what it returned.
+ */
+async function untilUp(run: Started, condition: () => boolean): Promise<void> {
+  let ended: { code: number; message: string } | undefined;
+  void run.done.then((result) => {
+    ended = result;
+  });
+  while (!condition()) {
+    if (ended !== undefined) throw new Error(`the daemon ended before the condition held: code ${ended.code} ${ended.message}`);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
+
 async function stop(run: Started): Promise<{ code: number; message: string }> {
   run.signals.emit("SIGTERM");
   return run.done;
@@ -140,7 +156,7 @@ describe("the engine bridge in the composed daemon", () => {
   it("advertises engine_bridge_v1 on the hello, starts the bridge beside the claim loop once the hello kept it, and stops it with the daemon", async () => {
     enable();
     const run = start({ host: { engineBridge: ports() } });
-    await until(() => claims() >= 1 && statusFile() !== undefined);
+    await untilUp(run, () => claims() >= 1 && statusFile() !== undefined);
     expect(HelloMessage.parse(hellos()[0]!.body).capabilities).toContain("engine_bridge_v1");
     // The strict stand-in has no engine routes, so the cloud's list never arrives: the repo waits for it, and claiming went on regardless.
     expect(statusFile()).toMatchObject({ hello: true, repos: [{ run: "waiting", reason: "cloud_list" }] });
@@ -165,7 +181,7 @@ describe("the engine bridge in the composed daemon", () => {
     cloud.force.hello.push({ status: 400, body: { error: { code: "invalid_message", message: "invalid_message" } } });
     cloud.force.hello.push({ status: 400, body: { error: { code: "invalid_message", message: "invalid_message" } } });
     const run = start({ host: { engineBridge: ports() } });
-    await until(() => claims() >= 1 && statusFile() !== undefined);
+    await untilUp(run, () => claims() >= 1 && statusFile() !== undefined);
     // sandbox_commands_v1 goes first, then survey_v1, then machine_login_v1, then watch_mode_v1, then engine_bridge_v1: the last hello is the same without all of them.
     expect(hellos()).toHaveLength(11);
     expect(HelloMessage.parse(hellos()[9]!.body).capabilities).toContain("engine_bridge_v1");
@@ -179,7 +195,7 @@ describe("the engine bridge in the composed daemon", () => {
     enable();
     const clock = manualClock();
     const run = start({ hooks: { clock } });
-    await until(() => claims() >= 1);
+    await untilUp(run, () => claims() >= 1);
     await clock.advance(30_000);
     expect(statusFile()).toBeUndefined();
     expect(await stop(run)).toMatchObject({ code: 0 });
@@ -191,21 +207,21 @@ describe("the machine's load in the composed daemon", () => {
 
   it("a claim carries the machine's load and the hello lists project_setup_v1 (the handlers exist), and a restarted daemon's first claim carries it again", async () => {
     const first = start();
-    await until(() => claims() >= 1);
+    await untilUp(first, () => claims() >= 1);
     expect(HelloMessage.parse(hellos()[0]!.body).capabilities).toContain("project_setup_v1");
     expect(ClaimMessage.parse(claimBodies()[0]).host_load).toEqual({ mem_avail_mb: 60 * 1024, disk_free_mb: 500 * 1024, setups_running: 0 });
     expect(await stop(first)).toMatchObject({ code: 0 });
     // A restart builds a new reporter, so its first claim is due at once: an idle machine placed 15 seconds after a restart has a fresh reading.
     const before = claims();
     const second = start();
-    await until(() => claims() > before);
+    await untilUp(second, () => claims() > before);
     expect(ClaimMessage.parse(claimBodies()[before]).host_load).toEqual({ mem_avail_mb: 60 * 1024, disk_free_mb: 500 * 1024, setups_running: 0 });
     expect(await stop(second)).toMatchObject({ code: 0 });
   });
 
   it("project_setup_v1 is advertised only when the setup and update handlers exist: a machine with no guest to run them in leaves it out of its hello, and its claims still carry the load", async () => {
     const run = start({ host: { selfCommand: undefined } });
-    await until(() => claims() >= 1);
+    await untilUp(run, () => claims() >= 1);
     expect(HelloMessage.parse(hellos()[0]!.body).capabilities).not.toContain("project_setup_v1");
     expect(ClaimMessage.parse(claimBodies()[0]).host_load).toBeDefined();
     expect(await stop(run)).toMatchObject({ code: 0 });
