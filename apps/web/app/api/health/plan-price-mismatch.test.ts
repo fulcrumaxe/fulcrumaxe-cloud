@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { PLAN_PRICE_MISMATCH, PLAN_PRICE_UNVERIFIED, healthResponse } from "./handler";
+import { PAYMENT_LINK_SELLS_PLAN, PLAN_PRICE_MISMATCH, PLAN_PRICE_UNVERIFIED, healthResponse } from "./handler";
 import { readPlanPriceMismatch } from "../../../lib/planPriceMismatch";
 
 /** PH-4.10n: health names a Stripe price that differs from the shown price to the operator only. */
@@ -27,7 +27,16 @@ describe("health: plan_price_mismatch", () => {
     expect(none.unconfigured).not.toContain(PLAN_PRICE_UNVERIFIED);
     expect(JSON.stringify(await healthResponse(env, null, Date.now(), undefined, false, [], ["team"]).json())).not.toContain(PLAN_PRICE_UNVERIFIED);
   });
+  it("names a Payment Link that sells one of our prices to the operator only", async () => {
+    const body = (await healthResponse(env, bearer, Date.now(), undefined, false, [], [], ["plink_1"]).json()) as { unconfigured?: string[]; payment_links?: string[] };
+    expect(body.unconfigured).toContain(PAYMENT_LINK_SELLS_PLAN);
+    expect(body.payment_links).toEqual(["plink_1"]);
+    const none = (await healthResponse(env, bearer, Date.now(), undefined, false, [], [], []).json()) as { unconfigured?: string[]; payment_links?: string[] };
+    expect(none.unconfigured).not.toContain(PAYMENT_LINK_SELLS_PLAN);
+    expect(none.payment_links).toBeUndefined();
+    expect(JSON.stringify(await healthResponse(env, null, Date.now(), undefined, false, [], [], ["plink_1"]).json())).not.toContain("plink_1");
+  });
   it("the reader answers nothing known when there is no Stripe key to look with", async () => {
-    expect(await readPlanPriceMismatch({})).toEqual({ mismatched: [], unverified: [] });
+    expect(await readPlanPriceMismatch({})).toEqual({ mismatched: [], unverified: [], paymentLinks: [] });
   });
 });

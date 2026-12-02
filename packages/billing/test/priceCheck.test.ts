@@ -1,6 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { PaymentLinksStripe } from '../src/sitekit/paymentLinks.js';
 import { enginePricePerMonthUsd, planFor } from '@fx/spend';
-import { checkPlanPrices, planPriceRefused, planPriceRefusedInApp, planPricesUnverified, priceMatchesPlanData, resetPlanPriceCheck, PLAN_PRICE_CHECK_TTL_MS, type PriceReader } from '../src/priceCheck.js';
+import { checkPaymentLinks, resetPaymentLinkCheck, checkPlanPrices, planPriceRefused, planPriceRefusedInApp, planPricesUnverified, priceMatchesPlanData, resetPlanPriceCheck, PLAN_PRICE_CHECK_TTL_MS, type PriceReader } from '../src/priceCheck.js';
 
 const NAMES = ['STRIPE_PRICE_ID_STARTER', 'STRIPE_PRICE_ID_TEAM', 'STRIPE_PRICE_ID_SCALE', 'STRIPE_PRICE_ID_ENGINE'];
 
@@ -126,5 +127,54 @@ describe('PH-4.10n shown price versus Stripe price', () => {
     resetPlanPriceCheck();
     table.price_a = { ...table.price_a!, unit_amount: 1 };
     expect(await planPriceRefusedInApp({ prices: { retrieve } }, 'starter')).toBe(true);
+  });
+});
+
+describe('PH-4.10q the Payment Links guard covers every configured price', () => {
+  const NAMES_ALL = ['STRIPE_PRICE_ID_STARTER', 'STRIPE_PRICE_ID_TEAM', 'STRIPE_PRICE_ID_SCALE', 'STRIPE_PRICE_ID_ENGINE', 'STRIPE_PRICE_ID_SITEKIT_SETUP', 'STRIPE_PRICE_ID_SITEKIT_SYNC'];
+  const saved: Record<string, string | undefined> = {};
+  beforeEach(() => {
+    for (const n of NAMES_ALL) saved[n] = process.env[n];
+    process.env.STRIPE_PRICE_ID_STARTER = 'price_a';
+    process.env.STRIPE_PRICE_ID_TEAM = 'price_b';
+    process.env.STRIPE_PRICE_ID_SCALE = 'price_c,price_c_old';
+    process.env.STRIPE_PRICE_ID_ENGINE = 'price_e';
+    process.env.STRIPE_PRICE_ID_SITEKIT_SETUP = 'price_setup';
+    process.env.STRIPE_PRICE_ID_SITEKIT_SYNC = 'price_sync';
+    resetPaymentLinkCheck();
+  });
+  afterEach(() => {
+    for (const n of NAMES_ALL) {
+      if (saved[n] === undefined) delete process.env[n];
+      else process.env[n] = saved[n];
+    }
+    resetPaymentLinkCheck();
+  });
+  const stripeWith = (links: Record<string, string[]>) => ({
+    paymentLinks: {
+      list: vi.fn(async () => ({ data: Object.keys(links).map((id) => ({ id })), has_more: false })),
+      listLineItems: vi.fn(async (id: string) => ({ data: links[id]!.map((p) => ({ id: p, price: { id: p } })), has_more: false })),
+    },
+  }) as unknown as PaymentLinksStripe;
+  const listCalls = (s: PaymentLinksStripe) => (s.paymentLinks.list as unknown as { mock: { calls: unknown[] } }).mock.calls.length;
+
+  it('names a link that sells a hosted, an old, an engine or a site-kit price, and ignores unrelated ones', async () => {
+    const found = await checkPaymentLinks(stripeWith({ plink_team: ['price_b'], plink_old: ['price_c_old'], plink_eng: ['price_e'], plink_kit: ['price_sync'], plink_other: ['price_zzz'] }));
+    expect(found.linkIds.sort()).toEqual(['plink_eng', 'plink_kit', 'plink_old', 'plink_team']);
+  });
+
+  it('answers the cached verdict inside the TTL, and refreshes after it', async () => {
+    const stripe = stripeWith({ plink_team: ['price_b'] });
+    await checkPaymentLinks(stripe, 1_000);
+    await checkPaymentLinks(stripe, 1_000 + 60_000);
+    expect(listCalls(stripe)).toBe(1);
+    await checkPaymentLinks(stripe, 1_000 + PLAN_PRICE_CHECK_TTL_MS + 1);
+    expect(listCalls(stripe)).toBe(2);
+  });
+
+  it('a look that fails keeps the previous answer and never throws', async () => {
+    await checkPaymentLinks(stripeWith({ plink_team: ['price_b'] }), 1_000);
+    const broken = { paymentLinks: { list: async () => { throw new Error('no access'); }, listLineItems: async () => ({ data: [], has_more: false }) } } as unknown as PaymentLinksStripe;
+    expect((await checkPaymentLinks(broken, 1_000 + PLAN_PRICE_CHECK_TTL_MS + 1)).linkIds).toEqual(['plink_team']);
   });
 });

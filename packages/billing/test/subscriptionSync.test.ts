@@ -776,4 +776,78 @@ describe('D#69 B2 subscription sync (real Postgres, fake Stripe, no network)', (
       expect(reports.classes.map((c) => c.stage)).toContain('billing.on_engine_coverage_changed');
     });
   });
+
+  describe('PH-4.10q: only our own Checkout sessions bind, and a delayed payment activates like a paid one', () => {
+    const subOf = (id: string, customer: string) => ({ id, customer });
+    const auditCount = async (id: string, action: string) =>
+      (await admin.query('SELECT count(*)::int n FROM audit_log WHERE account_id = $1 AND action = $2', [id, action])).rows[0].n as number;
+
+    it('a session without our marker (a Dashboard session or a Payment Link) is refused and audited once, and links nothing', async () => {
+      const a = await seedCheckout();
+      fake.set({ ...subOf('sub_x', a.cus), status: 'active' });
+      for (const o of [{ ours: false }, { ours: false, paymentLink: 'plink_1' }, { paymentLink: 'plink_1' }]) {
+        const res = await deliver(checkout(a, { subscriptionId: 'sub_x', sessionId: 'cs_foreign', ...o }));
+        expect(res.body).toMatchObject({ handled: false, reason: 'checkout_session_not_ours' });
+      }
+      expect(fake.retrieve).not.toHaveBeenCalled();
+      expect(await row(a.accountId)).toMatchObject({ stripe_customer_id: null, stripe_subscription_id: null, status: 'unsubscribed' });
+      expect(await auditCount(a.accountId, 'checkout_session_not_ours')).toBe(1);
+    });
+
+    it('a session marked for another account is refused', async () => {
+      const a = await seedCheckout();
+      const b = await seedCheckout();
+      fake.set({ ...subOf('sub_x', a.cus), status: 'active' });
+      const raw = JSON.parse(checkout(a, { subscriptionId: 'sub_x' }));
+      raw.data.object.metadata.fx_account = b.accountId;
+      expect((await deliver(JSON.stringify(raw))).body).toMatchObject({ reason: 'checkout_session_not_ours' });
+      expect(await row(a.accountId)).toMatchObject({ stripe_customer_id: null });
+    });
+
+    it('our own session binds the customer and activates', async () => {
+      const a = await seedCheckout();
+      fake.set({ ...subOf('sub_ok', a.cus), status: 'active' });
+      expect((await deliver(checkout(a, { subscriptionId: 'sub_ok' }))).body).toMatchObject({ handled: true });
+      expect(await row(a.accountId)).toMatchObject({ stripe_customer_id: a.cus, stripe_subscription_id: 'sub_ok', status: 'active' });
+    });
+
+    it('a delayed-method session: completed unpaid does nothing, async_payment_succeeded activates, and a replayed completed is idempotent', async () => {
+      const a = await seedCheckout();
+      fake.set({ ...subOf('sub_sepa', a.cus), status: 'active' });
+      expect((await deliver(checkout(a, { subscriptionId: 'sub_sepa', paymentStatus: 'unpaid' }))).body).toMatchObject({ handled: false, reason: 'payment_not_confirmed' });
+      expect(await row(a.accountId)).toMatchObject({ stripe_customer_id: null, status: 'unsubscribed' });
+      expect((await deliver(checkout(a, { subscriptionId: 'sub_sepa', eventType: 'checkout.session.async_payment_succeeded' }))).body).toMatchObject({ handled: true });
+      expect(await row(a.accountId)).toMatchObject({ stripe_customer_id: a.cus, stripe_subscription_id: 'sub_sepa', status: 'active' });
+      // The same paid session delivered again (completed arriving late, or Stripe's retry) changes nothing and starts no second subscription.
+      expect((await deliver(checkout(a, { subscriptionId: 'sub_sepa' }))).status).toBe(200);
+      expect(await row(a.accountId)).toMatchObject({ stripe_customer_id: a.cus, stripe_subscription_id: 'sub_sepa', status: 'active' });
+    });
+
+    it('the activation hook runs once for an async success followed by a replayed completed', async () => {
+      const a = await seedCheckout();
+      fake.set({ ...subOf('sub_once', a.cus), status: 'active' });
+      const calls: string[] = [];
+      const d = { ...deps, onSubscriptionActivated: async (x: { subscriptionId: string }) => void calls.push(x.subscriptionId) };
+      await deliver(checkout(a, { subscriptionId: 'sub_once', eventType: 'checkout.session.async_payment_succeeded' }), d);
+      await deliver(checkout(a, { subscriptionId: 'sub_once' }), d);
+      expect(calls).toEqual(['sub_once']);
+    });
+
+    it('an async_payment_succeeded for a session that is not ours is refused too', async () => {
+      const a = await seedCheckout();
+      fake.set({ ...subOf('sub_x', a.cus), status: 'active' });
+      const res = await deliver(checkout(a, { subscriptionId: 'sub_x', ours: false, eventType: 'checkout.session.async_payment_succeeded' }));
+      expect(res.body).toMatchObject({ reason: 'checkout_session_not_ours' });
+      expect(await row(a.accountId)).toMatchObject({ stripe_customer_id: null });
+    });
+
+    it('async_payment_failed never activates and fetches nothing', async () => {
+      const a = await seedCheckout();
+      fake.set({ ...subOf('sub_f', a.cus), status: 'active' });
+      const res = await deliver(checkout(a, { subscriptionId: 'sub_f', eventType: 'checkout.session.async_payment_failed', paymentStatus: 'unpaid' }));
+      expect(res.body).toMatchObject({ handled: false, reason: 'async_payment_failed' });
+      expect(fake.retrieve).not.toHaveBeenCalled();
+      expect(await row(a.accountId)).toMatchObject({ stripe_customer_id: null, status: 'unsubscribed' });
+    });
+  });
 });

@@ -26,7 +26,7 @@ export interface StripeLike {
   };
   checkout: {
     /** `retrieve` and `expire` (optional, like `subscriptions.update`): site-kit checkout uses them to close a site's earlier open sessions (D#3 K09c); without them it returns stripe_unavailable. */
-    sessions: Pick<Stripe.Checkout.SessionsResource, 'create'> & Partial<Pick<Stripe.Checkout.SessionsResource, 'retrieve' | 'expire'>>;
+    sessions: Pick<Stripe.Checkout.SessionsResource, 'create'> & Partial<Pick<Stripe.Checkout.SessionsResource, 'retrieve' | 'expire' | 'list'>>;
   };
   /** D#69 B2: the webhook fetches the subscription (`retrieve`) instead of trusting the event body; `cancel` is for B3's close-account path; `update` (optional: the real client has it, older test fakes do not) sets a site-kit sync subscription to end with its period (D#3 K09b). */
   subscriptions: Pick<Stripe.SubscriptionsResource, 'retrieve' | 'cancel'> & Partial<Pick<Stripe.SubscriptionsResource, 'update'>>;

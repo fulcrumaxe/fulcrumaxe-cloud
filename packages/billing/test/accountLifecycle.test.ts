@@ -79,6 +79,10 @@ function fakeStripe(overrides: Partial<StripeLike> = {}): StripeLike {
   // D#845 ON-22a: the pinned configuration (STRIPE_PORTAL_CONFIGURATION_ID) is checked once before use: active, no item change.
   const portal = stripe.billingPortal as unknown as { configurations?: unknown };
   portal.configurations ??= { retrieve: async (id: string) => ({ id, active: true, features: { subscription_update: { enabled: false } } }) };
+  // PH-4.10q: a hosted checkout lists and expires the account's earlier open sessions before it creates one; a double with none open answers an empty page.
+  const sessions = stripe.checkout.sessions as unknown as { list?: unknown; expire?: unknown };
+  sessions.list ??= async () => ({ data: [], has_more: false });
+  sessions.expire ??= async () => ({});
   return stripe;
 }
 
@@ -1131,7 +1135,7 @@ describe('H10 account lifecycle (real Postgres)', () => {
               expect(params?.line_items).toEqual([{ price: 'price_test_team', quantity: 1 }]);
               expect(params?.success_url).toBe(`${APP_ORIGIN}/billing/success`);
               expect(params?.cancel_url).toBe(`${APP_ORIGIN}/billing/cancel`);
-              expect(params?.metadata).toEqual({ plan: 'team' });
+              expect(params?.metadata).toEqual({ plan: 'team', fx_purpose: 'hosted_checkout', fx_account: accountId });
               return { url: 'https://checkout.stripe.test/session/fake' };
             }) as StripeLike['checkout']['sessions']['create'],
           },
@@ -1306,6 +1310,85 @@ describe('H10 account lifecycle (real Postgres)', () => {
         stripe,
       });
       expect(result).toEqual({ ok: true, url: 'https://checkout.stripe.test/session/first-time' });
+    });
+  });
+
+  describe('PH-4.10q: one payable session per account, short-lived', () => {
+    type Sess = { id: string; client_reference_id: string | null; metadata: Record<string, string>; status: 'open' | 'expired' };
+    /** A Checkout fake that keeps sessions, so a second create can be seen to close the first. */
+    function sessionStore() {
+      const all: Sess[] = [];
+      const created: Array<Record<string, unknown>> = [];
+      const expire = vi.fn(async (id: string) => {
+        const s = all.find((x) => x.id === id)!;
+        s.status = 'expired';
+        return s;
+      });
+      const list = vi.fn(async (p: { status?: string; starting_after?: string; limit?: number }) => {
+        const open = all.filter((s) => s.status === (p.status ?? 'open'));
+        const start = p.starting_after ? open.findIndex((s) => s.id === p.starting_after) + 1 : 0;
+        const page = open.slice(start, start + (p.limit ?? 100));
+        return { data: page, has_more: start + page.length < open.length };
+      });
+      const create = vi.fn(async (params: Record<string, unknown>) => {
+        await new Promise((r) => setTimeout(r, 15));
+        const s: Sess = { id: `cs_test_${created.length + 1}`, client_reference_id: params.client_reference_id as string, metadata: params.metadata as Record<string, string>, status: 'open' };
+        all.push(s);
+        created.push(params);
+        return { ...s, url: `https://checkout.stripe.test/session/${s.id}` };
+      });
+      const stripe = fakeStripe({ checkout: { sessions: { create, list, expire } } } as unknown as Partial<StripeLike>);
+      return { all, created, create, list, expire, stripe };
+    }
+    const go = (accountId: string, userId: string, stripe: StripeLike, plan = 'team') =>
+      createCheckoutSession(ctxFor({ accountId, userId }), { accountId, plan, successPath: '/billing/success', cancelPath: '/billing/cancel', stripe });
+
+    it('sets a 30 minute expiry on the session', async () => {
+      const { accountId, userId } = await seedAccountWithMember(admin, 'owner', { status: 'unsubscribed', plan: 'starter' });
+      const s = sessionStore();
+      const before = Math.floor(Date.now() / 1000);
+      await go(accountId, userId, s.stripe);
+      const at = s.created[0]!.expires_at as number;
+      expect(at).toBeGreaterThanOrEqual(before + 30 * 60);
+      expect(at).toBeLessThanOrEqual(Math.floor(Date.now() / 1000) + 30 * 60);
+    });
+
+    it('a second checkout expires the first one, and only the account\'s own marked sessions', async () => {
+      const a = await seedAccountWithMember(admin, 'owner', { status: 'unsubscribed', plan: 'starter' });
+      const other = await seedAccountWithMember(admin, 'owner', { status: 'unsubscribed', plan: 'starter' });
+      const s = sessionStore();
+      s.all.push({ id: 'cs_other_account', client_reference_id: other.accountId, metadata: { fx_purpose: 'hosted_checkout', fx_account: other.accountId }, status: 'open' });
+      s.all.push({ id: 'cs_unmarked_same_ref', client_reference_id: a.accountId, metadata: {}, status: 'open' });
+      await go(a.accountId, a.userId, s.stripe);
+      await go(a.accountId, a.userId, s.stripe, 'scale');
+      expect(s.all.filter((x) => x.status === 'open').map((x) => x.id).sort()).toEqual(['cs_other_account', 'cs_test_2', 'cs_unmarked_same_ref'].sort());
+      expect(s.expire.mock.calls.map((c) => c[0])).toEqual(['cs_test_1']);
+    });
+
+    it('concurrent creates for one account are serialised: one session stays open, the others were closed before the next was made', async () => {
+      const a = await seedAccountWithMember(admin, 'owner', { status: 'unsubscribed', plan: 'starter' });
+      const s = sessionStore();
+      const results = await Promise.all([go(a.accountId, a.userId, s.stripe), go(a.accountId, a.userId, s.stripe), go(a.accountId, a.userId, s.stripe)]);
+      expect(results.every((r) => r.ok)).toBe(true);
+      expect(s.create).toHaveBeenCalledTimes(3);
+      expect(s.all.filter((x) => x.status === 'open')).toHaveLength(1);
+      expect(s.expire).toHaveBeenCalledTimes(2);
+    });
+
+    it('a listing that fails opens no new session', async () => {
+      const a = await seedAccountWithMember(admin, 'owner', { status: 'unsubscribed', plan: 'starter' });
+      const s = sessionStore();
+      s.list.mockRejectedValueOnce(new Error('stripe down'));
+      expect(await go(a.accountId, a.userId, s.stripe)).toEqual({ ok: false, reason: 'stripe_unavailable' });
+      expect(s.create).not.toHaveBeenCalled();
+    });
+
+    it('a Stripe client that cannot list or expire sessions opens none (fail closed)', async () => {
+      const a = await seedAccountWithMember(admin, 'owner', { status: 'unsubscribed', plan: 'starter' });
+      const create = vi.fn(async () => ({ url: 'https://checkout.stripe.test/session/x' }));
+      const bare = { checkout: { sessions: { create } }, billingPortal: { sessions: { create } } } as unknown as StripeLike;
+      expect(await go(a.accountId, a.userId, bare)).toEqual({ ok: false, reason: 'stripe_unavailable' });
+      expect(create).not.toHaveBeenCalled();
     });
   });
 

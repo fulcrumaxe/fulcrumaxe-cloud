@@ -2,7 +2,8 @@ import type Stripe from 'stripe';
 import { enginePricePerMonthUsd, planFor, planIds } from '@fx/spend';
 import type { PlanId } from '@fx/spend';
 import { reportError } from '@fx/telemetry';
-import { stripeEnginePriceIdsFromEnv, stripePriceIdsFromEnv } from './env.js';
+import { stripeEnginePriceIdsFromEnv, stripePriceIdsFromEnv, stripeSitekitPriceIdsFromEnv } from './env.js';
+import { checkNoPaymentLinks, type PaymentLinksStripe } from './sitekit/paymentLinks.js';
 
 /**
  * PH-4.10n: the price a customer is shown comes from the plan data, the price Stripe charges comes from a separately
@@ -153,4 +154,44 @@ export function seedPlanPriceVerdictForTest(key: PriceKey, differs: boolean): vo
 export async function planPriceRefused(reader: PriceReader | null | undefined, key: PriceKey, nowMs: number = Date.now()): Promise<boolean> {
   await checkPlanPrices(reader, nowMs);
   return planPriceMismatch(key);
+}
+
+/** PH-4.10q: the fixed health code for a Payment Link that sells one of our prices. */
+export const PAYMENT_LINK_SELLS_PLAN = 'payment_link_sells_plan';
+
+/** Every price id configured for a plan, an engine or a site-kit product: the ones no Payment Link may sell. */
+export function allConfiguredPriceIds(): string[] {
+  const ids = new Set<string>(stripeEnginePriceIdsFromEnv());
+  try {
+    for (const plan of planIds()) for (const id of stripePriceIdsFromEnv(plan)) ids.add(id);
+  } catch {
+    // fx-swallow-ok: plan data unavailable, so only the other prices are covered; the plans are not offered either
+  }
+  for (const product of ['setup', 'sync'] as const) for (const id of stripeSitekitPriceIdsFromEnv(product)) ids.add(id);
+  return [...ids];
+}
+
+let linkCache: { checkedAtMs: number; linkIds: string[] } | null = null;
+
+/** For tests. */
+export function resetPaymentLinkCheck(): void {
+  linkCache = null;
+}
+
+/**
+ * The Payment Links guard (CWE-345), over EVERY configured price, cached like the price check. A Payment Link accepts any `client_reference_id` in its URL,
+ * so one that sells our prices is something the checkout binding must never be able to rely on; health names the links. A look that fails (a key without the
+ * permission, a network error) is reported and keeps the previous answer, so health never fails because it could not look.
+ */
+export async function checkPaymentLinks(stripe: PaymentLinksStripe | null | undefined, nowMs: number = Date.now()): Promise<{ linkIds: string[] }> {
+  if (linkCache && nowMs - linkCache.checkedAtMs < PLAN_PRICE_CHECK_TTL_MS) return { linkIds: linkCache.linkIds };
+  if (!stripe) return { linkIds: linkCache?.linkIds ?? [] };
+  try {
+    const result = await checkNoPaymentLinks(stripe, allConfiguredPriceIds());
+    linkCache = { checkedAtMs: nowMs, linkIds: result.ok ? [] : result.linkIds };
+  } catch (err) {
+    reportError(err, { stage: 'billing.payment_link_check' });
+    linkCache = { checkedAtMs: nowMs, linkIds: linkCache?.linkIds ?? [] };
+  }
+  return { linkIds: linkCache.linkIds };
 }

@@ -1,10 +1,21 @@
 import type { PoolClient } from 'pg';
+import { reportError } from '@fx/telemetry';
+import { withPlatformOps } from './pg.js';
+import type { BillingCtx } from './types.js';
+
+/** PH-4.10p (PH-4.8-F2, CWE-778): the money moves a member starts. Allow-listed in `audit_write_account_action` by migration 1149. */
+export type BillingMoveAction =
+  | 'billing.engine_quantity_requested'
+  | 'billing.plan_item_requested'
+  | 'billing.checkout_session_created'
+  | 'billing.portal_opened';
 
 export type AccountAction =
   | 'account.paused'
   | 'account.resumed'
   | 'account.budgets_changed'
-  | 'account.share_public_figures_changed';
+  | 'account.share_public_figures_changed'
+  | BillingMoveAction;
 
 /**
  * The one way billing records an account action. Internal: deliberately not
@@ -30,4 +41,17 @@ export async function recordAccountAction(
     params.action,
     JSON.stringify(params.payload),
   ]);
+}
+
+/**
+ * PH-4.10p: records a money move the provider has ALREADY answered (a charge, a credit, a session), in a transaction of its own after the provider call, never inside one. The provider's
+ * answer is not undone by a failed audit write: the failure is reported (a fixed stage, no payload) and the caller's result stands. Nothing but the session id (never a url, a key or a
+ * customer id) belongs in `payload` as a Stripe value.
+ */
+export async function recordBillingMove(ctx: BillingCtx, accountId: string, action: BillingMoveAction, payload: Record<string, unknown>): Promise<void> {
+  try {
+    await withPlatformOps(ctx.pool, (client) => recordAccountAction(client, { accountId, userId: ctx.principal.userId, action, payload }));
+  } catch (err) {
+    reportError(err, { stage: 'billing.audit_move' });
+  }
 }

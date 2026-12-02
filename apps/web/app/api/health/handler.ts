@@ -69,6 +69,9 @@ export const PLAN_PRICE_MISMATCH = "plan_price_mismatch";
 /** PH-4.10n: a configured plan price could not be read, so in-app charges for it (an engine raise, a plan added to a subscription) are refused until it can be. */
 export const PLAN_PRICE_UNVERIFIED = "plan_price_unverified";
 
+/** PH-4.10q: a Payment Link sells one of our prices; the links are named in the operator's `payment_links` list. */
+export const PAYMENT_LINK_SELLS_PLAN = "payment_link_sells_plan";
+
 export const MACHINE_KEK_UNSET = "machine_kek_unset";
 const MACHINE_FEATURE = "Hetzner Cloud machines";
 
@@ -78,9 +81,10 @@ export const ENGINE_RELEASE_UNSET = "engine_release_unset";
 /** D#845 MC-13a: the staging fake provider switch is set on a deployment that is not staging (an unset kind counts as production). Operator detail only; the route and the client refuse it regardless. */
 export const FAKE_PROVIDER_IN_PRODUCTION = "fake_provider_in_production";
 
-function detail(report: EnvReport, env: EnvLike, engineReleaseUnset = false, priceMismatch: readonly string[] = [], priceUnverified: readonly string[] = []) {
+function detail(report: EnvReport, env: EnvLike, engineReleaseUnset = false, priceMismatch: readonly string[] = [], priceUnverified: readonly string[] = [], paymentLinks: readonly string[] = []) {
   return {
     ...(priceUnverified.length > 0 ? { price_unverified: [...priceUnverified] } : {}),
+    ...(paymentLinks.length > 0 ? { payment_links: [...paymentLinks] } : {}),
     ...(priceMismatch.length > 0 ? { price_mismatch: [...priceMismatch] } : {}),
     deploy_kind: report.kind,
     missing: report.missing,
@@ -89,7 +93,7 @@ function detail(report: EnvReport, env: EnvLike, engineReleaseUnset = false, pri
     disabled: report.disabled,
     // D#483 S5-e1: a plan-data figure that is absent is named by a fixed code, never a value. Approval still works; the envelope pre-fill is the bare estimate.
     // D#598 P8b: the setup-request env-var check has no credential source bound yet, so it answers "unavailable" and Mark done is the way on.
-    unconfigured: [...(envelopeDefaultMarginPct() === null ? ["envelope_margin_unconfigured"] : []), ...(hostedSandboxCapacityStatus() === "ok" ? [] : ["hosted_sandbox_capacity_unconfigured"]), ...(analysisSettings().on ? [] : ["analysis_unconfigured"]), ...(productionVercelEnvSource.available ? [] : [VERCEL_ENV_SOURCE_UNCONFIGURED]), ...(report.disabled.some((d) => SIGNER_SETTINGS.has(d.name)) ? [BRANCH_CLEANUP_SIGNER_UNCONFIGURED] : []), ...(report.disabled.some((d) => d.feature === MACHINE_FEATURE) ? [MACHINE_KEK_UNSET] : []), ...(report.disabled.some((d) => d.name === "STRIPE_PRICE_ID_ENGINE") ? [ENGINE_PRICE_UNSET] : []), ...(report.disabled.some((d) => d.name === "STRIPE_RECONCILE_KEY") ? [STRIPE_RECONCILE_UNSET] : []), ...(enginePricePerMonthUsd() === null ? [ENGINE_PLAN_UNCONFIGURED] : []), ...(engineReleaseUnset ? [ENGINE_RELEASE_UNSET] : []), ...(priceMismatch.length > 0 ? [PLAN_PRICE_MISMATCH] : []), ...(priceUnverified.length > 0 ? [PLAN_PRICE_UNVERIFIED] : []), ...(fakeProviderInProduction(env) ? [FAKE_PROVIDER_IN_PRODUCTION] : [])],
+    unconfigured: [...(envelopeDefaultMarginPct() === null ? ["envelope_margin_unconfigured"] : []), ...(hostedSandboxCapacityStatus() === "ok" ? [] : ["hosted_sandbox_capacity_unconfigured"]), ...(analysisSettings().on ? [] : ["analysis_unconfigured"]), ...(productionVercelEnvSource.available ? [] : [VERCEL_ENV_SOURCE_UNCONFIGURED]), ...(report.disabled.some((d) => SIGNER_SETTINGS.has(d.name)) ? [BRANCH_CLEANUP_SIGNER_UNCONFIGURED] : []), ...(report.disabled.some((d) => d.feature === MACHINE_FEATURE) ? [MACHINE_KEK_UNSET] : []), ...(report.disabled.some((d) => d.name === "STRIPE_PRICE_ID_ENGINE") ? [ENGINE_PRICE_UNSET] : []), ...(report.disabled.some((d) => d.name === "STRIPE_RECONCILE_KEY") ? [STRIPE_RECONCILE_UNSET] : []), ...(enginePricePerMonthUsd() === null ? [ENGINE_PLAN_UNCONFIGURED] : []), ...(engineReleaseUnset ? [ENGINE_RELEASE_UNSET] : []), ...(priceMismatch.length > 0 ? [PLAN_PRICE_MISMATCH] : []), ...(priceUnverified.length > 0 ? [PLAN_PRICE_UNVERIFIED] : []), ...(paymentLinks.length > 0 ? [PAYMENT_LINK_SELLS_PLAN] : []), ...(fakeProviderInProduction(env) ? [FAKE_PROVIDER_IN_PRODUCTION] : [])],
   };
 }
 
@@ -153,10 +157,10 @@ function withHumanMergeOnlyProblem(report: EnvReport): EnvReport {
  * CRON-OBS-1: `cron` (per-sweep cache tick age and last-connected age, see lib/cronLiveness.ts) is part of the OPERATOR branch only. The caller
  * reads it (it may open one database connection) only for an operator who asked for it, and the public body is unchanged.
  */
-export function healthResponse(env: EnvLike, authHeader: string | null, nowMs: number = Date.now(), cron?: CronLiveness, engineReleaseUnset = false, priceMismatch: readonly string[] = [], priceUnverified: readonly string[] = []): NextResponse {
+export function healthResponse(env: EnvLike, authHeader: string | null, nowMs: number = Date.now(), cron?: CronLiveness, engineReleaseUnset = false, priceMismatch: readonly string[] = [], priceUnverified: readonly string[] = [], paymentLinks: readonly string[] = []): NextResponse {
   const report = withHumanMergeOnlyProblem(withSessionSecretProblems(evaluateEnv(ENV_MANIFEST, env, deployKindOf(env)), env, nowMs));
   const body = { ok: report.ok, config: report.ok ? "ok" : "incomplete", planData: planDataStatus(), outside_meter: outsideMeterOn(env.FX_OUTSIDE_METER) ? "on" : "off", partners: partnerLayerOn(env) ? "on" : "off", ...identity(env) };
   const init = { status: report.ok ? 200 : 503, headers: { "Cache-Control": "no-store" } };
-  if (isOperator(authHeader, env.CRON_SECRET)) return NextResponse.json({ ...body, ...detail(report, env, engineReleaseUnset, priceMismatch, priceUnverified), ...(cron ? { cron } : {}) }, init);
+  if (isOperator(authHeader, env.CRON_SECRET)) return NextResponse.json({ ...body, ...detail(report, env, engineReleaseUnset, priceMismatch, priceUnverified, paymentLinks), ...(cron ? { cron } : {}) }, init);
   return NextResponse.json(body, init);
 }

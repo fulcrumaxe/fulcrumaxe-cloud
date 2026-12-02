@@ -75,6 +75,9 @@ class FakeStripe {
           if (this.failWith) throw this.failWith;
           return { id: 'cs_test_leak', customer: 'cus_leak', subscription: 'sub_leak', url: this.checkoutUrl };
         },
+        // PH-4.10q: a hosted checkout first lists and closes the account's earlier open sessions; this account has none.
+        list: async () => ({ data: [], has_more: false }),
+        expire: async () => ({}),
       },
     },
     prices: {
