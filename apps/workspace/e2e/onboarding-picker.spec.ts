@@ -6,6 +6,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
 import { bootToDesktop } from "./helpers/boot";
 import { engineTrack, withEngine } from "./helpers/onboarding-body";
@@ -405,6 +406,64 @@ test.describe("the project picker and confirm (D#845 ON-7b)", () => {
     await expect(ob(page).locator('[data-testid="ob-engine-project"]')).toContainText("Ask an owner or admin to pick the project");
     await expect(picker(page)).toHaveCount(0);
     expect(m.requests.filter((r) => r.includes("/repos/picker"))).toEqual([]);
+  });
+
+  // FU-241: focus follows the stage (WCAG 2.4.3), and every stage passes axe.
+  const heading = (page: Page) => picker(page).locator("[data-stage-heading]");
+  const axeSerious = async (page: Page, label: string) => {
+    const res = await new AxeBuilder({ page }).include('[data-testid="ob-picker"]').withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa", "best-practice"]).analyze();
+    expect(res.violations.filter((v) => v.impact === "serious" || v.impact === "critical").map((v) => `${label} ${v.impact} ${v.id}`)).toEqual([]);
+  };
+  const focusedHeading = async (page: Page, text: RegExp) => {
+    await expect(heading(page)).toBeFocused();
+    await expect(heading(page)).toHaveText(text);
+    await expect(heading(page)).toHaveAttribute("tabindex", "-1");
+  };
+
+  test("focus moves to the new stage's heading on each stage change, and every picker stage passes axe", async ({ page }) => {
+    const m = mock({ picker: { repos: REPOS, owners: [{ gh_id: 77, login: "acme-org" }] } });
+    await boot(page, m);
+    await expect(heading(page)).toHaveText("Choose a project");
+    await axeSerious(page, "pick");
+    await tid(page, "create").click();
+    await focusedHeading(page, /Create a new project/);
+    await axeSerious(page, "create");
+    await tid(page, "back").click();
+    await focusedHeading(page, /Choose a project/);
+    await pickRepo(page, R1);
+    await focusedHeading(page, /Set up acme\/api/);
+    await axeSerious(page, "confirm");
+    await tid(page, "confirm").click();
+    await expect(tid(page, "placed")).toContainText("Placed acme/api");
+    await focusedHeading(page, /Placed acme\/api/);
+    await axeSerious(page, "placed");
+  });
+
+  test("the failed read and a refusal's error banner pass axe, and the failed stage's heading is the focus target", async ({ page }) => {
+    const bad = mock({ picker: { status: 500, json: { error: { code: "boom", message: "x", request_id: "r" } } } });
+    await boot(page, bad);
+    await expect(tid(page, "load-failed")).toHaveText("Your repos couldn't be loaded.");
+    await expect(heading(page)).toHaveAttribute("tabindex", "-1");
+    await axeSerious(page, "failed");
+    const m = mock({ place: err(409, "setup_exists") });
+    const page2 = await page.context().newPage();
+    await boot(page2, m);
+    await pickRepo(page2, R1);
+    await tid(page2, "confirm").click();
+    await expect(tid(page2, "error")).toBeVisible();
+    await axeSerious(page2, "refusal");
+  });
+
+  test("a setup_exists refusal's See that setup button reads the onboarding state again, for the setup id the refusal named", async ({ page }) => {
+    const m = mock({ place: { status: 409, json: { error: { code: "setup_exists", message: "SERVER WORDS", request_id: "r" }, setup_id: R4 } } });
+    await boot(page, m);
+    let reads = 0;
+    page.on("request", (r) => { if (new URL(r.url()).pathname === "/api/v1/onboarding") reads += 1; });
+    await pickRepo(page, R1);
+    await tid(page, "confirm").click();
+    await expect(tid(page, "see-setup")).toBeVisible();
+    await tid(page, "see-setup").click();
+    await expect.poll(() => reads).toBeGreaterThan(0);
   });
 
   test("the way back: Change repo and Back return to the list without sending anything", async ({ page }) => {
