@@ -3,7 +3,7 @@
 // D#37 WS-B: runs e2e/idle-network.spec.ts against the built cloud-profile
 // dist/, served by e2e/fixture-server.mjs. `pnpm --filter workspace e2e`
 // builds dist/ first (see package.json's "e2e" script), then this config's
-// webServer starts the fixture server against a fixed port and waits for
+// webServer starts the fixture server against a free port and waits for
 // it to answer before any test runs.
 //
 // flake.nix provides Playwright's browsers via nixpkgs
@@ -12,6 +12,7 @@
 
 import { readFileSync } from "node:fs";
 import { defineConfig, devices } from "@playwright/test";
+import { applyE2ePorts } from "./e2e/e2e-ports.mjs";
 import { skipInsideRunnerSandbox } from "./e2e/runner-job-guard.mjs";
 
 // Inside a runner job or check this prints the named skip and exits before any server starts, so it can never hang there.
@@ -25,11 +26,9 @@ const PLAN_DATA_FIXTURE = readFileSync(
 // NODE_ENV=test is what lets the loader accept the fixture; these servers do not otherwise read NODE_ENV.
 const planDataEnv = { FX_PLAN_DATA: process.env.FX_PLAN_DATA ?? PLAN_DATA_FIXTURE, NODE_ENV: "test" };
 
-// Overridable so two checkouts (or a stray server from a deleted worktree) can
-// run the suite on one machine without a port clash or, worse, one run silently
-// reusing the other's server.
-const PORT = Number(process.env.E2E_PORT ?? 4319);
-const FIRST_PARTY_PORT = Number(process.env.E2E_FIRST_PARTY_PORT ?? 4320);
+// Free ports by default; E2E_PORT / E2E_FIRST_PARTY_PORT (which CI sets) must be free too. A server already listening is
+// never reused unless E2E_REUSE_SERVER=1 says so, so a run cannot silently test another checkout's build.
+const { port: PORT, firstPartyPort: FIRST_PARTY_PORT, reuse: REUSE_SERVER } = applyE2ePorts();
 const BASE_URL = `http://127.0.0.1:${PORT}`;
 
 export default defineConfig({
@@ -62,7 +61,7 @@ export default defineConfig({
       command: `node e2e/fixture-server.mjs --dist dist --port ${PORT}`,
       url: BASE_URL,
       env: planDataEnv,
-      reuseExistingServer: !process.env.CI,
+      reuseExistingServer: REUSE_SERVER,
       timeout: 30_000,
     },
     // D#37 C24 / WS-F0: a second dist, built from the TEST profile that
@@ -76,7 +75,7 @@ export default defineConfig({
         `node e2e/fixture-server.mjs --dist dist-first-party --port ${FIRST_PARTY_PORT}`,
       url: `http://127.0.0.1:${FIRST_PARTY_PORT}`,
       env: planDataEnv,
-      reuseExistingServer: !process.env.CI,
+      reuseExistingServer: REUSE_SERVER,
       timeout: 120_000,
     },
   ],
