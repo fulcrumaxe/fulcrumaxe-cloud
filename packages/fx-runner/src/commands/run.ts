@@ -641,6 +641,7 @@ export async function runCommand(ctx: CommandContext, host: RunHost, hooks: RunH
       ...(host.engine.sessionOfRun === undefined ? {} : { sessionOfRun: (runId: string) => host.engine.sessionOfRun!(stateDir, runId) }),
       client,
       keyring,
+      identity: { runnerId: registration.runner_id, accountId: registration.account_id },
       clock,
       ledger,
       ...(live === undefined ? {} : { credentialsReady: () => readyOrCode(() => live.refresh(), ctx) }),

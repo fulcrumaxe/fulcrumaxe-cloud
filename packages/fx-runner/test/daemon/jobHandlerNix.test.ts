@@ -19,7 +19,7 @@ import { generateRunnerKey } from "../../src/keys.js";
 import { fakeGitPath } from "../helpers/fakeGitPath.js";
 import { ledgerOptions } from "../helpers/ledgerOptions.js";
 import { NIX_FLAKE_CHANGED_NOTE } from "../../src/job/prompt.js";
-import { jobFor, KEYRING, signRaw } from "../helpers/signedJob.js";
+import { jobFor, KEYRING, signRaw, RIG_IDENTITY } from "../helpers/signedJob.js";
 import { startStrictRunnerCloud, type StrictRunnerCloud } from "../helpers/strictRunnerCloud.js";
 
 /**
@@ -100,7 +100,7 @@ function rig(over: { source?: NixSource | (() => never); skips?: NixSkip[]; deta
     return (over.source as NixSource | undefined) ?? { kind: "flake", mirrorDir: "/cache/mirrors/m.git", lock: LOCK };
   };
   const deps: JobHandlerDeps = {
-    client, keyring: KEYRING, clock, run, sandbox: port, ledger: createFileLedger(path.join(root, "jobs.json"), ledgerOptions()), git, events: createEventRelay(),
+    client, keyring: KEYRING, identity: RIG_IDENTITY, clock, run, sandbox: port, ledger: createFileLedger(path.join(root, "jobs.json"), ledgerOptions()), git, events: createEventRelay(),
     recordSession: (id, workspace) => recordSession(path.join(root, "sessions.json"), id, workspace), heartbeatMs: 1e9, flushMs: 1e9, runJobFn: runJob,
     nix: createNixShell({ nixBin: path.join(root, "nix"), bwrapBin: path.join(root, "bwrap"), viewFs: { exists: () => true, isDir: () => true, isFile: () => false, list: () => [] }, capture, dataDir: path.join(root, "nix-data"), storeExists: () => true, identity: async () => ({ user: "runner", groups: ["users"] }) }),
     onNixSkip: (skip) => over.skips?.push(skip),

@@ -26,6 +26,7 @@ import { createRunnerPlanePushFacade } from "../../src/runnerPlanePush.js";
 import { createSeatResolver } from "../../src/seat.js";
 import { createRunStarter } from "../../src/starter.js";
 import type { CheckFixDeps } from "../../src/checkFix.js";
+import { testBinder } from "../helpers/testBinder.js";
 
 /**
  * D#483 PIPELINE-SCENARIO-HARNESS: the shared world of the scenario tests in this directory. Everything on the path is the product's own: the triage and the
@@ -195,7 +196,7 @@ export async function createWorld(): Promise<World> {
       await admin.query("UPDATE runners SET allowed_repo_ids = $2::uuid[], allowed_roles = '{}' WHERE id = $1", [id, [a.repoId]]);
       const fake = new FakeGithub();
       const repo = fake.addRepo("acme", "widgets");
-      const claims = createRunnerClaimFacade(writerPool, { visibility, randomBetween: (min) => min });
+      const claims = createRunnerClaimFacade(writerPool, { ...testBinder, visibility, randomBetween: (min) => min });
       const done = createRunnerDoneFacade(writerPool);
       const publicRepo = new FakePublicPlane();
       const planeFacade = createRunnerPlanePushFacade(writerPool, { publicHead: (i) => publicRepo.branchHead(i), pullRequestState: async () => "open" });

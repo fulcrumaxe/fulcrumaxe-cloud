@@ -27,6 +27,7 @@ import { createRunnerDoneFacade } from "../src/runnerDone.js";
 import { createRunnerGitTicketFacade } from "../src/runnerGitTicket.js";
 import { createSeatResolver } from "../src/seat.js";
 import { createRunStarter } from "../src/starter.js";
+import { testBinder } from "./helpers/testBinder.js";
 
 /**
  * [pg] A person presses Request changes on a runner item whose earlier fix round ended `failed` with no session (a refused push). A runner run has one runner child
@@ -138,7 +139,7 @@ describe("a person Request changes after a failed round starts a new round [pg]"
 
     const fake = new FakeGithub();
     const repo = fake.addRepo("acme", "widgets");
-    const claims = createRunnerClaimFacade(writerPool, { visibility, randomBetween: (min) => min });
+    const claims = createRunnerClaimFacade(writerPool, { ...testBinder, visibility, randomBetween: (min) => min });
     const done = createRunnerDoneFacade(writerPool);
     const deps: RunnerCloudDeps = {
       appUserPool: appPool,

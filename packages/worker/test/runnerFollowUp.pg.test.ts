@@ -15,6 +15,7 @@ import { createFollowUpPorts, requestFollowUp, type FollowUpPorts, type FollowUp
 import { createAdvanceModule, FOLLOW_UP_CHAIN_MAX_RUNS } from "../src/advance.js";
 import { createFakeRunnerLimits } from "../../runner/test/helpers/runnerTargetFakes.js";
 import { createFakeContinuationBinding } from "../../runner/test/helpers/fakeContinuationBinding.js";
+import { testBinder } from "./helpers/testBinder.js";
 
 /**
  * [pg] D#6 R2b-3 (C21 section 4): the run that follows a lost lease or a usage limit, against the real definer
@@ -269,7 +270,7 @@ describe("runner follow-up runs [pg]", () => {
       await sweep();
       const [c] = await child(parent);
       await admin.query("UPDATE agent_runs SET job_signed = $2::jsonb WHERE id = $1", [c.id, JSON.stringify(signJob(job(c.id), key))]);
-      const facade = createRunnerClaimFacade(writerPool, { visibility: { visibility: async () => "private" }, now: () => clock, randomBetween: (min) => min });
+      const facade = createRunnerClaimFacade(writerPool, { ...testBinder, visibility: { visibility: async () => "private" }, now: () => clock, randomBetween: (min) => min });
       expect(await facade.claimRunnerRun({ accountId: A.accountId, runnerId: runnerA })).toMatchObject({ kind: "claimed", runId: c.id, leaseGeneration: 1 });
     });
 
@@ -419,7 +420,7 @@ describe("runner follow-up runs [pg]", () => {
     it("the same for a usage limit: the events batch is accepted, the run is failed and no child is made", async () => {
       const id = await run({ lease: clock + 60_000 });
       await initiatorLeaves(id);
-      const f = createRunnerClaimFacade(writerPool, { visibility: { visibility: async () => "private" }, now: () => clock, followUp: ports });
+      const f = createRunnerClaimFacade(writerPool, { ...testBinder, visibility: { visibility: async () => "private" }, now: () => clock, followUp: ports });
       const out = await f.ingestRunnerEvents({ accountId: A.accountId, runnerId: runnerA, runId: id, leaseGeneration: 1, events: [{ seq: 0, ts: new Date(clock).toISOString(), type: "usage_limit_reached" }] });
       expect(out).toMatchObject({ outcome: "accepted", stored: 1, ended: "usage_limit" });
       expect((await admin.query("SELECT status FROM agent_runs WHERE id = $1", [id])).rows[0].status).toBe("failed");
@@ -512,7 +513,7 @@ describe("runner follow-up runs [pg]", () => {
   });
 
   describe("after a usage limit", () => {
-    const facade = () => createRunnerClaimFacade(writerPool, { visibility: { visibility: async () => "private" }, now: () => clock, randomBetween: (min) => min, followUp: ports });
+    const facade = () => createRunnerClaimFacade(writerPool, { ...testBinder, visibility: { visibility: async () => "private" }, now: () => clock, randomBetween: (min) => min, followUp: ports });
     const limit = async (resetAt: string | undefined) => {
       const id = await run({ lease: clock + 60_000 });
       const event = { seq: 0, ts: new Date(clock).toISOString(), type: "usage_limit_reached" as const, ...(resetAt === undefined ? {} : { reset_at: resetAt }) };
@@ -583,7 +584,7 @@ describe("runner follow-up runs [pg]", () => {
       const errors: string[] = [];
       ports = { ...ports, dispatchChild: async () => Promise.reject(new Error("no signer")) };
       const id = await run({ lease: clock + 60_000 });
-      const f = createRunnerClaimFacade(writerPool, { visibility: { visibility: async () => "private" }, now: () => clock, followUp: ports, onError: (runId) => errors.push(runId) });
+      const f = createRunnerClaimFacade(writerPool, { ...testBinder, visibility: { visibility: async () => "private" }, now: () => clock, followUp: ports, onError: (runId) => errors.push(runId) });
       const out = await f.ingestRunnerEvents({ accountId: A.accountId, runnerId: runnerA, runId: id, leaseGeneration: 1, events: [{ seq: 0, ts: new Date(clock).toISOString(), type: "usage_limit_reached" }] });
       expect(out).toMatchObject({ outcome: "accepted", stored: 1, ended: "usage_limit" });
       expect(errors).toEqual([id]);
@@ -592,7 +593,7 @@ describe("runner follow-up runs [pg]", () => {
 
     it("a credential mismatch makes no follow-up", async () => {
       const id = await run({ lease: clock + 60_000 });
-      const out = await createRunnerClaimFacade(writerPool, { visibility: { visibility: async () => "private" }, now: () => clock, followUp: ports }).ingestRunnerEvents({
+      const out = await createRunnerClaimFacade(writerPool, { ...testBinder, visibility: { visibility: async () => "private" }, now: () => clock, followUp: ports }).ingestRunnerEvents({
         accountId: A.accountId,
         runnerId: runnerA,
         runId: id,
@@ -606,7 +607,7 @@ describe("runner follow-up runs [pg]", () => {
   });
 
   describe("after a run_ended event (D#6 R4a-2, C24 section 1)", () => {
-    const facade = () => createRunnerClaimFacade(writerPool, { visibility: { visibility: async () => "private" }, now: () => clock, randomBetween: (min) => min, followUp: ports });
+    const facade = () => createRunnerClaimFacade(writerPool, { ...testBinder, visibility: { visibility: async () => "private" }, now: () => clock, randomBetween: (min) => min, followUp: ports });
     const endWith = (runId: string, reason: string, detail?: string) =>
       facade().ingestRunnerEvents({ accountId: A.accountId, runnerId: runnerA, runId, leaseGeneration: 1, events: [{ seq: 0, ts: new Date(clock).toISOString(), type: "run_ended", reason, ...(detail === undefined ? {} : { detail }) } as never] });
     /** The status, and the reason of the last status change (the reason is recorded on the event, not on the row). */
@@ -858,7 +859,7 @@ describe("runner follow-up runs [pg]", () => {
       const { id } = await jobless();
       // A runner that may take nothing only learns how long to wait.
       await admin.query("UPDATE runners SET allowed_repo_ids = '{}' WHERE id = $1", [runnerA]);
-      const f = createRunnerClaimFacade(writerPool, { visibility: { visibility: async () => "private" }, now: () => clock, randomBetween: (min) => min });
+      const f = createRunnerClaimFacade(writerPool, { ...testBinder, visibility: { visibility: async () => "private" }, now: () => clock, randomBetween: (min) => min });
       expect(await f.claimRunnerRun({ accountId: A.accountId, runnerId: runnerA })).toEqual({ kind: "idle", retryAfter: 60 });
       // Once the job is there, the same run is work a runner could take: the poll shortens.
       await setJob(id);
@@ -904,7 +905,7 @@ describe("runner follow-up runs [pg]", () => {
 
       it("a usage-limit follow-up is marked for when it becomes claimable, not before", async () => {
         const id = await run({ lease: clock + 60_000 });
-        const f = createRunnerClaimFacade(writerPool, { visibility: { visibility: async () => "private" }, now: () => clock, followUp: ports });
+        const f = createRunnerClaimFacade(writerPool, { ...testBinder, visibility: { visibility: async () => "private" }, now: () => clock, followUp: ports });
         await f.ingestRunnerEvents({ accountId: A.accountId, runnerId: runnerA, runId: id, leaseGeneration: 1, events: [{ seq: 0, ts: new Date(clock).toISOString(), type: "usage_limit_reached" }] });
         await settleWrites();
         const [made] = await child(id);
@@ -914,7 +915,7 @@ describe("runner follow-up runs [pg]", () => {
       });
 
       it("a run that ends while another run waits marks the account; with nothing waiting it does not", async () => {
-        const ended = (id: string) => createRunnerClaimFacade(writerPool, { visibility: { visibility: async () => "private" }, now: () => clock, followUp: ports }).ingestRunnerEvents({ accountId: A.accountId, runnerId: runnerA, runId: id, leaseGeneration: 1, events: [{ seq: 0, ts: new Date(clock).toISOString(), type: "run_ended", reason: "agent_failed" } as never] });
+        const ended = (id: string) => createRunnerClaimFacade(writerPool, { ...testBinder, visibility: { visibility: async () => "private" }, now: () => clock, followUp: ports }).ingestRunnerEvents({ accountId: A.accountId, runnerId: runnerA, runId: id, leaseGeneration: 1, events: [{ seq: 0, ts: new Date(clock).toISOString(), type: "run_ended", reason: "agent_failed" } as never] });
         const alone = await run({ lease: clock + 60_000 });
         await admin.query("UPDATE agent_runs SET status = 'cancelled' WHERE account_id = $1 AND runtime = 'runner' AND status = 'pending'", [A.accountId]);
         expect(await ended(alone)).toMatchObject({ outcome: "accepted", ended: expect.any(String) });

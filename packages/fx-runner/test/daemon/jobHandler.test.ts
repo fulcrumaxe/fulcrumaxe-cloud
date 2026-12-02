@@ -27,7 +27,7 @@ import { testLaunch } from "../helpers/launch.js";
 import { createGitPath } from "../../src/daemon/gitPath.js";
 import { generateRunnerKey } from "../../src/keys.js";
 import { roleToolsDigest } from "../../src/job/roleTools.js";
-import { KEYRING, jobFor, signRaw, signedJob } from "../helpers/signedJob.js";
+import { KEYRING, boundJob, jobFor, signRaw, signedJob, RIG_IDENTITY } from "../helpers/signedJob.js";
 import { until } from "../helpers/manualClock.js";
 import { OPEN_GATE } from "../helpers/openGate.js";
 import { retryBody, startStrictRunnerCloud, stopBody, type StrictRunnerCloud } from "../helpers/strictRunnerCloud.js";
@@ -135,7 +135,7 @@ function makeRig(over: { portOver?: Parameters<typeof recordingPort>[0]; handler
   };
   const ledger = createFileLedger(path.join(root, "jobs.json"), ledgerOptions());
   const deps: JobHandlerDeps = {
-    client, keyring: KEYRING, clock, run, sandbox: port.port, ledger, git: fakeGitPath(), events: relay, recordSession: (id, workspace) => recordSession(sessionsFile, id, workspace),
+    client, keyring: KEYRING, identity: RIG_IDENTITY, clock, run, sandbox: port.port, ledger, git: fakeGitPath(), events: relay, recordSession: (id, workspace) => recordSession(sessionsFile, id, workspace),
     heartbeatMs: 1e9, flushMs: 1e9, activityFlushMs: 1e9, runJobFn: (job, d) => (calls++, runJob(job, d)), ...over.handler,
   };
   const handler = createJobHandler(deps);
@@ -149,6 +149,9 @@ function makeRig(over: { portOver?: Parameters<typeof recordingPort>[0]; handler
     },
   };
 }
+
+/** PH-4.10x: a hand-made claim as the cloud would hand it out to this rig's runner: bound to its identity and the claim's own lease generation. */
+const withBinding = (claimed: Claimed): Claimed => (claimed.kind !== "claimed" || claimed.signedJob.binding !== undefined ? claimed : { ...claimed, signedJob: boundJob(claimed.signedJob, { ...RIG_IDENTITY, leaseGeneration: claimed.leaseGeneration }) });
 
 const sentToCloud = (): string[] => cloud.seen.map((s) => s.path.replace(/[0-9a-f-]{36}/, ":id"));
 
@@ -184,7 +187,7 @@ describe("a verified job runs and is reported done", () => {
 
   it("a job that requires a microVM runs on a handler whose engine is microvm, and not on one whose engine is left unset", async () => {
     const asked = signedJob({ requires_engine: "microvm" });
-    const claimed: Claimed = { kind: "claimed", signedJob: asked, runId: asked.job.run_id, leaseGeneration: 1 };
+    const claimed: Claimed = withBinding({ kind: "claimed", signedJob: asked, runId: asked.job.run_id, leaseGeneration: 1 });
     const unset = makeRig();
     expect((await unset.handle(claimed)).status).toBe("refused");
     unset.ledger.close();
@@ -223,13 +226,14 @@ describe("a job that fails verification never reaches runJob", () => {
     { reason: "job_refused", detail: "role_card_hash_mismatch" },
     { reason: "job_refused", detail: "role_tools_mismatch" },
     { reason: "repo_not_private" },
-    { reason: "job_refused", detail: "run_id_mismatch" },
+    // The claim binding names the run it was made for, so a job for another run is stopped by it first; `run_id_mismatch` stays as the second check behind it.
+    { reason: "job_refused", detail: "job_binding_invalid" },
     { reason: "job_refused", detail: "engine_required" },
   ];
   cases.forEach(([name, make], index) => {
     it(`${name}: refused, zero runJob calls, no sandbox, no workspace, and exactly one events call holding one run_ended`, async () => {
       const rig = makeRig();
-      const claimed = make();
+      const claimed = withBinding(make());
       const result = await rig.handle(claimed);
       expect(result.status, name).toBe("refused");
       expect(rig.runJobCalls()).toBe(0);
@@ -258,11 +262,11 @@ describe("a job that fails verification never reaches runJob", () => {
     const reasons: string[] = [];
     for (const [, make] of cases) {
       const rig = makeRig();
-      const result = await rig.handle(make());
+      const result = await rig.handle(withBinding(make()));
       rig.ledger.close();
       reasons.push(result.status === "refused" ? result.reason : result.status);
     }
-    expect(reasons).toEqual(["job_signature_invalid", "job_signature_invalid", "job_signature_invalid", "task_prompt_hash_mismatch", "role_card_hash_mismatch", "role_tools_mismatch", "repo_not_private", "run_id_mismatch", "engine_required"]);
+    expect(reasons).toEqual(["job_signature_invalid", "job_signature_invalid", "job_signature_invalid", "task_prompt_hash_mismatch", "role_card_hash_mismatch", "role_tools_mismatch", "repo_not_private", "job_binding_invalid", "engine_required"]);
   });
 
   it("an unknown role is refused on its own detail (the hash check names it)", async () => {
@@ -1439,5 +1443,37 @@ describe("a playwright deploy verifier job through the handler (D#749 V2c-2b)", 
     const claimed = await w.rig.claim();
     expect((await w.rig.handle(claimed)).status).toBe("completed");
     expect(w.rig.port.starts[0]!.browserMethod).toBeUndefined();
+  });
+});
+
+describe("a claimed job must be bound to this runner and account (PH-4.10x)", () => {
+  const IDENTITY = RIG_IDENTITY;
+  const bind = (signed: ReturnType<typeof signedJob>, over: Partial<typeof IDENTITY> = {}) => boundJob(signed, { ...IDENTITY, ...over, leaseGeneration: 1 });
+
+  it("a job bound for this runner runs", async () => {
+    const rig = makeRig();
+    expect((await rig.handle(await rig.claim(bind(signedJob())))).status).toBe("completed");
+    expect(rig.runJobCalls()).toBe(1);
+  });
+
+  it.each([
+    ["another runner", () => bind(signedJob(), { runnerId: "22222222-2222-4222-8222-222222222222" })],
+    ["another account", () => bind(signedJob(), { accountId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb" })],
+    ["no binding", () => signedJob()],
+  ])("a job bound for %s starts nothing and says job_binding_invalid", async (_name, make) => {
+    const rig = makeRig();
+    cloud.bindClaimsTo = undefined; // the cloud hands out the job exactly as given
+    const claimed = await rig.claim(make());
+    expect((await rig.handle(claimed)).status).not.toBe("completed");
+    expect(rig.port.calls).toEqual([]);
+    expect(cloud.runs.get(claimed.runId)?.endedBy).toMatchObject({ type: "run_ended", reason: "job_refused", detail: "job_binding_invalid" });
+  });
+
+  it("a replay of a bound job on the same runner is still refused as a duplicate", async () => {
+    const rig = makeRig();
+    const first = await rig.claim(bind(signedJob()));
+    expect((await rig.handle(first)).status).toBe("completed");
+    expect(await rig.handle(first)).toEqual({ status: "duplicate" });
+    expect(rig.port.calls.filter((c) => c === "create")).toHaveLength(1);
   });
 });

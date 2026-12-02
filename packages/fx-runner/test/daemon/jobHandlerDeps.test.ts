@@ -17,7 +17,7 @@ import { createWorkspaceStore } from "../../src/job/workspace.js";
 import type { SandboxPort, StartDetachedOptions } from "../../src/sandbox/port.js";
 import { fakeGitPath } from "../helpers/fakeGitPath.js";
 import { ledgerOptions } from "../helpers/ledgerOptions.js";
-import { jobFor, KEYRING, signRaw } from "../helpers/signedJob.js";
+import { jobFor, KEYRING, signRaw, RIG_IDENTITY } from "../helpers/signedJob.js";
 import { startStrictRunnerCloud, type StrictRunnerCloud } from "../helpers/strictRunnerCloud.js";
 
 /** D#6 C44-4: the closed `deps_registry_not_allowed` detail and its one fixed prompt line, through the real job handler and prompt. */
@@ -61,7 +61,7 @@ function rig(lockfile: ((workspace: string) => void) | undefined, kept?: string,
   const run: Omit<RunJobDeps, "sandbox" | "ledger"> = { workspaces: createWorkspaceStore(path.join(root, "work")), credentials: { mode: "subscription" }, planSession: () => (kept === undefined ? { kind: "fresh", branch: null } : { kind: "resume", sessionId: "s1", workspace: kept }), defaultModel: "sonnet" };
   const git = fakeGitPath({ resume: async () => ({ base: "c".repeat(40) }), prepare: async (_job, _claimed, workspace) => { lockfile?.(workspace); return { base: "c".repeat(40) }; } });
   const deps: JobHandlerDeps = {
-    client, keyring: KEYRING, clock, run, sandbox: port, ledger: createFileLedger(path.join(root, "jobs.json"), ledgerOptions()), git, events: createEventRelay(),
+    client, keyring: KEYRING, identity: RIG_IDENTITY, clock, run, sandbox: port, ledger: createFileLedger(path.join(root, "jobs.json"), ledgerOptions()), git, events: createEventRelay(),
     recordSession: (id, workspace) => recordSession(path.join(root, "sessions.json"), id, workspace), heartbeatMs, flushMs: 1e9, runJobFn: runJob,
     onDepsDetail: (detail) => details.push(detail),
     ...(depsInstall === undefined ? {} : { depsInstall, packageStoreRoot: path.join(root, "stores") }),

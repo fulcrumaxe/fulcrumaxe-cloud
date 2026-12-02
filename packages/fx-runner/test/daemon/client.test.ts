@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ClaimReply, DoneReply, EventsReply, HeartbeatReply, SeqNotIncreasingReply, StopReply, signRequest, type LocalOnlyEvent } from "@fulcrumaxe/runner-protocol";
 import { createRunnerClient, type RunnerClient } from "../../src/daemon/client.js";
 import { generateRunnerKey, type RunnerKey } from "../../src/keys.js";
-import { signedJob } from "../helpers/signedJob.js";
+import { RIG_IDENTITY, signedJob } from "../helpers/signedJob.js";
 import { retryBody, startStrictRunnerCloud, stopBody, type StrictRunnerCloud } from "../helpers/strictRunnerCloud.js";
 
 let cloud: StrictRunnerCloud;
@@ -57,6 +57,14 @@ describe("claim", () => {
   });
 
   it("a queued job comes back as the signed job, its run id and the lease generation", async () => {
+    const signed = signedJob();
+    cloud.enqueue(signed);
+    // The fake cloud binds the claim to the rig runner (PH-4.10x), and the client hands the binding through untouched.
+    expect(await client.claim()).toEqual({ kind: "claimed", signedJob: { ...signed, binding: expect.objectContaining({ purpose: "job_claim_v1", ...{ runner_id: RIG_IDENTITY.runnerId, account_id: RIG_IDENTITY.accountId }, run_id: signed.job.run_id, lease_generation: 1 }) }, runId: signed.job.run_id, leaseGeneration: 1 });
+  });
+
+  it("a job the cloud hands out without a binding comes back without one", async () => {
+    cloud.bindClaimsTo = undefined;
     const signed = signedJob();
     cloud.enqueue(signed);
     expect(await client.claim()).toEqual({ kind: "claimed", signedJob: signed, runId: signed.job.run_id, leaseGeneration: 1 });

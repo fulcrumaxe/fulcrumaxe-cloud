@@ -14,7 +14,7 @@ import type { SandboxPort, StartDetachedOptions } from "../../src/sandbox/port.j
 import { generateRunnerKey } from "../../src/keys.js";
 import { fakeGitPath } from "../helpers/fakeGitPath.js";
 import { ledgerOptions } from "../helpers/ledgerOptions.js";
-import { jobFor, KEYRING, signRaw } from "../helpers/signedJob.js";
+import { jobFor, KEYRING, signRaw, RIG_IDENTITY } from "../helpers/signedJob.js";
 import { startStrictRunnerCloud, type StrictRunnerCloud } from "../helpers/strictRunnerCloud.js";
 
 /**
@@ -57,7 +57,7 @@ function rig() {
   };
   const run: Omit<RunJobDeps, "sandbox" | "ledger"> = { workspaces: createWorkspaceStore(path.join(root, "work")), credentials: { mode: "subscription" }, planSession: () => ({ kind: "fresh", branch: null }), defaultModel: "sonnet" };
   const deps: JobHandlerDeps = {
-    client, keyring: KEYRING, clock, run, sandbox: port, ledger: createFileLedger(path.join(root, "jobs.json"), ledgerOptions()), git: fakeGitPath({ prepare: async () => ({ base: BASE }) }), events: createEventRelay(),
+    client, keyring: KEYRING, identity: RIG_IDENTITY, clock, run, sandbox: port, ledger: createFileLedger(path.join(root, "jobs.json"), ledgerOptions()), git: fakeGitPath({ prepare: async () => ({ base: BASE }) }), events: createEventRelay(),
     recordSession: (id, workspace) => recordSession(path.join(root, "sessions.json"), id, workspace), heartbeatMs: 1e9, flushMs: 1e9, runJobFn: runJob,
   };
   return {

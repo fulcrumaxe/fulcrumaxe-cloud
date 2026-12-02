@@ -12,6 +12,7 @@ import { createAdvanceModule } from "../src/advance.js";
 import { createRunnerClaimFacade } from "../src/runnerClaims.js";
 import { createRunStarter } from "../src/starter.js";
 import type { SeatResult } from "../src/seat.js";
+import { testBinder } from "./helpers/testBinder.js";
 
 /**
  * D#6 C29 (R3c-2) [pg]: the panel's and the PM's wait budgets are measured from the run's own record, so a step that is handed
@@ -76,7 +77,7 @@ describe("a runner run's running time as the workflow reads it [pg]", { timeout:
 
     const runnerId = await insertRunner(admin, a.accountId, a.userId, { credentialMode: "api_key", protocolVersion: CURRENT_PROTOCOL_VERSION });
     await admin.query("UPDATE runners SET allowed_repo_ids = $2::uuid[], allowed_roles = '{}' WHERE id = $1", [runnerId, [a.repoId]]);
-    const claims = createRunnerClaimFacade(writerPool, { visibility, randomBetween: (min) => min });
+    const claims = createRunnerClaimFacade(writerPool, { ...testBinder, visibility, randomBetween: (min) => min });
     const claimed = await claims.claimRunnerRun({ accountId: a.accountId, runnerId });
     if (claimed.kind !== "claimed") throw new Error("nothing to claim");
 

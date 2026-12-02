@@ -7,7 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Pool, PoolClient } from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { CURRENT_PROTOCOL_VERSION, jwkThumbprint, verifyJob, type JobKeyring } from "@fulcrumaxe/runner-protocol";
+import { CURRENT_PROTOCOL_VERSION, bindJob, jwkThumbprint, verifyJob, type JobKeyring } from "@fulcrumaxe/runner-protocol";
 import { RunnerTarget, SandboxTarget, createJobIssuer, createJobSigner, createPgJobContext, type ExecutionTargetRegistry } from "@fx/runner";
 import { createPool } from "@fx/db/src/pool.js";
 import { seedAccount, type SeedRefs } from "@fx/db/test/helpers/seed.js";
@@ -106,7 +106,7 @@ describe("the runner build path, end to end [pg]", { timeout: 180_000 }, () => {
     bare = createBareGithub();
     github = await startGithubServer(() => fake);
     const visibility = { visibility: async () => "private" as const };
-    const claims = createRunnerClaimFacade(writerPool, { visibility, randomBetween: (min) => min });
+    const claims = createRunnerClaimFacade(writerPool, { bindJob: (signed, input) => bindJob(signed, input, jobKey), visibility, randomBetween: (min) => min });
     const done = createRunnerDoneFacade(writerPool);
     const gitTickets = createRunnerGitTicketFacade(null as never, { signer: null, audience: null });
     const pullRequests = createHarnessPullRequestPort({ github, appLogin: FAKE_APP_LOGIN });
@@ -172,6 +172,7 @@ describe("the runner build path, end to end [pg]", { timeout: 180_000 }, () => {
       cloudOrigin: cloud.origin,
       key: { privateKey: runnerKey.privateKey, publicJwk: runnerKey.jwk, jkt: jwkThumbprint(runnerKey.jwk) },
       keyring,
+      identity: { runnerId, accountId: a.accountId },
       binary: agent.binary,
       remoteUrl: () => bare.url,
     });

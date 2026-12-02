@@ -14,7 +14,9 @@ import {
   SURVEY_PUBLIC_CAPABILITY,
   publicRepoAllowed,
   SignedJobSchema,
+  JOB_BINDING_PROTOCOL,
   canonicalJson,
+  type BindJobInput,
   capacityFreeSlots,
   redactDeep,
   type ClaimCapacity,
@@ -136,6 +138,11 @@ export interface RunnerClaimFacade {
 
 export interface RunnerClaimDeps {
   visibility: RepoVisibilityPort;
+  /**
+   * PH-4.10x: signs the claim-time binding (the job-signing key, held by the worker). A runner of `JOB_BINDING_PROTOCOL` or later is handed only a bound job; without this port such a
+   * runner is offered nothing (the job stays queued), because it would refuse an unbound one. A runner below that protocol is never bound and gets the shape it always did.
+   */
+  bindJob?: (signed: SignedJob, input: BindJobInput) => SignedJob;
   /** Tests inject a fixed clock (milliseconds since the epoch). */
   now?: () => number;
   /** A whole number in [min, max]; tests pin it. */
@@ -543,6 +550,9 @@ export function createRunnerClaimFacade(runnerPool: Pool, deps: RunnerClaimDeps)
           const parsed = SignedJobSchema.safeParse(candidate.job_signed);
           // A job that does not parse, or has expired, is left for the sweeper; a runner would refuse it anyway.
           if (!parsed.success || Date.parse(parsed.data.job.expires_at) <= now()) continue;
+          // PH-4.10x: a runner that requires the binding is never claimed for while this worker cannot sign one: the run stays queued instead of ending on the runner's refusal.
+          const bound = (runner.protocol_version ?? 0) >= JOB_BINDING_PROTOCOL;
+          if (bound && deps.bindJob === undefined) continue;
           // D#749 V2c-1: the same capability rule again on the parsed job (the query is the first line, this is the second): a browser job goes only to a runner that lists its method's capability.
           if (parsed.data.job.browser_method !== undefined && !(runner.capabilities ?? []).includes(BROWSER_CAPABILITY_FOR_METHOD[parsed.data.job.browser_method])) continue;
 
@@ -576,7 +586,9 @@ export function createRunnerClaimFacade(runnerPool: Pool, deps: RunnerClaimDeps)
           void markWorkPending("runner-sweeper", { since: now() + RUNNER_LEASE_SECONDS * 1000 });
           await rederiveDue(accountId);
           await askAbout();
-          return { kind: "claimed", signedJob: parsed.data, runId: candidate.id, leaseGeneration: claimed.generation };
+          // PH-4.10x: signed now, for this runner, this account and this lease generation, and good for one lease and a margin; the job's own queue-time signature is unchanged.
+          const signedJob = bound && deps.bindJob ? deps.bindJob(parsed.data, { accountId, runnerId, leaseGeneration: claimed.generation, now: new Date(now()) }) : parsed.data;
+          return { kind: "claimed", signedJob, runId: candidate.id, leaseGeneration: claimed.generation };
         }
         await askAbout();
         return idle(accountId);

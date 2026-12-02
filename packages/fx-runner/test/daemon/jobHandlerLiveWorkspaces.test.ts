@@ -16,7 +16,7 @@ import { createLiveWorkspaces } from "../../src/job/workspacePrune.js";
 import type { SandboxPort } from "../../src/sandbox/port.js";
 import { fakeGitPath } from "../helpers/fakeGitPath.js";
 import { ledgerOptions } from "../helpers/ledgerOptions.js";
-import { jobFor, KEYRING, signRaw } from "../helpers/signedJob.js";
+import { jobFor, KEYRING, signRaw, RIG_IDENTITY } from "../helpers/signedJob.js";
 import { startStrictRunnerCloud, type StrictRunnerCloud } from "../helpers/strictRunnerCloud.js";
 
 /** D#587 FU-318: the job handler holds a run's workspace (and a resumed one) in the registry the prune reads, from before the run starts until it ends on every path. */
@@ -63,7 +63,7 @@ function rig(live: ReturnType<typeof createLiveWorkspaces>, kept?: string, endsW
   const run: Omit<RunJobDeps, "sandbox" | "ledger"> = { workspaces: createWorkspaceStore(path.join(root, "work")), credentials: { mode: "subscription" }, planSession: () => (kept === undefined ? { kind: "fresh", branch: null } : { kind: "resume", sessionId: "s1", workspace: kept }), defaultModel: "sonnet" };
   const git = fakeGitPath({ resume: async () => ({ base: "c".repeat(40) }), prepare: async () => ({ base: "c".repeat(40) }) });
   const deps: JobHandlerDeps = {
-    client, keyring: KEYRING, clock, run, sandbox: port, ledger: createFileLedger(path.join(root, "jobs.json"), ledgerOptions()), git, events: createEventRelay(),
+    client, keyring: KEYRING, identity: RIG_IDENTITY, clock, run, sandbox: port, ledger: createFileLedger(path.join(root, "jobs.json"), ledgerOptions()), git, events: createEventRelay(),
     recordSession: (id, workspace) => recordSession(path.join(root, "sessions.json"), id, workspace), heartbeatMs: 1e9, flushMs: 1e9, runJobFn: runJob,
     liveWorkspaces: live,
   };

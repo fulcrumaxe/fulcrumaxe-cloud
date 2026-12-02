@@ -231,8 +231,8 @@ describe("job schema", () => {
     expect(sha256Text("abc")).toBe("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
   });
 
-  it("a signed job wraps the job and one signature, and nothing else", () => {
-    expect(Object.keys(SignedJobSchema.shape).sort()).toEqual(["job", "signature"]);
+  it("a signed job wraps the job, one signature and (PH-4.10x) the optional claim binding, and nothing else", () => {
+    expect(Object.keys(SignedJobSchema.shape).sort()).toEqual(["binding", "job", "signature"]);
   });
 });
 

@@ -26,6 +26,7 @@ import { createRunnerDoneFacade } from "../src/runnerDone.js";
 import { createRunnerGitTicketFacade } from "../src/runnerGitTicket.js";
 import { createSeatResolver } from "../src/seat.js";
 import { createRunStarter } from "../src/starter.js";
+import { testBinder } from "./helpers/testBinder.js";
 
 /**
  * D#6 R4d-5c (C36) [pg]: a runner repo's fix round and retry carry the Spec version their parent was built against, and the done check holds them to it.
@@ -140,7 +141,7 @@ describe("a runner follow-on run keeps its parent's Spec version [pg]", { timeou
 
     const fake = new FakeGithub();
     const repo = fake.addRepo("acme", "widgets");
-    const claims = createRunnerClaimFacade(writerPool, { visibility, randomBetween: (min) => min });
+    const claims = createRunnerClaimFacade(writerPool, { ...testBinder, visibility, randomBetween: (min) => min });
     const done = createRunnerDoneFacade(writerPool);
     const deps: RunnerCloudDeps = {
       appUserPool: appPool,

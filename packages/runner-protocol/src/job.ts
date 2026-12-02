@@ -452,7 +452,29 @@ export const JobSchema = z
   .strict();
 export type Job = z.infer<typeof JobSchema>;
 
-/** A job and its Ed25519 signature (base64url) over the canonical JSON of the job. */
+/** PH-4.10x: the purpose string of a claim-time binding. A signature made for another purpose never verifies as one. */
+export const JOB_BINDING_PURPOSE = "job_claim_v1" as const;
+/**
+ * PH-4.10x: the claim-time binding of a signed job to the one runner and account that claimed it (the signed body names both, the run, the lease generation and a digest of the job's own canonical JSON).
+ * Present only on a claim reply to a runner of `JOB_BINDING_PROTOCOL` or later: an older runner's strict parse would refuse the key, so the cloud sends it the old shape.
+ */
+export const JobBindingSchema = z
+  .object({
+    purpose: z.literal(JOB_BINDING_PURPOSE),
+    account_id: uuid,
+    runner_id: uuid,
+    run_id: uuid,
+    lease_generation: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
+    job_sha256: sha256Hex,
+    key_id: z.string().regex(/^[A-Za-z0-9._-]{1,64}$/),
+    issued_at: z.string().datetime(),
+    expires_at: z.string().datetime(),
+    signature: z.string().regex(/^[A-Za-z0-9_-]{86}$/),
+  })
+  .strict();
+export type JobBinding = z.infer<typeof JobBindingSchema>;
+
+/** A job and its Ed25519 signature (base64url) over the canonical JSON of the job, and (PH-4.10x) the claim-time binding for a runner that speaks it. */
 export const SignedJobSchema = z
   .object({
     // A conflict round is the executor's own fix round on a branch it continues: nowhere else (D#519 MQ4-e2-c1). The rule ties two fields, so it sits here and not on `JobSchema` (an object whose shape is read).
@@ -475,7 +497,8 @@ export const SignedJobSchema = z
         ctx.addIssue({ code: z.ZodIssueCode.custom, message: "the project-surveyor role and the survey task kind go together", path: ["task", "kind"] });
       }
     }),
-    signature: z.string().regex(/^[A-Za-z0-9_-]{86}$/) }).strict();
+    signature: z.string().regex(/^[A-Za-z0-9_-]{86}$/),
+    binding: JobBindingSchema.optional() }).strict();
 export type SignedJob = z.infer<typeof SignedJobSchema>;
 
 /**

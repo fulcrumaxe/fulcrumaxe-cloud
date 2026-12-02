@@ -16,7 +16,7 @@ import type { SandboxPort } from "../../src/sandbox/port.js";
 import { fakeGitPath } from "../helpers/fakeGitPath.js";
 import { ledgerOptions } from "../helpers/ledgerOptions.js";
 import { roleToolsDigest } from "../../src/job/roleTools.js";
-import { jobFor, KEYRING, signRaw } from "../helpers/signedJob.js";
+import { jobFor, KEYRING, signRaw, RIG_IDENTITY } from "../helpers/signedJob.js";
 import { startStrictRunnerCloud, stopBody, type StrictRunnerCloud } from "../helpers/strictRunnerCloud.js";
 
 /**
@@ -97,7 +97,7 @@ function rig(over: RigOptions = {}) {
   if (over.mergeBase !== undefined) git.checkBase = async () => over.mergeBase ?? null;
   if (over.mirror !== false) git.mirrorDir = (job) => `/mirrors/${job.repo.id}.git`;
   const deps: JobHandlerDeps = {
-    client, keyring: KEYRING, clock, run, sandbox: port, ledger: createFileLedger(path.join(root, `jobs-${++rigs}.json`), ledgerOptions()), git, events: createEventRelay(),
+    client, keyring: KEYRING, identity: RIG_IDENTITY, clock, run, sandbox: port, ledger: createFileLedger(path.join(root, `jobs-${++rigs}.json`), ledgerOptions()), git, events: createEventRelay(),
     recordSession: (id, workspace) => recordSession(path.join(root, "sessions.json"), id, workspace), heartbeatMs: 1e9, flushMs: 1e9, runJobFn: runJob,
     ...(over.shutdown === undefined ? {} : { shutdown: over.shutdown }),
     ...(over.withHook === false ? {} : {

@@ -16,7 +16,7 @@ import type { SandboxHandle, SandboxPort, StartDetachedOptions, StartDetachedRes
 import { generateRunnerKey } from "../../src/keys.js";
 import { fakeGitPath } from "../helpers/fakeGitPath.js";
 import { ledgerOptions } from "../helpers/ledgerOptions.js";
-import { signedJob } from "../helpers/signedJob.js";
+import { RIG_IDENTITY, signedJob } from "../helpers/signedJob.js";
 import { until } from "../helpers/manualClock.js";
 import { startStrictRunnerCloud, type StrictRunnerCloud } from "../helpers/strictRunnerCloud.js";
 
@@ -105,6 +105,7 @@ function rig(over: { handler?: Partial<JobHandlerDeps>; engine?: Parameters<type
   const deps: JobHandlerDeps = {
     client,
     keyring: (await_keyring()),
+    identity: RIG_IDENTITY,
     clock: realClock,
     run: { workspaces: createWorkspaceStore(path.join(root, "work")), credentials: { mode: "subscription" }, planSession: () => ({ kind: "fresh", branch: null }), defaultModel: "sonnet" },
     sandbox: engine.port,

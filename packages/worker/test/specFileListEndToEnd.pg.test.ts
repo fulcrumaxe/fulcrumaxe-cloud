@@ -24,6 +24,7 @@ import { createRunnerDoneFacade } from "../src/runnerDone.js";
 import { createRunnerGitTicketFacade } from "../src/runnerGitTicket.js";
 import { createSeatResolver } from "../src/seat.js";
 import { createRunStarter } from "../src/starter.js";
+import { testBinder } from "./helpers/testBinder.js";
 
 /**
  * D#6 R4d-5a (C34 section 4, F4) [pg]: the whole path from the product's own Spec writer to the done decision, with nothing on it written by hand.
@@ -119,7 +120,7 @@ describe("a Spec the product wrote is a scope the done check reads [pg]", { time
     await admin.query("UPDATE runners SET allowed_repo_ids = $2::uuid[], allowed_roles = '{}' WHERE id = $1", [runnerId, [a.repoId]]);
     const fake = new FakeGithub();
     const repo = fake.addRepo("acme", "widgets");
-    const claims = createRunnerClaimFacade(writerPool, { visibility, randomBetween: (min) => min });
+    const claims = createRunnerClaimFacade(writerPool, { ...testBinder, visibility, randomBetween: (min) => min });
     const done = createRunnerDoneFacade(writerPool);
     const deps: RunnerCloudDeps = {
       appUserPool: appPool,
