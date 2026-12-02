@@ -80,8 +80,8 @@ esac
 # synthetic, not captured (see SYNTHETIC_UNKNOWN_OPTION_STDERR in harness.ts)
 [ -f "$D/unknown-option" ] && { echo "${SYNTHETIC_UNKNOWN_OPTION_STDERR}" >&2; exit 1; }
 [ -f "$D/grandchild" ] && { (trap '' TERM; exec sleep 60) & echo $! > "$D/grandchild.pid"; }
-printf '%s\\n' "$@" > "$D/argv.txt"
-env > "$D/env.txt"
+printf '%s\\n' "$@" > "$D/argv.tmp" && mv "$D/argv.tmp" "$D/argv.txt"
+env > "$D/env.tmp" && mv "$D/env.tmp" "$D/env.txt"
 cat > "$D/stdin.txt"
 [ -f "$D/stderr-first.txt" ] && cat "$D/stderr-first.txt" >&2
 cat "$D/stream.jsonl"
