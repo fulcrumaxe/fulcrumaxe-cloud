@@ -7,14 +7,18 @@ import { withPlatformOps } from './pg.js';
 import { applyCheckoutCompletedInTx, resolveAccountByCustomerId } from './accountLifecycle.js';
 import { buildPriceMap, engineQuantityOf, resolveSubscriptionPlan, type PriceMap } from './priceMap.js';
 import { stripeEnginePriceIdsFromEnv } from './env.js';
+import { isOurHostedCheckout } from './hostedCheckout.js';
 import type { StripeWebhookDeps, WebhookResponse } from './webhook.js';
 
 /** Version of the no-refunds terms accepted at checkout, stored beside `terms_accepted_at`. Bump on any wording change. */
 export const NO_REFUNDS_POLICY_VERSION = '2026-09-18';
 
-/** The five event types the sync handles. Anything else is acknowledged and ignored. */
+/** The event types the sync handles. Anything else is acknowledged and ignored. */
 const SYNC_EVENT_TYPES: ReadonlySet<string> = new Set([
   'checkout.session.completed',
+  // PH-4.10q: a delayed-notification method (SEPA, ACH, Bacs) completes the session unpaid; the payment settles later with one of these two.
+  'checkout.session.async_payment_succeeded',
+  'checkout.session.async_payment_failed',
   'invoice.paid',
   'invoice.payment_failed',
   'customer.subscription.updated',
@@ -72,6 +76,8 @@ export function invoiceSubscriptionIdOf(invoice: unknown): string | null {
 export function subscriptionIdOf(event: Stripe.Event): string | null {
   switch (event.type) {
     case 'checkout.session.completed':
+    case 'checkout.session.async_payment_succeeded':
+    case 'checkout.session.async_payment_failed':
       return idOf((event.data.object as Stripe.Checkout.Session).subscription);
     case 'invoice.paid':
     case 'invoice.payment_failed':
@@ -96,10 +102,17 @@ export async function syncSubscriptionEvent(event: Stripe.Event, deps: StripeWeb
   }
   if (!SYNC_EVENT_TYPES.has(event.type)) return respond(200, { received: true, handled: false });
 
+  if (event.type === 'checkout.session.async_payment_failed') {
+    // The delayed payment did not settle: nothing activates. The account is left as it was and Stripe ends the subscription itself.
+    console.error('billing_checkout_async_payment_failed');
+    return respond(200, { received: true, handled: false, reason: 'async_payment_failed' });
+  }
+
   const subscriptionId = subscriptionIdOf(event);
   if (!subscriptionId) return respond(200, { received: true, handled: false, reason: 'no_subscription' });
 
-  const isCheckout = event.type === 'checkout.session.completed';
+  // A delayed payment's success is the same paid session as a completed one (same object, same path).
+  const isCheckout = event.type === 'checkout.session.completed' || event.type === 'checkout.session.async_payment_succeeded';
   const session = isCheckout ? (event.data.object as Stripe.Checkout.Session) : null;
   let sessionCustomerId: string | null = null;
   if (session) {
@@ -109,6 +122,11 @@ export async function syncSubscriptionEvent(event: Stripe.Event, deps: StripeWeb
     }
     if (!session.client_reference_id || !UUID_RE.test(session.client_reference_id)) {
       return respond(200, { received: true, handled: false, reason: 'account_not_found' });
+    }
+    // CWE-345: only a session our own server created, for the account it names, may bind that account to a customer.
+    if (!isOurHostedCheckout(session)) {
+      await recordForeignCheckout(deps, session);
+      return respond(200, { received: true, handled: false, reason: 'checkout_session_not_ours' });
     }
     sessionCustomerId = idOf(session.customer);
     if (!sessionCustomerId) return respond(200, { received: true, handled: false, reason: 'missing_customer' });
@@ -402,6 +420,28 @@ async function applySubscriptionInTx(
   }
 
   return { outcome: { ok: true, deduped: false, ...(unknownPrice ? { reason: 'unknown_price', unknownPrice } : {}), ...(activated ? { activated } : {}), ...(live ? { live } : {}), ...(coverageChanged ? { coverageChanged } : {}) }, applied: true };
+}
+
+/** Once per refused session: a namespaced ledger row is the marker, then one audit row on the account the session named (when it exists). Nothing else is written. */
+async function recordForeignCheckout(deps: StripeWebhookDeps, session: Stripe.Checkout.Session): Promise<void> {
+  const accountId = session.client_reference_id!;
+  await withPlatformOps(deps.platformOpsPool, async (client) => {
+    const { rows: acct } = await client.query('SELECT 1 FROM accounts WHERE id = $1 AND deleted_at IS NULL', [accountId]);
+    if (acct.length === 0) return;
+    // A site-kit session is ours too (its own table records it; its handler owns it): not an event to flag here.
+    const { rows: sitekit } = await client.query('SELECT 1 FROM sitekit_checkout_sessions WHERE session_id = $1', [session.id]);
+    if (sitekit.length > 0) return;
+    const { rows } = await client.query(
+      `INSERT INTO stripe_webhook_events (stripe_event_id, stripe_event_type, account_id) VALUES ($1, 'checkout_session_not_ours', $2)
+       ON CONFLICT (stripe_event_id) DO NOTHING RETURNING id`,
+      [`checkout_session_not_ours:${session.id}`, accountId],
+    );
+    if (rows.length === 0) return;
+    await client.query(`SELECT audit_write_system($1, 'stripe_webhook', 'checkout_session_not_ours', $2::jsonb)`, [
+      accountId,
+      JSON.stringify({ sessionId: session.id, fromPaymentLink: !!session.payment_link, resolution: 'refused_no_account_change' }),
+    ]);
+  });
 }
 
 async function recordUnknownPrice(

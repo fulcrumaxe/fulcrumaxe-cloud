@@ -125,6 +125,8 @@ describe('@fx/billing public export surface (security-review fix round 3, MUST 3
       'enginePlanOffered',
       // PH-4.10n: the shown-versus-charged price check.
       'checkPlanPrices',
+      // PH-4.10q: the Payment Links guard over every configured price.
+      'checkPaymentLinks',
       'planPriceRefused',
       'planPricesUnverified',
       'enginePricePerMonthUsd', // the Engine plan's price, from the plan data

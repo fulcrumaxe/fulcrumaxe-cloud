@@ -150,9 +150,10 @@ describe('engine plan items (real Postgres, strict Stripe fake)', () => {
     it('sells the engine price at the asked quantity and nothing else, with no plan item', async () => {
       const t = await seedAccountWithMember(admin, 'owner', { status: 'unsubscribed' });
       const create = vi.fn(async () => ({ url: 'https://checkout.stripe.test/s/1' }));
-      const stripe = { checkout: { sessions: { create } } } as unknown as StripeLike;
+      const list = vi.fn(async () => ({ data: [], has_more: false }));
+      const stripe = { checkout: { sessions: { create, list, expire: vi.fn() } } } as unknown as StripeLike;
       expect(await createCheckoutSession(ctx(t), input(t, { plan: 'engine', quantity: 3, stripe }))).toEqual({ ok: true, url: 'https://checkout.stripe.test/s/1' });
-      expect(create).toHaveBeenCalledWith(expect.objectContaining({ mode: 'subscription', client_reference_id: t.accountId, line_items: [{ price: ENGINE, quantity: 3 }], metadata: { plan: 'engine' } }));
+      expect(create).toHaveBeenCalledWith(expect.objectContaining({ mode: 'subscription', client_reference_id: t.accountId, line_items: [{ price: ENGINE, quantity: 3 }], metadata: { plan: 'engine', fx_purpose: 'hosted_checkout', fx_account: t.accountId }, expires_at: expect.any(Number) }));
     });
 
     it.each([0, -1, 1.5, MAX_ENGINE_QUANTITY + 1, Number.NaN])('quantity %s is refused before Stripe is asked', async (quantity) => {
