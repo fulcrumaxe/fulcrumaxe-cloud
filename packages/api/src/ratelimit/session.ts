@@ -118,6 +118,19 @@ export const SESSION_LIMITS = {
    * question set per minute, so 6 a minute per user is room for retries; 20 a minute and 200 an hour per account cap one account at about 1,400 reads an hour of a 5,000 an hour installation budget.
    */
   interviewSignalsRead: { name: "interview-signals-read", account: [{ limit: 20, seconds: 60 }, { limit: 200, seconds: 3600 }], user: [{ limit: 6, seconds: 60 }] },
+  /**
+   * PH-4.10ab (PH-4.9 F1): the session GETs that read GitHub on every call. Twin issues is one call per request, so it takes the interview-read shape: 6 a minute per user,
+   * 20 a minute and 200 an hour per account (about 200 of the installation's 5,000 an hour). The install summary makes two, so the same shape. Receipts makes one read per revert pull
+   * request listed and is a page a person leaves open, so it is looser: 30 a minute per user, 60 a minute and 600 an hour per account.
+   */
+  twinIssuesRead: { name: "twin-issues-read", account: [{ limit: 20, seconds: 60 }, { limit: 200, seconds: 3600 }], user: [{ limit: 6, seconds: 60 }] },
+  setupInstallSummaryRead: { name: "setup-install-summary-read", account: [{ limit: 20, seconds: 60 }, { limit: 200, seconds: 3600 }], user: [{ limit: 6, seconds: 60 }] },
+  workItemReceiptsRead: { name: "work-item-receipts-read", account: [{ limit: 60, seconds: 60 }, { limit: 600, seconds: 3600 }], user: [{ limit: 30, seconds: 60 }] },
+  /**
+   * PH-4.10ab (PH-4.9 F1): the setup and engine session POSTs that read GitHub or queue runner work before any single-flight check (survey start and retry, install merge and retry, engine
+   * start and update). A person starts one a few times a day: 6 a minute per user, 20 a minute and 120 an hour per account. Every other runner or setup session write takes the default write limit.
+   */
+  setupHostWrite: { name: "setup-host-write", account: [{ limit: 20, seconds: 60 }, { limit: 120, seconds: 3600 }], user: [{ limit: 6, seconds: 60 }] },
   /** Every route that makes a Stripe portal, checkout or cancel call shares one budget. */
   stripe: { name: "stripe", account: TEN_PER_MINUTE },
   /** Sends a real HTTP request to the customer's webhook URL. */

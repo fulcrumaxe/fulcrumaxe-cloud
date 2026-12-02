@@ -278,3 +278,23 @@ export function refusalText(code) {
   if (typeof code !== "string" || code === "") return null;
   return has(code) ? REFUSAL[code].text : REFUSAL.admit_refused.text;
 }
+
+/** PH-4.9 F4 (CWE-601): the only hosts a billing redirect may leave for, besides this app's own origin. */
+export const BILLING_REDIRECT_HOSTS = ["checkout.stripe.com", "billing.stripe.com"];
+
+/**
+ * True for an https link on Stripe's Checkout or billing portal host (no credentials in it, the default port), or on `origin` (the app itself, for a success path). A value that does not parse,
+ * a lookalike host (`checkout.stripe.com.evil.test`, `evilcheckout.stripe.com`), another scheme and a link with a username or port are all refused.
+ */
+export function isBillingRedirect(url, origin) {
+  if (typeof url !== "string") return false;
+  let u;
+  try {
+    u = new URL(url);
+  } catch {
+    return false;
+  }
+  if (u.protocol !== "https:" || u.username !== "" || u.password !== "" || u.port !== "") return false;
+  if (BILLING_REDIRECT_HOSTS.includes(u.hostname)) return true;
+  return typeof origin === "string" && origin.startsWith("https://") && u.origin === origin;
+}

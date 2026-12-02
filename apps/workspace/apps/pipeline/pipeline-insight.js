@@ -1194,6 +1194,8 @@ export function buildInsight(data, timeZone) {
 // text (comments, the Spec, run summaries, command lines) is only ever a text node or a <pre>'s text: never markup.
 
 export const REFRESH_MS = 10000;
+/** The longest the receipts read is left alone while nothing about the receipts changed. */
+export const RX_MIN_MS = 60000;
 export const SENTENCES = {
   loading: "Loading what the pipeline is doing…",
   error: "What the pipeline is doing isn't available right now.",
@@ -1222,7 +1224,11 @@ export function createInsightPanel(deps) {
   let timer = null;
   let ac = null;
   let signature = "";
-  let rx = null; // the receipts read (D#7 DP7-2f); null when the item has none or the read failed
+  let rx = null; // the receipts read (D#7 DP7-2f); null when the item has none or none was read yet; a failed read keeps the last good one
+  let rxSig = ""; // the activity answer's receipts as last read with rx
+  let rxAt = 0; // when rx was last tried (a failure counts: a 429 is not hammered)
+  let rxForce = true; // an action or a new item: read the receipts on the next load
+  const nowMs = typeof deps.now === "function" ? deps.now : () => Date.now();
   const confirming = new Map(); // receipt id -> the figure the person is being asked to confirm
   const notes = new Map(); // receipt id -> { text, needsYou } after a reverse or confirm answered
   const fresh = new Map(); // receipt id -> the live estimate a 409 estimate_changed named; shown and sent in place of an older figure
@@ -1421,6 +1427,7 @@ export function createInsightPanel(deps) {
       notes.set(it.id, { text: retrying ? rxRetryRefusal(e) : rxRefusal(e), needsYou: false });
     }
     busy.delete(it.id);
+    rxForce = true;
     render();
     load();
   }
@@ -1684,15 +1691,27 @@ export function createInsightPanel(deps) {
       if (mine.signal.aborted || itemId !== id) return;
       if (!data || typeof data !== "object" || !Array.isArray(data.runs) || !Array.isArray(data.comments)) throw new Error("shape");
       // The item's receipts, read again for what a reversal needs (price, deadline, state): the activity answer lacks them. A failed read leaves the plain list.
-      rx = null;
+      // The receipts are read again only when the activity answer's receipts changed, a reversal is in progress, an action just ran, or a minute has passed:
+      // the read is limited per account, and a ten-second tick per open item would use that up. A failed read (a 429 included) keeps the last good answer.
       if (Array.isArray(data.receipts) && data.receipts.length > 0) {
-        try {
-          const r = await deps.call("GET", "/api/v1/work-items/" + encodeURIComponent(id) + "/receipts", undefined, mine.signal);
-          if (mine.signal.aborted || itemId !== id) return;
-          if (r && typeof r === "object" && Array.isArray(r.receipts)) rx = r;
-        } catch {
-          if (mine.signal.aborted || itemId !== id) return;
+        const rsig = JSON.stringify(data.receipts);
+        const inFlight = rx !== null && Array.isArray(rx.receipts) && rx.receipts.some((r) => r && r.reversal && (r.reversal.state === "pending" || r.reversal.state === "running" || r.reversal.state === "awaiting_confirm"));
+        const t = nowMs();
+        if (rxForce || rx === null || rsig !== rxSig || inFlight || t - rxAt >= RX_MIN_MS) {
+          rxForce = false;
+          rxAt = t;
+          rxSig = rsig;
+          try {
+            const r = await deps.call("GET", "/api/v1/work-items/" + encodeURIComponent(id) + "/receipts", undefined, mine.signal);
+            if (mine.signal.aborted || itemId !== id) return;
+            if (r && typeof r === "object" && Array.isArray(r.receipts)) rx = r;
+          } catch {
+            if (mine.signal.aborted || itemId !== id) return;
+          }
         }
+      } else {
+        rx = null;
+        rxSig = "";
       }
       // An unchanged answer is not redrawn, so an open section keeps its scroll position and any text selection.
       const sig = JSON.stringify([data, rx]);
@@ -1717,6 +1736,9 @@ export function createInsightPanel(deps) {
       itemId = id;
       toggled.clear();
       rx = null;
+      rxSig = "";
+      rxAt = 0;
+      rxForce = true;
       confirming.clear();
       notes.clear();
       busy.clear();
@@ -1739,7 +1761,10 @@ export function createInsightPanel(deps) {
     },
     /** Reads the activity again now (after an action, or when the item's stage changed), without waiting for the timer. */
     refresh() {
-      if (itemId !== null) load();
+      if (itemId !== null) {
+        rxForce = true;
+        load();
+      }
     },
     /** For tests: the current view-state. */
     getState: () => state,
