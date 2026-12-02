@@ -972,7 +972,7 @@ describe('machine servers: park', () => {
       const a = await parked(who);
       const open = randomUUID();
       world.images.push(
-        image(7100, { 'fx-park-id': randomUUID(), 'fx-server-id': randomUUID() }), // ours, no machine row, no snapshot row
+        image(7100, { 'fx-park-id': randomUUID(), 'fx-server-id': randomUUID(), 'fx-account': who.accountId }), // ours, no machine row, no snapshot row
         image(7101, { 'fx-server-id': a.id }), // no park label: not one of the park's images
         image(7102, { team: 'other' }),
         image(7103, { 'fx-park-id': open, 'fx-server-id': a.id }), // a park in flight
@@ -988,7 +988,7 @@ describe('machine servers: park', () => {
       await sweepOrphans(ctxOf(who), credId);
       expect(await orphans(who.accountId)).toHaveLength(1);
       // the image is later tracked by a row, and another one is deleted by the person: both rows go
-      world.images.push(image(7104, { 'fx-park-id': randomUUID(), 'fx-server-id': a.id }));
+      world.images.push(image(7104, { 'fx-park-id': randomUUID(), 'fx-server-id': a.id, 'fx-account': who.accountId }));
       await sweepOrphans(ctxOf(who), credId);
       expect((await orphans(who.accountId)).map((o) => o.provider_image_id)).toEqual(['7100', '7104']);
       await admin.query('INSERT INTO machine_snapshots (account_id, server_id, park_id, provider_image_id, size_bytes) VALUES ($1, $2, $3, $4, 1400000000)', [who.accountId, a.id, randomUUID(), '7104']);
@@ -1000,7 +1000,7 @@ describe('machine servers: park', () => {
     it('a sweep writes only its own account\'s rows, whatever the other account\'s sweep found in the same project', async () => {
       const who = await owner();
       const other = await owner();
-      world.images.push(image(7200, { 'fx-park-id': randomUUID(), 'fx-server-id': randomUUID() }));
+      world.images.push(image(7200, { 'fx-park-id': randomUUID(), 'fx-server-id': randomUUID(), 'fx-account': who.accountId }));
       const credOf = async (accountId: string) => (await admin.query('SELECT id FROM machine_provider_credentials WHERE account_id = $1', [accountId])).rows[0].id;
       await sweepOrphans(ctxOf(who), await credOf(who.accountId));
       expect((await orphans(who.accountId)).map((o) => o.provider_image_id)).toEqual(['7200']);

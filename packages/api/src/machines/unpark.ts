@@ -1,5 +1,5 @@
 import type { PoolClient } from "pg";
-import { HetznerError, MANAGED_LABEL, MANAGED_LABEL_VALUE, MachineProviderError, createHetznerProvider, type HetznerClient } from "@fx/hetzner";
+import { ACCOUNT_LABEL, HetznerError, MANAGED_LABEL, MANAGED_LABEL_VALUE, MachineProviderError, createHetznerProvider, type HetznerClient } from "@fx/hetzner";
 import { RunnerHttpError, hashProvisioningToken, newProvisioningToken, revokeProvisioningToken, revokeRunner, type RunnerCloudDeps } from "@fx/runner-cloud";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { enginePlanOffered } from "@fx/billing";
@@ -73,7 +73,7 @@ async function startRefusal(c: PoolClient, accountId: string, runnerId: string |
         AND NOT EXISTS (SELECT 1 FROM managed_servers s WHERE s.account_id = p.account_id AND s.runner_id = p.runner_id AND s.status = 'parked')`, [accountId, runnerId])).rows[0]!.n;
   return others + own <= cov.quantity ? null : engineCoverageError({ ...cov, live: others + own });
 }
-const labelsOf = (j: Job): Record<string, string> => ({ [MANAGED_LABEL]: MANAGED_LABEL_VALUE, "fx-server": j.server_id, "fx-park-id": j.park_id, "fx-unpark-attempt": String(j.attempt) });
+const labelsOf = (ctx: ServerCtx, j: Job): Record<string, string> => ({ [MANAGED_LABEL]: MANAGED_LABEL_VALUE, "fx-server": j.server_id, [ACCOUNT_LABEL]: acct(ctx), "fx-park-id": j.park_id, "fx-unpark-attempt": String(j.attempt) });
 /** Makes the link code, which the mint binds to the job, in one transaction: the job's old code (a resume that never reached the create) is revoked first, so an open job holds one outstanding code. The plaintext is returned, never stored. */
 async function mintCode(ctx: ServerCtx, deps: RunnerCloudDeps, j: Job): Promise<string | null> {
   if (j.unpark_token_id !== null) await revokeQuietly(() => revokeProvisioningToken(deps, ctx.principal, j.unpark_token_id!));
@@ -121,7 +121,7 @@ async function creating(ctx: ServerCtx, deps: RunnerCloudDeps, j: Job): Promise<
     if (j.firewall_id === null) return { fail: "firewall_missing" };
     const made = await c.createServerFromImage({
       name: j.name, serverType: j.server_type, location: j.location, imageId: Number(j.image), firewalls: [Number(j.firewall_id)], ...(j.ssh_key_id === null ? {} : { sshKeys: [Number(j.ssh_key_id)] }),
-      userData: renderUnparkUserData(secret), labels: labelsOf(j), publicNet: { enableIpv4: true, enableIpv6: false }, idempotencyKey: `${j.park_id}-${j.attempt}`,
+      userData: renderUnparkUserData(secret), labels: labelsOf(ctx, j), publicNet: { enableIpv4: true, enableIpv6: false }, idempotencyKey: `${j.park_id}-${j.attempt}`,
     });
     return { adopt: made.server, actionId: made.action === null ? null : String(made.action.id) };
   });

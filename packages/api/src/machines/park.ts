@@ -1,5 +1,5 @@
 import type { PoolClient } from "pg";
-import { HetznerError, MachineProviderError, createHetznerProvider, type HetznerClient } from "@fx/hetzner";
+import { ACCOUNT_LABEL, HetznerError, MachineProviderError, createHetznerProvider, type HetznerClient } from "@fx/hetzner";
 import { RunnerHttpError, issueEngineSessionStart, issueEngineSessionStopWhile, revokeProvisioningToken, revokeRunner, type RunnerCloudDeps } from "@fx/runner-cloud";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { clearEngineHalt, setEngineHalt } from "@fx/db/src/engineHalt.js";
@@ -153,7 +153,7 @@ async function snapshotting(ctx: ServerCtx, j: Job): Promise<Result> {
   // One snapshot per park id: the provider finds the one a lost answer or a killed worker already made by its `fx-park-id` label instead of making a second.
   await onServer(ctx, j, async (c, id) => {
     const p = createHetznerProvider(c);
-    const made = await p.createSnapshot(String(id), { key: j.park_id, keyLabel: "fx-park-id", description: `fulcrumaxe park ${j.server_id}`, labels: { "fx-server-id": j.server_id } });
+    const made = await p.createSnapshot(String(id), { key: j.park_id, keyLabel: "fx-park-id", description: `fulcrumaxe park ${j.server_id}`, labels: { "fx-server-id": j.server_id, [ACCOUNT_LABEL]: acct(ctx) } });
     // The one place the park polls: the create action, within a bound. A resumed look finds the snapshot by its label and has no action to wait on; what the action ended with is read from the image itself in `verifying`.
     if (made.actionId !== null) await p.waitForAction(made.actionId, { timeoutMs: PARK_WAITS.action * 1000, intervalMs: 2000 }).catch((e: unknown) => reportError(e, { stage: "machine_park.snapshot_action", route: "machine_park" }));
   });

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
-import { HetznerError, MANAGED_LABEL, MANAGED_LABEL_VALUE, createHetznerClient, type HetznerClient, type HetznerCode, type HetznerOptions } from "@fx/hetzner";
+import { ACCOUNT_LABEL, HetznerError, MANAGED_LABEL, MANAGED_LABEL_VALUE, createHetznerClient, type HetznerClient, type HetznerCode, type HetznerOptions } from "@fx/hetzner";
 import { hetznerFakeOptions } from "./hetznerFake.js";
 import { MachineOpsError, machineKekSource, withHetznerToken, withManagedServer, type KekSource } from "@fx/model-connection";
 import { reportError } from "@fx/telemetry";
@@ -439,7 +439,7 @@ async function createLocked(ctx: ServerCtx, input: CreateInput, lock: PoolClient
       // 2. The firewall: no inbound rule, except SSH when a key was given.
       await checkpoint("firewall");
       const fw = await c.createFirewall({
-        name: `fx-${serverId}`, labels: { [MANAGED_LABEL]: MANAGED_LABEL_VALUE, "fx-server": serverId },
+        name: `fx-${serverId}`, labels: { [MANAGED_LABEL]: MANAGED_LABEL_VALUE, "fx-server": serverId, [ACCOUNT_LABEL]: accountId },
         rules: input.sshKeyId === undefined ? [] : [{ direction: "in", protocol: "tcp", port: "22", sourceIps: ["0.0.0.0/0", "::/0"], description: "SSH" }],
       });
       made.firewallId = fw.id;
@@ -466,7 +466,7 @@ async function createLocked(ctx: ServerCtx, input: CreateInput, lock: PoolClient
       const created = await c.createServer({
         name, serverType: input.serverType, location: input.location, image: SERVER_IMAGE, userData, firewalls: [fw.id],
         ...(input.sshKeyId === undefined ? {} : { sshKeys: [input.sshKeyId] }),
-        labels: { [MANAGED_LABEL]: MANAGED_LABEL_VALUE, "fx-server": serverId }, publicNet: { enableIpv4: true, enableIpv6: false }, idempotencyKey: serverId,
+        labels: { [MANAGED_LABEL]: MANAGED_LABEL_VALUE, "fx-server": serverId, [ACCOUNT_LABEL]: accountId }, publicNet: { enableIpv4: true, enableIpv6: false }, idempotencyKey: serverId,
       });
       made.hetznerServerId = created.server.id;
       const actionId = created.action?.id;

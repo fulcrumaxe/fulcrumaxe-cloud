@@ -95,11 +95,11 @@ describe('machine servers: reboot, keep and delete an orphan', () => {
     const r = await admin.query<{ id: string }>(
       `INSERT INTO managed_servers (account_id, kind, credential_id, name, status, created_by, provisioning_token_id, provider_server_id ${deleted ? ', deleted_at, deleted_by' : ''})
        VALUES ($1, 'hetzner_cloud', $2, 'box', $3, $4, $5, $6 ${deleted ? ', now(), $4' : ''}) RETURNING id`, [who.accountId, credId, status, who.userId, tok, providerId === null ? null : String(providerId)]);
-    if (providerId !== null) world.servers.push(labelled(providerId, { 'fx-managed': '1', 'fx-server': r.rows[0]!.id }));
+    if (providerId !== null) world.servers.push(labelled(providerId, { 'fx-managed': '1', 'fx-server': r.rows[0]!.id, 'fx-account': who.accountId }));
     return r.rows[0]!.id;
   }
   /** An orphan, found the way the sweep finds one. */
-  async function orphan(who: Who, providerId: number, labels: Record<string, string> = OURS()): Promise<string> {
+  async function orphan(who: Who, providerId: number, labels: Record<string, string> = { ...OURS(), 'fx-account': who.accountId }): Promise<string> {
     world.servers.push(labelled(providerId, labels));
     await sweepOrphans(ctxOf(who), await credOf(who.accountId));
     return (await admin.query<{ id: string }>(`SELECT id FROM managed_servers WHERE account_id = $1 AND provider_server_id = $2`, [who.accountId, String(providerId)])).rows[0]!.id;
@@ -289,7 +289,7 @@ describe('machine servers: reboot, keep and delete an orphan', () => {
       expect((await call(who, 'POST', `/${id}/delete-orphan`)).status).toBe(200);
       expect(await row(id)).toMatchObject({ status: 'deleted' });
       // The same server shows up again with our labels: the row is an orphan again, and the earlier keep does not carry over.
-      world.servers.push(labelled(7410, OURS()));
+      world.servers.push(labelled(7410, { ...OURS(), 'fx-account': who.accountId }));
       expect(await sweepOrphans(ctxOf(who), await credOf(who.accountId))).toEqual({ orphaned: 1, deleted: 0 });
       expect(await row(id)).toMatchObject({ status: 'orphaned', kept_at: null, kept_by: null });
     });
@@ -339,7 +339,7 @@ describe('machine servers: reboot, keep and delete an orphan', () => {
   describe('delete an orphan', () => {
     it('deletes the server and then its labelled firewall, writes the audit row once, and a repeat calls nothing', async () => {
       const who = await owner();
-      const made = await seedServerWithFirewall();
+      const made = await seedServerWithFirewall(who);
       const orphanId = await adopt(who, made);
       const keepSibling = await orphan(who, 7503);
       world.requests.length = 0;
@@ -360,10 +360,10 @@ describe('machine servers: reboot, keep and delete an orphan', () => {
       expect(await audit(who.accountId, 'server.deleted')).toBe(1);
     });
 
-    async function seedServerWithFirewall(): Promise<{ serverId: number; label: string }> {
+    async function seedServerWithFirewall(who: Who): Promise<{ serverId: number; label: string }> {
       const label = randomUUID();
-      world.firewalls.push({ id: 9001, name: 'fw', labels: { 'fx-managed': '1', 'fx-server': label }, created: '2026-01-01T00:00:00+00:00', rules: [], applied_to: [] });
-      world.servers.push({ ...labelled(7501, { 'fx-managed': '1', 'fx-server': label }), public_net: { ipv4: { ip: '203.0.113.9' }, ipv6: null, firewalls: [] } });
+      world.firewalls.push({ id: 9001, name: 'fw', labels: { 'fx-managed': '1', 'fx-server': label, 'fx-account': who.accountId }, created: '2026-01-01T00:00:00+00:00', rules: [], applied_to: [] });
+      world.servers.push({ ...labelled(7501, { 'fx-managed': '1', 'fx-server': label, 'fx-account': who.accountId }), public_net: { ipv4: { ip: '203.0.113.9' }, ipv6: null, firewalls: [] } });
       return { serverId: 7501, label };
     }
     async function adopt(who: Who, made: { serverId: number }): Promise<string> {
@@ -414,7 +414,7 @@ describe('machine servers: reboot, keep and delete an orphan', () => {
 
     it('counts a firewall that is already gone (404) as deleted, and finishes what a failed first call left', async () => {
       const who = await owner();
-      const made = await seedServerWithFirewall();
+      const made = await seedServerWithFirewall(who);
       const id = await adopt(who, made);
       world.failNext.push({ status: 500, code: 'server_error', method: 'DELETE', path: '/servers/7501' });
       const first = await call(who, 'POST', `/${id}/delete-orphan`);

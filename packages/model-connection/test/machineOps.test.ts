@@ -218,6 +218,17 @@ describe('D#845 MC-2: the sealed Hetzner token and its reader [pg]', () => {
     expect(await unsealRows(other.t)).toEqual([]);
   });
 
+  it('PH-4.10a: two live rows of one account for the same Hetzner server are refused before the seal is read, not resolved by whichever row comes first', async () => {
+    const { t, id } = await connected();
+    await managedServer(t, id, '555');
+    const old = (await admin.query<{ id: string }>(`INSERT INTO machine_provider_credentials (account_id, provider, kek_version, token_hint, created_by, removed_at, removed_by) VALUES ($1, 'hetzner_cloud', 1, 'zz99', $2, now(), $2) RETURNING id`, [t.accountId, t.userId])).rows[0]!.id;
+    await managedServer(t, old, '555', 'orphaned');
+    const call = vi.fn(async () => 'ran');
+    await expect(withManagedServer(ctxOf(t), '555', call)).rejects.toMatchObject({ code: 'server_ambiguous' });
+    expect(call).not.toHaveBeenCalled();
+    expect(await unsealRows(t)).toEqual([]);
+  });
+
   it('the reader reads the session account only: through the RLS-bypassing pool, a foreign account\'s token is still not found', async () => {
     const a = await connected();
     const b = await seedAccountWithMember(admin, 'owner');

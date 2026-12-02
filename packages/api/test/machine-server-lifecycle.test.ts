@@ -370,7 +370,7 @@ describe('machine servers: lifecycle, orphans and delete', () => {
       const who = await owner();
       const credId = await credOf(who.accountId);
       const made = await create(who, 'o1');
-      world.servers.push(labelled(7001, { 'fx-managed': '1', 'fx-server': randomUUID() }), labelled(7002, {}), labelled(7003, { 'fx-managed': '0' }), labelled(7004, { owner: 'someone' }));
+      world.servers.push(labelled(7001, { 'fx-managed': '1', 'fx-server': randomUUID(), 'fx-account': who.accountId }), labelled(7002, {}), labelled(7003, { 'fx-managed': '0' }), labelled(7004, { owner: 'someone' }));
       const out = await sweepOrphans(ctxOf(who), credId);
       expect(out).toEqual({ orphaned: 1, deleted: 0 });
       const rows = (await admin.query(`SELECT provider_server_id, status, provisioning_token_id, created_by, host(public_ipv4) AS ip FROM managed_servers WHERE account_id = $1 AND status = 'orphaned'`, [who.accountId])).rows;
@@ -453,13 +453,174 @@ describe('machine servers: lifecycle, orphans and delete', () => {
 
     it('an orphan row can then be deleted by the person: that server goes, the foreign one stays', async () => {
       const who = await owner();
-      world.servers.push(labelled(7201, { 'fx-managed': '1', 'fx-server': randomUUID() }), labelled(7202, {}));
+      world.servers.push(labelled(7201, { 'fx-managed': '1', 'fx-server': randomUUID(), 'fx-account': who.accountId }), labelled(7202, {}));
       await sweepOrphans(ctxOf(who), await credOf(who.accountId));
       const id = (await admin.query<{ id: string }>(`SELECT id FROM managed_servers WHERE provider_server_id = '7201'`)).rows[0]!.id;
       expect((await call(who, 'GET', `/${id}`)).status).toBe(200);
       expect((await call(who, 'DELETE', `/${id}`)).status).toBe(200);
       expect(world.servers.map((s) => s.id)).toEqual([7202]);
       expect((await row(id)).status).toBe('deleted');
+    });
+
+    describe('PH-4.10a: resources carry their account, and orphans never touch another account\'s or a live server', () => {
+      const reconnectTo = async (who: Who): Promise<string> => {
+        await removeHetznerCredential({ pool: appUserPool, principal: who, kek: machineServerDeps.getKek() });
+        await connectHetznerCredential({ pool: appUserPool, principal: who, kek: machineServerDeps.getKek(), probe: createHetznerCredentialProbe({ maxRetries: 0, testTarget: { lookup: fake.lookup, port: fake.port, ca: fake.ca } }) }, { token });
+        world.requests.length = 0; // the token check made and deleted a probe key
+        return credOf(who.accountId);
+      };
+      const orphanRows = async (accountId: string) => (await admin.query<{ id: string; provider_server_id: string }>(`SELECT id, provider_server_id FROM managed_servers WHERE account_id = $1 AND status = 'orphaned'`, [accountId])).rows;
+      const labelsOfServer = (id: number): Record<string, string> => world.servers.find((s) => s.id === id)!.labels as Record<string, string>;
+
+      it('stamps the account on the server and its firewall', async () => {
+        const who = await owner();
+        const id = await create(who, 'ac1');
+        const sid = Number((await row(id)).provider_server_id);
+        expect(labelsOfServer(sid)['fx-account']).toBe(who.accountId);
+        expect(world.firewalls.map((f) => (f.labels as Record<string, string>)['fx-account'])).toEqual([who.accountId]);
+      });
+
+      it("two accounts sharing one Hetzner project: A's sweep never adopts B's server, and A cannot delete it", async () => {
+        const a = await owner();
+        const b = await owner();
+        const bMade = await create(b, 'ac2');
+        const bServer = Number((await row(bMade)).provider_server_id);
+        expect(await sweepOrphans(ctxOf(a), await credOf(a.accountId))).toEqual({ orphaned: 0, deleted: 0 });
+        expect(await orphanRows(a.accountId)).toEqual([]);
+        // Even a row A somehow holds for B's server (a leftover from before) cannot take it down: the live label names B.
+        const forced = (await admin.query<{ id: string }>(`INSERT INTO managed_servers (account_id, kind, credential_id, provider_server_id, name, server_type, location, status, created_by) VALUES ($1, 'hetzner_cloud', $2, $3, 'x', 'cx22', 'fsn1', 'orphaned', $4) RETURNING id`, [a.accountId, await credOf(a.accountId), String(bServer), a.userId])).rows[0]!.id;
+        const res = await call(a, 'DELETE', `/${forced}`);
+        expect([res.status, ((await res.json()) as Reply).error.code]).toEqual([409, 'not_an_orphan']);
+        expect(deletes()).toEqual([]);
+        expect(world.servers.map((s) => s.id)).toContain(bServer);
+        expect((await row(forced)).status).toBe('orphaned');
+        // B's own sweep still finds nothing wrong with it.
+        expect(await sweepOrphans(ctxOf(b), await credOf(b.accountId))).toEqual({ orphaned: 0, deleted: 0 });
+      });
+
+      it("a snapshot made for another account is not recorded as A's orphan; A's own and a pre-change one that names A's row are", async () => {
+        const a = await owner();
+        const b = await owner();
+        const aRow = await create(a, 'ac3');
+        const img = (id: number, labels: Record<string, string>) => ({ id, status: 'available', type: 'snapshot', description: 'x', image_size: 1, created: '2026-01-01T00:00:00+00:00', created_from: { id: 1, name: 'x' }, labels });
+        world.images.push(
+          img(8001, { 'fx-park-id': 'p1', 'fx-server-id': randomUUID(), 'fx-account': b.accountId }),
+          img(8002, { 'fx-park-id': 'p2', 'fx-server-id': randomUUID(), 'fx-account': a.accountId }),
+          img(8003, { 'fx-park-id': 'p3', 'fx-server-id': randomUUID() }),
+          img(8004, { 'fx-park-id': 'p4', 'fx-server-id': aRow }),
+        );
+        await sweepOrphans(ctxOf(a), await credOf(a.accountId));
+        const got = (await admin.query<{ provider_image_id: string }>(`SELECT provider_image_id FROM machine_orphan_snapshots WHERE account_id = $1 ORDER BY 1`, [a.accountId])).rows.map((r) => r.provider_image_id);
+        expect(got).toEqual(['8002', '8004']);
+      });
+
+      it('a server made before the label existed is not adopted as an orphan, but a row that already names it still follows it', async () => {
+        const who = await owner();
+        world.servers.push(labelled(7301, { 'fx-managed': '1', 'fx-server': randomUUID() }));
+        expect(await sweepOrphans(ctxOf(who), await credOf(who.accountId))).toEqual({ orphaned: 0, deleted: 0 });
+        expect(await orphanRows(who.accountId)).toEqual([]);
+        const id = await create(who, 'ac4');
+        delete labelsOfServer(Number((await row(id)).provider_server_id))['fx-account'];
+        await admin.query(`UPDATE managed_servers SET status = 'failed', failure_code = 'cleanup_failed', provider_server_id = NULL WHERE id = $1`, [id]);
+        await sweepOrphans(ctxOf(who), await credOf(who.accountId));
+        expect((await row(id)).provider_server_id).toBe(String(world.servers.find((s) => s.id !== 7301)!.id));
+      });
+
+      it('an orphan whose live label does not name this account is not deleted, even when the label of ours is there', async () => {
+        const who = await owner();
+        world.servers.push(labelled(7401, { 'fx-managed': '1', 'fx-server': randomUUID(), 'fx-account': who.accountId }));
+        await sweepOrphans(ctxOf(who), await credOf(who.accountId));
+        const [orphan] = await orphanRows(who.accountId);
+        // The label changes at Hetzner after the sweep: the delete reads it again.
+        labelsOfServer(7401)['fx-account'] = randomUUID();
+        const res = await call(who, 'DELETE', `/${orphan!.id}`);
+        expect([res.status, ((await res.json()) as Reply).error.code]).toEqual([409, 'not_an_orphan']);
+        expect(deletes()).toEqual([]);
+      });
+
+      it('a token reconnect rebinds the live row to the new credential and makes no orphan row', async () => {
+        const who = await owner();
+        const id = await create(who, 'ac5');
+        const now = await reconnectTo(who);
+        expect(await sweepOrphans(ctxOf(who), now)).toEqual({ orphaned: 0, deleted: 0 });
+        expect(await orphanRows(who.accountId)).toEqual([]);
+        expect(await row(id)).toMatchObject({ credential_id: now, status: 'creating' });
+        expect(await audit(who.accountId, 'machine_server.credential_rebound')).toBe(1);
+        // Repeating it changes nothing.
+        expect(await sweepOrphans(ctxOf(who), now)).toEqual({ orphaned: 0, deleted: 0 });
+        expect(await audit(who.accountId, 'machine_server.credential_rebound')).toBe(1);
+      });
+
+      it('an existing duplicate (live row on the old credential, orphaned copy on the new one) heals: the copy is retired, the live row is rebound with its audit row, and a reboot works', async () => {
+        const who = await owner();
+        const id = await create(who, 'ac7');
+        const now = await reconnectTo(who);
+        await admin.query(`UPDATE managed_servers SET status = 'ready' WHERE id = $1`, [id]);
+        const dup = (await admin.query<{ id: string }>(`INSERT INTO managed_servers (account_id, kind, credential_id, provider_server_id, name, server_type, location, status, created_by) SELECT account_id, kind, '${now}', provider_server_id, name, server_type, location, 'orphaned', created_by FROM managed_servers WHERE id = $1 RETURNING id`, [id])).rows[0]!.id;
+        await sweepOrphans(ctxOf(who), now);
+        expect(await row(dup)).toMatchObject({ status: 'deleted', provider_server_id: null });
+        expect(await row(id)).toMatchObject({ credential_id: now, status: 'ready' });
+        expect(await audit(who.accountId, 'machine_server.credential_rebound')).toBe(1);
+        expect((await call(who, 'POST', `/${id}/reboot`)).status).toBe(200);
+      });
+
+      it('an orphan with no account label whose fx-server names a row of this account can be deleted; one naming nothing of ours cannot', async () => {
+        const who = await owner();
+        const mine = await create(who, 'ac8');
+        const cred = await credOf(who.accountId);
+        const mk = async (pid: number, named: string) => {
+          world.servers.push(labelled(pid, { 'fx-managed': '1', 'fx-server': named }));
+          return (await admin.query<{ id: string }>(`INSERT INTO managed_servers (account_id, kind, credential_id, provider_server_id, name, server_type, location, status, created_by) VALUES ($1, 'hetzner_cloud', $2, $3, 'x', 'cx22', 'fsn1', 'orphaned', $4) RETURNING id`, [who.accountId, cred, String(pid), who.userId])).rows[0]!.id;
+        };
+        await admin.query(`UPDATE managed_servers SET status = 'failed' WHERE id = $1`, [mine]); // a row with nothing left to start
+        world.firewalls.length = 0; // the named row's own firewall would still be applied to its server, and Hetzner refuses to delete that
+        const ours = await mk(7501, mine);
+        const theirs = await mk(7502, randomUUID());
+        const bad = await call(who, 'DELETE', `/${theirs}`);
+        expect([bad.status, ((await bad.json()) as Reply).error.code]).toEqual([409, 'not_an_orphan']);
+        expect((await call(who, 'DELETE', `/${ours}`)).status).toBe(200);
+        expect(world.servers.map((x) => x.id)).not.toContain(7501);
+        expect(world.servers.map((x) => x.id)).toContain(7502);
+      });
+
+      it('a row the sweep brought back to orphaned is rebound after a reconnect, and the new sweep makes no second orphan', async () => {
+        const who = await owner();
+        const id = await create(who, 'ac9');
+        await admin.query(`UPDATE managed_servers SET status = 'deleted', deleted_at = now(), deleted_by = $2 WHERE id = $1`, [id, who.userId]);
+        await sweepOrphans(ctxOf(who), await credOf(who.accountId));
+        expect((await row(id)).status).toBe('orphaned');
+        const now = await reconnectTo(who);
+        await sweepOrphans(ctxOf(who), now);
+        expect((await orphanRows(who.accountId)).map((r) => r.id)).toEqual([id]);
+        expect(await row(id)).toMatchObject({ credential_id: now, status: 'orphaned' });
+      });
+
+      it("an orphan whose server names a parked row of the account is refused, and that row's firewall survives", async () => {
+        const who = await owner();
+        const parkedRow = await create(who, 'ac10');
+        await admin.query(`UPDATE managed_servers SET status = 'parked' WHERE id = $1`, [parkedRow]);
+        const cred = await credOf(who.accountId);
+        world.servers.push(labelled(7601, { 'fx-managed': '1', 'fx-server': parkedRow, 'fx-account': who.accountId }));
+        const orphan = (await admin.query<{ id: string }>(`INSERT INTO managed_servers (account_id, kind, credential_id, provider_server_id, name, server_type, location, status, created_by) VALUES ($1, 'hetzner_cloud', $2, '7601', 'x', 'cx22', 'fsn1', 'orphaned', $3) RETURNING id`, [who.accountId, cred, who.userId])).rows[0]!.id;
+        const firewalls = world.firewalls.length;
+        const res = await call(who, 'DELETE', `/${orphan}`);
+        expect([res.status, ((await res.json()) as Reply).error.code]).toEqual([409, 'not_an_orphan']);
+        expect(world.firewalls).toHaveLength(firewalls);
+        expect(world.servers.map((x) => x.id)).toContain(7601);
+        expect(deletes()).toEqual([]);
+      });
+
+      it('an orphan delete is refused while a live row of the account holds the same Hetzner server', async () => {
+        const who = await owner();
+        const id = await create(who, 'ac6');
+        const now = await reconnectTo(who);
+        const dup = (await admin.query<{ id: string }>(`INSERT INTO managed_servers (account_id, kind, credential_id, provider_server_id, name, server_type, location, status, created_by) SELECT account_id, kind, '${now}', provider_server_id, name, server_type, location, 'orphaned', created_by FROM managed_servers WHERE id = $1 RETURNING id`, [id])).rows[0]!.id;
+        const res = await call(who, 'DELETE', `/${dup}`);
+        expect([res.status, ((await res.json()) as Reply).error.code]).toEqual([409, 'not_an_orphan']);
+        expect(deletes()).toEqual([]);
+        expect(world.servers).toHaveLength(1);
+        expect((await row(dup)).status).toBe('orphaned');
+      });
     });
 
     it('the sweep list reads only through the definer: no sealed column, only connected credentials, and platform_ops only', async () => {
@@ -1019,18 +1180,19 @@ describe('machine servers: lifecycle, orphans and delete', () => {
         const r = await rig();
         const oldCred = await credentialOf(r.serverId);
         const foreign = await owner();
-        await expect(ensureCredential({ pool: adminPool, principal: foreign }, { id: r.serverId, credential_id: oldCred, provider_server_id: (await row(r.serverId)).provider_server_id })).rejects.toMatchObject({ status: 409, code: 'credential_changed' });
+        // The server carries the first account's label, so the foreign account is refused even before the update (the update's own account predicate stays as the second line).
+        await expect(ensureCredential({ pool: adminPool, principal: foreign }, { id: r.serverId, credential_id: oldCred, provider_server_id: (await row(r.serverId)).provider_server_id })).rejects.toMatchObject({ status: 409, code: 'server_not_in_token_project' });
         expect(await credentialOf(r.serverId)).toBe(oldCred);
         expect(await rebound(r.who.accountId)).toEqual([]);
         expect(await rebound(foreign.accountId)).toEqual([]);
       });
 
-      it("an orphan row the new token's sweep already made for the same server is retired, so the row with the history takes the server and Delete works", async () => {
+      it("a legacy orphan row the new token's sweep made for the same server is retired, so the row with the history takes the server and Delete works", async () => {
         const who = await owner();
         const id = await create(who, 'rb-dup');
         const now = await reconnect(who);
-        expect(await sweepOrphans(ctxOf(who), now)).toMatchObject({ orphaned: 1 });
-        const dup = (await admin.query<{ id: string }>(`SELECT id FROM managed_servers WHERE account_id = $1 AND status = 'orphaned'`, [who.accountId])).rows[0]!.id;
+        // What the sweep used to leave behind: a second, orphaned row of the new credential for the same Hetzner server.
+        const dup = (await admin.query<{ id: string }>(`INSERT INTO managed_servers (account_id, kind, credential_id, provider_server_id, name, server_type, location, status, created_by) SELECT account_id, kind, $2, provider_server_id, name, server_type, location, 'orphaned', created_by FROM managed_servers WHERE id = $1 RETURNING id`, [id, now])).rows[0]!.id;
         expect((await call(who, 'DELETE', `/${id}`)).status).toBe(200);
         expect(await row(id)).toMatchObject({ status: 'deleted', credential_id: now });
         expect(await row(dup)).toMatchObject({ status: 'deleted', provider_server_id: null, credential_id: now });
