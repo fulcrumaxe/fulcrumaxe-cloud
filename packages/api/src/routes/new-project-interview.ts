@@ -23,7 +23,7 @@ export interface Facts {
   /** The repo has a finished setup, or sits on a machine. */
   settled: boolean;
   /** The account's newest live setup, whatever repo it belongs to. */
-  newest: { id: string; name: string | null } | null;
+  newest: { id: string; name: string | null; phase?: string } | null;
 }
 export type Verdict = { act: "create" } | { act: "reuse"; setupId: string } | { act: "refuse"; code: string; message: string; data?: Record<string, unknown> };
 
@@ -32,7 +32,7 @@ const no = (code: string, message: string, data?: Record<string, unknown>): Verd
 /** The cases of the Spec, in order. Pure: everything it needs is in `f`. */
 export function classify(f: Facts): Verdict {
   // One project at a time (a rule of its own: Onboarding shows only the newest live setup).
-  const another = (): Verdict | null => (f.newest && f.newest.id !== f.live?.id ? no("another_setup_live", `Onboarding handles one project at a time. Finish or remove ${f.newest.name ?? "the other project"} first.`, { repo: f.newest.name }) : null);
+  const another = (): Verdict | null => (f.newest && f.newest.id !== f.live?.id ? no("another_setup_live", f.newest.phase === "finish" ? `${f.newest.name ?? "The other project"} is still finishing. Open Onboarding to retry it, or remove it in Repos.` : `Onboarding handles one project at a time. Finish or remove ${f.newest.name ?? "the other project"} first.`, { repo: f.newest.name }) : null);
   const s = f.live;
   if (!s) return f.settled ? no("project_not_new", NOT_NEW) : another() ?? { act: "create" };
   if (s.kind !== "new") return no("project_not_new", NOT_NEW);
@@ -61,7 +61,7 @@ async function readFacts(ctx: RouteContext, repoId: string): Promise<Facts> {
       repoName: name(repo),
       live: mine ? { id: mine.id, kind: mine.kind, phase: mine.phase, drafts } : null,
       settled: placed > 0 || rows.some((r) => r.repo_id === repoId && r.phase === "done"),
-      newest: live[0] ? { id: live[0].id, name: name(live[0]) } : null,
+      newest: live[0] ? { id: live[0].id, name: name(live[0]), phase: live[0].phase } : null,
     };
   });
 }

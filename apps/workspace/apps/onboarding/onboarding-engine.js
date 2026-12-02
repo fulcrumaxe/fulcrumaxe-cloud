@@ -30,6 +30,8 @@ export const OPERATE_OFF = "The engine runs only while operate is on. Operate le
 export const ASK_OWNER = "Ask an owner or admin to turn on operate";
 export const ASK_PICK = "Ask an owner or admin to pick the project";
 const ASK_RETRY = "Ask an owner or admin to try again";
+const FINISHING = "Finishing: creating your project's Discussions and team log";
+const FINISH_OUT = "Or remove the project in Repos.";
 const GENERIC_FAIL = "This step stopped. Try again.";
 const CLAUDE_INSTALL = "curl -fsSL https://claude.ai/install.sh | bash";
 const SUB_STEPS = {
@@ -294,6 +296,12 @@ export function describeStep(steps, i, ctx = {}) {
       if (ctx.isAdmin === false) v.lines.push(ASK_RETRY); else v.actions.push(run("retry_install", "Try again"));
       if (ctx.installNote) v.lines.push(ctx.installNote);
     }
+    // FU-390: a finish that failed is retried in place (an owner or admin; the server starts the same finish pass).
+    if (step.step === "live" && ctx.setup && ctx.setup.phase === "finish") {
+      if (ctx.isAdmin === false) v.lines.push(ASK_RETRY); else v.actions.push(run("retry_finish", "Retry finishing"), act("open_repos", "Open Repos", "repos"));
+      if (ctx.isAdmin !== false) v.lines.push(FINISH_OUT);
+      if (ctx.installNote) v.lines.push(ctx.installNote);
+    }
     return v;
   }
   if (step.state === "pending") {
@@ -365,6 +373,13 @@ export function describeStep(steps, i, ctx = {}) {
     case "live": {
       const l = ctx.live || {};
       if (step.state === "done") v.actions.push(act("open_team", "Open Team", "team"));
+      else if (ctx.setup && ctx.setup.phase === "finish") {
+        // FU-390: the setup is still at its finish step, so the project is not live yet, whatever an earlier engine did.
+        v.lines.push(FINISHING);
+        if (ctx.isAdmin !== false) v.lines.push(FINISH_OUT);
+        if (ctx.isAdmin !== false) v.actions.push(run("retry_finish", "Retry finishing"), act("open_repos", "Open Repos", "repos"));
+        if (ctx.installNote) v.lines.push(ctx.installNote);
+      }
       else if (l.operate === "off") {
         v.lines.push(OPERATE_OFF);
         if (ctx.isAdmin === false) v.lines.push(ASK_OWNER); else v.actions.push(act("operate", "Turn on operate and start the engine", "team"));
@@ -1051,6 +1066,11 @@ const INSTALL_BY_ERROR = {
 export const retryRefusal = (e) => {
   const code = e && typeof e.code === "string" ? e.code : "";
   return { text: Object.hasOwn(INSTALL_BY_ERROR, code) ? INSTALL_BY_ERROR[code] : "The install couldn't be started again. Try again.", reread: code === "not_retryable" || code === "setup_phase" || code === "not_found" };
+};
+/** FU-390: a refused Retry finishing in words (the server's closed code). `reread` means the setup moved on, so the steps are read again. */
+export const finishRetryRefusal = (e) => {
+  const code = e && typeof e.code === "string" ? e.code : "";
+  return { text: code === "rate_limited" ? "Just tried. Wait a few seconds, then try again." : code === "forbidden" ? ASK_RETRY : "Finishing couldn't be started again. Try again.", reread: code === "not_retryable" || code === "not_found" };
 };
 const GATE_NAMES = { plan_required: "plan_required", engine_quantity: "engine_quantity", account_held: "account_held", engine_plan_unavailable: "unavailable" };
 /** What Approve's answer says beside the approval: the install started, or why it did not (the Engine plan's gate, or an install that could not be issued), in words. `lines` and the purchase `actions` are the project step's own. */

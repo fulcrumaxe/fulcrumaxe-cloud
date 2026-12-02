@@ -14,7 +14,7 @@ import {
   ASK_OWNER, LABELS, NO_KVM, OPERATE_OFF, STATE_WORDS, TIME_TO_LIVE,
   CHECKING_MACHINE, CHECK_TRIES, CHECK_WAIT_MS, COULDNT_CHECK, NEW_PRESET, NO_MACHINE, NO_OWNERS, PUBLIC_COPY, PUBLIC_OPERATE, createIntentBody, createRefusal, dialsLine, isLoadPending, linkedLine, machineChoices, operateBox, parseReturn, pickVisibility, placeRefusal, presetName, readPicker,
   cleanOrigin, copyText, describeStep, enginePrice, installDetail, surveyDetail, twinDetail, fixFor, machineChoiceLine, machineCommands, machineContext, prerequisites, visibilityLabel,
-  addEngineConfirmed, engineConfirmText, ENGINE_NO_PRICE, ENGINE_CHANGED, readEngineBilling, approveWords, approvedLine, draftRefusal, engineSection, INTERVIEW_APP, interviewDoorView, interviewOffered, liveInterviewFor, planProblems, readDraft, retryRefusal, toRoadmap,
+  addEngineConfirmed, engineConfirmText, ENGINE_NO_PRICE, ENGINE_CHANGED, readEngineBilling, approveWords, approvedLine, draftRefusal, finishRetryRefusal, engineSection, INTERVIEW_APP, interviewDoorView, interviewOffered, liveInterviewFor, planProblems, readDraft, retryRefusal, toRoadmap,
 } from "../apps/onboarding/onboarding-engine.js";
 
 const V1 = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "packages", "api", "fixtures", "v1", "getOnboarding");
@@ -1241,5 +1241,44 @@ describe("addEngineConfirmed", () => {
     const failing = async (m, p) => { if (m === "POST") { posts.push(1); return null; } if (p === "/api/v1/billing/engine" && (reads += 1) === 1) return { paid_quantity: 1, price_usd_month: 37 }; throw new Error("down"); };
     expect(await addEngineConfirmed({ call: failing, confirm: async () => true })).toBe("no_price");
     expect(posts).toHaveLength(0);
+  });
+});
+
+// D#845 FU-390: a setup stuck at its finish step is shown as finishing (or failed, with its reason), never as live, and offers the way out that exists.
+describe("the live step while the setup is at finish", () => {
+  const upTo = { machine: "done", claude: "done", github_app: "done", project: "done", plan: "done", install: "done" };
+  const finishSetup = { id: "s1", phase: "finish", state: "ok", survey_run_id: null, repo_id: "r1", kind: "existing" };
+  const lines = (v) => v.lines.join(" | ");
+  it("in progress: says what it is doing, with Retry finishing for an owner or admin", () => {
+    const v = at(track({ ...upTo, live: "active" }), "live", { setup: finishSetup, isAdmin: true });
+    expect(lines(v)).toBe("Finishing: creating your project's Discussions and team log | Or remove the project in Repos.");
+    expect(v.actions).toEqual([{ id: "retry_finish", label: "Retry finishing", run: true }, { id: "open_repos", label: "Open Repos", app: "repos" }]);
+    expect(v.word).not.toBe(STATE_WORDS.done);
+  });
+  it("in progress: a member sees no button", () => {
+    const m = at(track({ ...upTo, live: "active" }), "live", { setup: finishSetup, isAdmin: false });
+    expect(m.actions).toEqual([]);
+    expect(lines(m)).not.toContain("Repos");
+  });
+  it("failed: the stored reason shows, with Retry finishing for an admin and who to ask for a member", () => {
+    const steps = track({ ...upTo, live: "failed" }, { code: "seed_failed" });
+    const v = at(steps, "live", { setup: { ...finishSetup, state: "failed" }, isAdmin: true, detail: { repo: "acme/x" } });
+    expect(lines(v)).toContain("Discussions");
+    expect(v.failed).toBe(true);
+    expect(lines(v)).toContain("Or remove the project in Repos.");
+    expect(v.actions).toEqual([{ id: "retry_finish", label: "Retry finishing", run: true }, { id: "open_repos", label: "Open Repos", app: "repos" }]);
+    const m = at(steps, "live", { setup: { ...finishSetup, state: "failed" }, isAdmin: false });
+    expect(m.actions).toEqual([]);
+    expect(lines(m)).toContain("Ask an owner or admin to try again");
+  });
+  it("done and other phases are untouched: no finishing line, no retry", () => {
+    expect(at(track({ ...upTo, live: "done" }), "live", { setup: null }).actions.map((a) => a.id)).toEqual(["open_team"]);
+    expect(at(track({ ...upTo, live: "active" }), "live", { setup: { ...finishSetup, phase: "install" } }).actions.map((a) => a.id)).not.toContain("retry_finish");
+  });
+  it("words a refused retry by its closed code", () => {
+    expect(finishRetryRefusal({ code: "rate_limited" }).text).toContain("Wait a few seconds");
+    expect(finishRetryRefusal({ code: "not_retryable" })).toMatchObject({ reread: true });
+    expect(finishRetryRefusal({ code: "forbidden" }).text).toBe("Ask an owner or admin to try again");
+    expect(finishRetryRefusal(null)).toEqual({ text: "Finishing couldn't be started again. Try again.", reread: false });
   });
 });

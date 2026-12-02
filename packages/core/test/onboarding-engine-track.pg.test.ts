@@ -185,6 +185,35 @@ describe('engine track (pg)', () => {
     await sess('engine');
     expect((await states(a)).live).not.toBe('done');
     await admin.query(`UPDATE engine_sessions SET last_heartbeat_at = now() WHERE account_id = $1 AND session_kind = 'engine'`, [a.accountId]);
+    // FU-390: the setup is still at finish, so the heartbeat does not make the project live; it is live once the setup is done.
+    expect((await states(a)).live).not.toBe('done');
+    await admin.query(`UPDATE project_setups SET phase = 'done' WHERE id = $1`, [s]);
+    expect((await states(a)).live).toBe('done');
+  });
+
+  // D#845 FU-390: a project stuck at the finish step must not read as complete because an older engine session once sent a heartbeat.
+  it('live follows the CURRENT setup: at finish it is in progress, a failed finish shows its code, and an earlier project\'s heartbeat never counts', async () => {
+    const a = await account();
+    const r = await runner(a, { engine: 'microvm' });
+    await admin.query(`INSERT INTO engine_sessions (account_id, runner_id, repo_id, engine_instance_id, session_kind, engine_version, last_heartbeat_at) VALUES ($1, $2, $3, $4, 'engine', '1.0.0', now() - interval '10 days')`, [a.accountId, r, a.repoId, randomUUID()]);
+    // An earlier setup was removed; with no live setup the history still reads (unchanged behaviour).
+    const old = await setup(a, 'removed');
+    expect((await states(a)).live).toBe('done');
+    // A new setup reaches finish: the old stamp is ignored and the step is the active one.
+    const s = await setup(a, 'finish');
+    await admin.query(`UPDATE project_setups SET state = 'ok' WHERE id = $1`, [s]);
+    const at = (await engine(a)).find((x) => x.step === 'live')!;
+    expect(at).toMatchObject({ completed_at: null, failure: null });
+    expect(at.state).not.toBe('done');
+    // The finish fails: the step says so, with the stored code.
+    await admin.query(`UPDATE project_setups SET state = 'failed', failure_code = 'seed_failed', failure_at = now() WHERE id = $1`, [s]);
+    expect((await engine(a)).find((x) => x.step === 'live')).toMatchObject({ state: 'failed', completed_at: null, failure: { code: 'seed_failed' } });
+    expect(old).not.toBe(s);
+    // Another account's heartbeat and setups never leak in.
+    const b = await account();
+    expect((await states(b)).live).not.toBe('done');
+    // Done: the step is done (the heartbeat now counts for the finished project).
+    await admin.query(`UPDATE project_setups SET phase = 'done', state = 'ok', failure_code = NULL, failure_at = NULL WHERE id = $1`, [s]);
     expect((await states(a)).live).toBe('done');
   });
 
@@ -258,7 +287,7 @@ describe('engine track (pg)', () => {
     expect(mine.sources.tier).toBeNull();
     expect((await readChosenTracks(admin, a.accountId)).size).toBe(0);
     const theirs = await readEngineSources(admin, b.accountId, null);
-    expect(Object.entries(theirs.sources.done).filter(([, v]) => v !== null).map(([k]) => k)).toEqual(['machine', 'project', 'plan', 'install', 'live']);
+    expect(Object.entries(theirs.sources.done).filter(([, v]) => v !== null).map(([k]) => k)).toEqual(['machine', 'project', 'plan', 'install']); // FU-390: B's setup is still at finish, so its heartbeat does not make B live
     expect((await readChosenTracks(admin, b.accountId)).size).toBe(1);
     const repo2 = randomUUID();
     await admin.query(`INSERT INTO repos (id, account_id, installation_id, gh_repo_id, product) SELECT $2, account_id, installation_id, $3, 'team' FROM repos WHERE id = $1`, [a.repoId, repo2, randomInt(1, 2_000_000_000)]);
