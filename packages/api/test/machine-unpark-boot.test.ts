@@ -96,7 +96,7 @@ describe("renderUnparkUserData", () => {
     const script = cfg.write_files.find((f) => f.path === UNPARK_PATHS.script)!;
     expect(script).toMatchObject({ owner: "root:root", permissions: "0700" });
     expect(script.content).not.toContain(SENTINEL);
-    expect(cfg.runcmd).toEqual([[UNPARK_PATHS.script]]);
+    expect(cfg.runcmd).toEqual([["passwd", "-l", "root"], [UNPARK_PATHS.script]]);
     expect(Buffer.byteLength(text)).toBeLessThan(32 * 1024);
   });
   it("refuses anything that is not a provisioning token", () => {

@@ -282,6 +282,8 @@ export async function startStrictHetzner(world: FakeWorld): Promise<StrictHetzne
           if (method === "GET") return page(url, "ssh_keys", bySelector(url, world.sshKeys).filter((k) => !url.searchParams.get("fingerprint") || k.fingerprint === url.searchParams.get("fingerprint")));
           if (method !== "POST") return only("GET", "POST")!;
           if (typeof body.name !== "string" || typeof body.public_key !== "string") return err(422, "invalid_input", "invalid input in field 'public_key'", { fields: [{ name: "public_key", messages: ["is required"] }] });
+          // Hetzner parses the key: anything but an OpenSSH public key ("type base64 [comment]") is refused.
+          if (!/^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(256|384|521)) [A-Za-z0-9+/]+={0,2}( [^\r\n]*)?$/.test(body.public_key)) return err(422, "invalid_input", "invalid input in field 'public_key'", { fields: [{ name: "public_key", messages: ["invalid public key"] }] });
           const fingerprint = `fp:${body.public_key.slice(-16)}`;
           if (world.sshKeys.some((k) => k.fingerprint === fingerprint)) return err(409, "uniqueness_error", "SSH key with the same fingerprint already exists", { fields: [{ name: "public_key" }] });
           const k = { id: ++nextId, name: body.name, fingerprint, public_key: body.public_key, labels: body.labels ?? {}, created: "2026-01-01T00:00:00+00:00" };

@@ -12,7 +12,7 @@ import {
   KVM_NOTE, MACHINES_UNAVAILABLE, NO_MACHINES, ONLY_ADMINS_ADD, TABS, addSteps, createMachines, tierText, needsVmInstall, vmInstallNodes, VM_INSTALL_COMMAND, needsVmToken, VM_TOKEN_COMMAND, VM_TOKEN_LINE, VM_TOKEN_STAYS,
   BILLED_BY, CONNECT_FIRST, HETZNER_REFUSED, HETZNER_STEPS, ONLY_ADMINS_CREATE, ONLY_ADMINS_HETZNER, ONLY_ADMINS_SEE, PRICES_FAILED, SLOW_DOWN, TIER_NOTICE, availableIn, connectedText, createCreator, createSentence, createServers, offeredIn, priceLine, specsText, totalText, unlabelledText,
 } from "./runners-fleet.js";
-import { LOGOUT_SENTENCE, ONLY_ADMINS_ACT, REBOOT_SENTENCE, SERVER_WORDS, SLOW_WORDS, createGhSignIn, GH_LOGOUT_SENTENCE, createSignIn, deleteSentence, isStuck, moveProject, moveTargets, notConnectedYet, orphanSentence, serverAct, serverActions, serverLines, ADD_ENGINE, ENGINE_FULL, ENGINE_NO_PRICE, ENGINE_ONLY_OWNER, START_SENTENCE, STOP_SENTENCE, addEngine, engineSheetLine, readEnginePlan, stopStartAct, stopStartLines } from "./runners-fleet.js";
+import { LOGOUT_SENTENCE, ONLY_ADMINS_ACT, REBOOT_SENTENCE, SERVER_WORDS, SLOW_WORDS, createGhSignIn, GH_LOGOUT_SENTENCE, createSignIn, cancelSentence, deleteSentence, isStuck, nameMatches, moveProject, moveTargets, notConnectedYet, orphanSentence, serverAct, serverActions, serverLines, ADD_ENGINE, ENGINE_FULL, ENGINE_NO_PRICE, ENGINE_ONLY_OWNER, START_SENTENCE, STOP_SENTENCE, addEngine, engineSheetLine, readEnginePlan, stopStartAct, stopStartLines } from "./runners-fleet.js";
 import { retryWords } from "../_lib/api.js";
 
 const FULC = window.FULC;
@@ -496,24 +496,24 @@ function mountApp(contentEl) {
   function reboot(s, from) {
     confirmSheet({ from, title: "Reboot " + s.name + "?", body: h("p", null, REBOOT_SENTENCE), label: "Reboot", run: () => serverAct("reboot", s.id, { signal: ac.signal }), done: afterAction(s, "Reboot sent to Hetzner.") });
   }
-  /** kind: "delete", "retry" (Delete and retry) or "delete-orphan". The name is typed first; a server with projects needs them moved or the box ticked. */
+  /** kind: "delete", "retry" (Delete and retry), "cancel" (Cancel and delete, a server still starting) or "delete-orphan". The name is typed first; a server with projects needs them moved or the box ticked. */
   function deleteSheet(s, kind, from) {
     const orphan = kind === "delete-orphan";
     const placed = s.placed || [];
     const typed = h("input", { type: "text", id: "runners-del-name", class: "runners-input", autocomplete: "off", "aria-describedby": "runners-del-why", "data-testid": "runners-del-name", onInput: () => sync() });
     const tick = placed.length ? h("input", { type: "checkbox", id: "runners-del-projects", "data-testid": "runners-del-projects", onChange: () => sync() }) : null;
     const why = h("p", { id: "runners-del-why", class: "runners-muted", "data-testid": "runners-del-why" });
-    const need = () => (typed.value !== s.name ? "Type the server's name to confirm." : tick && !tick.checked ? "Tick the box to remove its projects with it, or move them to another machine first." : "");
+    const need = () => (!nameMatches(typed.value, s.name) ? "Type the server's name to confirm." : tick && !tick.checked ? "Tick the box to remove its projects with it, or move them to another machine first." : "");
     const sync = () => (yes.setAttribute("aria-disabled", need() ? "true" : "false"), (why.textContent = need()));
-    const label = orphan ? "Delete it in Hetzner" : kind === "retry" ? "Delete and retry" : "Delete server";
+    const label = orphan ? "Delete it in Hetzner" : kind === "retry" ? "Delete and retry" : kind === "cancel" ? "Cancel and delete" : "Delete server";
     const yes = confirmSheet({
-      from, back: "runners-srv-create", title: (kind === "retry" ? "Delete and retry " : "Delete ") + s.name + "?", label, off: true,
-      body: h("div", null, h("p", null, orphan ? orphanSentence(s.cost) : deleteSentence(s.cost)),
+      from, back: "runners-srv-create", title: (kind === "retry" ? "Delete and retry " : kind === "cancel" ? "Cancel and delete " : "Delete ") + s.name + "?", label, off: true,
+      body: h("div", null, h("p", null, orphan ? orphanSentence(s.cost) : kind === "cancel" ? cancelSentence(s.cost) : deleteSentence(s.cost)),
         placed.length ? h("div", { "data-testid": "runners-del-projects-list" }, h("p", null, "These projects run on it:"), h("ul", null, placed.map((p) => h("li", null, h("bdi", null, p.name)))),
           h("label", { class: "runners-choice", for: "runners-del-projects" }, tick, h("span", null, "Also remove these projects. Their work on this server is lost."))) : null,
         h("label", { for: "runners-del-name" }, "Type " + s.name + " to confirm"), typed, why),
       run: () => serverAct(orphan ? "delete-orphan" : "delete", s.id, { signal: ac.signal, removeProjects: !!(tick && tick.checked) }),
-      done: afterAction(s, kind === "retry" ? "Deleted. Press Create server to try again." : "Deleting…"),
+      done: afterAction(s, kind === "retry" ? "Deleted. Press Create server to try again." : kind === "cancel" ? "Cancelled. Deleting…" : "Deleting…"),
     });
     sync();
     focusId("runners-del-name");

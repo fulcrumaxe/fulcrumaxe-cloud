@@ -4,6 +4,8 @@ import { HetznerError, createHetznerClient, type HetznerOptions } from "./client
 /** The label every server the cloud creates carries (`fx-managed=1`); a server without it was not made by us. */
 export const MANAGED_LABEL = "fx-managed";
 export const MANAGED_LABEL_VALUE = "1";
+/** Names the account (its uuid: 36 characters, inside Hetzner's 63) a server, firewall or snapshot was made for. A Hetzner project two accounts both connect holds both accounts' resources; this tells them apart. */
+export const ACCOUNT_LABEL = "fx-account";
 
 /** What checking a token found. `invalid`: Hetzner refused it (401). `read_only`: it reads but cannot write (403 on the probe key). `unreachable`: no answer we can rely on. */
 export type HetznerProbeResult = { verdict: "ok"; unlabelledServers: number } | { verdict: "invalid" | "read_only" | "unreachable" };

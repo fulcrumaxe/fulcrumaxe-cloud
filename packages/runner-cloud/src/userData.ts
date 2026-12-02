@@ -133,7 +133,8 @@ export function renderUserData(input: UserDataInput): string {
       { path: "/etc/ssh/sshd_config.d/00-fx.conf", owner: "root:root", permissions: "0644", content: sh(["PasswordAuthentication no", "KbdInteractiveAuthentication no", "PermitRootLogin prohibit-password"]) },
       { path: BOOTSTRAP_SCRIPT, owner: "root:root", permissions: "0700", content: bootstrapScript(input.origin, input.credentialMode) },
     ],
-    runcmd: [[BOOTSTRAP_SCRIPT]],
+    // Defence in depth: the root password is locked first of all, before any stage can fail (stage 09 locks it again). sshd already refuses passwords and root-with-password (file above).
+    runcmd: [["passwd", "-l", "root"], [BOOTSTRAP_SCRIPT]],
   };
   const text = `#cloud-config\n${JSON.stringify(config, null, 2)}\n`;
   if (Buffer.byteLength(text, "utf8") > USER_DATA_MAX_BYTES) throw new Error("renderUserData: the output is over 32 KiB");
