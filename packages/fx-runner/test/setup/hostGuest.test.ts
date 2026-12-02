@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import http from "node:http";
 import os from "node:os";
@@ -199,22 +199,25 @@ describe("what a command is started with", () => {
     expect(w.started).toEqual([]);
   });
 
-  it("on macOS lays loopback and the proxy's one socket over the profile's denial of the network", async () => {
-    const w = world({ platform: "darwin" });
-    // this machine has no Seatbelt tool: a stand-in answers the tool check
-    w.deps.host = { ...w.deps.host, isFile: (target: string) => target.endsWith("/sandbox-exec") };
-    const g = guestOf(w);
-    await g.guest.runCommand({ cmd: "true", detached: true });
-    const run = w.started[0] as Started;
-    expect(path.basename(run.tool)).toBe("sandbox-exec");
-    const profile = run.args[1] as string;
-    expect(profile).toContain("(deny network*)");
-    // only the forwarder's one port, in and out: not every loopback port
-    expect(profile.indexOf('(local ip "localhost:5253")')).toBeGreaterThan(profile.indexOf("(deny network*)"));
-    expect(profile).toContain('(allow network* (local ip "localhost:5253") (remote ip "localhost:5253"))');
-    expect(profile).not.toContain("localhost:*");
-    expect(profile).toContain(`(path-literal "${path.join(w.egressRoot, "g-test", "v.sock_5253")}")`);
-    expect(profile).toContain(`(allow file-write* (subpath "${g.root}")`);
+  it("on macOS the guest is refused before any directory is made or any process started: untrusted setup code never runs under the Seatbelt profile", async () => {
+    for (const platform of ["darwin", "win32"] as const) {
+      const w = world({ platform });
+      // a Seatbelt tool is present: it still must not be used
+      w.deps.host = { ...w.deps.host, isFile: (target: string) => target.endsWith("/sandbox-exec") };
+      mkdirSync(w.jobsRoot, { recursive: true, mode: 0o700 });
+      const root = path.join(w.jobsRoot, "g-test");
+      mkdirSync(root, { mode: 0o700 });
+      expect(() => createHostGuest(w.deps, "su-1", root)).toThrowError(expect.objectContaining({ code: "platform_unsupported", message: expect.stringContaining("not available on this platform") }));
+      expect(existsSync(path.join(root, "tmp"))).toBe(false);
+      expect(existsSync(w.egressRoot)).toBe(false);
+      const vm = createHostSetupVm(w.deps);
+      const port = vm.lifecycle.port as Exclude<typeof vm.lifecycle.port, (...args: never[]) => unknown>;
+      await expect(port.create("su-mac", "agent")).rejects.toMatchObject({ code: "platform_unsupported" });
+      // the refused create made no egress folder and no job folder (only the root this test made itself is there)
+      expect(existsSync(w.egressRoot)).toBe(false);
+      expect(readdirSync(w.jobsRoot)).toEqual(["g-test"]);
+      expect(w.started).toEqual([]);
+    }
   });
 });
 

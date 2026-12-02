@@ -808,8 +808,8 @@ export async function runCommand(ctx: CommandContext, host: RunHost, hooks: RunH
         return helloBody(facts);
       };
       // `kvm_fact_v1` is declared only by a runner that has a KVM reading to send (a plain present or absent), so a runner without one says what it always said.
-      // D#845 ON-8f2c: `project_setup_v1` is advertised only when the setup and update handlers exist further down (a microVM guest, or the host guest on the standard tier); they are built from the same two parts, which are known by now.
-      const setupJobsPossible = vmDeps !== undefined || (host.engine.installCapture !== undefined && host.selfCommand !== undefined);
+      // D#845 ON-8f2c: `project_setup_v1` is advertised only when the setup and update handlers exist further down (a microVM guest, or the host guest on the standard tier, which exists on Linux only: the other platforms refuse repository code there, so they must not advertise a capability every job of which fails); they are built from the same two parts, which are known by now.
+      const setupJobsPossible = vmDeps !== undefined || (host.platform === "linux" && host.engine.installCapture !== undefined && host.selfCommand !== undefined);
       // D#845 ON-13b2: `engine_session_v1` is listed only by a host that has what a session needs: the live microVM stack (its channel dial, its credential source and its snapshot deps, without which no session VM can be persistent) and a user id. The same condition builds `microvmSessions` below, so the first hello already says it.
       // D#845 MC-9b2: the signed calls of a state carry, from this runner's own key (the same origin, clock, fetch and bypass as `client`).
       const stateCarry = createStateCarryClient({ origin: registration.cloud_origin, key, now: ctx.now, fetchFn: ctx.fetchFn, bypass: requireUsable(ctx.bypass) });

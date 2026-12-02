@@ -204,6 +204,18 @@ describe("1-hello. the machine's facts are sent once on start (D#605 FL-2)", () 
     expect(await stop(run)).toMatchObject({ code: 0 });
   });
 
+  it("project_setup_v1 (which carries engine updates) is listed on a Linux host and not on a macOS host with no microVM", async () => {
+    const linux = start();
+    await until(() => claims() >= 1);
+    expect(HelloMessage.parse(hellos()[0]!.body).capabilities).toContain("project_setup_v1");
+    expect(await stop(linux)).toMatchObject({ code: 0 });
+    cloud.seen.length = 0;
+    const mac = start({ host: { platform: "darwin" } });
+    await until(() => claims() >= 1);
+    expect(HelloMessage.parse(hellos()[0]!.body).capabilities).not.toContain("project_setup_v1");
+    expect(await stop(mac)).toMatchObject({ code: 0 });
+  });
+
   it("keeps claiming when the cloud refuses the hello (a cloud that predates facts answers 400, an older still 404)", async () => {
     // A 400 invalid_message is taken as a cloud from before a newer capability: the hello goes again without ordered_facts_v1, then conflict_facts_v1, then discovery_analyst, then plane_merge_queue_v1, then memory_limit_v1, then plane_merge_v1, then, if still refused, wake_v1 too (the first three refusals here, so four hellos in all: ordered_facts_v1, conflict_facts_v1 and discovery_analyst go).
     for (let i = 0; i < 4; i++) cloud.force.hello.push({ status: 400, body: { error: { code: "invalid_message", message: "invalid_message" } } });

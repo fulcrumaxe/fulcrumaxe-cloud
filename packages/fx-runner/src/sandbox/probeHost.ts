@@ -2,12 +2,31 @@
  * The real machine behind the sandbox probe (D#6 R4a-5): the process start is the engine kit's bounded, shell-less capture (this file
  * starts no process of its own), and the file reads are small and bounded. Only `bin/fx-runner.mjs` calls this.
  */
-import { readFileSync, statSync } from "node:fs";
+import { readFileSync, realpathSync, statSync } from "node:fs";
+import path from "node:path";
 import type { SandboxHost } from "./probe.js";
 
 const READ_MAX_BYTES = 64 * 1024;
 const SYSCTL_PATH = "/usr/sbin:/sbin:/usr/bin:/bin:/run/current-system/sw/bin";
 const SYSCTL_TIMEOUT_MS = 5_000;
+
+/** A path in its real form: the longest existing ancestor resolved through symlinks, the rest appended as written. A path nothing resolves stays as it is. */
+export function realPathOf(target: string): string {
+  let head = target;
+  const tail: string[] = [];
+  for (let guard = 0; guard < 64; guard += 1) {
+    try {
+      return path.join(realpathSync(head), ...tail);
+    } catch {
+      // fx-swallow-ok: a missing or unreadable ancestor is walked past; the written path is the answer when nothing resolves
+      const parent = path.dirname(head);
+      if (parent === head) break;
+      tail.unshift(path.basename(head));
+      head = parent;
+    }
+  }
+  return target;
+}
 
 export function createSandboxHost(run: SandboxHost["run"], wsl?: SandboxHost["wsl"]): SandboxHost {
   const stat = (target: string): ReturnType<typeof statSync> | undefined => {
@@ -29,6 +48,7 @@ export function createSandboxHost(run: SandboxHost["run"], wsl?: SandboxHost["ws
     },
     isDir: (target) => stat(target)?.isDirectory() === true,
     isFile: (target) => stat(target)?.isFile() === true,
+    realPath: realPathOf,
     readText: (target) => {
       try {
         // A /proc file reports size 0, so only a file that claims to be large is refused.
