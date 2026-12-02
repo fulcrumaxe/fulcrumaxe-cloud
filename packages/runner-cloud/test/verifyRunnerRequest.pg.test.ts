@@ -196,6 +196,25 @@ describe("verifyRunnerRequest [pg]", () => {
     await expect(withRunnerSession(h.appPool, { ...verified }, async () => 1)).rejects.toThrow("not a verified runner");
   });
 
+  it("gives each runner its own request budget per minute, counted in the database: the over-budget request is 429 with a wait, before a nonce is stored, and a second runner of the same account is not affected", async () => {
+    const k = await runner();
+    const other = await runner();
+    const tight = () => h.deps({ now: () => NOW, runnerRequestsPerMinute: 3 });
+    const nonces = async () => Number((await h.admin.query("SELECT count(*)::int AS n FROM runner_request_nonces WHERE runner_id = $1", [k.id])).rows[0].n);
+    for (let i = 0; i < 3; i++) expect(await statusOf(() => verify(signed(k, PATH, {}, { created: nowSeconds }), "once", tight())), `request ${i + 1}`).toBe("ok");
+    expect(await nonces()).toBe(3);
+    const over = await verify(signed(k, PATH, {}, { created: nowSeconds }), "once", tight()).catch((e: unknown) => e);
+    expect(over).toBeInstanceOf(RunnerHttpError);
+    expect(over).toMatchObject({ status: 429, code: "rate_limited", extra: { retry_after: expect.any(Number) } });
+    expect((over as RunnerHttpError).extra.retry_after).toBeGreaterThanOrEqual(1);
+    expect(await nonces()).toBe(3); // refused before the nonce is recorded
+    // another machine of the same account has its own count, and a fresh handler instance sees the same count for the first one
+    expect(await statusOf(() => verify(signed(other, PATH, {}, { created: nowSeconds }), "none", tight()))).toBe("ok");
+    expect(await statusOf(() => verify(signed(k, PATH, {}, { created: nowSeconds }), "none", tight()))).toBe(429);
+    // the default budget is far above what a busy runner sends
+    expect(await statusOf(() => verify(signed(k, PATH, {}, { created: nowSeconds }), "none", withClock()))).toBe("ok");
+  });
+
   it("a runner session sees its own account's rows and no other account's, so another account's run id finds nothing", async () => {
     const k = await runner();
     const verified = await verify(signed(k, PATH, {}, { created: nowSeconds }));

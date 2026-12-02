@@ -1,7 +1,7 @@
 # @fx/runner-cloud
 
 The cloud side of the local runner (D#6). Private; the public wire protocol is `@fulcrumaxe/runner-protocol`. R2a puts
-runner identity here: registration codes, register, request verification, rotation, `hello` and revocation. The routes
+runner identity here: registration codes, register, request verification, `hello` and revocation. (There is no key rotation route: nothing used it, and it let a leaked key renew itself forever. A runner whose key is old or lost registers again. The `runner_rotate_key` function stays in the database, unreachable from any route.) The routes
 are thin adapters in `apps/web/app/api/runner/*` (signed by a runner) and `apps/web/app/api/runners/*` (signed-in members).
 
 `/api/runner/*` routes are authenticated by the runner's signature alone (no cookie or token is read), and a runner signature means nothing on any other route.
@@ -18,6 +18,10 @@ are thin adapters in `apps/web/app/api/runner/*` (signed by a runner) and `apps/
    rotation and again at lookup (`strictEd25519.ts`).
 5. A key more than 90 days old (from its last rotation) is 401 `reregister_required`.
 6. The tenant is the runner's own row; nothing in the body or headers names an account.
+7. Request budgets (`rateBudget.ts`, the database's `rate_limit_windows`, so every instance shares the count): the route edge first counts each client address
+   (1000 a minute, in `apps/web/lib/runnerRoutes.ts`), before the body is read or any key is looked up; after the signature a runner may make 600 requests a minute
+   across all routes (`RUNNER_REQUESTS_PER_MINUTE`, 429 `rate_limited` with `retry_after`, counted before the nonce is stored). The repository token route has its own
+   12 an hour per runner and repository in the same store.
 
 Only then does the verifier return a `VerifiedRunner`. `withRunnerSession` accepts nothing else and is the only code that
 sets `app.runner_id` (for one transaction), which 0712's `runner_rotate_key` and `runner_self_revoke` require. A test scans
@@ -26,7 +30,7 @@ the repository to keep it that way.
 ## Replay model
 
 - **Skew window.** `created` must be within 60 seconds of the cloud's clock, either side.
-- **Nonce.** For endpoints that are not idempotent (rotate here, claim in R2b) each `(runner, nonce)` is kept for
+- **Nonce.** For endpoints that are not idempotent (claim in R2b) each `(runner, nonce)` is kept for
   `NONCE_RETENTION_SECONDS` (180: twice the skew bound plus a minute, derived from it in `http.ts`) and a second use is 409
   `nonce_reused`; the next once-only request deletes older rows. A signature verifies from `created - 60` to `created + 60`,
   so a request can be replayed for up to 121 seconds after it was first seen; the retention must outlast that, and the
@@ -69,8 +73,8 @@ idle; once nothing is running the list reads the runner as `paused`. Every actio
 
 Every revoke (self, member, revoke-all, and a demotion or removal of the registrant) fails the runner's live leases through
 the worker's `failRunnerLeases` after the revoking transaction commits. If the worker cannot, the revoke stands and the
-response is 503 `leases_not_failed` with `revoked: true`; a session revoke can be repeated to finish the job. The Vercel WAF
-rate limit on `/api/runner/*` (120 requests per 60 seconds per IP, action 429) is applied by the Team Lead or owner.
+response is 503 `leases_not_failed` with `revoked: true`; a session revoke can be repeated to finish the job. A Vercel WAF
+rate limit on `/api/runner/*` is meant as the outer layer: 1200 requests per 60 seconds per IP, action 429 (above the in-app 1000 and well above what real runners send). It is a manual operator step and is NOT live yet.
 
 `POST /api/runner/register` is the one runner route with no known runner to key a limit on, so the route also limits it
 per client address (10 a minute, IPv6 by its /64, the Postgres `rate_limit_check` bucket `anon:runner-register:<ip>`) before

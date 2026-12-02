@@ -9,6 +9,7 @@ import type { RateLimitStore } from "@fx/api/src/ratelimit/store.js";
 import LinkPage from "../app/link/page";
 import { DEVICE_POLL_LIMIT_PER_IP_PER_MINUTE, makePollHandler } from "../app/api/runner/device/poll/handler";
 import { DEVICE_START_LIMIT_PER_IP_PER_MINUTE, makeStartHandler } from "../app/api/runner/device/start/handler";
+import "./helpers/allowRunnerGuard";
 
 const ORIGIN = "https://runner.example.test";
 const LINK_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "app", "link");

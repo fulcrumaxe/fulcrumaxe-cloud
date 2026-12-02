@@ -66,6 +66,7 @@ describe("must-never-exist routes (D#37 WS-C criterion 6)", () => {
     "baseapp/x",
     "messages/unread",
     "updates/status",
+    "runner/rotate", // PH-4.2 F1: the unused key rotation was removed, so a leaked runner key cannot renew itself
   ];
 
   for (const p of forbiddenApiPaths) {

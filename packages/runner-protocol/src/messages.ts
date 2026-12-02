@@ -1007,9 +1007,6 @@ export const RegisterMessage = z.object({ code: z.string().max(133).regex(REGIST
 export const RegisterResponse = z.object({ runner_id: uuid, account_id: uuid, credential_mode: CredentialMode }).strict();
 export type RegisterResponse = z.infer<typeof RegisterResponse>;
 
-/** The new key. The request itself is signed by the old key. */
-export const RotateMessage = z.object({ public_key_jwk: Ed25519PublicJwk }).strict();
-
 export const RevokeMessage = z.object({ reason: z.string().max(200).regex(/^[^\u0000-\u001f\u007f]*$/).optional() }).strict();
 
 /** The complete set of runner-to-cloud messages. A test pins these keys. */
@@ -1030,7 +1027,6 @@ export const RUNNER_MESSAGES = {
   events: EventsMessage,
   done: DoneMessage,
   register: RegisterMessage,
-  rotate: RotateMessage,
   revoke: RevokeMessage,
 } as const;
 

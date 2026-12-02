@@ -227,18 +227,70 @@ export function perIpLimit(routeName: string, limit: number, store: () => RateLi
 /** Runs before the body is read. A response ends the request. */
 export type RequestGuard = (req: NextRequest) => Promise<RunnerHttpResponse | null>;
 
-/** A runner-signed route. A guard (if any) and then the body cap come before anything else; no cookie or token is read. */
+/**
+ * Every other runner route (those with no guard of their own) is limited per client address too, ahead of the body and of the signature check's key lookup (PH-4.2 F3, CWE-770): a client with no key at all
+ * could otherwise make the cloud run one database lookup per request. The figure is 1000 a minute (about 17 a second) for one address, shared by all the routes. A real runner makes well under 400 requests a
+ * minute even with ten jobs at once (a claim every 4 s at most, a heartbeat every 30 s and an events flush every 2 to 5 s per job, the engine bridge's flush every 2 s), so one address behind a shared
+ * network can carry several machines and still be far from the cap. The per-runner budget after the signature is in `@fx/runner-cloud` (`RUNNER_REQUESTS_PER_MINUTE`). The wake route reads no database and is not counted.
+ */
+export const RUNNER_LIMIT_PER_IP_PER_MINUTE = 1000;
+let guardStore: (() => RateLimitStore) | undefined;
+/** Tests that call a runner route without a database give the default guard a store of their own. Never called by product code. */
+export function useRunnerGuardStore(store: (() => RateLimitStore) | undefined): void {
+  guardStore = store;
+}
+
+/** The most addresses one instance remembers at once. Past it, a new address is not remembered and goes straight to the database guard. */
+export const LOCAL_PREFILTER_MAX_KEYS = 50_000;
+
+/**
+ * An in-process 60 second window in front of `inner` (the database guard), so a flood from one address does not cost a database write per request once it is over the cap. The count here is only this
+ * instance's share of the address's requests, so over the cap here is always over the cap in the database too: refusing early never refuses a request the database would have allowed. Below the cap, and for an
+ * address the full map cannot hold, the request goes to `inner`, so the database guard is never skipped for a request that could be allowed. Expired windows are dropped when the map fills.
+ */
+export function localPrefilter(routeName: string, limit: number, inner: RequestGuard, options: { now?: () => number; maxKeys?: number; clientIp?: (req: Request) => string } = {}): RequestGuard {
+  const now = options.now ?? Date.now;
+  const maxKeys = options.maxKeys ?? LOCAL_PREFILTER_MAX_KEYS;
+  const clientIp = options.clientIp ?? clientIpFromRequest;
+  const windows = new Map<string, { start: number; count: number }>();
+  return async (req) => {
+    const at = now();
+    const key = bucketKeyForAnonIp(routeName, clientIp(req));
+    let w = windows.get(key);
+    if (w && at - w.start >= 60_000) {
+      windows.delete(key);
+      w = undefined;
+    }
+    if (!w) {
+      if (windows.size >= maxKeys) for (const [k, v] of windows) if (at - v.start >= 60_000) windows.delete(k);
+      if (windows.size >= maxKeys) return inner(req); // full: not remembered, the database decides
+      w = { start: at, count: 0 };
+      windows.set(key, w);
+    }
+    w.count++;
+    if (w.count > limit) {
+      const wait = Math.max(1, Math.ceil((w.start + 60_000 - at) / 1000));
+      return { status: 429, body: { error: { code: "rate_limited", message: "too many requests" }, retry_after: wait }, headers: { "retry-after": String(wait) } };
+    }
+    return inner(req);
+  };
+}
+const apiGuard = localPrefilter("runner-api", RUNNER_LIMIT_PER_IP_PER_MINUTE, perIpLimit("runner-api", RUNNER_LIMIT_PER_IP_PER_MINUTE, () => (guardStore ?? defaultStore)()));
+const defaultGuard: RequestGuard = (req) => apiGuard(req);
+
+/** A runner-signed route. The per-address guard and then the body cap come before anything else; no cookie or token is read. */
 export async function handleRunnerRequest(
   req: NextRequest,
   run: (deps: RunnerCloudDeps, request: RunnerHttpRequest) => Promise<RunnerHttpResponse>,
   deps: () => RunnerCloudDeps = runnerDeps,
-  guard?: RequestGuard,
+  /** Replaces the default per-address limit (`register` and the device routes pass their own, tighter one). */
+  guard: RequestGuard = defaultGuard,
   /** D#845 MC-9b2: the state-carry chunk route alone passes a larger cap (4 MiB); every other runner route keeps 256 KiB. */
   maxBodyBytes: number = MAX_BODY_BYTES,
 ): Promise<NextResponse> {
   return send(
     await toResponse(async () => {
-      const refused = await guard?.(req);
+      const refused = await guard(req);
       if (refused) return refused;
       const body = await readCappedBody(req, maxBodyBytes);
       if (!body) throw new RunnerHttpError(413, "body_too_large", "the request body is too large");

@@ -3,6 +3,7 @@ import { NextRequest } from "next/server";
 import { setupPlanPath } from "@fulcrumaxe/runner-protocol";
 import { setupPlanHandler } from "./handler";
 import * as route from "./route";
+import "../../../../../../test/helpers/allowRunnerGuard";
 
 const ORIGIN = "https://runner.example.test";
 const SETUP = "0f8a4c2e-9d1b-4e7a-8c35-6a1f2b3c4d5e";

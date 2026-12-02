@@ -70,10 +70,6 @@ export {
   startDevice,
 } from "./deviceFlow.js";
 export {
-  ROTATE_PATH,
-  rotateRunnerKey,
-} from "./rotate.js";
-export {
   REVOKE_PATH,
   revokeAllRunners,
   revokeRunner,

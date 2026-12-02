@@ -8,6 +8,7 @@ import * as chunk from "./chunk/[index]/route";
 import * as fail from "./fail/route";
 import * as imported from "./imported/route";
 import * as seal from "./seal/route";
+import "../../../../../../test/helpers/allowRunnerGuard";
 
 const ORIGIN = "https://runner.example.test";
 const JOB = "0f8a4c2e-9d1b-4e7a-8c35-6a1f2b3c4d5e";

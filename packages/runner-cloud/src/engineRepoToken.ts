@@ -5,6 +5,7 @@ import { personalBindingHolds, readRepoGithubIdentity } from "@fx/db/src/repoGit
 import { readEngineCoverage } from "@fx/core/src/onboarding/engineCoverage.js";
 import { RunnerHttpError, asRunner, parseJsonBody, parseMessage, type RunnerCloudDeps, type RunnerHttpRequest, type RunnerHttpResponse } from "./http.js";
 import { readRepoVisibility } from "./repoPrivacy.js";
+import { pairName, takeBudget } from "./rateBudget.js";
 import { readOperate, repoOperated, signerOf } from "./engineSession.js";
 import { verifyRunnerRequest, withRunnerSession } from "./verifyRunnerRequest.js";
 
@@ -21,24 +22,11 @@ import { verifyRunnerRequest, withRunnerSession } from "./verifyRunnerRequest.js
 const NO_STORE = { "cache-control": "no-store" } as const;
 
 /**
- * A cap on how often one runner may be given a token for one repository: 12 an hour (a healthy loop asks about 1.3 times an hour, and three failed asks in a row end it). Kept in this process's memory, so it bounds a looping
- * runner on one instance and is not shared between instances. An ask that passes the session checks counts, even when the visibility read then refuses it, so that an ask over the limit never costs a GitHub read.
+ * A cap on how often one runner may be given a token for one repository: 12 an hour (a healthy loop asks about 1.3 times an hour, and three failed asks in a row end it). The count lives in the database's rate-limit store
+ * (one bucket per runner and repository, a one hour window), so every instance sees the same count and a cold start does not reset it. An ask that passes the session checks counts, even when the visibility read then
+ * refuses it, so that an ask over the limit never costs a GitHub read.
  */
 export const REPO_TOKEN_MINTS_PER_HOUR = 12;
-const WINDOW_MS = 3600_000;
-const mintLog = new Map<string, number[]>();
-function mintAllowed(runnerId: string, repoId: string, at: number): number | null {
-  const key = `${runnerId}:${repoId}`;
-  const recent = (mintLog.get(key) ?? []).filter((t) => at - t < WINDOW_MS);
-  if (recent.length >= REPO_TOKEN_MINTS_PER_HOUR) {
-    mintLog.set(key, recent);
-    return Math.max(1, Math.ceil((recent[0]! + WINDOW_MS - at) / 1000));
-  }
-  recent.push(at);
-  mintLog.set(key, recent);
-  if (mintLog.size > 10_000) for (const [k, v] of mintLog) if (v.every((t) => at - t >= WINDOW_MS)) mintLog.delete(k);
-  return null;
-}
 
 type Verdict = { ok: true; id: string; owner: string | null; name: string | null } | { ok: false; status: 404 | 409 };
 type TokenVerdict = (Verdict & { identity?: "app" | "personal" }) | { ok: false; status: 409; personal: true };
@@ -90,7 +78,7 @@ export async function engineRepoTokenRun(deps: RunnerCloudDeps, req: RunnerHttpR
   if (!verdict.ok) throw verdict.status === 404 ? new RunnerHttpError(404, "not_found", "no such repository") : new RunnerHttpError(409, "session_not_running", "the repository has no running engine session");
   if (verdict.owner === null || verdict.name === null) throw new RunnerHttpError(409, "repo_unnamed", "the repository has no name on record");
   // The cap comes BEFORE the live GitHub read below: an ask over the limit costs no GitHub call.
-  const wait = mintAllowed(runner.runnerId, verdict.id, (deps.now ?? (() => new Date()))().getTime());
+  const wait = await asRunner(() => withRunnerSession(deps.appUserPool, runner, (client) => takeBudget(client, runner.accountId, pairName("repo-token", runner.runnerId, verdict.id), REPO_TOKEN_MINTS_PER_HOUR, 3600)));
   if (wait !== null) throw new RunnerHttpError(429, "rate_limited", "too many tokens were asked for this repository; try again later", { retry_after: wait });
   if (verdict.identity === "personal") {
     // D#845 ON-19b1c (R71.2 item 1): this route is the only way a personal credential reaches the engine, so it is where a personal project on a public or unclear repository is stopped, whichever issuer made the start. The visibility is read live,

@@ -8,13 +8,11 @@ import { WAKE_PATH } from "@fulcrumaxe/runner-protocol";
 import {
   CLAIM_PATH,
   HELLO_PATH,
-  ROTATE_PATH,
   REVOKE_PATH,
   claimRun,
   removeRunner,
   revokeAllRunners,
   revokeRunner,
-  rotateRunnerKey,
   runnerHello,
   runnerWake,
   selfRevokeRunner,
@@ -219,14 +217,6 @@ describe("wake check against the real revoke paths [pg]", () => {
     const { f, key, id, token } = await setup();
     expect((await respond(() => removeRunner(deps(), { accountId: f.accountId, userId: f.o1 }, id))).status).toBe(200);
     expect((await wake(key, token)).status).toBe(503);
-  });
-
-  it("rotate: the old key's token is refused; a token for the new key works", async () => {
-    const { key, token } = await setup();
-    const next = newKey();
-    expect((await respond(() => rotateRunnerKey(deps(), signed(key, ROTATE_PATH, { public_key_jwk: next.jwk })))).status).toBe(200);
-    expect((await wake(key, token)).status).toBe(503);
-    expect((await wake(next, await tokenFor(next))).status).toBe(200);
   });
 
   it("revoke-all: every runner's token is refused, and a runner registered afterwards can still use the check", async () => {

@@ -49,7 +49,6 @@ const SECURITY_PATHS = [
   "packages/runner-cloud/src/gitTicket.ts",
   "packages/runner-cloud/src/register.ts",
   "packages/runner-cloud/src/revoke.ts",
-  "packages/runner-cloud/src/rotate.ts",
   "packages/runner-cloud/src/provisioningTokens.ts",
   "packages/runner-cloud/src/engineCommands.ts",
   "packages/runner-cloud/src/planePush.ts",
