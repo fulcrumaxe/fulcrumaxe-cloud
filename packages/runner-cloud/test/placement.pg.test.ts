@@ -74,7 +74,10 @@ describe("placing and moving a project [pg]", () => {
     other = await seedF2(h.admin);
     actor.accountId = f.accountId;
   });
-  afterAll(() => h.close());
+  afterAll(async () => {
+    await h.admin.query("DELETE FROM accounts WHERE id = ANY ($1::uuid[])", [[f.accountId, other.accountId]]);
+    await h.close();
+  });
 
   describe("what each machine reports", () => {
     it("reads capacity per machine, names the project that holds one, and says why the others are not eligible", async () => {

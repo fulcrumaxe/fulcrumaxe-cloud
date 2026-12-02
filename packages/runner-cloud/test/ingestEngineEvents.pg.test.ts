@@ -47,7 +47,10 @@ describe("engine events ingest [pg]", () => {
     key = newKey();
     runnerId = await registerKey(h.admin, A.accountId, A.userId, key);
   });
-  afterAll(() => h.close());
+  afterAll(async () => {
+    await h.admin.query("DELETE FROM accounts WHERE id = ANY ($1::uuid[])", [[A.accountId, B.accountId]]);
+    await h.close();
+  });
   beforeEach(async () => {
     instance = randomUUID();
     usageCalls = [];
