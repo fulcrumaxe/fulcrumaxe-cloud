@@ -236,11 +236,14 @@ describe("capture in real Chromium: only the app cookie leaves the profile", () 
     const first = mk(D, 2 * H);
     const second = mk(D, 0);
     const seen: (string | undefined)[] = [];
-    const tls = await startLocalTlsServer({ dnsNames: ["localhost"] }, (req) => {
+    const tls = await startLocalTlsServer({ ipAddresses: ["127.0.0.1"] }, (req) => {
       seen.push(req.headers["cookie"]);
       return { status: 200, headers: { "set-cookie": `__Host-fx_session=${second}; Path=/; HttpOnly; Secure; SameSite=Lax` }, body: "ok" };
     });
-    const origin = `https://localhost:${tls.port}`;
+    // The server listens on IPv4 only. Naming the IP keeps Chromium from resolving "localhost" to ::1 first and then
+    // falling back, which can surface as net::ERR_NETWORK_CHANGED mid-navigation. A __Host- cookie only needs a
+    // secure origin, and https://127.0.0.1 is one.
+    const origin = `https://127.0.0.1:${tls.port}`;
     const browser = await chromium.launch();
     try {
       const context = await browser.newContext({ ignoreHTTPSErrors: true });
