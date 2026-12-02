@@ -516,7 +516,10 @@ export const tierText = (tier, kvm) =>
 
 // D#845 FU-225: the vm-install hint a standard machine with KVM shows. The Onboarding app says the same words (onboarding-engine.js, microvm_helper_missing); a test pins that they match.
 export const VM_INSTALL_COMMAND = "sudo fx-runner vm install";
-export const vmInstallLine = (name) => name + " can run microVMs. Run " + VM_INSTALL_COMMAND + " on it.";
+const VM_INSTALL_TAIL = " can run microVMs. Run " + VM_INSTALL_COMMAND + " on it.";
+export const vmInstallLine = (name) => name + VM_INSTALL_TAIL;
+/** The same hint as DOM children, for the app's DOM helper `h`: the machine's own name goes in <bdi>, so a right-to-left name cannot reorder the sentence (PH-1.13). */
+export const vmInstallNodes = (h, name) => [h("bdi", null, name), VM_INSTALL_TAIL];
 /** The derivation the Onboarding read uses (engineTrack.ts): KVM reported present on a machine running the standard engine. */
 export const needsVmInstall = (tier, kvm) => kvm === "present" && tier === "standard";
 

@@ -792,6 +792,18 @@ test.describe("D#845 MC-10a: the Machines app", () => {
     await clean(page, errors);
   });
 
+  test("a machine name with a right-to-left override sits in its own bdi inside the vm-install hint (PH-1.13)", async ({ page }) => {
+    const RLO_NAME = "‮oxob-KvmBox";
+    const { errors } = await setup(page, {
+      machines: [machine({ id: R2, name: RLO_NAME, tier: "standard", kvm: "present" })],
+    });
+    await openMachines(page);
+    const hint = t(page, "runners-machine").first().locator('[data-testid="runners-machine-vminstall"]');
+    await expect(hint.locator("bdi")).toHaveText(RLO_NAME);
+    await expect(hint).toContainText("can run microVMs. Run sudo fx-runner vm install on it.");
+    await clean(page, errors);
+  });
+
   test("a microVM machine with no Claude token shows the token notice with a command to copy; nothing new with the token, a standard machine or an unknown engine", async ({ page, context }) => {
     await context.grantPermissions(["clipboard-read", "clipboard-write"]);
     const { errors } = await setup(page, {
