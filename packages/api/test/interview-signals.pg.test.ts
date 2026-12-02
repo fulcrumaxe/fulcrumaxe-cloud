@@ -12,7 +12,7 @@ import { handleApiRequest } from '../src/handler.js';
 import { ROUTES } from '../src/routes/index.js';
 import { assistantDeps } from '../src/routes/assistant.js';
 import { interviewTurnDeps } from '../src/routes/interview-turn.js';
-import { interviewSignalsDeps, signalFacts, signalsCtx } from '../src/routes/interview-signals.js';
+import { interviewSignalsCache, interviewSignalsDeps, signalFacts, signalsCtx } from '../src/routes/interview-signals.js';
 import { createSignalReader, type SignalHttp } from '../src/github/signalReader.js';
 import { generateToken } from '../src/tokens/format.js';
 import { hashToken } from '../src/tokens/resolve.js';
@@ -385,6 +385,99 @@ describe('interview repo signals routes [pg]', () => {
     expect(opened).toEqual([]);
     await ctx.openReader(good);
     expect(opened).toHaveLength(1);
+  });
+
+  it('PH-4.7-F3: walking 40 questions (re-opening each, with back and edit) never gets a 429, and reads GitHub only on the few cache misses', async () => {
+    interviewSignalsCache.clear();
+    const p = await personOn('team_readonly');
+    const s = await start(p, p.repoId);
+    const shapes: unknown[] = [{ facts_target: TARGETS.facts_target }, TARGETS, { readme_target: TARGETS.readme_target }, {}];
+    for (let i = 0; i < 40; i++) expect((await signals(p, s.id, shapes[i % shapes.length])).status).toBe(200);
+    expect(opened.length).toBeLessThanOrEqual(2);
+    expect(github.requests.length).toBeLessThanOrEqual(4);
+    interviewSignalsCache.clear();
+  });
+
+  it('PH-4.7-F3: a cache-miss flood hits the GitHub read budget (6 a minute per user): the 7th miss is a 429 and reads nothing', async () => {
+    const p = await personOn('team_readonly');
+    const s = await start(p, p.repoId);
+    for (let i = 0; i < 6; i++) {
+      interviewSignalsCache.clear();
+      expect((await signals(p, s.id)).status).toBe(200);
+    }
+    interviewSignalsCache.clear();
+    const before = github.requests.length;
+    const refused = await signals(p, s.id);
+    expect(refused.status).toBe(429);
+    expect(refused.json.error.code).toBe('rate_limited');
+    expect(github.requests.length).toBe(before);
+    interviewSignalsCache.clear();
+  });
+
+  it('PH-4.7-F3: with the read budget used up, an accept that needs a read is a 429 (not a 422) and reads nothing', async () => {
+    const p = await personOn('team_readonly');
+    const s = await start(p, p.repoId);
+    for (let i = 0; i < 6; i++) {
+      interviewSignalsCache.clear();
+      expect((await signals(p, s.id)).status).toBe(200);
+    }
+    interviewSignalsCache.clear();
+    const before = github.requests.length;
+    const refused = await accept(p, s.id, { rev: s.rev, section_id: 'alpha', question_id: 'alpha_two', suggestion_id: 'readme:' + '0'.repeat(32) });
+    expect(refused.status).toBe(429);
+    expect(refused.json.error.code).toBe('rate_limited');
+    expect(github.requests.length).toBe(before);
+    interviewSignalsCache.clear();
+  });
+
+  it('PH-4.7-F3: accepting has its own generous ceiling (60 a minute per user), separate from the signals bucket', async () => {
+    const p = await personOn('team_readonly');
+    const s = await start(p, p.repoId);
+    const bogus = { rev: s.rev, section_id: 'alpha', question_id: 'alpha_two', suggestion_id: 'readme:' + '0'.repeat(32) };
+    for (let i = 0; i < 60; i++) expect((await accept(p, s.id, bogus)).status).toBe(422);
+    expect((await accept(p, s.id, bogus)).status).toBe(429);
+    expect((await signals(p, s.id)).status).toBe(200);
+  });
+
+  it('PH-4.7-F3: a second call inside a minute is served from the session cache with no client opened and no GitHub read; an accept after a list reads nothing; an expired entry reads again', async () => {
+    interviewSignalsCache.clear();
+    const p = await personOn('team_readonly');
+    const s = await start(p, p.repoId);
+    const first = await signals(p, s.id);
+    expect(first.status).toBe(200);
+    expect(github.requests).toHaveLength(4);
+    expect(opened).toHaveLength(1);
+    const second = await signals(p, s.id);
+    expect(second.json).toEqual(first.json);
+    expect(github.requests).toHaveLength(4);
+    expect(opened).toHaveLength(1);
+    const sug = first.json.suggestions.find((x: Json) => x.kind === 'readme');
+    const a = await accept(p, s.id, { rev: s.rev, section_id: sug.section_id, question_id: sug.question_id, suggestion_id: sug.id });
+    expect(a.status).toBe(200);
+    expect(github.requests).toHaveLength(4);
+    expect(opened).toHaveLength(1);
+    // Another session of the same person has its own entries.
+    const s2 = await start(p, p.repoId);
+    await signals(p, s2.id);
+    expect(github.requests).toHaveLength(8);
+    // After the minute the entries are gone.
+    const real = Date.now();
+    vi.spyOn(Date, 'now').mockReturnValue(real + 61_000);
+    await signals(p, s.id);
+    expect(github.requests).toHaveLength(12);
+    vi.restoreAllMocks();
+    interviewSignalsCache.clear();
+  });
+
+  it('PH-4.7-F3: a failed read is not cached', async () => {
+    interviewSignalsCache.clear();
+    const p = await personOn('team_readonly');
+    const s = await start(p, p.repoId);
+    github = fakeGithub({ fail: true });
+    expect((await signals(p, s.id)).json).toMatchObject({ outcome: 'skipped', reason: 'unreadable' });
+    const n = github.requests.length;
+    expect((await signals(p, s.id)).json).toMatchObject({ outcome: 'skipped', reason: 'unreadable' });
+    expect(github.requests.length).toBeGreaterThan(n);
   });
 });
 
