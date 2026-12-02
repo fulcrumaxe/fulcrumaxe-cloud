@@ -1185,7 +1185,7 @@ test.describe("D#845 MC-10b1: the server list and the create dialog", () => {
   });
 });
 
-const UNKNOWN = "We couldn't tell whether your last server was made. Check the list below before trying again.";
+const UNKNOWN = "We couldn't tell whether your last server was made. Check the Servers list; if a server appears there that you didn't expect, delete it.";
 test.describe("D#845 MC-10b1: a create whose outcome is unknown", () => {
   test("a lost answer, then 409 in progress, then more presses: one key, one body, the size and place locked, the list read again, and the one that settles it closes the dialog", async ({ page }) => {
     const { mock, errors } = await setup(page, { hz: { credential: CONNECTED, servers: [], creates: [{ status: 0, code: "" }, { status: 409, code: "idempotency_in_progress" }, { status: 500, code: "server_error" }] } });
