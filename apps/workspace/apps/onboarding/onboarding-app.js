@@ -243,6 +243,9 @@ function mountOnboarding(host, launchArg) {
   // D#845 ON-22: the project step's purchase buttons. Checkout is the existing one (the server never sells a second subscription: an account that already pays gets the item added, and the answer is its own success path).
   // Returning from Stripe reloads the app, which reads the step again. "Add an engine" changes the quantity on the subscription and reads now; the account follows the provider's confirmation, so the step says so and refreshes when the app is shown again (no timer here).
 const HELD_NOTE = "You already have the Engine plan.";
+const FINISHING_AGAIN = "Finishing again\u2026";
+const FINISH_STILL = "Still finishing. If it cannot finish, this step will say why.";
+const FINISH_REREAD_MS = 4000;
 const ADDED_NOTE = "Engine added. This step updates when the provider confirms the change.";
   // A retry redraws the install step and drops focus to body. Put it back on the retry button (or the step when the button is gone) for the action's own redraw and the next one, within 1.5 s; after that, or on any key or click, background redraws never move focus.
   let refocus = 0;
@@ -287,19 +290,30 @@ const ADDED_NOTE = "Engine added. This step updates when the provider confirms t
       return;
     }
     if (id === "retry_finish") {
-      // FU-390: the server starts the finish pass for this setup and answers at once; the step is read again for what it did.
+      // FU-390/FU-392: the server starts the finish pass for this setup and answers 202 at once. Say so, then read the step again after a short wait and say what it did (still going, or the failed step with its reason).
       try {
         await api("POST", "/api/v1/setups/" + st.parsed.setup.id + "/finish/retry", undefined, abort.signal);
-        st.installNote = "";
-        live.textContent = "Finishing again.";
       } catch (e) {
         if (e && e.name === "AbortError") return;
         const r = (await loadEngine()).finishRetryRefusal(e instanceof ApiFailure ? e : null);
         st.installNote = r.text;
         live.textContent = r.text;
+        st.planBusy = false;
+        await load();
+        return;
       }
+      st.installNote = FINISHING_AGAIN;
+      live.textContent = FINISHING_AGAIN;
+      render();
+      await new Promise((resolve) => setTimeout(resolve, FINISH_REREAD_MS));
+      if (destroyed) return;
       st.planBusy = false;
       await load();
+      const live2 = (st.steps || []).find((x) => x && x.step === "live");
+      const ended = live2 && (live2.state === "done" || live2.state === "failed");
+      st.installNote = ended ? "" : FINISH_STILL;
+      live.textContent = ended ? "Finishing ended. The step shows the result." : FINISH_STILL;
+      render();
       return;
     }
     try {

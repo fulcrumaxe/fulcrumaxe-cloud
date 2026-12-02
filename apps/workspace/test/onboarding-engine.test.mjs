@@ -1271,6 +1271,16 @@ describe("the live step while the setup is at finish", () => {
     expect(m.actions).toEqual([]);
     expect(lines(m)).toContain("Ask an owner or admin to try again");
   });
+  it("FU-392: a failed finish says why in words, per code, with Retry finishing and the repository named", () => {
+    const view = (code, detail = { repo: "acme/x" }) => at(track({ ...upTo, live: "failed" }, { code }), "live", { setup: { ...finishSetup, state: "failed" }, isAdmin: true, detail });
+    const tok = view("token_unavailable");
+    expect(lines(tok)).toContain("The GitHub App can't write Discussions and issues on acme/x. Check the App's permissions for acme/x, then Retry");
+    expect(tok.actions.map((a) => a.id)).toEqual(["retry_finish", "open_repos"]);
+    expect(lines(view("token_unavailable", {}))).toContain("on this repository");
+    expect(lines(view("retries_exhausted"))).toContain("Finishing kept failing or took too long");
+    expect(view("retries_exhausted").actions.map((a) => a.id)).toEqual(["retry_finish", "open_repos"]);
+    expect(lines(view("seed_failed"))).toContain("Turn on Discussions in acme/x");
+  });
   it("done and other phases are untouched: no finishing line, no retry", () => {
     expect(at(track({ ...upTo, live: "done" }), "live", { setup: null }).actions.map((a) => a.id)).toEqual(["open_team"]);
     expect(at(track({ ...upTo, live: "active" }), "live", { setup: { ...finishSetup, phase: "install" } }).actions.map((a) => a.id)).not.toContain("retry_finish");

@@ -129,7 +129,27 @@ export interface SetupFinishDeps {
   now?: () => Date;
   /** Told, by a fixed sentence (counts, never a path or a name), when a twin's install files could not all be recorded. */
   report?: (reason: string) => void;
+  /** FU-392: one JSON line per pass that did not finish the setup (`onboarding.finish_step`); defaults to `console.log`. */
+  log?: (line: string) => void;
 }
+
+/** FU-392: the closed set of reasons a finish pass ends without finishing, for the log line and nothing else. */
+export type FinishStepReason =
+  | "token_permissions"
+  | "discussions_disabled"
+  | "no_discussion_category"
+  | "github_refused"
+  | "fence_refused"
+  | "retries_exhausted"
+  | "claim_superseded"
+  | "token_unavailable"
+  | "github_transport"
+  | "github_5xx"
+  | "github_rate_limited"
+  | "graphql_rate_limited"
+  | "app_login_unavailable"
+  | "not_yet_visible"
+  | "github_unavailable";
 
 /**
  * Ruling 109: adds the files the merged install pull request ADDED to the live twin's private list. The paths are read here from GitHub (the pull request's own file list, each with its change type), never from the runner;
@@ -170,14 +190,38 @@ async function recordTwinInstallPaths(deps: SetupFinishDeps, claim: SetupFinishC
 /** The step for one claimed setup. Never throws for a GitHub failure: those are `retry` or a recorded `seed_failed`. A database failure throws. */
 export async function completeSetupFinish(deps: SetupFinishDeps, claim: SetupFinishClaim): Promise<SetupFinishOutcome> {
   const repo: PullRequestRepo = { id: claim.repoId, owner: claim.owner, name: claim.name };
-  const fail = async (): Promise<SetupFinishOutcome> => {
-    const { rows } = await deps.pool.query<{ ok: boolean }>("SELECT setup_finish_fail($1::uuid, $2::int, 'seed_failed') AS ok", [claim.setupId, claim.attempt]);
-    return rows[0]?.ok === true ? "failed" : "skipped";
+  // FU-392: a fixed-shape line (ids of our own rows, closed reason codes; never a GitHub message, a name or a token), so a pass that cannot finish is never silent
+  const say = (outcome: "retry" | "failed" | "skipped", reason: FinishStepReason, detail?: string): void => {
+    try {
+      (deps.log ?? console.log)(JSON.stringify({ event: "onboarding.finish_step", setup_id: claim.setupId, outcome, reason, detail: detail ?? null }));
+    } catch {
+      // fx-swallow-ok: a log sink that throws must not change what the pass did
+    }
+  };
+  // FU-392 (migration 1146): the failure carries the code that matches its cause. `seed_failed` stays for Discussions off and no category.
+  const fail = async (reason: FinishStepReason, code: "seed_failed" | "token_unavailable" | "retries_exhausted" = "seed_failed"): Promise<SetupFinishOutcome> => {
+    const { rows } = await deps.pool.query<{ ok: boolean }>("SELECT setup_finish_fail_coded($1::uuid, $2::int, $3::text) AS ok", [claim.setupId, claim.attempt, code]);
+    if (rows[0]?.ok === true) {
+      say("failed", reason);
+      return "failed";
+    }
+    say("skipped", "claim_superseded");
+    return "skipped";
   };
   // a GitHub that cannot be asked is a retry, but the 24th in a row is the setup's `seed_failed` (counted by the definer), so a mint that always fails shows
-  const retried = async (): Promise<SetupFinishOutcome> => {
+  const retried = async (error: RunPullRequestError): Promise<SetupFinishOutcome> => {
     const { rows } = await deps.pool.query<{ r: string }>("SELECT setup_finish_retry($1::uuid, $2::int) AS r", [claim.setupId, claim.attempt]);
-    return rows[0]?.r === "failed" ? "failed" : rows[0]?.r === "retry" ? "retry" : "skipped";
+    const why: FinishStepReason = error.why ?? "github_unavailable";
+    if (rows[0]?.r === "failed") {
+      say("failed", "retries_exhausted", why);
+      return "failed";
+    }
+    if (rows[0]?.r === "retry") {
+      say("retry", why, error.whyDetail);
+      return "retry";
+    }
+    say("skipped", "claim_superseded");
+    return "skipped";
   };
   const record = async (rowKey: string, number: number): Promise<boolean> => (await deps.pool.query<{ ok: boolean }>("SELECT setup_finish_seed_record($1::uuid, $2::int, $3, $4::int) AS ok", [claim.setupId, claim.attempt, rowKey, number])).rows[0]?.ok === true;
   try {
@@ -186,7 +230,7 @@ export async function completeSetupFinish(deps: SetupFinishDeps, claim: SetupFin
       const target = await deps.port.discussionTarget(repo);
       const category = pickSeedCategory(target.categories);
       // Discussions off, or none to put them in: the App can neither turn them on nor make a category, so the person does (the §4 copy)
-      if (!target.discussionsEnabled || category === null) return await fail();
+      if (!target.discussionsEnabled || category === null) return await fail(!target.discussionsEnabled ? "discussions_disabled" : "no_discussion_category");
       const existing = await deps.port.findSeeded({ repo, setupId: claim.setupId });
       for (const row of todo) {
         const number = existing.get(row.rowKey) ?? (await deps.port.createDiscussion({ repo, repositoryId: target.repositoryId, categoryId: category.id, ...seedDiscussionText(claim.setupId, row) }));
@@ -198,9 +242,12 @@ export async function completeSetupFinish(deps: SetupFinishDeps, claim: SetupFin
     const { rows } = await deps.pool.query<{ r: string }>("SELECT setup_finish_complete($1::uuid, $2::int, $3::int) AS r", [claim.setupId, claim.attempt, teamLog]);
     return rows[0]?.r === "done" ? "done" : "skipped";
   } catch (error) {
-    if (error instanceof RunPullRequestError) return error.retryable ? retried() : fail();
+    if (error instanceof RunPullRequestError) {
+      if (error.retryable) return retried(error);
+      return error.why === "token_permissions" ? fail("token_permissions", "token_unavailable") : fail("github_refused");
+    }
     // a call the fence refused is a bug in this step, not a GitHub failure, and no retry fixes it: it is recorded, so the setup does not sit leased and unseen
-    if (error instanceof LocalOnlyGithubError) return fail();
+    if (error instanceof LocalOnlyGithubError) return fail("fence_refused");
     throw error;
   }
 }

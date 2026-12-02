@@ -302,7 +302,7 @@ describe("the finish phase [pg]", () => {
       expect(await completeSetupFinish({ pool: h.opsPool, port: g3.port }, await claimOf(r3))).toBe("retry");
     });
 
-    it("a GitHub that never answers is a retry 23 times, and the 24th is seed_failed, so a failure that never ends shows; a success in between does not count and a later success clears it", async () => {
+    it("a GitHub that never answers is a retry 23 times, and the 24th is retries_exhausted, so a failure that never ends shows; a success in between does not count and a later success clears it", async () => {
       const r = await rig();
       const g = github();
       const stuck = () => { g.fake.inject = { label: /SeedTarget/, reply: { status: 502, body: {} } }; };
@@ -315,10 +315,10 @@ describe("the finish phase [pg]", () => {
       expect(await setup(r.setupId)).toMatchObject({ phase: "finish", state: "ok", failure_code: null, finish_tries: 0 });
       expect((await h.admin.query("SELECT finish_retries FROM project_setups WHERE id = $1", [r.setupId])).rows[0].finish_retries).toBe(23);
       expect(await pass()).toBe("failed");
-      expect(await setup(r.setupId)).toMatchObject({ phase: "finish", sub_step: "seed", state: "failed", failure_code: "seed_failed", finish_tries: 1 });
+      expect(await setup(r.setupId)).toMatchObject({ phase: "finish", sub_step: "seed", state: "failed", failure_code: "retries_exhausted", finish_tries: 1 });
       expect((await h.admin.query("SELECT finish_retries FROM project_setups WHERE id = $1", [r.setupId])).rows[0].finish_retries).toBe(0);
-      // fifteen minutes later GitHub answers: the setup finishes and the failure is gone
-      await h.admin.query("UPDATE project_setups SET failure_at = now() - interval '16 minutes' WHERE id = $1", [r.setupId]);
+      // six hours later GitHub answers: the setup finishes and the failure is gone
+      await h.admin.query("UPDATE project_setups SET failure_at = now() - interval '7 hours' WHERE id = $1", [r.setupId]);
       expect(await completeSetupFinish({ pool: h.opsPool, port: github().port }, await claimOf(r))).toBe("done");
       expect(await setup(r.setupId)).toMatchObject({ phase: "done", state: "ok", failure_code: null });
     });
@@ -353,6 +353,80 @@ describe("the finish phase [pg]", () => {
 
     it("the finish phase's text is fixed words and ids of our own rows", () => {
       expect(teamLogText("0f8a4c2e-9d1b-4e7a-8c35-6a1f2b3c4d5e", new Date("2026-11-24T10:00:00Z")).body).toBe("Team activity log. Created 2026-11-24T10:00:00Z.\n\n<!-- fx-team-log:0f8a4c2e-9d1b-4e7a-8c35-6a1f2b3c4d5e -->");
+    });
+  });
+
+  describe("FU-392: a failure carries its own code, and a stale finish fails by itself (migration 1146)", () => {
+    const portOpening = (err: unknown) => createRunPullRequestPort({ open: (async () => { throw err; }) as never, appLogin: async () => FAKE_APP_LOGIN, sleep: async () => undefined });
+    const notTheAppsToken = () => Object.assign(new Error("x"), { reason: "token_scope_mismatch" });
+    it("a token whose permissions are not the ones asked fails at once as token_unavailable, with no retry counted; a mint refused for permissions does too", async () => {
+      const r = await rig();
+      const lines: string[] = [];
+      expect(await completeSetupFinish({ pool: h.opsPool, port: portOpening(notTheAppsToken()), log: (l) => lines.push(l) }, await claimOf(r))).toBe("failed");
+      expect(await setup(r.setupId)).toMatchObject({ state: "failed", failure_code: "token_unavailable", finish_tries: 1 });
+      expect(JSON.parse(lines[0]!)).toMatchObject({ outcome: "failed", reason: "token_permissions" });
+      const r2 = await rig();
+      const refused = Object.assign(new Error("x"), { reason: "mint_failed", cause: { name: "MintRefused", status: 422, ghMessage: "The permissions requested are not granted to this installation" } });
+      expect(await completeSetupFinish({ pool: h.opsPool, port: portOpening(refused) }, await claimOf(r2))).toBe("failed");
+      expect(await setup(r2.setupId)).toMatchObject({ failure_code: "token_unavailable" });
+    });
+    it("a mint timeout, a mint 5xx and a rate-limit 403 stay retries", async () => {
+      for (const err of [new Error("timeout"), Object.assign(new Error("x"), { reason: "mint_failed", cause: { name: "MintRefused", status: 502 } }), Object.assign(new Error("x"), { reason: "mint_failed", cause: { name: "MintRefused", status: 403, ghMessage: "API rate limit exceeded" } })]) {
+        const r = await rig();
+        expect(await completeSetupFinish({ pool: h.opsPool, port: portOpening(err) }, await claimOf(r))).toBe("retry");
+        expect(await setup(r.setupId)).toMatchObject({ state: "ok", failure_code: null });
+      }
+    });
+    it("Discussions off keeps seed_failed", async () => {
+      const r = await rig();
+      expect(await completeSetupFinish({ pool: h.opsPool, port: github({ discussionsEnabled: false }).port }, await claimOf(r))).toBe("failed");
+      expect(await setup(r.setupId)).toMatchObject({ failure_code: "seed_failed" });
+    });
+    it("setup_finish_fail_coded takes only its three codes, only from platform_ops, and only for the setup at that attempt", async () => {
+      const r = await rig();
+      const claim = await claimOf(r);
+      const fail = async (attempt: number, code: string) => (await h.opsPool.query("SELECT setup_finish_fail_coded($1::uuid, $2::int, $3::text) AS r", [r.setupId, attempt, code])).rows[0].r;
+      await expect(fail(claim.attempt, "push_denied")).rejects.toMatchObject({ code: "22023" });
+      await expect(fail(claim.attempt, "x'; DROP")).rejects.toMatchObject({ code: "22023" });
+      expect(await fail(claim.attempt + 1, "token_unavailable")).toBe(false);
+      await expect(withTenant(h.appPool, r.who.accountId, r.who.userId, (c) => c.query("SELECT setup_finish_fail_coded($1, 1, 'token_unavailable')", [r.setupId]))).rejects.toMatchObject({ code: "42501" });
+      expect(await fail(claim.attempt, "retries_exhausted")).toBe(true);
+      expect(await setup(r.setupId)).toMatchObject({ state: "failed", failure_code: "retries_exhausted" });
+      await h.admin.query("UPDATE project_setups SET phase = 'done' WHERE id = $1", [r.setupId]);
+      expect(await fail(claim.attempt, "token_unavailable")).toBe(false);
+    });
+    it("the time bound: a setup at finish unchanged for 24 hours is failed as retries_exhausted by the next claim, even when the tick was off; a leased or younger one is left alone", async () => {
+      const old = await rig();
+      const young = await rig();
+      const leased = await rig();
+      await h.admin.query("UPDATE project_setups SET updated_at = now() - interval '25 hours' WHERE id = $1", [old.setupId]);
+      await h.admin.query("UPDATE project_setups SET updated_at = now() - interval '23 hours' WHERE id = $1", [young.setupId]);
+      await h.admin.query("UPDATE project_setups SET updated_at = now() - interval '25 hours', finish_claim_at = now() WHERE id = $1", [leased.setupId]);
+      await claimSetupFinish(h.opsPool, old.setupId);
+      expect(await setup(old.setupId)).toMatchObject({ state: "failed", failure_code: "retries_exhausted", finish_tries: 1 });
+      expect(await setup(young.setupId)).toMatchObject({ state: "ok", failure_code: null });
+      expect(await setup(leased.setupId)).toMatchObject({ state: "ok", failure_code: null });
+      // the pass itself finds nothing to do for the failed one, and a later claim does not fail it again
+      expect(await claimSetupFinish(h.opsPool, old.setupId)).toBeNull();
+      expect((await setup(old.setupId)).finish_tries).toBe(1);
+    });
+    it("a failed token_unavailable or retries_exhausted is retried by the claim only after six hours, and at once after a person's Retry (make_due moves it back); seed_failed keeps its fifteen minutes", async () => {
+      const mk = async (code: string, ago: string): Promise<Rig> => {
+        const r = await rig();
+        await h.admin.query(`UPDATE project_setups SET state = 'failed', failure_code = $2, failure_at = now() - interval '${ago}', updated_at = now() WHERE id = $1`, [r.setupId, code]);
+        return r;
+      };
+      const claimable = async (r: Rig) => ((await h.opsPool.query("SELECT 1 FROM setup_finish_claim($1::uuid)", [r.setupId])).rowCount ?? 0) > 0;
+      const tok = await mk("token_unavailable", "1 hour");
+      const seed = await mk("seed_failed", "16 minutes");
+      const ex = await mk("retries_exhausted", "7 hours");
+      expect(await claimable(tok)).toBe(false);
+      expect(await claimable(seed)).toBe(true);
+      expect(await claimable(ex)).toBe(true);
+      const { rows } = await withTenant(h.appPool, tok.who.accountId, tok.who.userId, (c) => c.query("SELECT setup_finish_make_due($1::uuid) AS r", [tok.setupId]));
+      expect(rows[0].r).toBe(true);
+      expect(await claimable(tok)).toBe(true);
+      expect((await h.opsPool.query("SELECT setup_finish_pending() AS p")).rows[0].p).toBe(true);
     });
   });
 
