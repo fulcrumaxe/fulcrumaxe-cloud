@@ -259,11 +259,31 @@ describe("twin publish [pg]", () => {
       const [row] = await jobRows(r.setupId);
       expect(row).toMatchObject({ kind: "twin_publish", state: "issued", attempt: 1, repo_id: r.privateId });
       expect(row!.job.job).toMatchObject({ repo_gh_id: r.privateGh, setup_id: r.setupId, runner_id: r.runnerId, args: { branch: BRANCH } });
+      // F2: the cloud's base name rules ride in the signed job, built from the private repository's owner-qualified names
+      const signedArgs = row!.job.job.args as { base_names?: string[]; base_words?: string[]; mask_names?: string[] };
+      expect(signedArgs.base_names).toEqual(["acme/widgets-private", "acme-widgets-private", "acme_widgets-private", "acme.widgets-private"]);
+      expect(signedArgs.base_words).toEqual(["widgets-private"]);
+      expect(signedArgs.mask_names).toEqual(["acme/widgets", "acme-widgets", "acme_widgets", "acme.widgets"]);
       // metadata only: one ref of each repository, the private default branch as GitHub names it and the public `main`
       expect(asked.sort()).toEqual(["acme/widgets-private@trunk", "acme/widgets@main"]);
       expect(await twinRow(r.twinId)).toMatchObject({ state: "ready", published_private_sha: BASE, publish_pr: null, publish_head: null });
       expect(await failureOf(() => issue(r))).toEqual({ status: 409, code: "publish_live" });
       expect(await jobRows(r.setupId)).toHaveLength(1);
+    });
+
+    it("a private name inside the public name still gets its name rules (masked in the scan, never dropped), for the tick and for a person's click", async () => {
+      for (const as of [null, undefined]) {
+        const r = await rig();
+        await h.admin.query("UPDATE repos SET gh_name = 'widgets' WHERE id = $1", [r.privateId]);
+        await h.admin.query("UPDATE repos SET gh_name = 'widgets-public' WHERE id = $1", [r.publicId]);
+        const pr = github({ "acme/widgets": PRIV_HEAD, "acme/widgets-public": PUB_TIP }, [], { "acme/widgets": "main" });
+        expect(await issue(r, { as, deps: depsFor({ pullRequests: pr }) })).toMatchObject({ outcome: "issued" });
+        const [row] = await jobRows(r.setupId);
+        const signedArgs = row!.job.job.args as { base_names?: string[]; base_words?: string[]; mask_names?: string[] };
+        expect(signedArgs.base_names).toContain("acme/widgets");
+        expect(signedArgs.base_words).toBeUndefined();
+        expect(signedArgs.mask_names).toContain("acme/widgets-public");
+      }
     });
 
     it("signs nothing when the private tip is the last published commit", async () => {

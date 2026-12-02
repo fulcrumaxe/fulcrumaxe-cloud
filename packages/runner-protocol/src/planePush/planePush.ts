@@ -96,6 +96,7 @@ export type RefusalKind =
   | "rule_file_missing"
   | "rule_file_invalid"
   | "rule_file_changed"
+  | "no_rules"
   | "rule_file_not_private"
   | "identifier_hit"
   | "plan_data_hit"
@@ -148,6 +149,80 @@ export interface PlanePushSource {
   scanned?(): { commit: string; base: string } | undefined;
 }
 
+/** The cloud's base name rules for a twin, as signed into its publish job. */
+export interface BaseNameSpec {
+  /** Private forms matched as plain text anywhere (case-insensitive): owner/name and its slug variants. */
+  names: readonly string[];
+  /** Private bare names, matched only as whole words (not inside a longer run of letters or digits). */
+  words: readonly string[];
+  /** The public repository's own forms. An occurrence of one is not a hit even when a private form sits inside it (private `acme/widgets` beside public `acme/widgets-public`). */
+  mask: readonly string[];
+}
+
+const WORD_CHAR = /[A-Za-z0-9]/;
+
+/** Every start of `needle` in `hay`, overlapping ones included (the search restarts one character after each match). `word` keeps only occurrences that are not inside a longer run of letters or digits. */
+function occurrences(hay: string, needle: string, word: boolean): number[] {
+  const out: number[] = [];
+  for (let at = hay.indexOf(needle); at !== -1; at = hay.indexOf(needle, at + 1)) {
+    if (word && (WORD_CHAR.test(hay.charAt(at - 1)) || WORD_CHAR.test(hay.charAt(at + needle.length)))) continue;
+    out.push(at);
+  }
+  return out;
+}
+
+/**
+ * The name rule. Every occurrence of every public form is found (overlapping), then every occurrence of every private form; a private occurrence is a hit UNLESS its span lies entirely inside the span of
+ * one public occurrence. So a public form that contains a private one (private `acme/widgets`, public `acme/widgets-public`) hides it, while a public form that only overlaps or sits inside a private one
+ * (private `secretco/widgets-private`, public `acme/widgets`) hides nothing. Everything is a literal, so no pattern syntax can arrive through the signed job. The work is the occurrences found, each one
+ * checked against the public spans by binary search (spans sorted by start, with the running maximum of their ends).
+ */
+class NameRx extends RegExp {
+  private readonly names: readonly string[];
+  private readonly words: readonly string[];
+  private readonly mask: readonly string[];
+  constructor(spec: { names: readonly string[]; words: readonly string[]; mask: readonly string[] }) {
+    super("(?!)", "u");
+    this.names = spec.names;
+    this.words = spec.words;
+    this.mask = spec.mask;
+  }
+  override test(text: string): boolean {
+    const hay = text.toLowerCase();
+    const privates: Array<[number, number]> = [];
+    for (const n of this.names) for (const at of occurrences(hay, n, false)) privates.push([at, at + n.length]);
+    for (const w of this.words) for (const at of occurrences(hay, w, true)) privates.push([at, at + w.length]);
+    if (privates.length === 0) return false;
+    const spans: Array<[number, number]> = [];
+    for (const m of this.mask) for (const at of occurrences(hay, m, false)) spans.push([at, at + m.length]);
+    spans.sort((a, b) => a[0] - b[0]);
+    const maxEnd: number[] = [];
+    for (const [i, span] of spans.entries()) maxEnd.push(Math.max(span[1], maxEnd[i - 1] ?? 0));
+    for (const [start, end] of privates) {
+      // the last public span that starts at or before this private occurrence
+      let lo = 0;
+      let hi = spans.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if ((spans[mid] as [number, number])[0] <= start) lo = mid + 1;
+        else hi = mid;
+      }
+      if (lo === 0 || (maxEnd[lo - 1] as number) < end) return true;
+    }
+    return false;
+  }
+}
+
+export function baseNameRules(spec: BaseNameSpec): IdentifierRule[] {
+  const norm = (s: string): string => s.normalize("NFKC").toLowerCase();
+  const names = [...new Set(spec.names.filter((n) => n.length >= 3).map(norm))];
+  const words = [...new Set(spec.words.filter((w) => w.length >= 3).map(norm))];
+  if (names.length + words.length === 0) return [];
+  const own = new Set([...names, ...words]);
+  const mask = [...new Set(spec.mask.filter((m) => m.length >= 3).map(norm))].filter((m) => !own.has(m));
+  return [{ key: "base-rule#1", rx: new NameRx({ names, words, mask }), exemptUnder: [] }];
+}
+
 export interface PlanePushInput {
   /** Overlay (private) paths: `dir/` is a prefix, `*` `**` `?` are shell-case globs (`*` and `?` cross `/`), anything else is an exact path. Brackets are rejected. Required, non-empty. */
   overlay: readonly string[];
@@ -155,6 +230,8 @@ export interface PlanePushInput {
   ruleFiles?: { identifierRules?: string; planData?: string };
   /** Reads a declared rule file from the private repo; null means it does not exist there. */
   readRuleFile(path: string): Promise<Uint8Array | null>;
+  /** Name rules the cloud supplies (see `baseNameRules`); applied together with any declared identifier rule file, never in place of it. */
+  baseRules?: BaseNameSpec;
   source: PlanePushSource;
   /**
    * EXPORT mode (ON-27c1), off when absent: the always-on `secret_shaped` rule refuses any added line the run path's credential redactor
@@ -508,6 +585,12 @@ export async function scanPlanePush(input: PlanePushInput): Promise<PlanePushRes
         // eslint-disable-next-line @typescript-eslint/no-unused-expressions -- comma sequence kept as moved; rewriting it is outside a move-only change
         else (plan = parsed), (scans.planData = "applied");
       }
+    }
+
+    const base = input.baseRules ? baseNameRules(input.baseRules) : [];
+    if (base.length > 0) {
+      identifier = { rules: [...(identifier?.rules ?? []), ...base] };
+      scans.identifierRules = "applied";
     }
 
     const changes = await input.source.changes();

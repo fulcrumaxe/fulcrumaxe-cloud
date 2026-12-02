@@ -8,7 +8,7 @@ import { secretShaped } from "./planePushSecretShaped.js";
 
 /** The pairing as the route needs it: defined once, in ./repoPairing.ts (the cloud's core pairing module re-exports it). */
 export type { RepoPairing };
-import { compileOverlay, parseIdentifierRules, parsePlanData, scanPlanePush, scanText, type IdentifierRuleSet, type PlanData, type Refusal } from "./planePush.js";
+import { baseNameRules, compileOverlay, type BaseNameSpec, parseIdentifierRules, parsePlanData, scanPlanePush, scanText, type IdentifierRuleSet, type PlanData, type Refusal } from "./planePush.js";
 import { git, gitCommitSource } from "./planePushGit.js";
 import { privateSourceRefusals } from "./planePushPrivateSource.js";
 import { PUBLIC_BASE_BRANCH, branchNameOk, type PublicGitTransport } from "./planePushTransport.js";
@@ -152,6 +152,12 @@ export interface PlaneRouteInput {
    * `secret_shaped` rule runs. Absent or `"refuse"`: D#598's mode, unchanged.
    */
   mode?: "refuse" | "export";
+  /**
+   * Export only: name rules the cloud put in the signed job (the private repository's owner/name, its slug variants and its bare name, with the public repository's own names masked). They are scanned for
+   * on top of any declared rule file, so a twin with no rule file declared is still scanned for the private names. Export mode refuses when there
+   * is neither a declared rule file nor a name: a scan with no rules checks nothing.
+   */
+  baseRules?: BaseNameSpec;
 }
 
 export interface PlaneRouteDeps {
@@ -291,7 +297,7 @@ async function readRuleFile(repoDir: string, rev: string, path: string): Promise
  * Compared by the object each commit holds at that path; a path that is absent (or unreadable) at a commit is the empty answer. Runs before
  * anything is built or scanned, for every caller of the route.
  */
-export async function assertRuleFilesUnchanged(repoDir: string, base: string, head: string, pairing: Pick<RepoPairing, "identifierRulesPath" | "planDataRulesPath">): Promise<void> {
+export async function assertRuleFilesUnchanged(repoDir: string, base: string, head: string, pairing: Pick<RepoPairing, "identifierRulesPath" | "planDataRulesPath">, exportMode = false): Promise<void> {
   for (const rulePath of [pairing.identifierRulesPath, pairing.planDataRulesPath]) {
     if (!rulePath) continue;
     const objectAt = async (rev: string): Promise<string> => {
@@ -303,8 +309,8 @@ export async function assertRuleFilesUnchanged(repoDir: string, base: string, he
       }
     };
     if ((await objectAt(base)) !== (await objectAt(head))) {
-      throw new PlaneRouteError("scan_refused", "a declared rule file was changed by this item; nothing is pushed", [
-        { kind: "rule_file_changed", path: rulePath, message: `the declared rule file ${rulePath} was changed by this item` },
+      throw new PlaneRouteError("scan_refused", exportMode ? "a declared rule file changed since the last published version, and the rules are read from that version, so this range cannot be published until the rule change is approved. The approval step is not available yet; report it to the team. Nothing is pushed" : "a declared rule file was changed by this item; nothing is pushed", [
+        { kind: "rule_file_changed", path: rulePath, message: exportMode ? `the declared rule file ${rulePath} changed since the last published version: the rules are read from that version, so it cannot be published until a person approves the rule change` : `the declared rule file ${rulePath} was changed by this item` },
       ]);
     }
   }
@@ -396,9 +402,15 @@ async function routeAndPushOnce(input: PlaneRouteInput, deps: PlaneRouteDeps): P
   // The rules come from the default branch's tip. A rule file must be private, and nothing between the rule base and the item's head may
   // touch one (the item's own commits, or a stacked parent's unmerged ones): both before anything is built.
   assertRuleFilesPrivate(decision.pairing);
-  // Export: a rule file may change, so the check runs from the head to itself (nothing to compare). Default mode: from the rule base, as always.
-  const ruleBase = exportMode ? input.privateHead : await ruleBaseOf(input.repoDir, input.privateBase, input.privateDefaultTip);
-  await assertRuleFilesUnchanged(input.repoDir, ruleBase, input.privateHead, decision.pairing);
+  // Export: the rules are the ones at the last published base, and a range that changes a rule file is refused (the engine writes the private head, so the head must never choose its own rules). Default mode: from the rule base, as always.
+  const ruleBase = exportMode ? input.privateBase : await ruleBaseOf(input.repoDir, input.privateBase, input.privateDefaultTip);
+  await assertRuleFilesUnchanged(input.repoDir, ruleBase, input.privateHead, decision.pairing, exportMode);
+  const baseSpec = exportMode ? input.baseRules : undefined;
+  const baseRules = baseSpec ? baseNameRules(baseSpec) : [];
+  if (exportMode && baseRules.length === 0 && !decision.pairing.identifierRulesPath && !decision.pairing.planDataRulesPath) {
+    throw new PlaneRouteError("scan_refused", "no scan rules exist for this twin, so nothing can be checked; nothing is pushed", [{ kind: "no_rules", message: "no declared rule file and no cloud name rules: a scan with no rules is refused" }]);
+  }
+  const ruleRev = exportMode ? input.privateBase : input.privateDefaultTip;
 
   const allChanges = await itemChanges(input.repoDir, input.privateBase, input.privateHead);
   // Export: a change at a private path is not published and not refused. It is dropped here, before anything is built; the scan below still refuses an overlay path in the commit.
@@ -420,7 +432,8 @@ async function routeAndPushOnce(input: PlaneRouteInput, deps: PlaneRouteDeps): P
   const scan = await scanPlanePush({
     overlay: overlayGlobs,
     ruleFiles,
-    readRuleFile: (p) => (exportMode ? readRuleFile(input.repoDir, input.privateHead, p) : readRuleFile(input.repoDir, input.privateDefaultTip, p)),
+    readRuleFile: (p) => readRuleFile(input.repoDir, ruleRev, p),
+    ...(baseSpec ? { baseRules: baseSpec } : {}),
     source: gitCommitSource({ repoDir: input.repoDir, commit, base: tip }),
     ...(exportMode ? { export: { binaryGlobs: decision.pairing.binaryGlobs ?? [], secretShaped } } : {}),
   });
@@ -428,11 +441,12 @@ async function routeAndPushOnce(input: PlaneRouteInput, deps: PlaneRouteDeps): P
   if (scan.ok) {
     let identifierRules: IdentifierRuleSet | undefined;
     let planData: PlanData | undefined;
-    const idBytes = ruleFiles.identifierRules ? await (exportMode ? readRuleFile(input.repoDir, input.privateHead, ruleFiles.identifierRules) : readRuleFile(input.repoDir, input.privateDefaultTip, ruleFiles.identifierRules)) : null;
-    const pdBytes = ruleFiles.planData ? await (exportMode ? readRuleFile(input.repoDir, input.privateHead, ruleFiles.planData) : readRuleFile(input.repoDir, input.privateDefaultTip, ruleFiles.planData)) : null;
+    const idBytes = ruleFiles.identifierRules ? await readRuleFile(input.repoDir, ruleRev, ruleFiles.identifierRules) : null;
+    const pdBytes = ruleFiles.planData ? await readRuleFile(input.repoDir, ruleRev, ruleFiles.planData) : null;
     const idParsed = idBytes ? parseIdentifierRules(decoder.decode(idBytes)) : undefined;
     const pdParsed = pdBytes ? parsePlanData(decoder.decode(pdBytes)) : undefined;
     if (idParsed && !("error" in idParsed)) identifierRules = idParsed;
+    if (baseRules.length > 0) identifierRules = { rules: [...(identifierRules?.rules ?? []), ...baseRules] };
     if (pdParsed && !("error" in pdParsed)) planData = pdParsed;
     if ((ruleFiles.identifierRules && !identifierRules) || (ruleFiles.planData && !planData)) {
       refusals.push({ kind: "rule_file_invalid", message: "a declared rule file could not be read again for the text scan" });
