@@ -96,8 +96,13 @@ const CODE = /^[a-z][a-z0-9_]{0,63}$/;
 
 /** A closed reason for a rejection: the error's own `code` when it is a plain snake_case word, else a generic one. */
 function reasonOf(error: unknown): FailureReason {
-  const code = (error as { code?: unknown } | null)?.code;
-  return typeof code === "string" && CODE.test(code) ? code : "agent_exit";
+  try {
+    const code = (error as { code?: unknown } | null)?.code;
+    return typeof code === "string" && CODE.test(code) ? code : "agent_exit";
+  } catch {
+    // fx-swallow-ok: an error whose `code` getter throws gets the generic reason; this read must never break the job handler
+    return "agent_exit";
+  }
 }
 
 /** The CLI `--model` name a job runs under: the default when it names none, else its price-table id mapped; `undefined` for an id the table lacks. */

@@ -298,6 +298,17 @@ describe("runJob: how a run ends", () => {
     expect(await runJob(jobWith(), depsFor(port).deps)).toMatchObject({ status: "failed", reason: "env_not_clean" });
     expect(calls.slice(-2)).toEqual(["stop", "delete"]);
   });
+
+  it("an error whose code getter throws still ends the job as a failure with the generic reason, and the sandbox is stopped and deleted", async () => {
+    const { port, calls } = recordingPort();
+    const hostile = new Error("boom");
+    Object.defineProperty(hostile, "code", { get: () => { throw new Error("getter"); } });
+    port.startDetached = () => {
+      throw hostile;
+    };
+    expect(await runJob(jobWith(), depsFor(port).deps)).toMatchObject({ status: "failed", reason: "agent_exit", workspace: `/work/${RUN}` });
+    expect(calls.slice(-2)).toEqual(["stop", "delete"]);
+  });
 });
 
 describe("runJob knows no engine", () => {
