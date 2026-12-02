@@ -106,7 +106,7 @@ export const machineServerDeps: {
   hetznerOptions: () => hetznerFakeOptions(),
   removeProjects: removeProjectsOfServer,
 };
-export type CreateStep = "price" | "firewall" | "token" | "render" | "insert" | "server" | "finalize" | "audit";
+export type CreateStep = "price" | "firewall" | "token" | "render" | "insert" | "server" | "finalize" | "audit" | "unwind_record";
 const checkpoint = async (step: CreateStep): Promise<void> => {
   if (process.env.NODE_ENV === "test") await machineServerDeps.checkpoint?.(step);
 };
@@ -309,6 +309,7 @@ async function unwind(ctx: ServerCtx, client: HetznerClient, deps: RunnerCloudDe
     if (!(e instanceof RunnerHttpError && e.status === 404)) throw e;
   }))) && clean;
   if (made.serverRowId !== undefined) {
+    await checkpoint("unwind_record");
     await withTenant(ctx.pool, ctx.principal.accountId, ctx.principal.userId, (c) =>
       c.query(
         `UPDATE managed_servers SET status = 'failed', status_at = now(), failure_code = $3, provider_server_id = $4, provider_firewall_id = $5
@@ -420,71 +421,83 @@ async function createLocked(ctx: ServerCtx, input: CreateInput, lock: PoolClient
   const serverId = randomUUID();
   const name = input.name ?? `fx-${serverId.slice(0, 8)}`;
   const made: Made = {};
-  let client: HetznerClient | undefined;
+  // The undo of a failed create calls Hetzner, so it runs INSIDE the token's scope, on the client the scope made. The client is never kept past the callback.
+  let undone: { outcomeUnknown: boolean } | undefined;
   try {
     return await withHetznerToken(opsCtx(ctx), async (token) => {
-      client = clientFor(token);
-      const c = client;
-      // 1. The live price, against the one the person saw.
-      await checkpoint("price");
-      const live = await livePrice(c, input.serverType, input.location);
-      if (live === null) throw noPrice();
-      if (!live.available) throw new HetznerError("resource_unavailable", "not available there");
-      const q = input.quoted;
-      if (q.currency !== live.currency || !sameMoney(q.hourly_gross, live.hourly_gross) || !sameMoney(q.monthly_gross, live.monthly_gross) || !sameMoney(q.ipv4_monthly_gross, live.ipv4_monthly_gross)) {
-        throw new ApiError(409, "price_changed", "The price changed. Check the new price and confirm again", undefined, {
-          live: { currency: live.currency, hourly_gross: live.hourly_gross, monthly_gross: live.monthly_gross, ipv4_monthly_gross: live.ipv4_monthly_gross },
+      const c = clientFor(token);
+      try {
+        // 1. The live price, against the one the person saw.
+        await checkpoint("price");
+        const live = await livePrice(c, input.serverType, input.location);
+        if (live === null) throw noPrice();
+        if (!live.available) throw new HetznerError("resource_unavailable", "not available there");
+        const q = input.quoted;
+        if (q.currency !== live.currency || !sameMoney(q.hourly_gross, live.hourly_gross) || !sameMoney(q.monthly_gross, live.monthly_gross) || !sameMoney(q.ipv4_monthly_gross, live.ipv4_monthly_gross)) {
+          throw new ApiError(409, "price_changed", "The price changed. Check the new price and confirm again", undefined, {
+            live: { currency: live.currency, hourly_gross: live.hourly_gross, monthly_gross: live.monthly_gross, ipv4_monthly_gross: live.ipv4_monthly_gross },
+          });
+        }
+        // 2. The firewall: no inbound rule, except SSH when a key was given.
+        await checkpoint("firewall");
+        const fw = await c.createFirewall({
+          name: `fx-${serverId}`, labels: { [MANAGED_LABEL]: MANAGED_LABEL_VALUE, "fx-server": serverId },
+          rules: input.sshKeyId === undefined ? [] : [{ direction: "in", protocol: "tcp", port: "22", sourceIps: ["0.0.0.0/0", "::/0"], description: "SSH" }],
         });
-      }
-      // 2. The firewall: no inbound rule, except SSH when a key was given.
-      await checkpoint("firewall");
-      const fw = await c.createFirewall({
-        name: `fx-${serverId}`, labels: { [MANAGED_LABEL]: MANAGED_LABEL_VALUE, "fx-server": serverId },
-        rules: input.sshKeyId === undefined ? [] : [{ direction: "in", protocol: "tcp", port: "22", sourceIps: ["0.0.0.0/0", "::/0"], description: "SSH" }],
-      });
-      made.firewallId = fw.id;
-      // 3. The single-use token, then the user_data that carries it.
-      await checkpoint("token");
-      const issued = await mintServerProvisioningToken(deps, ctx.principal, "subscription");
-      made.tokenId = issued.id;
-      await checkpoint("render");
-      const userData = renderUserData({ origin, credentialMode: "subscription", token: issued });
-      // 4. The row, with the price stamped (its price columns cannot be changed afterwards). It exists before the server so the server's label names it.
-      await checkpoint("insert");
-      await withTenant(ctx.pool, accountId, userId, (cl) =>
-        cl.query(
-          `INSERT INTO managed_servers (id, account_id, kind, credential_id, name, server_type, location, status, price_hourly_gross, price_monthly_gross, ipv4_monthly_gross, ipv4_hourly_gross, currency, provisioning_token_id, created_by, idempotency_key, provider_ssh_key_id)
-           VALUES ($1, $2, 'hetzner_cloud', (SELECT id FROM machine_provider_credentials WHERE account_id = $2 AND provider = 'hetzner_cloud' AND removed_at IS NULL), $3, $4, $5, 'creating', $6, $7, $8, $13, $9, $10, $11, $12, $14)`,
-          // The SSH key the server is made with is kept on its row, so an unpark can add the same one; a machine made without one has NULL.
-          [serverId, accountId, name, input.serverType, input.location, live.hourly_gross, live.monthly_gross, live.ipv4_monthly_gross, live.currency, issued.id, userId, input.idempotencyKey, live.ipv4_hourly_gross, input.sshKeyId === undefined ? null : String(input.sshKeyId)],
-        ),
-      );
-      made.serverRowId = serverId;
-      // 5. The server: IPv4 only (see the header), labelled with the row's id, and named by the create key so a retry finds it instead of making a second.
-      await checkpoint("server");
-      made.serverSent = true;
-      const created = await c.createServer({
-        name, serverType: input.serverType, location: input.location, image: SERVER_IMAGE, userData, firewalls: [fw.id],
-        ...(input.sshKeyId === undefined ? {} : { sshKeys: [input.sshKeyId] }),
-        labels: { [MANAGED_LABEL]: MANAGED_LABEL_VALUE, "fx-server": serverId }, publicNet: { enableIpv4: true, enableIpv6: false }, idempotencyKey: serverId,
-      });
-      made.hetznerServerId = created.server.id;
-      const actionId = created.action?.id;
-      // 6. The IP the token is bound to, and the audit row, together: either both are there or neither is and the whole create is undone.
-      await checkpoint("finalize");
-      const row = await withTenant(ctx.pool, accountId, userId, async (cl) => {
-        const { rows } = await cl.query<Row>(
-          `UPDATE managed_servers SET provider_server_id = $3, provider_firewall_id = $4, public_ipv4 = $5::inet, create_action_id = $6, status_at = now()
-            WHERE account_id = $1 AND id = $2 AND status = 'creating' RETURNING ${COLUMNS}`,
-          [accountId, serverId, String(created.server.id), String(fw.id), created.server.ipv4, actionId === undefined ? null : String(actionId)],
+        made.firewallId = fw.id;
+        // 3. The single-use token, then the user_data that carries it.
+        await checkpoint("token");
+        const issued = await mintServerProvisioningToken(deps, ctx.principal, "subscription");
+        made.tokenId = issued.id;
+        await checkpoint("render");
+        const userData = renderUserData({ origin, credentialMode: "subscription", token: issued });
+        // 4. The row, with the price stamped (its price columns cannot be changed afterwards). It exists before the server so the server's label names it.
+        await checkpoint("insert");
+        await withTenant(ctx.pool, accountId, userId, (cl) =>
+          cl.query(
+            `INSERT INTO managed_servers (id, account_id, kind, credential_id, name, server_type, location, status, price_hourly_gross, price_monthly_gross, ipv4_monthly_gross, ipv4_hourly_gross, currency, provisioning_token_id, created_by, idempotency_key, provider_ssh_key_id)
+             VALUES ($1, $2, 'hetzner_cloud', (SELECT id FROM machine_provider_credentials WHERE account_id = $2 AND provider = 'hetzner_cloud' AND removed_at IS NULL), $3, $4, $5, 'creating', $6, $7, $8, $13, $9, $10, $11, $12, $14)`,
+            // The SSH key the server is made with is kept on its row, so an unpark can add the same one; a machine made without one has NULL.
+            [serverId, accountId, name, input.serverType, input.location, live.hourly_gross, live.monthly_gross, live.ipv4_monthly_gross, live.currency, issued.id, userId, input.idempotencyKey, live.ipv4_hourly_gross, input.sshKeyId === undefined ? null : String(input.sshKeyId)],
+          ),
         );
-        // A delete that got in first has made the row `deleted`: the server just made must not live on under it, so this throws and the whole create is undone.
-        if (!rows[0]) throw new Error("the server's row is gone or is no longer being created");
-        await checkpoint("audit");
-        await cl.query("SELECT audit_write('server.create_confirmed', $1::jsonb)", [JSON.stringify({ server_id: serverId, server_type: input.serverType, location: input.location })]);
-        return rows[0];
-      });
-      return { server: (await present(ctx, [row]))[0]!, reused: false };
+        made.serverRowId = serverId;
+        // 5. The server: IPv4 only (see the header), labelled with the row's id, and named by the create key so a retry finds it instead of making a second.
+        await checkpoint("server");
+        made.serverSent = true;
+        const created = await c.createServer({
+          name, serverType: input.serverType, location: input.location, image: SERVER_IMAGE, userData, firewalls: [fw.id],
+          ...(input.sshKeyId === undefined ? {} : { sshKeys: [input.sshKeyId] }),
+          labels: { [MANAGED_LABEL]: MANAGED_LABEL_VALUE, "fx-server": serverId }, publicNet: { enableIpv4: true, enableIpv6: false }, idempotencyKey: serverId,
+        });
+        made.hetznerServerId = created.server.id;
+        const actionId = created.action?.id;
+        // 6. The IP the token is bound to, and the audit row, together: either both are there or neither is and the whole create is undone.
+        await checkpoint("finalize");
+        const row = await withTenant(ctx.pool, accountId, userId, async (cl) => {
+          const { rows } = await cl.query<Row>(
+            `UPDATE managed_servers SET provider_server_id = $3, provider_firewall_id = $4, public_ipv4 = $5::inet, create_action_id = $6, status_at = now()
+              WHERE account_id = $1 AND id = $2 AND status = 'creating' RETURNING ${COLUMNS}`,
+            [accountId, serverId, String(created.server.id), String(fw.id), created.server.ipv4, actionId === undefined ? null : String(actionId)],
+          );
+          // A delete that got in first has made the row `deleted`: the server just made must not live on under it, so this throws and the whole create is undone.
+          if (!rows[0]) throw new Error("the server's row is gone or is no longer being created");
+          await checkpoint("audit");
+          await cl.query("SELECT audit_write('server.create_confirmed', $1::jsonb)", [JSON.stringify({ server_id: serverId, server_type: input.serverType, location: input.location })]);
+          return rows[0];
+        });
+        return { server: (await present(ctx, [row]))[0]!, reused: false };
+      } catch (e) {
+        // The original error is rethrown unchanged, so the token reader still sees a 401 and marks the credential invalid.
+        try {
+          undone = await unwind(ctx, c, deps, serverId, isUniqueKey(e) ? { ...made, serverRowId: undefined } : made, failureCodeOf(e), e);
+        } catch (u) {
+          // The undo itself failed (its row update). The original error must still win: it marks a refused token invalid, and a sent create with no id must not read as "nothing was made".
+          reportError(u, { stage: "machine_server.create_unwind_failed", route: "/api/v1/machine-servers" });
+          undone = { outcomeUnknown: made.serverSent === true };
+        }
+        throw e;
+      }
     }).then(async (out) => {
       // The queued status worker follows the row to ready or failed. A start that is refused does not undo a server that now exists and is billed: it is reported, and the person's Delete still works.
       try { await machineServerDeps.startStatusWorker?.({ accountId, userId, serverId: out.server.id }); } catch (e) { reportError(e, { stage: "machine_server.start_status_worker", route: "/api/v1/machine-servers" }); }
@@ -492,7 +505,6 @@ async function createLocked(ctx: ServerCtx, input: CreateInput, lock: PoolClient
     });
   } catch (e) {
     const raced = isUniqueKey(e);
-    const undone = client === undefined ? undefined : await unwind(ctx, client, deps, serverId, raced ? { ...made, serverRowId: undefined } : made, failureCodeOf(e), e);
     if (undone?.outcomeUnknown === true && !raced) {
       reportError(e, { stage: "machine_server.create_outcome_unknown", route: "/api/v1/machine-servers" });
       throw outcomeUnknown();
