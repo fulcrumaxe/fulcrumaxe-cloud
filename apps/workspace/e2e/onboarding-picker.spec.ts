@@ -31,6 +31,8 @@ interface Mock {
   intent: { status: number; json: unknown }; places: { path: string; body: unknown }[]; intents: unknown[]; requests: string[]; settingsReads: number;
   /** Answers handed out one per place call before `place` is used. */
   placeSeq: { status: number; json: unknown }[];
+  /** PH-4.9-F3: the server's word on whether the repo the address names is new; the picker answer carries it as `new_check` only when asked with `?new_check=<id>`. */
+  newness: "new" | "existing" | "unknown" | null; newChecks: string[];
 }
 const REPOS = [
   { id: R1, name: "acme/api", visibility: "private", active_preset: "balanced" },
@@ -45,7 +47,7 @@ const mock = (o: Partial<Mock> = {}): Mock => ({
   runners: [RUNNER(M1, "build-box-1")], machines: [{ id: M1, name: "build-box-1", tier: "microvm", live: true, running: null }],
   place: { status: 201, json: { setup_id: R4, repo_id: R1, runner_id: M1, kind: "existing", phase: "survey", operate_enabled: false } },
   intent: { status: 200, json: { authorize_url: "https://github.com/login/oauth/authorize?state=x" } },
-  places: [], intents: [], requests: [], settingsReads: 0, placeSeq: [], ...o,
+  places: [], intents: [], requests: [], settingsReads: 0, placeSeq: [], newness: null, newChecks: [], ...o,
 });
 
 async function setup(page: Page, m: Mock) {
@@ -66,7 +68,12 @@ async function setup(page: Page, m: Mock) {
   await page.route((u) => u.pathname === "/api/runners", (route) => route.fulfill({ json: { runners: m.runners } }));
   await page.route((u) => u.pathname === "/api/machines", (route) => route.fulfill({ json: { machines: m.machines } }));
   await page.route((u) => u.pathname === "/api/v1/engine/settings", (route) => { m.settingsReads++; return route.fulfill(m.settings ? { json: m.settings } : err(500, "boom")); });
-  await page.route((u) => u.pathname === "/api/runners/repos/picker", (route) => route.fulfill("status" in m.picker ? { status: (m.picker as { status: number }).status, json: (m.picker as { json: unknown }).json } : { json: m.picker }));
+  await page.route((u) => u.pathname === "/api/runners/repos/picker", (route) => {
+    const asked = new URL(route.request().url()).searchParams.get("new_check");
+    if (asked) m.newChecks.push(asked);
+    if ("status" in m.picker) return route.fulfill({ status: (m.picker as { status: number }).status, json: (m.picker as { json: unknown }).json });
+    return route.fulfill({ json: asked && m.newness ? { ...m.picker, new_check: { id: asked, newness: m.newness } } : m.picker });
+  });
   await page.route((u) => /^\/api\/runners\/repos\/[^/]+\/place$/.test(u.pathname), (route) => {
     m.places.push({ path: new URL(route.request().url()).pathname, body: route.request().postDataJSON() });
     return route.fulfill(m.placeSeq.shift() ?? m.place);
@@ -375,7 +382,7 @@ test.describe("the project picker and confirm (D#845 ON-7b)", () => {
   });
 
   test("coming back from GitHub with ?create=ok&repo=<id> of a listed repo selects it as new: Balanced (the starting setting), kind new, and the address is cleaned", async ({ page }) => {
-    const m = mock();
+    const m = mock({ newness: "new" });
     await boot(page, m, `/?create=ok&repo=${R1}`);
     await expect(tid(page, "dials")).toHaveText("Dials: Balanced (the starting setting)");
     await expect(tid(page, "vis-line")).toContainText("new repo");
@@ -383,6 +390,41 @@ test.describe("the project picker and confirm (D#845 ON-7b)", () => {
     await tid(page, "confirm").click();
     await expect(tid(page, "placed")).toBeVisible();
     expect(m.places[0].body).toEqual({ kind: "new", runner_id: M1 });
+  });
+
+  test("a crafted ?create=ok&repo=<existing repo> link opens Confirm as an existing project, because the server says the repo has code (PH-4.9-F3)", async ({ page }) => {
+    const m = mock({ newness: "existing" });
+    await boot(page, m, `/?create=ok&repo=${R1}`);
+    await expect.poll(() => m.newChecks).toEqual([R1]);
+    await expect(tid(page, "vis-line")).not.toContainText("new repo");
+    await expect(tid(page, "dials")).not.toContainText("the starting setting");
+    await expect(tid(page, "note")).toContainText("already has code");
+    await tid(page, "confirm").click();
+    await expect(tid(page, "placed")).toBeVisible();
+    expect(m.places[0].body).toEqual({ kind: "existing", runner_id: M1 });
+  });
+
+  test("a server that cannot say whether the returned repo is empty never gets kind new from the address", async ({ page }) => {
+    const m = mock({ newness: "unknown" });
+    await boot(page, m, `/?create=ok&repo=${R1}`);
+    await expect(tid(page, "vis-line")).not.toContainText("new repo");
+    await expect(tid(page, "note")).toContainText("didn't say whether");
+    await tid(page, "confirm").click();
+    await expect(tid(page, "placed")).toBeVisible();
+    expect((m.places[0].body as { kind: string }).kind).toBe("existing");
+  });
+
+  test("a repo_not_new refusal on Confirm shows its sentence, flips the label to existing, and the next Confirm sends existing", async ({ page }) => {
+    const m = mock({ newness: "new", placeSeq: [err(409, "repo_not_new")] });
+    await boot(page, m, `/?create=ok&repo=${R1}`);
+    await expect(tid(page, "vis-line")).toContainText("new repo");
+    await tid(page, "confirm").click();
+    await expect(tid(page, "error")).toContainText("already has code, so it can't be set up as a new project");
+    await expect(tid(page, "error")).not.toContainText("SERVER WORDS");
+    await expect(tid(page, "vis-line")).not.toContainText("new repo");
+    await tid(page, "confirm").click();
+    await expect(tid(page, "placed")).toBeVisible();
+    expect(m.places.map((p) => (p.body as { kind: string }).kind)).toEqual(["new", "existing"]);
   });
 
   test("a returned id that the picker does not list is never sent as new: the list shows with a note", async ({ page }) => {

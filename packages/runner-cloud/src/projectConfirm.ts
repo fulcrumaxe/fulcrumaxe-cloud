@@ -11,6 +11,7 @@ import { withTenant } from "@fx/db/src/withTenant.js";
 import { RunnerHttpError, pgCode, type RunnerCloudDeps, type RunnerHttpResponse, type SessionPrincipal } from "./http.js";
 import { requireMemberRole } from "./memberRole.js";
 import { autoPlaceProject, lockRunners, placeProject, type EngineCoverageCheck } from "./placement.js";
+import { readRepoNewness } from "./repoNewness.js";
 import { readRepoVisibility, type RepoVisibilityAnswer } from "./repoPrivacy.js";
 import { startSurvey } from "./surveyJobs.js";
 import { configuredWakeKey } from "./wakeToken.js";
@@ -22,12 +23,14 @@ import { configuredWakeKey } from "./wakeToken.js";
  * audit row commit together, so a write that fails undoes every one before it. The visibility read goes to GitHub, so it happens before the transaction opens and is never stored:
  * a public repo is accepted on this path (the engine track), `unknown` is refused with 409 `repo_visibility_unknown` and nothing is written. Other runner paths still refuse public repos.
  *
- * `kind` is `existing` (a survey follows, so the setup starts at `survey`) or `new` (a repo made through create-intent: nothing to survey, so it starts at `plan`). `kind` is the client's word and only picks the starting phase; it grants nothing. (The create-repo service's audit row names the repo, but production code may not read the audit log, so deriving it server-side needs a definer: a follow-up.) After the transaction
+ * `kind` is `existing` (a survey follows, so the setup starts at `survey`) or `new` (a repo made through create-intent: nothing to survey, so it starts at `plan`). The client's `kind` is a claim, never the answer (PH-4.9-F3): for `new` the server asks GitHub whether the repository has any commit (the picker makes its repos empty, and the create flow's only record is the audit log, which production code may not read), before the transaction opens. A repository with commits is refused 409 `repo_not_new`, and an answer GitHub could not give 409 `repo_new_unknown`; nothing is written either way. `existing` is always accepted, since it only asks for a survey.
+ *
+ * After the transaction
  * commits, an `existing` project starts its survey (`startSurvey`); a `new` one starts none. The confirm's answer never depends on it: the body carries `survey: {run_id}` or `survey: {started: false, code}` (the start's own refusal code, or `internal`). There is no coverage check here (the Engine plan gates the install). Operate is never turned on by itself: with `turn_on_operate: true` and the account switch off, it
  * goes on only when `operate_others` names exactly the other repos that would be operated with it (409 `operate_consent_stale` when the list the person saw is not the current one).
  *
  * Refusals: 403 `forbidden`, 404 `not_found`, 409 `setup_exists` (with the first setup's id), `account_not_active`, `repo_visibility_unknown`, `project_already_placed`,
- * `machine_single_project`, `machine_not_eligible`, `no_eligible_machine`, `operate_consent_stale`, `operate_public_pending`, `placement_busy` (a deadlock with another change to the machine: try again); 400 `invalid_message`.
+ * `machine_single_project`, `machine_not_eligible`, `no_eligible_machine`, `operate_consent_stale`, `operate_public_pending`, `repo_not_new`, `repo_new_unknown`, `placement_busy` (a deadlock with another change to the machine: try again); 400 `invalid_message`.
  */
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -106,6 +109,12 @@ export async function placeProjectRoute(deps: RunnerCloudDeps, principal: Sessio
   const seen = await readRepoVisibility(deps, accountId, repoId);
   if (seen === "unknown") {
     throw new RunnerHttpError(409, "repo_visibility_unknown", `GitHub didn't say whether ${full} is public or private. Try again in a minute`);
+  }
+  // The server decides what a new project is: the client's `kind: "new"` (and the address it came from) is only a claim, checked against GitHub before anything is written.
+  if (input.kind === "new") {
+    const newness = await readRepoNewness(deps, accountId, repoId);
+    if (newness === "existing") throw new RunnerHttpError(409, "repo_not_new", `${full} already has commits, so it can't be set up as a new project. Set it up as an existing project instead`);
+    if (newness === "unknown") throw new RunnerHttpError(409, "repo_new_unknown", `GitHub didn't say whether ${full} is empty. Try again in a minute`);
   }
   // Operate on a public repo waits for the decide rule for work from strangers (D#845 S-8; its follow-up, a stored `repos.is_private` kept by the sync and webhooks, lets decide
   // answer `ask` itself, and also covers a repo that turns public after operate is on, which this gate does not). Until then, a confirm that would turn operate on reads the

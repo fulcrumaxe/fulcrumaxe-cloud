@@ -298,6 +298,8 @@ export const OWN_ERROR_CODES: readonly string[] = [
   "no_runner_mode",
   "public_repo",
   "repo_visibility_unknown",
+  "repo_not_new",
+  "repo_new_unknown",
   "target_not_ready",
   "refused_spend",
   "forbidden",

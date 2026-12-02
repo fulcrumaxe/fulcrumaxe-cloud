@@ -40,6 +40,7 @@ import { engineSettingsDeps } from "@fx/api/src/routes/engine.js";
 import { engineSeen } from "@fx/core/src/engine/panels.js";
 import { runnerSeenFromCache } from "../../../../lib/runnerSeenCache";
 import { createAppRepoVisibility } from "../../../../lib/github/repoVisibility";
+import { createAppRepoIsNew } from "../../../../lib/github/repoIsNew";
 import { getPairingInspector } from "../../../../lib/github/pairingInspector";
 import { createAppRunPullRequestPort } from "../../../../lib/github/runnerPullRequest";
 
@@ -87,6 +88,9 @@ queueActionDeps.dequeue = (args) => dequeueQueuedItem(appUserPool(), args);
 // Engine bridge EB-5: ticking a repo for the engine asks GitHub whether it is private, now, through the same live read the runner's public-repo guard uses.
 let engineVisibility: ReturnType<typeof createAppRepoVisibility> | undefined;
 engineSettingsDeps.getVisibility = () => (accountId, repoId) => (engineVisibility ??= createAppRepoVisibility()).visibility({ accountId, repoId });
+// PH-4.9-F3: the new-project interview confirms `kind: "new"`, which the server only accepts for a repo GitHub says has no commit.
+let engineIsNew: ReturnType<typeof createAppRepoIsNew> | undefined;
+engineSettingsDeps.getIsNew = () => (accountId, repoId) => (engineIsNew ??= createAppRepoIsNew()).isNew({ accountId, repoId });
 // The engine panels count the runner's wake check (`seen:<rid>`) as hearing from it, so a quiet runner that uploads every 5 minutes still reads live.
 engineSeen.reader = () => runnerSeenFromCache();
 // D#291 PI-6b: the interview reads a repository's shape through the read-only App's `repo_signals` client (the kind refuses every other App itself).

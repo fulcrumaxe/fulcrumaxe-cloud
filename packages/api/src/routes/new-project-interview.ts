@@ -70,7 +70,7 @@ const refusal = (v: Extract<Verdict, { act: "refuse" }>): ApiError => new ApiErr
 
 /** The confirm speaks `RunnerHttpError`; this dispatcher speaks `ApiError`. A refusal's closed `reason` rides in `details`. */
 async function confirm(ctx: RouteContext, repoId: string): Promise<void> {
-  const deps: RunnerCloudDeps = { appUserPool: ctx.pool, origin: "", failRunnerLeases: null, repoVisibility: engineSettingsDeps.getVisibility?.(), wakeKey: handoffRouteDeps.wakeKey };
+  const deps: RunnerCloudDeps = { appUserPool: ctx.pool, origin: "", failRunnerLeases: null, repoVisibility: engineSettingsDeps.getVisibility?.(), repoIsNew: engineSettingsDeps.getIsNew?.(), wakeKey: handoffRouteDeps.wakeKey };
   try {
     await placeProjectRoute(deps, { accountId: ctx.principal.accountId, userId: ctx.principal.userId }, repoId, { kind: "new" });
   } catch (e) {

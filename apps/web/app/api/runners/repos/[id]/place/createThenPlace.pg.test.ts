@@ -9,7 +9,8 @@ import { githubRoutes, githubRouteDeps } from "@fx/api/src/routes/github.js";
 import { InstallationTokenCache, createCustomerRepo, type CreateRepoDeps } from "@fx/github";
 import { createGithubRepoVisibility, type RepoReadHttp } from "@fx/worker";
 import { placeProjectRoute } from "@fx/runner-cloud";
-import { pagedListing, strictGithubFetch } from "../../../../../../../../packages/github/test/helpers/strictGithub";
+import { createAppRepoIsNew } from "../../../../../../lib/github/repoIsNew";
+import { ghError, pagedListing, strictGithubFetch } from "../../../../../../../../packages/github/test/helpers/strictGithub";
 
 /**
  * [pg] D#845 ON-7a: create, then pick, then set up. A new repo is made through the real create-intent route and the real creation service (GitHub is the strict fake: User-Agent,
@@ -50,7 +51,7 @@ describe("create a repo, pick it, set it up [pg]", () => {
     // 1. create-intent: the real route validates and signs the state.
     githubRouteDeps.getPlatformOpsPool = () => platformOps;
     const intent = githubRoutes.find((r) => r.operationId === "createRepoIntent")!;
-    const out = (await intent.handler({ pool: appUser, principal: { accountId, userId, role: "owner", kind: "session" } } as never, { body: { owner_gh_id: 500, name: "widgets", visibility: "private", auto_init: true } } as never)) as { authorize_url: string };
+    const out = (await intent.handler({ pool: appUser, principal: { accountId, userId, role: "owner", kind: "session" } } as never, { body: { owner_gh_id: 500, name: "widgets", visibility: "private", auto_init: false } } as never)) as { authorize_url: string };
     const state = new URL(out.authorize_url).searchParams.get("state")!;
 
     // 2. the callback's service, against the strict GitHub fake.
@@ -65,6 +66,8 @@ describe("create a repo, pick it, set it up [pg]", () => {
       if (u.includes("/user/installations?")) return pagedListing("installations", [{ id: inst.gh, app_id: 7, account: { id: 500, login: "acme", type: "User" } }], u);
       if (method === "POST" && /\/user\/repos$/.test(u)) return new Response(JSON.stringify({ id: NEW_ID }), { status: 201 });
       if (u.includes("/installation/repositories")) return pagedListing("repositories", [{ id: NEW_ID, name: "widgets", owner: { login: "acme" } }], u);
+      // The picker creates its repos empty (auto_init false), and GitHub answers 409 to a commit list of a repo with none.
+      if (u.includes("/repos/acme/widgets/commits")) return new Response(ghError(409, "Git Repository is empty.").body, { status: 409, headers: { "content-type": "application/json" } });
       if (u.endsWith("/repos/acme/widgets")) return Response.json({ id: NEW_ID, full_name: "acme/widgets", private: true });
       return new Response("unexpected", { status: 500 });
     }) as unknown as typeof fetch);
@@ -85,11 +88,21 @@ describe("create a repo, pick it, set it up [pg]", () => {
         return { status: res.status, body: await res.json().catch(() => null) };
       },
     };
+    // The newness read goes through the real reader, over the same strict fake: the query string is part of the URL it sees.
+    const newness = createAppRepoIsNew({
+      pool: () => platformOps,
+      open: async () => ({ request: async (req) => {
+        const qs = req.query ? `?${new URLSearchParams(Object.entries(req.query).map(([k, v]): [string, string] => [k, String(v)]))}` : "";
+        const res = await strict(`https://api.github.com${req.path}${qs}`, { headers: { authorization: "Bearer ghs_install", "user-agent": "fx-test", accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28" } });
+        return { status: res.status, body: await res.json().catch(() => null) };
+      } }),
+    });
     const reader = createGithubRepoVisibility({ resolveRepo: async () => ({ owner: "acme", name: "widgets" }), open: async () => http });
-    const res = await placeProjectRoute({ appUserPool: appUser, origin: "https://runner.example.test", failRunnerLeases: null, repoVisibility: (a, r) => reader.visibility({ accountId: a, repoId: r }) }, { accountId, userId }, created[0].id as string, { kind: "new" });
+    const res = await placeProjectRoute({ appUserPool: appUser, origin: "https://runner.example.test", failRunnerLeases: null, repoVisibility: (a, r) => reader.visibility({ accountId: a, repoId: r }), repoIsNew: (a, r) => newness.isNew({ accountId: a, repoId: r }) }, { accountId, userId }, created[0].id as string, { kind: "new" });
     expect(res.status).toBe(201);
     expect(res.body).toMatchObject({ kind: "new", phase: "plan", runner_id: runner });
     expect(calls).toContain("GET /repos/acme/widgets");
+    expect(calls).toContain("GET /repos/acme/widgets/commits");
     expect((await admin.query(`SELECT execution_mode FROM repos WHERE id = $1`, [created[0].id])).rows).toEqual([{ execution_mode: "runner_local" }]);
     expect((await admin.query(`SELECT runner_id FROM project_placements WHERE account_id = $1`, [accountId])).rows).toEqual([{ runner_id: runner }]);
     vi.unstubAllEnvs();

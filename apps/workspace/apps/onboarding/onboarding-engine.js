@@ -482,7 +482,10 @@ export function readPicker(body) {
   const repos = body.repos.filter((r) => r && typeof r.id === "string" && UUID_RE.test(r.id) && typeof r.name === "string" && r.name !== "")
     .map((r) => ({ id: r.id.toLowerCase(), name: r.name, visibility: r.visibility === "public" || r.visibility === "private" ? r.visibility : "unknown", active_preset: typeof r.active_preset === "string" ? r.active_preset : null }));
   const owners = (Array.isArray(body.owners) ? body.owners : []).filter((o) => o && Number.isSafeInteger(o.gh_id) && o.gh_id > 0 && typeof o.login === "string" && o.login !== "").map((o) => ({ gh_id: o.gh_id, login: o.login }));
-  return { repos, owners, ownersUnknown: body.owners_unknown === true };
+  // The server's word on whether the repo the address named is new (PH-4.9-F3): the address itself never decides it.
+  const nc = body.new_check;
+  const newCheck = nc && typeof nc.id === "string" && UUID_RE.test(nc.id) && (nc.newness === "new" || nc.newness === "existing" || nc.newness === "unknown") ? { id: nc.id.toLowerCase(), newness: nc.newness } : null;
+  return { repos, owners, ownersUnknown: body.owners_unknown === true, newCheck };
 }
 
 /** "Linked 2026-11-20 from 203.0.113.9". No country: nothing here looks an address up. "" when the machine has no link facts (a member's read, an older machine). */
@@ -557,6 +560,8 @@ const PLACE_BY_STATUS = { 400: "That request wasn't accepted. Reload the list an
 export function placeRefusal(e, name) {
   const code = e && typeof e.code === "string" ? e.code : "";
   if (code === "repo_visibility_unknown") return { code, text: "GitHub didn't say whether " + (name || "this repo") + " is public or private. Try again in a minute." };
+  if (code === "repo_not_new") return { code, text: (name || "This repo") + " already has code, so it can't be set up as a new project. Confirm it as an existing project instead." };
+  if (code === "repo_new_unknown") return { code, text: "GitHub didn't say whether " + (name || "this repo") + " is empty. Try again in a minute." };
   if (code === "machine_not_eligible" && typeof e.reason === "string" && Object.hasOwn(NOT_ELIGIBLE_BY_REASON, e.reason)) return { code, text: NOT_ELIGIBLE_BY_REASON[e.reason], reason: e.reason };
   if (Object.hasOwn(PLACE_BY_CODE, code)) return { code, text: PLACE_BY_CODE[code][0], also: PLACE_BY_CODE[code][1] || "", ...(code === "setup_exists" && e && typeof e.setupId === "string" ? { setupId: e.setupId } : {}) };
   const status = e && typeof e.status === "number" ? e.status : 0;
@@ -609,10 +614,10 @@ export function mountProjectPicker(host, env) {
     else if (moved) { const hd = host.querySelector("[data-stage-heading]"); if (hd) hd.focus(); }
     else if (held && (!document.activeElement || document.activeElement === document.body)) { const again = host.querySelector(held); if (again) again.focus(); } // only when focus fell out: a user who moved elsewhere is left alone
   }
-  async function read() {
+  async function read(newCheck = "") {
     S.loadFailed = false;
     try {
-      const [picker, runners, machines, settings] = await Promise.all([api("GET", "/api/runners/repos/picker", undefined, env.signal), api("GET", "/api/runners", undefined, env.signal).catch(soft), api("GET", "/api/machines", undefined, env.signal).catch(soft), api("GET", "/api/v1/engine/settings", undefined, env.signal).catch(soft)]);
+      const [picker, runners, machines, settings] = await Promise.all([api("GET", "/api/runners/repos/picker" + (newCheck ? "?new_check=" + newCheck : ""), undefined, env.signal), api("GET", "/api/runners", undefined, env.signal).catch(soft), api("GET", "/api/machines", undefined, env.signal).catch(soft), api("GET", "/api/v1/engine/settings", undefined, env.signal).catch(soft)]);
       S.data = readPicker(picker);
       if (!S.data) throw new Error("shape");
       S.machines = machineChoices(runners, machines);
@@ -625,13 +630,19 @@ export function mountProjectPicker(host, env) {
   const soft = (e) => { if (e && e.name === "AbortError") throw e; return null; };
   async function start() {
     S.stage = "loading"; draw();
-    try { await read(); } catch { return; } // fx-swallow-ok: an aborted read means the picker was closed
     const back = parseReturn(env.search);
+    // The address only names a repo to look at; the server's read of GitHub (`new_check`) says whether it is new.
+    try { await read(back && back.outcome === "ok" ? back.repo : ""); } catch { return; } // fx-swallow-ok: an aborted read means the picker was closed
     if (back) {
       env.clearReturn();
       const hit = back.outcome === "ok" && S.data && S.data.repos.find((r) => r.id === back.repo);
-      // `kind: "new"` is sent only for a repo this very read lists: the id in the address is never trusted on its own.
-      if (hit) { choose(hit, true); return; }
+      // `kind: "new"` is sent only for a repo this very read lists AND the server called new: the address is never trusted on its own.
+      if (hit) {
+        const verdict = S.data.newCheck && S.data.newCheck.id === hit.id ? S.data.newCheck.newness : "unknown";
+        choose(hit, verdict === "new");
+        if (verdict !== "new") { S.note = verdict === "existing" ? hit.name + " already has code, so it is set up as an existing project." : "GitHub didn't say whether " + hit.name + " is empty, so it is set up as an existing project."; draw(); }
+        return;
+      }
       S.note = back.outcome === "ok" ? "The new repo isn't in your list yet. Reload the list to see it." : CREATE_OUTCOMES[back.outcome];
     }
     if (back && back.twin && back.twin !== "ok") S.note = (S.note ? S.note + " " : "") + TWIN_RETURN[back.twin];
@@ -718,6 +729,7 @@ export function mountProjectPicker(host, env) {
       }
       S.note = ""; S.checking = false;
       S.err = placeRefusal(e, S.repo.name);
+      if (S.err.code === "repo_not_new") S.isNew = false; // the server's verdict replaces the label: the repo is shown, and confirmed, as an existing project
       S.busy = false;
       if (["operate_consent_stale", "machine_single_project", "machine_not_eligible", "no_eligible_machine"].includes(S.err.code)) { S.operate = false; try { await read(); } catch { return; } } // fx-swallow-ok: an aborted read means the picker was closed
       if (S.loadFailed) S.stage = "failed";

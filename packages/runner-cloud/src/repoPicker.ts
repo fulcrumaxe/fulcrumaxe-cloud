@@ -3,6 +3,7 @@ import { activePresetsFor } from "@fx/db/src/dialPreset.js";
 import type { RunnerCloudDeps, RunnerHttpResponse, SessionPrincipal } from "./http.js";
 import { RunnerHttpError } from "./http.js";
 import { requireMemberRole } from "./memberRole.js";
+import { readRepoNewness, type RepoNewness } from "./repoNewness.js";
 import { readVisibilities, type RepoVisibilityAnswer } from "./repoPrivacy.js";
 
 /**
@@ -86,7 +87,13 @@ async function readOwners(deps: RunnerCloudDeps, ids: readonly number[]): Promis
   return [...found.values()].sort((a, b) => a.login.localeCompare(b.login) || a.gh_id - b.gh_id);
 }
 
-export async function listPickerRepos(deps: RunnerCloudDeps, principal: SessionPrincipal): Promise<RunnerHttpResponse> {
+const NEW_CHECK_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * `newCheck` is the repo id the address named after a create (`?create=ok&repo=`): the answer's `new_check` is `{ id, newness }`, what GitHub says right now about whether that repo has
+ * any commit (PH-4.9-F3). The page uses this answer, never the address, to call a project new. An id that is not one of the account's repos, or not a uuid, gets no `new_check`.
+ */
+export async function listPickerRepos(deps: RunnerCloudDeps, principal: SessionPrincipal, newCheck?: string | null): Promise<RunnerHttpResponse> {
   const { accountId, userId } = principal;
   const picked = await withTenant(deps.appUserPool, accountId, userId, async (client) => {
     if ((await requireMemberRole(client)) === "member") throw new RunnerHttpError(403, "forbidden", "only an owner or admin can pick a project");
@@ -134,5 +141,8 @@ export async function listPickerRepos(deps: RunnerCloudDeps, principal: SessionP
   }
 
   const repos: PickerRepo[] = found.map((r) => ({ id: r.id, name: r.name, visibility: seen.get(r.id) ?? "unknown", active_preset: r.active_preset }));
-  return { status: 200, body: { repos, owners: owners ?? [], ...(owners === null ? { owners_unknown: true } : {}) }, headers: { "cache-control": "no-store" } };
+  const checkId = typeof newCheck === "string" && NEW_CHECK_ID.test(newCheck) ? newCheck.toLowerCase() : null;
+  let newness: { id: string; newness: RepoNewness } | null = null;
+  if (checkId && found.some((r) => r.id === checkId)) newness = { id: checkId, newness: await readRepoNewness(deps, accountId, checkId) };
+  return { status: 200, body: { repos, owners: owners ?? [], ...(owners === null ? { owners_unknown: true } : {}), ...(newness ? { new_check: newness } : {}) }, headers: { "cache-control": "no-store" } };
 }

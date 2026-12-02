@@ -13,7 +13,7 @@ const defaultLimiter: PickerLimiter = (pool, subject) => pgSessionLimiter(pool, 
  * The picker read behind the limit. The limit is charged first, so a refused call reads neither the database nor GitHub; a limiter that cannot run is a 500, never an
  * unlimited read. The refusal is the runner routes' own `rate_limited` shape with `retry_after`.
  */
-export function pickerRun(limit: PickerLimiter = defaultLimiter, read: typeof listPickerRepos = listPickerRepos) {
+export function pickerRun(limit: PickerLimiter = defaultLimiter, read: typeof listPickerRepos = listPickerRepos, newCheck: string | null = null) {
   return async (deps: RunnerCloudDeps, principal: SessionPrincipal): Promise<RunnerHttpResponse> => {
     try {
       await limit(deps.appUserPool, { accountId: principal.accountId, userId: principal.userId });
@@ -22,9 +22,9 @@ export function pickerRun(limit: PickerLimiter = defaultLimiter, read: typeof li
       const retryAfter = Math.max(1, Math.ceil(err.retryAfterSeconds));
       return { status: 429, body: { error: { code: "rate_limited", message: "too many picker reads; try again shortly" }, retry_after: retryAfter }, headers: { "retry-after": String(retryAfter) } };
     }
-    return read(deps, principal);
+    return read(deps, principal, newCheck);
   };
 }
 
 /** D#845 ON-7a2: GET /api/runners/repos/picker. Owner or admin; a runner signature has no meaning here and gets 401. The rules live in `listPickerRepos`; the per-account limit is `runnerRepoPicker`. */
-export const listPickerReposHandler = (req: NextRequest) => handleSessionRequest(req, pickerRun());
+export const listPickerReposHandler = (req: NextRequest) => handleSessionRequest(req, pickerRun(undefined, undefined, req.nextUrl.searchParams.get("new_check")));

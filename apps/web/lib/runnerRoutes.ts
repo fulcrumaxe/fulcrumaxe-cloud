@@ -9,6 +9,7 @@ import { bucketKeyForAnonIp, clientIpFromRequest } from "@fx/api/src/ratelimit/l
 import { defaultAuthDeps } from "../app/api/auth/_lib/deps";
 import { recordEngineUsage, runnerLimitsFor } from "@fx/worker";
 import { createAppRepoVisibility } from "./github/repoVisibility";
+import { createAppRepoIsNew } from "./github/repoIsNew";
 import { createInstallationAccountReader } from "./github/installationAccount";
 import { getWorker } from "./worker";
 import { finishNow, installPrNow } from "./onboardingHandoff";
@@ -95,6 +96,8 @@ async function requireWorker() {
 
 let visibilityPort: ReturnType<typeof createAppRepoVisibility> | undefined;
 const liveVisibility = (): ReturnType<typeof createAppRepoVisibility> => (visibilityPort ??= createAppRepoVisibility());
+let newnessPort: ReturnType<typeof createAppRepoIsNew> | undefined;
+const liveNewness = (): ReturnType<typeof createAppRepoIsNew> => (newnessPort ??= createAppRepoIsNew());
 
 /** The caps the claim refuses against (the worker's `runnerLimits`: a missing heavy figure reads as 1), so a waiting run can be told an account cap holds it. */
 function accountRunnerCaps(): { total: number; heavy: number } {
@@ -149,6 +152,7 @@ export function runnerDeps(): RunnerCloudDeps {
     accountRunnerCaps: accountRunnerCaps,
     accountJobLimit,
     repoVisibility: (accountId, repoId) => liveVisibility().visibility({ accountId, repoId }),
+    repoIsNew: (accountId, repoId) => liveNewness().isNew({ accountId, repoId }),
     installationAccount: (installationAccount ??= createInstallationAccountReader()),
     pullRequests: (pullRequests ??= createAppRunPullRequestPort()),
     setupInstall: (pullRequests ??= createAppRunPullRequestPort()),
