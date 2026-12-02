@@ -364,7 +364,7 @@ describe('repo twins API', () => {
     const rows = async () => (await admin.query<{ actor: string; payload: unknown }>("SELECT actor, payload FROM audit_log WHERE account_id = $1 AND action = 'twin.issue_brought'", [owner.accountId])).rows;
     expect(await (await call(owner, 'POST', `/twins/${t.id}/issues/12/bring`)).json()).toEqual({ private_issue: 31, already: false });
     expect(await (await call(owner, 'POST', `/twins/${t.id}/issues/12/bring`)).json()).toEqual({ private_issue: 31, already: true });
-    expect(made).toEqual([{ repo: 'widgets-private', title: 'It crashes' }]);
+    expect(made).toEqual([{ repo: 'widgets-private', title: '[public, untrusted] It crashes' }]);
     expect(await rows()).toEqual([{ actor: owner.userId, payload: { twin_id: t.id, public_issue: 12, private_issue: 31 } }]);
   });
 

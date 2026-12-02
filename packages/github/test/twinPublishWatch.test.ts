@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { PoolClient } from 'pg';
 import { describe, expect, it } from 'vitest';
-import { applyMappedEvent, mapEvent, type ApplyEventCtx, type GithubPullRequestPayload } from '../src/eventMapper.js';
+import { applyMappedEvent, deleteClosedTwinPublishBranch, mapEvent, type ApplyEventCtx, type GithubPullRequestPayload } from '../src/eventMapper.js';
 
 /**
  * D#845 ON-27c2: the webhook's watch on a private twin's publish pull request, on the PUBLIC repository. This tests what the mapper hands the database definer (`twin_publish_pr_closed`) and when it does not: the definer
@@ -49,11 +49,12 @@ function pull(i: In): GithubPullRequestPayload {
 const ctx: ApplyEventCtx = { accountId: ACCOUNT_ID, installationId: randomUUID(), repoId: REPO_ID, repo: { accountId: ACCOUNT_ID, repoId: REPO_ID, ghRepoId: REPO_GH_ID, fullName: FULL_NAME }, deliveryId: 'd-1' };
 
 /** A client that answers the watch's call with `answer` and every other query with no rows. It records every statement it is given. */
-function client(answer: string) {
+function client(answer: string, publishHead: string | null = null) {
   const seen: Array<{ sql: string; values: unknown[] }> = [];
   const c = {
     query: async (sql: string, values: unknown[] = []) => {
       seen.push({ sql, values });
+      if (/FROM repo_twins/.test(sql)) return { rows: publishHead === null ? [] : [{ publish_head: publishHead }] };
       return /twin_publish_pr_closed/.test(sql) ? { rows: [{ r: answer }] } : { rows: [] };
     },
   } as unknown as PoolClient;
@@ -75,6 +76,44 @@ describe('the twin publish pull request watch', () => {
     const { c, watch } = client('closed');
     expect(await deliver(c, pull({ action: 'closed', merged: false }))).toEqual({ applied: 'twin_publish_pr_closed', outcome: 'closed' });
     expect(watch()[0]!.values).toEqual([REPO_ID, 12, false, BRANCH, 'c'.repeat(40)]);
+  });
+
+  it('a pull request closed unmerged reads the twin\'s recorded head BEFORE the definer clears it, and hands it back with the branch so the branch can be deleted', async () => {
+    const head = '0123456789ab' + 'f'.repeat(28);
+    const { c, seen } = client('closed', head);
+    expect(await deliver(c, pull({ action: 'closed', merged: false }))).toEqual({ applied: 'twin_publish_pr_closed', outcome: 'closed', publishHead: head, branch: BRANCH });
+    const read = seen.findIndex((s) => /FROM repo_twins/.test(s.sql));
+    const clear = seen.findIndex((s) => /twin_publish_pr_closed/.test(s.sql));
+    expect(read).toBeGreaterThanOrEqual(0);
+    expect(read).toBeLessThan(clear);
+    expect(seen[read]!.values).toEqual([ACCOUNT_ID, REPO_ID]);
+    // a recorded head that is not the branch's own commit, or no record, hands nothing back; a merge never reads it
+    for (const other of ['a'.repeat(40), 'not-a-sha', null]) {
+      expect(await deliver(client('closed', other).c, pull({ action: 'closed', merged: false }))).toEqual({ applied: 'twin_publish_pr_closed', outcome: 'closed' });
+    }
+    const merged = client('merged', head);
+    expect(await deliver(merged.c, pull({ action: 'closed', merged: true }))).toEqual({ applied: 'twin_publish_pr_closed', outcome: 'merged' });
+    expect(merged.seen.some((s) => /FROM repo_twins/.test(s.sql))).toBe(false);
+    // the definer saying it is not this twin's pull request hands nothing back either
+    expect((await deliver(client('none', head).c, pull({ action: 'closed', merged: false }))).applied).toBe('skipped');
+  });
+
+  it('deletes the branch after the delivery committed, once, with the recorded head; a failure is logged with a fixed line and never thrown; nothing else triggers it', async () => {
+    const head = '0123456789ab' + 'f'.repeat(28);
+    const calls: unknown[] = [];
+    const warned: string[] = [];
+    const tenant = { accountId: ACCOUNT_ID, repoId: REPO_ID, repo: ctx.repo };
+    const closed = { applied: 'twin_publish_pr_closed', outcome: 'closed', publishHead: head, branch: BRANCH } as const;
+    await deleteClosedTwinPublishBranch({ deleteTwinPublishBranch: async (i) => void calls.push(i), warn: (m) => void warned.push(m) }, tenant, closed);
+    expect(calls).toEqual([{ accountId: ACCOUNT_ID, repoId: REPO_ID, codeRepo: FULL_NAME, ghRepoId: REPO_GH_ID, branch: BRANCH, headSha: head }]);
+    await deleteClosedTwinPublishBranch({ deleteTwinPublishBranch: async () => { throw new Error('token ghs_secret'); }, warn: (m) => void warned.push(m) }, tenant, closed);
+    expect(warned).toEqual(['github webhook: deleting the closed publish branch failed']);
+    calls.length = 0;
+    for (const result of [{ applied: 'twin_publish_pr_closed', outcome: 'closed' }, { applied: 'twin_publish_pr_closed', outcome: 'merged' }, { applied: 'skipped', reason: 'x' }] as const) {
+      await deleteClosedTwinPublishBranch({ deleteTwinPublishBranch: async (i) => void calls.push(i) }, tenant, result);
+    }
+    await deleteClosedTwinPublishBranch({}, tenant, closed);
+    expect(calls).toEqual([]);
   });
 
   it('a pull request the definer does not know goes on as any other pull request (an unlinked one is skipped)', async () => {

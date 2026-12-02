@@ -1228,7 +1228,7 @@ const pathsUrl = (twinId) => "/api/v1/twins/" + encodeURIComponent(twinId) + "/p
 export const TWIN_SHEETS = {
   pause: { title: "Pause the twin", confirm: "Pause", lines: ["Nothing is published or synced while the twin is paused. The engine keeps working in the private repo.", "Everything already on GitHub stays: both repos and any pull request that is open."] },
   cancel: { title: "Cancel the twin", confirm: "Cancel the twin", lines: ["The twin is dropped before anything was copied into it.", "The empty private repo stays on GitHub. Delete it there if you don't want it; we never delete a repo."] },
-  stop: { title: "Stop publishing", confirm: "Stop publishing", lines: ["The twin ends here. Publish and sync pull requests that are still open are closed with a note.", "The private repo stays on GitHub as an ordinary project, and what was already published stays in the public repo. We never delete a repo."] },
+  stop: { title: "Stop publishing", confirm: "Stop publishing", lines: ["The twin ends here. Publish and sync pull requests that are still open are closed with a note, and an open publish branch is deleted from the public repo. Its files were public while it existed, and GitHub keeps a closed pull request's commit reachable.", "The private repo stays on GitHub as an ordinary project, and what was already published stays in the public repo. We never delete a repo."] },
 };
 export const REMOVE_EVERYTHING = "Remove everything";
 const PATHS_LOAD_FAILED = "The private paths couldn't be loaded.";
@@ -1236,7 +1236,7 @@ const PATHS_SAVED = "Saved.";
 const FIXED_SHOWN = 50;
 export const MEMBER_TEXT = "Only owners and admins can see or change the private paths.";
 export const PATHS_HELP = "Files that match these paths are never published to the public repo. One path or pattern per line.";
-export const SECRET_RESIDUAL = "A secret that looks like nothing we know can still be published. The publish pull request is your last look: read it before you merge.";
+export const SECRET_RESIDUAL = "A secret that looks like nothing we know can still be published. A publish branch is public as soon as it is pushed, so the pull request is not a last look. Look at it at once, and add any private file you find to the paths above.";
 
 /** The card's state machine. `call(method, path, body, signal)` is the server; `phase`: loading, off (no twin, or twins are off), ready. */
 export function createTwinController({ call = api, signal, repoId, canChange = () => true }) {

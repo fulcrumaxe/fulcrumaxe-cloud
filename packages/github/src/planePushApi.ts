@@ -21,7 +21,7 @@ import { InstallationTokenCache, InstallationTokenError, MintTimeoutError, forge
  * carries a token, a header, a request body or GitHub's text: failures carry a fixed `code` from the route's refusal list.
  */
 
-export type PlanePushApiFailure = "app_not_installed" | "code_repo_installation_not_owned" | "token_scope_mismatch" | "public_unavailable" | "pr_failed";
+export type PlanePushApiFailure = "app_not_installed" | "code_repo_installation_not_owned" | "token_scope_mismatch" | "public_unavailable" | "pr_failed" | "repo_identity_changed";
 
 export class PlanePushApiError extends Error {
   /** D#6 REPUBLISH-TRANSIENT-RETRY: set only for a 5xx or a transport failure of a read, which `retryTransientRead` may repeat. */
@@ -92,7 +92,45 @@ export function createPlanePushApi(deps: PlanePushApiDeps) {
   }
 
   type MintKind = "push" | "merge_read" | "merge_write";
-  async function mintFor(codeRepo: string, kind: MintKind, opts: { ownsInstallation: PushInstallationOwnership; onExpiry?: (expiresAtMs: number) => void }): Promise<string> {
+  async function mintFor(codeRepo: string, kind: MintKind, opts: { ownsInstallation: PushInstallationOwnership; onExpiry?: (expiresAtMs: number) => void; ghRepoId?: number }): Promise<string> {
+    const token = await mintByName(codeRepo, kind, opts);
+    // F6 (CWE-706): a name can be re-created by someone else after a rename or transfer, and the App is installed account-wide. When the caller knows the repository's GitHub id, the repository the name
+    // reaches now must be that one; a token for any other is revoked before anyone sees it.
+    if (opts.ghRepoId === undefined) return token;
+    let current: number | null;
+    try {
+      current = await repoIdOf({ codeRepo, token });
+    } catch (error) {
+      await revokeQuietly(token);
+      throw error;
+    }
+    if (current !== opts.ghRepoId) {
+      await revokeQuietly(token);
+      throw new PlanePushApiError("repo_identity_changed");
+    }
+    return token;
+  }
+
+  async function revokeQuietly(token: string): Promise<void> {
+    try {
+      await call("DELETE", "/installation/token", token);
+      forgetLiveInstallationToken(token);
+    } catch {
+      // fx-swallow-ok: a revoke that cannot be made leaves the token to lapse at its own expiry; the caller is already refusing it
+    }
+  }
+
+  /** The GitHub id of the repository `owner/name` reaches now (`GET /repos/<o>/<n>`), or null when there is none. A redirect is an error, so a renamed repository answers null, never the new name's id. */
+  async function repoIdOf(input: { codeRepo: string; token: string }): Promise<number | null> {
+    const { owner, name } = split(input.codeRepo);
+    const res = await call("GET", `/repos/${owner}/${name}`, input.token);
+    if (res.status === 404 || res.status === 301) return null;
+    const id = res.status === 200 && res.body !== null && typeof res.body === "object" ? (res.body as { id?: unknown }).id : undefined;
+    if (typeof id !== "number" || !Number.isSafeInteger(id) || id <= 0) throw new PlanePushApiError("public_unavailable", res.status >= 500);
+    return id;
+  }
+
+  async function mintByName(codeRepo: string, kind: MintKind, opts: { ownsInstallation: PushInstallationOwnership; onExpiry?: (expiresAtMs: number) => void }): Promise<string> {
     // Fail closed: a caller that cannot say whose installation this is gets no token.
     if (typeof opts?.ownsInstallation !== "function") throw new PlanePushApiError("code_repo_installation_not_owned");
     const { owner, name } = split(codeRepo);
@@ -135,7 +173,7 @@ export function createPlanePushApi(deps: PlanePushApiDeps) {
   }
 
   return {
-    async mintPushToken(codeRepo: string, opts: { ownsInstallation: PushInstallationOwnership; onExpiry?: (expiresAtMs: number) => void }): Promise<string> {
+    async mintPushToken(codeRepo: string, opts: { ownsInstallation: PushInstallationOwnership; onExpiry?: (expiresAtMs: number) => void; ghRepoId?: number }): Promise<string> {
       return mintFor(codeRepo, "push", opts);
     },
 
@@ -145,7 +183,7 @@ export function createPlanePushApi(deps: PlanePushApiDeps) {
      * set (`contents: write` only: that is all GitHub's merge endpoint needs; no `pull_requests` write) and is only ever minted for the one go of one order. The installation is found
      * and its ownership checked exactly as for a push.
      */
-    async mintMergeToken(codeRepo: string, kind: "read" | "write", opts: { ownsInstallation: PushInstallationOwnership; onExpiry?: (expiresAtMs: number) => void }): Promise<string> {
+    async mintMergeToken(codeRepo: string, kind: "read" | "write", opts: { ownsInstallation: PushInstallationOwnership; onExpiry?: (expiresAtMs: number) => void; ghRepoId?: number }): Promise<string> {
       return mintFor(codeRepo, kind === "read" ? "merge_read" : "merge_write", opts);
     },
 
@@ -254,6 +292,57 @@ export function createPlanePushApi(deps: PlanePushApiDeps) {
       const b = res.status === 200 && res.body !== null && typeof res.body === "object" ? (res.body as { state?: unknown; merged?: unknown; base?: { ref?: unknown; repo?: { default_branch?: unknown } | null } }) : undefined;
       if (!b || (b.state !== "open" && b.state !== "closed")) throw new PlanePushApiError("public_unavailable");
       return { state: b.state, merged: b.merged === true, baseRef: typeof b.base?.ref === "string" ? b.base.ref : "", defaultBranch: typeof b.base?.repo?.default_branch === "string" ? b.base.repo.default_branch : "" };
+    },
+
+    /** The GitHub id the name reaches now, or null (see `repoIdOf`). */
+    repoId: repoIdOf,
+
+    /**
+     * Names of the files a commit changes (`GET /commits/<head>`, whose `files` GitHub pages with `page`/`per_page` up to 3000 files; the compare endpoint lists at most 300 and does not page them), a renamed file's old name too, or null when GitHub has no such commit.
+     * The caller has already checked that `head` has the one parent `base`, so the commit's own list is the change against `base`. `truncated` says GitHub's 3000-file limit was reached and the list may be incomplete: the caller must not read it as "no more".
+     */
+    async changedPaths(input: { codeRepo: string; base: string; head: string; token: string }): Promise<{ paths: string[]; truncated: boolean } | null> {
+      const { owner, name } = split(input.codeRepo);
+      if (!/^[0-9a-f]{40}$/.test(input.base) || !/^[0-9a-f]{40}$/.test(input.head)) throw new PlanePushApiError("public_unavailable");
+      const perPage = 100;
+      const limit = 3000;
+      const paths: string[] = [];
+      let seen = 0;
+      for (let page = 1; page <= limit / perPage; page++) {
+        const res = await call("GET", `/repos/${owner}/${name}/commits/${input.head}?per_page=${perPage}&page=${page}`, input.token);
+        if (res.status === 404 || res.status === 422) return null;
+        if (res.status >= 500 || res.status === 429) throw new PlanePushApiError("public_unavailable", true);
+        const files = res.status === 200 && res.body !== null && typeof res.body === "object" ? (res.body as { files?: unknown }).files : undefined;
+        if (!Array.isArray(files)) throw new PlanePushApiError("public_unavailable");
+        for (const f of files) {
+          const e = f !== null && typeof f === "object" ? (f as { filename?: unknown; previous_filename?: unknown }) : {};
+          if (typeof e.filename !== "string") throw new PlanePushApiError("public_unavailable");
+          paths.push(e.filename);
+          if (typeof e.previous_filename === "string") paths.push(e.previous_filename);
+        }
+        seen += files.length;
+        if (files.length < perPage) return { paths, truncated: seen >= limit };
+      }
+      return { paths, truncated: true };
+    },
+
+    /**
+     * Deletes a publish branch (`DELETE /git/refs/heads/<branch>`) only while its head is still `headSha`: `deleted`, `gone` (no such branch, which is the state wanted) or `moved` (another commit is on it; it is left).
+     * Only a `fx/publish-` branch is ever deleted. The read and the delete are two calls; the branch is the platform's own and nothing else pushes to it.
+     */
+    async deleteBranchAt(input: { codeRepo: string; branch: string; headSha: string; token: string }): Promise<"deleted" | "gone" | "moved"> {
+      const { owner, name } = split(input.codeRepo);
+      if (!BRANCH.test(input.branch) || input.branch.includes("..") || !input.branch.startsWith("fx/publish-") || !/^[0-9a-f]{40}$/.test(input.headSha)) throw new PlanePushApiError("public_unavailable");
+      const refPath = `/repos/${owner}/${name}/git/ref/heads/${input.branch.split("/").map(encodeURIComponent).join("/")}`;
+      const read = await call("GET", refPath, input.token);
+      if (read.status === 404) return "gone";
+      const sha = read.status === 200 && read.body !== null && typeof read.body === "object" ? (read.body as { object?: { sha?: unknown } }).object?.sha : undefined;
+      if (typeof sha !== "string" || !/^[0-9a-f]{40}$/.test(sha)) throw new PlanePushApiError("public_unavailable", read.status >= 500 || read.status === 429);
+      if (sha !== input.headSha) return "moved";
+      const res = await call("DELETE", `/repos/${owner}/${name}/git/refs/heads/${input.branch.split("/").map(encodeURIComponent).join("/")}`, input.token);
+      if (res.status === 204) return "deleted";
+      if (res.status === 404 || res.status === 422) return "gone";
+      throw new PlanePushApiError("public_unavailable", res.status >= 500 || res.status === 429);
     },
 
     async branchExists(input: { codeRepo: string; branch: string; token: string }): Promise<boolean> {

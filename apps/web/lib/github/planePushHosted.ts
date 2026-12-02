@@ -31,7 +31,7 @@ export function lazyFullCiRepos(env: NodeJS.ProcessEnv): () => ReadonlySet<strin
   };
 }
 
-export function createLivePlanePushPort(env: NodeJS.ProcessEnv = process.env): PlanePushHostedPort & Pick<HostedPlanePush, "openPullRequest" | "ensureFullCiLabel" | "findOpenPullRequest" | "commitAuthors" | "branchHead" | "pullRequestState" | "pullRequestBase" | "closeRefusedPullRequest"> {
+export function createLivePlanePushPort(env: NodeJS.ProcessEnv = process.env): PlanePushHostedPort & Pick<HostedPlanePush, "openPullRequest" | "ensureFullCiLabel" | "findOpenPullRequest" | "commitAuthors" | "branchHead" | "pullRequestState" | "pullRequestBase" | "closeRefusedPullRequest" | "repoIdentity" | "changedPaths" | "deleteBranchAt"> {
   const api = createPlanePushApi({
     appCredentials: loadAppCredentials(env),
     requester: buildAccessTokenRequester({ resolveUpstream: (host, lookupFn) => resolveChecked(host, lookupFn), forwardPinned: nodeHttpsPinnedRequester }),
@@ -50,7 +50,7 @@ export function createLivePlanePushPort(env: NodeJS.ProcessEnv = process.env): P
     }
   };
   return {
-    mintToken: (codeRepo, accountId) => guard(() => hosted.mintToken(codeRepo, accountId)),
+    mintToken: (codeRepo, accountId, ghRepoId) => guard(() => hosted.mintToken(codeRepo, accountId, ghRepoId)),
     // D#6 PUBLIC-MERGE PR2b: a merge order's read credential (claim) and its one write credential (go); neither is cached or kept.
     mintMergeToken: (codeRepo, accountId, kind) => guard(() => hosted.mintMergeToken(codeRepo, accountId, kind)),
     verifyPushed: (input) => guard(() => hosted.verifyPushed(input)),
@@ -60,6 +60,10 @@ export function createLivePlanePushPort(env: NodeJS.ProcessEnv = process.env): P
     pullRequestState: (input) => guard(() => hosted.pullRequestState(input)),
     pullRequestBase: (input) => guard(() => hosted.pullRequestBase(input)),
     closeRefusedPullRequest: (input) => guard(() => hosted.closeRefusedPullRequest(input)),
+    // F6/F3 (twin publish): the id the public name reaches now, the files a pushed publish changes, and the take-down of a refused publish's branch. Each is checked by its caller, so a port without one answers github_unavailable or skips the delete.
+    repoIdentity: (input) => guard(() => hosted.repoIdentity(input)),
+    changedPaths: (input) => guard(() => hosted.changedPaths(input)),
+    deleteBranchAt: (input) => guard(() => hosted.deleteBranchAt(input)),
     revokeToken: (token) => hosted.revokeToken(token),
     openPullRequest: (input) => guard(() => hosted.openPullRequest(input)),
     ensureFullCiLabel: (input) => hosted.ensureFullCiLabel(input),

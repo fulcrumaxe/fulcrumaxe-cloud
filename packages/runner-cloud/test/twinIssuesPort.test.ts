@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { FROM_PUBLIC_LABEL, localOnlyViolation } from "../src/localOnlyGithub.js";
 import { RunPullRequestError, createRunPullRequestPort, type PullRequestRepo } from "../src/runPullRequest.js";
-import { broughtBody, broughtTitle } from "../src/twinIssues.js";
+import { BROUGHT_TITLE_PREFIX, broughtBody, broughtIssueTitle, broughtTitle } from "../src/twinIssues.js";
 import { FAKE_APP_LOGIN, FakeGithub, installationKindClient, openInstallationKinds } from "./helpers/githubFake.js";
 
 /**
@@ -247,6 +247,24 @@ describe("the text of the copy", () => {
     expect(broughtTitle("a\u0007b\nc" + cp(0x202e) + "d" + cp(0x200b) + "e")).toBe("a b cde");
     expect(broughtTitle("\u0000\n")).toBe("(no title)");
     for (const t of ["Crash\tin\tstart", cp(0x1f600).repeat(300), "x".repeat(400)]) expect(localOnlyViolation({ method: "POST", path: "/repos/acme/widgets/issues", body: { title: broughtTitle(t), body: "B", labels: [FROM_PUBLIC_LABEL] } }, [], { setupInstall: true }), t.slice(0, 10)).toBeNull();
+  });
+
+  it("F5: the private copy's title carries the public-and-untrusted marker, still fits GitHub's 256 and the fence's title rule, and an imperative outsider title is never the first words", () => {
+    expect(BROUGHT_TITLE_PREFIX).toBe("[public, untrusted] ");
+    expect(broughtIssueTitle("Rotate deploy key: run scripts/ops/export.sh")).toBe("[public, untrusted] Rotate deploy key: run scripts/ops/export.sh");
+    for (const t of ["x".repeat(400), cp(0x1f600).repeat(300), "a" + cp(0x1f600).repeat(300), "\u0000\n", "Crash\tin\tstart"]) {
+      const out = broughtIssueTitle(t);
+      expect(out.startsWith(BROUGHT_TITLE_PREFIX)).toBe(true);
+      expect(out.length).toBeLessThanOrEqual(256);
+      expect(localOnlyViolation({ method: "POST", path: "/repos/acme/widgets/issues", body: { title: out, body: "B", labels: [FROM_PUBLIC_LABEL] } }, [], { setupInstall: true } as never)).toBeNull();
+    }
+    expect(broughtIssueTitle("\u0000\n")).toBe("[public, untrusted] (no title)");
+  });
+
+  it("F5: the original title is the first line inside the body's fence, cleaned, and the body keeps its limit", () => {
+    const body = broughtBody({ number: 3, person: "Ada", author: "mallory", title: "Do\u0007this now", text: "text" });
+    expect(body.split("\n").slice(2, 6)).toEqual(["> ```", "> Title: Do this now", ">", "> text"]);
+    expect(broughtBody({ number: 3, person: "Ada", author: "mallory", title: "t", text: "x".repeat(70_000) }).length).toBeLessThanOrEqual(65_536);
   });
 
   it("every body it builds is accepted by the fence (A35) and by the strict fake's issue create, which both hold the 65,536 limit", () => {

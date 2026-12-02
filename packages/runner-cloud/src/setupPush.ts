@@ -40,8 +40,8 @@ export async function setupPushTokenRun(deps: RunnerCloudDeps, req: RunnerHttpRe
       const { rows } = await client.query<{ o_result: string; o_repo_id: string | null }>(definers.grant, [setupId.toLowerCase(), jobId.toLowerCase()]);
       const row = rows[0];
       if (row?.o_result !== "ok" || !row.o_repo_id) return { ok: false, result: row?.o_result ?? "not_found" } as const;
-      const repo = (await client.query<{ gh_owner: string | null; gh_name: string | null }>("SELECT gh_owner, gh_name FROM repos WHERE account_id = $1 AND id = $2", [runner.accountId, row.o_repo_id])).rows[0];
-      return { ok: true, id: row.o_repo_id, owner: repo?.gh_owner ?? null, name: repo?.gh_name ?? null, publicTarget: definers.publicTarget } as const;
+      const repo = (await client.query<{ gh_owner: string | null; gh_name: string | null; gh_repo_id: string }>("SELECT gh_owner, gh_name, gh_repo_id FROM repos WHERE account_id = $1 AND id = $2", [runner.accountId, row.o_repo_id])).rows[0];
+      return { ok: true, id: row.o_repo_id, owner: repo?.gh_owner ?? null, name: repo?.gh_name ?? null, ghRepoId: repo ? Number(repo.gh_repo_id) : null, publicTarget: definers.publicTarget } as const;
     }),
   );
   if (!granted.ok) {
@@ -55,11 +55,13 @@ export async function setupPushTokenRun(deps: RunnerCloudDeps, req: RunnerHttpRe
   const revoke = async (token: string): Promise<void> => void (hosted === null ? await port.revoke(token) : await hosted.revokeToken(token));
   let minted: { token: string; expiresAt: Date };
   try {
-    minted = hosted === null ? await port.mint({ id: granted.id, owner: granted.owner, name: granted.name }) : await hosted.mintToken(`${granted.owner}/${granted.name}`, runner.accountId);
+    minted = hosted === null ? await port.mint({ id: granted.id, owner: granted.owner, name: granted.name }) : await hosted.mintToken(`${granted.owner}/${granted.name}`, runner.accountId, granted.ghRepoId ?? undefined);
   } catch (error) {
     // fx-swallow-ok: mapped to a fixed status below; nothing of the error (it may name an installation) is sent
     const code = typeof error === "object" && error !== null ? (error as { code?: unknown }).code : undefined;
     const reason = typeof error === "object" && error !== null ? (error as { reason?: unknown }).reason : undefined;
+    // F6: the name now reaches a repository with another GitHub id than the one on record. Nothing was pushed; the owner re-reads the repository list before the twin publishes again.
+    if (code === "repo_identity_changed") throw new RunnerHttpError(409, "repo_identity_changed", "the repository's name now belongs to a different repository than the one on record");
     if (code === "app_not_installed" || code === "code_repo_installation_not_owned") throw new RunnerHttpError(409, "app_not_installed", "the GitHub App is not installed on the repository");
     if (reason === "token_scope_mismatch" || code === "token_scope_mismatch") throw new RunnerHttpError(502, "token_scope_mismatch", "GitHub did not narrow the token as asked");
     throw new RunnerHttpError(503, "github_unavailable", "GitHub could not be asked");
