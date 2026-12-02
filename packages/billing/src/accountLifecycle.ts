@@ -11,10 +11,10 @@ import {
   type AccountStatus,
 } from './accountStatus.js';
 import { authorizeAccountWrite, authorizeAccountWriteInTx } from './authorize.js';
-import { recordAccountAction } from './audit.js';
+import { recordAccountAction, recordBillingMove } from './audit.js';
 import { buildValidatedReturnUrl } from './returnUrl.js';
 import { appOriginFromEnv, stripeEnginePriceIdFromEnv, stripeEnginePriceIdsFromEnv, stripePriceIdFromEnv } from './env.js';
-import { addItemToSubscription, ENGINE_ACCOUNT_SQL, engineStanding, HELD_STATUSES, isValidEngineQuantity, logEngineRefusal, raiseEngineToAtLeast, type EngineAccountRow } from './engineItems.js';
+import { addItemToSubscription, ENGINE_ACCOUNT_SQL, engineStanding, HELD_STATUSES, isValidEngineQuantity, logEngineRefusal, moveOutcome, raiseEngineToAtLeast, recordEngineQuantityMove, type EngineAccountRow } from './engineItems.js';
 import { ensurePortalConfigurationId } from './portalConfig.js';
 import { HOSTED_CHECKOUT_LIFETIME_SECONDS, hasHostedCheckoutMarker, hostedCheckoutMetadata } from './hostedCheckout.js';
 import { STRIPE_UNAVAILABLE_RESULT, noRefundsCheckoutLine, termsUrlFromEnv, type StripeLike } from './stripeClient.js';
@@ -486,6 +486,7 @@ export async function getBillingPortalUrl(
     if (input.flow === 'subscription_update' && subscriptionId) {
       try {
         const session = await create({ type: 'subscription_update', subscription_update: { subscription: subscriptionId } });
+        await recordBillingMove(ctx, input.accountId, 'billing.portal_opened', { flow: 'subscription_update', session_id: sessionIdOf(session) });
         return { ok: true, url: session.url };
       } catch {
         // fx-swallow-ok: the portal setup may not allow plan changes (or the stored subscription is gone); the ordinary portal home below still opens, and if that fails too the caller gets the fixed unavailable answer
@@ -493,6 +494,7 @@ export async function getBillingPortalUrl(
       }
     }
     const session = await create();
+    await recordBillingMove(ctx, input.accountId, 'billing.portal_opened', { flow: 'home', session_id: sessionIdOf(session) });
     return { ok: true, url: session.url };
   } catch (err) {
     reportError(err, { stage: "billing.portal_session" });
@@ -594,6 +596,7 @@ export async function createCheckoutSession(
     }
     if (standing.kind === 'paying') {
       const raised = await raiseEngineToAtLeast(ctx.pool, input.stripe, standing.stored, quantity, enginePriceIds);
+      await recordEngineQuantityMove(ctx, input.accountId, 'checkout', account.engine_quantity ?? 0, quantity, raised);
       if (!raised.ok && raised.reason === 'already_subscribed') logEngineRefusal(raised.reason, account);
       if (!raised.ok) return raised;
       return raised.alreadyHeld ? { ok: true, url: successUrl, alreadyHeld: true } : { ok: true, url: successUrl, itemAdded: true };
@@ -605,6 +608,7 @@ export async function createCheckoutSession(
     const price = stripePriceIdFromEnv(input.plan as PlanId);
     // The held-items check and the write happen under the subscription's lock (ruling 35.6), and the charge is invoiced before the item applies (ruling 35.1).
     const added = await addItemToSubscription(ctx.pool, input.stripe, stored, { price, quantity, kind: 'hosted', key: input.plan as PlanId }, enginePriceIds);
+    await recordBillingMove(ctx, input.accountId, 'billing.plan_item_requested', { plan: input.plan, quantity, ...moveOutcome(added), ...(added.ok && added.alreadyHeld ? { already_held: true } : {}) });
     if (!added.ok) return added;
     return added.alreadyHeld ? { ok: true, url: successUrl, alreadyHeld: true } : { ok: true, url: successUrl, itemAdded: true };
   }
@@ -612,10 +616,11 @@ export async function createCheckoutSession(
   const priceId = isEngine ? stripeEnginePriceIdFromEnv() : stripePriceIdFromEnv(input.plan as PlanId);
   const sessions = input.stripe.checkout.sessions;
   if (!sessions.list || !sessions.expire) return STRIPE_UNAVAILABLE_RESULT;
+  let createdSessionId: string | null = null;
   try {
     // One request at a time per account (the blocking advisory-lock pattern the subscription items use): a second tab waits, then closes the first tab's
     // session before opening its own, so two payable sessions never exist for one account (CWE-362).
-    return await withPlatformOps(ctx.pool, async (client): Promise<CheckoutSessionResult> => {
+    const created = await withPlatformOps(ctx.pool, async (client): Promise<CheckoutSessionResult> => {
       await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`hosted-checkout:${input.accountId}`]);
       const current = (await client.query<EngineAccountRow>(ENGINE_ACCOUNT_SQL, [input.accountId])).rows[0];
       if (!current) return { ok: false, reason: 'account_not_found' };
@@ -637,12 +642,21 @@ export async function createCheckoutSession(
         ...(current.stripe_customer_id ? { customer: current.stripe_customer_id } : {}),
       });
       if (!session.url) return STRIPE_UNAVAILABLE_RESULT;
+      createdSessionId = sessionIdOf(session);
       return { ok: true, url: session.url };
     });
+    // PH-4.10p: after the provider answered and the lock's transaction closed; the session id is recorded, never its url.
+    if (created.ok) await recordBillingMove(ctx, input.accountId, 'billing.checkout_session_created', { plan: input.plan, quantity, session_id: createdSessionId });
+    return created;
   } catch (err) {
     reportError(err, { stage: "billing.checkout_session" });
     return STRIPE_UNAVAILABLE_RESULT;
   }
+}
+
+/** The provider's session id for the audit row; a fixed string-or-null so nothing else on the session (its url above all) can reach the payload. */
+function sessionIdOf(session: { id?: unknown }): string | null {
+  return typeof session.id === 'string' && /^[A-Za-z0-9_]{1,255}$/.test(session.id) ? session.id : null;
 }
 
 /** Open sessions of this window are looked for (a session lives 30 minutes now; older ones were created with Stripe's 24 hour default). */

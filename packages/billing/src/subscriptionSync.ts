@@ -268,9 +268,12 @@ async function applySubscriptionInTx(
     stripe_subscription_status: string | null;
     stripe_customer_id: string | null;
     engine_quantity_below_live_at: Date | null;
+    plan: string | null;
+    engine_quantity: number | null;
+    hosted_plan_paid: boolean | null;
     stale_fetch: boolean;
   }>(
-    `SELECT stripe_subscription_id, stripe_subscription_status, stripe_customer_id, engine_quantity_below_live_at,
+    `SELECT stripe_subscription_id, stripe_subscription_status, stripe_customer_id, engine_quantity_below_live_at, plan, engine_quantity, hosted_plan_paid,
             (stripe_synced_at IS NOT NULL AND stripe_synced_at > $2::timestamptz) AS stale_fetch
        FROM accounts WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`,
     [accountId, clock],
@@ -394,6 +397,13 @@ async function applySubscriptionInTx(
     sets.push('terms_accepted_at = $6::timestamptz', `terms_policy_version = $${params.length}`);
   }
   await client.query(`UPDATE accounts SET ${sets.join(', ')} WHERE id = $1`, params);
+  // PH-4.10p (PH-4.8-F2): one audit row per write that moved the plan, the status, the engine quantity or the paid flag, old to new. A replay that lands on the same state moves nothing and writes nothing.
+  await recordSubscriptionTransition(client, accountId, subscription.id, {
+    status: [row.stripe_subscription_status, status],
+    plan: [row.plan, plan ?? row.plan],
+    engine_quantity: [row.engine_quantity, engineQuantity ?? row.engine_quantity],
+    hosted_plan_paid: [row.hosted_plan_paid, resolution.known && HOSTED_PAID_STATUSES.has(status)],
+  });
   if (belowLive !== null && row.engine_quantity_below_live_at === null) {
     await client.query(`SELECT audit_write_system($1, 'stripe_webhook', 'engine_quantity_below_live', $2::jsonb)`, [
       accountId,
@@ -420,6 +430,14 @@ async function applySubscriptionInTx(
   }
 
   return { outcome: { ok: true, deduped: false, ...(unknownPrice ? { reason: 'unknown_price', unknownPrice } : {}), ...(activated ? { activated } : {}), ...(live ? { live } : {}), ...(coverageChanged ? { coverageChanged } : {}) }, applied: true };
+}
+
+/** The webhook's account-visible trail: only the fields that changed are written, each as `{from, to}`; only the subscription id (never a customer id or an amount) names the provider's side. */
+async function recordSubscriptionTransition(client: PoolClient, accountId: string, subscriptionId: string, fields: Record<string, [string | number | boolean | null, string | number | boolean | null]>): Promise<void> {
+  const changed: Record<string, { from: string | number | boolean | null; to: string | number | boolean | null }> = {};
+  for (const [name, [from, to]] of Object.entries(fields)) if (from !== to) changed[name] = { from, to };
+  if (Object.keys(changed).length === 0) return;
+  await client.query(`SELECT audit_write_system($1, 'stripe_webhook', 'subscription_applied', $2::jsonb)`, [accountId, JSON.stringify({ subscriptionId, changed })]);
 }
 
 /** Once per refused session: a namespaced ledger row is the marker, then one audit row on the account the session named (when it exists). Nothing else is written. */
