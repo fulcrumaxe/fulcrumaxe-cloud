@@ -1112,10 +1112,14 @@ export async function addEngine({ call = api, signal, shownPrice } = {}) {
     return cancelled(e) ? "" : statusOf(e) === 403 ? ENGINE_ONLY_OWNER : "That didn't work. Add an engine in Budget & Billing.";
   }
 }
-const ACTION_LABELS = { keep: "Keep it", "delete-orphan": "Delete it in Hetzner", retry: "Delete and retry", delete: "Delete server", reboot: "Reboot", ...STOP_START_LABELS };
+const ACTION_LABELS = { keep: "Keep it", "delete-orphan": "Delete it in Hetzner", retry: "Delete and retry", cancel: "Cancel and delete", delete: "Delete server", reboot: "Reboot", ...STOP_START_LABELS };
+/** FU-410: the delete box accepts the name in any case, with spaces round it (the page shows names in capitals, so that is what a person copies). */
+export const nameMatches = (typed, name) => String(typed).trim().toLowerCase() === String(name).trim().toLowerCase();
+/** FU-408: a server that is still starting can be cancelled (it is the ordinary Delete; the cloud stops following the server and removes it at Hetzner). */
+export const cancelSentence = (cost) => "This stops creating the server and deletes it and its firewall at Hetzner. It can't be undone." + COSTS(cost);
 /** The buttons a server row offers, in order: [{ id, label, why }]. `why` is non-empty (and the button is disabled) for anyone but an owner or admin. */
 export function serverActions(s, { stuck, isAdmin }) {
-  const ids = s.state === "orphaned" ? [s.kept ? "" : "keep", "delete-orphan"] : stuck ? ["retry"] : s.state === "failed" ? ["delete"] : ["ready", "needs_claude_login"].includes(s.state) ? ["stop", "reboot", "delete"] : stopStartActions(s);
+  const ids = s.state === "orphaned" ? [s.kept ? "" : "keep", "delete-orphan"] : stuck ? ["retry"] : Object.hasOwn(STUCK_MINS, s.state) ? ["cancel"] : s.state === "failed" ? ["delete"] : ["ready", "needs_claude_login"].includes(s.state) ? ["stop", "reboot", "delete"] : stopStartActions(s);
   return ids.filter(Boolean).map((id) => ({ id, label: ACTION_LABELS[id], why: isAdmin ? "" : ONLY_ADMINS_ACT }));
 }
 

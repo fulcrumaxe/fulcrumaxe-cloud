@@ -8,7 +8,7 @@ import { describe, expect, it } from "vitest";
 import { CLAUDE_AUTH_URL_PATTERN } from "../../../packages/runner-protocol/src/machineCommands.ts";
 import {
   CODE_REFUSED, LINK_EXPIRED, ONLY_ADMINS_ACT, SIGNIN_FAILED, SLOW_WORDS, STUCK_MINS, CLAUDE_AUTH_URL, actionSentence, createSignIn, deleteSentence, isStuck, moveProject, moveTargets,
-  orphanSentence, readLogin, readServers, serverAct, serverActions, serverLines,
+  cancelSentence, nameMatches, orphanSentence, readLogin, readServers, serverAct, serverActions, serverLines,
 } from "../apps/runners/runners-fleet.js";
 
 const fixture = (op, name) => JSON.parse(readFileSync(new URL(`../../../packages/api/fixtures/v1/${op}/${name}`, import.meta.url), "utf8"));
@@ -71,9 +71,29 @@ describe("the buttons each state offers", () => {
     expect(ids({ status: "orphaned", kept: false })).toEqual(["keep", "delete-orphan"]);
     expect(ids({ status: "orphaned", kept: true })).toEqual(["delete-orphan"]);
     expect(ids({ status: "installing" }, { stuck: true })).toEqual(["retry"]);
-    expect(ids({ status: "installing" })).toEqual([]);
+    expect(ids({ status: "installing" })).toEqual(["cancel"]);
     expect(ids({ status: "deleting" })).toEqual([]);
     expect(serverActions(one({ status: "ready" }), { stuck: false, isAdmin: true }).map((a) => a.label)).toEqual(["Stop (keeps your engine, stops server billing)", "Reboot", "Delete server"]);
+  });
+  // FU-408: a server that is still starting has a way out at once, not after the 35-minute timeout.
+  it("offers Cancel and delete on every in-progress state, and nothing in the other states changes", () => {
+    for (const status of ["creating", "booting", "installing", "registering"]) expect(ids({ status })).toEqual(["cancel"]);
+    expect(serverActions(one({ status: "creating" }), { stuck: false, isAdmin: true }).map((a) => a.label)).toEqual(["Cancel and delete"]);
+    // Past its limit the step offers Delete and retry, as before.
+    expect(ids({ status: "registering" }, { stuck: true })).toEqual(["retry"]);
+    for (const status of ["deleting", "parking", "starting"]) expect(ids({ status })).not.toContain("cancel");
+    for (const status of ["ready", "failed", "orphaned", "parked"]) expect(ids({ status })).not.toContain("cancel");
+    for (const a of serverActions(one({ status: "booting" }), { stuck: false, isAdmin: false })) expect(a.why).toBe(ONLY_ADMINS_ACT);
+    expect(cancelSentence("EUR 4.50 a month")).toMatch(/^This stops creating the server and deletes it/);
+  });
+  // FU-410: the page shows the name in capitals, the real name is lower case.
+  it("accepts the name typed in any case, with spaces round it, and nothing else", () => {
+    expect(nameMatches("fx-2a4f1602", "fx-2a4f1602")).toBe(true);
+    expect(nameMatches("FX-2A4F1602", "fx-2a4f1602")).toBe(true);
+    expect(nameMatches("  Fx-2a4F1602 \n", "fx-2a4f1602")).toBe(true);
+    expect(nameMatches("fx-2a4f160", "fx-2a4f1602")).toBe(false);
+    expect(nameMatches("fx-2a4f1602x", "fx-2a4f1602")).toBe(false);
+    expect(nameMatches("", "fx-2a4f1602")).toBe(false);
   });
   it("disables every button for anyone but an owner or admin, with a reason", () => {
     for (const status of ["ready", "failed", "orphaned"]) {

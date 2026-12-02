@@ -254,6 +254,39 @@ describe('machine servers: lifecycle, orphans and delete', () => {
       expect(await audit(who.accountId, 'server.deleted')).toBe(1);
     });
 
+    // FU-408: Cancel and delete on a card that is still starting is this same Delete. Every in-progress status is deleted in one call, and the status worker then has nothing left to do.
+    it.each(['creating', 'booting', 'registering'])('deletes a server that is still %s: token revoked, server and firewall deleted, and the status worker stops advancing', async (status) => {
+      const who = await owner();
+      const id = await create(who, `cancel-${status}`);
+      await admin.query(`UPDATE managed_servers SET status = $2 WHERE id = $1`, [id, status]);
+      (world.servers[0]!.status as string) = 'running'; // the worker would move this row on if it were let to
+      const res = await call(who, 'DELETE', `/${id}`);
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ id, status: 'deleted', already_deleted: false });
+      expect(world.servers).toEqual([]);
+      expect(world.firewalls).toEqual([]);
+      expect(deletes().map((r) => r.path.split('/')[2])).toEqual(['servers', 'firewalls']);
+      const r = await row(id);
+      expect(r).toMatchObject({ status: 'deleted', deleted_by: who.userId });
+      expect((await admin.query(`SELECT revoked_at FROM runner_provisioning_tokens WHERE id = $1`, [r.provisioning_token_id])).rows[0].revoked_at).not.toBeNull();
+      // A look the worker had queued before the cancel does nothing: no Hetzner call, no status written.
+      const before = world.requests.length;
+      expect(await advanceServer(ctxOf(who), id)).toEqual({ final: true, status: 'deleted', delaySeconds: 0 });
+      expect(world.requests.length).toBe(before);
+      expect((await row(id)).status).toBe('deleted');
+    });
+
+    it('a row marked deleting is final for the worker: it neither calls Hetzner nor moves the status', async () => {
+      const who = await owner();
+      const id = await create(who, 'cancel-mark');
+      await admin.query(`UPDATE managed_servers SET status = 'deleting', status_at = now() WHERE id = $1`, [id]);
+      (world.servers[0]!.status as string) = 'running';
+      const before = world.requests.length;
+      expect(await advanceServer(ctxOf(who), id)).toEqual({ final: true, status: 'deleting', delaySeconds: 0 });
+      expect(world.requests.length).toBe(before);
+      expect((await row(id)).status).toBe('deleting');
+    });
+
     it('revokes the runner and the token before it makes any Hetzner call, so a Hetzner failure leaves nothing that can still register', async () => {
       const who = await owner();
       const id = await create(who, 'k9');

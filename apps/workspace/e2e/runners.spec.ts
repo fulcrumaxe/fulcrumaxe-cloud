@@ -1376,6 +1376,7 @@ test.describe("D#845 MC-10b2: the elapsed-time states", () => {
       await expect(r.locator('[data-testid="runners-server-line"]')).toHaveCount(slow ? 2 : 1);
       if (slow) await expect(r.locator('[data-testid="runners-server-line"]').nth(1)).toHaveText("Taking longer than usual");
       await expect(r.locator('[data-testid="runners-srv-retry"]')).toHaveCount(slow ? 1 : 0);
+      await expect(r.locator('[data-testid="runners-srv-cancel"]')).toHaveCount(slow ? 0 : 1); // FU-408: a step that is not slow yet has its own way out
       await expect(r.locator('[data-testid="runners-srv-reboot"]')).toHaveCount(0); // a server still being made is not rebooted
     }
     // Delete and retry: the name is typed first, nothing is sent until it matches, and the list then says how to try again.
@@ -1400,6 +1401,28 @@ test.describe("D#845 MC-10b2: the elapsed-time states", () => {
     await expect(row(page, 1).locator('[data-testid="runners-server-note"]')).toHaveText("Deleted. Press Create server to try again.");
     await expect(row(page, 1).locator('[data-testid="runners-server-status"]')).toHaveText("Deleting…");
     await expect(t(page, "runners-srv-create")).toBeFocused();
+    await clean(page, errors);
+  });
+
+  // FU-408 and FU-410: a card that is still starting can be cancelled at once, and the name box accepts the capitals the page shows.
+  test("an in-progress card shows Cancel and delete, asks for the name in any case, and sends one delete", async ({ page }) => {
+    const { mock, errors } = await setup(page, { hz: { credential: CONNECTED, servers: [sv(1, { status: "creating", status_at: ago(1) }), sv(2, { status: "registering", status_at: ago(2) })] } });
+    await openServers(page);
+    for (const i of [0, 1]) await expect(row(page, i).locator('[data-testid="runners-srv-cancel"]')).toHaveText("Cancel and delete");
+    await press(row(page, 1).locator('[data-testid="runners-srv-cancel"]'));
+    const dlg = dlgOf(page);
+    await expect(dlg.locator("h2")).toHaveText("Cancel and delete fx-s2?");
+    await expect(yes(page)).toHaveText("Cancel and delete");
+    await expect(yes(page)).toHaveAttribute("aria-disabled", "true");
+    const typed = dlg.locator('[data-testid="runners-del-name"]');
+    await typed.fill("FX-S");
+    await expect(yes(page)).toHaveAttribute("aria-disabled", "true");
+    await typed.fill(" FX-S2 "); // capitals and spaces, as copied from the page
+    await expect(yes(page)).toHaveAttribute("aria-disabled", "false");
+    await press(yes(page));
+    await expect(dlg).toHaveCount(0);
+    expect(mock.hz.acts).toEqual([{ method: "DELETE", path: "/api/v1/machine-servers/aaaaaaaa-0000-4000-8000-000000000002", body: undefined }]);
+    await expect(row(page, 1).locator('[data-testid="runners-server-status"]')).toHaveText("Deleting…");
     await clean(page, errors);
   });
 
