@@ -180,7 +180,7 @@ export {
   type SetupFinishOutcome,
   type SetupFinishRow,
 } from "./setupFinish.js";
-export { retryFinish, resetFinishRetrySpacing, FINISH_RETRY_SPACING_MS } from "./setupFinishRetry.js";
+export { retryFinish, FINISH_RETRY_SPACING_MS } from "./setupFinishRetry.js";
 export {
   installMergeRun,
   installSummaryRun,

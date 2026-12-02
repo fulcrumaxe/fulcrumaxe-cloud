@@ -171,6 +171,7 @@ export const OWN_ERROR_CODES: readonly string[] = [
   "estimate_changed",
   "reversal_unavailable",
   "not_retryable",
+  "finish_retry_limit",
   "no_installation",
   "repo_gone",
   "endpoint_limit_reached",

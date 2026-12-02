@@ -423,8 +423,8 @@ describe("the finish phase [pg]", () => {
       expect(await claimable(tok)).toBe(false);
       expect(await claimable(seed)).toBe(true);
       expect(await claimable(ex)).toBe(true);
-      const { rows } = await withTenant(h.appPool, tok.who.accountId, tok.who.userId, (c) => c.query("SELECT setup_finish_make_due($1::uuid) AS r", [tok.setupId]));
-      expect(rows[0].r).toBe(true);
+      const { rows } = await withTenant(h.appPool, tok.who.accountId, tok.who.userId, (c) => c.query("SELECT o_result AS r FROM setup_finish_make_due($1::uuid)", [tok.setupId]));
+      expect(rows[0].r).toBe("due");
       expect(await claimable(tok)).toBe(true);
       expect((await h.opsPool.query("SELECT setup_finish_pending() AS p")).rows[0].p).toBe(true);
     });
