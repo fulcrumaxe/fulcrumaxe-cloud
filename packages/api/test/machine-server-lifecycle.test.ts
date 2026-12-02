@@ -86,7 +86,8 @@ describe('machine servers: lifecycle, orphans and delete', () => {
   const row = async (id: string) => (await admin.query(`SELECT * FROM managed_servers WHERE id = $1`, [id])).rows[0];
   const audit = async (accountId: string, action: string) => Number((await admin.query(`SELECT count(*) AS n FROM audit_log WHERE account_id = $1 AND action = $2`, [accountId, action])).rows[0].n);
   const credOf = async (accountId: string) => (await admin.query<{ id: string }>(`SELECT id FROM machine_provider_credentials WHERE account_id = $1 AND removed_at IS NULL`, [accountId])).rows[0]!.id;
-  const deletes = () => world.requests.filter((r) => r.method === 'DELETE');
+  /** Deletes of servers, firewalls and the like: not the throwaway SSH key a create makes and removes itself. */
+  const deletes = () => world.requests.filter((r) => r.method === 'DELETE' && !r.path.startsWith('/v1/ssh_keys/'));
   /** A runner registered for the server, as the register route links it. */
   async function link(who: Who, serverId: string, seen: boolean): Promise<string> {
     const id = randomUUID();
@@ -376,11 +377,34 @@ describe('machine servers: lifecycle, orphans and delete', () => {
       const rows = (await admin.query(`SELECT provider_server_id, status, provisioning_token_id, created_by, host(public_ipv4) AS ip FROM managed_servers WHERE account_id = $1 AND status = 'orphaned'`, [who.accountId])).rows;
       expect(rows).toEqual([{ provider_server_id: '7001', status: 'orphaned', provisioning_token_id: null, created_by: who.userId, ip: '203.0.113.9' }]);
       expect(deletes()).toEqual([]);
-      expect(world.requests.filter((r) => r.method !== 'GET')).toEqual(world.requests.filter((r) => r.method === 'POST'));
+      expect(world.requests.filter((r) => r.method !== 'GET' && r.method !== 'DELETE')).toEqual(world.requests.filter((r) => r.method === 'POST'));
+      expect(deletes()).toEqual([]);
       expect(world.servers.map((s) => s.id).sort()).toContain(7002);
       expect((await row(made)).status).toBe('creating');
       // A second pass finds the same thing and adds nothing.
       expect(await sweepOrphans(ctxOf(who), credId)).toEqual({ orphaned: 0, deleted: 0 });
+    });
+
+    it('deletes a throwaway SSH key a crash left behind (ours: all three labels, this account), and nothing else: not another account\'s, the person\'s own, one with a label missing, or one whose create is still running', async () => {
+      const who = await owner();
+      const credId = await credOf(who.accountId);
+      const live = await create(who, 'o-key-live');
+      await admin.query(`UPDATE managed_servers SET status = 'creating', created_at = now() WHERE id = $1`, [live]);
+      const k = (id: number, labels: Record<string, string>) => ({ id, name: `k${id}`, fingerprint: `fp:${id}`, public_key: 'ssh-ed25519 AAAA', labels, created: '2026-01-01T00:00:00+00:00' });
+      const mine = { 'fx-managed': '1', 'fx-ephemeral-key': '1', 'fx-account': who.accountId };
+      world.sshKeys.push(
+        k(8001, { ...mine, 'fx-server': randomUUID() }), // a crash: no row at all
+        k(8002, { ...mine, 'fx-server': live }), // its create is running
+        k(8003, { 'fx-managed': '1', 'fx-ephemeral-key': '1', 'fx-account': randomUUID(), 'fx-server': randomUUID() }), // another account's
+        k(8004, {}), // the person's own key
+        k(8005, { 'fx-ephemeral-key': '1', 'fx-account': who.accountId }), // missing the managed label
+      );
+      await sweepOrphans(ctxOf(who), credId);
+      expect(world.sshKeys.map((x) => x.id).sort()).toEqual([8002, 8003, 8004, 8005]);
+      // Once that create is old, its key is a leftover too.
+      await admin.query(`UPDATE managed_servers SET created_at = now() - interval '20 minutes' WHERE id = $1`, [live]);
+      await sweepOrphans(ctxOf(who), credId);
+      expect(world.sshKeys.map((x) => x.id).sort()).toEqual([8003, 8004, 8005]);
     });
 
     it('gives a cleanup_failed row the id of the server that landed after all, so Delete can remove it', async () => {

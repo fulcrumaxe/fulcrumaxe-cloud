@@ -27,7 +27,7 @@ describe("renderUserData (D#845 MC-5)", () => {
     expect(Buffer.byteLength(text)).toBeLessThanOrEqual(USER_DATA_MAX_BYTES);
     const cfg = parse(text);
     expect(cfg.ssh_pwauth).toBe(false);
-    expect(cfg.runcmd).toEqual([["/usr/local/sbin/fx-bootstrap"]]);
+    expect(cfg.runcmd).toEqual([["passwd", "-l", "root"], ["/usr/local/sbin/fx-bootstrap"]]);
     expect(file(text, "/usr/local/sbin/fx-bootstrap").permissions).toBe("0700");
   });
 
@@ -121,6 +121,13 @@ describe("renderUserData (D#845 MC-5)", () => {
     // `sshd -T` needs its privilege-separation directory, which only a started service makes (found by the local boot: "Missing privilege separation directory: /run/sshd").
     expect(script).toContain("passwd -l root && systemctl try-reload-or-restart ssh.service && install -d -m u=rwx,go=rx /run/sshd && sshd -T");
     expect(script).not.toMatch(/systemctl reload/);
+  });
+
+  it("locks root's password first of all, before the bootstrap script runs, so a failed stage can never leave a password that works", () => {
+    const cfg = parse(renderUserData(input()));
+    expect(cfg.runcmd[0]).toEqual(["passwd", "-l", "root"]);
+    expect(cfg.runcmd[1]).toEqual(["/usr/local/sbin/fx-bootstrap"]);
+    expect(cfg.ssh_pwauth).toBe(false);
   });
 
   it("checks the NodeSource key against the pinned fingerprint before it becomes apt's keyring", () => {

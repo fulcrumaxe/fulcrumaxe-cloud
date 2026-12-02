@@ -31,7 +31,7 @@ export function renderUnparkUserData(token: string): string {
     { path: p.tokenFile, owner: "root:root", permissions: "0600", content: token },
     { path: p.script, owner: "root:root", permissions: "0700", content: unparkScript(p) },
   ];
-  return `#cloud-config\n${JSON.stringify({ write_files: files, runcmd: [[p.script]] }, null, 2)}\n`;
+  return `#cloud-config\n${JSON.stringify({ write_files: files, runcmd: [["passwd", "-l", "root"], [p.script]] }, null, 2)}\n`;
 }
 
 const ORIGIN_ERE = "^https://[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?(:[0-9]{1,5})?$";

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import { ACCOUNT_LABEL, HetznerError, MANAGED_LABEL, MANAGED_LABEL_VALUE, createHetznerClient, type HetznerClient, type HetznerCode, type HetznerOptions } from "@fx/hetzner";
 import { hetznerFakeOptions } from "./hetznerFake.js";
+import { EPHEMERAL_KEY_LABEL, throwawayPublicKey } from "./ephemeralKey.js";
 import { MachineOpsError, machineKekSource, withHetznerToken, withManagedServer, type KekSource } from "@fx/model-connection";
 import { reportError } from "@fx/telemetry";
 import { RunnerHttpError, mintServerProvisioningToken, removeProjectsOnRunner, renderUserData, revokeProvisioningToken, type RunnerCloudDeps } from "@fx/runner-cloud";
@@ -25,7 +26,7 @@ import { ApiError } from "../errors.js";
  * answers that row, whatever state it is in, and calls nothing. A second advisory lock, on the account alone, is tried (never waited for) after that: a create under a new key
  * while another is running answers 409 `server_creating`, so a reload or a second tab cannot make a second billed server.
  *
- * A crash between two steps (the process dies, not an error) leaves a labelled firewall or server and no finished row: the orphan sweep (MC-7) finds those by their labels.
+ * A crash between two steps (the process dies, not an error) leaves a labelled firewall, throwaway SSH key or server and no finished row: the orphan sweep (MC-7) finds those by their labels.
  */
 
 /** The standard-tier statement of §1.4 step 2, shown before any price. One constant, so the dialog, the quote and the test read the same words. */
@@ -106,7 +107,7 @@ export const machineServerDeps: {
   hetznerOptions: () => hetznerFakeOptions(),
   removeProjects: removeProjectsOfServer,
 };
-export type CreateStep = "price" | "firewall" | "token" | "render" | "insert" | "server" | "finalize" | "audit";
+export type CreateStep = "price" | "firewall" | "token" | "render" | "insert" | "sshkey" | "server" | "finalize" | "audit";
 const checkpoint = async (step: CreateStep): Promise<void> => {
   if (process.env.NODE_ENV === "test") await machineServerDeps.checkpoint?.(step);
 };
@@ -260,14 +261,14 @@ export interface CreateInput {
   serverType: string;
   location: string;
   name?: string;
-  /** A Hetzner SSH key id in the person's project. With one, port 22 is open to the world on the server's firewall; without, nothing is. */
+  /** A Hetzner SSH key id in the person's project. With one, port 22 is open to the world on the server's firewall; without, nothing is, and a throwaway key (its private half never kept) is made for the server so Hetzner never emails a root password. */
   sshKeyId?: number;
   /** The price the person was shown. Any difference from the live price is 409 `price_changed`. */
   quoted: PriceTriple;
 }
 
 /** What a create has made so far, so that a failure can undo exactly that. */
-interface Made { firewallId?: number; tokenId?: string; serverRowId?: string; hetznerServerId?: number; /** The server create was sent (whatever came back): a failure without an id may still be a server that is being made. */ serverSent?: boolean }
+interface Made { firewallId?: number; /** The throwaway SSH key made for a server the person gave no key: deleted once the server create has answered, and by the undo. */ ephemeralKeyId?: number; tokenId?: string; serverRowId?: string; hetznerServerId?: number; /** The server create was sent (whatever came back): a failure without an id may still be a server that is being made. */ serverSent?: boolean }
 
 /** Hetzner answers that mean the request was refused and nothing was made. Every other failure after a create was sent leaves it unknown whether a server exists. */
 const REFUSED = new Set<HetznerCode>(["unauthorized", "forbidden", "resource_limit_exceeded", "resource_unavailable", "placement_error", "invalid_input", "uniqueness_error", "not_found"]);
@@ -303,6 +304,8 @@ async function unwind(ctx: ServerCtx, client: HetznerClient, deps: RunnerCloudDe
     });
   }
   clean = serverGone;
+  // The throwaway key is inert (nobody holds its private half), so a delete that fails does not make the undo unclean: the sweep finds it by its label.
+  if (made.ephemeralKeyId !== undefined) await attempt(() => client.deleteSshKey(made.ephemeralKeyId!));
   if (made.firewallId !== undefined) clean = (serverGone ? await attempt(() => client.deleteFirewall(made.firewallId!)) : false) && clean;
   if (made.tokenId !== undefined) clean = (await attempt(() => revokeProvisioningToken(deps, ctx.principal, made.tokenId!).catch((e: unknown) => {
     // A token that is already used or revoked answers 404: it can no longer be redeemed, which is what the undo is for.
@@ -461,14 +464,28 @@ async function createLocked(ctx: ServerCtx, input: CreateInput, lock: PoolClient
       );
       made.serverRowId = serverId;
       // 5. The server: IPv4 only (see the header), labelled with the row's id, and named by the create key so a retry finds it instead of making a second.
+      // A server is never made without an SSH key: with none, Hetzner sets a root password and emails it. The person's own key is used when they chose one; otherwise a throwaway
+      // public key (its private half is never kept) goes to their project with the server's labels and is deleted as soon as the create has answered.
+      let keyId = input.sshKeyId;
+      if (keyId === undefined) {
+        await checkpoint("sshkey");
+        const key = await c.createSshKey({ name: `fx-${serverId}`, publicKey: throwawayPublicKey(), labels: { [MANAGED_LABEL]: MANAGED_LABEL_VALUE, "fx-server": serverId, [ACCOUNT_LABEL]: accountId, [EPHEMERAL_KEY_LABEL]: "1" } });
+        made.ephemeralKeyId = key.id;
+        keyId = key.id;
+      }
       await checkpoint("server");
       made.serverSent = true;
       const created = await c.createServer({
-        name, serverType: input.serverType, location: input.location, image: SERVER_IMAGE, userData, firewalls: [fw.id],
-        ...(input.sshKeyId === undefined ? {} : { sshKeys: [input.sshKeyId] }),
+        name, serverType: input.serverType, location: input.location, image: SERVER_IMAGE, userData, firewalls: [fw.id], sshKeys: [keyId],
         labels: { [MANAGED_LABEL]: MANAGED_LABEL_VALUE, "fx-server": serverId, [ACCOUNT_LABEL]: accountId }, publicNet: { enableIpv4: true, enableIpv6: false }, idempotencyKey: serverId,
       });
       made.hetznerServerId = created.server.id;
+      if (made.ephemeralKeyId !== undefined) {
+        try { await c.deleteSshKey(made.ephemeralKeyId); made.ephemeralKeyId = undefined; } catch (e) {
+          // The server is made and holds the key; the key object is inert. A failed delete is reported, kept in `made` for the undo if a later step fails, and found by the sweep otherwise.
+          reportError(e, { stage: "machine_server.ephemeral_key_delete", route: "/api/v1/machine-servers" });
+        }
+      }
       const actionId = created.action?.id;
       // 6. The IP the token is bound to, and the audit row, together: either both are there or neither is and the whole create is undone.
       await checkpoint("finalize");

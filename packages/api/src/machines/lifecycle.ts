@@ -1,6 +1,8 @@
 import { ACCOUNT_LABEL, HetznerError, MANAGED_LABEL, MANAGED_LABEL_VALUE, createHetznerProvider, type HetznerClient } from "@fx/hetzner";
 import { RunnerHttpError, revokeProvisioningToken, revokeRunner, type RunnerCloudDeps } from "@fx/runner-cloud";
 import { withTenant } from "@fx/db/src/withTenant.js";
+import { reportError } from "@fx/telemetry";
+import { EPHEMERAL_KEY_LABEL } from "./ephemeralKey.js";
 import { ApiError } from "../errors.js";
 import { machineServerDeps, toApiError, withHetznerClient, withHetznerServerClient, type ServerCtx } from "./servers.js";
 
@@ -346,7 +348,7 @@ async function rebindToCredential(ctx: ServerCtx, row: { id: string; credential_
 /** Hetzner's side of what the sweep found. */
 export interface SweepResult { orphaned: number; deleted: number }
 
-/** The sweep of one credential. Reads Hetzner and writes rows; calls no delete, ever. `credentialId` must be the account's own connected credential. */
+/** The sweep of one credential. Reads Hetzner and writes rows; the only thing it deletes is a stray throwaway SSH key of ours (`deleteStrayEphemeralKeys`), never a server, firewall or image. `credentialId` must be the account's own connected credential. */
 export async function sweepOrphans(ctx: ServerCtx, credentialId: string): Promise<SweepResult> {
   const { accountId, userId } = ctx.principal;
   const cred = await withTenant(ctx.pool, accountId, userId, async (c) => (await c.query<{ created_by: string }>(
@@ -423,8 +425,29 @@ export async function sweepOrphans(ctx: ServerCtx, credentialId: string): Promis
       deleted += gone.rowCount ?? 0;
     }
     await markOrphanSnapshots(ctx, client, credentialId);
+    await deleteStrayEphemeralKeys(client, accountId, all);
     return { orphaned, deleted };
   });
+}
+
+/**
+ * The throwaway SSH keys a create makes for a server the person gave no key (see `throwawayPublicKey`) are deleted right after the server create answers. One a crash left behind carries our
+ * managed, account and ephemeral labels and is found here, and deleted: nobody holds its private half, and the server (if any) keeps its own copy in `authorized_keys`. A key whose create is
+ * still running (its row is `creating` and under ten minutes old, or `starting` for an unpark) is left alone. Another account's key, and one without our labels, is never touched.
+ */
+async function deleteStrayEphemeralKeys(client: HetznerClient, accountId: string, rows: ReadonlyArray<{ id: string; status: string; old: boolean }>): Promise<void> {
+  const keys = (await client.listSshKeys({ labelSelector: `${MANAGED_LABEL}=${MANAGED_LABEL_VALUE},${EPHEMERAL_KEY_LABEL}=1` }))
+    .filter((k) => k.labels[MANAGED_LABEL] === MANAGED_LABEL_VALUE && k.labels[EPHEMERAL_KEY_LABEL] === "1" && k.labels[ACCOUNT_LABEL] === accountId);
+  for (const k of keys) {
+    const row = rows.find((r) => r.id === k.labels["fx-server"]);
+    if (row !== undefined && row.status === "creating" && !row.old) continue;
+    // An unpark's create is in flight while its row reads `starting` (its job can run for many minutes), so such a key is never deleted under it.
+    if (row !== undefined && row.status === "starting") continue;
+    try { await client.deleteSshKey(k.id); } catch (e) {
+      // One key that cannot be deleted must not stop the sweep: it is reported and tried again at the next one.
+      reportError(e, { stage: "machine_server.sweep_ephemeral_key", route: "sweep" });
+    }
+  }
 }
 
 /**

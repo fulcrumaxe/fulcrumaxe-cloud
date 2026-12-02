@@ -82,7 +82,7 @@ describe('machine servers: reboot, keep and delete an orphan', () => {
   const audit = async (accountId: string, action: string) => Number((await admin.query(`SELECT count(*) AS n FROM audit_log WHERE account_id = $1 AND action = $2`, [accountId, action])).rows[0].n);
   const credOf = async (accountId: string) => (await admin.query<{ id: string }>(`SELECT id FROM machine_provider_credentials WHERE account_id = $1 AND removed_at IS NULL`, [accountId])).rows[0]!.id;
   const reboots = () => world.requests.filter((r) => r.method === 'POST' && r.path.endsWith('/actions/reboot'));
-  const deletes = () => world.requests.filter((r) => r.method === 'DELETE');
+  const deletes = () => world.requests.filter((r) => r.method === 'DELETE' && !r.path.startsWith('/v1/ssh_keys/'));
   const labelled = (n: number, labels: Record<string, string>) => ({ id: n, name: `box-${n}`, status: 'running', created: '2026-01-01T00:00:00+00:00', labels, public_net: { ipv4: { ip: '203.0.113.9' }, ipv6: null, firewalls: [] }, server_type: { id: 1, name: 'cx22' }, location: { id: 1, name: 'fsn1' } });
   const OURS = (): Record<string, string> => ({ 'fx-managed': '1', 'fx-server': randomUUID() });
 
