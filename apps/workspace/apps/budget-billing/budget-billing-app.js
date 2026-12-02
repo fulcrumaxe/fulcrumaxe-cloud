@@ -15,7 +15,8 @@
 //   * Every node is built with the shared h(); nothing here parses markup.
 import { on, onRefresh } from "../../core/cloud-live.js";
 import { h, confirmAction, usd as money } from "../_lib/dom.js"; // money: 600 -> $600.00, 12.3456 -> $12.3456; the one currency formatter every screen shares
-import { api, ApiFailure, createRetryGate, isRateLimited, retryWords, waitSeconds } from "../_lib/api.js";
+import { api, ApiFailure, createRetryGate, isRateLimited, retryWords, waitSeconds, isBillingRedirect, BILLING_REDIRECT_HOSTS } from "../_lib/api.js";
+export { isBillingRedirect, BILLING_REDIRECT_HOSTS }; // the shared check lives in _lib/api.js; re-exported for the redirect test
 
 const USAGE = "/api/v1/usage";
 const BUDGETS = "/api/v1/budgets";
@@ -450,8 +451,8 @@ export function mountBudgetBilling(host) {
   }
 
   function goTo(url) {
-    // Only Stripe's https links are followed.
-    if (typeof url === "string" && url.startsWith("https://")) window.location.assign(url);
+    // Only Stripe's Checkout and portal hosts, or this app's own success path, are followed.
+    if (isBillingRedirect(url, window.location.origin)) window.location.assign(new URL(url).href);
     else throw new ApiFailure(0, "bad_link", GENERIC);
   }
 

@@ -41,6 +41,18 @@ const EXPECTED_STATIC_ASSET_HEADERS: ReadonlyArray<{ key: string; value: string 
   { key: "Cache-Control", value: "public, max-age=31536000, immutable" },
 ];
 
+// PH-4.9 F2 (CWE-1021): the pages outside "/", "/s/*" and "/api/*" (the machine-link consent page, the site kit) cannot take the shell's script-src 'self' policy (Next
+// inlines its runtime), so they carry a framing-only CSP and X-Frame-Options. Written out by hand, not imported from the config.
+const EXPECTED_PAGE_SOURCE = "/:path((?!api(?:/|$)|s(?:/|$)|_next(?:/|$)).+)";
+const EXPECTED_PAGE_HEADERS: ReadonlyArray<{ key: string; value: string }> = [
+  { key: "Content-Security-Policy", value: "frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'" },
+  { key: "X-Frame-Options", value: "DENY" },
+  { key: "X-Content-Type-Options", value: "nosniff" },
+  { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+  { key: "Cross-Origin-Opener-Policy", value: "same-origin" },
+  { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=()" },
+];
+
 describe("D#37 WS-C criterion 13: lib/shell/headers.ts pinned to exact literal values", () => {
   it("SHELL_SECURITY_HEADERS matches the expected keys/values, in order", () => {
     expect(SHELL_SECURITY_HEADERS).toEqual(EXPECTED_HEADERS);
@@ -65,6 +77,8 @@ describe("D#37 WS-C criterion 13: next.config.mjs's plain-JS copy agrees exactly
       { source: "/api", headers: EXPECTED_HEADERS },
       { source: "/api/:path((?!v1/sites/[^/]+/preview/render$).*)", headers: EXPECTED_HEADERS },
       { source: "/api/v1/sites/:id/preview/render", headers: EXPECTED_HEADERS.filter((entry) => entry.key !== "Content-Security-Policy") },
+      // PH-4.9 F2: every other page.
+      { source: EXPECTED_PAGE_SOURCE, headers: EXPECTED_PAGE_HEADERS },
     ]);
   });
 });
@@ -127,5 +141,34 @@ describe("D#3 K10: which paths lose the shell policy", () => {
     expect(res.status).toBe(200);
     expect(res.headers.get("content-security-policy")).toBeNull();
     expect(res.headers.get("x-middleware-next")).toBe("1");
+  });
+});
+
+/** Every header the config sets for a path, the last matching rule winning per key, using Next's own matcher. */
+async function configHeaders(pathname: string): Promise<Record<string, string>> {
+  const entries = await nextConfig.headers!();
+  const out: Record<string, string> = {};
+  for (const entry of entries) {
+    if (!getPathMatch(entry.source, { removeUnnamedParams: true, strict: true })(pathname)) continue;
+    for (const header of entry.headers) out[header.key] = header.value;
+  }
+  return out;
+}
+
+describe("PH-4.9 F2: every non-API page is frame-protected", () => {
+  it.each(["/link", "/site-kit", "/site-kit/anything", "/some/other/page", "/Link", "/apix", "/style", "/_nextish"])("%s gets the page policy (no framing, no sniffing)", async (pathname) => {
+    const headers = await configHeaders(pathname);
+    for (const { key, value } of EXPECTED_PAGE_HEADERS) expect(headers[key]).toBe(value);
+    expect(headers["Content-Security-Policy"]).toContain("frame-ancestors 'none'");
+    expect(headers["X-Frame-Options"]).toBe("DENY");
+  });
+
+  it.each(["/", "/s/app.js", "/s", "/api", "/api/x", "/_next/static/chunk.js"])("%s does not get the page policy", async (pathname) => {
+    const headers = await configHeaders(pathname);
+    expect(headers["Content-Security-Policy"]).not.toBe(EXPECTED_PAGE_HEADERS[0]!.value);
+  });
+
+  it("the shell and API paths still carry exactly the shell policy", async () => {
+    for (const pathname of ["/", "/s/app.js", "/api/x"]) expect((await configHeaders(pathname))["Content-Security-Policy"]).toBe(SHELL_CSP);
   });
 });

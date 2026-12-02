@@ -340,6 +340,7 @@ export const repoTwinRoutes: RouteEntry[] = [
     minRole: "member",
     idempotency: "never",
     rateClass: "read",
+    sessionLimit: SESSION_LIMITS.twinIssuesRead,
     paramsSchema: idParams,
     responseSchema: z.object({
       issues: z.array(z.object({ number: z.number().int(), title: z.string(), author: z.string(), brought_issue: z.number().int().nullable() })),

@@ -5,6 +5,7 @@ import { createPool } from '@fx/db/src/pool.js';
 import { SESSION_COOKIE_NAME, signSession } from '@fx/core/src/auth/session.js';
 import { verifyCreateRepoState } from '@fx/core/src/github/createRepoState.js';
 import { handleApiRequest } from '../src/handler.js';
+import type { RateLimitStore } from '../src/ratelimit/store.js';
 import { ROUTES } from '../src/routes/index.js';
 import { githubRouteDeps } from '../src/routes/github.js';
 import { repoPairingDeps, type PairingRepoInspector } from '../src/routes/repoPairing.js';
@@ -78,10 +79,12 @@ describe('repo twins API', () => {
     await appUserPool.end();
   });
 
-  async function call(identity: Identity, method: string, urlPath: string, body?: unknown): Promise<Response> {
+  // The issues list now carries a per-user session cap (6/min); this case makes eight reads on purpose to cover each answer, so it runs with a store that never refuses.
+  const allowAllStore: RateLimitStore = { checkAndIncrement: async () => ({ allowed: true, retryAfterSeconds: 0 }) };
+  async function call(identity: Identity, method: string, urlPath: string, body?: unknown, store?: RateLimitStore): Promise<Response> {
     const headers = new Headers({ cookie: `${SESSION_COOKIE_NAME}=${await signSession(identity)}` });
     if (body !== undefined) headers.set('content-type', 'application/json');
-    return handleApiRequest(new Request(`http://localhost/api/v1${urlPath}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) }), appUserPool, platformOpsPool, ROUTES);
+    return handleApiRequest(new Request(`http://localhost/api/v1${urlPath}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) }), appUserPool, platformOpsPool, ROUTES, store);
   }
   async function addMember(accountId: string, role: 'admin' | 'member'): Promise<Identity> {
     const userId = randomUUID();
@@ -279,15 +282,16 @@ describe('repo twins API', () => {
 
   it('the issues list answers any member with what the app read, and each refusal has its own code; the bring button is the answer\'s can_bring', async () => {
     const owner = await account();
+    const callOpen = (who: Identity, method: string, urlPath: string) => call(who, method, urlPath, undefined, allowAllStore);
     const t = await readyTwin(owner);
     const calls: Array<{ accountId: string; userId: string; twinId: string }> = [];
     let answer: TwinIssuesAnswer = { result: 'ok', canBring: true, issues: [{ number: 12, title: 'It crashes', author: 'mallory', brought: null }, { number: 9, title: 'Typo', author: 'ada', brought: 3 }] };
     twinRouteDeps.listIssues = async (input) => (calls.push(input), answer);
     const member = await addMember(owner.accountId, 'member');
     const expected = { issues: [{ number: 12, title: 'It crashes', author: 'mallory', brought_issue: null }, { number: 9, title: 'Typo', author: 'ada', brought_issue: 3 }], can_bring: true };
-    expect(await (await call(owner, 'GET', `/twins/${t.id}/issues`)).json()).toEqual(expected);
+    expect(await (await callOpen(owner, 'GET', `/twins/${t.id}/issues`)).json()).toEqual(expected);
     answer = { result: 'ok', canBring: false, issues: [] };
-    expect(await (await call(member, 'GET', `/twins/${t.id}/issues`)).json()).toEqual({ issues: [], can_bring: false });
+    expect(await (await callOpen(member, 'GET', `/twins/${t.id}/issues`)).json()).toEqual({ issues: [], can_bring: false });
     expect(calls).toEqual([{ accountId: owner.accountId, userId: owner.userId, twinId: t.id }, { accountId: owner.accountId, userId: member.userId, twinId: t.id }]);
     const refusals: Array<[TwinIssuesAnswer, number, string]> = [
       [{ result: 'not_found' }, 404, 'not_found'],
@@ -296,18 +300,18 @@ describe('repo twins API', () => {
     ];
     for (const [a, status, code] of refusals) {
       answer = a;
-      const res = await call(owner, 'GET', `/twins/${t.id}/issues`);
+      const res = await callOpen(owner, 'GET', `/twins/${t.id}/issues`);
       expect(res.status).toBe(status);
       expect(((await res.json()) as { error: { code: string } }).error.code).toBe(code);
     }
     const before = calls.length;
-    expect((await call(owner, 'GET', '/twins/not-a-uuid/issues')).status).toBe(404);
+    expect((await callOpen(owner, 'GET', '/twins/not-a-uuid/issues')).status).toBe(404);
     expect(calls).toHaveLength(before);
     twinRouteDeps.listIssues = null;
-    expect((await call(owner, 'GET', `/twins/${t.id}/issues`)).status).toBe(503);
+    expect((await callOpen(owner, 'GET', `/twins/${t.id}/issues`)).status).toBe(503);
     twinRouteDeps.enabled = false;
     twinRouteDeps.listIssues = async () => ({ result: 'ok', canBring: true, issues: [] });
-    const off = await call(owner, 'GET', `/twins/${t.id}/issues`);
+    const off = await callOpen(owner, 'GET', `/twins/${t.id}/issues`);
     expect(off.status).toBe(503);
     expect(((await off.json()) as { error: { code: string } }).error.code).toBe('not_configured');
   });

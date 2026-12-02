@@ -58,6 +58,19 @@ const SHELL_STATIC_ASSET_HEADERS = [
 const RENDER_PATH = "v1/sites/[^/]+/preview/render";
 const RENDER_FRAME_HEADERS = SHELL_SECURITY_HEADERS.filter((entry) => entry.key !== "Content-Security-Policy");
 
+// PH-4.9 F2 (CWE-1021): the React pages outside "/", "/s/*" and "/api/*" (the machine-link consent page "/link", "/site-kit") were served with no
+// framing policy at all. They need Next's own inline runtime, so the shell's script-src 'self' policy would break them; they get the framing and
+// sniffing protections without it: a CSP that only forbids framing, plugins, a changed base and a foreign form target, plus X-Frame-Options for
+// older browsers. Nothing frames either page (no iframe in the app points at them), so 'none' is exact, not a compromise.
+const PAGE_CSP = "frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'";
+const PAGE_SECURITY_HEADERS = [
+  { key: "Content-Security-Policy", value: PAGE_CSP },
+  { key: "X-Frame-Options", value: "DENY" },
+  ...SHELL_SECURITY_HEADERS.filter((entry) => entry.key !== "Content-Security-Policy" && entry.key !== "Reporting-Endpoints"),
+];
+// Every path that has no rule of its own above: not "/", not "/s", "/s/*", "/api", "/api/*", and not Next's own "/_next/*" assets.
+const PAGE_SOURCE = "/:path((?!api(?:/|$)|s(?:/|$)|_next(?:/|$)).+)";
+
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   // Pin the tracing root to the monorepo root. Next inferred the wrong
@@ -95,6 +108,7 @@ const nextConfig = {
       { source: "/api", headers: SHELL_SECURITY_HEADERS },
       { source: `/api/:path((?!${RENDER_PATH}$).*)`, headers: SHELL_SECURITY_HEADERS },
       { source: "/api/v1/sites/:id/preview/render", headers: RENDER_FRAME_HEADERS },
+      { source: PAGE_SOURCE, headers: PAGE_SECURITY_HEADERS },
     ];
   },
   // D#37 WS-C criterion 5's "reached through rewrites" is implemented in

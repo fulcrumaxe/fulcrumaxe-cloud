@@ -4,6 +4,7 @@ import { readItemReceipts } from "@fx/core/src/work-items/itemReceipts.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { COMPENSATION_COPY, compensationSentence, createLedgerPort, loadReversalPricePort, type ReversalPrice } from "@fx/receipts";
 import { ApiError } from "../errors.js";
+import { SESSION_LIMITS } from "../ratelimit/session.js";
 import type { RouteEntry } from "../registry.js";
 import { assertBoundRepo } from "../boundRepo.js";
 import { UUID_RE, idParamsSchema, notFound } from "./run-actions.js";
@@ -192,6 +193,7 @@ export const receiptRoutes: RouteEntry[] = [
     minRole: "member",
     idempotency: "never",
     rateClass: "read",
+    sessionLimit: SESSION_LIMITS.workItemReceiptsRead,
     paramsSchema: idParamsSchema,
     responseSchema: listResponseSchema,
     async handler(ctx, input) {

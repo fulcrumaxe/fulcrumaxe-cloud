@@ -15,7 +15,7 @@
 //     plan picker (FULCSubscriptionGate.mountPlans), not a copy. Step 6 opens Runs, where the first pull request shows; it is Done or Up next by its time, with no text of its own.
 //   * Every node comes from h(); the server's text is never parsed as markup.
 import { h, timeNode, confirmAction } from "../_lib/dom.js";
-import { api, ApiFailure } from "../_lib/api.js";
+import { api, ApiFailure, isBillingRedirect } from "../_lib/api.js";
 import { isOpenStep, parseTracks, shownTracks } from "../../core/onboarding-mode.js";
 import { on, onRefresh } from "../../core/cloud-live.js";
 import { mountPreview } from "./onboarding-preview.js";
@@ -365,8 +365,8 @@ const ADDED_NOTE = "Engine added. This step updates when the provider confirms t
         await load();
         return;
       }
-      if (!res || typeof res.url !== "string" || !res.url.startsWith("https://")) throw new Error("link");
-      window.location.assign(res.url); // Stripe's own page, or this app's success path when the item was added to the existing subscription
+      if (!res || typeof res.url !== "string" || !isBillingRedirect(res.url, window.location.origin)) throw new Error("link");
+      window.location.assign(new URL(res.url).href); // Stripe's own page, or this app's success path when the item was added to the existing subscription
       return;
     } catch (e) {
       if (e && e.name === "AbortError") return;

@@ -5,6 +5,8 @@ import { MAX_BODY_BYTES, RunnerHttpError, errorResponse, readDeviceCodeKey, read
 import type { FailRunnerLeases, PlaneMergePort, PlaneMergeStorePort, PlanePushHostedPort, RunnerCloudDeps, RunnerLeaseOps, RunnerHttpRequest, RunnerHttpResponse, SessionPrincipal, SetupInstallPort } from "@fx/runner-cloud";
 import { createMachineLoginSealer, createStateCarrySealer } from "@fx/model-connection";
 import { PgRateLimitStore, type RateLimitStore } from "@fx/api/src/ratelimit/store.js";
+import { RateLimitedError } from "@fx/api/src/errors.js";
+import { enforceSessionRateLimits, sessionLimitFor, type SessionLimit, type SessionSubject } from "@fx/api/src/ratelimit/session.js";
 import { bucketKeyForAnonIp, clientIpFromRequest } from "@fx/api/src/ratelimit/limits.js";
 import { defaultAuthDeps } from "../app/api/auth/_lib/deps";
 import { recordEngineUsage, runnerLimitsFor } from "@fx/worker";
@@ -299,16 +301,32 @@ export async function handleRunnerRequest(
   );
 }
 
+/** Charges a session caller's buckets for `rule`; throws `RateLimitedError` over the cap. Tests give `handleSessionRequest` their own. */
+export type SessionLimiter = (pool: Pool, subject: SessionSubject, rule: SessionLimit) => Promise<void>;
+const pgLimiter: SessionLimiter = (pool, subject, rule) => enforceSessionRateLimits(new PgRateLimitStore(pool), pool, subject, rule);
+
 /** A session route: the signed-in user is the only identity; a runner signature has no meaning here and gets 401. */
 export async function handleSessionRequest(
   req: NextRequest,
   run: (deps: RunnerCloudDeps, principal: SessionPrincipal, body: unknown) => Promise<RunnerHttpResponse>,
-  options: { json: boolean; deps?: () => RunnerCloudDeps; sessionPool?: () => Pool } = { json: false },
+  options: { json: boolean; deps?: () => RunnerCloudDeps; sessionPool?: () => Pool; limit?: SessionLimit; limiter?: SessionLimiter } = { json: false },
 ): Promise<NextResponse> {
   const deps = (options.deps ?? runnerDeps)();
   // The session guard is the one thing here that needs the platform_ops login (it reads the session epoch); the runner code never sees it.
   const resolved = await resolveActiveSession(req, { platformOpsPool: (options.sessionPool ?? (() => defaultAuthDeps().platformOpsPool))() });
   if (!resolved) return send(errorResponse(new RunnerHttpError(401, "unauthorized", "sign in required")));
+  // PH-4.9 F1 (CWE-770): the rule the `/api/v1` dispatcher applies to a session caller. A route's own `limit` wins; otherwise a write takes the default write limit and a plain read none.
+  // Charged before the body is read or anything runs; a store failure is a 500, never an unlimited call.
+  const rule = sessionLimitFor({ method: req.method, sessionLimit: options.limit });
+  if (rule) {
+    try {
+      await (options.limiter ?? pgLimiter)(deps.appUserPool, { accountId: resolved.session.accountId, userId: resolved.session.userId }, rule);
+    } catch (err) {
+      if (!(err instanceof RateLimitedError)) throw err;
+      const retryAfter = Math.max(1, Math.ceil(err.retryAfterSeconds));
+      return applyRefreshedSessionCookie(send({ status: 429, body: { error: { code: "rate_limited", message: "too many requests; try again shortly" }, retry_after: retryAfter }, headers: { "retry-after": String(retryAfter) } }), resolved.refreshedToken);
+    }
+  }
   const body = options.json ? await req.json().catch(() => null) : null;
   const res = await toResponse(() => run(deps, { accountId: resolved.session.accountId, userId: resolved.session.userId }, body));
   return applyRefreshedSessionCookie(send(res), resolved.refreshedToken);
