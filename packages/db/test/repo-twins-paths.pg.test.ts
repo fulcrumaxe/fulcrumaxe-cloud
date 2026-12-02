@@ -1,6 +1,9 @@
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import type { Pool, PoolClient } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { DEFAULT_MIGRATIONS_DIR } from '../src/migrate.js';
 import { createPool } from '../src/pool.js';
 import { withTenant } from '../src/withTenant.js';
 import { PG_ERROR } from './helpers/pgErrors.js';
@@ -57,12 +60,14 @@ describe('repo twin paths and adopted draft [pg]', () => {
     await admin.query(`INSERT INTO project_setups (id, account_id, repo_id, kind, phase, created_by) VALUES ($1, $2, $3, 'existing', $4, $5)`, [id, acct.accountId, repoId, phase, acct.userId]);
     return id;
   };
-  const draftFor = async (acct: SeedRefs, repoId: string, v: number, o: { status?: string; roadmap?: unknown; prd?: string } = {}) => {
+  const draftFor = async (acct: SeedRefs, repoId: string, v: number, o: { status?: string; roadmap?: unknown; prd?: string; source?: string; noSetup?: boolean } = {}) => {
+    // A draft a person reviewed belongs to a setup (here a finished one); noSetup makes the setup-less kind.
+    const setup = o.noSetup ? null : await setupFor(acct, repoId, 'done');
     const approved = o.status === 'approved';
     const final = approved || o.status === 'discarded';
     await admin.query(
-      `INSERT INTO project_drafts (account_id, repo_id, source, prd_md, roadmap, version, status, approved_by, approved_at, final_at) VALUES ($1, $2, 'interview', $3, $4::jsonb, $5, $6, $7, CASE WHEN $7::uuid IS NOT NULL THEN now() END, CASE WHEN $8::boolean THEN now() END)`,
-      [acct.accountId, repoId, o.prd ?? `# Plan v${v}\n`, JSON.stringify(o.roadmap ?? ROADMAP), v, o.status ?? 'draft', approved ? acct.userId : null, final],
+      `INSERT INTO project_drafts (account_id, repo_id, setup_id, source, prd_md, roadmap, version, status, approved_by, approved_at, final_at) VALUES ($1, $2, $9, $10, $3, $4::jsonb, $5, $6, $7, CASE WHEN $7::uuid IS NOT NULL THEN now() END, CASE WHEN $8::boolean THEN now() END)`,
+      [acct.accountId, repoId, o.prd ?? `# Plan v${v}\n`, JSON.stringify(o.roadmap ?? ROADMAP), v, o.status ?? 'draft', approved ? acct.userId : null, final, setup, o.source ?? 'interview'],
     );
   };
 
@@ -177,16 +182,17 @@ describe('repo twin paths and adopted draft [pg]', () => {
   });
 
   describe('twin_adopt_draft', () => {
-    it('copies the latest non-discarded draft of the public repo to the twin setup as its next survey draft and moves the setup to the plan step', async () => {
+    it('copies the latest APPROVED draft of the public repo to the twin setup as its next survey draft (from_public) and moves the setup to the plan step', async () => {
       const t = await twinFor(a, a.userId);
       await draftFor(a, t.pub, 1, { status: 'approved', prd: '# old\n' });
-      await draftFor(a, t.pub, 2, { status: 'draft', prd: '# newest\n' });
-      await draftFor(a, t.pub, 3, { status: 'discarded', prd: '# thrown away\n' });
+      await draftFor(a, t.pub, 2, { status: 'approved', prd: '# newest\n' });
+      await draftFor(a, t.pub, 3, { status: 'draft', prd: '# still being edited\n' });
+      await draftFor(a, t.pub, 4, { status: 'discarded', prd: '# thrown away\n' });
       const s = await setupFor(a, t.priv);
       const r = await adopt(a, adminA, t.id, s);
       expect(r.o_result).toBe('ok');
       const d = (await admin.query('SELECT * FROM project_drafts WHERE id = $1', [r.o_draft])).rows[0];
-      expect(d).toMatchObject({ repo_id: t.priv, setup_id: s, source: 'survey', status: 'draft', version: 1, prd_md: '# newest\n' });
+      expect(d).toMatchObject({ repo_id: t.priv, setup_id: s, source: 'interview', status: 'draft', version: 1, prd_md: '# newest\n', from_public: true });
       expect(d.roadmap.map((x: { row_key: string; keep: boolean }) => [x.row_key, x.keep])).toEqual([['A', true], ['B', true]]);
       expect((await admin.query('SELECT phase, state, survey_run_id FROM project_setups WHERE id = $1', [s])).rows[0]).toEqual({ phase: 'plan', state: 'ok', survey_run_id: null });
       const [e] = (await audits(a, 'twin.draft_adopted')).filter((x) => x.payload.twin_id === t.id);
@@ -228,6 +234,40 @@ describe('repo twin paths and adopted draft [pg]', () => {
       expect((await admin.query('SELECT phase FROM project_setups WHERE id = $1', [s])).rows[0].phase).toBe('survey');
     });
 
+
+    it('keeps the approved draft\'s own source: an approved survey draft is adopted as survey, an interview one as interview', async () => {
+      for (const source of ['survey', 'interview']) {
+        const t = await twinFor(a, a.userId);
+        await draftFor(a, t.pub, 1, { status: 'approved', source });
+        const s = await setupFor(a, t.priv);
+        const r = await adopt(a, adminA, t.id, s);
+        expect(r.o_result).toBe('ok');
+        expect((await admin.query('SELECT source FROM project_drafts WHERE id = $1', [r.o_draft])).rows[0].source).toBe(source);
+      }
+    });
+
+    it('adopts the newest approved draft that belongs to a setup, never a newer setup-less one', async () => {
+      const t = await twinFor(a, a.userId);
+      await draftFor(a, t.pub, 1, { status: 'approved', prd: '# linked\n' });
+      await draftFor(a, t.pub, 2, { status: 'approved', prd: '# setup-less\n', noSetup: true });
+      const s = await setupFor(a, t.priv);
+      const r = await adopt(a, adminA, t.id, s);
+      expect(r.o_result).toBe('ok');
+      expect((await admin.query('SELECT prd_md FROM project_drafts WHERE id = $1', [r.o_draft])).rows[0].prd_md).toBe('# linked\n');
+      const t2 = await twinFor(a, a.userId);
+      await draftFor(a, t2.pub, 1, { status: 'approved', noSetup: true });
+      expect((await adopt(a, adminA, t2.id, await setupFor(a, t2.priv))).o_result).toBe('no_draft');
+    });
+
+    it('refuses a public draft that is not approved (PH-4.10e): an open draft alone is no_draft and nothing is copied', async () => {
+      const t = await twinFor(a, a.userId);
+      await draftFor(a, t.pub, 1, { status: 'draft' });
+      const s = await setupFor(a, t.priv);
+      expect((await adopt(a, adminA, t.id, s)).o_result).toBe('no_draft');
+      expect((await admin.query('SELECT phase FROM project_setups WHERE id = $1', [s])).rows[0].phase).toBe('survey');
+      expect(Number((await admin.query('SELECT count(*) AS n FROM project_drafts WHERE repo_id = $1', [t.priv])).rows[0].n)).toBe(0);
+    });
+
     it('is for an owner or admin; another tenant, a setup of some other repo, and a removed twin are refused with nothing written', async () => {
       const t = await twinFor(a, a.userId);
       await draftFor(a, t.pub, 1, { status: 'approved' });
@@ -243,6 +283,51 @@ describe('repo twin paths and adopted draft [pg]', () => {
       expect((await adopt(a, adminA, t.id, s)).o_result).toBe('bad_state');
       expect(Number((await admin.query('SELECT count(*) AS n FROM project_drafts WHERE repo_id = $1', [t.priv])).rows[0].n)).toBe(0);
       expect((await audits(a, 'twin.draft_adopted')).filter((x) => x.payload.twin_id === t.id)).toHaveLength(0);
+    });
+  });
+
+  describe('project_drafts.from_public (PH-4.10e)', () => {
+    const draftId = async (repo: string): Promise<string> => (await admin.query('SELECT id FROM project_drafts WHERE repo_id = $1 ORDER BY version DESC LIMIT 1', [repo])).rows[0].id;
+    const flag = async (id: string): Promise<boolean> => (await admin.query('SELECT from_public FROM project_drafts WHERE id = $1', [id])).rows[0].from_public;
+
+    it('defaults to false, and can be turned on but never off again, even by the app role', async () => {
+      const t = await twinFor(a, a.userId);
+      await draftFor(a, t.pub, 1, { status: 'draft' });
+      const id = await draftId(t.pub);
+      expect(await flag(id)).toBe(false);
+      await as(a, a.userId, (c) => c.query('UPDATE project_drafts SET from_public = true WHERE account_id = $1 AND id = $2', [a.accountId, id]));
+      await expect(as(a, a.userId, (c) => c.query('UPDATE project_drafts SET from_public = false WHERE account_id = $1 AND id = $2', [a.accountId, id]))).rejects.toMatchObject({ code: PG_ERROR.CHECK_VIOLATION });
+      expect(await flag(id)).toBe(true);
+    });
+
+    it("the migration's backfill marks a draft of either side of a twin, a consented public survey's draft and an adopted draft, and leaves an unrelated draft alone", async () => {
+      const sql = readFileSync(path.join(DEFAULT_MIGRATIONS_DIR, '1147_draft_from_public.sql'), 'utf8');
+      const statement = /\nUPDATE project_drafts d SET from_public = true[\s\S]*?;\n/.exec(sql)![0];
+      const t = await twinFor(a, a.userId);
+      await draftFor(a, t.pub, 1, { status: 'approved' });
+      await draftFor(a, t.priv, 1);
+      const consented = await repoFor(a);
+      const consentedSetup = await setupFor(a, consented);
+      await admin.query(`INSERT INTO project_drafts (account_id, repo_id, setup_id, source, version) VALUES ($1, $2, $3, 'survey', 1)`, [a.accountId, consented, consentedSetup]);
+      await admin.query(`INSERT INTO audit_log (account_id, actor, action, payload) VALUES ($1, 'u', 'project.public_survey_consented', $2::jsonb)`, [a.accountId, JSON.stringify({ setup_id: consentedSetup })]);
+      const adoptedRepo = await repoFor(a);
+      await draftFor(a, adoptedRepo, 1);
+      const adopted = await draftId(adoptedRepo);
+      await admin.query(`INSERT INTO audit_log (account_id, actor, action, payload) VALUES ($1, 'u', 'twin.draft_adopted', $2::jsonb)`, [a.accountId, JSON.stringify({ draft_id: adopted })]);
+      const plain = await repoFor(a);
+      await draftFor(a, plain, 1);
+      // A consent row of another account's setup of the same id must not mark this account's draft.
+      const other = await repoFor(a);
+      const otherSetup = await setupFor(a, other);
+      await admin.query(`INSERT INTO project_drafts (account_id, repo_id, setup_id, source, version) VALUES ($1, $2, $3, 'survey', 1)`, [a.accountId, other, otherSetup]);
+      await admin.query(`INSERT INTO audit_log (account_id, actor, action, payload) VALUES ($1, 'u', 'project.public_survey_consented', $2::jsonb)`, [b.accountId, JSON.stringify({ setup_id: otherSetup })]);
+      await admin.query(statement);
+      expect(await flag(await draftId(t.pub))).toBe(true);
+      expect(await flag(await draftId(t.priv))).toBe(true);
+      expect(await flag(await draftId(consented))).toBe(true);
+      expect(await flag(adopted)).toBe(true);
+      expect(await flag(await draftId(plain))).toBe(false);
+      expect(await flag(await draftId(other))).toBe(false);
     });
   });
 

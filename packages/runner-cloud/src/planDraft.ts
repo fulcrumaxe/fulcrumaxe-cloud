@@ -8,14 +8,14 @@ import { RunnerHttpError, pgCode, type RunnerCloudDeps, type RunnerHttpResponse,
 import { requireMemberRole } from "./memberRole.js";
 import { blockError, blockFor, readRepoVisibility } from "./repoPrivacy.js";
 import { issueProjectSetup } from "./setupJobs.js";
-import { startSurvey } from "./surveyJobs.js";
+import { consentOf, startSurvey } from "./surveyJobs.js";
 
 /**
  * D#845 ON-11a: the plan draft of a setup, read, edited, approved or thrown away by a person. Every route is a session route (no token, no runner): reads are for any member, every write for an owner or admin. Every query names the
  * account itself on top of row security, and a setup of another account answers the same 404 as one that does not exist.
  *
  * A draft's `version` is the repo's draft counter and doubles as the edit lock: a write names the version it read, and a write that lands makes the next number (409 `draft_conflict` for a stale one, with the current version).
- * `review_mode` is read live from the repo's visibility (nothing stored): anything but a clear "private" is `public`, which makes Approve also need every row and the PRD marked read (409 `plan_not_reviewed`).
+ * `review_mode` is `public` for a private twin's setup or a draft that came from a public repo, else read live from the repo's visibility: anything but a clear "private" is `public`, which makes Approve also need every row and the PRD marked read (409 `plan_not_reviewed`).
  * Approve writes the approved version on the draft (and the setup on it), the audit row `project.plan_approved` and, when the Engine plan covers the project, issues the install (ON-8b). With no coverage it answers the gate and issues nothing.
  * Approving again before the install was issued is the same call, so it is how an issue that failed is tried again.
  * Refusals: 400 `invalid_message`; 403 `forbidden`; 404 `not_found`; 409 `draft_conflict`, `plan_invalid` (with `reason`), `plan_not_reviewed`, `setup_phase`, `survey_running`; and Start over's own (`public_repo` and the survey start's).
@@ -37,7 +37,21 @@ const asOwner = async (client: PoolClient): Promise<void> => {
   const role = await requireMemberRole(client);
   if (role !== "owner" && role !== "admin") throw refuse(403, "forbidden", "only an owner or admin can change the plan");
 };
-const reviewMode = async (deps: RunnerCloudDeps, p: SessionPrincipal, repoId: string): Promise<"public" | "standard"> => ((await readRepoVisibility(deps, p.accountId, repoId)) === "private" ? "standard" : "public");
+/**
+ * `public` when the setup's repo is the private side of a twin, or the setup's newest open or approved draft came from a public repo's text (`from_public`), whatever the repo's live visibility says (PH-4.10e);
+ * otherwise by the live visibility: anything but a clear "private" is `public`.
+ */
+const reviewMode = async (deps: RunnerCloudDeps, p: SessionPrincipal, repoId: string, setupId: string): Promise<"public" | "standard"> => {
+  const carried = await tenant(deps, p, async (client) =>
+    (await client.query<{ carried: boolean }>(
+      `SELECT EXISTS (SELECT 1 FROM repo_twins t WHERE t.account_id = $1 AND t.private_repo_id = $2)
+           OR EXISTS (SELECT 1 FROM project_drafts d WHERE d.account_id = $1 AND d.repo_id = $2 AND d.setup_id = $3 AND d.status <> 'discarded' AND d.from_public) AS carried`,
+      [p.accountId, repoId, setupId],
+    )).rows[0]?.carried === true,
+  );
+  if (carried) return "public";
+  return (await readRepoVisibility(deps, p.accountId, repoId)) === "private" ? "standard" : "public";
+};
 /** Who approved a draft and when: the person's display name (never an id or an email), or null on a draft nobody approved. */
 interface Approval { by: string; at: Date }
 const shown = (d: Draft, approval: Approval | null = null) => ({ id: d.id, version: d.version, source: d.source, status: d.status, prd_md: d.prd_md, roadmap: d.roadmap, created_at: d.created_at, approved_by: approval?.by ?? null, approved_at: approval?.at ?? null });
@@ -93,7 +107,7 @@ export async function readDraft(deps: RunnerCloudDeps, p: SessionPrincipal, setu
     return { setup: s, draft: d, approval: d ? await readApproval(client, p.accountId, d) : null };
   });
   if (!draft) throw refuse(404, "not_found", "no draft for this setup");
-  return ok({ setup: { phase: setup.phase, state: setup.state }, draft: shown(draft, approval), review_mode: await reviewMode(deps, p, setup.repo_id) });
+  return ok({ setup: { phase: setup.phase, state: setup.state }, draft: shown(draft, approval), review_mode: await reviewMode(deps, p, setup.repo_id, setup.id) });
 }
 
 /** PUT /api/v1/setups/:id/draft {version, prd_md, roadmap}. */
@@ -155,7 +169,7 @@ async function approveInTx(client: PoolClient, p: SessionPrincipal, setup: Setup
 async function approve(deps: RunnerCloudDeps, p: SessionPrincipal, setupId: string, body: unknown): Promise<RunnerHttpResponse> {
   const b = object(body);
   const repoId = await tenant(deps, p, async (client) => (await asOwner(client), (await loadSetup(client, p.accountId, setupId, false)).repo_id));
-  const mode = await reviewMode(deps, p, repoId);
+  const mode = await reviewMode(deps, p, repoId, setupId);
   const done = await tenant(deps, p, async (client) => {
     await asOwner(client);
     // The account's engine count lock comes before any write of this transaction: the approval's audit insert holds the account row (FOR KEY SHARE, through its FK), and the subscription
@@ -226,7 +240,9 @@ const noSurveyFor = (setup: Setup): boolean => setup.kind === "new";
 
 /** POST .../draft/restart ("Start over"): the open draft (if it was not thrown away already) is thrown away and a new survey starts. A public repo, or one whose visibility cannot be read, is refused before anything is written; a start that fails after the move puts the draft and the step back.
  * On a new project the draft is thrown away and the setup goes back to the plan step with no draft and no survey (run_id null, no visibility read). */
-async function restart(deps: RunnerCloudDeps, p: SessionPrincipal, setupId: string): Promise<RunnerHttpResponse> {
+async function restart(deps: RunnerCloudDeps, p: SessionPrincipal, setupId: string, body: unknown): Promise<RunnerHttpResponse> {
+  // PH-4.10e: a private twin's survey needs the person's public consent again, so Start over takes `{consent}` like the first start does (no body is no consent). Read first: a bad body writes nothing.
+  const publicConsented = consentOf(body);
   const first = await tenant(deps, p, async (client) => (await asOwner(client), loadSetup(client, p.accountId, setupId, false)));
   const noSurvey = noSurveyFor(first);
   const block = noSurvey ? null : blockFor(await readRepoVisibility(deps, p.accountId, first.repo_id));
@@ -246,7 +262,7 @@ async function restart(deps: RunnerCloudDeps, p: SessionPrincipal, setupId: stri
   });
   if (noSurvey) return ok({ setup_id: setupId, run_id: null });
   try {
-    return ok(await startSurvey(deps, p, setupId));
+    return ok(await startSurvey(deps, p, setupId, { publicConsented }));
   } catch (error) {
     await tenant(deps, p, async (client) => {
       if (old !== null) await client.query("UPDATE project_drafts SET status = 'draft', final_at = NULL WHERE account_id = $1 AND id = $2 AND status = 'discarded'", [p.accountId, old]);
@@ -265,8 +281,9 @@ export async function draftRoute(deps: RunnerCloudDeps, p: SessionPrincipal, met
   if (method !== "POST") throw refuse(404, "not_found", "no such route");
   if (action === "approve") return approve(deps, p, id, body);
   if (action === "discard" || action === "blank" || action === "restart") {
+    if (action === "restart") return restart(deps, p, id, body);
     if (body !== null && body !== undefined) throw bad();
-    return action === "restart" ? restart(deps, p, id) : discardOrBlank(deps, p, id, action === "blank");
+    return discardOrBlank(deps, p, id, action === "blank");
   }
   throw refuse(404, "not_found", "no such route");
 }

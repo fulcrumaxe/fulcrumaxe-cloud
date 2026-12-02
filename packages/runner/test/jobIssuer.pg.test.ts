@@ -764,6 +764,21 @@ describe("JobIssuer [pg]", () => {
         expect(await codeOf(issuer({ visibility: "unknown" }).issuer.issue({ run: again }))).toBe("repo_visibility_unknown");
       });
 
+      // PH-4.10e: the private side of a twin holds files copied from a public repo, so the issuer asks for the consent there too.
+      it("the private side of a twin (any state) needs the run's own consent and a plain private repo does not", async () => {
+        const w = await world();
+        const pub = randomUUID();
+        await seedRepo(db.admin, w.accountId, pub, { executionMode: "runner_local" });
+        await db.admin.query("INSERT INTO repo_twins (account_id, public_repo_id, private_repo_id, private_name, state, removed_at) VALUES ($1, $2, $3, 'x-private', 'removed', now())", [w.accountId, pub, w.repoId]);
+        const run = await surveyRun(w);
+        expect(await codeOf(issuer({ visibility: "private" }).issuer.issue({ run }))).toBe("public_survey_consent_required");
+        expect(await stored(run.id)).toBeNull();
+        await startFact(w, run, { public_survey_consent: true });
+        expect(await codeOf(issuer({ visibility: "private" }).issuer.issue({ run }))).toBe("returned");
+        const plain = await world();
+        expect(await codeOf(issuer({ visibility: "private" }).issuer.issue({ run: await surveyRun(plain) }))).toBe("returned");
+      });
+
       it("the flip: the start read a private repo (no consent recorded), the repo turned public before the issue: refused, then issued once the person's consent is recorded on a new start", async () => {
         const w = await world();
         const run = await surveyRun(w);

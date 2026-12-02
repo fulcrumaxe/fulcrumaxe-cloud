@@ -83,6 +83,50 @@ describe("plan draft [pg]", () => {
       expect(((await draftRoute(unknown.deps({ repoVisibility: async () => "unknown" }), as(unknown), "GET", unknown.setupId, null, null)).body as { review_mode: string }).review_mode).toBe("public");
     });
 
+    // PH-4.10e: a private repo reads "private", yet a draft that carries a public repo's text, or a twin's setup, is reviewed as public.
+    const makeTwin = async (r: Rig, state = "ready"): Promise<void> => {
+      const pub = randomUUID();
+      await h.admin.query("INSERT INTO repos (id, account_id, gh_repo_id, product, gh_owner, gh_name, execution_mode) VALUES ($1, $2, $3, 'team', 'acme', 'widgets-public', 'runner_local')", [pub, r.f.accountId, Math.floor(Math.random() * 1e12)]);
+      await h.admin.query(
+        "INSERT INTO repo_twins (account_id, public_repo_id, private_repo_id, private_name, state, removed_at, created_by) VALUES ($1, $2, $3, 'widgets-private', $4, CASE WHEN $4 = 'removed' THEN now() END, $5)",
+        [r.f.accountId, pub, r.repoId, state, r.f.o1],
+      );
+    };
+    const modeOf = async (r: Rig) => ((await call(r, "GET", null)).body as { review_mode: string }).review_mode;
+
+    it("a draft marked from_public is public mode on a private repo, and approve then needs every row and the PRD read", async () => {
+      const r = await rig({ visibility: "private", roadmap: [row("A"), row("B")] });
+      expect(await modeOf(r)).toBe("standard");
+      await h.admin.query("UPDATE project_drafts SET from_public = true WHERE id = $1", [r.draftId]);
+      expect(await modeOf(r)).toBe("public");
+      expect((await refused(call(r, "POST", "approve", { version: 1, reviewed_row_keys: ["A"], prd_reviewed: true }), 409, "plan_not_reviewed")).extra).toEqual({ missing: 1 });
+      expect((await draftRow(r.draftId)).status).toBe("draft");
+      await call(r, "POST", "approve", { version: 1, reviewed_row_keys: ["A", "B"], prd_reviewed: true });
+      expect(await audits(r)).toEqual([expect.objectContaining({ review_mode: "public", reviewed_count: 2 })]);
+    });
+
+    it("a twin's setup is public mode whatever its draft says and whatever the live visibility is (any twin state, even a removed one)", async () => {
+      for (const state of ["ready", "paused", "removed"]) {
+        const r = await rig({ visibility: "private" });
+        await makeTwin(r, state);
+        expect(await modeOf(r), state).toBe("public");
+        await refused(call(r, "POST", "approve", { version: 1 }), 400, "invalid_message");
+        await refused(call(r, "POST", "approve", { version: 1, reviewed_row_keys: [], prd_reviewed: true }), 409, "plan_not_reviewed");
+      }
+    });
+
+    it("the mark of another setup's or another account's draft changes nothing: a plain private repo stays standard", async () => {
+      const a = await rig({ visibility: "private" });
+      const b = await rig({ visibility: "private" });
+      await h.admin.query("UPDATE project_drafts SET from_public = true WHERE id = $1", [b.draftId]);
+      await makeTwin(b);
+      expect(await modeOf(a)).toBe("standard");
+      // an old, discarded marked draft of the same setup does not count either
+      await h.admin.query("UPDATE project_drafts SET from_public = true, status = 'discarded', final_at = now() WHERE id = $1", [a.draftId]);
+      await h.admin.query("INSERT INTO project_drafts (account_id, repo_id, setup_id, source, prd_md, roadmap, version) VALUES ($1, $2, $3, 'blank', '', '[]'::jsonb, 2)", [a.f.accountId, a.repoId, a.setupId]);
+      expect(await modeOf(a)).toBe("standard");
+    });
+
     it("a member cannot write (403); an owner's edit makes the next version and a stale one is 409 draft_conflict with the current version; bad shapes are 400 and write nothing", async () => {
       const r = await rig();
       await refused(call(r, "PUT", null, { version: 1, prd_md: "x", roadmap: [] }, r.f.m1), 403, "forbidden");

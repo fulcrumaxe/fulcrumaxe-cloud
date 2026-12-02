@@ -112,7 +112,7 @@ describe('twin paths, install paths and adopted draft (core) [pg]', () => {
     const setup = randomUUID();
     await admin.query(`INSERT INTO project_setups (id, account_id, repo_id, kind, phase, created_by) VALUES ($1, $2, $3, 'existing', 'survey', $4)`, [setup, A.accountId, t.priv, A.userId]);
     expect(await adoptTwinDraft(ctx(A), t.id, setup)).toEqual({ ok: false, reason: 'no_draft' });
-    await admin.query(`INSERT INTO project_drafts (account_id, repo_id, source, prd_md, roadmap, version) VALUES ($1, $2, 'interview', '# Plan', $3::jsonb, 1)`, [A.accountId, t.pub, JSON.stringify([row('A')])]);
+    await admin.query(`WITH s AS (INSERT INTO project_setups (account_id, repo_id, kind, phase, created_by) VALUES ($1, $2, 'existing', 'done', $4) RETURNING id) INSERT INTO project_drafts (account_id, repo_id, setup_id, source, prd_md, roadmap, version, status, approved_by, approved_at, final_at) SELECT $1, $2, s.id, 'interview', '# Plan', $3::jsonb, 1, 'approved', $4, now(), now() FROM s`, [A.accountId, t.pub, JSON.stringify([row('A')]), A.userId]);
     const r = await adoptTwinDraft(ctx(A), t.id, setup);
     expect(r).toEqual({ ok: true, draftId: expect.any(String) });
     expect(await adoptTwinDraft(ctx(A), t.id, setup)).toEqual({ ok: false, reason: 'bad_state' });

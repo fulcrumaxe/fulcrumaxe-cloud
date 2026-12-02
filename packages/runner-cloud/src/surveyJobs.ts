@@ -19,7 +19,7 @@ const refuse = (status: number, code: string, message: string, extra: Record<str
 
 /** The consent the start and retry bodies may carry. No body is no consent; any other shape is 400; a wrong value is no consent. */
 const PUBLIC_SURVEY_CONSENT = "public_repo_v1";
-function consentOf(body: unknown): boolean {
+export function consentOf(body: unknown): boolean {
   if (body === null || body === undefined) return false;
   if (typeof body !== "object" || Array.isArray(body) || Object.keys(body).some((key) => key !== "consent")) throw refuse(400, "invalid_message", "this request takes only {consent}");
   return (body as { consent?: unknown }).consent === PUBLIC_SURVEY_CONSENT;
@@ -36,6 +36,8 @@ interface FirstLook {
   engine: string | null;
   capabilities: string[];
   machine: string;
+  /** The setup's repo is the private side of a twin (any state): its files came from a public repo, so the public survey rules apply whatever its own visibility says (PH-4.10e). */
+  twin: boolean;
 }
 
 async function firstLook(client: PoolClient, accountId: string, setupId: string): Promise<FirstLook> {
@@ -45,7 +47,8 @@ async function firstLook(client: PoolClient, accountId: string, setupId: string)
   if (!setup) throw refuse(404, "not_found", "no such setup");
   if (setup.phase !== "survey") throw refuse(409, "setup_phase", "the setup is not at the survey step");
   // A private twin (ON-27a) is surveyed only once it is ready: before that its repo is empty or still being copied.
-  const twin = (await client.query<{ state: string }>("SELECT state FROM repo_twins WHERE account_id = $1 AND private_repo_id = $2 AND state <> 'removed'", [accountId, setup.repo_id])).rows[0];
+  const twins = (await client.query<{ state: string }>("SELECT state FROM repo_twins WHERE account_id = $1 AND private_repo_id = $2", [accountId, setup.repo_id])).rows;
+  const twin = twins.find((t) => t.state !== "removed");
   if (twin && twin.state !== "ready") throw refuse(409, "twin_not_ready", "the private twin is not ready for a survey yet");
   const placed = (
     await client.query<{ runner_id: string; credential_mode: string; registered_by: string; sandbox_engine: string | null; gh_owner: string | null; gh_name: string | null; capabilities: string[] | null; machine: string | null }>(
@@ -61,7 +64,7 @@ async function firstLook(client: PoolClient, accountId: string, setupId: string)
     )
   ).rows[0];
   if (!placed) throw refuse(409, "setup_not_placed", "the project is not placed on a machine");
-  return { repoId: setup.repo_id, priorRunId: setup.survey_run_id, runnerId: placed.runner_id, owner: placed.gh_owner, name: placed.gh_name, credentialMode: placed.credential_mode, registeredBy: placed.registered_by, engine: placed.sandbox_engine, capabilities: placed.capabilities ?? [], machine: placed.machine ?? "this machine" };
+  return { repoId: setup.repo_id, priorRunId: setup.survey_run_id, runnerId: placed.runner_id, owner: placed.gh_owner, name: placed.gh_name, credentialMode: placed.credential_mode, registeredBy: placed.registered_by, engine: placed.sandbox_engine, capabilities: placed.capabilities ?? [], machine: placed.machine ?? "this machine", twin: twins.length > 0 };
 }
 
 export interface StartedSurvey {
@@ -83,7 +86,9 @@ export async function startSurvey(deps: RunnerCloudDeps, principal: SessionPrinc
   // D#845 ON-10e1: a public repo's survey needs a runner that lists survey_public_v1 (read first, so an old runner is told to update and is never handed a job it would refuse), then the person's consent
   // (`publicConsented`, set only by the start and retry routes from the person's `consent`; a private repo ignores it). An `unknown` visibility is never public: it refuses as before.
   const seen = await readRepoVisibility(deps, principal.accountId, first.repoId);
-  if (seen === "public" && !first.capabilities.includes(SURVEY_PUBLIC_CAPABILITY)) throw refuse(409, "survey_needs_runner_update", `Update fx-runner on ${first.machine} to survey a public repo`, { machine: first.machine });
+  // PH-4.10e: a twin's survey reads files copied from a public repo, so it takes the public rules too (the capability, then the consent), even though the twin itself reads "private".
+  const publicRules = seen === "public" || (first.twin && seen === "private");
+  if (publicRules && !first.capabilities.includes(SURVEY_PUBLIC_CAPABILITY)) throw refuse(409, "survey_needs_runner_update", `Update fx-runner on ${first.machine} to survey a public repo`, { machine: first.machine });
   const block = seen === "public" ? null : blockFor(seen);
   if (block !== null) throw blockError(block);
   if (first.owner === null || first.name === null) throw refuse(409, "survey_not_started", "the repository has no name on record", { reason: "survey_prompt_input" });
@@ -100,7 +105,7 @@ export async function startSurvey(deps: RunnerCloudDeps, principal: SessionPrinc
       throw error;
     }
   };
-  if (seen === "public" && opts.publicConsented !== true) {
+  if (publicRules && opts.publicConsented !== true) {
     // D#845 ON-10e2b: the consent card names the commit and the machine, so the refusal carries them (read-only; nothing is written). A head that cannot be read leaves `sha7` off and the card says so.
     const sha7 = await readHead().then((oid) => oid.slice(0, 7), (): null => null);
     throw refuse(409, "public_survey_consent_required", "A public repo's survey needs your consent first", { machine: first.machine, ...(sha7 === null ? {} : { sha7 }) });
@@ -117,7 +122,7 @@ export async function startSurvey(deps: RunnerCloudDeps, principal: SessionPrinc
     headSha: head,
     priorRunId: first.priorRunId,
     ...(first.engine === "microvm" ? { requiresEngine: "microvm" as const } : {}),
-    ...(seen === "public" ? { publicConsented: true as const } : {}),
+    ...(publicRules ? { publicConsented: true as const } : {}),
   });
   if (result.ok) {
     try {
