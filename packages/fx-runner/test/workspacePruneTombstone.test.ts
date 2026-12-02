@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { startWorkspacePruner, stopWithin } from "../src/daemon/workspacePruner.js";
@@ -217,5 +217,42 @@ describe("making a directory accessible never follows a link", () => {
     const report = await run(root);
     expect(report.removed.map((e) => e.name)).toEqual([RUN_A]);
     expect(names(root)).toEqual([]);
+  });
+});
+
+describe("PH-4.1 F5: removal never follows a directory that is swapped for a link mid-removal", () => {
+  it("a subdirectory swapped for a link to a directory outside, after the listing, is removed as a link and its target is untouched", async () => {
+    const { root, outside } = newRoot();
+    const dir = workspace(root, RUN_A, 30);
+    const when = new Date(NOW.getTime() - 30 * DAY);
+    for (const sub of ["aa", "zz"]) {
+      mkdirSync(path.join(dir, sub));
+      writeFileSync(path.join(dir, sub, "f"), "x");
+      utimesSync(path.join(dir, sub, "f"), when, when);
+      utimesSync(path.join(dir, sub), when, when);
+    }
+    utimesSync(dir, when, when);
+    writeFileSync(path.join(outside, "keep.txt"), "mine");
+    mkdirSync(path.join(outside, "deep"));
+    writeFileSync(path.join(outside, "deep", "inner.txt"), "inner");
+    let swapped = false;
+    // At the first unlink the walk has listed the directory; swap a sibling it has not reached yet for a link to `outside`.
+    hooks.onUnlink = () => {
+      if (swapped) return;
+      swapped = true;
+      const tomb = readdirSync(root).find((n) => tombstoneOf(n) !== undefined)!;
+      const victim = path.join(root, tomb, "zz");
+      renameSync(victim, `${victim}-moved`);
+      symlinkSync(outside, victim);
+    };
+    try {
+      await run(root);
+    } finally {
+      hooks.onUnlink = undefined;
+    }
+    expect(swapped).toBe(true);
+    expect(readFileSync(path.join(outside, "keep.txt"), "utf8")).toBe("mine");
+    expect(readFileSync(path.join(outside, "deep", "inner.txt"), "utf8")).toBe("inner");
+    expect(readdirSync(outside).sort()).toEqual(["deep", "keep.txt"]);
   });
 });

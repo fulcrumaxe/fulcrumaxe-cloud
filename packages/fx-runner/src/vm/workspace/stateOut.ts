@@ -12,7 +12,7 @@
  * No script is spliced: the directory, the stage and every pattern are separate arguments.
  */
 import path from "node:path";
-import { STATE_CARRY_MAX_BYTES } from "@fulcrumaxe/runner-protocol";
+import { STATE_CARRY_MAX_BYTES, hasHighConfidenceSecret } from "@fulcrumaxe/runner-protocol";
 import type { SdkSandbox } from "../sandboxd/sdkSlice.js";
 import { DEFAULT_GUEST_PATHS, runInGuest } from "./guestWorkspace.js";
 import { ArchiveRefused, buildCanonicalTar, readTar, type TarEntry } from "./tar.js";
@@ -66,12 +66,38 @@ export function checkStateTar(tar: Buffer, limits: { maxEntries?: number; maxByt
   return entries;
 }
 
+/** The most bytes of one carried file the content scan reads. A secret that sits only past this point in a larger file is not seen: the scan is bounded so a big file cannot cost unbounded time. */
+export const STATE_CONTENT_SCAN_BYTES = 256 * 1024;
+
+/**
+ * PH-4.1 F7: the name filter misses a token written under a name no pattern lists (`auth.json`, `session.sqlite`, `oauth-token`), so the contents of every
+ * carried file are scanned too (the first `STATE_CONTENT_SCAN_BYTES`, in windows, with the shared redaction shapes that are secrets by their own form: prefixed tokens, JWT, PEM key, URL userinfo, postgres URI) and a file that holds one
+ * is dropped from the carry. Notes that merely mention a password or a key are kept. Only the count comes back, never a name or a value.
+ */
+export function dropSecretFiles(entries: readonly TarEntry[]): { entries: TarEntry[]; dropped: number } {
+  const kept: TarEntry[] = [];
+  let dropped = 0;
+  for (const entry of entries) {
+    if (entry.kind === "file" && entry.data !== undefined) {
+      const text = entry.data.subarray(0, STATE_CONTENT_SCAN_BYTES).toString("latin1");
+      if (hasHighConfidenceSecret(text)) {
+        dropped++;
+        continue;
+      }
+    }
+    kept.push(entry);
+  }
+  return { entries: kept, dropped };
+}
+
 /**
  * The archive the host sends on: `tar` parsed under the carry's own policy (`checkStateTar`), written again from those entries only (`buildCanonicalTar`), and the written archive read back and held to the same entries.
  * Rebuilding an archive this function made gives the same bytes. Any refusal is the closed `StateOutError`.
  */
-export function canonicalStateTar(tar: Buffer, limits: { maxEntries?: number; maxBytes?: number } = {}): Buffer {
-  const entries = checkStateTar(tar, limits);
+export function canonicalStateTar(tar: Buffer, limits: { maxEntries?: number; maxBytes?: number; onDropped?: (count: number) => void } = {}): Buffer {
+  const scrubbed = dropSecretFiles(checkStateTar(tar, limits));
+  const entries = scrubbed.entries;
+  if (scrubbed.dropped > 0) limits.onDropped?.(scrubbed.dropped);
   let rebuilt: Buffer;
   try {
     rebuilt = buildCanonicalTar(entries);
@@ -80,7 +106,7 @@ export function canonicalStateTar(tar: Buffer, limits: { maxEntries?: number; ma
     throw new StateOutError("export_failed");
   }
   if (rebuilt.length > (limits.maxBytes ?? STATE_CARRY_MAX_BYTES)) throw new StateOutError("too_large");
-  const again = checkStateTar(rebuilt, limits);
+  const again = checkStateTar(rebuilt, { maxEntries: limits.maxEntries, maxBytes: limits.maxBytes });
   const same = again.length === entries.length && again.every((e, i) => e.path === entries[i]?.path && e.kind === entries[i]?.kind && e.size === entries[i]?.size && (e.kind !== "file" || (e.data as Buffer).equals(entries[i]?.data as Buffer)));
   if (!same) throw new StateOutError("export_failed");
   return rebuilt;
@@ -105,7 +131,7 @@ const usable = (dir: string): void => {
 };
 
 /** The state directory `dir` of the guest as one tar, or a `StateOutError`. */
-export async function pullStateTar(guest: SdkSandbox, dir: string, options: { stage?: string; maxBytes?: number; maxEntries?: number } = {}): Promise<Buffer> {
+export async function pullStateTar(guest: SdkSandbox, dir: string, options: { stage?: string; maxBytes?: number; maxEntries?: number; onDropped?: (count: number) => void } = {}): Promise<Buffer> {
   usable(dir);
   const stage = options.stage ?? DEFAULT_GUEST_PATHS.stage;
   const maxBytes = options.maxBytes ?? STATE_CARRY_MAX_BYTES;
@@ -142,7 +168,7 @@ export async function pullStateTar(guest: SdkSandbox, dir: string, options: { st
     if (!/^[A-Za-z0-9+/]*={0,2}$/.test(text)) throw new StateOutError("export_failed");
     const bytes = Buffer.from(text, "base64");
     if (bytes.length !== size) throw new StateOutError("export_failed");
-    return canonicalStateTar(bytes, { maxEntries, maxBytes });
+    return canonicalStateTar(bytes, { maxEntries, maxBytes, onDropped: options.onDropped });
   } finally {
     await step('rm -f "$1/state.tar"', "fx-state-clean", [stage]).catch(() => undefined); // fx-swallow-ok: a left file is overwritten by the next run; the failure that matters is already thrown
   }

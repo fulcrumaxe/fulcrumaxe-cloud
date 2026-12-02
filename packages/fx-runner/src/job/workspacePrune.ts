@@ -21,7 +21,7 @@
 import { randomBytes } from "node:crypto";
 import { closeSync, constants as fsConstants, existsSync, fstatSync, openSync, readFileSync, renameSync, statfsSync, writeFileSync } from "node:fs";
 import { chmod, lstat, open, readdir, rename, rmdir, unlink } from "node:fs/promises";
-import { userInfo } from "node:os";
+import { platform, userInfo } from "node:os";
 import path from "node:path";
 import { HOLDS_DIR, SETUPS_HOLD, heldOnDisk, holdOnDisk, type IsAlive } from "./workspaceHolds.js";
 
@@ -253,33 +253,67 @@ export async function makeOwnerAccessible(dir: string): Promise<void> {
 }
 
 /**
- * Removes `dir` without following anything: a link is unlinked as a link, a directory is entered only when lstat says it is one (made writable first). Something
- * another process already removed is not an error, so two passes finishing the same tombstone do not fail each other. `signal` stops it between entries.
+ * The path through which a directory held open on `fd` is entered. On Linux that is the descriptor's own entry under the device fd directory (a link to the open descriptors), which
+ * names the open inode itself, so a name swapped for a link after the open cannot redirect anything below it; the descriptor is the anchor (the
+ * `openat`/`unlinkat` shape, which Node has no call for). Elsewhere it is the path as written, and the caller re-checks device and inode on both sides
+ * of the listing.
  */
-async function removeTree(dir: string, signal?: AbortSignal): Promise<void> {
-  signal?.throwIfAborted();
-  let names: string[];
+const anchorOf = (fd: number, fallback: string): string => (platform() === "linux" ? `/dev/fd/${fd}` : fallback);
+
+/** Opens a directory without following a link; one that has no read bit is made owner-accessible first (through a descriptor), then opened. */
+async function openDirectory(dir: string) {
+  const flags = fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_DIRECTORY | fsConstants.O_NONBLOCK;
   try {
-    names = await readdir(dir);
+    return await open(dir, flags);
   } catch (error) {
-    if (isGone(error)) return;
     if ((error as NodeJS.ErrnoException).code !== "EACCES") throw error;
     await makeOwnerAccessible(dir);
-    names = await readdir(dir);
+    return await open(dir, flags);
   }
-  for (const name of names) {
-    signal?.throwIfAborted();
-    const child = path.join(dir, name);
-    try {
-      const st = await lstat(child);
-      if (st.isDirectory() && !st.isSymbolicLink()) {
-        if ((st.mode & 0o700) !== 0o700) await makeOwnerAccessible(child);
-        await removeTree(child, signal);
-      } else await unlink(child);
-    } catch (error) {
-      // fx-swallow-ok: an entry another process removed first is gone, which is the goal; every other failure is thrown
-      if (!isGone(error)) throw error;
+}
+
+/**
+ * Removes `dir` without following anything. The directory is opened with O_NOFOLLOW|O_DIRECTORY, so a link swapped in after the caller's lstat is refused
+ * (ELOOP/ENOTDIR) and never entered; its device and inode must be the ones that lstat reported (`expected`); and its entries are listed, inspected and
+ * unlinked through the open descriptor, so nothing below it is looked up by a path that can be re-pointed. A link is unlinked as a link, never read through.
+ * Something another process already removed is not an error, so two passes finishing the same tombstone do not fail each other. `signal` stops it between entries.
+ */
+async function removeTree(dir: string, signal?: AbortSignal, expected?: { dev: number; ino: number }): Promise<void> {
+  signal?.throwIfAborted();
+  let handle;
+  try {
+    handle = await openDirectory(dir);
+  } catch (error) {
+    if (isGone(error)) return;
+    throw error;
+  }
+  try {
+    const opened = await handle.stat();
+    if (expected !== undefined && (opened.dev !== expected.dev || opened.ino !== expected.ino)) throw new Error("workspace entry changed while it was being removed");
+    if ((opened.mode & 0o700) !== 0o700) await handle.chmod(0o700);
+    const base = anchorOf(handle.fd, dir);
+    const sameInode = async (): Promise<void> => {
+      if (platform() === "linux") return;
+      const now = await lstat(dir);
+      if (now.isSymbolicLink() || now.dev !== opened.dev || now.ino !== opened.ino) throw new Error("workspace entry changed while it was being removed");
+    };
+    await sameInode();
+    const names = await readdir(base);
+    await sameInode();
+    for (const name of names) {
+      signal?.throwIfAborted();
+      const child = path.join(base, name);
+      try {
+        const st = await lstat(child);
+        if (st.isDirectory() && !st.isSymbolicLink()) await removeTree(child, signal, { dev: st.dev, ino: st.ino });
+        else await unlink(child);
+      } catch (error) {
+        // fx-swallow-ok: an entry another process removed first is gone, which is the goal; every other failure is thrown
+        if (!isGone(error)) throw error;
+      }
     }
+  } finally {
+    await handle.close();
   }
   try {
     await rmdir(dir);

@@ -55,6 +55,8 @@ export interface Rig {
   repoToken: RepoTokenRefresher | undefined;
   /** MC-9b2: the state carry's signed calls the deps carry (a fake cloud in the tests). */
   carry: StateCarryClient | undefined;
+  /** PH-4.1 F7: the lines the lifecycle logged through its `log` dep. */
+  lines: string[];
   /** Every buffer the credential source handed out, to see each one zeroed. */
   issued: Buffer[];
   tier: "vm_stop" | "unit" | undefined;
@@ -185,6 +187,7 @@ export function sessionRig(): Rig {
     ...(rig.carry === undefined ? {} : { carry: rig.carry }),
     ...(rig.tier === undefined ? {} : { tier: rig.tier }),
     stopped: (report) => void rig.stopReports.push(report),
+    log: (line) => void rig.lines.push(line),
     sessions: rig.sessions,
     get engineDir() {
       return path.join((newest.current as Machine).root, "sandbox", ".fx-engine");
@@ -227,6 +230,7 @@ export function sessionRig(): Rig {
     token: undefined,
     repoToken: undefined,
     carry: undefined,
+    lines: [],
     issued: [],
     tier: undefined,
     stopReports: [],

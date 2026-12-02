@@ -60,6 +60,17 @@ export function toolchainCredentialFiles(prefix: string): string[] {
  */
 export const SHARED_TEMP_DIRS: readonly string[] = Object.freeze(["/tmp", "/var/tmp", "/dev/shm"]);
 
+/**
+ * PH-4.1 F2: the per-user runtime tree, denied for reading on every job. A standard-tier engine session keeps its repo token under
+ * `$XDG_RUNTIME_DIR/fx-engine-session/`, owned by the same uid the job's shell runs as, and podman keeps registry credentials there. The engine
+ * session refuses a runtime directory that is not under this tree (`checkRuntime`), so denying the whole tree covers the resolved
+ * `XDG_RUNTIME_DIR` as well, with no dependence on the runner's environment. Nothing a job needs lives in it: a job's own temp directory is under the
+ * runner's cache directory. Denied as written and where it really is, as `hostSandbox`'s check path and the host guest hide it.
+ */
+export const USER_RUNTIME_DENY_ROOT = ["", "run", "user"].join("/");
+
+const userRuntimeDeny = (): string[] => [...new Set([USER_RUNTIME_DENY_ROOT, realOf(USER_RUNTIME_DENY_ROOT)])];
+
 /** System-wide places that are never granted, whatever a job asks for. */
 const NEVER_GRANTED: readonly string[] = Object.freeze(["/", "/etc", "/Library/Keychains"]);
 
@@ -313,7 +324,7 @@ export function sandboxSettings(input: SandboxInput): Record<string, unknown> {
       denyWrite: unique([...(input.readOnlyWorkspace === true ? [workspace] : []), path.normalize(input.stateDir), path.normalize(input.binaryDir), ...(mirrorsRoot === undefined ? [] : [mirrorsRoot]), ...wslDeny]),
       // The workspace, temp and package-store roots are denied like the mirrors root and the home directory: a cache directory outside the home
       // directory would leave them readable. This job's own workspace, temp directory and store are re-allowed below (a narrower allow wins).
-      denyRead: unique([home, path.normalize(input.stateDir), path.normalize(input.binaryDir), path.normalize(input.workspaceRoot), path.normalize(input.tempRoot), ...(storeRoot === undefined ? [] : [storeRoot]), ...(mirrorsRoot === undefined ? [] : [mirrorsRoot]), ...(spillRoot === undefined ? [] : [spillRoot]), ...toolchainDeny, ...SHARED_TEMP_DIRS.flatMap((dir) => [dir, realOf(dir)]), ...denyReadRoots, ...wslDeny]),
+      denyRead: unique([home, path.normalize(input.stateDir), path.normalize(input.binaryDir), path.normalize(input.workspaceRoot), path.normalize(input.tempRoot), ...(storeRoot === undefined ? [] : [storeRoot]), ...(mirrorsRoot === undefined ? [] : [mirrorsRoot]), ...(spillRoot === undefined ? [] : [spillRoot]), ...toolchainDeny, ...SHARED_TEMP_DIRS.flatMap((dir) => [dir, realOf(dir)]), ...userRuntimeDeny(), ...denyReadRoots, ...wslDeny]),
       allowRead: unique([workspace, tempDir, ...extraRead, ...toolchainRead, ...allowRead, ...allowWrite, ...(store === undefined ? [] : [store])]),
     },
     credentials: { files: [...floor, ...toolchainDeny].map((file) => ({ path: file, mode: "deny" })), envVars: [] as unknown[] },

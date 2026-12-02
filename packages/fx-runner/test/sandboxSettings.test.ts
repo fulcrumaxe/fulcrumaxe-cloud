@@ -1,12 +1,14 @@
 import { existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { CREDENTIAL_FLOOR, MODEL_HOST, SandboxGrantRefused, assertEnabledSandbox, assertPlainHost, sandboxSettings, SHARED_TEMP_DIRS } from "../src/sandbox/sandboxSettings.js";
+import { CREDENTIAL_FLOOR, MODEL_HOST, SandboxGrantRefused, assertEnabledSandbox, assertPlainHost, sandboxSettings, SHARED_TEMP_DIRS, USER_RUNTIME_DENY_ROOT } from "../src/sandbox/sandboxSettings.js";
 import { PACKAGE_DIR, srcFiles } from "./helpers/srcFiles.js";
 import { tempDir } from "./helpers/tempTree.js";
 
 /** D#6 RUNNER-CWD-1: the shared temp directories every job is denied, as the builder lists them (as written and where they really are). */
 const SHARED_TEMP = [...new Set(SHARED_TEMP_DIRS.flatMap((dir) => [dir, existsSync(dir) ? realpathSync(dir) : dir]))];
+/** PH-4.1 F2: the per-user runtime tree every job is denied (as written and where it really is). */
+const RUNTIME = [...new Set([USER_RUNTIME_DENY_ROOT, existsSync(USER_RUNTIME_DENY_ROOT) ? realpathSync(USER_RUNTIME_DENY_ROOT) : USER_RUNTIME_DENY_ROOT])];
 
 const HOME = "/home/jane";
 const STATE = "/home/jane/.fx-runner";
@@ -37,7 +39,7 @@ describe("sandboxSettings: the shell sandbox a job runs under", () => {
 
   it("denies reads of the home directory, and re-allows only the workspace and temp directory", () => {
     const s = block();
-    expect(s.filesystem.denyRead).toEqual([...new Set([HOME, STATE, BIN, base.workspaceRoot, base.tempRoot, ...SHARED_TEMP])]);
+    expect(s.filesystem.denyRead).toEqual([...new Set([HOME, STATE, BIN, base.workspaceRoot, base.tempRoot, ...SHARED_TEMP, ...RUNTIME])]);
     expect(s.filesystem.allowRead).toEqual([base.workspace, base.tempDir]);
   });
 
@@ -162,12 +164,12 @@ describe("the mirrors root (git path B, correction C25 section 2)", () => {
     expect(s.filesystem.allowRead).toEqual([base.workspace, base.tempDir, OBJECTS]);
     expect(s.filesystem.allowWrite).toEqual([base.workspace, base.tempDir]);
     expect(s.filesystem.denyWrite).toEqual([STATE, BIN, MIRRORS]);
-    expect(s.filesystem.denyRead).toEqual([...new Set([HOME, STATE, BIN, base.workspaceRoot, base.tempRoot, MIRRORS, ...SHARED_TEMP])]);
+    expect(s.filesystem.denyRead).toEqual([...new Set([HOME, STATE, BIN, base.workspaceRoot, base.tempRoot, MIRRORS, ...SHARED_TEMP, ...RUNTIME])]);
   });
 
   it("denies reads of each deny-read root as given, grants nothing, and refuses a relative, unnormalised or file-system-root path", () => {
     const s = block({ denyReadRoots: ["/srv/xdg/fx-runner"] });
-    expect(s.filesystem.denyRead).toEqual([...new Set([HOME, STATE, BIN, base.workspaceRoot, base.tempRoot, ...SHARED_TEMP, "/srv/xdg/fx-runner"])]);
+    expect(s.filesystem.denyRead).toEqual([...new Set([HOME, STATE, BIN, base.workspaceRoot, base.tempRoot, ...SHARED_TEMP, ...RUNTIME, "/srv/xdg/fx-runner"])]);
     expect(s.filesystem.allowRead).toEqual([base.workspace, base.tempDir]);
     expect(s.filesystem.allowWrite).toEqual([base.workspace, base.tempDir]);
     for (const bad of ["srv/xdg", "/srv/xdg/../x", "/"]) expect(() => block({ denyReadRoots: [bad] }), bad).toThrow(TypeError);
@@ -227,5 +229,18 @@ describe("the mirrors root (git path B, correction C25 section 2)", () => {
     expect(() => sandboxSettings({ ...own, mirrorsRoot: root, extraReadPaths: [path.join(root, `${ID_A}.git`, "objects")] })).toThrow(SandboxGrantRefused);
     // The same shape with a real directory is the one grant that works.
     expect(() => sandboxSettings({ ...own, mirrorsRoot: root, extraReadPaths: [path.join(root, `${ID_B}.git`, "objects")] })).not.toThrow();
+  });
+});
+
+describe("PH-4.1 F2: the per-user runtime tree", () => {
+  it("is denied for reading on every job, whole, and is never re-allowed", () => {
+    const s = block();
+    for (const dir of RUNTIME) expect(s.filesystem.denyRead).toContain(dir);
+    expect(s.filesystem.allowRead.some((p: string) => p === USER_RUNTIME_DENY_ROOT || p.startsWith(`${USER_RUNTIME_DENY_ROOT}/`))).toBe(false);
+  });
+
+  it("is denied whatever the runner's environment says, so a job's own runtime directory is under the denied tree", () => {
+    expect(block().filesystem.denyRead).toContain(USER_RUNTIME_DENY_ROOT);
+    expect(block({ denyReadRoots: [] }).filesystem.denyRead).toContain(USER_RUNTIME_DENY_ROOT);
   });
 });

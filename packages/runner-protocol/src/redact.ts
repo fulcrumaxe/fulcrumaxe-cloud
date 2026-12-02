@@ -141,6 +141,17 @@ export const TELEMETRY_SHAPES: readonly TelemetryShape[] = [
   // G2: the whole sk-ant family, whatever its kind word, with a short tail too (the pattern above needs 20+ characters,
   // so an invented `sk-ant-zzz42-` variant with a shorter tail would slip past it). Kind and digits are bounded.
   { name: "sk_ant_family", source: "sk-ant-[a-z]{1,32}[0-9]{0,8}-[A-Za-z0-9_-]{10,}", flags: "g", replacement: REDACTED },
+  // PH-4.1 F8: a bare PEM private-key block (`cat deploy_key`), with no credential name in front. From the BEGIN line to its END line when there is
+  // one; a block with no END (cut off) is redacted to the end of its body, so a truncated key fails closed. The body is base64, PEM headers
+  // (`Proc-Type: 4,ENCRYPTED`) and the backslash of a JSON-escaped newline; a hyphen is part of it only when it is not the start of a `-----` marker,
+  // so the body never runs through the END line into the text after it. Every alternative starts with a different character (linear), the body is
+  // capped at 16384 characters, and the label before `PRIVATE KEY` is at most 32 letters and spaces.
+  {
+    name: "pem_private_key",
+    source: "-----BEGIN [A-Z ]{0,32}PRIVATE KEY-----(?:[A-Za-z0-9+/=\\s:,.\\\\]|-(?!-)){0,16384}(?:-----END [A-Z ]{0,32}PRIVATE KEY-----)?",
+    flags: "g",
+    replacement: REDACTED,
+  },
   // G2: GitHub app and personal tokens with a short tail (the shape above needs 36+), and the runner registration code.
   { name: "github_short_token", source: "gh[ps]_[A-Za-z0-9]{10,}", flags: "g", replacement: REDACTED },
   { name: "fxrr", source: "fxrr_[A-Za-z0-9_-]{10,}", flags: "g", replacement: REDACTED },
@@ -296,6 +307,24 @@ export function redactShapes(text: string): string {
     out = replaceChunked(out, shape.source, shape.flags, shape.replacement, shape.prose);
   }
   return out;
+}
+
+/**
+ * PH-4.1 F7: the shapes that are secrets by their own form, whatever the words around them: prefixed tokens, a JWT, a PEM private key, URL userinfo and a
+ * postgres URI. A SUBSET of the lists above (never a second list: it is picked out of them by name and source). It leaves out the heuristics that read
+ * a credential word, `NAME=value`, a JSON key, a header or a bare 64-character run, which also match ordinary notes ("API key: rotate monthly").
+ */
+export const HIGH_CONFIDENCE_NAMES: readonly string[] = [
+  "github_pat", "github_prefixed_token", "slack_token", "sk_ant_key", "sk_ant_family", "pem_private_key", "github_short_token", "fxrr", "fxrp",
+  "openai_proj_key", "openai_legacy_key", "aws_access_key", "postgres_uri", "fxat", "vercel_token", "whsec", "stripe_key", "jwt_token", "url_userinfo",
+];
+export const HIGH_CONFIDENCE_SHAPES: readonly TelemetryShape[] = Object.freeze(TELEMETRY_SHAPES.filter((shape) => HIGH_CONFIDENCE_NAMES.includes(shape.name)));
+
+/** True when `text` holds a high-confidence secret shape (`HIGH_CONFIDENCE_SHAPES` and the token shape list). Read in windows like `redactShapes`. */
+export function hasHighConfidenceSecret(text: string): boolean {
+  for (const source of TOKEN_SHAPE_PATTERN_SOURCES) if (replaceChunked(text, source, "g", REDACTED) !== text) return true;
+  for (const shape of HIGH_CONFIDENCE_SHAPES) if (replaceChunked(text, shape.source, shape.flags, shape.replacement, shape.prose) !== text) return true;
+  return false;
 }
 
 /** `redactSecrets` (known exact values) followed by `redactShapes`

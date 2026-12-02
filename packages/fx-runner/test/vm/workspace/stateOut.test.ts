@@ -300,3 +300,62 @@ describe("the guest's bytes are never the bytes that go on (a parser differentia
     }
   });
 });
+
+describe("PH-4.1 F7: the carry scans file contents, not only names", () => {
+  const ghToken = ["gh", "p_", "Zq81XyPw0kLmN3".repeat(3)].join("");
+  const pemText = `${["-----BEGIN", "OPENSSH", "PRIVATE KEY-----"].join(" ")}\nAAAAB3NzaC1yc2EAAAADAQABAAABAQC7\n${["-----END", "OPENSSH", "PRIVATE KEY-----"].join(" ")}\n`;
+
+  it("drops a file whose name no pattern lists but whose contents hold a secret shape, keeps the rest, and reports a count only", async () => {
+    const d = scratchDir("fxs-content-");
+    put(d, "notes.md", "# notes\nwe chose option B\n");
+    put(d, "auth.json", `{"note":"x","blob":"${ghToken}"}`);
+    put(d, "deep/session.sqlite", `junk ${ghToken} junk`);
+    put(d, "deep/deploy", pemText);
+    put(d, "deep/plain.txt", "nothing to see\n");
+    expect(isCredentialName("auth.json")).toBe(false);
+    let dropped = 0;
+    const out = canonicalStateTar(tarOf(d), { onDropped: (n) => (dropped = n) });
+    expect(dropped).toBe(3);
+    const names = checkStateTar(out).map((e) => e.path).sort();
+    expect(names).toEqual(["deep", "deep/plain.txt", "notes.md"]);
+    expect(out.includes(Buffer.from(ghToken))).toBe(false);
+    expect(out.includes(Buffer.from("AAAAB3NzaC1yc2E"))).toBe(false);
+  });
+
+  it("scans the first bytes of a large file and does not drop a clean one", () => {
+    const d = scratchDir("fxs-content2-");
+    put(d, "big.txt", `${"clean line\n".repeat(30_000)}`);
+    put(d, "early.txt", `${ghToken}\n${"clean line\n".repeat(30_000)}`);
+    let dropped = 0;
+    const names = checkStateTar(canonicalStateTar(tarOf(d), { onDropped: (n) => (dropped = n) })).map((e) => e.path);
+    expect(dropped).toBe(1);
+    expect(names).toEqual(["big.txt"]);
+  });
+
+  it("keeps ordinary notes that only mention a password, a key or a token, and a 64-character build id; drops a token, a JWT and a PEM block", () => {
+    const d = scratchDir("fxs-content3-");
+    const jwt = ["ey", "Jhbgc", "iOiJIUzI1NiJ9", ".", "ey", "JzdWIiOiIxMjM0NTY3ODkwIn0", ".", "SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV"].join("");
+    put(d, "prose1.md", "API key: rotate monthly\n");
+    put(d, "prose2.md", "password: see the vault entry\n");
+    put(d, "prose3.md", "The secret: never commit .env files.\n");
+    put(d, "prose4.md", "wire the token = refresh loop\n");
+    put(d, "build.txt", `build id ${"a1B2c3D4".repeat(8)}\n`);
+    put(d, "real-token.txt", `x ${ghToken}\n`);
+    put(d, "jwt.txt", `bearer-less ${jwt}\n`);
+    put(d, "key.pem.txt", pemText);
+    let dropped = 0;
+    const names = checkStateTar(canonicalStateTar(tarOf(d), { onDropped: (n) => (dropped = n) })).map((e) => e.path).sort();
+    expect(dropped).toBe(3);
+    expect(names).toEqual(["build.txt", "prose1.md", "prose2.md", "prose3.md", "prose4.md"]);
+  });
+
+  it("pullStateTar reports the count through onDropped", async () => {
+    const { g, dir } = fresh();
+    put(dir, "ok.md", "fine\n");
+    put(dir, "oauth-token-file", ghToken);
+    let dropped = 0;
+    const tar = await pullStateTar(g.guest, dir, { stage: g.paths.stage, onDropped: (n) => (dropped = n) });
+    expect(dropped).toBe(1);
+    expect(checkStateTar(tar).map((e) => e.path)).toEqual(["ok.md"]);
+  });
+});
