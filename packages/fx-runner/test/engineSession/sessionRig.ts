@@ -1,3 +1,4 @@
+import { createModelRelay } from "../../src/engineSession/modelRelay.js";
 import { SandboxInventory, type MachineJob, type SandboxInventoryRow } from "@fulcrumaxe/runner-protocol";
 import type { MachineJobClaimResult, MachineJobProgressResult } from "../../src/daemon/client.js";
 import { createMachineJobDispatcher, type MachineJobEvent } from "../../src/daemon/machineJobs.js";
@@ -177,11 +178,14 @@ export function sessionRig(): Rig {
     ...(rig.token === undefined
       ? {}
       : {
-          readToken: () => {
-            const fresh = Buffer.from(rig.token as string, "latin1");
-            rig.issued.push(fresh);
-            return fresh;
-          },
+          modelRelay: createModelRelay({
+            readToken: () => {
+              const fresh = Buffer.from(rig.token as string, "latin1");
+              rig.issued.push(fresh);
+              return fresh;
+            },
+            idOf: (name) => name,
+          }),
         }),
     ...(rig.repoToken === undefined ? {} : { repoToken: rig.repoToken }),
     ...(rig.carry === undefined ? {} : { carry: rig.carry }),

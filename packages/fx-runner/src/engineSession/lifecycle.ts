@@ -31,6 +31,7 @@ import type { ResumableVmPort } from "../vm/sandboxd/vmPort.js";
 import type { OperateMark } from "./operateMark.js";
 import type { SessionRegistry } from "./registry.js";
 import type { RepoTokenRefresher } from "./repoToken.js";
+import type { ModelRelay } from "./modelRelay.js";
 import { engineSessionPolicy } from "./sessionPolicy.js";
 
 type FailureCode = NonNullable<SessionJobProgressBody["failure_code"]>;
@@ -85,10 +86,11 @@ export interface EngineSessionDeps {
   paths?: GuestPaths;
   minGuestMb?: number;
   /**
-   * D#845 ON-13b2: the runner's own credential path, a FRESH buffer on each call (the live stack's `readToken`); zeroed here after the send. With it and a port that has a channel (the microVM tier), a start hands the credential in
-   * and starts the engine host (`credentials`, `supervisor`), and every stop sends a channel `stop` (the credential wiped, the host ended) before anything is snapshotted. Left out, a start ends at `session_boot` as before.
+   * PH-4.1-F3: how the model credential stays on the host. With it and a port that has a channel (the microVM tier), a start enrolls the session's VM before its policy goes in force, hands the guest only a placeholder
+   * (the reverse relay attaches the real credential to calls for the model host, host-side) and starts the engine host (`credentials`, `supervisor`), and every stop sends a channel `stop` (the host ended) before anything
+   * is snapshotted. Left out, a start ends at `session_boot` as before.
    */
-  readToken?: () => Buffer;
+  modelRelay?: ModelRelay;
   /** D#845 ON-18: the refresh loop of the session's repo-scoped token. A start that handed the credential in begins it (after `done`, with this start job's id as the session id); a stop and a delete end it. Left out: no token is asked for. */
   repoToken?: RepoTokenRefresher;
   /** D#845 ON-18b: the standard tier's way to hand the repo token over (it has no channel): it replaces the session's token file. A start on a port with no channel begins the same loop through it. */
@@ -360,6 +362,7 @@ export function createEngineSessionHandlers(deps: EngineSessionDeps): { engine_s
           made = "new";
           await port.create(name, "agent");
         }
+        deps.modelRelay?.enroll(name); // before the policy goes in force: the relay attaches the credential only for a VM enrolled here
         await port.startEgress(name).catch(() => p.fail("session_create", "vm_egress_unavailable", "egress"));
         const guest = await deps.vm.guestOf(handleOf(name));
         // the closed template goes in force, and is awaited, before a byte is sent in
@@ -380,12 +383,13 @@ export function createEngineSessionHandlers(deps: EngineSessionDeps): { engine_s
         await p.say("session_boot", "started");
         await port.waitGuest(name, signal).catch(() => p.fail("session_boot", "vm_boot_failed", "guest"));
         await p.say("session_boot", "ok");
-        if (p.channel !== undefined && deps.readToken !== undefined) {
-          // the credential goes in over the channel from the runner's own source and is zeroed here; then the guest is told whose session it is and the first tick starts the host (the guest's ticker runs the rest)
+        if (p.channel !== undefined && deps.modelRelay !== undefined) {
+          // the guest gets a placeholder over the channel; the real credential never leaves the host (the reverse relay attaches it). The runner must still have one to attach, or the start fails here, as before.
           await p.say("credentials", "started");
           let token: Buffer | undefined;
           try {
-            token = deps.readToken();
+            deps.modelRelay.check();
+            token = deps.modelRelay.placeholder();
             await p.channel.tokenPut(token);
           } catch {
             // fx-swallow-ok: replaced by the one closed code; nothing about the token or the cause may travel
@@ -406,10 +410,10 @@ export function createEngineSessionHandlers(deps: EngineSessionDeps): { engine_s
         // the memory is in and the session is up: the cloud may delete its copy now (a call that fails twice leaves the rows to the 24 h sweep)
         if (job.args.carry !== undefined) await tellImported(job.job_id);
         // the bridge now reads the session's events and forwards its commands; the repository is the signed job's own
-        if (p.channel !== undefined && deps.readToken !== undefined) deps.sessions?.register({ repo_gh_id: job.repo_gh_id, job_id: job.job_id, engine_version: job.args.engine_version, fresh: mode !== "resumed", channel: p.channel });
+        if (p.channel !== undefined && deps.modelRelay !== undefined) deps.sessions?.register({ repo_gh_id: job.repo_gh_id, job_id: job.job_id, engine_version: job.args.engine_version, fresh: mode !== "resumed", channel: p.channel });
         // the guest holds the model credential and runs the host: the repo token comes next, at the start job's own id, which the cloud takes as the session's
         const channel = p.channel;
-        if (channel !== undefined && deps.readToken !== undefined) deps.repoToken?.begin(job.repo_gh_id, job.job_id, (token) => channel.tokenPut(token, "github"));
+        if (channel !== undefined && deps.modelRelay !== undefined) deps.repoToken?.begin(job.repo_gh_id, job.job_id, (token) => channel.tokenPut(token, "github"));
         else if (channel === undefined && deps.putRepoToken !== undefined) {
           const put = deps.putRepoToken;
           deps.repoToken?.begin(job.repo_gh_id, job.job_id, (token) => put(name, token));

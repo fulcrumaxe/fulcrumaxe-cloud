@@ -7,6 +7,7 @@
  */
 import type { HostSandbox } from "../../sandbox/hostSandbox.js";
 import { createMicrovmSandbox, type MicrovmSandbox, type MicrovmSandboxConfig } from "./microvmSandbox.js";
+import { createModelRelay, type ModelRelay } from "../../engineSession/modelRelay.js";
 import { createEgressPolicyPort, type EgressStarters } from "./policyPort.js";
 import { createDaemonSdk, idOfRunner, runnerIdPrefix, type DaemonSdk } from "./sdkAdapter.js";
 import { assertNotRoot, Sandboxd, type SandboxdDeps } from "./sandboxd.js";
@@ -71,6 +72,8 @@ export interface LiveMicrovm {
   memMb: number;
   bindings: GuestBindings;
   readToken: () => Buffer;
+  /** An engine session's model credential stays on the host: the reverse relay attaches it for the enrolled sessions' VMs (PH-4.1-F3). */
+  modelRelay: ModelRelay;
 }
 
 type Complete = { [K in keyof LiveMicrovmParts]-?: NonNullable<LiveMicrovmParts[K]> };
@@ -104,7 +107,9 @@ export function createLiveMicrovm(parts: LiveMicrovmParts | undefined, runnerHom
     const idPrefix = runnerIdPrefix(runnerHome);
     const idOf = idOfRunner(idPrefix);
     const daemon = new Sandboxd({ ...parts.deps, boot: parts.boot });
-    const policy = createEgressPolicyPort({ helper: parts.deps.helper, uid: parts.uid, egress: parts.egress });
+    // an engine session's model credential is attached by the reverse relay, host-side; a job's own VM is never enrolled, so its policy is unchanged
+    const modelRelay = createModelRelay({ readToken: parts.readToken, idOf });
+    const policy = createEgressPolicyPort({ helper: parts.deps.helper, uid: parts.uid, egress: parts.egress, inject: (id) => modelRelay.inject(id) });
     const sdk = createDaemonSdk({ daemon, policy, template: parts.template, memMb: parts.memMb, idOf });
     // the working copy crosses into the guest at the agent's start: the crossing wraps the guest runtime, so the port itself decides nothing about a working copy (B-5b)
     const crossing = createWorkspaceCrossing(parts.makeRuntime);
@@ -139,6 +144,7 @@ export function createLiveMicrovm(parts: LiveMicrovmParts | undefined, runnerHom
       memMb: parts.memMb,
       bindings,
       readToken: parts.readToken,
+      modelRelay,
     };
   } catch {
     // fx-swallow-ok: a daemon that refuses to be built (run as root, no euid) is a build that is not wired; the error text is not kept
