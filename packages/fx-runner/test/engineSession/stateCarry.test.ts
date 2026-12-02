@@ -91,6 +91,21 @@ async function carried(over: (r: Rig, dir: string) => void = () => undefined): P
 }
 
 describe("a stop that names a carry", () => {
+  it("leaves out a file whose contents hold a token shape, logs one fixed line with the count only, and puts the count on the stop report", async () => {
+    const token = ["gh", "p_", "Zq81XyPw0kLmN3".repeat(3)].join("");
+    const { r, cloud } = await carried((_r, dir) => {
+      writeFileSync(path.join(dir, "auth.json"), `{"t":"${token}"}`);
+      writeFileSync(path.join(dir, "api.md"), "API key: rotate monthly\n");
+    });
+    expect(cloud.sealed).toBe(true);
+    const bundle = Buffer.concat([...cloud.held.keys()].sort((a, b) => a - b).map((i) => cloud.held.get(i) as Buffer));
+    expect(bundle.includes(Buffer.from(token))).toBe(false);
+    expect(bundle.includes(Buffer.from("rotate monthly"))).toBe(true);
+    expect(r.lines).toEqual(["state carry: 1 file(s) left out because their contents held a secret"]);
+    expect(r.stopReports.at(-1)?.carryDropped).toBe(1);
+    expect(JSON.stringify(r.lines)).not.toContain("auth.json");
+  });
+
   it("exports the state directory, uploads it whole and seals it; credential-shaped files stay behind; no tar is left in the guest", async () => {
     const { r, cloud } = await carried((_r, dir) => {
       writeFileSync(path.join(dir, ".env"), "TOKEN=never\n");

@@ -79,6 +79,8 @@ const ROWS: Row[] = [
   row("stripe_key", "rk" + "_live_" + alnum(24)),
   row("session_cookie", alnum(40), "__Host-fx" + "_session="),
   row("session_cookie", alnum(40), "__Host-fx" + "_ops_session="),
+  row("pem_private_key", alnum(60), ["-----BEGIN", "OPENSSH", "PRIVATE KEY-----"].join(" ") + "\n", "\n" + ["-----END", "OPENSSH", "PRIVATE KEY-----"].join(" ")),
+  row("pem_private_key", alnum(60), ["-----BEGIN", "RSA", "PRIVATE KEY-----"].join(" ") + "\\n", "\\n" + ["-----END", "RSA", "PRIVATE KEY-----"].join(" ")),
 ];
 
 /** Wrappers a secret must be found inside: a string, a nested object, an array element. */

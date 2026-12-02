@@ -65,6 +65,8 @@ export interface SessionStopReport {
   method: "vm_stop" | "unit";
   survivors: number;
   paused: { synced: boolean };
+  /** Files the state carry left out because their contents held a secret shape (a count, never a name or a value); absent when the stop named no carry. */
+  carryDropped?: number;
 }
 
 export interface EngineSessionDeps {
@@ -109,6 +111,8 @@ export interface EngineSessionDeps {
   carry?: StateCarryClient;
   /** Told once when a stop of a RUNNING session ended well (never for a stop that found nothing up, and never for a failed one). */
   stopped?: (report: SessionStopReport) => void;
+  /** One fixed-text line at a time (never a name or a value); used to say how many files a carry left out. */
+  log?: (line: string) => void;
 }
 
 /** What the guest's supervisor records as the reason its host ended: a halt and an operate-off say so; a person's own stop is theirs; the cloud's other causes are the machine's. */
@@ -156,13 +160,19 @@ export function createEngineSessionHandlers(deps: EngineSessionDeps): { engine_s
    * The stop's export, after the host has ended and while the guest is still up (or woken with no way out). Never throws and never fails the stop (the session did stop): whatever goes wrong is told to the cloud on the carry's own `fail`
    * route, which keeps the carry open so a person decides. No guest to ask is `export_failed`.
    */
-  async function exportCarry(guest: SdkSandbox | undefined, jobId: string): Promise<void> {
+  async function exportCarry(guest: SdkSandbox | undefined, jobId: string, onDropped?: (count: number) => void): Promise<void> {
     const carry = deps.carry;
     const failed = async (code: "too_large" | "link" | "export_failed"): Promise<void> => void (await carry?.fail(jobId, code).catch(() => false)); // fx-swallow-ok: a report that failed leaves the carry unsealed, which is the same refusal
     if (carry === undefined || guest === undefined) return failed("export_failed");
     let tar: Buffer;
     try {
-      tar = await pullStateTar(guest, stateDir(), { stage: stage() });
+      tar = await pullStateTar(guest, stateDir(), {
+        stage: stage(),
+        onDropped: (count) => {
+          deps.log?.(`state carry: ${count} file(s) left out because their contents held a secret`);
+          onDropped?.(count);
+        },
+      });
     } catch (error) {
       // fx-swallow-ok: reported as the closed code; the error's text is never kept
       return failed(error instanceof StateOutError ? error.code : "export_failed");
@@ -456,9 +466,10 @@ export function createEngineSessionHandlers(deps: EngineSessionDeps): { engine_s
         }
         if (!vmDown) await deps.vm.quiesce(handleOf(name));
         // the guest's file systems are flushed while it still runs: what a park's snapshot reads is not a half-written file
+        let carryDropped = 0;
         const synced = p.channel === undefined || vmDown ? false : await runInGuest(await deps.vm.guestOf(handleOf(name)), { cmd: "sync", args: [] }, SYNC_MS).then((r) => r.exitCode === 0 && !r.timedOut, () => false);
         // the host has ended and nothing is writing: the state directory goes to the cloud while the guest is still up (a VM that went down has nothing to read)
-        if (job.args.carry !== undefined) await exportCarry(vmDown ? undefined : await deps.vm.guestOf(handleOf(name)).catch(() => undefined), job.job_id); // fx-swallow-ok: no guest is the closed `export_failed`
+        if (job.args.carry !== undefined) await exportCarry(vmDown ? undefined : await deps.vm.guestOf(handleOf(name)).catch(() => undefined), job.job_id, (count) => (carryDropped = count)); // fx-swallow-ok: no guest is the closed `export_failed`
         await p.say("session_stop", "ok");
         await p.say("snapshot", "started");
         if (vmDown) {
@@ -472,7 +483,7 @@ export function createEngineSessionHandlers(deps: EngineSessionDeps): { engine_s
           await port.releaseEgress(name).catch(() => p.fail("snapshot", "vm_teardown_incomplete", "egress"));
         }
         await p.say("snapshot", "ok");
-        deps.stopped?.({ repo_gh_id: job.repo_gh_id, job_id: job.job_id, reason: job.args.reason, method: deps.tier ?? "vm_stop", survivors, paused: { synced } });
+        deps.stopped?.({ repo_gh_id: job.repo_gh_id, job_id: job.job_id, reason: job.args.reason, method: deps.tier ?? "vm_stop", survivors, paused: { synced }, ...(job.args.carry === undefined ? {} : { carryDropped }) });
       }
       if (life.registry.get(name) !== undefined) life.registry.markStopped(name);
       await p.say("done", "ok");

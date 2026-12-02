@@ -899,6 +899,7 @@ export async function runCommand(ctx: CommandContext, host: RunHost, hooks: RunH
               repoOf: createRepoLookup({ git: setupParts.git, mirrorDir: (id: number) => mirrors.dir({ id: String(id), owner: "-", name: "-" }) }),
               mark: createOperateMark({ stateDir, uid: host.uid, log: (event) => ctx.out(`fx-runner: ${event.event}`) }),
               runnerId: registration.runner_id,
+              log: (line: string) => ctx.out(`fx-runner: ${line}`),
               cloudOrigin: registration.cloud_origin,
               carry: stateCarry,
             };
@@ -931,7 +932,7 @@ export async function runCommand(ctx: CommandContext, host: RunHost, hooks: RunH
               sessions: sessionRegistry,
               readToken: vm.readToken, // the runner's own credential path (`credentials set-vm-token`), a fresh buffer per call
               repoToken,
-              stopped: (r) => ctx.out(`fx-runner: engine session stopped (${r.method}, ${r.survivors} survivors, synced ${r.paused.synced})`),
+              stopped: (r) => ctx.out(`fx-runner: engine session stopped (${r.method}, ${r.survivors} survivors, synced ${r.paused.synced}${r.carryDropped === undefined ? "" : `, ${r.carryDropped} carry file(s) left out`})`),
               state: async (name) => (await vm.port.sandboxState?.({ runId: "", sandboxName: name, sessionId: "" })) ?? "unknown",
               ...sessionCommon,
             });

@@ -21,6 +21,15 @@ describe("the repo token redaction list is wired into everything the bridge send
     expect(secrets![1]).toContain(`...${name}.redactValues()`);
   });
 
+  it("PH-4.1 F7: run.ts gives the engine session handlers of BOTH tiers a log (through sessionCommon) and the stop line says how many carry files were left out", () => {
+    const run = src("commands/run.ts");
+    const common = run.slice(run.indexOf("const sessionCommon ="), run.indexOf("const microvmSessions ="));
+    expect(common).toMatch(/\n\s*log: \(line: string\) => ctx\.out\(`fx-runner: \$\{line\}`\),/);
+    const tiers = run.match(/createEngineSessionHandlers\(\{[^\n]*\n?[\s\S]*?\.\.\.sessionCommon/g) ?? [];
+    expect(tiers.length).toBeGreaterThanOrEqual(2);
+    expect(run).toMatch(/stopped: \(r\) => ctx\.out\([^\n]*r\.carryDropped/);
+  });
+
   it("the session unit gives the same secrets to both channel tails and to the command inbox", () => {
     const unit = src("engineBridge/sessionUnit.ts");
     expect(unit.match(/createChannelTail\(\{[^\n]*secrets: deps\.secrets/g)).toHaveLength(2);
