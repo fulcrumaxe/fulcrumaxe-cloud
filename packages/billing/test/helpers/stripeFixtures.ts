@@ -29,16 +29,23 @@ export function rawCheckoutSessionCompleted(
     plan?: string;
     paymentStatus?: string;
     consent?: 'accepted' | null;
+    /** PH-4.10q: the event type (default `checkout.session.completed`); the async ones carry the same session object. */
+    eventType?: 'checkout.session.completed' | 'checkout.session.async_payment_succeeded' | 'checkout.session.async_payment_failed';
+    /** PH-4.10q: false builds a session our server did not create (no marker), as a Payment Link or a Dashboard session would. Default true. */
+    ours?: boolean;
+    sessionId?: string;
+    paymentLink?: string;
   },
 ): string {
-  return rawEvent(p, 'checkout.session.completed', {
-    id: 'cs_test_1',
+  return rawEvent(p, p.eventType ?? 'checkout.session.completed', {
+    id: p.sessionId ?? 'cs_test_1',
+    ...(p.paymentLink ? { payment_link: p.paymentLink } : {}),
     object: 'checkout.session',
     client_reference_id: p.accountId,
     customer: p.stripeCustomerId,
     subscription: p.subscriptionId === undefined ? defaultSubscriptionId(p.stripeCustomerId) : p.subscriptionId,
     payment_status: p.paymentStatus ?? 'paid',
-    metadata: p.plan ? { plan: p.plan } : {},
+    metadata: { ...(p.plan ? { plan: p.plan } : {}), ...(p.ours === false ? {} : { fx_purpose: 'hosted_checkout', fx_account: p.accountId }) },
     ...(p.consent !== undefined ? { consent: { terms_of_service: p.consent } } : {}),
   });
 }

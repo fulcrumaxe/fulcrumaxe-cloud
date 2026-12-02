@@ -4,6 +4,7 @@ import { enginePricePerMonthUsd } from '@fx/spend';
 import type Stripe from 'stripe';
 import type { PoolClient } from 'pg';
 import { withPlatformOps } from './pg.js';
+import { recordBillingMove } from './audit.js';
 import { applyFetchedSubscription } from './subscriptionSync.js';
 import { authorizeAccountWrite } from './authorize.js';
 import { stripeEnginePriceIdFromEnv, stripeEnginePriceIdsFromEnv, stripeKeyIsLive, stripeSecretKeyFromEnv } from './env.js';
@@ -190,12 +191,32 @@ export async function addItemToSubscription(pool: BillingCtx['pool'], stripe: St
 export async function setEngineQuantity(ctx: BillingCtx, input: { accountId: string; quantity: number; stripe: StripeLike; liveEngines: () => Promise<number> }): Promise<EngineResult> {
   const authFailure = await authorizeAccountWrite(ctx, input.accountId);
   if (authFailure) return authFailure;
+  const seen: { from: number | null } = { from: null };
+  const result = await setEngineQuantityAuthorized(ctx, input, seen);
+  await recordEngineQuantityMove(ctx, input.accountId, 'api', seen.from, input.quantity, result);
+  return result;
+}
+
+/** PH-4.10p: how a money move answered, in the three words the audit row uses: the change is in place, the provider holds it for payment, or it was refused (with the closed reason). */
+export function moveOutcome(result: EngineResult): { result: 'applied' | 'held_for_payment' | 'refused'; reason?: string } {
+  if (result.ok) return { result: 'applied' };
+  if (result.reason === PAYMENT_PENDING_RESULT.reason) return { result: 'held_for_payment' };
+  return { result: 'refused', reason: result.reason };
+}
+
+/** PH-4.10p: one audit row for an engine quantity request, after the answer: who (the actor the definer stamps), the account, the total it held, the total asked, and the result. `from` is null when it was never read. */
+export async function recordEngineQuantityMove(ctx: BillingCtx, accountId: string, via: 'api' | 'checkout', from: number | null, to: number, result: EngineResult): Promise<void> {
+  await recordBillingMove(ctx, accountId, 'billing.engine_quantity_requested', { via, from, to, ...moveOutcome(result), ...(result.ok && result.alreadyHeld ? { already_held: true } : {}) });
+}
+
+async function setEngineQuantityAuthorized(ctx: BillingCtx, input: { accountId: string; quantity: number; stripe: StripeLike; liveEngines: () => Promise<number> }, seen: { from: number | null }): Promise<EngineResult> {
   if (!isValidEngineQuantity(input.quantity)) return { ok: false, reason: 'invalid_quantity' };
   const engineIds = stripeEnginePriceIdsFromEnv();
   if (engineIds.length === 0) return { ok: false, reason: 'invalid_plan' };
 
   const row = await withPlatformOps(ctx.pool, async (client) => (await client.query<EngineAccountRow>(ENGINE_ACCOUNT_SQL, [input.accountId])).rows[0] ?? null);
   if (!row) return { ok: false, reason: 'account_not_found' };
+  seen.from = row.engine_quantity ?? 0;
   const standing = engineStanding(row);
   if (standing.kind !== 'paying') {
     const reason = standing.kind === 'not_paying' ? 'subscription_not_paying' : 'no_subscription';
