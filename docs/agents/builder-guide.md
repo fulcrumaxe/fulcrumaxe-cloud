@@ -250,8 +250,8 @@ The rules live in `packages/db/migrations/README.md`. In short:
   workspace Playwright config prints a skip line and exits 0 before any server starts
   (`apps/workspace/e2e/runner-job-guard.mjs`). The real-browser specs are covered by CI, not by your
   sandbox; do not try to work around the skip.
-- Locally, Playwright reuses a server already listening on the default ports and may serve an old
-  build. Run on free ports after a fresh build: `E2E_PORT=4419 E2E_FIRST_PARTY_PORT=4420`.
+- Playwright picks free ports and refuses a pinned `E2E_PORT` that already has a listener; it never
+  reuses a running server unless `E2E_REUSE_SERVER=1` is set. Still run after a fresh build.
 - Pages run on a fake clock (`apps/workspace/e2e/helpers/boot.ts` installs it). Derive test dates
   from the page clock, never from `Date.now()` in the test process.
 - A visual claim needs a number. Use `pixelDiff` in `apps/workspace/e2e/helpers/pixel.ts` against
