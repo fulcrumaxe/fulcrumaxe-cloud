@@ -929,7 +929,7 @@ export async function runCommand(ctx: CommandContext, host: RunHost, hooks: RunH
               vm: vmDeps,
               port: (options) => vm.vmPort(options),
               sessions: sessionRegistry,
-              readToken: vm.readToken, // the runner's own credential path (`credentials set-vm-token`), a fresh buffer per call
+              modelRelay: vm.modelRelay, // the runner's own credential path (`credentials set-vm-token`) stays on the host; the guest gets a placeholder
               repoToken,
               stopped: (r) => ctx.out(`fx-runner: engine session stopped (${r.method}, ${r.survivors} survivors, synced ${r.paused.synced})`),
               state: async (name) => (await vm.port.sandboxState?.({ runId: "", sandboxName: name, sessionId: "" })) ?? "unknown",

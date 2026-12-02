@@ -3,6 +3,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { fakeChannel, type FakeChannel } from "../helpers/fakeChannel.js";
 import { RUNNER_ID } from "../helpers/machineJobFixture.js";
+import { MODEL_PLACEHOLDER } from "../../src/engineSession/modelRelay.js";
 import { createEngineSessionHandlers, sessionStopperOf } from "../../src/engineSession/lifecycle.js";
 import { NAME, compactSession, del, sessionRig, start, stop, type Rig } from "./sessionRig.js";
 
@@ -52,16 +53,17 @@ function wired(answers: (header: Record<string, unknown>) => unknown = () => ({ 
 const ops = (c: FakeChannel): string[] => c.requests.map((q) => String(q.header["op"]));
 
 describe("a start with the channel", () => {
-  it("hands the credential in (the bytes, once), writes the session config for the guest, and starts the host with the first tick", async () => {
+  it("hands the guest only the placeholder (once), never the credential, writes the session config for the guest, and starts the host with the first tick", async () => {
     const { r, channel } = wired();
     await r.run(start(r.repo.commit, false));
     expect(compactSession(r.reports)).toEqual(WITH_HOST);
     expect(ops(channel)).toEqual(["token_put", "tick"]);
-    expect(channel.requests[0]?.header).toEqual({ op: "token_put", name: "claude", size: TOKEN.length });
-    expect(channel.requests[0]?.body?.toString("latin1")).toBe(TOKEN);
+    expect(channel.requests[0]?.header).toEqual({ op: "token_put", name: "claude", size: MODEL_PLACEHOLDER.length });
+    expect(channel.requests[0]?.body?.toString("latin1")).toBe(MODEL_PLACEHOLDER);
+    for (const q of channel.requests) expect(`${JSON.stringify(q.header)}${q.body?.toString("latin1") ?? ""}`).not.toContain(TOKEN);
     expect(channel.requests[1]?.header).toEqual({ op: "tick", kind: "loop" });
-    expect(r.issued).toHaveLength(1);
-    expect(r.issued[0]?.every((b) => b === 0), "the runner's copy of the credential is zeroed after the send").toBe(true);
+    expect(r.issued, "the credential is read once, to check it is there, and zeroed").toHaveLength(1);
+    expect(r.issued[0]?.every((b) => b === 0), "the runner's copy of the credential is zeroed").toBe(true);
     const machine = r.machines.get(NAME)!;
     const config = JSON.parse(readFileSync(path.join(machine.root, "sandbox", ".fx-engine", "session.json"), "utf8")) as Record<string, unknown>;
     expect(config).toEqual({ repo_gh_id: "77", repo_checkout: machine.guest.paths.workspace, runner_id: RUNNER_ID, cloud_origin: "https://cloud.fictional.invalid" });
