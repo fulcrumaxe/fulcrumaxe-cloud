@@ -552,7 +552,7 @@ export function placeRefusal(e, name) {
   const code = e && typeof e.code === "string" ? e.code : "";
   if (code === "repo_visibility_unknown") return { code, text: "GitHub didn't say whether " + (name || "this repo") + " is public or private. Try again in a minute." };
   if (code === "machine_not_eligible" && typeof e.reason === "string" && Object.hasOwn(NOT_ELIGIBLE_BY_REASON, e.reason)) return { code, text: NOT_ELIGIBLE_BY_REASON[e.reason], reason: e.reason };
-  if (Object.hasOwn(PLACE_BY_CODE, code)) return { code, text: PLACE_BY_CODE[code][0], also: PLACE_BY_CODE[code][1] || "" };
+  if (Object.hasOwn(PLACE_BY_CODE, code)) return { code, text: PLACE_BY_CODE[code][0], also: PLACE_BY_CODE[code][1] || "", ...(code === "setup_exists" && e && typeof e.setupId === "string" ? { setupId: e.setupId } : {}) };
   const status = e && typeof e.status === "number" ? e.status : 0;
   return { code, text: Object.hasOwn(PLACE_BY_STATUS, status) ? PLACE_BY_STATUS[status] : "The project couldn't be placed. Try again." };
 }
@@ -579,17 +579,29 @@ export function parseReturn(search) {
  */
 export function mountProjectPicker(host, env) {
   const S = { stage: "loading", err: null, note: "", data: null, machines: [], settings: null, repo: null, isNew: false, runner: "", operate: false, owner: 0, name: "", vis: "private", busy: false, checking: false, loadFailed: false };
-  let dead = false, offer = null;
+  let dead = false, offer = null, shownStage = ""; // shownStage: the stage last drawn, so a move between stages (not the first draw, not the loading flicker) can move focus
   const twinHost = h("div", { class: "ob-twin-host", "data-testid": "ob-twin-host" }); // D#845 ON-27e: the private twin's card; it keeps its own state across the picker's redraws
   const bdi = (t) => h("bdi", null, t);
   const p = (t, id) => h("p", { class: "ob-muted", "data-testid": id }, t);
   const btn = (id, label, fn, o = {}) => h("button", { type: "button", class: "ob-btn" + (o.primary ? " ob-btn-primary" : ""), "data-testid": "ob-pick-" + id, "data-focus": id, disabled: o.disabled || S.busy, onClick: fn }, label);
   const go = (stage) => { S.stage = stage; S.err = null; S.note = ""; draw(); };
   function draw(focus) {
+    // A redraw of the SAME stage (a background machine refresh, the twin card) replaces every node, so a focused heading or control is remembered by a selector and given back to its new twin.
+    const act = typeof document !== "undefined" ? document.activeElement : null;
+    let held = "";
+    if (act && act !== document.body && typeof host.contains === "function" && host.contains(act) && typeof act.getAttribute === "function") {
+      const fk = act.getAttribute("data-focus"), tk = act.getAttribute("data-testid");
+      held = act.getAttribute("data-stage-heading") !== null ? "[data-stage-heading]" : fk ? '[data-focus="' + fk + '"]' : tk ? '[data-testid="' + tk + '"]' : "";
+    }
     if (dead) return;
-    host.replaceChildren(h("div", { class: "ob-picker", "data-testid": "ob-picker", "data-stage": S.stage }, S.err ? h("p", { class: "ob-error", role: "alert", "data-testid": "ob-pick-error" }, S.err.text) : "", S.err && S.err.also === "setup" ? btn("see-setup", "See that setup", env.onPlaced) : "", S.err && S.err.also === "machine" && env.canOpen("runners") ? btn("add-machine", "Add a machine", () => env.openApp("runners")) : "", S.err && S.err.also === "engine" && typeof env.runAction === "function" ? btn("add-engine", "Add an engine", () => env.runAction("add_engine")) : "", S.note ? p(S.note, "ob-pick-note") : "", view()));
+    host.replaceChildren(h("div", { class: "ob-picker", "data-testid": "ob-picker", "data-stage": S.stage }, S.err ? h("p", { class: "ob-error", role: "alert", "data-testid": "ob-pick-error" }, S.err.text) : "", S.err && S.err.also === "setup" ? btn("see-setup", "See that setup", () => (typeof env.openSetup === "function" ? env.openSetup(S.err.setupId || "") : env.onPlaced())) : "", S.err && S.err.also === "machine" && env.canOpen("runners") ? btn("add-machine", "Add a machine", () => env.openApp("runners")) : "", S.err && S.err.also === "engine" && typeof env.runAction === "function" ? btn("add-engine", "Add an engine", () => env.runAction("add_engine")) : "", S.note ? p(S.note, "ob-pick-note") : "", view()));
     const f = focus && host.querySelector('[data-focus="' + focus + '"]');
+    // WCAG 2.4.3: when the picker moves to another stage, focus follows to that stage's heading (it takes focus by script only: tabindex -1).
+    const moved = shownStage !== "" && shownStage !== S.stage && shownStage !== "loading" && S.stage !== "loading";
+    shownStage = S.stage;
     if (f) f.focus();
+    else if (moved) { const hd = host.querySelector("[data-stage-heading]"); if (hd) hd.focus(); }
+    else if (held && (!document.activeElement || document.activeElement === document.body)) { const again = host.querySelector(held); if (again) again.focus(); } // only when focus fell out: a user who moved elsewhere is left alone
   }
   async function read() {
     S.loadFailed = false;
@@ -717,11 +729,12 @@ export function mountProjectPicker(host, env) {
   function createView() {
     const { owners, ownersUnknown } = S.data;
     const back = btn("back", "Back", () => go("pick"));
-    if (ownersUnknown) return [p(OWNERS_UNKNOWN, "ob-pick-owners-unknown"), btn("retry-owners", "Try again", reload, { primary: true }), back];
-    if (!owners.length) return [p(NO_OWNERS, "ob-pick-no-owner"), btn("install", "Install the GitHub App", install, { primary: true }), back];
+    const heading = h("h3", { class: "ob-sub", tabindex: -1, "data-stage-heading": "", "data-testid": "ob-pick-heading" }, "Create a new project");
+    if (ownersUnknown) return [heading, p(OWNERS_UNKNOWN, "ob-pick-owners-unknown"), btn("retry-owners", "Try again", reload, { primary: true }), back];
+    if (!owners.length) return [heading, p(NO_OWNERS, "ob-pick-no-owner"), btn("install", "Install the GitHub App", install, { primary: true }), back];
     const field = (label, node) => h("label", { class: "ob-label" }, label, node);
     return [
-      h("h3", { class: "ob-sub" }, "Create a new project"),
+      heading,
       owners.length === 1 ? p(["Owner: ", bdi(owners[0].login)], "ob-pick-owner")
         : field("Owner", h("select", { class: "ob-input", "data-testid": "ob-pick-owner", onChange: (ev) => { S.owner = Number(ev.target.value); } }, h("option", { value: "0" }, "Choose an owner"), owners.map((o) => h("option", { value: String(o.gh_id), selected: S.owner === o.gh_id }, o.login)))),
       field("Name", h("input", { class: "ob-input", type: "text", value: S.name, maxLength: 100, autocomplete: "off", "data-testid": "ob-pick-name", onInput: (ev) => { S.name = ev.target.value.trim(); } })),
@@ -736,7 +749,7 @@ export function mountProjectPicker(host, env) {
     const choices = S.machines;
     const eligible = choices.some((m) => m.ok);
     return [
-      h("h3", { class: "ob-sub" }, ["Set up ", bdi(r.name)]),
+      h("h3", { class: "ob-sub", tabindex: -1, "data-stage-heading": "", "data-testid": "ob-pick-heading" }, ["Set up ", bdi(r.name)]),
       p(pickVisibility(r.visibility) + (S.isNew ? " · new repo" : ""), "ob-pick-vis-line"),
       r.visibility === "public" ? p(PUBLIC_COPY, "ob-pick-public") : "",
       twinHost, // dom-insert-ok: an element built above with h(); the offer fills it
@@ -756,11 +769,12 @@ export function mountProjectPicker(host, env) {
   }
   function view() {
     if (S.stage === "loading") return [p("Loading your repos…", "ob-pick-loading")];
-    if (S.stage === "failed") return [p("Your repos couldn't be loaded.", "ob-pick-load-failed"), btn("retry", "Try again", reload, { primary: true })];
+    if (S.stage === "failed") return [h("h3", { class: "ob-sub", tabindex: -1, "data-stage-heading": "", "data-testid": "ob-pick-load-failed" }, "Your repos couldn't be loaded."), btn("retry", "Try again", reload, { primary: true })];
     if (S.stage === "create") return createView();
     if (S.stage === "confirm") return confirmView();
-    if (S.stage === "placed") return [p(["Placed ", bdi(S.repo.name), "."], "ob-pick-placed"), twinHost]; // dom-insert-ok: an element built above with h()
+    if (S.stage === "placed") return [h("h3", { class: "ob-sub", tabindex: -1, "data-stage-heading": "", "data-testid": "ob-pick-placed" }, ["Placed ", bdi(S.repo.name), "."]), twinHost]; // dom-insert-ok: an element built above with h()
     return [
+      h("h3", { class: "ob-sub", tabindex: -1, "data-stage-heading": "", "data-testid": "ob-pick-heading" }, "Choose a project"),
       S.data.repos.length ? h("ul", { class: "ob-issues", "aria-label": "Your repos" }, S.data.repos.map((r) => h("li", null, h("button", { type: "button", class: "ob-btn ob-repo", "data-testid": "ob-pick-repo", "data-repo": r.id, onClick: () => choose(r, false) }, bdi(r.name), " · ", pickVisibility(r.visibility)))))
         : p("You have no repos yet. Create a new project.", "ob-pick-empty"),
       btn("create", "Create a new project", () => go("create")), btn("reload", "Reload the list", reload),

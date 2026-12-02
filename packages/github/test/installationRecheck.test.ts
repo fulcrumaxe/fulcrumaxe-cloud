@@ -32,6 +32,13 @@ describe("recheckInstallationActive", () => {
     expect(await check(fetchImpl)).toBe(false);
   });
 
+  it("stays silent on a 502: the check answers false and nothing is reported (a gateway answer is not an error to raise)", async () => {
+    const reports = captureReports();
+    expect(await check(reply(502))).toBe(false);
+    expect(reports.classes).toEqual([]);
+    expect(reports.lines).toEqual([]);
+  });
+
   it("reports a failed check as a coded class, with nothing from the error", async () => {
     const reports = captureReports();
     const fetchImpl = (async () => {

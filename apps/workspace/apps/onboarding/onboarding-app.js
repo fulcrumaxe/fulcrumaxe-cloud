@@ -106,7 +106,15 @@ function mountOnboarding(host, launchArg) {
     return null;
   }
 
-  const render = (reread) => { renderBody(); syncPicker(); syncInstall(); syncSurvey(); syncInterview(reread === true); syncTwinChoice(); syncPlan(reread === true); restoreFocus(); };
+  // renderBody() re-appends the picker's host (and the other panel hosts) to the body, and moving a node out of the document drops focus to <body> even though the node comes straight back.
+  // So the control that held focus inside a panel host (the picker's stage heading, say) is remembered and given focus again once the render is done.
+  const panelHosts = () => [projectHost, installHost, planHost, surveyHost, interviewHost, twinHost];
+  const render = (reread) => {
+    const held = document.activeElement;
+    const keep = held && held !== document.body && panelHosts().some((x) => x.contains(held)) ? held : null;
+    renderBody(); syncPicker(); syncInstall(); syncSurvey(); syncInterview(reread === true); syncTwinChoice(); syncPlan(reread === true); restoreFocus();
+    if (keep && keep.isConnected && (!document.activeElement || document.activeElement === document.body)) keep.focus({ preventScroll: true });
+  };
   /** D#845 ON-20b: the install panel is mounted for one setup's open pull request and goes when the step moves on or the pull request is another's. */
   function syncInstall() {
     const step = st.parsed && st.parsed.engine && shownTracks(st.parsed).includes("engine") ? st.parsed.engine.find((s) => s.step === "install") : null;
@@ -116,12 +124,18 @@ function mountOnboarding(host, launchArg) {
     installKey = key;
     if (key) installPanel = st.eng.mountInstallPanel(installHost, { setupId: step.setup_id, announce: (t) => (live.textContent = t), isAdmin: () => window.currentIsAdmin !== false, onChanged: load, signal: abort.signal });
   }
+  /** "See that setup" on the picker's setup_exists refusal: the page reads again for the setup the server named (not the one it last showed), and says so only when that is the setup it now shows. */
+  async function openSetup(id) {
+    await load();
+    const cur = st.parsed ? st.parsed.setup : null;
+    if (cur && id && cur.id.toLowerCase() === id) live.textContent = "Showing the setup for this repo";
+  }
   /** The picker is mounted while the project step is open and its plan gate is clear (an owner or admin only), and goes when the step moves on. */
   function syncPicker() {
     const step = st.parsed && st.parsed.engine && shownTracks(st.parsed).includes("engine") ? st.parsed.engine.find((s) => s.step === "project") : null;
     const want = !destroyed && !!st.eng && !!step && step.state === "active" && !step.plan_gate && window.currentIsAdmin !== false;
     if (!want && picker) { picker.destroy(); picker = null; }
-    else if (want && !picker) picker = st.eng.mountProjectPicker(projectHost, { wanted: () => wanted, wantedDone: () => { wanted = ""; }, announce: (t) => (live.textContent = t), openApp, canOpen, runAction: runPlanAction, onPlaced: load, search: window.location.search, signal: abort.signal, clearReturn: () => window.history.replaceState(null, "", window.location.pathname + window.location.hash) });
+    else if (want && !picker) picker = st.eng.mountProjectPicker(projectHost, { wanted: () => wanted, wantedDone: () => { wanted = ""; }, announce: (t) => (live.textContent = t), openApp, canOpen, runAction: runPlanAction, onPlaced: load, openSetup, search: window.location.search, signal: abort.signal, clearReturn: () => window.history.replaceState(null, "", window.location.pathname + window.location.hash) });
   }
   /** The plan review is mounted while the setup waits at the plan (its draft to review, or the approved one waiting for its install), and goes when the setup moves on or is another one. */
   function syncPlan(reread) {
