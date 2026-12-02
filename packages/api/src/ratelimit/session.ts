@@ -107,6 +107,17 @@ export const SESSION_LIMITS = {
   githubCreateIntent: { name: "github-create-intent", account: TEN_PER_MINUTE },
   /** Resync lists every repository of the account's installations from GitHub: a few a minute is plenty for a person. */
   githubResync: { name: "github-resync", account: [{ limit: 3, seconds: 60 }, { limit: 30, seconds: 3600 }] },
+  /**
+   * PH-4.7-F3: the signals and accept routes are called for every question the interview shows (answer, skip, back, edit, resume), and almost all of those are served from the session cache,
+   * so these are only a ceiling against a script: 60 a minute per user (the default write rate) and 1,200 an hour per account. What costs GitHub reads is `interviewSignalsRead` below.
+   */
+  interviewSignals: { name: "interview-signals", account: [{ limit: 1200, seconds: 3600 }], user: [{ limit: 60, seconds: 60 }] },
+  interviewSignalsAccept: { name: "interview-signals-accept", account: [{ limit: 1200, seconds: 3600 }], user: [{ limit: 60, seconds: 60 }] },
+  /**
+   * PH-4.7-F3: charged once per cache MISS, where the read-only GitHub client is opened (up to 7 reads: languages, root listing, 4 manifests, README). A person needs one miss per
+   * question set per minute, so 6 a minute per user is room for retries; 20 a minute and 200 an hour per account cap one account at about 1,400 reads an hour of a 5,000 an hour installation budget.
+   */
+  interviewSignalsRead: { name: "interview-signals-read", account: [{ limit: 20, seconds: 60 }, { limit: 200, seconds: 3600 }], user: [{ limit: 6, seconds: 60 }] },
   /** Every route that makes a Stripe portal, checkout or cancel call shares one budget. */
   stripe: { name: "stripe", account: TEN_PER_MINUTE },
   /** Sends a real HTTP request to the customer's webhook URL. */

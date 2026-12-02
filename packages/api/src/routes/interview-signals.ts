@@ -1,8 +1,11 @@
 import { z } from "zod";
 import { NotFoundError, acceptSuggestion, factPhrases, getSession, inferRepoSignals, loadManifests, type FinishCtx, type InterviewSession, type RepoFacts, type SignalsCtx } from "@fx/interview";
 import { createSignalReader, type SignalHttp } from "../github/signalReader.js";
+import { clampForCache, createSignalReadCache, type SignalReadCache } from "../github/signalCache.js";
+import { SESSION_LIMITS, enforceSessionRateLimits } from "../ratelimit/session.js";
+import { PgRateLimitStore } from "../ratelimit/store.js";
 import { guarded, idParams, targetBody, toJson, writeRoute } from "./interview-sessions.js";
-import type { RouteEntry } from "../registry.js";
+import type { RouteContext, RouteEntry } from "../registry.js";
 
 /**
  * D#291 PI-6b: what the project interview may learn from the person's repository. Session only (the registry's default) and only the caller's OWN interview. Reads go through the read-only App
@@ -12,17 +15,68 @@ import type { RouteEntry } from "../registry.js";
 /** Set by the app. With none, a repository that could be read answers the "could not read" note, never an error. */
 export const interviewSignalsDeps: { open?: (target: { repoId: string; owner: string; name: string }) => Promise<SignalHttp> } = {};
 
+/**
+ * PH-4.7-F3: what the two routes below already read for a session in the last minute, so listing the suggestions and then accepting one (or re-rendering) reads the repository once. The
+ * follow-up's own facts read does not use it.
+ */
+export const interviewSignalsCache: SignalReadCache = createSignalReadCache();
+
 /** The signals context for one session: the ONE place an installation client is opened, and only for the read-only App with the `preview_read` purpose. */
-export function signalsCtx(ctx: FinishCtx, session: InterviewSession, deadlineAt?: number): SignalsCtx {
+export function signalsCtx(ctx: FinishCtx, session: InterviewSession, deadlineAt?: number, cache?: SignalReadCache, beforeOpen?: () => Promise<void>): SignalsCtx {
   return {
     ...ctx,
     openReader: async (access) => {
       const open = interviewSignalsDeps.open;
       // Checked again here, not trusted from the caller; the client's own kind re-checks the installation's record as well.
       if (open === undefined || session.repoId === null || access.appKind !== "team_readonly" || access.purpose !== "preview_read") throw new Error("signals_unavailable");
-      const http = await open({ repoId: session.repoId, owner: access.owner, name: access.name });
-      // The deadline is an absolute time, so what opening the client (installation lookup, token mint) took is already counted against the reads.
-      return { ...createSignalReader(http, access, deadlineAt === undefined ? {} : { deadlineMs: Math.max(1, deadlineAt - Date.now()) }), close: async () => http.close?.() };
+      const openReal = async () => {
+        const http = await open({ repoId: session.repoId!, owner: access.owner, name: access.name });
+        // The deadline is an absolute time, so what opening the client (installation lookup, token mint) took is already counted against the reads.
+        return { ...createSignalReader(http, access, deadlineAt === undefined ? {} : { deadlineMs: Math.max(1, deadlineAt - Date.now()) }), close: async () => http.close?.() };
+      };
+      if (cache === undefined) return openReal();
+      // Cached: the client is opened (installation lookup, token mint) only when a read misses, so a fully cached call touches GitHub not at all.
+      const scope = JSON.stringify([ctx.principal.accountId, ctx.principal.userId, session.id, session.repoId, access.owner, access.name]);
+      let real: Awaited<ReturnType<typeof openReal>> | undefined;
+      return {
+        read: (async (op: { kind: string }) => {
+          const key = `${scope}:${JSON.stringify(op)}`;
+          const hit = cache.get(key);
+          if (hit) return hit.value;
+          // A miss is the only thing that costs GitHub reads, so it is the only thing the read budget counts.
+          if (real === undefined) {
+            await beforeOpen?.();
+            real = await openReal();
+          }
+          const value = await real.read(op as never);
+          cache.set(key, clampForCache(op, value));
+          return value;
+        }) as never,
+        close: async () => real?.close(),
+      };
+    },
+  };
+}
+
+/**
+ * PH-4.7-F3: the strict budget for what costs GitHub reads is charged here, where a cache miss opens the client, not on every call: the app asks for signals on every question it shows,
+ * and those are served from the cache. `readRepoSignals` turns any failure into the fixed "could not read" note, so a refusal is remembered and thrown again by the route.
+ */
+function readGate(ctx: RouteContext) {
+  const store = new PgRateLimitStore(ctx.pool);
+  const { accountId, userId } = ctx.principal;
+  let refused: unknown;
+  return {
+    beforeOpen: async () => {
+      try {
+        await enforceSessionRateLimits(store, ctx.pool, { accountId, userId }, SESSION_LIMITS.interviewSignalsRead);
+      } catch (e) {
+        refused = e;
+        throw e;
+      }
+    },
+    rethrow: () => {
+      if (refused !== undefined) throw refused;
     },
   };
 }
@@ -69,6 +123,7 @@ function acceptRoute(): RouteEntry {
   const base = writeRoute("signals/accept", "acceptInterviewSignal", "Accept a suggestion from the repository", acceptBody, () => Promise.reject(new Error("unreachable")));
   return {
     ...base,
+    sessionLimit: SESSION_LIMITS.interviewSignalsAccept,
     description:
       "Session only, and only the caller's own live interview. The body names the `rev` the caller last read (a different one is 409 `stale_rev` and nothing is stored), the question, and the `suggestion_id` a signals answer gave for it. " +
       "The suggestion is read again for that session and question and its own text is written as the answer, replacing any earlier one; free text is not accepted. An id that is unknown, stale or another question's is 422 and nothing is stored.",
@@ -79,9 +134,15 @@ function acceptRoute(): RouteEntry {
       const manifests = await guarded(async () => loadManifests());
       const session = await getSession({ ...lctx, manifests }, input.params.id!);
       if (session.createdBy !== userId) throw new NotFoundError("interview: no such session");
-      return guarded(async () =>
-        toJson(await acceptSuggestion(signalsCtx({ ...lctx, manifests }, session), { sessionId: session.id, rev: b.rev, sectionId: b.section_id, questionId: b.question_id, suggestionId: b.suggestion_id })),
-      );
+      const gate = readGate(ctx);
+      try {
+        return await guarded(async () =>
+          toJson(await acceptSuggestion(signalsCtx({ ...lctx, manifests }, session, undefined, interviewSignalsCache, gate.beforeOpen), { sessionId: session.id, rev: b.rev, sectionId: b.section_id, questionId: b.question_id, suggestionId: b.suggestion_id })),
+        );
+      } catch (e) {
+        gate.rethrow();
+        throw e;
+      }
     },
   };
 }
@@ -99,6 +160,7 @@ export const interviewSignalsRoutes: RouteEntry[] = [
     minRole: "member",
     idempotency: "never",
     rateClass: "write",
+    sessionLimit: SESSION_LIMITS.interviewSignals,
     extraResponses: { "404": "No such interview of the caller's.", "409": "`session_not_active`.", "503": "`interview_unconfigured`." },
     paramsSchema: idParams,
     bodySchema,
@@ -112,7 +174,9 @@ export const interviewSignalsRoutes: RouteEntry[] = [
       if (session.createdBy !== userId) throw new NotFoundError("interview: no such session");
       const to = (r: z.infer<typeof ref> | undefined) => (r ? { sectionId: r.section_id, questionId: r.question_id } : undefined);
       const targets = { ...(b.facts_target ? { facts: to(b.facts_target)! } : {}), ...(b.readme_target ? { readme: to(b.readme_target)! } : {}) };
-      const r = await guarded(() => inferRepoSignals(signalsCtx({ ...lctx, manifests }, session), { sessionId: session.id, targets }));
+      const gate = readGate(ctx);
+      const r = await guarded(() => inferRepoSignals(signalsCtx({ ...lctx, manifests }, session, undefined, interviewSignalsCache, gate.beforeOpen), { sessionId: session.id, targets }));
+      gate.rethrow();
       if (r.kind === "skipped") return { outcome: "skipped" as const, reason: r.reason, note: r.note, facts: [], suggestions: [] };
       return {
         outcome: "inferred" as const,

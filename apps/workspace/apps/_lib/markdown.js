@@ -40,25 +40,45 @@ export function safeHttpsUrl(raw) {
 // short scan, never a scan to the end of the text per opener.
 const INLINE = /`([^`\n]+)`|\[([^[\]\n]*)\]\(([^()\s]*)\)|\*\*(?!\s)([^*\n]+?)(?<!\s)\*\*|\*(?!\s)([^*\n]+?)(?<!\s)\*|(?<![A-Za-z0-9])_([^_\n]+)_(?![A-Za-z0-9])/g;
 
+// Backslash escapes (CommonMark): a backslash before ASCII punctuation is that character, as plain text, and
+// cannot start markup. Each pair is swapped for one private-use character before the inline scan (so no
+// delimiter class can see it) and swapped back at the leaves. `escapeAnswer` in packages/interview writes
+// `\[`, `\]`, `\#`, `\-`, `\\` and the like, and also HTML-encodes `&`, `<`, `>`; this renderer builds text
+// nodes only, so it is the one that shows those three entities as the characters they stand for.
+const ESCAPE = /\\([!-/:-@[-`{-~])/g;
+const PUA_BASE = 0xe000;
+const encodeEscapes = (s) => s.replace(ESCAPE, (_m, c) => String.fromCharCode(PUA_BASE + c.charCodeAt(0)));
+const PUA = /[\ue021-\ue07e]/g;
+const hasEscape = (s) => /[\ue021-\ue07e]/.test(s);
+/** An escaped character, as the plain character it stands for. */
+const plain = (s) => s.replace(PUA, (c) => String.fromCharCode(c.charCodeAt(0) - PUA_BASE));
+/** Inside code, backslashes are literal: the escape comes back with its backslash. */
+const raw = (s) => s.replace(PUA, (c) => "\\" + String.fromCharCode(c.charCodeAt(0) - PUA_BASE));
+const ENTITY = /&(amp|lt|gt);/g;
+const decode = (s) => s.replace(ENTITY, (_m, e) => (e === "amp" ? "&" : e === "lt" ? "<" : ">"));
+const textOf = (s) => plain(decode(s));
+const codeOf = (s) => raw(decode(s));
+
 function inlineNodes(text, depth) {
   const out = [];
   let last = 0;
   for (const m of text.matchAll(INLINE)) {
-    if (m.index > last) out.push({ t: "text", v: text.slice(last, m.index) });
+    if (m.index > last) out.push({ t: "text", v: textOf(text.slice(last, m.index)) });
     last = m.index + m[0].length;
-    if (m[1] !== undefined) out.push({ t: "code", v: m[1] });
+    if (m[1] !== undefined) out.push({ t: "code", v: codeOf(m[1]) });
     else if (m[2] !== undefined) {
-      const href = safeHttpsUrl(m[3]);
-      out.push(href ? { t: "link", href, v: m[2] } : { t: "text", v: m[0] });
+      const href = hasEscape(m[3]) ? null : safeHttpsUrl(m[3]);
+      out.push(href ? { t: "link", href, v: textOf(m[2]) } : { t: "text", v: textOf(m[0]) });
     } else {
       const inner = m[4] ?? m[5] ?? m[6];
       const kind = m[4] !== undefined ? "strong" : "em";
-      out.push(depth < MAX_DEPTH ? { t: kind, c: inlineNodes(inner, depth + 1) } : { t: "text", v: inner });
+      out.push(depth < MAX_DEPTH ? { t: kind, c: inlineNodes(inner, depth + 1) } : { t: "text", v: textOf(inner) });
     }
   }
-  if (last < text.length) out.push({ t: "text", v: text.slice(last) });
+  if (last < text.length) out.push({ t: "text", v: textOf(text.slice(last)) });
   return out;
 }
+const inline = (text) => inlineNodes(encodeEscapes(text), 0);
 
 // [\s\S], not ".": \s matches U+2028/2029 and "." does not, so ".*$" after \s+ backtracked quadratically.
 const ITEM = /^\s{0,3}([-*+]|\d{1,9}[.)])\s+([\s\S]*)$/;
@@ -72,7 +92,7 @@ export function parseMarkdown(input) {
   let para = [];
   let list = null;
   const flush = () => {
-    if (para.length) blocks.push({ t: "p", c: inlineNodes(para.join("\n"), 0) });
+    if (para.length) blocks.push({ t: "p", c: inline(para.join("\n")) });
     para = [];
     list = null;
   };
@@ -94,7 +114,7 @@ export function parseMarkdown(input) {
           list = { t: "list", ordered, items: [] };
           blocks.push(list);
         }
-        list.items.push(inlineNodes(item[2], 0));
+        list.items.push(inline(item[2]));
       } else {
         list = null;
         para.push(line);
