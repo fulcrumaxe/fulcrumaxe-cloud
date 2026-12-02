@@ -161,6 +161,7 @@ export const PLAN_BY_CODE = {
   engine_quantity_in_use: { text: "More engines are running than that number. Park or stop an engine first.", link: false },
   subscription_not_paying: { text: "The subscription isn't being paid right now. Settle the payment in Budget & billing, then try again.", link: true },
   payment_pending: { text: "The charge wasn't collected, so nothing changed. Update your payment method and try again.", link: false },
+  plan_price_updating: { text: "This plan's price is being updated; try again shortly.", link: false },
 };
 export const PLAN_BY_STATUS = { 403: "Only the account owner can change the Engine plan.", 422: "That quantity isn't accepted." };
 export const PLAN_FAILED = "The Engine plan couldn't be changed. Try again.";

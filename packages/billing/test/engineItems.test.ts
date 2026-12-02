@@ -6,7 +6,7 @@ import { insertRunner } from '@fx/db/test/helpers/runnerFixtures.js';
 import { createPool } from '../src/pg.js';
 import { createCheckoutSession, getBillingPortalUrl } from '../src/accountLifecycle.js';
 import { ensurePortalConfigurationId, resetPortalConfigurationCache } from '../src/portalConfig.js';
-import { reserve } from '@fx/spend';
+import { enginePricePerMonthUsd, reserve } from '@fx/spend';
 import { captureReports } from './helpers/captureReports.js';
 import { setEngineQuantity, enginePlanOffered, MAX_ENGINE_QUANTITY } from '../src/engineItems.js';
 import { resetPlanDataCache } from '../../plan-data/src/index.js';
@@ -15,7 +15,8 @@ import { applyFetchedSubscription, readFetchClock } from '../src/subscriptionSyn
 import { buildPriceMap } from '../src/priceMap.js';
 import { STRIPE_API_VERSION, reconcileStripeClient, type StripeLike } from '../src/stripeClient.js';
 import { seedAccountWithMember } from './helpers/seed.js';
-import { startStrictStripe, type FakeSubscription, type StrictStripe } from './helpers/strictStripe.js';
+import { startStrictStripe, setPriceShape, resetPriceShapes, type FakeSubscription, type StrictStripe } from './helpers/strictStripe.js';
+import { resetPlanPriceCheck } from '../src/priceCheck.js';
 
 /**
  * D#845 ON-22a against real Postgres and the REAL stripe SDK, over TLS, to the strict Stripe fake: one subscription holding up to two items (a hosted plan,
@@ -76,6 +77,8 @@ describe('engine plan items (real Postgres, strict Stripe fake)', () => {
     delete process.env.STRIPE_PORTAL_CONFIGURATION_ID;
     resetPortalConfigurationCache();
     process.env.STRIPE_PRICE_ID_ENGINE = ENGINE;
+    resetPlanPriceCheck();
+    resetPriceShapes();
   });
   afterEach(() => {
     process.env.STRIPE_PRICE_ID_ENGINE = ENGINE;
@@ -410,6 +413,70 @@ describe('engine plan items (real Postgres, strict Stripe fake)', () => {
       expect(t.fake.items![1]!.quantity).toBe(1);
       const lower = new URLSearchParams(writes()[1]!.body);
       expect([lower.get('payment_behavior'), lower.get('proration_behavior')]).toEqual([null, null]);
+    });
+
+    describe('PH-4.10n the shown price against what the charge would be', () => {
+      const OLD = 'price_old_engine';
+      const month = { interval: 'month', interval_count: 1, usage_type: 'licensed' };
+      const shape = (unit_amount: number | null, extra: Record<string, unknown> = {}) => ({ unit_amount, currency: 'usd', type: 'recurring', billing_scheme: 'per_unit', recurring: month, transform_quantity: null, ...extra });
+      /** A client with no price reader, standing in for a key that may not read prices. */
+      const blind = () => {
+        const c = stripeClient() as unknown as { prices?: unknown };
+        c.prices = undefined;
+        return c as unknown as StripeLike;
+      };
+
+      it('a raise of an item still on an older price that differs from the shown one is refused before any write; lowering it stays allowed', async () => {
+        process.env.STRIPE_PRICE_ID_ENGINE = `${ENGINE},${OLD}`;
+        setPriceShape(OLD, shape(1));
+        const t = await billed([{ priceId: OLD, quantity: 2 }]);
+        expect(await setEngineQuantity(ctx(t), { liveEngines: live(t), accountId: t.accountId, quantity: 5, stripe: like() })).toEqual({ ok: false, reason: 'plan_price_updating' });
+        expect(writes()).toEqual([]);
+        expect(await setEngineQuantity(ctx(t), { liveEngines: live(t), accountId: t.accountId, quantity: 1, stripe: like() })).toEqual({ ok: true });
+        expect(t.fake.items![0]!.quantity).toBe(1);
+      });
+
+      it('an older item whose price still equals the shown price may be raised', async () => {
+        process.env.STRIPE_PRICE_ID_ENGINE = `${ENGINE},${OLD}`;
+        setPriceShape(OLD, shape(Math.round((enginePricePerMonthUsd() ?? 0) * 100)));
+        const t = await billed([{ priceId: OLD, quantity: 2 }]);
+        expect(await setEngineQuantity(ctx(t), { liveEngines: live(t), accountId: t.accountId, quantity: 3, stripe: like() })).toEqual({ ok: true });
+      });
+
+      it.each([
+        ['tiered', shape(null, { billing_scheme: 'tiered' })],
+        ['a quantity transform', shape(Math.round((enginePricePerMonthUsd() ?? 0) * 100), { transform_quantity: { divide_by: 2, round: 'up' } })],
+        ['metered usage', shape(Math.round((enginePricePerMonthUsd() ?? 0) * 100), { recurring: { interval: 'month', interval_count: 1, usage_type: 'metered' } })],
+      ])('a raise on %s is refused', async (_label, odd) => {
+        process.env.STRIPE_PRICE_ID_ENGINE = `${ENGINE},${OLD}`;
+        setPriceShape(OLD, odd);
+        const t = await billed([{ priceId: OLD, quantity: 2 }]);
+        expect(await setEngineQuantity(ctx(t), { liveEngines: live(t), accountId: t.accountId, quantity: 3, stripe: like() })).toEqual({ ok: false, reason: 'plan_price_updating' });
+        expect(writes()).toEqual([]);
+      });
+
+      it('an in-app add with no way to read the price is refused (fail closed), and so is one whose configured price differs; no write either time', async () => {
+        const t = await billed([{ priceId: STARTER, quantity: 1 }]);
+        expect(await setEngineQuantity(ctx(t), { liveEngines: live(t), accountId: t.accountId, quantity: 2, stripe: blind() })).toEqual({ ok: false, reason: 'plan_price_updating' });
+        expect(await createCheckoutSession(ctx(t), input(t, { plan: 'engine', quantity: 2, stripe: blind() }))).toEqual({ ok: false, reason: 'plan_price_updating' });
+        expect(writes()).toEqual([]);
+        resetPlanPriceCheck();
+        setPriceShape(ENGINE, shape(1));
+        expect(await setEngineQuantity(ctx(t), { liveEngines: live(t), accountId: t.accountId, quantity: 2, stripe: like() })).toEqual({ ok: false, reason: 'plan_price_updating' });
+        expect(writes()).toEqual([]);
+        resetPlanPriceCheck();
+        resetPriceShapes();
+        expect(await setEngineQuantity(ctx(t), { liveEngines: live(t), accountId: t.accountId, quantity: 2, stripe: like() })).toEqual({ ok: true });
+      });
+
+      it('a hosted plan joining a subscription is refused while its price is unverified or differs', async () => {
+        const t = await billed([{ priceId: ENGINE, quantity: 1 }]);
+        expect(await createCheckoutSession(ctx(t), input(t, { plan: 'team', stripe: blind() }))).toEqual({ ok: false, reason: 'plan_price_updating' });
+        resetPlanPriceCheck();
+        setPriceShape('price_test_team', shape(1));
+        expect(await createCheckoutSession(ctx(t), input(t, { plan: 'team' }))).toEqual({ ok: false, reason: 'plan_price_updating' });
+        expect(writes()).toEqual([]);
+      });
     });
 
     it('refuses to go below the live engines, answers engine_quantity_in_use and writes nothing; the live count itself is allowed', async () => {

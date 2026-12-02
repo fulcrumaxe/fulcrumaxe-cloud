@@ -603,7 +603,7 @@ export async function createCheckoutSession(
     if (!['active', 'trialing'].includes(stored.status)) return { ok: false, reason: 'already_subscribed' };
     const price = stripePriceIdFromEnv(input.plan as PlanId);
     // The held-items check and the write happen under the subscription's lock (ruling 35.6), and the charge is invoiced before the item applies (ruling 35.1).
-    const added = await addItemToSubscription(ctx.pool, input.stripe, stored, { price, quantity, kind: 'hosted' }, enginePriceIds);
+    const added = await addItemToSubscription(ctx.pool, input.stripe, stored, { price, quantity, kind: 'hosted', key: input.plan as PlanId }, enginePriceIds);
     if (!added.ok) return added;
     return added.alreadyHeld ? { ok: true, url: successUrl, alreadyHeld: true } : { ok: true, url: successUrl, itemAdded: true };
   }

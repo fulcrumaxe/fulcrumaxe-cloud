@@ -52,8 +52,9 @@ const SENTENCES = {
   engine_quantity_in_use: "More engines are running than that number. Park or stop an engine first.",
   subscription_not_paying: "The subscription isn't being paid right now. Settle the payment in Budget & billing, then try again.",
   payment_pending: "The charge wasn't collected, so nothing changed. Update your payment method and try again.",
+  plan_price_updating: "This plan's price is being updated; try again shortly.",
 };
-const STATUS_OF = { already_subscribed: 409, no_subscription: 409, engine_quantity_in_use: 409, subscription_not_paying: 409, payment_pending: 402 };
+const STATUS_OF = { already_subscribed: 409, no_subscription: 409, engine_quantity_in_use: 409, subscription_not_paying: 409, payment_pending: 402, plan_price_updating: 409 };
 
 describe("the five engine refusal codes, end to end across the lists", () => {
   it("every code the billing route answers for the engine routes is in the error-code list AND in the Onboarding copy map, with its status", () => {

@@ -7,6 +7,7 @@ import { withPlatformOps } from './pg.js';
 import { applyFetchedSubscription } from './subscriptionSync.js';
 import { authorizeAccountWrite } from './authorize.js';
 import { stripeEnginePriceIdFromEnv, stripeEnginePriceIdsFromEnv, stripeKeyIsLive, stripeSecretKeyFromEnv } from './env.js';
+import { planPriceRefusedInApp, priceMatchesPlanData, shownPriceUsd, type PriceKey } from './priceCheck.js';
 import { STRIPE_UNAVAILABLE_RESULT, type StripeLike } from './stripeClient.js';
 import type { BillingCtx } from './types.js';
 
@@ -129,7 +130,12 @@ export interface NewItem {
   quantity: number;
   /** A hosted plan is refused when the subscription already holds any hosted item, an engine item when it already holds one. */
   kind: 'hosted' | 'engine';
+  /** Which plan's price this item charges (PH-4.10n): the in-app add is refused while that price differs from the shown one or has not been verified. */
+  key: PriceKey;
 }
+
+/** PH-4.10n: the charge would differ from the price shown, or the price could not be checked; nothing was written. */
+const PRICE_UPDATING_RESULT = Object.freeze({ ok: false, reason: 'plan_price_updating' } as const);
 
 /** The add itself, on a subscription already fetched; the caller holds the subscription's lock. */
 async function addUnlocked(pool: BillingCtx['pool'], scope: LockScope, stripe: StripeLike, stored: StoredSubscription, sub: Stripe.Subscription, item: NewItem, engineIds: readonly string[]): Promise<EngineResult> {
@@ -146,6 +152,8 @@ async function addUnlocked(pool: BillingCtx['pool'], scope: LockScope, stripe: S
   }
   if (item.kind === 'hosted' && items.some((i) => !isEngineItem(i, engineIds))) return { ok: false, reason: 'already_subscribed' };
   if (item.kind === 'engine' && items.some((i) => isEngineItem(i, engineIds))) return { ok: false, reason: 'already_subscribed' };
+  // PH-4.10n: no Stripe page shows this price first, so it must have been checked against the shown one in this process.
+  if (await planPriceRefusedInApp(stripe, item.key)) return PRICE_UPDATING_RESULT;
   try {
     // One key per call (ruling 35.3): a stored answer for an earlier, different request can never stand in for this one.
     await stripe.subscriptions.update(stored.subscriptionId, { items: [{ price: item.price, quantity: item.quantity }], ...PAID_BEFORE_APPLIED }, { idempotencyKey: `add-item:${stored.subscriptionId}:${randomUUID()}` });
@@ -218,7 +226,7 @@ async function changeEngineUnlocked(pool: BillingCtx['pool'], scope: LockScope, 
   // customer is still paying for. The pending update is applied by payment or dropped by expiry; the caller retries after either. Read under the subscription's lock, so two raises cannot both pass.
   if (fetched.pending_update) return PAYMENT_PENDING_RESULT;
   const engineItems = (fetched.items?.data ?? []).filter((i) => isEngineItem(i, engineIds));
-  if (engineItems.length === 0) return addUnlocked(pool, scope, stripe, stored, fetched, { price: stripeEnginePriceIdFromEnv(), quantity, kind: 'engine' }, engineIds);
+  if (engineItems.length === 0) return addUnlocked(pool, scope, stripe, stored, fetched, { price: stripeEnginePriceIdFromEnv(), quantity, kind: 'engine', key: 'engine' }, engineIds);
   // Two engine items (a retired price beside the current one) cannot be set to one total by one item update: fail closed and leave it to ops.
   const only = engineItems[0]!;
   if (engineItems.length > 1 || !stripe.subscriptionItems?.update) return STRIPE_UNAVAILABLE_RESULT;
@@ -229,6 +237,8 @@ async function changeEngineUnlocked(pool: BillingCtx['pool'], scope: LockScope, 
     if (fetchedAfter !== null) scope.after(() => mirrorConfirmed(pool, fetched, fetchedAfter));
     return { ok: true, alreadyHeld: true };
   }
+  // PH-4.10n: a raise bills at the price the existing item already carries, which may be an older one than the configured price; it must still equal the shown price. A lowering is a credit and stays allowed.
+  if (quantity > current && !priceMatchesPlanData(only.price, shownPriceUsd('engine'))) return PRICE_UPDATING_RESULT;
   try {
     // A raise is invoiced now and applies when paid; a lowering is a credit and keeps the provider's default (ruling 35.1). One key per call (35.3).
     await stripe.subscriptionItems.update(only.id, { quantity, ...(quantity > current ? PAID_BEFORE_APPLIED : {}) }, { idempotencyKey: `engine-quantity:${only.id}:${randomUUID()}` });

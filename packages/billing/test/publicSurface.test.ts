@@ -123,6 +123,10 @@ describe('@fx/billing public export surface (security-review fix round 3, MUST 3
       // D#845 ON-22a: the engine quantity update (the engine price is bought through createCheckoutSession).
       'setEngineQuantity',
       'enginePlanOffered',
+      // PH-4.10n: the shown-versus-charged price check.
+      'checkPlanPrices',
+      'planPriceRefused',
+      'planPricesUnverified',
       'enginePricePerMonthUsd', // the Engine plan's price, from the plan data
       'IllegalStatusTransitionError', // a class, also typeof 'function'
     ]);

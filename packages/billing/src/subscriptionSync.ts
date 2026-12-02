@@ -36,7 +36,10 @@ const STRIPE_STATUSES: ReadonlySet<string> = new Set([
 /** The subscription's own statuses that mean it is paying (or in a paid-for trial). */
 const LIVE_STATUSES: ReadonlySet<string> = new Set(['active', 'trialing']);
 
-const ENDED_STATUSES: ReadonlySet<string> = new Set(['canceled', 'incomplete_expired', 'unpaid']);
+/** Standings on which a recognised hosted plan item counts as paid; `past_due` is bounded by the grace window in reserve(). */
+const HOSTED_PAID_STATUSES: ReadonlySet<string> = new Set(['active', 'trialing', 'past_due']);
+
+const ENDED_STATUSES:ReadonlySet<string> = new Set(['canceled', 'incomplete_expired', 'unpaid']);
 
 /** `accounts.id` is a uuid: a non-UUID `client_reference_id` is ignored, not a Postgres error. */
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -350,7 +353,8 @@ async function applySubscriptionInTx(
 
   // D#845 ON-22a (ruling 35.2): whether the subscription carries a recognised hosted-plan item. Written on EVERY apply, from the fetched items alone: an engine-only
   // subscription, a hosted item that was removed and an unrecognised price all write false, so no gate reads a hosted entitlement off `plan` or a paying status.
-  params.push(resolution.known);
+  // PH-4.10o: a hosted item on a subscription that is not paying (paused, incomplete) is no entitlement either. Only active, trialing and past_due (whose grace window reserve() enforces from past_due_since) count, the same standings the engine path accepts.
+  params.push(resolution.known && HOSTED_PAID_STATUSES.has(status));
   sets.push(`hosted_plan_paid = $${params.length}`);
   // The engine item's quantity is mirrored from the fetched subscription, never from a request; the webhook stays the one writer of paid state.
   let belowLive: { quantity: number; live: number } | null = null;

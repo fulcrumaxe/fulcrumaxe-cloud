@@ -1,0 +1,33 @@
+import { describe, expect, it } from "vitest";
+import { PLAN_PRICE_MISMATCH, PLAN_PRICE_UNVERIFIED, healthResponse } from "./handler";
+import { readPlanPriceMismatch } from "../../../lib/planPriceMismatch";
+
+/** PH-4.10n: health names a Stripe price that differs from the shown price to the operator only. */
+describe("health: plan_price_mismatch", () => {
+  const env = { CRON_SECRET: "s3cret-for-the-test" } as Record<string, string>;
+  const bearer = "Bearer s3cret-for-the-test";
+  it("names the code and the plans in the operator's detail when a price differs, and leaves both out otherwise", async () => {
+    const bad = (await healthResponse(env, bearer, Date.now(), undefined, false, ["engine"]).json()) as { unconfigured?: string[]; price_mismatch?: string[] };
+    expect(bad.unconfigured).toContain(PLAN_PRICE_MISMATCH);
+    expect(bad.price_mismatch).toEqual(["engine"]);
+    const ok = (await healthResponse(env, bearer, Date.now(), undefined, false, []).json()) as { unconfigured?: string[]; price_mismatch?: string[] };
+    expect(ok.unconfigured).not.toContain(PLAN_PRICE_MISMATCH);
+    expect(ok.price_mismatch).toBeUndefined();
+  });
+  it("shows an anonymous caller nothing of it", async () => {
+    const body = await healthResponse(env, null, Date.now(), undefined, false, ["engine"]).json();
+    expect(JSON.stringify(body)).not.toContain("engine");
+    expect(JSON.stringify(body)).not.toContain(PLAN_PRICE_MISMATCH);
+  });
+  it("names plan_price_unverified when a price could not be read, to the operator only", async () => {
+    const body = (await healthResponse(env, bearer, Date.now(), undefined, false, [], ["team"]).json()) as { unconfigured?: string[]; price_unverified?: string[] };
+    expect(body.unconfigured).toContain(PLAN_PRICE_UNVERIFIED);
+    expect(body.price_unverified).toEqual(["team"]);
+    const none = (await healthResponse(env, bearer, Date.now(), undefined, false, [], []).json()) as { unconfigured?: string[] };
+    expect(none.unconfigured).not.toContain(PLAN_PRICE_UNVERIFIED);
+    expect(JSON.stringify(await healthResponse(env, null, Date.now(), undefined, false, [], ["team"]).json())).not.toContain(PLAN_PRICE_UNVERIFIED);
+  });
+  it("the reader answers nothing known when there is no Stripe key to look with", async () => {
+    expect(await readPlanPriceMismatch({})).toEqual({ mismatched: [], unverified: [] });
+  });
+});

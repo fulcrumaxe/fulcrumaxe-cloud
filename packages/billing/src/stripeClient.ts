@@ -32,6 +32,8 @@ export interface StripeLike {
   subscriptions: Pick<Stripe.SubscriptionsResource, 'retrieve' | 'cancel'> & Partial<Pick<Stripe.SubscriptionsResource, 'update'>>;
   /** D#845 ON-22a: the engine item's quantity update (`POST /v1/subscription_items/{id}`). Optional like `subscriptions.update`: the real client has it, older test fakes do not. */
   subscriptionItems?: Partial<Pick<Stripe.SubscriptionItemsResource, 'update'>>;
+  /** PH-4.10n: the configured prices are read (never written) to compare them with the plan data. Optional like the other late additions; without it the check is skipped. */
+  prices?: Partial<Pick<Stripe.PricesResource, 'retrieve'>>;
 }
 
 /**

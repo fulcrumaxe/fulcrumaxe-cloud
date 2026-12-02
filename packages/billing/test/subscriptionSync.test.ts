@@ -570,6 +570,40 @@ describe('D#69 B2 subscription sync (real Postgres, fake Stripe, no network)', (
     });
   });
 
+  describe('PH-4.10o a hosted item pays only on a paying standing', () => {
+    const tryRun = async (accountId: string) => {
+      const runId = randomUUID();
+      await admin.query(`INSERT INTO agent_runs (id, account_id, role, runtime, status) VALUES ($1, $2, 'executor', 'local', 'running')`, [runId, accountId]);
+      return reserve(appUserPool, { accountId, runId, plan: 'starter', estimateComputeUsd: 1, trigger: 'foreground' });
+    };
+
+    it.each(['paused', 'incomplete'])('%s: hosted_plan_paid is false and reserve() refuses with account_not_active', async (status) => {
+      const a = await seed();
+      fetches(a, { status });
+      await deliver(paid(a));
+      expect((await row(a.accountId)).hosted_plan_paid).toBe(false);
+      expect(await tryRun(a.accountId)).toMatchObject({ decision: 'deny', reason: 'account_not_active' });
+    });
+
+    it.each(['active', 'trialing', 'past_due'])('%s: hosted_plan_paid is true and runs are admitted', async (status) => {
+      const a = await seed();
+      fetches(a, { status });
+      await deliver(paid(a));
+      expect((await row(a.accountId)).hosted_plan_paid).toBe(true);
+      expect(await tryRun(a.accountId)).toMatchObject({ decision: 'admit' });
+    });
+
+    it('a paused subscription that becomes active again turns hosted runs back on', async () => {
+      const a = await seed();
+      fetches(a, { status: 'paused' });
+      await deliver(paid(a));
+      expect((await row(a.accountId)).hosted_plan_paid).toBe(false);
+      fetches(a, { status: 'active' });
+      await deliver(paid(a));
+      expect((await row(a.accountId)).hosted_plan_paid).toBe(true);
+    });
+  });
+
   describe('B2-b no-refunds consent', () => {
     it.each([['accepted', 'accepted' as const], ['absent', undefined], ['declined', null]])('a checkout with consent %s', async (_l, consent) => {
       const a = await seedCheckout();

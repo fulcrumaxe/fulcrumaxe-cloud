@@ -1,7 +1,7 @@
 import type { Pool } from "pg";
 import { z } from "zod";
-import { createCheckoutSession, defaultStripeClient, enginePlanOffered, getBillingPortalUrl, setAccountBudgets, setEngineQuantity, type StripeLike } from "@fx/billing";
-import { enginePricePerMonthUsd, getBudgets, getUsage } from "@fx/spend";
+import { createCheckoutSession, defaultStripeClient, enginePlanOffered, getBillingPortalUrl, planPriceRefused, type PriceKey, setAccountBudgets, setEngineQuantity, type StripeLike } from "@fx/billing";
+import { enginePricePerMonthUsd, getBudgets, getUsage, isPlanId } from "@fx/spend";
 import { countLiveEngines } from "@fx/core/src/onboarding/liveEngines.js";
 import { ENGINE_BILLING_MAX, readEngineBilling } from "@fx/core/src/onboarding/engineBilling.js";
 import { withTenant } from "@fx/core/src/tenancy/withTenant.js";
@@ -54,6 +54,8 @@ function billingLinkError(reason: string): ApiError {
       return new ApiError(422, "invalid_quantity", "the quantity must be a whole number from 1 to 100");
     case "invalid_return_url":
       return new ApiError(422, "invalid_return_url", "a return path was not accepted");
+    case "plan_price_updating":
+      return new ApiError(409, "plan_price_updating", "This plan's price is being updated; try again shortly.");
     case "invalid_plan":
       return new ApiError(422, "invalid_plan", "the plan is not available");
     case "account_not_found":
@@ -62,6 +64,17 @@ function billingLinkError(reason: string): ApiError {
       // stripe_unavailable and anything unexpected: one body, no detail.
       return new ApiError(502, "internal_error", "the billing provider is unavailable");
   }
+}
+
+/**
+ * PH-4.10n: a plan whose Stripe price no longer equals the shown price is not sold, and its quantity is not changed, until the two agree again.
+ * Existing subscriptions are untouched (this runs only where a new charge would start). A price that cannot be read refuses nothing HERE (a Checkout redirect shows Stripe's own price first); the in-app charges inside @fx/billing do refuse until the price is verified.
+ */
+async function refuseWhilePriceDiffers(stripe: StripeLike, key: string): Promise<void> {
+  if (key !== "engine" && !isPlanId(key)) return;
+  const retrieve = stripe.prices?.retrieve;
+  const reader = retrieve ? { retrieve: (id: string) => retrieve.call(stripe.prices, id) } : null;
+  if (await planPriceRefused(reader, key as PriceKey)) throw billingLinkError("plan_price_updating");
 }
 
 function billingCtx(ctx: RouteContext) {
@@ -80,7 +93,7 @@ const linkRoute: Pick<RouteEntry, "method" | "minRole" | "idempotency" | "rateCl
 };
 
 const linkErrors = {
-  "409": "`no_billing_account` (portal: the account has no Stripe customer yet), `already_subscribed` (checkout: the account already has this plan), `no_subscription`, `subscription_not_paying` (the stored standing is past due, unpaid, incomplete or paused, or its ids are missing) or `engine_quantity_in_use` (engine quantity).",
+  "409": "`no_billing_account` (portal: the account has no Stripe customer yet), `already_subscribed` (checkout: the account already has this plan), `no_subscription`, `subscription_not_paying` (the stored standing is past due, unpaid, incomplete or paused, or its ids are missing) `engine_quantity_in_use` (engine quantity) or `plan_price_updating` (checkout and engine quantity: the plan's Stripe price differs from the shown price, so no new charge starts until they agree; existing subscriptions are untouched).",
   "402": "`payment_pending` (engine quantity, an item added to the subscription, or a checkout: an earlier change is still waiting for payment, or the charge for this change was not collected, so nothing changed).",
   "422": "`invalid_return_url` (a path that is not a plain absolute path on this app), `invalid_plan` or `invalid_quantity`.",
   "502": "`internal_error`: the billing provider could not be reached. No detail is returned.",
@@ -340,6 +353,7 @@ export const billingRoutes: RouteEntry[] = [
     async handler(ctx, input) {
       const body = input.body as z.infer<typeof checkoutSessionBodySchema>;
       const stripe = billingLinkDeps.getStripe();
+      await refuseWhilePriceDiffers(stripe, body.plan);
       const result = await createCheckoutSession(billingCtx(ctx), {
         accountId: ctx.principal.accountId,
         plan: body.plan,
@@ -366,6 +380,7 @@ export const billingRoutes: RouteEntry[] = [
     async handler(ctx, input) {
       const body = input.body as z.infer<typeof engineQuantityBodySchema>;
       const stripe = billingLinkDeps.getStripe();
+      await refuseWhilePriceDiffers(stripe, "engine");
       const result = await setEngineQuantity(billingCtx(ctx), {
         accountId: ctx.principal.accountId,
         quantity: body.quantity,

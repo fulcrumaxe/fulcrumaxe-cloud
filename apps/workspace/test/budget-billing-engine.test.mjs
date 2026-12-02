@@ -172,7 +172,7 @@ describe("the refusal copy", () => {
   it("every code the billing route answers for the engine routes is in the error-code list and in this copy map", () => {
     const codeList = [...codeListSource.matchAll(/^\s+"([a-z_0-9]+)",$/gm)].map((m) => m[1]);
     const answered = [...routeSource.matchAll(/new ApiError\((?:409|402), "([a-z_]+)"/g)].map((m) => m[1]).filter((c) => c !== "no_billing_account");
-    expect(answered.sort()).toEqual(["already_subscribed", "engine_quantity_in_use", "no_subscription", "payment_pending", "subscription_not_paying"]);
+    expect(answered.sort()).toEqual(["already_subscribed", "engine_quantity_in_use", "no_subscription", "payment_pending", "plan_price_updating", "subscription_not_paying"]);
     for (const code of answered) {
       expect(codeList, code).toContain(code);
       expect(Object.keys(ENGINE_REFUSED), code).toContain(code);
