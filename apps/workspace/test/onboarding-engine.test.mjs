@@ -1287,6 +1287,7 @@ describe("the live step while the setup is at finish", () => {
   });
   it("words a refused retry by its closed code", () => {
     expect(finishRetryRefusal({ code: "rate_limited" }).text).toContain("Wait a few seconds");
+    expect(finishRetryRefusal({ code: "finish_retry_limit" })).toEqual({ text: "Too many retries today. Remove the project or try again tomorrow.", reread: false });
     expect(finishRetryRefusal({ code: "not_retryable" })).toMatchObject({ reread: true });
     expect(finishRetryRefusal({ code: "forbidden" }).text).toBe("Ask an owner or admin to try again");
     expect(finishRetryRefusal(null)).toEqual({ text: "Finishing couldn't be started again. Try again.", reread: false });

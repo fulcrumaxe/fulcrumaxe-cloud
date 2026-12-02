@@ -1073,7 +1073,7 @@ export const retryRefusal = (e) => {
 /** FU-390: a refused Retry finishing in words (the server's closed code). `reread` means the setup moved on, so the steps are read again. */
 export const finishRetryRefusal = (e) => {
   const code = e && typeof e.code === "string" ? e.code : "";
-  return { text: code === "rate_limited" ? "Just tried. Wait a few seconds, then try again." : code === "forbidden" ? ASK_RETRY : "Finishing couldn't be started again. Try again.", reread: code === "not_retryable" || code === "not_found" };
+  return { text: code === "rate_limited" ? "Just tried. Wait a few seconds, then try again." : code === "finish_retry_limit" ? "Too many retries today. Remove the project or try again tomorrow." : code === "forbidden" ? ASK_RETRY : "Finishing couldn't be started again. Try again.", reread: code === "not_retryable" || code === "not_found" };
 };
 const GATE_NAMES = { plan_required: "plan_required", engine_quantity: "engine_quantity", account_held: "account_held", engine_plan_unavailable: "unavailable" };
 /** What Approve's answer says beside the approval: the install started, or why it did not (the Engine plan's gate, or an install that could not be issued), in words. `lines` and the purchase `actions` are the project step's own. */
