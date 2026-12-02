@@ -74,6 +74,7 @@ events on the machine; when someone opens it, the cloud tells the runner to watc
 never asked for more than ten minutes ahead, and the runner keeps it on for 15 more minutes after it ends)
 and the held events go up
 (`packages/fx-runner/src/engineBridge/watchState.ts`, `packages/fx-runner/src/engineBridge/detailSpool.ts`).
+A session that runs in a managed server's microVM is bridged over its own channel instead of local files (`packages/fx-runner/src/engineBridge/channelTail.ts`, `channelInbox.ts`), and each engine repo row says whether its machine is online (the Machines list's own word) apart from how recently its engine reported.
 The page asks for the view through `POST /api/v1/engine/repos/{id}/watch`: any member may, and the
 route takes a lease for that person and browser under the plan's caps (people per repo and per
 account, session length, idle time; they come from the plan data and a missing figure refuses with 503)
@@ -107,11 +108,11 @@ issues the job, serves the plan, opens and watches the install pull request or f
 and can retry a failed install (`packages/runner-cloud/src/setupJobs.ts`,
 `packages/runner-cloud/src/setupInstallPr.ts`). A person's click merges the install pull request
 (`packages/runner-cloud/src/setupInstallMerge.ts`, #1263); the cloud then makes the plan's first Discussions and
-the team-log issue (`packages/runner-cloud/src/setupFinish.ts`, #1258) and signs the project's first engine session
+the team-log issue (`packages/runner-cloud/src/setupFinish.ts`, #1258; a pass that cannot finish logs why, and a failed setup carries the code for its cause, #1423) and signs the project's first engine session
 (`packages/runner-cloud/src/engineSystemStarts.ts`, #1284). A later engine release reaches an installed project
 through `engine_update` (`packages/runner-cloud/src/engineUpdate.ts`, #1284): the cloud then opens the update's pull request, a person merges it and the session restarts on the new version (`packages/runner-cloud/src/engineUpdatePr.ts`, #1301). The install pull request is opened right after the runner's `push ok` report and the finish runs right after the merge, whether the webhook or the person's own merge click saw it first, with the reconcile tick as backstop (`apps/web/lib/onboardingHandoff.ts`, #1313, #1331). A finish pass that fails gives its claim back so the next pass retries at once. Turning operate on or off queues the start or stop, which the reconcile job drains (`packages/runner-cloud/src/engineOperateQueue.ts`, #1296). Private twins are on (`TWIN_ENABLED` is true): a public repository can have a private twin, and the runner takes its three jobs (seed, publish and sync) and lists the `twin_v1` capability for them (`packages/fx-runner/src/commands/run.ts`, `packages/fx-runner/src/version.ts`, `packages/core/src/repos/twins.ts`, #1300, #1306, #1311). A twin's parity checks and its due work run in the setup-request check tick, which a push to either repository wakes (#1320, #1322). The Repos app's twin card offers Merge for the publish pull request, Check again, the public repository's open issues with Bring into private repo, and a Private paths editor (#1297, #1323, #1325). For an existing project it first surveys the repository in a
 read-only run on the placed machine (`packages/runner-cloud/src/surveyJobs.ts`); a public repository's survey
-starts only with the person's consent and on a runner that lists `survey_public_v1`. The cloud does keep what
+starts only with the person's consent and on a runner that lists `survey_public_v1`; the private side of a twin takes the same rules, because its files came from a public repository. The cloud does keep what
 each machine last said about its free memory, free disk, running setups and whether it holds
 model credentials, for placement and display only (`packages/runner-cloud/src/machineFacts.ts`).
 Placement puts a project on
@@ -228,7 +229,9 @@ packages/
                       firewalls, SSH keys, pricing, snapshots and servers from an image,
                       the probe that checks a customer's token, and the fake that
                       staging serves); used by the API's machine routes and the web app
-  interview/          project interview sessions: start, answer, edit, skip, abandon, rev-guarded writes, session bounds
+  interview/          project interview: sessions (rev-guarded writes), the turn
+                      ledger and bounds, follow-up and gap-check turns, repo
+                      signals, the PRD render and finish
   model-call/         server-side model calls over the account's own key
   model-connection/   bring-your-own-key connections: encryption, validation
   model-router/       Postgres-backed model routing, escalation, floors
@@ -348,6 +351,7 @@ Numbering blocks with files at HEAD:
 | `1065`–`1068` | the interview sessions table and its definer role (`1065_interview_sessions.sql`), the session job report facts and the account's operate epoch (`1066_session_job_contract.sql`) and the engine session sandboxes view (`1068_engine_session_sandboxes.sql`); `1067` is not used |
 | `1070`–`1100` | the Claude sign-in link, cloud side (`1070_machine_login.sql`), the setup's push (`1071_setup_push.sql`), the install pull request step and its watch (`1072_setup_install_pr.sql`, `1073_setup_install_watch.sql`), the orphan "kept" mark and the hourly IPv4 price on a managed server (`1074`, `1076`), system stops of engine sessions (`1077_engine_system_stops.sql`), the machine cleanups a removed or moved project leaves (`1082`, `1083`), the finish phase that makes the first Discussions (`1085_setup_finish.sql`), the read of an install's base commit for the merge (`1088`), the engine session lease (`1092_engine_session_lease.sql`), engine updates (`1093_engine_updates.sql`), a server row following a reconnected Hetzner token (`1095`), the public survey's capability and consent (`1096`, `1098`), private repo twins (`1097_repo_twins.sql`, `1099_twin_exclusion_connect.sql`) and the system first start of an engine session (`1100_engine_system_start.sql`); `1069`, `1075`, `1078`, `1079`, `1080`, `1081`, `1084`, `1086`, `1087`, `1089`, `1090`, `1091` and `1094` are not used |
 | `1101`–`1122` | a private twin's paths and plan adoption (`1103_twin_paths_adopt_draft.sql`), the operate queue (`1105_engine_operate_queue.sql`), the twin's install files at the finish (`1107_setup_finish_twin_paths.sql`), the twin's seed, publish, sync, parity check and sync pull request (`1108_twin_seed.sql`, `1110_twin_publish.sql`, `1111_twin_sync.sql`, `1112_twin_parity.sql`, `1115_twin_sync_pr.sql`), the engine update's pull request and restart (`1109_engine_update_pr.sql`) and the wait a job is given while the cloud opens its pull request (`1114_machine_job_cloud_window.sql`), the twin sweep's lists, claims and visibility guard (`1116_twin_work.sql`), a twin's merge audit row and its issue imports (`1117_twin_merge_audit.sql`, `1118_twin_issue_import.sql`), the finish phase started by a person's merge (`1120_setup_install_merged.sql`), a project's GitHub identity (`1121_repo_github_identity.sql`) and the runner's reported platform (`1122_runner_facts_platform.sql`); `1101`, `1102`, `1104`, `1106`, `1113` and `1119` are not used |
+| `1123`–`1147` | carrying an engine's state on a move (`1123_state_carry.sql`, `1124`, `1140`), the GitHub sign-in relay (`1125`) and the GitHub account a runner reports (`1134_runner_github_identity.sql`), the interview's turn ledger and settings (`1126`, `1128`, `1132`) and its link to a setup (`1127`, `1143`, `1144`), the engine version on a system start (`1130`), the runner's report that it stopped a session for a repository token it could not refresh (`1131_engine_repo_token_stop_report.sql`), parking and starting a managed server (`1133_machine_park.sql`, `1135`, `1136`, `1139`, `1141`, `1142`), the restart after a switch back to the app (`1137`), the engine count lock on starts (`1138`), the retry and failure codes of the setup finish (`1145`, `1146`) and a draft that came from a public repository (`1147_draft_from_public.sql`); `1129` is not used |
 
 **Ordering rule:** every migration file a pull request adds has to sort after
 every file already on its base, and no two files share a four-digit prefix.
@@ -407,7 +411,8 @@ On a hosted runner Nix is installed with `fallback = true`, so a throttled Actio
 falls back to `cache.nixos.org` instead of failing the job.
 
 A pull request run is scoped by `scripts/ci/affected.mjs`: `full`, `affected` or,
-on the private repository, `overlay`. The `ci:full` label forces a full run
+on the private repository, `overlay` (a package left out of the pnpm workspace by a
+`!` entry is no node in its graph). The `ci:full` label forces a full run
 (`.github/workflows/ci-full-label.yml` re-runs the latest run when the label is
 added), and `scripts/ci/full-run-triggers.json` lists the paths that force one
 and the extra test edges and repository-wide scans that select more packages.
