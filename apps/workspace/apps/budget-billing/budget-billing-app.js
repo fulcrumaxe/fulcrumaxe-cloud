@@ -122,6 +122,7 @@ export const ENGINE_REFUSED = {
   no_subscription: { text: ENGINE_COPY.noSubscription, hint: "no_subscription" },
   subscription_not_paying: { text: ENGINE_COPY.notPaying, hint: "not_paying" },
   payment_pending: { text: ENGINE_COPY.paymentPending, hint: "payment" },
+  plan_price_updating: { text: "This plan's price is being updated; try again shortly." },
   already_subscribed: { text: "This account already has that plan. Use plus or minus to change the number of engines." },
 };
 export const ENGINE_BY_STATUS = { 403: "Only the account owner can change the Engine plan.", 422: "That quantity isn't accepted." };

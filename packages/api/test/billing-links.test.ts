@@ -11,6 +11,8 @@ import { ROUTES } from '../src/routes/index.js';
 import { billingLinkDeps } from '../src/routes/billing.js';
 import { generateToken, displayHint } from '../src/tokens/format.js';
 import { hashToken } from '../src/tokens/resolve.js';
+import { enginePricePerMonthUsd, planFor } from '@fx/spend';
+import { resetPlanPriceCheck } from '../../billing/src/priceCheck.js';
 import { seedAccountWithMember } from './helpers/seed.js';
 
 const PORTAL = '/api/v1/billing/portal-session';
@@ -39,6 +41,20 @@ class FakeStripe {
   /** D#845 ON-22a: the provider holds the change for payment (a pending update): the quantity stays and the subscription reports `pending_update`. */
   holdPayment = false;
   checkoutUrl: string | null = 'https://checkout.stripe.test/pay/opaque';
+  /** PH-4.10n: what the fake Stripe says each configured price costs, in cents; null leaves the client without a price reader. Starts equal to the plan data. */
+  priceCents: Record<string, number> = { price_test_starter: Math.round(planFor('starter').priceUsdPerMonth * 100), price_test_engine: Math.round((enginePricePerMonthUsd() ?? 0) * 100) };
+  priceReads = 0;
+  /** What the engine item's own price object says (an older price may differ from the configured one). */
+  itemPrice: Record<string, unknown> | null = null;
+  itemPriceShape(): Record<string, unknown> {
+    return this.itemPrice ?? this.fullPrice(this.priceCents.price_test_engine ?? 0);
+  }
+  fullPrice(cents: number): Record<string, unknown> {
+    return { unit_amount: cents, currency: 'usd', type: 'recurring', billing_scheme: 'per_unit', recurring: { interval: 'month', interval_count: 1, usage_type: 'licensed' }, transform_quantity: null };
+  }
+  bump(id: string, cents: number): void {
+    this.priceCents[id] = (this.priceCents[id] ?? 0) + cents;
+  }
 
   readonly client = {
     billingPortal: {
@@ -61,11 +77,17 @@ class FakeStripe {
         },
       },
     },
+    prices: {
+      retrieve: async (id: string) => {
+        this.priceReads += 1;
+        return this.fullPrice(this.priceCents[id] ?? 0);
+      },
+    },
     subscriptions: {
       retrieve: async (id: string) => ({
         id, customer: this.engineCustomer, status: 'active',
         pending_update: this.holdPayment ? { expires_at: 1 } : null,
-        items: { data: [{ id: 'si_engine', quantity: this.engineQuantityNow, price: { id: 'price_test_engine' } }] },
+        items: { data: [{ id: 'si_engine', quantity: this.engineQuantityNow, price: { id: 'price_test_engine', ...this.itemPriceShape() } }] },
       }),
     },
     subscriptionItems: {
@@ -116,6 +138,7 @@ describe('D#31 API-7e: billing links', () => {
     process.env.STRIPE_PORTAL_CONFIGURATION_ID = 'bpc_test_pinned';
     delete process.env.BILLING_TERMS_URL;
     stripe = new FakeStripe();
+    resetPlanPriceCheck();
     billingLinkDeps.getStripe = () => stripe.client;
     billingLinkDeps.getPlatformOpsPool = () => platformOpsPool;
   });
@@ -456,6 +479,53 @@ describe('D#31 API-7e: billing links', () => {
       expect(res.status).toBe(502);
       expect(JSON.stringify(await res.json())).not.toContain('boom');
     });
+
+  describe('PH-4.10n: the shown price must equal the Stripe price', () => {
+    it('a matching price lets a checkout and a quantity change through, and the price is read once for both (cached)', async () => {
+      const owner = await billedOwner();
+      const start = await seedAccountWithMember(admin, { role: 'owner', status: 'unsubscribed' });
+      expect((await post(CHECKOUT, start, checkoutBody)).status).toBe(200);
+      expect((await post(ENGINE_QUANTITY, owner, { quantity: 5 })).status).toBe(200);
+      expect(stripe.priceReads).toBe(2); // starter and engine, read once by the first request
+    });
+
+    it('a price that differs refuses a NEW hosted checkout with plan_price_updating and Stripe is never asked to sell it; a plan whose price still matches is untouched', async () => {
+      const owner = await seedAccountWithMember(admin, { role: 'owner', status: 'unsubscribed' });
+      stripe.bump('price_test_starter', 500);
+      const res = await post(CHECKOUT, owner, checkoutBody);
+      expect([res.status, await code(res)]).toEqual([409, 'plan_price_updating']);
+      expect(stripe.calls).toHaveLength(0);
+      const engine = await post(CHECKOUT, owner, { ...checkoutBody, plan: 'engine', quantity: 1 });
+      expect(engine.status).toBe(200);
+    });
+
+    it('a differing engine price refuses a quantity change and an engine checkout, and existing subscription reads and the portal still work', async () => {
+      const owner = await billedOwner();
+      stripe.bump('price_test_engine', 500);
+      const q = await post(ENGINE_QUANTITY, owner, { quantity: 6 });
+      expect([q.status, await code(q)]).toEqual([409, 'plan_price_updating']);
+      const c = await post(CHECKOUT, owner, { ...checkoutBody, plan: 'engine', quantity: 6 });
+      expect([c.status, await code(c)]).toEqual([409, 'plan_price_updating']);
+      expect(stripe.calls).toHaveLength(0);
+      expect(stripe.engineQuantityNow).toBe(4);
+      expect((await post(PORTAL, owner, {})).status).toBe(200);
+    });
+
+    it('it is allowed again once the prices agree (after the cache lapses)', async () => {
+      const owner = await billedOwner();
+      stripe.bump('price_test_engine', 500);
+      expect((await post(ENGINE_QUANTITY, owner, { quantity: 6 })).status).toBe(409);
+      stripe.bump('price_test_engine', -500);
+      resetPlanPriceCheck(); // stands in for the five minutes the cache lives
+      expect((await post(ENGINE_QUANTITY, owner, { quantity: 6 })).status).toBe(200);
+    });
+
+    it('a price Stripe cannot be asked about does not refuse a purchase', async () => {
+      const owner = await billedOwner();
+      (stripe.client as unknown as { prices: unknown }).prices = { retrieve: async () => { throw new Error('boom'); } };
+      expect((await post(ENGINE_QUANTITY, owner, { quantity: 6 })).status).toBe(200);
+    });
+  });
   });
 
   it('no response body, header or error body from either route carries a Stripe identifier (every status above)', async () => {

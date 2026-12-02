@@ -32704,7 +32704,7 @@
             }
           },
           "409": {
-            "description": "`no_billing_account` (portal: the account has no Stripe customer yet), `already_subscribed` (checkout: the account already has this plan), `no_subscription`, `subscription_not_paying` (the stored standing is past due, unpaid, incomplete or paused, or its ids are missing) or `engine_quantity_in_use` (engine quantity).",
+            "description": "`no_billing_account` (portal: the account has no Stripe customer yet), `already_subscribed` (checkout: the account already has this plan), `no_subscription`, `subscription_not_paying` (the stored standing is past due, unpaid, incomplete or paused, or its ids are missing) `engine_quantity_in_use` (engine quantity) or `plan_price_updating` (checkout and engine quantity: the plan's Stripe price differs from the shown price, so no new charge starts until they agree; existing subscriptions are untouched).",
             "content": {
               "application/json": {
                 "schema": {
@@ -32889,7 +32889,7 @@
             }
           },
           "409": {
-            "description": "`no_billing_account` (portal: the account has no Stripe customer yet), `already_subscribed` (checkout: the account already has this plan), `no_subscription`, `subscription_not_paying` (the stored standing is past due, unpaid, incomplete or paused, or its ids are missing) or `engine_quantity_in_use` (engine quantity).",
+            "description": "`no_billing_account` (portal: the account has no Stripe customer yet), `already_subscribed` (checkout: the account already has this plan), `no_subscription`, `subscription_not_paying` (the stored standing is past due, unpaid, incomplete or paused, or its ids are missing) `engine_quantity_in_use` (engine quantity) or `plan_price_updating` (checkout and engine quantity: the plan's Stripe price differs from the shown price, so no new charge starts until they agree; existing subscriptions are untouched).",
             "content": {
               "application/json": {
                 "schema": {
@@ -33056,7 +33056,7 @@
             }
           },
           "409": {
-            "description": "`no_billing_account` (portal: the account has no Stripe customer yet), `already_subscribed` (checkout: the account already has this plan), `no_subscription`, `subscription_not_paying` (the stored standing is past due, unpaid, incomplete or paused, or its ids are missing) or `engine_quantity_in_use` (engine quantity).",
+            "description": "`no_billing_account` (portal: the account has no Stripe customer yet), `already_subscribed` (checkout: the account already has this plan), `no_subscription`, `subscription_not_paying` (the stored standing is past due, unpaid, incomplete or paused, or its ids are missing) `engine_quantity_in_use` (engine quantity) or `plan_price_updating` (checkout and engine quantity: the plan's Stripe price differs from the shown price, so no new charge starts until they agree; existing subscriptions are untouched).",
             "content": {
               "application/json": {
                 "schema": {

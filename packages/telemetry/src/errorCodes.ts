@@ -212,6 +212,8 @@ export const OWN_ERROR_CODES: readonly string[] = [
   // D#845 ON-22a: engine quantity on the subscription.
   "no_subscription",
   "engine_quantity_in_use",
+  // PH-4.10n: the plan's Stripe price differs from the shown price.
+  "plan_price_updating",
   "invalid_quantity",
   "payment_pending",
   "plan_required",

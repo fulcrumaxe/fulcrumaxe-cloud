@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- the fake reads raw form-encoded nesting and JSON bodies field by field */
 import https from 'node:https';
 import type { AddressInfo } from 'node:net';
+import { enginePricePerMonthUsd, planFor } from '@fx/spend';
 import { generateSelfSignedCert } from '../../../webhooks/test/helpers/selfSignedCert.js';
 
 /**
@@ -150,6 +151,22 @@ function err(status: number, type: string, message: string, extra: Record<string
   return { status, body: { error: { type, message, ...extra } } };
 }
 
+/** PH-4.10n: what a subscription item's price object says it costs; a test overrides a price id here to model an older or tiered price. Cleared by `resetPriceShapes`. */
+const priceShapeOverrides = new Map<string, Record<string, unknown>>();
+export const setPriceShape = (priceId: string, shape: Record<string, unknown>): void => void priceShapeOverrides.set(priceId, shape);
+export const resetPriceShapes = (): void => priceShapeOverrides.clear();
+function priceObject(id: string): Record<string, unknown> {
+  const env = process.env;
+  const hosted = (['starter', 'team', 'scale'] as const).find((p) => (env[`STRIPE_PRICE_ID_${p.toUpperCase()}`] ?? '').split(',')[0]?.trim() === id);
+  const usd = id === (env.STRIPE_PRICE_ID_ENGINE ?? '').split(',')[0]?.trim() ? enginePricePerMonthUsd() : hosted ? planFor(hosted).priceUsdPerMonth : null;
+  return {
+    id,
+    object: 'price',
+    ...(usd === null ? {} : { unit_amount: Math.round(usd * 100), currency: 'usd', type: 'recurring', billing_scheme: 'per_unit', recurring: { interval: 'month', interval_count: 1, usage_type: 'licensed' }, transform_quantity: null }),
+    ...(priceShapeOverrides.get(id) ?? {}),
+  };
+}
+
 const subscriptionObject = (s: FakeSubscription) => ({
   id: s.id,
   object: 'subscription',
@@ -161,7 +178,7 @@ const subscriptionObject = (s: FakeSubscription) => ({
   current_period_end: s.current_period_end,
   livemode: s.livemode,
   pending_update: s.pending_update ? { expires_at: s.pending_update.expires_at, subscription_items: s.pending_update.changes.map((c) => (c.kind === 'add' ? { price: c.price, quantity: c.quantity } : { id: c.itemId, quantity: c.quantity })) } : null,
-  items: { object: 'list', data: itemsOf(s).map((i) => ({ id: i.id, object: 'subscription_item', quantity: i.quantity, subscription: s.id, price: { id: i.priceId, object: 'price' } })), has_more: false, url: `/v1/subscription_items?subscription=${s.id}` },
+  items: { object: 'list', data: itemsOf(s).map((i) => ({ id: i.id, object: 'subscription_item', quantity: i.quantity, subscription: s.id, price: priceObject(i.priceId) })), has_more: false, url: `/v1/subscription_items?subscription=${s.id}` },
 });
 
 function itemsOf(s: FakeSubscription): FakeItem[] {
@@ -220,7 +237,7 @@ export async function startStrictStripe(options: StrictStripeOptions, world: Str
     const price = /^\/v1\/prices\/([A-Za-z0-9_]+)$/.exec(req.path);
     if (req.method === 'GET' && price) {
       if (world.prices.size > 0 && !world.prices.has(price[1]!)) return err(404, 'invalid_request_error', `No such price: '${price[1]}'`, { code: 'resource_missing', param: 'price' });
-      return { status: 200, body: { id: price[1], object: 'price', product: world.priceProducts.get(price[1]!) ?? `prod_${price[1]}` } };
+      return { status: 200, body: { ...priceObject(price[1]!), product: world.priceProducts.get(price[1]!) ?? `prod_${price[1]}` } };
     }
     const configuration = /^\/v1\/billing_portal\/configurations\/([A-Za-z0-9_]+)$/.exec(req.path);
     if (req.method === 'GET' && configuration) {
@@ -414,7 +431,7 @@ export async function startStrictStripe(options: StrictStripeOptions, world: Str
       if (failed) return failed;
     }
     const row = itemsOf(owner).find((i) => i.id === id)!;
-    const reply = { status: 200, body: { id: row.id, object: 'subscription_item', quantity: row.quantity, subscription: owner.id, price: { id: row.priceId, object: 'price' } } };
+    const reply = { status: 200, body: { id: row.id, object: 'subscription_item', quantity: row.quantity, subscription: owner.id, price: priceObject(row.priceId) } };
     seenKey.remember(reply);
     return reply;
   }
