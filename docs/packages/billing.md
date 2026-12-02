@@ -139,7 +139,7 @@ price is logged as `billing_unknown_price`. The write runs in one
 `platform_ops` transaction that takes a transaction-scoped advisory lock keyed
 on the Stripe event id, checks `stripe_webhook_events`, applies the
 subscription, and only then records the event as processed, so a refusal or a
-stale fetch leaves the event free to be retried. After the commit, when the
+stale fetch leaves the event free to be retried. A write that carries an engine quantity first takes the account-wide engine count lock (`lockEngineQuantity` from `@fx/core`, the same lock every engine placement and start takes), before the account row lock, so the two sides never wait on each other in a cycle. After the commit, when the
 write moved the account's subscription to active or trialing from another
 state, the optional `onSubscriptionActivated` hook is called once; a replayed
 event never calls it and a throw from it never fails the webhook.

@@ -32,7 +32,7 @@ Sources:
 - [`@fx/runner`](packages/runner.md) — per-role sandbox orchestration and the `ExecutionTarget` seam; also the local runner's engine bridge (including how `engine-bridge enable` finds the engine's checkout) and engine host (`fx-runner engine-host`), its platform support, the microVM engine (VM helper and its install plan, sandbox daemon and SDK adapter, egress proxy, the per-job VM lifecycle and the job's model token inside a VM), the clone size watch, sandbox inventory and signed sandbox commands, the project setup job, in a microVM or in the OS sandbox, with its push and the install pull request, the engine update job, the project survey run, the Claude sign-in link on a machine, the engine session jobs on both tiers, the cloud's own stops of them and the lease that ends a session the cloud no longer covers, the Servers tab's actions and Hetzner wording, how the runner is installed and updated from signed release metadata, and how it prunes the workspaces of finished runs.
 - [`@fx/runtime`](packages/runtime.md) — model/runtime adapters.
 - [`@fx/model-router`](packages/model-router.md) — data-driven model routing, escalation, floors.
-- [`@fx/model-connection`](packages/model-connection.md) — customer bring-your-own-key model connections.
+- [`@fx/model-connection`](packages/model-connection.md) — customer bring-your-own-key model connections, the sealed Hetzner token, the sealed GitHub and Claude sign-in codes and the sealed chunks of an engine's state carried on a move.
 - [`@fx/roles`](packages/roles.md) — the ported role cards and the manifest that binds them.
 - [`@fx/gh-policy`](packages/gh-policy.md) — pure decision engine for the GitHub proxy.
 - [`@fx/trust`](packages/trust.md) — untrusted-text provenance gate.

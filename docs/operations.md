@@ -62,6 +62,7 @@ The full list, with what happens when one is missing, is `apps/web/env-manifest.
 - `FX_HUMAN_MERGE_ONLY_REPO_IDS`: GitHub ids of repositories that only a person may merge. A malformed value locks every repository to human merges (fail closed).
 - `FX_OPERATOR_SUBSCRIPTION`, `FX_OPERATOR_ACCOUNT_IDS`: the operator's own Claude subscription for allow-listed accounts; removing the first turns the feature off (see [the security model](security.md#the-operator-subscription-exception)).
 
+- `FX_INTERVIEW_MANIFESTS_FILE`: the path of the JSON bundle of interview templates that the deploy writes. It must name a regular file (not a symlink or a pipe) of at most 4 MiB. Unset or unusable, interview start and finish answer `interview_unconfigured` and the app says the interview is not set up; the rest of the app works. Read at request time, never baked into the build.
 - `FX_MACHINE_KEK_V1`: the key that seals a person's Hetzner token. Unset, Hetzner machines are off and `/api/health` lists `machine_kek_unset`.
 - `FX_MACHINE_PROVIDER_FAKE`: only the exact value `1`, and only when `FX_DEPLOY_KIND` is `staging`, opens `/api/_fake/hetzner` and lets the Hetzner client point at it (#1196). Set anywhere else, `/api/health` reports `fake_provider_in_production` (see [the Hetzner package](packages/hetzner.md#the-staging-fake)).
 - `STRIPE_RECONCILE_KEY`: a restricted Stripe key, required in production; elsewhere unset means the reconcile job records `not_configured` and `/api/health` lists `stripe_reconcile_unset`. It never falls back to `STRIPE_SECRET_KEY` (#1210).
