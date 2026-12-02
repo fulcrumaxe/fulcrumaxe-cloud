@@ -129,7 +129,7 @@ Commands:
                      Write (or remove) the per-user service file that keeps "fx-runner run" going: a systemd user unit on Linux, a launchd agent on macOS.
                      --system writes a system service instead (a systemd system unit, a LaunchDaemon) that runs as the dedicated non-root account --user names and starts at boot. Needs root.
   update --check | --pin <version> | --unpin | --rollback
-                     --check shows the current and the available version. --pin holds a version (installing it now, older ones included). --rollback returns to the kept previous version.
+                     --check shows the current and the available version. --pin holds a version (installing it now, older ones included). --rollback returns to the kept previous version, after checking the signed release list still names it; --offline-rollback skips that check when the list cannot be fetched.
   config set auto-update on|off
                      Turn automatic updates, which happen between jobs only, on or off.
   config set concurrency.total <1-8> | concurrency.heavy <1-4> | reserve-gb <1-256|auto> | cpu-reserve <0-256 cores|auto> | workspace-retention-days <1-365>
@@ -185,7 +185,7 @@ const COMMANDS: Readonly<Record<string, { flags: readonly string[]; switches: re
   prune: { flags: [], switches: ["dry-run"] },
   logs: { flags: [], switches: [], positionals: 1 },
   service: { flags: ["user"], switches: ["system"], positionals: 1 },
-  update: { flags: ["pin"], switches: ["check", "unpin", "rollback"] },
+  update: { flags: ["pin"], switches: ["check", "unpin", "rollback", "offline-rollback"] },
   config: { flags: [], switches: [], positionals: 3 },
   pause: { flags: [], switches: [] },
   drain: { flags: [], switches: ["no-wait"] },

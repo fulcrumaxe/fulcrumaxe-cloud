@@ -6,7 +6,7 @@ import { CliError } from "../../src/cliError.js";
 import { configCommand, updateCommand, updatesLine } from "../../src/commands/update.js";
 import type { CommandContext, Flags } from "../../src/context.js";
 import { UPDATE_STATE_FILE, linkedVersion, loadUpdateState, saveUpdateState } from "../../src/update/versions.js";
-import { program, updateWorld, type UpdateWorld } from "../helpers/updateWorld.js";
+import { listKept, program, updateWorld, type UpdateWorld } from "../helpers/updateWorld.js";
 
 const T = (v: string): string => `v${v}/fx-runner-linux-x64`;
 
@@ -82,6 +82,7 @@ describe("update --check", () => {
 describe("pin, unpin, rollback through the command", () => {
   it("--pin installs and holds; --unpin releases; --rollback returns", async () => {
     const w = updateWorld();
+    listKept(w, "1.0.0");
     w.tuf.add(T("1.1.0"), program("1.1.0"));
     const pinned = await run(w, [["pin", "1.1.0"]]);
     expect(pinned.code).toBe(0);
@@ -91,6 +92,23 @@ describe("pin, unpin, rollback through the command", () => {
     const back = await run(w, [["rollback", true]]);
     expect(back.code).toBe(0);
     expect(back.out).toContain("Rolled back to 1.0.0");
+  });
+
+  it("--rollback refuses a withdrawn version, and --offline-rollback is what allows it when the list cannot be read", async () => {
+    const w = updateWorld();
+    w.tuf.add(T("1.1.0"), program("1.1.0"));
+    await run(w, [["pin", "1.1.0"]]);
+    await run(w, [["unpin", true]]);
+    const withdrawn = await run(w, [["rollback", true]]);
+    expect(withdrawn.code).toBe(1);
+    expect(withdrawn.err).toContain("no longer in the signed release list");
+    w.tuf.infoOutcome = { ok: false, state: "refused", code: "download_failed", message: "could not reach the release server" };
+    const offline = await run(w, [["rollback", true]]);
+    expect(offline.code).toBe(1);
+    expect(offline.err).toContain("--offline-rollback");
+    const allowed = await run(w, [["rollback", true], ["offline-rollback", true]]);
+    expect(allowed.code).toBe(0);
+    expect(allowed.out).toContain("Rolled back to 1.0.0");
   });
 
   it("--rollback with nothing kept is exit 1 with the closed message", async () => {

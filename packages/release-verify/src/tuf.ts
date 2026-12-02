@@ -56,6 +56,8 @@ export interface TufClientOptions {
   fetcher?: Fetcher | undefined;
   /** Extra TLS trust anchor for a local test server. Production never sets it. */
   ca?: string | Buffer | undefined;
+  /** Tests only: let a redirect hop go to a local server. Independent of `ca`; production constructors never set it (a static test checks). */
+  allowNonPublicRedirects?: boolean | undefined;
 }
 
 /** The largest release file this client will download (the metadata's own length is checked as well). */
@@ -151,12 +153,14 @@ export class TufClient {
   private readonly stateDir: string;
   private readonly fetcher: Fetcher | undefined;
   private readonly ca: string | Buffer | undefined;
+  private readonly allowNonPublicRedirects: boolean;
 
   constructor(options: TufClientOptions) {
     this.build = options.build ?? TUF_BUILD;
     this.stateDir = options.stateDir;
     this.fetcher = options.fetcher;
     this.ca = options.ca;
+    this.allowNonPublicRedirects = options.allowNonPublicRedirects === true;
   }
 
   get configured(): boolean {
@@ -226,7 +230,7 @@ export class TufClient {
   /** The updater over the state directory's `tuf` folder. Called inside the callers' try: a base address that is not plain https is a refusal like any other. */
   private open(root: string, metadataBaseUrl: string, targetBaseUrl: string, dir: string): { updater: Updater; pinned: PinnedFetcher | undefined; targets: string } {
     const targets = path.join(dir, "targets");
-    const pinned = this.fetcher === undefined ? new PinnedFetcher({ allowedBases: [metadataBaseUrl, targetBaseUrl], ca: this.ca }) : undefined;
+    const pinned = this.fetcher === undefined ? new PinnedFetcher({ allowedBases: [metadataBaseUrl, targetBaseUrl], ca: this.ca, allowNonPublicRedirects: this.allowNonPublicRedirects }) : undefined;
     const fetcher = this.fetcher ?? pinned;
     seedRoot(dir, root);
     ensurePrivateDir(targets);

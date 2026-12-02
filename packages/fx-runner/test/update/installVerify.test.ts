@@ -156,11 +156,11 @@ describe("the narrow door (@fulcrumaxe/fx-runner/install-verify)", () => {
     expect(door.INSTALL_PLATFORMS).toEqual(PLATFORMS);
   });
 
-  it("is the neutral package's root, and that package depends on nothing but the TUF client and imports nothing from the runner or the web app", () => {
+  it("is the neutral package's root, and that package depends on nothing but the TUF client and the address guard (redirect hops stay on public hosts) and imports nothing from the runner or the web app", () => {
     const dir = path.join(PACKAGE, "..", "release-verify");
     const pkg = JSON.parse(readFileSync(path.join(dir, "package.json"), "utf8")) as { name: string; dependencies: Record<string, string> };
     expect(pkg.name).toBe("@fulcrumaxe/release-verify");
-    expect(Object.keys(pkg.dependencies)).toEqual(["tuf-js"]);
+    expect(Object.keys(pkg.dependencies)).toEqual(["@fx/net-guard", "tuf-js"]);
     const imports = [...readFileSync(path.join(dir, "src", "index.ts"), "utf8").matchAll(/(?:from|import)\s+"([^"]+)"/g)].map((m) => m[1]).sort();
     expect(imports).toEqual(["./buildConfig.js", "./install-render.mjs", "./install-template.generated.mjs", "./release.js", "./trustedRoot.js", "./tuf.js"]);
     expect(readFileSync(path.join(dir, "src", "release.ts"), "utf8")).not.toMatch(/\bimport\b/);

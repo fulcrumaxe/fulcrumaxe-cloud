@@ -51,7 +51,7 @@ async function world(spec: Partial<RepoSpec> = {}, keys: KeySet = makeKeys()): P
     server,
     stateDir,
     build,
-    client: (over = build) => new TufClient({ stateDir, build: over, ca: server.ca }),
+    client: (over = build) => new TufClient({ stateDir, build: over, ca: server.ca, allowNonPublicRedirects: true }),
     serve: (next) => {
       server.metadata.clear();
       server.files.clear();

@@ -3,7 +3,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { createAutoUpdate } from "../../src/update/updater.js";
 import { UPDATE_STATE_FILE, installedVersions, linkedVersion, loadUpdateState, saveUpdateState, versionBinary } from "../../src/update/versions.js";
-import { program, sha256, updateWorld } from "../helpers/updateWorld.js";
+import { listKept, program, sha256, updateWorld } from "../helpers/updateWorld.js";
 
 const T = (v: string, platform = "linux-x64"): string => `v${v}/fx-runner-${platform}`;
 
@@ -203,6 +203,7 @@ describe("rollback (acceptance 3)", () => {
   it("restores the previous binary byte for byte and stops automatic updates from re-applying the version it left", async () => {
     const w = updateWorld();
     const original = readFileSync(versionBinary(w.stateDir, "1.0.0"));
+    listKept(w, "1.0.0");
     w.tuf.add(T("1.1.0"), program("1.1.0"));
     await w.updater.applyLatest();
     const result = await w.updater.rollback();
@@ -232,6 +233,7 @@ describe("rollback (acceptance 3)", () => {
   it("a previous version that no longer starts is not switched to", async () => {
     const w = updateWorld({ installed: ["1.0.0", "1.1.0"], current: "1.1.0" });
     writeFileSync(versionBinary(w.stateDir, "1.0.0"), program("1.0.0", { doctorExit: 1 }), { mode: 0o755 });
+    listKept(w, "1.0.0");
     saveUpdateState(w.stateDir, { version: 1, autoUpdate: true, previous: "1.0.0" });
     expect(await w.updater.rollback()).toMatchObject({ ok: false, code: "start_check_failed" });
     expect(linkedVersion(w.stateDir)).toBe("1.1.0");
@@ -265,6 +267,7 @@ describe("pin, unpin, auto-update off", () => {
 
   it("pinning the kept previous version switches to it without a download", async () => {
     const w = updateWorld();
+    listKept(w, "1.0.0");
     w.tuf.add(T("1.1.0"), program("1.1.0"));
     await w.updater.applyLatest();
     w.tuf.fetchCalls.length = 0;
