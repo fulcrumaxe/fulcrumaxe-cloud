@@ -105,7 +105,7 @@ describe('repo twin paths and plan adoption API', () => {
     const body = (await res.json()) as { overlay_globs: string[]; fixed_roots: string[]; revision: string; install_paths: string[] };
     expect(body.overlay_globs).toEqual([]);
     expect(body.install_paths).toEqual([]);
-    expect(body.fixed_roots).toEqual(expect.arrayContaining(['.autonomous-team/**', '.env', '**/*.pem']));
+    expect(body.fixed_roots).toEqual(expect.arrayContaining(['.autonomous-team/**', '**/.env', '**/*.pem']));
     expect(typeof body.revision).toBe('string');
     expect((await call(await member(owner.accountId), 'GET', `/twins/${t.id}/paths`)).status).toBe(403);
     expect((await call(other, 'GET', `/twins/${t.id}/paths`)).status).toBe(404);

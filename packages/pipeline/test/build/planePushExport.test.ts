@@ -245,16 +245,25 @@ describe("export mode drops private paths instead of refusing them", () => {
 });
 
 describe("rule files in export mode", () => {
-  it("allows a declared rule file to change between base and head, and applies the head's rules", async () => {
+  it("refuses a range that changes a declared rule file: the head never chooses its own rules (the rules are read at the base)", async () => {
     put(priv, { "src/a.ts": "export const a = 1;\nconst x = 'newly-forbidden';\n", "rules/ids.txt": `${IDS}=== FORBIDDEN_PATTERNS_START ===\nnewly-forbidden\n=== FORBIDDEN_PATTERNS_END ===\n` });
     commitAll(priv, "rules and code");
-    // The default-tip field still names the base: the export reads the rules at the head, so the newly added pattern applies.
+    const before = branches();
     const e = await refusedWith({ privateDefaultTip: privateBase });
     expect(e.code).toBe("scan_refused");
-    expect(e.refusals).toEqual([expect.objectContaining({ kind: "identifier_hit", path: "src/a.ts", line: 2 })]);
+    expect(e.refusals).toEqual([expect.objectContaining({ kind: "rule_file_changed", path: "rules/ids.txt", message: expect.stringContaining("approve") })]);
+    expect(branches()).toBe(before);
+    expect(pushes()).toBe(0);
   });
 
-  it("a rule-file change publishes when the code is clean, but is refused in the default mode", async () => {
+  it("a commit that empties the rules and adds a private name is refused; the base's rules, not the head's, judge the text", async () => {
+    put(priv, { "src/a.ts": "export const a = 1;\nconst x = 'newly-forbidden';\n", "rules/ids.txt": "# nothing here\n" });
+    commitAll(priv, "empty the rules and add the name");
+    const e = await refusedWith({ privateDefaultTip: privateBase });
+    expect(e.refusals).toEqual([expect.objectContaining({ kind: "rule_file_changed", path: "rules/ids.txt" })]);
+  });
+
+  it("a rule-file change is refused in export mode too, even when the code is clean", async () => {
     put(priv, { "src/a.ts": "export const a = 5;\n", "rules/ids.txt": `${IDS}# comment\n` });
     commitAll(priv, "rules and code");
     const before = branches();
@@ -262,8 +271,10 @@ describe("rule files in export mode", () => {
     expect(refuse.code).toBe("scan_refused");
     expect(refuse.refusals).toEqual([expect.objectContaining({ kind: "rule_file_changed", path: "rules/ids.txt" })]);
     expect(branches()).toBe(before);
-    const r = await routeAndPush(input(), deps());
-    expect(r.plane).toBe("paired");
+    const ex = await refusal(routeAndPush(input(), deps()));
+    expect(ex.code).toBe("scan_refused");
+    expect(ex.refusals).toEqual([expect.objectContaining({ kind: "rule_file_changed", path: "rules/ids.txt" })]);
+    expect(branches()).toBe(before);
   });
 });
 
@@ -490,19 +501,30 @@ describe("fail closed in export mode", () => {
     commitAll(priv, "work");
   });
 
-  it("an unreadable (missing) rule file at the head refuses", async () => {
+  it("a rule file removed in the range refuses (it is a rule-file change)", async () => {
     sh(priv, "rm", "-q", "rules/ids.txt");
     sh(priv, "commit", "-q", "-m", "drop the rules");
     const e = await refusedWith();
     expect(e.code).toBe("scan_refused");
-    expect(e.refusals).toEqual(expect.arrayContaining([expect.objectContaining({ kind: "rule_file_missing", path: "rules/ids.txt" })]));
+    expect(e.refusals).toEqual(expect.arrayContaining([expect.objectContaining({ kind: "rule_file_changed", path: "rules/ids.txt" })]));
   });
 
-  it("a rule file that does not parse refuses", async () => {
+  it("a rule file broken in the range refuses (it is a rule-file change, so the broken text is never read as the rules)", async () => {
     put(priv, { "rules/plan.json": "{ not json" });
     commitAll(priv, "break the plan data");
     const e = await refusedWith();
-    expect(e.refusals).toEqual([expect.objectContaining({ kind: "rule_file_invalid", path: "rules/plan.json" })]);
+    expect(e.refusals).toEqual([expect.objectContaining({ kind: "rule_file_changed", path: "rules/plan.json" })]);
+  });
+
+  it("export mode with no declared rule file and no base names refuses (no_rules); a base name alone is enough to scan", async () => {
+    const none = { ...pairing, identifierRulesPath: null, planDataRulesPath: null };
+    const e = await refusedWith({}, { loadPairing: async () => none });
+    expect(e.code).toBe("scan_refused");
+    expect(e.refusals).toEqual([expect.objectContaining({ kind: "no_rules" })]);
+    put(priv, { "src/b.ts": "// see acme/widgets-twin\n" });
+    commitAll(priv, "names the private repo");
+    const hit = await refusedWith({ baseRules: { names: ["acme/widgets-twin"], words: [], mask: [] } }, { loadPairing: async () => none });
+    expect(hit.refusals).toEqual([expect.objectContaining({ kind: "identifier_hit", path: "src/b.ts" })]);
   });
 
   it("a scan reader that throws refuses", async () => {

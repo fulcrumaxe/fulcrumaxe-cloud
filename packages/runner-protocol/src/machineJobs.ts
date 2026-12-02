@@ -111,6 +111,11 @@ export const MachineJob = z
       // D#845 ON-27d3: set when the publish pull request is still open. The job then pushes to THAT pull request's branch (named from its first head, not this one) as D#598's compare-and-swap update of the head the cloud recorded.
       replaces_head: z.string().regex(SHA40_PATTERN).optional(),
       private_set: TwinPrivateSet,
+      // The cloud's base name rules (the private repository's owner-qualified names): scanned for on top of any declared rule file, so a twin that declares none still has a name scan.
+      base_names: z.array(z.string().min(3).max(200)).max(20).optional(),
+      // The private repository's bare name (whole word) and the public repository's own forms, which the name scan consumes first so the public repo's own name still publishes.
+      base_words: z.array(z.string().min(3).max(100)).max(5).optional(),
+      mask_names: z.array(z.string().min(3).max(200)).max(20).optional(),
     })),
     // D#845 ON-27d2: the twin's sync, the public repository's change coming in. Homed on the twin's private repository and setup like the others; it READS the public repository anonymously and pushes ONE commit (the listed
     // `paths` set to the public tip's blobs, on the twin's tip `private.base`) to a branch of the TWIN, so the only token ever minted is the twin's. The private set rides in the signed bytes so the runner can refuse a path of it.

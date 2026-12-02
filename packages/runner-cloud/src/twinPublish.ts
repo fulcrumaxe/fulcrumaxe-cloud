@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
-import { MACHINE_JOB_MAX_LIFE_S, type MachineJob } from "@fulcrumaxe/runner-protocol";
+import { MACHINE_JOB_MAX_LIFE_S, twinBaseRules, twinHasScanRules, type MachineJob } from "@fulcrumaxe/runner-protocol";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { RunnerHttpError, pgCode, type RunnerCloudDeps, type PlanePushHostedPort } from "./http.js";
 import { requireMemberRole } from "./memberRole.js";
@@ -110,6 +110,9 @@ export async function issueTwinPublish(deps: RunnerCloudDeps, principal: { accou
   if (head === facts.base) return { outcome: "in_sync" };
   if (tip === null) throw refuse(409, "default_branch_empty", "the public repository has no commit on main");
   if (Buffer.byteLength(JSON.stringify(facts.set), "utf8") > MAX_SET_BYTES) throw refuse(409, "private_set_too_large", "the private paths are too many to publish");
+  // The base name rules ride in the signed job. A publish with no rule at all, declared or built, issues nothing, for a person's click as for the tick: a scan with no rules checks nothing.
+  const baseRules = twinBaseRules(prv, pub);
+  if (!twinHasScanRules(baseRules, facts.set)) throw refuse(409, "no_scan_rules", "no private-name or plan rules exist for this twin, so nothing can be checked and it is not published");
   const jobId = randomUUID();
   const issued = (deps.now ?? (() => new Date()))();
   const expires = new Date(issued.getTime() + MACHINE_JOB_MAX_LIFE_S * 1000);
@@ -122,6 +125,9 @@ export async function issueTwinPublish(deps: RunnerCloudDeps, principal: { accou
       branch: openBranch ?? `fx/publish-${head.slice(0, 12)}`,
       ...(update ? { replaces_head: facts.publishHead } : {}),
       private_set: facts.set,
+      base_names: baseRules.names,
+      ...(baseRules.words.length > 0 ? { base_words: baseRules.words } : {}),
+      ...(baseRules.mask.length > 0 ? { mask_names: baseRules.mask } : {}),
     },
   } as MachineJob);
   let row: { o_result: string; o_attempt: number | null };

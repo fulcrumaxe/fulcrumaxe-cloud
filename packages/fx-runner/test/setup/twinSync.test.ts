@@ -3,6 +3,7 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, symlinkSync, wri
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { MachineJob as MachineJobSchema, type MachineJob } from "@fulcrumaxe/runner-protocol";
+import { compileOverlay } from "@fulcrumaxe/runner-protocol/planePush";
 import type { RunnerClient } from "../../src/daemon/client.js";
 import { createGit, type Git } from "../../src/daemon/git.js";
 import type { Step, StepReporter } from "../../src/daemon/machineJobs.js";
@@ -463,6 +464,11 @@ describe("what the build advertises, and where the set comes from", () => {
       ...jobOf({ kind: "twin_sync", repo_gh_id: 2 }),
       args: { twin_id: TWIN_ID, public: { owner: "acme", name: "widgets", gh_id: 1, tip: "a".repeat(40) }, private: { owner: "acme", name: "widgets-private", gh_id: 2, base: "b".repeat(40) }, branch: `fx/twin-sync-${"a".repeat(12)}`, paths: ["x"], private_set: { ...SET, identifier_rules_path: "r/ids.txt", plan_data_rules_path: "r/plan.json" } },
     });
-    expect(privatePatternsOf(job as never)).toEqual(expect.arrayContaining([".autonomous-team/**", "CLAUDE.md", "docs/plan/**", ".github/workflows/engine.yml", "r/ids.txt", "r/plan.json"]));
+    expect(privatePatternsOf(job as never)).toEqual(expect.arrayContaining([".autonomous-team/**", "**/CLAUDE.md", "docs/plan/**", ".github/workflows/engine.yml", "r/ids.txt", "r/plan.json"]));
+    // F4: the sync direction uses the same fixed list and the same matcher, so a nested secret or agent-configuration file coming from the public side is refused as a private path, as the root ones are
+    const overlay = compileOverlay(privatePatternsOf(job as never));
+    if ("error" in overlay) throw new Error(overlay.error);
+    for (const p of ["CLAUDE.md", ".env", ".claude/settings.json", "site/web/.env", "site/web/.env.local", "pkgs/x/CLAUDE.md", "sub/.claude/settings.json", "tools/.mcp.json", "CLAUDE.local.md", "pkgs/x/CLAUDE.local.md", "AGENTS.md", "pkg/AGENTS.md", ".cursor/rules/a.mdc", ".github/copilot-instructions.md", "web/.npmrc", "infra/prod.tfvars"]) expect(overlay.match(p), p).toBe(true);
+    expect(overlay.match("src/index.ts")).toBe(false);
   });
 });

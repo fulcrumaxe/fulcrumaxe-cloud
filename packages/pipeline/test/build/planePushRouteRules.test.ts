@@ -260,9 +260,10 @@ describe("each of the checks is load-bearing (mutated copies of the route)", () 
   afterAll(() => {
     for (const d of made) rmSync(d, { recursive: true, force: true });
   });
-  const GUARD = "  await assertRuleFilesUnchanged(input.repoDir, ruleBase, input.privateHead, decision.pairing);\n";
+  const GUARD = "  await assertRuleFilesUnchanged(input.repoDir, ruleBase, input.privateHead, decision.pairing, exportMode);\n";
   const PRIVATE = "  assertRuleFilesPrivate(decision.pairing);\n";
-  const RULE_READ = "readRuleFile(input.repoDir, input.privateDefaultTip,";
+  // The route reads rules at `ruleRev` (the default branch's tip in the default mode, the recorded base in export mode).
+  const RULE_READ = "readRuleFile(input.repoDir, ruleRev,";
   const HEAD_READ = "readRuleFile(input.repoDir, input.privateHead,";
   const RECORDED_READ = "readRuleFile(input.repoDir, input.privateBase,";
   const RULE_BASE_READ = "readRuleFile(input.repoDir, ruleBase,";

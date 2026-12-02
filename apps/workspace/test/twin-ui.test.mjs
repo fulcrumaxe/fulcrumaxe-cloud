@@ -515,6 +515,18 @@ describe("the Repos twin card", () => {
     expect(text(el)).toContain("Always private (" + (1 + 1 + 5000) + ")");
   });
 
+  it("shows the two rule file paths as read-only text, and says when none is set", async () => {
+    const none = await mount({ [`GET /api/v1/twins/${TWIN}/paths`]: PATHS({ identifier_rules_path: null }) });
+    expect(text(byId(none.el, "repos-twin-paths-rules"))).toContain("Name rules file: none set. Plan rules file: none set.");
+    expect(text(byId(none.el, "repos-twin-paths-names-warn"))).toContain("Other private names are not checked");
+    expect(text(byId(none.el, "repos-twin-paths-plan-warn"))).toContain("Plan figures are not checked");
+    expect(text(byId(none.el, "repos-twin-paths-names-checked"))).toContain("own name");
+    const set = await mount({ [`GET /api/v1/twins/${TWIN}/paths`]: PATHS({ identifier_rules_path: ".autonomous-team/ids.txt", plan_data_rules_path: ".autonomous-team/plan.json" }) });
+    expect(text(byId(set.el, "repos-twin-paths-rules"))).toContain("Name rules file: .autonomous-team/ids.txt. Plan rules file: .autonomous-team/plan.json.");
+    expect(set.el.querySelector('[data-testid="repos-twin-paths-names-warn"]')).toBeNull();
+    expect(set.el.querySelector('[data-testid="repos-twin-paths-plan-warn"]')).toBeNull();
+  });
+
   it("Remove everything opens the repo's own removal sheet for the private repo, and the twin ends after that removal was sent, once", async () => {
     const { el, card, env, call } = await mount({ [`DELETE /api/v1/twins/${TWIN}`]: item({ state: "removed" }) });
     expect(text(byId(el, "repos-twin-remove"))).toBe(REMOVE_EVERYTHING);

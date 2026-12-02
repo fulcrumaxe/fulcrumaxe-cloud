@@ -1,7 +1,7 @@
-import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { MachineJob as MachineJobSchema, TWIN_FIXED_PRIVATE, buildTwinPublishText, type MachineJob } from "@fulcrumaxe/runner-protocol";
+import { MachineJob as MachineJobSchema, TWIN_FIXED_PRIVATE, buildTwinPublishText, twinBaseRules, type MachineJob } from "@fulcrumaxe/runner-protocol";
 import { createGitTransport } from "@fulcrumaxe/runner-protocol/planePush";
 import type { RunnerClient } from "../../src/daemon/client.js";
 import type { Step, StepReporter } from "../../src/daemon/machineJobs.js";
@@ -24,6 +24,7 @@ afterEach(async () => {
   for (const s of servers.splice(0)) await s.close();
 });
 
+const jobRules = (r: { names: string[]; words: string[]; mask: string[] }): Record<string, string[]> => ({ base_names: r.names, ...(r.words.length > 0 ? { base_words: r.words } : {}), ...(r.mask.length > 0 ? { mask_names: r.mask } : {}) });
 const SET = { overlay_globs: ["docs/plan/**"], install_paths: [".github/workflows/engine.yml"], blob_globs: [] as string[], identifier_rules_path: null as string | null, plan_data_rules_path: null as string | null };
 
 interface Opts {
@@ -35,10 +36,16 @@ interface Opts {
   openFails?: { beforeAnswer?: (pubRepo: string, branch: string) => void; off?: boolean };
   /** The branch delete answers false (GitHub refused it or could not be asked). */
   deleteFails?: boolean;
+  /** Files written into the private repository BEFORE the base commit (so the last published base already has them). */
+  baseFiles?: (dir: string) => void;
+  /** The cloud's base rules in the signed job; defaults to what the cloud builds for these two repositories. */
+  baseRules?: { names: string[]; words: string[]; mask: string[] };
 }
 
 async function world(o: Opts = {}) {
-  const fx = fixtureRepo();
+  const fx = fixtureRepo((dir) => {
+    o.baseFiles?.(dir);
+  });
   const base = fx.commit;
   const root = scratchDir("fxw-tpub-");
   const bare = (name: string): string => {
@@ -128,6 +135,7 @@ async function world(o: Opts = {}) {
         private: { owner: "acme", name: "widgets-private", gh_id: 2, base, head },
         branch: `fx/publish-${head.slice(0, 12)}`,
         private_set: { ...SET, ...o.set },
+        ...jobRules(o.baseRules ?? twinBaseRules({ owner: "acme", name: "widgets-private" }, { owner: "acme", name: "widgets" })),
         ...over,
       },
       ...jobOver,
@@ -360,6 +368,71 @@ describe("the refusals: each one pushes nothing", () => {
     expect((await run(missing)).at(-1)).toMatchObject({ state: "failed", failure_code: "scan_refused" });
     expect(missing.asked).toEqual([]);
     nothingSent(missing, beforeMissing);
+  }, 60_000);
+
+  const RULES = (word: string): string => `=== FORBIDDEN_PATTERNS_START ===\n${word}\n=== FORBIDDEN_PATTERNS_END ===\n`;
+  const putIn = (dir: string, file: string, text: string): void => {
+    mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+    writeFileSync(path.join(dir, file), text);
+  };
+
+  it("a publish range that edits the declared rule file is refused with rule_file_changed, even when the new rules would pass the text", async () => {
+    const w = await world({
+      set: { identifier_rules_path: ".autonomous-team/ids.txt" },
+      baseFiles: (d) => putIn(d, ".autonomous-team/ids.txt", RULES("acme-corp")),
+      changes: (d) => {
+        putIn(d, ".autonomous-team/ids.txt", RULES("zzz-never-matches"));
+        putIn(d, "docs/notes.md", "we built this for acme-corp\n");
+      },
+    });
+    const before = refs(w.pub);
+    const steps = await run(w);
+    expect(steps.at(-1)).toMatchObject({ state: "failed", failure_code: "scan_refused", failure_reason: "rule_file_changed" });
+    expect(w.asked).toEqual([]);
+    nothingSent(w, before);
+  }, 60_000);
+
+  it("the rules are read at the last published base, not the head: a commit that empties the rules and adds a private name is refused", async () => {
+    const w = await world({
+      set: { identifier_rules_path: ".autonomous-team/ids.txt" },
+      baseFiles: (d) => putIn(d, ".autonomous-team/ids.txt", RULES("acme-corp")),
+      changes: (d) => {
+        rmSync(path.join(d, ".autonomous-team/ids.txt"));
+        putIn(d, "docs/notes.md", "we built this for acme-corp\n");
+      },
+    });
+    const before = refs(w.pub);
+    expect((await run(w)).at(-1)).toMatchObject({ state: "failed", failure_code: "scan_refused", failure_reason: "rule_file_changed" });
+    nothingSent(w, before);
+    // and with the rule file untouched, the BASE's rule still stops the name
+    const same = await world({
+      set: { identifier_rules_path: ".autonomous-team/ids.txt" },
+      baseFiles: (d) => putIn(d, ".autonomous-team/ids.txt", RULES("acme-corp")),
+      changes: (d) => putIn(d, "docs/notes.md", "we built this for acme-corp\n"),
+    });
+    const beforeSame = refs(same.pub);
+    expect((await run(same)).at(-1)).toMatchObject({ state: "failed", failure_code: "scan_refused", failure_reason: "identifier_hit" });
+    nothingSent(same, beforeSame);
+  }, 120_000);
+
+  it("a twin with no declared rule file still refuses the private repository's name, through the cloud's base rules", async () => {
+    for (const text of ["see acme/widgets-private for the plan", "clone git@github.com:Acme/Widgets-Private.git", "acme-widgets-private", '{ "name": "widgets-private" }', "FROM ghcr.io/x/widgets-private:1", "see ../widgets-private/src"]) {
+      const w = await world({ changes: (d) => putIn(d, "docs/notes.md", `${text}\n`) });
+      const before = refs(w.pub);
+      expect((await run(w)).at(-1), text).toMatchObject({ state: "failed", failure_code: "scan_refused", failure_reason: "identifier_hit" });
+      nothingSent(w, before);
+    }
+    // the public repository's own name is fine to publish
+    const ok = await world({ changes: (d) => putIn(d, "docs/notes.md", "see acme/widgets for the code\n{ \"name\": \"widgets\" }\n") });
+    expect((await run(ok)).at(-1)).toMatchObject({ sub_step: "pr_open", state: "ok" });
+  }, 180_000);
+
+  it("a publish with no rule at all (no declared file, no base names) is refused with no_rules and nothing is sent", async () => {
+    const w = await world({ baseRules: { names: [], words: [], mask: [] } });
+    const before = refs(w.pub);
+    expect((await run(w)).at(-1)).toMatchObject({ state: "failed", failure_code: "scan_refused", failure_reason: "no_rules" });
+    expect(w.asked).toEqual([]);
+    nothingSent(w, before);
   }, 60_000);
 
   it("a branch that already exists on the public repository is branch_exists: it is never pushed over, and the credential is revoked", async () => {

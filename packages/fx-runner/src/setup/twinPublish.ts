@@ -169,7 +169,7 @@ export function createTwinPublishHandler(deps: TwinPublishDeps): MachineJobHandl
       const result = await routeAndPush(
         {
           repoDir: work, privateBase: prv.base, privateHead: prv.head, privateDefaultTip: prv.head, own: { owner: prv.owner, name: prv.name }, defaultBranch: "main", branch: job.args.branch,
-          title: text.title, body: text.body, identity: TWIN_PUBLISH_IDENTITY, commitTime: Math.floor(now().getTime() / 1000), mode: "export",
+          title: text.title, body: text.body, identity: TWIN_PUBLISH_IDENTITY, commitTime: Math.floor(now().getTime() / 1000), mode: "export", baseRules: { names: job.args.base_names ?? [], words: job.args.base_words ?? [], mask: job.args.mask_names ?? [] },
           // An open publish pull request is updated in place: the push is D#598's compare-and-swap on the head the cloud recorded, and no second pull request is opened.
           ...(job.args.replaces_head === undefined ? {} : { updateOf: job.args.replaces_head }),
         },
