@@ -27,6 +27,8 @@ AFTER_0606.push('1139_unpark_token_checks.sql');
 AFTER_0606.push('1141_unpark_token_per_job.sql');
 // 1142 (D#845 FU-378) restates the same mint, so it also runs after 0606.
 AFTER_0606.push('1142_unpark_token_binds_itself.sql');
+// 1150 (PH-4.10ah) narrows the grants on machine_park_jobs (1133), so it also runs after 0606.
+AFTER_0606.push('1150_column_scoped_writes.sql');
 const UPGRADE_APPLIED = ['0606_derived_account_status.sql', ...AFTER_0606];
 
 describe('migrate: the 0606 upgrade path (D#69 fail-closed backfill)', () => {

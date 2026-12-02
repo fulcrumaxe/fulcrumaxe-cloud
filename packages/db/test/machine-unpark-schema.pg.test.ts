@@ -166,8 +166,9 @@ describe('machine unpark schema [pg]', () => {
       const jobA = await unparkJob(a, serverA);
       const tokenId = (await mint(asA, hash, jobA)).rows[0].token_id as string;
       const jobB = await unparkJob(b, other.id);
-      // A job of account B cannot be pointed at A's token by B (the definer reads through the caller's own account), and the stamp is made as the admin here to prove the join's own predicate.
-      await admin.query('UPDATE machine_park_jobs SET unpark_token_id = $2, new_provider_server_id = $3, new_server_ipv4 = $4 WHERE id = $1', [jobB, tokenId, '77', '198.51.100.77']);
+      // A job of account B cannot be pointed at A's token by B (the definer reads through the caller's own account). 1150's unique index goes further: even the admin cannot make a second job name a token that a job already holds,
+      // so there is no job of another account for the join's own account predicate to ignore.
+      await expect(admin.query('UPDATE machine_park_jobs SET unpark_token_id = $2, new_provider_server_id = $3, new_server_ipv4 = $4 WHERE id = $1', [jobB, tokenId, '77', '198.51.100.77'])).rejects.toMatchObject({ code: PG_ERROR.UNIQUE_VIOLATION });
       expect(await boundIp(asA, hash)).toEqual({ bound: true, ip: null });
       await closeJobs(other.id);
       await closeJobs(serverA);

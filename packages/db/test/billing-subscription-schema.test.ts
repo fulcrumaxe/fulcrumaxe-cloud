@@ -28,6 +28,8 @@ AFTER_MIGRATION.push('1139_unpark_token_checks.sql');
 AFTER_MIGRATION.push('1141_unpark_token_per_job.sql');
 // 1142 (D#845 FU-378) restates the same mint, so it also runs after the partial database.
 AFTER_MIGRATION.push('1142_unpark_token_binds_itself.sql');
+// 1150 (PH-4.10ah) narrows the grants on machine_park_jobs (1133), so it also runs after the partial database.
+AFTER_MIGRATION.push('1150_column_scoped_writes.sql');
 
 describe('accounts subscription schema (D#69 migration 0660)', () => {
   let adminPool: Pool;
