@@ -4,6 +4,7 @@ import { GITHUB_IDENTITY_PATH } from "@fulcrumaxe/runner-protocol";
 import { MAX_BODY_BYTES } from "@fx/runner-cloud";
 import { githubIdentityHandler } from "./handler";
 import * as route from "./route";
+import "../../../../test/helpers/allowRunnerGuard";
 
 const ORIGIN = "https://runner.example.test";
 

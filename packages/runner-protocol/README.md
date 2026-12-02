@@ -5,7 +5,7 @@ machine. Everything the runner can say to the cloud, and everything the cloud ca
 can read this package to check what leaves your machine.
 
 - `src/messages.ts`: the runner-to-cloud message schemas (`hello`, `claim`, `heartbeat`, `events`, `done`, `register`,
-  `rotate`, `revoke`) and the metadata-only `LocalOnlyEvent`. Every schema is strict: an unknown key is rejected, and a
+  `revoke`) and the metadata-only `LocalOnlyEvent`. Every schema is strict: an unknown key is rejected, and a
   test fails if a schema grows a field whose name looks like a credential.
 - `src/job.ts` and `src/jobSignature.ts`: the job the cloud hands a runner, and its Ed25519 signature over canonical
   JSON. A job has no field that can carry a command, a URL, an image, an environment map or a settings object.

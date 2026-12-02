@@ -3,8 +3,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { CURRENT_PROTOCOL_VERSION, RegisterResponse } from "@fulcrumaxe/runner-protocol";
 import { seedF2, type F2Fixture } from "@fx/db/test/helpers/members.js";
 import { seedAccount } from "@fx/db/test/helpers/seed.js";
-import { CODE_TTL_MINUTES, HELLO_PATH, MAX_BODY_BYTES, REGISTER_PATH, REVOKE_PATH, ROTATE_PATH, mintRegistrationCode, registerRunner, revokeAllRunners, revokeRunner } from "../src/index.js";
-import { rotateRunnerKey, runnerHello, selfRevokeRunner, type FailRunnerLeases } from "../src/index.js";
+import { CODE_TTL_MINUTES, HELLO_PATH, MAX_BODY_BYTES, REGISTER_PATH, REVOKE_PATH, mintRegistrationCode, registerRunner, revokeAllRunners, revokeRunner } from "../src/index.js";
+import { runnerHello, selfRevokeRunner, type FailRunnerLeases } from "../src/index.js";
 import { harness, insertCode, newKey, registerKey, respond, signed, type Harness } from "./helpers.js";
 
 describe("runner identity routes [pg]", () => {
@@ -158,39 +158,6 @@ describe("runner identity routes [pg]", () => {
         expect((await h.admin.query("SELECT count(*)::int AS n FROM runners WHERE account_id = $1", [f.accountId])).rows[0].n).toBe(0);
         expect((await h.admin.query("SELECT used_at FROM runner_registration_codes WHERE account_id = $1", [f.accountId])).rows[0].used_at).toBeNull();
       }
-    });
-  });
-
-  describe("rotate (criterion 6)", () => {
-    it("swaps the key under a request the old key signed; the old key is then refused and the new one works", async () => {
-      const f = await fresh();
-      const old = newKey();
-      const id = await registerKey(h.admin, f.accountId, f.a1, old);
-      const next = newKey();
-      const res = await respond(() => rotateRunnerKey(h.deps(), signed(old, ROTATE_PATH, { public_key_jwk: next.jwk })));
-      expect(res).toMatchObject({ status: 200, body: { jkt: next.jkt } });
-      expect(await runnerRow(id)).toMatchObject({ jkt: next.jkt });
-      expect((await runnerRow(id)).key_rotated_at).not.toBeNull();
-      expect((await audit(f.accountId, "runner.key_rotated"))).toHaveLength(1);
-      expect((await respond(() => runnerHello(h.deps(), signed(old, HELLO_PATH, { protocol_version: 1, binary_version: "0.1.0", model_auth_present: true, isolation: "container" })))).status).toBe(401);
-      expect((await respond(() => runnerHello(h.deps(), signed(next, HELLO_PATH, { protocol_version: 1, binary_version: "0.1.0", model_auth_present: true, isolation: "container" })))).status).toBe(200);
-    });
-
-    it("refuses a reused nonce, an unusable key and a key somebody already holds, changing nothing", async () => {
-      const f = await fresh();
-      const old = newKey();
-      const id = await registerKey(h.admin, f.accountId, f.a1, old);
-      const nonce = "R".repeat(22);
-      // Rotating to the key already in use fails, but its nonce is spent: sending the same request again is a replay.
-      expect((await respond(() => rotateRunnerKey(h.deps(), signed(old, ROTATE_PATH, { public_key_jwk: old.jwk }, { nonce })))).status).toBe(400);
-      expect((await respond(() => rotateRunnerKey(h.deps(), signed(old, ROTATE_PATH, { public_key_jwk: old.jwk }, { nonce })))).status).toBe(409);
-      const zero = { kty: "OKP", crv: "Ed25519", x: Buffer.alloc(32).toString("base64url") };
-      expect((await respond(() => rotateRunnerKey(h.deps(), signed(old, ROTATE_PATH, { public_key_jwk: zero })))).status).toBe(400);
-      const taken = newKey();
-      await registerKey(h.admin, f.accountId, f.a2, taken);
-      expect((await respond(() => rotateRunnerKey(h.deps(), signed(old, ROTATE_PATH, { public_key_jwk: taken.jwk })))).status).toBe(409);
-      expect((await respond(() => rotateRunnerKey(h.deps(), signed(newKey(), ROTATE_PATH, { public_key_jwk: newKey().jwk })))).status).toBe(401);
-      expect(await runnerRow(id)).toMatchObject({ jkt: old.jkt, key_rotated_at: null });
     });
   });
 

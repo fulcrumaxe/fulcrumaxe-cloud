@@ -65,7 +65,6 @@ runner/plane-push-report/route.ts
 runner/plane-push-token/route.ts
 runner/register/route.ts
 runner/revoke/route.ts
-runner/rotate/route.ts
 runner/runs/[id]/done/route.ts
 runner/runs/[id]/events/route.ts
 runner/setup/[setup_id]/plan/route.ts

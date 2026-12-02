@@ -7,6 +7,7 @@ import {
 } from "@fulcrumaxe/runner-protocol";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { isUsableEd25519Key } from "./strictEd25519.js";
+import { RUNNER_REQUESTS_PER_MINUTE, takeBudget } from "./rateBudget.js";
 import { MAX_BODY_BYTES, MAX_KEY_AGE_DAYS, NONCE_RETENTION_SECONDS, RunnerHttpError, pgCode, type RunnerCloudDeps, type RunnerHttpRequest } from "./http.js";
 
 /**
@@ -104,6 +105,11 @@ export async function verifyRunnerRequest(
   if (keyAgeMs > MAX_KEY_AGE_DAYS * 86_400_000) {
     throw new RunnerHttpError(401, "reregister_required", "this runner's key is too old; register it again");
   }
+
+  // The runner's own request budget (PH-4.2 F3), counted in the shared database store and checked before the nonce row is written, so a flood by a key holder costs one counter bump each.
+  const limit = deps.runnerRequestsPerMinute ?? RUNNER_REQUESTS_PER_MINUTE;
+  const wait = await withTenant(deps.appUserPool, row.account_id, (client) => takeBudget(client, row.account_id, `runner-req.${row.id}`, limit, 60));
+  if (wait !== null) throw new RunnerHttpError(429, "rate_limited", "too many requests from this runner; try again shortly", { retry_after: wait });
 
   if (options.replay === "once") {
     if (!signature.nonce) throw UNAUTHORIZED();

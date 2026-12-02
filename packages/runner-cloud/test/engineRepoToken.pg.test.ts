@@ -1,5 +1,5 @@
 import { generateKeyPairSync, randomUUID } from "node:crypto";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { REPO_TOKEN_PATH, REPO_TOKEN_STOP_PATH, RepoTokenReply, signMachineJob, verifyMachineJob, type MachineJob } from "@fulcrumaxe/runner-protocol";
 import { readEngineRepos } from "@fx/core/src/engine/panels.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
@@ -245,10 +245,10 @@ describe("engine repo token [pg]", () => {
 
     it("a stop or a delete of the repository, issued after the start, ends minting at once; a failed or expired one does not, and a later start gives the session back", async () => {
       const a = await rig({ start: "done" }); // one delivered job per machine at a time: the stop below may be the delivered one
-      let clock = new Date();
-      const ask = (r: Rig, o: { key?: TestKey; body?: unknown; bypass?: boolean } = {}) => {
-        clock = new Date(clock.getTime() + 600_000); // ten minutes between asks: the hourly cap is not what this test is about
-        return respond(() => engineRepoTokenRun(depsFor({ now: () => clock, ...(o.bypass === true ? { appUserPool: h.adminPool } : {}) }), signed(o.key ?? r.key, REPO_TOKEN_PATH, o.body ?? { repo_gh_id: r.ghRepoId, session_id: r.startId }, { created: Math.floor(clock.getTime() / 1000) })));
+      const ask = async (r: Rig, o: { key?: TestKey; body?: unknown; bypass?: boolean } = {}) => {
+        // The hourly cap is not what this test is about: its count (a row in the database's rate-limit store) is cleared before each ask.
+        await h.admin.query("DELETE FROM rate_limit_windows WHERE bucket_key LIKE $1", [`session:${r.who.accountId}:repo-token.%`]);
+        return respond(() => engineRepoTokenRun(depsFor(o.bypass === true ? { appUserPool: h.adminPool } : {}), signed(o.key ?? r.key, REPO_TOKEN_PATH, o.body ?? { repo_gh_id: r.ghRepoId, session_id: r.startId })));
       };
       expect((await ask(a)).status).toBe(200);
       for (const kind of ["engine_session_stop", "engine_session_delete"] as const) {
@@ -280,8 +280,7 @@ describe("engine repo token [pg]", () => {
 
     it("a runner is given at most 12 tokens an hour for one repository, then 429 with a wait; refused asks do not count, another machine has its own count, and the hour clears it", async () => {
       const a = await rig();
-      let clock = new Date();
-      const at = (r: Rig, body?: unknown) => respond(() => engineRepoTokenRun(depsFor({ now: () => clock }), signed(r.key, REPO_TOKEN_PATH, body ?? { repo_gh_id: r.ghRepoId, session_id: r.startId }, { created: Math.floor(clock.getTime() / 1000) })));
+      const at = (r: Rig, body?: unknown) => respond(() => engineRepoTokenRun(depsFor(), signed(r.key, REPO_TOKEN_PATH, body ?? { repo_gh_id: r.ghRepoId, session_id: r.startId })));
       for (let i = 0; i < 5; i++) expect(await at(a, { repo_gh_id: a.ghRepoId, session_id: randomUUID() })).toMatchObject(NOT_RUNNING);
       minted.length = 0;
       for (let i = 0; i < REPO_TOKEN_MINTS_PER_HOUR; i++) expect((await at(a)).status, `ask ${i + 1}`).toBe(200);
@@ -293,8 +292,28 @@ describe("engine repo token [pg]", () => {
       const other = await rig();
       expect((await at(other)).status).toBe(200);
       expect((await at(a)).status).toBe(429);
-      clock = new Date(clock.getTime() + 3600_000 + 1000);
+      // the count is a row in the database's rate-limit store: once its hour is over (here, moved back), the next ask is served
+      const rows = await h.admin.query("UPDATE rate_limit_windows SET window_start = window_start - interval '2 hours' WHERE bucket_key LIKE $1", [`session:${a.who.accountId}:repo-token.%`]);
+      expect(rows.rowCount).toBe(1);
       expect((await at(a)).status).toBe(200);
+    });
+
+    it("the 12 an hour holds across separate handler instances (PH-4.2 F4): a module loaded afresh, as a second serverless instance would, sees the first one's count", async () => {
+      const a = await rig();
+      const instance = async () => {
+        vi.resetModules();
+        const fresh = await import("../src/engineRepoToken.js");
+        const freshHelpers = await import("./helpers.js"); // the fresh module's errors are its own class, so the fresh `respond` maps them
+        return (r: Rig) => freshHelpers.respond(() => fresh.engineRepoTokenRun(depsFor(), signed(r.key, REPO_TOKEN_PATH, { repo_gh_id: r.ghRepoId, session_id: r.startId })));
+      };
+      const first = await instance();
+      const second = await instance();
+      minted.length = 0;
+      for (let i = 0; i < REPO_TOKEN_MINTS_PER_HOUR / 2; i++) expect((await first(a)).status, `first ${i + 1}`).toBe(200);
+      for (let i = 0; i < REPO_TOKEN_MINTS_PER_HOUR / 2; i++) expect((await second(a)).status, `second ${i + 1}`).toBe(200);
+      expect(await first(a)).toMatchObject({ status: 429, body: { error: { code: "rate_limited" } } });
+      expect(await second(a)).toMatchObject({ status: 429, body: { error: { code: "rate_limited" } } });
+      expect(minted).toHaveLength(REPO_TOKEN_MINTS_PER_HOUR);
     });
 
     it("a newer start of ANOTHER repository on this machine is not this repository's newest start", async () => {

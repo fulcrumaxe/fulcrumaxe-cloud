@@ -3,6 +3,7 @@ import { NextRequest } from "next/server";
 import { claimReplyBytes, worstCaseClaimReplyBytes } from "@fulcrumaxe/runner-protocol";
 import type { RunnerCloudDeps } from "@fx/runner-cloud";
 import { handleRunnerRequest } from "../lib/runnerRoutes";
+import "./helpers/allowRunnerGuard";
 
 /**
  * The cloud measures a claim reply before it signs a job into the queue (`job_too_large`), and the route then sends it. Both must mean the same bytes: the figure
