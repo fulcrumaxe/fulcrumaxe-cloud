@@ -30,6 +30,7 @@ export type MachineOpsErrorCode =
   | 'not_connected'
   | 'credential_invalid'
   | 'server_not_managed'
+  | 'server_ambiguous'
   | 'unseal_failed';
 
 const MESSAGES: Record<MachineOpsErrorCode, string> = {
@@ -43,6 +44,7 @@ const MESSAGES: Record<MachineOpsErrorCode, string> = {
   not_connected: "can't reach Hetzner: no token",
   credential_invalid: 'Hetzner no longer accepts the stored token; remove it and add a new one',
   server_not_managed: 'that server is not one of this account\'s managed servers',
+  server_ambiguous: 'more than one server row of this account holds that server; resolve the duplicate first',
   unseal_failed: 'the stored token could not be opened',
 };
 
@@ -273,6 +275,8 @@ async function withToken<T>(ctx: MachineOpsCtx, target: Target, use: (token: str
         [accountId, target.providerServerId],
       );
       if (!rows[0]) throw new MachineOpsError('server_not_managed');
+      // PH-4.10a: two live rows for one Hetzner server (a token reconnect can leave a copy): refuse rather than act through whichever the database returns first.
+      if (rows.length > 1) throw new MachineOpsError('server_ambiguous');
       server = { serverId: rows[0].id, providerServerId: target.providerServerId };
       credentialId = rows[0].credential_id;
     } else {

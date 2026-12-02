@@ -1,6 +1,8 @@
-import { HetznerError, MANAGED_LABEL, MANAGED_LABEL_VALUE, createHetznerProvider, type HetznerClient } from "@fx/hetzner";
+import { ACCOUNT_LABEL, HetznerError, MANAGED_LABEL, MANAGED_LABEL_VALUE, createHetznerProvider, type HetznerClient } from "@fx/hetzner";
 import { RunnerHttpError, revokeProvisioningToken, revokeRunner, type RunnerCloudDeps } from "@fx/runner-cloud";
 import { withTenant } from "@fx/db/src/withTenant.js";
+import { reportError } from "@fx/telemetry";
+import { EPHEMERAL_KEY_LABEL } from "./ephemeralKey.js";
 import { ApiError } from "../errors.js";
 import { machineServerDeps, toApiError, withHetznerClient, withHetznerServerClient, type ServerCtx } from "./servers.js";
 
@@ -20,6 +22,8 @@ export const REGISTRATION_TIMEOUT_SECONDS = 35 * 60;
 /** The statuses a park owns. The sweep leaves them alone (the server is gone from Hetzner on purpose, or the park is about to finish), and Delete refuses the first two. */
 const PARK_OWNED = new Set(["parking", "park_failed", "parked", "starting"]);
 const FINAL = new Set(["ready", "needs_claude_login", "deleting", "deleted", "failed", "orphaned", "parking", "parked", "starting", "park_failed"]);
+/** Made for another account: the resource carries an `fx-account` that is not this one. One with no `fx-account` (made before the label existed) is not "another account's", and is never adopted either: see `sweepOrphans`. */
+const otherAccount = (labels: Record<string, string>, accountId: string): boolean => labels[ACCOUNT_LABEL] !== undefined && labels[ACCOUNT_LABEL] !== accountId;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 interface StatusRow {
@@ -113,7 +117,7 @@ export async function ensureCredential(ctx: ServerCtx, s: { id: string; credenti
   const active = await withTenant(ctx.pool, accountId, userId, async (c) => (await c.query<{ id: string }>(`SELECT id FROM machine_provider_credentials WHERE account_id = $1 AND provider = 'hetzner_cloud' AND removed_at IS NULL`, [accountId])).rows[0]?.id);
   if (active === s.credential_id) return active;
   if (active === undefined) throw new ApiError(409, "credential_changed", "The Hetzner token that made this server is no longer connected. Connect it again to delete the server");
-  const ours = (l: { labels: Record<string, string> }): boolean => l.labels[MANAGED_LABEL] === MANAGED_LABEL_VALUE && l.labels["fx-server"] === s.id;
+  const ours = (l: { labels: Record<string, string> }): boolean => l.labels[MANAGED_LABEL] === MANAGED_LABEL_VALUE && l.labels["fx-server"] === s.id && !otherAccount(l.labels, accountId);
   let found: boolean;
   try {
     found = await withHetznerClient(ctx, async (client) => {
@@ -211,11 +215,31 @@ export async function deleteManagedServer(ctx: ServerCtx, id: string, input: Del
   // An orphan that is linked to a Hetzner server: the sweep found it by our label, but the label may have been taken off since. A server that no longer says it is ours is not
   // deleted from here, by either route (this one and delete-orphan). Gone at Hetzner is fine (404 is done).
   if (row.status === "orphaned" && row.provider_server_id !== null) {
+    // A live row of this account holds the same Hetzner server (a token reconnect can leave the real machine behind a second, orphaned row): the real row owns it, and Delete on the copy would kill the machine.
+    const holder = await inTx((c) => c.query(
+      `SELECT 1 FROM managed_servers WHERE account_id = $1 AND provider_server_id = $2 AND id <> $3 AND status NOT IN ('deleted', 'orphaned') LIMIT 1`, [accountId, row.provider_server_id, id]));
+    if (holder.rowCount === 1) throw new ApiError(409, "not_an_orphan", "This row is a copy of a server that another row of this account still holds. The next server check removes the copy, so there is nothing to delete here");
     const labels = await withHetznerServerClient(ctx, row.provider_server_id, (client) => client.getServer(Number(row.provider_server_id)).then((s) => s.labels, (e: unknown) => {
       if (e instanceof HetznerError && e.code === "not_found") return null;
       throw e;
     })).catch((e: unknown) => { throw toApiError(e); });
     if (labels !== null && labels[MANAGED_LABEL] !== MANAGED_LABEL_VALUE) throw new ApiError(409, "not_an_orphan", "That server no longer carries our label, so it isn't deleted from here");
+    // PH-4.10a: read live just now, the label must also name THIS account. A server another account made (a project two accounts share), or one made before the label existed, is not deleted from here.
+    if (labels !== null && labels[ACCOUNT_LABEL] !== accountId) {
+      // A server made before the label existed is ours only on the same proof the snapshot sweep uses: its `fx-server` names a row of this account.
+      const named = labels[ACCOUNT_LABEL] === undefined && labels["fx-server"] !== undefined && UUID.test(labels["fx-server"])
+        && (await inTx((c) => c.query("SELECT 1 FROM managed_servers WHERE account_id = $1 AND id = $2", [accountId, labels["fx-server"]]))).rowCount === 1;
+      if (!named) throw new ApiError(409, "not_an_orphan", "That server was not made for this account, so it isn't deleted from here");
+    }
+    // The server's own `fx-server` label names the row whose firewall this delete also removes. When that is another row of this account, it must be one with nothing left to start: a live or parked row (or one with an open park or start job) keeps its server and firewall.
+    const target = labels?.["fx-server"];
+    if (target !== undefined && target !== id && UUID.test(target)) {
+      const other = await inTx(async (c) => ({
+        status: (await c.query<{ status: string }>("SELECT status FROM managed_servers WHERE account_id = $1 AND id = $2", [accountId, target])).rows[0]?.status,
+        open: (await c.query("SELECT 1 FROM machine_park_jobs WHERE account_id = $1 AND server_id = $2 AND finished_at IS NULL LIMIT 1", [accountId, target])).rowCount === 1,
+      }));
+      if (other.status !== undefined && (other.open || !["deleted", "failed", "orphaned"].includes(other.status))) throw new ApiError(409, "not_an_orphan", "That server belongs to another server row of this account that is still in use, so it isn't deleted from here");
+    }
   }
 
   // 0. The token. The server belongs to the Hetzner project of the credential that made it; another token (or none) must never be used to delete it. This is checked before anything
@@ -305,10 +329,26 @@ export async function deleteManagedServer(ctx: ServerCtx, id: string, input: Del
   return { id, status: "deleted", already_deleted: false };
 }
 
+/**
+ * PH-4.10a: a live row of an older credential whose server the new token's sweep can see follows the new credential, in one transaction with its audit row. A leftover orphan row the new token's
+ * sweep made earlier for the same server (the unique index is per credential and server id) is retired first, as `ensureCredential` does. The update names the account and the old credential.
+ */
+async function rebindToCredential(ctx: ServerCtx, row: { id: string; credential_id: string; status: string }, credentialId: string, providerServerId: string): Promise<void> {
+  const { accountId, userId } = ctx.principal;
+  await withTenant(ctx.pool, accountId, userId, async (c) => {
+    await c.query(
+      `UPDATE managed_servers SET status = 'deleted', status_at = now(), deleted_at = COALESCE(deleted_at, now()), deleted_by = COALESCE(deleted_by, $5), provider_server_id = NULL
+        WHERE account_id = $1 AND credential_id = $2 AND provider_server_id = $3 AND id <> $4 AND status IN ('orphaned', 'deleted') AND runner_id IS NULL AND provider_firewall_id IS NULL`,
+      [accountId, credentialId, providerServerId, row.id, userId]);
+    const moved = await c.query(`UPDATE managed_servers SET credential_id = $3 WHERE account_id = $1 AND id = $2 AND credential_id = $4 AND status <> 'deleted'`, [accountId, row.id, credentialId, row.credential_id]);
+    if (moved.rowCount === 1) await c.query("SELECT audit_write('machine_server.credential_rebound', $1::jsonb)", [JSON.stringify({ server_id: row.id, from_credential_id: row.credential_id, credential_id: credentialId })]);
+  });
+}
+
 /** Hetzner's side of what the sweep found. */
 export interface SweepResult { orphaned: number; deleted: number }
 
-/** The sweep of one credential. Reads Hetzner and writes rows; calls no delete, ever. `credentialId` must be the account's own connected credential. */
+/** The sweep of one credential. Reads Hetzner and writes rows; the only thing it deletes is a stray throwaway SSH key of ours (`deleteStrayEphemeralKeys`), never a server, firewall or image. `credentialId` must be the account's own connected credential. */
 export async function sweepOrphans(ctx: ServerCtx, credentialId: string): Promise<SweepResult> {
   const { accountId, userId } = ctx.principal;
   const cred = await withTenant(ctx.pool, accountId, userId, async (c) => (await c.query<{ created_by: string }>(
@@ -317,15 +357,36 @@ export async function sweepOrphans(ctx: ServerCtx, credentialId: string): Promis
   return withHetznerClient(ctx, async (client) => {
     // Ours means both labels, checked here as well as asked of Hetzner: nothing else in the project is looked at again.
     const mine = (await client.listServers({ labelSelector: `${MANAGED_LABEL}=${MANAGED_LABEL_VALUE}` })).filter((s) => s.labels[MANAGED_LABEL] === MANAGED_LABEL_VALUE);
-    const rows = await withTenant(ctx.pool, accountId, userId, async (c) => (await c.query<{ id: string; provider_server_id: string | null; status: string; failure_code: string | null; runner_id: string | null; old: boolean }>(
-      `SELECT id, provider_server_id, status, failure_code, runner_id, created_at < now() - interval '10 minutes' AS old FROM managed_servers WHERE account_id = $1 AND credential_id = $2`, [accountId, credentialId])).rows);
+    // PH-4.10a: every row of the account, of any credential: a token reconnect leaves the account's servers on the old credential's rows, and they are still held.
+    const all = await withTenant(ctx.pool, accountId, userId, async (c) => (await c.query<{ id: string; credential_id: string; provider_server_id: string | null; status: string; failure_code: string | null; runner_id: string | null; provider_firewall_id: string | null; old: boolean }>(
+      `SELECT id, credential_id, provider_server_id, status, failure_code, runner_id, provider_firewall_id, created_at < now() - interval '10 minutes' AS old FROM managed_servers WHERE account_id = $1`, [accountId])).rows);
+    const rows = all.filter((r) => r.credential_id === credentialId);
     const listed = new Set(mine.map((s) => String(s.id)));
     let orphaned = 0;
     for (const s of mine) {
       const sid = String(s.id);
       const owner = s.labels["fx-server"];
-      // The row that holds this server: by its Hetzner id, or by the row id the server's label names (a create that has not stamped its id yet).
-      const held = rows.find((r) => r.provider_server_id === sid) ?? (owner === undefined ? undefined : rows.find((r) => r.id === owner));
+      // Another account's server (a Hetzner project two accounts share) is not ours to look at, adopt or rebind.
+      if (otherAccount(s.labels, accountId)) continue;
+      // The row that holds this server: by its Hetzner id, or by the row id the server's label names (a create that has not stamped its id yet). Rows of this credential first; then a live row of an
+      // older credential (a reconnect), which is rebound below rather than copied into an orphan.
+      const here = rows.find((r) => r.provider_server_id === sid) ?? (owner === undefined ? undefined : rows.find((r) => r.id === owner));
+      // A copy the old sweep made after a reconnect (an orphaned row of this credential with no runner and no firewall) is not "holding" the server: the older live row is, and it takes the server back.
+      const copy = here !== undefined && here.status === "orphaned" && here.runner_id === null && here.provider_firewall_id === null;
+      const older = here !== undefined && !copy ? undefined : all.find((r) => r.credential_id !== credentialId && r.status !== "deleted" && (r.provider_server_id === sid || (r.provider_server_id === null && r.id === owner)));
+      if (older !== undefined) {
+        // The row follows the token that can see its server. Only when the server's own label names this row (the same proof Delete uses), and never a row a park owns.
+        if (owner === older.id && !PARK_OWNED.has(older.status)) {
+          try { await rebindToCredential(ctx, older, credentialId, sid); } catch (e) {
+            // One leftover that cannot be moved (a unique clash) must not stop the sweep of the rest.
+            if ((e as { code?: unknown } | null)?.code !== "23505") throw e;
+          }
+        }
+        continue;
+      }
+      const held = here;
+      // A server with no `fx-account` label (made before the label existed) is never adopted as an orphan: only a row of this account that already names it is touched, as before.
+      if (held === undefined && s.labels[ACCOUNT_LABEL] === undefined) continue;
       if (held === undefined) {
         const made = await withTenant(ctx.pool, accountId, userId, (c) => c.query(
           `INSERT INTO managed_servers (account_id, kind, credential_id, provider_server_id, name, server_type, location, public_ipv4, status, created_by)
@@ -364,8 +425,29 @@ export async function sweepOrphans(ctx: ServerCtx, credentialId: string): Promis
       deleted += gone.rowCount ?? 0;
     }
     await markOrphanSnapshots(ctx, client, credentialId);
+    await deleteStrayEphemeralKeys(client, accountId, all);
     return { orphaned, deleted };
   });
+}
+
+/**
+ * The throwaway SSH keys a create makes for a server the person gave no key (see `throwawayPublicKey`) are deleted right after the server create answers. One a crash left behind carries our
+ * managed, account and ephemeral labels and is found here, and deleted: nobody holds its private half, and the server (if any) keeps its own copy in `authorized_keys`. A key whose create is
+ * still running (its row is `creating` and under ten minutes old, or `starting` for an unpark) is left alone. Another account's key, and one without our labels, is never touched.
+ */
+async function deleteStrayEphemeralKeys(client: HetznerClient, accountId: string, rows: ReadonlyArray<{ id: string; status: string; old: boolean }>): Promise<void> {
+  const keys = (await client.listSshKeys({ labelSelector: `${MANAGED_LABEL}=${MANAGED_LABEL_VALUE},${EPHEMERAL_KEY_LABEL}=1` }))
+    .filter((k) => k.labels[MANAGED_LABEL] === MANAGED_LABEL_VALUE && k.labels[EPHEMERAL_KEY_LABEL] === "1" && k.labels[ACCOUNT_LABEL] === accountId);
+  for (const k of keys) {
+    const row = rows.find((r) => r.id === k.labels["fx-server"]);
+    if (row !== undefined && row.status === "creating" && !row.old) continue;
+    // An unpark's create is in flight while its row reads `starting` (its job can run for many minutes), so such a key is never deleted under it.
+    if (row !== undefined && row.status === "starting") continue;
+    try { await client.deleteSshKey(k.id); } catch (e) {
+      // One key that cannot be deleted must not stop the sweep: it is reported and tried again at the next one.
+      reportError(e, { stage: "machine_server.sweep_ephemeral_key", route: "sweep" });
+    }
+  }
 }
 
 /**
@@ -376,11 +458,14 @@ export async function sweepOrphans(ctx: ServerCtx, credentialId: string): Promis
 export async function markOrphanSnapshots(ctx: ServerCtx, client: HetznerClient, credentialId: string): Promise<number> {
   const { accountId, userId } = ctx.principal;
   const images = (await createHetznerProvider(client).listSnapshots("fx-park-id")).filter((i) => i.labels["fx-park-id"] !== undefined && i.labels["fx-server-id"] !== undefined);
+  // PH-4.10a: only this account's images. One made for another account never is; one with no `fx-account` (made before the label) only when it names a server row of this account.
+  const mineRows = await withTenant(ctx.pool, accountId, userId, async (c) => new Set((await c.query<{ id: string }>("SELECT id FROM managed_servers WHERE account_id = $1", [accountId])).rows.map((r) => r.id)));
+  const ownImages = images.filter((i) => i.labels[ACCOUNT_LABEL] === accountId || (i.labels[ACCOUNT_LABEL] === undefined && mineRows.has(i.labels["fx-server-id"]!)));
   const known = await withTenant(ctx.pool, accountId, userId, async (c) => ({
     tracked: new Set((await c.query<{ provider_image_id: string }>("SELECT provider_image_id FROM machine_snapshots WHERE account_id = $1", [accountId])).rows.map((r) => r.provider_image_id)),
     open: new Set((await c.query<{ park_id: string }>("SELECT park_id FROM machine_park_jobs WHERE account_id = $1 AND finished_at IS NULL", [accountId])).rows.map((r) => r.park_id)),
   }));
-  const orphans = images.filter((i) => !known.tracked.has(i.id) && !known.open.has(i.labels["fx-park-id"]!));
+  const orphans = ownImages.filter((i) => !known.tracked.has(i.id) && !known.open.has(i.labels["fx-park-id"]!));
   let marked = 0;
   await withTenant(ctx.pool, accountId, userId, async (c) => {
     for (const o of orphans) {

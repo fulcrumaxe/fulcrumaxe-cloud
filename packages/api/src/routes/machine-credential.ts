@@ -49,6 +49,7 @@ const STATUS_OF: Record<MachineOpsError["code"], number> = {
   not_connected: 404,
   credential_invalid: 409,
   server_not_managed: 404,
+  server_ambiguous: 409,
   unseal_failed: 500,
 };
 const ON_TOKEN = new Set<MachineOpsError["code"]>(["invalid_token_format", "token_invalid", "token_read_only"]);

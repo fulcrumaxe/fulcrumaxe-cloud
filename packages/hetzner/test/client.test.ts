@@ -41,7 +41,7 @@ describe("typed calls", () => {
 
   it("covers servers, firewalls, SSH keys and actions, and reads every page of a list", async () => {
     const c = make();
-    const key = await c.createSshKey({ name: "k", publicKey: "ssh-ed25519 AAAAC3Nza-example-key-0001" });
+    const key = await c.createSshKey({ name: "k", publicKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIexample0001" });
     const fw = await c.createFirewall({ name: "fw", rules: [{ direction: "in", protocol: "tcp", port: "22", sourceIps: ["198.51.100.1/32"] }] });
     expect(fw.rules[0]).toMatchObject({ direction: "in", port: "22", sourceIps: ["198.51.100.1/32"] });
     const made = await c.createServer({ ...create("k1"), sshKeys: [String(key.id)], firewalls: [fw.id], userData: "#cloud-config\n", labels: { team: "a" } });

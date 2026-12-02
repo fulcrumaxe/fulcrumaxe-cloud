@@ -1,5 +1,5 @@
 import type { PoolClient } from "pg";
-import { HetznerError, MANAGED_LABEL, MANAGED_LABEL_VALUE, MachineProviderError, createHetznerProvider, type HetznerClient } from "@fx/hetzner";
+import { ACCOUNT_LABEL, HetznerError, MANAGED_LABEL, MANAGED_LABEL_VALUE, MachineProviderError, createHetznerProvider, type HetznerClient } from "@fx/hetzner";
 import { RunnerHttpError, hashProvisioningToken, newProvisioningToken, revokeProvisioningToken, revokeRunner, type RunnerCloudDeps } from "@fx/runner-cloud";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { enginePlanOffered } from "@fx/billing";
@@ -9,6 +9,7 @@ import { markRunnerWork } from "@fx/core/src/pendingWork.js";
 import { reportError } from "@fx/telemetry";
 import { ApiError } from "../errors.js";
 import { engineCoverageError } from "../engineCoverage.js";
+import { EPHEMERAL_KEY_LABEL, throwawayPublicKey } from "./ephemeralKey.js";
 import { renderUnparkUserData } from "./unparkBoot.js";
 import { requireCredential, revokeQuietly } from "./lifecycle.js";
 import { machineServerDeps, withHetznerClient, withHetznerServerClient, type ServerCtx } from "./servers.js";
@@ -73,7 +74,7 @@ async function startRefusal(c: PoolClient, accountId: string, runnerId: string |
         AND NOT EXISTS (SELECT 1 FROM managed_servers s WHERE s.account_id = p.account_id AND s.runner_id = p.runner_id AND s.status = 'parked')`, [accountId, runnerId])).rows[0]!.n;
   return others + own <= cov.quantity ? null : engineCoverageError({ ...cov, live: others + own });
 }
-const labelsOf = (j: Job): Record<string, string> => ({ [MANAGED_LABEL]: MANAGED_LABEL_VALUE, "fx-server": j.server_id, "fx-park-id": j.park_id, "fx-unpark-attempt": String(j.attempt) });
+const labelsOf = (ctx: ServerCtx, j: Job): Record<string, string> => ({ [MANAGED_LABEL]: MANAGED_LABEL_VALUE, "fx-server": j.server_id, [ACCOUNT_LABEL]: acct(ctx), "fx-park-id": j.park_id, "fx-unpark-attempt": String(j.attempt) });
 /** Makes the link code, which the mint binds to the job, in one transaction: the job's old code (a resume that never reached the create) is revoked first, so an open job holds one outstanding code. The plaintext is returned, never stored. */
 async function mintCode(ctx: ServerCtx, deps: RunnerCloudDeps, j: Job): Promise<string | null> {
   if (j.unpark_token_id !== null) await revokeQuietly(() => revokeProvisioningToken(deps, ctx.principal, j.unpark_token_id!));
@@ -119,10 +120,25 @@ async function creating(ctx: ServerCtx, deps: RunnerCloudDeps, j: Job): Promise<
     const secret = await mintCode(ctx, deps, j);
     if (secret === null) return again;
     if (j.firewall_id === null) return { fail: "firewall_missing" };
-    const made = await c.createServerFromImage({
-      name: j.name, serverType: j.server_type, location: j.location, imageId: Number(j.image), firewalls: [Number(j.firewall_id)], ...(j.ssh_key_id === null ? {} : { sshKeys: [Number(j.ssh_key_id)] }),
-      userData: renderUnparkUserData(secret), labels: labelsOf(j), publicNet: { enableIpv4: true, enableIpv6: false }, idempotencyKey: `${j.park_id}-${j.attempt}`,
-    });
+    // A server is never made without an SSH key (Hetzner would set and email a root password). With none chosen, a throwaway public key (private half never kept) is made for this attempt, named by park and attempt so a retry finds it instead of making a second, and deleted once the create has answered, or failed.
+    let ephemeral: number | undefined;
+    let keyId = j.ssh_key_id === null ? undefined : Number(j.ssh_key_id);
+    if (keyId === undefined) {
+      const name = `fx-unpark-${j.park_id}-${j.attempt}`;
+      const have = (await c.listSshKeys({ name })).find((k) => k.name === name && k.labels[MANAGED_LABEL] === MANAGED_LABEL_VALUE && k.labels[EPHEMERAL_KEY_LABEL] === "1" && k.labels[ACCOUNT_LABEL] === acct(ctx));
+      ephemeral = have?.id ?? (await c.createSshKey({ name, publicKey: throwawayPublicKey(), labels: { [MANAGED_LABEL]: MANAGED_LABEL_VALUE, "fx-server": j.server_id, [ACCOUNT_LABEL]: acct(ctx), [EPHEMERAL_KEY_LABEL]: "1", "fx-park-id": j.park_id } })).id;
+      keyId = ephemeral;
+    }
+    let made: Awaited<ReturnType<HetznerClient["createServerFromImage"]>>;
+    try {
+      made = await c.createServerFromImage({
+        name: j.name, serverType: j.server_type, location: j.location, imageId: Number(j.image), firewalls: [Number(j.firewall_id)], sshKeys: [keyId],
+        userData: renderUnparkUserData(secret), labels: labelsOf(ctx, j), publicNet: { enableIpv4: true, enableIpv6: false }, idempotencyKey: `${j.park_id}-${j.attempt}`,
+      });
+    } finally {
+      // The key object is inert; a failed delete is reported and left to the sweep (which skips it while the row is `starting`).
+      if (ephemeral !== undefined) await c.deleteSshKey(ephemeral).catch((e: unknown) => reportError(e, { stage: "machine_unpark.ephemeral_key_delete", route: "machine_unpark" }));
+    }
     return { adopt: made.server, actionId: made.action === null ? null : String(made.action.id) };
   });
   if ("sub" in out) {

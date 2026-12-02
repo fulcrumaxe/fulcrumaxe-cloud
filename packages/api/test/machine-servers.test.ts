@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Pool, PoolClient } from 'pg';
 import { createPool } from '@fx/db/src/pool.js';
 import { withTenant } from '@fx/db/src/withTenant.js';
@@ -15,6 +15,7 @@ import { ROUTES } from '../src/routes/index.js';
 import { generateToken } from '../src/tokens/format.js';
 import { hashToken } from '../src/tokens/resolve.js';
 import { serverQuoteSchema, serverSchema } from '../src/routes/machine-servers.js';
+import { throwawayPublicKey } from '../src/machines/ephemeralKey.js';
 import { STANDARD_TIER_NOTICE, createServer, getServer, machineServerDeps, outcomeUnknown, sameMoney, type CreateStep, type PriceTriple } from '../src/machines/servers.js';
 import { seedAccountWithMember, seedUser } from './helpers/seed.js';
 
@@ -89,6 +90,7 @@ describe('machine servers: quote and create', () => {
   const serversOf = async (accountId: string) => (await admin.query(`SELECT * FROM managed_servers WHERE account_id = $1 ORDER BY created_at`, [accountId])).rows;
   const tokenRows = async (accountId: string) => (await admin.query(`SELECT id, used_at, revoked_at FROM runner_provisioning_tokens WHERE account_id = $1`, [accountId])).rows;
   const auditCount = async (accountId: string, action: string) => Number((await admin.query(`SELECT count(*) AS n FROM audit_log WHERE account_id = $1 AND action = $2`, [accountId, action])).rows[0].n);
+  const failAtSshKey = (): void => { machineServerDeps.checkpoint = (st) => { if (st === 'sshkey') throw new Error('injected failure at sshkey'); }; };
   const postsTo = (path: string) => world.requests.filter((r) => r.method === 'POST' && r.path === `/v1${path}`);
   /** Nothing of a create is left at Hetzner, in the tokens or in the audit log. */
   async function expectNothingLeft(accountId: string): Promise<void> {
@@ -235,7 +237,9 @@ describe('machine servers: quote and create', () => {
       const post = JSON.parse(postsTo('/servers')[0]!.body) as Reply;
       expect(post.public_net).toEqual({ enable_ipv4: true, enable_ipv6: false });
       expect(post.image).toBe('ubuntu-24.04');
-      expect(post.ssh_keys).toBeUndefined();
+      // Never without a key: Hetzner emails a root password when none is given. The one given is the throwaway key made for this server, which is already deleted again.
+      expect(post.ssh_keys).toEqual([expect.any(Number)]);
+      expect(world.sshKeys).toEqual([]);
       // The user_data carries one fxrp_ token, once, and the origin; the token is bound to the row and its IPv4.
       const secret = /fxrp_[A-Za-z0-9]{40}/.exec(post.user_data as string)?.[0];
       expect(secret).toBeDefined();
@@ -272,6 +276,86 @@ describe('machine servers: quote and create', () => {
       expect(JSON.parse(postsTo('/servers')[0]!.body).ssh_keys).toEqual([4242]);
       // MC-6b1a: the key's id is stamped on the row so an unpark can add the same one.
       expect((await admin.query(`SELECT provider_ssh_key_id FROM managed_servers WHERE account_id = $1`, [who.accountId])).rows).toEqual([{ provider_ssh_key_id: '4242' }]);
+    });
+
+    it('with no SSH key chosen, makes a throwaway ed25519 key for the server, labels it, hands its id to the server create, deletes it after, and keeps the firewall closed', async () => {
+      const who = await owner();
+      world.requests.length = 0; // the token check's probe key is not part of this
+      const res = await create(who, 'k-eph');
+      expect(res.status).toBe(201);
+      const body = await res.json() as Reply;
+      const keyPosts = postsTo('/ssh_keys');
+      expect(keyPosts).toHaveLength(1);
+      const sent = JSON.parse(keyPosts[0]!.body) as { name: string; public_key: string; labels: Record<string, string> };
+      // A valid OpenSSH ed25519 public key: the type, then the blob (the name, then 32 key bytes), and nothing that looks like a private half.
+      const [type, b64, ...rest] = sent.public_key.split(' ');
+      expect(type).toBe('ssh-ed25519');
+      expect(rest).toEqual([]);
+      const blob = Buffer.from(b64!, 'base64');
+      expect(blob.length).toBe(4 + 11 + 4 + 32);
+      expect(blob.subarray(4, 15).toString()).toBe('ssh-ed25519');
+      expect(blob.readUInt32BE(15)).toBe(32);
+      expect(sent.public_key).not.toMatch(/PRIVATE/);
+      expect(sent.labels).toEqual({ 'fx-managed': '1', 'fx-server': body.id, 'fx-account': who.accountId, 'fx-ephemeral-key': '1' });
+      const keyCreatedAt = world.requests.findIndex((r) => r.method === 'POST' && r.path === '/v1/ssh_keys');
+      const serverCreatedAt = world.requests.findIndex((r) => r.method === 'POST' && r.path === '/v1/servers');
+      const keyDeletedAt = world.requests.findIndex((r) => r.method === 'DELETE' && r.path.startsWith('/v1/ssh_keys/'));
+      expect(keyCreatedAt).toBeLessThan(serverCreatedAt);
+      expect(keyDeletedAt).toBeGreaterThan(serverCreatedAt);
+      const keyId = Number(world.requests[keyDeletedAt]!.path.split('/').pop());
+      expect(JSON.parse(postsTo('/servers')[0]!.body).ssh_keys).toEqual([keyId]);
+      expect(world.sshKeys).toEqual([]);
+      expect((world.firewalls[0] as unknown as Wall).rules).toEqual([]);
+      // The row records no key: an unpark has none to add.
+      expect((await admin.query(`SELECT provider_ssh_key_id FROM managed_servers WHERE account_id = $1`, [who.accountId])).rows).toEqual([{ provider_ssh_key_id: null }]);
+    });
+
+    it('never lets the throwaway private key out: not in any request, reply, row, log line or error', async () => {
+      const who = await owner();
+      const seen: string[] = [];
+      const spies = (['log', 'info', 'warn', 'error', 'debug'] as const).map((m) => vi.spyOn(console, m).mockImplementation((...a: unknown[]) => { seen.push(a.map(String).join(' ')); }));
+      try {
+        const ok = await create(who, 'k-eph-priv');
+        seen.push(await ok.text());
+        failAtSshKey();
+        const bad = await create(who, 'k-eph-priv2');
+        seen.push(await bad.text());
+      } finally { for (const s of spies) s.mockRestore(); delete machineServerDeps.checkpoint; }
+      const dump = JSON.stringify([world.requests, await serversOf(who.accountId), (await admin.query(`SELECT payload FROM audit_log WHERE account_id = $1`, [who.accountId])).rows, seen]);
+      expect(dump).not.toMatch(/PRIVATE KEY|BEGIN OPENSSH|MC4CAQAw/);
+      // The one place a key is made hands back its public half only.
+      const k = throwawayPublicKey();
+      expect(k.startsWith('ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA')).toBe(true);
+      expect(throwawayPublicKey()).not.toBe(k);
+    });
+
+    it('with an SSH key chosen, makes no throwaway key and uses the chosen one', async () => {
+      const who = await owner();
+      world.requests.length = 0;
+      expect((await create(who, 'k-chosen', { ssh_key_id: 4242 })).status).toBe(201);
+      expect(postsTo('/ssh_keys')).toEqual([]);
+      expect(world.requests.filter((r) => r.path.startsWith('/v1/ssh_keys'))).toEqual([]);
+      expect(JSON.parse(postsTo('/servers')[0]!.body).ssh_keys).toEqual([4242]);
+    });
+
+    it('a failed server create (Hetzner refuses it) deletes the throwaway key with the rest', async () => {
+      const who = await owner();
+      world.failNext.push({ method: 'POST', path: '/servers', status: 403, code: 'forbidden' });
+      world.requests.length = 0;
+      const res = await create(who, 'k-eph-fail');
+      expect(res.status).toBeGreaterThanOrEqual(400);
+      expect(postsTo('/ssh_keys')).toHaveLength(1);
+      expect(world.sshKeys).toEqual([]);
+      await expectNothingLeft(who.accountId);
+    });
+
+    it('a failure after the server is made also leaves no throwaway key when its delete had failed', async () => {
+      const who = await owner();
+      world.failNext.push({ method: 'DELETE', status: 500, code: 'server_error' });
+      machineServerDeps.checkpoint = (s) => { if (s === 'finalize') throw new Error('injected failure at finalize'); };
+      const res = await create(who, 'k-eph-late');
+      expect(res.status).toBeGreaterThanOrEqual(400);
+      expect(world.sshKeys).toEqual([]);
     });
 
     it('refuses a malformed body with 422 and creates nothing: an extra field, a bad name, a price that is not a decimal, a missing key', async () => {
@@ -594,7 +678,7 @@ describe('machine servers: quote and create', () => {
     it('a failed undo is not hidden: the row says cleanup_failed and keeps the ids the sweep needs, and the error is still the cause', async () => {
       const who = await owner();
       failAt('finalize');
-      world.failNext.push({ method: 'DELETE', status: 500, code: 'server_error' });
+      world.failNext.push({ method: 'DELETE', status: 500, code: 'server_error', skip: 1 }); // the first DELETE is the throwaway key
       const res = await create(who, 'k-cleanup');
       expect(res.status).toBe(500);
       const rows = await serversOf(who.accountId);
