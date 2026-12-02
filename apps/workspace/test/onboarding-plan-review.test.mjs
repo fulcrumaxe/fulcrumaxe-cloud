@@ -186,3 +186,55 @@ describe("the version lock", () => {
     expect(calls.filter((c) => c.method === "PUT").at(-1).body.version).toBe(9);
   });
 });
+
+// FU-396: Start over on a twin's setup asks for the public-survey consent and sends it with the restart; a cancel sends nothing.
+describe("Start over and the public-survey consent", () => {
+  const restarts = () => calls.filter((c) => c.method === "POST" && c.path.endsWith("/restart"));
+  const asks = [];
+  const confirmWith = (...answers) => { asks.length = 0; const q = [...answers]; vi.stubGlobal("window", { fulcConfirm: async (m) => { asks.push(m); return q.shift() === true; } }); };
+  const click = async (id) => { on(byId(host, id)[0], "click"); await settle(); await settle(); };
+
+  it("a public-mode draft shows the consent copy, then sends the consent with the restart", async () => {
+    confirmWith(true, true);
+    await mounted(draft());
+    await click("restart");
+    expect(asks).toHaveLength(2);
+    expect(asks[1]).toContain("This repo is public.");
+    expect(restarts().map((c) => c.body)).toEqual([{ consent: "public_repo_v1" }]);
+  });
+  it("cancelling the consent card sends no request", async () => {
+    confirmWith(true, false);
+    await mounted(draft());
+    await click("restart");
+    expect(restarts()).toHaveLength(0);
+  });
+  it("a standard draft restarts as before, with no body and no consent card", async () => {
+    confirmWith(true);
+    await mounted(draft({}, "standard"));
+    await click("restart");
+    expect(asks).toHaveLength(1);
+    expect(restarts().map((c) => c.body)).toEqual([undefined]);
+  });
+  it("with no draft to read, the server's consent refusal opens the card and the retry carries the consent", async () => {
+    confirmWith(true, true);
+    let first = true;
+    script = (method, path) => {
+      if (method === "GET") throw failure(404, "not_found");
+      if (path.endsWith("/restart") && first) { first = false; throw failure(409, "public_survey_consent_required", { sha7: "abc1234", machine: "m1" }); }
+      return {};
+    };
+    mountPlanReview(host, env({ ctx: () => ({ setup: { id: SETUP, phase: "plan", state: "ok" } }) }));
+    await settle();
+    await click("restart");
+    expect(asks[1]).toContain("abc1234");
+    expect(restarts().map((c) => c.body)).toEqual([undefined, { consent: "public_repo_v1" }]);
+  });
+  it("with no draft, cancelling the card after the refusal sends no second request", async () => {
+    confirmWith(true, false);
+    script = (method, path) => { if (method === "GET") throw failure(404, "not_found"); if (path.endsWith("/restart")) throw failure(409, "public_survey_consent_required", {}); return {}; };
+    mountPlanReview(host, env({ ctx: () => ({ setup: { id: SETUP, phase: "plan", state: "ok" } }) }));
+    await settle();
+    await click("restart");
+    expect(restarts()).toHaveLength(1);
+  });
+});

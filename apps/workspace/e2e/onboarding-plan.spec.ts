@@ -306,6 +306,22 @@ test.describe("the plan review (D#845 ON-11b)", () => {
     expect(m.calls.map((c) => c.action)).toEqual(["restart", "restart", "restart"]);
   });
 
+  test("FU-396: Start over on a twin's (public-mode) plan shows the consent copy and sends the consent; cancelling sends nothing", async ({ page }) => {
+    const m = mock({ get: () => ({ json: draftBody({ review_mode: "public" }) }), post: () => ({ json: { job_id: "x" } }) });
+    await boot(page, m);
+    const answers = [true, false];
+    await page.evaluate((a) => { const w = window as unknown as { fulcConfirm: (msg: string) => Promise<boolean>; __asked: string[] }; w.__asked = []; w.fulcConfirm = async (msg) => { w.__asked.push(msg); return a.shift() === true; }; }, answers);
+    await t(page, "restart").click();
+    expect(await page.evaluate(() => (window as unknown as { __asked: string[] }).__asked.length)).toBe(2);
+    expect(m.calls).toEqual([]); // the first confirm (throw the plan away) was accepted, the consent card was cancelled
+    await page.evaluate(() => { const w = window as unknown as { fulcConfirm: (msg: string) => Promise<boolean>; __asked: string[] }; w.fulcConfirm = async (msg) => { w.__asked.push(msg); return true; }; });
+    await t(page, "restart").click();
+    await expect(ob(page).locator('[data-testid="ob-live"]')).toHaveText("The survey started again.");
+    const asked = await page.evaluate(() => (window as unknown as { __asked: string[] }).__asked);
+    expect(asked.at(-1)).toContain("This repo is public.");
+    expect(m.calls).toEqual([{ method: "POST", action: "restart", body: { consent: "public_repo_v1" } }]);
+  });
+
   test("Approve with no Engine plan: approved, the gate in words, and the purchase button; an install that could not be issued says why and Start the install tries again", async ({ page }) => {
     const m = mock();
     await boot(page, m);

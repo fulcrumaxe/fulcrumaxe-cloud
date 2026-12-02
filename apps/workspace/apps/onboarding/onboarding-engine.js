@@ -30,7 +30,8 @@ export const OPERATE_OFF = "The engine runs only while operate is on. Operate le
 export const ASK_OWNER = "Ask an owner or admin to turn on operate";
 export const ASK_PICK = "Ask an owner or admin to pick the project";
 const ASK_RETRY = "Ask an owner or admin to try again";
-const FINISHING = "Finishing: creating your project's Discussions and team log";
+export const FINISH_STILL = "Still finishing. If it cannot finish, this step will say why.";
+const FINISHING ="Finishing: creating your project's Discussions and team log";
 const FINISH_OUT = "Or remove the project in Repos.";
 const GENERIC_FAIL = "This step stopped. Try again.";
 const CLAUDE_INSTALL = "curl -fsSL https://claude.ai/install.sh | bash";
@@ -383,6 +384,7 @@ export function describeStep(steps, i, ctx = {}) {
         if (ctx.isAdmin !== false) v.lines.push(FINISH_OUT);
         if (ctx.isAdmin !== false) v.actions.push(run("retry_finish", "Retry finishing"), act("open_repos", "Open Repos", "repos"));
         if (ctx.installNote) v.lines.push(ctx.installNote);
+        if (ctx.finishStill === true && step.state !== "failed") v.lines.push(FINISH_STILL); // FU-394: never beside the failure copy
       }
       else if (l.operate === "off") {
         v.lines.push(OPERATE_OFF);
@@ -1201,7 +1203,24 @@ export function mountPlanReview(host, env) {
   async function restart() {
     const fromInterview = S.d && S.d.source === "interview" && env.ctx().setup.kind === "new";
     if (!(await confirmAction(fromInterview ? "Throw this plan away and start the project interview again?" : "Throw this plan away and run the survey again?"))) return;
-    if (await act(() => post("restart"), "Working…")) { say(fromInterview ? "The plan was thrown away. You can start the interview again." : "The survey started again."); env.onChanged(); if (fromInterview) await read(false); }
+    // FU-396: a twin's (public-rules) survey needs the person's consent again. A draft that reads "public" asks first; with no draft to read, the server's consent refusal opens the same card, and the consent is sent only if it is accepted.
+    let body;
+    if (!fromInterview && S.d && S.d.mode === "public") {
+      if (!(await confirmAction(surveyConsentCopy(null, null) + " Start the survey?"))) return;
+      body = { consent: SURVEY_CONSENT_VALUE };
+    }
+    let ask = null;
+    let out = await act(async () => {
+      try { return await post("restart", body); } catch (e) {
+        if (!body && e && e.code === "public_survey_consent_required") { ask = e; return undefined; }
+        throw e;
+      }
+    }, "Working…");
+    if (ask) {
+      if (!(await confirmAction(surveyConsentCopy(ask.sha7, ask.machine) + " Start the survey?"))) return;
+      out = await act(() => post("restart", { consent: SURVEY_CONSENT_VALUE }), "Working…");
+    }
+    if (out) { say(fromInterview ? "The plan was thrown away. You can start the interview again." : "The survey started again."); env.onChanged(); if (fromInterview) await read(false); }
   }
   function prdSection() {
     const count = h("span", { "data-testid": "ob-plan-count" });

@@ -1255,6 +1255,14 @@ describe("the live step while the setup is at finish", () => {
     expect(v.actions).toEqual([{ id: "retry_finish", label: "Retry finishing", run: true }, { id: "open_repos", label: "Open Repos", app: "repos" }]);
     expect(v.word).not.toBe(STATE_WORDS.done);
   });
+  it("FU-394: the still-finishing note shows only while the step is in progress, never beside a failure or the done state", () => {
+    const active = at(track({ ...upTo, live: "active" }), "live", { setup: finishSetup, isAdmin: true, finishStill: true });
+    expect(lines(active)).toContain("Still finishing.");
+    const failed = at(track({ ...upTo, live: "failed" }, { code: "seed_failed" }), "live", { setup: { ...finishSetup, state: "failed" }, isAdmin: true, finishStill: true, detail: { repo: "acme/x" } });
+    expect(lines(failed)).not.toContain("Still finishing");
+    const done = at(track({ ...upTo, live: "done" }), "live", { setup: finishSetup, isAdmin: true, finishStill: true });
+    expect(lines(done)).not.toContain("Still finishing");
+  });
   it("in progress: a member sees no button", () => {
     const m = at(track({ ...upTo, live: "active" }), "live", { setup: finishSetup, isAdmin: false });
     expect(m.actions).toEqual([]);
