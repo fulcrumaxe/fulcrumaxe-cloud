@@ -402,6 +402,14 @@ function continuationBase(c: RunContinues, branch: string): string | undefined {
   return c.baseSha;
 }
 
+/** True when the repo is the private side of a twin (any state): its files came from a public repo (PH-4.10e). Account and repo both in the predicate. */
+async function isTwinPrivateSide(pool: Pool, accountId: string, repoId: string): Promise<boolean> {
+  return withTenant(pool, accountId, async (client) => {
+    const { rows } = await client.query("SELECT 1 FROM repo_twins WHERE account_id = $1 AND private_repo_id = $2 LIMIT 1", [accountId, repoId]);
+    return rows.length > 0;
+  });
+}
+
 /** True only when the run's start recorded `public_survey_consent: true` (set by the cloud's start from the person's consent, never by a runner). Account and run both in the predicate. */
 async function publicSurveyConsented(pool: Pool, accountId: string, runId: string): Promise<boolean> {
   return withTenant(pool, accountId, async (client) => {
@@ -434,6 +442,8 @@ export function createJobIssuer(deps: JobIssuerDeps): JobIssuer {
       // D#845 ON-10e2b (Ruling 106.1): a public survey is issued only for a run whose start recorded the consent, in the run's own `run.input` row. A repo flipped from private to public after the start's
       // visibility read has no such flag, so the person is asked again. Read after the visibility, and only when the repo is public.
       if (seen === "public" && !(await publicSurveyConsented(deps.pool, run.accountId, run.id))) throw new JobIssueError("public_survey_consent_required");
+      // PH-4.10e: a survey of a twin's private side reads files copied from a public repo, so it takes the same consent, whatever the twin's own visibility says.
+      if (seen === "private" && role === SURVEY_ROLE && (await isTwinPrivateSide(deps.pool, run.accountId, run.repoId)) && !(await publicSurveyConsented(deps.pool, run.accountId, run.id))) throw new JobIssueError("public_survey_consent_required");
 
       // D#6 R4d-4 (C33 section 1.2): a review job names the commit to review, from the run's stored head (`agent_runs.head_sha`), never parsed out
       // of the prompt. A review with no valid head, or whose prompt names a different commit, is refused and nothing is recorded.

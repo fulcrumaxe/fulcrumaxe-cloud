@@ -140,6 +140,19 @@ describe('survey draft definers [pg]', () => {
       expect(await notices(a, s)).toBe(2);
     });
 
+    it('marks the draft from_public only for a run whose start wrote the public consent row (PH-4.10e), never for another run or account', async () => {
+      const consented = await live();
+      await admin.query(`INSERT INTO audit_log (account_id, actor, action, payload) VALUES ($1, $2, 'project.public_survey_consented', $3::jsonb)`, [a.accountId, adminA, JSON.stringify({ setup_id: consented.s, run_id: consented.r })]);
+      const plain = await live();
+      const foreign = await live();
+      // the same run id named in another account's consent row proves nothing here
+      await admin.query(`INSERT INTO audit_log (account_id, actor, action, payload) VALUES ($1, $2, 'project.public_survey_consented', $3::jsonb)`, [b.accountId, 'u', JSON.stringify({ setup_id: foreign.s, run_id: foreign.r })]);
+      const fromPublic = async (id: string | null) => (await admin.query('SELECT from_public FROM project_drafts WHERE id = $1', [id])).rows[0].from_public as boolean;
+      expect(await fromPublic(await record(a, consented.r))).toBe(true);
+      expect(await fromPublic(await record(a, plain.r))).toBe(false);
+      expect(await fromPublic(await record(a, foreign.r))).toBe(false);
+    });
+
     it('is idempotent: after the run ended, a repeat returns the same draft and inserts nothing', async () => {
       const { r } = await live(a, await repoFor(a));
       const id = await record(a, r);

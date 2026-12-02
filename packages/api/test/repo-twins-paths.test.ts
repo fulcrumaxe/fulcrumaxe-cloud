@@ -84,8 +84,8 @@ describe('repo twin paths and plan adoption API', () => {
     return id;
   };
   const approvedPlan = (who: Identity, repoId: string) =>
-    admin.query(`INSERT INTO project_drafts (account_id, repo_id, source, prd_md, roadmap, version) VALUES ($1, $2, 'interview', '# Plan', $3::jsonb, 1)`, [who.accountId, repoId,
-      JSON.stringify([{ row_key: 'A', title: 'Row A', summary: 'Does a thing.', size: 'M', depends_on: [], keep: true }])]);
+    admin.query(`WITH s AS (INSERT INTO project_setups (account_id, repo_id, kind, phase, created_by) VALUES ($1, $2, 'existing', 'done', $4) RETURNING id) INSERT INTO project_drafts (account_id, repo_id, setup_id, source, prd_md, roadmap, version, status, approved_by, approved_at, final_at) SELECT $1, $2, s.id, 'interview', '# Plan', $3::jsonb, 1, 'approved', $4, now(), now() FROM s`, [who.accountId, repoId,
+      JSON.stringify([{ row_key: 'A', title: 'Row A', summary: 'Does a thing.', size: 'M', depends_on: [], keep: true }]), who.userId]);
 
   it('is off until ON-27d: all three routes answer 503 not_configured', async () => {
     const owner = await seedAccountWithMember(admin, { role: 'owner' });

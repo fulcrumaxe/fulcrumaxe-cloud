@@ -4,7 +4,7 @@ import { SURVEY_ROLE } from "@fulcrumaxe/runner-protocol";
 import { seedF2, type F2Fixture } from "@fx/db/test/helpers/members.js";
 import { insertRunner } from "@fx/db/test/helpers/runnerFixtures.js";
 import { RunPullRequestError } from "../src/runPullRequest.js";
-import { RunnerHttpError, requestHandoff, retrySurvey, startSurvey, startSurveyRoute, type RunnerCloudDeps, type RunPullRequestPort, type SurveyRunPort } from "../src/index.js";
+import { RunnerHttpError, draftRoute, requestHandoff, retrySurvey, startSurvey, startSurveyRoute, type RunnerCloudDeps, type RunPullRequestPort, type SurveyRunPort } from "../src/index.js";
 import { harness, type Harness } from "./helpers.js";
 
 const HEAD = "d".repeat(40);
@@ -208,13 +208,57 @@ describe("startSurvey [pg]", () => {
           await refused(r, 409, "twin_not_ready");
         }
       });
-      it("starts when the twin is ready, and for a removed twin, and for the PUBLIC side of a twin that is not ready", async () => {
-        for (const [side, state] of [["private", "ready"], ["private", "removed"], ["public", "seeding"]] as const) {
-          const r = await rig();
-          await twinOf(r, side, state);
-          await expect(startSurvey(r.deps(), as(r), r.setupId)).resolves.toMatchObject({ setup_id: r.setupId });
-          expect(r.calls).toHaveLength(1);
+      it("starts, with no public rules, for the PUBLIC side of a twin that is not ready", async () => {
+        const r = await rig();
+        await twinOf(r, "public", "seeding");
+        await expect(startSurvey(r.deps(), as(r), r.setupId)).resolves.toMatchObject({ setup_id: r.setupId });
+        expect(r.calls).toHaveLength(1);
+        expect(r.calls[0]!.publicConsented).toBeUndefined();
+      });
+      // PH-4.10e: the twin's files came from a public repo, so its survey needs the public consent and the survey_public_v1 runner, though the twin itself reads private.
+      it("a ready or removed twin's survey needs survey_public_v1 first (409 survey_needs_runner_update), then the person's consent (409 public_survey_consent_required), and writes nothing before", async () => {
+        for (const state of ["ready", "removed"]) {
+          const old = await rig({ visibility: "private" });
+          await twinOf(old, "private", state);
+          await refused(old, 409, "survey_needs_runner_update");
+          const r = await rig({ visibility: "private", caps: PUBLIC_CAPABLE });
+          await twinOf(r, "private", state);
+          await refused(r, 409, "public_survey_consent_required");
         }
+      });
+      it("with the capability and the consent a twin's survey starts, and the run is marked as consented", async () => {
+        const r = await rig({ visibility: "private", caps: PUBLIC_CAPABLE });
+        await twinOf(r, "private", "ready");
+        await expect(startSurvey(r.deps(), as(r), r.setupId, { publicConsented: true })).resolves.toMatchObject({ setup_id: r.setupId });
+        expect(r.calls).toHaveLength(1);
+        expect(r.calls[0]!.publicConsented).toBe(true);
+      });
+      it("a twin whose visibility cannot be read is refused as unknown, never started", async () => {
+        const r = await rig({ visibility: "unknown", caps: PUBLIC_CAPABLE });
+        await twinOf(r, "private", "ready");
+        await refused(r, 409, "repo_visibility_unknown");
+      });
+      // PH-4.10e: Start over on a twin's setup is a new survey, so it asks for the consent again, in its own body; no body is no consent, and a refused start puts the draft back.
+      it("Start over on a twin's setup needs {consent} in its body: without it 409 public_survey_consent_required and the draft stays, with it the survey starts consented", async () => {
+        const r = await rig({ visibility: "private", caps: PUBLIC_CAPABLE });
+        await twinOf(r, "private", "ready");
+        await h.admin.query("UPDATE project_setups SET phase = 'plan', state = 'ok' WHERE id = $1", [r.setupId]);
+        await h.admin.query("INSERT INTO project_drafts (account_id, repo_id, setup_id, source, prd_md, roadmap, version, from_public) VALUES ($1, $2, $3, 'survey', '# P', '[]'::jsonb, 1, true)", [r.f.accountId, r.repoId, r.setupId]);
+        const restart = (body: unknown) => draftRoute(r.deps(), as(r), "POST", r.setupId, "restart", body);
+        for (const body of [null, {}, { consent: "yes" }]) expect((await refusal(restart(body))).code).toBe("public_survey_consent_required");
+        expect((await refusal(restart({ other: 1 }))).code).toBe("invalid_message");
+        expect(r.calls).toEqual([]);
+        expect((await h.admin.query("SELECT status FROM project_drafts WHERE setup_id = $1", [r.setupId])).rows[0].status).toBe("draft");
+        expect((await h.admin.query("SELECT phase FROM project_setups WHERE id = $1", [r.setupId])).rows[0].phase).toBe("plan");
+        await restart({ consent: "public_repo_v1" });
+        expect(r.calls).toHaveLength(1);
+        expect(r.calls[0]!.publicConsented).toBe(true);
+      });
+      it("a private repo with no twin keeps needing neither", async () => {
+        const r = await rig({ visibility: "private" });
+        await startSurvey(r.deps(), as(r), r.setupId);
+        expect(r.calls).toHaveLength(1);
+        expect(r.calls[0]!.publicConsented).toBeUndefined();
       });
       it("retry is the same start: a twin that is not ready is refused there too", async () => {
         const r = await rig({ prior: true });

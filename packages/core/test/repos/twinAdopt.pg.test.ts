@@ -31,8 +31,8 @@ describe('guarded plan adoption and the twin read (core) [pg]', () => {
     await admin.query('UPDATE repo_twins SET state = $2 WHERE id = $1', [r.o_id, state]);
     const setup = randomUUID();
     await admin.query(`INSERT INTO project_setups (id, account_id, repo_id, kind, phase, created_by) VALUES ($1, $2, $3, 'existing', 'survey', $4)`, [setup, acct.accountId, priv, acct.userId]);
-    await admin.query(`INSERT INTO project_drafts (account_id, repo_id, source, prd_md, roadmap, version) VALUES ($1, $2, 'interview', '# Plan', $3::jsonb, 1)`, [acct.accountId, pub,
-      JSON.stringify([{ row_key: 'A', title: 'Row A', summary: 'Does a thing.', size: 'M', depends_on: [], keep: true }])]);
+    await admin.query(`WITH s AS (INSERT INTO project_setups (account_id, repo_id, kind, phase, created_by) VALUES ($1, $2, 'existing', 'done', $4) RETURNING id) INSERT INTO project_drafts (account_id, repo_id, setup_id, source, prd_md, roadmap, version, status, approved_by, approved_at, final_at) SELECT $1, $2, s.id, 'interview', '# Plan', $3::jsonb, 1, 'approved', $4, now(), now() FROM s`, [acct.accountId, pub,
+      JSON.stringify([{ row_key: 'A', title: 'Row A', summary: 'Does a thing.', size: 'M', depends_on: [], keep: true }]), acct.userId]);
     return { id: r.o_id, pub, priv, setup };
   };
   const as = (pool: Pool, acct: SeedRefs) => ({ pool, principal: { accountId: acct.accountId, userId: acct.userId } });
