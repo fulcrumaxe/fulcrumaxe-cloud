@@ -113,6 +113,9 @@ const FIXES = {
   push_denied: (nm, d) => ["The GitHub App can't push to " + (d.repo || "the repository") + ". Check its write access in Repos"],
   pr_failed: () => ["Couldn't open the install PR. Try again"],
   seed_failed: (nm, d) => ["The first Discussions couldn't be created. Turn on Discussions in " + (d.repo || "the repository") + "'s settings, then try again"],
+  // FU-392: the finish step's own codes. The first says what to check; the second says it gave up and that Retry starts it again.
+  token_unavailable: (nm, d) => ["The GitHub App can't write Discussions and issues on " + (d.repo || "this repository") + ". Check the App's permissions for " + (d.repo || "this repository") + ", then Retry"],
+  retries_exhausted: () => ["Finishing kept failing or took too long, so it stopped. Retry to start it again"],
   session_boot_failed: (nm, d) => ["The engine didn't start on " + nm + par(d.reason) + ". Start the engine to retry"],
   session_crash_loop: () => ["The engine stopped 6 times in an hour. It stays stopped until you start it"],
   token_refresh_failed: (nm) => ["The engine lost GitHub access on " + nm + ". It's paused until access returns"],

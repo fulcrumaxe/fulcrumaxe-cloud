@@ -50,12 +50,21 @@ export interface RunPullRequestErrorDetail {
   graphqlTypes?: readonly string[];
   /** The pull request was asked for before GitHub could show it (a GraphQL NOT_FOUND, or a null `pullRequest`): worth a short wait, see `settle`. */
   notYetVisible?: boolean;
+  /** FU-392: why a retryable failure happened, as a fixed code (never a GitHub message): see `RetryWhy`. */
+  why?: RetryWhy;
+  /** FU-392: a further fixed code for `why` (the token mint's own reason, or the HTTP status), held to `^[a-z0-9_]{1,40}$`; anything else is dropped. */
+  whyDetail?: string;
 }
+/** FU-392: the closed set of reasons a call to the host can be retried, for the logs. */
+export type RetryWhy = "token_unavailable" | "github_transport" | "github_5xx" | "github_rate_limited" | "graphql_rate_limited" | "app_login_unavailable" | "not_yet_visible" | "token_permissions";
+const WHY_DETAIL = /^[a-z0-9_]{1,40}$/;
 const GRAPHQL_TYPE = /^[A-Z][A-Z_]{0,39}$/;
 export class RunPullRequestError extends Error {
   op: string | undefined;
   readonly graphqlTypes: readonly string[];
   readonly notYetVisible: boolean;
+  readonly why: RetryWhy | undefined;
+  readonly whyDetail: string | undefined;
   /** `status` is the HTTP status GitHub answered, when the failure came from a response. A number only: never a GitHub message (C23 section 4). */
   constructor(
     readonly reason: RunPullRequestFailure,
@@ -67,6 +76,8 @@ export class RunPullRequestError extends Error {
     this.op = detail.op;
     this.graphqlTypes = (detail.graphqlTypes ?? []).filter((t) => GRAPHQL_TYPE.test(t)).slice(0, 5);
     this.notYetVisible = detail.notYetVisible === true;
+    this.why = detail.why;
+    this.whyDetail = detail.whyDetail !== undefined && WHY_DETAIL.test(detail.whyDetail) ? detail.whyDetail : undefined;
   }
   get retryable(): boolean {
     return this.reason === "unavailable";
@@ -292,7 +303,8 @@ const need = <T>(value: T | null | undefined | false): T => (value ? value : mal
 function checkStatus(res: GithubResponse, ok: readonly number[]): void {
   if (ok.includes(res.status)) return;
   const message = isObject(res.body) && typeof res.body.message === "string" ? res.body.message : "";
-  if (res.status >= 500 || res.status === 429 || (res.status === 403 && /rate limit|abuse/i.test(message))) throw new RunPullRequestError("unavailable");
+  if (res.status >= 500) throw new RunPullRequestError("unavailable", res.status, { why: "github_5xx", whyDetail: `http_${res.status}` });
+  if (res.status === 429 || (res.status === 403 && /rate limit|abuse/i.test(message))) throw new RunPullRequestError("unavailable", res.status, { why: "github_rate_limited", whyDetail: `http_${res.status}` });
   throw new RunPullRequestError("rejected", res.status);
 }
 
@@ -326,7 +338,7 @@ async function guarded(call: () => Promise<GithubResponse>): Promise<GithubRespo
   } catch (error) {
     if (error instanceof LocalOnlyGithubError || error instanceof RunPullRequestError) throw error;
     // fx-swallow-ok: a transport failure or timeout; the original's text can carry the request URL, so only a fixed reason survives
-    throw new RunPullRequestError("unavailable");
+    throw new RunPullRequestError("unavailable", undefined, { why: "github_transport" });
   }
 }
 
@@ -341,9 +353,22 @@ async function query(gh: LocalOnlyGithub, op: GithubGraphqlOperation, variables:
     // GraphQL reads a pull request from a replica that can be behind the REST call that created it: for a moment the number or the node id
     // is "not found". That is not a refusal. Only the type is looked at; the message (which names the repository) never is.
     const notYetVisible = !limited && types.includes("NOT_FOUND");
-    throw new RunPullRequestError(limited ? "unavailable" : "rejected", res.status, { op, graphqlTypes: types, notYetVisible });
+    throw new RunPullRequestError(limited ? "unavailable" : "rejected", res.status, { op, graphqlTypes: types, notYetVisible, ...(limited ? { why: "graphql_rate_limited" as const } : {}) });
   }
   return isObject(res.body.data) ? res.body.data : malformed();
+}
+
+/**
+ * FU-392: an `open` failure that waiting cannot heal because the installation lacks what the token asks for: a minted token whose permissions are not the ones asked (`token_scope_mismatch`),
+ * or a refused mint (403 or 422) whose letters-only message speaks of permissions. A timeout, a 5xx and every other refusal stay retries.
+ */
+export function isPermissionOpenFailure(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  const e = error as { reason?: unknown; cause?: unknown };
+  if (e.reason === "token_scope_mismatch") return true;
+  if (e.reason !== "mint_failed" || typeof e.cause !== "object" || e.cause === null) return false;
+  const c = e.cause as { status?: unknown; ghMessage?: unknown };
+  return (c.status === 403 || c.status === 422) && typeof c.ghMessage === "string" && /permission/i.test(c.ghMessage);
 }
 
 /** An `open` failure that no retry fixes: the repository has no installation, or its App cannot write. Read by the error's own code, so this package needs no import of @fx/github. */
@@ -397,7 +422,9 @@ export function createRunPullRequestPort(deps: {
     } catch (error) {
       // fx-swallow-ok: the cause can carry a name or a token, so only a fixed reason survives. No installation and a read-only App
       // are permanent (a retry cannot fix them); a token mint that failed or timed out, or a transport error, is worth retrying.
-      throw new RunPullRequestError(isPermanentOpenFailure(error) ? "rejected" : "unavailable");
+      if (isPermanentOpenFailure(error) || isPermissionOpenFailure(error)) throw new RunPullRequestError("rejected", undefined, { why: "token_permissions" });
+      const code = typeof error === "object" && error !== null ? ((error as { reason?: unknown }).reason ?? (error as { code?: unknown }).code) : undefined;
+      throw new RunPullRequestError("unavailable", undefined, { why: "token_unavailable", ...(typeof code === "string" ? { whyDetail: code } : {}) });
     }
     return localOnlyGithub(inner, options);
   };
@@ -419,7 +446,7 @@ export function createRunPullRequestPort(deps: {
       login = await deps.appLogin(repo);
     } catch {
       // fx-swallow-ok: the cause can carry a name or a token; a failure to learn our own login is a failure to ask GitHub, so it is retried
-      throw new RunPullRequestError("unavailable");
+      throw new RunPullRequestError("unavailable", undefined, { why: "app_login_unavailable" });
     }
     if (typeof login !== "string" || login.length === 0) throw new RunPullRequestError("rejected");
     const wanted = login.toLowerCase();
@@ -437,7 +464,7 @@ export function createRunPullRequestPort(deps: {
       login = await deps.appLogin(repo);
     } catch {
       // fx-swallow-ok: the cause can carry a name or a token; a failure to learn our own login is a failure to ask GitHub, so it is retried
-      throw new RunPullRequestError("unavailable");
+      throw new RunPullRequestError("unavailable", undefined, { why: "app_login_unavailable" });
     }
     if (typeof login !== "string" || login.length === 0) throw new RunPullRequestError("rejected");
     return stripBot(login);
@@ -463,7 +490,7 @@ export function createRunPullRequestPort(deps: {
       } catch (error) {
         if (!(error instanceof RunPullRequestError) || !error.notYetVisible) throw error;
         const wait = VISIBILITY_WAITS_MS[attempt];
-        if (wait === undefined) throw new RunPullRequestError("unavailable", error.status, { ...(error.op === undefined ? {} : { op: error.op }), graphqlTypes: error.graphqlTypes, notYetVisible: true });
+        if (wait === undefined) throw new RunPullRequestError("unavailable", error.status, { ...(error.op === undefined ? {} : { op: error.op }), graphqlTypes: error.graphqlTypes, notYetVisible: true, why: "not_yet_visible" });
         await sleep(wait);
       }
     }
