@@ -253,12 +253,13 @@ function mountOnboarding(host, launchArg) {
   };
   // D#845 ON-20b: the install step's pull request (number and state) from the engine track, into the view-model's `install.pr`.
   const installCtx = () => { const pr = st.parsed && st.parsed.engine && st.eng ? st.eng.installPr(st.parsed.engine) : null; return pr ? { ...(st.ctx.install || {}), pr } : st.ctx.install; };
-  const engineEnv = () => ({ projectHost, installHost, planHost, surveyHost, interviewHost, twinHost, ctx: { ...st.ctx, install: installCtx(), setup: st.parsed ? st.parsed.setup : null, machine: machineFacts(), origin: window.location.origin, isAdmin: window.currentIsAdmin !== false, price: st.price, planBusy: st.planBusy, installNote: st.installNote, planNote: st.planNote, planNoDraft: st.planNoDraft === true, planAdded: st.planAdded === true, planLink: st.planLink }, price: st.price, announce: (t) => (live.textContent = t), canOpen, openApp, runAction: runPlanAction });
+  const engineEnv = () => ({ projectHost, installHost, planHost, surveyHost, interviewHost, twinHost, ctx: { ...st.ctx, install: installCtx(), setup: st.parsed ? st.parsed.setup : null, machine: machineFacts(), origin: window.location.origin, isAdmin: window.currentIsAdmin !== false, price: st.price, planBusy: st.planBusy, installNote: st.installNote, finishStill: st.finishStill === true, planNote: st.planNote, planNoDraft: st.planNoDraft === true, planAdded: st.planAdded === true, planLink: st.planLink }, price: st.price, announce: (t) => (live.textContent = t), canOpen, openApp, runAction: runPlanAction });
   // D#845 ON-22: the project step's purchase buttons. Checkout is the existing one (the server never sells a second subscription: an account that already pays gets the item added, and the answer is its own success path).
   // Returning from Stripe reloads the app, which reads the step again. "Add an engine" changes the quantity on the subscription and reads now; the account follows the provider's confirmation, so the step says so and refreshes when the app is shown again (no timer here).
 const HELD_NOTE = "You already have the Engine plan.";
 const FINISHING_AGAIN = "Finishing again\u2026";
 const FINISH_STILL = "Still finishing. If it cannot finish, this step will say why.";
+const liveEnded = () => { const l = (st.steps || []).find((x) => x && x.step === "live"); return !!l && (l.state === "done" || l.state === "failed"); };
 const FINISH_REREAD_MS = 4000;
 const ADDED_NOTE = "Engine added. This step updates when the provider confirms the change.";
   // A retry redraws the install step and drops focus to body. Put it back on the retry button (or the step when the button is gone) for the action's own redraw and the next one, within 1.5 s; after that, or on any key or click, background redraws never move focus.
@@ -282,6 +283,7 @@ const ADDED_NOTE = "Engine added. This step updates when the provider confirms t
     st.planAdded = false;
     st.planLink = false;
     st.installNote = "";
+    st.finishStill = false;
     render();
     if (id === "retry_install") {
       // FU-313: the failed install's Try again. The server issues the next attempt; the step then reads as running.
@@ -323,9 +325,11 @@ const ADDED_NOTE = "Engine added. This step updates when the provider confirms t
       if (destroyed) return;
       st.planBusy = false;
       await load();
-      const live2 = (st.steps || []).find((x) => x && x.step === "live");
-      const ended = live2 && (live2.state === "done" || live2.state === "failed");
-      st.installNote = ended ? "" : FINISH_STILL;
+      while (busy && !destroyed) await new Promise((resolve) => setTimeout(resolve, 50)); // a read already in flight made load() a no-op: wait for the step's own read
+      if (destroyed) return;
+      const ended = liveEnded();
+      st.installNote = "";
+      st.finishStill = !ended;
       live.textContent = ended ? "Finishing ended. The step shows the result." : FINISH_STILL;
       render();
       return;
@@ -420,6 +424,7 @@ const ADDED_NOTE = "Engine added. This step updates when the provider confirms t
       }
       st.parsed = parsed;
       st.steps = parsed.pipeline;
+      if (liveEnded()) st.finishStill = false; // FU-394: the live step turned failed or done, so the "still finishing" note goes
       st.error = "";
       // WS-F9b: the shell's finish-setup strip follows what this app has just read (owners/admins only; no-op otherwise).
       if (window.FULCOnboardingMode && window.FULCOnboardingMode.reportSteps) window.FULCOnboardingMode.reportSteps(parsed.pipeline);
