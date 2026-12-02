@@ -22,7 +22,7 @@ import { seedAccountWithMember, seedUser } from './helpers/seed.js';
 const API = 'http://localhost/api/v1';
 const ORIGIN = 'https://cloud.example.test';
 const newToken = (): string => randomBytes(48).toString('base64').replace(/[^A-Za-z0-9]/g, '').padEnd(64, 'x').slice(0, 64);
-const LIVE = { currency: 'EUR', hourly_gross: '0.0070', monthly_gross: '4.5101', ipv4_monthly_gross: '0.5950' };
+const LIVE = { currency: 'EUR', hourly_gross: '0.007', monthly_gross: '4.5101', ipv4_monthly_gross: '0.595' };
 type Who = { accountId: string; userId: string };
 
 /** D#845 MC-10b0: the three machine read routes, through the real handler, a real database and the strict Hetzner fake. Nothing here can reach the real Hetzner API. */

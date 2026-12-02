@@ -1022,7 +1022,7 @@ export const REFUSALS = {
 // MC-12: "Also delete server". The sheet asks which server (if any) holds this project, and shows the box only for a server the account made.
 export const serversUrl = (repoId) => "/api/v1/machine-servers?repo_id=" + encodeURIComponent(repoId);
 export const deleteServerUrl = (serverId) => "/api/v1/machine-servers/" + encodeURIComponent(serverId) + "/delete-with-project";
-const MONEY = /^[0-9]{1,6}(\.[0-9]{1,6})?$/;
+const MONEY = /^[0-9]{1,6}(\.[0-9]+)?$/;
 
 /** The server the project is on, as the box needs it: { id, name, money } where `money` is "€X" (the stored monthly price of the server and its IPv4) or "" when none was stored. Null when the read is not one server. */
 export function serverView(body) {

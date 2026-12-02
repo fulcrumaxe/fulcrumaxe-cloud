@@ -70,7 +70,9 @@ export interface FakeWorld {
 }
 export const newWorld = (tokens: string[]): FakeWorld => ({ tokens: new Set(tokens), clock: { t: 1_800_000_000_000 }, limit: 3600, remaining: 3600, serverLimit: 10, failNext: [], servers: [], firewalls: [], sshKeys: [], actionStatus: "success", images: [], imageSteps: 2, imageActions: new Map(), requests: [] });
 
-const money = (n: string) => ({ net: n, gross: (Number(n) * 1.19).toFixed(4) });
+/** Hetzner answers every price with 16 decimals, net and gross alike ("35.4900000000000000"). */
+const d16 = (s: string) => s.padEnd(s.indexOf(".") + 17, "0");
+const money = (n: string) => ({ net: d16(n), gross: d16((Number(n) * 1.19).toFixed(4)) });
 const price = (location: string, h: string, m: string) => ({ location, price_hourly: money(h), price_monthly: money(m), included_traffic: 21990232555520, price_per_tb_traffic: money("1.0000") });
 const LOCATIONS = [1, 2].map((id) => ({ id, name: ["fsn1", "nbg1"][id - 1]!, description: `loc ${id}`, country: "DE", city: "Test", latitude: 1.5, longitude: 2.5, network_zone: "eu-central" }));
 const TYPES = [

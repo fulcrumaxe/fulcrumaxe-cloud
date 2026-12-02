@@ -44,7 +44,7 @@ export function ledger(journey: string, name: string, value: number | string | b
 export const say = (journey: string, text: string) => console.log(`[${new Date().toISOString().slice(11, 19)}] ${journey}: ${text}`);
 
 // ── Money, the way the page prints it: whole millionths, two to six decimals, trailing zeros dropped past two ──
-const micro = (v: string) => { const [i = "0", f = ""] = v.split("."); return BigInt(i) * 1_000_000n + BigInt((f + "000000").slice(0, 6)); };
+const micro = (v: string) => { const [i = "0", f = ""] = v.split("."); return BigInt(i) * 1_000_000n + BigInt((f + "000000").slice(0, 6)) + (f.length > 6 && f.charCodeAt(6) >= 53 ? 1n : 0n); };
 const fmt = (m: bigint) => `${m / 1_000_000n}.${(m % 1_000_000n).toString().padStart(6, "0").replace(/0+$/, "").padEnd(2, "0")}`;
 export const money = (v: string) => fmt(micro(v));
 export const sumMoney = (a: string, b: string) => fmt(micro(a) + micro(b));

@@ -33,10 +33,10 @@ describe("typed calls", () => {
     expect((await c.listLocations()).map((l) => l.name)).toEqual(["fsn1", "nbg1"]);
     const types = await c.listServerTypes();
     expect(types[0]).toMatchObject({ name: "cx22", cores: 2 });
-    expect(types[0]!.prices[0]).toMatchObject({ location: "fsn1", hourlyGross: "0.0070", monthlyNet: "3.7900" });
+    expect(types[0]!.prices[0]).toMatchObject({ location: "fsn1", hourlyGross: "0.007", monthlyNet: "3.79" });
     expect(types[1]!.locations.find((l) => l.name === "nbg1")!.available).toBe(false);
     const pricing = await c.getPricing();
-    expect(pricing.primaryIps.find((p) => p.type === "ipv4")!.prices[0]).toMatchObject({ location: "fsn1", monthlyNet: "0.5000" });
+    expect(pricing.primaryIps.find((p) => p.type === "ipv4")!.prices[0]).toMatchObject({ location: "fsn1", monthlyNet: "0.50" });
   });
 
   it("covers servers, firewalls, SSH keys and actions, and reads every page of a list", async () => {

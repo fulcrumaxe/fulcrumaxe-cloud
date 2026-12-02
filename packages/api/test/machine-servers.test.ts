@@ -22,7 +22,7 @@ const BASE = 'http://localhost/api/v1/machine-servers';
 const ORIGIN = 'https://cloud.example.test';
 const newToken = (): string => randomBytes(48).toString('base64').replace(/[^A-Za-z0-9]/g, '').padEnd(64, 'x').slice(0, 64);
 /** What the strict fake's /pricing says for cx22 in fsn1: net 3.79 a month and 0.0059 an hour at 19 percent, and 0.5000 / 0.0008 for the IPv4 address. */
-const LIVE: PriceTriple = { currency: 'EUR', hourly_gross: '0.0070', monthly_gross: '4.5101', ipv4_monthly_gross: '0.5950' };
+const LIVE: PriceTriple = { currency: 'EUR', hourly_gross: '0.007', monthly_gross: '4.5101', ipv4_monthly_gross: '0.595' };
 const SIZE = { server_type: 'cx22', location: 'fsn1' };
 /** The few fields of the fake's records and of the API's replies that these tests read. */
 interface Made { id: number; labels: Record<string, string>; public_net: { firewalls: unknown; ipv6: unknown } }
@@ -288,7 +288,7 @@ describe('machine servers: quote and create', () => {
 
     it('answers a size that is not offered in the location with 409 and creates nothing', async () => {
       const who = await owner();
-      const res = await create(who, 'k-unavailable', { server_type: 'cx32', location: 'nbg1' }, { ...LIVE, monthly_gross: '8.0920', hourly_gross: '0.0134', ipv4_monthly_gross: '0.5950' });
+      const res = await create(who, 'k-unavailable', { server_type: 'cx32', location: 'nbg1' }, { ...LIVE, monthly_gross: '8.0920', hourly_gross: '0.0134', ipv4_monthly_gross: '0.595' });
       expect(res.status).toBe(409);
       expect(await res.json()).toMatchObject({ error: { code: 'hetzner_resource_unavailable' } });
       await expectNothingLeft(who.accountId);
@@ -304,7 +304,7 @@ describe('machine servers: quote and create', () => {
       expect(res.status).toBe(409);
       const body = (await res.json()) as Reply;
       expect(body.error.code).toBe('price_changed');
-      expect(body.data.live).toMatchObject({ currency: 'EUR', ipv4_monthly_gross: '0.5950' });
+      expect(body.data.live).toMatchObject({ currency: 'EUR', ipv4_monthly_gross: '0.595' });
       expect(body.data.live.monthly_gross).not.toBe(LIVE.monthly_gross);
       expect(postsTo('/firewalls')).toEqual([]);
       expect(postsTo('/servers')).toEqual([]);

@@ -22,6 +22,11 @@ const one = (patch) => readServers({ servers: [{ ...LIST.servers[1], ...patch }]
 const LINK = "https://claude.com/cai/oauth/authorize?code=true&client_id=abc&scope=user%3Ainference";
 
 describe("what a server row reads", () => {
+  it("prices a server whose stored prices carry Hetzner's 16 decimals", () => {
+    const price = { currency: "EUR", hourly_gross: "0.0569000000000000", monthly_gross: "35.4900000000000000", ipv4_monthly_gross: "0.5000000000000000" };
+    expect(one({ price }).cost).toBe("€35.99 a month");
+  });
+
   it("takes the runner, the times, the kept flag and the placed projects from the cloud's read, with no null on the screen", () => {
     const [creating, ready] = readServers(LIST);
     expect(creating).toMatchObject({ state: "installing", runnerId: "", statusAt: "2026-11-23T10:21:00.000Z", lastSeen: "", kept: false, claudeIn: "", placed: [], placedKnown: true, cost: "€5.1051 a month" });
