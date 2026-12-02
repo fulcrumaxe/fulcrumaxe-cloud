@@ -795,7 +795,7 @@ export function createServers({ call = api, signal, onChange = () => {} } = {}) 
 }
 
 /** The one sentence for a create whose outcome nobody knows: the cloud may have made the server. The same words follow a reused key. */
-export const UNKNOWN_OUTCOME = "We couldn't tell whether your last server was made. Check the list below before trying again.";
+export const UNKNOWN_OUTCOME = "We couldn't tell whether your last server was made. Check the Servers list; if a server appears there that you didn't expect, delete it.";
 /** After an unknown outcome, answers that never reached the create (rate limit, session, anything in front of it) keep the key; these are their sentences. */
 export const TOO_MANY_TRIES = "Too many tries, wait a moment, then press Create again.";
 export const SIGN_IN_AGAIN = "Your session has ended. Sign in again, then press Create again.";
@@ -807,7 +807,7 @@ export const SERVER_BEING_CREATED = "A server is already being created for this 
  */
 export const CLEAN_REFUSALS = new Set([
   "hetzner_unauthorized", "hetzner_forbidden", "hetzner_resource_limit_exceeded", "hetzner_resource_unavailable", "hetzner_placement_error", "hetzner_invalid_input", "hetzner_uniqueness_error", "hetzner_not_found",
-  "price_changed", "price_unavailable", "credential_invalid", "not_connected", "not_configured", "machine_kek_unset",
+  "price_changed", "price_unavailable", "credential_invalid", "not_connected", "not_configured", "machine_kek_unset", "create_lock_lost",
 ]);
 
 /**

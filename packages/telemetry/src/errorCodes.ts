@@ -101,6 +101,7 @@ export const OWN_ERROR_CODES: readonly string[] = [
   "hetzner_invalid_input",
   "hetzner_server_error",
   "server_outcome_unknown",
+  "create_lock_lost",
   "hetzner_unavailable",
   "hetzner_not_found",
   "hetzner_locked",

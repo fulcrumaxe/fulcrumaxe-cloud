@@ -323,7 +323,7 @@ async function unwind(ctx: ServerCtx, client: HetznerClient, deps: RunnerCloudDe
 }
 
 /** The one answer when a server create was sent and nobody can say whether it landed. Fixed text; the underlying Hetzner code is logged, never sent. */
-export const outcomeUnknown = (): ApiError => new ApiError(503, "server_outcome_unknown", "We couldn't tell whether the server was made. Check the servers list before trying again.");
+export const outcomeUnknown = (): ApiError => new ApiError(503, "server_outcome_unknown", "We couldn't tell whether the server was made. Check the Servers list; if a server appears there that you didn't expect, delete it.");
 
 const KEY_LOCK_TIMEOUT = "120s";
 
@@ -376,6 +376,9 @@ async function takeCreateSlot(pool: Pool): Promise<() => void> {
 async function createUnderLock(ctx: ServerCtx, input: CreateInput): Promise<{ server: ServerView; reused: boolean }> {
   const lock = await ctx.pool.connect();
   let broken = false;
+  // A connection that dies between two queries emits `error`; with no listener that would end the process. The next query on it fails and says so (see assertLockAlive).
+  const onLockError = (): void => { broken = true; };
+  lock.on("error", onLockError);
   try {
     await lock.query("BEGIN");
     await lock.query(`SET LOCAL lock_timeout = '${KEY_LOCK_TIMEOUT}'`);
@@ -389,6 +392,7 @@ async function createUnderLock(ctx: ServerCtx, input: CreateInput): Promise<{ se
       // fx-swallow-ok: the connection is dropped below, which ends the transaction and frees the lock either way
       broken = true;
     }
+    lock.off("error", onLockError);
     lock.release(broken);
   }
 }
@@ -396,6 +400,16 @@ async function createUnderLock(ctx: ServerCtx, input: CreateInput): Promise<{ se
 /** How long a `creating` row with no Hetzner id still counts as a create in progress, when its lock is gone (a create that was killed). */
 const CREATING_WINDOW = "10 minutes";
 const SERVER_CREATING = "A server is already being made for this account. Wait for it to finish, then try again";
+
+/** A cheap round trip on the connection that holds the create locks. A dead one means the locks are released, so the create stops before it spends anything. */
+async function assertLockAlive(lock: PoolClient): Promise<void> {
+  try {
+    await lock.query("SELECT 1");
+  } catch {
+    // fx-swallow-ok: the failure is the answer; it becomes a refusal that says nothing was sent
+    throw new ApiError(503, "create_lock_lost", "The server was not created: the connection that guards creates was lost before anything was sent. Try again");
+  }
+}
 
 async function createLocked(ctx: ServerCtx, input: CreateInput, lock: PoolClient): Promise<{ server: ServerView; reused: boolean }> {
   const { accountId, userId } = ctx.principal;
@@ -464,6 +478,8 @@ async function createLocked(ctx: ServerCtx, input: CreateInput, lock: PoolClient
         made.serverRowId = serverId;
         // 5. The server: IPv4 only (see the header), labelled with the row's id, and named by the create key so a retry finds it instead of making a second.
         await checkpoint("server");
+        // The per-account create lock lives on one connection. If that connection has died, the lock is gone and a second create could run beside this one, so nothing is sent.
+        await assertLockAlive(lock);
         made.serverSent = true;
         const created = await c.createServer({
           name, serverType: input.serverType, location: input.location, image: SERVER_IMAGE, userData, firewalls: [fw.id],

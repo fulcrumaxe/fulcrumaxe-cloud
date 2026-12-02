@@ -625,13 +625,13 @@ describe("the create dialog", () => {
     expect(new Set(posts(log).map((x) => x.key)).size).toBe(1);
   });
 
-  it("the clean list is the server's REFUSED set (as hetzner_ codes) plus the six handler refusals", () => {
+  it("the clean list is the server's REFUSED set (as hetzner_ codes) plus the seven handler refusals", () => {
     const src = readFileSync(new URL("../../../packages/api/src/machines/servers.ts", import.meta.url), "utf8");
     const m = /const REFUSED = new Set<HetznerCode>\(\[([^\]]*)\]\)/.exec(src);
     expect(m, "REFUSED not found in servers.ts").not.toBeNull();
     const refused = [...m[1].matchAll(/"([a-z_]+)"/g)].map((x) => `hetzner_${x[1]}`);
     expect(refused.length).toBeGreaterThan(0);
-    const six = ["price_changed", "price_unavailable", "credential_invalid", "not_connected", "not_configured", "machine_kek_unset"];
+    const six = ["price_changed", "price_unavailable", "credential_invalid", "not_connected", "not_configured", "machine_kek_unset", "create_lock_lost"];
     expect([...CLEAN_REFUSALS].sort()).toEqual([...refused, ...six].sort());
   });
 

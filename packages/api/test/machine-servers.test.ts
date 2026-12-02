@@ -15,7 +15,7 @@ import { ROUTES } from '../src/routes/index.js';
 import { generateToken } from '../src/tokens/format.js';
 import { hashToken } from '../src/tokens/resolve.js';
 import { serverQuoteSchema, serverSchema } from '../src/routes/machine-servers.js';
-import { STANDARD_TIER_NOTICE, createServer, getServer, machineServerDeps, sameMoney, type CreateStep, type PriceTriple } from '../src/machines/servers.js';
+import { STANDARD_TIER_NOTICE, createServer, getServer, machineServerDeps, outcomeUnknown, sameMoney, type CreateStep, type PriceTriple } from '../src/machines/servers.js';
 import { seedAccountWithMember, seedUser } from './helpers/seed.js';
 
 const BASE = 'http://localhost/api/v1/machine-servers';
@@ -478,7 +478,7 @@ describe('machine servers: quote and create', () => {
     });
 
     // FU-243: the create was sent and answered ambiguously, then the client's own look-up failed. Whatever that look-up said, nobody knows if a server was made.
-    const UNKNOWN_COPY = "We couldn't tell whether the server was made. Check the servers list before trying again.";
+    const UNKNOWN_COPY = "We couldn't tell whether the server was made. Check the Servers list; if a server appears there that you didn't expect, delete it.";
     const lookups: Array<[string, { status: number; code: string }]> = [
       ['a rate limit (429)', { status: 429, code: 'rate_limit_exceeded' }],
       ['a lock (423)', { status: 423, code: 'locked' }],
@@ -497,6 +497,30 @@ describe('machine servers: quote and create', () => {
         expect((await serversOf(who.accountId))[0]).toMatchObject({ status: 'failed', failure_code: 'cleanup_failed' });
       });
     }
+
+    it('server: the create-lock connection died before the send: 503 create_lock_lost, no create sent, nothing left behind', async () => {
+      const who = await owner();
+      machineServerDeps.checkpoint = async (step) => {
+        if (step !== 'server') return;
+        // Kill the backend that holds the create locks (the only one with an advisory lock), and wait until it is gone.
+        const me = Number((await admin.query('SELECT pg_backend_pid() AS p')).rows[0].p);
+        await admin.query(`SELECT pg_terminate_backend(pid) FROM pg_locks WHERE locktype = 'advisory' AND granted AND pid <> $1`, [me]);
+        for (let i = 0; i < 100; i++) {
+          if ((await admin.query(`SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND granted AND pid <> $1`, [me])).rowCount === 0) break;
+          await new Promise((r) => setTimeout(r, 20));
+        }
+      };
+      const res = await create(who, 'k-lock-dead');
+      expect(res.status).toBe(503);
+      expect(await res.json()).toMatchObject({ error: { code: 'create_lock_lost' } });
+      expect(postsTo('/servers')).toHaveLength(0);
+      await expectNothingLeft(who.accountId);
+    });
+
+    it('server: the killed-create copy points to the Servers list', () => {
+      expect(outcomeUnknown().message).toBe(UNKNOWN_COPY);
+      expect(UNKNOWN_COPY).toMatch(/Check the Servers list; if a server appears there that you didn't expect, delete it\./);
+    });
 
     // The first POST was answered ambiguously and may still land, so a refusal of the re-send proves nothing: with one retry allowed, none of these may answer a clean-refusal code.
     const resends: Array<[number, string]> = [[403, 'resource_limit_exceeded'], [412, 'resource_unavailable'], [422, 'placement_error'], [409, 'uniqueness_error']];
