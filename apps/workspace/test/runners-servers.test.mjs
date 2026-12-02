@@ -185,6 +185,17 @@ describe("money and the quote", () => {
     expect(priceLine({ currency: "EUR", hourly_gross: "0.007", monthly_gross: "4.5101", ipv4_monthly_gross: "0.595" })).toBe("€4.5101 a month for the server and €0.595 a month for its IPv4");
   });
 
+  it("reads Hetzner's own 16-decimal prices, exactly, and rounds a long fraction half up at six places", () => {
+    expect(moneyText("EUR", "35.4900000000000000")).toBe("€35.49");
+    expect(moneyText("EUR", "0.0569000000000000")).toBe("€0.0569");
+    expect(moneyText("EUR", "35.4900000000000000", "0.5000000000000000")).toBe("€35.99");
+    expect(moneyText("EUR", "0.0000004999999999999")).toBe("€0.00");
+    expect(moneyText("EUR", "0.0000005")).toBe("€0.000001");
+    const raw = { server_type: "cpx32", location: "fsn1", available: true, currency: "EUR", hourly_gross: "0.0569000000000000", monthly_gross: "35.4900000000000000", ipv4_monthly_gross: "0.5000000000000000" };
+    expect(readQuote(raw, "cpx32", "fsn1")).toEqual({ available: true, price: { currency: "EUR", hourly_gross: raw.hourly_gross, monthly_gross: raw.monthly_gross, ipv4_monthly_gross: raw.ipv4_monthly_gross } });
+    expect(totalText(raw)).toBe("€35.99 a month");
+  });
+
   it("takes the contract quote for exactly this size and place, and nothing else", () => {
     expect(readQuote(QUOTE, "cx32", "fsn1")).toEqual({ available: true, price: { currency: "EUR", hourly_gross: "0.0070", monthly_gross: "4.5101", ipv4_monthly_gross: "0.5950" } });
     expect(readQuote(QUOTE, "cx42", "fsn1")).toBeNull(); // a price for another size is not this one's

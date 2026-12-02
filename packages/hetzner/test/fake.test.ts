@@ -73,7 +73,7 @@ describe("the real client against the fake", () => {
   it("reads the catalogue and prices as decimal strings", async () => {
     const c = client();
     expect((await c.listLocations()).map((l) => l.name)).toEqual(["fsn1", "nbg1"]);
-    expect((await c.listServerTypes())[0]!.prices[0]).toMatchObject({ location: "fsn1", monthlyNet: "3.7900" });
+    expect((await c.listServerTypes())[0]!.prices[0]).toMatchObject({ location: "fsn1", monthlyNet: "3.79" });
     expect((await c.getPricing()).currency).toBe("EUR");
   });
 

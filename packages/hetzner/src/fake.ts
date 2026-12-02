@@ -18,7 +18,9 @@ export const fakeAuthOk = (auth: string | null): boolean => { const t = auth?.st
 
 const err = (status: number, code: string, message: string, details?: unknown): FakeReply => ({ status, body: { error: { code, message, ...(details ? { details } : {}) } } });
 const bad = (field: string, msg: string): FakeReply => err(422, "invalid_input", `invalid input in field '${field}': ${msg}`, { fields: [{ name: field, messages: [msg] }] });
-const money = (n: string) => ({ net: n, gross: (Number(n) * 1.19).toFixed(4) });
+/** Hetzner answers every price with 16 decimals, net and gross alike ("35.4900000000000000"). */
+const d16 = (s: string) => s.padEnd(s.indexOf(".") + 17, "0");
+const money = (n: string) => ({ net: d16(n), gross: d16((Number(n) * 1.19).toFixed(4)) });
 const LOCS = [{ id: 1, name: "fsn1" }, { id: 2, name: "nbg1" }].map((l) => ({ ...l, description: `loc ${l.id}`, country: "DE", city: "Test", latitude: 1.5, longitude: 2.5, network_zone: "eu-central" }));
 const price = (l: string, h: string, m: string) => ({ location: l, price_hourly: money(h), price_monthly: money(m), included_traffic: 21990232555520, price_per_tb_traffic: money("1.0000") });
 const TYPES = [["cx22", 22, 2, 4, 40, "0.0059", "3.7900"], ["cx32", 23, 4, 8, 80, "0.0113", "6.8000"]].map(([name, id, cores, memory, disk, h, m]) => ({ id, name, description: String(name).toUpperCase(), cores, memory, disk, storage_type: "local", cpu_type: "shared", architecture: "x86", category: "Cost-Optimized", deprecation: null, prices: LOCS.map((l) => price(l.name, h as string, m as string)), locations: LOCS.map((l) => ({ id: l.id, name: l.name, deprecation: null, recommended: true, available: name === "cx22" || l.name === "fsn1" })) }));

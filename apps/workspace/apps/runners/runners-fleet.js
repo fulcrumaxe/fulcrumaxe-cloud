@@ -665,10 +665,11 @@ export function createSentence(e, where) {
 }
 
 // Money is a decimal string from Hetzner. It is added in whole millionths, never as a float, and drawn exactly, with two to six decimals.
-const MONEY = /^[0-9]{1,6}(\.[0-9]{1,6})?$/;
+const MONEY = /^[0-9]{1,6}(\.[0-9]+)?$/;
 const millionths = (s) => {
   const [i, f = ""] = s.split(".");
-  return BigInt(i) * 1000000n + BigInt(f.padEnd(6, "0"));
+  // Hetzner's own prices have 16 decimals; the cloud's answer is rounded to six, and anything longer is rounded half up here so a raw string still adds up.
+  return BigInt(i) * 1000000n + BigInt(f.slice(0, 6).padEnd(6, "0")) + (f.length > 6 && f.charCodeAt(6) >= 53 ? 1n : 0n);
 };
 export function moneyText(currency, ...amounts) {
   const total = amounts.reduce((n, a) => n + millionths(a), 0n);

@@ -16,7 +16,23 @@ const int = (v: unknown, at: string): number => (Number.isSafeInteger(v) ? (v as
 const bool = (v: unknown, at: string): boolean => (typeof v === "boolean" ? v : fail(at, "a boolean"));
 const arr = (v: unknown, at: string): unknown[] => (Array.isArray(v) ? v : fail(at, "an array"));
 const dec = (v: unknown, at: string): string => (typeof v === "string" && /^\d+(\.\d+)?$/.test(v) ? v : fail(at, "a decimal string"));
-const orNull = <T>(v: unknown, f: (x: unknown, at: string) => T, at: string): T | null => (v === null || v === undefined ? null : f(v, at));
+/**
+ * A price string as the cloud shows and compares it. Hetzner answers gross and net prices with 16 decimals ("35.4900000000000000"); the page and the API's own
+ * checks work to six. Exact decimal arithmetic, no float: round half up at six places, then drop trailing zeros but keep at least two ("35.49", "0.0569", "0.50").
+ */
+export function normaliseMoney(v: string): string {
+  const m = /^(\d+)(?:\.(\d+))?$/.exec(v);
+  if (!m) throw new Error("not a decimal string");
+  const frac = m[2] ?? "";
+  let scaled = BigInt(m[1]! + frac.slice(0, 6).padEnd(6, "0"));
+  if (frac.length > 6 && frac.charCodeAt(6) >= 53) scaled += 1n;
+  const digits = scaled.toString().padStart(7, "0");
+  const whole = digits.slice(0, -6).replace(/^0+(?=\d)/, "");
+  const fraction = digits.slice(-6).replace(/0+$/, "").padEnd(2, "0");
+  return `${whole}.${fraction}`;
+}
+const money = (v: unknown, at: string): string => normaliseMoney(dec(v, at));
+const orNull =<T>(v: unknown, f: (x: unknown, at: string) => T, at: string): T | null => (v === null || v === undefined ? null : f(v, at));
 export const list = <T>(v: unknown, at: string, f: (x: unknown, at: string) => T): T[] => arr(v, at).map((x, i) => f(x, `${at}[${i}]`));
 const labels = (v: unknown, at: string): Record<string, string> => Object.fromEntries(Object.entries(rec(v, at)).map(([k, x]) => [k, str(x, `${at}.${k}`)]));
 
@@ -42,7 +58,7 @@ const price = (v: unknown, at: string): Price => {
   const o = rec(v, at);
   const h = rec(o.price_hourly, `${at}.price_hourly`);
   const m = rec(o.price_monthly, `${at}.price_monthly`);
-  return { location: str(o.location, `${at}.location`), hourlyNet: dec(h.net, `${at}.price_hourly.net`), hourlyGross: dec(h.gross, `${at}.price_hourly.gross`), monthlyNet: dec(m.net, `${at}.price_monthly.net`), monthlyGross: dec(m.gross, `${at}.price_monthly.gross`) };
+  return { location: str(o.location, `${at}.location`), hourlyNet: money(h.net, `${at}.price_hourly.net`), hourlyGross: money(h.gross, `${at}.price_hourly.gross`), monthlyNet: money(m.net, `${at}.price_monthly.net`), monthlyGross: money(m.gross, `${at}.price_monthly.gross`) };
 };
 
 export const parseLocation = (v: unknown, at = "location"): Location => {

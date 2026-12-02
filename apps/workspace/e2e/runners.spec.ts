@@ -1101,6 +1101,17 @@ test.describe("D#845 MC-10b1: the server list and the create dialog", () => {
     await clean(page, errors);
   });
 
+  test("a price with Hetzner's own 16 decimals still shows on the button and is sent back as it came", async ({ page }) => {
+    const { mock, errors } = await setup(page, { hz: { credential: CONNECTED, servers: [] } });
+    await openServers(page);
+    mock.hz.quotePatch = { hourly_gross: "0.0569000000000000", monthly_gross: "35.4900000000000000", ipv4_monthly_gross: "0.5000000000000000" };
+    await openCreate(page);
+    await expect(go(page)).toHaveText("Create server, €35.99 a month");
+    await press(go(page));
+    expect(mock.hz.created[0]!.body.quoted.monthly_gross).toBe("35.4900000000000000");
+    await clean(page, errors);
+  });
+
   test("after a price change nothing is created and the new price shows; the second click creates at that price", async ({ page }) => {
     const { mock, errors } = await setup(page, { hz: { credential: CONNECTED, servers: [], creates: [{ status: 409, code: "price_changed" }] } });
     await openServers(page);

@@ -20,7 +20,7 @@ describe("the Hetzner implementation of the provider interface", () => {
     const p = provider();
     expect(p.kind).toBe("hetzner");
     const r = await createMachineFlow(p, spec);
-    expect(r.quote).toMatchObject({ currency: "EUR", monthlyNet: "3.7900", available: true });
+    expect(r.quote).toMatchObject({ currency: "EUR", monthlyNet: "3.79", available: true });
     expect(r).toMatchObject({ reused: false, settled: true, machine: { name: "box-1", state: "starting", type: "cx22", location: "fsn1", ipv4: "203.0.113.7", labels: { owner: "acct1" } } });
     expect(Object.keys(r.machine).sort()).toEqual(["id", "ipv4", "ipv6", "labels", "location", "name", "state", "type"]);
     expect(typeof r.machine.id).toBe("string");
