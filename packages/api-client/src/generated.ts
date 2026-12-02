@@ -3552,6 +3552,7 @@ export interface Operations {
       added: number;
       removed: number;
       failed: number;
+      truncated: boolean;
     };
   };
   getMachineSpend: {

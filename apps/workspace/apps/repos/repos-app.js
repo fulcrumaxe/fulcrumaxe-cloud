@@ -406,6 +406,7 @@ function mountRepos(host, installNote) {
         : failed > 0 && added + removed === 0 ? "GitHub couldn't be reached for " + n(failed, "installation", "installations") + ". Try again in a minute."
         : (added + removed === 0 ? "Already up to date." : "Added " + n(added, "repo", "repos") + ", removed " + n(removed, "repo", "repos") + ".")
           + (failed > 0 ? " " + n(failed, "installation", "installations") + " couldn't be read." : "");
+      if (r && r.truncated) st.note += " Only the first 10 installations were refreshed.";
     } catch (e) {
       if (cancelled(e)) return;
       if (isRateLimited(e)) st.note = "Too many tries. " + retryWords(waitSeconds(e));

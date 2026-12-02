@@ -114,7 +114,7 @@ describe('FU-387: resync an account\'s GitHub repos', () => {
     const res = await post(admin2);
     expect(res.status).toBe(200);
     expect(res.headers.get('cache-control')).toContain('no-store');
-    expect(await res.json()).toEqual({ installations: 2, added: 3, removed: 3, failed: 0 });
+    expect(await res.json()).toEqual({ installations: 2, added: 3, removed: 3, failed: 0, truncated: false });
     expect([...called].sort()).toEqual([...mine].sort());
     expect(called).not.toContain(theirs);
   });
@@ -122,14 +122,27 @@ describe('FU-387: resync an account\'s GitHub repos', () => {
   it('is idempotent: a second call with nothing new reports zero and syncs the same installations', async () => {
     const owner = await seedAccountWithMember(admin, { role: 'owner' });
     const id = await install(owner.accountId);
-    expect(await (await post(owner)).json()).toEqual({ installations: 1, added: 0, removed: 0, failed: 0 });
-    expect(await (await post(owner)).json()).toEqual({ installations: 1, added: 0, removed: 0, failed: 0 });
+    expect(await (await post(owner)).json()).toEqual({ installations: 1, added: 0, removed: 0, failed: 0, truncated: false });
+    expect(await (await post(owner)).json()).toEqual({ installations: 1, added: 0, removed: 0, failed: 0, truncated: false });
     expect(called).toEqual([id, id]);
+  });
+
+  it('an account with more installations than the cap refreshes the first 10 by id and says it was truncated', async () => {
+    const owner = await seedAccountWithMember(admin, { role: 'owner' });
+    const ids: string[] = [];
+    for (let i = 0; i < 11; i++) ids.push(await install(owner.accountId, 'team'));
+    const res = await post(owner);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ installations: 10, added: 0, removed: 0, failed: 0, truncated: true });
+    expect(called).toHaveLength(10);
+    const firstTen = [...ids].sort().slice(0, 10);
+    expect([...called].sort()).toEqual(firstTen);
+    expect(called).not.toContain([...ids].sort()[10]);
   });
 
   it('an account with no installation answers zeros and calls nothing', async () => {
     const owner = await seedAccountWithMember(admin, { role: 'owner' });
-    expect(await (await post(owner)).json()).toEqual({ installations: 0, added: 0, removed: 0, failed: 0 });
+    expect(await (await post(owner)).json()).toEqual({ installations: 0, added: 0, removed: 0, failed: 0, truncated: false });
     expect(called).toEqual([]);
   });
 
@@ -144,7 +157,7 @@ describe('FU-387: resync an account\'s GitHub repos', () => {
     expect(res.status).toBe(200);
     const text = await res.text();
     expect(text).not.toContain('ghs_');
-    expect(JSON.parse(text)).toEqual({ installations: 2, added: 1, removed: 0, failed: 1 });
+    expect(JSON.parse(text)).toEqual({ installations: 2, added: 1, removed: 0, failed: 1, truncated: false });
     expect(called).toHaveLength(2);
   });
 
