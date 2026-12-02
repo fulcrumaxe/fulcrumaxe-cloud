@@ -60,6 +60,7 @@ describe("engine dials route [pg]", () => {
   afterAll(async () => {
     await one.end();
     await h.admin.query(`DROP SCHEMA ${SCRATCH} CASCADE`);
+    await h.admin.query("DELETE FROM accounts WHERE id = ANY ($1::uuid[])", [[A.accountId, B.accountId]]);
     await h.close();
   });
   beforeEach(async () => {
@@ -145,8 +146,8 @@ describe("engine dials route [pg]", () => {
 
     it("writes nothing: no decision receipt, no audit row, no setting", async () => {
       const before = async () => ({
-        decisions: Number((await h.admin.query("SELECT count(*) FROM engine_decisions")).rows[0].count),
-        settings: Number((await h.admin.query("SELECT count(*) FROM decision_settings")).rows[0].count),
+        decisions: Number((await h.admin.query("SELECT count(*) FROM engine_decisions WHERE account_id = ANY ($1::uuid[])", [[A.accountId, B.accountId]])).rows[0].count),
+        settings: Number((await h.admin.query("SELECT count(*) FROM decision_settings WHERE account_id = ANY ($1::uuid[])", [[A.accountId, B.accountId]])).rows[0].count),
         audit: Number((await h.admin.query("SELECT count(*) FROM audit_log WHERE account_id = $1", [A.accountId])).rows[0].count),
       });
       const was = await before();
