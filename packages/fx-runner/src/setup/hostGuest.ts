@@ -38,10 +38,16 @@ import type { SdkCommand, SdkSandbox } from "../vm/sandboxd/sdkSlice.js";
 import type { GuestPaths } from "../vm/workspace/guestWorkspace.js";
 import { EGRESS_FORWARD_PORT } from "./egressServe.js";
 
+/**
+ * What a person sees when this machine is not Linux. The macOS sandbox profile leaves Mach and XPC services open (Keychain, launchd, LaunchServices), so repository
+ * setup code must not run under it; the check step refuses the same way (`sandbox/hostSandbox.ts`).
+ */
+export const PLATFORM_REFUSAL = "project setup and engine updates were not run: their sandbox is not available on this platform yet, so repository code cannot run under the agent's rules";
+
 /** Why the host guest refused. Closed set; no value of a job is in it. */
 export class HostGuestRefused extends Error {
-  constructor(readonly code: "env_refused" | "path_refused" | "sandbox_unavailable" | "closed" | "root_unusable" | "command_alive" | "wsl_mirrored_networking") {
-    super(code);
+  constructor(readonly code: "env_refused" | "path_refused" | "sandbox_unavailable" | "closed" | "root_unusable" | "command_alive" | "wsl_mirrored_networking" | "platform_unsupported") {
+    super(code === "platform_unsupported" ? `${code}: ${PLATFORM_REFUSAL}` : code);
     this.name = "HostGuestRefused";
   }
 }
@@ -154,6 +160,8 @@ export const pathsOfRoot = (root: string): GuestPaths => ({ workspace: path.join
 
 /** A guest over a fresh job root. `root` exists (0700) and is a direct child of `deps.jobsRoot`. */
 export function createHostGuest(deps: HostGuestDeps, name: string, root: string): { guest: HostGuest; paths: GuestPaths; egressDir: string } {
+  // Fail closed before any directory is made or any process started: only Linux has a sandbox (pid namespace, seccomp, no Mach services) fit for untrusted repository code.
+  if (deps.platform !== "linux") throw new HostGuestRefused("platform_unsupported");
   const tempDir = path.join(root, "tmp");
   // the proxy's socket lives OUTSIDE the root the guest can write (see the threat model): a runner-owned directory per job, sandboxed read-only
   const egressRoot = egressRootOf(deps.jobsRoot);
@@ -220,6 +228,7 @@ export function createHostGuest(deps: HostGuestDeps, name: string, root: string)
     hold: (params: HoldParams): Promise<SdkCommand> => (guest.runCommand as unknown as (p: { cmd: string; args: string[] }, h: HoldParams) => Promise<SdkCommand>)({ cmd: params.cmd, args: [...params.args] }, params),
     async runCommand(params: { cmd: string; args?: string[]; cwd?: string; env?: Record<string, string>; signal?: AbortSignal }, hold?: HoldParams): Promise<SdkCommand> {
       if (closed) throw new HostGuestRefused("closed");
+      if (deps.platform !== "linux") throw new HostGuestRefused("platform_unsupported");
       const cwd = params.cwd ?? root;
       if (cwd !== root && !inside(root, cwd)) throw new HostGuestRefused("path_refused");
       if (hold !== undefined && (deps.scope === undefined || deps.platform !== "linux")) throw new HostGuestRefused("sandbox_unavailable");
@@ -375,6 +384,8 @@ export function createHostSetupVm(deps: HostGuestDeps): Pick<NonNullable<JobHand
   };
   const port: VmPort = {
     async create(id) {
+      // refused before any folder is made or swept: a refused attempt leaves nothing behind
+      if (deps.platform !== "linux") throw new HostGuestRefused("platform_unsupported");
       ensureRunnerDir(deps.jobsRoot, deps.uid);
       // a root a crashed run left is swept now: this daemon holds the ledger lock and runs one setup at a time
       const keep = new Set([...guests.values()].map((g) => path.basename(g.root)));

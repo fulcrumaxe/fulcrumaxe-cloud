@@ -189,7 +189,7 @@ export const ALLOWED_BUILTINS: Readonly<Record<string, readonly string[]>> = {
   "src/sandbox/wslGate.ts": ["path"], // D#587 B-9b: path joins for the probe's settings; every process start goes through the injected SandboxHost
   "src/sandbox/wslChecks.ts": ["path"], // D#587 B-9: path normalisation for the WSL2 doctor checks (mount points, deny entries, runner directories); the machine is reached only through the injected reader and WslMachine
   "src/sandbox/jobShellProbe.ts": ["path"], // D#6 C44-2: paths for the login-shell probe's rules and the start-up files it re-binds; the machine itself is reached only through its host argument
-  "src/sandbox/probeHost.ts": ["fs"], // the real machine behind the probe: stat and a bounded read of a few small files; the process start is the engine kit's
+  "src/sandbox/probeHost.ts": ["fs", "path"], // the real machine behind the probe: stat, realpath of a rule's path and a bounded read of a few small files; the process start is the engine kit's
   "src/sandbox/allowances.ts": ["fs", "path"], // D#6 R7b: realpath of an allowed path, and the target of a dangling link (lstat, readlink), before the floor is checked on where it really lands
   "src/sandbox/jobEnvFile.ts": ["fs", "path"], // D#6 C44-1: the per-job env file: lstat of the temp dir, an exclusive no-follow create (0600)
   "src/sandbox/writeScratch.ts": ["fs", "path"], // D#6 R7b: the job-scoped write directories: lstat, a fresh 0700 mkdir, and a removal that follows no link

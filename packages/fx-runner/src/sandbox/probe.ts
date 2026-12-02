@@ -31,6 +31,8 @@ export interface SandboxHost {
   run(command: string, args: readonly string[], env: Record<string, string>, timeoutMs: number): Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean }>;
   isDir(target: string): boolean;
   isFile(target: string): boolean;
+  /** A path through its symlinks (the real machine's answer; a path that is not there keeps its missing tail). Absent in a fake host: a path then stays as written. */
+  realPath?(target: string): string;
   /** The text of a small file, or undefined when it cannot be read. */
   readText(target: string): string | undefined;
   /** The value of a kernel setting by its dotted name (`user.max_user_namespaces`), or undefined when the machine has no such setting or it cannot be read. */
@@ -125,20 +127,36 @@ export function quoted(value: string): string {
 }
 
 /**
- * The Seatbelt profile for the same rules: everything allowed except the network and every write, then the writes, then the denied reads and
- * the allowed reads laid over them. Beginning with everything allowed keeps the shell startable on macOS releases this project has not seen; the
- * rules that matter are the denials. The macOS path is a preview (`MACOS_PREVIEW_NOTICE`).
+ * The Seatbelt profile for the same rules. Seatbelt is last-match-wins, so the order carries the meaning: everything allowed except the network and
+ * every write, then the allowed writes, then the broad read denials (a narrower allow laid over them wins, as bubblewrap's directory binds do), then
+ * the allowed reads, and LAST every rule that must always win: a denied path that is not a broad denial over an allowed one (as bubblewrap covers a
+ * denied file with `/dev/null` after the binds), the credential files (read and write), and `denyWrite`. Every path is given in both forms (as
+ * written and through its symlinks), because Seatbelt matches the real path and a rule on a link silently matches nothing.
+ * Beginning with everything allowed keeps the shell startable on macOS releases this project has not seen, and it leaves Mach and XPC open, so
+ * untrusted repository code is NOT run under this profile (`setup/hostGuest.ts` refuses macOS). A deny-default profile with a Mach allowlist needs a
+ * canary on a real Mac first. The macOS path is a preview (`MACOS_PREVIEW_NOTICE`).
  */
-export function seatbeltProfile(settings: Record<string, unknown>): string {
+export function seatbeltProfile(settings: Record<string, unknown>, resolve: (target: string) => string = (target) => target): string {
   const fs = fsBlock(settings);
+  const both = (values: string[]): string[] => [...new Set(values.flatMap((value) => [value, resolve(value)]))];
   const subpaths = (values: string[]): string => values.map((value) => `(subpath ${quoted(value)})`).join(" ");
+  const literals = (values: string[]): string => values.map((value) => `(literal ${quoted(value)})`).join(" ");
   const rules = ["(version 1)", "(allow default)", "(deny network*)", "(deny file-write*)", '(allow file-write* (literal "/dev/null"))'];
-  const writes = stringList(fs.allowWrite);
+  const writes = both(stringList(fs.allowWrite));
   if (writes.length > 0) rules.push(`(allow file-write* ${subpaths(writes)})`);
-  const denied = stringList(fs.denyRead);
-  if (denied.length > 0) rules.push(`(deny file-read* ${subpaths(denied)})`);
-  const reads = [...stringList(fs.allowRead), ...writes];
+  const reads = [...both(stringList(fs.allowRead)), ...writes];
+  const holdsAllowed = (dir: string): boolean => reads.some((allowed) => allowed.startsWith(`${dir}${path.sep}`));
+  const denied = both(stringList(fs.denyRead));
+  // a denied path that holds an allowed one is a broad denial the narrower allow is meant to override; every other denied path must beat the allows
+  const broad = denied.filter(holdsAllowed);
+  const always = denied.filter((dir) => !holdsAllowed(dir));
+  if (broad.length > 0) rules.push(`(deny file-read* ${subpaths(broad)})`);
   if (reads.length > 0) rules.push(`(allow file-read* ${subpaths(reads)})`);
+  if (always.length > 0) rules.push(`(deny file-read* ${subpaths(always)})`);
+  const credentials = both(deniedCredentialFiles(settings));
+  if (credentials.length > 0) rules.push(`(deny file-read* file-write* ${literals(credentials)})`);
+  const noWrite = both(stringList(fs.denyWrite));
+  if (noWrite.length > 0) rules.push(`(deny file-write* ${subpaths(noWrite)})`);
   return rules.join("");
 }
 
@@ -198,7 +216,7 @@ export function sandboxLaunch(input: SandboxProbeInput, settings: Record<string,
     const tool = "/usr/bin/sandbox-exec";
     if (!host.isFile(tool)) return { ok: false, result: failure("probe_failed_other", "sandbox-exec is not at /usr/bin/sandbox-exec") };
     const extra = readFiles.filter((file) => host.isFile(file)).map((file) => `(allow file-read* (literal ${quoted(file)}))`);
-    return { ok: true, tool, kind: "seatbelt", args: ["-p", seatbeltProfile(settings) + extra.join(""), ...command] };
+    return { ok: true, tool, kind: "seatbelt", args: ["-p", seatbeltProfile(settings, host.realPath) + extra.join(""), ...command] };
   }
   try {
     // Absolute paths found on the search path, and a refusal for a missing tool, exactly as the tier check gives them.

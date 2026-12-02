@@ -1,8 +1,9 @@
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PROBE_MARKER, bwrapArgs, probeSandbox, probeSettings, sandboxLaunch, seatbeltProfile, type SandboxProbeInput, type SandboxProbeResult } from "../src/sandbox/probe.js";
+import { realPathOf } from "../src/sandbox/probeHost.js";
 import { sandboxSettings } from "../src/sandbox/sandboxSettings.js";
 import { PASSING, failing, fakeSandboxHost } from "./helpers/fakeSandboxHost.js";
 
@@ -111,6 +112,65 @@ describe("the translation to the machine's own sandbox tool", () => {
     expect(profile).toContain('(allow file-write* (subpath "/home/jane/.cache/fx-runner/workspaces/fx-probe")');
     expect(profile.indexOf('(deny file-read* (subpath "/home/jane")')).toBeGreaterThan(-1);
     expect(profile.indexOf("(allow file-read*", profile.indexOf("(deny file-read*"))).toBeGreaterThan(profile.indexOf("(deny file-read*"));
+  });
+
+  describe("Seatbelt: a deny always wins (last match wins in the profile)", () => {
+    const same = (target: string): string => target;
+    const rules = {
+      filesystem: {
+        allowRead: ["/opt/tool", "/home/jane/.cache/fx-runner/jobs/one"],
+        allowWrite: ["/work/job"],
+        denyRead: ["/home/jane", "/opt/tool/etc/npmrc"],
+        denyWrite: ["/work/job/.git"],
+      },
+      credentials: { files: [{ path: "/opt/tool/etc/token", mode: "deny" }, { path: "/opt/tool/etc/other", mode: "allow" }] },
+    };
+    const lastAt = (profile: string, needle: string): number => profile.lastIndexOf(needle);
+
+    it("a denied file inside an allowed directory is denied after the allow, so it cannot be read again", () => {
+      const profile = seatbeltProfile(rules, same);
+      expect(lastAt(profile, '(deny file-read* (subpath "/opt/tool/etc/npmrc"))')).toBeGreaterThan(lastAt(profile, '(allow file-read* (subpath "/opt/tool")'));
+    });
+
+    it("a broad denial over a narrower allow stays before the allows (the narrower allow wins there, as in bubblewrap)", () => {
+      const profile = seatbeltProfile(rules, same);
+      expect(profile.indexOf('(deny file-read* (subpath "/home/jane"))')).toBeGreaterThan(-1);
+      expect(profile.indexOf('(deny file-read* (subpath "/home/jane"))')).toBeLessThan(profile.indexOf("(allow file-read*"));
+    });
+
+    it("credential files (deny mode only) are denied for read and write after every allow, and denyWrite comes after the write allows", () => {
+      const profile = seatbeltProfile(rules, same);
+      const credential = '(deny file-read* file-write* (literal "/opt/tool/etc/token"))';
+      expect(profile).toContain(credential);
+      expect(profile).not.toContain("/opt/tool/etc/other");
+      expect(profile.indexOf(credential)).toBeGreaterThan(lastAt(profile, "(allow file-read*"));
+      expect(profile.indexOf(credential)).toBeGreaterThan(lastAt(profile, "(allow file-write*"));
+      const denyWrite = '(deny file-write* (subpath "/work/job/.git"))';
+      expect(profile.indexOf(denyWrite)).toBeGreaterThan(lastAt(profile, "(allow file-write*"));
+      expect(profile.indexOf(denyWrite)).toBeGreaterThan(lastAt(profile, "(allow file-read*"));
+    });
+
+    it("every path is written in its real form as well as its given form", () => {
+      const real = (target: string): string => target.replace(/^\/work/, "/private/work").replace(/^\/opt\/tool\/etc\/token$/, "/private/etc-token");
+      const profile = seatbeltProfile(rules, real);
+      expect(profile).toContain('(subpath "/work/job") (subpath "/private/work/job")');
+      expect(profile).toContain('(subpath "/work/job/.git") (subpath "/private/work/job/.git")');
+      expect(profile).toContain('(literal "/opt/tool/etc/token") (literal "/private/etc-token")');
+    });
+
+    it("the default resolver follows a symlink on disk and keeps the missing tail", () => {
+      const dir = mkdtempSync(path.join(tmpdir(), "ph410y-"));
+      try {
+        const target = path.join(dir, "real");
+        mkdirSync(target);
+        symlinkSync(target, path.join(dir, "link"));
+        const given = path.join(dir, "link", "not-there", "x");
+        const profile = seatbeltProfile({ filesystem: { denyWrite: [given] } }, realPathOf);
+        expect(profile).toContain(`(subpath ${JSON.stringify(given)}) (subpath ${JSON.stringify(path.join(realpathSync(dir), "real", "not-there", "x"))})`);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
   });
 
   it("Seatbelt: a quote or backslash in a path cannot end the string it is written in", () => {
