@@ -5,7 +5,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { MODEL_HOST, MODEL_PLACEHOLDER, createModelRelay } from "../../src/engineSession/modelRelay.js";
+import { MODEL_HOST, MODEL_PATHS, MODEL_PLACEHOLDER, createModelRelay } from "../../src/engineSession/modelRelay.js";
 import { engineSessionPolicy } from "../../src/engineSession/sessionPolicy.js";
 import type { Lookup } from "../../src/vm/egress/proxy.js";
 import { startReverseEndpoint, TEST_HOOKS, type ReverseDecision, type ReverseEndpoint } from "../../src/vm/egress/reverse.js";
@@ -27,8 +27,28 @@ describe("the model relay", () => {
     const relay = relayOf();
     relay.enroll("session-1");
     const inject = relay.inject("id-session-1")!;
-    expect(inject(MODEL_HOST)).toEqual({ authorization: `Bearer ${CREDENTIAL}` });
-    for (const host of ["github.com", "api.github.com", "registry.npmjs.org", "sub.api.anthropic.com", "api.anthropic.com.evil.test", "", "API.ANTHROPIC.COM"]) expect({ host, got: inject(host) }).toEqual({ host, got: undefined });
+    expect(inject(MODEL_HOST, "/v1/messages")).toEqual({ authorization: `Bearer ${CREDENTIAL}` });
+    for (const host of ["github.com", "api.github.com", "registry.npmjs.org", "sub.api.anthropic.com", "api.anthropic.com.evil.test", "", "API.ANTHROPIC.COM"]) expect({ host, got: inject(host, "/v1/messages") }).toEqual({ host, got: undefined });
+  });
+
+  it("attaches the credential only on the CLI's model paths (a query is allowed), and nothing on any other path of the model host", () => {
+    const relay = relayOf();
+    relay.enroll("session-1");
+    const inject = relay.inject("id-session-1")!;
+    for (const ok of [...MODEL_PATHS, "/v1/messages?beta=true", "/v1/messages/count_tokens?beta=true"]) expect({ ok, got: inject(MODEL_HOST, ok) }).toEqual({ ok, got: { authorization: `Bearer ${CREDENTIAL}` } });
+    const refused = ["/", "", "/v1", "/v1/messages/", "/v1/messages/batches", "/v1/messages/batches/x/results", "/v1/files", "/v1/organizations/x/api_keys", "/api/oauth/profile", "/v1/messages/../files", "/v1/%6Dessages", "//v1/messages", "/v1/messagesX", "/V1/messages", "/x?/v1/messages", "v1/messages"];
+    for (const path of refused) expect({ path, got: inject(MODEL_HOST, path) }).toEqual({ path, got: undefined });
+    expect(inject(MODEL_HOST)).toBeUndefined(); // no path known: no credential
+    expect(MODEL_PATHS).toEqual(["/v1/messages", "/v1/messages/count_tokens", "/v1/models"]);
+  });
+
+  it("takes an unenrolled VM out of the relay: a session that was deleted gets no inject any more", () => {
+    const relay = relayOf();
+    relay.enroll("session-1");
+    expect(relay.inject("id-session-1")).toBeDefined();
+    relay.unenroll("session-1");
+    expect(relay.inject("id-session-1")).toBeUndefined();
+    relay.unenroll("never-enrolled");
   });
 
   it("gives a VM that was never enrolled (a job's own VM) no inject at all", () => {
@@ -57,8 +77,8 @@ describe("the model relay", () => {
     relay.enroll("s");
     const inject = relay.inject("id-s")!;
     relay.check();
-    inject(MODEL_HOST);
-    inject(MODEL_HOST);
+    inject(MODEL_HOST, "/v1/messages");
+    inject(MODEL_HOST, "/v1/messages");
     expect(issued).toHaveLength(3);
     for (const b of issued) expect(b.every((x) => x === 0)).toBe(true);
   });
@@ -67,7 +87,7 @@ describe("the model relay", () => {
     for (const bad of [() => Buffer.alloc(0), () => { throw new Error(`boom ${CREDENTIAL}`); }, () => Buffer.alloc(4097, 0x61), () => Buffer.from("two words", "latin1"), () => Buffer.from("line\nbreak", "latin1"), () => Buffer.from([0xff, 0x41])]) {
       const relay = relayOf(bad);
       relay.enroll("s");
-      expect(relay.inject("id-s")!(MODEL_HOST)).toBeUndefined();
+      expect(relay.inject("id-s")!(MODEL_HOST, "/v1/messages")).toBeUndefined();
       let message = "";
       try {
         relay.check();
@@ -148,14 +168,14 @@ describe("on the real reverse relay", () => {
     endpoints.push(endpoint);
     return { endpoint, decisions };
   }
-  const get = (endpoint: ReverseEndpoint, host: string, extra = ""): Promise<string> =>
+  const get = (endpoint: ReverseEndpoint, host: string, extra = "", urlPath = "/v1/messages"): Promise<string> =>
     new Promise((resolve, reject) => {
       const socket = net.connect(endpoint.socketPath);
       let data = "";
       socket.on("data", (c) => (data += String(c)));
       socket.once("error", reject);
       socket.once("close", () => resolve(data));
-      socket.write(`GET /v1/messages HTTP/1.1\r\nHost: ${host}\r\n${extra}Connection: close\r\n\r\n`);
+      socket.write(`GET ${urlPath} HTTP/1.1\r\nHost: ${host}\r\n${extra}Connection: close\r\n\r\n`);
     });
 
   it("an enrolled session's call to the model host carries the credential, in place of whatever the guest sent", async () => {
@@ -174,6 +194,14 @@ describe("on the real reverse relay", () => {
     expect(refusedReply).toContain("403");
     expect(seen).toHaveLength(1);
     for (const s of seen) expect(JSON.stringify(s.headers)).not.toContain(CREDENTIAL);
+  });
+
+  it("through the real relay, an enrolled session's call to another path of the model host gets no credential, and the one to count_tokens does", async () => {
+    const h = await start(true);
+    await get(h.endpoint, MODEL_HOST, `Authorization: Bearer ${MODEL_PLACEHOLDER}\r\n`, "/v1/messages/count_tokens?beta=true");
+    await get(h.endpoint, MODEL_HOST, `Authorization: Bearer ${MODEL_PLACEHOLDER}\r\n`, "/v1/files");
+    await get(h.endpoint, MODEL_HOST, `Authorization: Bearer ${MODEL_PLACEHOLDER}\r\n`, "/api/oauth/profile");
+    expect(seen.map((s) => s.headers.authorization)).toEqual([`Bearer ${CREDENTIAL}`, `Bearer ${MODEL_PLACEHOLDER}`, `Bearer ${MODEL_PLACEHOLDER}`]);
   });
 
   it("a job's VM on the same policy gets no credential from the runner: the guest's own authorization goes through, as before", async () => {

@@ -42,7 +42,7 @@ export interface ReverseOptions {
   sandboxGid?: number;
   policy: unknown;
   /** Host-side headers added on top of the policy's transform for a host (the runner's own credentials). They are applied last and are never visible to the guest. */
-  inject?: (host: string) => Record<string, string> | undefined;
+  inject?: (host: string, path?: string) => Record<string, string> | undefined;
   lookup?: Lookup;
   ownAddresses?: () => Set<string>;
   maxRequestBytes?: number;
@@ -211,7 +211,7 @@ export async function startReverseEndpoint(o: ReverseOptions): Promise<ReverseEn
       servername: upstreamHost,
       method: req.method,
       path: `${prefix}${tail}`,
-      headers: { ...upstreamHeaders(req, route, host, o.inject?.(host)), host: upstreamHost },
+      headers: { ...upstreamHeaders(req, route, host, o.inject?.(host, tail)), host: upstreamHost },
       ca: hooks?.ca,
       rejectUnauthorized: true,
       agent: false,

@@ -1,4 +1,4 @@
-import { createModelRelay } from "../../src/engineSession/modelRelay.js";
+import { createModelRelay, type ModelRelay } from "../../src/engineSession/modelRelay.js";
 import { SandboxInventory, type MachineJob, type SandboxInventoryRow } from "@fulcrumaxe/runner-protocol";
 import type { MachineJobClaimResult, MachineJobProgressResult } from "../../src/daemon/client.js";
 import { createMachineJobDispatcher, type MachineJobEvent } from "../../src/daemon/machineJobs.js";
@@ -56,6 +56,10 @@ export interface Rig {
   repoToken: RepoTokenRefresher | undefined;
   /** MC-9b2: the state carry's signed calls the deps carry (a fake cloud in the tests). */
   carry: StateCarryClient | undefined;
+  /** FU-412: each guest `sudo` call by VM name (the drop is `drop`), the guest's sudo state per VM, and a switch that leaves sudo working after the drop. */
+  sudoCalls: string[];
+  guestSudo: Map<string, "present" | "dropped">;
+  sudoStays: boolean;
   /** PH-4.1 F7: the lines the lifecycle logged through its `log` dep. */
   lines: string[];
   /** Every buffer the credential source handed out, to see each one zeroed. */
@@ -94,6 +98,18 @@ export function sessionRig(): Rig {
       const original = g[method] as (...a: unknown[]) => Promise<unknown>;
       g[method] = (...a: unknown[]) => (log.push(`guest.${method} ${name}`), original.apply(guest.guest, a));
     }
+    // FU-412: the guest's `sudo` is never run on this machine (it could be a passwordless one): the rig answers for it, and notes each call as `sudo <args>`.
+    const real = g["runCommand"] as (...a: unknown[]) => Promise<unknown>;
+    g["runCommand"] = (...a: unknown[]) => {
+      const params = a[0] as { cmd: string; args?: string[] };
+      if (params.cmd !== "sudo") return real.apply(guest.guest, a);
+      const args = params.args ?? [];
+      log.push(`sudo ${args[1] === "sh" ? "drop" : args.slice(1).join(" ")} ${name}`);
+      rig.sudoCalls.push(`${name} sudo ${args[0] === "-n" && args[1] === "sh" ? "drop" : args.slice(1).join(" ")}`);
+      if (args[1] === "sh") rig.guestSudo.set(name, rig.sudoStays ? "present" : "dropped");
+      const code = args[1] === "sh" ? 0 : rig.guestSudo.get(name) === "dropped" ? 1 : 0;
+      return Promise.resolve({ async *logs() {}, wait: async () => ({ exitCode: code }), async kill() {} });
+    };
     return guest;
   };
   const port = (options: { timeoutMs: number; runId: string; persistent: true }): ResumableVmPort => {
@@ -149,6 +165,12 @@ export function sessionRig(): Rig {
       },
     };
   };
+  /** FU-412: the relay with its enrolments noted in the one call log, in order with the VM's own calls. */
+  const noteRelay = (relay: ModelRelay): ModelRelay => ({
+    ...relay,
+    enroll: (name) => (log.push(`enroll ${name}`), relay.enroll(name)),
+    unenroll: (name) => (log.push(`unenroll ${name}`), relay.unenroll(name)),
+  });
   const makeDeps = (): EngineSessionDeps => ({
     vm: {
       guestOf: async (handle) => {
@@ -178,14 +200,16 @@ export function sessionRig(): Rig {
     ...(rig.token === undefined
       ? {}
       : {
-          modelRelay: createModelRelay({
-            readToken: () => {
-              const fresh = Buffer.from(rig.token as string, "latin1");
-              rig.issued.push(fresh);
-              return fresh;
-            },
-            idOf: (name) => name,
-          }),
+          modelRelay: noteRelay(
+            createModelRelay({
+              readToken: () => {
+                const fresh = Buffer.from(rig.token as string, "latin1");
+                rig.issued.push(fresh);
+                return fresh;
+              },
+              idOf: (name) => name,
+            }),
+          ),
         }),
     ...(rig.repoToken === undefined ? {} : { repoToken: rig.repoToken }),
     ...(rig.carry === undefined ? {} : { carry: rig.carry }),
@@ -235,6 +259,9 @@ export function sessionRig(): Rig {
     repoToken: undefined,
     carry: undefined,
     lines: [],
+    sudoCalls: [],
+    guestSudo: new Map<string, "present" | "dropped">(),
+    sudoStays: false,
     issued: [],
     tier: undefined,
     stopReports: [],
