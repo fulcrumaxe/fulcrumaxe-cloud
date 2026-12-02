@@ -561,6 +561,8 @@ describe('audit_write / audit_write_system: append-only, unforgeable audit_log (
         '1141_unpark_token_per_job.sql',
         // 1142 (D#845 FU-378) restates the same mint, so it goes with it.
         '1142_unpark_token_binds_itself.sql',
+        // 1150 (PH-4.10ah) narrows the grants on machine_park_jobs (1133), so it goes with it.
+        '1150_column_scoped_writes.sql',
       ];
       const AUDIT_WRITE_MIGRATIONS = allFiles.filter(
         (f) => BUILDS_ON_HELD_BACK.includes(f) || isAuditWriteMigration(readFileSync(path.join(DEFAULT_MIGRATIONS_DIR, f), 'utf8')),

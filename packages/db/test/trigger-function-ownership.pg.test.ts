@@ -50,6 +50,12 @@ const ALLOWLIST: ReadonlyArray<{ fn: string; owner: string; reason: string }> = 
       "1133 (D#845 MC-6a1): the BEFORE INSERT trigger on machine_jobs that refuses an engine_session_start for a machine whose managed server is parking, park_failed, parked or starting. Every start (the person's, the four system causes, a move's) is one insert there, and the system issuer has no account in its session, so it must read managed_servers across accounts, which no tenant role may. SECURITY DEFINER, owned by the NOLOGIN role that holds that four-column read (the same shape as 1123's state_carry_start_guard), pinned search_path; called outside a trigger it only raises.",
   },
   {
+    fn: 'project_drafts_from_public_derive()',
+    owner: 'project_drafts_owner',
+    reason:
+      "1150 (PH-4.10ah): the BEFORE INSERT trigger on project_drafts that derives from_public from the draft's origin (a twin side, or a consented public survey of its setup). It reads repo_twins and the consent audit rows, which app_user cannot, and project_drafts_owner already reads exactly those two (1103, 1147); an invoker-rights trigger would leave the marker to the inserter.",
+  },
+  {
     fn: 'engine_operate_off_supersede()',
     owner: 'machine_jobs_owner',
     reason:

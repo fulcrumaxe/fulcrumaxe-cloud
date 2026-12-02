@@ -290,13 +290,16 @@ describe('repo twin paths and adopted draft [pg]', () => {
     const draftId = async (repo: string): Promise<string> => (await admin.query('SELECT id FROM project_drafts WHERE repo_id = $1 ORDER BY version DESC LIMIT 1', [repo])).rows[0].id;
     const flag = async (id: string): Promise<boolean> => (await admin.query('SELECT from_public FROM project_drafts WHERE id = $1', [id])).rows[0].from_public;
 
-    it('defaults to false, and can be turned on but never off again, even by the app role', async () => {
+    it('defaults to false, is out of the app role\'s reach (1150), and once on can never be turned off again', async () => {
       const t = await twinFor(a, a.userId);
       await draftFor(a, t.pub, 1, { status: 'draft' });
       const id = await draftId(t.pub);
       expect(await flag(id)).toBe(false);
-      await as(a, a.userId, (c) => c.query('UPDATE project_drafts SET from_public = true WHERE account_id = $1 AND id = $2', [a.accountId, id]));
-      await expect(as(a, a.userId, (c) => c.query('UPDATE project_drafts SET from_public = false WHERE account_id = $1 AND id = $2', [a.accountId, id]))).rejects.toMatchObject({ code: PG_ERROR.CHECK_VIOLATION });
+      // The app role has no UPDATE on the column any more; the definers (project_drafts_owner) turn it on, played here by the admin client.
+      await expect(as(a, a.userId, (c) => c.query('UPDATE project_drafts SET from_public = true WHERE account_id = $1 AND id = $2', [a.accountId, id]))).rejects.toMatchObject({ code: PG_ERROR.INSUFFICIENT_PRIVILEGE });
+      await admin.query('UPDATE project_drafts SET from_public = true WHERE account_id = $1 AND id = $2', [a.accountId, id]);
+      await expect(as(a, a.userId, (c) => c.query('UPDATE project_drafts SET from_public = false WHERE account_id = $1 AND id = $2', [a.accountId, id]))).rejects.toMatchObject({ code: PG_ERROR.INSUFFICIENT_PRIVILEGE });
+      await expect(admin.query('UPDATE project_drafts SET from_public = false WHERE account_id = $1 AND id = $2', [a.accountId, id])).rejects.toMatchObject({ code: PG_ERROR.CHECK_VIOLATION });
       expect(await flag(id)).toBe(true);
     });
 
