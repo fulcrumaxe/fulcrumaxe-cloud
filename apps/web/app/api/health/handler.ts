@@ -5,6 +5,7 @@ import { analysisSettings, envelopeDefaultMarginPct, hostedSandboxCapacityStatus
 import { fakeProviderInProduction } from "@fx/hetzner";
 import { partnerLayerOn } from "@fx/partners/host";
 import { enginePricePerMonthUsd, outsideMeterOn } from "@fx/spend";
+import type { SurfaceKey } from "@fx/features/src/surfaces";
 import { ENV_MANIFEST } from "../../../env-manifest";
 import { HUMAN_MERGE_ONLY_ENV, HUMAN_MERGE_ONLY_INVALID_CODE } from "@fx/db/src/humanMergeOnly";
 import { deployKindOf, evaluateEnv, type EnvLike, type EnvReport } from "../../../lib/env/check";
@@ -31,6 +32,9 @@ import { productionVercelEnvSource, VERCEL_ENV_SOURCE_UNCONFIGURED } from "../..
  * the same test the sweep and the tag minting use). It names no key and no connection.
  *
  * Every caller also gets `partners`: "on" only when FX_PARTNER_LAYER is exactly "on", else "off" (the partner layer's kill switch).
+ *
+ * The operator's detail also carries `surfaces`: for each product surface key, whether the environment has it on (the environment level, never one
+ * account's override; `engine` is always true). It comes from the 30 s read in @fx/features, which answers the catalogue defaults when the database cannot be read.
  *
  * Every caller also gets `deploy_env` (FX_DEPLOY_ENV, or null when unset). Only when that is "staging" does the
  * body also carry `project_id` (VERCEL_PROJECT_ID) and `commit` (FX_DEPLOY_COMMIT when it is a commit id, else VERCEL_GIT_COMMIT_SHA, or null): the live-test
@@ -165,10 +169,10 @@ function withHumanMergeOnlyProblem(report: EnvReport): EnvReport {
  * CRON-OBS-1: `cron` (per-sweep cache tick age and last-connected age, see lib/cronLiveness.ts) is part of the OPERATOR branch only. The caller
  * reads it (it may open one database connection) only for an operator who asked for it, and the public body is unchanged.
  */
-export function healthResponse(env: EnvLike, authHeader: string | null, nowMs: number = Date.now(), cron?: CronLiveness, engineReleaseUnset = false, priceMismatch: readonly string[] = [], priceUnverified: readonly string[] = [], paymentLinks: readonly string[] = [], paymentLinksUnverified = false): NextResponse {
+export function healthResponse(env: EnvLike, authHeader: string | null, nowMs: number = Date.now(), cron?: CronLiveness, engineReleaseUnset = false, priceMismatch: readonly string[] = [], priceUnverified: readonly string[] = [], paymentLinks: readonly string[] = [], paymentLinksUnverified = false, surfaces?: Readonly<Record<SurfaceKey, boolean>>): NextResponse {
   const report = withHumanMergeOnlyProblem(withSessionSecretProblems(evaluateEnv(ENV_MANIFEST, env, deployKindOf(env)), env, nowMs));
   const body = { ok: report.ok, config: report.ok ? "ok" : "incomplete", planData: planDataStatus(), outside_meter: outsideMeterOn(env.FX_OUTSIDE_METER) ? "on" : "off", partners: partnerLayerOn(env) ? "on" : "off", ...identity(env) };
   const init = { status: report.ok ? 200 : 503, headers: { "Cache-Control": "no-store" } };
-  if (isOperator(authHeader, env.CRON_SECRET)) return NextResponse.json({ ...body, ...detail(report, env, engineReleaseUnset, priceMismatch, priceUnverified, paymentLinks, paymentLinksUnverified), ...(cron ? { cron } : {}) }, init);
+  if (isOperator(authHeader, env.CRON_SECRET)) return NextResponse.json({ ...body, ...detail(report, env, engineReleaseUnset, priceMismatch, priceUnverified, paymentLinks, paymentLinksUnverified), ...(cron ? { cron } : {}), ...(surfaces ? { surfaces: { ...surfaces } } : {}) }, init);
   return NextResponse.json(body, init);
 }
