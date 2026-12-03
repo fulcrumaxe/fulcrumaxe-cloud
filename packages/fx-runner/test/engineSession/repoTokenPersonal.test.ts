@@ -9,7 +9,7 @@ import { REPO_TOKEN_FIRST_MS, REPO_TOKEN_MAX_FAILURES, REPO_TOKEN_REFRESH_MS, cr
 const SESSION = "11111111-1111-4111-8111-111111111111";
 const GH = 77;
 const APP = "ghs_sentinel_app_token_0123456789";
-const OWN = "gho_sentinel_personal_token_0123456789";
+const OWN = "github_pat_sentinel_personal_token_0123456789";
 const app = (text = APP): RepoTokenResult => ({ kind: "token", token: text, expiresAt: "2026-11-27T20:00:00.000Z" });
 const personal = (text = APP): RepoTokenResult => ({ kind: "token", token: text, expiresAt: "2026-11-27T20:00:00.000Z", identity: "personal" });
 const refuse = (code: string): RepoTokenResult => ({ kind: "refused", status: 409, code });
@@ -89,15 +89,15 @@ describe("personal identity in the repo token loop", () => {
     // the host answers a different string on every read, so a second read would check one token and put another
     let reads = 0;
     const checked: string[] = [];
-    const r = rig([personal(), personal("ghs_second_app")], { host: async () => `gho_read_${++reads}_0123456789`, matches: (t) => (checked.push(t), true) });
+    const r = rig([personal(), personal("ghs_second_app")], { host: async () => `github_pat_read_${++reads}_0123456789`, matches: (t) => (checked.push(t), true) });
     r.begin();
     await r.fire();
     expect(r.hostReads.n).toBe(1);
-    expect(checked).toEqual(["gho_read_1_0123456789"]);
+    expect(checked).toEqual(["github_pat_read_1_0123456789"]);
     expect(r.puts[0]).toEqual(checked);
     await r.fire();
     expect(r.hostReads.n).toBe(2); // one more read for the next ask, not two
-    expect(checked).toEqual(["gho_read_1_0123456789", "gho_read_2_0123456789"]);
+    expect(checked).toEqual(["github_pat_read_1_0123456789", "github_pat_read_2_0123456789"]);
     expect(r.puts[0]).toEqual(checked);
   });
 
@@ -252,6 +252,50 @@ describe("personal identity in the repo token loop", () => {
     r.begin();
     for (let i = 0; i < 4; i++) await r.fire();
     expect(r.lines.join("\n")).not.toMatch(/sentinel|ghs_other/);
+  });
+});
+
+describe("the personal token is the person's fine-grained token for this repository (D#893 PH-4.10s)", () => {
+  const CLASSIC = "ghp_sentinel_classic_token_0123456789abcdef";
+  const OAUTH = "gho_sentinel_oauth_token_0123456789abcdef";
+
+  it("asks for the token of the session's own repository, and hands it to the guest only after a `personal` reply", async () => {
+    const asked: number[] = [];
+    const r = rig([app(), personal()], { host: async () => (asked.push(GH), OWN) });
+    r.begin();
+    await r.fire();
+    expect(asked).toEqual([]); // an `app` reply (hosted or App mode) never reads a personal token
+    expect(r.puts[0]).toEqual([APP]);
+    await r.fire();
+    expect(asked).toEqual([GH]);
+    expect(r.puts[0]).toEqual([APP, OWN]);
+  });
+
+  it.each([
+    ["a classic token", CLASSIC],
+    ["an OAuth token", OAUTH],
+    ["an App installation token", "ghs_sentinel_app_like_0123456789abcdef"],
+    ["text of no known shape", "not-a-token"],
+  ])("%s is never put in a guest: the ask fails, the cloud's App token is revoked and the line names a code only", async (_name, token) => {
+    const r = rig([personal(), personal(), personal()], { host: async () => token });
+    r.begin();
+    await r.fire();
+    await r.fire();
+    await r.fire();
+    expect(r.puts).toEqual([[], []]);
+    expect(r.refresher.redactValues()).not.toContain(token); // nothing was handed over, so nothing joins the list
+    expect(r.exhausted).toEqual([GH]); // three failed asks end the session, as for any failed ask
+    expect(r.lines.join("\n")).toContain("github_pat_missing");
+    expect(r.lines.join("\n")).not.toContain(token);
+  });
+
+  it("the token is redacted from the engine's lines from the moment it is put, and never appears in a log line", async () => {
+    const r = rig([personal()]);
+    r.begin();
+    await r.fire();
+    expect(r.redactedAtPut).toEqual([true]);
+    expect(r.refresher.redactValues()).toContain(OWN);
+    expect(r.lines.join("\n")).not.toContain(OWN);
   });
 });
 void REPO_TOKEN_FIRST_MS;
