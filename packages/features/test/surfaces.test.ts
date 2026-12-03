@@ -1,0 +1,138 @@
+import { describe, expect, it } from "vitest";
+import {
+  PRODUCT_NAMES,
+  SURFACES,
+  SURFACE_KEYS,
+  isSurfaceKey,
+  isSurfaceOn,
+  normalizeDeployEnv,
+  productName,
+  productProfile,
+  resolveSurfaces,
+} from "../src/surfaces.js";
+
+const CLOUD_ONLY = SURFACE_KEYS.filter((k) => k !== "engine");
+
+describe("the surface catalogue", () => {
+  it("has exactly the frozen key list, one entry per key, in the same order", () => {
+    expect([...SURFACE_KEYS]).toEqual(["engine", "pipeline", "assistant", "memory", "sitekit", "partners", "vercel", "developer_api", "hosted_plans", "compute"]);
+    expect(SURFACES.map((s) => s.key)).toEqual([...SURFACE_KEYS]);
+  });
+
+  it("only engine is always on, and it is on in every environment", () => {
+    expect(SURFACES.filter((s) => s.alwaysOn).map((s) => s.key)).toEqual(["engine"]);
+    expect(SURFACES[0]!.defaults).toEqual({ production: true, staging: true, dev: true });
+  });
+
+  it("every non-engine surface is off in production and on in staging and dev", () => {
+    for (const s of SURFACES.filter((e) => e.key !== "engine")) expect(s.defaults).toEqual({ production: false, staging: true, dev: true });
+  });
+
+  it("labels and descriptions are plain words, never the internal key", () => {
+    for (const s of SURFACES) {
+      expect(s.label).not.toBe(s.key);
+      expect(s.label).not.toMatch(/_/);
+      expect(s.description.length).toBeGreaterThan(10);
+    }
+  });
+
+  it("isSurfaceKey rejects unknown and non-string values", () => {
+    expect(isSurfaceKey("pipeline")).toBe(true);
+    for (const v of ["", "Pipeline", "__proto__", "toString", null, undefined, 3]) expect(isSurfaceKey(v)).toBe(false);
+  });
+});
+
+describe("normalizeDeployEnv", () => {
+  it("passes staging and dev through and sends everything else to production", () => {
+    expect(normalizeDeployEnv("staging")).toBe("staging");
+    expect(normalizeDeployEnv(" DEV ")).toBe("dev");
+    for (const v of ["production", "prod", "stagin", "", null, undefined, "preview"]) expect(normalizeDeployEnv(v)).toBe("production");
+  });
+});
+
+describe("resolveSurfaces: the default when no setting exists", () => {
+  it("with no input at all, only the engine is on (the production default)", () => {
+    const on = resolveSurfaces().filter((s) => s.on).map((s) => s.key);
+    expect(on).toEqual(["engine"]);
+    for (const s of resolveSurfaces()) expect(s.source).toBe(s.key === "engine" ? "always_on" : "default");
+  });
+
+  it("staging and dev default to everything on", () => {
+    for (const env of ["staging", "dev"]) expect(resolveSurfaces({ deployEnv: env }).every((s) => s.on)).toBe(true);
+  });
+
+  it("a mis-set deploy env fails closed to the production default", () => {
+    expect(resolveSurfaces({ deployEnv: "stagin" }).filter((s) => s.on).map((s) => s.key)).toEqual(["engine"]);
+  });
+
+  it("isSurfaceOn: unknown keys are off whatever the rows say", () => {
+    expect(isSurfaceOn("nope", { deployEnv: "dev" })).toBe(false);
+    expect(isSurfaceOn("__proto__", { environmentRows: [{ surfaceKey: "__proto__", state: "on" }] })).toBe(false);
+    expect(isSurfaceOn("engine")).toBe(true);
+    expect(isSurfaceOn("pipeline")).toBe(false);
+    expect(isSurfaceOn("pipeline", { deployEnv: "staging" })).toBe(true);
+  });
+});
+
+describe("resolveSurfaces: layering", () => {
+  it("an environment row beats the default, and an account row beats the environment row", () => {
+    const envOn = [{ surfaceKey: "pipeline", state: "on" }];
+    expect(isSurfaceOn("pipeline", { environmentRows: envOn })).toBe(true);
+    expect(resolveSurfaces({ environmentRows: envOn }).find((s) => s.key === "pipeline")!.source).toBe("environment");
+    expect(isSurfaceOn("pipeline", { environmentRows: envOn, accountRows: [{ surfaceKey: "pipeline", state: "off" }] })).toBe(false);
+    expect(isSurfaceOn("pipeline", { accountRows: [{ surfaceKey: "pipeline", state: "on" }] })).toBe(true);
+    expect(isSurfaceOn("memory", { accountRows: [{ surfaceKey: "pipeline", state: "on" }] })).toBe(false);
+  });
+
+  it("an environment row can turn a staging default off", () => {
+    expect(isSurfaceOn("sitekit", { deployEnv: "staging", environmentRows: [{ surfaceKey: "sitekit", state: "off" }] })).toBe(false);
+  });
+
+  it("engine cannot be turned off at any level", () => {
+    const off = [{ surfaceKey: "engine", state: "off" }];
+    expect(isSurfaceOn("engine", { environmentRows: off, accountRows: off })).toBe(true);
+  });
+
+  it("a row with a state other than on/off is ignored and falls through", () => {
+    expect(isSurfaceOn("pipeline", { environmentRows: [{ surfaceKey: "pipeline", state: "ON" }, { surfaceKey: "pipeline", state: "" }] })).toBe(false);
+    expect(isSurfaceOn("pipeline", { deployEnv: "dev", accountRows: [{ surfaceKey: "pipeline", state: "maybe" }] })).toBe(true);
+  });
+
+  it("the last row for a key wins", () => {
+    const rows = [{ surfaceKey: "memory", state: "on" }, { surfaceKey: "memory", state: "off" }];
+    expect(isSurfaceOn("memory", { deployEnv: "dev", environmentRows: rows })).toBe(false);
+  });
+
+  it("duplicate rows for one key resolve deterministically to the last one (the stored step must still keep one row per key)", () => {
+    const rows = [{ surfaceKey: "memory", state: "off" }, { surfaceKey: "memory", state: "on" }];
+    expect(isSurfaceOn("memory", { environmentRows: rows })).toBe(true);
+    expect(isSurfaceOn("memory", { environmentRows: [...rows].reverse() })).toBe(false);
+  });
+
+  it("returns one result per catalogue key", () => {
+    expect(resolveSurfaces().map((s) => s.key)).toEqual([...SURFACE_KEYS]);
+  });
+});
+
+describe("product profile and name", () => {
+  it("is the engine workspace while any cloud surface is off", () => {
+    expect(productProfile()).toBe("engine_workspace");
+    expect(productName()).toBe("fulcrumaxe engine workspace");
+    const allButOne = CLOUD_ONLY.slice(1).map((k) => ({ surfaceKey: k, state: "on" }));
+    expect(productProfile({ environmentRows: allButOne })).toBe("engine_workspace");
+  });
+
+  it("is the cloud once every surface is on", () => {
+    expect(productProfile({ deployEnv: "staging" })).toBe("cloud");
+    expect(productName({ environmentRows: CLOUD_ONLY.map((k) => ({ surfaceKey: k, state: "on" })) })).toBe("fulcrumaxe cloud");
+  });
+
+  it("ignores account overrides: one beta account never renames the product", () => {
+    const accountRows = CLOUD_ONLY.map((k) => ({ surfaceKey: k, state: "on" }));
+    expect(productProfile({ accountRows } as never)).toBe("engine_workspace");
+  });
+
+  it("pins both names", () => {
+    expect(PRODUCT_NAMES).toEqual({ engine_workspace: "fulcrumaxe engine workspace", cloud: "fulcrumaxe cloud" });
+  });
+});
