@@ -516,8 +516,8 @@ export const tierText = (tier, kvm) =>
   tier === "microvm" ? "MicroVM isolation" : tier === "standard" ? "Standard isolation: one project on this machine" + (kvm === "absent" ? " (no KVM)" : "") : "Isolation not reported yet";
 
 // D#845 FU-225: the vm-install hint a standard machine with KVM shows. The Onboarding app says the same words (onboarding-engine.js, microvm_helper_missing); a test pins that they match.
-export const VM_INSTALL_COMMAND = "sudo fx-runner vm install";
-const VM_INSTALL_TAIL = " can run microVMs. Run " + VM_INSTALL_COMMAND + " on it.";
+export const VM_INSTALL_COMMAND = "fx-runner vm install";
+const VM_INSTALL_TAIL = " can run microVMs. Run " + VM_INSTALL_COMMAND + " on it. It asks for your password once.";
 export const vmInstallLine = (name) => name + VM_INSTALL_TAIL;
 /** The same hint as DOM children, for the app's DOM helper `h`: the machine's own name goes in <bdi>, so a right-to-left name cannot reorder the sentence (PH-1.13). */
 export const vmInstallNodes = (h, name) => [h("bdi", null, name), VM_INSTALL_TAIL];
@@ -557,7 +557,7 @@ export const VM_TOKEN_LINE = "Virtual machine mode needs a Claude token on this 
 export const VM_TOKEN_STAYS = "The token stays on that machine and is never sent to us.";
 /** The notice is for a machine that reports the microvm engine and no usable model credential; any other engine, or one not reported, keeps the old copy. */
 export const needsVmToken = (tier, claudePresent) => tier === "microvm" && claudePresent !== true;
-export const KVM_NOTE = "On a server with KVM, add sudo fx-runner vm install for microVM isolation.";
+export const KVM_NOTE = "On a server with KVM, add fx-runner vm install for microVM isolation. It asks for your password once.";
 
 /** The machine list: one read at a time, and the last good list stays on screen when a later read fails. */
 export function createMachines({ call = api, signal, onChange = () => {} } = {}) {

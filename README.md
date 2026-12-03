@@ -50,7 +50,7 @@ no credential can be linked to an account by a code a signed-in owner or admin t
 prints any that failed (they never stop setup; a machine with no KVM registers on the standard
 tier), shows the code, waits for the approval, saves the registration, then installs and starts
 the per-user service. It refuses at once, sending nothing, when the machine already holds a
-registration, and on a machine with KVM and no VM helper it ends by pointing at `sudo fx-runner
+registration, and on a machine with KVM and no VM helper it ends by pointing at `fx-runner
 vm install` (`packages/fx-runner/src/commands/setup.ts`, `packages/fx-runner/src/deviceRegister.ts`,
 `packages/runner-cloud/src/deviceFlow.ts`, `apps/web/app/link/page.tsx`).
 The Team app's watch switch names the runner it means and lists the account's

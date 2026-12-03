@@ -145,9 +145,13 @@ function configValues(facts: HostFacts, limits: Limits, uid: IdRange, gid: IdRan
   };
 }
 
+/** The one sentence for a `vm install` run as root or under sudo: the command calls sudo itself for its one root step. */
+export const RUN_WITHOUT_SUDO = "Run this without sudo: fx-runner vm install. It asks for your password when it needs it.";
+
 /** The plan for one install. It throws a CliError (exit 2) and returns nothing when the facts are unusable. */
 export function buildInstallPlan(facts: HostFacts, pinned: Pinned = loadPinned()): InstallPlan {
   const { user, uid, gid } = facts.runner;
+  if (uid === 0 || gid === 0) throw new CliError(RUN_WITHOUT_SUDO, 2);
   if (!Number.isInteger(uid) || !Number.isInteger(gid) || uid <= 0 || gid <= 0) throw new CliError("install: the runner uid and gid must be the invoking user's, and not 0", 2);
   if (!/^[a-z_][a-z0-9_-]{0,31}$/.test(user)) throw new CliError("install: the runner user name is not a plain account name", 2);
   const limits = defaultLimits(facts);

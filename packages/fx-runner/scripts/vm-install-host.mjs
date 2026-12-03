@@ -70,6 +70,7 @@ export function createVmInstallHosts(deps) {
     tuf: deps.tuf,
     confirm: deps.confirm,
     hostRefusal: deps.hostRefusal,
+    sudoUid: process.env.SUDO_UID,
     facts: async () => {
       const mem = /^MemTotal:\s+(\d+) kB/m.exec(read("/proc/meminfo"));
       const [pw, gr] = await Promise.all([getent("passwd"), getent("group")]);

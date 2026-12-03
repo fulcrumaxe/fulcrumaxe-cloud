@@ -37,6 +37,7 @@ export type TufRefusalCode =
   | "redirect_refused"
   | "url_not_allowed"
   | "download_failed"
+  | "no_release_published"
   | "bad_target_path"
   | "verification_failed";
 
@@ -273,6 +274,8 @@ export class TufClient {
   /** Every failure ends here. The text names the class of failure and never carries an address or server text. */
   private refusal(error: unknown, pinned: PinnedFetcher | undefined, dir: string): TufOutcome {
     const refusal = pinned?.lastRefusal ?? (error instanceof FetchRefusal ? error : undefined);
+    // A 404 on the timestamp is not a verification failure: nothing signed exists at the address yet. It still fails closed (nothing is installed).
+    if (pinned?.timestampNotFound === true) return { ok: false, state: "refused", code: "no_release_published", message: "no runner release is published yet; nothing was installed" };
     if (refusal !== undefined) {
       const messages = {
         redirect_refused: "a download redirected somewhere it must not (not https, or too many hops); nothing was installed",

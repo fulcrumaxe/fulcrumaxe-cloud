@@ -165,6 +165,21 @@ describe("failing closed, loudly through a pipe", () => {
     expect(body).toContain("not_configured");
   });
 
+  it("not_published: a release host with no signed metadata yet (404 on the timestamp) says so, apart from a failed verification", async () => {
+    const w = await world();
+    w.server.metadata.delete("timestamp.json");
+    const body = await refused(w, "not_published");
+    expect(body).toContain("No runner release is published yet.");
+    expect(body).not.toContain("could not be verified");
+    expect(run(body).stderr).not.toContain("refused");
+  });
+
+  it("a 404 on a metadata file other than the timestamp stays a real refusal (refused:download_failed)", async () => {
+    const w = await world();
+    w.server.metadata.delete("1.snapshot.json");
+    await refused(w, "refused:download_failed");
+  });
+
   it("refused:bad_signature: targets metadata signed by a key the root does not list", async () => {
     const keys = makeKeys();
     const w = await world({ root: { version: 1, keys }, signWith: { targets: makeKeys().targets } }, keys);

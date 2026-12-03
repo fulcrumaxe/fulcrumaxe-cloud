@@ -13,7 +13,7 @@ import { CliError } from "../cliError.js";
 import { createHash } from "node:crypto";
 import type { TufClient } from "../update/tuf.js";
 import { hostArch, stageBundle } from "./bundle.js";
-import { buildInstallPlan, renderCreateList, type HostFacts } from "./installPlan.js";
+import { RUN_WITHOUT_SUDO, buildInstallPlan, renderCreateList, type HostFacts } from "./installPlan.js";
 import { probeHelper } from "./helperProbe.js";
 import { buildRootActions, checkRequest, describeAction, type RootAction, type RootRequest } from "./rootActions.js";
 import { applyRootActions, type RootOps, type RootReport } from "./rootApply.js";
@@ -33,6 +33,8 @@ export interface InstallHost {
   /** Whether this machine can take the install at all (`hostRefusal`, run on the real file system): a sentence, or undefined. Asked before anything is staged or sudo is called. */
   hostRefusal(actions: readonly RootAction[]): string | undefined;
   tmpRoot?: string;
+  /** The `SUDO_UID` of this process, when it runs under sudo. `vm install` must be run by the normal user, so any value refuses. */
+  sudoUid?: string | undefined;
 }
 
 export interface RootSideHost {
@@ -82,6 +84,7 @@ export async function installCommand(args: readonly string[], host: InstallHost,
   if (unknown.length > 0 || new Set(args).size !== args.length) throw new CliError(INSTALL_USAGE, 2);
   const yes = args.includes("--yes");
   const dryRun = args.includes("--dry-run");
+  if (host.sudoUid !== undefined && host.sudoUid !== "") throw new CliError(RUN_WITHOUT_SUDO, 2);
   const facts = await host.facts();
   const plan = buildInstallPlan({ ...facts, smallestTemplateRamMb: SMALLEST_TEMPLATE_RAM_MB });
   const staged = await stageBundle({ tuf: host.tuf, arch: hostArch(host.nodeArch), ...(host.tmpRoot === undefined ? {} : { tmpRoot: host.tmpRoot }) });

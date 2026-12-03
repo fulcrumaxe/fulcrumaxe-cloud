@@ -491,6 +491,27 @@ const run = async (args: string[], host: InstallHost): Promise<{ code: number; t
   return { code, text };
 };
 
+describe("fx-runner vm install under sudo or as root", () => {
+  const SENTENCE = "Run this without sudo: fx-runner vm install. It asks for your password when it needs it.";
+  it("refuses with the fixed sentence when the process runs as uid 0, before any staging or root call", async () => {
+    const w = fakeHost();
+    const facts = w.host.facts;
+    w.host.facts = async () => ({ ...(await facts()), runner: { user: "root", uid: 0, gid: 0 } });
+    await expect(run([], w.host)).rejects.toThrow(SENTENCE);
+    expect(w.rootCalls).toHaveLength(0);
+    expect(w.asked).toEqual([]);
+  });
+  it("refuses with the same sentence when SUDO_UID is set", async () => {
+    const w = fakeHost();
+    w.host.sudoUid = "1000";
+    await expect(run(["--dry-run"], w.host)).rejects.toThrow(SENTENCE);
+    expect(w.rootCalls).toHaveLength(0);
+  });
+  it("buildInstallPlan refuses uid 0 with the same sentence", () => {
+    expect(() => buildInstallPlan({ ...FACTS, runner: { user: "root", uid: 0, gid: 0 }, smallestTemplateRamMb: 512 })).toThrow(SENTENCE);
+  });
+});
+
 describe("fx-runner vm install", () => {
   it("--dry-run prints the whole plan and the exact root steps, makes zero root calls, asks nothing and leaves no staging directory", async () => {
     const w = fakeHost();

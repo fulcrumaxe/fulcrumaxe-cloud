@@ -1425,7 +1425,7 @@ test.describe("the engine track and the track choice (D#845 ON-6)", () => {
   test("Standard isolation with KVM present and the helper missing names the helper step, and never says the machine has no KVM", async ({ page }) => {
     await engineSetup(page, mock({ onboarding: [json(states({ machine: "done", claude: "active" }, { tier: "standard", kvm: "present", helper_missing: true }))] }), extra());
     await bootToDesktop(page);
-    await expect(eng(page, "machine")).toContainText("sudo fx-runner vm install", { useInnerText: true });
+    await expect(eng(page, "machine")).toContainText("fx-runner vm install", { useInnerText: true });
     await expect(eng(page, "machine")).not.toContainText(/no KVM/, { useInnerText: true });
     await expect(eng(page, "machine")).not.toHaveClass(/ob-failed/);
   });

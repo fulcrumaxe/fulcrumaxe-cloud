@@ -180,14 +180,14 @@ describe("setup: the whole way", () => {
     expect(readFileSync(unitFile(), "utf8")).toContain("fx-runner");
     expect(rig.ran).toEqual([["systemctl", "--user", "daemon-reload"], ["systemctl", "--user", "enable", "--now", "fx-runner.service"]]);
     expect(out).toContain("The runner service is installed and running.");
-    expect(out).not.toContain("Next: sudo fx-runner vm install");
+    expect(out).not.toContain("Next: fx-runner vm install");
   });
 
   it("criterion 1: a machine with /dev/kvm and no VM helper ends with exactly the one next step, and still exits 0", async () => {
     const { code, rig } = await runSetup(SETUP(), NOTHING, { onSleep: (n) => n === 1 && cloud.approve(cloud.codes[0]!.userCode) });
     expect(code).toBe(0);
-    expect(text(rig).split("\n").filter((l) => l.startsWith("Next:"))).toEqual(["Next: sudo fx-runner vm install"]);
-    expect(text(rig).trimEnd().endsWith("Next: sudo fx-runner vm install")).toBe(true);
+    expect(text(rig).split("\n").filter((l) => l.startsWith("Next:"))).toEqual(["Next: fx-runner vm install"]);
+    expect(text(rig).trimEnd().endsWith("Next: fx-runner vm install")).toBe(true);
     // The fact sent to the approval page: kvm present.
     expect(JSON.parse(cloud.seen[0]!.body).facts).toMatchObject({ kvm: true, os: "linux", hostname: "studio-pc" });
   });
@@ -221,7 +221,7 @@ describe("setup: the whole way", () => {
       const out = text(rig);
       expect(out).toMatch(/WARN\s+Preflight:\s+kvm_absent: No KVM on this machine/);
       expect(out).toMatch(/WARN\s+Preflight:\s+kvm_no_vt: Turn on virtualization/);
-      expect(out).toMatch(/WARN\s+Preflight:\s+cgroup_no_delegate: Run `sudo fx-runner vm install` again/);
+      expect(out).toMatch(/WARN\s+Preflight:\s+cgroup_no_delegate: Run `fx-runner vm install` again/);
       // The count line is informational, so it is not one of the problems that setup repeats.
       expect(out).not.toMatch(/INFO\s+Preflight/);
       expect(out.indexOf("kvm_absent")).toBeLessThan(out.indexOf("Your code:"));

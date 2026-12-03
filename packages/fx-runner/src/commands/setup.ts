@@ -3,7 +3,7 @@
  *
  * It refuses at once, sending nothing, when this machine already holds a registration. Otherwise: run the doctor checks and print every failed or warned one with its
  * fix (never blocking: a machine with no KVM registers on the standard tier), start the device flow (deviceRegister.ts), install the per-user service and start it.
- * When the checks show a machine with `/dev/kvm` and no VM helper, it ends with the one next step, `sudo fx-runner vm install`.
+ * When the checks show a machine with `/dev/kvm` and no VM helper, it ends with the one next step, `fx-runner vm install`.
  */
 import { CliError } from "../cliError.js";
 import { normaliseOrigin } from "../cloud.js";
@@ -23,7 +23,7 @@ export interface SetupHost {
   run: (argv: readonly string[]) => Promise<number>;
 }
 
-export const VM_INSTALL_NEXT = "Next: sudo fx-runner vm install";
+export const VM_INSTALL_NEXT = "Next: fx-runner vm install";
 
 /** What `doctor` printed, cut to the failed and warned checks with their fix lines. The registration check is left out: setup is about to make it. */
 export function problemLines(lines: readonly string[]): string[] {

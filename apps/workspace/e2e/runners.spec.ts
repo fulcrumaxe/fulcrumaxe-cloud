@@ -796,10 +796,10 @@ test.describe("D#845 MC-10a: the Machines app", () => {
     await expect(tier(0)).toHaveText("Standard isolation: one project on this machine (no KVM)");
     await expect(hint(0)).toHaveCount(0);
     await expect(tier(1)).toHaveText("Standard isolation: one project on this machine");
-    await expect(hint(1)).toContainText("HasKvm can run microVMs. Run sudo fx-runner vm install on it.");
-    await expect(hint(1).locator("pre")).toHaveText("sudo fx-runner vm install");
+    await expect(hint(1)).toContainText("HasKvm can run microVMs. Run fx-runner vm install on it. It asks for your password once.");
+    await expect(hint(1).locator("pre")).toHaveText("fx-runner vm install");
     await press(rows.nth(1).locator('[data-testid="runners-machine-vminstall-copy"]'));
-    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("sudo fx-runner vm install");
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("fx-runner vm install");
     await expect(tier(2)).toHaveText("Standard isolation: one project on this machine");
     await expect(hint(2)).toHaveCount(0);
     await expect(rows.nth(2)).not.toContainText("KVM");
@@ -815,7 +815,7 @@ test.describe("D#845 MC-10a: the Machines app", () => {
     await openMachines(page);
     const hint = t(page, "runners-machine").first().locator('[data-testid="runners-machine-vminstall"]');
     await expect(hint.locator("bdi")).toHaveText(RLO_NAME);
-    await expect(hint).toContainText("can run microVMs. Run sudo fx-runner vm install on it.");
+    await expect(hint).toContainText("can run microVMs. Run fx-runner vm install on it.");
     await clean(page, errors);
   });
 
@@ -871,7 +871,7 @@ test.describe("D#845 MC-10a: the Machines app", () => {
     const dlg = page.locator("dialog[open]");
     await expect(dlg.locator("h3")).toHaveText(["A computer or server I have", "A new Hetzner Cloud server"]);
     await expect(dlg).toContainText("fx-runner setup --cloud-url");
-    await expect(page.locator('dialog [data-testid="runners-addm-kvm"]')).toContainText("sudo fx-runner vm install");
+    await expect(page.locator('dialog [data-testid="runners-addm-kvm"]')).toContainText("fx-runner vm install");
     expect(await axeSeriousOrCritical(page, "dialog[open]")).toEqual([]);
     await press(page.locator('dialog [data-testid="runners-addm-servers"]'));
     await expect(t(page, "runners-cred")).toBeVisible();
