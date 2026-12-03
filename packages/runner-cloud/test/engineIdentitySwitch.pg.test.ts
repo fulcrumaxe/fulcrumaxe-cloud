@@ -23,25 +23,28 @@ describe("the restart after a switch back to the GitHub App [pg]", () => {
   });
   afterAll(() => h.close());
 
-  interface Rig { who: SeedRefs; runnerId: string; ghRepoId: number }
+  interface Rig { who: SeedRefs; runnerId: string; ghRepoId: number; ghUserId: string }
   /** A fresh account with one repo placed on a machine, a plan of one, operate on (epoch 1), the repo ticked and installed, and the identity `personal` for that machine. */
   async function rig(o: { operate?: boolean; plan?: number } = {}): Promise<Rig> {
     const who = await seedAccount(h.admin, randomUUID());
     const ghRepoId = Number((await h.admin.query<{ gh_repo_id: string }>("SELECT gh_repo_id FROM repos WHERE id = $1", [who.repoId])).rows[0]!.gh_repo_id);
     await h.admin.query("UPDATE repos SET gh_owner = 'acme', gh_name = 'widgets' WHERE id = $1", [who.repoId]);
     const runnerId = await registerKey(h.admin, who.accountId, who.userId, newKey());
+    // the person's own id on the code host: the consent record is taken from the session user (migration 1151)
+    const ghUserId = String(1_000_000 + Math.floor(Math.random() * 1e9));
+    await h.admin.query("UPDATE users SET github_user_id = $2 WHERE id = $1", [who.userId, ghUserId]);
     await h.admin.query("INSERT INTO project_placements (repo_id, account_id, runner_id, placed_by) VALUES ($1, $2, $3, 'auto')", [who.repoId, who.accountId, runnerId]);
     await h.admin.query("UPDATE accounts SET engine_quantity = $2, stripe_subscription_status = 'active' WHERE id = $1", [who.accountId, o.plan ?? 1]);
     await h.admin.query("INSERT INTO engine_bridge_settings (account_id, watch_enabled, operate_enabled) VALUES ($1, true, $2)", [who.accountId, o.operate !== false]);
     await h.admin.query("INSERT INTO engine_bridge_repos (account_id, repo_id) VALUES ($1, $2)", [who.accountId, who.repoId]);
     await h.admin.query("INSERT INTO project_setups (account_id, repo_id, kind, created_by, phase, engine_version) VALUES ($1, $2, 'existing', $3, 'done', '1.0.0')", [who.accountId, who.repoId, who.userId]);
-    await h.admin.query("INSERT INTO repo_github_identity (account_id, repo_id, identity, consent_github_user_id, consent_runner_id) VALUES ($1, $2, 'personal', 4242, $3)", [who.accountId, who.repoId, runnerId]);
-    return { who, runnerId, ghRepoId };
+    await h.admin.query("INSERT INTO repo_github_identity (account_id, repo_id, identity, consent_github_user_id, consent_runner_id) VALUES ($1, $2, 'personal', $4, $3)", [who.accountId, who.repoId, runnerId, ghUserId]);
+    return { who, runnerId, ghRepoId, ghUserId };
   }
   const tenant = <T,>(who: SeedRefs, fn: (c: import("pg").PoolClient) => Promise<T>) => withTenant(h.appPool, who.accountId, who.userId, fn);
   /** The person's switch, through the real setter. */
   const switchTo = (r: Rig, identity: "app" | "personal") =>
-    tenant(r.who, (c) => setRepoGithubIdentity(c, r.who.repoId, identity, identity === "personal" ? { githubUserId: "4242", runnerId: r.runnerId } : undefined));
+    tenant(r.who, (c) => setRepoGithubIdentity(c, r.who.repoId, identity, identity === "personal" ? { githubUserId: r.ghUserId, runnerId: r.runnerId } : undefined));
   const flag = async (r: Rig, repoId = r.who.repoId) => (await h.admin.query<{ f: Date | null }>("SELECT restart_pending_at AS f FROM repo_github_identity WHERE account_id = $1 AND repo_id = $2", [r.who.accountId, repoId])).rows[0]!.f;
   /** A job row with its bytes bound to its columns (the table's CHECK), inserted as the admin role. */
   async function rawJob(r: Rig, o: { kind: "engine_session_stop" | "engine_session_start"; state: "issued" | "failed" | "done"; at?: Date; reason?: string; repoId?: string }): Promise<string> {
