@@ -245,6 +245,11 @@ export function createEngineSessionHandlers(deps: EngineSessionDeps): { engine_s
   /** A stop that finds the session already stopped: the kept disk is woken with NO egress (the guest has no way out), exported, and stopped again. A name nothing is kept under has nothing to read: `export_failed`. */
   async function exportStopped(p: Parts, jobId: string, known: SandboxComputeState): Promise<void> {
     if (known !== "stopped") return exportCarry(undefined, jobId);
+    // FU-421 S3: where a start drops the guest's sudo, a kept disk no stamped start made is not woken either: it may hold a root process from before the drop. No guest is the closed `export_failed`; the disk is left as it is and the next start discards it.
+    if (p.channel !== undefined && deps.modelRelay !== undefined && deps.sudoMarks?.has(p.name) !== true) {
+      deps.log?.("engine session export refused: the kept disk was not taken by a build that drops sudo (snapshot_predates_sudo_drop)");
+      return exportCarry(undefined, jobId);
+    }
     track(p.name);
     let guest: SdkSandbox | undefined;
     let woken = false;
@@ -400,7 +405,8 @@ export function createEngineSessionHandlers(deps: EngineSessionDeps): { engine_s
           }
         }
         if (mode !== "resumed") {
-          deps.sudoMarks?.clear(name); // a disk made now is stamped only once its own drop has been checked
+          // a disk made now is stamped only once its own drop has been checked; an old stamp that cannot be removed must not vouch for it, so the start ends here, before any disk is made
+          if (deps.sudoMarks?.clear(name) === false) await p.fail("session_create", "vm_boot_failed", "sudo_stamp");
           track(name);
           made = "new";
           await port.create(name, "agent");
