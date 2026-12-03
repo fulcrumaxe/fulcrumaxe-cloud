@@ -91,6 +91,8 @@ function parseBase(base: string): URL {
 export class PinnedFetcher extends BaseFetcher {
   /** The latest refusal made by this fetcher, if any. */
   lastRefusal: FetchRefusal | undefined;
+  /** True once the server answered 404 for the timestamp metadata: no signed metadata has been published at this address at all. */
+  timestampNotFound = false;
   /** The bytes of each metadata file downloaded through `downloadBytes`, by the role name its file name carries. */
   readonly metadataBytes = new Map<string, Buffer>();
   private readonly bases: URL[];
@@ -152,6 +154,7 @@ export class PinnedFetcher extends BaseFetcher {
       if (!REDIRECT_STATUSES.has(status)) {
         if (status < 200 || status > 299) {
           response.resume();
+          if (status === 404 && url.pathname.endsWith("/timestamp.json")) this.timestampNotFound = true;
           throw new DownloadHTTPError("Failed to download", status);
         }
         return Readable.toWeb(response) as unknown as ReadableStream<Uint8Array<ArrayBuffer>>;

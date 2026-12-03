@@ -239,8 +239,8 @@ describe("the engine track's states (criterion 1: one fixture and one copy asser
 
   it("machine / KVM present, helper missing", () => {
     const v = at(track({ machine: "active" }), "machine", { machine: { helper_missing: true } });
-    expect(v.lines).toEqual(["box-1 can run microVMs. Run sudo fx-runner vm install on it."]);
-    expect(v.commands.map((c) => c.text)).toEqual(["sudo fx-runner vm install"]);
+    expect(v.lines).toEqual(["box-1 can run microVMs. Run fx-runner vm install on it. It asks for your password once."]);
+    expect(v.commands.map((c) => c.text)).toEqual(["fx-runner vm install"]);
   });
 
   it("machine / helper not ready or out of date: doctor's closed reason with its fix line", () => {
@@ -250,7 +250,7 @@ describe("the engine track's states (criterion 1: one fixture and one copy asser
     expect(notReady.commands.map((c) => c.text)).toEqual(["sudo systemctl restart fx-vmhelper"]);
     const old = at(steps, "machine", { machine: { doctor_reason: "microvm_helper_out_of_date" } });
     expect(old.lines).toEqual(["The microVM helper on box-1 is out of date. Update it:"]);
-    expect(old.commands.map((c) => c.text)).toEqual(["sudo fx-runner vm install"]);
+    expect(old.commands.map((c) => c.text)).toEqual(["fx-runner vm install"]);
   });
 
   it("machine / done: the tier is in the words (criterion 16)", () => {
@@ -264,8 +264,8 @@ describe("the engine track's states (criterion 1: one fixture and one copy asser
     const present = at(track({ machine: "done" }, { tier: "standard" }), "machine", { machine: { kvm: "present" } });
     expect(present.lines).toEqual(["box-1 connected · Standard isolation"]); // KVM there, nothing said about the helper: never the no-KVM line
     const noHelper = at(track({ machine: "done" }, { tier: "standard" }), "machine", { machine: { kvm: "present", helper_missing: true } });
-    expect(noHelper.lines).toEqual(["box-1 connected · Standard isolation", "box-1 can run microVMs. Run sudo fx-runner vm install on it."]);
-    expect(noHelper.commands.map((c) => c.text)).toEqual(["sudo fx-runner vm install"]);
+    expect(noHelper.lines).toEqual(["box-1 connected · Standard isolation", "box-1 can run microVMs. Run fx-runner vm install on it. It asks for your password once."]);
+    expect(noHelper.commands.map((c) => c.text)).toEqual(["fx-runner vm install"]);
     expect(text(noHelper)).not.toContain(NO_KVM);
     const micro2 = at(track({ machine: "done" }, { tier: "microvm" }), "machine", { machine: { kvm: "absent" } });
     expect(micro2.lines).toEqual(["box-1 connected · MicroVM isolation"]);
@@ -391,9 +391,9 @@ describe("failure copy and copyable fixes (criterion 14)", () => {
     claude_missing: "curl -fsSL https://claude.ai/install.sh | bash",
     claude_signed_out: "claude",
     claude_too_old: "claude update",
-    microvm_helper_missing: "sudo fx-runner vm install",
+    microvm_helper_missing: "fx-runner vm install",
     microvm_helper_not_ready: "sudo systemctl restart fx-vmhelper",
-    microvm_helper_out_of_date: "sudo fx-runner vm install",
+    microvm_helper_out_of_date: "fx-runner vm install",
     snapshot_quota: "fx-runner config set snapshot_quota_bytes <bytes>",
   };
   for (const [code, cmd] of Object.entries(cmds)) {

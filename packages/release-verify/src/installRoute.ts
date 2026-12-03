@@ -21,8 +21,10 @@ import { INSTALL_PLATFORMS, TUF_BUILD, TufClient, newestRelease, renderInstallSc
  *
  * Fail closed, and loudly through a pipe. When the release cannot be verified the answer is still 200, with a script that prints one
  * fixed line to stderr and exits 1, and the reason in `x-fx-install-state`: a non-2xx answer under `curl -f ... | sh` hands sh an empty
- * input, which exits 0 and tells the person nothing. Until the first release is published the production build has no metadata address, so it
- * serves exactly that refusal (`not_configured`).
+ * input, which exits 0 and tells the person nothing. Two refusals are not verification failures. A build with no metadata address answers
+ * `not_configured`. A build that has the address but whose release host has no signed metadata yet (the timestamp answers 404, as it does before
+ * the first release is published) answers `not_published` with "No runner release is published yet.". Both still install nothing.
+ * Every other `refused:*` code is a real failure to verify.
  */
 
 export interface InstallScriptRouteOptions {
@@ -47,6 +49,7 @@ const HEADERS = { "cache-control": "no-store", "content-type": "text/plain; char
 const REFUSAL_LINES: Record<string, string> = {
   not_configured: "fx-runner install: not_configured: no runner release is published yet. Nothing was installed.",
   paused: "fx-runner install: paused: the release metadata has expired and installs are paused. Nothing was installed.",
+  not_published: "fx-runner install: not_published: No runner release is published yet. Nothing was installed.",
   refused: "fx-runner install: refused: the runner release could not be verified. Nothing was installed.",
 };
 
@@ -65,7 +68,7 @@ export function createInstallScriptRoute(options: InstallScriptRouteOptions = {}
   let kept: Verdict | undefined;
   let inflight: Promise<Verdict> | undefined;
 
-  const refuse = (state: "not_configured" | "paused" | "refused", code: string | undefined, now: number): Verdict => ({
+  const refuse = (state: "not_configured" | "not_published" | "paused" | "refused", code: string | undefined, now: number): Verdict => ({
     body: refusalScript(state),
     state: code === undefined ? state : `${state}:${code}`,
     until: now + REFUSAL_TTL_MS,
@@ -78,6 +81,7 @@ export function createInstallScriptRoute(options: InstallScriptRouteOptions = {}
       stateDir ??= mkdtempSync(path.join(tmpdir(), "fx-install-tuf-"));
       const client = new TufClient({ stateDir, build, ca: options.ca });
       const listed = await client.listTargets();
+      if (!listed.ok && listed.state === "refused" && listed.code === "no_release_published") return refuse("not_published", undefined, now);
       if (!listed.ok) return refuse(listed.state, listed.state === "not_configured" ? undefined : listed.code, now);
       const version = newestRelease(listed.paths, INSTALL_PLATFORMS);
       if (version === undefined) return refuse("refused", "no_complete_release", now);

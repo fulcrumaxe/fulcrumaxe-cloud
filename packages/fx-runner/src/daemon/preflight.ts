@@ -70,7 +70,7 @@ export const FIX_LINES = {
   kvm_no_access: "Run `sudo usermod -aG kvm <user>`, then sign out and back in",
   kvm_no_vt: "Turn on virtualization (VT-x / AMD-V) in the BIOS or with your provider",
   cgroup_v1: "This system uses cgroup v1. Boot with `systemd.unified_cgroup_hierarchy=1`",
-  cgroup_no_delegate: "Run `sudo fx-runner vm install` again; it sets up delegation",
+  cgroup_no_delegate: "Run `fx-runner vm install` again; it sets up delegation",
   linger_off: "Run `sudo loginctl enable-linger <user>`",
   net_ipv6_only: "GitHub needs IPv4. Add an IPv4 address or NAT64",
   dns_failed: "This machine can't resolve names. Check `/etc/resolv.conf`",

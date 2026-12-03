@@ -31,8 +31,8 @@ describe("a machine row", () => {
   it("shows the vm-install hint only for a standard machine that reported KVM present (the derivation engineTrack.ts uses)", () => {
     expect(needsVmInstall("standard", "present")).toBe(true);
     for (const [tier, kvm] of [["standard", "absent"], ["standard", null], ["microvm", "present"], [null, "present"], ["microvm", null]]) expect(needsVmInstall(tier, kvm), `${tier}/${kvm}`).toBe(false);
-    expect(VM_INSTALL_COMMAND).toBe("sudo fx-runner vm install");
-    expect(vmInstallLine("Desktop")).toBe("Desktop can run microVMs. Run sudo fx-runner vm install on it.");
+    expect(VM_INSTALL_COMMAND).toBe("fx-runner vm install");
+    expect(vmInstallLine("Desktop")).toBe("Desktop can run microVMs. Run fx-runner vm install on it. It asks for your password once.");
   });
 
   it("wraps the machine name in a bdi, so a right-to-left override in the name cannot reorder the hint (PH-1.13)", () => {
@@ -92,6 +92,6 @@ describe("Add a machine", () => {
   it("shows the install, the link command with the cloud's own origin, and the KVM note", () => {
     const steps = addSteps("https://cloud.example");
     expect(steps.map((s) => s.command)).toEqual([null, "curl -fsSL https://cloud.example/install.sh | sh", "fx-runner setup --cloud-url https://cloud.example"]);
-    expect(KVM_NOTE).toContain("sudo fx-runner vm install");
+    expect(KVM_NOTE).toContain("fx-runner vm install");
   });
 });
