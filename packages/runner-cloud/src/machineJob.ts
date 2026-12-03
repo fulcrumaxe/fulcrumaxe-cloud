@@ -16,7 +16,7 @@ import type { PoolClient } from "pg";
 import { emitSetupChanged } from "@fx/core/src/onboarding/engineTrack.js";
 import { markWorkPending } from "@fx/core/src/pendingWork.js";
 import { RunnerHttpError, asRunner, parseJsonBody, parseMessage, pgCode, type RunnerCloudDeps, type RunnerHttpRequest, type RunnerHttpResponse } from "./http.js";
-import { definersForJob } from "./engineUpdateDefiners.js";
+import { TWIN_PUBLISH_DEFINERS, definersForJob } from "./engineUpdateDefiners.js";
 import { reissueRacedSetup } from "./setupReissue.js";
 import { verifyRunnerRequest, withRunnerSession } from "./verifyRunnerRequest.js";
 
@@ -90,6 +90,12 @@ export async function setupProgressRun(deps: RunnerCloudDeps, req: RunnerHttpReq
     try {
       return await withRunnerSession(deps.appUserPool, runner, async (client) => {
         const definers = await definersForJob(client, runner.accountId, setupId.toLowerCase(), body.job_id);
+        // FU-413: a refused twin publish names the rule files it found changed. They are recorded first, in this report's transaction, while the job is still live (the failed step below ends it and refuses the twin).
+        if (body.rule_change !== undefined) {
+          if (definers !== TWIN_PUBLISH_DEFINERS) throw new RunnerHttpError(400, "invalid_message", "the message does not match the protocol");
+          const recorded = (await client.query<{ r: string }>("SELECT twin_publish_rule_change_record($1::uuid, $2::uuid, $3::jsonb) AS r", [setupId.toLowerCase(), body.job_id, JSON.stringify(body.rule_change)])).rows[0]?.r;
+          if (recorded === "invalid") throw new RunnerHttpError(400, "invalid_message", "the message does not match the protocol");
+        }
         const { rows } = await client.query<{ o_result: string; o_repo_id: string | null }>(definers.progress, [
           setupId.toLowerCase(), body.job_id, body.seq, body.sub_step, body.state, body.failure_code ?? null, body.failure_reason ?? null,
         ]);

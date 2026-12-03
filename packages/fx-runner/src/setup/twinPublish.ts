@@ -17,7 +17,7 @@
  */
 import { chmodSync, lstatSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import path from "node:path";
-import { buildTwinPublishText, twinPrivateOverlay, type MachineJobOf } from "@fulcrumaxe/runner-protocol";
+import { buildTwinPublishText, twinPrivateOverlay, type MachineJobOf, type TwinRuleChange } from "@fulcrumaxe/runner-protocol";
 import {
   PLANE_REFUSAL_CODES,
   PlaneRouteError,
@@ -52,7 +52,7 @@ const FULL = /^[0-9a-f]{40}$/;
 
 /** Thrown inside the handler for one closed refusal. */
 class Stop extends Error {
-  constructor(readonly sub: "twin_fetch" | "push" | "pr_open", readonly code: PlaneRefusalCode | "twin_fetch_failed", readonly reason?: string) {
+  constructor(readonly sub: "twin_fetch" | "push" | "pr_open", readonly code: PlaneRefusalCode | "twin_fetch_failed", readonly reason?: string, readonly ruleChange?: TwinRuleChange) {
     super(code);
   }
 }
@@ -90,7 +90,27 @@ export function pairingOf(job: MachineJobOf<"twin_publish">): RepoPairing & { en
     identifierRulesPath: set.identifier_rules_path,
     planDataRulesPath: set.plan_data_rules_path,
     binaryGlobs: [...set.blob_globs],
+    // FU-413: the approved rule files, by object sha. A signed pin for a file the pairing does not declare is dropped here: nothing could be held to it.
+    ...(job.args.rule_pins === undefined
+      ? {}
+      : {
+          ruleShaPins: {
+            ...(set.identifier_rules_path !== null && job.args.rule_pins.identifier !== undefined ? { identifierRulesPath: job.args.rule_pins.identifier } : {}),
+            ...(set.plan_data_rules_path !== null && job.args.rule_pins.plan_data !== undefined ? { planDataRulesPath: job.args.rule_pins.plan_data } : {}),
+          },
+        }),
   };
+}
+
+/** The rule files a refused range found changed, as the report carries them: per slot the path and the object shas. Nothing when a file is gone at the head (there is no sha to approve) or the refusal is anything else. */
+export function ruleChangeOf(error: PlaneRouteError): TwinRuleChange | undefined {
+  const out: TwinRuleChange = {};
+  for (const r of error.refusals) {
+    if (r.kind !== "rule_file_changed" || r.ruleFile === undefined || r.path === undefined || r.ruleFile.new === null) return undefined;
+    const slot = r.ruleFile.field === "identifierRulesPath" ? "identifier" : "plan_data";
+    out[slot] = { path: r.path, old: r.ruleFile.old, new: r.ruleFile.new };
+  }
+  return out.identifier === undefined && out.plan_data === undefined ? undefined : out;
 }
 
 export function createTwinPublishHandler(deps: TwinPublishDeps): MachineJobHandler<"twin_publish"> {
@@ -200,12 +220,12 @@ export function createTwinPublishHandler(deps: TwinPublishDeps): MachineJobHandl
           }
           reason = gone ? "branch_deleted" : "branch_kept";
         }
-        stop = new Stop(error.code === "pr_failed" ? "pr_open" : at, error.code, reason);
+        stop = new Stop(error.code === "pr_failed" ? "pr_open" : at, error.code, reason, error.code === "scan_refused" && reason === "rule_file_changed" ? ruleChangeOf(error) : undefined);
       } else {
         const code = typeof error === "object" && error !== null ? (error as { code?: unknown }).code : undefined;
         stop = new Stop(at, typeof code === "string" && (PLANE_REFUSAL_CODES as readonly string[]).includes(code) ? (code as PlaneRefusalCode) : at === "twin_fetch" ? "twin_fetch_failed" : "push_failed");
       }
-      await reporter.report({ sub_step: stop.sub, state: "failed", failure_code: stop.code, ...(stop.reason === undefined ? {} : { failure_reason: stop.reason }) });
+      await reporter.report({ sub_step: stop.sub, state: "failed", failure_code: stop.code, ...(stop.reason === undefined ? {} : { failure_reason: stop.reason }), ...(stop.ruleChange === undefined ? {} : { rule_change: stop.ruleChange }) });
     } finally {
       if (token !== undefined) await deps.github.revokeToken(token); // never throws; a token that cannot be revoked now lapses at GitHub's own expiry
       if (work !== undefined) rmSync(work, { recursive: true, force: true });

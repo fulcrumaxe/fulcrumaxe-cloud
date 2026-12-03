@@ -19578,6 +19578,64 @@
                                 }
                               ]
                             },
+                            "rule_change": {
+                              "anyOf": [
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "base": {
+                                      "type": "string"
+                                    },
+                                    "head": {
+                                      "type": "string"
+                                    },
+                                    "files": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "object",
+                                        "properties": {
+                                          "slot": {
+                                            "type": "string",
+                                            "enum": [
+                                              "identifier",
+                                              "plan_data"
+                                            ]
+                                          },
+                                          "path": {
+                                            "type": "string"
+                                          },
+                                          "old": {
+                                            "type": [
+                                              "string",
+                                              "null"
+                                            ]
+                                          },
+                                          "new": {
+                                            "type": "string"
+                                          }
+                                        },
+                                        "required": [
+                                          "slot",
+                                          "path",
+                                          "old",
+                                          "new"
+                                        ],
+                                        "additionalProperties": false
+                                      }
+                                    }
+                                  },
+                                  "required": [
+                                    "base",
+                                    "head",
+                                    "files"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
                             "created_at": {
                               "type": "string"
                             },
@@ -19600,6 +19658,7 @@
                             "merged_count",
                             "new_changes_count",
                             "note",
+                            "rule_change",
                             "created_at",
                             "updated_at"
                           ],
@@ -20351,6 +20410,64 @@
                         }
                       ]
                     },
+                    "rule_change": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "base": {
+                              "type": "string"
+                            },
+                            "head": {
+                              "type": "string"
+                            },
+                            "files": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "slot": {
+                                    "type": "string",
+                                    "enum": [
+                                      "identifier",
+                                      "plan_data"
+                                    ]
+                                  },
+                                  "path": {
+                                    "type": "string"
+                                  },
+                                  "old": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "new": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "slot",
+                                  "path",
+                                  "old",
+                                  "new"
+                                ],
+                                "additionalProperties": false
+                              }
+                            }
+                          },
+                          "required": [
+                            "base",
+                            "head",
+                            "files"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "created_at": {
                       "type": "string"
                     },
@@ -20373,6 +20490,7 @@
                     "merged_count",
                     "new_changes_count",
                     "note",
+                    "rule_change",
                     "created_at",
                     "updated_at"
                   ],
@@ -20615,6 +20733,64 @@
                         }
                       ]
                     },
+                    "rule_change": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "base": {
+                              "type": "string"
+                            },
+                            "head": {
+                              "type": "string"
+                            },
+                            "files": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "slot": {
+                                    "type": "string",
+                                    "enum": [
+                                      "identifier",
+                                      "plan_data"
+                                    ]
+                                  },
+                                  "path": {
+                                    "type": "string"
+                                  },
+                                  "old": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "new": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "slot",
+                                  "path",
+                                  "old",
+                                  "new"
+                                ],
+                                "additionalProperties": false
+                              }
+                            }
+                          },
+                          "required": [
+                            "base",
+                            "head",
+                            "files"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "created_at": {
                       "type": "string"
                     },
@@ -20637,6 +20813,7 @@
                     "merged_count",
                     "new_changes_count",
                     "note",
+                    "rule_change",
                     "created_at",
                     "updated_at"
                   ],
@@ -20880,6 +21057,64 @@
                         }
                       ]
                     },
+                    "rule_change": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "base": {
+                              "type": "string"
+                            },
+                            "head": {
+                              "type": "string"
+                            },
+                            "files": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "slot": {
+                                    "type": "string",
+                                    "enum": [
+                                      "identifier",
+                                      "plan_data"
+                                    ]
+                                  },
+                                  "path": {
+                                    "type": "string"
+                                  },
+                                  "old": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "new": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "slot",
+                                  "path",
+                                  "old",
+                                  "new"
+                                ],
+                                "additionalProperties": false
+                              }
+                            }
+                          },
+                          "required": [
+                            "base",
+                            "head",
+                            "files"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "created_at": {
                       "type": "string"
                     },
@@ -20902,6 +21137,7 @@
                     "merged_count",
                     "new_changes_count",
                     "note",
+                    "rule_change",
                     "created_at",
                     "updated_at"
                   ],
@@ -20942,6 +21178,352 @@
           },
           "409": {
             "description": "`twin_state`: the twin's state does not allow this (`data.state` is what it is). Nothing changed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Error `rate_limited`: this account or user made too many calls to this operation in a short time. Carries an integer `Retry-After` in seconds; nothing was done.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before trying again.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`not_configured`: private twins are not on yet.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/twins/{id}/approve-rules": {
+      "post": {
+        "operationId": "approveRepoTwinRules",
+        "summary": "Approve the changed rule file a refused twin is waiting on, by the git object shas shown (owner or admin)",
+        "description": "`{id}` is the twin. A publish is refused when a declared rule file (the private-name rules or the plan-figure rules) is not the one approved, or, with none approved yet, not the one at the last published version; the twin's `rule_change` then names each file's path and its git object sha before and now (never content; the person reads the change on the private repo). Send back the `new` sha of each file in `rule_change`, as `identifier_sha` and `plan_data_sha`. The shas are pinned, the twin is ready again and the next publish is held to them. One audit row. Shas that are not the ones pending now (a newer change arrived, or the rule file's path moved) are `twin_rules_changed` and nothing is written.",
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {
+                  "identifier_sha": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{40}$"
+                  },
+                  "plan_data_sha": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{40}$"
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Approve the changed rule file a refused twin is waiting on, by the git object shas shown (owner or admin)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "public_repo_id": {
+                      "type": "string"
+                    },
+                    "private_repo_id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "private_name": {
+                      "type": "string"
+                    },
+                    "state": {
+                      "type": "string",
+                      "enum": [
+                        "creating",
+                        "not_connected",
+                        "seeding",
+                        "ready",
+                        "paused",
+                        "conflict",
+                        "refused",
+                        "failed",
+                        "removed"
+                      ]
+                    },
+                    "overlay_globs": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "published_private_sha": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "synced_public_sha": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "publish_pr": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "sync_pr": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "failure_code": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "merged_count": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "new_changes_count": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "note": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "enum": [
+                            "public_repo_private"
+                          ]
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "rule_change": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "base": {
+                              "type": "string"
+                            },
+                            "head": {
+                              "type": "string"
+                            },
+                            "files": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "slot": {
+                                    "type": "string",
+                                    "enum": [
+                                      "identifier",
+                                      "plan_data"
+                                    ]
+                                  },
+                                  "path": {
+                                    "type": "string"
+                                  },
+                                  "old": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "new": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "slot",
+                                  "path",
+                                  "old",
+                                  "new"
+                                ],
+                                "additionalProperties": false
+                              }
+                            }
+                          },
+                          "required": [
+                            "base",
+                            "head",
+                            "files"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "created_at": {
+                      "type": "string"
+                    },
+                    "updated_at": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "public_repo_id",
+                    "private_repo_id",
+                    "private_name",
+                    "state",
+                    "overlay_globs",
+                    "published_private_sha",
+                    "synced_public_sha",
+                    "publish_pr",
+                    "sync_pr",
+                    "failure_code",
+                    "merged_count",
+                    "new_changes_count",
+                    "note",
+                    "rule_change",
+                    "created_at",
+                    "updated_at"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such twin.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`twin_state` (the twin is not waiting on a rule change; `data.state` is what it is) or `twin_rules_changed` (the shas are not the pending ones: read the twin again). Nothing changed.",
             "content": {
               "application/json": {
                 "schema": {
@@ -21627,6 +22209,64 @@
                         }
                       ]
                     },
+                    "rule_change": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "base": {
+                              "type": "string"
+                            },
+                            "head": {
+                              "type": "string"
+                            },
+                            "files": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "slot": {
+                                    "type": "string",
+                                    "enum": [
+                                      "identifier",
+                                      "plan_data"
+                                    ]
+                                  },
+                                  "path": {
+                                    "type": "string"
+                                  },
+                                  "old": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "new": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "slot",
+                                  "path",
+                                  "old",
+                                  "new"
+                                ],
+                                "additionalProperties": false
+                              }
+                            }
+                          },
+                          "required": [
+                            "base",
+                            "head",
+                            "files"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "created_at": {
                       "type": "string"
                     },
@@ -21649,6 +22289,7 @@
                     "merged_count",
                     "new_changes_count",
                     "note",
+                    "rule_change",
                     "created_at",
                     "updated_at"
                   ],

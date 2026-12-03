@@ -17,6 +17,11 @@ export interface RepoPairing {
   prFooter?: string | null;
   /** EXPORT mode only (ON-27c1): binary files under these paths may be published unscanned. Absent or empty: every binary file refuses. Not part of the digest. */
   binaryGlobs?: string[];
+  /**
+   * EXPORT mode only (FU-413): the git object sha of each declared rule file a person approved. A pinned file must be exactly that object at the head; an unpinned one must be the object it is at the published base. Absent or a field
+   * missing: unpinned. Not part of the digest.
+   */
+  ruleShaPins?: Partial<Record<RuleFileField, string>>;
 }
 
 export type RuleFileField = "identifierRulesPath" | "planDataRulesPath";

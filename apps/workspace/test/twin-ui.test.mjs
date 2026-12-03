@@ -916,3 +916,100 @@ describe("hardening from review", () => {
     expect(byId(bad, "ob-twin-error").getAttribute("role")).toBe("alert");
   });
 });
+
+// ── FU-413: a twin refused for a changed rule file shows the old and new sha and a link to the change, and an owner or admin approves it ──
+describe("the rule file change on the twin card", () => {
+  const OLD = "9".repeat(40);
+  const NEW = "d".repeat(40);
+  const BASE = "1".repeat(40);
+  const HEAD = "2".repeat(40);
+  const change = (over = {}) => ({ base: BASE, head: HEAD, files: [{ slot: "identifier", path: ".autonomous-team/ids.txt", old: OLD, new: NEW }], ...over });
+  const refused = (over = {}) => item({ state: "refused", failure_code: "scan_refused", rule_change: change(), ...over });
+  const REPOS = [{ id: PUB, full_name: "acme/site" }, { id: PRIV, full_name: "acme/site-private" }];
+  const mount = async (twin, routes = {}, over = {}) => {
+    const cur = { row: twin };
+    const call = fakeCall({ [`GET /api/v1/repos/${PRIV}/twin`]: () => ({ twin: cur.row }), [`GET /api/v1/twins/${TWIN}/paths`]: PATHS(), ...routes });
+    const env = { repoId: PRIV, call, getRepo: (id) => REPOS.find((r) => r.id === id), canChange: () => true, removeRepo: vi.fn(), onChanged: vi.fn(), announce: vi.fn(), focusFallback: vi.fn(), doc: focusDoc, ...over };
+    const card = createTwinCard(env);
+    await card.load();
+    return { card, call, env, el: card.el, cur };
+  };
+  const posts = (call) => call.log.filter((l) => l[0] !== "GET");
+
+  it("the view says the rule file changed and offers Approve, only for a refused twin whose refusal is a scan with a change on record", () => {
+    const v = twinDetail(readTwin({ twin: refused() }), "acme").twin;
+    expect(v.lines).toContain("Rule file changed. Review and approve.");
+    expect(v.actions[0]).toEqual({ id: "approve_rules", label: "Approve the rule change" });
+    expect(v.rule_change).toEqual({ files: [{ slot: "identifier", label: "Name rules file", path: ".autonomous-team/ids.txt", old: OLD, new: NEW }], compare_url: `https://github.com/acme/site-private/compare/${BASE}...${HEAD}` });
+    for (const over of [{ state: "ready" }, { failure_code: "twin_not_private" }, { failure_code: null }, { rule_change: null }]) {
+      const w = twinDetail(readTwin({ twin: refused(over) }), "acme").twin;
+      expect(w.actions.map((a) => a.id), JSON.stringify(over)).not.toContain("approve_rules");
+      expect(w.rule_change, JSON.stringify(over)).toBeNull();
+    }
+  });
+
+  it("a change that does not fit (a sha that is not a git object id, a path that is empty or long, an unknown slot, no files) is dropped whole, never half shown", () => {
+    const bad = [
+      change({ base: "main" }), change({ head: "x" }), change({ files: [] }), change({ files: [{ slot: "other", path: "a", old: OLD, new: NEW }] }), change({ files: [{ slot: "identifier", path: "", old: OLD, new: NEW }] }),
+      change({ files: [{ slot: "identifier", path: "a".repeat(201), old: OLD, new: NEW }] }), change({ files: [{ slot: "identifier", path: "a", old: "zz", new: NEW }] }), change({ files: [{ slot: "identifier", path: "a", old: OLD, new: null }] }),
+      change({ files: [{ slot: "identifier", path: "a", old: OLD, new: NEW }, { slot: "plan_data", path: "b", old: null, new: NEW }, { slot: "plan_data", path: "c", old: null, new: NEW }] }), "text", [], 7,
+    ];
+    for (const rule_change of bad) expect(readTwin({ twin: refused({ rule_change }) }).rule_change, JSON.stringify(rule_change)).toBeNull();
+    expect(readTwin({ twin: refused({ rule_change: change({ files: [{ slot: "plan_data", path: "rules/plan.json", old: null, new: NEW }] }) }) }).rule_change.files[0].old).toBeNull();
+  });
+
+  it("the card shows each file's path and its sha before and now as text, and the link to the change on the private repo; no file content is drawn", async () => {
+    const m = await mount(refused());
+    expect(text(byId(m.el, "repos-twin-rule-file"))).toBe(`Name rules file .autonomous-team/ids.txt: ${OLD.slice(0, 12)} to ${NEW.slice(0, 12)}`);
+    const link = byId(m.el, "repos-twin-rule-diff");
+    expect(link.attrs).toMatchObject({ href: `https://github.com/acme/site-private/compare/${BASE}...${HEAD}`, target: "_blank", rel: "noopener noreferrer" });
+    expect(allById(m.el, "repos-twin-line").map(text)).toContain("Rule file changed. Review and approve.");
+    expect(text(byId(m.el, "repos-twin-approve-rules"))).toBe("Approve the rule change");
+    const added = await mount(refused({ rule_change: change({ files: [{ slot: "plan_data", path: "rules/plan.json", old: null, new: NEW }] }) }));
+    expect(text(byId(added.el, "repos-twin-rule-file"))).toBe(`Plan rules file rules/plan.json: none to ${NEW.slice(0, 12)}`);
+  });
+
+  it("Approve is one POST that sends back the shas shown, by slot; the twin is read again and the card follows it", async () => {
+    const m = await mount(refused({ rule_change: change({ files: [{ slot: "identifier", path: "a/ids.txt", old: OLD, new: NEW }, { slot: "plan_data", path: "a/plan.json", old: null, new: "c".repeat(40) }] }) }), {
+      [`POST /api/v1/twins/${TWIN}/approve-rules`]: item({ state: "ready" }),
+    });
+    m.cur.row = item({ state: "ready" });
+    click(byId(m.el, "repos-twin-approve-rules"));
+    await flush();
+    expect(posts(m.call)).toEqual([["POST", `/api/v1/twins/${TWIN}/approve-rules`, { identifier_sha: NEW, plan_data_sha: "c".repeat(40) }]]);
+    expect(m.env.announce).toHaveBeenCalledWith("Rule change approved. The next publish is held to it.");
+    expect(m.env.onChanged).toHaveBeenCalledTimes(1);
+    expect(byId(m.el, "repos-twin-approve-rules")).toBeUndefined();
+    expect(byId(m.el, "repos-twin-rule-change")).toBeUndefined();
+  });
+
+  it("a change that moved on is its own fixed sentence, the twin is read again and shows the new change; other refusals never show the server's text", async () => {
+    const m = await mount(refused(), { [`POST /api/v1/twins/${TWIN}/approve-rules`]: fail(409, "twin_rules_changed") });
+    m.cur.row = refused({ rule_change: change({ files: [{ slot: "identifier", path: ".autonomous-team/ids.txt", old: NEW, new: "c".repeat(40) }] }) });
+    click(byId(m.el, "repos-twin-approve-rules"));
+    await flush();
+    expect(text(byId(m.el, "repos-twin-error"))).toBe(twinRefusal({ code: "twin_rules_changed" }));
+    expect(text(byId(m.el, "repos-twin-error"))).toMatch(/changed again/);
+    expect(text(byId(m.el, "repos-twin-rule-new"))).toBe("c".repeat(12));
+    expect(m.env.onChanged).not.toHaveBeenCalled();
+    const gone = await mount(refused(), { [`POST /api/v1/twins/${TWIN}/approve-rules`]: fail(403, "forbidden") });
+    click(byId(gone.el, "repos-twin-approve-rules"));
+    await flush();
+    expect(text(byId(gone.el, "repos-twin-error"))).toBe("Only an owner or admin can change this.");
+    expect(text(byId(gone.el, "repos-twin-error"))).not.toContain("server text");
+  });
+
+  it("a member reads the change and the link but has no Approve button, and a press that is already in flight is ignored", async () => {
+    const member = await mount(refused(), {}, { canChange: () => false });
+    expect(byId(member.el, "repos-twin-rule-file")).toBeTruthy();
+    expect(byId(member.el, "repos-twin-approve-rules")).toBeUndefined();
+    let release;
+    const slow = await mount(refused(), { [`POST /api/v1/twins/${TWIN}/approve-rules`]: () => new Promise((r) => (release = r)) });
+    click(byId(slow.el, "repos-twin-approve-rules"));
+    click(byId(slow.el, "repos-twin-approve-rules"));
+    expect(posts(slow.call)).toHaveLength(1);
+    slow.cur.row = item({ state: "ready" });
+    release(item({ state: "ready" }));
+    await flush();
+  });
+});

@@ -12,6 +12,8 @@ const DEFINERS = {
   twin_sync: { grant: "SELECT o_result, o_repo_id FROM twin_sync_push_grant($1::uuid, $2::uuid)", head: "SELECT twin_sync_head_record($1::uuid, $2::uuid, $3) AS ok", progress: "SELECT o_result, o_repo_id FROM twin_sync_progress_record($1::uuid, $2::uuid, $3, $4, $5, $6, $7)" , publicTarget: false },
   other: { grant: "SELECT o_result, o_repo_id FROM setup_push_grant($1::uuid, $2::uuid)", head: "SELECT setup_head_record($1::uuid, $2::uuid, $3) AS ok", progress: "SELECT o_result, o_repo_id FROM setup_progress_record($1::uuid, $2::uuid, $3, $4, $5, $6, $7)" , publicTarget: false },
 } as const;
+/** The `twin_publish` set, exported so the progress route can tell that kind (FU-413: only a twin publish reports a rule change). */
+export const TWIN_PUBLISH_DEFINERS = DEFINERS.twin_publish;
 export async function definersForJob(client: PoolClient, accountId: string, setupId: string, jobId: string): Promise<(typeof DEFINERS)[keyof typeof DEFINERS]> {
   const kind = (await client.query<{ kind: string }>("SELECT kind FROM machine_jobs WHERE account_id = $1 AND setup_id = $2 AND id = $3", [accountId, setupId, jobId])).rows[0]?.kind;
   return kind === "engine_update" ? DEFINERS.engine_update : kind === "twin_seed" ? DEFINERS.twin_seed : kind === "twin_publish" ? DEFINERS.twin_publish : kind === "twin_sync" ? DEFINERS.twin_sync : DEFINERS.other;

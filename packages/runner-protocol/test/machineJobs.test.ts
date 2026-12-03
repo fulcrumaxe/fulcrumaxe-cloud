@@ -66,6 +66,20 @@ describe("machine job schema", () => {
     expect(ok(jobOf("twin_seed", { args: { ...args, repo: "acme/other" } }))).toBe(false);
     expect(ok(jobOf("twin_seed", { args: { ...args, public: { ...args.public, default_branch: "release/1.x" } } }))).toBe(true);
   });
+  it("FU-413: a twin publish carries the approved rule files only as git object shas, by slot (rule_pins); none is a plain publish", () => {
+    const args = ARGS["twin_publish"] as Record<string, unknown>;
+    for (const rule_pins of [{ identifier: SHA }, { plan_data: HEX.slice(0, 40) }, { identifier: SHA, plan_data: "c".repeat(40) }, {}]) expect(ok(jobOf("twin_publish", { args: { ...args, rule_pins } })), JSON.stringify(rule_pins)).toBe(true);
+    for (const rule_pins of [{ identifier: "main" }, { identifier: SHA.toUpperCase() }, { identifier: "a".repeat(39) }, { identifier: "a".repeat(41) }, { identifier: "" }, { identifier: 7 }, { identifier: null }, { other: SHA }, { identifier: SHA, extra: SHA }, [], "a".repeat(40), null]) {
+      expect(ok(jobOf("twin_publish", { args: { ...args, rule_pins } })), JSON.stringify(rule_pins)).toBe(false);
+    }
+    // no other kind takes it
+    for (const kind of ["twin_seed", "twin_sync", "engine_update"]) expect(ok(jobOf(kind, { args: { ...(ARGS[kind] as Record<string, unknown>), rule_pins: { identifier: SHA } } })), kind).toBe(false);
+    // the signature covers it: a pin changed after signing does not verify
+    const signedJob = signMachineJob(jobOf("twin_publish", { args: { ...args, rule_pins: { identifier: SHA } } }), "job-key-1", privateKey);
+    expect(() => verifyMachineJob(signedJob, keyring, RUNNER, NOW)).not.toThrow();
+    const forged = { ...signedJob, job: { ...signedJob.job, args: { ...(signedJob.job.args as Record<string, unknown>), rule_pins: { identifier: "c".repeat(40) } } } };
+    expect(() => verifyMachineJob(forged, keyring, RUNNER, NOW)).toThrow();
+  });
   it("a twin publish that updates an open pull request (replaces_head) names that pull request's own branch, not one made from its head, and every other rule holds", () => {
     const args = ARGS["twin_publish"] as { public: Record<string, unknown>; private: Record<string, unknown> };
     const first = "fx/publish-" + "d".repeat(12);
@@ -261,6 +275,18 @@ describe("setup progress body", () => {
     expect(good(body({ state: "skipped" }))).toBe(true);
     expect(good(body({ state: "skipped", failure_code: "cloud_owned" }))).toBe(true);
     expect(good(body({ state: "ok", bundle_bytes: 4096, sub_step: "bundle_out" }))).toBe(true);
+  });
+  it("FU-413: a rule change rides only with a scan_refused failure whose reason is rule_file_changed, as git object shas by slot, at least one", () => {
+    const failed = (over: Record<string, unknown>) => body({ sub_step: "push", state: "failed", failure_code: "scan_refused", failure_reason: "rule_file_changed", ...over });
+    const file = { path: ".autonomous-team/ids.txt", old: SHA, new: "c".repeat(40) };
+    for (const rule_change of [{ identifier: file }, { plan_data: { ...file, old: null } }, { identifier: file, plan_data: file }]) expect(good(failed({ rule_change })), JSON.stringify(rule_change)).toBe(true);
+    for (const rule_change of [{}, { identifier: { ...file, new: null } }, { identifier: { ...file, new: "xyz" } }, { identifier: { ...file, old: "A".repeat(40) } }, { identifier: { ...file, path: "" } }, { identifier: { ...file, path: "a".repeat(201) } }, { identifier: { ...file, content: "secret" } }, { identifier: { path: file.path, new: file.new } }, { other: file }, [file], null]) {
+      expect(good(failed({ rule_change })), JSON.stringify(rule_change)).toBe(false);
+    }
+    // nowhere else: not on another code, another reason, no reason, or a step that did not fail
+    for (const over of [{ failure_code: "identifier_hit" }, { failure_reason: "secret_shaped" }, { failure_reason: undefined }, { state: "ok", failure_code: undefined, failure_reason: undefined }, { state: "started", failure_code: undefined, failure_reason: undefined }]) {
+      expect(good(failed({ rule_change: { identifier: file }, ...over })), JSON.stringify(over)).toBe(false);
+    }
   });
   it("takes every setup failure code, with a closed reason", () => {
     for (const failure_code of SETUP_FAILURE_CODES) expect(good(body({ state: "failed", failure_code })), failure_code).toBe(true);

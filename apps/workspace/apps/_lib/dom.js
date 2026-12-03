@@ -563,13 +563,35 @@ export function twinDetail(row, owner, publicName) {
   if (row.state !== "removed") actions.push(seeded ? { id: "stop", label: "Stop publishing" } : { id: "cancel", label: "Cancel" });
   if (row.state === "removed" || (!seeded && row.state !== "ready")) lines.push("Delete " + row.private_name + " on GitHub if you don't want it. We never delete a repo.");
   if (row.state !== "removed" && row.note === "public_repo_private") lines.push(TWIN_NOTES.public_repo_private);
+  // FU-413: refused for a rule file that is not the approved one. The card shows each file's sha before and now and a link to the change on the private repo; an owner or admin approves the shas shown.
+  let ruleChange = null;
+  if (row.state === "refused" && row.failure_code === "scan_refused" && row.rule_change) {
+    ruleChange = {
+      files: row.rule_change.files.map((f) => ({ slot: f.slot, label: TWIN_SLOT_WORDS[f.slot], path: f.path, old: f.old, new: f.new })),
+      compare_url: url ? url + "/compare/" + row.rule_change.base + "..." + row.rule_change.head : "",
+    };
+    lines.push("Rule file changed. Review and approve.");
+    actions.unshift({ id: "approve_rules", label: "Approve the rule change" });
+  }
   // The counts come from the last parity check; a twin that has not been checked yet has null counts, and says so rather than showing zero.
   const n = (c, one, many) => (TWIN_COUNT(c) ? c + " " + (c === 1 ? one : many) : "");
   if (live && TWIN_PR_NO(row.publish_pr)) lines.push("Publish PR #" + row.publish_pr + " is open and public now: merging puts its files on main");
   else if (live) lines.push("Waiting to publish: " + (n(row.merged_count, "merged change", "merged changes") || TWIN_UNCHECKED));
   if (live && TWIN_PR_NO(row.sync_pr)) lines.push(pub + " has " + (n(row.new_changes_count, "new change", "new changes") || "new changes") + ": bringing them in (PR #" + row.sync_pr + " on the private repo)");
   else if (live) lines.push(TWIN_COUNT(row.new_changes_count) ? pub + " has " + n(row.new_changes_count, "new change", "new changes") : "New changes on " + pub + ": " + TWIN_UNCHECKED);
-  return { twin: { state: row.state, lines, actions, private_url: url, rows: twinRows(row.state) } };
+  return { twin: { state: row.state, lines, actions, private_url: url, rows: twinRows(row.state), rule_change: ruleChange } };
+}
+const TWIN_SHA_RE = /^[0-9a-f]{40}$/;
+const TWIN_SLOT_WORDS = { identifier: "Name rules file", plan_data: "Plan rules file" };
+/** FU-413: the pending rule-file change of a refused twin, kept only when every part fits (git shas, a plain path, a known slot); anything else is none, so a card never shows half of one. */
+function readRuleChange(c) {
+  if (!c || typeof c !== "object" || !TWIN_SHA_RE.test(c.base) || !TWIN_SHA_RE.test(c.head) || !Array.isArray(c.files) || c.files.length === 0 || c.files.length > 2) return null;
+  const files = [];
+  for (const f of c.files) {
+    if (!f || !Object.hasOwn(TWIN_SLOT_WORDS, f.slot) || typeof f.path !== "string" || f.path === "" || f.path.length > 200 || !TWIN_SHA_RE.test(f.new) || !(f.old === null || TWIN_SHA_RE.test(f.old))) return null;
+    files.push({ slot: f.slot, path: f.path, old: f.old, new: f.new });
+  }
+  return { base: c.base, head: c.head, files };
 }
 /** An item of GET /api/v1/repos/:id/twin, kept only when it fits (ids are UUIDs, the state is known, the name is a repo name); anything else is "no twin". */
 export function readTwin(body) {
@@ -579,7 +601,7 @@ export function readTwin(body) {
   const priv = typeof t.private_repo_id === "string" && TWIN_UUID_RE.test(t.private_repo_id) ? t.private_repo_id.toLowerCase() : null;
   return { id: t.id.toLowerCase(), public_repo_id: t.public_repo_id.toLowerCase(), private_repo_id: priv, private_name: t.private_name, state: t.state, published_private_sha: typeof t.published_private_sha === "string" ? t.published_private_sha : null,
     publish_pr: TWIN_PR_NO(t.publish_pr) ? t.publish_pr : null, sync_pr: TWIN_PR_NO(t.sync_pr) ? t.sync_pr : null,
-    failure_code: t.failure_code === "twin_not_private" ? t.failure_code : null, note: Object.hasOwn(TWIN_NOTES, t.note) ? t.note : null,
+    failure_code: t.failure_code === "twin_not_private" || t.failure_code === "scan_refused" ? t.failure_code : null, rule_change: readRuleChange(t.rule_change), note: Object.hasOwn(TWIN_NOTES, t.note) ? t.note : null,
     merged_count: TWIN_COUNT(t.merged_count) ? t.merged_count : null, new_changes_count: TWIN_COUNT(t.new_changes_count) ? t.new_changes_count : null };
 }
 /** Whether a twin's plan may be carried from the public repo: the server refuses anything else, and so does the page. */
@@ -606,6 +628,7 @@ const TWIN_BY_CODE = {
   twin_no_pr: "That pull request isn't open any more. The card was read again.",
   twin_pr_changed: "The pull request was closed or changed on GitHub. The card was read again; look it over, then merge.",
   twin_pr_blocked: "GitHub will not merge this yet; it may need a passing check or a review first. Finish those on GitHub, then try again.",
+  twin_rules_changed: "The rule file changed again since you looked. The card was read again; review the new change, then approve.",
   twin_not_private: TWIN_NOT_PRIVATE,
   issue_not_open: "That issue is closed or is a pull request, so it can't be brought. The list was read again.",
   issue_bring_in_progress: "That issue is being brought in right now. Look again in a moment.",

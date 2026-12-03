@@ -1355,6 +1355,25 @@ export function createTwinController({ call = api, signal, repoId, canChange = (
     await load();
     return done;
   }
+  /** FU-413: approve the rule change the twin is refused for, by the shas the card shows. The answer is the twin as it now reads; a stale change is read again. */
+  async function approveRules() {
+    const pending = state.row && state.row.rule_change;
+    if (state.busy || !pending) return false;
+    state.busy = true; state.error = ""; state.notice = "";
+    const body = {};
+    for (const f of pending.files) body[f.slot === "identifier" ? "identifier_sha" : "plan_data_sha"] = f.new;
+    let done = false;
+    try {
+      await call("POST", "/api/v1/twins/" + state.row.id + "/approve-rules", body, signal);
+      done = true;
+    } catch (e) {
+      if (aborted(e)) return false;
+      state.error = twinRefusal(e);
+    }
+    state.busy = false;
+    await load();
+    return done;
+  }
   /** Save the editor's text. Narrowing the private set asks once (`state.warn`); the same save sent again is the confirmation. */
   async function savePaths(overlayText, binaryText) {
     if (state.busy || !state.paths || !state.row) return false;
@@ -1379,7 +1398,7 @@ export function createTwinController({ call = api, signal, repoId, canChange = (
       return false;
     }
   }
-  return { state, load, loadIssues, bring, act, check, merge, savePaths, dismissWarn() { state.warn = ""; }, destroy() { dead = true; } };
+  return { state, load, loadIssues, bring, act, check, merge, approveRules, savePaths, dismissWarn() { state.warn = ""; }, destroy() { dead = true; } };
 }
 
 /**
@@ -1448,6 +1467,22 @@ export function createTwinCard(env) {
     if (ok) { env.announce("Merged."); env.onChanged(); }
     paint();
     restore("repos-twin-check", "repos-twin-pause", "repos-twin-resume"); // a merged pull request leaves the card, so focus goes to the nearest control that is still drawn
+  }
+  async function approveRules() {
+    const run = ctl.approveRules();
+    paint();
+    restore("repos-twin-approve-rules");
+    if (await run) { env.announce("Rule change approved. The next publish is held to it."); env.onChanged(); }
+    paint();
+    restore("repos-twin-check", "repos-twin-pause", "repos-twin-resume");
+  }
+  /** FU-413: what a publish found changed in a rule file: each file's path and its git sha before and now (text only, never the file), and a link to the change on the private repo. */
+  function ruleChangeView(rc) {
+    if (!rc) return "";
+    const sha = (x) => (x === null ? "none" : x.slice(0, 12));
+    return h("div", { class: "repos-muted", "data-testid": "repos-twin-rule-change" },
+      h("ul", null, rc.files.map((f) => h("li", { "data-testid": "repos-twin-rule-file" }, f.label + " ", h("bdi", null, f.path), ": ", h("code", { "data-testid": "repos-twin-rule-old" }, sha(f.old)), " to ", h("code", { "data-testid": "repos-twin-rule-new" }, sha(f.new))))),
+      rc.compare_url ? h("a", { href: rc.compare_url, target: "_blank", rel: "noopener noreferrer", "data-testid": "repos-twin-rule-diff" }, "See the change on GitHub") : "");
   }
   async function bringIssue(n) {
     const run = ctl.bring(n);
@@ -1526,7 +1561,7 @@ export function createTwinCard(env) {
     const v = twinDetail(S.row, owner, pub && pub.full_name).twin;
     if (!v) return el.replaceChildren();
     const admin = env.canChange();
-    const acts = v.actions.filter((a) => a.id === "pause" || a.id === "resume" || a.id === "stop" || a.id === "cancel" || a.id === "check" || a.id === "merge");
+    const acts = v.actions.filter((a) => a.id === "pause" || a.id === "resume" || a.id === "stop" || a.id === "cancel" || a.id === "check" || a.id === "merge" || a.id === "approve_rules");
     // dom-insert-ok: every entry is built with h() (or is "" or a list of them), and the list is flattened and its empty entries dropped
     el.replaceChildren(...[
       h("h3", { class: "repos-subtitle" }, "Private twin"),
@@ -1534,7 +1569,8 @@ export function createTwinCard(env) {
       v.lines.map((t) => line(t, "line")),
       line(TWIN_COST, "cost"),
       v.private_url ? h("a", { href: v.private_url, target: "_blank", rel: "noopener noreferrer", "data-testid": "repos-twin-link" }, "Open " + S.row.private_name + " on GitHub") : "",
-      admin ? h("div", { class: "repos-actions" }, acts.map((a) => (a.id === "resume" ? btn("resume", a.label, resume) : a.id === "check" ? btn("check", a.label, checkAgain) : a.id === "merge" ? btn("merge", a.label, mergePublish) : btn(a.id, a.label, () => openSheet(a.id))))
+      ruleChangeView(v.rule_change),
+      admin ? h("div", { class: "repos-actions" }, acts.map((a) => (a.id === "resume" ? btn("resume", a.label, resume) : a.id === "check" ? btn("check", a.label, checkAgain) : a.id === "merge" ? btn("merge", a.label, mergePublish) : a.id === "approve_rules" ? btn("approve-rules", a.label, approveRules) : btn(a.id, a.label, () => openSheet(a.id))))
         .concat(S.row.private_repo_id === env.repoId && env.getRepo(env.repoId) ? [btn("remove", REMOVE_EVERYTHING, () => env.removeRepo(env.getRepo(env.repoId)))] : [])) : "",
       S.error ? line(S.error, "error", "repos-error", "alert") : "",
       issuesView(),

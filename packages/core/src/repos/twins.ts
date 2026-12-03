@@ -16,7 +16,7 @@ export const TWIN_ENABLED = true;
 export type TwinState = 'creating' | 'not_connected' | 'seeding' | 'ready' | 'paused' | 'conflict' | 'refused' | 'failed' | 'removed';
 export type TwinAction = 'pause' | 'resume' | 'remove';
 /** What a refused twin action names: the three changes, and Check again. */
-export type TwinStateAction = TwinAction | 'check' | 'merge';
+export type TwinStateAction = TwinAction | 'check' | 'merge' | 'approve';
 
 export interface RepoTwin {
   id: string;
@@ -35,10 +35,21 @@ export interface RepoTwin {
   mergedCount: number | null;
   /** Changes on the public repo that the last parity check found waiting to come in; null before any check has run. */
   newChangesCount: number | null;
+  /**
+   * FU-413: while the twin is refused because a declared rule file is not the approved one, what the publish saw (git shas only, never content): the published base and the head it looked at, and per rule file its path and
+   * object sha before (the approved one, else the base's; null when it was not there) and now. Null otherwise.
+   */
+  ruleChange: TwinRuleChange | null;
   /** A closed word the cloud keeps beside the state: `public_repo_private` when the public repo has turned private (the twin keeps working), else null. */
   note: 'public_repo_private' | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface TwinRuleChange {
+  base: string;
+  head: string;
+  files: Array<{ slot: 'identifier' | 'plan_data'; path: string; old: string | null; new: string }>;
 }
 
 export interface RepoTwinCtx {
@@ -65,6 +76,7 @@ export class TwinExistsError extends Error {
 
 /** The twin's row with the counts of its last parity check (`twin_parity_checks`, 1112; app users read it under row security). No row, or a check that has not run, reads as null counts, never as zero. */
 const COLUMNS = `t.id, t.public_repo_id, t.private_repo_id, t.private_name, t.state, t.overlay_globs, t.published_private_sha, t.synced_public_sha, t.publish_pr, t.sync_pr, t.failure_code, t.note,
+  CASE WHEN t.state = 'refused' AND t.failure_code = 'scan_refused' AND t.failure_reason = 'rule_file_changed' THEN t.rule_change END AS rule_change,
   CASE WHEN c.last_result IS NULL THEN NULL ELSE c.publish_count END AS merged_count, CASE WHEN c.last_result IS NULL THEN NULL ELSE c.sync_count END AS new_changes_count,
   to_char(t.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at, to_char(t.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at`;
 const FROM = 'repo_twins t LEFT JOIN twin_parity_checks c ON c.account_id = t.account_id AND c.twin_id = t.id';
@@ -84,13 +96,31 @@ interface Row {
   merged_count: number | null;
   new_changes_count: number | null;
   note: 'public_repo_private' | null;
+  rule_change: unknown;
   created_at: string;
   updated_at: string;
 }
 
+const SHA40 = /^[0-9a-f]{40}$/;
+
+/** The pending rule change as the card gets it, or null when it is missing or does not have the shape the definer writes (never a half-shown change). */
+function readRuleChange(raw: unknown): TwinRuleChange | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.base !== 'string' || !SHA40.test(r.base) || typeof r.head !== 'string' || !SHA40.test(r.head)) return null;
+  const files: TwinRuleChange['files'] = [];
+  for (const slot of ['identifier', 'plan_data'] as const) {
+    const f = r[slot] as Record<string, unknown> | undefined;
+    if (f === undefined) continue;
+    if (typeof f !== 'object' || f === null || typeof f.path !== 'string' || typeof f.new !== 'string' || !SHA40.test(f.new) || !(f.old === null || (typeof f.old === 'string' && SHA40.test(f.old)))) return null;
+    files.push({ slot, path: f.path, old: f.old, new: f.new });
+  }
+  return files.length === 0 ? null : { base: r.base, head: r.head, files };
+}
+
 const toTwin = (r: Row): RepoTwin => ({
   id: r.id, publicRepoId: r.public_repo_id, privateRepoId: r.private_repo_id, privateName: r.private_name, state: r.state, overlayGlobs: r.overlay_globs,
-  publishedPrivateSha: r.published_private_sha, syncedPublicSha: r.synced_public_sha, publishPr: r.publish_pr, syncPr: r.sync_pr, failureCode: r.failure_code, mergedCount: r.merged_count, newChangesCount: r.new_changes_count, note: r.note,
+  publishedPrivateSha: r.published_private_sha, syncedPublicSha: r.synced_public_sha, publishPr: r.publish_pr, syncPr: r.sync_pr, failureCode: r.failure_code, mergedCount: r.merged_count, newChangesCount: r.new_changes_count, note: r.note, ruleChange: readRuleChange(r.rule_change),
   createdAt: r.created_at, updatedAt: r.updated_at,
 });
 
@@ -183,5 +213,35 @@ export async function getTwinCreateFacts(ctx: RepoTwinCtx, publicRepoId: string)
     const r = rows[0];
     if (!r) throw new NotFoundError(`repos ${publicRepoId} not found`);
     return { fullName: r.gh_owner && r.gh_name ? `${r.gh_owner}/${r.gh_name}` : null, hasTwin: r.has_twin, hasPairing: r.has_pairing };
+  });
+}
+
+/** FU-413: the shas a person approved did not match the pending change (a newer one arrived, or the rule file's path moved). Nothing was written; the card reads the twin again. */
+export class TwinRuleChangedError extends Error {
+  constructor() {
+    super('twin: the rule change is not the one that was approved');
+    this.name = 'TwinRuleChangedError';
+  }
+}
+
+/**
+ * FU-413. Owner or admin. Approves the rule change a refused twin is waiting on, by the git object shas the person was shown (per rule file; a pending file needs its sha and a file that is not pending takes none).
+ * It pins them and puts the twin back to ready (`twin_rules_approve`, migration 1153: one audit row, ids and shas only). A twin that is not the caller's is a NotFoundError; one that is not waiting on a rule change is a
+ * TwinStateError; shas that are not the pending ones are a TwinRuleChangedError. The answer is the twin as it now reads.
+ */
+export async function approveTwinRules(ctx: RepoTwinCtx, twinId: string, shas: { identifier?: string; planData?: string }): Promise<RepoTwin> {
+  assertRepoIdShape(twinId);
+  const { accountId, userId } = ctx.principal;
+  return withTenant(ctx.pool, accountId, userId, async (client) => {
+    const { rows } = await client.query<{ o_result: 'ok' | 'not_found' | 'bad_state' | 'changed' }>('SELECT o_result FROM twin_rules_approve($1::uuid, $2, $3)', [twinId, shas.identifier ?? null, shas.planData ?? null]);
+    const result = rows[0]?.o_result;
+    if (!result || result === 'not_found') throw new NotFoundError(`twins ${twinId} not found`);
+    if (result === 'bad_state') {
+      const now = await client.query<{ state: TwinState }>('SELECT state FROM repo_twins WHERE account_id = $1 AND id = $2', [accountId, twinId]);
+      throw new TwinStateError(now.rows[0]?.state ?? null, 'approve');
+    }
+    if (result === 'changed') throw new TwinRuleChangedError();
+    const after = await client.query<Row>(`SELECT ${COLUMNS} FROM ${FROM} WHERE t.account_id = $1 AND t.id = $2`, [accountId, twinId]);
+    return toTwin(after.rows[0]!);
   });
 }

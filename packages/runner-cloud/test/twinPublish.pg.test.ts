@@ -6,6 +6,7 @@ import {
   HELLO_PATH, RunnerHttpError, RunPullRequestError, TWIN_PUBLISH_CLOSE_COMMENT, checkTwinPublish, closeTwinPublishPr, issueTwinPublish, machineJobClaimRun, runnerHello, setupProgressRun, setupPushTokenRun,
   type PlanePushHostedPort, type RunnerCloudDeps, type RunPullRequestPort,
 } from "../src/index.js";
+import { withTenant } from "@fx/db/src/withTenant.js";
 import { harness, newKey, registerKey, respond, signed, type Harness, type TestKey } from "./helpers.js";
 import { issueTestJob } from "./helpers/machineJobIssuer.js";
 
@@ -1050,6 +1051,110 @@ describe("twin publish [pg]", () => {
       expect(await checkTwinPublish(depsFor(seeing(r, "public")), principal(r), r.twinId)).toBe("refused");
       expect(calls.verifies).toEqual([]);
       expect(await twinRow(r.twinId)).toMatchObject({ state: "refused", failure_code: "twin_not_private", publish_pr: null });
+    });
+  });
+
+  describe("FU-413: the approved rule files (migration 1153)", () => {
+    const NEW = "d".repeat(40);
+    const OLD = "9".repeat(40);
+    const withRulePaths = (r: Rig, approved: unknown = null) =>
+      h.admin.query("UPDATE repo_twins SET identifier_rules_path = 'rules/ids.txt', plan_data_rules_path = 'rules/plan.json', approved_rule_files = $2::jsonb WHERE id = $1", [r.twinId, approved === null ? null : JSON.stringify(approved)]);
+    const ruleArgs = async (r: Rig, which = 0) => (await jobRows(r.setupId))[which]!.job.job.args as { rule_pins?: { identifier?: string; plan_data?: string } };
+    const refuseReport = (r: Rig, jobId: string, rule_change: unknown) =>
+      progress(r, jobId, { sub_step: "push", state: "failed", failure_code: "scan_refused", failure_reason: "rule_file_changed", rule_change });
+
+    it("signs no pin for a twin nothing was approved for, and a pin only for the slot whose path is still the one it was approved at", async () => {
+      const none = await rig();
+      await withRulePaths(none);
+      await issue(none);
+      expect((await ruleArgs(none)).rule_pins).toBeUndefined();
+      const r = await rig();
+      await withRulePaths(r, { identifier: { path: "rules/ids.txt", sha: NEW }, plan_data: { path: "rules/old-plan.json", sha: OLD } });
+      await issue(r);
+      expect((await ruleArgs(r)).rule_pins).toEqual({ identifier: NEW });
+      // a pin the runner can verify: the signed job is accepted by the protocol's own schema when the runner claims it
+      const taken = MachineJobClaimReply.parse((await respond(() => machineJobClaimRun(h.deps(), signed(r.key, MACHINE_JOB_CLAIM_PATH, {})))).body);
+      const job = verifyMachineJob((taken as { signed_job: unknown }).signed_job, { k1: jobKeys.publicKey }, r.runnerId);
+      expect((job.args as { rule_pins?: unknown }).rule_pins).toEqual({ identifier: NEW });
+    });
+
+    it("a refusal for a changed rule file records the shas the runner saw with the signed job's own base and head, refuses the twin, and an approval then makes the next job carry the pin", async () => {
+      const r = await rig();
+      await withRulePaths(r);
+      const jobId = await started(r);
+      await reportedToPush(r, jobId);
+      expect((await refuseReport(r, jobId, { identifier: { path: "rules/ids.txt", old: OLD, new: NEW } })).status).toBe(200);
+      const row = (await h.admin.query("SELECT state, failure_code, failure_reason, rule_change FROM repo_twins WHERE id = $1", [r.twinId])).rows[0];
+      expect(row).toMatchObject({ state: "refused", failure_code: "scan_refused", failure_reason: "rule_file_changed", rule_change: { identifier: { path: "rules/ids.txt", old: OLD, new: NEW }, base: BASE, head: PRIV_HEAD } });
+      // the person approves the sha shown; the twin is ready and the next job holds the file to it
+      const approved = await withTenant(h.appPool, r.who.accountId, r.adminUser, async (c) => (await c.query("SELECT o_result FROM twin_rules_approve($1, $2, NULL)", [r.twinId, NEW])).rows[0].o_result as string);
+      expect(approved).toBe("ok");
+      expect(await twinRow(r.twinId)).toMatchObject({ state: "ready", failure_code: null });
+      expect(await issue(r)).toMatchObject({ outcome: "issued", attempt: 2 });
+      expect((await ruleArgs(r, 0)).rule_pins).toBeUndefined();
+      expect((await ruleArgs(r, 1)).rule_pins).toEqual({ identifier: NEW });
+    });
+
+    describe("the push-token route holds the signed pins to the approved ones", () => {
+      const APPROVED = { identifier: { path: "rules/ids.txt", sha: NEW } };
+      const toPush = async (r: Rig, approved: unknown) => {
+        await withRulePaths(r, approved);
+        const jobId = await started(r);
+        await reportedToPush(r, jobId);
+        return jobId;
+      };
+      const setApproved = (r: Rig, approved: unknown) => h.admin.query("UPDATE repo_twins SET approved_rule_files = $2::jsonb WHERE id = $1", [r.twinId, approved === null ? null : JSON.stringify(approved)]);
+
+      it("a pinned job whose pin is still the approved one, and an unpinned job on an unpinned twin, get their credential as before", async () => {
+        const pinned = await rig();
+        expect((await token(pinned, await toPush(pinned, APPROVED))).status).toBe(200);
+        const plain = await rig();
+        expect((await token(plain, await toPush(plain, null))).status).toBe(200);
+        // a pin for a path the twin no longer declares never applied, so a job without it matches
+        const moved = await rig();
+        expect((await token(moved, await toPush(moved, { identifier: { path: "rules/old.txt", sha: NEW } }))).status).toBe(200);
+      });
+
+      it("mints nothing when the pin moved, was removed, or was added after the job was signed (pairing_changed), and goes on when it is the signed one again", async () => {
+        const edits: Array<[string, unknown, unknown]> = [
+          ["the approved sha changed", APPROVED, { identifier: { path: "rules/ids.txt", sha: OLD } }],
+          ["the approval was removed", APPROVED, null],
+          ["an approval appeared after an unpinned issue", null, APPROVED],
+          ["the other file was approved too", APPROVED, { ...APPROVED, plan_data: { path: "rules/plan.json", sha: OLD } }],
+          ["the approved path moved", APPROVED, { identifier: { path: "rules/other.txt", sha: NEW } }],
+        ];
+        for (const [what, signedAs, now] of edits) {
+          const r = await rig();
+          const jobId = await toPush(r, signedAs);
+          await setApproved(r, now);
+          const before = calls.mints.length;
+          expect(await token(r, jobId), what).toMatchObject({ status: 409, body: { error: { code: "pairing_changed" } } });
+          expect(calls.mints.length, what).toBe(before);
+          await setApproved(r, signedAs);
+          expect((await token(r, jobId)).status, what).toBe(200);
+        }
+      });
+    });
+
+    it("a rule change the twin does not support is refused as a bad message and changes nothing: a path that is not the twin's rule path, a missing sha, equal shas, a slot that does not exist, or a change on any other report", async () => {
+      const r = await rig();
+      await withRulePaths(r);
+      const jobId = await started(r);
+      await reportedToPush(r, jobId);
+      const bad = [
+        { identifier: { path: "rules/elsewhere.txt", old: OLD, new: NEW } },
+        { identifier: { path: "rules/ids.txt", old: OLD, new: "nothex" } },
+        { identifier: { path: "rules/ids.txt", old: NEW, new: NEW } },
+        { identifier: { path: "rules/ids.txt", old: OLD, new: NEW }, other: { path: "x", old: null, new: NEW } },
+        {},
+      ];
+      for (const change of bad) expect((await refuseReport(r, jobId, change)).status, JSON.stringify(change)).toBe(400);
+      expect((await progress(r, jobId, { sub_step: "push", state: "ok", rule_change: { identifier: { path: "rules/ids.txt", old: OLD, new: NEW } } })).status).toBe(400);
+      expect((await progress(r, jobId, { sub_step: "push", state: "failed", failure_code: "scan_refused", failure_reason: "secret_shaped", rule_change: { identifier: { path: "rules/ids.txt", old: OLD, new: NEW } } })).status).toBe(400);
+      expect(await twinRow(r.twinId)).toMatchObject({ state: "ready", failure_code: null });
+      expect((await h.admin.query("SELECT rule_change FROM repo_twins WHERE id = $1", [r.twinId])).rows[0].rule_change).toBeNull();
+      // the job is still live: a good report goes through
+      expect((await refuseReport(r, jobId, { identifier: { path: "rules/ids.txt", old: null, new: NEW } })).status).toBe(200);
     });
   });
 });
