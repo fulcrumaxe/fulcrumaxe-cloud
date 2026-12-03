@@ -324,6 +324,8 @@ export const OWN_ERROR_CODES: readonly string[] = [
   // Local runner (D#6 R7b): the runner's own floor check refused a signed job's sandbox allowances, or a launch met an allowance past the floor.
   "sandbox_allowance_forbidden",
   "engine_required",
+  // Local runner (PH-4.10x): a job whose claim-time binding is missing or names another runner, account, run or purpose, or has expired.
+  "job_binding_invalid",
   // Local runner (D#6): a job segment name that is not a plain word.
   "bad_segment",
   // Local runner (D#6): the daemon ledger is held by another process.

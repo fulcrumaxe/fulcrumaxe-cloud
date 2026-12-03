@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { sha256Text } from "@fulcrumaxe/runner-protocol";
 import { verifyJob } from "../../src/daemon/verifyJob.js";
 import { roleToolsDigest } from "../../src/job/roleTools.js";
-import { KEYRING, NOW, OTHER_KEYRING, jobFor, signRaw, signedJob } from "../helpers/signedJob.js";
+import { KEYRING, NOW, OTHER_KEYRING, boundJob, jobFor, signRaw, signedJob } from "../helpers/signedJob.js";
 
 const check = (signed: unknown, keyring = KEYRING, now = NOW) => verifyJob(signed, keyring, now);
 
@@ -168,5 +168,57 @@ describe("repo.private must be the literal true, checked on its own", () => {
 
   it("private: true passes", () => {
     expect(check(withPrivate(true)).ok).toBe(true);
+  });
+});
+
+describe("verifyJob and the claim-time binding (PH-4.10x)", () => {
+  const RUNNER = "11111111-1111-4111-8111-111111111111";
+  const ACCOUNT = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const mine = (runId: string) => ({ runnerId: RUNNER, accountId: ACCOUNT, runId, leaseGeneration: 2 });
+  const claimed = () => {
+    const signed = signedJob();
+    return { signed, bound: boundJob(signed, { runnerId: RUNNER, accountId: ACCOUNT, leaseGeneration: 2, now: new Date() }) };
+  };
+
+  it("a job bound to this runner, account and lease runs", () => {
+    const { signed, bound } = claimed();
+    expect(verifyJob(bound, KEYRING, new Date(), "os_sandbox", mine(signed.job.run_id))).toEqual({ ok: true, job: signed.job });
+  });
+
+  it("refuses with job_binding_invalid: another runner, another account, another lease, no binding", () => {
+    const { signed, bound } = claimed();
+    const now = new Date();
+    const id = mine(signed.job.run_id);
+    expect(verifyJob(bound, KEYRING, now, "os_sandbox", { ...id, runnerId: "22222222-2222-4222-8222-222222222222" })).toEqual({ ok: false, reason: "job_binding_invalid" });
+    expect(verifyJob(bound, KEYRING, now, "os_sandbox", { ...id, accountId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb" })).toEqual({ ok: false, reason: "job_binding_invalid" });
+    expect(verifyJob(bound, KEYRING, now, "os_sandbox", { ...id, leaseGeneration: 3 })).toEqual({ ok: false, reason: "job_binding_invalid" });
+    expect(verifyJob(signed, KEYRING, now, "os_sandbox", id)).toEqual({ ok: false, reason: "job_binding_invalid" });
+  });
+
+  it("refuses a wrong purpose and an expired binding", () => {
+    const { signed, bound } = claimed();
+    const id = mine(signed.job.run_id);
+    expect(verifyJob({ ...bound, binding: { ...bound.binding, purpose: "sandbox_command_v1" } }, KEYRING, new Date(), "os_sandbox", id)).toEqual({ ok: false, reason: "job_binding_invalid" });
+    const later = new Date(Date.now() + 391_000);
+    expect(verifyJob(bound, KEYRING, later, "os_sandbox", id)).toEqual({ ok: false, reason: "job_binding_invalid", clockHint: true });
+  });
+
+  it("only a time refusal carries the clock hint", () => {
+    const { signed, bound } = claimed();
+    const id = mine(signed.job.run_id);
+    expect(verifyJob(bound, KEYRING, new Date(Date.now() + 391_000), "os_sandbox", id)).toEqual({ ok: false, reason: "job_binding_invalid", clockHint: true });
+    expect(verifyJob(bound, KEYRING, new Date(Date.now() - 200_000), "os_sandbox", id)).toEqual({ ok: false, reason: "job_binding_invalid", clockHint: true });
+    expect(verifyJob(bound, KEYRING, new Date(), "os_sandbox", { ...id, leaseGeneration: 9 })).toEqual({ ok: false, reason: "job_binding_invalid" });
+  });
+
+  it("a bad queue-time signature still says job_signature_invalid, not the binding's reason", () => {
+    const { signed, bound } = claimed();
+    const tampered = { ...bound, job: { ...signed.job, model_hint: "opus" } };
+    expect(verifyJob(tampered, KEYRING, new Date(), "os_sandbox", mine(signed.job.run_id))).toEqual({ ok: false, reason: "job_signature_invalid" });
+  });
+
+  it("without an identity the binding is not read (the existing callers)", () => {
+    const { signed, bound } = claimed();
+    expect(verifyJob(bound, KEYRING, new Date())).toEqual({ ok: true, job: signed.job });
   });
 });

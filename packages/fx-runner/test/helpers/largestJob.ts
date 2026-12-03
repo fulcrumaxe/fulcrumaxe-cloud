@@ -19,7 +19,7 @@ import {
   type Job,
   type SignedJob,
 } from "@fulcrumaxe/runner-protocol";
-import { signedJob } from "./signedJob.js";
+import { boundJob, signedJob } from "./signedJob.js";
 
 /** The characters that grow most once written as JSON: a control character and a lone surrogate both become six bytes. */
 const CONTROL = "\u0001";
@@ -67,5 +67,6 @@ export function largestSignedJob(): SignedJob {
     branch_prefix: `${"b".repeat(99)}/`,
     run_id: randomUUID(),
   };
-  return signedJob(over);
+  // PH-4.10x: a claim reply to a runner at protocol 29 also carries the claim-time binding.
+  return boundJob(signedJob(over), { runnerId: randomUUID(), accountId: randomUUID(), leaseGeneration: Number.MAX_SAFE_INTEGER });
 }

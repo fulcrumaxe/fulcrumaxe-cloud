@@ -5,6 +5,7 @@ import { sha256Text, signJob, type Job } from "@fulcrumaxe/runner-protocol";
 import { createPool } from "@fx/db/src/pool.js";
 import { seedAccount, type SeedRefs } from "@fx/db/test/helpers/seed.js";
 import { createRunnerClaimFacade, type RunnerClaimFacade } from "../src/runnerClaims.js";
+import { testBinder } from "./helpers/testBinder.js";
 
 /**
  * [pg] ON-2: a runner made by device approval has no repositories, and the claim gives it no job, even with a queued run waiting and the
@@ -24,7 +25,7 @@ describe("a runner linked by device code claims nothing until a project is place
     adminPool = createPool(process.env.WORKER_DATABASE_URL!);
     admin = await adminPool.connect();
     writerPool = createPool(process.env.WORKER_DATABASE_URL_RUN_WRITER!);
-    facade = createRunnerClaimFacade(writerPool, { visibility: { visibility: async () => "private" }, now: () => T0, randomBetween: (min) => min });
+    facade = createRunnerClaimFacade(writerPool, { ...testBinder, visibility: { visibility: async () => "private" }, now: () => T0, randomBetween: (min) => min });
     A = await seedAccount(admin, randomUUID());
     await admin.query("UPDATE repos SET execution_mode = 'runner_local' WHERE id = $1", [A.repoId]);
   });

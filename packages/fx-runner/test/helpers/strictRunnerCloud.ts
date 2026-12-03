@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
+import { RIG_IDENTITY, boundJob } from "./signedJob.js";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import {
@@ -98,6 +99,8 @@ export interface StrictRunnerCloud {
   stopRun(runId: string, reason: StopReason): void;
   /** Where the next `done` for a run answers 503 `{retry_after}` and writes nothing: this many times. */
   githubDown: number;
+  /** PH-4.10x: when set, every claim hands out a job that has no binding of its own bound to this runner and account at the lease generation it makes (the cloud binds at claim time for a runner at protocol 29). */
+  bindClaimsTo: { runnerId: string; accountId: string } | undefined;
   wake: FakeWake;
   memory: FakeMemory;
   kvmCloud: FakeKvmCloud;
@@ -143,6 +146,7 @@ export async function startStrictRunnerCloud(): Promise<StrictRunnerCloud> {
       if (run) run.stop = reason;
     },
     githubDown: 0,
+    bindClaimsTo: RIG_IDENTITY,
     wake: { enabled: false, oldCloud: false, epoch: 0, dueAt: null, pollSeconds: 20, tokens: [], failNext: 0 },
     memory: { oldCloud: false, refuse: [], taken: new Map(), forceError: undefined },
     kvmCloud: "unlisted",
@@ -292,7 +296,8 @@ export async function startStrictRunnerCloud(): Promise<StrictRunnerCloud> {
         const run = state.runs.get(next.job.run_id) ?? { generation: 0, over: false, lastSeq: -1, stop: undefined, doneReply: undefined, events: [], endedBy: undefined };
         run.generation += 1;
         state.runs.set(next.job.run_id, run);
-        return send(200, ClaimReply.parse({ signed_job: next, run_id: next.job.run_id, lease_generation: run.generation, ...grant() }));
+        const handed = state.bindClaimsTo === undefined || next.binding !== undefined ? next : boundJob(next, { ...state.bindClaimsTo, leaseGeneration: run.generation });
+        return send(200, ClaimReply.parse({ signed_job: handed, run_id: next.job.run_id, lease_generation: run.generation, ...grant() }));
       }
 
       const body = message.data as { run_id: string; lease_generation: number; events?: LocalOnlyEvent[] };

@@ -1,5 +1,5 @@
 import { generateKeyPairSync, randomUUID, sign, type KeyObject } from "node:crypto";
-import { canonicalJson, signJob, signSandboxCommand, sha256Text, type Job, type JobKeyring, type SignedJob, type SandboxCommand, type SignedSandboxCommand } from "@fulcrumaxe/runner-protocol";
+import { bindJob, canonicalJson, signJob, signSandboxCommand, sha256Text, type Job, type JobKeyring, type SignedJob, type SandboxCommand, type SignedSandboxCommand } from "@fulcrumaxe/runner-protocol";
 import { roleToolsDigest } from "../../src/job/roleTools.js";
 
 export const KEY_ID = "test-key-1";
@@ -8,6 +8,9 @@ const jwk = publicKey.export({ format: "jwk" }) as { kty: "OKP"; crv: "Ed25519";
 /** The runner's pinned keyring in tests: the one public key that `signedJob` signs with. */
 export const KEYRING: JobKeyring = { [KEY_ID]: jwk };
 export const OTHER_KEYRING: JobKeyring = { [KEY_ID]: generateKeyPairSync("ed25519").publicKey.export({ format: "jwk" }) as { kty: "OKP"; crv: "Ed25519"; x: string } };
+
+/** PH-4.10x: the identity the job-handler rigs run as, and the one the fake cloud binds claims to unless a test says otherwise. */
+export const RIG_IDENTITY = { runnerId: "33333333-3333-4333-8333-333333333333", accountId: "cccccccc-cccc-4ccc-8ccc-cccccccccccc" };
 
 export const NOW = new Date("2026-10-08T12:00:00.000Z");
 
@@ -52,4 +55,9 @@ export function signRaw(job: unknown, key: KeyObject = privateKey): { job: unkno
 /** A sandbox command (stop, delete or reap) signed with the cloud's test key, the way the cloud signs one for the runner it names. */
 export function signedSandboxCommand(command: SandboxCommand): SignedSandboxCommand {
   return signSandboxCommand(command, KEY_ID, privateKey);
+}
+
+/** PH-4.10x: the cloud's claim-time binding on a signed job, made with the test key for the runner, account and lease generation named. */
+export function boundJob(signed: SignedJob, input: { runnerId: string; accountId: string; leaseGeneration: number; now?: Date }): SignedJob {
+  return bindJob(signed, { runnerId: input.runnerId, accountId: input.accountId, leaseGeneration: input.leaseGeneration, now: input.now ?? new Date() }, privateKey);
 }

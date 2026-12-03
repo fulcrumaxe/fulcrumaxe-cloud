@@ -20,7 +20,7 @@ import type { WorkspaceSource } from "../../src/vm/workspace/crossing.js";
 import type { WorkspaceArchive } from "../../src/vm/workspace/guestWorkspace.js";
 import { fakeGitPath } from "../helpers/fakeGitPath.js";
 import { ledgerOptions } from "../helpers/ledgerOptions.js";
-import { jobFor, KEYRING, signedJob } from "../helpers/signedJob.js";
+import { jobFor, KEYRING, signedJob, RIG_IDENTITY } from "../helpers/signedJob.js";
 import { startStrictRunnerCloud, type StrictRunnerCloud } from "../helpers/strictRunnerCloud.js";
 
 const clock: Clock = { now: () => new Date(), sleep: (_ms, signal) => new Promise<void>((resolve) => (signal.aborted ? resolve() : setTimeout(resolve, 1))) };
@@ -147,7 +147,7 @@ function rig(over: { portTimeouts?: number[]; portRunIds?: string[]; wallClockMs
   const archive = { gz: Buffer.alloc(0), commit: TIP, commitText: Buffer.alloc(0), tree: "c".repeat(40), items: [] } as WorkspaceArchive;
   const rigClock: Clock = over.sleeps === undefined ? clock : { now: clock.now, sleep: (ms, signal) => (over.sleeps?.push(ms), clock.sleep(ms, signal)) };
   const deps: JobHandlerDeps = {
-    client, keyring: KEYRING, clock: rigClock, run, sandbox: vmPort, ledger: createFileLedger(path.join(root, `jobs-${++rigs}.json`), ledgerOptions()), git: makeGit("b"), gitA: makeGit("a"), events: createEventRelay(),
+    client, keyring: KEYRING, identity: RIG_IDENTITY, clock: rigClock, run, sandbox: vmPort, ledger: createFileLedger(path.join(root, `jobs-${++rigs}.json`), ledgerOptions()), git: makeGit("b"), gitA: makeGit("a"), events: createEventRelay(),
     recordSession: async () => {}, heartbeatMs: 1e9, flushMs: 1e9, runJobFn: runJob, browserReady: () => undefined,
     ...(over.steps === undefined ? {} : { onStep: (line: string) => void over.steps?.push(line) }),
     ...(over.shutdown === undefined ? {} : { shutdown: over.shutdown }),

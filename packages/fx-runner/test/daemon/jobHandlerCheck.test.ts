@@ -22,7 +22,7 @@ import { AgentRunFailed } from "../../src/sandbox/agentOutcome.js";
 import type { SandboxPort, StartDetachedOptions } from "../../src/sandbox/port.js";
 import { fakeGitPath } from "../helpers/fakeGitPath.js";
 import { ledgerOptions } from "../helpers/ledgerOptions.js";
-import { jobFor, KEYRING, signRaw } from "../helpers/signedJob.js";
+import { jobFor, KEYRING, signRaw, RIG_IDENTITY } from "../helpers/signedJob.js";
 import { roleToolsDigest } from "../../src/job/roleTools.js";
 import { startStrictRunnerCloud, type StrictRunnerCloud } from "../helpers/strictRunnerCloud.js";
 
@@ -88,7 +88,7 @@ function rig(over: { agentFails?: unknown; apiKey?: string; home?: string; start
   // The pin is the merge-base with the default branch, never the commit the run started from (BASE).
   git.checkBase = async () => (over.pin === undefined ? PIN : over.pin);
   const deps: JobHandlerDeps = {
-    client, keyring: KEYRING, ...(over.home === undefined ? {} : { checkHome: over.home }), clock, run, sandbox: port, ledger: createFileLedger(path.join(root, `jobs-${++rigs}.json`), ledgerOptions()), git, events: createEventRelay(),
+    client, keyring: KEYRING, identity: RIG_IDENTITY, ...(over.home === undefined ? {} : { checkHome: over.home }), clock, run, sandbox: port, ledger: createFileLedger(path.join(root, `jobs-${++rigs}.json`), ledgerOptions()), git, events: createEventRelay(),
     recordSession: (id, workspace) => recordSession(path.join(root, "sessions.json"), id, workspace), heartbeatMs: over.heartbeatMs ?? 1e9, flushMs: 1e9, runJobFn: runJob,
     ...(over.steps === undefined ? {} : { onStep: (line: string) => over.steps!.push(line) }),
     ...(over.shell === false ? {} : { nix: withShell }),

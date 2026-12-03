@@ -1,8 +1,8 @@
-import { generateKeyPairSync, randomUUID } from "node:crypto";
+import { createPublicKey, generateKeyPairSync, randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { markRunnerWork, setPendingHooks } from "@fx/core/src/pendingWork.js";
-import { RUNNER_ELIGIBLE_ROLES, RUNNER_MAX_RUN_WALL_CLOCK_MS, RUNNER_SETUP_DETAILS, jobRefusedText, runnerSetupText, sha256Text, signJob, type Job } from "@fulcrumaxe/runner-protocol";
+import { JOB_BINDING_PROTOCOL, JOB_BINDING_TTL_SECONDS, bindJob, verifyJob, RUNNER_ELIGIBLE_ROLES, RUNNER_MAX_RUN_WALL_CLOCK_MS, RUNNER_SETUP_DETAILS, jobRefusedText, runnerSetupText, sha256Text, signJob, type Job } from "@fulcrumaxe/runner-protocol";
 import { createPool } from "@fx/db/src/pool.js";
 import { seedAccount, type SeedRefs } from "@fx/db/test/helpers/seed.js";
 import { insertRunner } from "@fx/db/test/helpers/runnerFixtures.js";
@@ -1096,6 +1096,50 @@ describe("runner claim, heartbeat and events [pg]", () => {
       expect(results.filter((r) => r.outcome === "accepted")).toHaveLength(1);
       expect(results.filter((r) => r.outcome === "seq_not_increasing")).toEqual([{ outcome: "seq_not_increasing", lastAcceptedSeq: 2 }, { outcome: "seq_not_increasing", lastAcceptedSeq: 2 }]);
       expect(await events(id, "runner.event")).toHaveLength(3);
+    });
+  });
+  /** PH-4.10x: the claim-time binding, against the real claim and the real lease generation. */
+  describe("a claim binds the signed job to the claiming runner (PH-4.10x)", () => {
+    const publicKey = createPublicKey(key);
+    const keyring = { k1: publicKey };
+    const binding = () => createRunnerClaimFacade(writerPool, { visibility: { visibility: async () => visibility }, now: () => clock, randomBetween: (min) => min, bindJob: (signed, input) => bindJob(signed, input, key) });
+    const setVersion = (id: string, version: number | null) => admin.query("UPDATE runners SET protocol_version = $2 WHERE id = $1", [id, version]);
+
+    it("a runner at the binding protocol is handed the job bound to its own runner, account, run and lease generation, for one lease and a margin", async () => {
+      await setVersion(runner, JOB_BINDING_PROTOCOL);
+      const id = await pending();
+      const result = await binding().claimRunnerRun({ accountId: A.accountId, runnerId: runner });
+      if (result.kind !== "claimed") throw new Error("not claimed");
+      expect(result.runId).toBe(id);
+      const bound = result.signedJob.binding;
+      expect(bound).toMatchObject({ purpose: "job_claim_v1", runner_id: runner, account_id: A.accountId, run_id: id, lease_generation: result.leaseGeneration, key_id: "k1" });
+      expect(Date.parse(bound!.expires_at) - Date.parse(bound!.issued_at)).toBe(JOB_BINDING_TTL_SECONDS * 1000);
+      expect(Date.parse(bound!.issued_at)).toBe(clock);
+      // the runner's own check accepts it, and another runner of the same account, or another account's runner, refuses it
+      const mine = { runnerId: runner, accountId: A.accountId, runId: id, leaseGeneration: result.leaseGeneration };
+      expect(verifyJob(result.signedJob, keyring, { now: new Date(clock), binding: mine }).run_id).toBe(id);
+      expect(() => verifyJob(result.signedJob, keyring, { now: new Date(clock), binding: { ...mine, runnerId: randomUUID() } })).toThrow();
+      expect(() => verifyJob(result.signedJob, keyring, { now: new Date(clock), binding: { ...mine, accountId: randomUUID() } })).toThrow();
+      expect(() => verifyJob(result.signedJob, keyring, { now: new Date(clock + JOB_BINDING_TTL_SECONDS * 1000), binding: mine })).toThrow();
+    });
+
+    it("a runner below the binding protocol, or one that never said hello, still gets the old shape: no binding key", async () => {
+      for (const version of [JOB_BINDING_PROTOCOL - 1, null]) {
+        const old = await newRunner();
+        await setVersion(old, version);
+        const id = await pending();
+        const result = await binding().claimRunnerRun({ accountId: A.accountId, runnerId: old });
+        if (result.kind !== "claimed") throw new Error("not claimed");
+        expect(result.runId).toBe(id);
+        expect(Object.keys(result.signedJob).sort()).toEqual(["job", "signature"]);
+      }
+    });
+
+    it("a runner at the binding protocol is offered nothing while this worker cannot sign a binding: the run stays pending", async () => {
+      await setVersion(runner, JOB_BINDING_PROTOCOL);
+      const id = await pending();
+      expect((await claim()).kind).toBe("idle");
+      expect((await row(id)).status).toBe("pending");
     });
   });
 });

@@ -91,6 +91,11 @@ export interface JobHandlerDeps {
   engine?: SandboxEngine;
   /** The public keys job signatures are checked against, pinned by the caller. */
   keyring: JobKeyring;
+  /**
+   * PH-4.10x: this runner's own cloud identity (its registration). Required, so a handler cannot be built without it: a claimed job must carry the cloud's claim-time binding for exactly this runner and account, this run and this lease generation,
+   * or it is refused (`job_binding_invalid`). `run.ts` always sets it: a runner at `JOB_BINDING_PROTOCOL` talks only to a cloud that binds (hello refuses a newer runner, 426), so it needs no unbound window.
+   */
+  identity: { runnerId: string; accountId: string };
   clock: Clock;
   /** Everything `runJob` needs except the ledger and the sandbox, which the handler supplies. */
   run: Omit<RunJobDeps, "sandbox" | "ledger">;
@@ -566,8 +571,12 @@ export function createJobHandler(deps: JobHandlerDeps): (claimed: Claimed) => Pr
   }
 
   return async (claimed) => {
-    const verified = verifyJob(claimed.signedJob, deps.keyring, deps.clock.now(), deps.engine);
-    if (!verified.ok) return refuse(claimed, verified.reason);
+    const verified = verifyJob(claimed.signedJob, deps.keyring, deps.clock.now(), deps.engine, { ...deps.identity, runId: claimed.runId, leaseGeneration: claimed.leaseGeneration });
+    if (!verified.ok) {
+      // One fixed line, no values: a binding refused only for its time points at this machine's clock.
+      if (verified.clockHint === true) deps.onStep?.("fx-runner: a claimed job was refused for its time; this machine's clock may be off");
+      return refuse(claimed, verified.reason);
+    }
     const job = verified.job;
     // The signed job's own mode picks the path (C27 section 4.1); nothing on this machine can change it.
     const git: GitPath = job.mode === "verified" ? deps.gitA ?? UNPINNED_PATH : deps.git;

@@ -32,7 +32,7 @@ import { manualClock, until } from "../helpers/manualClock.js";
 import { fakeSandboxHost } from "../helpers/fakeSandboxHost.js";
 import { WSL2_KERNEL, fakeWslMachine, type WslMachineOptions } from "../helpers/fakeWslMachine.js";
 import { startStrictRunnerCloud, type StrictRunnerCloud } from "../helpers/strictRunnerCloud.js";
-import { KEY_ID, KEYRING, OTHER_KEYRING, signedJob, signedSandboxCommand } from "../helpers/signedJob.js";
+import { KEY_ID, KEYRING, OTHER_KEYRING, boundJob, signedJob, signedSandboxCommand } from "../helpers/signedJob.js";
 import { PACKAGE_DIR } from "../helpers/srcFiles.js";
 import { shellSandboxUsable, testLaunch } from "../helpers/launch.js";
 import { VERCEL_PROTECTED_BODY } from "../helpers/vercelProtected.js";
@@ -63,8 +63,11 @@ const git = (...args: string[]): string =>
 function register(origin: string): void {
   key = generateRunnerKey();
   saveRunnerKey(stateDir, key);
-  saveRegistration(stateDir, { version: 1, cloud_origin: origin, runner_id: randomUUID(), account_id: randomUUID(), credential_mode: "subscription", jkt: key.jkt, registered_at: new Date().toISOString() });
+  const identity = { runnerId: randomUUID(), accountId: randomUUID() };
+  saveRegistration(stateDir, { version: 1, cloud_origin: origin, runner_id: identity.runnerId, account_id: identity.accountId, credential_mode: "subscription", jkt: key.jkt, registered_at: new Date().toISOString() });
   cloud.trust(key.publicJwk);
+  // PH-4.10x: the cloud binds each claimed job to this runner and account, as a cloud at protocol 29 does.
+  cloud.bindClaimsTo = identity;
 }
 
 beforeEach(async () => {
@@ -2367,4 +2370,42 @@ describe("D#587 B-5b-3a: the microVM engine in the composed daemon", () => {
     expect(existsSync(path.join(fake.dir, "argv.txt"))).toBe(false);
     expect((await stop(run)).code).toBe(0);
   }, 60_000);
+});
+
+describe("PH-4.10x: the composed daemon requires the claim binding for its own registration", () => {
+  const fresh = () => signedJob({ issued_at: new Date(Date.now() - 60_000).toISOString(), expires_at: new Date(Date.now() + 3_600_000).toISOString() });
+  async function refused(job: ReturnType<typeof signedJob>): Promise<void> {
+    cloud.enqueue(job);
+    const run = start();
+    await until(() => cloud.runs.get(job.job.run_id)?.endedBy !== undefined);
+    expect(cloud.runs.get(job.job.run_id)!.endedBy).toMatchObject({ type: "run_ended", reason: "job_refused", detail: "job_binding_invalid" });
+    expect(await stop(run)).toMatchObject({ code: 0 });
+    expect(fake.spawnCount()).toBe(0);
+    expect(existsSync(path.join(stateDir, "jobs"))).toBe(false);
+    expect(existsSync(path.join(home, ".cache", "fx-runner", "workspaces"))).toBe(false);
+  }
+
+  it("a job the cloud handed out unbound is refused job_binding_invalid and nothing is started", async () => {
+    register(cloud.origin);
+    cloud.bindClaimsTo = undefined;
+    await refused(fresh());
+  });
+
+  it("control: a job bound to this registration is not refused for its binding (the identity wiring in run.ts is what makes it so)", async () => {
+    register(cloud.origin);
+    const job = fresh();
+    cloud.enqueue(job);
+    const run = start();
+    // The run either starts the agent or ends for some other reason (this rig has no remote); only a binding refusal would be wrong.
+    await until(() => fake.spawnCount() > 0 || cloud.runs.get(job.job.run_id)?.endedBy !== undefined, 20_000);
+    expect(cloud.runs.get(job.job.run_id)?.endedBy).not.toMatchObject({ detail: "job_binding_invalid" });
+    await stop(run);
+  }, 60_000);
+
+  it("a job bound to another runner id is refused job_binding_invalid and nothing is started", async () => {
+    register(cloud.origin);
+    cloud.bindClaimsTo = undefined;
+    const mine = loadRegistration(stateDir)!;
+    await refused(boundJob(fresh(), { runnerId: "44444444-4444-4444-8444-444444444444", accountId: mine.account_id, leaseGeneration: 1 }));
+  });
 });

@@ -33,6 +33,8 @@ export interface RunnerRigInput {
   cloudOrigin: string;
   key: RunnerKey;
   keyring: JobKeyring;
+  /** PH-4.10x: the runner's own cloud identity; a claimed job must be bound to it. */
+  identity: { runnerId: string; accountId: string };
   /** The agent CLI the runner was told at setup, and the directory it is in. */
   binary: string;
   /** Where a repo's remote is (the local bare repository). */
@@ -93,6 +95,7 @@ export function createRunnerRig(input: RunnerRigInput): RunnerRig {
   const handle = createJobHandler({
     client,
     keyring: input.keyring,
+    identity: input.identity,
     clock: realClock,
     ledger: createMemoryLedger(),
     git,
