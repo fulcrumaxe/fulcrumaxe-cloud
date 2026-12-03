@@ -35,12 +35,20 @@ interface TwinFacts {
   runnerId: string | null;
   setupId: string | null;
   set: { overlay_globs: string[]; install_paths: string[]; blob_globs: string[]; identifier_rules_path: string | null; plan_data_rules_path: string | null };
+  /** The approved rule file shas that still apply: a pin counts only while the twin's rule path for that slot is the path it was approved at (FU-413). */
+  rulePins: { identifier?: string; plan_data?: string };
+}
+
+/** A pin applies only to the path it was approved at, and only when it is a git object sha. */
+function pinFor<S extends "identifier" | "plan_data">(pin: { path?: unknown; sha?: unknown } | undefined, currentPath: string | null, slot: S): Partial<Record<S, string>> {
+  if (pin === undefined || currentPath === null || pin.path !== currentPath || typeof pin.sha !== "string" || !SHA40.test(pin.sha)) return {};
+  return { [slot]: pin.sha } as Partial<Record<S, string>>;
 }
 
 async function readFacts(client: PoolClient, accountId: string, twinId: string): Promise<TwinFacts | null> {
   const t = (
-    await client.query<{ public_repo_id: string; private_repo_id: string | null; state: string; published_private_sha: string | null; publish_pr: number | null; publish_head: string | null; binary_globs: string[] } & Omit<TwinFacts["set"], "blob_globs">>(
-      `SELECT public_repo_id, private_repo_id, state, published_private_sha, publish_pr, publish_head, overlay_globs, install_paths, binary_globs, identifier_rules_path, plan_data_rules_path
+    await client.query<{ public_repo_id: string; private_repo_id: string | null; state: string; published_private_sha: string | null; publish_pr: number | null; publish_head: string | null; binary_globs: string[]; approved_rule_files: Record<string, { path?: unknown; sha?: unknown }> | null } & Omit<TwinFacts["set"], "blob_globs">>(
+      `SELECT public_repo_id, private_repo_id, state, published_private_sha, publish_pr, publish_head, overlay_globs, install_paths, binary_globs, identifier_rules_path, plan_data_rules_path, approved_rule_files
          FROM repo_twins WHERE account_id = $1 AND id = $2 AND state <> 'removed'`,
       [accountId, twinId],
     )
@@ -57,6 +65,10 @@ async function readFacts(client: PoolClient, accountId: string, twinId: string):
   return {
     state: t.state, base: t.published_private_sha, publishPr: t.publish_pr, publishHead: t.publish_head, public: pub, private: prv, runnerId: placed?.runner_id ?? null, setupId: setup?.id ?? null,
     set: { overlay_globs: t.overlay_globs, install_paths: t.install_paths, blob_globs: t.binary_globs, identifier_rules_path: t.identifier_rules_path, plan_data_rules_path: t.plan_data_rules_path },
+    rulePins: {
+      ...pinFor(t.approved_rule_files?.identifier, t.identifier_rules_path, "identifier"),
+      ...pinFor(t.approved_rule_files?.plan_data, t.plan_data_rules_path, "plan_data"),
+    },
   };
 }
 
@@ -143,6 +155,8 @@ export async function issueTwinPublish(deps: RunnerCloudDeps, principal: { accou
       base_names: baseRules.names,
       ...(baseRules.words.length > 0 ? { base_words: baseRules.words } : {}),
       ...(baseRules.mask.length > 0 ? { mask_names: baseRules.mask } : {}),
+      // FU-413: the approved rule files. With a pin the runner holds a rule file to exactly that object; with none the head's file must be the published base's.
+      ...(Object.keys(facts.rulePins).length > 0 ? { rule_pins: facts.rulePins } : {}),
     },
   } as MachineJob);
   let row: { o_result: string; o_attempt: number | null };

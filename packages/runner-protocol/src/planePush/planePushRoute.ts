@@ -292,28 +292,57 @@ async function readRuleFile(repoDir: string, rev: string, path: string): Promise
   }
 }
 
+const RULE_FIELDS = ["identifierRulesPath", "planDataRulesPath"] as const;
+
+/** The git object a declared rule file is at `rev`; "" when there is no such path (or it cannot be read). */
+async function ruleObjectAt(repoDir: string, rev: string, rulePath: string): Promise<string> {
+  try {
+    return (await git(repoDir, ["rev-parse", "--verify", "--quiet", "--end-of-options", `${rev}:${rulePath}`])).toString("utf8").trim();
+  } catch {
+    // fx-swallow-ok: no such path at that commit is the empty answer
+    return "";
+  }
+}
+
 /**
  * Refuses an item that changes, adds or removes a declared rule file between its private base and head (`scan_refused`, `rule_file_changed`).
  * Compared by the object each commit holds at that path; a path that is absent (or unreadable) at a commit is the empty answer. Runs before
  * anything is built or scanned, for every caller of the route.
+ *
+ * Export mode (FU-413) with a pin on the pairing (`ruleShaPins`): a pinned file is held to the approved object at the head, whatever the base holds, so an approved change passes and any other one refuses. An unpinned file is held to
+ * the base, as before. A refusal names every changed file with its object shas (the approved one, else the base's, and the head's), so the cloud can show a person exactly what they are asked to approve.
  */
-export async function assertRuleFilesUnchanged(repoDir: string, base: string, head: string, pairing: Pick<RepoPairing, "identifierRulesPath" | "planDataRulesPath">, exportMode = false): Promise<void> {
-  for (const rulePath of [pairing.identifierRulesPath, pairing.planDataRulesPath]) {
+export async function assertRuleFilesUnchanged(repoDir: string, base: string, head: string, pairing: Pick<RepoPairing, "identifierRulesPath" | "planDataRulesPath" | "ruleShaPins">, exportMode = false): Promise<void> {
+  const refusals: Refusal[] = [];
+  for (const field of RULE_FIELDS) {
+    const rulePath = pairing[field];
     if (!rulePath) continue;
-    const objectAt = async (rev: string): Promise<string> => {
-      try {
-        return (await git(repoDir, ["rev-parse", "--verify", "--quiet", "--end-of-options", `${rev}:${rulePath}`])).toString("utf8").trim();
-      } catch {
-        // fx-swallow-ok: no such path at that commit is the empty answer
-        return "";
-      }
-    };
-    if ((await objectAt(base)) !== (await objectAt(head))) {
-      throw new PlaneRouteError("scan_refused", exportMode ? "a declared rule file changed since the last published version, and the rules are read from that version, so this range cannot be published until the rule change is approved. The approval step is not available yet; report it to the team. Nothing is pushed" : "a declared rule file was changed by this item; nothing is pushed", [
-        { kind: "rule_file_changed", path: rulePath, message: exportMode ? `the declared rule file ${rulePath} changed since the last published version: the rules are read from that version, so it cannot be published until a person approves the rule change` : `the declared rule file ${rulePath} was changed by this item` },
-      ]);
-    }
+    const pin = exportMode ? pairing.ruleShaPins?.[field] : undefined;
+    const atBase = await ruleObjectAt(repoDir, base, rulePath);
+    const atHead = await ruleObjectAt(repoDir, head, rulePath);
+    if (pin === undefined ? atBase === atHead : atHead === pin) continue;
+    const before = pin ?? atBase;
+    refusals.push({
+      kind: "rule_file_changed",
+      path: rulePath,
+      message: exportMode ? `the declared rule file ${rulePath} is not the approved one: it changed since ${pin === undefined ? "the last published version" : "it was approved"}, and a person must approve the change` : `the declared rule file ${rulePath} was changed by this item`,
+      ...(exportMode ? { ruleFile: { field, old: before === "" ? null : before, new: atHead === "" ? null : atHead } } : {}),
+    });
   }
+  if (refusals.length > 0) {
+    throw new PlaneRouteError("scan_refused", exportMode ? "a declared rule file is not the one approved, so this range cannot be published until a person approves the rule change. Nothing is pushed" : "a declared rule file was changed by this item; nothing is pushed", refusals);
+  }
+}
+
+/** Export mode: whether an approved rule change rides in this range, a pinned file that is at the head what the pin says and not what the base holds. The rules are then read at the head (every other declared file is the same object there). */
+export async function rulesApprovedAtHead(repoDir: string, base: string, head: string, pairing: Pick<RepoPairing, "identifierRulesPath" | "planDataRulesPath" | "ruleShaPins">): Promise<boolean> {
+  for (const field of RULE_FIELDS) {
+    const rulePath = pairing[field];
+    const pin = pairing.ruleShaPins?.[field];
+    if (!rulePath || pin === undefined) continue;
+    if ((await ruleObjectAt(repoDir, head, rulePath)) === pin && (await ruleObjectAt(repoDir, base, rulePath)) !== pin) return true;
+  }
+  return false;
 }
 
 /**
@@ -410,7 +439,8 @@ async function routeAndPushOnce(input: PlaneRouteInput, deps: PlaneRouteDeps): P
   if (exportMode && baseRules.length === 0 && !decision.pairing.identifierRulesPath && !decision.pairing.planDataRulesPath) {
     throw new PlaneRouteError("scan_refused", "no scan rules exist for this twin, so nothing can be checked; nothing is pushed", [{ kind: "no_rules", message: "no declared rule file and no cloud name rules: a scan with no rules is refused" }]);
   }
-  const ruleRev = exportMode ? input.privateBase : input.privateDefaultTip;
+  // Export: the rules are the published base's, or the head's when a pinned rule file was approved in this range (the guard above made every other declared file the same object at both).
+  const ruleRev = exportMode ? ((await rulesApprovedAtHead(input.repoDir, input.privateBase, input.privateHead, decision.pairing)) ? input.privateHead : input.privateBase) : input.privateDefaultTip;
 
   const allChanges = await itemChanges(input.repoDir, input.privateBase, input.privateHead);
   // Export: a change at a private path is not published and not refused. It is dropped here, before anything is built; the scan below still refuses an overlay path in the commit.

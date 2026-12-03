@@ -470,6 +470,90 @@ describe('repo twins API', () => {
     expect(asked).toEqual([]);
   });
 
+  describe('FU-413: approving a changed rule file', () => {
+    const OLD = '9'.repeat(40);
+    const NEW = 'd'.repeat(40);
+    const BASE = '1'.repeat(40);
+    const HEAD = '2'.repeat(40);
+    /** A twin refused the way a publish that found a changed rule file leaves it (the rows the runner's report and the failed step write). */
+    const refused = async (who: Identity, names: [string, string] = ['widgets', 'widgets-private']) => {
+      const t = await readyTwin(who, undefined, names);
+      await admin.query(
+        `UPDATE repo_twins SET state = 'refused', failure_code = 'scan_refused', failure_reason = 'rule_file_changed', failure_at = now(), identifier_rules_path = 'rules/ids.txt',
+                rule_change = $2::jsonb WHERE id = $1`,
+        [t.id, JSON.stringify({ identifier: { path: 'rules/ids.txt', old: OLD, new: NEW }, base: BASE, head: HEAD })],
+      );
+      return t;
+    };
+    const item = async (who: Identity, repo: string) => ((await (await call(who, 'GET', `/repos/${repo}/twin`)).json()) as { twin: Record<string, unknown> }).twin;
+
+    it('the twin reads with the pending change (paths and shas, no content) only while it is refused for it, and null otherwise', async () => {
+      const owner = await account();
+      const t = await refused(owner);
+      expect(await item(owner, t.pub)).toMatchObject({ state: 'refused', failure_code: 'scan_refused', rule_change: { base: BASE, head: HEAD, files: [{ slot: 'identifier', path: 'rules/ids.txt', old: OLD, new: NEW }] } });
+      // a stale change under another refusal is never shown
+      await admin.query("UPDATE repo_twins SET failure_reason = 'identifier_hit' WHERE id = $1", [t.id]);
+      expect(await item(owner, t.pub)).toMatchObject({ rule_change: null });
+      const plain = await readyTwin(owner, undefined, ['gadgets', 'gadgets-private']);
+      expect(await item(owner, plain.pub)).toMatchObject({ rule_change: null });
+    });
+
+    it('approving by the shas shown pins them, makes the twin ready, answers the twin and writes one audit row for the person; a second approval has nothing to approve', async () => {
+      const owner = await account();
+      const t = await refused(owner);
+      const res = await call(owner, 'POST', `/twins/${t.id}/approve-rules`, { identifier_sha: NEW });
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({ id: t.id, state: 'ready', failure_code: null, rule_change: null });
+      expect((await admin.query('SELECT approved_rule_files, rules_approved_by FROM repo_twins WHERE id = $1', [t.id])).rows[0]).toEqual({ approved_rule_files: { identifier: { path: 'rules/ids.txt', sha: NEW } }, rules_approved_by: owner.userId });
+      const log = await admin.query("SELECT actor, payload FROM audit_log WHERE account_id = $1 AND action = 'twin.rules_approved'", [owner.accountId]);
+      expect(log.rows).toEqual([{ actor: owner.userId, payload: expect.objectContaining({ twin_id: t.id, files: { identifier: { old: OLD, new: NEW } } }) }]);
+      const again = await call(owner, 'POST', `/twins/${t.id}/approve-rules`, { identifier_sha: NEW });
+      expect(again.status).toBe(409);
+      expect(await again.json()).toMatchObject({ error: { code: 'twin_state' }, data: { state: 'ready' } });
+    });
+
+    it('is for an owner or admin: a member is 403 and a stranger from another account sees a 404, and neither changes the twin', async () => {
+      const owner = await account();
+      const t = await refused(owner);
+      const member = await addMember(owner.accountId, 'member');
+      expect((await call(member, 'POST', `/twins/${t.id}/approve-rules`, { identifier_sha: NEW })).status).toBe(403);
+      const stranger = await account();
+      expect((await call(stranger, 'POST', `/twins/${t.id}/approve-rules`, { identifier_sha: NEW })).status).toBe(404);
+      expect(await stateOf(t.id)).toBe('refused');
+      expect((await call(await addMember(owner.accountId, 'admin'), 'POST', `/twins/${t.id}/approve-rules`, { identifier_sha: NEW })).status).toBe(200);
+    });
+
+    it('shas that are not the pending ones are 409 twin_rules_changed and nothing is written; a bad or empty body is 422', async () => {
+      const owner = await account();
+      const t = await refused(owner);
+      const changed = await call(owner, 'POST', `/twins/${t.id}/approve-rules`, { identifier_sha: OLD });
+      expect(changed.status).toBe(409);
+      expect(await changed.json()).toMatchObject({ error: { code: 'twin_rules_changed' } });
+      expect((await call(owner, 'POST', `/twins/${t.id}/approve-rules`, { identifier_sha: NEW, plan_data_sha: NEW })).status).toBe(409);
+      for (const body of [{}, { identifier_sha: 'xyz' }, { identifier_sha: NEW.toUpperCase() }, { identifier_sha: NEW, extra: 1 }]) expect((await call(owner, 'POST', `/twins/${t.id}/approve-rules`, body)).status, JSON.stringify(body)).toBe(422);
+      expect(await stateOf(t.id)).toBe('refused');
+      expect((await admin.query("SELECT 1 FROM audit_log WHERE account_id = $1 AND action = 'twin.rules_approved'", [owner.accountId])).rows).toHaveLength(0);
+    });
+
+    it('a twin that is not waiting on a rule change (ready, or refused for something else) is 409 twin_state, and a sibling twin of the same account is untouched', async () => {
+      const owner = await account();
+      const plain = await readyTwin(owner, undefined, ['gadgets', 'gadgets-private']);
+      const other = await refused(owner, ['gizmos', 'gizmos-private']);
+      const res = await call(owner, 'POST', `/twins/${plain.id}/approve-rules`, { identifier_sha: NEW });
+      expect(res.status).toBe(409);
+      expect(await res.json()).toMatchObject({ error: { code: 'twin_state' }, data: { state: 'ready' } });
+      expect(await stateOf(other.id)).toBe('refused');
+    });
+
+    it('answers 503 with the kill switch off, and writes nothing', async () => {
+      twinRouteDeps.enabled = false;
+      const owner = await account();
+      const t = await refused(owner);
+      expect((await call(owner, 'POST', `/twins/${t.id}/approve-rules`, { identifier_sha: NEW })).status).toBe(503);
+      expect(await stateOf(t.id)).toBe('refused');
+    });
+  });
+
   it('stopping a twin closes its open publish pull request after the removal, and only then; a close that fails never undoes the removal', async () => {
     const owner = await account();
     const closed: Array<{ accountId: string; userId: string; twinId: string }> = [];

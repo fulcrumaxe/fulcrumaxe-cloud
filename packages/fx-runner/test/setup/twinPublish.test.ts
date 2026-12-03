@@ -392,6 +392,53 @@ describe("the refusals: each one pushes nothing", () => {
     nothingSent(w, before);
   }, 60_000);
 
+  describe("FU-413: the approved rule file, pinned by object sha in the signed job", () => {
+    const CHANGE = (d: string): void => {
+      putIn(d, ".autonomous-team/ids.txt", RULES("zzz-never-matches"));
+      putIn(d, "docs/notes.md", "an ordinary note\n");
+    };
+    const rigged = () =>
+      world({ set: { identifier_rules_path: ".autonomous-team/ids.txt" }, baseFiles: (d) => putIn(d, ".autonomous-team/ids.txt", RULES("acme-corp")), changes: CHANGE });
+    const objectAt = (w: Awaited<ReturnType<typeof world>>, rev: string): string => git(w.fx.repo, "rev-parse", `${rev}:.autonomous-team/ids.txt`);
+
+    it("an unpinned change is reported to the cloud with its path and object shas before and after, so a person can be asked to approve exactly that", async () => {
+      const w = await rigged();
+      const last = (await run(w)).at(-1);
+      expect(last).toMatchObject({ state: "failed", failure_code: "scan_refused", failure_reason: "rule_file_changed" });
+      expect(last?.rule_change).toEqual({ identifier: { path: ".autonomous-team/ids.txt", old: objectAt(w, w.base), new: objectAt(w, w.head) } });
+    });
+
+    it("a pin on the head's object publishes the range: the approved file is the one in force, and one pull request is opened", async () => {
+      const w = await rigged();
+      const steps = await run(w, w.job({ rule_pins: { identifier: objectAt(w, w.head) } }));
+      expect(steps.at(-1)).toMatchObject({ sub_step: "pr_open", state: "ok" });
+      expect(w.opened).toHaveLength(1);
+    });
+
+    it("a pin on any other object refuses, names the approved sha as the old one and pushes nothing", async () => {
+      const w = await rigged();
+      const before = refs(w.pub);
+      const stale = objectAt(w, w.base);
+      const last = (await run(w, w.job({ rule_pins: { identifier: stale } }))).at(-1);
+      expect(last).toMatchObject({ state: "failed", failure_code: "scan_refused", failure_reason: "rule_file_changed" });
+      expect(last?.rule_change).toEqual({ identifier: { path: ".autonomous-team/ids.txt", old: stale, new: objectAt(w, w.head) } });
+      nothingSent(w, before);
+    });
+
+    it("a pin for a rule file the job does not declare is dropped, and the rule file that is declared stays unpinned", async () => {
+      const w = await rigged();
+      const before = refs(w.pub);
+      const last = (await run(w, w.job({ rule_pins: { plan_data: objectAt(w, w.head) } }))).at(-1);
+      expect(last).toMatchObject({ state: "failed", failure_reason: "rule_file_changed" });
+      nothingSent(w, before);
+    });
+
+    it("the schema takes a pin only as git object shas, by slot, and nothing else", () => {
+      const bad = [{ identifier: "nothex" }, { identifier: "A".repeat(40) }, { other: "a".repeat(40) }, { identifier: "a".repeat(41) }];
+      for (const pin of bad) expect(() => MachineJobSchema.parse({ ...jobOf({ kind: "twin_publish", repo_gh_id: 2 }), args: { twin_id: TWIN_ID, public: { owner: "acme", name: "widgets", gh_id: 1, tip: "a".repeat(40) }, private: { owner: "acme", name: "widgets-private", gh_id: 2, base: "b".repeat(40), head: "c".repeat(40) }, branch: `fx/publish-${"c".repeat(12)}`, private_set: SET, base_names: ["acme/widgets-private"], rule_pins: pin } })).toThrow();
+    });
+  });
+
   it("the rules are read at the last published base, not the head: a commit that empties the rules and adds a private name is refused", async () => {
     const w = await world({
       set: { identifier_rules_path: ".autonomous-team/ids.txt" },

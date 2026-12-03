@@ -278,6 +278,84 @@ describe("rule files in export mode", () => {
   });
 });
 
+describe("approved rule files in export mode (FU-413)", () => {
+  const NEW_RULES = `${IDS}=== FORBIDDEN_PATTERNS_START ===\nnewly-forbidden\n=== FORBIDDEN_PATTERNS_END ===\n`;
+  const objectAt = (rev: string, path: string): string => sh(priv, "rev-parse", `${rev}:${path}`);
+  const pinned = (identifier?: string, planData?: string): RepoPairing => ({ ...pairing, ruleShaPins: { ...(identifier === undefined ? {} : { identifierRulesPath: identifier }), ...(planData === undefined ? {} : { planDataRulesPath: planData }) } });
+  const withPairing = (p: RepoPairing): Partial<PlaneRouteDeps> => ({ loadPairing: async () => p });
+
+  it("an unpinned refusal names the file and its object shas at the published base and at the head, and nothing of its content", async () => {
+    put(priv, { "src/a.ts": "export const a = 1;\nexport const b2 = 2;\n", "rules/ids.txt": NEW_RULES });
+    commitAll(priv, "rules and code");
+    const e = await refusedWith({ privateDefaultTip: privateBase });
+    expect(e.refusals).toEqual([expect.objectContaining({ kind: "rule_file_changed", path: "rules/ids.txt", ruleFile: { field: "identifierRulesPath", old: objectAt(privateBase, "rules/ids.txt"), new: objectAt("HEAD", "rules/ids.txt") } })]);
+    expect(JSON.stringify(e.refusals)).not.toContain("newly-forbidden");
+  });
+
+  it("a pin on the head's object lets the change through, and the scan then uses the approved rules (a private name they list is refused, clean code is pushed)", async () => {
+    put(priv, { "src/a.ts": "export const a = 1;\nconst x = 'newly-forbidden';\n", "rules/ids.txt": NEW_RULES });
+    commitAll(priv, "rules and code");
+    const approved = objectAt("HEAD", "rules/ids.txt");
+    const hit = await refusedWith({ privateDefaultTip: privateBase }, withPairing(pinned(approved)));
+    expect(hit.code).toBe("scan_refused");
+    expect(hit.refusals).toEqual([expect.objectContaining({ kind: "identifier_hit", path: "src/a.ts" })]);
+    put(priv, { "src/a.ts": "export const a = 1;\nexport const clean = 3;\n" });
+    commitAll(priv, "clean code");
+    const api = fakeApi();
+    const r = await routeAndPush(input({ privateDefaultTip: privateBase }), deps({ api, ...withPairing(pinned(approved)) }));
+    expect(r.plane).toBe("paired");
+    expect(api.opened).toHaveLength(1);
+  });
+
+  it("a pin that is not the head's object refuses, naming the approved sha as the old one; the base's own file is no excuse", async () => {
+    put(priv, { "src/a.ts": "export const a = 1;\nexport const b2 = 2;\n", "rules/ids.txt": NEW_RULES });
+    commitAll(priv, "rules and code");
+    const stale = objectAt(privateBase, "rules/ids.txt");
+    const e = await refusedWith({ privateDefaultTip: privateBase }, withPairing(pinned(stale)));
+    expect(e.refusals).toEqual([expect.objectContaining({ kind: "rule_file_changed", ruleFile: { field: "identifierRulesPath", old: stale, new: objectAt("HEAD", "rules/ids.txt") } })]);
+    const other = await refusedWith({ privateDefaultTip: privateBase }, withPairing(pinned("0".repeat(40))));
+    expect(other.refusals).toEqual([expect.objectContaining({ kind: "rule_file_changed", ruleFile: expect.objectContaining({ old: "0".repeat(40) }) })]);
+  });
+
+  it("with the rule file unchanged, a pin that is not its object still refuses (the base is held to the pin), and a pin that is its object passes", async () => {
+    put(priv, { "src/a.ts": "export const a = 1;\nexport const b2 = 2;\n" });
+    commitAll(priv, "code only");
+    const e = await refusedWith({ privateDefaultTip: privateBase }, withPairing(pinned("1".repeat(40))));
+    expect(e.refusals).toEqual([expect.objectContaining({ kind: "rule_file_changed", path: "rules/ids.txt", ruleFile: { field: "identifierRulesPath", old: "1".repeat(40), new: objectAt("HEAD", "rules/ids.txt") } })]);
+    const r = await routeAndPush(input({ privateDefaultTip: privateBase }), deps({ api: fakeApi(), ...withPairing(pinned(objectAt("HEAD", "rules/ids.txt"))) }));
+    expect(r.plane).toBe("paired");
+  });
+
+  it("each file is held to its own pin: approving one does not approve the other, and both are named when both changed", async () => {
+    put(priv, { "src/a.ts": "export const a = 1;\nexport const b2 = 2;\n", "rules/ids.txt": NEW_RULES, "rules/plan.json": JSON.stringify({ priceUsdPerMonth: 1234 }) });
+    commitAll(priv, "both rule files");
+    const both = await refusedWith({ privateDefaultTip: privateBase });
+    expect(both.refusals.map((r) => r.path)).toEqual(["rules/ids.txt", "rules/plan.json"]);
+    const onlyIds = await refusedWith({ privateDefaultTip: privateBase }, withPairing(pinned(objectAt("HEAD", "rules/ids.txt"))));
+    expect(onlyIds.refusals.map((r) => r.path)).toEqual(["rules/plan.json"]);
+    const r = await routeAndPush(input({ privateDefaultTip: privateBase }), deps({ api: fakeApi(), ...withPairing(pinned(objectAt("HEAD", "rules/ids.txt"), objectAt("HEAD", "rules/plan.json"))) }));
+    expect(r.plane).toBe("paired");
+  });
+
+  it("a rule file removed at the head is refused with no new sha to approve, pin or no pin", async () => {
+    sh(priv, "rm", "-q", "rules/ids.txt");
+    put(priv, { "src/a.ts": "export const a = 1;\nexport const b2 = 2;\n" });
+    commitAll(priv, "remove the rules");
+    for (const p of [pairing, pinned(objectAt(privateBase, "rules/ids.txt"))]) {
+      const e = await refusedWith({ privateDefaultTip: privateBase }, withPairing(p));
+      expect(e.refusals).toEqual([expect.objectContaining({ kind: "rule_file_changed", ruleFile: expect.objectContaining({ new: null }) })]);
+    }
+  });
+
+  it("a pin never changes the default (refuse) mode: a changed rule file is still refused there, even when pinned to the head", async () => {
+    put(priv, { "src/a.ts": "export const a = 5;\n", "rules/ids.txt": `${IDS}# comment\n` });
+    commitAll(priv, "rules and code");
+    const e = await refusal(routeAndPush(input({ mode: "refuse", privateDefaultTip: privateBase }), deps(withPairing(pinned(objectAt("HEAD", "rules/ids.txt"))))));
+    expect(e.refusals).toEqual([expect.objectContaining({ kind: "rule_file_changed", path: "rules/ids.txt" })]);
+    expect(e.refusals[0]).not.toHaveProperty("ruleFile");
+  });
+});
+
 describe("binary files in export mode", () => {
   const BIN = Buffer.from([1, 2, 0, 3, 4]);
 

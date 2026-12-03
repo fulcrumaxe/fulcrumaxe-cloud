@@ -122,6 +122,8 @@ export interface Refusal {
   line?: number;
   /** The rule that fired: `identifier-rule#N`, or a plan-data key path. Never the matched text. */
   rule?: string;
+  /** `rule_file_changed` in export mode (FU-413): which declared rule file it is, and its git object sha before (the approved one, else the published base's; null: absent) and now. Shas only, never content. */
+  ruleFile?: { field: "identifierRulesPath" | "planDataRulesPath"; old: string | null; new: string | null };
 }
 
 /** One path the commit changes over its parent, as git reports it. */

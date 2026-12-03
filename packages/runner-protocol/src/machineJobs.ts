@@ -116,6 +116,9 @@ export const MachineJob = z
       // The private repository's bare name (whole word) and the public repository's own forms, which the name scan consumes first so the public repo's own name still publishes.
       base_words: z.array(z.string().min(3).max(100)).max(5).optional(),
       mask_names: z.array(z.string().min(3).max(200)).max(20).optional(),
+      // The rule files a person approved, by git object sha (the cloud's `approved_rule_files`, only a slot whose path is still the twin's current one). A slot with a pin must hold exactly that object at the head; a slot with none keeps the rule
+      // that the head's file is the one at the published base. Absent: nothing is pinned.
+      rule_pins: strict({ identifier: z.string().regex(SHA40_PATTERN).optional(), plan_data: z.string().regex(SHA40_PATTERN).optional() }).optional(),
     })),
     // D#845 ON-27d2: the twin's sync, the public repository's change coming in. Homed on the twin's private repository and setup like the others; it READS the public repository anonymously and pushes ONE commit (the listed
     // `paths` set to the public tip's blobs, on the twin's tip `private.base`) to a branch of the TWIN, so the only token ever minted is the twin's. The private set rides in the signed bytes so the runner can refuse a path of it.
@@ -210,6 +213,11 @@ export const MACHINE_JOB_FINAL_STEP: Partial<Record<MachineJobKind, SetupRunnerS
 export const SETUP_SUB_STEPS = ["engine_fetch", "plan_fetch", "sandbox_boot", "workspace_in", "bootstrap", "preflight", "interview", "wiring", "deps", "labels", "sandbox_hook", "bundle", "done", "finalize", "bundle_out", "twin_fetch", "push", "pr_open", "gh_labels"] as const;
 export const SETUP_FAILURE_REASON_PATTERN = /^[a-z][a-z0-9_]{0,31}$/;
 
+const TwinRuleChangeFile = strict({ path: z.string().min(1).max(200), old: z.string().regex(SHA40_PATTERN).nullable(), new: z.string().regex(SHA40_PATTERN) });
+/** FU-413: the rule files a twin publish found changed, by slot. At least one. */
+export const TwinRuleChange = strict({ identifier: TwinRuleChangeFile.optional(), plan_data: TwinRuleChangeFile.optional() }).refine((c) => c.identifier !== undefined || c.plan_data !== undefined, { message: "at least one rule file" });
+export type TwinRuleChange = z.infer<typeof TwinRuleChange>;
+
 /**
  * The body of `POST /api/runner/setup/:setup_id/progress`. Closed. `job_id` names the machine job the report belongs to, so a late report from an earlier attempt is told from the current one. `state` takes
  * the engine's coldstart states, `skipped` included. `failure_code` is a coldstart code (`missing_topic:<id>` carries its topic) or one of `SETUP_FAILURE_CODES`; `failure_reason` is one closed word that
@@ -225,7 +233,10 @@ export const SetupProgressBody = strict({
   bundle_bytes: z.number().int().min(0).max(2_147_483_647).optional(),
   /** D#845 Ruling 73: the commit the runner pushed. Only on the `push` step reported `ok`; the cloud keeps it as `install_head_sha`. */
   head_sha: z.string().regex(SHA40_PATTERN).optional(),
+  /** FU-413: a twin publish refused for a rule file that is not the approved one. Per slot: the file's path, its object sha at the published base (null: not there) and at the head. Git shas only, never content. */
+  rule_change: TwinRuleChange.optional(),
 }).superRefine((body, ctx) => {
+  if (body.rule_change !== undefined && !(body.state === "failed" && body.failure_code === "scan_refused" && body.failure_reason === "rule_file_changed")) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "a rule change rides with a scan_refused failure whose reason is rule_file_changed and nowhere else", path: ["rule_change"] });
   if (body.head_sha !== undefined && !(body.sub_step === "push" && body.state === "ok")) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "a head is reported with the push step ok and nowhere else", path: ["head_sha"] });
   // A failed step names its code; a skipped one may (`cloud_owned`); a started or ok one names none. A reason needs a code, and a code that already carries its topic takes none.
   if ((body.state === "failed" && body.failure_code === undefined) || ((body.state === "started" || body.state === "ok") && body.failure_code !== undefined)) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "a failed step names its code and a started or ok one names none", path: ["failure_code"] });

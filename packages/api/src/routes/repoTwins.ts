@@ -4,7 +4,7 @@ import type { Pool } from "pg";
 import { descriptionHash } from "@fx/core/src/github/createRepoState.js";
 import { validateNewRepo } from "@fx/core/src/github/repoName.js";
 import { assertRepoIdShape } from "@fx/core/src/repos/read.js";
-import { changeRepoTwin, checkRepoTwinAgain, getRepoTwin, getTwinCreateFacts, TWIN_ENABLED, TwinStateError, type RepoTwin, type TwinAction } from "@fx/core/src/repos/twins.js";
+import { approveTwinRules, changeRepoTwin, checkRepoTwinAgain, getRepoTwin, getTwinCreateFacts, TWIN_ENABLED, TwinRuleChangedError, TwinStateError, type RepoTwin, type TwinAction } from "@fx/core/src/repos/twins.js";
 import { adoptTwinPlanWhenReady } from "@fx/core/src/repos/twinAdopt.js";
 import { getTwinPaths, setTwinPaths, TwinPathsConflictError, TwinRemovedError, TWIN_FIXED_PRIVATE, type TwinPaths } from "@fx/core/src/repos/twinPaths.js";
 import type { RouteEntry } from "../registry.js";
@@ -52,6 +52,11 @@ const enabled = (): void => {
 const idParams = z.object({ id: z.string() });
 const createBody = z.object({ name: z.string().optional() }).strict();
 const mergeBody = z.object({ pr: z.literal("publish") }).strict();
+const sha40 = z.string().regex(/^[0-9a-f]{40}$/);
+const approveBody = z
+  .object({ identifier_sha: sha40.optional(), plan_data_sha: sha40.optional() })
+  .strict()
+  .refine((b) => b.identifier_sha !== undefined || b.plan_data_sha !== undefined, { message: "name at least one rule file's sha" });
 
 const twinSchema = z.object({
   id: z.string(),
@@ -72,13 +77,24 @@ const twinSchema = z.object({
   new_changes_count: z.number().int().nullable(),
   /** `public_repo_private`: the public repo has turned private and the twin keeps working; null otherwise. */
   note: z.enum(["public_repo_private"]).nullable(),
+  /**
+   * Set while the twin is refused because a declared rule file is not the approved one (FU-413): the published base and the head the publish looked at, and per rule file its path and git object sha before and now.
+   * Shas only, never content: a person reads the file on the private repo (compare `base` with `head` there) and approves the shas shown. Null otherwise.
+   */
+  rule_change: z
+    .object({
+      base: z.string(),
+      head: z.string(),
+      files: z.array(z.object({ slot: z.enum(["identifier", "plan_data"]), path: z.string(), old: z.string().nullable(), new: z.string() })),
+    })
+    .nullable(),
   created_at: z.string(),
   updated_at: z.string(),
 });
 
 const toItem = (t: RepoTwin): z.infer<typeof twinSchema> => ({
   id: t.id, public_repo_id: t.publicRepoId, private_repo_id: t.privateRepoId, private_name: t.privateName, state: t.state, overlay_globs: t.overlayGlobs,
-  published_private_sha: t.publishedPrivateSha, synced_public_sha: t.syncedPublicSha, publish_pr: t.publishPr, sync_pr: t.syncPr, failure_code: t.failureCode, merged_count: t.mergedCount, new_changes_count: t.newChangesCount, note: t.note,
+  published_private_sha: t.publishedPrivateSha, synced_public_sha: t.syncedPublicSha, publish_pr: t.publishPr, sync_pr: t.syncPr, failure_code: t.failureCode, merged_count: t.mergedCount, new_changes_count: t.newChangesCount, note: t.note, rule_change: t.ruleChange,
   created_at: t.createdAt, updated_at: t.updatedAt,
 });
 
@@ -284,6 +300,32 @@ export const repoTwinRoutes: RouteEntry[] = [
         return toItem(await checkRepoTwinAgain({ pool: ctx.pool, principal: ctx.principal }, input.params.id!));
       } catch (err) {
         if (err instanceof TwinStateError) throw new ApiError(409, "twin_state", `a twin that is ${err.state} cannot be checked again`, undefined, { state: err.state });
+        throw err;
+      }
+    },
+  },
+  {
+    method: "POST",
+    path: "/api/v1/twins/{id}/approve-rules",
+    operationId: "approveRepoTwinRules",
+    summary: "Approve the changed rule file a refused twin is waiting on, by the git object shas shown (owner or admin)",
+    description:
+      "`{id}` is the twin. A publish is refused when a declared rule file (the private-name rules or the plan-figure rules) is not the one approved, or, with none approved yet, not the one at the last published version; the twin's `rule_change` then names each file's path and its git object sha before and now (never content; the person reads the change on the private repo). Send back the `new` sha of each file in `rule_change`, as `identifier_sha` and `plan_data_sha`. The shas are pinned, the twin is ready again and the next publish is held to them. One audit row. Shas that are not the ones pending now (a newer change arrived, or the rule file's path moved) are `twin_rules_changed` and nothing is written.",
+    extraResponses: {
+      ...stateExtra,
+      "404": "`not_found`: no such twin.",
+      "409": "`twin_state` (the twin is not waiting on a rule change; `data.state` is what it is) or `twin_rules_changed` (the shas are not the pending ones: read the twin again). Nothing changed.",
+    },
+    ...common,
+    bodySchema: approveBody,
+    async handler(ctx, input) {
+      enabled();
+      const body = input.body as z.infer<typeof approveBody>;
+      try {
+        return toItem(await approveTwinRules({ pool: ctx.pool, principal: ctx.principal }, input.params.id!, { ...(body.identifier_sha === undefined ? {} : { identifier: body.identifier_sha }), ...(body.plan_data_sha === undefined ? {} : { planData: body.plan_data_sha }) }));
+      } catch (err) {
+        if (err instanceof TwinStateError) throw new ApiError(409, "twin_state", `a twin that is ${err.state} is not waiting on a rule change`, undefined, { state: err.state });
+        if (err instanceof TwinRuleChangedError) throw new ApiError(409, "twin_rules_changed", "the rule change is not the one you were shown; look at it again");
         throw err;
       }
     },

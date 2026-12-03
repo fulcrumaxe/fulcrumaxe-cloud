@@ -2187,6 +2187,16 @@ export interface Operations {
         merged_count: (number) | (null);
         new_changes_count: (number) | (null);
         note: ("public_repo_private") | (null);
+        rule_change: ({
+          base: string;
+          head: string;
+          files: Array<{
+            slot: "identifier" | "plan_data";
+            path: string;
+            old: string | null;
+            new: string;
+          }>;
+        }) | (null);
         created_at: string;
         updated_at: string;
       }) | (null);
@@ -2275,6 +2285,16 @@ export interface Operations {
       merged_count: (number) | (null);
       new_changes_count: (number) | (null);
       note: ("public_repo_private") | (null);
+      rule_change: ({
+        base: string;
+        head: string;
+        files: Array<{
+          slot: "identifier" | "plan_data";
+          path: string;
+          old: string | null;
+          new: string;
+        }>;
+      }) | (null);
       created_at: string;
       updated_at: string;
     };
@@ -2300,6 +2320,16 @@ export interface Operations {
       merged_count: (number) | (null);
       new_changes_count: (number) | (null);
       note: ("public_repo_private") | (null);
+      rule_change: ({
+        base: string;
+        head: string;
+        files: Array<{
+          slot: "identifier" | "plan_data";
+          path: string;
+          old: string | null;
+          new: string;
+        }>;
+      }) | (null);
       created_at: string;
       updated_at: string;
     };
@@ -2325,6 +2355,54 @@ export interface Operations {
       merged_count: (number) | (null);
       new_changes_count: (number) | (null);
       note: ("public_repo_private") | (null);
+      rule_change: ({
+        base: string;
+        head: string;
+        files: Array<{
+          slot: "identifier" | "plan_data";
+          path: string;
+          old: string | null;
+          new: string;
+        }>;
+      }) | (null);
+      created_at: string;
+      updated_at: string;
+    };
+  };
+  approveRepoTwinRules: {
+    path: {
+      id: string;
+    };
+    query: undefined;
+    body: {
+      identifier_sha?: string;
+      plan_data_sha?: string;
+    };
+    response: {
+      id: string;
+      public_repo_id: string;
+      private_repo_id: string | null;
+      private_name: string;
+      state: "creating" | "not_connected" | "seeding" | "ready" | "paused" | "conflict" | "refused" | "failed" | "removed";
+      overlay_globs: Array<string>;
+      published_private_sha: string | null;
+      synced_public_sha: string | null;
+      publish_pr: (number) | (null);
+      sync_pr: (number) | (null);
+      failure_code: string | null;
+      merged_count: (number) | (null);
+      new_changes_count: (number) | (null);
+      note: ("public_repo_private") | (null);
+      rule_change: ({
+        base: string;
+        head: string;
+        files: Array<{
+          slot: "identifier" | "plan_data";
+          path: string;
+          old: string | null;
+          new: string;
+        }>;
+      }) | (null);
       created_at: string;
       updated_at: string;
     };
@@ -2392,6 +2470,16 @@ export interface Operations {
       merged_count: (number) | (null);
       new_changes_count: (number) | (null);
       note: ("public_repo_private") | (null);
+      rule_change: ({
+        base: string;
+        head: string;
+        files: Array<{
+          slot: "identifier" | "plan_data";
+          path: string;
+          old: string | null;
+          new: string;
+        }>;
+      }) | (null);
       created_at: string;
       updated_at: string;
     };
@@ -8445,6 +8533,17 @@ export const operations = {
     pathParams: ["id"],
     queryParams: [],
     hasBody: false,
+  },
+  approveRepoTwinRules: {
+    method: "POST",
+    path: "/api/v1/twins/{id}/approve-rules",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: ["id"],
+    queryParams: [],
+    hasBody: true,
   },
   mergeRepoTwinPr: {
     method: "POST",
