@@ -306,14 +306,21 @@ describe('engine plan items (real Postgres, strict Stripe fake)', () => {
 
       it('two engine checkouts at once take the subscription lock one after the other: one engine item, total max of the two', async () => {
         const t = await billed([{ priceId: ENGINE, quantity: 1 }]);
+        // Which checkout reaches the lock first is the scheduler's choice, so the test fixes it: the 5-engine checkout is started alone and the 3-engine one only once the first's write is in flight, i.e.
+        // while the first certainly holds the lock. Without the lock the second would read the old quantity of 1 and write its own change beside the first (two writes, a lowered total possible).
+        let inFlight!: () => void;
+        const firstWriteInFlight = new Promise<void>((r) => (inFlight = r));
         let first = true;
         server.world.onRequest = async (req) => {
           if (req.method === 'POST' && first) {
             first = false;
-            await new Promise((r) => setTimeout(r, 250)); // the first write is slow: without the lock the second reads the old quantity and may lower the total
+            inFlight();
+            await new Promise((r) => setTimeout(r, 250)); // the first write is slow: the second checkout has to wait for it
           }
         };
-        const results = await Promise.all([createCheckoutSession(ctx(t), input(t, { plan: 'engine', quantity: 5 })), createCheckoutSession(ctx(t), input(t, { plan: 'engine', quantity: 3 }))]);
+        const raise5 = createCheckoutSession(ctx(t), input(t, { plan: 'engine', quantity: 5 }));
+        await firstWriteInFlight;
+        const results = await Promise.all([raise5, createCheckoutSession(ctx(t), input(t, { plan: 'engine', quantity: 3 }))]);
         expect(results.every((r) => r.ok)).toBe(true);
         expect(t.fake.items!.filter((i) => i.priceId === ENGINE)).toHaveLength(1);
         expect(ratio(t).quantity).toBe(5);
