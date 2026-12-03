@@ -102,6 +102,7 @@ export default defineWorkspace([
   "packages/stats",
   "packages/telemetry",
   "packages/trust",
+  "packages/visual-qa",
   "packages/webhooks",
   "packages/worker",
   {

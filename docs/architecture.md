@@ -142,6 +142,7 @@ Every edge below is a real `dependencies` entry in the source project's `package
 | `packages/sitekit-template` | `@fx/design`, `@fx/sitekit-claims` |
 | `packages/spend` | `@fx/core`, `@fx/plan-data` |
 | `packages/telemetry` | `@fx/runtime` |
+| `packages/visual-qa` | `@fx/model-call`, `@fx/model-connection`, `@fx/net-guard` |
 | `packages/webhooks` | `@fx/core`, `@fx/db`, `@fx/model-connection`, `@fx/net-guard`, `@fx/telemetry` |
 | `packages/worker` | `@fulcrumaxe/runner-protocol`, `@fx/core`, `@fx/db`, `@fx/decisions`, `@fx/github`, `@fx/model-connection`, `@fx/model-router`, `@fx/net-guard`, `@fx/notify`, `@fx/receipts`, `@fx/roles`, `@fx/runner`, `@fx/spend`, `@fx/telemetry`, `@fx/trust` |
 

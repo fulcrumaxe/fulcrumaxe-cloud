@@ -1684,6 +1684,37 @@ importers:
         specifier: ^2.1.8
         version: 2.1.9(@types/node@24.19.0)(supports-color@10.2.2)
 
+  packages/visual-qa:
+    dependencies:
+      '@fx/model-call':
+        specifier: workspace:*
+        version: link:../model-call
+      '@fx/model-connection':
+        specifier: workspace:*
+        version: link:../model-connection
+      '@fx/net-guard':
+        specifier: workspace:*
+        version: link:../net-guard
+    devDependencies:
+      '@fx/db':
+        specifier: workspace:*
+        version: link:../db
+      '@fx/test-guard':
+        specifier: workspace:*
+        version: link:../test-guard
+      '@types/node':
+        specifier: ^24.19.0
+        version: 24.19.0
+      '@types/pg':
+        specifier: ^8.11.10
+        version: 8.23.1
+      typescript:
+        specifier: ^5.7.2
+        version: 5.9.3
+      vitest:
+        specifier: ^2.1.8
+        version: 2.1.9(@types/node@24.19.0)(supports-color@10.2.2)
+
   packages/webhooks:
     dependencies:
       '@fx/core':
