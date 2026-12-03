@@ -854,6 +854,28 @@ describe('machine servers: unpark', () => {
       expect(all).not.toContain('fxrp_');
     });
 
+    it('D#587: a start made with a staging bypass carries it in the new server\'s user_data (a root-only 0600 file outside the service-account home, so outside any link it could plant) and nowhere else; a start without one carries none', async () => {
+      const BYPASS = 'Zq9Xw7Lm3Np5Rt1Vb8Kd2Hs6Jf4Gc0Ya';
+      const who = await owner();
+      const m = await parked(who);
+      await startAll(who, m);
+      const off = JSON.parse(posts().pop()!.body) as { user_data: string };
+      expect(off.user_data).not.toMatch(/bypass|protection/i);
+
+      const who2 = await owner();
+      const m2 = await parked(who2);
+      machineServerDeps.getProtectionBypass = () => BYPASS;
+      const seen: string[] = [];
+      const spies = (['log', 'info', 'warn', 'error', 'debug'] as const).map((n) => vi.spyOn(console, n).mockImplementation((...a: unknown[]) => { seen.push(a.map(String).join(' ')); }));
+      try { await startAll(who2, m2); } finally { for (const s of spies) s.mockRestore(); delete machineServerDeps.getProtectionBypass; }
+      const body = JSON.parse(posts().pop()!.body) as { user_data: string; labels: unknown };
+      const cfg = JSON.parse(body.user_data.slice('#cloud-config\n'.length)) as { write_files: Array<{ path: string; owner: string; permissions: string; content: string }> };
+      expect(cfg.write_files.filter((f) => f.content.includes(BYPASS))).toEqual([{ path: '/root/.fx-unpark-bypass', owner: 'root:root', permissions: '0600', content: BYPASS }]);
+      expect(JSON.stringify(body.labels)).not.toContain(BYPASS);
+      const dump = JSON.stringify([world.requests.filter((r) => !(r.method === 'POST' && r.path === '/v1/servers')), await row(m2.id), await jobOf(m2.id), seen, sink]);
+      expect(dump).not.toContain(BYPASS);
+    });
+
     it('plays the whole start end to end through startAll, with the engine count unchanged', async () => {
       const who = await owner();
       const m = await parked(who);

@@ -1,5 +1,10 @@
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import pathMod from "node:path";
 import { describe, expect, it } from "vitest";
-import { NODESOURCE_KEY_FINGERPRINT, STAGE_DIR, USER_DATA_MAX_BYTES, boundSourceIp, renderUserData, type UserDataInput } from "../src/index.js";
+import { BYPASS_ENV_NAME, NODESOURCE_KEY_FINGERPRINT, STAGE_DIR, USER_DATA_MAX_BYTES, boundSourceIp, renderUserData, type UserDataInput } from "../src/index.js";
 
 const SECRET = "fxrp_" + "AbCdEfGhIj".repeat(4);
 const ORIGIN = "https://cloud.example.test";
@@ -187,5 +192,98 @@ describe("boundSourceIp", () => {
   it("reads an IPv4-mapped address as the IPv4 it carries", () => {
     expect(boundSourceIp({ "x-vercel-forwarded-for": "::ffff:203.0.113.7" })).toBe("203.0.113.7");
     expect(boundSourceIp({ "x-vercel-forwarded-for": "2001:db8::1" })).toBe("2001:db8::1");
+  });
+});
+
+/** D#587 / FU-407: the staging-only bypass for a rented server. Off unless a secret is handed in. */
+describe("renderUserData: protection bypass (staging only)", () => {
+  const BYPASS = "Zq9Xw7Lm3Np5Rt1Vb8Kd2Hs6Jf4Gc0Ya";
+  const bootstrap = (text: string): string => file(text, "/usr/local/sbin/fx-bootstrap").content;
+
+  it("absent: the user_data is byte-for-byte what it was before the option existed", () => {
+    const text = renderUserData(input());
+    // The digest was taken from the unchanged function (the version before this option) on this exact input.
+    expect(createHash("sha256").update(text).digest("hex")).toBe("1e8bbb33690c0861910fa5ea68b3b6faeb2a0d4bcbae48d7a40ab2c351bf103c");
+    expect(Buffer.byteLength(text)).toBe(4574);
+    expect(renderUserData(input({ protectionBypass: undefined }))).toBe(text);
+    expect(text).not.toMatch(/bypass|protection/i);
+  });
+
+  it("set: the secret is in one root-only staging file, and the bootstrap moves it to the runner's file at mode 0600 owned by fx", () => {
+    const text = renderUserData(input({ protectionBypass: BYPASS }));
+    expect(text.split(BYPASS)).toHaveLength(2);
+    expect(file(text, "/root/.fx-bypass-staging")).toEqual({ path: "/root/.fx-bypass-staging", owner: "root:root", permissions: "0600", content: BYPASS });
+    const holders = parse(text).write_files.filter((w) => w.content.includes(BYPASS));
+    expect(holders.map((h) => h.path)).toEqual(["/root/.fx-bypass-staging"]);
+    expect(JSON.stringify(parse(text).runcmd)).not.toContain(BYPASS);
+    const script = bootstrap(text);
+    expect(script).not.toContain(BYPASS);
+    // The move happens once the user exists, with an explicit mode and owner, then the staging copy goes (and is also removed on any exit).
+    expect(script).toContain("install -d -m u=rwx,go= -o fx -g fx /home/fx/.fx-runner");
+    expect(script).toContain('install -m u=rw,go= -o fx -g fx "$BYPASS_SRC" /home/fx/.fx-runner/bypass && rm -f "$BYPASS_SRC"');
+    expect(script).toContain("trap 'rm -f \"$TOKEN_FILE\" \"$BYPASS_SRC\"' EXIT");
+  });
+
+  it("set: the install curl reads its header from a file, and register and the service unit are told the file's path", () => {
+    const script = bootstrap(renderUserData(input({ protectionBypass: BYPASS })));
+    const lines = script.split("\n");
+    const runner = lines.find((l) => l.startsWith("s_runner()"))!;
+    expect(runner).toContain('-H @"$h"');
+    expect(runner).not.toMatch(/-H\s+["']?x-vercel/);
+    expect(runner).toContain('printf "x-vercel-protection-bypass: %s\\n" "$(cat /home/fx/.fx-runner/bypass)" >"$h"');
+    expect(runner).toContain('rm -f "$f" "$h"');
+    const assign = `${BYPASS_ENV_NAME}=/home/fx/.fx-runner/bypass`;
+    expect(lines.find((l) => l.startsWith("s_register()"))).toContain(`'${assign} /home/fx/.local/bin/fx-runner register`);
+    expect(lines.find((l) => l.startsWith("s_service()"))).toContain(`${assign} /home/fx/.local/bin/fx-runner service install`);
+  });
+
+  it("set: nothing prints the secret, and the size limit still holds", () => {
+    const text = renderUserData(input({ protectionBypass: BYPASS }));
+    const script = bootstrap(text);
+    expect(script).not.toContain(BYPASS);
+    expect(script).not.toMatch(/\bset -x\b/);
+    expect(script).toContain("exec >>/var/log/fx-bootstrap.log 2>&1");
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(USER_DATA_MAX_BYTES);
+  });
+
+  it("both scripts parse, and the install stage run for real sends the header from a file: the secret is in no argument and the temp header file is gone", () => {
+    for (const p of [undefined, BYPASS]) {
+      const script = bootstrap(renderUserData(input({ protectionBypass: p })));
+      const dir = mkdtempSync(pathMod.join(tmpdir(), "rel-c-boot-"));
+      try {
+        writeFileSync(pathMod.join(dir, "script.sh"), script);
+        expect(spawnSync("bash", ["-n", pathMod.join(dir, "script.sh")]).status).toBe(0);
+        if (p === undefined) continue;
+        // The stage's own line, with stand-in runuser, curl and sh on a private PATH (no real network or runner).
+        const line = script.split("\n").find((l) => l.startsWith("s_runner()"))!.replaceAll("/home/fx/.fx-runner/bypass", pathMod.join(dir, "bypass"));
+        writeFileSync(pathMod.join(dir, "bypass"), BYPASS, { mode: 0o600 });
+        const bin = pathMod.join(dir, "bin");
+        mkdirSync(bin);
+        const real = (n: string): string => spawnSync("sh", ["-c", `command -v ${n}`], { encoding: "utf8" }).stdout.trim();
+        const bash = real("bash");
+        const stubs: Record<string, string> = {
+          runuser: `#!${bash}\nexec ${bash} -c "$4"\n`,
+          curl: `#!${bash}\necho "$*" >>${pathMod.join(dir, "argv.txt")}\nfor a in "$@"; do case "$a" in @*) cat "\${a#@}" >${pathMod.join(dir, "header-seen.txt")}; echo "\${a#@}" >${pathMod.join(dir, "header-path.txt")};; esac; done\n`,
+          sh: `#!${bash}\nexit 0\n`,
+        };
+        for (const [n, t] of Object.entries(stubs)) { writeFileSync(pathMod.join(bin, n), t, { mode: 0o755 }); chmodSync(pathMod.join(bin, n), 0o755); }
+        for (const n of ["mktemp", "rm", "cat"]) symlinkSync(real(n), pathMod.join(bin, n));
+        const r = spawnSync(bash, ["-c", `${line}\ns_runner`], { env: { PATH: bin, TMPDIR: dir }, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+        expect(r.status, r.stderr).toBe(0);
+        expect(readFileSync(pathMod.join(dir, "header-seen.txt"), "utf8")).toBe(`x-vercel-protection-bypass: ${BYPASS}\n`);
+        expect(readFileSync(pathMod.join(dir, "argv.txt"), "utf8")).not.toContain(BYPASS);
+        expect(r.stdout + r.stderr).not.toContain(BYPASS);
+        expect(existsSync(readFileSync(pathMod.join(dir, "header-path.txt"), "utf8").trim())).toBe(false);
+      } finally { rmSync(dir, { recursive: true, force: true }); }
+    }
+  });
+
+  it("refuses a secret of the wrong shape without naming it", () => {
+    for (const bad of ["", "short", "has space in it 123456789", "x".repeat(257), "line\nbreak0123456789", "q'uote0123456789ab", "$(id)0123456789abcdef"]) {
+      let message = "";
+      try { renderUserData(input({ protectionBypass: bad })); } catch (e) { message = String((e as Error).message); }
+      expect(message, JSON.stringify(bad)).toMatch(/bypass secret is not in the expected form/);
+      if (bad.length > 4) expect(message).not.toContain(bad);
+    }
   });
 });

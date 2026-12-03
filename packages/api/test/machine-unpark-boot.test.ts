@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -35,19 +36,19 @@ function world(opts: { registration?: string | null } = {}): World {
   const home = path.join(root, "home");
   mkdirSync(bin);
   mkdirSync(path.join(home, ".fx-runner"), { recursive: true });
-  const paths: UnparkPaths = { tokenFile: path.join(root, "unpark-token"), stateDir: path.join(home, ".fx-runner"), fxRunner: path.join(bin, "fx-runner"), log: path.join(root, "unpark.log"), script: path.join(root, "fx-unpark") };
+  const paths: UnparkPaths = { tokenFile: path.join(root, "unpark-token"), stateDir: path.join(home, ".fx-runner"), fxRunner: path.join(bin, "fx-runner"), log: path.join(root, "unpark.log"), script: path.join(root, "fx-unpark"), bypassFile: path.join(root, "unpark-bypass") };
   const calls = path.join(root, "calls.txt");
   const stdinSeen = path.join(root, "stdin.txt");
   const runusers = path.join(root, "runusers.txt");
-  for (const tool of ["bash", "cat", "head", "sed", "stat", "rm", "tr"]) symlinkSync(REAL(tool), path.join(bin, tool));
+  for (const tool of ["bash", "cat", "head", "sed", "stat", "rm", "tr", "mktemp", "mv", "sh"]) symlinkSync(REAL(tool), path.join(bin, tool));
   const realId = REAL("id");
   const stubs: Record<string, string> = {
     // runuser -u fx -- cmd ...: run cmd as the current user.
     runuser: `#!${REAL("bash")}\necho "runuser $2 -- \${*:4}" >>${runusers}\nshift 3\nexec "$@"\n`,
     id: `#!${REAL("bash")}\nif [ "$*" = "-u fx" ]; then echo 4242; else exec ${realId} "$@"; fi\n`,
     systemctl: `#!${REAL("bash")}\necho "systemctl $*" >>${calls}\n`,
-    env: `#!${REAL("bash")}\nwhile [[ "\${1:-}" == *=* ]]; do shift; done\nexec "$@"\n`,
-    "fx-runner": `#!${REAL("bash")}\necho "fx-runner $*" >>${calls}\ncat >${stdinSeen}\n[ -z "\${FAKE_REGISTER_FAIL:-}" ] || { echo "refused" >&2; exit 1; }\n`,
+    env: `#!${REAL("bash")}\nwhile [[ "\${1:-}" == *=* ]]; do echo "env-set \${1%%=*} \${1#*=}" >>${calls}; shift; done\nexec "$@"\n`,
+    "fx-runner": `#!${REAL("bash")}\necho "fx-runner $*" >>${calls}\n[ "\${1:-}" != register ] || cat >${stdinSeen}\n[ -z "\${FAKE_REGISTER_FAIL:-}" ] || { echo "refused" >&2; exit 1; }\n`,
   };
   for (const [name, text] of Object.entries(stubs)) {
     writeFileSync(path.join(bin, name), text, { mode: 0o755 });
@@ -102,6 +103,103 @@ describe("renderUnparkUserData", () => {
   it("refuses anything that is not a provisioning token", () => {
     expect(() => renderUnparkUserData("nope")).toThrow();
     expect(() => renderUnparkUserData(`fxrp_${"a".repeat(39)}\n`)).toThrow();
+  });
+});
+
+const BYPASS = "Zq9Xw7Lm3Np5Rt1Vb8Kd2Hs6Jf4Gc0Ya";
+describe("unpark user_data: protection bypass (staging only, D#587)", () => {
+  const cfgOf = (text: string) => JSON.parse(text.slice("#cloud-config\n".length)) as { write_files: Array<{ path: string; owner: string; permissions: string; content: string }>; runcmd: string[][] };
+  const TOKEN = `fxrp_${"AbCdEfGhIj".repeat(4)}`;
+
+  it("absent: byte-for-byte what it was before the option existed", () => {
+    const text = renderUnparkUserData(TOKEN);
+    // Digest of the unchanged function's output on this input.
+    expect(createHash("sha256").update(text).digest("hex")).toBe("5d7440eb4fbb0f6d6e45ed4e3e7c74d779d749763d1f5e040466c71ed68ab793");
+    expect(Buffer.byteLength(text)).toBe(2579);
+    expect(renderUnparkUserData(TOKEN, undefined)).toBe(text);
+    expect(text).not.toMatch(/bypass/i);
+  });
+
+  it("set: a root-only file OUTSIDE the service account's home holds it, nothing else does, and no write_files entry is under /home/fx", () => {
+    const text = renderUnparkUserData(SENTINEL, BYPASS);
+    expect(text.split(BYPASS)).toHaveLength(2);
+    const cfg = cfgOf(text);
+    expect(cfg.write_files.find((f) => f.path === "/root/.fx-unpark-bypass")).toEqual({ path: "/root/.fx-unpark-bypass", owner: "root:root", permissions: "0600", content: BYPASS });
+    expect(cfg.write_files.filter((f) => f.content.includes(BYPASS))).toHaveLength(1);
+    // cloud-init writes as root and follows links: nothing it writes may sit where fx can plant one.
+    expect(cfg.write_files.filter((f) => f.path.startsWith("/home/fx"))).toEqual([]);
+    expect(JSON.stringify(cfg.runcmd)).not.toContain(BYPASS);
+    expect(cfg.write_files.find((f) => f.path === UNPARK_PATHS.script)!.content).not.toContain(BYPASS);
+  });
+
+  it("refuses a malformed secret without naming it", () => {
+    for (const bad of ["", "short", "has space in it 123456789", "q'uote0123456789ab"]) {
+      let message = "";
+      try { renderUnparkUserData(SENTINEL, bad); } catch (e) { message = String((e as Error).message); }
+      expect(message).toMatch(/bypass secret is not in the expected form/);
+      if (bad.length > 4) expect(message).not.toContain(bad);
+    }
+  });
+
+  const withBypass = (w: World, mode = 0o600): void => writeFileSync(w.paths.bypassFile!, BYPASS, { mode });
+
+  it("the boot script, run for real, installs the file as fx, registers and rewrites the service unit with its PATH, removes the root copy, and never prints, passes or logs the secret", () => {
+    const w = world();
+    withBypass(w);
+    const target = path.join(w.paths.stateDir, "bypass");
+    const r = boot(w, unparkScript(w.paths, true));
+    expect(r.status, r.log).toBe(0);
+    const calls = readFileSync(w.calls, "utf8");
+    expect(calls).toContain(`env-set FX_RUNNER_PROTECTION_BYPASS_FILE ${target}`);
+    expect(calls.indexOf("fx-runner register")).toBeGreaterThan(-1);
+    // The unit is written again after the register, with the path, before the restart.
+    expect(calls.indexOf("fx-runner service install")).toBeGreaterThan(calls.indexOf("fx-runner register"));
+    expect(calls.indexOf("fx-runner service install")).toBeLessThan(calls.indexOf("restart fx-runner.service"));
+    expect(calls.match(/env-set FX_RUNNER_PROTECTION_BYPASS_FILE/g)).toHaveLength(2);
+    expect(lstatSync(target).isFile()).toBe(true);
+    expect(lstatSync(target).mode & 0o777).toBe(0o600);
+    expect(readFileSync(target, "utf8")).toBe(BYPASS);
+    expect(existsSync(w.paths.bypassFile!)).toBe(false);
+    expect(readFileSync(w.runusers, "utf8")).toContain("sh -c");
+    for (const text of [calls, r.log, readFileSync(w.stdinSeen, "utf8"), readFileSync(w.runusers, "utf8")]) expect(text).not.toContain(BYPASS);
+  });
+
+  it("a link fx planted at the target is replaced by a plain 0600 file and its target is left unchanged", () => {
+    const w = world();
+    withBypass(w);
+    const decoy = path.join(w.root, "decoy");
+    writeFileSync(decoy, "root-file", { mode: 0o644 });
+    const target = path.join(w.paths.stateDir, "bypass");
+    symlinkSync(decoy, target);
+    const r = boot(w, unparkScript(w.paths, true));
+    expect(r.status, r.log).toBe(0);
+    expect(readFileSync(decoy, "utf8")).toBe("root-file");
+    expect(lstatSync(decoy).mode & 0o777).toBe(0o644);
+    expect(lstatSync(target).isSymbolicLink()).toBe(false);
+    expect(lstatSync(target).mode & 0o777).toBe(0o600);
+    expect(readFileSync(target, "utf8")).toBe(BYPASS);
+  });
+
+  it("refuses a root bypass file that is a link, missing, or readable by others, before registering anything", () => {
+    for (const how of ["link", "missing", "mode"] as const) {
+      const w = world();
+      if (how === "link") { const real = path.join(w.root, "real"); writeFileSync(real, BYPASS, { mode: 0o600 }); symlinkSync(real, w.paths.bypassFile!); }
+      if (how === "mode") withBypass(w, 0o644);
+      const r = boot(w, unparkScript(w.paths, true));
+      expect(r.status, how).toBe(1);
+      expect(r.log, how).toMatch(/the bypass file|no bypass file/);
+      expect(existsSync(w.calls) ? readFileSync(w.calls, "utf8") : "", how).not.toContain("fx-runner register");
+      expect(existsSync(path.join(w.paths.stateDir, "bypass")), how).toBe(false);
+    }
+  });
+
+  it("without the option the script sets nothing", () => {
+    const w = world();
+    const r = boot(w);
+    expect(r.status).toBe(0);
+    expect(readFileSync(w.calls, "utf8")).not.toContain("env-set FX_RUNNER_PROTECTION_BYPASS_FILE");
+    expect(unparkScript(w.paths)).toBe(unparkScript(w.paths, false));
+    expect(unparkScript(w.paths)).not.toMatch(/bypass/i);
   });
 });
 

@@ -89,4 +89,19 @@ describe("/api/health and the fake provider switch", () => {
     expect(await detail({ ...base, FX_DEPLOY_KIND: "staging", VERCEL_ENV: "production", FX_MACHINE_PROVIDER_FAKE: "1" })).not.toContain(named);
     expect(JSON.stringify(await healthResponse({ ...base, FX_MACHINE_PROVIDER_FAKE: "1" }, null).json())).not.toContain("fake_provider");
   });
+  it("names rented_server_bypass_outside_staging for the operator when the rented-server bypass is set off staging (an unset kind included), and only then", async () => {
+    const base = { ...completeEnv("production"), CRON_SECRET: OPERATOR };
+    const named = "rented_server_bypass_outside_staging";
+    const BYPASS_VALUE = "Zq9Xw7Lm3Np5Rt1Vb8Kd2Hs6Jf4Gc0Ya";
+    expect(await detail({ ...base, FX_DEPLOY_KIND: "production", FX_RENTED_SERVER_PROTECTION_BYPASS: BYPASS_VALUE })).toContain(named);
+    expect(await detail({ ...base, FX_DEPLOY_KIND: undefined, FX_RENTED_SERVER_PROTECTION_BYPASS: BYPASS_VALUE })).toContain(named);
+    expect(await detail(base)).not.toContain(named);
+    expect(await detail({ ...base, FX_DEPLOY_KIND: "production", FX_RENTED_SERVER_PROTECTION_BYPASS: "" })).not.toContain(named);
+    expect(await detail({ ...base, FX_DEPLOY_KIND: "staging", VERCEL_ENV: "production", FX_RENTED_SERVER_PROTECTION_BYPASS: BYPASS_VALUE })).not.toContain(named);
+    // The route's public answer never names it, and no answer ever carries the value.
+    const pub = JSON.stringify(await healthResponse({ ...base, FX_RENTED_SERVER_PROTECTION_BYPASS: BYPASS_VALUE }, null).json());
+    expect(pub).not.toContain("rented_server");
+    expect(pub).not.toContain(BYPASS_VALUE);
+    expect(JSON.stringify(await healthResponse({ ...base, FX_RENTED_SERVER_PROTECTION_BYPASS: BYPASS_VALUE }, `Bearer ${OPERATOR}`).json())).not.toContain(BYPASS_VALUE);
+  });
 });
