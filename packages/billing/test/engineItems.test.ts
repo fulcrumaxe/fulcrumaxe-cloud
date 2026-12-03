@@ -878,6 +878,47 @@ describe('engine plan items (real Postgres, strict Stripe fake)', () => {
       expect((await account(t.accountId)).engine_quantity_below_live_at).toBeNull();
     });
 
+    it('FU-452: the first sighting tells the owner and the admin in the Inbox (not a member), repeats post nothing, and a shortfall that clears and returns posts again', async () => {
+      const t = await billed([{ priceId: STARTER, quantity: 1 }, { priceId: ENGINE, quantity: 3 }]);
+      const admin2 = (await admin.query<{ id: string }>(`INSERT INTO users (id, email) VALUES (gen_random_uuid(), $1) RETURNING id`, [`a-${randomUUID()}@example.test`])).rows[0]!.id;
+      const member = (await admin.query<{ id: string }>(`INSERT INTO users (id, email) VALUES (gen_random_uuid(), $1) RETURNING id`, [`m-${randomUUID()}@example.test`])).rows[0]!.id;
+      await admin.query(`INSERT INTO account_members (account_id, user_id, role) VALUES ($1, $2, 'admin'), ($1, $3, 'member')`, [t.accountId, admin2, member]);
+      const notices = async (user: string) => {
+        const c = await appPool.connect();
+        try {
+          await c.query('BEGIN');
+          await c.query(`SELECT set_config('app.account_id', $1, true), set_config('app.user_id', $2, true)`, [t.accountId, user]);
+          const r = await c.query(`SELECT kind, ref FROM account_notices WHERE kind = 'billing.engines_over_paid'`);
+          await c.query('ROLLBACK');
+          return r.rows;
+        } finally {
+          c.release();
+        }
+      };
+      const resync = async () => {
+        await admin.query(`UPDATE accounts SET stripe_synced_at = NULL WHERE id = $1`, [t.accountId]);
+        await sync(t.sub);
+      };
+      await place(t, 3);
+      await sync(t.sub);
+      expect(await notices(t.userId)).toEqual([]);
+      t.fake.items![1]!.quantity = 1;
+      await resync();
+      expect(await notices(t.userId)).toEqual([{ kind: 'billing.engines_over_paid', ref: null }]);
+      expect(await notices(admin2)).toEqual([{ kind: 'billing.engines_over_paid', ref: null }]);
+      expect(await notices(member)).toEqual([]);
+      await resync();
+      await resync();
+      expect(await notices(t.userId)).toHaveLength(1);
+      t.fake.items![1]!.quantity = 3;
+      await resync();
+      expect(await notices(t.userId)).toHaveLength(1);
+      t.fake.items![1]!.quantity = 2;
+      await resync();
+      expect(await notices(t.userId)).toHaveLength(2);
+      expect(await notices(admin2)).toHaveLength(2);
+    });
+
     it('another account\'s placements are not counted against this one', async () => {
       const mine = await billed([{ priceId: ENGINE, quantity: 1 }]);
       const other = await billed([{ priceId: ENGINE, quantity: 1 }]);
