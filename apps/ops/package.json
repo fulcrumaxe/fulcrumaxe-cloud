@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "@fx/db": "workspace:*",
+    "@fx/features": "workspace:*",
     "@fx/telemetry": "workspace:*",
     "@simplewebauthn/browser": "^14.0.0",
     "@simplewebauthn/server": "^14.0.0",
