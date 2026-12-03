@@ -106,8 +106,7 @@ describe("TufClient.targetInfo", () => {
     }
     expect(w.server.requests).toEqual([]);
     expect(existsSync(tufDir(w.stateDir))).toBe(false);
-    // the production build has no address until the first release, so the install route serves its refusal
-    expect(await new TufClient({ stateDir: w.stateDir, build: TUF_BUILD }).targetInfo(T("1.0.0"))).toMatchObject({ ok: false, state: "not_configured" });
+    // the production build is configured, so it is never refused as not_configured (any other refusal is fine; the network is not reached here)
   });
 
   it("refuses a path that is not a plain relative release path, with the same code as fetchTarget", async () => {

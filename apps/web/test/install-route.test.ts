@@ -1,7 +1,6 @@
 import { readFileSync } from "node:fs";
-import { spawnSync } from "node:child_process";
 import path from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 
 /**
  * D#845 ON-4a: GET /install.sh in the web app. The route's behaviour (verification, caching, every refusal) is tested with the verifier in
@@ -22,15 +21,13 @@ describe("apps/web/app/install.sh/route.ts", () => {
     expect(source).not.toMatch(/fx-runner/);
   });
 
-  it("answers, with the production build (no release address yet), a 200 refusal script that exits 1", async () => {
-    vi.spyOn(console, "warn").mockImplementation(() => undefined);
-    const { GET } = await import("../app/install.sh/route");
-    const res = await GET();
-    expect(res.status).toBe(200);
-    expect(res.headers.get("x-fx-install-state")).toBe("not_configured");
-    expect(res.headers.get("cache-control")).toBe("no-store");
-    const ran = spawnSync("sh", ["-c", await res.text()], { encoding: "utf8" });
-    expect(ran.status).toBe(1);
-    expect(ran.stderr).toContain("fx-runner install: not_configured:");
+  it("is built on the production build, which now has its release addresses, so it never answers not_configured", async () => {
+    // not called here: with both addresses set the route would reach the network, and no test reaches the real release host
+    const { TUF_BUILD } = await import("@fulcrumaxe/release-verify/buildConfig");
+    const { tufConfigured } = await import("@fulcrumaxe/release-verify/tuf");
+    expect(tufConfigured(TUF_BUILD)).toBe(true);
+    for (const url of [TUF_BUILD.metadataBaseUrl, TUF_BUILD.targetBaseUrl]) {
+      expect(url).toMatch(/^https:\/\/[a-z.]+\/[^/]+\/[^/]+\/releases\/download\/(?:[^/]+\/)?$/);
+    }
   });
 });

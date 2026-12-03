@@ -529,8 +529,9 @@ describe("fx-runner vm install", () => {
     expect(w.rootCalls).toHaveLength(0);
     expect(readdirSync(w.stagingRoot).filter((n) => n.startsWith("fx-vm-bundle-"))).toEqual([]);
     // and the real client of a build with no trusted release address says "not configured" the same way, before any root call
+    // (an explicit empty build: the production build has its addresses now, and no test reaches the real release host)
     const real = fakeHost();
-    real.host.tuf = new TufClient({ stateDir: scratch() });
+    real.host.tuf = new TufClient({ stateDir: scratch(), build: { root: undefined, metadataBaseUrl: undefined, targetBaseUrl: undefined } });
     await expect(run(["--yes"], real.host)).rejects.toThrow(CliError);
     expect(real.rootCalls).toHaveLength(0);
   });
