@@ -302,3 +302,72 @@ describe("D#7 DP7-2f: the shared client keeps the live estimate a 409 names", ()
     }
   });
 });
+
+describe("the receipts read is spared on every ten-second tick (a per-account limit)", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.stubGlobal("Node", FakeNode);
+    vi.stubGlobal("document", { hidden: false, activeElement: null, createElement: (t) => new FakeEl(t), createTextNode: (text) => ({ text }) });
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  /** A panel whose ticks the test fires by hand, on a clock the test moves; `rxAnswer` says what each receipts read does (an Error is thrown). */
+  function make(rxAnswer) {
+    const state = { tick: null, now: 1_000_000, reads: 0 };
+    const call = vi.fn(async (method, url) => {
+      if (url.endsWith("/receipts")) {
+        state.reads += 1;
+        const a = typeof rxAnswer === "function" ? rxAnswer(state.reads) : rxAnswer;
+        if (a instanceof Error) throw a;
+        return structuredClone(a);
+      }
+      return structuredClone(ACTIVITY);
+    });
+    const panel = createInsightPanel({ call, now: () => state.now, setInterval: (fn) => ((state.tick = fn), 1), clearInterval: () => {} });
+    const fire = async (ms = 10000) => {
+      state.now += ms;
+      state.tick();
+      await flush();
+    };
+    return { panel, state, fire };
+  }
+  const plain = { total: 1, receipts: [ROWS.free] };
+
+  it("unchanged ticks make one receipts call, not one per tick, until a minute has passed", async () => {
+    const { panel, state, fire } = make(plain);
+    panel.start("item-1");
+    await flush();
+    expect(state.reads).toBe(1);
+    for (let i = 0; i < 5; i++) await fire(); // 50 s
+    expect(state.reads).toBe(1);
+    await fire(); // 60 s since the read
+    expect(state.reads).toBe(2);
+  });
+
+  it("a reversal in progress is read on every tick", async () => {
+    const { panel, state, fire } = make({ total: 1, receipts: [ROWS.running] });
+    panel.start("item-1");
+    await flush();
+    await fire();
+    await fire();
+    expect(state.reads).toBe(3);
+  });
+
+  it("a failed read (a 429 too) keeps the controls, and the next tries wait for the minute", async () => {
+    const limited = Object.assign(new Error("rate limited"), { status: 429, code: "rate_limited" });
+    const { panel, state, fire } = make((n) => (n === 1 ? plain : limited));
+    panel.start("item-1");
+    await flush();
+    expect(byId(panel.el, "pl-reverse")).toHaveLength(1);
+    await fire(60000); // the minute is up: read, and it is refused
+    expect(state.reads).toBe(2);
+    expect(byId(panel.el, "pl-reverse")).toHaveLength(1);
+    await fire();
+    await fire();
+    expect(state.reads).toBe(2); // not hammered while refused
+    expect(byId(panel.el, "pl-reverse")).toHaveLength(1);
+  });
+});

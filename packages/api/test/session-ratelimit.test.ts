@@ -342,6 +342,8 @@ describe('session rate limits', () => {
       expect(Object.fromEntries(own)).toEqual({
         getInstallUrl: 'github-install-url',
         resyncGithubRepos: 'github-resync',
+        listRepoTwinIssues: 'twin-issues-read',
+        listWorkItemReceipts: 'work-item-receipts-read',
         getInterviewRepoSignals: 'interview-signals',
         acceptInterviewSignal: 'interview-signals-accept',
         createRepoIntent: 'github-create-intent',
