@@ -41,6 +41,8 @@ interface Opts {
   usage?: unknown;
   budgets?: unknown;
   usageStatus?: number;
+  /** GET /api/v1/budgets answers this status instead of the body. */
+  budgetsStatus?: number;
   /** The server's plan data setting is missing: GET /api/plans answers 503 plan_data_unavailable. */
   plansUnavailable?: boolean;
   patchBudgets?: (route: Route) => Promise<void>;
@@ -83,6 +85,7 @@ async function boot(page: Page, opts: Opts = {}): Promise<Seen> {
     const req = route.request();
     if (req.method() === "GET") {
       seen.budgets++;
+      if (opts.budgetsStatus) return json(route, opts.budgetsStatus, err("boom"));
       return json(route, 200, opts.budgets ?? BUDGETS);
     }
     seen.sent.push({ method: "PATCH", path: "/api/v1/budgets", body: req.postDataJSON(), headers: await req.allHeaders() });
@@ -244,7 +247,7 @@ test.describe("D#37 WS-F6: Budget & Billing (mocked API)", () => {
       foreground_compute: { spent_usd: 3.25, reserved_usd: 0.5, limit_usd: 41 },
       background_compute: { spent_usd: 12.3456, reserved_usd: 0, limit_usd: 32 },
     };
-    const seen = await boot(page, { usage, budgets: { ...BUDGETS, plan: "scale", model_usd_month: 9.9 } });
+    const seen = await boot(page, { usage, budgets: { ...BUDGETS, plan: "scale", model_usd_month: 9.9 }, account: { plan: "scale" } });
     const cell = (b: string, k: string) => tid(page, `bb-budget-${b}`).locator(`[data-testid="bb-${k}"]`);
     await expect(cell("model", "spent")).toHaveText("$7.10");
     await expect(cell("model", "reserved")).toHaveText("$2.20");
@@ -258,7 +261,7 @@ test.describe("D#37 WS-F6: Budget & Billing (mocked API)", () => {
     // A derived figure (limit minus spent, or a percentage) appearing anywhere would be computed by the app.
     const text = await page.locator(WIN).innerText();
     for (const derived of ["$2.80", "2.8", "$9.30", "%"]) expect(text).not.toContain(derived);
-    await expect(tid(page, "bb-plan")).toHaveText("Starter ($129.00 / month)");
+    await expect(tid(page, "bb-plan")).toHaveText("Scale ($1,299.00 / month)");
     expect(seen.errors).toEqual([]);
     expect(await page.evaluate(() => (window as unknown as { __csp: string[] }).__csp)).toEqual([]);
   });
@@ -582,7 +585,7 @@ test.describe("Budget & Billing: the plan list for a subscribed account", () => 
   });
 
   test("on the smallest plan the others read Upgrade", async ({ page }) => {
-    await boot(page, { admin: true, owner: true, account: { ...SCALE, plan: "starter" } });
+    await boot(page, { admin: true, owner: true, budgets: { ...BUDGETS, plan: "starter" }, account: { ...SCALE, plan: "starter" } });
     await expect(tid(page, "bb-current-starter")).toHaveText("Current plan");
     await expect(tid(page, "bb-change-team")).toHaveText("Upgrade");
     await expect(tid(page, "bb-change-scale")).toHaveText("Upgrade");
@@ -1227,5 +1230,33 @@ test.describe("D#845 MC-11b: Budget & Billing machine figures", () => {
     );
     expect(card.x + card.width).toBeLessThanOrEqual(win.x + win.width + 1);
     expect(await axeSeriousOrCritical(page)).toEqual([]);
+  });
+});
+
+// FU-457: no paid hosted plan. The starter allowances show with a note that hosted runs are off, and the stored plan's name (here "scale") never appears.
+test.describe("Budget & Billing: an account with no paid hosted plan", () => {
+  const UNPAID_BUDGETS = { ...BUDGETS, plan: "starter", hosted_plan_paid: false };
+  test("an owner reads the note and no paid plan's name", async ({ page }) => {
+    await boot(page, { admin: true, owner: true, budgets: UNPAID_BUDGETS, account: { plan: "scale" } });
+    await expect(tid(page, "bb-unpaid-text")).toContainText("Hosted runs are off until then.");
+    await expect(tid(page, "bb-unpaid-text")).not.toContainText("Ask an owner");
+    await expect(tid(page, "bb-plan")).toHaveText("No plan paid yet");
+    await expect(tid(page, "bb-current-scale")).toHaveCount(0);
+  });
+  test("an admin who is not an owner is told to ask an owner", async ({ page }) => {
+    await boot(page, { admin: true, owner: false, budgets: UNPAID_BUDGETS, account: { plan: "scale" } });
+    await expect(tid(page, "bb-unpaid-text")).toContainText("Ask an owner to choose a plan.");
+  });
+  test("when the budgets read fails the stored plan is never named, and no plan is marked current", async ({ page }) => {
+    await boot(page, { admin: true, owner: true, budgetsStatus: 500, account: { ...SCALE, plan: "scale" } });
+    await expect(tid(page, "bb-plan")).toHaveText("Unavailable");
+    await expect(page.locator(`${WIN} [data-testid^="bb-current-"]`)).toHaveCount(0);
+    await expect(tid(page, "bb-plan")).not.toContainText("Scale");
+    for (const id of ["team", "starter"]) await expect(tid(page, `bb-change-${id}`)).toHaveText("Change plan");
+  });
+  test("a paid Starter account sees no note", async ({ page }) => {
+    await boot(page, { admin: true, owner: true, budgets: { ...BUDGETS, plan: "starter", hosted_plan_paid: true } });
+    await expect(tid(page, "bb-budget-model")).toBeVisible();
+    await expect(tid(page, "bb-unpaid-note")).toHaveCount(0);
   });
 });

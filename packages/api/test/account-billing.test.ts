@@ -135,8 +135,20 @@ describe('D#31 API-7a: usage, budgets, account.partner_billed', () => {
       background_compute_usd_month: compute.background,
       compute_cap_usd_month: 67,
       plan: 'team',
+      hosted_plan_paid: true,
     });
     expect((await get('/api/v1/budgets', { bearer: await mintToken(me, ['read']) })).status).toBe(200);
+  });
+
+  // Ruling 42: the page cannot tell an unpaid account from a paid Starter one by `plan`, so the route says it outright.
+  it('GET /budgets says hosted_plan_paid: false for an unpaid account and shows the entry tier, not the stored plan', async () => {
+    const me = await seedAccountWithMember(admin, { plan: 'scale', hostedPlanPaid: false });
+    const body = (await (await get('/api/v1/budgets', { session: me })).json()) as Record<string, unknown>;
+    const entry = await planComputeBudgets(admin, me.accountId, 'starter');
+    expect(body).toMatchObject({ hosted_plan_paid: false, plan: 'starter', foreground_compute_usd_month: entry.foreground });
+    const paidStarter = await seedAccountWithMember(admin, { plan: 'starter', hostedPlanPaid: true });
+    const paid = (await (await get('/api/v1/budgets', { session: paidStarter })).json()) as Record<string, unknown>;
+    expect(paid).toMatchObject({ hosted_plan_paid: true, plan: 'starter' });
   });
 
   it('a token without the read scope is 403 insufficient_scope on both routes', async () => {
@@ -294,6 +306,7 @@ describe('D#31 API-7d: PATCH budgets and account settings', () => {
       background_compute_usd_month: compute.background,
       compute_cap_usd_month: 0,
       plan: 'team',
+      hosted_plan_paid: true,
     });
     expect((await accountRow(me.accountId)).model).toBe(250.5);
     const rows = await audits(me.accountId);

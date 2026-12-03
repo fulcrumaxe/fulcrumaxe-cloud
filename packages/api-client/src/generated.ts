@@ -3762,6 +3762,7 @@ export interface Operations {
       background_compute_usd_month: number;
       compute_cap_usd_month: number;
       plan: string;
+      hosted_plan_paid: boolean;
     };
   };
   updateBudgets: {
@@ -3777,6 +3778,7 @@ export interface Operations {
       background_compute_usd_month: number;
       compute_cap_usd_month: number;
       plan: string;
+      hosted_plan_paid: boolean;
     };
   };
   createPortalSession: {
