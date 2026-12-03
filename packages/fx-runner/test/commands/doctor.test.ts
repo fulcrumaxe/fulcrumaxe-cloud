@@ -429,13 +429,14 @@ describe("shell variables and secrets", () => {
 });
 
 describe("the updates line (D#6 R6-2a)", () => {
-  it("says updates are not configured in this build, never fails the run, and creates no update directory", async () => {
+  it("reports a configured build's update state (nothing checked yet), never fails the run, and creates no update directory", async () => {
     register();
     const result = await doctor();
     expect(result.code).toBe(0);
-    expect(levelOf(result.out, "Updates")).toBe("INFO");
+    expect(levelOf(result.out, "Updates")).toBe("PASS");
     expect(result.out).toContain("Updates:");
-    expect(result.out).toContain("updates are not configured in this build");
+    expect(result.out).toContain("never checked");
+    expect(result.out).not.toContain("updates are not configured in this build");
     expect(existsSync(path.join(stateDir, "tuf"))).toBe(false);
   });
 });

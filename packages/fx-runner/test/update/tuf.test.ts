@@ -467,13 +467,25 @@ describe("acceptance 7: without a root, no network call", () => {
     expect(existsSync(tufDir(stateDir))).toBe(false);
   });
 
-  it("is what the shipped build says: the trusted root is compiled in, the locations are not chosen, so updates stay off", async () => {
+  it("is what the shipped build says: the trusted root and the code plane's release download locations are compiled in, so updates are configured", async () => {
     const { TUF_BUILD } = await import("../../src/update/buildConfig.js");
     const { TRUSTED_ROOT_TEXT } = await import("../../src/update/trustedRoot.js");
     const { tufConfigured } = await import("../../src/update/tuf.js");
-    expect(TUF_BUILD).toEqual({ root: TRUSTED_ROOT_TEXT, metadataBaseUrl: undefined, targetBaseUrl: undefined });
+    expect(TUF_BUILD).toEqual({
+      root: TRUSTED_ROOT_TEXT,
+      metadataBaseUrl: "https://github.com/fulcrumaxe/fulcrumaxe-cloud/releases/download/tuf-metadata/",
+      targetBaseUrl: "https://github.com/fulcrumaxe/fulcrumaxe-cloud/releases/download/",
+    });
     expect(Object.isFrozen(TUF_BUILD)).toBe(true);
-    expect(tufConfigured(TUF_BUILD)).toBe(false);
+    expect(tufConfigured(TUF_BUILD)).toBe(true);
+    // both are https, on the one host, end in a slash, and the metadata sits under the target base
+    for (const url of [TUF_BUILD.metadataBaseUrl, TUF_BUILD.targetBaseUrl]) {
+      const parsed = new URL(url as string);
+      expect(parsed.protocol).toBe("https:");
+      expect(parsed.host).toBe("github.com");
+      expect(url).toMatch(/\/$/);
+    }
+    expect(TUF_BUILD.metadataBaseUrl?.startsWith(TUF_BUILD.targetBaseUrl as string)).toBe(true);
   });
 
   it("ignores a root.json that sits in the state directory when the build has none", async () => {
