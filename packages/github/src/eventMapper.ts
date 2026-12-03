@@ -255,6 +255,8 @@ export interface ProposeIssueEvent {
   labelPermission?: LabelPermission;
   /** The issue author's login from the payload. Used only to decide `origin`; never stored. */
   authorLogin?: string | null;
+  /** True when the issue carries the label the cloud puts on a copy of a public issue it brought into the private repository. Used only to decide `origin`; never stored. */
+  fromPublic?: boolean;
   /** Filled in by the delivery: `agent_run` only when the author is one of the platform App's own bot logins. Absent means `other`. */
   origin?: ProposalOrigin;
 }
@@ -301,7 +303,7 @@ type Actor = { login: string | null } | null;
  * regex-scanned for a bounded digit reference. */
 export interface GithubIssuePayload {
   action: string;
-  issue: { number: number; title?: unknown; body?: unknown; user: Actor; author_association: string | null; state?: unknown; pull_request?: unknown; created_at?: unknown };
+  issue: { number: number; title?: unknown; body?: unknown; user: Actor; author_association: string | null; state?: unknown; pull_request?: unknown; created_at?: unknown; labels?: unknown };
   /** `labeled` and `unlabeled`: the label the event is about, and who did it. */
   label?: { name?: unknown } | null;
   sender?: { login?: unknown } | null;
@@ -311,7 +313,7 @@ export interface GithubIssuePayload {
 export interface GithubIssueCommentPayload {
   action: string;
   comment: { user: Actor; author_association: string | null };
-  issue: { number: number; title?: unknown; body?: unknown; user?: Actor; author_association?: string | null; state?: unknown; pull_request?: unknown; created_at?: unknown };
+  issue: { number: number; title?: unknown; body?: unknown; user?: Actor; author_association?: string | null; state?: unknown; pull_request?: unknown; created_at?: unknown; labels?: unknown };
   repository?: unknown;
   installation?: unknown;
 }
@@ -456,7 +458,7 @@ export function mapEvent(
       );
       if (!allowed) {
         // D#483 S4-d: an author without admin or maintain permission (by the permission lookup, never the association text) is a proposal.
-        return { kind: 'propose_issue', ghNumber: n, title: proposalTitle(p.issue.title, n), summary: fencedIssueSummary(p.issue.body), authorLogin: p.issue.user?.login ?? null };
+        return { kind: 'propose_issue', ghNumber: n, title: proposalTitle(p.issue.title, n), summary: fencedIssueSummary(p.issue.body), authorLogin: p.issue.user?.login ?? null, fromPublic: hasFromPublicLabel(p.issue.labels) };
       }
       return { kind: 'create_work_item', workItemKind: 'issue', ghNumber: n, title: cleanWorkItemTitle(p.issue.title), trust, canCreateWork: allowed };
     }
@@ -664,7 +666,7 @@ export type ApplyResult =
   | { applied: 'pr_push_recorded'; workItemId: string; recorded: boolean }
   | { applied: 'setup_install_pr_closed'; outcome: 'finished' | 'failed' | 'recorded' }
   | { applied: 'engine_update_pr_closed'; outcome: 'finished' | 'failed' | 'recorded' }
-  | { applied: 'twin_publish_pr_closed'; outcome: 'merged' | 'closed' }
+  | { applied: 'twin_publish_pr_closed'; outcome: 'merged' | 'closed'; /** A close unmerged: the commit the twin had recorded for the publish branch, read before the definer cleared it, so the caller can delete the branch while it still holds that commit. */ publishHead?: string; branch?: string }
   | { applied: 'twin_sync_pr_closed'; outcome: 'merged' | 'closed' }
   | { applied: 'queue_event_recorded'; workItemId: string; recorded: boolean }
   | { applied: 'mcp_config_routed' }
@@ -987,8 +989,16 @@ export async function applyMappedEvent(client: PoolClient, ctx: ApplyEventCtx, m
       // D#845 ON-27c2: the watch on a private twin's publish pull request, on the PUBLIC repository (the twin's public repo is this repository). A close or merge of a pull request from the publish branch (the merged head commit goes with it: the anchor is the job that pushed it), in this repository, from this
       // repository's own branch (never a fork), into the default branch: the definer checks the branch against the twin's own publish job and the number against the one it recorded. A pull request it does not know goes on as any other.
       if ((mapped.toStage === 'merged' || mapped.toStage === 'closed_unmerged') && !mapped.isFork && mapped.baseIsDefault === true && typeof mapped.headRef === 'string' && TWIN_PUBLISH_BRANCH.test(mapped.headRef)) {
+        // A close unmerged clears the twin's recorded head (the only record of what the branch held), so it is read first; the branch is deleted after the delivery commits (see `deleteTwinPublishBranch`).
+        let recorded: string | null = null;
+        if (mapped.toStage === 'closed_unmerged') {
+          const head = await client.query<{ publish_head: string | null }>('SELECT publish_head FROM repo_twins WHERE account_id = $1 AND public_repo_id = $2 AND state <> \'removed\' AND publish_head IS NOT NULL', [ctx.accountId, ctx.repoId]);
+          const h = head.rows[0]?.publish_head;
+          if (typeof h === 'string' && /^[0-9a-f]{40}$/.test(h) && h.startsWith(mapped.headRef.slice('fx/publish-'.length))) recorded = h;
+        }
         const { rows } = await client.query<{ r: string }>('SELECT twin_publish_pr_closed($1::uuid, $2::int, $3::boolean, $4, $5) AS r', [ctx.repoId, mapped.prNumber, mapped.toStage === 'merged', mapped.headRef, mapped.headSha ?? null]);
         const outcome = rows[0]?.r;
+        if (outcome === 'closed' && recorded !== null) return { applied: 'twin_publish_pr_closed', outcome, publishHead: recorded, branch: mapped.headRef };
         if (outcome === 'merged' || outcome === 'closed') return { applied: 'twin_publish_pr_closed', outcome };
       }
       // D#845 ON-27d3: the same watch for a private twin's SYNC pull request, on the PRIVATE repository (the twin's private repo is this repository): a merge moves `synced_public_sha`, a close unmerged refuses a ready twin.
@@ -1220,6 +1230,11 @@ export interface GithubWebhookDbDeps {
   botLogins?: () => Promise<readonly string[]>;
   /** D#483: the real permission of the person who applied or removed the product label, asked for that one delivery and never stored. Absent, or a failure: the label is not honoured. */
   senderPermission?: (input: { repoId: string; owner: string; name: string; login: string }) => Promise<RepoPermission>;
+  /**
+   * A private twin's publish pull request closed unmerged on GitHub: deletes `branch` on the twin's public repository only while it still holds `headSha` (the head the twin had recorded). Called after the delivery's transaction commits; a throw is logged
+   * with a fixed line and never fails the delivery. Absent (tests only): the branch is left.
+   */
+  deleteTwinPublishBranch?: (input: { accountId: string; repoId: string; codeRepo: string; ghRepoId: number; branch: string; headSha: string }) => Promise<void>;
   /** D#483: whether the issue has the label now (a live read). A label delivery acts only if this agrees with its action, so a replayed old payload moves nothing. Absent, or a failure: the label is not honoured. */
   issueHasLabel?: (input: { repoId: string; owner: string; name: string; number: number; label: string }) => Promise<boolean>;
   /**
@@ -1295,6 +1310,12 @@ async function resolveTenant(
   });
 }
 
+/** F5: the label a twin's brought copy of a public issue carries (the same text as `FROM_PUBLIC_LABEL` in runner-cloud, which this package cannot import). */
+const FROM_PUBLIC = 'from-public';
+export function hasFromPublicLabel(labels: unknown): boolean {
+  return Array.isArray(labels) && labels.some((l) => (typeof l === 'string' ? l : l !== null && typeof l === 'object' ? (l as { name?: unknown }).name : undefined) === FROM_PUBLIC);
+}
+
 const RECOVERY_ISSUE_ACTIONS: readonly string[] = ['edited', 'labeled', 'reopened', 'assigned'];
 
 /**
@@ -1316,7 +1337,7 @@ export function missedOpenedCandidate(eventName: GithubWebhookEventName, payload
   if (typeof issue.created_at !== 'string' || !Number.isFinite(Date.parse(issue.created_at))) return null;
   return {
     action: 'opened',
-    issue: { number: issue.number, title: issue.title, body: issue.body, user: issue.user ?? null, author_association: issue.author_association ?? null, state: 'open', created_at: issue.created_at },
+    issue: { number: issue.number, title: issue.title, body: issue.body, user: issue.user ?? null, author_association: issue.author_association ?? null, state: 'open', created_at: issue.created_at, labels: issue.labels },
     repository: p.repository,
     installation: p.installation,
   } as GithubIssuePayload;
@@ -1335,6 +1356,17 @@ export async function issueNeedsIntake(client: PoolClient, accountId: string, re
     [accountId, repoId, ghNumber, `gh:issue:${ghNumber}`, issueCreatedAt],
   );
   return rows[0]?.needs === true;
+}
+
+/** After the delivery committed: the branch of a publish pull request closed unmerged on GitHub is deleted (while it holds the recorded head). Never throws. */
+export async function deleteClosedTwinPublishBranch(deps: Pick<GithubWebhookDbDeps, 'deleteTwinPublishBranch' | 'warn'>, tenant: { accountId: string; repoId: string; repo: RepoRef }, result: ApplyResult): Promise<void> {
+  if (result.applied !== 'twin_publish_pr_closed' || result.publishHead === undefined || result.branch === undefined || !deps.deleteTwinPublishBranch) return;
+  try {
+    await deps.deleteTwinPublishBranch({ accountId: tenant.accountId, repoId: tenant.repoId, codeRepo: tenant.repo.fullName, ghRepoId: tenant.repo.ghRepoId, branch: result.branch, headSha: result.publishHead });
+  } catch {
+    // fx-swallow-ok: the delivery already committed; a fixed line is logged (no repository, branch or commit) and the branch stays until a person removes it
+    (deps.warn ?? console.warn)('github webhook: deleting the closed publish branch failed');
+  }
 }
 
 /**
@@ -1389,7 +1421,8 @@ export async function handleGithubWebhookEvent(
 
   let mapped = mapEvent(intakeName, intakePayload, { allowlist: deps.allowlist ?? [], allowWritePermission: deps.allowWritePermission, authorPermission, labelSenderPermission: labelPermission });
   if (mapped.kind === 'propose_issue') mapped = await withProposalOwner(deps, tenant.repoId, repoOwner, repoName, mapped, labelIntake ? labelPermission : null);
-  if (mapped.kind === 'propose_issue') mapped = { ...mapped, origin: await proposalOrigin(mapped.authorLogin, deps.botLogins, deps.warn) };
+  // F5: a bot-opened copy of a PUBLIC issue was written by an outsider, not by an agent run; it is not labelled as one.
+  if (mapped.kind === 'propose_issue') mapped = { ...mapped, origin: mapped.fromPublic === true ? 'other' : await proposalOrigin(mapped.authorLogin, deps.botLogins, deps.warn) };
 
   const result = await withTenant(deps.appUserPool, tenant.accountId, (client) =>
     applyMappedEvent(
@@ -1410,6 +1443,8 @@ export async function handleGithubWebhookEvent(
     // The same marker plus the signed kick (as discovery's does): the proposal is checked within seconds, not at the next 15-minute tick. Both are fire and forget and never fail the delivery.
     void markWorkPending('proposal-verify-sweep', { kick: true });
   }
+
+  await deleteClosedTwinPublishBranch(deps, tenant, result);
 
   // H17b-2: the transaction has committed. A sync failure never fails the delivery.
   if (result.applied === 'repos_detached' && result.syncRequested && deps.syncRepos) {

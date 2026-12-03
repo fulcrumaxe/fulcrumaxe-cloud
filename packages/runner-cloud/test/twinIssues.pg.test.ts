@@ -139,8 +139,8 @@ describe("bring a public issue into a private twin [pg]", () => {
       expect(theirs.issues.map((i) => [i.title, i.brought])).toEqual([["Gadget five", null]]);
       // the same public number on the other twin is its own: it opens its own private issue
       expect(await bring(r, 5, r.admin, other)).toMatchObject({ result: "ok" });
-      expect(r.fake.repos.get("acme/gadgets-private")!.issues.map((i) => i.title)).toEqual(["Gadget five"]);
-      expect(r.priv.issues.map((i) => i.title)).toEqual(["Issue 5"]);
+      expect(r.fake.repos.get("acme/gadgets-private")!.issues.map((i) => i.title)).toEqual(["[public, untrusted] Gadget five"]);
+      expect(r.priv.issues.map((i) => i.title)).toEqual(["[public, untrusted] Issue 5"]);
     });
 
     it("read through a pool that bypasses row security, with another account's person: the explicit account predicate alone answers not_found and nothing is read or written", async () => {
@@ -164,7 +164,9 @@ describe("bring a public issue into a private twin [pg]", () => {
       expect(out).toEqual({ result: "ok", privateIssue: 100 });
       expect(r.priv.issues).toHaveLength(1);
       const made = r.priv.issues[0]!;
-      expect(made.title).toBe("Crash on start");
+      // F5: the title is marked as public and untrusted, and repeated inside the fence with the text
+      expect(made.title).toBe("[public, untrusted] Crash on start");
+      expect(made.body).toContain("> ```\n> Title: Crash on start\n>\n> It crashes.");
       expect(made.labels).toEqual([FROM_PUBLIC_LABEL]);
       expect(made.body.split("\n")[0]).toBe("Brought from public issue number 7 by Ada Lovelace. The text below was written by mallory on the public repo and is untrusted.");
       expect(made.body).toContain("> It crashes.\n> @mallory-fan please look\n> ```");
@@ -183,13 +185,13 @@ describe("bring a public issue into a private twin [pg]", () => {
       const adminId = await addUser(r.who.accountId, "admin", "Eve <b>@all</b>");
       expect(await bring(r, 8, adminId)).toMatchObject({ result: "ok" });
       const made = r.priv.issues[0]!;
-      expect(made.title).toBe("T itle");
+      expect(made.title).toBe("[public, untrusted] T itle");
       const lines = made.body.trimEnd().split("\n");
       expect(lines[0]).toBe("Brought from public issue number 8 by Eve ballb. The text below was written by evil-bot[bot] on the public repo and is untrusted.");
       expect(lines[1]).toBe("");
       expect(lines.slice(2).every((l) => l === ">" || l.startsWith("> "))).toBe(true);
       expect(lines.slice(2)[0]).toBe(`> ${"`".repeat(9)}`);
-      expect(lines.slice(3, -1).map((l) => l.slice(2)).join("\n")).toBe(hostile);
+      expect(lines.slice(3, -1).map((l) => l.slice(2)).join("\n")).toBe(`Title: T itle\n\n${hostile}`);
     });
 
     it.each([

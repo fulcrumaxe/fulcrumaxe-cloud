@@ -369,7 +369,7 @@ export const repoTwinRoutes: RouteEntry[] = [
     operationId: "bringRepoTwinIssue",
     summary: "Bring one open issue of the public repo into the private twin as an issue there",
     description:
-      "Owner or admin; `{id}` is the twin and `{number}` the public issue. The cloud reads that issue's title and body through the GitHub App and opens an issue in the private repo: the same title, the label `from-public`, and a body of a fixed header (who brought it; the text is the public author's and untrusted) and the original text, quoted and inert, cut to 64 KiB. No comments, no attachments. Once per public issue: a second call answers `already: true` and the private issue's number, and makes no GitHub call.",
+      "Owner or admin; `{id}` is the twin and `{number}` the public issue. The cloud reads that issue's title and body through the GitHub App and opens an issue in the private repo: the title behind the fixed marker `[public, untrusted] `, the label `from-public`, and a body of a fixed header (who brought it; the text is the public author's and untrusted) and the original text, quoted and inert, cut to 64 KiB. No comments, no attachments. Once per public issue: a second call answers `already: true` and the private issue's number, and makes no GitHub call.",
     extraResponses: {
       "404": "`not_found`: no such twin or no such issue.",
       "409": "`twin_state` (the twin is not ready, paused or in conflict; `data.state` is what it is), `issue_not_open` (it is a pull request or closed), `issue_bring_in_progress` (another click is bringing it right now) or `twin_not_private` (the private repo is no longer private: nothing was written).",

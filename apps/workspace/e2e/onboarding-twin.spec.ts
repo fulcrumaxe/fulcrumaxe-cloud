@@ -179,7 +179,7 @@ test.describe("the Repos twin card (D#845 ON-27e)", () => {
   test("the card names the public repo, shows an open publish pull request and the cost, and Pause sends one request only after its sheet is confirmed", async ({ page }) => {
     const { writes, first } = await boot(page, (route, id) => json(route, { twin: twin({ private_repo_id: id, public_repo_id: first_pub(id), publish_pr: 7 }) }));
     await expect(tid(page, "repos-twin-publishes")).toContainText("Publishes to");
-    await expect(tid(page, "repos-twin-line").filter({ hasText: "Publish PR #7 is open: merge it on GitHub" })).toBeVisible();
+    await expect(tid(page, "repos-twin-line").filter({ hasText: "Publish PR #7 is open and public now: merging puts its files on main" })).toBeVisible();
     await expect(tid(page, "repos-twin-cost")).toHaveText(COST);
     expect(await tid(page, "repos-twin").innerText()).not.toMatch(PLACEHOLDER);
     await tid(page, "repos-twin-pause").click();
@@ -239,7 +239,7 @@ test.describe("the Repos twin card (D#845 ON-27e)", () => {
 
   test("Merge is on the publish line: one click sends one merge of the publish pull request, and the line follows the twin", async ({ page }) => {
     const { posts } = await twinServer(page, { publish_pr: 7, merged_count: 3, new_changes_count: 0 }, { merge: (s) => { s.publish_pr = null; s.merged_count = 0; return [200, { merged: true, already: false, pr: 7 }]; } });
-    await expect(tid(page, "repos-twin-line").filter({ hasText: "Publish PR #7 is open: merge it on GitHub" })).toBeVisible();
+    await expect(tid(page, "repos-twin-line").filter({ hasText: "Publish PR #7 is open and public now: merging puts its files on main" })).toBeVisible();
     await expect(tid(page, "repos-twin-merge")).toHaveText("Merge publish PR #7");
     expect(posts).toEqual([]);
     await tid(page, "repos-twin-merge").click();

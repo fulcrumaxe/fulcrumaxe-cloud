@@ -15,6 +15,7 @@ import { createIssueAuthorLookup } from "../src/issueAuthorLookup.js";
 import { InstallationTokenCache } from "../src/installationToken.js";
 import { createPlanSourceFactory } from "../src/planSource.js";
 import { WEBHOOK_PROPOSALS_PER_HOUR, fencedIssueSummary, proposalTitle } from "../src/issueProposal.js";
+import { hasFromPublicLabel } from "../src/eventMapper.js";
 import { FETCH_DEFAULT_USER_AGENT } from "./helpers/strictGithub.js";
 import { newFakeState, startPlanGithub, type FakeItem, type PlanGithub } from "./helpers/planGithubFake.js";
 
@@ -288,6 +289,20 @@ describe("an outside author's new issue becomes a proposal (D#483 S4-d)", () => 
     await deliver(failing, payload(r, 154, "fx-team[bot]"));
     expect((await proposals(r)).map((p) => [p.gh_number, p.origin])).toEqual([[150, "other"], [151, "other"], [152, "agent_run"], [153, "other"], [154, "other"]]);
     expect(warned).toEqual(["github webhook: reading the platform bot logins failed; the proposal is not labelled as an agent run"]);
+  });
+
+  it("a bot-opened copy of a public issue (label from-public) is not labelled as an agent run, whether it comes in as opened or through a recovery event; the same bot without the label still is", async () => {
+    const r = await tenant();
+    const { deps } = await github({}, [issueItem(170, "fx-team[bot]"), issueItem(171, "fx-team[bot]"), issueItem(172, "fx-team[bot]")]);
+    deps.botLogins = async () => ["fx-team[bot]"];
+    const labelled = (n: number, labels: unknown) => ({ ...payload(r, n, "fx-team[bot]"), issue: { ...(payload(r, n, "fx-team[bot]") as unknown as { issue: object }).issue, labels } }) as unknown as GithubWebhookPayload;
+    await deliver(deps, labelled(170, [{ name: "from-public" }]));
+    await deliver(deps, labelled(171, [{ name: "bug" }]));
+    await deliver(deps, labelled(172, []));
+    expect((await proposals(r)).map((p) => [p.gh_number, p.origin])).toEqual([[170, "other"], [171, "agent_run"], [172, "agent_run"]]);
+    expect(hasFromPublicLabel([{ name: "from-public" }, { name: "x" }])).toBe(true);
+    expect(hasFromPublicLabel(["from-public"])).toBe(true);
+    expect([undefined, null, "from-public", [{ name: "From-Public-2" }], [null, 3]].map(hasFromPublicLabel)).toEqual([false, false, false, false, false]);
   });
 
   it("an edit or a close and reopen of the issue never changes the origin; app_user cannot write it", async () => {

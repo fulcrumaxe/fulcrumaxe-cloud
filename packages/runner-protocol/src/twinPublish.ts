@@ -24,7 +24,7 @@ export const twinPrivateOverlay = (set: { overlayGlobs: readonly string[]; insta
 
 /** The most paths the body lists; the rest are counted. */
 export const TWIN_PUBLISH_MAX_LISTED = 200;
-export const TWIN_PUBLISH_FOOTER = "Opened by the publisher. Look through the files above, then merge to publish them. Nothing else from the private working copy is in this change.";
+export const TWIN_PUBLISH_FOOTER = "Opened by the publisher. The files above are already public on this pull request's branch; merging puts them on main. Nothing else from the private working copy is in this change.";
 const UNLISTABLE = /[`\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
 
 export interface TwinPublishText {

@@ -36,13 +36,13 @@ describe("twin publish [pg]", () => {
     },
     async revoke() {},
   });
-  const calls = { mints: [] as Array<{ codeRepo: string; accountId: string }>, verifies: [] as unknown[], finds: [] as unknown[], closes: [] as Array<{ codeRepo: string; number: number; branch: string; comment: string }>, revokes: [] as string[] };
+  const calls = { mints: [] as Array<{ codeRepo: string; accountId: string; ghRepoId?: number }>, deletes: [] as unknown[], changed: [] as unknown[], verifies: [] as unknown[], finds: [] as unknown[], closes: [] as Array<{ codeRepo: string; number: number; branch: string; comment: string }>, revokes: [] as string[] };
   /** The hosted public-push port, held to what the real one does: a token is for one repository, and a read checks the exact branch, head and parent. */
-  const hosted = (o: { mintFail?: unknown; pushedOk?: boolean; pr?: number | null; throws?: unknown; noFind?: boolean; closeResult?: { result: "closed"; commented: boolean } | { result: "not_open" } | { result: "not_ours" } } = {}): PlanePushHostedPort =>
+  const hosted = (o: { mintFail?: unknown; pushedOk?: boolean; pr?: number | null; throws?: unknown; noFind?: boolean; closeResult?: { result: "closed"; commented: boolean } | { result: "not_open" } | { result: "not_ours" }; paths?: string[]; truncated?: boolean; noChanged?: boolean; deleteResult?: "deleted" | "gone" | "moved"; deleteThrows?: unknown; identity?: number | null } = {}): PlanePushHostedPort =>
     ({
-      async mintToken(codeRepo: string, accountId: string) {
+      async mintToken(codeRepo: string, accountId: string, ghRepoId?: number) {
         if (o.mintFail !== undefined) throw o.mintFail;
-        calls.mints.push({ codeRepo, accountId });
+        calls.mints.push({ codeRepo, accountId, ghRepoId });
         return { token: TOKEN, expiresAt: new Date(Date.now() + 3600_000) };
       },
       async verifyPushed(i: unknown) {
@@ -52,6 +52,26 @@ describe("twin publish [pg]", () => {
       },
       async verifyPullRequest() {
         return null;
+      },
+      ...(o.identity === undefined
+        ? {}
+        : {
+            async repoIdentity() {
+              return o.identity as number | null;
+            },
+          }),
+      ...(o.noChanged === true
+        ? {}
+        : {
+            async changedPaths(i: unknown) {
+              calls.changed.push(i);
+              return { paths: o.paths ?? ["src/app.ts", "README.md"], truncated: o.truncated === true };
+            },
+          }),
+      async deleteBranchAt(i: unknown) {
+        calls.deletes.push(i);
+        if (o.deleteThrows !== undefined) throw o.deleteThrows;
+        return o.deleteResult ?? "deleted";
       },
       ...(o.noFind === true
         ? {}
@@ -432,7 +452,7 @@ describe("twin publish [pg]", () => {
       expect(got.headers?.["cache-control"]).toBe("no-store");
       expect(SetupPushTokenReply.parse(got.body).token).toBe(TOKEN);
       // minted by the public-push port for owner/name of the PUBLIC repository, never by the setup's (private, contents-only) mint
-      expect(calls.mints).toEqual([{ codeRepo: "acme/widgets", accountId: r.who.accountId }]);
+      expect(calls.mints).toEqual([{ codeRepo: "acme/widgets", accountId: r.who.accountId, ghRepoId: r.publicGh }]);
       expect(seedMints).toEqual([]);
       expect(await token(r, jobId)).toMatchObject({ status: 409, body: { error: { code: "already_issued" } } });
       expect(calls.mints).toHaveLength(1);
@@ -592,8 +612,8 @@ describe("twin publish [pg]", () => {
       calls.verifies.length = 0;
       calls.finds.length = 0;
       expect(await check(r)).toBe("recorded");
-      expect(calls.verifies).toEqual([{ accountId: r.who.accountId, codeRepo: "acme/widgets", branch: BRANCH, headSha: PUSHED, tipSha: PUB_TIP }]);
-      expect(calls.finds).toEqual([{ accountId: r.who.accountId, codeRepo: "acme/widgets", branch: BRANCH, headSha: PUSHED }]);
+      expect(calls.verifies).toEqual([{ accountId: r.who.accountId, codeRepo: "acme/widgets", branch: BRANCH, headSha: PUSHED, tipSha: PUB_TIP, ghRepoId: r.publicGh }]);
+      expect(calls.finds).toEqual([{ accountId: r.who.accountId, codeRepo: "acme/widgets", branch: BRANCH, headSha: PUSHED, ghRepoId: r.publicGh }]);
       expect(await twinRow(r.twinId)).toMatchObject({ state: "ready", publish_pr: 7, publish_head: PUSHED, failure_code: null });
       // recorded once; and while it is open and already carries the private tip, nothing more is issued (a newer tip updates it in place: twinSyncPr.pg.test.ts)
       expect(await check(r)).toBe("not_ready");
@@ -605,7 +625,10 @@ describe("twin publish [pg]", () => {
     it("refuses the twin (head_unconfirmed) when GitHub does not show the pushed head under the signed parent, or shows no single open pull request for it", async () => {
       const wrongHead = await rig();
       await finished(wrongHead);
+      calls.deletes.length = 0;
       expect(await check(wrongHead, { planePush: hosted({ pushedOk: false }) })).toBe("refused");
+      // the branch is public and nothing records it for a later delete, so the refusal takes it down while it still holds the recorded head
+      expect(calls.deletes).toEqual([{ accountId: wrongHead.who.accountId, codeRepo: "acme/widgets", branch: BRANCH, headSha: PUSHED, ghRepoId: wrongHead.publicGh }]);
       expect(await twinRow(wrongHead.twinId)).toMatchObject({ state: "refused", failure_code: "head_unconfirmed", publish_pr: null, publish_head: null });
       const noPr = await rig();
       await finished(noPr);
@@ -708,8 +731,11 @@ describe("twin publish [pg]", () => {
       await checkTwinPublish(depsFor(), principal(r), r.twinId);
       await h.admin.query("UPDATE repo_twins SET state = 'removed', removed_at = now() WHERE id = $1", [r.twinId]);
       calls.closes.length = 0;
+      calls.deletes.length = 0;
       expect(await closeTwinPublishPr(depsFor(), principal(r), r.twinId)).toBe("closed");
-      expect(calls.closes).toEqual([{ accountId: r.who.accountId, codeRepo: "acme/widgets", number: 7, branch: BRANCH, comment: TWIN_PUBLISH_CLOSE_COMMENT }]);
+      expect(calls.closes).toEqual([{ accountId: r.who.accountId, codeRepo: "acme/widgets", number: 7, branch: BRANCH, comment: TWIN_PUBLISH_CLOSE_COMMENT, ghRepoId: r.publicGh }]);
+      // F3: the public branch goes with the pull request, because the branch is public the moment it was pushed (a removed twin's too)
+      expect(calls.deletes).toEqual([{ accountId: r.who.accountId, codeRepo: "acme/widgets", branch: BRANCH, headSha: PUSHED, ghRepoId: r.publicGh }]);
       expect(TWIN_PUBLISH_CLOSE_COMMENT).not.toMatch(/D#|acme|widgets|twin/i);
       // the close's own webhook finds a removed twin and changes nothing
       expect(await prClosed(r, { merged: false })).toBe("none");
@@ -738,6 +764,142 @@ describe("twin publish [pg]", () => {
       expect(calls.closes).toEqual([]);
     });
   });
+  describe("F3: a pushed publish branch is public", () => {
+    const check = (r: Rig, over: Partial<RunnerCloudDeps> = {}) => checkTwinPublish(depsFor(over), principal(r), r.twinId);
+
+    it("the copy says the files are public once pushed, never that merging is what publishes them", async () => {
+      const { TWIN_PUBLISH_FOOTER, buildTwinPublishText } = await import("@fulcrumaxe/runner-protocol");
+      expect(TWIN_PUBLISH_FOOTER).toMatch(/already public/);
+      expect(TWIN_PUBLISH_FOOTER).toMatch(/merging puts them on main/);
+      expect(TWIN_PUBLISH_FOOTER).not.toMatch(/merge to publish/i);
+      expect(buildTwinPublishText({ commits: 1, date: "2026-12-02", paths: ["a.ts"] }).body).toContain(TWIN_PUBLISH_FOOTER);
+      expect(TWIN_PUBLISH_CLOSE_COMMENT).toMatch(/were public while the branch existed/);
+      expect(TWIN_PUBLISH_CLOSE_COMMENT).toMatch(/commit of a closed pull request reachable/);
+      expect(TWIN_PUBLISH_CLOSE_COMMENT).not.toMatch(/nothing else was published/i);
+    });
+
+    it("stopping or removing deletes the public branch while it holds the recorded commit; an already-gone branch is fine, and a moved one is left", async () => {
+      for (const [deleteResult, expected] of [["deleted", "closed"], ["gone", "closed"], ["moved", "closed"]] as const) {
+        const r = await rig();
+        await finished(r);
+        await check(r);
+        calls.deletes.length = 0;
+        expect(await closeTwinPublishPr(depsFor({ planePush: hosted({ deleteResult }) }), principal(r), r.twinId), deleteResult).toBe(expected);
+        expect(calls.deletes, deleteResult).toEqual([{ accountId: r.who.accountId, codeRepo: "acme/widgets", branch: BRANCH, headSha: PUSHED, ghRepoId: r.publicGh }]);
+      }
+      // a pull request that is already closed still gets its branch removed on the next try
+      const closedAlready = await rig();
+      await finished(closedAlready);
+      await check(closedAlready);
+      calls.deletes.length = 0;
+      expect(await closeTwinPublishPr(depsFor({ planePush: hosted({ closeResult: { result: "not_open" } }) }), principal(closedAlready), closedAlready.twinId)).toBe("not_open");
+      expect(calls.deletes).toHaveLength(1);
+      // a pull request that is not ours leaves the branch alone
+      const notOurs = await rig();
+      await finished(notOurs);
+      await check(notOurs);
+      calls.deletes.length = 0;
+      expect(await closeTwinPublishPr(depsFor({ planePush: hosted({ closeResult: { result: "not_ours" } }) }), principal(notOurs), notOurs.twinId)).toBe("none");
+      expect(calls.deletes).toEqual([]);
+    });
+
+    it("a delete GitHub cannot answer leaves the work for the next try, and a bug is not quietly swallowed", async () => {
+      const r = await rig();
+      await finished(r);
+      await check(r);
+      expect(await closeTwinPublishPr(depsFor({ planePush: hosted({ deleteThrows: Object.assign(new Error("x"), { code: "public_unavailable" }) }) }), principal(r), r.twinId)).toBe("github_unavailable");
+      await expect(closeTwinPublishPr(depsFor({ planePush: hosted({ deleteThrows: new Error("boom") }) }), principal(r), r.twinId)).rejects.toThrow("boom");
+    });
+
+    it("the check reads the pushed commit's file names against the signed tip, and records the pull request when none is private", async () => {
+      const r = await rig();
+      await finished(r);
+      calls.changed.length = 0;
+      expect(await check(r)).toBe("recorded");
+      expect(calls.changed).toEqual([{ accountId: r.who.accountId, codeRepo: "acme/widgets", base: PUB_TIP, head: PUSHED, ghRepoId: r.publicGh }]);
+      expect(await twinRow(r.twinId)).toMatchObject({ state: "ready", publish_pr: 7, publish_head: PUSHED });
+    });
+
+    it.each([
+      ["a path the twin declared private", ["src/app.ts", "docs/plan/roadmap.md"]],
+      ["an engine install path", [".github/workflows/engine.yml"]],
+      ["a fixed private path at any depth", ["apps/web/.env.local"]],
+      ["a renamed file whose old name was private", ["docs/plan/old.md"]],
+    ])("closes the pull request, deletes the branch and refuses the twin when the push changes %s", async (_what, paths) => {
+      const r = await rig();
+      await finished(r);
+      calls.closes.length = 0;
+      calls.deletes.length = 0;
+      expect(await check(r, { planePush: hosted({ paths }) })).toBe("refused");
+      expect(calls.closes).toEqual([{ accountId: r.who.accountId, codeRepo: "acme/widgets", number: 7, branch: BRANCH, comment: TWIN_PUBLISH_CLOSE_COMMENT, ghRepoId: r.publicGh }]);
+      expect(calls.deletes).toEqual([{ accountId: r.who.accountId, codeRepo: "acme/widgets", branch: BRANCH, headSha: PUSHED, ghRepoId: r.publicGh }]);
+      expect(await twinRow(r.twinId)).toMatchObject({ state: "refused", failure_code: "head_unconfirmed", publish_pr: null, publish_head: null });
+    });
+
+    it("refuses the same way, with no pull request to close, when the branch is pushed but no single open pull request shows", async () => {
+      const r = await rig();
+      await finished(r);
+      calls.closes.length = 0;
+      calls.deletes.length = 0;
+      expect(await check(r, { planePush: hosted({ paths: ["docs/plan/x.md"], pr: null }) })).toBe("refused");
+      expect(calls.closes).toEqual([]);
+      expect(calls.deletes).toHaveLength(1);
+    });
+
+    it("fails closed when the list may be cut short by GitHub's file limit", async () => {
+      const r = await rig();
+      await finished(r);
+      calls.deletes.length = 0;
+      expect(await check(r, { planePush: hosted({ truncated: true }) })).toBe("refused");
+      expect(calls.deletes).toHaveLength(1);
+      expect(await twinRow(r.twinId)).toMatchObject({ state: "refused" });
+    });
+
+    it("leaves the twin where it is when the delete or the file list cannot be had, and when an older port cannot list files at all", async () => {
+      const r = await rig();
+      await finished(r);
+      expect(await check(r, { planePush: hosted({ paths: ["docs/plan/x.md"], deleteThrows: Object.assign(new Error("x"), { code: "public_unavailable" }) }) })).toBe("github_unavailable");
+      expect(await check(r, { planePush: hosted({ noChanged: true }) })).toBe("github_unavailable");
+      expect(await twinRow(r.twinId)).toMatchObject({ state: "ready", publish_pr: null, publish_head: PUSHED });
+      expect(await check(r)).toBe("recorded");
+    });
+  });
+
+  describe("F6: the public repository is the one on record by its GitHub id", () => {
+    it("refuses to sign a publish when the public name now reaches a repository with another id, and signs when it is the one on record", async () => {
+      const r = await rig();
+      const before = (await jobRows(r.setupId)).length;
+      expect(await failureOf(() => issue(r, { deps: depsFor({ planePush: hosted({ identity: r.publicGh + 5 }) }) }))).toEqual({ status: 409, code: "repo_identity_changed" });
+      expect(await failureOf(() => issue(r, { deps: depsFor({ planePush: hosted({ identity: null }) }) }))).toEqual({ status: 409, code: "repo_identity_changed" });
+      expect(await jobRows(r.setupId)).toHaveLength(before);
+      expect(await issue(r, { deps: depsFor({ planePush: hosted({ identity: r.publicGh }) }) })).toMatchObject({ outcome: "issued" });
+    });
+
+    it("the credential route mints with the id on record, and a refused mint (the name was re-created) is a 409 with nothing handed out", async () => {
+      const r = await rig();
+      const jobId = await started(r);
+      await reportedToPush(r, jobId);
+      calls.mints.length = 0;
+      const refused = await token(r, jobId, { deps: depsFor({ planePush: hosted({ mintFail: Object.assign(new Error("x"), { code: "repo_identity_changed" }) }) }) });
+      expect(refused.status).toBe(409);
+      expect(refused.body).toMatchObject({ error: { code: "repo_identity_changed" } });
+      expect(JSON.stringify(refused.body)).not.toContain(TOKEN);
+      expect(calls.mints).toEqual([]);
+    });
+
+    it("the check and the close treat a name that reaches another repository as GitHub not answering: nothing is recorded, closed or deleted", async () => {
+      const r = await rig();
+      await finished(r);
+      const impostor = Object.assign(new Error("x"), { code: "repo_identity_changed" });
+      expect(await checkTwinPublish(depsFor({ planePush: hosted({ throws: impostor }) }), principal(r), r.twinId)).toBe("github_unavailable");
+      expect(await twinRow(r.twinId)).toMatchObject({ state: "ready", publish_pr: null, publish_head: PUSHED });
+      expect(await checkTwinPublish(depsFor(), principal(r), r.twinId)).toBe("recorded");
+      calls.deletes.length = 0;
+      expect(await closeTwinPublishPr(depsFor({ planePush: hosted({ throws: impostor }) }), principal(r), r.twinId)).toBe("github_unavailable");
+      expect(calls.deletes).toEqual([]);
+    });
+  });
+
   describe("a second twin of the same account", () => {
     it("is never touched by the first twin's issue, token, reports, check, merge or close, and never touches it", async () => {
       const a = await rig();
@@ -753,7 +915,7 @@ describe("twin publish [pg]", () => {
       await reportedToPush(a, jobId);
       calls.mints.length = 0;
       expect((await token(a, jobId)).status).toBe(200);
-      expect(calls.mints).toEqual([{ codeRepo: "acme/widgets", accountId: a.who.accountId }]);
+      expect(calls.mints).toEqual([{ codeRepo: "acme/widgets", accountId: a.who.accountId, ghRepoId: a.publicGh }]);
       // a's job cannot be reported or given a credential through b's setup, and the other way round
       expect((await token(a, jobId, { setupId: b.setupId })).status).toBe(404);
       expect((await pushed(a, jobId)).status).toBe(200);
@@ -775,7 +937,7 @@ describe("twin publish [pg]", () => {
       await h.admin.query("UPDATE machine_jobs SET state = 'done', delivered_at = now(), ended_at = now() WHERE id = $1", [bJob]);
       calls.closes.length = 0;
       expect(await closeTwinPublishPr(depsBoth(), principal(a), b.twinId)).toBe("closed");
-      expect(calls.closes).toEqual([{ accountId: a.who.accountId, codeRepo: "acme/gadgets", number: 9, branch: `fx/publish-${PRIV_HEAD.slice(0, 12)}`, comment: TWIN_PUBLISH_CLOSE_COMMENT }]);
+      expect(calls.closes).toEqual([{ accountId: a.who.accountId, codeRepo: "acme/gadgets", number: 9, branch: `fx/publish-${PRIV_HEAD.slice(0, 12)}`, comment: TWIN_PUBLISH_CLOSE_COMMENT, ghRepoId: b.publicGh }]);
       expect(await closeTwinPublishPr(depsBoth(), principal(a), a.twinId)).toBe("none");
     });
 
@@ -795,7 +957,7 @@ describe("twin publish [pg]", () => {
         await finished(a);
         calls.verifies.length = 0;
         expect(await checkTwinPublish(depsFor(), principal(a), a.twinId), newest).toBe("recorded");
-        expect(calls.verifies, newest).toEqual([{ accountId: a.who.accountId, codeRepo: "acme/widgets", branch: BRANCH, headSha: PUSHED, tipSha: PUB_TIP }]);
+        expect(calls.verifies, newest).toEqual([{ accountId: a.who.accountId, codeRepo: "acme/widgets", branch: BRANCH, headSha: PUSHED, tipSha: PUB_TIP, ghRepoId: a.publicGh }]);
         calls.closes.length = 0;
         expect(await closeTwinPublishPr(depsFor(), principal(a), a.twinId), newest).toBe("closed");
         expect(calls.closes.map((c) => [c.codeRepo, c.branch]), newest).toEqual([["acme/widgets", BRANCH]]);

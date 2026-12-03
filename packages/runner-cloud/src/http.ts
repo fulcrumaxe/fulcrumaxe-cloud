@@ -261,15 +261,21 @@ export interface SurveyRunPort {
  */
 export interface PlanePushHostedPort {
   /** A fresh, never-cached token for one repository, and the time the runner may rely on it until. */
-  mintToken(codeRepo: string, accountId: string): Promise<{ token: string; expiresAt: Date }>;
+  mintToken(codeRepo: string, accountId: string, ghRepoId?: number): Promise<{ token: string; expiresAt: Date }>;
   /** True only if the branch head is `headSha`, its single parent is `tipSha`, and `tipSha` is in public main's history. */
-  verifyPushed(input: { accountId: string; codeRepo: string; branch: string; headSha: string; tipSha: string }): Promise<boolean>;
+  verifyPushed(input: { accountId: string; codeRepo: string; branch: string; headSha: string; tipSha: string; ghRepoId?: number }): Promise<boolean>;
   /** D#845 ON-27c2: the one open pull request for exactly `headSha` on `branch` in `codeRepo` itself against `main`, or null. Absent from an older port: a twin publish cannot be checked, and stays where it is. */
-  findOpenPullRequest?(input: { accountId: string; codeRepo: string; branch: string; headSha: string }): Promise<{ number: number; url: string } | null>;
+  findOpenPullRequest?(input: { accountId: string; codeRepo: string; branch: string; headSha: string; ghRepoId?: number }): Promise<{ number: number; url: string } | null>;
   /** D#845 ON-27d3: the distinct logins of the authors of the public commits from `base` (exclusive) to `head`, or null when GitHub has no such comparison. Absent from an older port: the sync pull request lists none. */
   commitAuthors?(input: { accountId: string; codeRepo: string; base: string; head: string }): Promise<string[] | null>;
   /** A branch head on the public repository (a token minted and revoked per read), or null when the branch does not exist. Absent from an older port: a conflict round then cannot be judged and its republish is refused. */
   branchHead?(input: { accountId: string; codeRepo: string; branch: string }): Promise<string | null>;
+  /** F6 (CWE-706): the GitHub id the public repository's name reaches now, or null when it reaches none. Absent from an older port: the id is then checked only where a token is minted. */
+  repoIdentity?(input: { accountId: string; codeRepo: string }): Promise<number | null>;
+  /** F3 (CWE-200): the names of the files the public commit `head` changes against `base` (a renamed file's old name too); `truncated` when GitHub's limit may have hidden some; null when there is no such comparison. Absent from an older port: a pushed publish cannot be checked, and stays where it is. */
+  changedPaths?(input: { accountId: string; codeRepo: string; base: string; head: string; ghRepoId?: number }): Promise<{ paths: string[]; truncated: boolean } | null>;
+  /** F3: deletes a `fx/publish-` branch while its head is still `headSha` (`gone` when it is not there, `moved` when another commit is on it, which is left). Absent from an older port: nothing is deleted. */
+  deleteBranchAt?(input: { accountId: string; codeRepo: string; branch: string; headSha: string; ghRepoId?: number }): Promise<"deleted" | "gone" | "moved">;
   /** The pull request's address if it is OPEN with head ref `branch` in `codeRepo` itself, base `main` and an address in `codeRepo`; otherwise null. */
   verifyPullRequest(input: { accountId: string; codeRepo: string; branch: string; number: number }): Promise<{ url: string } | null>;
   /** D#6 ONE-CI-PER-ITEM: `ci:full` on a pull request the runner just opened (listed repositories only; best-effort, never throws). Absent from an older port: nothing is labelled. */
@@ -285,7 +291,7 @@ export interface PlanePushHostedPort {
    * The public pull request of a run the cloud's scope check refused: closed, with one plain comment (a token minted and revoked per call). `not_open` when it was not open. A throw whose `transient`
    * is true makes `done` answer 503 so the runner asks again; any other throw is logged and the verdict is recorded anyway. Absent from an older port: nothing is closed.
    */
-  closeRefusedPullRequest?(input: { accountId: string; codeRepo: string; number: number; branch: string; comment: string }): Promise<{ result: "closed"; commented: boolean } | { result: "not_open" } | { result: "not_ours" }>;
+  closeRefusedPullRequest?(input: { accountId: string; codeRepo: string; number: number; branch: string; comment: string; ghRepoId?: number }): Promise<{ result: "closed"; commented: boolean } | { result: "not_open" } | { result: "not_ours" }>;
 }
 
 /** D#519 MQ4-e2-b: the runner's verdict on a refused merge call, as the store keeps it on the order it ends (packages/worker `PlaneMergeConflict`, which this package cannot import). */

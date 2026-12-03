@@ -565,7 +565,7 @@ export function twinDetail(row, owner, publicName) {
   if (row.state !== "removed" && row.note === "public_repo_private") lines.push(TWIN_NOTES.public_repo_private);
   // The counts come from the last parity check; a twin that has not been checked yet has null counts, and says so rather than showing zero.
   const n = (c, one, many) => (TWIN_COUNT(c) ? c + " " + (c === 1 ? one : many) : "");
-  if (live && TWIN_PR_NO(row.publish_pr)) lines.push("Publish PR #" + row.publish_pr + " is open: merge it on GitHub");
+  if (live && TWIN_PR_NO(row.publish_pr)) lines.push("Publish PR #" + row.publish_pr + " is open and public now: merging puts its files on main");
   else if (live) lines.push("Waiting to publish: " + (n(row.merged_count, "merged change", "merged changes") || TWIN_UNCHECKED));
   if (live && TWIN_PR_NO(row.sync_pr)) lines.push(pub + " has " + (n(row.new_changes_count, "new change", "new changes") || "new changes") + ": bringing them in (PR #" + row.sync_pr + " on the private repo)");
   else if (live) lines.push(TWIN_COUNT(row.new_changes_count) ? pub + " has " + n(row.new_changes_count, "new change", "new changes") : "New changes on " + pub + ": " + TWIN_UNCHECKED);

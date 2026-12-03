@@ -11,7 +11,7 @@ import { readRepoVisibility } from "./repoPrivacy.js";
  * D#845 ON-27f: "Bring this issue into the private repo". The twin card lists the OPEN issues of the public repository (the newest 20, no pull requests: number, title, author login, read through the App) and an owner or admin brings one
  * into the private twin. The repositories come from OUR rows (`repo_twins`, `repos`), never from the request, which names the twin and one issue number.
  *
- * What a bring does: reads that one issue (title and body, nothing else: no comments, no attachments), and opens an issue in the private repository with the same title, the label `from-public`, and a body that is a fixed header
+ * What a bring does: reads that one issue (title and body, nothing else: no comments, no attachments), and opens an issue in the private repository with the title behind the fixed marker `[public, untrusted] `, the label `from-public`, and a body that is a fixed header
  * (who brought it and that the text is the public author's and untrusted) followed by the original text. The original text is written INERT: inside a fenced code block that sits in a quotation (every line starts with `> `), with a fence longer
  * than any run of backticks in it, so a mention, an issue reference, a link, HTML or a heading in it never pings anyone or renders; the whole body is at most 65,536 characters and a cut is marked. The person's name and the author's login are cleaned to plain
  * letters and digits first. The public repository is READ through the read-only client; the one write goes through the `twin_issue` client (issues write on the private repository only, one POST, revoked at once).
@@ -67,11 +67,11 @@ const BODY_MAX = BROUGHT_ISSUE_BODY_MAX;
 const CUT_NOTE = "\n\n(The original was cut here to fit in an issue.)";
 
 /** The title of the copy: the public title with every control character (a tab too) made a space and the bidi and zero-width marks removed, cut by UTF-16 length to the 256 the fence allows, never inside a surrogate pair. */
-export function broughtTitle(title: string): string {
+export function broughtTitle(title: string, max = 256): string {
   const t = clean(title.replace(/[\u0000-\u001f\u007f]/g, " ")).trim();
   let out = "";
   for (const ch of t) {
-    if (out.length + ch.length > 256) break;
+    if (out.length + ch.length > max) break;
     out += ch;
   }
   out = out.trimEnd();
@@ -79,15 +79,23 @@ export function broughtTitle(title: string): string {
 }
 
 /**
+ * F5 (CWE-1427): the title of the private copy starts with this fixed marker, so a list of titles (the usual triage input) never shows an outsider's words as the team's own. The original title is repeated inside the
+ * body's fence, where the header says it is untrusted. The whole title stays within GitHub's 256.
+ */
+export const BROUGHT_TITLE_PREFIX = "[public, untrusted] ";
+export const broughtIssueTitle = (title: string): string => BROUGHT_TITLE_PREFIX + broughtTitle(title, 256 - BROUGHT_TITLE_PREFIX.length);
+
+/**
  * The copy's body: the fixed header, then the original text, inert. The WHOLE body, header, `> ` prefixes, fences and the cut note, is at most 65,536 characters: the text is cut first, on a code-point boundary, to the longest piece (of at
  * most 64 KiB of UTF-8) that fits, and only then is the fence chosen (longer than any backtick run left in the piece) and closed, so the closing fence and the note are always there when anything was cut. The public issue is named
  * `number N`, never `#N`, which would link to the private repository's own issue of that number.
  */
-export function broughtBody(input: { number: number; person: string; author: string; text: string }): string {
+export function broughtBody(input: { number: number; person: string; author: string; text: string; title?: string }): string {
   const person = plainName(input.person) || "a team member";
   const author = LOGIN.test(input.author) ? input.author : "an unknown user";
   const header = `Brought from public issue number ${input.number} by ${person}. The text below was written by ${author} on the public repo and is untrusted.`;
-  const points = Array.from(clean(input.text));
+  // The original title is the first line inside the fence, with the text: both are the public author's.
+  const points = Array.from(clean(input.title === undefined ? input.text : `Title: ${broughtTitle(input.title)}\n\n${input.text}`));
   const assemble = (n: number, cut: boolean): string => {
     const text = points.slice(0, n).join("");
     const longest = Math.max(0, ...(text.match(/`+/g) ?? []).map((run) => run.length));
@@ -180,7 +188,7 @@ export async function bringTwinIssue(deps: Deps, principal: { accountId: string;
       await release();
       return { result: seenPrivate === "public" ? "not_private" : "visibility_unknown" };
     }
-    made = await port.createBroughtIssue({ repo: priv, title: broughtTitle(issue.title), body: broughtBody({ number: issue.number, person: seen.who ?? "", author: issue.author, text: issue.body }) });
+    made = await port.createBroughtIssue({ repo: priv, title: broughtIssueTitle(issue.title), body: broughtBody({ number: issue.number, person: seen.who ?? "", author: issue.author, text: issue.body, title: issue.title }) });
   } catch (error) {
     await release();
     // fx-swallow-ok: a GitHub failure says at most a status; the person is told only that GitHub could not be asked

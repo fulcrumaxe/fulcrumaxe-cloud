@@ -96,7 +96,7 @@ describe("the twin's words and view-model", () => {
 
   it("an open publish or sync pull request is a line in the Spec's words; a number that is not one is no line", () => {
     const lines = (over, pub) => twinDetail(item(over), "acme", pub).twin.lines;
-    expect(lines({ publish_pr: 7 })).toContain("Publish PR #7 is open: merge it on GitHub");
+    expect(lines({ publish_pr: 7 })).toContain("Publish PR #7 is open and public now: merging puts its files on main");
     expect(lines({ sync_pr: 9 }, "acme/site")).toContain("acme/site has new changes: bringing them in (PR #9 on the private repo)");
     for (const bad of [0, -1, 1.5, "7", null]) expect(lines({ publish_pr: bad, sync_pr: bad }).join(" ")).not.toMatch(/PR #/);
     expect(twinDetail(item({ state: "removed", publish_pr: 7 }), "acme").twin.lines.join(" ")).not.toMatch(/PR #/);
@@ -406,7 +406,7 @@ describe("the Repos twin card", () => {
   it("names the public repo it publishes to, says the cost and shows an open publish pull request", async () => {
     const { el } = await mount({ [`GET /api/v1/repos/${PRIV}/twin`]: { twin: item({ publish_pr: 7, sync_pr: 9 }) } });
     expect(text(byId(el, "repos-twin-publishes"))).toBe("Publishes to acme/site");
-    expect(allById(el, "repos-twin-line").map(text)).toEqual(expect.arrayContaining(["Publish PR #7 is open: merge it on GitHub", "acme/site has new changes: bringing them in (PR #9 on the private repo)"]));
+    expect(allById(el, "repos-twin-line").map(text)).toEqual(expect.arrayContaining(["Publish PR #7 is open and public now: merging puts its files on main", "acme/site has new changes: bringing them in (PR #9 on the private repo)"]));
     expect(text(byId(el, "repos-twin-cost"))).toBe(TWIN_COST);
     expect(text(el)).not.toMatch(/\b(null|undefined|NaN)\b/);
   });
@@ -599,7 +599,7 @@ describe("the twin's counts, refusal and note (words)", () => {
 
   it("an open sync pull request carries the count in its sentence; an open publish pull request replaces the waiting line", () => {
     expect(lines({ sync_pr: 9, new_changes_count: 2 })).toContain("acme/site has 2 new changes: bringing them in (PR #9 on the private repo)");
-    expect(lines({ publish_pr: 7, merged_count: 3 })).toContain("Publish PR #7 is open: merge it on GitHub");
+    expect(lines({ publish_pr: 7, merged_count: 3 })).toContain("Publish PR #7 is open and public now: merging puts its files on main");
     expect(lines({ publish_pr: 7, merged_count: 3 }).join("|")).not.toContain("Waiting to publish");
   });
 

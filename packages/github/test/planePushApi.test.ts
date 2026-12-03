@@ -234,6 +234,99 @@ describe("closeRefusedPullRequest", () => {
   });
 });
 
+describe("twin publish: the repository by its id, the pushed file names, and deleting the publish branch", () => {
+  const repoAt = (id: number) => (r: GhRequest): GhReply | undefined => (r.method === "GET" && r.path === "/repos/acme/widgets" ? json(200, { id, full_name: "acme/widgets" }) : installed(r));
+  const HEAD = "c".repeat(40);
+  const TIP = "b".repeat(40);
+
+  it("mints for the repository on record and revokes the token of a name that now reaches another repository", async () => {
+    const t = await setup(repoAt(7));
+    await expect(t.api.mintPushToken("acme/widgets", { ...own, ghRepoId: 7 })).resolves.toBe("ghs_planepush1");
+    const impostor = await setup((r) => (r.method === "DELETE" && r.path === "/installation/token" ? { status: 204, headers: {}, body: "" } : repoAt(8)(r)));
+    await expect(impostor.api.mintPushToken("acme/widgets", { ...own, ghRepoId: 7 })).rejects.toMatchObject({ code: "repo_identity_changed" });
+    // the token that reached the other repository was revoked before the caller could see it
+    expect(impostor.server.seen.some((s) => s.method === "DELETE" && s.path === "/installation/token")).toBe(true);
+    const gone = await setup((r) => (r.path === "/repos/acme/widgets" ? ghError(404, "Not Found") : installed(r)));
+    await expect(gone.api.mintPushToken("acme/widgets", { ...own, ghRepoId: 7 })).rejects.toMatchObject({ code: "repo_identity_changed" });
+    const down = await setup((r) => (r.path === "/repos/acme/widgets" ? ghError(502, "Bad Gateway") : installed(r)));
+    await expect(down.api.mintPushToken("acme/widgets", { ...own, ghRepoId: 7 })).rejects.toMatchObject({ code: "public_unavailable" });
+  });
+
+  it("asks for no id check when the caller names none, and the merge tokens take the same check", async () => {
+    const t = await setup(installed);
+    await expect(t.api.mintPushToken("acme/widgets", own)).resolves.toBe("ghs_planepush1");
+    expect(t.server.seen.some((s) => s.path === "/repos/acme/widgets")).toBe(false);
+    const merge = await setup(repoAt(8));
+    await expect(merge.api.mintMergeToken("acme/widgets", "write", { ...own, ghRepoId: 7 })).rejects.toMatchObject({ code: "repo_identity_changed" });
+  });
+
+  // The commit endpoint as the real service answers it: `files` is paged by `page`/`per_page`, at most 3000 in all, and a page past the end is empty.
+  const commitFiles = (total: number, name: (i: number) => { filename: string } = (i) => ({ filename: `f${i}.ts` })) => (r: GhRequest): GhReply | undefined => {
+    if (r.path !== `/repos/acme/widgets/commits/${HEAD}`) return undefined;
+    const q = new URLSearchParams(r.query);
+    const perPage = Math.min(Number(q.get("per_page") ?? 30), 100);
+    const page = Number(q.get("page") ?? 1);
+    const left = Math.max(0, Math.min(total, 3000) - (page - 1) * perPage);
+    return json(200, { files: Array.from({ length: Math.min(left, perPage) }, (_, i) => name((page - 1) * perPage + i)) });
+  };
+
+  it("lists the names a commit changes, a renamed file's old name too", async () => {
+    const t = await setup((r) =>
+      r.path === `/repos/acme/widgets/commits/${HEAD}` ? json(200, { files: [{ filename: "src/a.ts" }, { filename: "docs/new.md", previous_filename: "secrets/old.md" }] }) : undefined,
+    );
+    await expect(t.api.changedPaths({ codeRepo: "acme/widgets", base: TIP, head: HEAD, token: "ghs_x" })).resolves.toEqual({ paths: ["src/a.ts", "docs/new.md", "secrets/old.md"], truncated: false });
+    const none = await setup(() => undefined);
+    await expect(none.api.changedPaths({ codeRepo: "acme/widgets", base: TIP, head: HEAD, token: "ghs_x" })).resolves.toBeNull();
+    const broken = await setup((r) => (r.path.includes("/commits/") ? json(200, { files: "no" }) : undefined));
+    await expect(broken.api.changedPaths({ codeRepo: "acme/widgets", base: TIP, head: HEAD, token: "ghs_x" })).rejects.toMatchObject({ code: "public_unavailable" });
+  });
+
+  it("pages a commit's files: a private path on page 3 is read, and a list that reaches the 3000-file limit is truncated", async () => {
+    const paged = await setup(commitFiles(250, (i) => ({ filename: i === 230 ? "secrets/key.txt" : `f${i}.ts` })));
+    const got = await paged.api.changedPaths({ codeRepo: "acme/widgets", base: TIP, head: HEAD, token: "ghs_x" });
+    expect(got?.truncated).toBe(false);
+    expect(got?.paths).toHaveLength(250);
+    expect(got?.paths).toContain("secrets/key.txt");
+    expect(paged.server.seen.filter((s) => s.path.includes("/commits/"))).toHaveLength(3);
+    // exactly one full page: the next page is asked for and comes back empty
+    const exact = await setup(commitFiles(100));
+    await expect(exact.api.changedPaths({ codeRepo: "acme/widgets", base: TIP, head: HEAD, token: "ghs_x" })).resolves.toMatchObject({ truncated: false });
+    const big = await setup(commitFiles(3000));
+    const cut = await big.api.changedPaths({ codeRepo: "acme/widgets", base: TIP, head: HEAD, token: "ghs_x" });
+    expect(cut?.truncated).toBe(true);
+    expect(cut?.paths).toHaveLength(3000);
+    const just = await setup(commitFiles(2999));
+    await expect(just.api.changedPaths({ codeRepo: "acme/widgets", base: TIP, head: HEAD, token: "ghs_x" })).resolves.toMatchObject({ truncated: false });
+  });
+
+  const BRANCH_PATH = "/repos/acme/widgets/git/ref/heads/fx/publish-cccccccccccc";
+  const refAt = (sha: string) => (r: GhRequest): GhReply | undefined => (r.path === BRANCH_PATH ? json(200, { object: { sha } }) : undefined);
+  const del = (status: number) => (r: GhRequest): GhReply | undefined =>
+    r.method === "DELETE" && r.path === "/repos/acme/widgets/git/refs/heads/fx/publish-cccccccccccc" ? { status, headers: {}, body: "" } : refAt(HEAD)(r);
+
+  it("deletes a publish branch only while it still holds the pushed commit, and a branch that is already gone is the state wanted", async () => {
+    const t = await setup(del(204));
+    const input = { codeRepo: "acme/widgets", branch: "fx/publish-cccccccccccc", headSha: HEAD, token: "ghs_x" };
+    await expect(t.api.deleteBranchAt(input)).resolves.toBe("deleted");
+    expect(t.server.seen.map((s) => `${s.method} ${s.path}`)).toEqual([`GET ${BRANCH_PATH}`, "DELETE /repos/acme/widgets/git/refs/heads/fx/publish-cccccccccccc"]);
+    const moved = await setup(refAt("d".repeat(40)));
+    await expect(moved.api.deleteBranchAt(input)).resolves.toBe("moved");
+    expect(moved.server.seen.some((s) => s.method === "DELETE")).toBe(false);
+    const absent = await setup(() => undefined);
+    await expect(absent.api.deleteBranchAt(input)).resolves.toBe("gone");
+    await expect(setup(del(422)).then((x) => x.api.deleteBranchAt(input))).resolves.toBe("gone");
+    await expect(setup(del(500)).then((x) => x.api.deleteBranchAt(input))).rejects.toMatchObject({ code: "public_unavailable", transient: true });
+  });
+
+  it("never deletes a branch that is not a publish branch", async () => {
+    const t = await setup(() => undefined);
+    for (const branch of ["main", "feature", "fx/publish-x/../main", "fx/other"]) {
+      await expect(t.api.deleteBranchAt({ codeRepo: "acme/widgets", branch, headSha: HEAD, token: "ghs_x" })).rejects.toMatchObject({ code: "public_unavailable" });
+    }
+    expect(t.server.seen).toEqual([]);
+  });
+});
+
 describe("construction", () => {
   it("accepts only a plain https origin", () => {
     const deps = { appCredentials: () => ({ appId: "1", privateKeyPem: "x", webhookSecret: "x" }), requester: vi.fn(), cache: new InstallationTokenCache() };

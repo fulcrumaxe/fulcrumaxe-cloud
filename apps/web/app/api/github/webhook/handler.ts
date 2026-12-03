@@ -25,6 +25,7 @@ import { wakeRepoInstructionImport, wakeRepoInstructionImportOnConnect } from ".
 import { intakeAllowlist } from "../../../../lib/github/intakeTrust";
 import { issueAuthorPermission } from "../../../../lib/github/issueAuthorPermission";
 import { platformBotLogins } from "../../../../lib/github/authorTrust";
+import { deleteTwinPublishBranch } from "../../../../lib/github/twinPublishBranch";
 import { repoHasEngineLoop } from "../../../../lib/github/repoHasEngineLoop";
 import { issueHasLabel, senderPermission } from "../../../../lib/github/senderPermission";
 import { emitDomainEvent } from "@fx/core/src/domain-events/emit.js";
@@ -139,6 +140,7 @@ export function defaultGithubWebhookDeps(): GithubWebhookHandlerDeps {
     afterSetupFinished: () => finishNow(),
     allowlist: intakeAllowlist() ?? undefined,
     issueAuthorPermission,
+    deleteTwinPublishBranch,
     botLogins: () => platformBotLogins(),
     senderPermission,
     issueHasLabel,
