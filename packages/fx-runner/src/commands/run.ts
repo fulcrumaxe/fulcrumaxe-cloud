@@ -24,7 +24,7 @@ import { BYPASS_ENV_NAME, requireUsable } from "../protectionBypass.js";
 import { loadRegistration, type Registration } from "../config.js";
 import type { CommandContext } from "../context.js";
 import { ApiKeyError, perJobApiKey, readApiKey } from "../credentials.js";
-import { GithubPatError, readGithubPat } from "../credentials/githubPat.js";
+import { createGithubPatHostToken } from "../credentials/githubPat.js";
 import { readVmToken } from "../credentials/vmToken.js";
 import { createAdmission } from "../daemon/admission.js";
 import { createUsageGate } from "../daemon/usageGate.js";
@@ -914,15 +914,7 @@ export async function runCommand(ctx: CommandContext, host: RunHost, hooks: RunH
       const repoToken = createRepoTokenRefresher({
         client,
         // D#893 PH-4.10s: the guest never gets the machine's own `gh` token; a personal session gets the fine-grained token the person stored for this one repository (a missing or unsafe file is none, said by code only).
-        hostToken: async (repoGhId) => {
-          try {
-            return readGithubPat(stateDir, ctx.uid, repoGhId);
-          } catch (error) {
-            // fx-swallow-ok: a missing or unusable file is "no token", which fails the ask; only a fixed code is said, never the file's words
-            if (error instanceof GithubPatError && error.code !== "github_pat_missing") ctx.out(`fx-runner: the GitHub token stored for repository ${repoGhId} cannot be used (${error.code})`);
-            return undefined;
-          }
-        },
+        hostToken: createGithubPatHostToken({ stateDir, uid: ctx.uid, fetchFn: ctx.fetchFn, say: ctx.out }), // D#893 FU-426: the stored file is read and its one-repository reach re-checked at every hand-over
         reportIdentity: () => githubIdentity.report(),
         ownMatches: (token) => githubIdentity.matchesRecorded(token),
         enabled: () => repoTokenAccepted,

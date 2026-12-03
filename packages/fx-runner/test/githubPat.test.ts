@@ -5,8 +5,15 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { CliError } from "../src/cliError.js";
 import { credentialsCommand } from "../src/commands/credentials.js";
 import type { CommandContext } from "../src/context.js";
+import { mkdirSync } from "node:fs";
+import { runCli } from "../src/cli.js";
 import {
+  GITHUB_PAT_ADVICE,
+  GITHUB_PAT_PROBES,
   GITHUB_PAT_USER_REPOS_URL,
+  recheckGithubPatReach,
+  githubPatForHandOver,
+  createGithubPatHostToken,
   GithubPatError,
   checkGithubPat,
   clearGithubPat,
@@ -40,9 +47,15 @@ beforeEach(() => {
 afterEach(() => rmSync(path.dirname(state), { recursive: true, force: true }));
 
 /** A port that answers a fixed reach and records every token it was asked about. */
-function port(reach: GithubPatReach): GithubPatPort & { asked: string[] } {
+function port(reach: GithubPatReach, probes: Record<string, number> = {}): GithubPatPort & { asked: string[]; probed: string[] } {
   const asked: string[] = [];
-  return { asked, reach: async (token) => (asked.push(token), reach) };
+  const probed: string[] = [];
+  return {
+    asked,
+    probed,
+    reach: async (token) => (asked.push(token), reach),
+    probe: async (_token, repo, resource) => (probed.push(`${repo}/${resource}`), probes[resource] ?? 404),
+  };
 }
 const only = (fullName = REPO, id = ID): GithubPatReach => ({ status: 200, repos: [{ id, fullName }], expires: "2027-01-01 00:00:00 UTC" });
 const codeOf = async (run: () => Promise<unknown> | unknown): Promise<string | undefined> => {
@@ -60,6 +73,16 @@ const files = (): string[] => {
     return [];
   }
 };
+
+/** A fake fetch that answers by path: the listing for /user/repos, and 404 for any probe unless a status is given for it. */
+function routed(bodies: Record<string, unknown>, probeStatus: Record<string, number> = {}): typeof fetch {
+  return (async (url: string) => {
+    const u = new URL(url);
+    for (const [pathPart, body] of Object.entries(bodies)) if (u.pathname === pathPart) return new Response(JSON.stringify(body), { status: 200 });
+    for (const [resource, status] of Object.entries(probeStatus)) if (u.pathname.endsWith(`/${resource}`)) return new Response("[]", { status });
+    return new Response("{}", { status: 404 });
+  }) as unknown as typeof fetch;
+}
 
 describe("what a token may be (classic and OAuth tokens are refused)", () => {
   it("takes a fine-grained token with one trailing newline", () => {
@@ -99,7 +122,8 @@ describe("the scope check: exactly the session's repository", () => {
   it("accepts a token that reaches only the named repository, case-insensitively, and returns its id and expiry", async () => {
     const p = port(only("Acme-Fake/Widgets-Fake"));
     expect(await checkGithubPat(PAT, REPO, p)).toEqual({ token: PAT, repoGhId: ID, expires: "2027-01-01 00:00:00 UTC" });
-    expect(p.asked).toEqual([PAT]); // one call
+    expect(p.asked).toEqual([PAT]); // one reach call
+    expect(p.probed).toEqual([`Acme-Fake/Widgets-Fake/hooks`, `Acme-Fake/Widgets-Fake/actions/secrets`, `Acme-Fake/Widgets-Fake/keys`]); // then the three read-only probes, nothing else
   });
   it("refuses an all-repositories token (it reaches more than one repository)", async () => {
     const reach: GithubPatReach = { status: 200, repos: [{ id: ID, fullName: REPO }, { id: 7, fullName: "acme-fake/other-fake" }] };
@@ -242,7 +266,7 @@ describe("redaction: the token is never in a message, and the engine's shape red
 
 describe("`credentials set-github-pat | clear-github-pat | github-pat-status`", () => {
   const out: string[] = [];
-  const fetchFor = (body: unknown, status = 200): typeof fetch => (async () => new Response(JSON.stringify(body), { status })) as unknown as typeof fetch;
+  const fetchFor = (body: unknown, status = 200): typeof fetch => (async (url: string) => (new URL(url).pathname === "/user/repos" ? new Response(JSON.stringify(body), { status }) : new Response("{}", { status: 404 }))) as unknown as typeof fetch;
   const ctxWith = (fetchFn: typeof fetch): CommandContext => ({ stateDir: state, uid: UID, out: (line: string) => out.push(line), err: (line: string) => out.push(line), fetchFn }) as unknown as CommandContext;
   const reader = (text: string) => async () => text;
   const failure = async (run: () => Promise<number>): Promise<string> => {
@@ -274,6 +298,11 @@ describe("`credentials set-github-pat | clear-github-pat | github-pat-status`", 
     expect(await failure(() => credentialsCommand(["set-github-pat", REPO], many, undefined, undefined, reader(PAT)))).toMatch(/^github_pat_all_repos: /);
     expect(files()).toEqual([]);
   });
+  it("refuses a token whose probe answers 200, with github_pat_too_broad, storing nothing", async () => {
+    const ctx = ctxWith(routed({ "/user/repos": [{ id: ID, full_name: REPO }] }, { hooks: 200 }));
+    expect(await failure(() => credentialsCommand(["set-github-pat", REPO], ctx, undefined, undefined, reader(PAT)))).toMatch(/^github_pat_too_broad: .*Webhooks/);
+    expect(files()).toEqual([]);
+  });
   it("takes no token as an argument: a second word is refused, and a bad name is refused, neither repeated", async () => {
     const ctx = ctxWith(fetchFor([]));
     const twoWords = await failure(() => credentialsCommand(["set-github-pat", REPO, PAT], ctx, undefined, undefined, reader(PAT)));
@@ -282,5 +311,191 @@ describe("`credentials set-github-pat | clear-github-pat | github-pat-status`", 
     expect(asName).toMatch(/^github_pat_repo_name: /);
     expect(asName).not.toContain(PAT);
     expect(files()).toEqual([]);
+  });
+});
+
+describe("FU-426: over-broad permissions are refused at save (a 200 on a read-only probe means the permission is granted)", () => {
+  it.each([
+    ["hooks", "Webhooks"],
+    ["actions/secrets", "Secrets"],
+    ["keys", "Administration"],
+  ])("a 200 on %s refuses the token as github_pat_too_broad, naming %s, and the message holds no token", async (resource, permission) => {
+    let message = "";
+    const code = await codeOf(async () => {
+      try {
+        await checkGithubPat(PAT, REPO, port(only(), { [resource]: 200 }));
+      } catch (error) {
+        message = (error as Error).message;
+        throw error;
+      }
+    });
+    expect(code).toBe("github_pat_too_broad");
+    expect(message).toContain(permission);
+    expect(message).not.toContain(PAT);
+  });
+  it.each([403, 404])("a %i on every probe is fine", async (status) => {
+    expect((await checkGithubPat(PAT, REPO, port(only(), { hooks: status, "actions/secrets": status, keys: status }))).repoGhId).toBe(ID);
+  });
+  it.each([0, 401, 500, 429])("a probe answering %i leaves the permission unknown and refuses (nothing certain)", async (status) => {
+    expect(await codeOf(() => checkGithubPat(PAT, REPO, port(only(), { keys: status })))).toBe("github_pat_unverified");
+  });
+  it("stores nothing when a probe refuses", async () => {
+    expect(await codeOf(() => storeGithubPat(state, UID, PAT, REPO, port(only(), { hooks: 200 })))).toBe("github_pat_too_broad");
+    expect(files()).toEqual([]);
+  });
+  it("the real port probes the exact read-only urls with GET, no redirect, the bearer token, and reads no body", async () => {
+    const seen: Array<{ url: string; init: RequestInit }> = [];
+    let cancelled = false;
+    const fetchFn = (async (url: string, init: RequestInit) => {
+      seen.push({ url, init });
+      const reply = new Response("[]", { status: 200 });
+      const body = reply.body!;
+      const original = body.cancel.bind(body);
+      Object.defineProperty(reply, "body", { value: { cancel: async () => ((cancelled = true), original()) } });
+      return reply;
+    }) as unknown as typeof fetch;
+    const real = createGithubPatPort(fetchFn);
+    for (const { resource } of GITHUB_PAT_PROBES) expect(await real.probe(PAT, REPO, resource)).toBe(200);
+    expect(seen.map((x) => x.url)).toEqual([
+      `https://api.github.com/repos/${REPO}/hooks?per_page=1`,
+      `https://api.github.com/repos/${REPO}/actions/secrets?per_page=1`,
+      `https://api.github.com/repos/${REPO}/keys?per_page=1`,
+    ]);
+    for (const x of seen) {
+      expect(x.init.method).toBe("GET");
+      expect(x.init.redirect).toBe("error");
+      expect((x.init.headers as Record<string, string>).authorization).toBe(`Bearer ${PAT}`);
+    }
+    expect(cancelled).toBe(true);
+    const boom = (async () => {
+      throw new Error(`down ${PAT}`);
+    }) as unknown as typeof fetch;
+    expect(await createGithubPatPort(boom).probe(PAT, REPO, "hooks")).toBe(0);
+    expect(await createGithubPatPort(boom).probe(PAT, "not a repo", "hooks")).toBe(0);
+  });
+});
+
+describe("FU-426: the one-repository reach is checked again at every hand-over", () => {
+  it("passes when the token still reaches only the repository with that id", async () => {
+    await recheckGithubPatReach(PAT, ID, port(only()));
+  });
+  it.each([
+    ["it now reaches more repositories", { status: 200, repos: [{ id: ID, fullName: REPO }, { id: 7, fullName: "acme-fake/other-fake" }] } as GithubPatReach, "github_pat_all_repos"],
+    ["it reaches another repository", only("acme-fake/else-fake", 9), "github_pat_wrong_repo"],
+    ["it reaches nothing", { status: 200, repos: [] } as GithubPatReach, "github_pat_no_access"],
+    ["GitHub rejects it", { status: 401, repos: [] } as GithubPatReach, "github_pat_rejected"],
+    ["GitHub cannot be asked", { status: 0, repos: [] } as GithubPatReach, "github_pat_unverified"],
+    ["GitHub answers 500", { status: 500, repos: [] } as GithubPatReach, "github_pat_unverified"],
+  ])("refuses when %s", async (_name, reach, code) => {
+    expect(await codeOf(() => recheckGithubPatReach(PAT, ID, port(reach)))).toBe(code);
+  });
+  it("matches by the repository's id, so a rename does not refuse", async () => {
+    await recheckGithubPatReach(PAT, ID, port(only("acme-fake/renamed-fake", ID)));
+  });
+  it("makes exactly one call and no probe", async () => {
+    const p = port(only());
+    await recheckGithubPatReach(PAT, ID, p);
+    expect(p.asked).toEqual([PAT]);
+    expect(p.probed).toEqual([]);
+  });
+});
+
+describe("FU-426: each hand-over reads the file and re-checks the reach, and refuses with a fixed code", () => {
+  const stored = async (): Promise<void> => void (await storeGithubPat(state, UID, PAT, REPO, port(only())));
+  it("hands over the token when it still reaches only that repository", async () => {
+    await stored();
+    const said: string[] = [];
+    expect(await githubPatForHandOver(state, UID, ID, port(only()), (l) => said.push(l))).toBe(PAT);
+    expect(said).toEqual([]);
+  });
+  it("hands over nothing and says the code once when the token now reaches more repositories", async () => {
+    await stored();
+    const said: string[] = [];
+    const wide: GithubPatReach = { status: 200, repos: [{ id: ID, fullName: REPO }, { id: 7, fullName: "acme-fake/other-fake" }] };
+    expect(await githubPatForHandOver(state, UID, ID, port(wide), (l) => said.push(l))).toBeNull();
+    expect(said).toEqual([`fx-runner: the GitHub token stored for repository ${ID} cannot be used (github_pat_all_repos)`]);
+    expect(said.join("")).not.toContain(PAT);
+  });
+  it("says nothing for a missing file, and makes no call to GitHub", async () => {
+    const said: string[] = [];
+    const p = port(only());
+    expect(await githubPatForHandOver(state, UID, ID, p, (l) => said.push(l))).toBeUndefined();
+    expect(said).toEqual([]);
+    expect(p.asked).toEqual([]);
+  });
+});
+
+describe("FU-426: the hostToken the run command is given (createGithubPatHostToken) re-checks the reach through the real port", () => {
+  it("a stored token whose /user/repos now lists two repositories gets nothing put and logs exactly github_pat_all_repos", async () => {
+    await storeGithubPat(state, UID, PAT, REPO, port(only()));
+    const said: string[] = [];
+    const wide = routed({ "/user/repos": [{ id: ID, full_name: REPO }, { id: 7, full_name: "acme-fake/other-fake" }] });
+    const hostToken = createGithubPatHostToken({ stateDir: state, uid: UID, fetchFn: wide, say: (l) => said.push(l) });
+    expect(await hostToken(ID)).toBeNull();
+    expect(said).toEqual([`fx-runner: the GitHub token stored for repository ${ID} cannot be used (github_pat_all_repos)`]);
+  });
+  it("hands the token over while it still reaches only its repository", async () => {
+    await storeGithubPat(state, UID, PAT, REPO, port(only()));
+    const hostToken = createGithubPatHostToken({ stateDir: state, uid: UID, fetchFn: routed({ "/user/repos": [{ id: ID, full_name: REPO }] }), say: () => undefined });
+    expect(await hostToken(ID)).toBe(PAT);
+  });
+  it("no file stored answers undefined and says nothing (the refresh loop explains it)", async () => {
+    const said: string[] = [];
+    const hostToken = createGithubPatHostToken({ stateDir: state, uid: UID, fetchFn: routed({}), say: (l) => said.push(l) });
+    expect(await hostToken(ID)).toBeUndefined();
+    expect(said).toEqual([]);
+  });
+});
+
+describe("FU-426: a rate-limited 403 is not 'permission absent'", () => {
+  const limited = (headers: Record<string, string>): typeof fetch => (async () => new Response("{}", { status: 403, headers })) as unknown as typeof fetch;
+  it.each([
+    ["x-ratelimit-remaining: 0", { "x-ratelimit-remaining": "0" }],
+    ["retry-after", { "retry-after": "30" }],
+  ])("a 403 with %s is reported as unknown (429), and the save is refused as github_pat_unverified", async (_n, headers) => {
+    expect(await createGithubPatPort(limited(headers)).probe(PAT, REPO, "hooks")).toBe(429);
+    const real = createGithubPatPort(async (url: string | URL | Request) => (String(url).includes("/user/repos") ? new Response(JSON.stringify([{ id: ID, full_name: REPO }]), { status: 200 }) : limited(headers)(url)) as never);
+    expect(await codeOf(() => checkGithubPat(PAT, REPO, real))).toBe("github_pat_unverified");
+  });
+  it("a plain 403 (no limit signs, or calls left) still means the permission is absent", async () => {
+    expect(await createGithubPatPort(limited({})).probe(PAT, REPO, "hooks")).toBe(403);
+    expect(await createGithubPatPort(limited({ "x-ratelimit-remaining": "4999" })).probe(PAT, REPO, "hooks")).toBe(403);
+  });
+});
+
+describe("FU-426: githubPatStatus skips entries that vanished between the listing and the stat", () => {
+  it("returns the others instead of throwing", () => {
+    const dir = path.join(state, "credentials");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(path.join(dir, "github-pat-5"), "x");
+    writeFileSync(path.join(dir, "github-pat-6"), "x");
+    const racing = { readdirSync, lstatSync: ((p: string) => (p.endsWith("github-pat-5") ? (rmSync(p), lstatSync(p)) : lstatSync(p))) as typeof lstatSync };
+    expect(githubPatStatus(state, Date.now(), racing).map((r) => r.repoGhId)).toEqual([6]);
+  });
+  it("still throws nothing for a directory that is gone, and lists what is there without the hook", () => {
+    expect(githubPatStatus(state)).toEqual([]);
+    mkdirSync(path.join(state, "credentials"), { recursive: true });
+    writeFileSync(path.join(state, "credentials", "github-pat-8"), "x");
+    expect(githubPatStatus(state).map((r) => r.repoGhId)).toEqual([8]);
+  });
+});
+
+describe("FU-426: least-privilege advice", () => {
+  it("names what to withhold and says Workflows cannot be detected", () => {
+    for (const word of ["Administration", "Workflows", "Secrets", "Webhooks"]) expect(GITHUB_PAT_ADVICE).toContain(word);
+    expect(GITHUB_PAT_ADVICE).toMatch(/Workflows[^.]*cannot be detected|cannot be detected[^.]*Workflows/);
+  });
+  it("is in the set-github-pat help", async () => {
+    let text = "";
+    expect(await runCli({ argv: ["--help"], home: undefined, stdout: (t) => (text += t), stderr: () => undefined })).toBe(0);
+    const entry = text.slice(text.indexOf("credentials set-github-pat"), text.indexOf("credentials set-vm-token"));
+    expect(entry).toContain(GITHUB_PAT_ADVICE);
+    expect(entry).toMatch(/Webhooks, Secrets or Administration/);
+  });
+  it("is shown after a successful save", async () => {
+    const out: string[] = [];
+    const ctx = { stateDir: state, uid: UID, out: (l: string) => out.push(l), err: () => undefined, fetchFn: routed({ "/user/repos": [{ id: ID, full_name: REPO }] }) } as unknown as CommandContext;
+    expect(await credentialsCommand(["set-github-pat", REPO], ctx, undefined, undefined, async () => PAT)).toBe(0);
+    expect(out.join("\n")).toContain(GITHUB_PAT_ADVICE);
   });
 });

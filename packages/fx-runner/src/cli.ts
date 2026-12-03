@@ -4,6 +4,7 @@
  * host environment; `bin/fx-runner.mjs` is the one place that reads it.
  */
 import { CliError } from "./cliError.js";
+import { GITHUB_PAT_ADVICE } from "./credentials/githubPat.js";
 import { CODE_ARGV_REFUSED } from "./codeSource.js";
 import { stateDirFor } from "./config.js";
 import type { CommandContext, DeviceTerminal, Flags } from "./context.js";
@@ -126,7 +127,7 @@ Commands:
   credentials set-api-key | clear-api-key | status
                      Store (from standard input only), remove or check the API key of an api_key runner. status prints "stored" or "not stored".
   credentials set-github-pat <owner/name> | clear-github-pat <repository id> | github-pat-status
-                     Store (from a hidden prompt or standard input, never an argument), remove or list the fine-grained GitHub token that a session acting as you hands its tools. It must reach only that one repository; classic tokens are refused.
+                     Store (from a hidden prompt or standard input, never an argument), remove or list the fine-grained GitHub token that a session acting as you hands its tools. It must reach only that one repository; classic tokens are refused, and so is a token that grants Webhooks, Secrets or Administration. ${GITHUB_PAT_ADVICE}
   credentials set-vm-token | clear-vm-token | vm-token-status
                      Store (from a hidden prompt or standard input, never an argument), remove or check the Claude token that microVM jobs are handed. vm-token-status prints present, missing or unsafe.
   service install | uninstall [--system --user <account>]

@@ -7,7 +7,7 @@ import { loadRegistration } from "../config.js";
 import type { CommandContext } from "../context.js";
 import { ApiKeyError, clearApiKey, readApiKey, writeApiKey } from "../credentials.js";
 
-import { clearGithubPat, createGithubPatPort, githubPatStatus, parseRepoName, storeGithubPat } from "../credentials/githubPat.js";
+import { GITHUB_PAT_ADVICE, clearGithubPat, createGithubPatPort, githubPatStatus, parseRepoName, storeGithubPat } from "../credentials/githubPat.js";
 import { VM_TOKEN_USAGE, clearVmToken, vmTokenStatus, writeVmToken } from "../credentials/vmToken.js";
 
 export const GITHUB_PAT_USAGE = "set-github-pat takes the repository as owner/name and never a token on the command line; it reads the token from a hidden prompt or from standard input";
@@ -21,7 +21,7 @@ export async function credentialsCommand(words: readonly string[], ctx: CommandC
     if (words.length !== 2) throw new CliError(GITHUB_PAT_USAGE, 2);
     const name = parseRepoName(words[1]!);
     const stored = await storeGithubPat(ctx.stateDir, ctx.uid, await readGithubSecret(), name, createGithubPatPort(ctx.fetchFn));
-    ctx.out(`GitHub token stored for repository ${stored.repoGhId}${stored.expires === undefined ? "" : `; it expires ${stored.expires}`}. It applies from the next session that acts as you; renew it before it expires.`);
+    ctx.out(`GitHub token stored for repository ${stored.repoGhId}${stored.expires === undefined ? "" : `; it expires ${stored.expires}`}. It applies from the next session that acts as you; renew it before it expires. ${GITHUB_PAT_ADVICE}`);
     return 0;
   }
   if (words[0] === "clear-github-pat") {
