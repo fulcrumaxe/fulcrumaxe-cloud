@@ -4,7 +4,7 @@
  * next ask 45 minutes on, well inside the token's hour. A failed ask (any refusal, an error, a guest that did not take the token) is tried again a minute later; THREE IN A ROW end the session: `exhausted` stops it with the
  * closed reason `token_refresh_failed`, and the loop is over. A stop, a delete or a newer start of the same repository ends the loop first (`end`, `begin`), so a late answer is never put into a session that is gone.
  * The token passes through one buffer that is zeroed after the put; the string the HTTP reply made cannot be (the same limit every route that hands a credential on has, which the guest's own exit-on-stop answers).
- * ON-19b2: a reply that says `identity: "personal"` carries the App's token only as the cloud's "yes": it is revoked, never handed on, and the token `gh` holds on this machine (`hostToken`) goes through the same `put` instead. It is never
+ * ON-19b2: a reply that says `identity: "personal"` carries the App's token only as the cloud's "yes": it is revoked, never handed on, and the fine-grained token the person stored for THIS repository (`hostToken(repoGhId)`, `credentials set-github-pat`; never the broad token `gh` holds on this machine) goes through the same `put` instead. A token that is not fine-grained (`github_pat_`) is never put. It is never
  * revoked here (it is the person's own); it joins the redaction list like any handed-over token. Only that reply moves a session to the person's identity: a refusal (the project changed identity, the repository is public or unclear, the
  * session changed) puts nothing and counts as a failed ask. Before the person's token is put, `ownMatches` must confirm it belongs to the account the cloud last recorded (the cloud's `personal` answer was based on that account; a `gh auth switch`
  * on the machine, or a report that was late or failed, would otherwise hand over an account the cloud never compared): on a mismatch nothing is put, the ask fails and the identity is reported again. The token joins the redaction list BEFORE the
@@ -46,7 +46,7 @@ export interface RepoTokenRefresherDeps {
   /** Revokes one token at GitHub with the token itself; it never throws a cause. Left out, nothing is revoked and a token lapses at its hour. */
   revoke?: (token: string) => Promise<boolean>;
   /** ON-19b2: the token `gh` holds on this machine, or undefined when there is none. Left out, a `personal` reply is a failed ask and nothing is put. */
-  hostToken?: () => Promise<string | undefined>;
+  hostToken?: (repoGhId: number) => Promise<string | undefined>;
   /** ON-19b2: whether the token `hostToken` read belongs to the account the cloud last recorded (one `GET /user` with it). Left out or false, the person's token is never put and the ask fails. */
   ownMatches?: (token: string) => Promise<boolean>;
   /** ON-19b2: tells the cloud who is signed in here; started at a session's start, on a mismatch and on a switch back to the App. Never throws a cause. The first personal ask waits for the start's report to settle. */
@@ -115,7 +115,9 @@ export function createRepoTokenRefresher(deps: RepoTokenRefresherDeps): RepoToke
             // the cloud allowed the person's identity: the App's token it minted goes unused, and the machine's own `gh` token is what the guest gets, through the same put
             revoke(got.token);
             await loop.reported; // the start's report settles first, so the check below compares against what the cloud actually recorded
-            const own = await deps.hostToken?.().catch(() => undefined); // fx-swallow-ok: no token is read as none, which fails this ask
+            const read = await deps.hostToken?.(repoGhId).catch(() => undefined); // fx-swallow-ok: no token is read as none, which fails this ask
+            const own = read !== undefined && read.startsWith("github_pat_") ? read : undefined; // only the person's fine-grained, one-repository token is ever handed over; any other shape is as good as none
+            if (own === undefined && deps.hostToken !== undefined && live()) deps.log(`fx-runner: repository ${repoGhId} acts as the person, but no fine-grained GitHub token is stored for it (github_pat_missing); run: fx-runner credentials set-github-pat <owner/name>`);
             const same = own !== undefined && (await deps.ownMatches?.(own).catch(() => false)) === true; // fx-swallow-ok: a check that threw is "not the same account"
             if (own !== undefined && !same && live()) await tell(); // another account than the recorded one: nothing is put, and the cloud's own binding check runs on the new report
             if (own !== undefined && same && live()) {

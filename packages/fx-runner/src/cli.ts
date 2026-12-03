@@ -90,6 +90,8 @@ export interface CliIo {
   readSecret?: () => Promise<string>;
   /** Reads the microVM Claude token from standard input (no echo on a terminal). Only `bin/fx-runner.mjs` supplies it. */
   readVmToken?: () => Promise<string>;
+  /** Reads the fine-grained GitHub token from standard input (no echo on a terminal). Only `bin/fx-runner.mjs` supplies it. */
+  readGithubPat?: () => Promise<string>;
   /** Reads the registration code or token from standard input (no echo on a terminal). Only `bin/fx-runner.mjs` supplies it. */
   readCode?: () => Promise<string>;
   /** What the hidden `__engine-supervise` runs (the engine session's supervisor, D#845 ON-13b1). Only `bin/fx-runner.mjs` supplies it. */
@@ -123,6 +125,8 @@ Commands:
                      mke2fs is found once on PATH, or given with --mke2fs; that one binary is version-checked, probed for tar support, and used for the build.
   credentials set-api-key | clear-api-key | status
                      Store (from standard input only), remove or check the API key of an api_key runner. status prints "stored" or "not stored".
+  credentials set-github-pat <owner/name> | clear-github-pat <repository id> | github-pat-status
+                     Store (from a hidden prompt or standard input, never an argument), remove or list the fine-grained GitHub token that a session acting as you hands its tools. It must reach only that one repository; classic tokens are refused.
   credentials set-vm-token | clear-vm-token | vm-token-status
                      Store (from a hidden prompt or standard input, never an argument), remove or check the Claude token that microVM jobs are handed. vm-token-status prints present, missing or unsafe.
   service install | uninstall [--system --user <account>]
@@ -273,7 +277,7 @@ export async function runCli(io: CliIo): Promise<number> {
     // A bypass file that cannot be used stops a command that calls the cloud before any request; `doctor` reports it instead.
     if (command === "register" || command === "setup" || command === "revoke" || command === "run" || command === "assistant" || (command === "engine-bridge" && positionals0(parsed) === "enable")) requireUsable(ctx.bypass);
     // Its words are never echoed or parsed as options: one of them could be a key typed in the wrong place.
-    if (command === "credentials") return await credentialsCommand(rest, ctx, io.readSecret, io.readVmToken);
+    if (command === "credentials") return await credentialsCommand(rest, ctx, io.readSecret, io.readVmToken, io.readGithubPat);
     if (command === "vm") {
       if (io.vmHost === undefined) throw new CliError("vm is only available from the fx-runner program");
       return await vmCommand(rest, io.vmHost, ctx.out, io.vmInstallHosts);

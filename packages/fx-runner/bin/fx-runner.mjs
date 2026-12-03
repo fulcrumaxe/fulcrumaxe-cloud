@@ -15,6 +15,7 @@ import { runCli } from "../src/cli.js";
 import { RUNNER_VERSION } from "../src/version.js";
 import { API_KEY_MAX_BYTES } from "../src/credentials.js";
 import { readSecret } from "../src/secretInput.js";
+import { GITHUB_PAT_MAX, GithubPatError } from "../src/credentials/githubPat.js";
 import { VM_TOKEN_MAX, VM_TOKEN_PROMPT, VmTokenError, readVmToken } from "../src/credentials/vmToken.js";
 import { askOnTerminal } from "../src/ttyAsk.js";
 import { CODE_MAX_BYTES } from "../src/codeSource.js";
@@ -491,6 +492,8 @@ runCli({
   readSecret: () => readSecret(process.stdin, (text) => process.stderr.write(text), API_KEY_MAX_BYTES),
   // The microVM Claude token: a hidden prompt or standard input, never an argument.
   readVmToken: () => readSecret(process.stdin, (text) => process.stderr.write(text), VM_TOKEN_MAX, { prompt: VM_TOKEN_PROMPT, tooLong: () => new VmTokenError("vm_token_format") }),
+  // The fine-grained GitHub token of a personal session: a hidden prompt or standard input, never an argument.
+  readGithubPat: () => readSecret(process.stdin, (text) => process.stderr.write(text), GITHUB_PAT_MAX + 1, { prompt: "Fine-grained GitHub token for this one repository (what you type is not shown): ", tooLong: () => new GithubPatError("github_pat_format") }),
   // Likewise the registration code or token (`register --code-stdin`): never taken from the command line.
   readCode: () =>
     readSecret(process.stdin, (text) => process.stderr.write(text), CODE_MAX_BYTES, {

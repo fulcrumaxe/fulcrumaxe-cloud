@@ -7,11 +7,33 @@ import { loadRegistration } from "../config.js";
 import type { CommandContext } from "../context.js";
 import { ApiKeyError, clearApiKey, readApiKey, writeApiKey } from "../credentials.js";
 
+import { clearGithubPat, createGithubPatPort, githubPatStatus, parseRepoName, storeGithubPat } from "../credentials/githubPat.js";
 import { VM_TOKEN_USAGE, clearVmToken, vmTokenStatus, writeVmToken } from "../credentials/vmToken.js";
 
-export const CREDENTIALS_USAGE = "credentials takes one of set-api-key, clear-api-key, status, set-vm-token, clear-vm-token or vm-token-status, and never a key or token as an argument (it is read from standard input)";
+export const GITHUB_PAT_USAGE = "set-github-pat takes the repository as owner/name and never a token on the command line; it reads the token from a hidden prompt or from standard input";
+export const CREDENTIALS_USAGE =
+  "credentials takes one of set-api-key, clear-api-key, status, set-vm-token, clear-vm-token, vm-token-status, set-github-pat <owner/name>, clear-github-pat <repository id> or github-pat-status, and never a key or token as an argument (it is read from standard input)";
 
-export async function credentialsCommand(words: readonly string[], ctx: CommandContext, readSecret: (() => Promise<string>) | undefined, readVmSecret?: () => Promise<string>): Promise<number> {
+export async function credentialsCommand(words: readonly string[], ctx: CommandContext, readSecret: (() => Promise<string>) | undefined, readVmSecret?: () => Promise<string>, readGithubSecret?: () => Promise<string>): Promise<number> {
+  if (words[0] === "set-github-pat") {
+    // exactly one word after it, the repository's name: a second word could be a token typed in the wrong place, and a bad name is refused without repeating it
+    if (readGithubSecret === undefined) throw new CliError("set-github-pat is only available from the fx-runner program");
+    if (words.length !== 2) throw new CliError(GITHUB_PAT_USAGE, 2);
+    const name = parseRepoName(words[1]!);
+    const stored = await storeGithubPat(ctx.stateDir, ctx.uid, await readGithubSecret(), name, createGithubPatPort(ctx.fetchFn));
+    ctx.out(`GitHub token stored for repository ${stored.repoGhId}${stored.expires === undefined ? "" : `; it expires ${stored.expires}`}. It applies from the next session that acts as you; renew it before it expires.`);
+    return 0;
+  }
+  if (words[0] === "clear-github-pat") {
+    if (words.length !== 2 || !/^[1-9][0-9]{0,15}$/.test(words[1]!)) throw new CliError("clear-github-pat takes the repository's numeric id, as github-pat-status prints it", 2);
+    ctx.out(clearGithubPat(ctx.stateDir, ctx.uid, Number(words[1])) ? "GitHub token removed. Delete it at github.com/settings/personal-access-tokens too." : "No GitHub token was stored for that repository.");
+    return 0;
+  }
+  if (words.length === 1 && words[0] === "github-pat-status") {
+    const rows = githubPatStatus(ctx.stateDir);
+    ctx.out(rows.length === 0 ? "none" : rows.map((r) => `repository ${r.repoGhId}: present, set ${r.ageDays} days ago`).join("\n"));
+    return 0;
+  }
   // A word after set-vm-token could be a token typed in the wrong place: refuse with fixed text that repeats nothing, and store nothing.
   if (words[0] === "set-vm-token" && words.length > 1) throw new CliError(VM_TOKEN_USAGE, 2);
   const sub = words.length === 1 ? words[0] : undefined;
