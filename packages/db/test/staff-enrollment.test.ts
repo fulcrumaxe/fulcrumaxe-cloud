@@ -235,7 +235,7 @@ describe('staff enrollment functions (OPS-C2)', () => {
     }
   });
 
-  it('ops_console can execute exactly the eight allowed SECURITY DEFINER functions in public, and no other', async () => {
+  it('ops_console can execute exactly the allowed SECURITY DEFINER functions in public, and no other', async () => {
     const { rows } = await admin.query<{ sig: string }>(`
       SELECT p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')' AS sig
         FROM pg_proc p
@@ -245,11 +245,15 @@ describe('staff enrollment functions (OPS-C2)', () => {
       'capacity_settings_write(p_key text, p_value integer)',
       'ops_auth_rate_take(p_key_hash text, p_bucket text, p_max integer, p_window interval, p_record boolean)',
       'ops_challenge_consume(p_hash text, p_expires_at timestamp with time zone)',
+      'ops_clear_account_surface(p_account_id uuid, p_surface_key text, p_reason text)',
+      'ops_clear_surface(p_surface_key text, p_reason text)',
       'ops_current_staff()',
       'ops_enroll_complete(p_token_hash text, p_credential_id bytea, p_public_key bytea, p_sign_count bigint)',
       'ops_enroll_lookup(p_token_hash text)',
       'ops_login_bump_sign_count(p_credential_id bytea, p_sign_count bigint)',
       'ops_login_credential(p_credential_id bytea)',
+      'ops_set_account_surface(p_account_id uuid, p_surface_key text, p_state text, p_reason text)',
+      'ops_set_surface(p_surface_key text, p_state text, p_reason text)',
     ]);
   });
 
