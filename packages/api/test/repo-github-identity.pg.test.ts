@@ -227,6 +227,32 @@ describe('ON-19a: GitHub identity setting', () => {
     expect(await stored(f.repoId)).toBeUndefined();
   });
 
+  it('1151 (PH-4.4 F4): the consent record is the session user and the placed machine; a spoofed GitHub id or runner argument is refused, a matching one is accepted, and the stored record never takes an argument', async () => {
+    const f = await fixture();
+    const runner = (await admin.query<{ runner_id: string }>(`SELECT runner_id FROM project_placements WHERE repo_id = $1`, [f.repoId])).rows[0]!.runner_id;
+    const ask = (who: Identity, uid: number | null, run: string | null) => withTenant(appUserPool, who.accountId, who.userId, (c) => c.query(`SELECT * FROM repo_github_identity_set($1::uuid, 'personal', $2::bigint, $3::uuid)`, [f.repoId, uid, run]));
+    // another member's GitHub id, or another machine, is refused
+    await expect(ask(f.owner, f.ghId + 1, runner)).rejects.toMatchObject({ code: '42501' });
+    await expect(ask(f.owner, f.ghId, randomUUID())).rejects.toMatchObject({ code: '42501' });
+    await expect(ask(f.owner, f.ghId + 1, null)).rejects.toMatchObject({ code: '42501' });
+    expect(await stored(f.repoId)).toBeUndefined();
+    // an admin who has no GitHub id of their own cannot record the owner's id: the record is stored empty, so the binding check never passes for them
+    await expect(ask(f.adminUser, f.ghId, runner)).rejects.toMatchObject({ code: '42501' });
+    await ask(f.adminUser, null, null);
+    expect(await consent(f.repoId)).toEqual({ uid: null, runner: null });
+    // the arguments that match are accepted and the record is the derived one; NULL arguments give the same record
+    await ask(f.owner, f.ghId, runner);
+    expect(await consent(f.repoId)).toEqual({ uid: String(f.ghId), runner });
+    await withTenant(appUserPool, f.owner.accountId, f.owner.userId, (c) => c.query(`SELECT * FROM repo_github_identity_set($1::uuid, 'app')`, [f.repoId]));
+    await ask(f.owner, null, null);
+    expect(await consent(f.repoId)).toEqual({ uid: String(f.ghId), runner });
+    // a removed machine is no machine: the record is empty
+    await admin.query(`UPDATE runners SET revoked_at = now() WHERE id = $1`, [runner]);
+    await withTenant(appUserPool, f.owner.accountId, f.owner.userId, (c) => c.query(`SELECT * FROM repo_github_identity_set($1::uuid, 'app')`, [f.repoId]));
+    await ask(f.owner, null, null);
+    expect(await consent(f.repoId)).toEqual({ uid: null, runner: null });
+  });
+
   it('the in-function fences each hold on their own: a platform_ops or agent_run_writer login that can run the function, and an inactive account', async () => {
     const f = await fixture();
     const asLogin = async (suffix: string, extraRole: string) => {

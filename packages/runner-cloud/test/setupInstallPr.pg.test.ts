@@ -472,8 +472,9 @@ describe("the install pull request step [pg]", () => {
   });
 
   describe("the watch on the install pull request", () => {
-    const closed = (r: Rig, pr: number, merged: boolean, ref: string = BRANCH, repoId: string = r.who.repoId, accountId: string = r.who.accountId, userId: string = r.who.userId) =>
-      withTenant(h.appPool, accountId, userId, async (c) => (await c.query<{ r: string }>("SELECT setup_install_pr_closed($1::uuid, $2::int, $3::boolean, $4) AS r", [repoId, pr, merged, ref])).rows[0]!.r);
+    const closed = (r: Rig, pr: number, merged: boolean, ref: string = BRANCH, repoId: string = r.who.repoId, accountId: string = r.who.accountId) =>
+      // the webhook's own session: a tenant with no person (migration 1151 refuses a session that carries one)
+      withTenant(h.appPool, accountId, async (c) => (await c.query<{ r: string }>("SELECT setup_install_pr_closed($1::uuid, $2::int, $3::boolean, $4) AS r", [repoId, pr, merged, ref])).rows[0]!.r);
 
     async function opened(): Promise<{ r: Rig; pr: number }> {
       const r = await rig();
@@ -509,9 +510,25 @@ describe("the install pull request step [pg]", () => {
       expect(await closed(r, pr, true, "fx/engine-install-1.2")).toBe("none");
       expect(await closed(r, pr, true, "main")).toBe("none");
       expect(await closed(r, pr, true, BRANCH, otherRepo)).toBe("none");
-      expect(await closed(r, pr, true, BRANCH, r.who.repoId, stranger.accountId, stranger.userId)).toBe("none");
+      expect(await closed(r, pr, true, BRANCH, r.who.repoId, stranger.accountId)).toBe("none");
       expect((await h.appPool.query<{ r: string }>("SELECT setup_install_pr_closed($1::uuid, $2::int, true, $3) AS r", [r.who.repoId, pr, BRANCH])).rows[0]!.r).toBe("none");
       expect(await setup(r.setupId)).toMatchObject({ phase: "await_merge", state: "ok", install_pr: pr });
+    });
+
+    it("1151 (PH-4.4 F5): a person's session, even an owner's, and a runner's session are refused with 42501 and the setup does not move", async () => {
+      const { r, pr } = await opened();
+      const ask = (set: (c: import("pg").PoolClient) => Promise<unknown>) =>
+        withTenant(h.appPool, r.who.accountId, r.who.userId, async (c) => {
+          await set(c);
+          return (await c.query("SELECT setup_install_pr_closed($1::uuid, $2::int, true, $3) AS r", [r.who.repoId, pr, BRANCH])).rows[0]!.r;
+        });
+      await expect(ask(async () => undefined)).rejects.toMatchObject({ code: "42501" });
+      await expect(withTenant(h.appPool, r.who.accountId, async (c) => {
+        await c.query("SELECT set_config('app.runner_id', $1, true)", [randomUUID()]);
+        await c.query("SELECT setup_install_pr_closed($1::uuid, $2::int, true, $3)", [r.who.repoId, pr, BRANCH]);
+      })).rejects.toMatchObject({ code: "42501" });
+      expect(await setup(r.setupId)).toMatchObject({ phase: "await_merge" });
+      expect(await closed(r, pr, true)).toBe("finished"); // the webhook's own session still can
     });
 
     it("only the app login can call it: the platform_ops login is refused, and it is not callable by PUBLIC", async () => {

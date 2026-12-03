@@ -29,6 +29,8 @@ AFTER_0606.push('1141_unpark_token_per_job.sql');
 AFTER_0606.push('1142_unpark_token_binds_itself.sql');
 // 1150 (PH-4.10ah) narrows the grants on machine_park_jobs (1133), so it also runs after 0606.
 AFTER_0606.push('1150_column_scoped_writes.sql');
+// 1151 (D#893 PH-4.4) restates 1137's identity setter over 1121's role and table, so it also runs after 0606.
+AFTER_0606.push('1151_setup_install_fence.sql');
 const UPGRADE_APPLIED = ['0606_derived_account_status.sql', ...AFTER_0606];
 
 describe('migrate: the 0606 upgrade path (D#69 fail-closed backfill)', () => {

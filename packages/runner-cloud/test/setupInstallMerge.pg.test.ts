@@ -140,7 +140,7 @@ describe("the install summary and merge [pg]", () => {
     });
     const row = async (id: string) => (await h.admin.query("SELECT * FROM project_setups WHERE id = $1", [id])).rows[0] as Record<string, unknown>;
     const phase = async (id: string) => { const x = await row(id); return { phase: x.phase, sub_step: x.sub_step, state: x.state }; };
-    const webhook = (r: Rig) => withTenant(h.appPool, r.who.accountId, r.who.userId, async (c) => (await c.query<{ r: string }>("SELECT setup_install_pr_closed($1::uuid, $2::int, true, $3) AS r", [r.who.repoId, r.number, BRANCH])).rows[0]!.r);
+    const webhook = (r: Rig) => withTenant(h.appPool, r.who.accountId, async (c) => (await c.query<{ r: string }>("SELECT setup_install_pr_closed($1::uuid, $2::int, true, $3) AS r", [r.who.repoId, r.number, BRANCH])).rows[0]!.r);
     const definer = (r: Rig, o: { userId?: string; pr?: number; setup?: string; accountId?: string } = {}) =>
       withTenant(h.appPool, o.accountId ?? r.who.accountId, o.userId ?? r.who.userId, async (c) => (await c.query<{ r: string }>("SELECT setup_install_merged($1::uuid, $2::int) AS r", [o.setup ?? r.setupId, o.pr ?? r.number])).rows[0]!.r);
     /** The finish step the hand-off runs: one claim of THIS setup under the lease, completed over the fake GitHub; null when it was not claimable. */

@@ -86,6 +86,7 @@ describe('migration 0619: app_user and partner_user column privileges are unchan
     NEEDS_0619_COLUMNS.push('1146_setup_finish_failure_codes.sql');
     NEEDS_0619_COLUMNS.push('1148_setup_finish_manual_retry_limits.sql');
     NEEDS_0619_COLUMNS.push('1150_column_scoped_writes.sql');
+    NEEDS_0619_COLUMNS.push('1151_setup_install_fence.sql');
     beforeMigrationsDir = mkdtempSync(path.join(tmpdir(), 'fx-614-diff-migrations-'));
     const files = readdirSync(DEFAULT_MIGRATIONS_DIR).filter((f) => f.endsWith('.sql') && f !== '0619_gh_proxy_run_resolution.sql' && !NEEDS_0619_COLUMNS.includes(f));
     for (const f of files) {
