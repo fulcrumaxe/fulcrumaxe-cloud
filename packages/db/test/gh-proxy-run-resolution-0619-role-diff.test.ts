@@ -80,6 +80,8 @@ describe('migration 0619: app_user and partner_user column privileges are unchan
     // (repos.gh_owner, repos.gh_name), which cannot apply without it. They apply right after 0619 in the second run below,
     // and give app_user and partner_user nothing on either table.
     const NEEDS_0619_COLUMNS = ['0765_runner_git_path_a.sql', '0772_verified_sandbox_reviews.sql', '0784_runner_concurrency_and_first_clone.sql', '0857_runner_undo_paths.sql', '1072_setup_install_pr.sql', '1073_setup_install_watch.sql', '1085_setup_finish.sql', '1088_setup_install_base.sql', '1099_twin_exclusion_connect.sql', '1100_engine_system_start.sql', '1105_engine_operate_queue.sql', '1107_setup_finish_twin_paths.sql', '1108_twin_seed.sql', '1109_engine_update_pr.sql', '1110_twin_publish.sql', '1111_twin_sync.sql', '1115_twin_sync_pr.sql', '1120_setup_install_merged.sql', '1123_state_carry.sql', '1124_state_carry_start.sql', '1130_engine_start_version.sql', '1133_machine_park.sql', '1137_identity_switch_restart.sql', '1135_machine_snapshot_orphans.sql', '1136_machine_unpark_schema.sql', '1138_engine_start_quantity_lock.sql', '1139_unpark_token_checks.sql', '1140_state_carry_start_quantity_lock.sql'];
+    // 1152 (PH-4.10al) grants INSERT on managed_servers.provider_ssh_key_id, a column 1136 adds, so it also runs after the partial database.
+    NEEDS_0619_COLUMNS.push('1152_account_fences.sql');
     NEEDS_0619_COLUMNS.push('1141_unpark_token_per_job.sql');
     NEEDS_0619_COLUMNS.push('1142_unpark_token_binds_itself.sql');
     NEEDS_0619_COLUMNS.push('1145_setup_finish_make_due.sql');
