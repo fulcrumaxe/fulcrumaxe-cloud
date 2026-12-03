@@ -45,3 +45,5 @@
 .pi-sugg-item { margin: 6px 0; padding-top: 6px; border-top: 1px solid var(--border, rgba(26, 255, 128, 0.3)); }
 .pi-sugg-text { margin: 4px 0; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 14em; overflow-y: auto; }
 .pi-sugg .pi-error { display: block; }
+.pi-start-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.pi-start-refusal { color: #ff6b6b; }
