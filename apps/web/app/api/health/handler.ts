@@ -81,6 +81,10 @@ export const ENGINE_RELEASE_UNSET = "engine_release_unset";
 /** D#845 MC-13a: the staging fake provider switch is set on a deployment that is not staging (an unset kind counts as production). Operator detail only; the route and the client refuse it regardless. */
 export const FAKE_PROVIDER_IN_PRODUCTION = "fake_provider_in_production";
 
+/** D#587: the staging-only bypass for rented servers is set (to anything) on a deployment whose kind is not staging (an unset kind counts as production). It is never used there; this makes a misplaced secret visible. Operator detail only. */
+export const RENTED_SERVER_BYPASS_OUTSIDE_STAGING = "rented_server_bypass_outside_staging";
+const rentedServerBypassOutsideStaging = (env: EnvLike): boolean => (env.FX_RENTED_SERVER_PROTECTION_BYPASS ?? "") !== "" && env.FX_DEPLOY_KIND !== "staging";
+
 function detail(report: EnvReport, env: EnvLike, engineReleaseUnset = false, priceMismatch: readonly string[] = [], priceUnverified: readonly string[] = [], paymentLinks: readonly string[] = []) {
   return {
     ...(priceUnverified.length > 0 ? { price_unverified: [...priceUnverified] } : {}),
@@ -93,7 +97,7 @@ function detail(report: EnvReport, env: EnvLike, engineReleaseUnset = false, pri
     disabled: report.disabled,
     // D#483 S5-e1: a plan-data figure that is absent is named by a fixed code, never a value. Approval still works; the envelope pre-fill is the bare estimate.
     // D#598 P8b: the setup-request env-var check has no credential source bound yet, so it answers "unavailable" and Mark done is the way on.
-    unconfigured: [...(envelopeDefaultMarginPct() === null ? ["envelope_margin_unconfigured"] : []), ...(hostedSandboxCapacityStatus() === "ok" ? [] : ["hosted_sandbox_capacity_unconfigured"]), ...(analysisSettings().on ? [] : ["analysis_unconfigured"]), ...(productionVercelEnvSource.available ? [] : [VERCEL_ENV_SOURCE_UNCONFIGURED]), ...(report.disabled.some((d) => SIGNER_SETTINGS.has(d.name)) ? [BRANCH_CLEANUP_SIGNER_UNCONFIGURED] : []), ...(report.disabled.some((d) => d.feature === MACHINE_FEATURE) ? [MACHINE_KEK_UNSET] : []), ...(report.disabled.some((d) => d.name === "STRIPE_PRICE_ID_ENGINE") ? [ENGINE_PRICE_UNSET] : []), ...(report.disabled.some((d) => d.name === "STRIPE_RECONCILE_KEY") ? [STRIPE_RECONCILE_UNSET] : []), ...(enginePricePerMonthUsd() === null ? [ENGINE_PLAN_UNCONFIGURED] : []), ...(engineReleaseUnset ? [ENGINE_RELEASE_UNSET] : []), ...(priceMismatch.length > 0 ? [PLAN_PRICE_MISMATCH] : []), ...(priceUnverified.length > 0 ? [PLAN_PRICE_UNVERIFIED] : []), ...(paymentLinks.length > 0 ? [PAYMENT_LINK_SELLS_PLAN] : []), ...(fakeProviderInProduction(env) ? [FAKE_PROVIDER_IN_PRODUCTION] : [])],
+    unconfigured: [...(envelopeDefaultMarginPct() === null ? ["envelope_margin_unconfigured"] : []), ...(hostedSandboxCapacityStatus() === "ok" ? [] : ["hosted_sandbox_capacity_unconfigured"]), ...(analysisSettings().on ? [] : ["analysis_unconfigured"]), ...(productionVercelEnvSource.available ? [] : [VERCEL_ENV_SOURCE_UNCONFIGURED]), ...(report.disabled.some((d) => SIGNER_SETTINGS.has(d.name)) ? [BRANCH_CLEANUP_SIGNER_UNCONFIGURED] : []), ...(report.disabled.some((d) => d.feature === MACHINE_FEATURE) ? [MACHINE_KEK_UNSET] : []), ...(report.disabled.some((d) => d.name === "STRIPE_PRICE_ID_ENGINE") ? [ENGINE_PRICE_UNSET] : []), ...(report.disabled.some((d) => d.name === "STRIPE_RECONCILE_KEY") ? [STRIPE_RECONCILE_UNSET] : []), ...(enginePricePerMonthUsd() === null ? [ENGINE_PLAN_UNCONFIGURED] : []), ...(engineReleaseUnset ? [ENGINE_RELEASE_UNSET] : []), ...(priceMismatch.length > 0 ? [PLAN_PRICE_MISMATCH] : []), ...(priceUnverified.length > 0 ? [PLAN_PRICE_UNVERIFIED] : []), ...(paymentLinks.length > 0 ? [PAYMENT_LINK_SELLS_PLAN] : []), ...(fakeProviderInProduction(env) ? [FAKE_PROVIDER_IN_PRODUCTION] : []), ...(rentedServerBypassOutsideStaging(env) ? [RENTED_SERVER_BYPASS_OUTSIDE_STAGING] : [])],
   };
 }
 

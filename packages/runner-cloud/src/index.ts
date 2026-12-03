@@ -44,6 +44,8 @@ export {
   SERVER_TOKEN_TTL_SECONDS,
   STAGE_DIR,
   USER_DATA_MAX_BYTES,
+  BYPASS_ENV_NAME,
+  BYPASS_SECRET,
   renderUserData,
   type IssuedServerToken,
   type UserDataInput,

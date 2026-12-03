@@ -16,7 +16,7 @@ import { generateToken } from '../src/tokens/format.js';
 import { hashToken } from '../src/tokens/resolve.js';
 import { serverQuoteSchema, serverSchema } from '../src/routes/machine-servers.js';
 import { throwawayPublicKey } from '../src/machines/ephemeralKey.js';
-import { STANDARD_TIER_NOTICE, createServer, getServer, machineServerDeps, outcomeUnknown, sameMoney, type CreateStep, type PriceTriple } from '../src/machines/servers.js';
+import { STANDARD_TIER_NOTICE, createServer, getServer, machineServerDeps, outcomeUnknown, protectionBypassFromEnv, sameMoney, type CreateStep, type PriceTriple } from '../src/machines/servers.js';
 import { seedAccountWithMember, seedUser } from './helpers/seed.js';
 
 const BASE = 'http://localhost/api/v1/machine-servers';
@@ -327,6 +327,49 @@ describe('machine servers: quote and create', () => {
       const k = throwawayPublicKey();
       expect(k.startsWith('ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA')).toBe(true);
       expect(throwawayPublicKey()).not.toBe(k);
+    });
+
+    it('D#587: with a staging bypass set, the user_data carries it once in a 0600 file, and it is in no label, row, audit row, reply, log line or error; with none, no bypass is rendered', async () => {
+      const BYPASS = 'Zq9Xw7Lm3Np5Rt1Vb8Kd2Hs6Jf4Gc0Ya';
+      const who = await owner();
+      world.requests.length = 0;
+      const none = await create(who, 'k-bypass-off');
+      expect(none.status).toBe(201);
+      const off = JSON.parse(postsTo('/servers')[0]!.body) as Reply;
+      expect(off.user_data).not.toMatch(/bypass|protection/i);
+
+      const seen: string[] = [];
+      const spies = (['log', 'info', 'warn', 'error', 'debug'] as const).map((m) => vi.spyOn(console, m).mockImplementation((...a: unknown[]) => { seen.push(a.map(String).join(' ')); }));
+      machineServerDeps.getProtectionBypass = () => BYPASS;
+      try {
+        world.requests.length = 0;
+        const ok = await create(who, 'k-bypass-on');
+        expect(ok.status).toBe(201);
+        seen.push(await ok.text());
+        const on = JSON.parse(postsTo('/servers')[0]!.body) as Reply & { labels: Record<string, string> };
+        const cfg = JSON.parse(on.user_data.slice('#cloud-config\n'.length)) as { write_files: Array<{ path: string; owner: string; permissions: string; content: string }> };
+        const holders = cfg.write_files.filter((f) => f.content.includes(BYPASS));
+        expect(holders).toEqual([{ path: '/root/.fx-bypass-staging', owner: 'root:root', permissions: '0600', content: BYPASS }]);
+        // Everything else in the create request, labels included, is free of it.
+        const rest: Record<string, unknown> = { ...on }; delete rest.user_data;
+        expect(JSON.stringify(rest)).not.toContain(BYPASS);
+        // A failed create (the render step) must not put it in an error either.
+        machineServerDeps.checkpoint = (st) => { if (st === 'insert') throw new Error('injected failure at insert'); };
+        const bad = await create(who, 'k-bypass-fail');
+        seen.push(await bad.text());
+      } finally { for (const s of spies) s.mockRestore(); delete machineServerDeps.checkpoint; delete machineServerDeps.getProtectionBypass; }
+      const dump = JSON.stringify([world.requests.filter((r) => !/\/servers$/.test(r.path) || r.method !== 'POST'), world.firewalls, world.sshKeys, await serversOf(who.accountId), (await admin.query(`SELECT payload FROM audit_log WHERE account_id = $1`, [who.accountId])).rows, seen]);
+      expect(dump).not.toContain(BYPASS);
+      expect(world.servers.map((s) => JSON.stringify((s as unknown as { labels: unknown }).labels)).join()).not.toContain(BYPASS);
+    });
+
+    it('D#587: the default reads the variable only on a staging deployment, and a blank one is none', () => {
+      const BYPASS = 'Zq9Xw7Lm3Np5Rt1Vb8Kd2Hs6Jf4Gc0Ya';
+      expect(protectionBypassFromEnv({ FX_DEPLOY_KIND: 'staging', FX_RENTED_SERVER_PROTECTION_BYPASS: BYPASS })).toBe(BYPASS);
+      expect(protectionBypassFromEnv({ FX_DEPLOY_KIND: 'production', FX_RENTED_SERVER_PROTECTION_BYPASS: BYPASS })).toBeUndefined();
+      expect(protectionBypassFromEnv({ FX_RENTED_SERVER_PROTECTION_BYPASS: BYPASS })).toBeUndefined();
+      expect(protectionBypassFromEnv({ FX_DEPLOY_KIND: 'staging', FX_RENTED_SERVER_PROTECTION_BYPASS: '  ' })).toBeUndefined();
+      expect(protectionBypassFromEnv({ FX_DEPLOY_KIND: 'staging' })).toBeUndefined();
     });
 
     it('with an SSH key chosen, makes no throwaway key and uses the chosen one', async () => {

@@ -80,10 +80,18 @@ export interface ServerView {
   placed_projects?: Array<{ repo_id: string; name: string }>;
 }
 
+/** Staging only, and only when set and not blank: a production deployment never renders a bypass even if the variable were somehow present there. */
+export function protectionBypassFromEnv(env: Readonly<Record<string, string | undefined>> = process.env): string | undefined {
+  if (env.FX_DEPLOY_KIND !== "staging") return undefined;
+  const v = env.FX_RENTED_SERVER_PROTECTION_BYPASS?.trim();
+  return v === undefined || v === "" ? undefined : v;
+}
 /** Test seams. Production wiring: the machine KEK and the public origin come from the environment, Hetzner is the real API over TLS. */
 export const machineServerDeps: {
   getKek: () => KekSource;
   getOrigin: () => string | undefined;
+  /** D#587: the separate staging-only secret that lets a rented server pass Vercel Deployment Protection. Undefined (the default everywhere but staging): no bypass is rendered. */
+  getProtectionBypass?: () => string | undefined;
   hetznerOptions: () => Omit<HetznerOptions, "token">;
   /** Called at the named step of a create, tests only (ignored unless NODE_ENV is "test"): a throw there is a failure at that point. */
   checkpoint?: (step: CreateStep) => void | Promise<void>;
@@ -104,8 +112,14 @@ export const machineServerDeps: {
 } = {
   getKek: () => machineKekSource(),
   getOrigin: () => process.env.FX_APP_ORIGIN,
+  getProtectionBypass: () => protectionBypassFromEnv(),
   hetznerOptions: () => hetznerFakeOptions(),
   removeProjects: removeProjectsOfServer,
+};
+/** The bypass as a spread for `renderUserData`: nothing at all when there is none, so the input (and the output) is the old one. */
+export const bypassInput = (): { protectionBypass?: string } => {
+  const v = machineServerDeps.getProtectionBypass?.();
+  return v === undefined ? {} : { protectionBypass: v };
 };
 export type CreateStep = "price" | "firewall" | "token" | "render" | "insert" | "sshkey" | "server" | "finalize" | "audit" | "unwind_record";
 const checkpoint = async (step: CreateStep): Promise<void> => {
@@ -467,7 +481,7 @@ async function createLocked(ctx: ServerCtx, input: CreateInput, lock: PoolClient
         const issued = await mintServerProvisioningToken(deps, ctx.principal, "subscription");
         made.tokenId = issued.id;
         await checkpoint("render");
-        const userData = renderUserData({ origin, credentialMode: "subscription", token: issued });
+        const userData = renderUserData({ origin, credentialMode: "subscription", token: issued, ...bypassInput() });
         // 4. The row, with the price stamped (its price columns cannot be changed afterwards). It exists before the server so the server's label names it.
         await checkpoint("insert");
         await withTenant(ctx.pool, accountId, userId, (cl) =>

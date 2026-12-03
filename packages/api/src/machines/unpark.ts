@@ -133,7 +133,7 @@ async function creating(ctx: ServerCtx, deps: RunnerCloudDeps, j: Job): Promise<
     try {
       made = await c.createServerFromImage({
         name: j.name, serverType: j.server_type, location: j.location, imageId: Number(j.image), firewalls: [Number(j.firewall_id)], sshKeys: [keyId],
-        userData: renderUnparkUserData(secret), labels: labelsOf(ctx, j), publicNet: { enableIpv4: true, enableIpv6: false }, idempotencyKey: `${j.park_id}-${j.attempt}`,
+        userData: renderUnparkUserData(secret, machineServerDeps.getProtectionBypass?.()), labels: labelsOf(ctx, j), publicNet: { enableIpv4: true, enableIpv6: false }, idempotencyKey: `${j.park_id}-${j.attempt}`,
       });
     } finally {
       // The key object is inert; a failed delete is reported and left to the sweep (which skips it while the row is `starting`).

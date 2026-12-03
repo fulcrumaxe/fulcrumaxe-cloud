@@ -21,6 +21,22 @@ export const TOKEN_FILE = "/root/.fx-provisioning-token";
 export const BOOTSTRAP_SCRIPT = "/usr/local/sbin/fx-bootstrap";
 export const METADATA_ADDRESS = "169.254.169.254";
 /**
+ * Staging only (D#587, FU-407): the Vercel Deployment Protection bypass for a rented server. It is OFF unless the caller hands one in; with none, nothing below
+ * changes by a single byte. The secret is written by cloud-init to a root-only staging file, and the bootstrap moves it, once the `fx` user exists, to the file the runner
+ * reads (`FX_RUNNER_PROTECTION_BYPASS_FILE`: under the service account's home, mode 0600, owned by it). It is never in a command line (the install curl reads its
+ * header from a file, and the header file is built by a shell builtin), never logged and never a Hetzner label.
+ *
+ * Accepted only because the server is made with the person's OWN Hetzner token, which can read `user_data` back from Hetzner, and on staging every account is ours.
+ * Production sets no such secret. It is a separate, revocable bypass secret, not the operator's own.
+ */
+export const BYPASS_DIR = "/home/fx/.fx-runner";
+export const BYPASS_FILE = `${BYPASS_DIR}/bypass`;
+export const BYPASS_STAGING_FILE = "/root/.fx-bypass-staging";
+export const BYPASS_ENV_NAME = "FX_RUNNER_PROTECTION_BYPASS_FILE";
+export const BYPASS_HEADER = "x-vercel-protection-bypass";
+/** What a bypass secret may look like (Vercel's are 32 letters and digits). Anything else is refused WITHOUT echoing it. */
+export const BYPASS_SECRET = /^[A-Za-z0-9_-]{16,256}$/;
+/**
  * The primary-key fingerprint of NodeSource's apt signing key: the key at deb.nodesource.com/gpgkey/nodesource-repo.gpg.key, which NodeSource's own setup_22.x
  * script installs. Read from that key with `gpg --show-keys --with-colons` on 2026-11-21 (pub 2F59B5F99B1BE0B4, created 2016-05-23). NodeSource's repository does
  * not state the fingerprint anywhere I could find, so this pins what the host serves today (it stops a later swap of the key there); it is not a second source.
@@ -43,6 +59,8 @@ export interface UserDataInput {
   origin: string;
   credentialMode: "subscription" | "api_key";
   token: IssuedServerToken;
+  /** Staging only: the separate bypass secret for Vercel Deployment Protection. Absent: the user_data is exactly what it was without this field. */
+  protectionBypass?: string;
 }
 
 const ORIGIN = /^https:\/\/[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?(:[0-9]{1,5})?$/;
@@ -71,8 +89,10 @@ function metadataDropUnit(): string {
   ]);
 }
 
-function bootstrapScript(origin: string, credentialMode: string): string {
+function bootstrapScript(origin: string, credentialMode: string, bypass: boolean): string {
   const fx = "/home/fx/.local/bin/fx-runner";
+  // Every runner command that calls the cloud gets the bypass file's PATH (never its content) as an assignment; absent, it is empty and the lines are the old ones.
+  const env = bypass ? `${BYPASS_ENV_NAME}=${BYPASS_FILE} ` : "";
   return sh([
     "#!/bin/bash",
     "# Written by cloud-init. Each stage leaves a marker in the stage directory and is skipped when it is already there. The token file is removed on every exit.",
@@ -83,13 +103,16 @@ function bootstrapScript(origin: string, credentialMode: string): string {
     `TOKEN_FILE=${TOKEN_FILE}`,
     `ORIGIN=${origin}`,
     `NODESOURCE_FPR=${NODESOURCE_KEY_FINGERPRINT}`,
+    ...(bypass ? [`BYPASS_SRC=${BYPASS_STAGING_FILE}`] : []),
     'mkdir -p "$STAGE"',
-    "trap 'rm -f \"$TOKEN_FILE\"' EXIT",
+    bypass ? "trap 'rm -f \"$TOKEN_FILE\" \"$BYPASS_SRC\"' EXIT" : "trap 'rm -f \"$TOKEN_FILE\"' EXIT",
     'stage() { local name=$1; shift; [ -e "$STAGE/$name" ] && return 0; if "$@"; then : >"$STAGE/$name"; else echo "$name" >"$STAGE/failed"; echo "stage failed: $name"; exit 1; fi; }',
     "export DEBIAN_FRONTEND=noninteractive",
     "",
     `s_metadata_drop() { apt-get update -y && apt-get install -y iptables curl ca-certificates gnupg && systemctl daemon-reload && systemctl enable --now fx-metadata-drop.service; }`,
-    "s_user() { id fx >/dev/null 2>&1 || useradd --create-home --shell /bin/bash fx; }",
+    bypass
+      ? `s_user() { { id fx >/dev/null 2>&1 || useradd --create-home --shell /bin/bash fx; } && install -d -m u=rwx,go= -o fx -g fx ${BYPASS_DIR} && install -m u=rw,go= -o fx -g fx "$BYPASS_SRC" ${BYPASS_FILE} && rm -f "$BYPASS_SRC"; }`
+      : "s_user() { id fx >/dev/null 2>&1 || useradd --create-home --shell /bin/bash fx; }",
     "s_upgrades() { apt-get install -y unattended-upgrades; }",
     // The NodeSource key is fetched to a file and checked BEFORE it is trusted: exactly one primary key, and its fingerprint is the pinned one. Only then does it become apt's keyring.
     's_packages() { k=$(mktemp) && curl --proto =https --tlsv1.2 -fsSL -o "$k" https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key && [ "$(gpg --show-keys --with-colons "$k" | grep -c \'^pub:\')" = 1 ] && [ "$(gpg --show-keys --with-colons "$k" | awk -F: \'$1=="fpr"{print $(NF-1); exit}\')" = "$NODESOURCE_FPR" ] && install -d -m u=rwx,go=rx /etc/apt/keyrings && gpg --batch --yes --dearmor -o /etc/apt/keyrings/nodesource.gpg "$k" && rm -f "$k" && echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_22.x nodistro main" >/etc/apt/sources.list.d/nodesource.list && apt-get update -y && apt-get install -y ' +
@@ -97,9 +120,12 @@ function bootstrapScript(origin: string, credentialMode: string): string {
       "; }",
     "s_claude() { runuser -l fx -c 'set -o pipefail; curl -fsSL https://claude.ai/install.sh | bash'; }",
     // Download to a file, then run it: a refusing install script answers 200 and exits 1, and a pipe would hide that exit. Any non-zero exit fails the stage.
-    `s_runner() { runuser -l fx -c 'f=$(mktemp) && curl --proto =https --tlsv1.2 -fsSL ${origin}/install.sh -o "$f" && sh "$f" --yes --non-interactive; rc=$?; rm -f "$f"; exit $rc'; }`,
-    `s_register() { runuser -l fx -c '${fx} register --code-stdin --credential-mode ${credentialMode} --cloud-url ${origin}' <"$TOKEN_FILE" && rm -f "$TOKEN_FILE"; }`,
-    `s_service() { loginctl enable-linger fx && systemctl start "user@$(id -u fx).service" && runuser -l fx -c "XDG_RUNTIME_DIR=/run/user/$(id -u fx) ${fx} service install"; }`,
+    bypass
+      // The header line is made by printf (a builtin: the value is in no process's argv) into a private temp file that curl reads with -H @file; the file is removed on every exit of the stage.
+      ? `s_runner() { runuser -l fx -c 'f=$(mktemp) && h=$(mktemp) && printf "${BYPASS_HEADER}: %s\\n" "$(cat ${BYPASS_FILE})" >"$h" && curl --proto =https --tlsv1.2 -fsSL -H @"$h" ${origin}/install.sh -o "$f" && sh "$f" --yes --non-interactive; rc=$?; rm -f "$f" "$h"; exit $rc'; }`
+      : `s_runner() { runuser -l fx -c 'f=$(mktemp) && curl --proto =https --tlsv1.2 -fsSL ${origin}/install.sh -o "$f" && sh "$f" --yes --non-interactive; rc=$?; rm -f "$f"; exit $rc'; }`,
+    `s_register() { runuser -l fx -c '${env}${fx} register --code-stdin --credential-mode ${credentialMode} --cloud-url ${origin}' <"$TOKEN_FILE" && rm -f "$TOKEN_FILE"; }`,
+    `s_service() { loginctl enable-linger fx && systemctl start "user@$(id -u fx).service" && runuser -l fx -c "XDG_RUNTIME_DIR=/run/user/$(id -u fx) ${env}${fx} service install"; }`,
     "s_ssh() { passwd -l root && systemctl try-reload-or-restart ssh.service && install -d -m u=rwx,go=rx /run/sshd && sshd -T | grep -qi '^passwordauthentication no'; }",
     `s_verify() { ! runuser -u fx -- curl -s -m 3 -o /dev/null http://${METADATA_ADDRESS}/ && passwd -S root | grep -q ' L '; }`,
     "",
@@ -123,6 +149,9 @@ export function renderUserData(input: UserDataInput): string {
   if (!TOKEN.test(input.token.secret)) throw new Error("renderUserData: the token is not a provisioning token");
   if (input.token.ttlSeconds !== SERVER_TOKEN_TTL_SECONDS || input.token.repoCount !== SERVER_TOKEN_REPO_COUNT) throw new Error("renderUserData: a server's token lives 30 minutes and carries no repositories");
   if (input.credentialMode !== "subscription" && input.credentialMode !== "api_key") throw new Error("renderUserData: unknown credential mode");
+  // The refusal never names the value.
+  if (input.protectionBypass !== undefined && !BYPASS_SECRET.test(input.protectionBypass)) throw new Error("renderUserData: the protection bypass secret is not in the expected form");
+  const bypass = input.protectionBypass !== undefined;
 
   const config = {
     ssh_pwauth: false,
@@ -131,7 +160,8 @@ export function renderUserData(input: UserDataInput): string {
       { path: "/etc/systemd/system/fx-metadata-drop.service", owner: "root:root", permissions: "0644", content: metadataDropUnit() },
       { path: "/etc/apt/apt.conf.d/20auto-upgrades", owner: "root:root", permissions: "0644", content: sh(['APT::Periodic::Update-Package-Lists "1";', 'APT::Periodic::Unattended-Upgrade "1";']) },
       { path: "/etc/ssh/sshd_config.d/00-fx.conf", owner: "root:root", permissions: "0644", content: sh(["PasswordAuthentication no", "KbdInteractiveAuthentication no", "PermitRootLogin prohibit-password"]) },
-      { path: BOOTSTRAP_SCRIPT, owner: "root:root", permissions: "0700", content: bootstrapScript(input.origin, input.credentialMode) },
+      { path: BOOTSTRAP_SCRIPT, owner: "root:root", permissions: "0700", content: bootstrapScript(input.origin, input.credentialMode, bypass) },
+      ...(input.protectionBypass !== undefined ? [{ path: BYPASS_STAGING_FILE, owner: "root:root", permissions: "0600", content: input.protectionBypass }] : []),
     ],
     // Defence in depth: the root password is locked first of all, before any stage can fail (stage 09 locks it again). sshd already refuses passwords and root-with-password (file above).
     runcmd: [["passwd", "-l", "root"], [BOOTSTRAP_SCRIPT]],
