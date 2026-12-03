@@ -205,6 +205,9 @@ importers:
       '@fx/design':
         specifier: workspace:*
         version: link:../../packages/design
+      '@fx/features':
+        specifier: workspace:*
+        version: link:../../packages/features
       '@fx/gh-policy':
         specifier: workspace:*
         version: link:../../packages/gh-policy

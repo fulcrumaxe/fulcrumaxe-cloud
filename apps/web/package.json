@@ -20,6 +20,7 @@
     "@fx/core": "workspace:*",
     "@fx/db": "workspace:*",
     "@fx/design": "workspace:*",
+    "@fx/features": "workspace:*",
     "@fx/gh-policy": "workspace:*",
     "@fx/github": "workspace:*",
     "@fx/hetzner": "workspace:*",

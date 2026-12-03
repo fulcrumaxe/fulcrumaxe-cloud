@@ -14,8 +14,8 @@ export function GET(req: NextRequest): NextResponse | Promise<NextResponse> {
   // when no engine release is published. A plain health call, the public one included, opens no connection, as before. Any other caller asking for either gets the ordinary answer.
   if (isOperator(auth, process.env.CRON_SECRET)) {
     const wantCron = req.nextUrl.searchParams.get("cron") === "1";
-    return Promise.all([wantCron ? import("../../../lib/cronLiveness").then((m) => m.readCronLiveness()) : undefined, import("../../../lib/engineReleaseUnset").then((e) => e.readEngineReleaseUnset()), import("../../../lib/planPriceMismatch").then((m) => m.readPlanPriceMismatch(process.env))]).then(([cron, unset, prices]) =>
-      healthResponse(process.env, auth, Date.now(), cron, unset, prices.mismatched, prices.unverified, prices.paymentLinks, prices.paymentLinksUnverified),
+    return Promise.all([wantCron ? import("../../../lib/cronLiveness").then((m) => m.readCronLiveness()) : undefined, import("../../../lib/engineReleaseUnset").then((e) => e.readEngineReleaseUnset()), import("../../../lib/planPriceMismatch").then((m) => m.readPlanPriceMismatch(process.env)), import("../../../lib/surfacesHealth").then((m) => m.readSurfaceFlags())]).then(([cron, unset, prices, surfaces]) =>
+      healthResponse(process.env, auth, Date.now(), cron, unset, prices.mismatched, prices.unverified, prices.paymentLinks, prices.paymentLinksUnverified, surfaces),
     );
   }
   return healthResponse(process.env, auth);
