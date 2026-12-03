@@ -1291,6 +1291,9 @@ importers:
 
   packages/release-verify:
     dependencies:
+      '@fx/net-guard':
+        specifier: workspace:*
+        version: link:../net-guard
       tuf-js:
         specifier: 6.0.0
         version: 6.0.0(supports-color@10.2.2)

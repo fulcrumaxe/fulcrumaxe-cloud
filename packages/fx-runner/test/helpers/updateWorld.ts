@@ -4,7 +4,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, w
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach } from "vitest";
-import type { TufOutcome } from "../../src/update/tuf.js";
+import type { TargetInfoOutcome, TufOutcome } from "../../src/update/tuf.js";
 import { Updater, type UpdateHost, type UpdaterDeps } from "../../src/update/updater.js";
 import { versionBinary } from "../../src/update/versions.js";
 
@@ -55,6 +55,11 @@ export class FakeTuf {
   /** Per-target versions of the two above: claim this hash for one file only, or refuse one file only. */
   lies = new Map<string, string>();
   refusals = new Map<string, Exclude<TufOutcome, { ok: true }>>();
+  /** Per-test: a promise `fetchTarget` waits for before answering (a slow download). */
+  fetchGate: Promise<void> | undefined;
+  infoCalls: string[] = [];
+  /** When set, `targetInfo` answers this instead of what the files say. */
+  infoOutcome: Exclude<TufOutcome, { ok: true }> | undefined;
   constructor(private readonly dir: string) {}
 
   add(target: string, content: Buffer): void {
@@ -66,8 +71,17 @@ export class FakeTuf {
     return this.listOutcome ?? { ok: true, paths: [...this.files.keys()] };
   }
 
+  async targetInfo(target: string): Promise<TargetInfoOutcome> {
+    this.infoCalls.push(target);
+    if (this.infoOutcome !== undefined) return this.infoOutcome;
+    const content = this.files.get(target);
+    if (content === undefined) return { ok: false, state: "refused", code: "target_not_found", message: "the release metadata does not list that file" };
+    return { ok: true, path: target, length: content.length, sha256: this.lies.get(target) ?? sha256(content), expiresAt: undefined };
+  }
+
   async fetchTarget(target: string): Promise<TufOutcome> {
     this.fetchCalls.push(target);
+    if (this.fetchGate !== undefined) await this.fetchGate;
     if (this.fetchOutcome !== undefined) return this.fetchOutcome;
     const refused = this.refusals.get(target);
     if (refused !== undefined) return refused;
@@ -116,6 +130,11 @@ export function updateWorld(opts: { installed?: string[]; current?: string; over
   const host: UpdateHost = { version: current, platform: "linux", arch: "x64", execPath: versionBinary(stateDir, current), inService: false, run: realRun, ...opts.over };
   const make = (over: Partial<UpdateHost> = {}, deps: Partial<UpdaterDeps> = {}): Updater => new Updater({ stateDir, host: { ...host, ...over }, now: () => clock.now, tuf, ...deps });
   return { root, stateDir, tuf, host, updater: make(), clock, updaterWith: make };
+}
+
+/** Lists the installed copy of `version` in the fake signed list, as a publisher who still offers it would. */
+export function listKept(w: UpdateWorld, version: string, platform = "linux-x64"): void {
+  w.tuf.add(`v${version}/fx-runner-${platform}`, readFileSync(versionBinary(w.stateDir, version)));
 }
 
 export const readBytes = (file: string): Buffer => readFileSync(file);

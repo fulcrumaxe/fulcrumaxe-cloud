@@ -35,16 +35,16 @@ function report(result: UpdateResult, ctx: CommandContext): number {
 
 export async function updateCommand(flags: Flags, ctx: CommandContext, host: UpdateHost, hooks: UpdateHooks = {}): Promise<number> {
   const chosen = ["check", "pin", "unpin", "rollback"].filter((name) => flags.has(name));
-  if (chosen.length !== 1) throw new CliError("usage: fx-runner update --check | --pin <version> | --unpin | --rollback", 2);
+  if (chosen.length !== 1) throw new CliError("usage: fx-runner update --check | --pin <version> | --unpin | --rollback [--offline-rollback]", 2);
   const updater = createUpdater(ctx, host, hooks);
   const action = chosen[0];
   if (action === "unpin") return report(updater.unpin(), ctx);
   if (action === "pin") {
     const version = flags.get("pin");
     if (typeof version !== "string") throw new CliError("--pin needs a version, for example --pin 1.2.3", 2);
-    return report(await updater.pin(version), ctx);
+    return report(await updater.pin(version, flags.has("offline-rollback")), ctx);
   }
-  if (action === "rollback") return report(await updater.rollback(), ctx);
+  if (action === "rollback") return report(await updater.rollback(flags.has("offline-rollback")), ctx);
 
   ctx.out(`Current version: ${updater.current()}`);
   const checked = await updater.check();

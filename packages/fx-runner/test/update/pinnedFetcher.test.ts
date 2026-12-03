@@ -13,7 +13,7 @@ afterEach(async () => {
 
 async function up(): Promise<{ server: TufServer; fetcher: PinnedFetcher }> {
   server = await startTufServer(buildRepo({ root: { version: 1, keys: makeKeys() }, targets: [{ path: "v1/a", content: Buffer.from("a") }] }));
-  return { server, fetcher: new PinnedFetcher({ allowedBases: [server.metadataBase, server.targetBase], ca: server.ca }) };
+  return { server, fetcher: new PinnedFetcher({ allowedBases: [server.metadataBase, server.targetBase], ca: server.ca, allowNonPublicRedirects: true }) };
 }
 
 const readAll = async (stream: ReadableStream<Uint8Array>): Promise<string> => {

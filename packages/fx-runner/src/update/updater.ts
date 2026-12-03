@@ -23,9 +23,10 @@
  *  - A Homebrew install, or any run that does not start out of `<state dir>/versions/`, is never switched: the stable link is not what runs there.
  */
 import { createHash, randomBytes } from "node:crypto";
-import { constants, chmodSync, closeSync, copyFileSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync } from "node:fs";
+import { constants, chmodSync, closeSync, copyFileSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, utimesSync } from "node:fs";
 import path from "node:path";
 import { SIDECAR_DIR } from "../verifyBrowser/loadPlaywright.js";
+import { MAX_FETCH_MS } from "./pinnedFetcher.js";
 import type { TufClient } from "./tuf.js";
 import { newestRelease } from "./release.js";
 import { compareVersions, installedVersions, isVersion, layoutIsSafe, linkedVersion, loadUpdateState, saveUpdateState, switchLink, versionBinary, versionInstalled, versionsDir, stableBinary, type UpdateState } from "./versions.js";
@@ -60,14 +61,21 @@ export interface UpdaterDeps {
   stateDir: string;
   host: UpdateHost;
   now: () => Date;
-  tuf: Pick<TufClient, "configured" | "fetchTarget" | "listTargets">;
+  tuf: Pick<TufClient, "configured" | "fetchTarget" | "listTargets" | "targetInfo">;
+  /** How often the lock holder touches the lock. Tests only. */
+  lockHeartbeatMs?: number;
 }
 
 export type UpdateResult = { ok: true; message: string; version?: string } | { ok: false; code: string; message: string };
 
 export const CHECK_INTERVAL_MS = 6 * 3_600_000;
 const LOCK_FILE = "update.lock";
-const LOCK_STALE_MS = 15 * 60_000;
+/**
+ * The holder touches the lock every LOCK_HEARTBEAT_MS while it works, so a lock is stale only when nobody has touched it for longer than the slowest single fetch
+ * (MAX_FETCH_MS) plus a margin. A long download no longer looks like a dead holder, and a second updater never clears a live holder's staging.
+ */
+export const LOCK_HEARTBEAT_MS = 30_000;
+export const LOCK_STALE_MS = MAX_FETCH_MS + 5 * 60_000;
 const VERSION_CHECK_MS = 30_000;
 const SANDBOX_CHECK_MS = 90_000;
 
@@ -186,9 +194,19 @@ export class Updater {
       rmSync(aside, { force: true });
       if (!take()) return busy;
     }
+    const beat = setInterval(() => {
+      try {
+        const stamp = this.deps.now();
+        utimesSync(file, stamp, stamp);
+      } catch {
+        // fx-swallow-ok: a missed beat is retried on the next tick; the lock only goes stale after many misses
+      }
+    }, this.deps.lockHeartbeatMs ?? LOCK_HEARTBEAT_MS);
+    beat.unref();
     try {
       return await fn();
     } finally {
+      clearInterval(beat);
       rmSync(file, { force: true });
     }
   }
@@ -301,14 +319,14 @@ export class Updater {
   }
 
   /** Installs `version` through TUF (or switches to the kept previous version when that is it). `explicit` is a person's `--pin`: it may go down. */
-  async install(version: string, explicit: boolean): Promise<UpdateResult> {
+  async install(version: string, explicit: boolean, offline = false): Promise<UpdateResult> {
     const blocked = this.guard();
     if (blocked !== undefined) return blocked;
     if (!isVersion(version)) return { ok: false, code: "bad_version", message: "a version looks like 1.2.3" };
-    return this.withLock(() => this.installLocked(version, explicit), { ok: false, code: "busy", message: "another update is running" } as UpdateResult);
+    return this.withLock(() => this.installLocked(version, explicit, offline), { ok: false, code: "busy", message: "another update is running" } as UpdateResult);
   }
 
-  private async installLocked(version: string, explicit: boolean): Promise<UpdateResult> {
+  private async installLocked(version: string, explicit: boolean, offline: boolean): Promise<UpdateResult> {
     if (!layoutIsSafe(this.stateDir)) return { ok: false, code: "unmanaged", message: "the versions or bin directory is not a real directory, so nothing is changed" };
     this.cleanupLocked();
     const from = linkedVersion(this.stateDir);
@@ -321,6 +339,10 @@ export class Updater {
     if (platform === undefined) return { ok: false, code: "no_platform", message: "there is no release for this platform" };
 
     const reuse = state.previous === version && versionInstalled(this.stateDir, version);
+    if (reuse) {
+      const refused = await this.keptStillListed(version, platform, offline);
+      if (refused !== undefined) return refused;
+    }
     let verified: { file: string; sha256: string } | undefined;
     let sidecarFile: { file: string; sha256: string } | undefined;
     if (!reuse) {
@@ -449,10 +471,33 @@ export class Updater {
     );
   }
 
+  /**
+   * A kept copy is only switched back to while the current signed list still names it with the bytes that are on disk. A release the publisher withdrew, or a
+   * kept file that no longer matches, is refused. When the list cannot be fetched or checked, the person must say so with `--offline-rollback`.
+   */
+  private async keptStillListed(version: string, platform: string, offline: boolean): Promise<UpdateResult | undefined> {
+    const listed = this.deps.tuf.configured ? await this.deps.tuf.targetInfo(`v${version}/fx-runner-${platform}`) : undefined;
+    if (listed?.ok === true) {
+      let kept: string | undefined;
+      try {
+        kept = sha256(versionBinary(this.stateDir, version));
+      } catch {
+        // fx-swallow-ok: an unreadable kept file is refused below as not matching
+      }
+      if (kept === listed.sha256) return undefined;
+      return { ok: false, code: "kept_version_mismatch", message: `the kept copy of ${version} does not match the signed release list, so it is not used` };
+    }
+    if (listed !== undefined && listed.state === "refused" && listed.code === "target_not_found") {
+      return { ok: false, code: "withdrawn", message: `${version} is no longer in the signed release list, so it is not used` };
+    }
+    if (offline) return undefined;
+    return { ok: false, code: "cannot_verify", message: `the signed release list could not be checked for ${version}; if you are offline and trust the kept copy, repeat with --offline-rollback` };
+  }
+
   /** `--pin <v>`: hold that version, installing it (older ones included) when it is not the one in use. */
-  async pin(version: string): Promise<UpdateResult> {
+  async pin(version: string, offline = false): Promise<UpdateResult> {
     if (!isVersion(version)) return { ok: false, code: "bad_version", message: "a version looks like 1.2.3" };
-    const installed = await this.install(version, true);
+    const installed = await this.install(version, true, offline);
     if (!installed.ok) return installed;
     const state = loadUpdateState(this.stateDir);
     if (state.damaged === true) return { ok: false, code: "state_damaged", message: "update.json is damaged; the pin was not recorded" };
@@ -478,7 +523,7 @@ export class Updater {
   }
 
   /** `--rollback`: back to the kept previous version, byte for byte (it is the same file, not a copy). */
-  async rollback(): Promise<UpdateResult> {
+  async rollback(offline = false): Promise<UpdateResult> {
     const blocked = this.guard();
     if (blocked !== undefined) return blocked;
     return this.withLock(async (): Promise<UpdateResult> => {
@@ -489,6 +534,10 @@ export class Updater {
       if (state.damaged === true) return { ok: false, code: "state_damaged", message: "update.json is damaged, so nothing is changed" };
       const previous = state.previous;
       if (previous === undefined || from === undefined || !versionInstalled(this.stateDir, previous)) return { ok: false, code: "no_previous", message: "there is no previous version kept to roll back to" };
+      const platform = releasePlatform(this.deps.host.platform, this.deps.host.arch);
+      if (platform === undefined) return { ok: false, code: "no_platform", message: "there is no release for this platform" };
+      const refused = await this.keptStillListed(previous, platform, offline);
+      if (refused !== undefined) return refused;
       if (!(await this.startCheck(versionBinary(this.stateDir, previous), previous))) return { ok: false, code: "start_check_failed", message: `${previous} did not pass its start check; ${from} stays in use` };
       switchLink(this.stateDir, previous);
       state.previous = from;
