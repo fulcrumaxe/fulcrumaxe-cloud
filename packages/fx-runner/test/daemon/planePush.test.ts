@@ -36,7 +36,7 @@ const REAL_GIT_TEST_TIMEOUT = 60_000;
 
 const cleanEnv = (): NodeJS.ProcessEnv => ({ ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_") && k !== "P13B_COUNT_FILE")), GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" });
 const sh = (dir: string, ...args: string[]): string =>
-  execFileSync("git", ["-C", dir, "-c", "user.name=Item Author", "-c", "user.email=private-author@example.test", "-c", "commit.gpgsign=false", ...args], { encoding: "utf8", env: cleanEnv() }).trim();
+  execFileSync("git", ["-C", dir, "-c", "user.name=Item Author", "-c", "user.email=private-author@example.test", "-c", "commit.gpgsign=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false", ...args], { encoding: "utf8", env: cleanEnv() }).trim();
 const put = (dir: string, files: Record<string, string | Buffer>): void => {
   for (const [p, c] of Object.entries(files)) {
     mkdirSync(path.dirname(path.join(dir, p)), { recursive: true });
@@ -83,7 +83,7 @@ beforeEach(async () => {
   chmodSync(path.join(priv, "tools/run.sh"), 0o755);
   const base = commitAll(priv, "private base");
   const mirror = path.join(root, "mirror.git");
-  execFileSync("git", ["clone", "--bare", "-q", priv, mirror], { env: cleanEnv() });
+  execFileSync("git", ["clone", "--bare", "--no-local", "-q", priv, mirror], { env: cleanEnv() });
   mkdirSync(path.join(root, "state"), { mode: 0o700 });
   const tokens = new Map<string, string[]>([[TOKEN, ["acme/widgets"]]]);
   const server = await startGitHttpServer(path.join(root, "pub"), tokens);

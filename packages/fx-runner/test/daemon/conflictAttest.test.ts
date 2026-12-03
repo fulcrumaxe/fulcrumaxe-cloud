@@ -16,7 +16,7 @@ import { ledgerOptions } from "../helpers/ledgerOptions.js";
  */
 const T = 60_000;
 const env = (): NodeJS.ProcessEnv => ({ ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_"))), GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" });
-const sh = (dir: string, ...args: string[]): string => execFileSync("git", ["-C", dir, "-c", "user.name=Someone", "-c", "user.email=someone@example.test", "-c", "commit.gpgsign=false", ...args], { encoding: "utf8", env: env() }).trim();
+const sh = (dir: string, ...args: string[]): string => execFileSync("git", ["-C", dir, "-c", "user.name=Someone", "-c", "user.email=someone@example.test", "-c", "commit.gpgsign=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false", ...args], { encoding: "utf8", env: env() }).trim();
 
 let root: string;
 let work: string;
@@ -49,6 +49,7 @@ const commit = (files: Record<string, string>, msg: string): string => {
 };
 const mirrorNow = (): void => {
   rmSync(mirror, { recursive: true, force: true });
+  // Not --no-local: the rebase test needs the unreachable pre-rebase commit in the mirror, which only a local clone copies.
   execFileSync("git", ["clone", "--bare", "-q", work, mirror], { env: env() });
 };
 const pushed = (head: string, from: string, jobId = JOB): void => log.append({ ref: "refs/heads/fx/run", old_sha: from, new_sha: head, started_at: new Date().toISOString(), job_id: jobId, start: from });

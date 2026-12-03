@@ -61,7 +61,7 @@ beforeEach(async () => {
   marker = path.join(root, "marker-ran");
   started = [];
   repoAt(path.join(root, "src"));
-  execFileSync("git", ["clone", "-q", "--bare", path.join(root, "src"), path.join(root, "mirror.git")], { env: SETUP_ENV() });
+  execFileSync("git", ["clone", "-q", "--bare", "--no-local", path.join(root, "src"), path.join(root, "mirror.git")], { env: SETUP_ENV() });
   execFileSync("git", ["clone", "-q", "--reference", path.join(root, "mirror.git"), "--no-local", "--", path.join(root, "mirror.git"), ws], { env: SETUP_ENV() });
   sh(ws, "checkout", "-q", "-b", "work");
   mirrorObjects = path.join(root, "mirror.git", "objects");

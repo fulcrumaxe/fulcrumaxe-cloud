@@ -16,7 +16,7 @@ import { ledgerOptions } from "../helpers/ledgerOptions.js";
  */
 const T = 60_000;
 const env = (): NodeJS.ProcessEnv => ({ ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_"))), GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" });
-const sh = (dir: string, ...args: string[]): string => execFileSync("git", ["-C", dir, "-c", "user.name=Someone", "-c", "user.email=someone@example.test", "-c", "commit.gpgsign=false", ...args], { encoding: "utf8", env: env() }).trim();
+const sh = (dir: string, ...args: string[]): string => execFileSync("git", ["-C", dir, "-c", "user.name=Someone", "-c", "user.email=someone@example.test", "-c", "commit.gpgsign=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false", ...args], { encoding: "utf8", env: env() }).trim();
 
 let root: string;
 let work: string;
@@ -52,10 +52,11 @@ const commit = (files: Record<string, string>, msg: string): string => {
   sh(work, "commit", "-q", "-m", msg);
   return sh(work, "rev-parse", "HEAD");
 };
-/** The mirror is a bare clone of the private repository whose HEAD is the default branch. Call after the default branch has its commits. */
+/** The mirror is a bare clone of the private repository whose HEAD is the default branch. Call after the default branch has its commits.
+ * `--no-local` makes the clone go through upload-pack, not a hardlink/copy of the object files ("fatal: failed to copy" under load); `gc.auto=0` in `sh` keeps a background gc from touching the objects mid-clone. */
 const mirrorNow = (): void => {
   rmSync(mirror, { recursive: true, force: true });
-  execFileSync("git", ["clone", "--bare", "-q", work, mirror], { env: env() });
+  execFileSync("git", ["clone", "--bare", "--no-local", "-q", work, mirror], { env: env() });
 };
 const record = (over: Partial<PushRecord> & Pick<PushRecord, "new_sha" | "start">): void =>
   log.append({ ref: "refs/heads/fx/run", old_sha: ZERO, started_at: new Date().toISOString(), job_id: randomUUID(), ...over });
