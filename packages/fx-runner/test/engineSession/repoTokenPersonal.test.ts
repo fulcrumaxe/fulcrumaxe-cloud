@@ -14,7 +14,7 @@ const app = (text = APP): RepoTokenResult => ({ kind: "token", token: text, expi
 const personal = (text = APP): RepoTokenResult => ({ kind: "token", token: text, expiresAt: "2026-11-27T20:00:00.000Z", identity: "personal" });
 const refuse = (code: string): RepoTokenResult => ({ kind: "refused", status: 409, code });
 
-function rig(answers: RepoTokenResult[], opts: { host?: () => Promise<string | undefined> | undefined; matches?: (token: string) => boolean; report?: () => Promise<unknown> } = {}) {
+function rig(answers: RepoTokenResult[], opts: { host?: () => Promise<string | undefined | null> | undefined; matches?: (token: string) => boolean; report?: () => Promise<unknown> } = {}) {
   const timers: Array<{ ms: number; fn: () => void; live: boolean }> = [];
   const revoked: string[] = [];
   const lines: string[] = [];
@@ -287,6 +287,22 @@ describe("the personal token is the person's fine-grained token for this reposit
     expect(r.exhausted).toEqual([GH]); // three failed asks end the session, as for any failed ask
     expect(r.lines.join("\n")).toContain("github_pat_missing");
     expect(r.lines.join("\n")).not.toContain(token);
+  });
+
+  it("FU-426: a token refused at hand-over (null: already said by the source) puts nothing and adds no second 'nothing stored' line", async () => {
+    const r = rig([personal(), personal(), personal()], { host: async () => null });
+    r.begin();
+    await r.fire();
+    await r.fire();
+    await r.fire();
+    expect(r.puts).toEqual([[], []]);
+    expect(r.exhausted).toEqual([GH]);
+    expect(r.lines.join("\n")).not.toContain("github_pat_missing");
+    // and a token that is simply not stored still gets the one explanatory line
+    const none = rig([personal()], { host: async () => undefined });
+    none.begin();
+    await none.fire();
+    expect(none.lines.filter((l) => l.includes("github_pat_missing"))).toHaveLength(1);
   });
 
   it("the token is redacted from the engine's lines from the moment it is put, and never appears in a log line", async () => {

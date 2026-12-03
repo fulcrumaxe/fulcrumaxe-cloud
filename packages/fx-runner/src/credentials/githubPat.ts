@@ -7,7 +7,7 @@
  * `GET /user/repos?per_page=2`) must show that the token is fine-grained (`github_pat_`, never a classic `ghp_` or an OAuth `gho_`) and that the repositories it reaches are exactly the named one. Every message is
  * `<code>: <fixed text>` and never holds the token, a path or an error's own words.
  *
- * What cannot be checked: GitHub does not say which permissions a fine-grained token carries, and a token set to "all repositories" of an owner that has only this one repository looks the same as a one-repository token.
+ * Over-broad permissions are partly detected at save (hooks, actions/secrets and keys answer 200 only with Webhooks, Secrets and Administration). What cannot be checked: the Workflows permission, and GitHub does not say which permissions a fine-grained token carries, and a token set to "all repositories" of an owner that has only this one repository looks the same as a one-repository token.
  */
 import { lstatSync, readdirSync } from "node:fs";
 import path from "node:path";
@@ -31,7 +31,21 @@ export type GithubPatProblem =
   | "github_pat_all_repos"
   | "github_pat_wrong_repo"
   | "github_pat_unverified"
-  | "github_pat_repo_name";
+  | "github_pat_repo_name"
+  | "github_pat_too_broad";
+
+/** The permissions a personal session's token should not carry (D#893 FU-426), and the one read-only call that shows each of the first three. Workflows has no probe: GitHub gives it no read call. */
+export const GITHUB_PAT_WITHHOLD = ["Administration", "Workflows", "Secrets", "Webhooks"] as const;
+export const GITHUB_PAT_PROBES = [
+  { permission: "Webhooks", resource: "hooks" },
+  { permission: "Secrets", resource: "actions/secrets" },
+  { permission: "Administration", resource: "keys" },
+] as const;
+export type GithubPatPermission = (typeof GITHUB_PAT_PROBES)[number]["permission"];
+/** The least-privilege advice, shown in the `set-github-pat` help and after a save. */
+export const GITHUB_PAT_ADVICE =
+  `Give the token only read and write on Contents, Pull requests, Issues and Discussions, and read on Metadata. Withhold ${GITHUB_PAT_WITHHOLD.join(", ")}. ` +
+  "The Workflows permission cannot be detected from here, so check it yourself: with it, an agent could push a workflow file that runs with the repository's secrets.";
 
 const TEXT: Readonly<Record<GithubPatProblem, string>> = {
   github_pat_missing: "no GitHub token is stored for this repository on this machine; run: fx-runner credentials set-github-pat <owner/name>",
@@ -46,12 +60,13 @@ const TEXT: Readonly<Record<GithubPatProblem, string>> = {
   github_pat_wrong_repo: "the token reaches a different repository than the one named; create a fine-grained token for the repository you named",
   github_pat_unverified: "GitHub could not be asked just now, so the token's reach is unknown and nothing was stored; try again",
   github_pat_repo_name: "name the repository as owner/name",
+  github_pat_too_broad: "the token carries more than a session needs",
 };
 
 export class GithubPatError extends CliError {
   readonly code: GithubPatProblem;
-  constructor(code: GithubPatProblem) {
-    super(`${code}: ${TEXT[code]}`);
+  constructor(code: GithubPatProblem, permission?: GithubPatPermission) {
+    super(`${code}: ${permission === undefined ? TEXT[code] : `${TEXT[code]}: it also grants ${permission}; create the token again without ${permission}. ${GITHUB_PAT_ADVICE}`}`);
     this.code = code;
   }
 }
@@ -65,11 +80,30 @@ export interface GithubPatReach {
 }
 export interface GithubPatPort {
   reach(token: string): Promise<GithubPatReach>;
+  /** One read-only GET of `/repos/<owner/name>/<resource>` with the token: the HTTP status, or 0 when GitHub could not be asked. Never throws a cause. */
+  probe(token: string, repoFullName: string, resource: (typeof GITHUB_PAT_PROBES)[number]["resource"]): Promise<number>;
 }
 
 /** The real port: one GET, no redirect, a time limit; it throws nothing of its cause (a failure is `status: 0`). */
 export function createGithubPatPort(fetchFn: typeof fetch): GithubPatPort {
   return {
+    async probe(token, repoFullName, resource) {
+      try {
+        const reply = await fetchFn(`https://api.github.com/repos/${parseRepoName(repoFullName)}/${resource}?per_page=1`, {
+          method: "GET",
+          redirect: "error",
+          signal: AbortSignal.timeout(GITHUB_PAT_CHECK_LIMIT_MS),
+          headers: { authorization: `Bearer ${token}`, accept: "application/vnd.github+json", "user-agent": "fx-runner", "x-github-api-version": "2022-11-28" },
+        });
+        await reply.body?.cancel(); // only the status is wanted; the body (hook urls, secret names) is never read
+        // a 403 that is GitHub's rate limit (no calls left, or told to wait) says nothing about the permission: report it as 429, which the check treats as unknown
+        if (reply.status === 403 && (reply.headers.get("x-ratelimit-remaining") === "0" || reply.headers.get("retry-after") !== null)) return 429;
+        return reply.status;
+      } catch {
+        // fx-swallow-ok: a network failure says nothing certain; the caller reports github_pat_unverified in fixed words
+        return 0;
+      }
+    },
     async reach(token) {
       try {
         const reply = await fetchFn(GITHUB_PAT_USER_REPOS_URL, {
@@ -125,7 +159,51 @@ export async function checkGithubPat(rawToken: string, repoFullName: string, por
   if (reach.repos.length > 1) throw new GithubPatError("github_pat_all_repos");
   const only = reach.repos[0]!;
   if (only.fullName.toLowerCase() !== name.toLowerCase()) throw new GithubPatError("github_pat_wrong_repo");
+  // read-only probes of what the token may NOT carry: a 200 means the permission is granted (a missing permission answers 403 or 404); any other answer, or none, leaves it unknown and refuses
+  for (const { permission, resource } of GITHUB_PAT_PROBES) {
+    const status = await port.probe(token, only.fullName, resource);
+    if (status === 200) throw new GithubPatError("github_pat_too_broad", permission);
+    if (status !== 403 && status !== 404) throw new GithubPatError("github_pat_unverified");
+  }
   return { token, repoGhId: only.id, expires: reach.expires };
+}
+
+/**
+ * Run at every hand-over of a stored token (not only at save): the same one-call reach check, against the repository id the file is keyed by. A fine-grained token's repository selection can be widened in GitHub's settings after it was saved.
+ * Throws `github_pat_rejected`, `github_pat_unverified`, `github_pat_no_access`, `github_pat_all_repos` or `github_pat_wrong_repo`; nothing is stored or changed here.
+ */
+export async function recheckGithubPatReach(token: string, repoGhId: number, port: GithubPatPort): Promise<void> {
+  const reach = await port.reach(token);
+  if (reach.status === 401) throw new GithubPatError("github_pat_rejected");
+  if (reach.status !== 200) throw new GithubPatError("github_pat_unverified");
+  if (reach.repos.length === 0) throw new GithubPatError("github_pat_no_access");
+  if (reach.repos.length > 1) throw new GithubPatError("github_pat_all_repos");
+  if (reach.repos[0]!.id !== repoGhId) throw new GithubPatError("github_pat_wrong_repo");
+}
+
+/**
+ * The token a personal session's guest is handed, or undefined: read the stored file, then re-check its reach (above). A missing file says nothing; any other refusal is said once as a fixed code through `say`, never the file's or GitHub's words.
+ * Nothing is put when this returns undefined (none stored) or null (stored but refused, already said), so the ask fails and the refresh loop counts it.
+ */
+export async function githubPatForHandOver(stateDir: string, uid: number | undefined, repoGhId: number, port: GithubPatPort, say: (line: string) => void): Promise<string | undefined | null> {
+  try {
+    const token = readGithubPat(stateDir, uid, repoGhId);
+    await recheckGithubPatReach(token, repoGhId, port);
+    return token;
+  } catch (error) {
+    // fx-swallow-ok: a missing, unusable or too-wide token is "no token", which fails the ask; only a fixed code is said
+    if (error instanceof GithubPatError && error.code !== "github_pat_missing") {
+      say(`fx-runner: the GitHub token stored for repository ${repoGhId} cannot be used (${error.code})`);
+      return null; // refused and said: the caller must not add its "nothing stored" line
+    }
+    return undefined;
+  }
+}
+
+/** The `hostToken` the refresh loop is given: every hand-over goes through `githubPatForHandOver`. Kept here, not inline in the run command, so a test can pin it. */
+export function createGithubPatHostToken(deps: { stateDir: string; uid: number | undefined; fetchFn: typeof fetch; say: (line: string) => void }): (repoGhId: number) => Promise<string | undefined | null> {
+  const port = createGithubPatPort(deps.fetchFn);
+  return (repoGhId) => githubPatForHandOver(deps.stateDir, deps.uid, repoGhId, port, deps.say);
 }
 
 const positiveId = (id: number): number => {
@@ -167,11 +245,11 @@ export function clearGithubPat(stateDir: string, uid: number | undefined, repoGh
 }
 
 /** The repository ids that have a stored token, with the file's age in days; derived from the directory on every call. The tokens are not read. */
-export function githubPatStatus(stateDir: string, now: number = Date.now()): Array<{ repoGhId: number; ageDays: number }> {
+export function githubPatStatus(stateDir: string, now: number = Date.now(), ops: { readdirSync: typeof readdirSync; lstatSync: typeof lstatSync } = { readdirSync, lstatSync }): Array<{ repoGhId: number; ageDays: number }> {
   const dir = path.join(stateDir, GITHUB_PAT_DIR);
   let names: string[];
   try {
-    names = readdirSync(dir);
+    names = ops.readdirSync(dir);
   } catch {
     // fx-swallow-ok: no directory is "nothing stored"
     return [];
@@ -180,7 +258,13 @@ export function githubPatStatus(stateDir: string, now: number = Date.now()): Arr
   for (const name of names) {
     const match = name.match(/^github-pat-([1-9][0-9]{0,15})$/);
     if (match === null) continue;
-    const info = lstatSync(path.join(dir, name));
+    let info: ReturnType<typeof lstatSync>;
+    try {
+      info = ops.lstatSync(path.join(dir, name));
+    } catch {
+      // fx-swallow-ok: a file removed between the listing and the stat is no longer stored
+      continue;
+    }
     if (!info.isFile()) continue;
     out.push({ repoGhId: Number(match[1]), ageDays: Math.max(0, Math.floor((now - info.mtimeMs) / 86_400_000)) });
   }

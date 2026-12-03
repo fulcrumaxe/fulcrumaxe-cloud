@@ -46,7 +46,7 @@ export interface RepoTokenRefresherDeps {
   /** Revokes one token at GitHub with the token itself; it never throws a cause. Left out, nothing is revoked and a token lapses at its hour. */
   revoke?: (token: string) => Promise<boolean>;
   /** ON-19b2: the token `gh` holds on this machine, or undefined when there is none. Left out, a `personal` reply is a failed ask and nothing is put. */
-  hostToken?: (repoGhId: number) => Promise<string | undefined>;
+  hostToken?: (repoGhId: number) => Promise<string | undefined | null>;
   /** ON-19b2: whether the token `hostToken` read belongs to the account the cloud last recorded (one `GET /user` with it). Left out or false, the person's token is never put and the ask fails. */
   ownMatches?: (token: string) => Promise<boolean>;
   /** ON-19b2: tells the cloud who is signed in here; started at a session's start, on a mismatch and on a switch back to the App. Never throws a cause. The first personal ask waits for the start's report to settle. */
@@ -116,8 +116,8 @@ export function createRepoTokenRefresher(deps: RepoTokenRefresherDeps): RepoToke
             revoke(got.token);
             await loop.reported; // the start's report settles first, so the check below compares against what the cloud actually recorded
             const read = await deps.hostToken?.(repoGhId).catch(() => undefined); // fx-swallow-ok: no token is read as none, which fails this ask
-            const own = read !== undefined && read.startsWith("github_pat_") ? read : undefined; // only the person's fine-grained, one-repository token is ever handed over; any other shape is as good as none
-            if (own === undefined && deps.hostToken !== undefined && live()) deps.log(`fx-runner: repository ${repoGhId} acts as the person, but no fine-grained GitHub token is stored for it (github_pat_missing); run: fx-runner credentials set-github-pat <owner/name>`);
+            const own = typeof read === "string" && read.startsWith("github_pat_") ? read : undefined; // only the person's fine-grained, one-repository token is ever handed over; any other shape is as good as none
+            if (own === undefined && read !== null && deps.hostToken !== undefined && live()) deps.log(`fx-runner: repository ${repoGhId} acts as the person, but no fine-grained GitHub token is stored for it (github_pat_missing); run: fx-runner credentials set-github-pat <owner/name>`);
             const same = own !== undefined && (await deps.ownMatches?.(own).catch(() => false)) === true; // fx-swallow-ok: a check that threw is "not the same account"
             if (own !== undefined && !same && live()) await tell(); // another account than the recorded one: nothing is put, and the cloud's own binding check runs on the new report
             if (own !== undefined && same && live()) {
