@@ -409,6 +409,8 @@ async function applySubscriptionInTx(
       accountId,
       JSON.stringify({ subscriptionId: subscription.id, paidQuantity: belowLive.quantity, liveEngines: belowLive.live }),
     ]);
+    // FU-452: the same transition (the shortfall's first sighting, under the account row lock) tells the account's owners and admins in the Inbox, once per episode. A repeat of the same shortfall is not this branch; a shortfall that cleared and returned is.
+    await client.query('SELECT billing_engines_over_paid_notice_post($1)', [accountId]);
   }
   // D#483 S4-c (P6): this write moved the SUBSCRIPTION itself to active or trialing (it was another status, none, or a different
   // subscription before; recovering from past_due is not one). Derived from the subscription's own stored status, not the account's derived status, so an account that
