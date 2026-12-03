@@ -272,6 +272,17 @@ describe("cleanEnv allowlist", () => {
     }
   });
 
+  it("the mount table's exact name is allowed in the engine session's lifecycle file only; anything longer, other /proc paths and any other file are still refused", () => {
+    const lifecycle = "src/engineSession/lifecycle.ts";
+    const exact = 'const MOUNTS = "/proc/self/mountinfo";';
+    expect(envAccessViolations(exact, lifecycle)).toEqual([]);
+    expect(envAccessViolations(exact, "src/daemon/snapshot.ts")).not.toEqual([]);
+    expect(envAccessViolations(exact)).not.toEqual([]);
+    for (const sample of ["const p = '/proc/self/mountinfo/x';", "const p = '/proc/self/mountinfo.bak';", "const p = '/proc/self/environ';", "const p = '/proc/1/mountinfo';", "const p = '/proc/self/mountstats';", "const p = '/proc/';"]) {
+      expect(envAccessViolations(sample, lifecycle), sample).not.toEqual([]);
+    }
+  });
+
   it.each(BYPASSES)("the guard flags a bypass: %s", (_name, sample) => {
     expect(envAccessViolations(sample), sample).not.toEqual([]);
   });

@@ -4,6 +4,7 @@ import {
   MAX_SCAN_BYTES,
   compileOverlay,
   malformedPathReason,
+  occurrences,
   parseIdentifierRules,
   parsePlanData,
   scanPlanePush,
@@ -399,5 +400,18 @@ describe("module shape", () => {
     expect(src.match(/^[ \t]*import\s.*$/gm)).toEqual(['import { compileOverlay } from "../overlayPaths.js";']);
     expect(readFileSync(new URL("../../src/overlayPaths.ts", import.meta.url), "utf8")).not.toMatch(/^\s*import\s|\brequire\(|process\./m);
     expect(src).not.toMatch(/\brequire\(|process\.|import\.meta|__dirname/);
+  });
+});
+
+describe("occurrences", () => {
+  it("finds overlapping starts, and honours the whole-word switch", () => {
+    expect(occurrences("aaaa", "aa", false)).toEqual([0, 1, 2]);
+    expect(occurrences("xfoo foo", "foo", true)).toEqual([5]);
+  });
+
+  it("finds nothing for an empty needle, and does not loop", () => {
+    expect(occurrences("some text", "", false)).toEqual([]);
+    expect(occurrences("some text", "", true)).toEqual([]);
+    expect(occurrences("", "", false)).toEqual([]);
   });
 });

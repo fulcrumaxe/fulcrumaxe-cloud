@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { DROP_SUDO_SCRIPT } from "../../src/engineSession/lifecycle.js";
+import { DROP_SUDO_SCRIPT, isMountPoint } from "../../src/engineSession/lifecycle.js";
 import { fakeChannel } from "../helpers/fakeChannel.js";
 import { NAME, compactSession, del, sessionRig, start, type Rig } from "./sessionRig.js";
 
@@ -46,6 +46,32 @@ describe("the sudo drop of an engine session's start", () => {
     expect(reports.at(-1)).toBe("session_boot:failed:vm_boot_failed/sudo");
     expect(reports.some((x) => x.startsWith("credentials") || x.startsWith("done"))).toBe(false);
     expect(r.log.filter((l) => l.startsWith("channel "))).toEqual([]);
+  });
+
+  it.each([126, 127, 2, 137])("fails the start when `sudo -n true` answers %i: only exit 1 is sudo refusing", async (code) => {
+    const r = wired();
+    r.sudoExit = code;
+    await r.run(start(r.repo.commit, false));
+    expect(compactSession(r.reports).at(-1)).toBe("session_boot:failed:vm_boot_failed/sudo");
+    expect(r.log.filter((l) => l.startsWith("channel "))).toEqual([]);
+  });
+
+  it("fails the start when sudo is refused but the guest's mount table does not show the sudoers file as a mount point", async () => {
+    const r = wired();
+    r.mountMissing = true;
+    await r.run(start(r.repo.commit, false));
+    expect(compactSession(r.reports).at(-1)).toBe("session_boot:failed:vm_boot_failed/sudo");
+    expect(r.log.filter((l) => l.startsWith("channel "))).toEqual([]);
+  });
+
+  it("reads a mount point from field 5 of a mount table line, only when it is exactly the sudoers file", () => {
+    const line = (point: string): string => `99 22 0:30 / ${point} rw - tmpfs tmpfs rw\n`;
+    expect(isMountPoint(line("/etc/sudoers.d/sandbox"), "/etc/sudoers.d/sandbox")).toBe(true);
+    expect(isMountPoint(line("/etc/sudoers.d/sandbox2"), "/etc/sudoers.d/sandbox")).toBe(false);
+    expect(isMountPoint(line("/etc/sudoers.d"), "/etc/sudoers.d/sandbox")).toBe(false);
+    expect(isMountPoint("99 22 0:30 /etc/sudoers.d/sandbox / rw - tmpfs tmpfs rw\n", "/etc/sudoers.d/sandbox")).toBe(false);
+    expect(isMountPoint(line("/etc/sudoers.d/sandbox\\040x"), "/etc/sudoers.d/sandbox x")).toBe(true);
+    expect(isMountPoint("", "/etc/sudoers.d/sandbox")).toBe(false);
   });
 
   it("is made on a resumed session too, and it does not mind a sudo that is already gone", async () => {
