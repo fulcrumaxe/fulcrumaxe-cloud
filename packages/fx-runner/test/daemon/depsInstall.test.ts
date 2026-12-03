@@ -424,6 +424,9 @@ const PNPM_MAJOR = ((): number => {
   }
 })();
 
+/** A real pnpm start is slow on a loaded machine (a 50-minute suite once timed out at 60 s), so the real-pnpm cases get a generous bound. */
+const REAL_PNPM_TIMEOUT_MS = 120_000;
+
 describe("a repository's packageManager field does not switch pnpm", () => {
   /** The real pnpm on this machine, started with the runner's own arguments and a scratch home, over a repo that names pnpm 10 and tries to turn the switch back on. */
   function realInstall(repoFiles: Record<string, string>, args: string[]): { switched: boolean; out: string } {
@@ -432,7 +435,8 @@ describe("a repository's packageManager field does not switch pnpm", () => {
     for (const [name, text] of Object.entries(repoFiles)) put(name, text);
     put("pnpm-lock.yaml", "lockfileVersion: '9.0'\nimporters:\n  .: {}\n");
     const env = { PATH: process.env.PATH ?? "", HOME: home, XDG_CACHE_HOME: path.join(home, "c"), XDG_DATA_HOME: path.join(home, "d"), XDG_STATE_HOME: path.join(home, "s"), XDG_CONFIG_HOME: path.join(home, "cfg") };
-    const out = execFileSync("pnpm", args, { cwd: workspace, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 60_000 });
+    // `--offline` keeps the check off the network: the lockfile has no dependencies, so nothing needs fetching, and a pnpm that tried to switch would fail instead of downloading.
+    const out = execFileSync("pnpm", [...args, "--offline"], { cwd: workspace, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: REAL_PNPM_TIMEOUT_MS });
     // A pnpm that switched keeps the pnpm it downloaded in its store, next to the major it was fetched for.
     return { switched: existsSync(path.join(home, "d", "pnpm", "store", "v10")), out };
   }
@@ -453,7 +457,7 @@ describe("a repository's packageManager field does not switch pnpm", () => {
     const r = realInstall(files, argsFor());
     expect(r.switched).toBe(false);
     expect(r.out).toContain("using pnpm v");
-  });
+  }, REAL_PNPM_TIMEOUT_MS);
 
   it("a repository without the field, and one naming this pnpm's own version, install as before", () => {
     const own = execFileSync("pnpm", ["--version"], { encoding: "utf8" }).trim();
@@ -462,7 +466,7 @@ describe("a repository's packageManager field does not switch pnpm", () => {
     rmSync(path.join(root, "home"), { recursive: true, force: true });
     const same = realInstall({ "package.json": JSON.stringify({ name: "x", packageManager: `pnpm@${own}` }) }, argsFor());
     expect(same.switched).toBe(false);
-  });
+  }, REAL_PNPM_TIMEOUT_MS);
   });
 
   it("the environment carries the same setting for a pnpm that reads no flag", async () => {
