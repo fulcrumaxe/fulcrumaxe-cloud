@@ -21,6 +21,9 @@ Sources:
 - `packages/billing/src/subscriptionSync.ts`
 - `packages/billing/src/priceMap.ts`
 - `packages/billing/src/engineItems.ts`
+- `packages/billing/src/priceCheck.ts`
+- `packages/billing/src/hostedCheckout.ts`
+- `packages/billing/src/audit.ts`
 - `packages/billing/src/portalConfig.ts`
 - `packages/billing/src/accountSettings.ts`
 - `packages/billing/src/statusReasons.ts`
@@ -70,6 +73,7 @@ several internal functions are *not* on this list.
 - `accountSettings.ts`: `AccountSettingResult`, `SetAccountBudgetsInput`, `setAccountBudgets(ctx, input)`, `SetSharePublicFiguresInput`, `setSharePublicFigures(ctx, input)`
 - `statusReasons.ts` also exports `AccountBillingBoundaries`; `env.ts` also exports `assertStripePriceIdsConfigured`, `assertEnginePriceIdConfigured`, `stripeEnginePriceIdFromEnv`, `stripeEnginePriceIdsFromEnv`, `assertSitekitPriceIdsConfigured`, `stripeKeyIsLive`, `stripeReconcileKeyFromEnv`, `stripeSitekitPriceIdFromEnv`, `sitekitBundleCouponFromEnv`
 - `engineItems.ts` (#1166, #1168): `setEngineQuantity(ctx, input)`, `enginePlanOffered()`, `MAX_ENGINE_QUANTITY` (100), and, since #1201, `raiseEngineToAtLeast`, `engineStanding`, `HELD_STATUSES`, `ENGINE_ACCOUNT_SQL` and `logEngineRefusal`; `portalConfig.ts` stays internal. `enginePricePerMonthUsd` is re-exported read-only from `@fx/spend` beside `listPlans`.
+- `priceCheck.ts`: `checkPlanPrices`, `planPriceRefused`, `planPricesUnverified`, `PLAN_PRICE_MISMATCH`, `checkPaymentLinks`, `PAYMENT_LINK_SELLS_PLAN` and the `PriceKey`, `PriceReader`, `PlanPriceCheck` types (`audit.ts` and `hostedCheckout.ts` stay internal)
 - `priceMap.ts`: the `PriceMap` type; `subscriptionSync.ts`: `NO_REFUNDS_POLICY_VERSION`; and `listPlans`/`Plan`, re-exported read-only from `@fx/spend`
 - `sitekit/`: `isSetupPaid`, `isSyncEntitled`, `createSitekitCheckout`, `cancelSitekitSync`, `readSitekitBilling`, `SITEKIT_EXPECTED_SPEND`, `listSites`, `checkNoPaymentLinks`, `SITEKIT_PLANS`, `SITEKIT_PRICES_PROVISIONAL`
 - `package.json` also exposes the subpath `@fx/billing/subscriptionSync`
@@ -121,9 +125,14 @@ the Stripe signature before touching the database at all (`400
 invalid_signature`; the SDK's error is never forwarded). A site-kit event is
 recorded first by its own handler (see Site-kit billing below); every other
 event goes to `syncSubscriptionEvent` (`packages/billing/src/subscriptionSync.ts`).
-That sync handles five event types (`checkout.session.completed`,
-`invoice.paid`, `invoice.payment_failed`, `customer.subscription.updated`,
-`customer.subscription.deleted`) and acknowledges any other with `200`. The
+That sync handles seven event types (`checkout.session.completed`,
+`checkout.session.async_payment_succeeded`,
+`checkout.session.async_payment_failed`, `invoice.paid`,
+`invoice.payment_failed`, `customer.subscription.updated`,
+`customer.subscription.deleted`) and acknowledges any other with `200`. A
+delayed-notification method (SEPA, ACH, Bacs) completes the session unpaid;
+the later `async_payment_succeeded` is handled as the same paid session, and
+`async_payment_failed` changes nothing. The
 event body is only a trigger: it answers `200` and does nothing for an event
 whose `livemode` differs from the configured key's. Otherwise it fetches the
 subscription from Stripe (one `retrieve` per event, outside any database
@@ -145,6 +154,18 @@ state, the optional `onSubscriptionActivated` hook is called once; a replayed
 event never calls it and a throw from it never fails the webhook.
 In the same way the optional `onEngineCoverageChanged` hook is called once after the commit when the write ended the subscription or left it in a standing that does not pay (canceled, unpaid, paused, incomplete; a past due write does not count, because its grace runs 7 days). Production marks the reconcile tick, and the job `engine_session_stops` then stops the engine sessions the plan covered; a missed call is picked up by the next tick's own list, and a throw never fails the webhook (#1243).
 
+**Only our own sessions bind an account.** A paid checkout session links an
+account to a Stripe customer only when it carries the marker our server puts
+in its metadata (`fx_purpose` and `fx_account`, built by
+`hostedCheckoutMetadata` in `packages/billing/src/hostedCheckout.ts`), names
+the same account in `client_reference_id`, and did not come from a Payment
+Link. Any other session answers `200` with `reason:
+checkout_session_not_ours`, changes no account, and writes one
+`checkout_session_not_ours` audit row on the account it named (once per
+session, marked by a `stripe_webhook_events` row; a site-kit session is
+skipped because its own handler owns it). A Payment Link accepts any
+`client_reference_id` in its URL, which is why the marker is needed.
+
 **Idempotency.** The Stripe-event dedupe ledger is `stripe_webhook_events`
 (`packages/db/migrations/0606_derived_account_status.sql`), a dedicated
 `platform_ops`-only table (one row per processed Stripe event id) that
@@ -161,7 +182,14 @@ advisory-lock-keyed-on-the-event-id pattern the old module used, mirroring
 itself; it only creates a Stripe Checkout Session and returns its URL. The
 only path that ever writes paid state is the webhook reacting to Stripe's
 own `checkout.session.completed` once payment has actually happened.
-`client_reference_id` is always set server-side to the authorized account
+A hosted or engine session is short-lived (30 minutes,
+`HOSTED_CHECKOUT_LIFETIME_SECONDS`) and is created under a per-account
+advisory lock. A second request waits, re-reads the account (a session paid
+meanwhile answers `already_subscribed`), expires the account's earlier open
+sessions that carry our marker, and only then creates its own, so two payable
+sessions never exist for one account. If the open sessions cannot be listed or
+expired, no new session is opened. `client_reference_id` is always set
+server-side to the authorized account
 id, and the Stripe price id is looked up server-side from
 `stripePriceIdFromEnv`, keyed by a plan id already checked with
 `isLegalPlan` -- neither is ever taken from caller input.
@@ -175,7 +203,25 @@ a conflicting live account under that lock.
 unique index on `stripe_customer_id` among live (non-deleted) accounts,
 backstopping that application-level check at the database level.
 
-**Engine plan (#1166).** An account has one Stripe subscription. It may hold at most two items: one hosted plan and one engine item whose quantity is the number of engines the account pays for (`STRIPE_PRICE_ID_ENGINE`; unset, the plan is not offered and `enginePlanOffered()` is false, as it is when the plan data has no engine price). `createCheckoutSession` takes `plan: "engine"` with a `quantity` (1 to 100, default 1). For an account that already has a paying subscription it adds the plan as an item to that subscription instead of opening a second Checkout, and answers with the success URL and `itemAdded`. An engine checkout on a subscription that already holds the engine item is not refused: it adjusts the total to the larger of what is held and what was asked for, answering `alreadyHeld` when nothing needed writing (#1201, `raiseEngineToAtLeast`). `already_subscribed` then means the account holds a hosted plan (changing hosted plans is the portal's job) or the hosted plan asked for. A subscription that is not paying, or whose stored Stripe ids are missing, is `subscription_not_paying` for both checkout and quantity changes (`engineStanding` in `packages/billing/src/engineItems.ts`, #1201); each such refusal logs one line with the closed code and no id or amount. `setEngineQuantity` changes the total: below the engines running now it answers `engine_quantity_in_use`, with no paying subscription `no_subscription`. Every change takes a per-subscription advisory lock and works from the subscription fetched from Stripe. A raise is invoiced first and applies only once paid (`pending_if_incomplete`); if the card is declined the answer is `payment_pending` and nothing changes. While an earlier raise still waits for payment (Stripe holds it as `pending_update`), every further engine change, a lowering included, and every added item is refused with `payment_pending` and no write, because a later update with an items list would void the pending one and its invoice (#1205, #1206). A lowering is a credit with Stripe's default proration. Each write is read back from Stripe before the call says ok, and a write that ended in an error such as a timeout is answered from what Stripe holds, not from the error (#1211). A confirmed read is mirrored into the account at once through the reconciler's own apply step, with its stale-fetch guard, after the subscription lock is released, so a webhook that never arrives cannot hide a paid change (#1211, #1215); that mirror is best effort and never changes the answer. Apart from that mirror these calls write nothing to `accounts`, and the signed webhook's sync mirrors the summed engine quantity into `accounts.engine_quantity`, sets `hosted_plan_paid` from whether a recognised hosted item is present (a subscription with only engine items is not an unknown price and leaves `plan` and the cap alone), and flags `engine_quantity_below_live_at` with one `engine_quantity_below_live` audit row when the paid quantity is under the engines live now. A hosted plan's entitlement (hosted runs, limits, discounts) needs `hosted_plan_paid` as well as a paying standing.
+**Engine plan (#1166).** An account has one Stripe subscription. It may hold at most two items: one hosted plan and one engine item whose quantity is the number of engines the account pays for (`STRIPE_PRICE_ID_ENGINE`; unset, the plan is not offered and `enginePlanOffered()` is false, as it is when the plan data has no engine price). `createCheckoutSession` takes `plan: "engine"` with a `quantity` (1 to 100, default 1). For an account that already has a paying subscription it adds the plan as an item to that subscription instead of opening a second Checkout, and answers with the success URL and `itemAdded`. An engine checkout on a subscription that already holds the engine item is not refused: it adjusts the total to the larger of what is held and what was asked for, answering `alreadyHeld` when nothing needed writing (#1201, `raiseEngineToAtLeast`). `already_subscribed` then means the account holds a hosted plan (changing hosted plans is the portal's job) or the hosted plan asked for. A subscription that is not paying, or whose stored Stripe ids are missing, is `subscription_not_paying` for both checkout and quantity changes (`engineStanding` in `packages/billing/src/engineItems.ts`, #1201); each such refusal logs one line with the closed code and no id or amount. `setEngineQuantity` changes the total: below the engines running now it answers `engine_quantity_in_use`, with no paying subscription `no_subscription`. Every change takes a per-subscription advisory lock and works from the subscription fetched from Stripe. A raise is invoiced first and applies only once paid (`pending_if_incomplete`); if the card is declined the answer is `payment_pending` and nothing changes. While an earlier raise still waits for payment (Stripe holds it as `pending_update`), every further engine change, a lowering included, and every added item is refused with `payment_pending` and no write, because a later update with an items list would void the pending one and its invoice (#1205, #1206). A lowering is a credit with Stripe's default proration. Each write is read back from Stripe before the call says ok, and a write that ended in an error such as a timeout is answered from what Stripe holds, not from the error (#1211). A confirmed read is mirrored into the account at once through the reconciler's own apply step, with its stale-fetch guard, after the subscription lock is released, so a webhook that never arrives cannot hide a paid change (#1211, #1215); that mirror is best effort and never changes the answer. Apart from that mirror these calls write nothing to `accounts`, and the signed webhook's sync mirrors the summed engine quantity into `accounts.engine_quantity`, sets `hosted_plan_paid` from whether a recognised hosted item is present (a subscription with only engine items is not an unknown price and leaves `plan` and the cap alone), and flags `engine_quantity_below_live_at` with one `engine_quantity_below_live` audit row when the paid quantity is under the engines live now. A hosted plan's entitlement (hosted runs, limits, discounts) needs `hosted_plan_paid` as well as a paying standing, and `hosted_plan_paid` is true only for a recognised hosted item on a subscription that is `active`, `trialing` or `past_due` (the grace window still applies to `past_due`); a paused or incomplete subscription is no entitlement.
+
+**Money-move audit.** Each money move a member starts writes one account audit row after Stripe has answered, in a transaction of its own: `billing.engine_quantity_requested` (via `api` or `checkout`, with `from`, `to` and the result `applied`, `held_for_payment` or `refused`), `billing.plan_item_requested`, `billing.checkout_session_created` (the session id only, never its URL) and `billing.portal_opened`. These actions are allow-listed in `audit_write_account_action` by migration 1149. A failed audit write is reported and never undoes or changes the answer. The webhook also writes one `subscription_applied` row whenever an apply changes the status, plan, engine quantity or paid flag, with each changed field as `{from, to}`; a replay that lands on the same state writes nothing (`recordSubscriptionTransition`, `subscriptionSync.ts`).
+
+**Plan price check.** The price a customer is shown comes from the plan
+data; the price Stripe charges comes from a separately configured price id.
+`priceCheck.ts` reads the first configured price of each plan (and of the
+engine item) and compares amount, currency and interval with the plan data: it
+must be a plain licensed, per-unit, monthly USD price whose amount equals the
+shown one. A plan whose price differs is refused for new checkouts and
+quantity changes with `plan_price_updating` until they match again;
+existing subscriptions are untouched. The verdict is cached for five minutes
+and kept when a read fails. Charges made in the app, where no Stripe page
+shows the price first (an engine raise, a hosted plan joining an existing
+subscription), are also refused while the price has not been read in this
+process. A lowering is a credit and stays allowed. The same file checks that
+no Stripe Payment Link sells any configured price (`checkPaymentLinks`); the
+health read reports both findings (`plan_price_mismatch`,
+`payment_link_sells_plan`).
 
 **Billing portal (#1166).** Every portal session names one configuration this package creates and pins (`portalConfig.ts`), or the one `STRIPE_PORTAL_CONFIGURATION_ID` names. It offers the payment method, invoices and cancellation at period end, and no item change: the portal would apply a price change at once with no payment taken. A pinned configuration that is inactive or allows item changes is refused, and with none usable no portal opens.
 
@@ -227,7 +273,7 @@ See [`../data-model.md`](../data-model.md) for the full table list. This
 package writes `accounts` (`plan`, `compute_cap_usd_month`,
 `stripe_customer_id`, `engine_quantity`, `hosted_plan_paid`, `engine_quantity_below_live_at`, `past_due_since`, `owner_paused_at`, `deleted_at` --
 never `status` itself, which `accounts_derive_status` computes) and
-`stripe_webhook_events` (the dedupe ledger); it reads `account_members`
+`stripe_webhook_events` (the dedupe ledger), and account audit rows through `audit_write_account_action` and `audit_write_system`; it reads `account_members`
 (for authorization) and the plan data (`listPlans()` / `planFor()` from `@fx/spend`, read from
 `FX_PLAN_DATA`; not a table) for plan packaging data.
 
