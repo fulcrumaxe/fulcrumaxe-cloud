@@ -254,6 +254,7 @@ describe('staff enrollment functions (OPS-C2)', () => {
       'ops_login_credential(p_credential_id bytea)',
       'ops_set_account_surface(p_account_id uuid, p_surface_key text, p_state text, p_reason text)',
       'ops_set_surface(p_surface_key text, p_state text, p_reason text)',
+      'ops_surface_account_lookup(p_account uuid)',
     ]);
   });
 

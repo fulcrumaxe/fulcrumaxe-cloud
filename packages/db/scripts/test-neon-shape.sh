@@ -1134,6 +1134,7 @@ check_sandbox_net_role_shape() {
     WITH r AS (SELECT * FROM pg_roles WHERE rolname = '$role'),
     held AS (
       SELECT 'table ' || c.relname || ' ' || a.privilege_type AS x FROM pg_class c, aclexplode(c.relacl) a, r WHERE a.grantee = r.oid
+        AND NOT (c.relowner = r.oid AND c.relkind = 'v' AND r.rolname = 'ops_owner' AND c.relname IN ('ops_surface_environment', 'ops_surface_audit_recent'))
       UNION ALL SELECT 'column ' || c.relname || '.' || t.attname || ' ' || a.privilege_type
         FROM pg_class c JOIN pg_attribute t ON t.attrelid = c.oid, aclexplode(t.attacl) a, r WHERE a.grantee = r.oid
       UNION ALL SELECT 'schema ' || n.nspname || ' ' || a.privilege_type FROM pg_namespace n, aclexplode(n.nspacl) a, r WHERE a.grantee = r.oid AND n.nspname = 'public')
@@ -1145,8 +1146,8 @@ check_sandbox_net_role_shape() {
       CASE WHEN EXISTS (SELECT 1 FROM pg_auth_members WHERE member = r.oid) THEN 'is a member of another role' END,
       CASE WHEN (SELECT count(*) FROM held) <> $count OR EXISTS (SELECT 1 FROM held WHERE x <> ALL (ARRAY[$expected])) THEN 'privileges are not exactly the $count granted by 0760' END,
       CASE WHEN EXISTS (SELECT 1 FROM pg_proc p WHERE p.proowner = r.oid AND NOT (p.pronamespace = 'public'::regnamespace AND p.proname IN ($owned)))
-              OR EXISTS (SELECT 1 FROM pg_class c WHERE c.relowner = r.oid) OR EXISTS (SELECT 1 FROM pg_namespace n WHERE n.nspowner = r.oid)
-              OR EXISTS (SELECT 1 FROM pg_type t WHERE t.typowner = r.oid) THEN 'owns an object beyond its listed functions' END,
+              OR EXISTS (SELECT 1 FROM pg_class c WHERE c.relowner = r.oid AND NOT (c.relkind = 'v' AND r.rolname = 'ops_owner' AND c.relname IN ('ops_surface_environment', 'ops_surface_audit_recent'))) OR EXISTS (SELECT 1 FROM pg_namespace n WHERE n.nspowner = r.oid)
+              OR EXISTS (SELECT 1 FROM pg_type t WHERE t.typowner = r.oid AND NOT (r.rolname = 'ops_owner' AND t.typname IN ('ops_surface_environment', 'ops_surface_audit_recent', '_ops_surface_environment', '_ops_surface_audit_recent'))) THEN 'owns an object beyond its listed functions' END,
       CASE WHEN has_schema_privilege('$role', 'public', 'CREATE') THEN 'still has CREATE on public' END)
     FROM r;" 2>&1)" || rc=$?
   if [ "$rc" -ne 0 ]; then
@@ -4326,14 +4327,14 @@ check_work_item_correction_table_shape() {
 }
 
 # D#68 OPS-C1 (0801) and OPS-C2 (0802): the eight SECURITY DEFINER functions owned by ops_owner (ops_current_staff, audit_write_staff, ops_login_credential,
-# ops_login_bump_sign_count, ops_enroll_lookup, ops_enroll_complete, ops_challenge_consume, ops_auth_rate_take, and from 0941 capacity_settings_write, and from 1154 the four surface setters and clearers). Prints their oids, comma separated, when every SECURITY DEFINER function the role owns is exactly one of those thirteen
+# ops_login_bump_sign_count, ops_enroll_lookup, ops_enroll_complete, ops_challenge_consume, ops_auth_rate_take, and from 0941 capacity_settings_write, and from 1154 the four surface setters and clearers, and from 1156 the account surface lookup). Prints their oids, comma separated, when every SECURITY DEFINER function the role owns is exactly one of those fourteen
 # signatures (matched by regprocedure), pinned to search_path=pg_catalog, public, pg_temp, with an ACL that holds ops_console and nobody else but the
 # owner (no PUBLIC, no app_user, no platform_ops), with no grant option; SHAPE_FAIL:<count> when any is not; nothing when it owns none.
 check_ops_owner_exception_shape() {
   local dbname="$1" row rc=0 oids bad
   row="$("${PSQL[@]}" -U fx_migrator -d "$dbname" -tA -F'|' -c "
     SELECT coalesce(string_agg(oid::text, ', ') FILTER (WHERE ok), ''), count(*) FILTER (WHERE NOT ok) FROM (
-      SELECT p.oid, (p.oid = ANY(ARRAY['public.ops_current_staff()'::regprocedure, 'public.audit_write_staff(uuid,uuid,text,jsonb)'::regprocedure, 'public.ops_login_credential(bytea)'::regprocedure, 'public.ops_login_bump_sign_count(bytea,bigint)'::regprocedure, 'public.ops_enroll_lookup(text)'::regprocedure, 'public.ops_enroll_complete(text,bytea,bytea,bigint)'::regprocedure, 'public.ops_challenge_consume(text,timestamptz)'::regprocedure, 'public.ops_auth_rate_take(text,text,integer,interval,boolean)'::regprocedure, 'public.capacity_settings_write(text,integer)'::regprocedure, 'public.ops_set_surface(text,text,text)'::regprocedure, 'public.ops_clear_surface(text,text)'::regprocedure, 'public.ops_set_account_surface(uuid,text,text,text)'::regprocedure, 'public.ops_clear_account_surface(uuid,text,text)'::regprocedure]::oid[])
+      SELECT p.oid, (p.oid = ANY(ARRAY['public.ops_current_staff()'::regprocedure, 'public.audit_write_staff(uuid,uuid,text,jsonb)'::regprocedure, 'public.ops_login_credential(bytea)'::regprocedure, 'public.ops_login_bump_sign_count(bytea,bigint)'::regprocedure, 'public.ops_enroll_lookup(text)'::regprocedure, 'public.ops_enroll_complete(text,bytea,bytea,bigint)'::regprocedure, 'public.ops_challenge_consume(text,timestamptz)'::regprocedure, 'public.ops_auth_rate_take(text,text,integer,interval,boolean)'::regprocedure, 'public.capacity_settings_write(text,integer)'::regprocedure, 'public.ops_set_surface(text,text,text)'::regprocedure, 'public.ops_clear_surface(text,text)'::regprocedure, 'public.ops_set_account_surface(uuid,text,text,text)'::regprocedure, 'public.ops_clear_account_surface(uuid,text,text)'::regprocedure, 'public.ops_surface_account_lookup(uuid)'::regprocedure]::oid[])
         AND p.proconfig = ARRAY['search_path=pg_catalog, public, pg_temp'] AND p.proacl IS NOT NULL
         AND NOT EXISTS (SELECT 1 FROM aclexplode(p.proacl) a WHERE a.is_grantable)
         AND coalesce((SELECT array_agg(DISTINCT pg_get_userbyid(a.grantee)::text) FROM aclexplode(p.proacl) a WHERE a.grantee <> p.proowner AND a.grantee <> 0), '{}') <@ ARRAY['ops_console']
@@ -4346,14 +4347,14 @@ check_ops_owner_exception_shape() {
   fi
   IFS='|' read -r oids bad <<<"$row"
   if [ "$bad" != "0" ]; then
-    echo "SHAPE_FAIL:$bad SECURITY DEFINER function(s) owned by ops_owner fail the exception shape (not one of its thirteen exact signatures, a loose search_path, EXECUTE for anyone but ops_console and the owner (none at all for audit_write_staff), or a grant option)"
+    echo "SHAPE_FAIL:$bad SECURITY DEFINER function(s) owned by ops_owner fail the exception shape (not one of its fourteen exact signatures, a loose search_path, EXECUTE for anyone but ops_console and the owner (none at all for audit_write_staff), or a grant option)"
     return 0
   fi
   echo "$oids"
 }
 
 # D#68 OPS-C1 (0801): role shape of ops_console, the one login apps/ops uses. LOGIN but otherwise unprivileged, no member but the migration role
-# (and no live membership for it), a member of no role, holding no table or column privilege anywhere (so only schema USAGE), owning nothing, with no
+# (and no live membership for it), a member of no role, holding no table or column privilege anywhere (so only schema USAGE; the one exception is SELECT on the two 1156 console views), owning nothing, with no
 # CREATE on public. Every problem is named.
 check_ops_console_role_shape() {
   local dbname="$1" out rc=0
@@ -4361,6 +4362,7 @@ check_ops_console_role_shape() {
     WITH r AS (SELECT * FROM pg_roles WHERE rolname = 'ops_console'),
     held AS (
       SELECT 'table ' || c.relname || ' ' || a.privilege_type AS x FROM pg_class c, aclexplode(c.relacl) a, r WHERE a.grantee = r.oid
+        AND NOT (c.relkind = 'v' AND a.privilege_type = 'SELECT' AND c.relname IN ('ops_surface_environment', 'ops_surface_audit_recent') AND pg_get_userbyid(c.relowner) = 'ops_owner')
       UNION ALL SELECT 'column ' || c.relname || '.' || t.attname || ' ' || a.privilege_type
         FROM pg_class c JOIN pg_attribute t ON t.attrelid = c.oid, aclexplode(t.attacl) a, r WHERE a.grantee = r.oid
       UNION ALL SELECT 'schema ' || n.nspname || ' ' || a.privilege_type FROM pg_namespace n, aclexplode(n.nspacl) a, r WHERE a.grantee = r.oid AND n.nspname = 'public')
