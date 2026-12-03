@@ -33051,6 +33051,10 @@
                     },
                     "plan": {
                       "type": "string"
+                    },
+                    "hosted_plan_paid": {
+                      "type": "boolean",
+                      "description": "Whether a hosted plan is paid for. False: `plan` is the entry tier the account gets once one is paid, and hosted runs are refused until then."
                     }
                   },
                   "required": [
@@ -33058,7 +33062,8 @@
                     "foreground_compute_usd_month",
                     "background_compute_usd_month",
                     "compute_cap_usd_month",
-                    "plan"
+                    "plan",
+                    "hosted_plan_paid"
                   ],
                   "additionalProperties": false
                 }
@@ -33195,6 +33200,10 @@
                     },
                     "plan": {
                       "type": "string"
+                    },
+                    "hosted_plan_paid": {
+                      "type": "boolean",
+                      "description": "Whether a hosted plan is paid for. False: `plan` is the entry tier the account gets once one is paid, and hosted runs are refused until then."
                     }
                   },
                   "required": [
@@ -33202,7 +33211,8 @@
                     "foreground_compute_usd_month",
                     "background_compute_usd_month",
                     "compute_cap_usd_month",
-                    "plan"
+                    "plan",
+                    "hosted_plan_paid"
                   ],
                   "additionalProperties": false
                 }

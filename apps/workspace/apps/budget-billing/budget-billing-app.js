@@ -117,6 +117,37 @@ export const ENGINE_COPY = {
   // Only an owner can change the quantity, so an admin is told to ask one.
   overPaid: (paid, live, owner) => "You're paying for " + paid + " engine" + (paid === 1 ? "" : "s") + " but " + live + " " + (live === 1 ? "is" : "are") + " running. " + (owner ? "Add engines or stop a machine." : "Ask an owner to add engines or stop a machine."),
 };
+// FU-457: an account with no paid hosted plan sees the entry tier's allowances here, but hosted runs are refused until a plan is paid. `budgets.plan` is then that
+// entry tier, which a paid Starter account also reports, so the server's `hosted_plan_paid` is the only thing that tells the two apart.
+export const UNPAID_NOTE = {
+  base: "These starter figures are what this account gets once a plan is paid. Hosted runs are off until then.",
+  owner: " Choose a plan from the list below.",
+  ownerPortal: " Choose a plan in Manage billing.",
+  other: " Ask an owner to choose a plan.",
+};
+export const NO_PLAN_PAID = "No plan paid yet";
+/** The note for a budgets body, or null. Only an explicit `false` shows it: a body without the field (not read yet, or an older server) says nothing. `viewer` is { owner, subscribed, partnerBilled }. */
+export function unpaidPlanNote(budgets, viewer = {}) {
+  if (!budgets || budgets.hosted_plan_paid !== false) return null;
+  if (viewer.owner !== true) return { text: UNPAID_NOTE.base + UNPAID_NOTE.other, portal: false };
+  if (viewer.partnerBilled === true) return { text: UNPAID_NOTE.base, portal: false };
+  return viewer.subscribed === true ? { text: UNPAID_NOTE.base + UNPAID_NOTE.ownerPortal, portal: true } : { text: UNPAID_NOTE.base + UNPAID_NOTE.owner, portal: false };
+}
+export const PLAN_PENDING = "Loading...";
+export const PLAN_UNAVAILABLE = "Unavailable";
+/**
+ * The plan id that may be named: the budgets' own, and only once they say a hosted plan is paid. Never the account's stored plan, which is a past or default
+ * value for an account that pays for none, so while the budgets are unread, failed or say unpaid there is no plan to name (null).
+ */
+export function shownPlanId(budgets) {
+  if (!budgets || budgets.hosted_plan_paid === false) return null;
+  return budgets.plan || null;
+}
+/** What the Plan row says when there is no plan to name: pending, failed, or no plan paid. */
+export function noPlanWords(budgets, failed) {
+  if (budgets) return NO_PLAN_PAID;
+  return failed === true ? PLAN_UNAVAILABLE : PLAN_PENDING;
+}
 /** Subscribe answered 402 `payment_pending`: an earlier change still waits for its payment. The second sentence names the control only where it is on screen. */
 export const PAYMENT_PENDING = "An earlier change is waiting for payment, so nothing changed. Finish or update the payment, then try again.";
 export const PAYMENT_PENDING_BILLING = "An earlier change is waiting for payment, so nothing changed. Finish or update the payment in Manage billing, then try again.";
@@ -653,6 +684,8 @@ export function mountBudgetBilling(host) {
 
   // Only the owner opens the billing portal (the server allows no one else); everyone else is pointed at the owner.
   const isOwner = () => viewer().is_owner === true;
+  // The plan named on this page comes from the budgets alone (see shownPlanId).
+  const planId = () => shownPlanId(state.budgets);
 
   // An account holds a subscription to change when it is active or past due. A paused or key-broken account is
   // one only when a paid period was synced (those statuses are also set for accounts that never subscribed),
@@ -721,7 +754,8 @@ export function mountBudgetBilling(host) {
   function planView() {
     const a = state.account;
     if (!a) return h("p", { class: "bb-muted", "data-testid": "bb-loading" }, "Loading...");
-    const p = planOf(a.plan);
+    const shown = planId();
+    const p = planOf(shown);
     const banner = STATUS_BANNER[a.status];
     return h(
       "section",
@@ -730,7 +764,7 @@ export function mountBudgetBilling(host) {
       h(
         "dl",
         { class: "bb-facts" },
-        row("Plan", p ? cap(p.id) + " (" + money(p.price_usd_month) + " / month)" : cap(a.plan), "bb-plan"),
+        row("Plan", shown === null ? noPlanWords(state.budgets, state.failed.budgets) : p ? cap(p.id) + " (" + money(p.price_usd_month) + " / month)" : cap(shown), "bb-plan"),
         row("Status", h("span", { class: "bb-pill bb-pill-" + a.status }, STATUS_TEXT[a.status] || "Unknown"), "bb-status"),
         ending() ? row("Subscription", endsWords(), "bb-ends") : null
       ),
@@ -774,7 +808,7 @@ export function mountBudgetBilling(host) {
   function budgetCard([key, title]) {
     const b = state.usage[key];
     const unset = key === "model" && modelBudgetUnset();
-    const scaling = key === "background_compute" ? planOf((state.budgets && state.budgets.plan) || (state.account && state.account.plan)) : undefined;
+    const scaling = key === "background_compute" ? planOf(planId()) : undefined;
     const bg = scaling && scaling.background_compute;
     return h(
       "section",
@@ -798,6 +832,12 @@ export function mountBudgetBilling(host) {
     );
   }
 
+  function unpaidView() {
+    const note = unpaidPlanNote(state.budgets, { owner: isOwner(), subscribed: subscribed(), partnerBilled: partnerBilled() });
+    if (!note) return null;
+    return h("div", { class: "bb-banner", role: "status", "data-testid": "bb-unpaid-note" }, h("p", { "data-testid": "bb-unpaid-text" }, note.text), note.portal ? portalButton() : null);
+  }
+
   function usageView() {
     if (!state.usage) return state.failed.usage ? null : h("p", { class: "bb-muted" }, "Loading...");
     return h(
@@ -806,6 +846,7 @@ export function mountBudgetBilling(host) {
       h("h2", { class: "bb-heading", id: uid + "-usage" }, "This month"),
       periodWords(state.usage.period_start) ? h("p", { class: "bb-muted", "data-testid": "bb-period" }, periodWords(state.usage.period_start)) : null,
       h("p", { class: "bb-muted", "data-testid": "bb-reserved-note" }, RESERVED_WORDS),
+      unpaidView(),
       // D#483 S5-k3: the 80% compute notice. Information only: the API derives it on each read and sends the sentence, so the text is not
       // retyped here and the notice goes away on the next load once the cap is raised or the month turns.
       state.usage.compute_notice && typeof state.usage.compute_notice.message === "string"
@@ -851,13 +892,13 @@ export function mountBudgetBilling(host) {
         : h("span", { class: "bb-muted", "data-testid": "bb-ask-" + p.id }, "Ask an owner");
     }
     // Subscribed: a second checkout is never offered (the server refuses it). Plan changes go through the billing portal.
-    if (p.id === a.plan) {
+    if (p.id === planId()) {
       return h("span", { class: "bb-pill bb-pill-active", "data-testid": "bb-current-" + p.id }, "Current plan");
     }
     if (!owner) return null;
     if (ending()) return h("span", { class: "bb-muted", "data-testid": "bb-change-blocked-" + p.id }, "Resume to change plan");
     if (a.status === "past_due") return h("span", { class: "bb-muted", "data-testid": "bb-change-blocked-" + p.id }, "Update payment first");
-    const cur = planOf(a.plan);
+    const cur = planOf(planId());
     const verb = cur && p.price_usd_month < cur.price_usd_month ? "Downgrade" : cur && p.price_usd_month > cur.price_usd_month ? "Upgrade" : "Change plan";
     return h(
       "button",
@@ -894,7 +935,7 @@ export function mountBudgetBilling(host) {
             h("strong", null, cap(p.id)),
             h("span", null, money(p.price_usd_month) + " / month"),
             h("span", { class: "bb-muted" }, planLimits(p)),
-            subscribed() && ending() && p.id === state.account.plan ? h("span", { class: "bb-muted", "data-testid": "bb-plan-ends" }, endsWords()) : null,
+            subscribed() && ending() && p.id === planId() ? h("span", { class: "bb-muted", "data-testid": "bb-plan-ends" }, endsWords()) : null,
             planAction(p, owner)
           )
         )

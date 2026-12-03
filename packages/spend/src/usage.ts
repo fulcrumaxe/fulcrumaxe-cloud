@@ -41,6 +41,8 @@ export interface Usage {
 
 export interface AccountBudgets {
   plan: PlanId;
+  /** Whether a hosted plan is paid for. False: `plan` is the entry tier the account gets once one is, and hosted runs are refused until then (ruling 42). */
+  hosted_plan_paid: boolean;
   model_usd_month: number;
   foreground_compute_usd_month: number;
   background_compute_usd_month: number;
@@ -71,6 +73,7 @@ export async function getBudgets(ctx: UsageCtx): Promise<AccountBudgets> {
     const plan = effectivePlan({ plan: row.plan, hosted_plan_paid: row.hosted_plan_paid }, 'starter' as PlanId);
     return {
       plan,
+      hosted_plan_paid: row.hosted_plan_paid === true,
       model_usd_month: Number(row.model),
       foreground_compute_usd_month: foregroundBudgetUsd(plan),
       background_compute_usd_month: backgroundBudgetUsd(plan, Number(row.repos)),

@@ -120,6 +120,7 @@ describe('getUsage / getBudgets (D#31 API-7a)', () => {
     await admin.query(`UPDATE accounts SET compute_cap_usd_month = 37 WHERE id = $1`, [accountId]);
     expect(await getBudgets({ pool: appUserPool, principal: { accountId, userId } })).toEqual({
       plan: 'starter',
+      hosted_plan_paid: true,
       model_usd_month: 0,
       foreground_compute_usd_month: 17,
       background_compute_usd_month: 9,
@@ -135,6 +136,7 @@ describe('getUsage / getBudgets (D#31 API-7a)', () => {
     const u = await getUsage(ctx);
     expect(foregroundBudgetUsd('scale')).not.toBe(foregroundBudgetUsd('starter'));
     expect(b.plan).toBe('starter');
+    expect(b.hosted_plan_paid).toBe(false);
     expect(b.foreground_compute_usd_month).toBe(foregroundBudgetUsd('starter'));
     expect(b.background_compute_usd_month).toBe(backgroundBudgetUsd('starter', 1));
     expect(u.foreground_compute.limit_usd).toBe(foregroundBudgetUsd('starter'));
@@ -142,5 +144,6 @@ describe('getUsage / getBudgets (D#31 API-7a)', () => {
     // Paid again: the recorded plan counts.
     await admin.query(`UPDATE accounts SET hosted_plan_paid = true WHERE id = $1`, [accountId]);
     expect((await getBudgets(ctx)).foreground_compute_usd_month).toBe(foregroundBudgetUsd('scale'));
+    expect((await getBudgets(ctx)).hosted_plan_paid).toBe(true);
   });
 });

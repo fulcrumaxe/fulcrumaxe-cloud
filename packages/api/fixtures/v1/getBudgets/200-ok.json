@@ -3,5 +3,6 @@
   "foreground_compute_usd_month": 71,
   "background_compute_usd_month": 32,
   "compute_cap_usd_month": 180,
-  "plan": "scale"
+  "plan": "scale",
+  "hosted_plan_paid": true
 }

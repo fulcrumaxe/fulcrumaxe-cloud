@@ -129,6 +129,7 @@ export const budgetsResponseSchema = z.object({
   background_compute_usd_month: z.number(),
   compute_cap_usd_month: z.number(),
   plan: z.string(),
+  hosted_plan_paid: z.boolean().describe("Whether a hosted plan is paid for. False: `plan` is the entry tier the account gets once one is paid, and hosted runs are refused until then."),
 });
 
 /** The column is numeric(10, 2): a third decimal would be rounded silently, so refuse it instead. */
