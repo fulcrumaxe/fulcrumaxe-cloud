@@ -21,7 +21,7 @@ afterEach(() => {
 
 /** A git environment that reads no user or system setting and has a fixed identity. */
 export const GIT_ENV = (): Record<string, string> => ({ PATH: process.env["PATH"] ?? "/usr/bin:/bin", HOME: tmpdir(), GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.test", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.test", GIT_AUTHOR_DATE: "2026-01-01T00:00:00Z", GIT_COMMITTER_DATE: "2026-01-01T00:00:00Z" });
-export const git = (cwd: string, ...args: string[]): string => execFileSync("git", args, { cwd, env: GIT_ENV(), encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+export const git = (cwd: string, ...args: string[]): string => execFileSync("git", ["-c", "gc.auto=0", "-c", "maintenance.auto=false", ...args], { cwd, env: GIT_ENV(), encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 
 /** A fixture repository with a few kinds of entry, committed; returns the repo directory, a bare mirror of it and the commit. */
 export function fixtureRepo(extra: (dir: string) => void | "committed" = () => undefined): { repo: string; mirror: string; commit: string; tree: string } {
@@ -39,7 +39,7 @@ export function fixtureRepo(extra: (dir: string) => void | "committed" = () => u
     git(repo, "commit", "-q", "--allow-empty", "-m", "fixture");
   }
   const mirror = path.join(root, "mirror.git");
-  git(root, "clone", "-q", "--bare", repo, mirror);
+  git(root, "clone", "-q", "--bare", "--no-local", repo, mirror);
   return { repo, mirror, commit: git(repo, "rev-parse", "HEAD"), tree: git(repo, "rev-parse", "HEAD^{tree}") };
 }
 

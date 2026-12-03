@@ -36,7 +36,7 @@ const root = ready ? mkdtempSync(path.join(tmpdir(), "fxw-real-")) : "";
 afterAll(() => (root === "" ? undefined : rmSync(root, { recursive: true, force: true })));
 
 const GIT_ENV: Record<string, string> = { PATH: process.env["PATH"] ?? "/usr/bin:/bin", HOME: tmpdir(), GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.test", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.test" };
-const git = (cwd: string, ...args: string[]): string => execFileSync("git", args, { cwd, env: GIT_ENV, encoding: "utf8" }).trim();
+const git = (cwd: string, ...args: string[]): string => execFileSync("git", ["-c", "gc.auto=0", "-c", "maintenance.auto=false", ...args], { cwd, env: GIT_ENV, encoding: "utf8" }).trim();
 
 describe.skipIf(!ready)("a job's working copy in a real VM", () => {
   it("the archive goes in, the guest holds the start commit and no host path, and the approved check runs there", async () => {
@@ -56,7 +56,7 @@ describe.skipIf(!ready)("a job's working copy in a real VM", () => {
     git(repo, "add", "-A");
     git(repo, "commit", "-qm", "fixture");
     const mirror = path.join(root, "mirror.git");
-    git(root, "clone", "-q", "--bare", repo, mirror);
+    git(root, "clone", "-q", "--bare", "--no-local", repo, mirror);
     const commit = git(repo, "rev-parse", "HEAD");
     const tree = git(repo, "rev-parse", "HEAD^{tree}");
     const capture = async (command: string, args: readonly string[], e: Record<string, string>) => ({ code: 0, stdout: execFileSync(command, [...args], { env: { ...GIT_ENV, ...e }, encoding: "utf8", maxBuffer: 1 << 26 }), timedOut: false });

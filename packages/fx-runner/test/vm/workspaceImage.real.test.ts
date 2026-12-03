@@ -27,7 +27,7 @@ const root = ready ? mkdtempSync(path.join(tmpdir(), "fxw-img-")) : "";
 afterAll(() => (root === "" ? undefined : rmSync(root, { recursive: true, force: true })));
 
 const GIT_ENV: Record<string, string> = { PATH: process.env["PATH"] ?? "/usr/bin:/bin", HOME: tmpdir(), GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.test", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.test" };
-const git = (cwd: string, ...args: string[]): string => execFileSync("git", args, { cwd, env: GIT_ENV, encoding: "utf8" }).trim();
+const git = (cwd: string, ...args: string[]): string => execFileSync("git", ["-c", "gc.auto=0", "-c", "maintenance.auto=false", ...args], { cwd, env: GIT_ENV, encoding: "utf8" }).trim();
 
 /** The two calls the workspace code makes of a guest, over the real agent. */
 function guestOver(agent: AgentClient): SdkSandbox {
@@ -66,7 +66,7 @@ describe.skipIf(!ready)("a job's working copy in the real guest image", () => {
     git(repo, "add", "-A");
     git(repo, "commit", "-qm", "fixture");
     const mirror = path.join(root, "mirror.git");
-    git(root, "clone", "-q", "--bare", repo, mirror);
+    git(root, "clone", "-q", "--bare", "--no-local", repo, mirror);
     const commit = git(repo, "rev-parse", "HEAD");
     const capture = async (command: string, args: readonly string[], e: Record<string, string>) => ({ code: 0, stdout: execFileSync(command, [...args], { env: { ...GIT_ENV, ...e }, encoding: "utf8", maxBuffer: 1 << 26 }), timedOut: false });
     const g = createGit({ capture });
