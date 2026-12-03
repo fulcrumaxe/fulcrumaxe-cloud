@@ -18,6 +18,9 @@ export interface EngineBilling {
   state: EngineBillingState;
   ended_at: string | null;
   as_of: string | null;
+  /** FU-187: the paid engines are fewer than the engines running (derived on every read), and when the sync first recorded it (`engine_quantity_below_live_at`); null when it has not recorded one. */
+  over_paid: boolean;
+  over_paid_since: string | null;
 }
 
 /** The most engines one account may hold (the billing service's own limit). */
@@ -31,6 +34,7 @@ interface Row {
   grace_over: boolean;
   has_past_due_since: boolean;
   synced_at: Date | null;
+  below_live_at: Date | null;
 }
 
 export function engineBillingState(r: { quantity: number; status: string | null; hasIds: boolean; endedAt: boolean; graceOver: boolean; hasPastDueSince: boolean }): EngineBillingState {
@@ -49,7 +53,8 @@ export async function readEngineBilling(client: PoolClient, accountId: string): 
             subscription_ended_at AS ended_at,
             (past_due_since IS NOT NULL AND NOT (past_due_since > now() - interval '7 days')) AS grace_over,
             (past_due_since IS NOT NULL) AS has_past_due_since,
-            stripe_synced_at AS synced_at
+            stripe_synced_at AS synced_at,
+            engine_quantity_below_live_at AS below_live_at
        FROM accounts WHERE id = $1 AND deleted_at IS NULL`,
     [accountId],
   );
@@ -57,10 +62,16 @@ export async function readEngineBilling(client: PoolClient, accountId: string): 
   if (!a) return null;
   const quantity = Number.isInteger(a.engine_quantity) && (a.engine_quantity ?? 0) > 0 ? (a.engine_quantity as number) : 0;
   const state = engineBillingState({ quantity, status: a.status, hasIds: a.has_ids, endedAt: a.ended_at !== null, graceOver: a.grace_over, hasPastDueSince: a.has_past_due_since });
+  const paid = state === 'ended' ? 0 : quantity;
+  const live = await countLiveEnginesInTx(client, accountId);
+  // FU-187: engines running that the subscription no longer pays for. Derived from the two counts, so it clears the moment an engine stops or a unit is added, with no stamp to go stale. An ended or never-bought plan has its own state and is not this.
+  const overPaid = paid > 0 && live > paid;
   return {
     // An ended plan's quantity survives cancellation and is not shown as paid.
-    paid_quantity: state === 'ended' ? 0 : quantity,
-    live_count: await countLiveEnginesInTx(client, accountId),
+    paid_quantity: paid,
+    live_count: live,
+    over_paid: overPaid,
+    over_paid_since: overPaid && a.below_live_at ? a.below_live_at.toISOString() : null,
     state,
     ended_at: a.ended_at ? a.ended_at.toISOString() : null,
     as_of: a.synced_at ? a.synced_at.toISOString() : null,

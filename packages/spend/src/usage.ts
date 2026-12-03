@@ -1,4 +1,5 @@
 import type { Pool } from 'pg';
+import { effectivePlan } from '@fx/plan-data';
 import { withTenant } from '@fx/core/src/tenancy/withTenant.js';
 import { NotFoundError } from '@fx/core/src/tenancy/errors.js';
 import { utcMonthStart } from '@fx/core/src/time.js';
@@ -58,19 +59,21 @@ const round4 = (n: number): number => Math.round(n * 1e4) / 1e4;
 export async function getBudgets(ctx: UsageCtx): Promise<AccountBudgets> {
   const { accountId, userId } = ctx.principal;
   return withTenant(ctx.pool, accountId, userId, async (client) => {
-    const { rows } = await client.query<{ plan: PlanId; model: string; cap: string; repos: string }>(
-      `SELECT plan, model_budget_usd_month::text AS model, compute_cap_usd_month::text AS cap,
+    const { rows } = await client.query<{ plan: PlanId; hosted_plan_paid: boolean | null; model: string; cap: string; repos: string }>(
+      `SELECT plan, hosted_plan_paid, model_budget_usd_month::text AS model, compute_cap_usd_month::text AS cap,
               (SELECT count(*) FROM repos WHERE account_id = $1)::text AS repos
          FROM accounts WHERE id = $1`,
       [accountId],
     );
     const row = rows[0];
     if (!row) throw new NotFoundError(`account ${accountId} not found`);
+    // Ruling 42: the plan on the record only counts while a hosted plan is paid for (the same rule `reserve` enforces); an engine-only account shows the entry tier.
+    const plan = effectivePlan({ plan: row.plan, hosted_plan_paid: row.hosted_plan_paid }, 'starter' as PlanId);
     return {
-      plan: row.plan,
+      plan,
       model_usd_month: Number(row.model),
-      foreground_compute_usd_month: foregroundBudgetUsd(row.plan),
-      background_compute_usd_month: backgroundBudgetUsd(row.plan, Number(row.repos)),
+      foreground_compute_usd_month: foregroundBudgetUsd(plan),
+      background_compute_usd_month: backgroundBudgetUsd(plan, Number(row.repos)),
       compute_cap_usd_month: Number(row.cap),
     };
   });

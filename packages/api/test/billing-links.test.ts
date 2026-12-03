@@ -514,6 +514,20 @@ describe('D#31 API-7e: billing links', () => {
       expect((await post(PORTAL, owner, {})).status).toBe(200);
     });
 
+    it('FU-450: a differing engine price never blocks a LOWERING (it only cuts charges), while a raise and an equal total are still refused', async () => {
+      const owner = await billedOwner();
+      await admin.query(`UPDATE accounts SET engine_quantity = 4 WHERE id = $1`, [owner.accountId]);
+      stripe.bump('price_test_engine', 500);
+      const raise = await post(ENGINE_QUANTITY, owner, { quantity: 6 });
+      expect([raise.status, await code(raise)]).toEqual([409, 'plan_price_updating']);
+      const same = await post(ENGINE_QUANTITY, owner, { quantity: 4 });
+      expect([same.status, await code(same)]).toEqual([409, 'plan_price_updating']);
+      expect(stripe.calls).toHaveLength(0);
+      const lower = await post(ENGINE_QUANTITY, owner, { quantity: 2 });
+      expect([lower.status, await lower.json()]).toEqual([200, { quantity: 2 }]);
+      expect(stripe.engineQuantityNow).toBe(2);
+    });
+
     it('it is allowed again once the prices agree (after the cache lapses)', async () => {
       const owner = await billedOwner();
       stripe.bump('price_test_engine', 500);

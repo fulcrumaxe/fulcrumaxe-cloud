@@ -175,6 +175,8 @@ export const engineBillingResponseSchema = z.object({
   ended_at: z.string().nullable().describe("When the subscription ended (the synced `subscription_ended_at`); null when it has not, or the grace period ran out first."),
   can_change: z.boolean().describe("True for the account owner on a session. The change routes stay owner-only whatever this says."),
   as_of: z.string().nullable().describe("When the subscription was last synced from the provider; null before the first sync."),
+  over_paid: z.boolean().describe("FU-187: more engines are running than the subscription pays for. Shown to owners and admins only: always false for a member, who is told nothing they cannot act on."),
+  over_paid_since: z.string().nullable().describe("When the billing sync first recorded that the paid engines fell below the engines running; null for a member, or when no such record exists."),
 });
 
 const usageTokens = {
@@ -244,12 +246,13 @@ export const billingRoutes: RouteEntry[] = [
     operationId: "getEngineBilling",
     summary: "The account's Engine plan: price, engines paid for and live, standing",
     description:
-      "Session only, any member. Read from the account's synced billing rows and the engines live now: no billing-provider call is made. `state` is `none` (no engines paid for), `active`, `past_due` (inside the seven day grace), `not_paying` (unpaid, incomplete, paused, or its ids are missing) or `ended`. `min_quantity` is the engines live now (at least 1), `max_quantity` is 100. `can_change` is true for the owner. A change shows here once the provider confirms it.",
+      "Session only, any member. Read from the account's synced billing rows and the engines live now: no billing-provider call is made. `state` is `none` (no engines paid for), `active`, `past_due` (inside the seven day grace), `not_paying` (unpaid, incomplete, paused, or its ids are missing) or `ended`. `min_quantity` is the engines live now (at least 1), `max_quantity` is 100. `over_paid` is true when more engines run than are paid for (owners and admins only; false for a member). `can_change` is true for the owner. A change shows here once the provider confirms it.",
     responseSchema: engineBillingResponseSchema,
     async handler(ctx) {
       const { accountId, userId } = ctx.principal;
       const view = await withTenant(ctx.pool, accountId, userId, (client) => readEngineBilling(client, accountId));
       if (!view) throw new ApiError(404, "not_found", "not found");
+      const seesShortfall = ctx.principal.kind === "session" && (ctx.principal.role === "owner" || ctx.principal.role === "admin");
       const offered = enginePlanOffered();
       // The price is shown only when the plan is offered: a configured price with no engine price id would otherwise leak a number for a hidden row.
       const price = offered ? enginePricePerMonthUsd() : null;
@@ -264,6 +267,8 @@ export const billingRoutes: RouteEntry[] = [
         ended_at: view.ended_at,
         can_change: ctx.principal.kind === "session" && ctx.principal.role === "owner",
         as_of: view.as_of,
+        over_paid: seesShortfall && view.over_paid,
+        over_paid_since: seesShortfall ? view.over_paid_since : null,
       };
     },
   },
@@ -373,14 +378,18 @@ export const billingRoutes: RouteEntry[] = [
     operationId: "setEngineQuantity",
     summary: "Set how many engines the subscription pays for",
     description:
-      "Session only, owner only. `quantity` is the new total, 1 to 100. A total below the number of engines running now is refused with 409 `engine_quantity_in_use` (park or stop an engine first); an account with no paying subscription gets 409 `no_subscription` and buys its first engines through the checkout route with `plan: \"engine\"`. The change is billed by the provider's own proration and shows in the account once the provider confirms it.",
+      "Session only, owner only. `quantity` is the new total, 1 to 100. A total below the number of engines running now is refused with 409 `engine_quantity_in_use` (park or stop an engine first); a lowering is allowed while the engine price on file differs from the shown price, a raise is not (409 `plan_price_updating`); an account with no paying subscription gets 409 `no_subscription` and buys its first engines through the checkout route with `plan: \"engine\"`. The change is billed by the provider's own proration and shows in the account once the provider confirms it.",
     extraResponses: linkErrors,
     bodySchema: engineQuantityBodySchema,
     responseSchema: z.object({ quantity: z.number().int() }),
     async handler(ctx, input) {
       const body = input.body as z.infer<typeof engineQuantityBodySchema>;
       const stripe = billingLinkDeps.getStripe();
-      await refuseWhilePriceDiffers(stripe, "engine");
+      // A lowering can only reduce what is charged, so a price mismatch never blocks it; a raise still waits for the price to agree (and @fx/billing checks the item's own price again).
+      const { accountId, userId } = ctx.principal;
+      const current = await withTenant(ctx.pool, accountId, userId, (client) => readEngineBilling(client, accountId));
+      const lowering = current !== null && current.paid_quantity > 0 && body.quantity < current.paid_quantity;
+      if (!lowering) await refuseWhilePriceDiffers(stripe, "engine");
       const result = await setEngineQuantity(billingCtx(ctx), {
         accountId: ctx.principal.accountId,
         quantity: body.quantity,

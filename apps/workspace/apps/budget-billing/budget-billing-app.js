@@ -113,6 +113,9 @@ export const ENGINE_COPY = {
   removed: "Engine removed. The unused part of this month is credited to your next invoice.",
   paymentPending: "The charge wasn't collected, so nothing changed. Update your payment method and try again.",
   noSubscription: "This account has no paying plan yet.",
+  // FU-187: shown to owners and admins only (the server sends over_paid false to everyone else).
+  // Only an owner can change the quantity, so an admin is told to ask one.
+  overPaid: (paid, live, owner) => "You're paying for " + paid + " engine" + (paid === 1 ? "" : "s") + " but " + live + " " + (live === 1 ? "is" : "are") + " running. " + (owner ? "Add engines or stop a machine." : "Ask an owner to add engines or stop a machine."),
 };
 /** Subscribe answered 402 `payment_pending`: an earlier change still waits for its payment. The second sentence names the control only where it is on screen. */
 export const PAYMENT_PENDING = "An earlier change is waiting for payment, so nothing changed. Finish or update the payment, then try again.";
@@ -176,7 +179,7 @@ export function engineModel(body, ui = {}) {
   if (body.offered !== true) return null;
   const owner = body.can_change === true;
   const kind = ui.hint === "not_paying" ? "not_paying" : body.state;
-  const m = { kind, price: priceWords(body.price_usd_month), paid: kind === "ended" || kind === "none" ? null : body.paid_quantity, live: body.live_count, lines: [], choose: false, portal: false, plus: null, minus: null, hint: "", retry: false };
+  const m = { kind, price: priceWords(body.price_usd_month), paid: kind === "ended" || kind === "none" ? null : body.paid_quantity, live: body.live_count, overPaid: body.over_paid === true && Number.isInteger(body.paid_quantity) && Number.isInteger(body.live_count) ? ENGINE_COPY.overPaid(body.paid_quantity, body.live_count, body.can_change === true) : "", lines: [], choose: false, portal: false, plus: null, minus: null, hint: "", retry: false };
   const atMin = body.paid_quantity <= body.min_quantity;
   if (kind === "none") m.lines.push(ENGINE_COPY.none);
   else if (kind === "ended") m.lines.push(dateWords(body.ended_at) ? ENGINE_COPY.endedOn(dateWords(body.ended_at)) : ENGINE_COPY.ended);
@@ -206,6 +209,7 @@ export function engineNode(m, body, act, notice, busy) {
     m.kind === "loading" ? h("p", { class: "bb-muted", "data-testid": "bb-engine-loading" }, ...m.lines) : null,
     m.kind === "failed" ? h("p", { class: "bb-muted", role: "alert", "data-testid": "bb-engine-failed" }, m.lines[0] + " ", btn("retry", "Try again", {}, act.retry)) : null,
     m.kind === "loading" || m.kind === "failed" ? null : [
+      m.overPaid ? h("p", { class: "bb-muted", role: "alert", "data-testid": "bb-engine-overpaid" }, m.overPaid) : null,
       m.price ? h("p", { class: "bb-muted", "data-testid": "bb-engine-price" }, m.price) : null,
       h("dl", { class: "bb-facts" },
         m.paid === null ? null : h("div", { class: "bb-row" }, h("dt", { class: "bb-label" }, "Engines paid for:"), h("dd", { class: "bb-value", "data-testid": "bb-engine-paid" }, String(body.paid_quantity))),
