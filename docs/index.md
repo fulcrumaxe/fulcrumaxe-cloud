@@ -26,7 +26,7 @@ Sources:
 - [`@fx/db`](packages/db.md) — Postgres schema, migrations, tenancy helpers.
 - [`@fx/core`](packages/core.md) — tenancy and auth: sessions, sign-in, invitations, membership, role authorization.
 - [`@fx/spend`](packages/spend.md) — reservation, metering and caps across three independent budgets.
-- [`@fx/billing`](packages/billing.md) — Stripe billing: the hosted plans, the Engine plan's per-engine quantity item on the same subscription, and the pinned customer portal.
+- [`@fx/billing`](packages/billing.md) — Stripe billing: the hosted plans, the Engine plan's per-engine quantity item on the same subscription, the pinned customer portal, the check that a Stripe price equals the shown price, and the audit trail of money moves.
 - [`@fx/partners`](packages/partners.md) — partner layer.
 - [`@fx/decisions`](packages/decisions.md) — decision-type catalogue, presets, and the pure `decide()` resolver.
 - [`@fx/runner`](packages/runner.md) — per-role sandbox orchestration and the `ExecutionTarget` seam; also the local runner's engine bridge (including how `engine-bridge enable` finds the engine's checkout) and engine host (`fx-runner engine-host`), its platform support, the microVM engine (VM helper and its install plan, sandbox daemon and SDK adapter, egress proxy, the per-job VM lifecycle and the job's model token inside a VM), the clone size watch, sandbox inventory and signed sandbox commands, the project setup job, in a microVM or in the OS sandbox, with its push and the install pull request, the engine update job, the project survey run, the Claude sign-in link on a machine, the engine session jobs on both tiers, the cloud's own stops of them and the lease that ends a session the cloud no longer covers, the Servers tab's actions and Hetzner wording, how the runner is installed and updated from signed release metadata, and how it prunes the workspaces of finished runs.
@@ -45,13 +45,13 @@ Sources:
 
 ## Apps
 
-- [`apps/web`](apps/web.md) — the Next.js App Router console, including the `/link` page where a person approves a machine, the Machines routes, the install pull request, plan draft, survey, engine update, engine stop retry and private twin routes and the `/install.sh` route for the runner.
+- [`apps/web`](apps/web.md) — the Next.js App Router console, including the `/link` page where a person approves a machine, the Machines routes (including a machine's switch to another project), the install pull request, plan draft, survey, engine update, engine stop retry and private twin routes (including approving a changed rule file), the session rate limits and the `/install.sh` route for the runner.
 - [`apps/workspace`](apps/workspace.md) — the imported fulcrumaxe workspace UI, filtered to a cloud build profile; its first-party apps (onboarding, with its engine track and the retry of a failed install, pipeline, needs-you, team, with its failed-stop row, engine update card and next-step card, runs and others) are under `apps/workspace/apps/`.
 - [`apps/live-e2e`](apps/live-e2e.md) — live end-to-end packs: manifest, selection, targets and the `plan` command.
 
 ## Cross-cutting
 
 - [Data model](data-model.md) — the tenant schema across all migrations.
-- [Security](security.md) — the tenancy, auth and RLS model, the engine bridge's trust rules (including checkout discovery), the device-code link flow, the Engine plan's billing and coverage rules, the live-view lease, the `/install.sh` route, and the VM helper, microVM policy and egress, the job token's handling inside a microVM, signed sandbox commands, the OS-sandbox guest for a project setup, and the staging fake's gate.
+- [Security](security.md) — the tenancy, auth and RLS model, the engine bridge's trust rules (including checkout discovery), the device-code link flow, the Engine plan's billing and coverage rules, the live-view lease, the `/install.sh` route, and the VM helper, microVM policy and egress, the job token's handling inside a microVM, signed sandbox commands, the OS-sandbox guest for a project setup, the claim-time binding of a job to its runner, the model credential that stays on the host in an engine session, billing's Checkout and price rules, the twin publish rules and the account fences in the database, and the staging fake's gate.
 - [Operations](operations.md) — running and operating this repo, including the CI jobs and the dormant merge-queue rollup switch.
 - Operator runbooks (hosted Postgres, billing, staging) are not part of this public tree.
