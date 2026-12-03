@@ -11,6 +11,7 @@ import { shellSessionHandler, type SessionRouteDeps } from "../lib/shell/session
 import { SHELL_PATH_HEADER } from "../lib/shell/shell-paths";
 import { fakePlatformOpsPool } from "../app/api/auth/_lib/testFakes";
 import { signOutHandler } from "../app/api/auth/signout/handler";
+import { resolveSurfaces } from "@fx/features/src/surfaces";
 
 const env = { FX_SESSION_SECRET: "a".repeat(32) } as unknown as NodeJS.ProcessEnv;
 
@@ -66,6 +67,8 @@ function deps(opts: {
       accountStatus: opts.accountStatus ?? null,
     }),
     appUserPool: fakeAppUserPool(opts.role ?? null, opts.partnerBilled ?? false),
+    // D#893: these routes' own tests run an all-on account (staging defaults), the product before surfaces. The engine-only cases live in surfaces-session-routes.test.ts.
+    readSurfaces: async () => ({ surfaces: resolveSurfaces({ deployEnv: "staging" }), fallback: false }),
   };
 }
 
@@ -107,12 +110,12 @@ describe("D#37 WS-C criterion 2: static anonymous contract routes", () => {
     expect(await systemModeGET().json()).toEqual({ cloud: true });
   });
 
-  it("GET /api/branding returns static branding, force-static, no host/env data", async () => {
+  it("GET /api/branding returns the six branding keys, no host/env data (dynamic since D#893; see surfaces-session-routes.test.ts)", async () => {
     // D#37 Correction C19d / WS-B1 criterion 1: the route now returns the
     // six branding keys the shell actually reads, not name/shortName --
     // see apps/web/test/branding.test.ts for the full pin of this body.
-    expect(brandingDynamic).toBe("force-static");
-    const body = await brandingGET().json();
+    expect(brandingDynamic).toBe("force-dynamic");
+    const body = await (await brandingGET()).json();
     expect(body).toEqual({
       page_title: "fulcrumaxe",
       product_name: "fulcrumaxe Forge",
@@ -263,7 +266,7 @@ describe("D#37 WS-C criterion 4: entitlements/license/preferences placeholders",
         });
         const res = await shellSessionHandler(reqTo("/api/entitlements/me", { token }), d);
         expect(res.status).toBe(200);
-        expect(await res.json()).toEqual({ entitlements: {}, default: expected });
+        expect(await res.json()).toEqual({ entitlements: {}, default: expected, surfaces: expect.objectContaining({ engine: true, pipeline: true, hosted_plans: true }) });
         expect(res.headers.get("cache-control")).toBe("private, no-store");
       });
     });

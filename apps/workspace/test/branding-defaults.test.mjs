@@ -77,9 +77,12 @@ describe("D#37 C19d WS-B1 criterion 2: script.js defaults match /api/branding's 
   });
 
   it("the route builds its body from the shared branding value, not literals", () => {
+    // D#893: the route delegates to brandingResponse, which builds every body with brandBody(name); neither file holds a literal.
     const routeText = readFileSync(ROUTE_PATH, "utf8");
-    expect(routeText).toContain("brandBody()");
-    expect(routeText).not.toContain("product_name:");
+    const responseText = readFileSync(join(dirname(ROUTE_PATH), "..", "..", "..", "lib", "brandingResponse.ts"), "utf8");
+    expect(routeText).toContain("brandingResponse(");
+    expect(responseText).toContain("brandBody(name)");
+    for (const text of [routeText, responseText]) expect(text).not.toContain("product_name:");
   });
 });
 

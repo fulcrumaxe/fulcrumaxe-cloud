@@ -5,15 +5,28 @@ import { getUserProfile } from "@fx/core/src/auth/identity";
 import { getMemberRole } from "@fx/core/src/tenancy/authorize";
 import { withTenant } from "@fx/core/src/tenancy/withTenant";
 import { enginePricePerMonthUsd, listPlans, readAccountStatus, type AccountStatus, type Plan } from "@fx/billing";
+import { getSurfaces, surfaceFlags, type SurfaceSnapshot } from "@fx/features/src/surfaceRead";
 import { PlanDataMissingError } from "@fx/plan-data";
 import { applyNoStore, applySecurityHeaders } from "./headers";
 import { opaqueUserId, storageNamespace } from "./storage-ns";
 import { SHELL_PATH_HEADER, resourceForShellPath, type ShellSessionResource } from "./shell-paths";
 import { applyRefreshedSessionCookie, resolveActiveSession, type SessionGuardOptions } from "./session-guard";
+import { surfaceAppDenials } from "./surfaceEntitlements";
 
 export interface SessionRouteDeps {
   platformOpsPool: Pool;
   appUserPool: Pool;
+  /**
+   * The surface read for one account (D#893). Defaults to the process-wide `getSurfaces`, which
+   * never throws and answers the catalogue defaults when the database cannot be read. Tests pass a
+   * stub; production leaves it unset.
+   */
+  readSurfaces?: (pool: Pool, accountId: string) => Promise<SurfaceSnapshot>;
+}
+
+/** The session's own account's surfaces, through the fallback-safe reader (never "all on"). */
+function readAccountSurfaces(session: VerifiedSession, deps: SessionRouteDeps): Promise<SurfaceSnapshot> {
+  return (deps.readSurfaces ?? getSurfaces)(deps.appUserPool, session.accountId);
 }
 
 /** criterion 3 (`auth/me`/`profile`) and criterion 4 (`entitlements`, `license`, `preferences`): "without a session -> 401, empty body." A `Response`/`NextResponse` body of `null` sends no body at all -- not even `{}` or `""` -- which is what "empty body" means literally. */
@@ -123,8 +136,11 @@ async function meResponse(session: VerifiedSession, deps: SessionRouteDeps): Pro
  * every `/v1` handler and `reserve()` re-check the account.
  */
 async function entitlementsResponse(session: VerifiedSession, deps: SessionRouteDeps): Promise<NextResponse> {
-  const access = await workspaceAccessForSession(session, deps);
-  const body = { entitlements: {}, default: access === "open" ? "allow" : "deny" };
+  const [access, snapshot] = await Promise.all([workspaceAccessForSession(session, deps), readAccountSurfaces(session, deps)]);
+  // D#893: `surfaces` is the flag map the shell reads; the `app.<id>` Deny decisions are one per app
+  // of an off surface, so the shell's existing app scoping hides it everywhere. An all-on account
+  // gets no denials, the same empty map it got before.
+  const body = { entitlements: surfaceAppDenials(snapshot), default: access === "open" ? "allow" : "deny", surfaces: surfaceFlags(snapshot) };
   return applySecurityHeaders(applyNoStore(NextResponse.json(body)));
 }
 
@@ -170,7 +186,8 @@ async function plansResponse(session: VerifiedSession, deps: SessionRouteDeps): 
     throw error;
   }
   const { accountId, userId } = session;
-  const [role, partnerBilled] = await Promise.all([
+  const [snapshot, role, partnerBilled] = await Promise.all([
+    readAccountSurfaces(session, deps),
     getMemberRole(deps.appUserPool, accountId, userId),
     withTenant(deps.appUserPool, accountId, userId, async (client) => {
       const { rows } = await client.query<{ partner_billed: boolean }>(
@@ -181,7 +198,8 @@ async function plansResponse(session: VerifiedSession, deps: SessionRouteDeps): 
     }),
   ]);
   const body = {
-    plans: plans.map(planEntry),
+    // D#893: with the hosted_plans surface off the list is empty (the engine plan still shows below).
+    plans: surfaceFlags(snapshot).hosted_plans ? plans.map(planEntry) : [],
     // D#845 ON-22: the Engine plan is a per-engine line item, not a hosted plan, so it sits beside the list and no plan picker lists it. Null when plan data carries none.
     engine_plan: enginePricePerMonthUsd() === null ? null : { price_usd_month: enginePricePerMonthUsd() },
     viewer: { is_owner: role === "owner", partner_billed: partnerBilled },

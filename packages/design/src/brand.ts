@@ -13,8 +13,8 @@ export const PRODUCT_NAME_FORGE = "fulcrumaxe Forge";
 export const PRODUCT_NAME_CLOUD = "fulcrumaxe cloud";
 
 /**
- * The name served when nothing has chosen one. TODO(PR-7 of the engine workspace separation): make
- * `GET /api/branding` read the product profile and pass `PRODUCT_NAME_CLOUD` once every surface is on.
+ * The name served when nothing has chosen one. `GET /api/branding` reads the product profile and
+ * passes `PRODUCT_NAME_CLOUD` once every surface is on.
  */
 export const DEFAULT_PRODUCT_NAME = PRODUCT_NAME_FORGE;
 
