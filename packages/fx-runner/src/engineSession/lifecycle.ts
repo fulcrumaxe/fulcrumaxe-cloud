@@ -29,6 +29,7 @@ import { admitVm } from "../vm/limits.js";
 import { DEFAULT_GUEST_PATHS, GuestWorkspaceError, runInGuest, sendWorkspace, type GuestPaths } from "../vm/workspace/guestWorkspace.js";
 import type { ResumableVmPort } from "../vm/sandboxd/vmPort.js";
 import type { OperateMark } from "./operateMark.js";
+import type { SudoDropMarks } from "./sudoDropMarks.js";
 import type { SessionRegistry } from "./registry.js";
 import type { RepoTokenRefresher } from "./repoToken.js";
 import type { ModelRelay } from "./modelRelay.js";
@@ -110,6 +111,11 @@ export interface EngineSessionDeps {
   /** Who a repository id is on this machine (from the mirror this machine made for it); undefined when it is not known. */
   repoOf: (repoGhId: number) => Promise<{ owner: string; name: string } | undefined>;
   mark: OperateMark;
+  /**
+   * FU-421 S3: which session disks were started by a build that drops the guest's sudo. Where a start drops it (the microVM tier with a model relay), a resume of a disk with no stamp, or an older one, is refused and the
+   * session starts fresh: a RAM snapshot from before the drop can hold a root process the drop does not remove. Left out, no disk counts as stamped, so such a resume is always refused (never the other way round).
+   */
+  sudoMarks?: SudoDropMarks;
   paths?: GuestPaths;
   minGuestMb?: number;
   /**
@@ -292,8 +298,10 @@ export function createEngineSessionHandlers(deps: EngineSessionDeps): { engine_s
         ok = false;
       }
     }
-    if (ok) life.registry.remove(name);
-    else if (life.registry.get(name) !== undefined) life.registry.markLeftover(name);
+    if (ok) {
+      life.registry.remove(name);
+      deps.sudoMarks?.clear(name); // the disk and its snapshots are gone: the stamp that vouched for them goes too
+    } else if (life.registry.get(name) !== undefined) life.registry.markLeftover(name);
     return ok;
   }
 
@@ -368,9 +376,16 @@ export function createEngineSessionHandlers(deps: EngineSessionDeps): { engine_s
         let mode: StartMode = job.args.resume ? "fresh" : "created";
         const known = await deps.state(name);
         if (known === "unknown") await p.fail("session_create", "vm_boot_failed", "state");
+        // FU-421 S3: where this start drops the guest's sudo, a kept disk that no stamped start made is not resumed: a snapshot from before the drop may hold a root process the drop does not remove. It is refused in one fixed
+        // line and discarded as a start that asks for no resume discards it, and the session starts fresh.
+        let resume = job.args.resume;
+        if (resume && known !== "gone" && p.channel !== undefined && deps.modelRelay !== undefined && deps.sudoMarks?.has(name) !== true) {
+          deps.log?.("engine session snapshot refused: it was not taken by a build that drops sudo (snapshot_predates_sudo_drop); the session starts fresh");
+          resume = false;
+        }
         // a start that asks for no resume replaces whatever the name kept: the disk it kept is not wanted
-        if (!job.args.resume && known !== "gone" && !(await endVm(port, name))) await p.fail("session_create", "vm_teardown_incomplete");
-        if (job.args.resume && (known === "running" || known === "stopped")) {
+        if (!resume && known !== "gone" && !(await endVm(port, name))) await p.fail("session_create", "vm_teardown_incomplete");
+        if (resume && (known === "running" || known === "stopped")) {
           // a VM that is already up is taken into the port too: the wake is what makes this process hold it (after a runner restart it holds nothing), and a later stop acts only on what the port holds
           track(name);
           made = known === "stopped" ? "woken" : "none";
@@ -385,6 +400,7 @@ export function createEngineSessionHandlers(deps: EngineSessionDeps): { engine_s
           }
         }
         if (mode !== "resumed") {
+          deps.sudoMarks?.clear(name); // a disk made now is stamped only once its own drop has been checked
           track(name);
           made = "new";
           await port.create(name, "agent");
@@ -412,6 +428,7 @@ export function createEngineSessionHandlers(deps: EngineSessionDeps): { engine_s
         await p.say("session_boot", "ok");
         if (p.channel !== undefined && deps.modelRelay !== undefined) {
           if (!(await dropGuestSudo(guest))) await p.fail("session_boot", "vm_boot_failed", "sudo");
+          if (deps.sudoMarks?.stamp(name) !== true) deps.log?.("engine session sudo-drop stamp not written; a later resume of this disk will be refused");
           // the guest gets a placeholder over the channel; the real credential never leaves the host (the reverse relay attaches it). The runner must still have one to attach, or the start fails here, as before.
           await p.say("credentials", "started");
           let token: Buffer | undefined;

@@ -46,3 +46,26 @@ describe("the repo token redaction list is wired into everything the bridge send
     for (const call of calls) expect(call).toMatch(/secrets: deps\.secrets/);
   });
 });
+
+describe("the personal token hand-over is the checked one (FU-453)", () => {
+  /** The code of run.ts without its `//` comments, so a word in a comment never satisfies or breaks a pin. */
+  const code = (): string => src("commands/run.ts").split("\n").map((line) => line.replace(/(^|\s)\/\/.*$/, "$1")).join("\n");
+
+  it("the refresher's hostToken is createGithubPatHostToken over this machine's state, uid, fetch and say, and nothing else", () => {
+    const run = code();
+    const made = run.slice(run.indexOf("createRepoTokenRefresher({"));
+    expect(run.indexOf("createRepoTokenRefresher({"), "run.ts makes the refresher").toBeGreaterThanOrEqual(0);
+    const tokens = made.match(/\bhostToken:[^\n]*/g) ?? [];
+    expect(tokens, "one hostToken, in the refresher's options").toHaveLength(1);
+    const hand = /^hostToken: createGithubPatHostToken\(\{ ([^}]*) \}\),?\s*$/.exec(tokens[0]!);
+    expect(hand, "hostToken is built by createGithubPatHostToken").not.toBeNull();
+    const given = hand![1]!.split(",").map((part) => part.trim());
+    expect(given).toEqual(["stateDir", "uid: ctx.uid", "fetchFn: ctx.fetchFn", "say: ctx.out"]);
+  });
+
+  it("run.ts takes createGithubPatHostToken from the PAT module and never reads a stored token itself (a plain read skips the reach check)", () => {
+    const run = code();
+    expect(run).toMatch(/import \{[^}]*\bcreateGithubPatHostToken\b[^}]*\} from "\.\.\/credentials\/githubPat\.js";/);
+    expect(run).not.toMatch(/\breadGithubPat\b/);
+  });
+});

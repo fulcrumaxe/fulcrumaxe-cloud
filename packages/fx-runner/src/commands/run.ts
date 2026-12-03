@@ -46,6 +46,7 @@ import { createEngineLeaseGuard, createEngineSessionHandlers, createSessionLock,
 import { createRepoTokenRefresher } from "../engineSession/repoToken.js";
 import { createStandardSessionParts, sessionHandlersFor } from "../engineSession/standardTier.js";
 import { createOperateMark } from "../engineSession/operateMark.js";
+import { createSudoDropMarks } from "../engineSession/sudoDropMarks.js";
 import { createSessionRegistry } from "../engineSession/registry.js";
 import { createRepoLookup } from "../engineSession/repoLookup.js";
 import { createSetupRepos } from "../setup/setupRepos.js";
@@ -900,6 +901,7 @@ export async function runCommand(ctx: CommandContext, host: RunHost, hooks: RunH
               repos: setupRepos,
               repoOf: createRepoLookup({ git: setupParts.git, mirrorDir: (id: number) => mirrors.dir({ id: String(id), owner: "-", name: "-" }) }),
               mark: createOperateMark({ stateDir, uid: host.uid, log: (event) => ctx.out(`fx-runner: ${event.event}`) }),
+              sudoMarks: createSudoDropMarks({ stateDir, uid: host.uid }),
               runnerId: registration.runner_id,
               log: (line: string) => ctx.out(`fx-runner: ${line}`),
               cloudOrigin: registration.cloud_origin,
