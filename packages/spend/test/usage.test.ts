@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Pool, PoolClient } from 'pg';
 import { createPool } from '../src/pg.js';
 import { getBudgets, getUsage } from '../src/usage.js';
+import { backgroundBudgetUsd, foregroundBudgetUsd } from '../src/plans.js';
 import { seedAccount } from './helpers/seed.js';
 
 /**
@@ -124,5 +125,22 @@ describe('getUsage / getBudgets (D#31 API-7a)', () => {
       background_compute_usd_month: 9,
       compute_cap_usd_month: 37,
     });
+  });
+  // Ruling 42: an engine-only account (no hosted plan paid) whose record still says scale is shown the entry tier, the one `reserve` enforces.
+  it('shows no hosted allowance on an account whose hosted plan is not paid, on budgets and usage alike', async () => {
+    const { accountId, userId } = await seedMember('scale', 1);
+    await admin.query(`UPDATE accounts SET hosted_plan_paid = false, compute_cap_usd_month = 500 WHERE id = $1`, [accountId]);
+    const ctx = { pool: appUserPool, principal: { accountId, userId } };
+    const b = await getBudgets(ctx);
+    const u = await getUsage(ctx);
+    expect(foregroundBudgetUsd('scale')).not.toBe(foregroundBudgetUsd('starter'));
+    expect(b.plan).toBe('starter');
+    expect(b.foreground_compute_usd_month).toBe(foregroundBudgetUsd('starter'));
+    expect(b.background_compute_usd_month).toBe(backgroundBudgetUsd('starter', 1));
+    expect(u.foreground_compute.limit_usd).toBe(foregroundBudgetUsd('starter'));
+    expect(u.background_compute.limit_usd).toBe(backgroundBudgetUsd('starter', 1));
+    // Paid again: the recorded plan counts.
+    await admin.query(`UPDATE accounts SET hosted_plan_paid = true WHERE id = $1`, [accountId]);
+    expect((await getBudgets(ctx)).foreground_compute_usd_month).toBe(foregroundBudgetUsd('scale'));
   });
 });

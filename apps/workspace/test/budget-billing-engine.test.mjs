@@ -120,6 +120,15 @@ describe("the Engines row, every state", () => {
     expect(undated.text).toContain("The Engine plan has ended.");
     for (const v of [dated, undated]) expect(v.text).not.toMatch(/undefined|null|NaN/);
   });
+  it("FU-187: engines running beyond the paid ones show a banner to an owner or an admin, with the exact words; nothing when the server did not say so", () => {
+    const owner = view({ paid_quantity: 2, live_count: 3, min_quantity: 3, over_paid: true });
+    expect(owner.byId("bb-engine-overpaid").textContent).toBe("You're paying for 2 engines but 3 are running. Add engines or stop a machine.");
+    const adminView = view({ paid_quantity: 1, live_count: 2, min_quantity: 2, over_paid: true, can_change: false });
+    expect(adminView.byId("bb-engine-overpaid").textContent).toBe("You're paying for 1 engine but 2 are running. Ask an owner to add engines or stop a machine.");
+    expect(view({ paid_quantity: 3, live_count: 2, over_paid: false }).byId("bb-engine-overpaid")).toBeUndefined();
+    expect(view({ paid_quantity: 2, live_count: 3, over_paid: false, can_change: false }).byId("bb-engine-overpaid")).toBeUndefined();
+    expect(view({}).byId("bb-engine-overpaid")).toBeUndefined();
+  });
   it("non-owner: the same numbers, no buttons, the owner-only line", () => {
     for (const state of ["active", "past_due", "not_paying", "none", "ended"]) {
       const v = view({ can_change: false, state });

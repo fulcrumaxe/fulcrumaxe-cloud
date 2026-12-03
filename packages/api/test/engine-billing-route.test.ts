@@ -167,6 +167,31 @@ describe('D#845 ON-22c-2: GET /api/v1/billing/engine', () => {
     expect(touched).toEqual([]);
   });
 
+  it('FU-187: running engines beyond the paid ones show to an owner and an admin, never a member; it is derived, so it clears when an engine stops or a unit is added, and an ended plan is not this', async () => {
+    const me = await owner({ status: 'active', quantity: 1 });
+    await place(me, 3);
+    await admin.query(`UPDATE accounts SET engine_quantity_below_live_at = '2026-11-20T09:00:00.000Z' WHERE id = $1`, [me.accountId]);
+    const as = async (role: 'admin' | 'member') => {
+      const userId = randomUUID();
+      await admin.query(`INSERT INTO users (id, email) VALUES ($1, $2)`, [userId, `${userId}@example.test`]);
+      await admin.query(`INSERT INTO account_members (account_id, user_id, role) VALUES ($1, $2, $3)`, [me.accountId, userId, role]);
+      return { accountId: me.accountId, userId };
+    };
+    const adminView = await read(await as('admin'));
+    const memberView = await read(await as('member'));
+    expect(await read(me)).toMatchObject({ over_paid: true, over_paid_since: '2026-11-20T09:00:00.000Z', paid_quantity: 1, live_count: 3 });
+    expect(adminView).toMatchObject({ over_paid: true, over_paid_since: '2026-11-20T09:00:00.000Z' });
+    expect(memberView).toMatchObject({ over_paid: false, over_paid_since: null });
+    // A unit added (the sync would also clear the stamp): no longer over.
+    await admin.query(`UPDATE accounts SET engine_quantity = 3, engine_quantity_below_live_at = NULL WHERE id = $1`, [me.accountId]);
+    expect(await read(me)).toMatchObject({ over_paid: false, over_paid_since: null });
+    // An ended plan reads as ended with nothing paid, not as over-paid.
+    const ended = await owner({ status: 'canceled', quantity: 1, endedAt: true });
+    await place(ended, 2);
+    expect(await read(ended)).toMatchObject({ state: 'ended', over_paid: false });
+    expect(await readEngineBilling(admin, me.accountId)).toMatchObject({ over_paid: false });
+  });
+
   it("another account's placements and quantity never reach the answer (the same account's second repo counts, a foreign one does not)", async () => {
     const mine = await owner({ status: 'active', quantity: 2 });
     const theirs = await owner({ status: 'active', quantity: 9 });

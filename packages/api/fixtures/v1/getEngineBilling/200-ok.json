@@ -8,5 +8,7 @@
   "state": "active",
   "ended_at": null,
   "can_change": true,
-  "as_of": "2026-11-20T10:00:00.000Z"
+  "as_of": "2026-11-20T10:00:00.000Z",
+  "over_paid": false,
+  "over_paid_since": null
 }

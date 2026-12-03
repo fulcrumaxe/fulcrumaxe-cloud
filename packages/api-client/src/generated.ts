@@ -3719,6 +3719,8 @@ export interface Operations {
       ended_at: string | null;
       can_change: boolean;
       as_of: string | null;
+      over_paid: boolean;
+      over_paid_since: string | null;
     };
   };
   getUsage: {
