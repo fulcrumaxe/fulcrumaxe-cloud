@@ -171,7 +171,7 @@ export function allConfiguredPriceIds(): string[] {
   return [...ids];
 }
 
-let linkCache: { checkedAtMs: number; linkIds: string[] } | null = null;
+let linkCache: { checkedAtMs: number; linkIds: string[]; unverified: boolean } | null = null;
 
 /** For tests. */
 export function resetPaymentLinkCheck(): void {
@@ -180,18 +180,19 @@ export function resetPaymentLinkCheck(): void {
 
 /**
  * The Payment Links guard (CWE-345), over EVERY configured price, cached like the price check. A Payment Link accepts any `client_reference_id` in its URL,
- * so one that sells our prices is something the checkout binding must never be able to rely on; health names the links. A look that fails (a key without the
- * permission, a network error) is reported and keeps the previous answer, so health never fails because it could not look.
+ * so one that sells our prices is something the checkout binding must never be able to rely on; health names the links. It fails CLOSED: a look that fails (a key
+ * without the permission, a network error) or cannot be made at all answers `unverified: true`, never "no links", and keeps the links the last good look named.
+ * Health turns `unverified` into a fixed code, as it does for a price it could not read.
  */
-export async function checkPaymentLinks(stripe: PaymentLinksStripe | null | undefined, nowMs: number = Date.now()): Promise<{ linkIds: string[] }> {
-  if (linkCache && nowMs - linkCache.checkedAtMs < PLAN_PRICE_CHECK_TTL_MS) return { linkIds: linkCache.linkIds };
-  if (!stripe) return { linkIds: linkCache?.linkIds ?? [] };
+export async function checkPaymentLinks(stripe: PaymentLinksStripe | null | undefined, nowMs: number = Date.now()): Promise<{ linkIds: string[]; unverified: boolean }> {
+  if (linkCache && nowMs - linkCache.checkedAtMs < PLAN_PRICE_CHECK_TTL_MS) return { linkIds: linkCache.linkIds, unverified: linkCache.unverified };
+  if (!stripe) return { linkIds: linkCache?.linkIds ?? [], unverified: true };
   try {
     const result = await checkNoPaymentLinks(stripe, allConfiguredPriceIds());
-    linkCache = { checkedAtMs: nowMs, linkIds: result.ok ? [] : result.linkIds };
+    linkCache = { checkedAtMs: nowMs, linkIds: result.ok ? [] : result.linkIds, unverified: false };
   } catch (err) {
     reportError(err, { stage: 'billing.payment_link_check' });
-    linkCache = { checkedAtMs: nowMs, linkIds: linkCache?.linkIds ?? [] };
+    linkCache = { checkedAtMs: nowMs, linkIds: linkCache?.linkIds ?? [], unverified: true };
   }
-  return { linkIds: linkCache.linkIds };
+  return { linkIds: linkCache.linkIds, unverified: linkCache.unverified };
 }

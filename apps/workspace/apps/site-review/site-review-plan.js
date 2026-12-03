@@ -351,7 +351,7 @@ export function mountPreview(host) {
   async function ask() {
     if (busy || !data) return;
     const cap = data.model_cap_usd;
-    if (!(await confirmAction(confirmSentence(cap)))) return;
+    if (!(await confirmAction(confirmSentence(cap), { cancelFirst: true }))) return;
     busy = true;
     note = "";
     render();

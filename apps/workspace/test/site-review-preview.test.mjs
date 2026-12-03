@@ -116,3 +116,9 @@ describe("the frame's address", () => {
     expect(renderPath("not-an-id", "/api/v1/sites/not-an-id/preview/render")).toBe("");
   });
 });
+
+describe("the preview confirm spends the customer's model key (FU-447)", () => {
+  it("opens with Cancel focused, so a bare Enter declines", () => {
+    expect(src).toMatch(/confirmAction\(confirmSentence\(cap\), \{ cancelFirst: true \}\)/);
+  });
+});

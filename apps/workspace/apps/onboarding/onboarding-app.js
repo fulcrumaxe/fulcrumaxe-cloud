@@ -338,7 +338,7 @@ const ADDED_NOTE = "Engine added. This step updates when the provider confirms t
       if (id === "add_engine") {
         // FU-371: every caller (the step's gate and the picker's refusal) buys through this confirm; nothing is posted before it is accepted, and the quantity comes from the fresh billing read, never the onboarding one.
         const eng = await loadEngine();
-        const outcome = await eng.addEngineConfirmed({ call: api, signal: abort.signal, confirm: confirmAction });
+        const outcome = await eng.addEngineConfirmed({ call: api, signal: abort.signal, confirm: (question) => confirmAction(question, { cancelFirst: true }) });
         if (outcome !== "added") {
           st.planBusy = false;
           st.planNote = outcome === "no_price" ? eng.ENGINE_NO_PRICE : outcome === "changed" ? eng.ENGINE_CHANGED : "";

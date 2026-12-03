@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { runActionDeps } from "@fx/api/src/routes/run-actions.js";
 import { onboardingDeps } from "@fx/api/src/routes/onboarding.js";
 import { githubRouteDeps } from "@fx/api/src/routes/github.js";
+import { engineSettingsDeps } from "@fx/api/src/routes/engine.js";
 import { parsePreviewResult } from "@fx/pipeline";
 import { HttpRunActionSignal } from "@fx/api/src/runActions/httpSignal.js";
 import { previewEnabled, setWorkerWiringForTests } from "../../../../lib/worker";
@@ -122,5 +123,20 @@ describe("the onboarding preview seams", () => {
     expect(onboardingDeps.previewAvailable()).toBe(false); // no worker
     setWorkerWiringForTests({ provider: () => ({ vercel: { teamId: "t", projectId: "p", getToken: async () => "x" }, ports: { hooks: { resume: async () => undefined } } }) });
     expect(onboardingDeps.previewAvailable()).toBe(false); // options without the prompt builder
+  });
+});
+
+/** FU-442: without these two readers the engine settings route answers "unknown" for every repo and refuses every tick and every new-project confirm, so a production boot that drops either line must fail here. */
+describe("the engine settings seams", () => {
+  it("installs the live visibility read, not the null default", () => {
+    expect(engineSettingsDeps.getVisibility).not.toBeNull();
+    expect(typeof engineSettingsDeps.getVisibility?.()).toBe("function");
+    expect(engineSettingsDeps.getVisibility?.toString()).toContain("createAppRepoVisibility");
+  });
+
+  it("installs the new-repo read, not the null default", () => {
+    expect(engineSettingsDeps.getIsNew).not.toBeNull();
+    expect(typeof engineSettingsDeps.getIsNew?.()).toBe("function");
+    expect(engineSettingsDeps.getIsNew?.toString()).toContain("createAppRepoIsNew");
   });
 });

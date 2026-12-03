@@ -194,6 +194,17 @@ describe("dom.js", () => {
     expect(await confirmAction("Sure?")).toBe(true);
     vi.unstubAllGlobals();
   });
+
+  it("confirmAction passes the Cancel-first option only when asked (FU-447)", async () => {
+    const seen = [];
+    vi.stubGlobal("window", { fulcConfirm: async (...args) => (seen.push(args), true) });
+    const { confirmAction } = await import("../apps/_lib/dom.js");
+    expect(await confirmAction("Remove it?")).toBe(true);
+    expect(await confirmAction("Add an engine?", { cancelFirst: true })).toBe(true);
+    expect(await confirmAction("Other?", { cancelFirst: false })).toBe(true);
+    expect(seen).toEqual([["Remove it?"], ["Add an engine?", { focus: "no" }], ["Other?"]]);
+    vi.unstubAllGlobals();
+  });
 });
 
 describe("single source", () => {

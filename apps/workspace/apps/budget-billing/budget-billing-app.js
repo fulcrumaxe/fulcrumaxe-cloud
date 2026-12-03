@@ -513,7 +513,7 @@ export function mountBudgetBilling(host) {
       state.engineHint = "";
       engineNotice.textContent = "";
       try {
-        const out = await changeEngineTotal(state.engine, step, { confirm: confirmAction, read: () => api("GET", ENGINE, undefined, abort.signal), post: (q) => api("POST", ENGINE_QTY, { quantity: q }, abort.signal) });
+        const out = await changeEngineTotal(state.engine, step, { confirm: (question) => confirmAction(question, { cancelFirst: true }), read: () => api("GET", ENGINE, undefined, abort.signal), post: (q) => api("POST", ENGINE_QTY, { quantity: q }, abort.signal) });
         if (out === "no_price") engineNotice.textContent = ENGINE_PRICE_UNREADABLE;
         else if (out === "moved") engineNotice.textContent = "The number of engines changed while you were deciding, so nothing was changed. Check the count and try again.";
         else if (out === "posted") engineNotice.textContent = raising ? ENGINE_COPY.added : ENGINE_COPY.removed;

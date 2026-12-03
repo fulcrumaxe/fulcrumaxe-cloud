@@ -238,10 +238,10 @@ describe("FU-371: raising the engine total asks first", () => {
     expect(r).toEqual({ out: "no_price", posts: [], asked: [] });
     expect(ENGINE_PRICE_UNREADABLE).toMatch(/nothing was changed/);
   });
-  it("the only POST to the engine-quantity route goes through the asking function, with the shared confirm", () => {
+  it("the only POST to the engine-quantity route goes through the asking function, with the shared confirm, Cancel first (FU-447)", () => {
     const src = readFileSync(join(ROOT, "apps", "workspace", "apps", "budget-billing", "budget-billing-app.js"), "utf8");
     expect(src.match(/api\("POST", ENGINE_QTY/g)).toHaveLength(1);
-    expect(src).toMatch(/changeEngineTotal\(state\.engine, step, \{ confirm: confirmAction, read: \(\) => api\("GET", ENGINE, undefined, abort\.signal\), post: \(q\) => api\("POST", ENGINE_QTY/);
+    expect(src).toMatch(/changeEngineTotal\(state\.engine, step, \{ confirm: \(question\) => confirmAction\(question, \{ cancelFirst: true \}\), read: \(\) => api\("GET", ENGINE, undefined, abort\.signal\), post: \(q\) => api\("POST", ENGINE_QTY/);
   });
   it("a + press when the stored count is ahead of the drawn count still asks and posts fresh + 1", async () => {
     // Drawn at 3, a background read already moved the stored count to 5: the + must stay a raise.
