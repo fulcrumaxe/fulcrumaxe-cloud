@@ -61,7 +61,7 @@ function repoAt(dir: string, refFormat = "files"): void {
 
 /** Makes `ws` the way the daemon's clone does, in the given ref storage format, and pins it. */
 async function makeWorkspace(refFormat: string): Promise<void> {
-  execFileSync("git", ["clone", "-q", "--bare", path.join(root, "src"), path.join(root, "mirror.git")], { env: SETUP_ENV() });
+  execFileSync("git", ["clone", "-q", "--bare", "--no-local", path.join(root, "src"), path.join(root, "mirror.git")], { env: SETUP_ENV() });
   execFileSync("git", ["clone", "-q", `--ref-format=${refFormat}`, "--reference", path.join(root, "mirror.git"), "--no-local", "--", path.join(root, "mirror.git"), ws], { env: SETUP_ENV() });
   sh(ws, "checkout", "-q", "-b", "work");
   mirrorObjects = path.join(root, "mirror.git", "objects");
