@@ -22,7 +22,7 @@ export interface EgressListener { close(): Promise<void> }
 export interface EgressStartOptions { vsockDir: string; sandboxId: string; sandboxGid: number; /** The runner's own uid: the listeners accept only a directory this user owns. Supplied by the caller, never read here. */ uid: number; policy: unknown }
 export interface EgressStarters {
   startProxy(options: EgressStartOptions): Promise<EgressListener>;
-  startReverse(options: EgressStartOptions & { inject?: (host: string) => Record<string, string> | undefined }): Promise<EgressListener>;
+  startReverse(options: EgressStartOptions & { inject?: (host: string, path?: string) => Record<string, string> | undefined }): Promise<EgressListener>;
 }
 
 export interface EgressPolicyPortConfig {
@@ -34,7 +34,7 @@ export interface EgressPolicyPortConfig {
   uid: number;
   egress: EgressStarters;
   /** Host-side credentials for one sandbox's rewritten hosts; they never reach the guest. */
-  inject?: (sandboxId: string) => ((host: string) => Record<string, string> | undefined) | undefined;
+  inject?: (sandboxId: string) => ((host: string, path?: string) => Record<string, string> | undefined) | undefined;
 }
 
 export class PolicyPortError extends Error {

@@ -53,6 +53,19 @@ export const SUPERVISOR_EXIT_MS = 10_000;
 export const SUPERVISOR_EXIT_POLL_MS = 250;
 /** What the guest's shells (dash, bash, busybox) print for a `kill -0` of a pid that is gone (ESRCH). */
 const NO_SUCH_PROCESS = /No such process/;
+/**
+ * FU-412: an engine session's guest does not keep the image's passwordless sudo. Everything that runs in the guest (the engine host, its supervisor and every tool shell) is the
+ * unprivileged user; with sudo it could replace the guest agent or the supervisor, forge channel frames and read the root-only secret directory. The image is shared with a job's own VM
+ * (which keeps sudo), so the session start takes it away, once, with the last sudo it will ever have: an empty root-owned file is bound over the image's sudoers file (the root disk is
+ * read-only, so it cannot be edited). It runs before the credential, the config and the supervisor's first tick, and a start does not go on unless the next `sudo -n` is refused.
+ */
+export const DROP_SUDO_SCRIPT = 'f=$(mktemp /run/fx-nosudo.XXXXXX) && chmod 0440 "$f" && mount --bind "$f" /etc/sudoers.d/sandbox';
+async function dropGuestSudo(guest: SdkSandbox): Promise<boolean> {
+  // the drop's own result is not trusted either way (on a woken disk the sudo may already be gone): only the check after it decides
+  await runInGuest(guest, { cmd: "sudo", args: ["-n", "sh", "-c", DROP_SUDO_SCRIPT] }, 10_000).catch(() => undefined); // fx-swallow-ok: the check below is the verdict
+  const check = await runInGuest(guest, { cmd: "sudo", args: ["-n", "true"] }, 10_000).catch(() => undefined); // fx-swallow-ok: no answer is "not dropped"
+  return check !== undefined && !check.timedOut && check.exitCode !== null && check.exitCode !== 0;
+}
 
 /**
  * What a stop of a running session leaves for the cloud's park (MC-6a's step 1) and for a halt: how the session was ended (`vm_stop`: the VM was stopped, `unit`: the systemd scope was ended), how many processes of the engine host's tree
@@ -384,6 +397,7 @@ export function createEngineSessionHandlers(deps: EngineSessionDeps): { engine_s
         await port.waitGuest(name, signal).catch(() => p.fail("session_boot", "vm_boot_failed", "guest"));
         await p.say("session_boot", "ok");
         if (p.channel !== undefined && deps.modelRelay !== undefined) {
+          if (!(await dropGuestSudo(guest))) await p.fail("session_boot", "vm_boot_failed", "sudo");
           // the guest gets a placeholder over the channel; the real credential never leaves the host (the reverse relay attaches it). The runner must still have one to attach, or the start fails here, as before.
           await p.say("credentials", "started");
           let token: Buffer | undefined;
@@ -497,6 +511,7 @@ export function createEngineSessionHandlers(deps: EngineSessionDeps): { engine_s
     run(job, reporter, signal, async (p) => {
       deps.sessions?.clear(job.repo_gh_id);
       deps.repoToken?.end(job.repo_gh_id);
+      deps.modelRelay?.unenroll(p.name); // first of all, as the token's refresh ends: a delete that goes on to fail still leaves no credential attached for the VM
       await admit(job, p);
       await p.say("session_delete", "started");
       // the VM, its egress listeners and every snapshot go; the job says `ok` only when the daemon no longer holds the name
