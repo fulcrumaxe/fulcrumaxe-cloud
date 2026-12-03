@@ -216,6 +216,18 @@ describe("Add an engine", () => {
     expect(await addEngine({ call: r.call, shownPrice: undefined })).toMatch(/price of an engine changed/);
     expect(POSTS(r)).toHaveLength(0);
   });
+  it("a zero price is no price: no $0 sheet and nothing posted (FU-446)", async () => {
+    // Both reads answer 0, and so does a zero engine read followed by a missing plan price.
+    for (const answers of [[{ paid_quantity: 2, price_usd_month: 0 }, { engine_plan: { price_usd_month: 0 } }], [{ paid_quantity: 2, price_usd_month: 0 }, {}]]) {
+      const read = recorder(answers);
+      expect(await readEnginePlan({ call: read.call })).toBeNull();
+      const r = recorder(answers);
+      expect(await addEngine({ call: r.call, shownPrice: 0 })).toBe(ENGINE_NO_PRICE);
+      expect(POSTS(r)).toHaveLength(0);
+    }
+    // A zero on the engine read falls back to the plan's real price, as a missing one does.
+    expect(await readEnginePlan({ call: recorder([{ paid_quantity: 1, price_usd_month: 0 }, { engine_plan: { price_usd_month: 13 } }]).call })).toEqual({ paid: 1, price: 13 });
+  });
   it("never posts when the price moved since the sheet showed it", async () => {
     const r = recorder([{ ...PLAN, price_usd_month: 31 }]);
     expect(await addEngine({ call: r.call, shownPrice: 13 })).toMatch(/price of an engine changed/);

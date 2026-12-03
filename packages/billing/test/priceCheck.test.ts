@@ -172,9 +172,25 @@ describe('PH-4.10q the Payment Links guard covers every configured price', () =>
     expect(listCalls(stripe)).toBe(2);
   });
 
-  it('a look that fails keeps the previous answer and never throws', async () => {
+  it('a look that fails keeps the links last named, never throws, and answers unverified (FU-444)', async () => {
     await checkPaymentLinks(stripeWith({ plink_team: ['price_b'] }), 1_000);
     const broken = { paymentLinks: { list: async () => { throw new Error('no access'); }, listLineItems: async () => ({ data: [], has_more: false }) } } as unknown as PaymentLinksStripe;
-    expect((await checkPaymentLinks(broken, 1_000 + PLAN_PRICE_CHECK_TTL_MS + 1)).linkIds).toEqual(['plink_team']);
+    expect(await checkPaymentLinks(broken, 1_000 + PLAN_PRICE_CHECK_TTL_MS + 1)).toEqual({ linkIds: ['plink_team'], unverified: true });
+  });
+
+  it('a first look that fails is unverified, not "no links" (fails closed)', async () => {
+    const broken = { paymentLinks: { list: async () => { throw new Error('no access'); }, listLineItems: async () => ({ data: [], has_more: false }) } } as unknown as PaymentLinksStripe;
+    expect(await checkPaymentLinks(broken, 1_000)).toEqual({ linkIds: [], unverified: true });
+    // The failed answer is cached for the TTL like any other, and a later good look clears it.
+    expect((await checkPaymentLinks(stripeWith({}), 1_000 + 1_000)).unverified).toBe(true);
+    expect(await checkPaymentLinks(stripeWith({}), 1_000 + PLAN_PRICE_CHECK_TTL_MS + 1)).toEqual({ linkIds: [], unverified: false });
+  });
+
+  it('no Stripe client at all cannot vouch for anything either', async () => {
+    expect(await checkPaymentLinks(null)).toEqual({ linkIds: [], unverified: true });
+  });
+
+  it('a clean look is verified', async () => {
+    expect(await checkPaymentLinks(stripeWith({ plink_other: ['price_zzz'] }))).toEqual({ linkIds: [], unverified: false });
   });
 });

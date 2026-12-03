@@ -1029,6 +1029,15 @@ describe("the failed install step (FU-313, FU-307)", () => {
     expect(at(failed("job_silent"), "install", { setup: installSetup, name: "box-1" }).lines[0]).toBe("box-1 stopped answering during the install. Try again");
     expect(retryRefusal(null)).toEqual({ text: "The install couldn't be started again. Try again.", reread: false });
   });
+  it("gives the install its own words for an unreadable repo visibility, apart from the survey's (FU-445)", () => {
+    const install = approveWords({ install: null, gate: null, install_error: { code: "repo_visibility_unknown", message: "SERVER" } }).lines[0];
+    expect(install).toBe("Approved. We couldn't tell whether this repo is private, so the install can't start. Try again in a minute. Choose Start the install to try again.");
+    expect(install).not.toContain("survey");
+    expect(retryRefusal({ code: "repo_visibility_unknown", message: "SERVER" })).toEqual({ text: "We couldn't tell whether this repo is private, so the install can't start. Try again in a minute.", reread: false });
+    expect(retryRefusal({ code: "repo_visibility_unknown" }).text).not.toContain("survey");
+    // The survey keeps its own sentence.
+    expect(draftRefusal({ code: "repo_visibility_unknown" }).text).toContain("survey can't run");
+  });
   it("gives the install its own words for a public repo, apart from the survey's", () => {
     const install = approveWords({ install: null, gate: null, install_error: { code: "public_repo", message: "SERVER" } }).lines[0];
     expect(install).toBe("Approved. This repo is public, so the engine installs into its private repo instead. Set that up first, then start the install again. Choose Start the install to try again.");
@@ -1299,5 +1308,12 @@ describe("the live step while the setup is at finish", () => {
     expect(finishRetryRefusal({ code: "not_retryable" })).toMatchObject({ reread: true });
     expect(finishRetryRefusal({ code: "forbidden" }).text).toBe("Ask an owner or admin to try again");
     expect(finishRetryRefusal(null)).toEqual({ text: "Finishing couldn't be started again. Try again.", reread: false });
+  });
+});
+
+describe("the add-engine confirm charges money (FU-447)", () => {
+  it("the Onboarding app asks it with Cancel focused", () => {
+    const app = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "apps", "onboarding", "onboarding-app.js"), "utf8");
+    expect(app).toMatch(/addEngineConfirmed\(\{ call: api, signal: abort\.signal, confirm: \(question\) => confirmAction\(question, \{ cancelFirst: true \}\) \}\)/);
   });
 });

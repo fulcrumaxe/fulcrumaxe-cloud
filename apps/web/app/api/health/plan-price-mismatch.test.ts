@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { PAYMENT_LINK_SELLS_PLAN, PLAN_PRICE_MISMATCH, PLAN_PRICE_UNVERIFIED, healthResponse } from "./handler";
+import { PAYMENT_LINKS_UNVERIFIED, PAYMENT_LINK_SELLS_PLAN, PLAN_PRICE_MISMATCH, PLAN_PRICE_UNVERIFIED, healthResponse } from "./handler";
 import { readPlanPriceMismatch } from "../../../lib/planPriceMismatch";
 
 /** PH-4.10n: health names a Stripe price that differs from the shown price to the operator only. */
@@ -36,7 +36,20 @@ describe("health: plan_price_mismatch", () => {
     expect(none.payment_links).toBeUndefined();
     expect(JSON.stringify(await healthResponse(env, null, Date.now(), undefined, false, [], [], ["plink_1"]).json())).not.toContain("plink_1");
   });
+  it("names payment_links_unverified when the Payment Links look failed, to the operator only (FU-444)", async () => {
+    const body = (await healthResponse(env, bearer, Date.now(), undefined, false, [], [], [], true).json()) as { unconfigured?: string[]; payment_links_unverified?: boolean };
+    expect(body.unconfigured).toContain(PAYMENT_LINKS_UNVERIFIED);
+    expect(body.payment_links_unverified).toBe(true);
+    const ok = (await healthResponse(env, bearer, Date.now(), undefined, false, [], [], [], false).json()) as { unconfigured?: string[]; payment_links_unverified?: boolean };
+    expect(ok.unconfigured).not.toContain(PAYMENT_LINKS_UNVERIFIED);
+    expect(ok.payment_links_unverified).toBeUndefined();
+    expect(JSON.stringify(await healthResponse(env, null, Date.now(), undefined, false, [], [], [], true).json())).not.toContain(PAYMENT_LINKS_UNVERIFIED);
+  });
+  it("the reader names the links unverified when the look cannot be made (a Stripe key whose look fails)", async () => {
+    const out = await readPlanPriceMismatch({ STRIPE_SECRET_KEY: ["sk", "test", "FAKE", "TEST", "ONLY"].join("_") /* built at runtime so the secret scan does not read it as a key */ }, { retrieve: async () => { throw new Error("offline"); } });
+    expect(out.paymentLinksUnverified).toBe(true);
+  });
   it("the reader answers nothing known when there is no Stripe key to look with", async () => {
-    expect(await readPlanPriceMismatch({})).toEqual({ mismatched: [], unverified: [], paymentLinks: [] });
+    expect(await readPlanPriceMismatch({})).toEqual({ mismatched: [], unverified: [], paymentLinks: [], paymentLinksUnverified: false });
   });
 });

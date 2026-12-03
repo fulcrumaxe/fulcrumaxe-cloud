@@ -1092,7 +1092,7 @@ export async function stopStartAct(kind, id, { call = api, signal } = {}) {
 export const ENGINE_ONLY_OWNER = "Only the account owner can add an engine.";
 export const ENGINE_NO_PRICE = "We couldn't read the price of an engine, so nothing was added. Add an engine in Budget & Billing.";
 const engineMoney = (n) => "$" + (Number.isInteger(n) ? String(n) : n.toFixed(2));
-const priceOf = (n) => (typeof n === "number" && Number.isFinite(n) && n >= 0 ? n : null);
+const priceOf = (n) => (typeof n === "number" && Number.isFinite(n) && n > 0 ? n : null);
 /** The sheet's sentence: the monthly price per engine, and that the change is prorated. */
 export const engineSheetLine = (price) => "This adds one engine to your plan for " + engineMoney(price) + " a month. The charge is prorated, so you pay part of a month now, then " + engineMoney(price) + " every month until you lower it in Budget & Billing.";
 /** What an engine costs and how many are paid for: { paid, price } or null. The price is plan data (the engine read Budget & Billing prints it from, else GET /api/plans), never a literal here. */

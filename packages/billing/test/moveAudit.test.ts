@@ -142,6 +142,35 @@ describe('audit rows for money moves (real Postgres, strict Stripe fake)', () =>
       expect(server.seen.filter((x) => x.method === 'POST')).toHaveLength(0);
     });
 
+    it('a write that went through but whose read-back failed is recorded as unknown, never refused (FU-443)', async () => {
+      const t = await billed([{ priceId: ENGINE, quantity: 2 }]);
+      await admin.query('UPDATE accounts SET engine_quantity = 2 WHERE id = $1', [t.accountId]);
+      let wrote = false;
+      server.world.onRequest = (req) => {
+        if (wrote) server.world.failNext.push(500, 500, 500, 500);
+        if (req.method === 'POST') wrote = true;
+      };
+      const res = await setEngineQuantity(ctx(t), { liveEngines: live(t), accountId: t.accountId, quantity: 4, stripe: like() });
+      server.world.onRequest = undefined;
+      server.world.failNext.length = 0;
+      // The client still sees the closed answer it always did; only the audit row tells the truth about the outcome.
+      expect(res).toEqual({ ok: false, reason: 'stripe_unavailable' });
+      expect(t.fake.items![0]!.quantity).toBe(4);
+      const r = await rows(t.accountId, 'billing.%');
+      expect(r.map((x) => x.payload)).toEqual([{ via: 'api', from: 2, to: 4, result: 'unknown', reason: 'stripe_unavailable' }]);
+    });
+
+    it('a failure before any write is still a refusal', async () => {
+      const t = await billed([{ priceId: ENGINE, quantity: 2 }]);
+      await admin.query('UPDATE accounts SET engine_quantity = 2 WHERE id = $1', [t.accountId]);
+      server.world.failNext.push(500, 500, 500, 500);
+      const res = await setEngineQuantity(ctx(t), { liveEngines: live(t), accountId: t.accountId, quantity: 4, stripe: like() });
+      server.world.failNext.length = 0;
+      expect(res).toEqual({ ok: false, reason: 'stripe_unavailable' });
+      const r = await rows(t.accountId, 'billing.%');
+      expect(r.map((x) => x.payload)).toEqual([{ via: 'api', from: 2, to: 4, result: 'refused', reason: 'stripe_unavailable' }]);
+    });
+
     it('an engine checkout that raises held engines writes the same row, marked via checkout', async () => {
       const t = await billed([{ priceId: STARTER, quantity: 1 }, { priceId: ENGINE, quantity: 2 }]);
       await admin.query('UPDATE accounts SET engine_quantity = 2 WHERE id = $1', [t.accountId]);
@@ -165,6 +194,22 @@ describe('audit rows for money moves (real Postgres, strict Stripe fake)', () =>
   });
 
   describe('a hosted plan added to a subscription', () => {
+    it('a plan item whose write went through but whose read-back failed is recorded as unknown (FU-443)', async () => {
+      const t = await billed([{ priceId: ENGINE, quantity: 2 }]);
+      let wrote = false;
+      server.world.onRequest = (req) => {
+        if (wrote) server.world.failNext.push(500, 500, 500, 500);
+        if (req.method === 'POST') wrote = true;
+      };
+      const res = await createCheckoutSession(ctx(t), { accountId: t.accountId, plan: 'team', successPath: '/billing/success', cancelPath: '/billing/cancel', stripe: like() });
+      server.world.onRequest = undefined;
+      server.world.failNext.length = 0;
+      expect(res).toEqual({ ok: false, reason: 'stripe_unavailable' });
+      expect(t.fake.items!.some((i) => i.priceId === TEAM)).toBe(true);
+      const r = await rows(t.accountId, 'billing.%');
+      expect(r.map((x) => [x.action, x.payload])).toEqual([['billing.plan_item_requested', { plan: 'team', quantity: 1, result: 'unknown', reason: 'stripe_unavailable' }]]);
+    });
+
     it('writes one plan_item_requested row (plan, quantity, result), and no checkout row', async () => {
       const t = await billed([{ priceId: ENGINE, quantity: 2 }]);
       expect(await createCheckoutSession(ctx(t), { accountId: t.accountId, plan: 'team', successPath: '/billing/success', cancelPath: '/billing/cancel', stripe: like() })).toMatchObject({ ok: true, itemAdded: true });

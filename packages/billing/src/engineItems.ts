@@ -96,7 +96,18 @@ async function readClock(scope: LockScope): Promise<string | null> {
   }
 }
 
-type Confirmed = { ok: true } | { ok: false; result: { ok: false; reason: string } };
+type Confirmed = { ok: true } | { ok: false; result: { ok: false; reason: string }; readFailed?: true };
+/**
+ * FU-443: results that stand for "a write was sent and only the read-back failed". Kept in a set, not as a field, so the result a caller sees and
+ * returns to a client is the same closed `stripe_unavailable` as before; only the audit row reads the difference.
+ */
+const WRITE_SENT_READBACK_FAILED = new WeakSet<object>();
+function unknownAfterWrite(): EngineResult {
+  const result = { ...STRIPE_UNAVAILABLE_RESULT };
+  WRITE_SENT_READBACK_FAILED.add(result);
+  return result;
+}
+
 async function confirm(pool: BillingCtx['pool'], scope: LockScope, stripe: StripeLike, stored: StoredSubscription, applied: (sub: Stripe.Subscription) => boolean): Promise<Confirmed> {
   let clock: string | null = null;
   let sub: Stripe.Subscription | null = null;
@@ -105,7 +116,7 @@ async function confirm(pool: BillingCtx['pool'], scope: LockScope, stripe: Strip
     clock = await readClock(scope);
     sub = await fetchStored(stripe, stored);
   }
-  if (!sub) return { ok: false, result: STRIPE_UNAVAILABLE_RESULT };
+  if (!sub) return { ok: false, result: STRIPE_UNAVAILABLE_RESULT, readFailed: true };
   if (applied(sub)) {
     const read = sub;
     const at = clock;
@@ -164,6 +175,7 @@ async function addUnlocked(pool: BillingCtx['pool'], scope: LockScope, stripe: S
     // Any other error may still have been applied (a timeout after the provider wrote): the answer is what the provider holds.
   }
   const confirmed = await confirm(pool, scope, stripe, stored, held);
+  if (!confirmed.ok && confirmed.readFailed) return unknownAfterWrite();
   return confirmed.ok ? { ok: true } : confirmed.result;
 }
 
@@ -198,8 +210,10 @@ export async function setEngineQuantity(ctx: BillingCtx, input: { accountId: str
 }
 
 /** PH-4.10p: how a money move answered, in the three words the audit row uses: the change is in place, the provider holds it for payment, or it was refused (with the closed reason). */
-export function moveOutcome(result: EngineResult): { result: 'applied' | 'held_for_payment' | 'refused'; reason?: string } {
+export function moveOutcome(result: EngineResult): { result: 'applied' | 'held_for_payment' | 'refused' | 'unknown'; reason?: string } {
   if (result.ok) return { result: 'applied' };
+  // FU-443: a write was sent and the read-back failed, so the charge may stand: never recorded as a refusal.
+  if (WRITE_SENT_READBACK_FAILED.has(result)) return { result: 'unknown', reason: result.reason };
   if (result.reason === PAYMENT_PENDING_RESULT.reason) return { result: 'held_for_payment' };
   return { result: 'refused', reason: result.reason };
 }
@@ -269,6 +283,7 @@ async function changeEngineUnlocked(pool: BillingCtx['pool'], scope: LockScope, 
     // As in the add: read back what the provider holds before answering.
   }
   const confirmed = await confirm(pool, scope, stripe, stored, (s) => (s.items?.data ?? []).some((i) => i.id === only.id && (i.quantity ?? 1) === quantity));
+  if (!confirmed.ok && confirmed.readFailed) return unknownAfterWrite();
   return confirmed.ok ? { ok: true } : confirmed.result;
 }
 

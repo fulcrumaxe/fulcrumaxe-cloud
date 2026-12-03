@@ -1088,7 +1088,7 @@ export function draftRefusal(e) {
   return { text: own ? e.message : DRAFT_FAILED, conflict: false, reload: false };
 }
 const INSTALL_BY_ERROR = {
-  public_repo: "This repo is public, so the engine installs into its private repo instead. Set that up first, then start the install again.", repo_visibility_unknown: PLAN_BY_ERROR.repo_visibility_unknown, setup_phase: PLAN_BY_ERROR.setup_phase, forbidden: "Only owners and admins can start the install again.",
+  public_repo: "This repo is public, so the engine installs into its private repo instead. Set that up first, then start the install again.", repo_visibility_unknown: "We couldn't tell whether this repo is private, so the install can't start. Try again in a minute.", setup_phase: PLAN_BY_ERROR.setup_phase, forbidden: "Only owners and admins can start the install again.",
   setup_not_placed: "The project isn't placed on a machine yet.", engine_release_unset: "No engine release is available for this machine yet.",
   boss_login_missing: "Your GitHub login couldn't be read, so the install can't be signed. Reconnect GitHub, then start the install again.",
   github_unavailable: "GitHub couldn't be reached. Start the install again in a minute.", github_refused: "GitHub refused the read. Check the GitHub App's access to this repo, then start the install again.",

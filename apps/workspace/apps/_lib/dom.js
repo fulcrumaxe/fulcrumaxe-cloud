@@ -41,10 +41,11 @@ export function timeNode(iso, withTime) {
   return h("time", { datetime: iso, title: iso }, formatDate(iso, withTime));
 }
 
-export async function confirmAction(message) {
+/** `options.cancelFirst`: the dialog opens with Cancel focused, so a bare Enter declines. A confirm that charges money passes it (FU-447); the others keep Yes first. */
+export async function confirmAction(message, options) {
   // Refuse rather than proceed unconfirmed if the themed dialog is missing.
   if (typeof window.fulcConfirm !== "function") return false;
-  return (await window.fulcConfirm(message)) === true;
+  return (await (options && options.cancelFirst === true ? window.fulcConfirm(message, { focus: "no" }) : window.fulcConfirm(message))) === true;
 }
 
 /** "10:03:30 UTC" for an ISO time, or null when it is not one. UTC, like the other times the runner screens word (a reset time). */

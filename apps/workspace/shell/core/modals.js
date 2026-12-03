@@ -26,12 +26,12 @@ export const FULCModals = {};
   // Trusted-Types-safe replacement for the old markup-string sink: takes a
   // DOM node (built by the caller with createElement / textContent, never
   // an HTML string) and swaps it in directly.
-  function showModal(bodyNode) {
+  function showModal(bodyNode, focusEl) {
     // dom-insert-ok: every caller in this file passes a body element it just built with createElement
     modalEl.replaceChildren(bodyNode);
     modalOverlay.classList.remove('hidden');
     // Focus first input or button
-    const focusTarget = modalEl.querySelector('input, button');
+    const focusTarget = focusEl || modalEl.querySelector('input, button');
     if (focusTarget) setTimeout(() => focusTarget.focus(), 50);
   }
 
@@ -93,7 +93,9 @@ export const FULCModals = {};
 
   // ── Confirm (replaces confirm()) ─────────────────────────────────────
 
-  window.fulcConfirm = function (message) {
+  // `options.focus: 'no'` opens with NO focused instead of YES, so a bare Enter declines. A confirm that charges money passes it (FU-447);
+  // every other confirm keeps YES as the first control.
+  window.fulcConfirm = function (message, options) {
     return new Promise((resolve) => {
       resolveCallback = resolve;
 
@@ -119,7 +121,7 @@ export const FULCModals = {};
       actions.appendChild(noBtn);
       body.appendChild(actions);
 
-      showModal(body);
+      showModal(body, options && options.focus === 'no' ? noBtn : null);
       yesBtn.onclick = () => hideModal(true);
       noBtn.onclick = () => hideModal(false);
     });
