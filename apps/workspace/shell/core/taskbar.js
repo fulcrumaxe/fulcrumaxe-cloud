@@ -274,6 +274,7 @@ import { workspaceMenuItems, syncElsewhereMarker, bindMenuKeys } from "./workspa
         } else if (ws.state === 'minimized') {
           window.FULCWM.restore(appId);
         } else if (active && active.id === appId &&
+                   (!window.FULCWM.isOnTop || window.FULCWM.isOnTop(appId)) &&
                    !(window.FULCWM.isRestorePending && window.FULCWM.isRestorePending())) {
           window.FULCWM.minimize(appId);
         } else {

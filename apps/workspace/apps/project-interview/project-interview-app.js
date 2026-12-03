@@ -71,7 +71,9 @@ function mountInterview(host, launchArg) {
   const root = h("div", { class: "pi-app", role: "region", "aria-label": "Project interview", tabindex: 0, "data-testid": "pi-app" });
   host.replaceChildren(root);
   const say = (s) => { st.error = s; };
-  const draw = () => { if (!destroyed) root.replaceChildren(h("h2", { class: "pi-title" }, "Plan a new project"), h("p", { class: "pi-error", role: "alert", "data-testid": "pi-error" }, st.error), ...(st.fix ? [h("button", { type: "button", class: "pi-btn", "data-testid": "pi-fix", onClick: () => { if (window.FULCWM) window.FULCWM.open(st.fix.app, st.fix.app === "onboarding" ? { repo_id: st.fix.repo } : undefined); } }, st.fix.label)] : []), screen()); };
+  // The window's mark in the dock while a refusal is on screen, so one that scrolled out of sight is still noticed. Cleared when the message goes.
+  const flag = (on) => { try { const t = window.FULCTaskbar; if (t && typeof t.setAppBadge === "function") t.setAppBadge("project-interview", on ? "!" : ""); } catch { /* the dock is a nicety */ } };
+  const draw = () => { if (!destroyed) flag(!!st.error); if (!destroyed) root.replaceChildren(h("h2", { class: "pi-title" }, "Plan a new project"), h("p", { class: "pi-error", role: "alert", "data-testid": "pi-error" }, st.error), ...(st.fix ? [h("button", { type: "button", class: "pi-btn", "data-testid": "pi-fix", onClick: () => { if (window.FULCWM) window.FULCWM.open(st.fix.app, st.fix.app === "onboarding" ? { repo_id: st.fix.repo } : undefined); } }, st.fix.label)] : []), screen()); };
   const safe = async (fn) => {
     st.busy = true; st.last = null; st.fix = null; say(""); draw();
     try { await fn(); } catch (e) { if (abortish(e)) return; say(words(e)); st.last = e; }
@@ -263,7 +265,11 @@ function mountInterview(host, launchArg) {
       st.setupMissing ? h("p", { class: "pi-note", "data-testid": "pi-setup-missing" }, "That setup isn't available, so choose a repository here instead.") : null,
       st.manifests.length ? (one ? h("p", { class: "pi-muted", "data-testid": "pi-manifest-one" }, "Interview: " + st.manifests[0].title) : sel("manifest", st.manifests.map((m, i) => [i, m.title]), "Interview", "pi-manifest")) : null,
       fixed ? h("p", { class: "pi-muted", "data-testid": "pi-repo-fixed" }, "For the repository " + (repoName || "of your setup")) : [sel("repo", st.repos.map((r) => [r.id, r.full_name]), "Repository", "pi-repo"), hint],
-      h("button", { type: "button", class: "pi-btn pi-primary", disabled: st.busy || !st.manifests.length, "data-testid": "pi-start", onClick: start }, "Start the interview"));
+      h("div", { class: "pi-start-row" },
+        h("button", { type: "button", class: "pi-btn pi-primary", disabled: st.busy || !st.manifests.length, "data-testid": "pi-start", onClick: start }, "Start the interview"),
+        // The same refusal as the alert above the form, beside the button the person just pressed (the alert can sit out of sight).
+        st.error ? h("span", { class: "pi-start-refusal", "data-testid": "pi-start-refusal" }, st.error) : null,
+        st.error && st.fix ? h("button", { type: "button", class: "pi-btn", "data-testid": "pi-start-fix", onClick: () => { if (window.FULCWM) window.FULCWM.open(st.fix.app, st.fix.app === "onboarding" ? { repo_id: st.fix.repo } : undefined); } }, st.fix.label) : null));
   }
 
   function questionScreen() {
@@ -360,7 +366,7 @@ function mountInterview(host, launchArg) {
   }
 
   begin();
-  return { refresh, destroy() { destroyed = true; abort.abort(); window.removeEventListener("pointerup", release); window.removeEventListener("pointercancel", release); host.replaceChildren(); } };
+  return { refresh, destroy() { destroyed = true; abort.abort(); window.removeEventListener("pointerup", release); window.removeEventListener("pointercancel", release); flag(false); host.replaceChildren(); } };
 }
 
 let current = null;

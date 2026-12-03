@@ -683,9 +683,14 @@ import { getItem, setItem, removeItem } from "./storage-ns.js";
     // Snap layout picker on maximize button hover
     setupSnapLayoutPicker(windowState);
 
-    // Click window to focus
+    // Click window to focus. pointerdown in the capture phase, so a click
+    // inside the app raises the window even when the app handles (and stops)
+    // the event itself. mousedown stays for the older mouse-only path.
+    win.addEventListener('pointerdown', function () {
+      _raiseOnPress(appId);
+    }, true);
     win.addEventListener('mousedown', function () {
-      focus(appId);
+      _raiseOnPress(appId);
     });
 
     // Setup drag and resize
@@ -1090,6 +1095,36 @@ import { getItem, setItem, removeItem } from "./storage-ns.js";
   }
 
   // ── Focus / Z-order ────────────────────────────────────────────────
+
+  // Highest z-index among the visible windows of the current workspace, or 0.
+  function _topVisibleZ(excludeAppId) {
+    var top = 0;
+    Object.values(windows).forEach(function (w) {
+      if (w.id === excludeAppId || w.state === 'minimized') return;
+      if (w.workspace !== activeWorkspace && w.workspace !== 0) return;
+      var z = parseInt(w.el.style.zIndex || 0, 10) || 0;
+      if (z > top) top = z;
+    });
+    return top;
+  }
+
+  // True when the window is the focused one AND nothing visible is stacked
+  // above it. A focused window that something covers is not "on top": a dock
+  // tap on it must bring it forward, not minimize it.
+  function isOnTop(appId) {
+    var ws = windows[appId];
+    if (!ws || ws.state === 'minimized') return false;
+    if (!ws.el.classList.contains('active')) return false;
+    var z = parseInt(ws.el.style.zIndex || 0, 10) || 0;
+    return z >= _topVisibleZ(appId);
+  }
+
+  // A press anywhere inside a window raises it. Cheap when it is already on
+  // top, so a drag or a run of clicks does not redo the dock each time.
+  function _raiseOnPress(appId) {
+    if (isOnTop(appId)) return;
+    focus(appId);
+  }
 
   function focus(appId) {
     if (!inRestoreFocus) externalFocusCount++;
@@ -2515,6 +2550,7 @@ import { getItem, setItem, removeItem } from "./storage-ns.js";
     toggleMaximize: toggleMaximize,
     focus: focus,
     isOpen: isOpen,
+    isOnTop: isOnTop,
     getOpen: getOpen,
     getActive: getActive,
     cycleNext: cycleNext,

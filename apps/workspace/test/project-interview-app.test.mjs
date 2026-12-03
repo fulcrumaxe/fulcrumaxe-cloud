@@ -192,3 +192,24 @@ describe("the onboarding launch handler (FU-383)", () => {
     expect(read("apps/project-interview/project-interview-app.js")).toMatch(/repo_id: st\.session\.repo_id, \.\.\.\(st\.session\.setup_id \? \{ setup_id: st\.session\.setup_id \} : \{\}\)/);
   });
 });
+
+describe("project-interview start refusal", () => {
+  beforeEach(() => { calls.length = 0; live = []; document.activeElement = null; });
+
+  it("shows the refusal beside the Start button, with its way forward, and marks the dock while it is on screen", async () => {
+    refusal = Object.assign(new Error("full"), { code: "no_eligible_machine" });
+    const badges = [];
+    window.FULCTaskbar = { setAppBadge: (id, text) => badges.push([id, text]) };
+    const host = await mountStart();
+    host.byId("pi-start").fire("click");
+    await until(() => host.byId("pi-start-refusal"));
+    expect(host.byId("pi-start-refusal").children.map((c) => c.text).join("")).toBe("Every machine is full or offline. Add a machine, or free one up.");
+    expect(host.byId("pi-start-fix")).toBeTruthy();
+    expect(badges.at(-1)).toEqual(["project-interview", "!"]);
+    refusal = null;
+    host.byId("pi-start").fire("click");
+    await until(() => host.byId("pi-prompt"));
+    expect(badges.at(-1)).toEqual(["project-interview", ""]);
+    delete window.FULCTaskbar;
+  });
+});
