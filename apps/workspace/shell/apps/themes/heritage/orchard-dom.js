@@ -16,14 +16,15 @@
 // values instead of a literal string. `typeof window` is guarded because
 // this module is imported directly by unit tests (branding-defaults.test.mjs)
 // under vitest's node environment, where no global `window` exists unless a
-// test stubs one -- the WS-B1 ruled default ("fulcrumaxe cloud") covers both
+// test stubs one -- the neutral brand word below covers both
 // that case and a real page where branding hasn't loaded yet.
 import { buildOrchardIcon } from "./orchard-icons.js";
 const SVG_NS = "http://www.w3.org/2000/svg";
-const WS_B1_DEFAULT_PRODUCT_NAME = "fulcrumaxe cloud";
+// Not a product name: the real one is window.brandingData.product_name (script.js owns the default).
+const NEUTRAL_BRAND_WORD = "fulcrumaxe";
 function currentProductName() {
-    if (typeof window === "undefined" || !window.brandingData) return WS_B1_DEFAULT_PRODUCT_NAME;
-    return window.brandingData.product_name || window.brandingData.os_name || WS_B1_DEFAULT_PRODUCT_NAME;
+    if (typeof window === "undefined" || !window.brandingData) return NEUTRAL_BRAND_WORD;
+    return window.brandingData.product_name || window.brandingData.os_name || NEUTRAL_BRAND_WORD;
 }
 function svgEl(tag, attrs) {
     const el = document.createElementNS(SVG_NS, tag);

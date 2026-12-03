@@ -125,7 +125,7 @@ test.describe("D#37 WS-L1 criterion 8: subscription-gate.spec.ts, four accounts"
       await expect(page.locator("#dock-pinned > *")).toHaveCount(0);
       await expect(page.locator("#subscription-gate-heading")).toHaveText("Choose a plan to open your workspace");
       await expect(page.locator("#subscription-gate-body")).toContainText(
-        "Your account doesn't have a subscription yet. A subscription unlocks your fulcrumaxe cloud workspace.",
+        "Your account doesn't have a subscription yet. A subscription unlocks your fulcrumaxe Forge workspace.",
       );
       // Keyboard: focus starts on the heading.
       await expect(page.locator("#subscription-gate-heading")).toBeFocused();

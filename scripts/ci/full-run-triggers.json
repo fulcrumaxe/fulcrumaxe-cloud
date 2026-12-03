@@ -81,6 +81,7 @@
     {"package":"packages/worker","watch":["packages/**","apps/**"],"reason":"packages/worker/test/conflictRoundSource.test.ts and other source scans walk packages and apps"},
     {"package":"packages/test-guard","watch":["packages/*/vitest.config.ts","apps/*/vitest.config.ts","packages/*/package.json","apps/*/package.json","pnpm-workspace.yaml","vitest.workspace.ts"],"reason":"packages/test-guard/test/workspace-coverage.test.ts walks every workspace package and checks its vitest.config.ts wires in the model-call guard"},
     {"package":"apps/live-e2e","watch":["apps/**","packages/**"],"reason":"apps/live-e2e/test/routing.test.ts lists every tracked file and reconciles it with the routing ledger"},
+    {"package":"packages/features","watch":["apps/workspace/profiles/**","packages/api/src/routes/**","apps/web/**"],"reason":"packages/features/test/surfaceInventory.test.ts reads the cloud profile, every API route module, the web route allowlist and vercel.json to check each is classified"},
     {"package":"packages/decisions","watch":["apps/**","packages/**"],"reason":"packages/decisions/test/neverDialledWorkspace.test.ts bans an identifier across every source and Markdown file in the repository (Markdown outside the two trees is an ignored path, left to the full run on main)"}
   ],
   "extra_edges": [
@@ -105,6 +106,8 @@
     {"from":"apps/web","to":"packages/cli","kind":"test","reason":"test/env-manifest.test.ts checks packages/cli/src/session.ts with existsSync"},
     {"from":"apps/workspace","to":"apps/web","kind":"test","reason":"test/ reads apps/web/lib/shell/headers.ts by path"},
     {"from":"apps/workspace","to":"packages/api","kind":"test","reason":"e2e/context-rules.spec.ts reads packages/api/fixtures/v1 by path"},
+    {"from":"apps/workspace","to":"packages/design","kind":"test","reason":"test/branding-defaults.test.mjs imports packages/design/src/brand.ts by relative path"},
+    {"from":"apps/workspace","to":"packages/partners","kind":"test","reason":"test/branding-defaults.test.mjs reads packages/partners/src/context/staticBrand.ts by path"},
     {"from":"apps/workspace","to":"packages/github","kind":"test","reason":"test/staging-fixes.test.mjs reads packages/github/src/installCallback.ts by path"},
     {"from":"apps/workspace","to":"packages/pipeline","kind":"test","reason":"test/pipeline-spec-refusal-codes.test.mjs reads packages/pipeline/src by path"},
     {"from":"apps/workspace","to":"packages/telemetry","kind":"test","reason":"test/onboarding-plan-copy.test.mjs reads packages/telemetry/src/errorCodes.ts by path"},

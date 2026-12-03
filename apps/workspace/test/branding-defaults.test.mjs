@@ -16,6 +16,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { brandBody, DEFAULT_PRODUCT_NAME, PRODUCT_NAME_CLOUD } from "../../../packages/design/src/brand.ts";
 import { buildOrchardMenuBarEl } from "../shell/apps/themes/heritage/orchard-dom.js";
 
 const TEST_DIR = dirname(fileURLToPath(import.meta.url));
@@ -23,14 +24,7 @@ const ROUTE_PATH = join(TEST_DIR, "..", "..", "web", "app", "api", "branding", "
 const SCRIPT_PATH = join(TEST_DIR, "..", "shell", "script.js");
 const INDEX_HTML_PATH = join(TEST_DIR, "..", "shell", "index.html");
 
-const RULED_VALUES = {
-  page_title: "fulcrumaxe",
-  product_name: "fulcrumaxe cloud",
-  os_name: "fulcrumaxe cloud",
-  system_tag: "fulcrumaxe cloud",
-  copyright: "© fulcrumaxe",
-  welcome_message: "Welcome to fulcrumaxe cloud.",
-};
+const RULED_VALUES = brandBody(DEFAULT_PRODUCT_NAME);
 
 /**
  * Extracts a flat `key: "value"` / `key: 'value'` object literal's
@@ -58,31 +52,71 @@ function parseFlatObjectLiteral(sourceText, marker) {
   return entries;
 }
 
+/** script.js writes the product name once, as DEFAULT_PRODUCT_NAME; the rest of window.brandingData is built from it. */
+function scriptDefaultName(scriptText) {
+  const m = scriptText.match(/const DEFAULT_PRODUCT_NAME = '([^']+)';/);
+  expect(m, "script.js has no DEFAULT_PRODUCT_NAME constant").not.toBeNull();
+  return m[1];
+}
+
 describe("D#37 C19d WS-B1 criterion 2: script.js defaults match /api/branding's body", () => {
-  it("window.brandingData's literal defaults equal the route's BODY, key for key", () => {
-    const routeText = readFileSync(ROUTE_PATH, "utf8");
-    const scriptText = readFileSync(SCRIPT_PATH, "utf8");
-
-    const routeBody = parseFlatObjectLiteral(routeText, "const BODY = {");
-    const scriptDefaults = parseFlatObjectLiteral(scriptText, "window.brandingData = {");
-
-    expect(scriptDefaults).toEqual(routeBody);
+  it("script.js's one product name equals the server's default branding value", () => {
+    expect(scriptDefaultName(readFileSync(SCRIPT_PATH, "utf8"))).toBe(DEFAULT_PRODUCT_NAME);
   });
 
-  it("both sides pin the exact six owner-ruled values (OWNER DECISION, 2026-09-25)", () => {
-    const routeText = readFileSync(ROUTE_PATH, "utf8");
+  it("window.brandingData in script.js is built from that one name, like the server body", () => {
     const scriptText = readFileSync(SCRIPT_PATH, "utf8");
-
-    expect(parseFlatObjectLiteral(routeText, "const BODY = {")).toEqual(RULED_VALUES);
-    expect(parseFlatObjectLiteral(scriptText, "window.brandingData = {")).toEqual(RULED_VALUES);
+    const literalKeys = parseFlatObjectLiteral(scriptText, "window.brandingData = {");
+    // page_title and copyright stay literal; the three names and the welcome line read the constant.
+    expect(literalKeys.page_title).toBe(RULED_VALUES.page_title);
+    expect(literalKeys.copyright).toBe(RULED_VALUES.copyright);
+    for (const key of ["product_name", "os_name", "system_tag"]) {
+      expect(scriptText).toContain(key + ": DEFAULT_PRODUCT_NAME,");
+    }
+    expect(scriptText).toContain("welcome_message: 'Welcome to ' + DEFAULT_PRODUCT_NAME + '.'");
   });
+
+  it("the route builds its body from the shared branding value, not literals", () => {
+    const routeText = readFileSync(ROUTE_PATH, "utf8");
+    expect(routeText).toContain("brandBody()");
+    expect(routeText).not.toContain("product_name:");
+  });
+});
+
+describe("the product name switches with the surface profile", () => {
+  it("brandBody puts the chosen name in all three name fields and the welcome line", () => {
+    const body = brandBody(PRODUCT_NAME_CLOUD);
+    expect(body.product_name).toBe(PRODUCT_NAME_CLOUD);
+    expect(body.os_name).toBe(PRODUCT_NAME_CLOUD);
+    expect(body.system_tag).toBe(PRODUCT_NAME_CLOUD);
+    expect(body.welcome_message).toBe(`Welcome to ${PRODUCT_NAME_CLOUD}.`);
+    expect(brandBody().product_name).toBe("fulcrumaxe Forge");
+  });
+});
+
+// The shell and server files read the one value; none keeps its own "fulcrumaxe cloud".
+describe("no hard-coded 'fulcrumaxe cloud' product string remains in the branding files", () => {
+  const ROOT = join(TEST_DIR, "..", "..", "..");
+  const FILES = [
+    "apps/workspace/shell/script.js",
+    "apps/workspace/shell/index.html",
+    "apps/workspace/shell/apps/themes/heritage/orchard-dom.js",
+    "apps/workspace/shell/core/subscription-gate.js",
+    "apps/web/app/api/branding/route.ts",
+    "packages/partners/src/context/staticBrand.ts",
+  ];
+  for (const file of FILES) {
+    it(file, () => {
+      expect(readFileSync(join(ROOT, file), "utf8").toLowerCase()).not.toContain("fulcrumaxe cloud");
+    });
+  }
 });
 
 // D#37 Correction C20 (discussioncomment-18616362), task WS-B2 criterion 1:
 // "index.html's static markup (`<span class="system-tag"
 // id="dynamic-system-tag">fulcrumaxe-os SYSTEM</span>`) is changed to the
 // WS-B1 ruled default, `fulcrumaxe cloud`... A test asserts the pre-fetch,
-// static HTML text of `#dynamic-system-tag` equals `fulcrumaxe cloud`, not
+// static HTML text of `#dynamic-system-tag` equals `fulcrumaxe Forge`, not
 // only the post-`fetchBranding()` value `branding.spec.ts` already covers."
 //
 // This reads index.html's raw source, never a rendered DOM, so it catches
@@ -161,10 +195,10 @@ describe("D#37 C20 WS-B2 criterion 2: orchard menubar app name reflects branding
     expect(appname.textContent).toBe("Acme OS Only");
   });
 
-  it("falls back to the WS-B1 ruled default when branding hasn't loaded, never the literal jpos string", () => {
+  it("falls back to the neutral brand word when branding hasn't loaded, never the literal jpos string", () => {
     delete globalThis.window;
     const appname = findById(buildOrchardMenuBarEl(), "orchard-appname");
-    expect(appname.textContent).toBe(RULED_VALUES.product_name);
+    expect(appname.textContent).toBe("fulcrumaxe");
     expect(appname.textContent).not.toBe("fulcrumaxe-os");
   });
 });

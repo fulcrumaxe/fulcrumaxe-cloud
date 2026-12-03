@@ -36,13 +36,19 @@ window.inputIsEditing = false;
 // boot screen never flashes jpos text ("JP OP V.0.1", "Formal Hosting
 // LLC", "Jungle We Like Fun And Games", "CONNECTING TO THE CONSTRUCT")
 // under any network condition.
+//
+// The product name is written ONCE, here; every other shell file reads
+// window.brandingData. A static page cannot import the server's value
+// (packages/design/src/brand.ts), so branding-defaults.test.mjs pins this
+// constant to it.
+const DEFAULT_PRODUCT_NAME = 'fulcrumaxe Forge';
 window.brandingData = {
   page_title: 'fulcrumaxe',
-  product_name: 'fulcrumaxe cloud',
-  os_name: 'fulcrumaxe cloud',
-  system_tag: 'fulcrumaxe cloud',
+  product_name: DEFAULT_PRODUCT_NAME,
+  os_name: DEFAULT_PRODUCT_NAME,
+  system_tag: DEFAULT_PRODUCT_NAME,
   copyright: '© fulcrumaxe',
-  welcome_message: 'Welcome to fulcrumaxe cloud.'
+  welcome_message: 'Welcome to ' + DEFAULT_PRODUCT_NAME + '.'
 };
 
 // ── Profile Fetch ──────────────────────────────────────────────────
