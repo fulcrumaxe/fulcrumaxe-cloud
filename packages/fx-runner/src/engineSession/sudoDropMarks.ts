@@ -16,8 +16,8 @@ export interface SudoDropMarks {
   stamp(name: string): boolean;
   /** True only for a name stamped at this version or a later one. Never throws. */
   has(name: string): boolean;
-  /** Forgets the name (the VM is being made again or is gone). Never throws; a record that cannot be rewritten is left, and a stamp left behind only matters until the next fresh start stamps or clears it. */
-  clear(name: string): void;
+  /** Forgets the name (the VM is being made again or is gone). Never throws. True when no stamp for the name remains; false when one may remain because the record could not be read or rewritten, and a start that is about to make a new disk then fails closed. */
+  clear(name: string): boolean;
 }
 
 export function createSudoDropMarks(deps: { stateDir: string; uid: number }): SudoDropMarks {
@@ -57,10 +57,10 @@ export function createSudoDropMarks(deps: { stateDir: string; uid: number }): Su
     },
     clear(name) {
       const held = read();
-      if (held === undefined || !(name in held)) return;
-      const rest = { ...held };
+      if (held !== undefined && !(name in held)) return true;
+      const rest = { ...(held ?? {}) }; // a record that cannot be read is replaced by an empty one, or the clear is reported as failed
       delete rest[name];
-      write(rest);
+      return write(rest);
     },
   };
 }
