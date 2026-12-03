@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Pool, PoolClient } from 'pg';
 import { createPool } from '../src/pool.js';
+import { OPS_VIEW_ALLOWLIST } from '../src/opsInventory.js';
 import { PG_ERROR } from './helpers/pgErrors.js';
 
 /**
@@ -26,6 +27,18 @@ describe('staff console roles, tables and functions (OPS-C1)', () => {
   };
   const denied = (role: string, sql: string) =>
     expect(run(role, (c) => c.query(sql))).rejects.toMatchObject({ code: PG_ERROR.INSUFFICIENT_PRIVILEGE });
+
+  /** Every column-level grant ops_console holds, except on the allowlisted console views owned by ops_owner (1156). A view owned by anyone else still shows up. */
+  const consoleColumnGrants = async (c: PoolClient) =>
+    c.query(
+      `SELECT g.table_name, g.column_name FROM information_schema.role_column_grants g
+        WHERE g.grantee = 'ops_console'
+          AND NOT EXISTS (SELECT 1 FROM pg_class v
+                           WHERE v.relnamespace = 'public'::regnamespace AND v.relname = g.table_name
+                             AND v.relkind = 'v' AND pg_get_userbyid(v.relowner) = 'ops_owner'
+                             AND v.relname = ANY($1::text[]))`,
+      [[...OPS_VIEW_ALLOWLIST]],
+    );
 
   beforeAll(async () => {
     pool = createPool(process.env.DATABASE_URL!);
@@ -79,7 +92,7 @@ describe('staff console roles, tables and functions (OPS-C1)', () => {
        WHERE g.grantee = 'ops_console' AND t.table_type = 'BASE TABLE'`,
     );
     expect(tableGrants.rows).toEqual([]);
-    const columnGrants = await admin.query(`SELECT table_name, column_name FROM information_schema.role_column_grants WHERE grantee = 'ops_console'`);
+    const columnGrants = await consoleColumnGrants(admin);
     expect(columnGrants.rows).toEqual([]);
     // Effective privilege (catches a grant to PUBLIC or through a role): every base table, every column, every sequence.
     const tables = await admin.query<{ relname: string; any_col: boolean; table_priv: boolean }>(`
@@ -93,6 +106,20 @@ describe('staff console roles, tables and functions (OPS-C1)', () => {
       SELECT s.relname FROM (SELECT c.oid, c.relname FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'S' OFFSET 0) s
        WHERE has_sequence_privilege('ops_console', s.oid, 'USAGE, SELECT, UPDATE')`);
     expect(seqs.rows).toEqual([]);
+  });
+
+  it('C1-3: a view that is not an allowlisted ops_owner view, granted to ops_console, is still caught', async () => {
+    await admin.query('BEGIN');
+    try {
+      await admin.query(`CREATE VIEW c13_leak AS SELECT id FROM accounts`);
+      await admin.query(`GRANT SELECT ON c13_leak TO ops_console`);
+      expect((await consoleColumnGrants(admin)).rows).toEqual([{ table_name: 'c13_leak', column_name: 'id' }]);
+      // Owned by ops_owner but not on the allowlist: caught too.
+      await admin.query(`ALTER VIEW c13_leak OWNER TO ops_owner`);
+      expect((await consoleColumnGrants(admin)).rows).toEqual([{ table_name: 'c13_leak', column_name: 'id' }]);
+    } finally {
+      await admin.query('ROLLBACK');
+    }
   });
 
   it('C1-4: ops_owner cannot read model-key columns, run payloads or run envelopes', async () => {

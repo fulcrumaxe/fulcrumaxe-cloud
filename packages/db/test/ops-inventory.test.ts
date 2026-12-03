@@ -43,12 +43,12 @@ describe('ops inventory (OPS-C1)', () => {
   it('(a) names a view owned by ops_owner that is not on the allowlist', async () => {
     const sql = `CREATE VIEW ops_fixture_view AS SELECT 1 AS x; ALTER VIEW ops_fixture_view OWNER TO ops_owner;`;
     expect(await inventory(sql)).toEqual(['view:ops_fixture_view:not_allowlisted']);
-    expect(await inventory(sql, ['ops_fixture_view'])).toEqual([]);
+    expect(await inventory(sql, [...OPS_VIEW_ALLOWLIST, 'ops_fixture_view'])).toEqual([]);
   });
 
   it('(b) names an allowlisted view with SELECT held by a role other than ops_console', async () => {
     const base = `CREATE VIEW ops_fixture_view AS SELECT 1 AS x; ALTER VIEW ops_fixture_view OWNER TO ops_owner;`;
-    const allow = ['ops_fixture_view'];
+    const allow = [...OPS_VIEW_ALLOWLIST, 'ops_fixture_view'];
     expect(await inventory(`${base} GRANT SELECT ON ops_fixture_view TO ops_console;`, allow)).toEqual([]);
     expect(await inventory(`${base} GRANT SELECT ON ops_fixture_view TO app_user;`, allow)).toEqual(['view:ops_fixture_view:grant:app_user']);
     expect(await inventory(`${base} GRANT SELECT ON ops_fixture_view TO PUBLIC;`, allow)).toEqual(['view:ops_fixture_view:grant:public']);

@@ -2,9 +2,9 @@ import type { PoolClient } from 'pg';
 
 /**
  * The views the operator console may read, by name. A view owned by `ops_owner` that is not listed here is a violation: each
- * later ops row adds its own view's name in the same change that creates it. Empty until the first ops view exists.
+ * later ops row adds its own view's name in the same change that creates it.
  */
-export const OPS_VIEW_ALLOWLIST: readonly string[] = [];
+export const OPS_VIEW_ALLOWLIST: readonly string[] = ['ops_surface_environment', 'ops_surface_audit_recent'];
 
 /**
  * D#68 OPS-C1: the ops inventory. Returns one string per violation, empty when the schema is clean:

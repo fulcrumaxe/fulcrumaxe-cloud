@@ -26,7 +26,18 @@ SELECT 'COLUMN' AS section, table_name, column_name, ordinal_position, data_type
        is_nullable, column_default, character_maximum_length, numeric_precision
 FROM information_schema.columns
 WHERE table_schema = 'public'
+  AND NOT EXISTS (SELECT 1 FROM pg_class v
+                   WHERE v.relnamespace = 'public'::regnamespace AND v.relname = table_name AND v.relkind IN ('v', 'm')
+                     AND pg_get_userbyid(v.relowner) = 'ops_owner')
 ORDER BY table_name, ordinal_position;
+
+-- The operator console's views (owned by ops_owner, readable by ops_console only) are invisible to information_schema.columns for any other role, and the
+-- migrating role differs between the two paths, so their columns are listed from the catalog, which does not filter by privilege.
+SELECT 'OPS_VIEW_COLUMN' AS section, c.relname, a.attname, a.attnum, format_type(a.atttypid, a.atttypmod) AS data_type
+FROM pg_class c
+JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
+WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('v', 'm') AND pg_get_userbyid(c.relowner) = 'ops_owner'
+ORDER BY c.relname, a.attnum;
 
 SELECT 'POLICY' AS section, tablename, policyname, permissive, roles, cmd, qual, with_check
 FROM pg_policies

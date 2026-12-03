@@ -435,7 +435,7 @@ describe('surface settings [pg]', () => {
       const { rows } = await admin.query<{ sig: string }>(`
         SELECT p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')' AS sig
           FROM pg_proc p
-         WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE '%surface%'
+         WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE '%surface%' AND p.proname <> 'ops_surface_account_lookup'
            AND has_function_privilege('ops_console', p.oid, 'EXECUTE')
          ORDER BY 1`);
       expect(rows.map((r) => r.sig)).toEqual([

@@ -11,6 +11,9 @@ export default async function HomePage() {
     <main>
       <h1>Operator console</h1>
       <p>You are signed in. The console&apos;s pages arrive in later changes.</p>
+      <p>
+        <a href="/surfaces">Surfaces</a>: switch product areas on or off for this environment or for one account.
+      </p>
       <SignOutButton />
     </main>
   );

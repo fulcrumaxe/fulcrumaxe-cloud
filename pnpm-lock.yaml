@@ -129,6 +129,9 @@ importers:
       '@fx/db':
         specifier: workspace:*
         version: link:../../packages/db
+      '@fx/features':
+        specifier: workspace:*
+        version: link:../../packages/features
       '@fx/telemetry':
         specifier: workspace:*
         version: link:../../packages/telemetry
