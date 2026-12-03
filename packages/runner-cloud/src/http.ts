@@ -201,6 +201,13 @@ export interface RunnerCloudDeps {
    */
   repoVisibility?: (accountId: string, repoId: string, signal?: AbortSignal) => Promise<"private" | "public" | "unknown">;
   /**
+   * Whether a repository is brand new (no commit at all), asked of GitHub live (apps/web supplies it). The server decides what a "new" project is; the client's `kind` and the
+   * address's `?create=ok` only ask. Anything but "new" refuses `kind: "new"`. Absent is "unknown".
+   */
+  repoIsNew?: (accountId: string, repoId: string, signal?: AbortSignal) => Promise<"new" | "existing" | "unknown">;
+  /** Test seam: the deadline for one newness read (default `REPO_NEWNESS_READ_TIMEOUT_MS`). */
+  repoNewnessTimeoutMs?: number;
+  /**
    * D#845 ON-7b: the GitHub account (user or organisation) one team installation sits on, asked of GitHub live (apps/web supplies it: `GET /app/installations/{id}` with the App
    * JWT). `null` is "not an owner" (gone, suspended, another App's). Throws when GitHub cannot say. Absent, the picker reports its owners as unknown.
    */

@@ -39,7 +39,11 @@ import { resolveWindow } from "./stats.js";
  */
 
 /** Whether a repo is private, asked of GitHub on every call and never remembered. Anything but a clear "private" or "public" is refused (fail closed). Production registers it. */
-export const engineSettingsDeps: { getVisibility: (() => (accountId: string, repoId: string) => Promise<"private" | "public" | "unknown">) | null } = { getVisibility: null };
+export const engineSettingsDeps: {
+  getVisibility: (() => (accountId: string, repoId: string) => Promise<"private" | "public" | "unknown">) | null;
+  /** PH-4.9-F3: whether a repo is brand new (no commit), asked of GitHub on every call. The new-project interview's confirm needs it for `kind: "new"`. Production registers it; absent is "unknown", which refuses. */
+  getIsNew: (() => (accountId: string, repoId: string) => Promise<"new" | "existing" | "unknown">) | null;
+} = { getVisibility: null, getIsNew: null };
 
 const READ = { principals: ["session", "token"] as ("session" | "token")[], scope: "read" as const, minRole: "member" as const, idempotency: "never" as const, rateClass: "read" };
 const idParams = z.object({ id: z.string() });

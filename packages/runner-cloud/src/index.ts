@@ -430,6 +430,7 @@ export {
 export {
   placeProjectRoute,
 } from "./projectConfirm.js";
+export { REPO_NEWNESS_READ_TIMEOUT_MS, readRepoNewness, type RepoNewness } from "./repoNewness.js";
 export {
   cleanupOpen,
   issueDueCleanups,

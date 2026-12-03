@@ -54,7 +54,7 @@ describe("confirming a project [pg]", () => {
   type World = Awaited<ReturnType<typeof world>>;
 
   const confirm = (w: World, repoId: string, body: Record<string, unknown>, o: { user?: string; deps?: Partial<RunnerCloudDeps> } = {}) =>
-    placeProjectRoute(h.deps({ ...vis("private"), ...o.deps }), { accountId: w.a.accountId, userId: o.user ?? w.a.o1 }, repoId, { kind: "existing", ...body });
+    placeProjectRoute(h.deps({ ...vis("private"), repoIsNew: async () => "new", ...o.deps }), { accountId: w.a.accountId, userId: o.user ?? w.a.o1 }, repoId, { kind: "existing", ...body });
   const code = async (p: Promise<unknown>): Promise<string> => {
     try {
       await p;
@@ -100,6 +100,45 @@ describe("confirming a project [pg]", () => {
     const res = await confirm(w, w.r1, { kind: "new" });
     expect(res.body).toMatchObject({ kind: "new", phase: "plan", runner_id: w.m1 });
     expect(await q(`SELECT phase, survey_run_id, (SELECT count(*)::int FROM project_drafts WHERE account_id = $1) AS drafts FROM project_setups WHERE account_id = $1`, [w.a.accountId])).toEqual([{ phase: "plan", survey_run_id: null, drafts: 0 }]);
+  });
+
+  // PH-4.9-F3 (CWE-807): the client's `kind: "new"` is a claim. The server asks GitHub whether the repository has any commit before anything is written.
+  describe("a crafted kind=new on a repo that is not new", () => {
+    const crafted: Array<[string, Partial<RunnerCloudDeps>, string]> = [
+      ["a repo with commits", { repoIsNew: async () => "existing" }, "409 repo_not_new"],
+      ["GitHub could not say", { repoIsNew: async () => "unknown" }, "409 repo_new_unknown"],
+      ["a reader that rejects", { repoIsNew: async () => Promise.reject(new Error("github down")) }, "409 repo_new_unknown"],
+      ["a reader that throws", { repoIsNew: () => { throw new Error("no client"); } }, "409 repo_new_unknown"],
+      ["a reader that answers nonsense", { repoIsNew: async () => "yes" as never }, "409 repo_new_unknown"],
+      ["a missing reader", { repoIsNew: undefined }, "409 repo_new_unknown"],
+      ["a reader that never answers", { repoIsNew: () => new Promise<never>(() => undefined), repoNewnessTimeoutMs: 20 }, "409 repo_new_unknown"],
+    ];
+    it.each(crafted)("is refused and writes nothing: %s", async (_name, deps, want) => {
+      const w = await world();
+      const before = await snapshot(w);
+      expect(await code(confirm(w, w.r1, { kind: "new", runner_id: w.m1 }, { deps }))).toBe(want);
+      expect(await snapshot(w)).toEqual(before);
+    });
+
+    it("the same repo is accepted as an existing project, whatever the newness reader says", async () => {
+      const w = await world();
+      const res = await confirm(w, w.r1, { kind: "existing", runner_id: w.m1 }, { deps: { repoIsNew: async () => "existing" } });
+      expect(res.body).toMatchObject({ kind: "existing", phase: "survey" });
+    });
+
+    it("an existing confirm never asks the newness reader", async () => {
+      const w = await world();
+      let asked = 0;
+      await confirm(w, w.r1, { kind: "existing", runner_id: w.m1 }, { deps: { repoIsNew: async () => { asked++; return "new"; } } });
+      expect(asked).toBe(0);
+    });
+
+    it("reads the repo that was asked about, for the caller's account", async () => {
+      const w = await world();
+      const seen: Array<[string, string]> = [];
+      await confirm(w, w.r1, { kind: "new", runner_id: w.m1 }, { deps: { repoIsNew: async (a, r) => { seen.push([a, r]); return "new"; } } });
+      expect(seen).toEqual([[w.a.accountId, w.r1]]);
+    });
   });
 
   it("makes each write raise in turn and leaves nothing behind", async () => {

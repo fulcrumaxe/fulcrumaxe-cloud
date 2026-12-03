@@ -15,12 +15,14 @@ import { classify, type Facts } from '../src/routes/new-project-interview.js';
 import { synthetic } from '../../interview/test/fixtures/syntheticManifest.js';
 
 type Vis = 'private' | 'public' | 'unknown';
+type Newness = 'new' | 'existing' | 'unknown';
 interface Res { status: number; json: { error?: { code: string; message: string }; data?: Record<string, unknown>; setup_id?: string; session?: { id: string; setup_id: string | null; status: string; rev: number }; project_draft_id?: string } }
 
 /** D#291 FU-383 [pg]: Start for a new project, through the real dispatcher, the real confirm and the real definers. GitHub's visibility is the one stubbed port. */
 describe('new project interview [pg]', () => {
   let adminPool: Pool, appPool: Pool, opsPool: Pool, admin: PoolClient, dir: string;
   let vis: Vis = 'private';
+  let newness: Newness = 'new'; // GitHub's answer to "does this repo have a commit" (PH-4.9-F3); the picker creates repos empty
   let seq = 9_300_000 + Math.floor(Math.random() * 100_000);
   const accounts: F2Fixture[] = [];
 
@@ -34,9 +36,11 @@ describe('new project interview [pg]', () => {
     writeFileSync(path.join(dir, 'bundle.json'), JSON.stringify([synthetic]));
     process.env.FX_INTERVIEW_MANIFESTS_FILE = path.join(dir, 'bundle.json');
     engineSettingsDeps.getVisibility = () => async () => vis;
+    engineSettingsDeps.getIsNew = () => async () => newness;
   });
   afterAll(async () => {
     engineSettingsDeps.getVisibility = null;
+    engineSettingsDeps.getIsNew = null;
     delete process.env.FX_INTERVIEW_MANIFESTS_FILE;
     for (const a of accounts) await admin.query('DELETE FROM engine_repo_quota WHERE account_id = $1', [a.accountId]);
     rmSync(dir, { recursive: true, force: true });
@@ -47,6 +51,7 @@ describe('new project interview [pg]', () => {
   const q = async (sql: string, args: unknown[]) => (await admin.query(sql, args)).rows;
   async function world(machines = 1) {
     vis = 'private';
+    newness = 'new';
     const a = await seedF2(admin);
     accounts.push(a);
     const repo = async (name = `r${seq}`): Promise<string> => {
@@ -103,6 +108,17 @@ describe('new project interview [pg]', () => {
     expect(await counts(w)).toEqual({ setups: 1, sessions: 1, placements: 1, ticks: 1, runs: 0 });
     expect(await q(`SELECT 1 FROM audit_log WHERE account_id = $1 AND action = 'project.setup_started'`, [w.a.accountId])).toHaveLength(1);
     expect(await q(`SELECT 1 FROM domain_events WHERE account_id = $1 AND type = 'setup.changed'`, [w.a.accountId])).toHaveLength(1);
+  });
+
+  it('PH-4.9-F3: a repo that already has commits (or that GitHub cannot read) is refused before anything is written, and the other refusals keep their own codes', async () => {
+    const w = await world();
+    newness = 'existing';
+    await refused(w, await w.repo(), 409, 'repo_not_new');
+    const u = await world();
+    newness = 'unknown';
+    await refused(u, await u.repo(), 409, 'repo_new_unknown');
+    const none = await world(0);
+    await refused(none, await none.repo(), 409, 'no_eligible_machine');
   });
 
   it('case A refusals write nothing and keep the confirm\'s own code: no machine, no free engine (402), unknown visibility, account not active, no template bundle', async () => {

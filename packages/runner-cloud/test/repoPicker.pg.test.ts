@@ -329,4 +329,44 @@ describe("the project picker read [pg]", () => {
     expect(bypass.owners.map((o) => o.gh_id)).toEqual([mine]);
     expect(port.mock.calls.map((c) => c[0])).not.toContain(theirs);
   });
+  // PH-4.9-F3: the server, not the address, says whether the repo a create returned to is new.
+  describe("new_check (the server's word on a returned repo)", () => {
+    const read = async (f: F2Fixture, id: string | null, over: Parameters<Harness["deps"]>[0] = {}) => {
+      const res = await respond(() => listPickerRepos(h.deps({ now: () => T0, repoVisibility: async () => "private", ...over }), { accountId: f.accountId, userId: f.o1 }, id));
+      expect(res.status).toBe(200);
+      return res.body as Body & { new_check?: { id: string; newness: string } };
+    };
+
+    it.each(["new", "existing", "unknown"] as const)("names what GitHub said for one of the account's own repos: %s", async (answer) => {
+      const f = await fresh();
+      const mine = await repo(f, "mine");
+      await repo(f, "second");
+      const asked: string[] = [];
+      const body = await read(f, mine.toUpperCase(), { repoIsNew: async (_a, id) => { asked.push(id); return answer; } });
+      expect(body.new_check).toEqual({ id: mine, newness: answer });
+      expect(asked).toEqual([mine]);
+    });
+
+    it("a repo of another account, an unknown id and a non-uuid get no verdict and no GitHub read", async () => {
+      const f = await fresh();
+      const other = await fresh();
+      await repo(f, "mine");
+      const theirs = await repo(other, "theirs");
+      const reader = vi.fn(async () => "new" as const);
+      for (const id of [theirs, randomUUID(), "not-an-id", "", null]) {
+        const body = await read(f, id, { repoIsNew: reader });
+        expect(body, String(id)).not.toHaveProperty("new_check");
+      }
+      expect(reader).not.toHaveBeenCalled();
+    });
+
+    it("without a reader or when it fails, the verdict is unknown; a plain read has no new_check", async () => {
+      const f = await fresh();
+      const mine = await repo(f, "mine");
+      expect((await read(f, mine)).new_check).toEqual({ id: mine, newness: "unknown" });
+      expect((await read(f, mine, { repoIsNew: async () => Promise.reject(new Error("ghs_secret")) })).new_check).toEqual({ id: mine, newness: "unknown" });
+      const plain = await read(f, null, { repoIsNew: async () => "new" });
+      expect(plain).not.toHaveProperty("new_check");
+    });
+  });
 });

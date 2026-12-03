@@ -45,7 +45,7 @@ describe("the engine quantity: lock order, confirm coverage and the rotation att
     }
   };
   const confirm = (repoId: string, runnerId?: string) =>
-    placeProjectRoute(h.deps({ repoVisibility: async () => "private" }), { accountId: f.accountId, userId: f.o1 }, repoId, { kind: "new", ...(runnerId ? { runner_id: runnerId } : {}) });
+    placeProjectRoute(h.deps({ repoVisibility: async () => "private", repoIsNew: async () => "new" }), { accountId: f.accountId, userId: f.o1 }, repoId, { kind: "new", ...(runnerId ? { runner_id: runnerId } : {}) });
   async function reset(quantity: number): Promise<void> {
     await h.admin.query("DELETE FROM project_setups WHERE account_id = $1", [f.accountId]);
     await h.admin.query("DELETE FROM project_placements WHERE account_id = $1", [f.accountId]);
