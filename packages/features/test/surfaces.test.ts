@@ -16,7 +16,7 @@ const CLOUD_ONLY = SURFACE_KEYS.filter((k) => k !== "engine");
 
 describe("the surface catalogue", () => {
   it("has exactly the frozen key list, one entry per key, in the same order", () => {
-    expect([...SURFACE_KEYS]).toEqual(["engine", "pipeline", "assistant", "memory", "sitekit", "partners", "vercel", "developer_api", "hosted_plans", "compute"]);
+    expect([...SURFACE_KEYS]).toEqual(["engine", "pipeline", "assistant", "memory", "sitekit", "partners", "vercel", "developer_api", "hosted_plans", "compute", "labs"]);
     expect(SURFACES.map((s) => s.key)).toEqual([...SURFACE_KEYS]);
   });
 
@@ -35,6 +35,11 @@ describe("the surface catalogue", () => {
       expect(s.label).not.toMatch(/_/);
       expect(s.description.length).toBeGreaterThan(10);
     }
+  });
+
+  it("labs is off in production and on in staging and dev", () => {
+    const labs = (env: string) => resolveSurfaces({ deployEnv: env }).find((s) => s.key === "labs")!.on;
+    expect([labs("production"), labs("staging"), labs("dev")]).toEqual([false, true, true]);
   });
 
   it("isSurfaceKey rejects unknown and non-string values", () => {

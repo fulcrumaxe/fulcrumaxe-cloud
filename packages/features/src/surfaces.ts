@@ -36,6 +36,7 @@ export const SURFACE_KEYS = [
   "developer_api",
   "hosted_plans",
   "compute",
+  "labs",
 ] as const;
 
 export type SurfaceKey = (typeof SURFACE_KEYS)[number];
@@ -75,6 +76,7 @@ export const SURFACES: readonly SurfaceEntry[] = [
   { key: "developer_api", label: "Developer API", defaults: CLOUD_DEFAULTS, description: "API tokens, webhook endpoints and the API reference app. Off at first." },
   { key: "hosted_plans", label: "Hosted plans", defaults: CLOUD_DEFAULTS, description: "Starter, team and scale plans, model and compute budgets, usage." },
   { key: "compute", label: "Compute", defaults: CLOUD_DEFAULTS, description: "The Compute app (not built yet; its key is reserved)." },
+  { key: "labs", label: "Labs", defaults: CLOUD_DEFAULTS, description: "Experiments that are not part of a launched product: Visual QA. Off in production, on in staging and dev." },
 ];
 
 export function isSurfaceKey(value: unknown): value is SurfaceKey {

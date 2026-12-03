@@ -59,6 +59,13 @@ export const DESKTOP_APPS: Readonly<Record<string, Classified>> = {
   compute: { surface: "compute", note: "Listed in dock_order only; not built yet." },
 };
 
+/**
+ * Surfaces whose key exists (catalogue, CHECK constraint) before anything is classified under it. `labs` carries Visual QA: its app and its
+ * `visual-qa/` routes arrive in later changes and each of those classifies itself as `labs`, at which point the key leaves this list
+ * (`test/surfaceInventory.test.ts` fails while a reserved key is already claimed, so the list cannot go stale).
+ */
+export const RESERVED_SURFACES: readonly SurfaceKey[] = ["labs"];
+
 // ---------------------------------------------------------------------------
 // Onboarding steps (ENGINE_STEPS in @fx/core engineTrack, ONBOARDING_STEPS in progress)
 // ---------------------------------------------------------------------------
