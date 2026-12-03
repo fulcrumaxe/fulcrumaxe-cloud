@@ -44,10 +44,13 @@ describe("model-call guard violation fixture", () => {
   it("does not block fetch() to an unrelated host", async () => {
     // Guard against a guard that is too broad: it must not throw for hosts
     // outside the forbidden list. We only assert it does NOT throw the
-    // guard's own error; a real network failure in a sandboxed test
-    // environment is expected and not what this fixture is checking.
+    // guard's own error. The target is the loopback discard port, which
+    // refuses at once, so the check never waits on a real network; the abort
+    // signal is a second bound in case something does listen there.
     try {
-      await fetch("https://example.com/not-a-model-endpoint");
+      await fetch("http://127.0.0.1:9/not-a-model-endpoint", {
+        signal: AbortSignal.timeout(1500),
+      });
     } catch (err) {
       expect((err as Error).message).not.toMatch(/blocked fetch/);
     }
