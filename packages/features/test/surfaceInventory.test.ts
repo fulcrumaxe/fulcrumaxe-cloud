@@ -11,6 +11,7 @@ import {
   ONBOARDING_TRACK_CHOICE,
   ONBOARDING_TRACK_STEPS,
   PLANS,
+  RESERVED_SURFACES,
   WEB_PAGES,
   WEB_ROUTE_RULES,
   classifyWebRoute,
@@ -45,7 +46,14 @@ describe("every classification names a real surface", () => {
   it("every cloud surface is claimed by at least one app, module, route rule, plan or cron", () => {
     const claimed = new Set<string>(allTargets().map((t) => t.surface));
     for (const c of Object.values(CRONS)) if (c.kind !== "always") claimed.add(c.surface);
-    for (const key of SURFACE_KEYS) expect(claimed.has(key), key).toBe(true);
+    for (const key of SURFACE_KEYS) expect(claimed.has(key) || (RESERVED_SURFACES as readonly string[]).includes(key), key).toBe(true);
+  });
+
+  it("a reserved surface has no claim yet (once an app or route claims it, it leaves the reserved list)", () => {
+    const claimed = new Set<string>(allTargets().map((t) => t.surface));
+    for (const c of Object.values(CRONS)) if (c.kind !== "always") claimed.add(c.surface);
+    for (const key of RESERVED_SURFACES) expect(claimed.has(key), `${key} is claimed: remove it from RESERVED_SURFACES`).toBe(false);
+    for (const key of RESERVED_SURFACES) expect(isSurfaceKey(key)).toBe(true);
   });
 });
 
