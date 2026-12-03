@@ -61,7 +61,7 @@ function parse(body: unknown): Input {
  * including after a downgrade left more placements than units. Only that one state refuses here: an account with no plan yet places a project to onboard (starting its engine is
  * what the plan gates), so `plan_required` is left to the start gate. The caller holds the account's quantity lock, so the count read here is the one the insert follows.
  */
-const placementCoverage: EngineCoverageCheck = async (client, { accountId }) => {
+export const placementCoverage: EngineCoverageCheck = async (client, { accountId }) => {
   const coverage = await readEngineCoverage(client, accountId, true);
   if (coverage.state !== "engine_quantity") return;
   const refusal = engineCoverageRefusal(coverage);
@@ -76,12 +76,12 @@ export async function firstLiveSetup(client: PoolClient, accountId: string, repo
   return rows[0]?.id ?? null;
 }
 
-const publicPending = (): RunnerHttpError => new RunnerHttpError(409, "operate_public_pending", "Operate isn't available for public repos yet. The engine can watch this repo, but won't act on it.");
+export const publicPending = (): RunnerHttpError => new RunnerHttpError(409, "operate_public_pending", "Operate isn't available for public repos yet. The engine can watch this repo, but won't act on it.");
 
 const setupExists = (id: string): RunnerHttpError => new RunnerHttpError(409, "setup_exists", "this repository is already being set up", { setup_id: id });
 
 /** The survey a confirmed project starts. Whatever happens, the confirm stands: a refusal is its closed code, anything unexpected is `internal` (nothing of the error is sent). */
-async function startSurveyAfterConfirm(deps: RunnerCloudDeps, principal: SessionPrincipal, setupId: string): Promise<{ run_id: string } | { started: false; code: string }> {
+export async function startSurveyAfterConfirm(deps: RunnerCloudDeps, principal: SessionPrincipal, setupId: string): Promise<{ run_id: string } | { started: false; code: string }> {
   try {
     return { run_id: (await startSurvey(deps, principal, setupId)).run_id };
   } catch (error) {
@@ -139,18 +139,25 @@ export async function placeProjectRoute(deps: RunnerCloudDeps, principal: Sessio
       await lockEngineQuantity(client, accountId);
 
       const first = await firstLiveSetup(client, accountId, repoId);
-      if (first) throw setupExists(first);
+      // FU-427: a live setup whose repo has no placement is one a machine's switch left (the plan and the setup were kept): the placement takes it again. A placed repo is still `setup_exists`.
+      const kept = first !== null && (await client.query("SELECT 1 FROM project_placements WHERE account_id = $1 AND repo_id = $2", [accountId, repoId])).rows.length === 0
+        ? (await client.query<{ kind: "existing" | "new"; phase: string }>("SELECT kind, phase FROM project_setups WHERE account_id = $1 AND id = $2", [accountId, first])).rows[0]
+        : undefined;
+      if (first && !kept) throw setupExists(first);
       // The index is the arbiter: a writer that loses the race lands here, and reads the winner's id.
       let setupId: string;
-      await client.query("SAVEPOINT on7_setup");
-      try {
-        setupId = (await client.query<{ id: string }>("INSERT INTO project_setups (account_id, repo_id, kind, phase, created_by) VALUES ($1, $2, $3, $4, $5) RETURNING id", [accountId, repoId, input.kind, input.kind === "existing" ? "survey" : "plan", userId])).rows[0]!.id;
-        await client.query("RELEASE SAVEPOINT on7_setup");
-      } catch (error) {
-        await client.query("ROLLBACK TO SAVEPOINT on7_setup");
-        const winner = pgCode(error) === "23505" ? await firstLiveSetup(client, accountId, repoId) : null;
-        if (winner) throw setupExists(winner);
-        throw error;
+      if (first && kept) setupId = first;
+      else {
+        await client.query("SAVEPOINT on7_setup");
+        try {
+          setupId = (await client.query<{ id: string }>("INSERT INTO project_setups (account_id, repo_id, kind, phase, created_by) VALUES ($1, $2, $3, $4, $5) RETURNING id", [accountId, repoId, input.kind, input.kind === "existing" ? "survey" : "plan", userId])).rows[0]!.id;
+          await client.query("RELEASE SAVEPOINT on7_setup");
+        } catch (error) {
+          await client.query("ROLLBACK TO SAVEPOINT on7_setup");
+          const winner = pgCode(error) === "23505" ? await firstLiveSetup(client, accountId, repoId) : null;
+          if (winner) throw setupExists(winner);
+          throw error;
+        }
       }
 
       // A repo moves onto a runner from the sandbox only; one already on a runner mode keeps the mode the person chose.
@@ -206,14 +213,14 @@ export async function placeProjectRoute(deps: RunnerCloudDeps, principal: Sessio
 
       await client.query("SELECT audit_write('project.setup_started', $1::jsonb)", [JSON.stringify({ setup_id: setupId, repo_id: repoId, runner_id: runnerId, kind: input.kind })]);
       await emitSetupChanged(client, { accountId, setupId, repoId });
-      return { setupId, runnerId, operate };
+      return { setupId, runnerId, operate, kept: kept ?? null };
     });
     void markRunnerWork(accountId);
     // A public repo's survey never starts by itself: the person's explicit consent starts it (D#845 ON-10e2a).
-    const survey = input.kind !== "existing" ? null : seen === "public" ? { started: false as const, code: "public_survey_consent_required" } : await startSurveyAfterConfirm(deps, principal, done.setupId);
+    const survey = done.kept || input.kind !== "existing" ? null : seen === "public" ? { started: false as const, code: "public_survey_consent_required" } : await startSurveyAfterConfirm(deps, principal, done.setupId);
     return {
       status: 201,
-      body: { setup_id: done.setupId, repo_id: repoId, runner_id: done.runnerId, kind: input.kind, phase: input.kind === "existing" ? "survey" : "plan", operate_enabled: done.operate, ...(survey === null ? {} : { survey }) },
+      body: { setup_id: done.setupId, repo_id: repoId, runner_id: done.runnerId, kind: done.kept?.kind ?? input.kind, phase: done.kept?.phase ?? (input.kind === "existing" ? "survey" : "plan"), operate_enabled: done.operate, ...(survey === null ? {} : { survey }) },
       headers: { "cache-control": "no-store" },
     };
   } catch (error) {

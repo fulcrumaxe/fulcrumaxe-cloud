@@ -25,6 +25,7 @@ const R2 = "44444444-4444-4444-8444-444444444442";
 const R3 = "44444444-4444-4444-8444-444444444443";
 const REPO_WEB = "99999999-9999-4999-8999-999999999991";
 const REPO_API = "99999999-9999-4999-8999-999999999992";
+const REPO_DOCS = "99999999-9999-4999-8999-999999999993";
 const TOKEN = ["fxrp", "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8S9t0"].join("_"); // gitleaks:allow
 const ok = { allowed: true, reason: null };
 const OWN = { pause: ok, drain: ok, resume: { allowed: false, reason: "Not paused." }, rename: ok, remove: ok };
@@ -74,6 +75,9 @@ interface Mock {
   /** D#845 MC-10a: what GET /api/machines answers, and whether it fails. */
   machines: unknown[];
   machinesFail: boolean;
+  /** D#845 FU-427: the repos GET /api/runners/repos/picker answers, and whether it fails. */
+  pickerRepos: Array<{ id: string; name: string }>;
+  pickerFail: boolean;
   /** D#845 MC-10b1: the Hetzner credential, the servers, the catalog and the quote, and what the app sent. */
   hz: Hz;
 }
@@ -121,7 +125,7 @@ async function setup(page: Page, tweak: Omit<Partial<Mock>, "hz"> & { hz?: Parti
   page.on("pageerror", (e) => errors.push(`pageerror: ${e.message}`));
   await page.addInitScript(() => document.addEventListener("securitypolicyviolation", (e) => console.error(`CSP ${e.violatedDirective}`)));
   const mock: Mock = {
-    runners: [runner()], role: "admin", billing: { paid: 2, price: 13, posts: [] }, account: { limit: 16, capacity: 8, running: 1, runner_count: 1, runner_limit: 5 }, tokens: [], posts: [], deletes: [], mintStatus: 201, mintDelay: 0, runFetches: [], isAdmin: true, gets: 0, getFails: false, checkReplies: [], sandboxRefusal: null, machines: [], machinesFail: false, ...tweak, hz: { ...hzDefaults(), ...tweak.hz },
+    runners: [runner()], role: "admin", billing: { paid: 2, price: 13, posts: [] }, account: { limit: 16, capacity: 8, running: 1, runner_count: 1, runner_limit: 5 }, tokens: [], posts: [], deletes: [], mintStatus: 201, mintDelay: 0, runFetches: [], isAdmin: true, gets: 0, getFails: false, checkReplies: [], sandboxRefusal: null, machines: [], machinesFail: false, pickerRepos: [{ id: REPO_WEB, name: "acme/web" }, { id: REPO_API, name: "acme/api" }, { id: REPO_DOCS, name: "acme/docs" }], pickerFail: false, ...tweak, hz: { ...hzDefaults(), ...tweak.hz },
   };
   const hz = mock.hz;
   await page.route((u) => u.pathname === "/", async (route) => {
@@ -188,6 +192,17 @@ async function setup(page: Page, tweak: Omit<Partial<Mock>, "hz"> & { hz?: Parti
       return json(route, 200, {});
     }
     if (ra && req.method() === "GET") return json(route, 200, hz.login[ra[1]!] ?? { request: null });
+    // D#845 FU-427: the picker read, and the switch (recorded; the next queued refusal answers it, else the machine now runs the new repo).
+    if (p === "/api/runners/repos/picker") return mock.pickerFail ? json(route, 503, { error: { code: "unavailable", message: SERVER_TEXT, request_id: "r" } }) : json(route, 200, { repos: mock.pickerRepos.map((r) => ({ ...r, visibility: "private", active_preset: null })), owners: [] });
+    const sw = p.match(/^\/api\/runners\/repos\/([^/]+)\/switch$/);
+    if (sw) {
+      const body = JSON.parse(req.postData() ?? "{}") as { runner_id: string; to_repo_id: string };
+      hz.acts.push({ method: req.method(), path: p, body });
+      const no = hz.actRefusals.shift();
+      if (no) return refusal(route, no.status, no.code, no.retryAfter, no.reason);
+      mock.machines = mock.machines.map((m) => ((m as { id: string }).id !== body.runner_id ? m : { ...(m as object), running: { repo_id: body.to_repo_id, name: mock.pickerRepos.find((r) => r.id === body.to_repo_id)?.name ?? "acme/other" } }));
+      return json(route, 200, {});
+    }
     if ((sa && req.method() !== "GET") || ra || /^\/api\/runners\/repos\/[^/]+\/move$/.test(p)) {
       hz.acts.push({ method: req.method(), path: p + new URL(req.url()).search, body: req.postData() ? JSON.parse(req.postData()!) : undefined });
       const no = hz.actRefusals.shift();
@@ -1960,6 +1975,72 @@ test.describe("D#845 ON-26: Stop and Start", () => {
     await expect(row(page, 0).locator('[data-testid="runners-stopstart-line"]').first()).toHaveText("Starting: step 2 of 4, booting the server.");
     await expect(row(page, 0).locator("button")).toHaveCount(0);
     expect(await page.locator(`${WIN} .runners-app`).evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await clean(page, errors);
+  });
+});
+
+test.describe("D#845 FU-427: use this machine for another project", () => {
+  const sw = (page: Page) => t(page, "runners-machine-switch");
+  const running = { repo_id: REPO_WEB, name: "acme/web" };
+
+  test("the button shows for an admin on a machine that runs a project, never on a free machine and never for a member", async ({ page }) => {
+    const { errors } = await setup(page, { machines: [machine({ running }), machine({ id: R2, name: "Spare" })] });
+    await openMachines(page);
+    await expect(t(page, "runners-machine")).toHaveCount(2);
+    await expect(sw(page)).toHaveCount(1);
+    await expect(sw(page)).toHaveText("Use this machine for another project");
+    await expect(t(page, "runners-machine").nth(1).locator('[data-testid="runners-machine-switch"]')).toHaveCount(0);
+    await clean(page, errors);
+    const member = await page.context().newPage();
+    const second = await setup(member, { role: "member", isAdmin: false, machines: [machine({ running })] });
+    await openMachines(member);
+    await expect(t(member, "runners-machine")).toHaveCount(1);
+    await expect(t(member, "runners-machine-switch")).toHaveCount(0);
+    await clean(member, second.errors);
+  });
+
+  test("the sheet lists the other repos and not the current one, and confirming sends exactly { runner_id, to_repo_id } and reloads the list", async ({ page }) => {
+    const { mock, errors } = await setup(page, { machines: [machine({ running })] });
+    await openMachines(page);
+    await press(sw(page));
+    const dlg = dlgOf(page);
+    await expect(dlg.locator('[data-testid="runners-switch-words"]')).toHaveText("acme/web stops running here. Its plan and queued work are kept, and you can place it on a machine again later.");
+    await expect(dlg.locator('[data-testid="runners-switch-to"] option')).toHaveText(["acme/api", "acme/docs"]);
+    await dlg.locator('[data-testid="runners-switch-to"]').selectOption(REPO_DOCS);
+    await press(yes(page));
+    await expect(dlg).toHaveCount(0);
+    expect(mock.hz.acts.at(-1)).toEqual({ method: "POST", path: `/api/runners/repos/${REPO_WEB}/switch`, body: { runner_id: R1, to_repo_id: REPO_DOCS } });
+    await expect(t(page, "runners-machine-capacity")).toHaveText("Running acme/docs");
+    await clean(page, errors);
+  });
+
+  test("a running job is refused with the sentence naming the repo, and the sheet stays open to try again", async ({ page }) => {
+    const { mock, errors } = await setup(page, { machines: [machine({ running })] });
+    mock.hz.actRefusals = [{ status: 409, code: "project_job_running" }];
+    await openMachines(page);
+    await press(sw(page));
+    await press(yes(page));
+    await expect(dlgOf(page).locator('[data-testid="runners-confirm-error"]')).toHaveText("A job for acme/web is running. Try again when it finishes.");
+    await press(yes(page));
+    await expect(dlgOf(page)).toHaveCount(0);
+    expect(mock.hz.acts).toHaveLength(2);
+    await clean(page, errors);
+  });
+
+  test("with no other repo, or a picker that fails, the sheet says so and Switch project is off", async ({ page }) => {
+    const { mock, errors } = await setup(page, { machines: [machine({ running })], pickerRepos: [{ id: REPO_WEB, name: "acme/web" }] });
+    await openMachines(page);
+    await press(sw(page));
+    await expect(dlgOf(page).locator('[data-testid="runners-switch-none"]')).toHaveText("You have no other repository to use it for. Add one in Onboarding first.");
+    await expect(yes(page)).toHaveAttribute("aria-disabled", "true");
+    await yes(page).dispatchEvent("click");
+    await press(page.locator('[data-testid="runners-confirm-cancel"]'));
+    mock.pickerFail = true;
+    await press(sw(page));
+    await expect(dlgOf(page).locator('[data-testid="runners-switch-none"]')).toHaveText("Your repositories couldn't be loaded. Try again in a minute.");
+    await expect(yes(page)).toHaveAttribute("aria-disabled", "true");
+    await yes(page).dispatchEvent("click");
+    expect(mock.hz.acts).toEqual([]);
     await clean(page, errors);
   });
 });

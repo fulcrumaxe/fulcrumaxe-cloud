@@ -12,7 +12,7 @@ import {
   KVM_NOTE, MACHINES_UNAVAILABLE, NO_MACHINES, ONLY_ADMINS_ADD, TABS, addSteps, createMachines, tierText, needsVmInstall, vmInstallNodes, VM_INSTALL_COMMAND, needsVmToken, VM_TOKEN_COMMAND, VM_TOKEN_LINE, VM_TOKEN_STAYS,
   BILLED_BY, CONNECT_FIRST, HETZNER_REFUSED, HETZNER_STEPS, ONLY_ADMINS_CREATE, ONLY_ADMINS_HETZNER, ONLY_ADMINS_SEE, PRICES_FAILED, SLOW_DOWN, TIER_NOTICE, availableIn, connectedText, createCreator, createSentence, createServers, offeredIn, priceLine, specsText, totalText, unlabelledText,
 } from "./runners-fleet.js";
-import { LOGOUT_SENTENCE, ONLY_ADMINS_ACT, REBOOT_SENTENCE, SERVER_WORDS, SLOW_WORDS, createGhSignIn, GH_LOGOUT_SENTENCE, createSignIn, cancelSentence, deleteSentence, isStuck, nameMatches, moveProject, moveTargets, notConnectedYet, orphanSentence, serverAct, serverActions, serverLines, ADD_ENGINE, ENGINE_FULL, ENGINE_NO_PRICE, ENGINE_ONLY_OWNER, START_SENTENCE, STOP_SENTENCE, addEngine, engineSheetLine, readEnginePlan, stopStartAct, stopStartLines } from "./runners-fleet.js";
+import { LOGOUT_SENTENCE, ONLY_ADMINS_ACT, REBOOT_SENTENCE, SERVER_WORDS, SLOW_WORDS, createGhSignIn, GH_LOGOUT_SENTENCE, createSignIn, cancelSentence, deleteSentence, isStuck, nameMatches, moveProject, moveTargets, SWITCH_ACTION, loadSwitchTargets, switchProject, switchSentence, notConnectedYet, orphanSentence, serverAct, serverActions, serverLines, ADD_ENGINE, ENGINE_FULL, ENGINE_NO_PRICE, ENGINE_ONLY_OWNER, START_SENTENCE, STOP_SENTENCE, addEngine, engineSheetLine, readEnginePlan, stopStartAct, stopStartLines } from "./runners-fleet.js";
 import { retryWords } from "../_lib/api.js";
 
 const FULC = window.FULC;
@@ -314,10 +314,12 @@ function mountApp(contentEl) {
   const panel = (...kids) => h("div", { id: "runners-panel", role: "tabpanel", "aria-labelledby": "runners-tab-" + tab }, ...kids);
 
   function machineRow(m) {
+    const admin = !!(fleet.state.fleet && fleet.state.fleet.isAdmin);
     return h("li", { class: "runners-row", "data-testid": "runners-machine", "data-state": m.live ? "live" : "offline" },
       h("h3", { class: "runners-name", "data-testid": "runners-machine-name" }, h("bdi", null, m.name)),
       h("p", { class: "runners-state" }, h("span", { "data-testid": "runners-machine-tier" }, tierText(m.tier, m.kvm)), " · ", h("span", { "data-testid": "runners-machine-live" }, m.live ? "Online" : "Offline")),
       h("dl", { class: "runners-facts" }, ...line("Kind", m.kind), ...line(m.tier === "microvm" ? "Claude token" : "Claude", m.claude ? "yes" : "no"), ...line("Capacity", h("span", { "data-testid": "runners-machine-capacity" }, m.running === null ? "Free" : ["Running ", h("bdi", null, m.running)]))),
+      m.running !== null && m.runningId !== null && admin ? h("div", { class: "runners-controls" }, button(SWITCH_ACTION, { id: "runners-switch-" + m.id, "data-testid": "runners-machine-switch" }, () => switchSheet(m, "runners-switch-" + m.id))) : null,
       needsVmInstall(m.tier, m.kvm) ? h("div", { class: "runners-vminstall", "data-testid": "runners-machine-vminstall" }, h("p", null, ...vmInstallNodes(h, m.name)),
         h("pre", { class: "runners-code", tabindex: "0", "aria-label": "Command" }, VM_INSTALL_COMMAND), button("Copy command", { "data-testid": "runners-machine-vminstall-copy" }, () => copyText(VM_INSTALL_COMMAND))) : null,
       needsVmToken(m.tier, m.claude) ? h("div", { class: "runners-vmtoken", "data-testid": "runners-machine-vmtoken" }, h("p", null, VM_TOKEN_LINE), h("p", { class: "runners-muted" }, VM_TOKEN_STAYS),
@@ -529,6 +531,19 @@ function mountApp(contentEl) {
           h("label", { class: "runners-choice", for: "runners-move-memory" }, memory, h("span", null, "Bring the team's memory along")))
         : h("p", { "data-testid": "runners-move-none" }, "No other machine is online with room for it. Add a machine first."),
       run: () => moveProject(p.id, pick.value, { signal: ac.signal, carry: memory.checked }), done: () => (note(s, memory.checked ? p.name + " is moving. Follow the team's memory on the Team page." : p.name + " was moved."), servers.loadList(), machines.load()),
+    });
+  }
+  /** D#845 FU-427: the machine runs one project; this points it at another repository and keeps the old project's plan and queued work. */
+  async function switchSheet(m, from) {
+    const targets = await loadSwitchTargets(m.runningId, { signal: ac.signal });
+    const pick = h("select", { id: "runners-switch-to", class: "runners-input", "data-testid": "runners-switch-to" }, (targets || []).map((t) => h("option", { value: t.id }, t.name)));
+    const ok = !!targets && targets.length > 0;
+    confirmSheet({
+      from, title: SWITCH_ACTION + "?", label: "Switch project", off: !ok,
+      body: ok
+        ? h("div", null, h("p", { "data-testid": "runners-switch-words" }, switchSentence(m.running)), h("label", { for: "runners-switch-to" }, "Use " + m.name + " for"), pick)
+        : h("p", { "data-testid": "runners-switch-none" }, targets ? "You have no other repository to use it for. Add one in Onboarding first." : "Your repositories couldn't be loaded. Try again in a minute."),
+      run: () => switchProject(m.runningId, m.id, pick.value, m.running, { signal: ac.signal }), done: () => machines.load(),
     });
   }
   function signOut(s, from) {

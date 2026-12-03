@@ -438,6 +438,13 @@ export {
   type RepoRemoval,
 } from "./machineCleanups.js";
 export {
+  switchMachineProject,
+  switchProjectRoute,
+  type SwitchHooks,
+  type SwitchInput,
+  type SwitchedProject,
+} from "./projectSwitch.js";
+export {
   removeProjectCloudOnly,
   removeProjectIn,
   removeProjectRoute,
