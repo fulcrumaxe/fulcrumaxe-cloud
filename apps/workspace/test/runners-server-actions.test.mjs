@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { CLAUDE_AUTH_URL_PATTERN } from "../../../packages/runner-protocol/src/machineCommands.ts";
 import {
-  CODE_REFUSED, LINK_EXPIRED, ONLY_ADMINS_ACT, SIGNIN_FAILED, SLOW_WORDS, STUCK_MINS, CLAUDE_AUTH_URL, actionSentence, createSignIn, deleteSentence, isStuck, moveProject, moveTargets,
+  CODE_REFUSED, LINK_EXPIRED, ONLY_ADMINS_ACT, SIGNIN_FAILED, SLOW_WORDS, STUCK_MINS, CLAUDE_AUTH_URL, actionSentence, createSignIn, deleteSentence, isStuck, moveProject, moveTargets, SWITCH_ACTION, loadSwitchTargets, switchProject, switchSentence, switchTargets, readMachine,
   cancelSentence, nameMatches, orphanSentence, readLogin, readServers, serverAct, serverActions, serverLines,
 } from "../apps/runners/runners-fleet.js";
 
@@ -178,6 +178,43 @@ describe("the server actions", () => {
     expect(refused("a_reason_this_build_lacks")).toBe("That didn't work. Try again.");
     expect(actionSentence(fail(409, "carry_pending"))).toBe("The team's memory is still on its way from the last move. Wait for it, or choose Start without the memory on the Team page");
     expect(await moveProject(REPO, RUNNER, { call: recorder(fail(409, "state_carry_unavailable", { reason: "no_session" })).call, carry: true })).toBe(refused("no_session"));
+  });
+  it("D#845 FU-427: switches a machine's project with exactly { runner_id, to_repo_id } and words every refusal from its closed code", async () => {
+    const TO = "5b1d8e33-7c20-4a96-8f41-3d9e0a6b2c57";
+    const r = recorder({});
+    expect(await switchProject(REPO, RUNNER, TO, "acme/preview-fixture", { call: r.call })).toBe("");
+    expect(r.calls).toEqual([["POST", "/api/runners/repos/" + REPO + "/switch", { runner_id: RUNNER, to_repo_id: TO }]]);
+    const refused = (status, code) => switchProject(REPO, RUNNER, TO, "acme/preview-fixture", { call: recorder(fail(status, code)).call });
+    expect(await refused(409, "project_job_running")).toBe("A job for acme/preview-fixture is running. Try again when it finishes.");
+    expect(await refused(409, "project_not_placed")).toBe("That project isn't placed on a machine any more. Refresh the list");
+    expect(await refused(409, "project_already_placed")).toBe("That project already runs on a machine. Refresh the list");
+    expect(await refused(402, "engine_quantity")).toContain("engine");
+    expect(await refused(403, "forbidden")).toBe(ONLY_ADMINS_ACT);
+    expect(await refused(404, "not_found")).toContain("isn't on your account");
+    expect(await refused(400, "invalid_message")).toBe("That didn't work. Try again.");
+    expect(await refused(500, "boom")).toBe("That didn't work. Try again.");
+    expect(await switchProject(REPO, RUNNER, TO, "x", { call: recorder(Object.assign(new Error("x"), { name: "AbortError" })).call })).toBe("");
+    expect(switchSentence("acme/preview-fixture")).toBe("acme/preview-fixture stops running here. Its plan and queued work are kept, and you can place it on a machine again later.");
+    expect(SWITCH_ACTION).toBe("Use this machine for another project");
+  });
+  it("D#845 FU-427: lists the account's installed repos by name, never the one the machine runs, and null when they cannot be read", async () => {
+    const A = "11111111-1111-4111-8111-111111111111";
+    const B = "22222222-2222-4222-8222-222222222222";
+    const C = "33333333-3333-4333-8333-333333333333";
+    const body = { repos: [{ id: C, name: "acme/zed" }, { id: A, name: "acme/preview-fixture" }, { id: B, name: "acme/alpha" }, { id: "bad", name: "x" }, { id: B.replace("2", "4"), name: "  " }, null] };
+    expect(switchTargets(body, A.toUpperCase())).toEqual([{ id: B, name: "acme/alpha" }, { id: C, name: "acme/zed" }]);
+    expect(switchTargets({}, A)).toBeNull();
+    expect(switchTargets(null, A)).toBeNull();
+    const r = recorder(body);
+    expect((await loadSwitchTargets(A, { call: r.call })).map((t) => t.name)).toEqual(["acme/alpha", "acme/zed"]);
+    expect(r.calls).toEqual([["GET", "/api/runners/repos/picker", undefined]]);
+    expect(await loadSwitchTargets(A, { call: recorder(fail(500, "x")).call })).toBeNull();
+  });
+  it("D#845 FU-427: a machine row carries the repo it runs, only when the id is a real one", () => {
+    const row = (running) => readMachine({ id: RUNNER, name: "Box", tier: "standard", live: true, claude: true, running });
+    expect(row({ repo_id: REPO.toUpperCase(), name: "acme/web" })).toMatchObject({ running: "acme/web", runningId: REPO });
+    expect(row({ repo_id: "nope", name: "acme/web" }).runningId).toBeNull();
+    expect(row(null)).toMatchObject({ running: null, runningId: null });
   });
   it("offers only an online machine that has room", () => {
     const m = (id, live, tier, running) => ({ id, name: id, live, tier, running });

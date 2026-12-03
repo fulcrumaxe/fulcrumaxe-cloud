@@ -7,6 +7,7 @@
 import { api, createRetryGate, retryWords, waitSeconds } from "../_lib/api.js";
 
 export const RUNNERS_URL = "/api/runners";
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const TOKENS_URL = "/api/runners/provisioning-tokens";
 export const CODES_URL = "/api/runners/registration-codes";
 export const REPOS_URL = "/api/v1/repos";
@@ -535,6 +536,7 @@ export function readMachine(m) {
     live: m.live === true,
     claude: m.claude === true,
     running: m.running && typeof m.running.name === "string" && m.running.name !== "" ? m.running.name : m.running ? "a project" : null,
+    runningId: m.running && typeof m.running.repo_id === "string" && UUID_RE.test(m.running.repo_id) ? m.running.repo_id.toLowerCase() : null,
   };
 }
 
@@ -1168,6 +1170,10 @@ const ACTION_BY_CODE = {
   no_login_waiting: "No sign-in is waiting for a code. Start again",
   invalid_message: "That doesn't look like the code from the sign-in page. Check that you copied all of it",
   project_not_placed: "That project isn't placed on a machine any more. Refresh the list",
+  project_already_placed: "That project already runs on a machine. Refresh the list",
+  removal_pending: "This machine still has to finish removing that project. Try again when it is back online",
+  repo_visibility_unknown: "GitHub didn't say whether that repository is public or private. Try again in a minute",
+  operate_public_pending: "Operate isn't available for public repos yet. The engine can watch this repo, but won't act on it",
   machine_not_eligible: "That machine can't take this project right now",
   machine_single_project: "That machine uses Standard isolation and already hosts a project",
   placement_busy: "Another change to that machine is in progress. Try again in a moment",
@@ -1207,6 +1213,37 @@ export async function moveProject(repoId, toRunnerId, { call = api, signal, carr
     return "";
   } catch (e) {
     return cancelled(e) ? "" : actionSentence(e);
+  }
+}
+/** D#845 FU-427: the repositories a machine may switch to: the account's installed ones from the picker, never the one it runs now, by name. */
+export function switchTargets(body, currentId) {
+  const repos = body && Array.isArray(body.repos) ? body.repos : null;
+  if (!repos) return null;
+  return repos.filter((r) => r && typeof r.id === "string" && UUID_RE.test(r.id) && r.id.toLowerCase() !== String(currentId).toLowerCase() && typeof r.name === "string" && r.name.trim() !== "")
+    .map((r) => ({ id: r.id.toLowerCase(), name: r.name.trim() })).sort((x, y) => (x.name < y.name ? -1 : x.name > y.name ? 1 : 0));
+}
+/** The picker's repositories for the switch, or null when they could not be read. */
+export async function loadSwitchTargets(currentId, { call = api, signal } = {}) {
+  try {
+    return switchTargets(await call("GET", RUNNERS_URL + "/repos/picker", undefined, signal), currentId);
+  } catch {
+    // fx-swallow-ok: the sheet says the list could not be loaded and offers nothing; no id or server text is shown.
+    return null;
+  }
+}
+export const SWITCH_ACTION = "Use this machine for another project";
+/** The plain confirm: what stops running here and what is kept. */
+export const switchSentence = (name) => name + " stops running here. Its plan and queued work are kept, and you can place it on a machine again later.";
+export const jobRunningSentence = (name) => "A job for " + name + " is running. Try again when it finishes.";
+/** Switches the machine's project to another repository. Resolves to "" when done, else the sentence to show (the running-job refusal names the repository it stops). */
+export async function switchProject(repoId, runnerId, toRepoId, repoName, { call = api, signal } = {}) {
+  try {
+    await call("POST", RUNNERS_URL + "/repos/" + enc(repoId) + "/switch", { runner_id: runnerId, to_repo_id: toRepoId }, signal);
+    return "";
+  } catch (e) {
+    if (cancelled(e)) return "";
+    if (e && e.code === "project_job_running") return jobRunningSentence(repoName);
+    return e && e.code === "invalid_message" ? "That didn't work. Try again." : actionSentence(e);
   }
 }
 /** The machines a project may move to: online, not the one it is on, and not a Standard machine that already runs a project. */
