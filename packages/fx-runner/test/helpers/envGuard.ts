@@ -274,6 +274,13 @@ export const PROC_FD_FILES: readonly string[] = ["src/daemon/workspaceStubs.ts"]
 const PROC_FD_NAME = /\/proc\/self\/fd(?![\w/.-])/g;
 
 /**
+ * FU-421: the one file that may name the mount table, and only as the whole name `/proc/self/mountinfo`: the engine session's start reads it INSIDE THE GUEST (through the guest's own `cat`, never from this
+ * host) to confirm the sudoers file is a mount point after the sudo drop. Every other `/proc` path, the environment files included, stays banned there.
+ */
+export const MOUNTINFO_FILES: readonly string[] = ["src/engineSession/lifecycle.ts"];
+const MOUNTINFO_NAME = /\/proc\/self\/mountinfo(?![\w/.-])/g;
+
+/**
  * D#587 B-2b-iii-b: the one file that may name `/proc/self/fd/` as the start of a template literal, as in `/proc/self/fd/${fd}`. The sandbox daemon
  * connects to a VM's vsock socket, and inspects its directory, through descriptors it opened with O_PATH|O_NOFOLLOW and checked, never through a path
  * a sandbox could re-point (the reviewed security property of Corrections 8 and 9). Only whole template shapes are exempt, matched on the syntax tree (see vsockFdTemplateHeads);
@@ -438,7 +445,8 @@ function spawnCallProblem(call: ts.CallExpression): boolean {
 /** Every rule the text breaks, by name. Empty means the text reads the environment only by name, and only where that is allowed. */
 export function envAccessViolations(source0: string, file: string = ENV_READER_FILE): string[] {
   // The descriptor table's exact name, in the one file allowed it, is read as a neutral word; anything longer or different is still checked below.
-  const named = PROC_FD_FILES.includes(file) ? source0.replace(PROC_FD_NAME, "fd-table") : source0;
+  const fdNamed = PROC_FD_FILES.includes(file) ? source0.replace(PROC_FD_NAME, "fd-table") : source0;
+  const named = MOUNTINFO_FILES.includes(file) ? fdNamed.replace(MOUNTINFO_NAME, "mount-table") : fdNamed;
   const text = named;
   const found = new Set<string>();
   const allowed = new Set(ALLOWED_BUILTINS[file] ?? []);

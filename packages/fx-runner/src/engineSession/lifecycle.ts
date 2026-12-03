@@ -54,17 +54,31 @@ export const SUPERVISOR_EXIT_POLL_MS = 250;
 /** What the guest's shells (dash, bash, busybox) print for a `kill -0` of a pid that is gone (ESRCH). */
 const NO_SUCH_PROCESS = /No such process/;
 /**
- * FU-412: an engine session's guest does not keep the image's passwordless sudo. Everything that runs in the guest (the engine host, its supervisor and every tool shell) is the
- * unprivileged user; with sudo it could replace the guest agent or the supervisor, forge channel frames and read the root-only secret directory. The image is shared with a job's own VM
- * (which keeps sudo), so the session start takes it away, once, with the last sudo it will ever have: an empty root-owned file is bound over the image's sudoers file (the root disk is
- * read-only, so it cannot be edited). It runs before the credential, the config and the supervisor's first tick, and a start does not go on unless the next `sudo -n` is refused.
+ * FU-412: an engine session's guest does not keep the image's passwordless sudo. Dropping it narrows what a compromised tool shell can do as root: it can no longer use sudo to replace the
+ * guest agent, forge channel frames or read the root-only secret directory. It is a narrowing, not a wall between the engine host and the supervisor: both run as the same unprivileged user
+ * (uid 1000), so what that user can do to one it can still do to the other. The image is shared with a job's own VM (which keeps sudo), so the session start takes it away, once, with the
+ * last sudo it will ever have: an empty root-owned file is bound over the image's sudoers file (the root disk is read-only, so it cannot be edited). It runs before the credential, the config
+ * and the supervisor's first tick, and a start does not go on unless the next `sudo -n` is refused with exit 1 (sudo's own "a password is required") and the guest's mount table shows the bind.
  */
+const SUDOERS_FILE = "/etc/sudoers.d/sandbox";
+const MOUNTINFO = "/proc/self/mountinfo";
 export const DROP_SUDO_SCRIPT = 'f=$(mktemp /run/fx-nosudo.XXXXXX) && chmod 0440 "$f" && mount --bind "$f" /etc/sudoers.d/sandbox';
 async function dropGuestSudo(guest: SdkSandbox): Promise<boolean> {
   // the drop's own result is not trusted either way (on a woken disk the sudo may already be gone): only the check after it decides
   await runInGuest(guest, { cmd: "sudo", args: ["-n", "sh", "-c", DROP_SUDO_SCRIPT] }, 10_000).catch(() => undefined); // fx-swallow-ok: the check below is the verdict
   const check = await runInGuest(guest, { cmd: "sudo", args: ["-n", "true"] }, 10_000).catch(() => undefined); // fx-swallow-ok: no answer is "not dropped"
-  return check !== undefined && !check.timedOut && check.exitCode !== null && check.exitCode !== 0;
+  // only exit 1 is sudo refusing; 126 and 127 (not executable, not found) or a signal say nothing about the sudoers file
+  if (check === undefined || check.timedOut || check.exitCode !== 1) return false;
+  const mounts = await runInGuest(guest, { cmd: "cat", args: [MOUNTINFO] }, 10_000).catch(() => undefined); // fx-swallow-ok: no answer is "not dropped"
+  return mounts !== undefined && !mounts.timedOut && mounts.exitCode === 0 && isMountPoint(mounts.stdout, SUDOERS_FILE);
+}
+/** True when `mountinfo` (the text of the guest's mount table) lists `target` as a mount point: field 5 of a line, with the kernel's octal escapes (space, tab, newline, backslash) undone. */
+export function isMountPoint(mountinfo: string, target: string): boolean {
+  for (const line of mountinfo.split("\n")) {
+    const point = line.split(" ")[4];
+    if (point !== undefined && point.replace(/\\([0-7]{3})/g, (_m, o: string) => String.fromCharCode(parseInt(o, 8))) === target) return true;
+  }
+  return false;
 }
 
 /**

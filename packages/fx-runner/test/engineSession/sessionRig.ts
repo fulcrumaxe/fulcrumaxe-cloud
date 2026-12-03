@@ -60,6 +60,9 @@ export interface Rig {
   sudoCalls: string[];
   guestSudo: Map<string, "present" | "dropped">;
   sudoStays: boolean;
+  /** FU-421: an exit code `sudo -n true` answers with whatever the state (126 and 127 are "not executable" and "not found"), and a guest whose mount table never shows the sudoers bind. */
+  sudoExit: number | undefined;
+  mountMissing: boolean;
   /** PH-4.1 F7: the lines the lifecycle logged through its `log` dep. */
   lines: string[];
   /** Every buffer the credential source handed out, to see each one zeroed. */
@@ -102,12 +105,18 @@ export function sessionRig(): Rig {
     const real = g["runCommand"] as (...a: unknown[]) => Promise<unknown>;
     g["runCommand"] = (...a: unknown[]) => {
       const params = a[0] as { cmd: string; args?: string[] };
-      if (params.cmd !== "sudo") return real.apply(guest.guest, a);
       const args = params.args ?? [];
+      // the guest's mount table: the sudoers bind is there once the drop ran (unless a test says the mount never happened)
+      if (params.cmd === "cat" && args[0] === "/proc/self/mountinfo") {
+        const mounted = rig.guestSudo.get(name) === "dropped" && !rig.mountMissing;
+        const text = `22 1 0:20 / / rw - ext4 /dev/vda rw\n${mounted ? "99 22 0:30 / /etc/sudoers.d/sandbox rw - tmpfs tmpfs rw\n" : ""}`;
+        return Promise.resolve({ async *logs() { yield { stream: "stdout", data: text }; }, wait: async () => ({ exitCode: 0 }), async kill() {} });
+      }
+      if (params.cmd !== "sudo") return real.apply(guest.guest, a);
       log.push(`sudo ${args[1] === "sh" ? "drop" : args.slice(1).join(" ")} ${name}`);
       rig.sudoCalls.push(`${name} sudo ${args[0] === "-n" && args[1] === "sh" ? "drop" : args.slice(1).join(" ")}`);
       if (args[1] === "sh") rig.guestSudo.set(name, rig.sudoStays ? "present" : "dropped");
-      const code = args[1] === "sh" ? 0 : rig.guestSudo.get(name) === "dropped" ? 1 : 0;
+      const code = args[1] === "sh" ? 0 : rig.sudoExit !== undefined ? rig.sudoExit : rig.guestSudo.get(name) === "dropped" ? 1 : 0;
       return Promise.resolve({ async *logs() {}, wait: async () => ({ exitCode: code }), async kill() {} });
     };
     return guest;
@@ -262,6 +271,8 @@ export function sessionRig(): Rig {
     sudoCalls: [],
     guestSudo: new Map<string, "present" | "dropped">(),
     sudoStays: false,
+    sudoExit: undefined,
+    mountMissing: false,
     issued: [],
     tier: undefined,
     stopReports: [],
