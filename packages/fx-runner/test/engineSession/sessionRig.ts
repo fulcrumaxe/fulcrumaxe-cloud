@@ -9,6 +9,7 @@ import type { StateCarryClient } from "../../src/engineSession/carryClient.js";
 import type { RepoTokenRefresher } from "../../src/engineSession/repoToken.js";
 import type { FakeChannel } from "../helpers/fakeChannel.js";
 import { createOperateMark, type OperateMarkEvent } from "../../src/engineSession/operateMark.js";
+import { createSudoDropMarks, type SudoDropMarks } from "../../src/engineSession/sudoDropMarks.js";
 import { SandboxNotFoundError, type SandboxComputeState } from "../../src/sandbox/port.js";
 import { buildWorkspaceArchive } from "../../src/daemon/vmArchive.js";
 import { VmRegistry } from "../../src/vm/jobLifecycle.js";
@@ -57,6 +58,10 @@ export interface Rig {
   /** MC-9b2: the state carry's signed calls the deps carry (a fake cloud in the tests). */
   carry: StateCarryClient | undefined;
   /** FU-412: each guest `sudo` call by VM name (the drop is `drop`), the guest's sudo state per VM, and a switch that leaves sudo working after the drop. */
+  /** FU-421 S3: the real stamp store, on the rig's own state directory (a test unstamps or stamps a name through it). */
+  sudoMarks: SudoDropMarks;
+  /** Hands the lifecycle no stamp store at all (a build that has none). */
+  noMarkStore: boolean;
   sudoCalls: string[];
   guestSudo: Map<string, "present" | "dropped">;
   sudoStays: boolean;
@@ -87,6 +92,7 @@ export function sessionRig(): Rig {
   const repo = fixtureRepo();
   const host = hostDeps();
   const markDir = tempDir("fx-mark-");
+  const sudoMarks = createSudoDropMarks({ stateDir: markDir, uid: process.getuid!() });
   const lie = new Map<string, SandboxComputeState>();
   const fail: Rig["fail"] = {};
   const freeBytes = { value: 16 * GIB };
@@ -203,6 +209,7 @@ export function sessionRig(): Rig {
     },
     repoOf: async () => (fail.repoOf === true ? undefined : { owner: "acme", name: "widgets" }),
     mark: createOperateMark({ stateDir: markDir, uid: process.getuid!(), log: (e) => markEvents.push(e) }),
+    ...(rig.noMarkStore ? {} : { sudoMarks }),
     runnerId: RUNNER_ID,
     supervisorExit: { totalMs: 300, pollMs: 10 }, // short: a test that never sees the program go waits this long
     cloudOrigin: "https://cloud.fictional.invalid",
@@ -268,6 +275,8 @@ export function sessionRig(): Rig {
     repoToken: undefined,
     carry: undefined,
     lines: [],
+    sudoMarks,
+    noMarkStore: false,
     sudoCalls: [],
     guestSudo: new Map<string, "present" | "dropped">(),
     sudoStays: false,
