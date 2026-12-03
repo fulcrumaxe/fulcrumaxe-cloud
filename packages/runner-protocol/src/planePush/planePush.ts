@@ -162,8 +162,10 @@ export interface BaseNameSpec {
 const WORD_CHAR = /[A-Za-z0-9]/;
 
 /** Every start of `needle` in `hay`, overlapping ones included (the search restarts one character after each match). `word` keeps only occurrences that are not inside a longer run of letters or digits. */
-function occurrences(hay: string, needle: string, word: boolean): number[] {
+export function occurrences(hay: string, needle: string, word: boolean): number[] {
   const out: number[] = [];
+  // an empty needle matches at every index (and `indexOf("", n)` never returns -1), so it would loop forever or match everywhere
+  if (needle.length === 0) return out;
   for (let at = hay.indexOf(needle); at !== -1; at = hay.indexOf(needle, at + 1)) {
     if (word && (WORD_CHAR.test(hay.charAt(at - 1)) || WORD_CHAR.test(hay.charAt(at + needle.length)))) continue;
     out.push(at);
