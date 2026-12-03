@@ -136,7 +136,8 @@ export const planDataSchema = z
       .object({
         fetchedAt: z.string().min(1),
         // 'sonnet-5.5' is optional: data that predates its row still loads, and the gateway's default model is unpriced (refused) until the row exists.
-        claude: z.object({ 'haiku-4.5': modelRate, 'sonnet-5': modelRate, 'sonnet-5.5': modelRate.optional(), 'opus-5': modelRate }).strict(),
+        // 'deepseek-v4-flash-vision' is the Visual QA experiment's model: optional the same way, and with no row its calls are refused as unpriced.
+        claude: z.object({ 'haiku-4.5': modelRate, 'sonnet-5': modelRate, 'sonnet-5.5': modelRate.optional(), 'deepseek-v4-flash-vision': modelRate.optional(), 'opus-5': modelRate }).strict(),
         openai: z.object({ 'gpt-5.3-codex': sourcedModelRate }).strict(),
         sandbox: z
           .object({ cpuUsdPerHour: usd, memUsdPerGbHour: usd, dataTransferUsdPerGb: usd })

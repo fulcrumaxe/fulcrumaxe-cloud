@@ -68,6 +68,8 @@ const GATEWAY_PRICED_MODEL: Readonly<Record<string, string>> = Object.freeze({
   // Its own exact key, never the sonnet-5 row: with no 'sonnet-5.5' row in the plan data the caller's price lookup misses and the turn is unpriced.
   'anthropic/claude-sonnet-5.5': 'sonnet-5.5',
   'anthropic/claude-opus-5': 'opus-5',
+  // The vision model of the Visual QA experiment: its own exact row, never a sibling's price.
+  'deepseek/deepseek-v4-flash-vision-exp': 'deepseek-v4-flash-vision',
 });
 export function gatewayPricedModel(gatewayModelId: string): string | null {
   return Object.hasOwn(GATEWAY_PRICED_MODEL, gatewayModelId) ? GATEWAY_PRICED_MODEL[gatewayModelId]! : null;
