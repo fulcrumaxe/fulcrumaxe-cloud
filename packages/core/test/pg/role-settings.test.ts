@@ -5,6 +5,7 @@ import { createPool } from '@fx/db/src/pool.js';
 import { seedAccount, type SeedRefs } from '@fx/db/test/helpers/seed.js';
 import { ROLE_NAMES } from '@fx/roles';
 import { loadPlanData } from '@fx/plan-data';
+import { runsPerMonthSeed } from '../../src/role-settings/costModel.js';
 import { NotFoundError, ForbiddenError } from '../../src/tenancy/errors.js';
 import { listRoleSettings } from '../../src/role-settings/list.js';
 import { setRoleMode } from '../../src/role-settings/setMode.js';
@@ -135,6 +136,21 @@ describe('role-settings: listRoleSettings and setRoleMode', () => {
       expect(securityReviewer.costLine.medianSource).toBe('ledger');
       // median of 1..10 via percentile_cont(0.5) is 5.5 -- nowhere near the opus seed.
       expect(securityReviewer.costLine.medianCostPerRunUsd).toBe(5.5);
+    });
+  });
+
+  describe('Ruling 42: the cost line counts the plan on the record only while a hosted plan is paid for', () => {
+    it('paid shows the recorded plan\'s run counts, unpaid shows the starter ones, and a paid to unpaid flip changes it', async () => {
+      const refs = await seedAccount(admin, randomUUID());
+      await admin.query(`INSERT INTO role_settings (account_id, repo_id, role, mode) VALUES ($1, $2, 'researcher', 'always')`, [refs.accountId, refs.repoId]);
+      const runs = async () => (await listRoleSettings(ctxFor(refs), refs.repoId)).find((e) => e.role === 'researcher')!.costLine.runsPerMonth;
+      expect(runsPerMonthSeed('always', 'scale')).not.toBe(runsPerMonthSeed('always', 'starter'));
+      await admin.query(`UPDATE accounts SET plan = 'scale', hosted_plan_paid = true WHERE id = $1`, [refs.accountId]);
+      expect(await runs()).toBe(runsPerMonthSeed('always', 'scale'));
+      await admin.query(`UPDATE accounts SET hosted_plan_paid = false WHERE id = $1`, [refs.accountId]);
+      expect(await runs()).toBe(runsPerMonthSeed('always', 'starter'));
+      await admin.query(`UPDATE accounts SET hosted_plan_paid = true WHERE id = $1`, [refs.accountId]);
+      expect(await runs()).toBe(runsPerMonthSeed('always', 'scale'));
     });
   });
 

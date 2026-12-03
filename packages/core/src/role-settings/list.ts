@@ -1,4 +1,5 @@
 import { ROLE_MANIFEST, type RoleMode } from '@fx/roles';
+import { effectivePlan } from '@fx/plan-data';
 import { withTenant } from '../tenancy/withTenant.js';
 import { assertActiveMembership } from '../tenancy/scopedAccess.js';
 import { assertRepoExists } from './internal.js';
@@ -41,11 +42,12 @@ export async function listRoleSettings(
     await assertActiveMembership(client, accountId, userId);
     await assertRepoExists(client, repoId);
 
-    const { rows: planRows } = await client.query<{ plan: string | null }>(
-      'SELECT plan FROM accounts WHERE id = $1',
+    const { rows: planRows } = await client.query<{ plan: string | null; hosted_plan_paid: boolean | null }>(
+      'SELECT plan, hosted_plan_paid FROM accounts WHERE id = $1',
       [accountId],
     );
-    const plan = normalizePlanTier(planRows[0]?.plan);
+    // Ruling 42: the plan on the record counts only while a hosted plan is paid for; otherwise the entry tier's run counts apply.
+    const plan = normalizePlanTier(effectivePlan({ plan: planRows[0]?.plan ?? 'starter', hosted_plan_paid: planRows[0]?.hosted_plan_paid }, 'starter'));
 
     const { rows: modeRows } = await client.query<{ role: string; mode: RoleMode; model: string | null }>(
       'SELECT role, mode, model FROM role_settings WHERE repo_id = $1',

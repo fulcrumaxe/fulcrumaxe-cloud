@@ -1,3 +1,4 @@
+import { effectivePlan } from '@fx/plan-data';
 import type { PlanId } from '@fx/spend';
 import { withPlatformOps } from './pg.js';
 import { authorizeAccountRead } from './authorize.js';
@@ -199,6 +200,7 @@ export interface AccountBillingSummary {
 interface SummaryRow {
   status: AccountStatus;
   plan: PlanId;
+  hosted_plan_paid: boolean | null;
   has_customer: boolean;
   stripe_subscription_status: string | null;
   stripe_cancel_at_period_end: boolean;
@@ -230,7 +232,7 @@ export async function readAccountBillingSummary(
   if (!authorized) return null;
   return withPlatformOps(ctx.pool, async (client) => {
     const { rows } = await client.query<SummaryRow>(
-      `SELECT a.status, a.plan, a.stripe_customer_id IS NOT NULL AS has_customer,
+      `SELECT a.status, a.plan, a.hosted_plan_paid, a.stripe_customer_id IS NOT NULL AS has_customer,
               a.stripe_subscription_status, a.stripe_cancel_at_period_end, a.stripe_current_period_end,
               a.subscription_ended_at, a.past_due_since, a.owner_paused_at, a.partner_suspended_at,
               a.platform_hold_at, a.key_broken_at, p.name AS partner_name, now() AS now,
@@ -244,11 +246,13 @@ export async function readAccountBillingSummary(
     );
     const r = rows[0];
     if (!r) return null;
+    // Ruling 42: the plan on the record counts only while a hosted plan is paid for (an engine-only account shows the entry tier).
+    const plan = effectivePlan({ plan: r.plan, hosted_plan_paid: r.hosted_plan_paid }, 'starter' as PlanId);
     return {
       status: r.status,
-      plan: r.plan,
+      plan,
       reasons: accountStatusReasons({
-        plan: r.plan,
+        plan,
         hasStripeCustomer: r.has_customer,
         stripeSubscriptionStatus: r.stripe_subscription_status,
         stripeCancelAtPeriodEnd: r.stripe_cancel_at_period_end,

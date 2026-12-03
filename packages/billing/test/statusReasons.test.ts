@@ -274,6 +274,21 @@ describe('D#69 B18 readAccountBillingSummary (real Postgres)', () => {
     expect(summary!.reasons[1]!.message).toBe('Your Team plan ends on 2026-12-01. Agents keep running until then.');
   });
 
+  it('Ruling 42: paid shows the recorded plan (name and copy), unpaid shows the entry tier, and a paid to unpaid flip changes it', async () => {
+    const t = await seedAccountWithMember(admin, 'member', { status: 'active', plan: 'team' });
+    await admin.query(`UPDATE accounts SET stripe_cancel_at_period_end = true, stripe_current_period_end = '2026-12-01T00:00:00Z' WHERE id = $1`, [t.accountId]);
+    const read = () => readAccountBillingSummary({ pool: opsPool, principal: t }, { accountId: t.accountId });
+    const paid = await read();
+    expect(paid!.plan).toBe('team');
+    expect(paid!.reasons.find((r) => r.code === 'period_end')!.message).toBe('Your Team plan ends on 2026-12-01. Agents keep running until then.');
+    await admin.query('UPDATE accounts SET hosted_plan_paid = false WHERE id = $1', [t.accountId]);
+    const unpaid = await read();
+    expect(unpaid!.plan).toBe('starter');
+    expect(unpaid!.reasons.find((r) => r.code === 'period_end')!.message).toBe('Your Starter plan ends on 2026-12-01. Agents keep running until then.');
+    await admin.query('UPDATE accounts SET hosted_plan_paid = true WHERE id = $1', [t.accountId]);
+    expect((await read())!.plan).toBe('team');
+  });
+
   it('a cancelled account reads cancelled with the purge date from the stored end', async () => {
     const t = await seedAccountWithMember(admin, 'owner', { status: 'active' });
     await admin.query(
