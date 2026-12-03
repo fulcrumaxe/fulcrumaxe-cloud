@@ -553,6 +553,8 @@ describe('audit_write / audit_write_system: append-only, unforgeable audit_log (
         '1137_identity_switch_restart.sql',
         // 1138 (D#845) adds a function over 1100's engine system start, so it goes with it.
         '1138_engine_start_quantity_lock.sql',
+        // 1152 (PH-4.10al) adds a policy over 1121's repo_github_identity and a trigger over 1036's runner_device_codes, so it goes with 1121.
+        '1152_account_fences.sql',
         // 1139 (D#845 FU-363) restates 1136's unpark token definers and 0786's mint, so it goes with them.
         '1139_unpark_token_checks.sql',
         // 1140 (D#845 FU-374) restates 1124/1130's carry start issuer over 1100's role, so it goes with it.
