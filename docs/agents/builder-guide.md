@@ -172,6 +172,7 @@ The rules live in `packages/db/migrations/README.md`. In short:
   `engine_start_definer` and `engine_lease_definer` all run the `1077` predicates, #1276, #1284) names every invoker in the entry's
   `exempt` line, comma-separated, and `check_invoker_exception_shape` in
   `packages/db/scripts/test-neon-shape.sh` then requires each to hold `EXECUTE` and nobody else.
+  The operator console's role, `ops_owner`, has a fixed list of exactly thirteen definer functions in `check_ops_owner_exception_shape` of that script (the four surface setters and clearers of migration 1154 joined it, #1475); a new definer owned by it must be added to that list in the same change, or the shape check fails.
 - A column held to a closed set of words by a `CHECK` (as `runner_sandbox_status.reason` is, with nine words since migration 1044) has the set pinned in `packages/db/scripts/test-neon-shape.sh`. Widen the set in a migration and the pinned pattern in the same change, in the order the words appear in the constraint, or the shape check fails.
 - Run before you report: `bash packages/db/scripts/check-migration-order.sh --base origin/main`,
   `bash packages/db/scripts/test-neon-shape.sh`, `node scripts/ci/check-migration-compat.mjs`, and

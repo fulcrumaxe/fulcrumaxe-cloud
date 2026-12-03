@@ -207,6 +207,8 @@ backstopping that application-level check at the database level.
 
 **Money-move audit.** Each money move a member starts writes one account audit row after Stripe has answered, in a transaction of its own: `billing.engine_quantity_requested` (via `api` or `checkout`, with `from`, `to` and the result `applied`, `held_for_payment` or `refused`), `billing.plan_item_requested`, `billing.checkout_session_created` (the session id only, never its URL) and `billing.portal_opened`. These actions are allow-listed in `audit_write_account_action` by migration 1149. A failed audit write is reported and never undoes or changes the answer. The webhook also writes one `subscription_applied` row whenever an apply changes the status, plan, engine quantity or paid flag, with each changed field as `{from, to}`; a replay that lands on the same state writes nothing (`recordSubscriptionTransition`, `subscriptionSync.ts`).
 
+**Engines over paid.** When the synced engine quantity first falls below the engines running (a change made in Stripe outside the app), the webhook's apply writes the `engine_quantity_below_live` audit row, sets `engine_quantity_below_live_at` and, in the same transaction, calls `billing_engines_over_paid_notice_post` (migration 1155, #1481), which puts one Inbox notice of kind `billing.engines_over_paid` in front of the account's owners and admins. It posts only on that first sighting, so a replay of the same shortfall says nothing and a shortfall that cleared and came back says it again. The notice carries no text or counts. The Engine plan read (`GET /api/v1/billing/engine`) also answers `over_paid` and `over_paid_since` to owners and admins, and always `false` and null to a member; `over_paid` is worked out on every read from the paid and running counts, so it clears the moment an engine stops or one is added. The billing page shows it as a line above the engine figures: how many engines are paid for and how many run, and, for an admin, to ask an owner (#1478).
+
 **Plan price check.** The price a customer is shown comes from the plan
 data; the price Stripe charges comes from a separately configured price id.
 `priceCheck.ts` reads the first configured price of each plan (and of the
@@ -218,7 +220,7 @@ existing subscriptions are untouched. The verdict is cached for five minutes
 and kept when a read fails. Charges made in the app, where no Stripe page
 shows the price first (an engine raise, a hosted plan joining an existing
 subscription), are also refused while the price has not been read in this
-process. A lowering is a credit and stays allowed. The same file checks that
+process. A lowering is a credit and stays allowed: the quantity route skips the price check when the new total is below what the account pays for now, so a price mismatch never stops an owner from paying for fewer engines, while a raise still waits for the prices to agree (#1478). The same file checks that
 no Stripe Payment Link sells any configured price (`checkPaymentLinks`); the
 health read reports both findings (`plan_price_mismatch`,
 `payment_link_sells_plan`).
