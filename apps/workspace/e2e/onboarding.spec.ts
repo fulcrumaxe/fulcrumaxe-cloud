@@ -179,7 +179,7 @@ test.describe("the gate decision (criterion 1)", () => {
       const m = mock({ onboarding: [reply], isAdmin: admin });
       await gateFor(page, m);
       await expect(page.locator("#subscription-gate-body")).toHaveText(
-        admin ? "Your account doesn't have a subscription yet. A subscription unlocks your fulcrumaxe cloud workspace." : "Your account doesn't have a subscription yet. Ask an owner or admin of this account to choose a plan.",
+        admin ? "Your account doesn't have a subscription yet. A subscription unlocks your fulcrumaxe Forge workspace." : "Your account doesn't have a subscription yet. Ask an owner or admin of this account to choose a plan.",
       );
       expect(v1(m)).toEqual(["GET /api/v1/onboarding"]);
     });
@@ -591,7 +591,7 @@ test.describe("step 4, pay (criterion 7)", () => {
     await setup(page, m);
     await bootToDesktop(page);
     const step = ob(page).locator('[data-testid="ob-step-pay"]');
-    await expect(step).toContainText("A subscription unlocks your fulcrumaxe cloud workspace.");
+    await expect(step).toContainText("A subscription unlocks your fulcrumaxe Forge workspace.");
     await expect(step).not.toContainText("null"); // step 4 returns no button node
     await expect(ob(page).locator('[data-testid="ob-app"] ol')).not.toContainText("null");
     await expect(step.locator(".subscription-gate-plan")).toHaveCount(3);

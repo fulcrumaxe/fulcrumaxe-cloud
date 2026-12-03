@@ -12,11 +12,11 @@ import { GET, dynamic } from "../app/api/branding/route";
 
 const RULED_BODY = {
   page_title: "fulcrumaxe",
-  product_name: "fulcrumaxe cloud",
-  os_name: "fulcrumaxe cloud",
-  system_tag: "fulcrumaxe cloud",
+  product_name: "fulcrumaxe Forge",
+  os_name: "fulcrumaxe Forge",
+  system_tag: "fulcrumaxe Forge",
   copyright: "© fulcrumaxe",
-  welcome_message: "Welcome to fulcrumaxe cloud.",
+  welcome_message: "Welcome to fulcrumaxe Forge.",
 };
 
 describe("D#37 C19d WS-B1 criterion 1: GET /api/branding", () => {

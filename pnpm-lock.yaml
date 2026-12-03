@@ -302,6 +302,9 @@ importers:
       '@fulcrumaxe/runner-protocol':
         specifier: workspace:*
         version: link:../../packages/runner-protocol
+      '@fx/design':
+        specifier: workspace:*
+        version: link:../../packages/design
       '@playwright/test':
         specifier: 1.63.0
         version: 1.63.0

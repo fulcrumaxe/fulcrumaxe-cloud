@@ -34,7 +34,7 @@
   const COPY = {
     no_subscription: {
       heading: 'Choose a plan to open your workspace',
-      admin: "Your account doesn't have a subscription yet. A subscription unlocks your fulcrumaxe cloud workspace.",
+      admin: "Your account doesn't have a subscription yet. A subscription unlocks your {product} workspace.",
       member: "Your account doesn't have a subscription yet. Ask an owner or admin of this account to choose a plan.",
     },
     subscription_ended: {
@@ -43,6 +43,13 @@
       member: 'Ask an owner or admin of this account to choose a plan.',
     },
   };
+
+  // The product name is the shell's one branding value (script.js's
+  // window.brandingData), read at render time so a late /api/branding answer shows.
+  function copyText(text) {
+    const name = (window.brandingData && window.brandingData.product_name) || 'fulcrumaxe';
+    return text.replace('{product}', name);
+  }
 
   function contactLine() {
     // D#37 WS-L1 criterion 6 / C10 (in-product Help entry, not yet
@@ -293,7 +300,7 @@
     /** D#37 WS-F9a: the same plan picker (copy, plan read, owner-only checkout, partner rule) inside another surface. */
     mountPlans(slot, isAdmin) {
       const text = document.createElement('p');
-      text.textContent = isAdmin ? COPY.no_subscription.admin : COPY.no_subscription.member;
+      text.textContent = copyText(isAdmin ? COPY.no_subscription.admin : COPY.no_subscription.member);
       const plans = document.createElement('div');
       slot.replaceChildren(text, plans);
       loadPlans(plans);
@@ -330,7 +337,7 @@
 
       heading.textContent = copy.heading;
       const isAdmin = !!(session && session.is_admin);
-      let text = isAdmin ? copy.admin : copy.member;
+      let text = copyText(isAdmin ? copy.admin : copy.member);
       body.textContent = text;
 
       supportSlot.replaceChildren();
