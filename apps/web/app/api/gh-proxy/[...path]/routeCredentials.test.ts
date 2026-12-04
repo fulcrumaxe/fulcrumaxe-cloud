@@ -30,6 +30,7 @@ describe("gh-proxy route.ts: callers with no proxy credential are refused before
     vi.doMock("@fx/runner", () => ({ loadGithubForwardConfig }));
     vi.doMock("@fx/github", () => ({
       createRunResolver: vi.fn(),
+      createRunSurfaceReader: vi.fn(),
       createRunnerGitResolver: vi.fn(),
       createRunnerCloneBudget: vi.fn(),
       createRunnerBoundBranchResolver: vi.fn(),

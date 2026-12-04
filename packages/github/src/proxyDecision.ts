@@ -55,6 +55,8 @@ export interface ResolvedSandboxRun {
   repo: string;
   /** True when the run is an onboarding preview (D#2 H17c): read-only, on the read-only App, whatever else is asked. */
   isPreview?: boolean;
+  /** D#893 PR-5c: the account that owns the run, set once the surface gate has read it. */
+  accountId?: string;
 }
 
 export type SandboxRunResolver = (sandboxName: string) => Promise<ResolvedSandboxRun | null>;
