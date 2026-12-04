@@ -487,6 +487,19 @@ describe("cloud profile: real build", () => {
       total += compressed.length;
     }
     expect(total).toBeLessThanOrEqual(BOOT_BUDGET.maxBrotliBytes);
+
+    // Information only: modules reached solely through import() ship but are
+    // not fetched at boot, so they count toward neither limit.
+    let lazyTotal = 0;
+    for (const relPath of result.lazyFiles) {
+      lazyTotal += zlib.brotliCompressSync(readFileSync(shippedPath(result, relPath)), {
+        params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 11 },
+      }).length;
+    }
+    console.log(
+      `boot budget: boot ${result.bootFiles.length} files / ${total} brotli bytes (limit ${BOOT_BUDGET.maxStaticRequests} / ${BOOT_BUDGET.maxBrotliBytes}); ` +
+        `lazy ${result.lazyFiles.length} files / ${lazyTotal} brotli bytes (not counted)`
+    );
   });
 
   it("WS-D criterion 3: index.html gets <base href='/s/<hash>/'> and a modulepreload for every import-only module", () => {
@@ -500,6 +513,10 @@ describe("cloud profile: real build", () => {
     expect(result.modulePreloadPaths.length).toBeGreaterThan(0);
     for (const relPath of result.modulePreloadPaths) {
       expect(indexHtml).toContain(`<link rel="modulepreload" href="${relPath}">`);
+    }
+    // A lazy (import()-only) module is never preloaded: that would fetch it at boot.
+    for (const relPath of result.lazyFiles) {
+      expect(indexHtml).not.toContain(`href="${relPath}"`);
     }
 
     // Every file build.mjs says it shipped is actually reachable under the

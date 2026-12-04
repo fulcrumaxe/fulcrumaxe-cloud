@@ -340,6 +340,9 @@ function compileTypescript(text, sourceName, distRel) {
  *  has(path)         true when a .js/.css output exists for it.
  *  read(path)        compiled contents.
  *  specifiers(path)  relative import specifiers of a .js output.
+ *  dynamicOnly(path) the subset of specifiers(path) that appear only inside
+ *                    a string-literal import("...") call in that file (never
+ *                    in an import/export declaration).
  */
 export function createFirstPartyOutput(model) {
   const names = new Set([...model.apps.map((a) => a.id), ...model.libs]);
@@ -379,5 +382,34 @@ export function createFirstPartyOutput(model) {
     }
     return specs;
   }
-  return { owns, has, read, specifiers, names };
+  // preProcessFile reports import("./x.js") exactly like `import ... from`,
+  // so the TS AST tells them apart: a specifier is dynamic-only when some
+  // import() call names it and no import/export declaration does.
+  function dynamicOnly(distRel) {
+    if (!distRel.endsWith(".js")) return new Set();
+    const ts = loadTypescript();
+    const sf = ts.createSourceFile(distRel, read(distRel), ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+    const dynamic = new Set();
+    const declared = new Set();
+    const visit = (node) => {
+      if (
+        (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
+        node.moduleSpecifier !== undefined &&
+        ts.isStringLiteralLike(node.moduleSpecifier)
+      ) {
+        declared.add(node.moduleSpecifier.text);
+      } else if (
+        ts.isCallExpression(node) &&
+        node.expression.kind === ts.SyntaxKind.ImportKeyword &&
+        node.arguments.length > 0 &&
+        ts.isStringLiteralLike(node.arguments[0])
+      ) {
+        dynamic.add(node.arguments[0].text);
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(sf);
+    return new Set([...dynamic].filter((s) => !declared.has(s)));
+  }
+  return { owns, has, read, specifiers, dynamicOnly, names };
 }

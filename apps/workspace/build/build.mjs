@@ -171,12 +171,14 @@ function walkAll(dir, base = dir, acc = []) {
   return acc;
 }
 
-// Walks the import graph starting from `seeds`. A first-party file's
-// string-literal import("./x.js") is followed like a static import (it counts
-// in bootFiles and is modulepreloaded); a shell file is read line by line,
+// Walks the import graph starting from `seeds`. A string-literal
+// import("./x.js") is followed like a static import for shipping, but the edge
+// is marked dynamic: bootClosure() below keeps only static edges, so a module
+// reached solely through import() ships as LAZY and counts toward neither the
+// boot bytes nor the boot requests. A shell file is read line by line,
 // so only a line that starts with import/export is seen. `seeds` are
 // shell-root-relative POSIX paths already known to exist.
-// Returns { reachable: Set<string>, dangling: Array<{from, spec, resolved}>,
+// Returns { reachable: Set<string>, edges: Map<from, Array<{to, dynamic}>>, dangling: Array<{from, spec, resolved}>,
 // traversal: Array<{from, spec}> } -- `dangling` is a resolved-but-missing
 // file (a broken import), `traversal` is a specifier resolveImport()
 // rejected outright because it resolves outside shellDir (CWE-22); the two
@@ -200,6 +202,11 @@ function walkImportGraph(shellDir, seeds, fp = null, forbid = null) {
   const dangling = [];
   const traversal = [];
   const forbidden = [];
+  const edges = new Map();
+  const addEdge = (from, to, dynamic) => {
+    if (!edges.has(from)) edges.set(from, []);
+    edges.get(from).push({ to, dynamic });
+  };
   const queue = [...seeds];
 
   while (queue.length > 0) {
@@ -211,6 +218,7 @@ function walkImportGraph(shellDir, seeds, fp = null, forbid = null) {
 
     if (fp !== null && fp.owns(relPath)) {
       if (!fp.has(relPath)) continue; // reported by the caller's own existence pass
+      const dynOnly = fp.dynamicOnly(relPath);
       for (const spec of fp.specifiers(relPath)) {
         const resolved = resolveImport(relPath, spec);
         if (resolved === null) {
@@ -227,6 +235,7 @@ function walkImportGraph(shellDir, seeds, fp = null, forbid = null) {
           dangling.push({ from: relPath, spec, resolved });
           continue;
         }
+        addEdge(relPath, resolved, dynOnly.has(spec));
         if (!reachable.has(resolved)) queue.push(resolved);
       }
       continue;
@@ -250,11 +259,32 @@ function walkImportGraph(shellDir, seeds, fp = null, forbid = null) {
         dangling.push({ from: relPath, spec: m[1], resolved });
         continue;
       }
+      addEdge(relPath, resolved, isDynamicShellImport(line, m[1]));
       if (!reachable.has(resolved)) queue.push(resolved);
     }
   }
 
-  return { reachable, dangling, traversal, forbidden };
+  return { reachable, edges, dangling, traversal, forbidden };
+}
+
+// A shell line is a dynamic import when the matched specifier is the literal
+// argument of import(...) and the line has no `from "..."` clause.
+function isDynamicShellImport(line, spec) {
+  const esc = spec.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`\\bimport\\s*\\(\\s*["']${esc}["']`).test(line) && !/\bfrom\s*["']/.test(line);
+}
+
+// The boot set: everything reachable from `seeds` through static edges only.
+function bootClosure(seeds, edges) {
+  const boot = new Set();
+  const queue = [...seeds];
+  while (queue.length > 0) {
+    const p = queue.shift();
+    if (boot.has(p)) continue;
+    boot.add(p);
+    for (const e of edges.get(p) ?? []) if (!e.dynamic && !boot.has(e.to)) queue.push(e.to);
+  }
+  return boot;
 }
 
 function runChecks(mode, dir, { allowlistPath, buildInfoPath, firstPartyPrefixes = [] }) {
@@ -360,7 +390,7 @@ export function build({
     if (droppedSet.has(resolved)) return "dropped by the profile (drop_core)";
     return null;
   };
-  const { reachable, dangling, traversal, forbidden } = walkImportGraph(shellDir, seeds, fp, forbid);
+  const { reachable, edges, dangling, traversal, forbidden } = walkImportGraph(shellDir, seeds, fp, forbid);
 
   if (forbidden.length > 0) {
     const lines = forbidden.map((f) => `  ${f.from} -> "${f.spec}" (resolved: ${f.resolved}): ${f.reason}`);
@@ -384,7 +414,10 @@ export function build({
     );
   }
 
-  const bootReachable = new Set(reachable);
+  // Boot = the static closure of the seeds; whatever else the walk reached is
+  // lazy (import()-only): shipped and hashed, but not boot and not preloaded.
+  const bootReachable = bootClosure(seeds, edges);
+  const lazyReachable = new Set([...reachable].filter((p) => !bootReachable.has(p)));
 
   // D#37 WS-TH1 fix round 1 (owner ruling 2026-09-25): "core/themes" is
   // walked wholesale by ALWAYS_INCLUDE_DIRS above (theme-manager.js fetches
@@ -425,7 +458,8 @@ export function build({
   // not in `seeds`) gets a <link rel="modulepreload"> hint. Computed here,
   // before the copy step, since it depends only on the tag/import graph
   // already built above, not on any file's content.
-  const modulePreloadPaths = [...reachable]
+  // Lazy modules are excluded: a preload would fetch them at boot.
+  const modulePreloadPaths = [...bootReachable]
     .filter((p) => p !== "index.html" && !seeds.has(p) && /\.m?js$/.test(p))
     .sort();
 
@@ -576,6 +610,7 @@ export function build({
     droppedPaths,
     copiedFiles: copied.sort(),
     bootFiles: [...bootReachable].sort(),
+    lazyFiles: [...lazyReachable].sort(),
     modulePreloadPaths,
     hash,
     outDir,
