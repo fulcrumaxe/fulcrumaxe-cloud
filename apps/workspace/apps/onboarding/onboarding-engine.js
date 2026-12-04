@@ -125,6 +125,15 @@ const FIXES = {
   subscription_limit: () => ["Your Claude plan's usage limit was reached. Work resumes after it resets"],
   machine_offline: (nm, d) => [nm + " is offline" + (Number.isInteger(d.last_seen_min) ? " (last seen " + d.last_seen_min + " min ago)" : "")],
 };
+/** D#845 FU-484: what the live step's stored failure is (its code and time), or "" when the step is not failed. A finish pass that has run changes it or clears it. */
+export const liveFailureKey = (steps) => {
+  const l = (Array.isArray(steps) ? steps : []).find((x) => x && x.step === "live");
+  return l && l.state === "failed" && l.failure && typeof l.failure.code === "string" ? l.failure.code + "@" + String(l.failure.at) : "";
+};
+/** D#845 FU-484: after "Retry finishing", whether the live step still shows the very failure it showed before the click, so the pass has not reported yet and the page reads again. */
+export const finishNotReported = (steps, before) => before !== "" && liveFailureKey(steps) === before;
+/** D#845 FU-485: the repository's full name from `GET /api/v1/repos/{id}`, or "" when the read did not give one. Only a plain "owner/name" string counts; it is shown as text, never as markup. */
+export const repoFullName = (body) => (body && typeof body.full_name === "string" && /^[\w.-]{1,100}\/[\w.-]{1,100}$/.test(body.full_name) ? body.full_name : "");
 /** The distinct fixed lines of a machine's reported preflight codes, in the order the cloud sent them; nothing but a { code, fix } pair of strings counts. */
 export const preflightTexts = (list) => [...new Set((Array.isArray(list) ? list : []).filter((p) => p && typeof p.code === "string" && typeof p.fix === "string" && p.fix !== "").map((p) => p.fix))];
 /** The sentence and optional command for a failure code (a code with no entry reads as a generic stop). */
