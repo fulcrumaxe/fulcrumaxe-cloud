@@ -35,6 +35,7 @@ Sources:
 - [`@fx/model-connection`](packages/model-connection.md) — customer bring-your-own-key model connections, the sealed Hetzner token, the sealed GitHub and Claude sign-in codes and the sealed chunks of an engine's state carried on a move.
 - [`@fx/roles`](packages/roles.md) — the ported role cards and the manifest that binds them.
 - [`@fx/gh-policy`](packages/gh-policy.md) — pure decision engine for the GitHub proxy.
+- [`@fx/app-manifest`](packages/app-manifest.md) — workspace app manifest, bundle checks and the content store's interface.
 - [`@fx/trust`](packages/trust.md) — untrusted-text provenance gate.
 - [`@fx/test-guard`](packages/test-guard.md) — vitest setup that fails any test reaching a model API.
 - [`@fx/sitekit-claims`](packages/sitekit-claims.md) — claim schema and the render-refuses-unverified gate.
