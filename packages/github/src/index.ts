@@ -20,6 +20,7 @@ export * from './proxyDecision.js';
 export * from './runResolver.js';
 export * from './runnerGitResolver.js';
 export * from './publishTargetResolver.js';
+export * from './runSurfaceReader.js';
 export * from './publishInstallationOwnership.js';
 export * from './platformPushRecorder.js';
 export * from './appCredentials.js';
