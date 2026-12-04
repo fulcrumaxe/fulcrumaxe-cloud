@@ -7,7 +7,7 @@ import { SESSION_COOKIE_NAME, signSession } from '@fx/core/src/auth/session.js';
 import { connectHetznerCredential, machineKekSource } from '@fx/model-connection';
 import { HELLO_PATH, runnerHello, toResponse, type RunnerCloudDeps } from '@fx/runner-cloud';
 import { createHetznerCredentialProbe } from '../../hetzner/src/index.js';
-import { newWorld, startStrictHetzner, type FakeWorld, type StrictHetzner } from '../../hetzner/test/helpers/strictHetzner.js';
+import { TEST_SSH_KEY_ID, newWorld, seedSshKey, startStrictHetzner, type FakeWorld, type StrictHetzner } from '../../hetzner/test/helpers/strictHetzner.js';
 import { newKey, signed, ORIGIN, type TestKey } from '../../runner-cloud/test/helpers.js';
 import { handleApiRequest } from '../src/handler.js';
 import { ROUTES } from '../src/routes/index.js';
@@ -53,6 +53,7 @@ describe('machine servers: park', () => {
   beforeEach(async () => {
     const token = randomBytes(48).toString('base64').replace(/[^A-Za-z0-9]/g, '').padEnd(64, 'x').slice(0, 64);
     world = newWorld([token]);
+    seedSshKey(world);
     fake = await startStrictHetzner(world);
     started = [];
     const kek = machineKekSource({ FX_MACHINE_KEK_V1: randomBytes(32).toString('base64') });
@@ -104,7 +105,7 @@ describe('machine servers: park', () => {
   /** A server made through the real create, running at Hetzner, with its runner registered under `key` and heard from just now. */
   async function ready(who: Who, k: TestKey, o: { seen?: boolean } = {}): Promise<{ id: string; runnerId: string; providerId: number }> {
     await admin.query("DELETE FROM rate_limit_windows WHERE bucket_key LIKE 'session%'");
-    const res = await handleApiRequest(new Request(BASE, { method: 'POST', headers: new Headers({ cookie: `${SESSION_COOKIE_NAME}=${await signSession(who)}`, 'content-type': 'application/json', 'idempotency-key': randomUUID() }), body: JSON.stringify({ server_type: 'cx22', location: 'fsn1', quoted: LIVE }) }), appUserPool, platformOpsPool, ROUTES);
+    const res = await handleApiRequest(new Request(BASE, { method: 'POST', headers: new Headers({ cookie: `${SESSION_COOKIE_NAME}=${await signSession(who)}`, 'content-type': 'application/json', 'idempotency-key': randomUUID() }), body: JSON.stringify({ server_type: 'cx22', location: 'fsn1', ssh_key_id: TEST_SSH_KEY_ID, quoted: LIVE }) }), appUserPool, platformOpsPool, ROUTES);
     expect(res.status).toBe(201);
     const id = ((await res.json()) as Reply).id;
     const runnerId = randomUUID();

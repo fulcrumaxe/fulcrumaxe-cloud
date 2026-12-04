@@ -6,7 +6,7 @@ import { SESSION_COOKIE_NAME, signSession } from '@fx/core/src/auth/session.js';
 import { connectHetznerCredential, machineKekSource } from '@fx/model-connection';
 import { configureErrorReporter } from '@fx/telemetry';
 import { createHetznerCredentialProbe } from '../../hetzner/src/index.js';
-import { newWorld, startStrictHetzner, type FakeWorld, type StrictHetzner } from '../../hetzner/test/helpers/strictHetzner.js';
+import { TEST_SSH_KEY_ID, newWorld, seedSshKey, startStrictHetzner, type FakeWorld, type StrictHetzner } from '../../hetzner/test/helpers/strictHetzner.js';
 import { handleApiRequest } from '../src/handler.js';
 import { ROUTES } from '../src/routes/index.js';
 import { machineServerDeps, withHetznerClient, type PriceTriple } from '../src/machines/servers.js';
@@ -93,6 +93,7 @@ describe('machine servers: a Hetzner client never outlives the unsealed token', 
     reported.length = 0;
     configureErrorReporter({ service: 'test', write: (line) => void reported.push(line) });
     world = newWorld([token]);
+    seedSshKey(world);
     fake = await startStrictHetzner(world);
     const kek = machineKekSource({ FX_MACHINE_KEK_V1: randomBytes(32).toString('base64') });
     machineServerDeps.getKek = () => kek;
@@ -118,7 +119,7 @@ describe('machine servers: a Hetzner client never outlives the unsealed token', 
     return handleApiRequest(new Request(`${BASE}${path}`, { method, headers: h, body: body === undefined ? undefined : JSON.stringify(body) }), appUserPool, platformOpsPool, ROUTES);
   }
   const create = (who: { accountId: string; userId: string }, key: string) =>
-    call(who, 'POST', '', { server_type: 'cx22', location: 'fsn1', quoted: LIVE }, { 'idempotency-key': key });
+    call(who, 'POST', '', { server_type: 'cx22', location: 'fsn1', ssh_key_id: TEST_SSH_KEY_ID, quoted: LIVE }, { 'idempotency-key': key });
 
   it('the guard itself works: a client used after its scope closed is refused and recorded', async () => {
     const who = await owner();

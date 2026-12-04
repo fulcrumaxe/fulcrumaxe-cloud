@@ -431,7 +431,7 @@ export async function sweepOrphans(ctx: ServerCtx, credentialId: string): Promis
 }
 
 /**
- * The throwaway SSH keys a create makes for a server the person gave no key (see `throwawayPublicKey`) are deleted right after the server create answers. One a crash left behind carries our
+ * Servers of an older version were made with a throwaway SSH key when the person gave none (D#587: none is made any more, every server uses one of the person's keys). One of those a crash left behind carries our
  * managed, account and ephemeral labels and is found here, and deleted: nobody holds its private half, and the server (if any) keeps its own copy in `authorized_keys`. A key whose create is
  * still running (its row is `creating` and under ten minutes old, or `starting` for an unpark) is left alone. Another account's key, and one without our labels, is never touched.
  */

@@ -7,14 +7,13 @@ import { SESSION_COOKIE_NAME, signSession } from '@fx/core/src/auth/session.js';
 import { connectHetznerCredential, machineKekSource } from '@fx/model-connection';
 import { HELLO_PATH, REGISTER_PATH, placeProject, registerRunner, runnerHello, toResponse, type RunnerCloudDeps } from '@fx/runner-cloud';
 import { createHetznerCredentialProbe } from '../../hetzner/src/index.js';
-import { newWorld, startStrictHetzner, type FakeWorld, type StrictHetzner } from '../../hetzner/test/helpers/strictHetzner.js';
+import { TEST_SSH_KEY_ID, newWorld, seedSshKey, startStrictHetzner, type FakeWorld, type StrictHetzner } from '../../hetzner/test/helpers/strictHetzner.js';
 import { newKey, signed, ORIGIN, type TestKey } from '../../runner-cloud/test/helpers.js';
 import { handleApiRequest } from '../src/handler.js';
 import { ROUTES } from '../src/routes/index.js';
 import { machineServerDeps, type PriceTriple, type ServerCtx } from '../src/machines/servers.js';
 import { advancePark, cancelPark, retryPark } from '../src/machines/park.js';
 import { configureErrorReporter } from '@fx/telemetry';
-import { throwawayPublicKey } from '../src/machines/ephemeralKey.js';
 import { sweepOrphans } from '../src/machines/lifecycle.js';
 import { advanceUnpark, cancelUnpark, retryUnpark, requestUnpark, unparkHooks } from '../src/machines/unpark.js';
 import { seedAccountWithMember } from './helpers/seed.js';
@@ -65,6 +64,7 @@ describe('machine servers: unpark', () => {
   beforeEach(async () => {
     const token = randomBytes(48).toString('base64').replace(/[^A-Za-z0-9]/g, '').padEnd(64, 'x').slice(0, 64);
     world = newWorld([token]);
+    seedSshKey(world);
     fake = await startStrictHetzner(world);
     started = [];
     sink = [];
@@ -131,15 +131,15 @@ describe('machine servers: unpark', () => {
     engineCommandSigner: async () => ({ keyId: 'job-key-1', signMachineJob: (job: MachineJob) => signMachineJob(job, 'job-key-1', jobKeys.privateKey) }) as never, ...over,
   });
   /** A machine made through the real create and parked through the real park, so its snapshot, firewall and rows are what a park leaves. */
-  async function parked(who: Who, o: { sshKey?: string; placed?: boolean } = {}): Promise<Machine & { repoId: string | null }> {
+  async function parked(who: Who, o: { sshKey?: string | null; placed?: boolean } = {}): Promise<Machine & { repoId: string | null }> {
     await admin.query("DELETE FROM rate_limit_windows WHERE bucket_key LIKE 'session%'");
-    const res = await handleApiRequest(new Request(BASE, { method: 'POST', headers: new Headers({ cookie: `${SESSION_COOKIE_NAME}=${await signSession(who)}`, 'content-type': 'application/json', 'idempotency-key': randomUUID() }), body: JSON.stringify({ server_type: 'cx22', location: 'fsn1', quoted: LIVE }) }), appUserPool, platformOpsPool, ROUTES);
+    const res = await handleApiRequest(new Request(BASE, { method: 'POST', headers: new Headers({ cookie: `${SESSION_COOKIE_NAME}=${await signSession(who)}`, 'content-type': 'application/json', 'idempotency-key': randomUUID() }), body: JSON.stringify({ server_type: 'cx22', location: 'fsn1', ssh_key_id: TEST_SSH_KEY_ID, quoted: LIVE }) }), appUserPool, platformOpsPool, ROUTES);
     expect(res.status).toBe(201);
     const id = ((await res.json()) as Reply).id;
     const k = newKey();
     const runnerId = randomUUID();
     await admin.query(`INSERT INTO runners (id, account_id, registered_by, public_key_jwk, jkt, credential_mode, last_seen_at) VALUES ($1, $2, $3, $4, $5, 'subscription', now())`, [runnerId, who.accountId, who.userId, JSON.stringify(k.jwk), k.jkt]);
-    await admin.query(`UPDATE managed_servers SET runner_id = $2, status = 'ready', provider_ssh_key_id = $3 WHERE id = $1`, [id, runnerId, o.sshKey ?? null]);
+    await admin.query(`UPDATE managed_servers SET runner_id = $2, status = 'ready', provider_ssh_key_id = $3 WHERE id = $1`, [id, runnerId, o.sshKey === undefined ? String(TEST_SSH_KEY_ID) : o.sshKey]);
     const server = world.servers[world.servers.length - 1]!;
     server.status = 'running';
     machineServerDeps.startPark = async () => undefined;
@@ -539,76 +539,61 @@ describe('machine servers: unpark', () => {
       expect((await tokens(who.accountId)).filter((t) => t.used_at === null && t.revoked_at === null)).toHaveLength(1);
     });
 
-    describe('the SSH key (Hetzner emails a root password to a server made without one)', () => {
+    describe('the SSH key (D#587: every server is made with one of the person\'s keys; Hetzner emails a root password to one made without)', () => {
       const keyRequests = () => world.requests.filter((r) => /^\/v1\/ssh_keys/.test(r.path));
       const seedKey = (who: Who, serverId: string, name: string, id: number): void => {
-        world.sshKeys.push({ id, name, fingerprint: `fp:${id}`, public_key: throwawayPublicKey(), labels: { 'fx-managed': '1', 'fx-server': serverId, 'fx-account': who.accountId, 'fx-ephemeral-key': '1' }, created: '2026-01-01T00:00:00+00:00' });
+        world.sshKeys.push({ id, name, fingerprint: `fp:${id}`, public_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEtestkeyonlyfortestsxxxxxxxxxxxxxxxxxxxx', labels: { 'fx-managed': '1', 'fx-server': serverId, 'fx-account': who.accountId, 'fx-ephemeral-key': '1' }, created: '2026-01-01T00:00:00+00:00' });
       };
       const cred = async (who: Who) => (await admin.query('SELECT id FROM machine_provider_credentials WHERE account_id = $1', [who.accountId])).rows[0].id as string;
 
-      it('with no key chosen, makes a throwaway key for the create, uses it, deletes it, and the private half appears nowhere', async () => {
-        const who = await owner();
-        const m = await parked(who);
-        await start(who, m.id);
-        await until(who, m.id, 'booting');
-        const made = keyRequests().filter((r) => r.method === 'POST');
-        expect(made).toHaveLength(1);
-        const keyBody = JSON.parse(made[0]!.body) as { name: string; public_key: string; labels: Record<string, string> };
-        const job = await jobOf(m.id);
-        expect(keyBody.name).toBe(`fx-unpark-${job.park_id}-1`);
-        expect(keyBody.public_key.startsWith('ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA')).toBe(true);
-        expect(keyBody.labels).toEqual({ 'fx-managed': '1', 'fx-server': m.id, 'fx-account': who.accountId, 'fx-ephemeral-key': '1', 'fx-park-id': job.park_id });
-        const body = JSON.parse(posts()[0]!.body) as { ssh_keys: number[] };
-        expect(body.ssh_keys).toHaveLength(1);
-        const order = world.requests.filter((r) => r.method !== 'GET' && /^\/v1\/(ssh_keys|servers)/.test(r.path)).map((r) => `${r.method} ${r.path.split('/')[2]}`);
-        expect(order).toEqual(['POST ssh_keys', 'POST servers', 'DELETE ssh_keys']);
-        expect(world.sshKeys).toEqual([]);
-        expect(JSON.stringify([world.requests, await row(m.id), job, sink])).not.toMatch(/PRIVATE KEY|BEGIN OPENSSH|MC4CAQAw/);
-      });
-
-      it('with a key chosen, uses it and makes no throwaway key', async () => {
+      it('a server made with a key starts again with that same key, and no key is made or deleted', async () => {
         const who = await owner();
         const m = await parked(who, { sshKey: '77' });
+        const keysBefore = world.sshKeys.map((k) => k.id);
         await start(who, m.id);
         await until(who, m.id, 'booting');
         expect(keyRequests().filter((r) => r.method !== 'GET')).toEqual([]);
         expect((JSON.parse(posts()[0]!.body) as { ssh_keys: number[] }).ssh_keys).toEqual([77]);
+        expect(world.sshKeys.map((k) => k.id)).toEqual(keysBefore);
       });
 
-      it('a failed create leaves no key behind', async () => {
+      it('a legacy server with no stored key is refused with 409 server_key_missing and the plain message, with nothing written or made', async () => {
         const who = await owner();
-        const m = await parked(who);
+        const m = await parked(who, { sshKey: null });
+        world.requests.length = 0;
+        const auditBefore = Number((await admin.query(`SELECT count(*) AS n FROM audit_log WHERE account_id = $1 AND action = 'machine.unpark_requested'`, [who.accountId])).rows[0].n);
+        const res = await call(who, 'POST', `/${m.id}/start`);
+        expect(res.status).toBe(409);
+        expect(await res.json()).toMatchObject({ error: { code: 'server_key_missing', message: "This server was made without one of your SSH keys, so it can't be started again. Delete it and create a new one with your key." } });
+        expect(await row(m.id)).toMatchObject({ status: 'parked' });
+        expect(world.requests.filter((r) => r.method !== 'GET')).toEqual([]);
+        expect(Number((await admin.query(`SELECT count(*) AS n FROM audit_log WHERE account_id = $1 AND action = 'machine.unpark_requested'`, [who.accountId])).rows[0].n)).toBe(auditBefore);
+        expect((await admin.query(`SELECT 1 FROM machine_park_jobs WHERE server_id = $1 AND direction = 'unpark'`, [m.id])).rowCount).toBe(0);
+        expect(world.sshKeys.map((k) => k.id)).toEqual([TEST_SSH_KEY_ID]);
+      });
+
+      it('a failed create leaves the key where it was and makes no key', async () => {
+        const who = await owner();
+        const m = await parked(who, { sshKey: '77' });
         world.failNext.push({ method: 'POST', path: '/servers', status: 412, code: 'resource_unavailable' });
         await start(who, m.id);
         await until(who, m.id, 'booting');
         expect(await jobOf(m.id)).toMatchObject({ failed_step: 'creating', failure_code: 'hetzner_resource_unavailable' });
-        expect(keyRequests().filter((r) => r.method === 'POST')).toHaveLength(1);
-        expect(world.sshKeys).toEqual([]);
+        expect(keyRequests().filter((r) => r.method !== 'GET')).toEqual([]);
+        expect(world.sshKeys.map((k) => k.id)).toEqual([TEST_SSH_KEY_ID]);
       });
 
-      it('a retried attempt finds the key of that attempt instead of making a second', async () => {
-        const who = await owner();
-        const m = await parked(who);
-        await start(who, m.id);
-        const job = await jobOf(m.id);
-        seedKey(who, m.id, `fx-unpark-${job.park_id}-1`, 9001); // an earlier look of this attempt made it, then died before the create
-        await until(who, m.id, 'booting');
-        expect(keyRequests().filter((r) => r.method === 'POST')).toEqual([]);
-        expect((JSON.parse(posts()[0]!.body) as { ssh_keys: number[] }).ssh_keys).toEqual([9001]);
-        expect(world.sshKeys).toEqual([]);
-      });
-
-      it('the sweep never deletes the key while the machine is starting, and does once the start is over', async () => {
+      it('the sweep never deletes a stray throwaway key of an older version while the machine is starting, and does once the start is over', async () => {
         const who = await owner();
         const m = await parked(who);
         await start(who, m.id);
         seedKey(who, m.id, 'fx-unpark-mid', 9002);
         const swept = await sweepOrphans(ctxOf(who), await cred(who));
         expect(swept).toEqual({ orphaned: 0, deleted: 0 });
-        expect(world.sshKeys.map((k) => k.id)).toEqual([9002]);
+        expect(world.sshKeys.map((k) => k.id).sort()).toEqual([TEST_SSH_KEY_ID, 9002]);
         await admin.query(`UPDATE managed_servers SET status = 'parked' WHERE id = $1`, [m.id]);
         await sweepOrphans(ctxOf(who), await cred(who));
-        expect(world.sshKeys).toEqual([]);
+        expect(world.sshKeys.map((k) => k.id)).toEqual([TEST_SSH_KEY_ID]);
       });
     });
 
@@ -695,7 +680,7 @@ describe('machine servers: unpark', () => {
       const m = await parked(who);
       await start(who, m.id);
       await until(who, m.id, 'booting');
-      expect((JSON.parse(posts()[0]!.body) as { ssh_keys: number[] }).ssh_keys).toHaveLength(1); // the throwaway key, never none // a machine made without a key starts with none added
+      expect((JSON.parse(posts()[0]!.body) as { ssh_keys: number[] }).ssh_keys).toEqual([TEST_SSH_KEY_ID]); // the key stored on the row, never none
       world.servers[0]!.status = 'running';
       await until(who, m.id, 'registering');
       const k = newKey();
@@ -787,7 +772,7 @@ describe('machine servers: unpark', () => {
       const who = await owner();
       const m = await parked(who);
       unparkHooks.beforeMove = async (step) => { if (step === 'creating') await admin.query(`UPDATE runner_provisioning_tokens SET used_at = now() WHERE account_id = $1 AND purpose = 'unpark'`, [who.accountId]); };
-      world.failNext.push({ method: 'DELETE', status: 500, code: 'server_error', skip: 1 }); // the first DELETE is the throwaway key
+      world.failNext.push({ method: 'DELETE', status: 500, code: 'server_error' });
       await start(who, m.id);
       await until(who, m.id, 'booting');
       expect(await jobOf(m.id)).toMatchObject({ failed_step: 'creating', failure_code: 'unpark_not_open' });

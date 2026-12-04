@@ -25,7 +25,7 @@ const createBody = z.strictObject({
   server_type: z.string().regex(TYPE),
   location: z.string().regex(LOCATION),
   name: z.string().regex(NAME).optional(),
-  ssh_key_id: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
+  ssh_key_id: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
   quoted: priceSchema,
 });
 const quoteQuery = z.strictObject({ server_type: z.string().regex(TYPE), location: z.string().regex(LOCATION) });
@@ -55,6 +55,7 @@ export const serverSchema = z.object({
   server_type: z.string().nullable(),
   location: z.string().nullable(),
   public_ipv4: z.string().nullable(),
+  ssh_key_id: z.number().int().nullable(),
   failure_code: z.string().nullable(),
   price: priceSchema.nullable(),
   claude_signed_in: z.boolean().nullable(),
@@ -160,7 +161,7 @@ export const machineServerRoutes: RouteEntry[] = [
     summary: "Create a Hetzner Cloud server with the stored token, at the price the person was shown",
     description:
       "Session only, owner or admin. Needs an `Idempotency-Key`: the same key answers the server the first request made and creates nothing more (the answer carries `Idempotent-Replayed: true`). " +
-      "`quoted` must equal the live price; any difference is 409 `price_changed` and nothing is created. A failure part way undoes what was made (firewall, token, server) and leaves the row `failed`.",
+      "`quoted` must equal the live price; any difference is 409 `price_changed` and nothing is created. `ssh_key_id` is required and must be one of the account's own SSH keys at Hetzner (422 `ssh_key_not_found`, nothing created); port 22 is open on the server's firewall. A failure part way undoes what was made (firewall, token, server) and leaves the row `failed`.",
     minRole: "admin",
     idempotency: "required",
     rateClass: "write",
@@ -175,7 +176,7 @@ export const machineServerRoutes: RouteEntry[] = [
       try {
         const out = await createServer(serverCtx(ctx), {
           idempotencyKey: ctx.idempotencyKey, serverType: b.server_type, location: b.location, quoted: b.quoted,
-          ...(b.name === undefined ? {} : { name: b.name }), ...(b.ssh_key_id === undefined ? {} : { sshKeyId: b.ssh_key_id }),
+          sshKeyId: b.ssh_key_id, ...(b.name === undefined ? {} : { name: b.name }),
         });
         if (out.reused) ctx.markReplayed?.();
         return out.server;

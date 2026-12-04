@@ -9,7 +9,6 @@ import { markRunnerWork } from "@fx/core/src/pendingWork.js";
 import { reportError } from "@fx/telemetry";
 import { ApiError } from "../errors.js";
 import { engineCoverageError } from "../engineCoverage.js";
-import { EPHEMERAL_KEY_LABEL, throwawayPublicKey } from "./ephemeralKey.js";
 import { renderUnparkUserData } from "./unparkBoot.js";
 import { requireCredential, revokeQuietly } from "./lifecycle.js";
 import { machineServerDeps, withHetznerClient, withHetznerServerClient, type ServerCtx } from "./servers.js";
@@ -102,6 +101,8 @@ async function record(ctx: ServerCtx, j: Job, providerId: string, ipv4: string, 
 }
 async function creating(ctx: ServerCtx, deps: RunnerCloudDeps, j: Job): Promise<Result> {
   if (j.image === null) return { fail: "snapshot_missing" };
+  // Every server is made with one of the person's SSH keys (D#587). A machine from before that has none stored, and none is invented: a start is refused when asked for, and a job already open fails here, before anything is made.
+  if (j.ssh_key_id === null) return { fail: "ssh_key_missing" };
   const out = await withHetznerClient(ctx, async (c: HetznerClient): Promise<Result | { sub: true } | { adopt: { id: number; ipv4: string | null }; actionId?: string | null }> => {
     const image = await createHetznerProvider(c).getSnapshot(j.image!);
     if (image === null) return { fail: "snapshot_missing" };
@@ -120,25 +121,10 @@ async function creating(ctx: ServerCtx, deps: RunnerCloudDeps, j: Job): Promise<
     const secret = await mintCode(ctx, deps, j);
     if (secret === null) return again;
     if (j.firewall_id === null) return { fail: "firewall_missing" };
-    // A server is never made without an SSH key (Hetzner would set and email a root password). With none chosen, a throwaway public key (private half never kept) is made for this attempt, named by park and attempt so a retry finds it instead of making a second, and deleted once the create has answered, or failed.
-    let ephemeral: number | undefined;
-    let keyId = j.ssh_key_id === null ? undefined : Number(j.ssh_key_id);
-    if (keyId === undefined) {
-      const name = `fx-unpark-${j.park_id}-${j.attempt}`;
-      const have = (await c.listSshKeys({ name })).find((k) => k.name === name && k.labels[MANAGED_LABEL] === MANAGED_LABEL_VALUE && k.labels[EPHEMERAL_KEY_LABEL] === "1" && k.labels[ACCOUNT_LABEL] === acct(ctx));
-      ephemeral = have?.id ?? (await c.createSshKey({ name, publicKey: throwawayPublicKey(), labels: { [MANAGED_LABEL]: MANAGED_LABEL_VALUE, "fx-server": j.server_id, [ACCOUNT_LABEL]: acct(ctx), [EPHEMERAL_KEY_LABEL]: "1", "fx-park-id": j.park_id } })).id;
-      keyId = ephemeral;
-    }
-    let made: Awaited<ReturnType<HetznerClient["createServerFromImage"]>>;
-    try {
-      made = await c.createServerFromImage({
-        name: j.name, serverType: j.server_type, location: j.location, imageId: Number(j.image), firewalls: [Number(j.firewall_id)], sshKeys: [keyId],
-        userData: renderUnparkUserData(secret, machineServerDeps.getProtectionBypass?.()), labels: labelsOf(ctx, j), publicNet: { enableIpv4: true, enableIpv6: false }, idempotencyKey: `${j.park_id}-${j.attempt}`,
-      });
-    } finally {
-      // The key object is inert; a failed delete is reported and left to the sweep (which skips it while the row is `starting`).
-      if (ephemeral !== undefined) await c.deleteSshKey(ephemeral).catch((e: unknown) => reportError(e, { stage: "machine_unpark.ephemeral_key_delete", route: "machine_unpark" }));
-    }
+    const made = await c.createServerFromImage({
+      name: j.name, serverType: j.server_type, location: j.location, imageId: Number(j.image), firewalls: [Number(j.firewall_id)], sshKeys: [Number(j.ssh_key_id)],
+      userData: renderUnparkUserData(secret, machineServerDeps.getProtectionBypass?.()), labels: labelsOf(ctx, j), publicNet: { enableIpv4: true, enableIpv6: false }, idempotencyKey: `${j.park_id}-${j.attempt}`,
+    });
     return { adopt: made.server, actionId: made.action === null ? null : String(made.action.id) };
   });
   if ("sub" in out) {
@@ -274,11 +260,13 @@ export interface UnparkView { id: string; status: string; step: string }
 const parseId = (id: string): string => { if (!UUID.test(id)) throw new ApiError(400, "invalid_request", "the server id is not valid"); return id.toLowerCase(); };
 const needWorker = (): NonNullable<typeof machineServerDeps.startUnpark> => machineServerDeps.startUnpark ?? (() => { throw new ApiError(503, "not_configured", "Starting a server isn't available right now"); })();
 const startWorker = (ctx: ServerCtx, serverId: string, jobId: string): Promise<unknown> => needWorker()({ accountId: acct(ctx), userId: ctx.principal.userId, serverId, jobId });
+/** D#587 ruling: a stopped server made before every server had one of the person's SSH keys is never started again. No key is invented for it. */
+export const KEYLESS = "This server was made without one of your SSH keys, so it can't be started again. Delete it and create a new one with your key.";
 /** POST start: refused with nothing written unless the machine is parked with a stored snapshot and a firewall, the stored Hetzner token is the one it was made with, and the plan covers it (the spend fence). */
 export async function requestUnpark(ctx: ServerCtx, rawId: string): Promise<UnparkView> {
   const id = parseId(rawId);
-  const row = await tenant(ctx, async (c) => (await c.query<{ status: string; credential_id: string; firewall: string | null; runner_id: string | null; snaps: number; open: boolean }>(
-    `SELECT s.status, s.credential_id, s.provider_firewall_id AS firewall, s.runner_id,
+  const row = await tenant(ctx, async (c) => (await c.query<{ status: string; credential_id: string; firewall: string | null; runner_id: string | null; snaps: number; open: boolean; ssh_key: string | null }>(
+    `SELECT s.status, s.credential_id, s.provider_firewall_id AS firewall, s.runner_id, s.provider_ssh_key_id AS ssh_key,
             (SELECT count(*)::int FROM machine_snapshots m WHERE m.account_id = s.account_id AND m.server_id = s.id AND m.deleted_at IS NULL) AS snaps,
             EXISTS (SELECT 1 FROM machine_park_jobs j WHERE j.account_id = s.account_id AND j.server_id = s.id AND j.finished_at IS NULL) AS open
        FROM managed_servers s WHERE s.account_id = $1 AND s.id = $2`, [acct(ctx), id])).rows[0]);
@@ -286,6 +274,7 @@ export async function requestUnpark(ctx: ServerCtx, rawId: string): Promise<Unpa
   if (row.status === "starting" || (row.status === "parked" && row.open)) throw new ApiError(409, "unpark_in_progress", "This server is already being started");
   if (row.status === "parking" || row.status === "park_failed") throw new ApiError(409, "park_in_progress", "This server is being stopped");
   if (row.status !== "parked") throw new ApiError(409, "server_not_parked", "Only a stopped server can be started");
+  if (row.ssh_key === null) throw new ApiError(409, "server_key_missing", KEYLESS);
   if (row.snaps === 0) throw new ApiError(409, "snapshot_missing", "This machine has no snapshot to start from");
   if (row.firewall === null) throw new ApiError(409, "server_not_startable", "This server can't be started in its current state");
   needWorker();

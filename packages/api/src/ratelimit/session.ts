@@ -100,6 +100,10 @@ export const SESSION_LIMITS = {
   machineServerPark: { name: "machine-server-park", account: [{ limit: 5, seconds: 60 }, { limit: 60, seconds: 3600 }] },
   /** Keeping an orphan calls nothing outside; the limit only stops a loop. */
   machineServerKeep: { name: "machine-server-keep", account: [{ limit: 10, seconds: 60 }, { limit: 120, seconds: 3600 }] },
+  /** D#587: adding or deleting an SSH key opens the stored token and calls Hetzner once or twice; a few a minute is plenty for a person. */
+  machineSshKeyWrite: { name: "machine-ssh-key-write", account: [{ limit: 5, seconds: 60 }, { limit: 60, seconds: 3600 }] },
+  /** Listing keys opens the stored token and reads Hetzner: the dialog lists on open. */
+  machineSshKeyRead: { name: "machine-ssh-key-read", account: [{ limit: 20, seconds: 60 }, { limit: 300, seconds: 3600 }] },
   /** Connecting a Hetzner token calls Hetzner three times (a read, a probe key made and deleted, a server list): same budget as a model key. */
   machineCredentialPut: { name: "machine-credential-put", account: [{ limit: 1, seconds: 10 }, { limit: 30, seconds: 3600 }] },
   /** Building a GitHub install link, and minting a repo-create link (which also has its own hour and day count). */

@@ -15,7 +15,6 @@ import { ROUTES } from '../src/routes/index.js';
 import { generateToken } from '../src/tokens/format.js';
 import { hashToken } from '../src/tokens/resolve.js';
 import { serverQuoteSchema, serverSchema } from '../src/routes/machine-servers.js';
-import { throwawayPublicKey } from '../src/machines/ephemeralKey.js';
 import { STANDARD_TIER_NOTICE, createServer, getServer, machineServerDeps, outcomeUnknown, protectionBypassFromEnv, sameMoney, type CreateStep, type PriceTriple } from '../src/machines/servers.js';
 import { seedAccountWithMember, seedUser } from './helpers/seed.js';
 
@@ -25,6 +24,9 @@ const newToken = (): string => randomBytes(48).toString('base64').replace(/[^A-Z
 /** What the strict fake's /pricing says for cx22 in fsn1: net 3.79 a month and 0.0059 an hour at 19 percent, and 0.5000 / 0.0008 for the IPv4 address. */
 const LIVE: PriceTriple = { currency: 'EUR', hourly_gross: '0.007', monthly_gross: '4.5101', ipv4_monthly_gross: '0.595' };
 const SIZE = { server_type: 'cx22', location: 'fsn1' };
+/** The Hetzner id of the person's own SSH key that every create here chooses (D#587: a create needs one). */
+const KEY_ID = 4242;
+const SSH_KEY = { id: KEY_ID, name: 'my laptop', fingerprint: 'fp:laptopkey0000001', public_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEtestkeyonlyfortestsxxxxxxxxxxxxxxxxxxxx', labels: {}, created: '2026-01-01T00:00:00+00:00' };
 /** The few fields of the fake's records and of the API's replies that these tests read. */
 interface Made { id: number; labels: Record<string, string>; public_net: { firewalls: unknown; ipv6: unknown } }
 interface Wall { id: number; rules: unknown }
@@ -60,6 +62,7 @@ describe('machine servers: quote and create', () => {
     world = newWorld([token]);
     // A server delete is an action that finishes later, and the server (with its firewall) stays until then, as at Hetzner.
     world.deleteSteps = 2;
+    world.sshKeys.push({ ...SSH_KEY });
     fake = await startStrictHetzner(world);
     const kek = machineKekSource({ FX_MACHINE_KEK_V1: randomBytes(32).toString('base64') });
     machineServerDeps.getKek = () => kek;
@@ -86,7 +89,7 @@ describe('machine servers: quote and create', () => {
     return handleApiRequest(new Request(`${BASE}${path}`, { method, headers: h, body: body === undefined ? undefined : JSON.stringify(body) }), appUserPool, platformOpsPool, ROUTES);
   }
   const create = (who: { accountId: string; userId: string } | null, key: string, extra: Record<string, unknown> = {}, quoted: PriceTriple = LIVE) =>
-    call(who, 'POST', '', { ...SIZE, quoted, ...extra }, { 'idempotency-key': key });
+    call(who, 'POST', '', { ...SIZE, quoted, ssh_key_id: KEY_ID, ...extra }, { 'idempotency-key': key });
   const serversOf = async (accountId: string) => (await admin.query(`SELECT * FROM managed_servers WHERE account_id = $1 ORDER BY created_at`, [accountId])).rows;
   const tokenRows = async (accountId: string) => (await admin.query(`SELECT id, used_at, revoked_at FROM runner_provisioning_tokens WHERE account_id = $1`, [accountId])).rows;
   const auditCount = async (accountId: string, action: string) => Number((await admin.query(`SELECT count(*) AS n FROM audit_log WHERE account_id = $1 AND action = $2`, [accountId, action])).rows[0].n);
@@ -228,7 +231,7 @@ describe('machine servers: quote and create', () => {
 
       // Hetzner: one firewall with no rule, one server on it, an IPv4 address and no IPv6, labelled for the row.
       expect(world.firewalls).toHaveLength(1);
-      expect(world.firewalls[0]).toMatchObject({ rules: [], labels: { 'fx-managed': '1', 'fx-server': body.id } });
+      expect(world.firewalls[0]).toMatchObject({ rules: [expect.objectContaining({ direction: 'in', protocol: 'tcp', port: '22' })], labels: { 'fx-managed': '1', 'fx-server': body.id } });
       expect(world.servers).toHaveLength(1);
       const made = world.servers[0] as unknown as Made;
       expect(made.labels).toMatchObject({ 'fx-managed': '1', 'fx-server': body.id, 'fx-create-key': body.id });
@@ -237,16 +240,17 @@ describe('machine servers: quote and create', () => {
       const post = JSON.parse(postsTo('/servers')[0]!.body) as Reply;
       expect(post.public_net).toEqual({ enable_ipv4: true, enable_ipv6: false });
       expect(post.image).toBe('ubuntu-24.04');
-      // Never without a key: Hetzner emails a root password when none is given. The one given is the throwaway key made for this server, which is already deleted again.
-      expect(post.ssh_keys).toEqual([expect.any(Number)]);
-      expect(world.sshKeys).toEqual([]);
+      // Never without a key: Hetzner emails a root password when none is given. The server is made with the person's own key, and no key is made or deleted for it.
+      expect(post.ssh_keys).toEqual([KEY_ID]);
+      expect(world.sshKeys).toHaveLength(1);
+      expect(body).toMatchObject({ ssh_key_id: KEY_ID });
       // The user_data carries one fxrp_ token, once, and the origin; the token is bound to the row and its IPv4.
       const secret = /fxrp_[A-Za-z0-9]{40}/.exec(post.user_data as string)?.[0];
       expect(secret).toBeDefined();
       expect((post.user_data as string).split(secret!)).toHaveLength(2);
       expect(post.user_data).toContain(ORIGIN);
 
-      expect((await admin.query(`SELECT provider_ssh_key_id FROM managed_servers WHERE id = $1`, [body.id])).rows).toEqual([{ provider_ssh_key_id: null }]);
+      expect((await admin.query(`SELECT provider_ssh_key_id FROM managed_servers WHERE id = $1`, [body.id])).rows).toEqual([{ provider_ssh_key_id: String(KEY_ID) }]);
       const [row] = await serversOf(who.accountId);
       expect(row).toMatchObject({ id: body.id, kind: 'hetzner_cloud', status: 'creating', name: `fx-${body.id.slice(0, 8)}`, provider_server_id: String(made.id), provider_firewall_id: String((world.firewalls[0] as unknown as Wall).id), public_ipv4: '203.0.113.7', currency: 'EUR', idempotency_key: 'k-happy', created_by: who.userId });
       expect([row.price_hourly_gross, row.price_monthly_gross, row.ipv4_monthly_gross]).toEqual(['0.007000', '4.5101', '0.5950']);
@@ -267,66 +271,63 @@ describe('machine servers: quote and create', () => {
       expect(await (await call(who, 'GET', `/${body.id}`)).json()).toEqual(body);
     });
 
-    it('opens SSH on the firewall only when an SSH key was given, and hands Hetzner that key', async () => {
+    it('opens SSH on the firewall, hands Hetzner the chosen key and stamps its id on the row', async () => {
       const who = await owner();
-      const res = await create(who, 'k-ssh', { ssh_key_id: 4242, name: 'build-box' });
+      const res = await create(who, 'k-ssh', { ssh_key_id: KEY_ID, name: 'build-box' });
       expect(res.status).toBe(201);
-      expect(await res.json()).toMatchObject({ name: 'build-box' });
+      expect(await res.json()).toMatchObject({ name: 'build-box', ssh_key_id: KEY_ID });
       expect((world.firewalls[0] as unknown as Wall).rules).toEqual([expect.objectContaining({ direction: 'in', protocol: 'tcp', port: '22' })]);
-      expect(JSON.parse(postsTo('/servers')[0]!.body).ssh_keys).toEqual([4242]);
+      expect(JSON.parse(postsTo('/servers')[0]!.body).ssh_keys).toEqual([KEY_ID]);
       // MC-6b1a: the key's id is stamped on the row so an unpark can add the same one.
-      expect((await admin.query(`SELECT provider_ssh_key_id FROM managed_servers WHERE account_id = $1`, [who.accountId])).rows).toEqual([{ provider_ssh_key_id: '4242' }]);
+      expect((await admin.query(`SELECT provider_ssh_key_id FROM managed_servers WHERE account_id = $1`, [who.accountId])).rows).toEqual([{ provider_ssh_key_id: String(KEY_ID) }]);
     });
 
-    it('with no SSH key chosen, makes a throwaway ed25519 key for the server, labels it, hands its id to the server create, deletes it after, and keeps the firewall closed', async () => {
+    it('D#587: a create with no SSH key is refused before anything is made (400/422), and no throwaway key is ever made', async () => {
       const who = await owner();
-      world.requests.length = 0; // the token check's probe key is not part of this
-      const res = await create(who, 'k-eph');
-      expect(res.status).toBe(201);
-      const body = await res.json() as Reply;
-      const keyPosts = postsTo('/ssh_keys');
-      expect(keyPosts).toHaveLength(1);
-      const sent = JSON.parse(keyPosts[0]!.body) as { name: string; public_key: string; labels: Record<string, string> };
-      // A valid OpenSSH ed25519 public key: the type, then the blob (the name, then 32 key bytes), and nothing that looks like a private half.
-      const [type, b64, ...rest] = sent.public_key.split(' ');
-      expect(type).toBe('ssh-ed25519');
-      expect(rest).toEqual([]);
-      const blob = Buffer.from(b64!, 'base64');
-      expect(blob.length).toBe(4 + 11 + 4 + 32);
-      expect(blob.subarray(4, 15).toString()).toBe('ssh-ed25519');
-      expect(blob.readUInt32BE(15)).toBe(32);
-      expect(sent.public_key).not.toMatch(/PRIVATE/);
-      expect(sent.labels).toEqual({ 'fx-managed': '1', 'fx-server': body.id, 'fx-account': who.accountId, 'fx-ephemeral-key': '1' });
-      const keyCreatedAt = world.requests.findIndex((r) => r.method === 'POST' && r.path === '/v1/ssh_keys');
-      const serverCreatedAt = world.requests.findIndex((r) => r.method === 'POST' && r.path === '/v1/servers');
-      const keyDeletedAt = world.requests.findIndex((r) => r.method === 'DELETE' && r.path.startsWith('/v1/ssh_keys/'));
-      expect(keyCreatedAt).toBeLessThan(serverCreatedAt);
-      expect(keyDeletedAt).toBeGreaterThan(serverCreatedAt);
-      const keyId = Number(world.requests[keyDeletedAt]!.path.split('/').pop());
-      expect(JSON.parse(postsTo('/servers')[0]!.body).ssh_keys).toEqual([keyId]);
-      expect(world.sshKeys).toEqual([]);
-      expect((world.firewalls[0] as unknown as Wall).rules).toEqual([]);
-      // The row records no key: an unpark has none to add.
-      expect((await admin.query(`SELECT provider_ssh_key_id FROM managed_servers WHERE account_id = $1`, [who.accountId])).rows).toEqual([{ provider_ssh_key_id: null }]);
+      world.requests.length = 0;
+      const none = await call(who, 'POST', '', { ...SIZE, quoted: LIVE }, { 'idempotency-key': 'k-nokey' });
+      expect(none.status).toBe(422);
+      expect(await none.json()).toMatchObject({ error: { code: 'validation_failed' } });
+      expect(world.requests.filter((r) => r.method !== 'GET')).toEqual([]);
+      expect(await serversOf(who.accountId)).toEqual([]);
+      expect(world.sshKeys).toHaveLength(1);
     });
 
-    it('never lets the throwaway private key out: not in any request, reply, row, log line or error', async () => {
+    it('D#587: a key that is not in the account\'s Hetzner project, or is one of our old throwaway keys, is refused with 422 ssh_key_not_found and nothing is made', async () => {
       const who = await owner();
-      const seen: string[] = [];
-      const spies = (['log', 'info', 'warn', 'error', 'debug'] as const).map((m) => vi.spyOn(console, m).mockImplementation((...a: unknown[]) => { seen.push(a.map(String).join(' ')); }));
-      try {
-        const ok = await create(who, 'k-eph-priv');
-        seen.push(await ok.text());
-        failAtSshKey();
-        const bad = await create(who, 'k-eph-priv2');
-        seen.push(await bad.text());
-      } finally { for (const s of spies) s.mockRestore(); delete machineServerDeps.checkpoint; }
-      const dump = JSON.stringify([world.requests, await serversOf(who.accountId), (await admin.query(`SELECT payload FROM audit_log WHERE account_id = $1`, [who.accountId])).rows, seen]);
-      expect(dump).not.toMatch(/PRIVATE KEY|BEGIN OPENSSH|MC4CAQAw/);
-      // The one place a key is made hands back its public half only.
-      const k = throwawayPublicKey();
-      expect(k.startsWith('ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA')).toBe(true);
-      expect(throwawayPublicKey()).not.toBe(k);
+      world.sshKeys.push({ ...SSH_KEY, id: 9001, fingerprint: 'fp:throwaway0000001', labels: { 'fx-managed': '1', 'fx-ephemeral-key': '1' } });
+      world.requests.length = 0;
+      for (const [k, id] of [['k-unknown', 777777], ['k-eph', 9001]] as const) {
+        const res = await create(who, k, { ssh_key_id: id });
+        expect(res.status, k).toBe(422);
+        expect(await res.json()).toMatchObject({ error: { code: 'ssh_key_not_found' } });
+      }
+      expect(postsTo('/firewalls')).toEqual([]);
+      expect(postsTo('/servers')).toEqual([]);
+      expect(await serversOf(who.accountId)).toEqual([]);
+      expect(await auditCount(who.accountId, 'server.create_confirmed')).toBe(0);
+    });
+
+    it('a failed server create (Hetzner refuses it) undoes the rest and leaves the person\'s key where it was', async () => {
+      const who = await owner();
+      world.failNext.push({ method: 'POST', path: '/servers', status: 403, code: 'forbidden' });
+      world.requests.length = 0;
+      const res = await create(who, 'k-key-fail');
+      expect(res.status).toBeGreaterThanOrEqual(400);
+      expect(postsTo('/ssh_keys')).toEqual([]);
+      expect(world.requests.filter((r) => r.method === 'DELETE' && r.path.startsWith('/v1/ssh_keys'))).toEqual([]);
+      expect(world.sshKeys.map((k) => k.id)).toEqual([KEY_ID]);
+      await expectNothingLeft(who.accountId);
+    });
+
+    it('a failure at the key check makes nothing, and a failure after the server is made leaves the key', async () => {
+      const who = await owner();
+      failAtSshKey();
+      expect((await create(who, 'k-at-key')).status).toBeGreaterThanOrEqual(400);
+      expect(postsTo('/firewalls')).toEqual([]);
+      machineServerDeps.checkpoint = (s) => { if (s === 'finalize') throw new Error('injected failure at finalize'); };
+      expect((await create(who, 'k-late')).status).toBeGreaterThanOrEqual(400);
+      expect(world.sshKeys.map((k) => k.id)).toEqual([KEY_ID]);
     });
 
     it('D#587: with a staging bypass set, the user_data carries it once in a 0600 file, and it is in no label, row, audit row, reply, log line or error; with none, no bypass is rendered', async () => {
@@ -372,42 +373,13 @@ describe('machine servers: quote and create', () => {
       expect(protectionBypassFromEnv({ FX_DEPLOY_KIND: 'staging' })).toBeUndefined();
     });
 
-    it('with an SSH key chosen, makes no throwaway key and uses the chosen one', async () => {
-      const who = await owner();
-      world.requests.length = 0;
-      expect((await create(who, 'k-chosen', { ssh_key_id: 4242 })).status).toBe(201);
-      expect(postsTo('/ssh_keys')).toEqual([]);
-      expect(world.requests.filter((r) => r.path.startsWith('/v1/ssh_keys'))).toEqual([]);
-      expect(JSON.parse(postsTo('/servers')[0]!.body).ssh_keys).toEqual([4242]);
-    });
-
-    it('a failed server create (Hetzner refuses it) deletes the throwaway key with the rest', async () => {
-      const who = await owner();
-      world.failNext.push({ method: 'POST', path: '/servers', status: 403, code: 'forbidden' });
-      world.requests.length = 0;
-      const res = await create(who, 'k-eph-fail');
-      expect(res.status).toBeGreaterThanOrEqual(400);
-      expect(postsTo('/ssh_keys')).toHaveLength(1);
-      expect(world.sshKeys).toEqual([]);
-      await expectNothingLeft(who.accountId);
-    });
-
-    it('a failure after the server is made also leaves no throwaway key when its delete had failed', async () => {
-      const who = await owner();
-      world.failNext.push({ method: 'DELETE', status: 500, code: 'server_error' });
-      machineServerDeps.checkpoint = (s) => { if (s === 'finalize') throw new Error('injected failure at finalize'); };
-      const res = await create(who, 'k-eph-late');
-      expect(res.status).toBeGreaterThanOrEqual(400);
-      expect(world.sshKeys).toEqual([]);
-    });
-
     it('refuses a malformed body with 422 and creates nothing: an extra field, a bad name, a price that is not a decimal, a missing key', async () => {
       const who = await owner();
       expect((await create(who, 'k-extra', { password: 'x' })).status).toBe(422);
       expect((await create(who, 'k-name', { name: 'Not A Host Name' })).status).toBe(422);
       expect((await create(who, 'k-money', {}, { ...LIVE, monthly_gross: '4,51' })).status).toBe(422);
       expect((await create(who, 'k-ssh0', { ssh_key_id: 0 })).status).toBe(422);
-      const noKey = await call(who, 'POST', '', { ...SIZE, quoted: LIVE });
+      const noKey = await call(who, 'POST', '', { ...SIZE, quoted: LIVE, ssh_key_id: KEY_ID });
       expect(noKey.status).toBe(400);
       expect(await serversOf(who.accountId)).toEqual([]);
       expect(postsTo('/servers')).toEqual([]);
@@ -721,7 +693,7 @@ describe('machine servers: quote and create', () => {
     it('a failed undo is not hidden: the row says cleanup_failed and keeps the ids the sweep needs, and the error is still the cause', async () => {
       const who = await owner();
       failAt('finalize');
-      world.failNext.push({ method: 'DELETE', status: 500, code: 'server_error', skip: 1 }); // the first DELETE is the throwaway key
+      world.failNext.push({ method: 'DELETE', status: 500, code: 'server_error' });
       const res = await create(who, 'k-cleanup');
       expect(res.status).toBe(500);
       const rows = await serversOf(who.accountId);
@@ -748,7 +720,7 @@ describe('machine servers: quote and create', () => {
 
     it('the service answers the first row for a repeated key, calling nothing at Hetzner, even after the HTTP replay window', async () => {
       const who = await owner();
-      const input = { idempotencyKey: 'k-service', serverType: 'cx22', location: 'fsn1', quoted: LIVE };
+      const input = { idempotencyKey: 'k-service', serverType: 'cx22', location: 'fsn1', quoted: LIVE, sshKeyId: KEY_ID };
       const ctx = { pool: appUserPool, principal: who };
       const a = await createServer(ctx, input);
       const seen = world.requests.length;
@@ -764,7 +736,7 @@ describe('machine servers: quote and create', () => {
     it('RACE: eight requests with one key at once make one server, one firewall, one token, one row and one audit row, and all eight answer it', async () => {
       const who = await owner();
       const ctx = { pool: appUserPool, principal: who };
-      const results = await Promise.all(Array.from({ length: 8 }, () => createServer(ctx, { idempotencyKey: 'k-race', serverType: 'cx22', location: 'fsn1', quoted: LIVE })));
+      const results = await Promise.all(Array.from({ length: 8 }, () => createServer(ctx, { idempotencyKey: 'k-race', serverType: 'cx22', location: 'fsn1', quoted: LIVE, sshKeyId: KEY_ID })));
       expect(new Set(results.map((r) => r.server.id)).size).toBe(1);
       expect(results.filter((r) => !r.reused)).toHaveLength(1);
       expect(world.servers).toHaveLength(1);
@@ -783,7 +755,7 @@ describe('machine servers: quote and create', () => {
       try {
         // Five accounts: one account makes one server at a time, so the pool is loaded by different accounts.
         const whos = [who, ...(await Promise.all(Array.from({ length: 4 }, () => owner())))];
-        const results = await Promise.all(whos.map((w, i) => createServer({ pool: small, principal: w }, { idempotencyKey: `k-pool-${i}`, serverType: 'cx22', location: 'fsn1', name: `pool-box-${i}`, quoted: LIVE })));
+        const results = await Promise.all(whos.map((w, i) => createServer({ pool: small, principal: w }, { idempotencyKey: `k-pool-${i}`, serverType: 'cx22', location: 'fsn1', name: `pool-box-${i}`, quoted: LIVE, sshKeyId: KEY_ID })));
         expect(results.every((r) => !r.reused && r.server.status === 'creating')).toBe(true);
         expect(world.servers).toHaveLength(5);
         expect(await serversOf(who.accountId)).toHaveLength(1);
@@ -796,7 +768,7 @@ describe('machine servers: quote and create', () => {
       const who = await owner();
       await admin.query("DELETE FROM rate_limit_windows WHERE bucket_key LIKE 'session%'");
       const h = { cookie: `${SESSION_COOKIE_NAME}=${await signSession(who)}`, 'content-type': 'application/json', 'idempotency-key': 'k-click' };
-      const send = () => handleApiRequest(new Request(BASE, { method: 'POST', headers: h, body: JSON.stringify({ ...SIZE, quoted: LIVE }) }), appUserPool, platformOpsPool, ROUTES);
+      const send = () => handleApiRequest(new Request(BASE, { method: 'POST', headers: h, body: JSON.stringify({ ...SIZE, quoted: LIVE, ssh_key_id: KEY_ID }) }), appUserPool, platformOpsPool, ROUTES);
       const responses = await Promise.all(Array.from({ length: 4 }, send));
       for (const r of responses) expect([201, 409, 429], `status ${r.status}`).toContain(r.status);
       expect(responses.some((r) => r.status === 201)).toBe(true);
@@ -806,7 +778,7 @@ describe('machine servers: quote and create', () => {
     });
 
     describe('one create at a time per account (FU-238)', () => {
-      const input = (key: string, name: string) => ({ idempotencyKey: key, serverType: 'cx22', location: 'fsn1', quoted: LIVE, name });
+      const input = (key: string, name: string) => ({ idempotencyKey: key, serverType: 'cx22', location: 'fsn1', quoted: LIVE, sshKeyId: KEY_ID, name });
       /** Runs `during` once the first create has reached the Hetzner server step, with its locks held, then lets it finish. */
       async function whileCreating(who: { accountId: string; userId: string }, key: string, during: () => Promise<void>): Promise<Awaited<ReturnType<typeof createServer>>> {
         let reached!: () => void;
@@ -910,7 +882,7 @@ describe('machine servers: quote and create', () => {
       world.serverLimit = 10;
       const seen = world.requests.length;
       const ctx = { pool: appUserPool, principal: who };
-      const again = await createServer(ctx, { idempotencyKey: 'k-fail', serverType: 'cx22', location: 'fsn1', quoted: LIVE });
+      const again = await createServer(ctx, { idempotencyKey: 'k-fail', serverType: 'cx22', location: 'fsn1', quoted: LIVE, sshKeyId: KEY_ID });
       expect(again.reused).toBe(true);
       expect(again.server).toMatchObject({ status: 'failed', failure_code: 'hetzner_resource_limit_exceeded' });
       expect(world.requests.length).toBe(seen);
@@ -945,11 +917,11 @@ describe('machine servers: quote and create', () => {
     it('reads and keys are per account even on a connection that bypasses row security: another account\'s id is not found, and its key is not reused', async () => {
       const a = await owner();
       const b = await owner();
-      const made = await createServer({ pool: appUserPool, principal: a }, { idempotencyKey: 'k-bypass', serverType: 'cx22', location: 'fsn1', quoted: LIVE, name: 'box-a' });
+      const made = await createServer({ pool: appUserPool, principal: a }, { idempotencyKey: 'k-bypass', serverType: 'cx22', location: 'fsn1', quoted: LIVE, sshKeyId: KEY_ID, name: 'box-a' });
       // The admin pool owns the tables, so row security does not apply to it: only the queries' own `account_id = ...` keeps the accounts apart.
       const bypass = { pool: adminPool, principal: b };
       expect(await getServer(bypass, made.server.id)).toBeNull();
-      const mine = await createServer(bypass, { idempotencyKey: 'k-bypass', serverType: 'cx22', location: 'fsn1', quoted: LIVE, name: 'box-b' });
+      const mine = await createServer(bypass, { idempotencyKey: 'k-bypass', serverType: 'cx22', location: 'fsn1', quoted: LIVE, sshKeyId: KEY_ID, name: 'box-b' });
       expect(mine.reused).toBe(false);
       expect(mine.server.id).not.toBe(made.server.id);
       expect(world.servers).toHaveLength(2);

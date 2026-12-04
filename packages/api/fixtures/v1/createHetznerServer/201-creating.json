@@ -6,6 +6,7 @@
   "server_type": "cx32",
   "location": "fsn1",
   "public_ipv4": null,
+  "ssh_key_id": 4242,
   "failure_code": null,
   "price": {
     "currency": "EUR",

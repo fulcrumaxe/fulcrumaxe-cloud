@@ -70,6 +70,12 @@ export interface FakeWorld {
 }
 export const newWorld = (tokens: string[]): FakeWorld => ({ tokens: new Set(tokens), clock: { t: 1_800_000_000_000 }, limit: 3600, remaining: 3600, serverLimit: 10, failNext: [], servers: [], firewalls: [], sshKeys: [], actionStatus: "success", images: [], imageSteps: 2, imageActions: new Map(), requests: [] });
 
+/** D#587: every server is made with one of the person's SSH keys. The id the create tests choose, and the key the world holds under it. */
+export const TEST_SSH_KEY_ID = 4242;
+export const seedSshKey = (world: FakeWorld, id: number = TEST_SSH_KEY_ID): void => {
+  world.sshKeys.push({ id, name: "my laptop", fingerprint: `fp:testkey${String(id).padStart(8, "0")}`, public_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEtestkeyonlyfortestsxxxxxxxxxxxxxxxxxxxx", labels: {}, created: "2026-01-01T00:00:00+00:00" });
+};
+
 /** Hetzner answers every price with 16 decimals, net and gross alike ("35.4900000000000000"). */
 const d16 = (s: string) => s.padEnd(s.indexOf(".") + 17, "0");
 const money = (n: string) => ({ net: d16(n), gross: d16((Number(n) * 1.19).toFixed(4)) });

@@ -8,6 +8,7 @@
       "server_type": "cx32",
       "location": "fsn1",
       "public_ipv4": "203.0.113.7",
+      "ssh_key_id": 4242,
       "failure_code": null,
       "price": {
         "currency": "EUR",
@@ -33,6 +34,7 @@
       "server_type": "cx42",
       "location": "nbg1",
       "public_ipv4": "203.0.113.8",
+      "ssh_key_id": 4242,
       "failure_code": null,
       "price": null,
       "claude_signed_in": true,
