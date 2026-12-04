@@ -1,10 +1,11 @@
 import type { Pool } from "pg";
-import { isAccountNotifyWindowOpen, listAccountNotifyRecipients, listAsksDueForNotify, stampAskNotified, stampAskRenotified, type AskNotifyDue } from "@fx/db/src/askNotify.js";
+import { isAccountNotifyWindowOpen, listAsksDueForNotify } from "@fx/db/src/askNotify.js";
+import { NOTIFY_OWED_LIMIT, listAskNotifyOwed, listEngineNotifyOwed, recordNotifyDelivery, type EngineNotifyKind, type NotifyOwed } from "@fx/db/src/engineNotify.js";
 import { loadNotifyConfig } from "./config.js";
 import { createResendTransport, type EmailMessage, type EmailTransport, type SendCode, type SendResult } from "./resend.js";
-import { buildEmailText } from "./template.js";
+import { buildEmailText, type EngineMailItem } from "./template.js";
 
-/** One email per account per window. The window is read from the database (migration 0932), so concurrent or later invocations agree on it. */
+/** One email per account per window. The window is read from the database (migrations 0932 and 1163), so concurrent or later invocations agree on it. */
 export const NOTIFY_WINDOW_SECONDS = 15 * 60;
 /** Resend takes at most 50 recipients on one message. */
 const MAX_RECIPIENTS = 50;
@@ -24,7 +25,7 @@ export interface NotifyAsksDeps {
 export interface NotifyAsksResult {
   /** Emails the provider accepted. */
   sent: number;
-  /** Asks stamped (first email or reminder recorded). */
+  /** Asks every owner and admin has now been dealt with for (first email or reminder recorded). */
   stamped: number;
   failed: number;
   disabled: boolean;
@@ -33,11 +34,12 @@ export interface NotifyAsksResult {
 const EMPTY: NotifyAsksResult = { sent: 0, stamped: 0, failed: 0, disabled: false };
 
 /**
- * Sends the emails the ask sweep owes. Per account, inside one transaction holding a per-account advisory lock (so two overlapping ticks cannot both
- * send): the window is checked, the account's due asks go out as ONE email listing counts only, and only after the provider accepts is each ask stamped
- * through the compare-and-set definers. A provider failure rolls the transaction back, so nothing is stamped and the next tick sends once.
- * `proceed_recommended` asks are never emailed. With the key or sender unset nothing is sent or stamped and exactly one fixed line is written.
- * Never throws; lines carry counts and fixed codes only (no address, token, id or text).
+ * Sends the emails the ask sweep and the engine events owe. What is owed is kept per person and per item (migration 1163, `notify_deliveries`): a person's row is written when THEIR
+ * message is accepted by the provider (or refused for good), so a failure for one person never loses or repeats what another person already received, and a later tick sends only to
+ * those still owed. Per account, inside one transaction holding a per-account advisory lock (so two overlapping ticks cannot both send): the shared 15-minute window is checked, people
+ * with the same owed items share one message (counts and whole numbers only), and each row is written right after its send. A retryable provider failure keeps the rows already written,
+ * leaves the rest owed and ends the account (the whole tick for a provider-wide condition). `proceed_recommended` asks are never emailed. With the key or sender unset nothing is sent or
+ * stamped and exactly one fixed line is written. Never throws; lines carry counts and fixed codes only (no address, token, id or text).
  */
 export async function notifyAsks(deps: NotifyAsksDeps): Promise<NotifyAsksResult> {
   const config = loadNotifyConfig(deps.env ?? process.env);
@@ -48,33 +50,43 @@ export async function notifyAsks(deps: NotifyAsksDeps): Promise<NotifyAsksResult
   const result = { ...EMPTY };
   try {
     const transport = (deps.makeTransport ?? createResendTransport)({ apiKey: config.apiKey });
-    const due = (await listAsksDueForNotify(deps.pool, 500)).filter((d) => d.timeoutOutcome !== "proceed_recommended");
-    const byAccount = new Map<string, AskNotifyDue[]>();
-    for (const d of due) byAccount.set(d.accountId, [...(byAccount.get(d.accountId) ?? []), d]);
-    let noRecipients = 0;
-    for (const [accountId, asks] of byAccount) {
-      const outcome = await notifyAccount(deps, transport, config, accountId, asks, result);
-      if (outcome === "no_recipients") noRecipients += 1;
+    const byAccount = new Map<string, NotifyOwed[]>();
+    const add = (rows: NotifyOwed[]) => {
+      for (const r of rows) byAccount.set(r.accountId, [...(byAccount.get(r.accountId) ?? []), r]);
+    };
+    // The owed read first: it also stamps an ask nobody is owed any more, so the due list below does not show it.
+    add(await listAskNotifyOwed(deps.pool));
+    const askAccounts = new Set((await listAsksDueForNotify(deps.pool, 500)).filter((d) => d.timeoutOutcome !== "proceed_recommended").map((d) => d.accountId));
+    // The engine kinds ride the same window and the same message. A failed read costs only the engine part of this tick; the asks still go.
+    try {
+      add(await listEngineNotifyOwed(deps.pool));
+    } catch {
+      // fx-swallow-ok: the next tick reads again; one fixed line says so
+      deps.warn(JSON.stringify({ event: "notify.engine_read_failed", code: "error" }));
+    }
+    // An ask is due but no owner or admin is owed it: nobody to tell (as before, nothing is stamped; an address may be added).
+    const noRecipients = [...askAccounts].filter((a) => !(byAccount.get(a) ?? []).some((r) => r.kind === "ask_first" || r.kind === "ask_reminder")).length;
+    for (const accountId of byAccount.keys()) {
+      const outcome = await notifyAccount(deps, transport, config, accountId, result);
       if (outcome === "stop") break;
     }
     if (noRecipients > 0) deps.warn(JSON.stringify({ event: "notify.no_recipients", accounts: noRecipients }));
     if (result.sent > 0) deps.warn(JSON.stringify({ event: "notify.sent", emails: result.sent, asks: result.stamped }));
   } catch {
-    // fx-swallow-ok: the tick must not fail on mail; the next tick tries again and nothing was stamped for the failed account
+    // fx-swallow-ok: the tick must not fail on mail; the next tick tries again for whoever is still owed
     result.failed += 1;
     deps.warn(JSON.stringify({ event: "notify.failed", code: "error" }));
   }
   return result;
 }
 
-type AccountOutcome = "done" | "skipped" | "no_recipients" | "stop";
+type AccountOutcome = "done" | "skipped" | "stop";
 
 async function notifyAccount(
   deps: NotifyAsksDeps,
   transport: EmailTransport,
   config: { from: string; appOrigin: string },
   accountId: string,
-  asks: AskNotifyDue[],
   result: NotifyAsksResult,
 ): Promise<AccountOutcome> {
   const client = await deps.pool.connect();
@@ -83,30 +95,63 @@ async function notifyAccount(
     const lock = await client.query<{ ok: boolean }>("SELECT pg_try_advisory_xact_lock(hashtext($1)) AS ok", [`notify-asks:${accountId}`]);
     if (lock.rows[0]?.ok !== true) return await end(client, "skipped");
     if (!(await isAccountNotifyWindowOpen(client, accountId, deps.windowSeconds ?? NOTIFY_WINDOW_SECONDS))) return await end(client, "skipped");
-    const recipients = (await listAccountNotifyRecipients(client, accountId)).slice(0, MAX_RECIPIENTS);
-    if (recipients.length === 0) return await end(client, "no_recipients");
 
-    const first = asks.filter((a) => a.kind === "first");
-    const reminders = asks.filter((a) => a.kind === "reminder");
-    const text = buildEmailText({ appOrigin: config.appOrigin, first: first.length, reminder: reminders.length });
-    const sent = await sendWithin(transport, deps.sendBoundMs ?? SEND_BOUND_MS, { from: config.from, to: recipients, subject: text.subject, text: text.text });
-    if (!sent.ok && sent.code !== "rejected") {
-      result.failed += 1;
-      deps.warn(JSON.stringify({ event: "notify.send_failed", code: sent.code }));
-      // A provider-wide condition (rate limit, bad key, blocked address): every other account would hit it too, so the tick ends here.
-      return await end(client, retryWholeTick(sent.code) ? "stop" : "skipped");
+    // What is owed is read again here, for this account only, under its lock: a person removed or demoted since the tick began is not in it, and a delivery by an overlapping tick is.
+    const owed = [...(await listAskNotifyOwed(client, NOTIFY_OWED_LIMIT, accountId)), ...(await listEngineNotifyOwed(client, NOTIFY_OWED_LIMIT, accountId))];
+    if (owed.length === 0) {
+      await client.query("COMMIT");
+      return "skipped";
     }
-    if (!sent.ok) {
-      // A 4xx the provider will not change its mind about (a malformed recipient, say): stamp so it is not retried forever, count it, say so once.
-      result.failed += 1;
-      deps.warn(JSON.stringify({ event: "notify.send_rejected", code: "rejected" }));
-    } else {
-      result.sent += 1;
+    // One entry per person: what that person is owed. People owed exactly the same share one message.
+    const people = new Map<string, { email: string; items: NotifyOwed[] }>();
+    for (const o of owed) (people.get(o.userId) ?? people.set(o.userId, { email: o.email, items: [] }).get(o.userId)!).items.push(o);
+    const groups = new Map<string, { to: Array<{ userId: string; email: string }>; items: NotifyOwed[] }>();
+    for (const [userId, p] of [...people].sort(([, x], [, y]) => x.email.localeCompare(y.email))) {
+      const key = p.items.map((i) => `${i.kind}:${i.ref}`).sort().join("|");
+      (groups.get(key) ?? groups.set(key, { to: [], items: p.items }).get(key)!).to.push({ userId, email: p.email });
     }
-    for (const a of first) if (await stampAskNotified(client, a.askId)) result.stamped += 1;
-    for (const a of reminders) if (await stampAskRenotified(client, a.askId)) result.stamped += 1;
+
+    const askPairs = new Map<string, { total: number; done: number }>();
+    for (const o of owed) if (o.kind === "ask_first" || o.kind === "ask_reminder") askPairs.set(`${o.kind}:${o.ref}`, { total: (askPairs.get(`${o.kind}:${o.ref}`)?.total ?? 0) + 1, done: 0 });
+    let stoppedBy: SendCode | null = null;
+    send: for (const g of groups.values()) {
+      const first = g.items.filter((i) => i.kind === "ask_first").length;
+      const reminder = g.items.filter((i) => i.kind === "ask_reminder").length;
+      const engineKinds = [...new Set(g.items.map((i) => i.kind).filter((k): k is EngineNotifyKind => k !== "ask_first" && k !== "ask_reminder"))].sort();
+      const engine: EngineMailItem[] = engineKinds.map((kind) => {
+        const of = g.items.filter((i) => i.kind === kind);
+        return { kind, count: of.length, nums: of.flatMap((i) => (i.num === null ? [] : [i.num])) };
+      });
+      const text = buildEmailText({ appOrigin: config.appOrigin, first, reminder, engine });
+      for (let i = 0; i < g.to.length; i += MAX_RECIPIENTS) {
+        const chunk = g.to.slice(i, i + MAX_RECIPIENTS);
+        const sent = await sendWithin(transport, deps.sendBoundMs ?? SEND_BOUND_MS, { from: config.from, to: chunk.map((c) => c.email), subject: text.subject, text: text.text });
+        if (!sent.ok && sent.code !== "rejected") {
+          result.failed += 1;
+          deps.warn(JSON.stringify({ event: "notify.send_failed", code: sent.code }));
+          // These people stay owed (no row); rows already written for earlier messages are kept, so nothing is sent twice and nothing is lost.
+          stoppedBy = sent.code;
+          break send;
+        }
+        if (!sent.ok) {
+          // A 4xx the provider will not change its mind about (a malformed recipient, say): written as handled so it is not retried forever, counted, said once. It delivered nothing, so it does not open the window.
+          result.failed += 1;
+          deps.warn(JSON.stringify({ event: "notify.send_rejected", code: "rejected" }));
+        } else {
+          result.sent += 1;
+        }
+        for (const c of chunk) {
+          for (const item of g.items) {
+            if (!(await recordNotifyDelivery(client, accountId, c.userId, item.kind, item.ref, sent.ok))) continue;
+            const pair = askPairs.get(`${item.kind}:${item.ref}`);
+            if (pair) pair.done += 1;
+          }
+        }
+      }
+    }
+    for (const p of askPairs.values()) if (p.done === p.total) result.stamped += 1;
     await client.query("COMMIT");
-    return "done";
+    return stoppedBy !== null && retryWholeTick(stoppedBy) ? "stop" : stoppedBy !== null ? "skipped" : "done";
   } catch {
     // fx-swallow-ok: rolled back below; the failure is counted and one fixed line is written, the next tick retries
     await client.query("ROLLBACK").catch(() => undefined);

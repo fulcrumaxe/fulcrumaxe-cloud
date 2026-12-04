@@ -37,6 +37,39 @@ describe("buildEmailText", () => {
   });
 });
 
+describe("buildEmailText with engine kinds", () => {
+  const origin = "https://app.example";
+  it("names each kind in fixed words with counts, and only whole numbers for a halt or a failed gate", () => {
+    const t = buildEmailText({
+      appOrigin: origin,
+      first: 0,
+      reminder: 0,
+      engine: [
+        { kind: "machine_quiet", count: 2 },
+        { kind: "gate_failed", count: 2, nums: [12, 14] },
+        { kind: "halt_applied", count: 1, nums: [3] },
+      ],
+    });
+    expect(t.subject).toBe("The engine needs a look");
+    expect(t.text.split("\n").slice(0, 3)).toEqual(["1 halt was applied by the engine. Halt epoch: 3.", "2 gates failed. Pull requests: #12, #14.", "2 engines have gone quiet."]);
+    expect(t.text).toContain(`Open the Team app: ${origin}`);
+  });
+  it("a single kind has its own subject; with asks the subject covers both", () => {
+    expect(buildEmailText({ appOrigin: origin, first: 0, reminder: 0, engine: [{ kind: "command_not_confirmed", count: 1 }] }).subject).toBe("A command was not confirmed");
+    const both = buildEmailText({ appOrigin: origin, first: 1, reminder: 0, engine: [{ kind: "agent_blocked", count: 1 }] });
+    expect(both.subject).toBe("Decisions and engine events are waiting for you");
+    expect(both.text).toContain(`Open Needs you to answer: ${origin}`);
+  });
+  it("drops anything that is not a positive whole number, so no string or negative can ride in, and caps the list at five", () => {
+    const t = buildEmailText({ appOrigin: origin, first: 0, reminder: 0, engine: [{ kind: "gate_failed", count: 7, nums: ["x" as unknown as number, -1, 1.5, 1, 2, 3, 4, 5, 6, 7] }] });
+    expect(t.text).toContain("Pull requests: #1, #2, #3, #4, #5.");
+    expect(t.text).not.toMatch(/undefined|null|NaN|#-1|1\.5/);
+  });
+  it("with no engine items the text is exactly the ask text", () => {
+    expect(buildEmailText({ appOrigin: origin, first: 1, reminder: 0, engine: [] })).toEqual(buildEmailText({ appOrigin: origin, first: 1, reminder: 0 }));
+  });
+});
+
 describe("codeForStatus", () => {
   it("maps 2xx to success, 429 and 5xx to retryable codes, 401/403 to auth and other 4xx to rejected", () => {
     expect([200, 202, 429, 500, 503, 401, 403, 400, 422].map(codeForStatus)).toEqual([null, null, "rate_limited", "server_error", "server_error", "auth", "auth", "rejected", "rejected"]);
