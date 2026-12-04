@@ -2,7 +2,7 @@ import { withOpenedKey, type KeyAccessCtx } from '@fx/model-connection/keyAccess
 import { matchesShape, redactText, SK_ANT_OAT_PATTERN_SOURCE } from '@fx/runtime/src/redact.js';
 import { requestFor, type RequestParams } from './hosts.js';
 
-export type ModelCallErrorCode = 'forbidden' | 'subscription_credential' | 'key_rejected' | 'timeout' | 'fetch_failed' | 'http_error' | 'credits_exhausted' | 'unsupported_provider' | 'stream_error' | 'unpriced_model' | 'empty_reply';
+export type ModelCallErrorCode = 'forbidden' | 'subscription_credential' | 'key_rejected' | 'timeout' | 'fetch_failed' | 'http_error' | 'credits_exhausted' | 'unsupported_provider' | 'stream_error' | 'unpriced_model' | 'empty_reply' | 'no_training_provider';
 
 /** Every message is fixed text or redacted provider text -- never the key, never a raw fetch/undici error. */
 export class ModelCallError extends Error {
@@ -38,9 +38,23 @@ function refuseSubscriptionCredential(key: string): void {
  * sends it, and is gone. No module-level state (S2b).
  */
 export async function callWithKey(ctx: KeyAccessCtx, fetchImpl: typeof fetch, timeoutMs: number, p: RequestParams) {
+  return callWithKeyBuilt(ctx, fetchImpl, timeoutMs, (provider, key) => requestFor(provider, key, p));
+}
+
+/**
+ * callWithKey with the request built by the caller, inside the same closure (visionTurn builds its image request this way). `build` returns null for a provider
+ * shape it will not serve: nothing is then sent. Same constant-host table (through the builder), redirect 'error', redaction and subscription refusal.
+ */
+export async function callWithKeyBuilt(
+  ctx: KeyAccessCtx,
+  fetchImpl: typeof fetch,
+  timeoutMs: number,
+  build: (provider: string, key: string) => { url: string; headers: Record<string, string>; body: string } | null,
+) {
   return withOpenedKey(ctx, async ({ provider, key, connectionId, nonce }) => {
     refuseSubscriptionCredential(key);
-    const req = requestFor(provider, key, p);
+    const req = build(provider, key);
+    if (!req) throw new ModelCallError('unsupported_provider', 'model-call: this call is not available for the connected key type');
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {

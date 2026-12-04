@@ -23,6 +23,12 @@ describe('S2b / import boundary lint', () => {
     expect(read('packages/model-connection/src/index.ts')).not.toMatch(/keyAccess|withOpenedKey/);
   });
 
+  it('inside model-call only keyUse.ts imports keyAccess: every call, visionTurn.ts included, opens the key through it', () => {
+    const own = walk(join(ROOT, 'packages/model-call/src')).filter((f) => /(from|import)\s*\(?\s*['"][^'"]*keyAccess(\.js)?['"]/.test(readFileSync(f, 'utf8')));
+    expect(own.map((f) => relative(ROOT, f))).toEqual(['packages/model-call/src/keyUse.ts']);
+    expect(readFileSync(join(ROOT, 'packages/model-call/src/visionTurn.ts'), 'utf8')).toContain("from './keyUse.js'");
+  });
+
   it('no module-scope mutable state in the key-handling modules', () => {
     const files = [...walk(join(ROOT, 'packages/model-call/src')), join(ROOT, 'packages/model-connection/src/keyAccess.ts')];
     expect(files.length).toBeGreaterThanOrEqual(5);

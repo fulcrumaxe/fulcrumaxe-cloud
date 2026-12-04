@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it } from 'vitest';
 import { resetPlanDataCache } from '@fx/plan-data';
+import { computeBackendModelUsd, isPriced } from '../src/tables/index.js';
 import {
   claudeModelIds,
   claudePricing,
@@ -91,5 +92,37 @@ describe("a pricing-only 'sonnet-5.5' row is not a model id", () => {
     const before = dearest();
     withRow();
     expect(dearest()).toBe(before);
+  });
+});
+
+describe("the Visual QA vision model's pricing-only row", () => {
+  const saved = process.env.FX_PLAN_DATA;
+  afterEach(() => {
+    if (saved === undefined) delete process.env.FX_PLAN_DATA;
+    else process.env.FX_PLAN_DATA = saved;
+    resetPlanDataCache();
+  });
+  const withRow = (): void => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const d: any = JSON.parse(readFileSync(new URL('../../plan-data/fixtures/plan-data.fixture.json', import.meta.url), 'utf8'));
+    d.pricing.claude['deepseek-v4-flash-vision'] = { inputUsdPerMTok: 0.22, outputUsdPerMTok: 0.65, cacheWriteUsdPerMTok: 0.22, cacheReadUsdPerMTok: 0.22, cacheRatesProvisional: true };
+    process.env.FX_PLAN_DATA = JSON.stringify(d);
+    resetPlanDataCache();
+  };
+
+  it('is unpriced until the plan data carries the row, and an unknown id stays unpriced', () => {
+    expect(isPriced('claude-code', 'deepseek-v4-flash-vision')).toBe(false);
+    withRow();
+    expect(isPriced('claude-code', 'deepseek-v4-flash-vision')).toBe(true);
+    expect(isPriced('claude-code', 'deepseek-v4-flash-vision-x')).toBe(false);
+    expect(isPriced('claude-code', 'constructor')).toBe(false);
+  });
+
+  it('costs 0.22 USD per million input tokens and 0.65 per million output tokens, and is not a selectable model id', () => {
+    withRow();
+    expect(computeBackendModelUsd('claude-code', 'deepseek-v4-flash-vision', { inputTokens: 1_000_000, outputTokens: 0 })).toBeCloseTo(0.22, 4);
+    expect(computeBackendModelUsd('claude-code', 'deepseek-v4-flash-vision', { inputTokens: 0, outputTokens: 1_000_000 })).toBeCloseTo(0.65, 4);
+    expect(claudeModelIds().sort()).toEqual(['haiku-4.5', 'opus-5', 'sonnet-5']);
+    expect(isClaudeModelId('deepseek-v4-flash-vision')).toBe(false);
   });
 });

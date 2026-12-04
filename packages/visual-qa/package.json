@@ -1,0 +1,30 @@
+{
+  "name": "@fx/visual-qa",
+  "version": "0.1.0",
+  "private": true,
+  "license": "UNLICENSED",
+  "type": "module",
+  "description": "The Visual QA experiment's core: the URL policy, the untrusted-text fence, the tool vocabulary, the privacy reading of the gateway's routing metadata and the bounded look-act-look loop. The model is called only through @fx/model-call; the page is captured only through a port.",
+  "main": "src/index.ts",
+  "types": "src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@fx/model-call": "workspace:*",
+    "@fx/model-connection": "workspace:*",
+    "@fx/net-guard": "workspace:*"
+  },
+  "devDependencies": {
+    "@fx/db": "workspace:*",
+    "@fx/test-guard": "workspace:*",
+    "@types/node": "^24.19.0",
+    "@types/pg": "^8.11.10",
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8"
+  }
+}
