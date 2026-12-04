@@ -278,6 +278,7 @@ export function startFixtureServer({ distDir = DEFAULT_DIST_DIR, port = DEFAULT_
       const served = {
         "/api/v1/machine-credentials/hetzner": ["getHetznerCredential", "200-none.json"],
         "/api/v1/machine-servers": ["listHetznerServers", "200-list.json"],
+        "/api/v1/machine-ssh-keys": ["listHetznerSshKeys", "200-list.json"],
         "/api/v1/machine-servers/catalog": ["getHetznerCatalog", place === "fsn1" || place === "nbg1" ? `200-${place}.json` : "200-all-locations.json"],
         "/api/v1/machine-servers/quote": ["quoteHetznerServer", "200-cx32-fsn1.json"],
       }[urlPath];

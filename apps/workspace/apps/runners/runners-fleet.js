@@ -7,6 +7,9 @@
 import { api, createRetryGate, retryWords, waitSeconds } from "../_lib/api.js";
 
 export const RUNNERS_URL = "/api/runners";
+export const KEYLESS_WORDS = "This server was made without one of your SSH keys, so it can't be started again. Delete it and create a new one with your key.";
+/** The words at the foot of a stopped server that has no key and so can't be started: the one reason, and Delete is its only action. */
+export const keylessParked = (s) => s.state === "parked" && !s.keyId && !s.job;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const TOKENS_URL = "/api/runners/provisioning-tokens";
 export const CODES_URL = "/api/runners/registration-codes";
@@ -652,6 +655,7 @@ const CREATE_BY_CODE = (where) => ({
   hetzner_resource_limit_exceeded: "Hetzner's server limit for your Hetzner account was reached. Ask Hetzner to raise it, or delete a server",
   hetzner_resource_unavailable: FULL(where),
   hetzner_placement_error: FULL(where),
+  ssh_key_not_found: "That SSH key isn't in your Hetzner project any more. Choose another key",
   hetzner_unauthorized: HETZNER_REFUSED + ". Remove it and add a new one",
   hetzner_forbidden: "The Hetzner token can't do that. It needs Read & Write access",
   hetzner_server_error: HETZNER_DOWN,
@@ -813,7 +817,7 @@ export const SERVER_BEING_CREATED = "A server is already being created for this 
  */
 export const CLEAN_REFUSALS = new Set([
   "hetzner_unauthorized", "hetzner_forbidden", "hetzner_resource_limit_exceeded", "hetzner_resource_unavailable", "hetzner_placement_error", "hetzner_invalid_input", "hetzner_uniqueness_error", "hetzner_not_found",
-  "price_changed", "price_unavailable", "credential_invalid", "not_connected", "not_configured", "machine_kek_unset", "create_lock_lost",
+  "price_changed", "price_unavailable", "credential_invalid", "not_connected", "not_configured", "machine_kek_unset", "create_lock_lost", "ssh_key_not_found",
 ]);
 
 /**
@@ -890,7 +894,7 @@ export function createCreator({ call = api, signal, onChange = () => {}, uuid = 
     seq++;
     gen++;
     gate.cancel();
-    st = { catalog: noCatalog("loading"), location: attempt ? attempt.body.location : "", type: "", all: false, quote: { status: "idle" }, error: "", wait: 0 };
+    st = { catalog: noCatalog("loading"), location: attempt ? attempt.body.location : "", type: "", keyId: attempt ? attempt.body.ssh_key_id : 0, all: false, quote: { status: "idle" }, error: "", wait: 0 };
     onChange();
     return start();
   }
@@ -908,9 +912,10 @@ export function createCreator({ call = api, signal, onChange = () => {}, uuid = 
     const s = st;
     if (!s || s.wait > 0 || (attempt && (attempt.inflight || attempt.reused))) return { ok: false, code: "", unknown: false, stale: false };
     if (!attempt) {
-      if (s.quote.status !== "ready" || !s.quote.available || !s.type) return { ok: false, code: "", unknown: false, stale: false };
+      // D#587: a server is always made with one of the person's SSH keys, so nothing is sent without one.
+      if (s.quote.status !== "ready" || !s.quote.available || !s.type || !Number.isSafeInteger(s.keyId) || s.keyId < 1) return { ok: false, code: "", unknown: false, stale: false };
       const where = (s.catalog.locations.find((l) => l.name === s.location) || { label: s.location }).label;
-      attempt = { key: uuid(), body: { server_type: s.type, location: s.location, quoted: s.quote.price }, where, inflight: false, unknown: false, reused: false, everUnknown: false, note: "" };
+      attempt = { key: uuid(), body: { server_type: s.type, location: s.location, ssh_key_id: s.keyId, quoted: s.quote.price }, where, inflight: false, unknown: false, reused: false, everUnknown: false, note: "" };
     }
     const mine = attempt;
     const sentIn = gen;
@@ -974,6 +979,8 @@ export function createCreator({ call = api, signal, onChange = () => {}, uuid = 
     pick: (location) => (st && !locked() && location !== st.location ? pick(location) : undefined),
     choose: (type) => (st && !locked() && type !== st.type ? (set({ type, error: "" }), quote()) : undefined),
     toggleAll: () => st && set({ all: !st.all }),
+    /** D#587: the SSH key the server will accept. Not changed while an attempt is locked to the key it sent. */
+    chooseKey: (keyId) => (st && !locked() && keyId !== st.keyId ? set({ keyId, error: "" }) : undefined),
     /** The dialog's state, with what the attempt says laid over it: sending, locked to the attempt, and the sentence for an unknown outcome. */
     get state() {
       if (!st) return null;
@@ -1006,7 +1013,7 @@ export function readServerMore(s) {
   const t = (v) => (typeof v === "string" ? v : "");
   const known = Array.isArray(s.placed_projects);
   const placed = known ? s.placed_projects.filter((p) => p && typeof p.repo_id === "string" && UUID.test(p.repo_id)).map((p) => ({ id: p.repo_id, name: t(p.name).trim() || "Unnamed project" })) : [];
-  return { state: Object.hasOwn(SERVER_WORDS, s.status) ? s.status : "", runnerId: typeof s.runner_id === "string" && UUID.test(s.runner_id) ? s.runner_id : "", statusAt: t(s.status_at), lastSeen: t(s.last_seen_at), kept: s.kept === true, ...jobField(s.job), failureCode: t(s.failure_code), ghLogin: s.gh_login === true, claudeIn: s.claude_signed_in === true ? "yes" : s.claude_signed_in === false ? "no" : "", placed, placedKnown: known, cost: costOf(s.price) };
+  return { state: Object.hasOwn(SERVER_WORDS, s.status) ? s.status : "", runnerId: typeof s.runner_id === "string" && UUID.test(s.runner_id) ? s.runner_id : "", statusAt: t(s.status_at), lastSeen: t(s.last_seen_at), kept: s.kept === true, ...jobField(s.job), failureCode: t(s.failure_code), ghLogin: s.gh_login === true, claudeIn: s.claude_signed_in === true ? "yes" : s.claude_signed_in === false ? "no" : "", placed, placedKnown: known, cost: costOf(s.price), keyId: Number.isSafeInteger(s.ssh_key_id) && s.ssh_key_id > 0 ? s.ssh_key_id : 0, ipv4: /^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$/.test(t(s.public_ipv4)) ? s.public_ipv4 : "" };
 }
 const minutesSince = (iso, nowMs) => {
   const t = Date.parse(iso);
@@ -1053,7 +1060,7 @@ export function stopStartActions(s) {
   const j = s.job;
   if (s.state === "parking") return j && j.direction === "park" && !j.failedStep && !j.cancelling && PARK_CANCELLABLE.includes(j.step) ? ["park-cancel"] : [];
   if (s.state === "park_failed") return ["park-retry", ...(j && !j.cancelling && PARK_CANCELLABLE.includes(j.failedStep || j.step) ? ["park-cancel"] : [])];
-  if (s.state === "parked") return j && j.direction === "unpark" && j.failedStep ? ["start-retry", "start-cancel"] : j ? [] : ["start"];
+  if (s.state === "parked") return j && j.direction === "unpark" && j.failedStep ? ["start-retry", "start-cancel"] : j ? [] : keylessParked(s) ? [] : ["start"];
   return [];
 }
 const FAILURE_WORDS = {
@@ -1075,6 +1082,7 @@ export function stopStartLines(s, failureCode) {
     return ["Stopping failed" + (STEP_WORDS[step] ? " while " + STEP_WORDS[step] : "") + ". " + failureLine(failureCode), verified ? "Your snapshot is safe. The server may still exist, and Hetzner keeps billing for it until you press Retry." : "Your server still exists and is still billed.", DELETE_WAITS];
   }
   if (s.state === "parked" && j && j.direction === "unpark" && j.failedStep) return ["Starting failed while " + STEP_WORDS[j.failedStep] + ". " + failureLine(failureCode), "Your snapshot is safe.", RETAIN_NOTE, DELETE_WAITS];
+  if (keylessParked(s)) return [KEYLESS_WORDS, "Hetzner no longer bills for this server. Your snapshot stays in your Hetzner project and is billed to you by Hetzner."];
   if (s.state === "parked") return ["Stopped. Your engine is saved.", "Hetzner no longer bills for this server. Your snapshot stays in your Hetzner project and is billed to you by Hetzner."];
   return [];
 }
@@ -1125,7 +1133,7 @@ export const nameMatches = (typed, name) => String(typed).trim().toLowerCase() =
 export const cancelSentence = (cost) => "This stops creating the server and deletes it and its firewall at Hetzner. It can't be undone." + COSTS(cost);
 /** The buttons a server row offers, in order: [{ id, label, why }]. `why` is non-empty (and the button is disabled) for anyone but an owner or admin. */
 export function serverActions(s, { stuck, isAdmin }) {
-  const ids = s.state === "orphaned" ? [s.kept ? "" : "keep", "delete-orphan"] : stuck ? ["retry"] : Object.hasOwn(STUCK_MINS, s.state) ? ["cancel"] : s.state === "failed" ? ["delete"] : ["ready", "needs_claude_login"].includes(s.state) ? ["stop", "reboot", "delete"] : stopStartActions(s);
+  const ids = s.state === "orphaned" ? [s.kept ? "" : "keep", "delete-orphan"] : stuck ? ["retry"] : Object.hasOwn(STUCK_MINS, s.state) ? ["cancel"] : s.state === "failed" ? ["delete"] : ["ready", "needs_claude_login"].includes(s.state) ? ["stop", "reboot", "delete"] : keylessParked(s) ? ["delete"] : stopStartActions(s);
   return ids.filter(Boolean).map((id) => ({ id, label: ACTION_LABELS[id], why: isAdmin ? "" : ONLY_ADMINS_ACT }));
 }
 
@@ -1138,6 +1146,7 @@ const STOP_START_REFUSALS = {
   server_not_parked: "This server isn't stopped. Refresh the list",
   server_not_startable: "This server can't be started in its current state. Refresh the list",
   snapshot_missing: "Your snapshot is missing at Hetzner. Delete the server instead",
+  server_key_missing: KEYLESS_WORDS,
   park_too_late: "It's too late to cancel: the machine's access was already removed. Let the stop finish",
   no_park: "There's no stop to cancel. Refresh the list",
   no_unpark: "There's no start to cancel. Refresh the list",

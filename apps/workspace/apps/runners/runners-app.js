@@ -15,6 +15,10 @@ import {
 import { LOGOUT_SENTENCE, ONLY_ADMINS_ACT, REBOOT_SENTENCE, SERVER_WORDS, SLOW_WORDS, createGhSignIn, GH_LOGOUT_SENTENCE, createSignIn, cancelSentence, deleteSentence, isStuck, nameMatches, moveProject, moveTargets, SWITCH_ACTION, loadSwitchTargets, switchProject, switchSentence, notConnectedYet, orphanSentence, serverAct, serverActions, serverLines, ADD_ENGINE, ENGINE_FULL, ENGINE_NO_PRICE, ENGINE_ONLY_OWNER, START_SENTENCE, STOP_SENTENCE, addEngine, engineSheetLine, readEnginePlan, stopStartAct, stopStartLines } from "./runners-fleet.js";
 import { retryWords } from "../_lib/api.js";
 
+// D#587: the SSH keys module is loaded with import(), not a static import, so it is not one of the files every cold boot asks for (the boot budget counts them).
+let keysModule = null;
+const loadKeysModule = () => (keysModule = keysModule || import("./runners-sshkeys.js").catch((e) => { keysModule = null; throw e; }));
+
 const FULC = window.FULC;
 if (!FULC || typeof FULC.register !== "function") {
   throw new Error("Runners app: the FULC SDK global is missing");
@@ -46,6 +50,31 @@ function mountApp(contentEl) {
   const adder = createAdder({ signal: ac.signal, origin: window.location.origin, onChange: () => paintSheet() });
   const servers = createServers({ signal: ac.signal, onChange: () => (paint(), syncConnect && syncConnect()) });
   const creator = createCreator({ signal: ac.signal, onChange: () => paintCreate() });
+  // D#587: the SSH keys of the person's Hetzner project. A made key's private file is held inside this store only until the panel that offers it closes.
+  // Until the module arrives `keys` is a stand-in that reads as loading (or as a failed read if the module could not be loaded); the pieces that need the module wait for K.
+  let K = null;
+  let keysFailed = false;
+  const standIn = () => ({ list: { status: keysFailed ? "error" : "loading", items: [] }, made: null, wait: 0, load() {}, stop() {}, dropMade() {} });
+  let keys = standIn();
+  loadKeysModule().then((m) => {
+    if (ac.signal.aborted) return;
+    K = m;
+    keys = K.createKeys({ signal: ac.signal, onChange: () => (paint(), paintCreate(), syncKeyDialog && syncKeyDialog()) });
+    if (keysAsked || createEl) keys.load();
+    paint();
+    paintCreate();
+  }, () => {
+    if (ac.signal.aborted) return;
+    keysFailed = true;
+    keys = standIn();
+    paint();
+    paintCreate();
+  });
+  let keysAsked = false; // the keys are read once the credential says Hetzner is connected, and again on Refresh
+  let syncKeyDialog = null; // brings the open add-key or generate dialog in line with the store
+  let keyDraft = ""; // the name typed in the create dialog's inline Generate, kept across repaints
+  let keyNote = ""; // what the last inline Generate said when it failed
+  let keyMaking = false;
   let createEl = null; // the create dialog's container, repainted as the catalog and the quote arrive
   let syncConnect = null; // brings the open connect dialog in line with the rate-limit wait
   let created = false; // a create was accepted: the list says so until the next read
@@ -76,6 +105,10 @@ function mountApp(contentEl) {
     sheetEl = null;
     createEl = null;
     syncConnect = null;
+    syncKeyDialog = null;
+    keyNote = "";
+    keyMaking = false;
+    keys.dropMade(); // a made key's private file goes with the panel that offered it
     creator.close();
     adder.close(); // the secret goes with the sheet
     dlg.close();
@@ -395,8 +428,84 @@ function mountApp(contentEl) {
     focusId("runners-hz-remove-cancel");
   }
 
+  // ── D#587: add a pasted public key, make a key here, delete a key ──
+  function addKeyDialog(from) {
+    const name = h("input", { type: "text", id: "runners-key-name", class: "runners-input", maxLength: K.KEY_NAME_MAX, autocomplete: "off", "aria-describedby": "runners-key-name-help", "data-testid": "runners-key-name" });
+    const pub = h("textarea", { id: "runners-key-pub", class: "runners-input", rows: 4, spellcheck: "false", autocomplete: "off", "aria-describedby": "runners-key-pub-help", "data-testid": "runners-key-pub" });
+    const msg = h("p", { class: "runners-error", role: "alert", tabindex: "-1", "data-testid": "runners-key-error" });
+    const status = h("p", { class: "runners-muted", role: "status", "data-testid": "runners-key-status" });
+    let sending = false;
+    const sync = () => (save.setAttribute("aria-disabled", sending || keys.wait > 0 ? "true" : "false"), (status.textContent = sending ? "Adding…" : keys.wait > 0 ? retryWords(keys.wait) : ""));
+    const save = button("Add key", { id: "runners-key-save", "data-testid": "runners-key-save" }, async () => {
+      if (save.getAttribute("aria-disabled") === "true") return;
+      sending = true;
+      msg.textContent = "";
+      sync();
+      const r = await keys.add(name.value, pub.value);
+      sending = false;
+      if (r.ok) return (returnTo = from), closeDialog();
+      msg.textContent = r.said;
+      sync();
+      if (r.said) msg.focus();
+    });
+    syncKeyDialog = sync;
+    openDialog({
+      title: "Add an SSH key", from, labelId: "runners-key-h",
+      body: h("div", { "data-testid": "runners-key-sheet" },
+        h("label", { for: "runners-key-name" }, "Name"), name, h("p", { id: "runners-key-name-help", class: "runners-muted" }, K.KEY_NAME_HELP),
+        h("label", { for: "runners-key-pub" }, "Public key"), pub, h("p", { id: "runners-key-pub-help", class: "runners-muted" }, "One line that starts with ssh-ed25519 (or ssh-rsa, at least 3072 bits). It is the .pub file, never the private one."), status, msg),
+      actions: [save, button("Cancel", { id: "runners-key-cancel", "data-testid": "runners-key-cancel" }, closeDialog)],
+    });
+    focusId("runners-key-name");
+  }
+  function generateKeyDialog(from) {
+    const name = h("input", { type: "text", id: "runners-key-gen-name", class: "runners-input", maxLength: K.KEY_NAME_MAX, autocomplete: "off", "aria-describedby": "runners-key-gen-help", "data-testid": "runners-key-gen-name" });
+    const msg = h("p", { class: "runners-error", role: "alert", tabindex: "-1", "data-testid": "runners-key-error" });
+    const holder = h("div", null);
+    let sending = false;
+    const make = button("Generate key", { id: "runners-key-gen-go", "data-testid": "runners-key-gen-go" }, async () => {
+      if (make.getAttribute("aria-disabled") === "true") return;
+      sending = true;
+      msg.textContent = "";
+      sync();
+      const r = await keys.makeAndAdd(name.value);
+      sending = false;
+      if (!r.ok) return sync(), (msg.textContent = r.said), r.said && msg.focus();
+      sync();
+      focusId("runners-keygen-download");
+    });
+    // After the key is made the dialog shows the one-time download; Done (or Escape or Cancel) closes it and the private key with it.
+    function sync() {
+      const m = keys.made;
+      make.setAttribute("aria-disabled", sending || keys.wait > 0 || m ? "true" : "false");
+      const shown = m ? K.madePanelNodes(h, m, { idp: "runners-keygen", onDownload: () => K.saveTextFile(K.PRIVATE_KEY_FILE, m.file), onDone: () => ((returnTo = from), closeDialog()) }) : h("p", { class: "runners-muted", role: "status" }, sending ? "Making the key…" : keys.wait > 0 ? retryWords(keys.wait) : "");
+      holder.replaceChildren(h("div", null, shown));
+      name.disabled = !!m || sending;
+    }
+    syncKeyDialog = sync;
+    openDialog({
+      title: "Generate an SSH key", from, labelId: "runners-key-gen-h",
+      body: h("div", { "data-testid": "runners-keygen-sheet" },
+        h("p", null, "The key is made in your browser. Only its public half is sent to us and added to your Hetzner project. You get the private half once, as a file."),
+        h("label", { for: "runners-key-gen-name" }, "Name"), name, h("p", { id: "runners-key-gen-help", class: "runners-muted" }, K.KEY_NAME_HELP), holder, msg),
+      actions: [make, button("Close", { id: "runners-key-gen-cancel", "data-testid": "runners-key-gen-cancel" }, closeDialog)],
+    });
+    sync();
+    focusId("runners-key-gen-name");
+  }
+  function deleteKeyDialog(k) {
+    confirmSheet({
+      from: "runners-key-del-" + k.id, back: "runners-key-add", title: "Delete the key " + k.name + "?", label: "Delete key",
+      body: h("p", null, "This deletes the key from your Hetzner project. A server already made with it is not changed, but you will not be able to log in with this key to a new one."),
+      run: async () => (await keys.remove(k.id)).said, done: () => undefined,
+    });
+  }
+
   function openCreate(from) {
     created = false;
+    keyDraft = "";
+    keyNote = "";
+    keys.load();
     createEl = h("div", { class: "runners-create", "data-testid": "runners-create" });
     openDialog({ title: "Create a server", from, body: createEl, actions: [], labelId: "runners-create-h" });
     creator.open();
@@ -421,7 +530,11 @@ function mountApp(contentEl) {
     };
     const rest = cat.types.filter((t) => offeredIn(t, c.location) && t.name !== cat.presets.small && t.name !== cat.presets.medium);
     const loading = cat.status === "loading" || q.status === "loading" || (c.type !== "" && q.status === "idle");
-    const ready = !loading && q.status === "ready" && q.available && c.type !== "";
+    // D#587: the key the server will accept. The newest key is the default; a key that is gone from the list is replaced by one that is there.
+    const items = keys.list.items;
+    const wantKey = items.some((x) => x.id === c.keyId) ? c.keyId : items.length > 0 ? items[0].id : 0;
+    if (!c.locked && keys.list.status === "ready" && c.keyId !== wantKey) return void creator.chooseKey(wantKey);
+    const ready = !loading && q.status === "ready" && q.available && c.type !== "" && c.keyId > 0;
     const price =
       loading ? "Loading price…"
       : q.status === "error" ? [PRICES_FAILED, " ", button("Retry", { id: "runners-create-requote", "data-testid": "runners-create-requote" }, () => creator.requote())]
@@ -430,11 +543,32 @@ function mountApp(contentEl) {
       : priceLine(q.price) + ". " + BILLED_BY;
     const said = c.wait > 0 ? SLOW_DOWN + " " + retryWords(c.wait) : c.error;
     const off = !ready || c.sending || c.wait > 0 || c.reused;
+    const keyBox = !K
+      ? h("p", keysFailed ? { class: "runners-error", role: "alert", "data-testid": "runners-create-keys-error" } : { class: "runners-muted", role: "status", "data-testid": "runners-create-keys-loading" }, keysFailed ? "SSH keys couldn't be loaded" : "Loading keys…")
+      : keys.made
+      ? K.madePanelNodes(h, keys.made, { idp: "runners-create-key", onDownload: () => K.saveTextFile(K.PRIVATE_KEY_FILE, keys.made.file), onDone: () => keys.dropMade() })
+      : K.keyPickerNodes(h, keys, c.keyId, {
+        locked: c.locked, draft: keyDraft, busy: keyMaking, said: keyNote, onChoose: (id) => creator.chooseKey(id), onName: (v) => (keyDraft = v),
+        onGenerate: async () => {
+          keyMaking = true;
+          keyNote = "";
+          paintCreate();
+          const r = await keys.makeAndAdd(keyDraft);
+          keyMaking = false;
+          keyNote = r.said;
+          if (r.ok) {
+            keyDraft = "";
+            creator.chooseKey(r.key.id);
+          }
+          paintCreate();
+        },
+      });
     createEl.replaceChildren(h("div", null,
       h("p", { "data-testid": "runners-create-tier" }, TIER_NOTICE),
       cat.status === "error"
         ? h("div", null, h("p", { class: "runners-error", role: "alert", "data-testid": "runners-create-error" }, "Locations couldn't be loaded"), button("Retry", { id: "runners-create-retry", "data-testid": "runners-create-retry" }, () => creator.retry()))
         : h("div", null,
+          keyBox,
           h("label", { for: "runners-create-loc" }, "Location"),
           h("select", { id: "runners-create-loc", class: "runners-input", "data-testid": "runners-create-loc", disabled: c.locked, onChange: (e) => creator.pick(e.target.value) }, cat.locations.map((l) => h("option", { value: l.name, selected: l.name === c.location }, l.label))),
           h("fieldset", { class: "runners-fieldset" }, h("legend", null, "Size"), preset("Small", cat.presets.small), preset("Medium", cat.presets.medium),
@@ -676,6 +810,7 @@ function mountApp(contentEl) {
       h("p", { class: "runners-state", "data-testid": "runners-server-status" }, rowStatus(s)),
       s.why ? h("p", { class: "runners-error", "data-testid": "runners-server-why" }, s.why) : null,
       h("p", { class: "runners-muted" }, [s.size, s.location].filter(Boolean).join(" in "), s.created ? [" · created ", timeNode(s.created, true)] : ""),
+      s.state === "orphaned" || !K ? null : h("p", { class: "runners-muted", style: "overflow-wrap: anywhere", "data-testid": "runners-server-key" }, K.serverKeyLine(keys.list.items, s)),
       ...serverExtras(s));
   }
   function paintServers() {
@@ -688,6 +823,11 @@ function mountApp(contentEl) {
     const checking = c.status === "loading" || c.status === "checking";
     const connected = !member && c.status === "ready" && v !== null && v.status === "connected";
     const why = member ? ONLY_ADMINS_CREATE : fleetDown ? UNAVAILABLE : connected ? "" : checking ? "Checking Hetzner…" : CONNECT_FIRST;
+    if (connected && !keysAsked) {
+      keysAsked = true; // read once Hetzner is known to be connected
+      setTimeout(() => keys.load(), 0);
+    }
+    if (!connected && !checking && keysAsked) keysAsked = false;
     const text = (words, props) => h("p", { "data-testid": "runners-cred-text", ...props }, words);
     const credBody =
       member ? [text(ONLY_ADMINS_HETZNER, { class: "runners-muted" })]
@@ -708,10 +848,14 @@ function mountApp(contentEl) {
       : h("ul", { class: "runners-rows", "data-testid": "runners-servers" }, l.items.map(serverRow));
     return panel(
       h("div", { class: "runners-head" }, h("h2", { class: "runners-title" }, "Servers"),
-        h("span", { class: "runners-actions" }, button("Refresh", { id: "runners-servers-refresh", "data-testid": "runners-servers-refresh" }, () => ((created = false), notes.clear(), loadServers())),
+        h("span", { class: "runners-actions" }, button("Refresh", { id: "runners-servers-refresh", "data-testid": "runners-servers-refresh" }, () => ((created = false), notes.clear(), (keysAsked = false), loadServers())),
           button("Create server", { id: "runners-srv-create", "aria-disabled": why ? "true" : "false", "aria-describedby": why ? "runners-srv-create-why" : null, "data-testid": "runners-srv-create" }, () => !why && openCreate("runners-srv-create"))),
         why ? h("span", { id: "runners-srv-create-why", class: "runners-reason runners-muted", "data-testid": "runners-reason" }, why) : null),
       h("section", { class: "runners-cred", "data-testid": "runners-cred", "aria-label": "Hetzner Cloud" }, h("h3", { class: "runners-subtitle" }, "Hetzner Cloud"), ...credBody),
+      h("section", { class: "runners-cred", "data-testid": "runners-keys-section", "aria-label": "SSH keys" }, ...(!K ? [h("h3", { class: "runners-subtitle" }, "SSH keys"), keysFailed ? h("p", { class: "runners-error", role: "alert", "data-testid": "runners-keys-error" }, "SSH keys couldn't be loaded") : h("p", { class: "runners-muted", role: "status", "data-testid": "runners-keys-loading" }, "Loading keys…")] : K.keysSectionNodes(h, keys, {
+        admin: !member && !!(f && f.isAdmin), connected, timeNode: (iso) => timeNode(iso, true), onAdd: addKeyDialog, onGenerate: generateKeyDialog, onDelete: (k) => deleteKeyDialog(k),
+        usedBy: (id) => servers.list.items.some((x) => x.keyId === id && x.state !== "deleted"),
+      }))),
       created ? h("p", { role: "status", "data-testid": "runners-servers-created" }, "Your server is being created. It shows below as soon as Hetzner has it.") : null,
       body);
   }
@@ -823,6 +967,7 @@ function mountApp(contentEl) {
       ac.abort();
       adder.close();
       servers.stop();
+      keys.stop();
       signin.stop();
       gh.stop();
       creator.close();

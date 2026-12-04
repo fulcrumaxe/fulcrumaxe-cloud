@@ -204,6 +204,7 @@ export class MockHz {
         if (m === "GET") return json(route, 200, fx("getHetznerCredential", this.cred === "none" ? "200-none.json" : "200-connected.json"));
         return refuse(route, 422, "token_read_only"); // a connect of the read-only token: refused, nothing saved
       }
+      if (p === "/api/v1/machine-ssh-keys" && m === "GET") return json(route, 200, fx("listHetznerSshKeys", "200-list.json")); // D#587: the one key a create here chooses
       if (p === "/api/v1/machine-servers/catalog") {
         const where = url.searchParams.get("location");
         return json(route, 200, fx("getHetznerCatalog", where === "fsn1" || where === "nbg1" ? `200-${where}.json` : "200-all-locations.json"));
@@ -220,7 +221,7 @@ export class MockHz {
       if (p === "/api/v1/machine-servers" && m === "POST") {
         const body = JSON.parse(req.postData() ?? "{}") as Obj;
         const id = ID(++this.n);
-        const s = this.row({ id, name: `fx-${id.slice(-8)}`, status: "creating", server_type: body.server_type, location: body.location, price: body.quoted, public_ipv4: `203.0.113.${10 + this.n}`, created_at: new Date().toISOString(), status_at: new Date().toISOString() });
+        const s = this.row({ id, name: `fx-${id.slice(-8)}`, status: "creating", server_type: body.server_type, location: body.location, price: body.quoted, public_ipv4: `203.0.113.${10 + this.n}`, ssh_key_id: body.ssh_key_id, created_at: new Date().toISOString(), status_at: new Date().toISOString() });
         this.servers = [s, ...this.servers];
         this.boot(id);
         return json(route, 201, s);
