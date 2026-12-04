@@ -37,6 +37,22 @@ export const BYPASS_HEADER = "x-vercel-protection-bypass";
 /** What a bypass secret may look like (Vercel's are 32 letters and digits). Anything else is refused WITHOUT echoing it. */
 export const BYPASS_SECRET = /^[A-Za-z0-9_-]{16,256}$/;
 /**
+ * FU-471 (D#587): the boot report. The server tells the cloud which setup step it is on, so a server that sits in "Registering" can say where it is. The one secret is a per-server
+ * report secret (`fxbr_` and 40 characters), minted when the row is made; only its SHA-256 is stored. It is NOT the provisioning token (single use, IP bound, consumed at stage 07), and the
+ * report route can do nothing but write a step name. The secret is in a root-only 0600 file that the bootstrap's EXIT trap removes, and in the request only as a header read from a
+ * file (the header line is made by the printf builtin, so the value is in no process's argv); the body holds the stage, the status and a fixed error word and nothing else.
+ */
+export const BOOT_REPORT_FILE = "/root/.fx-boot-report";
+export const BOOT_REPORT_PATH = "/api/machine-boot/report";
+export const BOOT_REPORT_HEADER = "x-fx-boot-report";
+export const BOOT_REPORT_PREFIX = "fxbr_";
+/** What a report secret looks like. The route and the render check the same form. */
+export const BOOT_REPORT_SECRET = new RegExp(`^${BOOT_REPORT_PREFIX}[A-Za-z0-9]{40}$`);
+/** Seconds one report may take. A report never fails or blocks the boot: it is cut off here and its failure is ignored. */
+export const BOOT_REPORT_TIMEOUT_SECONDS = 5;
+/** The error word a failed stage reports. The only one: the server never sends text of its own. */
+export const BOOT_ERROR_CLASS = "stage_failed";
+/**
  * The primary-key fingerprint of NodeSource's apt signing key: the key at deb.nodesource.com/gpgkey/nodesource-repo.gpg.key, which NodeSource's own setup_22.x
  * script installs. Read from that key with `gpg --show-keys --with-colons` on 2026-11-21 (pub 2F59B5F99B1BE0B4, created 2016-05-23). NodeSource's repository does
  * not state the fingerprint anywhere I could find, so this pins what the host serves today (it stops a later swap of the key there); it is not a second source.
@@ -61,6 +77,8 @@ export interface UserDataInput {
   token: IssuedServerToken;
   /** Staging only: the separate bypass secret for Vercel Deployment Protection. Absent: the user_data is exactly what it was without this field. */
   protectionBypass?: string;
+  /** FU-471: the per-server boot-report secret (`fxbr_...`). Absent: the user_data is exactly what it was without this field. */
+  bootReportSecret?: string;
 }
 
 const ORIGIN = /^https:\/\/[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?(:[0-9]{1,5})?$/;
@@ -89,7 +107,32 @@ function metadataDropUnit(): string {
   ]);
 }
 
-function bootstrapScript(origin: string, credentialMode: string, bypass: boolean): string {
+/**
+ * `report <stage> <started|failed> [class]`: best effort, and it can NEVER fail or block the boot. The whole body runs in a subshell whose every exit is swallowed (`|| true`), with the output
+ * and the input closed, and curl is cut off after BOOT_REPORT_TIMEOUT_SECONDS. A missing file, a missing curl, a down network, a refusal: all are the same silent no-op. The header file is made
+ * by printf (a builtin) in a private temp file that curl reads with -H @file and that is removed on every exit of the subshell. On staging the Vercel protection bypass header is added
+ * when its file exists (it exists only from stage 02 on, so a stage 01 report may be refused there: accepted).
+ */
+function reportHelper(origin: string, bypass: boolean): string[] {
+  const bypassPart = bypass ? ` [ -r ${BYPASS_FILE} ] && printf "${BYPASS_HEADER}: %s\\n" "$(cat ${BYPASS_FILE})";` : "";
+  return [
+    "report() {",
+    "  (",
+    '    [ -r "$REPORT_FILE" ] || exit 0',
+    "    h=$(mktemp) || exit 0",
+    `    trap 'rm -f "$h"' EXIT`,
+    `    { printf "${BOOT_REPORT_HEADER}: %s\\n" "$(cat "$REPORT_FILE")";${bypassPart} } >"$h"`,
+    '    b="{\\"stage\\":\\"$1\\",\\"status\\":\\"$2\\"}"',
+    '    [ -n "${3:-}" ] && b="{\\"stage\\":\\"$1\\",\\"status\\":\\"$2\\",\\"class\\":\\"$3\\"}"',
+    `    curl -m ${BOOT_REPORT_TIMEOUT_SECONDS} --proto =https --tlsv1.2 -fsS -o /dev/null -H @"$h" -H 'content-type: application/json' --data "$b" ${origin}${BOOT_REPORT_PATH}`,
+    "  ) >/dev/null 2>&1 </dev/null || true",
+    "  return 0",
+    "}",
+    "",
+  ];
+}
+
+function bootstrapScript(origin: string, credentialMode: string, bypass: boolean, report: boolean): string {
   const fx = "/home/fx/.local/bin/fx-runner";
   // Every runner command that calls the cloud gets the bypass file's PATH (never its content) as an assignment; absent, it is empty and the lines are the old ones.
   const env = bypass ? `${BYPASS_ENV_NAME}=${BYPASS_FILE} ` : "";
@@ -104,9 +147,13 @@ function bootstrapScript(origin: string, credentialMode: string, bypass: boolean
     `ORIGIN=${origin}`,
     `NODESOURCE_FPR=${NODESOURCE_KEY_FINGERPRINT}`,
     ...(bypass ? [`BYPASS_SRC=${BYPASS_STAGING_FILE}`] : []),
+    ...(report ? [`REPORT_FILE=${BOOT_REPORT_FILE}`] : []),
     'mkdir -p "$STAGE"',
-    bypass ? "trap 'rm -f \"$TOKEN_FILE\" \"$BYPASS_SRC\"' EXIT" : "trap 'rm -f \"$TOKEN_FILE\"' EXIT",
-    'stage() { local name=$1; shift; [ -e "$STAGE/$name" ] && return 0; if "$@"; then : >"$STAGE/$name"; else echo "$name" >"$STAGE/failed"; echo "stage failed: $name"; exit 1; fi; }',
+    `trap 'rm -f "$TOKEN_FILE"${report ? ' "$REPORT_FILE"' : ""}${bypass ? ' "$BYPASS_SRC"' : ""}' EXIT`,
+    ...(report ? reportHelper(origin, bypass) : []),
+    report
+      ? `stage() { local name=$1; shift; [ -e "$STAGE/$name" ] && return 0; [ "$name" = done ] || report "$name" started; if "$@"; then : >"$STAGE/$name"; else echo "$name" >"$STAGE/failed"; echo "stage failed: $name"; report "$name" failed ${BOOT_ERROR_CLASS}; exit 1; fi; }`
+      : 'stage() { local name=$1; shift; [ -e "$STAGE/$name" ] && return 0; if "$@"; then : >"$STAGE/$name"; else echo "$name" >"$STAGE/failed"; echo "stage failed: $name"; exit 1; fi; }',
     "export DEBIAN_FRONTEND=noninteractive",
     "",
     `s_metadata_drop() { apt-get update -y && apt-get install -y iptables curl ca-certificates gnupg && systemctl daemon-reload && systemctl enable --now fx-metadata-drop.service; }`,
@@ -152,6 +199,9 @@ export function renderUserData(input: UserDataInput): string {
   // The refusal never names the value.
   if (input.protectionBypass !== undefined && !BYPASS_SECRET.test(input.protectionBypass)) throw new Error("renderUserData: the protection bypass secret is not in the expected form");
   const bypass = input.protectionBypass !== undefined;
+  // The refusal never names the value.
+  if (input.bootReportSecret !== undefined && !BOOT_REPORT_SECRET.test(input.bootReportSecret)) throw new Error("renderUserData: the boot report secret is not in the expected form");
+  const report = input.bootReportSecret !== undefined;
 
   const config = {
     ssh_pwauth: false,
@@ -160,7 +210,8 @@ export function renderUserData(input: UserDataInput): string {
       { path: "/etc/systemd/system/fx-metadata-drop.service", owner: "root:root", permissions: "0644", content: metadataDropUnit() },
       { path: "/etc/apt/apt.conf.d/20auto-upgrades", owner: "root:root", permissions: "0644", content: sh(['APT::Periodic::Update-Package-Lists "1";', 'APT::Periodic::Unattended-Upgrade "1";']) },
       { path: "/etc/ssh/sshd_config.d/00-fx.conf", owner: "root:root", permissions: "0644", content: sh(["PasswordAuthentication no", "KbdInteractiveAuthentication no", "PermitRootLogin prohibit-password"]) },
-      { path: BOOTSTRAP_SCRIPT, owner: "root:root", permissions: "0700", content: bootstrapScript(input.origin, input.credentialMode, bypass) },
+      { path: BOOTSTRAP_SCRIPT, owner: "root:root", permissions: "0700", content: bootstrapScript(input.origin, input.credentialMode, bypass, report) },
+      ...(input.bootReportSecret !== undefined ? [{ path: BOOT_REPORT_FILE, owner: "root:root", permissions: "0600", content: input.bootReportSecret }] : []),
       ...(input.protectionBypass !== undefined ? [{ path: BYPASS_STAGING_FILE, owner: "root:root", permissions: "0600", content: input.protectionBypass }] : []),
     ],
     // Defence in depth: the root password is locked first of all, before any stage can fail (stage 09 locks it again). sshd already refuses passwords and root-with-password (file above).

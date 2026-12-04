@@ -22,5 +22,6 @@
   "kept": false,
   "last_seen_at": null,
   "job": null,
+  "boot": null,
   "placed_projects": []
 }

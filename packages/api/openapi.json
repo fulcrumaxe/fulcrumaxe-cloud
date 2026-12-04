@@ -15029,6 +15029,55 @@
                               }
                             ]
                           },
+                          "boot": {
+                            "anyOf": [
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "stage": {
+                                    "type": "string"
+                                  },
+                                  "status": {
+                                    "type": "string",
+                                    "enum": [
+                                      "started",
+                                      "failed"
+                                    ]
+                                  },
+                                  "error_class": {
+                                    "anyOf": [
+                                      {
+                                        "type": "string",
+                                        "enum": [
+                                          "stage_failed"
+                                        ]
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "at": {
+                                    "type": "string"
+                                  },
+                                  "stalled": {
+                                    "type": "boolean"
+                                  }
+                                },
+                                "required": [
+                                  "stage",
+                                  "status",
+                                  "error_class",
+                                  "at",
+                                  "stalled"
+                                ],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
                           "placed_projects": {
                             "type": "array",
                             "items": {
@@ -15069,7 +15118,8 @@
                           "status_at",
                           "kept",
                           "last_seen_at",
-                          "job"
+                          "job",
+                          "boot"
                         ],
                         "additionalProperties": false
                       }
@@ -15379,6 +15429,55 @@
                         }
                       ]
                     },
+                    "boot": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "stage": {
+                              "type": "string"
+                            },
+                            "status": {
+                              "type": "string",
+                              "enum": [
+                                "started",
+                                "failed"
+                              ]
+                            },
+                            "error_class": {
+                              "anyOf": [
+                                {
+                                  "type": "string",
+                                  "enum": [
+                                    "stage_failed"
+                                  ]
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "at": {
+                              "type": "string"
+                            },
+                            "stalled": {
+                              "type": "boolean"
+                            }
+                          },
+                          "required": [
+                            "stage",
+                            "status",
+                            "error_class",
+                            "at",
+                            "stalled"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "placed_projects": {
                       "type": "array",
                       "items": {
@@ -15419,7 +15518,8 @@
                     "status_at",
                     "kept",
                     "last_seen_at",
-                    "job"
+                    "job",
+                    "boot"
                   ],
                   "additionalProperties": false
                 }
@@ -16159,6 +16259,55 @@
                         }
                       ]
                     },
+                    "boot": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "stage": {
+                              "type": "string"
+                            },
+                            "status": {
+                              "type": "string",
+                              "enum": [
+                                "started",
+                                "failed"
+                              ]
+                            },
+                            "error_class": {
+                              "anyOf": [
+                                {
+                                  "type": "string",
+                                  "enum": [
+                                    "stage_failed"
+                                  ]
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "at": {
+                              "type": "string"
+                            },
+                            "stalled": {
+                              "type": "boolean"
+                            }
+                          },
+                          "required": [
+                            "stage",
+                            "status",
+                            "error_class",
+                            "at",
+                            "stalled"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "placed_projects": {
                       "type": "array",
                       "items": {
@@ -16199,7 +16348,8 @@
                     "status_at",
                     "kept",
                     "last_seen_at",
-                    "job"
+                    "job",
+                    "boot"
                   ],
                   "additionalProperties": false
                 }

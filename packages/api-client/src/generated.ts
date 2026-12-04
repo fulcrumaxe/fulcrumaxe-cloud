@@ -1716,6 +1716,13 @@ export interface Operations {
           failed_step: string | null;
           cancel_requested: boolean;
         }) | (null);
+        boot: ({
+          stage: string;
+          status: "started" | "failed";
+          error_class: ("stage_failed") | (null);
+          at: string;
+          stalled: boolean;
+        }) | (null);
         placed_projects?: Array<{
           repo_id: string;
           name: string;
@@ -1766,6 +1773,13 @@ export interface Operations {
         step: string;
         failed_step: string | null;
         cancel_requested: boolean;
+      }) | (null);
+      boot: ({
+        stage: string;
+        status: "started" | "failed";
+        error_class: ("stage_failed") | (null);
+        at: string;
+        stalled: boolean;
       }) | (null);
       placed_projects?: Array<{
         repo_id: string;
@@ -1865,6 +1879,13 @@ export interface Operations {
         step: string;
         failed_step: string | null;
         cancel_requested: boolean;
+      }) | (null);
+      boot: ({
+        stage: string;
+        status: "started" | "failed";
+        error_class: ("stage_failed") | (null);
+        at: string;
+        stalled: boolean;
       }) | (null);
       placed_projects?: Array<{
         repo_id: string;

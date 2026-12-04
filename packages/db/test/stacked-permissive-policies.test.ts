@@ -50,6 +50,8 @@ const ALLOWED_STACKED_POLICIES: Record<string, string> = {
   'runner_device_codes|onboarding_ops|INSERT': 'insert arm creates only pending unbound codes; the prune arm adds no insert case a caller can use',
   'runner_device_codes|onboarding_ops|UPDATE':
     'NOT JUSTIFIED: the device update arm is USING true / CHECK true, so it already admits every row and the prune arm adds nothing; the update path relies on the function body alone',
+  'managed_servers|runner_provisioning_definer|UPDATE':
+    'the runner-link arm is account-fenced; the boot-report arm (1158) matches only the one row whose hash equals the transaction-local setting that machine_server_boot_report sets from its own argument, and the role holds UPDATE on the four boot-step columns beside runner_id only',
   'runner_provisioning_tokens|runner_provisioning_definer|UPDATE':
     'account-fenced update arm plus a membership-removal revoke arm with no account predicate, limited to unused unrevoked tokens going to revoked',
   'sandbox_commands|app_user|UPDATE': CALLER_SPLIT_ARMS,

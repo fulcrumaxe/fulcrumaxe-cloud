@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Pool, PoolClient } from 'pg';
 import { createPool } from '@fx/db/src/pool.js';
@@ -371,6 +371,39 @@ describe('machine servers: quote and create', () => {
       expect(protectionBypassFromEnv({ FX_RENTED_SERVER_PROTECTION_BYPASS: BYPASS })).toBeUndefined();
       expect(protectionBypassFromEnv({ FX_DEPLOY_KIND: 'staging', FX_RENTED_SERVER_PROTECTION_BYPASS: '  ' })).toBeUndefined();
       expect(protectionBypassFromEnv({ FX_DEPLOY_KIND: 'staging' })).toBeUndefined();
+    });
+
+    it('FU-471: the user_data carries one fxbr_ report secret in a 0600 root file, the row holds only its SHA-256, and the secret is in no reply, label, audit row or other request', async () => {
+      const who = await owner();
+      world.requests.length = 0;
+      const res = await create(who, 'k-boot-report');
+      expect(res.status).toBe(201);
+      const text = await res.text();
+      const post = JSON.parse(postsTo('/servers')[0]!.body) as Reply & { labels: Record<string, string> };
+      const secret = /fxbr_[A-Za-z0-9]{40}/.exec(post.user_data)?.[0];
+      expect(secret).toBeDefined();
+      expect(post.user_data.match(/fxbr_/g)).toHaveLength(1);
+      const cfg = JSON.parse(post.user_data.slice('#cloud-config\n'.length)) as { write_files: Array<{ path: string; owner: string; permissions: string; content: string }> };
+      expect(cfg.write_files.filter((f) => f.content.includes(secret!))).toEqual([{ path: '/root/.fx-boot-report', owner: 'root:root', permissions: '0600', content: secret }]);
+      // The row keeps the hash, and only the hash (read as the admin: no other role can read the column).
+      const [row] = await serversOf(who.accountId);
+      expect(row.boot_report_sha256).toBe(createHash('sha256').update(secret!).digest('hex'));
+      expect(JSON.stringify(row)).not.toContain(secret!);
+      expect(row).toMatchObject({ boot_stage: null, boot_stage_status: null, boot_error_class: null, boot_stage_at: null });
+      // Not in the reply (which does not name the column either), a label, the audit rows, nor any request other than the create's user_data.
+      expect(text).not.toContain(secret!);
+      expect(text).not.toMatch(/boot_report/);
+      const rest: Record<string, unknown> = { ...post }; delete rest.user_data;
+      expect(JSON.stringify([rest, world.firewalls, world.sshKeys, world.requests.filter((r) => !/\/servers$/.test(r.path) || r.method !== 'POST'), (await admin.query(`SELECT payload FROM audit_log WHERE account_id = $1`, [who.accountId])).rows])).not.toContain(secret!);
+      // The member's own session cannot read the hash back.
+      await expect(withTenant(appUserPool, who.accountId, who.userId, (c) => c.query('SELECT boot_report_sha256 FROM managed_servers'))).rejects.toMatchObject({ code: '42501' });
+      // A second server gets another secret.
+      await admin.query(`UPDATE managed_servers SET status = 'ready' WHERE account_id = $1`, [who.accountId]);
+      world.requests.length = 0;
+      expect((await create(who, 'k-boot-report-2')).status).toBe(201);
+      const again = /fxbr_[A-Za-z0-9]{40}/.exec((JSON.parse(postsTo('/servers')[0]!.body) as Reply).user_data)?.[0];
+      expect(again).toBeDefined();
+      expect(again).not.toBe(secret);
     });
 
     it('refuses a malformed body with 422 and creates nothing: an extra field, a bad name, a price that is not a decimal, a missing key', async () => {
