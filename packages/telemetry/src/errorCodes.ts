@@ -266,6 +266,8 @@ export const OWN_ERROR_CODES: readonly string[] = [
   "sitekit_prices_provisional",
   "stream_limit",
   "subscription_not_paying",
+  // Ruling 135: a hosted plan with no price id configured (HostedPlanUnavailableError in @fx/billing).
+  "hosted_plan_unavailable",
   "sync_already_active",
   "sync_not_active",
   "tokens_not_available",

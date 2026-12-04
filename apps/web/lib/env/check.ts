@@ -1,6 +1,7 @@
 import { createPrivateKey } from "node:crypto";
 // The one parser for a 32-byte base64 key, shared with the machine key reader. A runtime import, so it names the .ts file Node loads under type stripping.
 import { parseKek32 } from "../../../../packages/model-connection/src/kekFormat.ts";
+import { resolveSurfaces } from "../../../../packages/features/src/surfaces.ts";
 import type { DeployKind, EnvVar, Validation } from "../../env-manifest";
 
 /**
@@ -170,11 +171,23 @@ function valueOf(env: EnvLike, name: string): string | undefined {
   return raw.trim() === "" ? undefined : raw;
 }
 
+/**
+ * Whether `entry` must be set for `kind`. `requiredIn` decides, narrowed for production by `requiredWhenSurface`:
+ * the surface must be on by the catalogue default for FX_DEPLOY_ENV (an unknown or unset value is production, the
+ * narrowest). Stored environment rows are not visible to a build, so only the default is consulted.
+ */
+export function isRequired(entry: EnvVar, env: EnvLike, kind: DeployKind): boolean {
+  if (!entry.requiredIn.includes(kind)) return false;
+  if (kind !== "production" || entry.requiredWhenSurface === undefined) return true;
+  const surface = entry.requiredWhenSurface;
+  return resolveSurfaces({ deployEnv: env.FX_DEPLOY_ENV }).some((s) => s.key === surface && s.on);
+}
+
 export function evaluateEnv(manifest: readonly EnvVar[], env: EnvLike, kind: DeployKind): EnvReport {
   const report: EnvReport = { kind, ok: true, missing: [], invalid: [], invalidOptional: [], disabled: [] };
   for (const entry of manifest) {
     if (entry.scope === "tooling" || entry.scope === "platform") continue;
-    const required = entry.requiredIn.includes(kind);
+    const required = isRequired(entry, env, kind);
     const value = valueOf(env, entry.name);
     if (value === undefined) {
       if (required) report.missing.push(entry.name);

@@ -33837,7 +33837,7 @@
             }
           },
           "422": {
-            "description": "`invalid_return_url` (a path that is not a plain absolute path on this app), `invalid_plan` or `invalid_quantity`.",
+            "description": "`invalid_return_url` (a path that is not a plain absolute path on this app), `invalid_plan`, `hosted_plan_unavailable` (a hosted plan that has no price configured on this deployment) or `invalid_quantity`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -34022,7 +34022,7 @@
             }
           },
           "422": {
-            "description": "`invalid_return_url` (a path that is not a plain absolute path on this app), `invalid_plan` or `invalid_quantity`.",
+            "description": "`invalid_return_url` (a path that is not a plain absolute path on this app), `invalid_plan`, `hosted_plan_unavailable` (a hosted plan that has no price configured on this deployment) or `invalid_quantity`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -34189,7 +34189,7 @@
             }
           },
           "422": {
-            "description": "`invalid_return_url` (a path that is not a plain absolute path on this app), `invalid_plan` or `invalid_quantity`.",
+            "description": "`invalid_return_url` (a path that is not a plain absolute path on this app), `invalid_plan`, `hosted_plan_unavailable` (a hosted plan that has no price configured on this deployment) or `invalid_quantity`.",
             "content": {
               "application/json": {
                 "schema": {
