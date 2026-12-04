@@ -77,7 +77,7 @@ describe("the account ceiling by plan [pg]", () => {
     for (let round = 0; round < 40; round++) {
       let any = false;
       for (const runnerId of runners) {
-        if ((await f.claimRunnerRun({ accountId: A.accountId, runnerId, capacity })).kind === "claimed") any = true;
+        if ((await f.claimRunnerRun({ pipelineRuns: true, accountId: A.accountId, runnerId, capacity })).kind === "claimed") any = true;
       }
       if (!any) break;
     }

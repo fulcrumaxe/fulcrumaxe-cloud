@@ -7,9 +7,12 @@ import { handleSessionRequest } from "../../../../lib/runnerRoutes";
  * decision carries the signed-in person's id; the database decides who may do what.
  */
 
+/** D#893: the routing settings of the Fleet tab (rank, labels) belong to the pipeline surface; pause, drain, resume and rename stay engine. */
+const CLOUD_SETTINGS: readonly FleetSettingAction[] = ["rank", "labels"];
+
 /** POST /api/runners/:id/{pause,drain,resume,rename,labels,rank}. */
 export const fleetSettingHandler = (req: NextRequest, runnerId: string, action: FleetSettingAction) =>
-  handleSessionRequest(req, (deps, principal, body) => applyRunnerSetting(deps, principal, runnerId, action, body), { json: true });
+  handleSessionRequest(req, (deps, principal, body) => applyRunnerSetting(deps, principal, runnerId, action, body), { json: true, ...(CLOUD_SETTINGS.includes(action) ? { surface: "pipeline" } : {}) });
 
 /** POST /api/runners/:id/repos with { repo_ids }. */
 export const fleetReposHandler = (req: NextRequest, runnerId: string) =>
@@ -23,7 +26,7 @@ export const fleetCheckHandler = (req: NextRequest, runnerId: string) =>
 export const fleetRemoveHandler = (req: NextRequest, runnerId: string) => handleSessionRequest(req, (deps, principal) => removeRunner(deps, principal, runnerId));
 
 /** POST /api/runners/:id/sandbox-commands (D#587 B-7b-ii) with { kind, name? }: stop or delete a named sandbox, or reap the stopped ones. Owners and admins only; the database decides. */
-export const fleetSandboxCommandHandler = (req: NextRequest, runnerId: string) => handleSessionRequest(req, (deps, principal, body) => enqueueSandboxCommand(deps, principal, runnerId, body), { json: true });
+export const fleetSandboxCommandHandler = (req: NextRequest, runnerId: string) => handleSessionRequest(req, (deps, principal, body) => enqueueSandboxCommand(deps, principal, runnerId, body), { json: true, surface: "pipeline" });
 
 /**
  * D#845 MC-8a: the Claude sign-in link for a managed server. All five are session routes for an owner or admin (a runner signature gets 401; the database decides the rest).

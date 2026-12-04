@@ -218,10 +218,10 @@ describe("reply-aware runner liveness [pg]", () => {
       const facade = gated();
       clock = T0 + 90 * SEC - 1;
       await keepHeard(laptop, clock);
-      expect((await facade.claimRunnerRun({ accountId: A.accountId, runnerId: laptop })).kind).toBe("idle");
+      expect((await facade.claimRunnerRun({ pipelineRuns: true, accountId: A.accountId, runnerId: laptop })).kind).toBe("idle");
       clock = T0 + 90 * SEC;
       await keepHeard(laptop, clock);
-      expect(await facade.claimRunnerRun({ accountId: A.accountId, runnerId: laptop })).toMatchObject({ kind: "claimed", runId: id });
+      expect(await facade.claimRunnerRun({ pipelineRuns: true, accountId: A.accountId, runnerId: laptop })).toMatchObject({ kind: "claimed", runId: id });
       expect((await status(id)).runner_id).toBe(laptop);
       expect(desktop).not.toBe(laptop);
     });
@@ -234,26 +234,26 @@ describe("reply-aware runner liveness [pg]", () => {
       clock = T0 + 90 * SEC;
       await keepHeard(desktop, T0 + 5 * SEC);
       await keepHeard(laptop, clock);
-      expect((await facade.claimRunnerRun({ accountId: A.accountId, runnerId: laptop })).kind).toBe("idle");
+      expect((await facade.claimRunnerRun({ pipelineRuns: true, accountId: A.accountId, runnerId: laptop })).kind).toBe("idle");
       clock = T0 + PREFER_HOLD_MAX_SECONDS * SEC - 1;
       await keepHeard(laptop, clock);
-      expect((await facade.claimRunnerRun({ accountId: A.accountId, runnerId: laptop })).kind).toBe("idle");
+      expect((await facade.claimRunnerRun({ pipelineRuns: true, accountId: A.accountId, runnerId: laptop })).kind).toBe("idle");
       clock = T0 + PREFER_HOLD_MAX_SECONDS * SEC;
       await keepHeard(laptop, clock);
-      expect(await facade.claimRunnerRun({ accountId: A.accountId, runnerId: laptop })).toMatchObject({ kind: "claimed", runId: id });
+      expect(await facade.claimRunnerRun({ pipelineRuns: true, accountId: A.accountId, runnerId: laptop })).toMatchObject({ kind: "claimed", runId: id });
     });
 
     it("AC5: the polling runner is never removed by its own rule: a wake runner whose stamp is older than a pending anchor still gets that run", async () => {
       const solo = await runner(A, { seenAgo: 10 * MIN });
       const id = await pending(A, { since: T0 - 200 * SEC });
-      expect(await gated().claimRunnerRun({ accountId: A.accountId, runnerId: solo })).toMatchObject({ kind: "claimed", runId: id });
+      expect(await gated().claimRunnerRun({ pipelineRuns: true, accountId: A.accountId, runnerId: solo })).toMatchObject({ kind: "claimed", runId: id });
     });
 
     it("AC5: the polling runner is itself the preferred one, meets the rule, and still takes the run over an answering peer", async () => {
       const { desktop, laptop } = await setup(10 * MIN);
       const id = await pending(A, { since: T0 - 200 * SEC });
       await keepHeard(laptop, T0);
-      expect(await gated().claimRunnerRun({ accountId: A.accountId, runnerId: desktop })).toMatchObject({ kind: "claimed", runId: id });
+      expect(await gated().claimRunnerRun({ pipelineRuns: true, accountId: A.accountId, runnerId: desktop })).toMatchObject({ kind: "claimed", runId: id });
       expect((await status(id)).runner_id).toBe(desktop);
     });
 
@@ -262,7 +262,7 @@ describe("reply-aware runner liveness [pg]", () => {
       const id = await pending(A, { since: T0 });
       clock = T0 + 90 * SEC;
       await keepHeard(laptop, clock);
-      const results = await Promise.all([desktop, laptop].map((runnerId) => gated().claimRunnerRun({ accountId: A.accountId, runnerId })));
+      const results = await Promise.all([desktop, laptop].map((runnerId) => gated().claimRunnerRun({ pipelineRuns: true, accountId: A.accountId, runnerId })));
       const claimed = results.filter((r) => r.kind === "claimed");
       expect(claimed).toHaveLength(1);
       expect((await admin.query("SELECT count(*)::int AS n FROM agent_runs WHERE id = $1 AND status = 'running'", [id])).rows[0].n).toBe(1);
@@ -313,7 +313,7 @@ describe("reply-aware runner liveness [pg]", () => {
       const facade = createRunnerClaimFacade(spy.pool, { visibility: { visibility: async () => "private" }, now: () => clock, randomBetween: (min) => min, wakeEnabled: () => true });
       let result: { kind: string } | undefined;
       const cache = await cacheCalls(async () => {
-        result = await facade.claimRunnerRun({ accountId: A.accountId, runnerId: laptop });
+        result = await facade.claimRunnerRun({ pipelineRuns: true, accountId: A.accountId, runnerId: laptop });
       });
       return { statements: spy.count(), cache, claimed: result?.kind === "claimed" };
     }
@@ -340,7 +340,7 @@ describe("reply-aware runner liveness [pg]", () => {
         const facade = createRunnerClaimFacade(spy.pool, { visibility: { visibility: async () => "private" }, now: () => clock, randomBetween: (min) => min, wakeEnabled: () => wakeEnabled });
         let kind = "";
         const cache = await cacheCalls(async () => {
-          kind = (await facade.claimRunnerRun({ accountId: A.accountId, runnerId: laptop })).kind;
+          kind = (await facade.claimRunnerRun({ pipelineRuns: true, accountId: A.accountId, runnerId: laptop })).kind;
         });
         return { kind, statements: spy.count(), cache };
       };

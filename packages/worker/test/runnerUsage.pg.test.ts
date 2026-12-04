@@ -87,7 +87,7 @@ describe("runner run usage (API-equivalent figure) [pg]", () => {
     return id;
   }
   async function claimed(id: string, runnerId = runner): Promise<number> {
-    const result = await facade.claimRunnerRun({ accountId: A.accountId, runnerId });
+    const result = await facade.claimRunnerRun({ pipelineRuns: true, accountId: A.accountId, runnerId });
     if (result.kind !== "claimed" || result.runId !== id) throw new Error("not claimed");
     return result.leaseGeneration;
   }

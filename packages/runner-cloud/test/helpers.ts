@@ -53,7 +53,8 @@ export async function harness(): Promise<Harness> {
     adminPool,
     appPool,
     opsPool,
-    deps: (over = {}) => ({ appUserPool: appPool, origin: ORIGIN, failRunnerLeases: null, ...over }),
+    // D#893: the suites that predate the surface gate run with every surface on; `surfaceGate.pg.test.ts` is the one that exercises the gate itself.
+    deps: (over = {}) => ({ appUserPool: appPool, origin: ORIGIN, failRunnerLeases: null, surfaceOn: async () => true, ...over }),
     close: async () => {
       admin.release();
       await Promise.all([adminPool.end(), appPool.end(), opsPool.end()]);

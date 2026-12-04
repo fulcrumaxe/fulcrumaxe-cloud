@@ -401,10 +401,10 @@ describe("the survey start [pg]", () => {
       // The microVM machine reports os_sandbox later: the run it was signed for is then never handed to it.
       const claims = createRunnerClaimFacade(writerPool, { visibility: { visibility: async () => "private" }, randomBetween: (min) => min });
       await admin.query("UPDATE runner_facts SET sandbox_engine = 'os_sandbox' WHERE runner_id = $1", [vm.runnerId]);
-      expect(await claims.claimRunnerRun({ accountId: vm.accountId, runnerId: vm.runnerId })).toMatchObject({ kind: "idle" });
+      expect(await claims.claimRunnerRun({ pipelineRuns: true, accountId: vm.accountId, runnerId: vm.runnerId })).toMatchObject({ kind: "idle" });
       expect((await surveyRuns(vm))[0].status).toBe("pending");
       await admin.query("UPDATE runner_facts SET sandbox_engine = 'microvm' WHERE runner_id = $1", [vm.runnerId]);
-      expect(await claims.claimRunnerRun({ accountId: vm.accountId, runnerId: vm.runnerId })).toMatchObject({ kind: "claimed", runId: vmRun });
+      expect(await claims.claimRunnerRun({ pipelineRuns: true, accountId: vm.accountId, runnerId: vm.runnerId })).toMatchObject({ kind: "claimed", runId: vmRun });
     });
   });
 
@@ -414,9 +414,9 @@ describe("the survey start [pg]", () => {
       const other = await machine(w, { credential: "api_key", engine: "os_sandbox", place: false });
       const runId = started(await build().start.startSurveyRun(input(w)));
       const claims = createRunnerClaimFacade(writerPool, { visibility: { visibility: async () => "private" }, randomBetween: (min) => min });
-      expect(await claims.claimRunnerRun({ accountId: w.accountId, runnerId: other })).toMatchObject({ kind: "idle" });
+      expect(await claims.claimRunnerRun({ pipelineRuns: true, accountId: w.accountId, runnerId: other })).toMatchObject({ kind: "idle" });
       expect((await surveyRuns(w))[0]).toMatchObject({ id: runId, status: "pending", runner_id: null });
-      expect(await claims.claimRunnerRun({ accountId: w.accountId, runnerId: w.runnerId })).toMatchObject({ kind: "claimed", runId });
+      expect(await claims.claimRunnerRun({ pipelineRuns: true, accountId: w.accountId, runnerId: w.runnerId })).toMatchObject({ kind: "claimed", runId });
       expect((await surveyRuns(w))[0]).toMatchObject({ status: "running", runner_id: w.runnerId });
     });
 
@@ -426,10 +426,10 @@ describe("the survey start [pg]", () => {
       const claims = createRunnerClaimFacade(writerPool, { visibility: { visibility: async () => "private" }, randomBetween: (min) => min });
       for (const [sql, label] of [["UPDATE project_setups SET survey_run_id = NULL WHERE id = $1", "unbound"], ["UPDATE project_setups SET phase = 'plan' WHERE id = $1", "moved on"], ["UPDATE project_setups SET state = 'failed' WHERE id = $1", "failed"]] as const) {
         await admin.query(sql, [w.setupId]);
-        expect(await claims.claimRunnerRun({ accountId: w.accountId, runnerId: w.runnerId }), label).toMatchObject({ kind: "idle" });
+        expect(await claims.claimRunnerRun({ pipelineRuns: true, accountId: w.accountId, runnerId: w.runnerId }), label).toMatchObject({ kind: "idle" });
         await admin.query("UPDATE project_setups SET survey_run_id = $2, phase = 'survey', state = 'started' WHERE id = $1", [w.setupId, runId]);
       }
-      expect(await claims.claimRunnerRun({ accountId: w.accountId, runnerId: w.runnerId })).toMatchObject({ kind: "claimed", runId });
+      expect(await claims.claimRunnerRun({ pipelineRuns: true, accountId: w.accountId, runnerId: w.runnerId })).toMatchObject({ kind: "claimed", runId });
     });
 
     it("a placement moved between the select and the claim gives taken: the run stays pending and neither machine is handed it", async () => {
@@ -461,13 +461,13 @@ describe("the survey start [pg]", () => {
         },
       });
       const claims = createRunnerClaimFacade(racing, { visibility: { visibility: async () => "private" }, randomBetween: (min) => min });
-      expect(await claims.claimRunnerRun({ accountId: w.accountId, runnerId: w.runnerId })).toMatchObject({ kind: "idle" });
+      expect(await claims.claimRunnerRun({ pipelineRuns: true, accountId: w.accountId, runnerId: w.runnerId })).toMatchObject({ kind: "idle" });
       expect(armed).toBe(false);
       expect((await surveyRuns(w))[0]).toMatchObject({ id: runId, status: "pending", runner_id: null });
       // CWE-367: the machine the repo now sits on is NOT the one the seat was decided for, so it never takes the run either; the run waits for its deadline or a retry.
       const next = createRunnerClaimFacade(writerPool, { visibility: { visibility: async () => "private" }, randomBetween: (min) => min });
-      expect(await next.claimRunnerRun({ accountId: w.accountId, runnerId: other })).toMatchObject({ kind: "idle" });
-      expect(await next.claimRunnerRun({ accountId: w.accountId, runnerId: w.runnerId })).toMatchObject({ kind: "idle" });
+      expect(await next.claimRunnerRun({ pipelineRuns: true, accountId: w.accountId, runnerId: other })).toMatchObject({ kind: "idle" });
+      expect(await next.claimRunnerRun({ pipelineRuns: true, accountId: w.accountId, runnerId: w.runnerId })).toMatchObject({ kind: "idle" });
       expect((await surveyRuns(w))[0]).toMatchObject({ id: runId, status: "pending", runner_id: null });
     });
 
@@ -482,13 +482,13 @@ describe("the survey start [pg]", () => {
       await admin.query("INSERT INTO project_placements (repo_id, account_id, runner_id, placed_by) VALUES ($1, $2, $3, 'person')", [w.repoId, w.accountId, other]);
       const claims = createRunnerClaimFacade(writerPool, { visibility: { visibility: async () => "private" }, randomBetween: (min) => min });
       // The api_key machine is placed but was not seated for; the subscription machine was seated for but is no longer placed. Neither claims.
-      expect(await claims.claimRunnerRun({ accountId: w.accountId, runnerId: other })).toMatchObject({ kind: "idle" });
-      expect(await claims.claimRunnerRun({ accountId: w.accountId, runnerId: w.runnerId })).toMatchObject({ kind: "idle" });
+      expect(await claims.claimRunnerRun({ pipelineRuns: true, accountId: w.accountId, runnerId: other })).toMatchObject({ kind: "idle" });
+      expect(await claims.claimRunnerRun({ pipelineRuns: true, accountId: w.accountId, runnerId: w.runnerId })).toMatchObject({ kind: "idle" });
       expect((await surveyRuns(w))[0]).toMatchObject({ id: runId, status: "pending", runner_id: null });
       // Behaviour chosen: the placement back on the seated machine makes the run claimable again (both conditions hold), so a person undoing a move loses nothing.
       await admin.query("DELETE FROM project_placements WHERE account_id = $1 AND repo_id = $2", [w.accountId, w.repoId]);
       await admin.query("INSERT INTO project_placements (repo_id, account_id, runner_id, placed_by) VALUES ($1, $2, $3, 'person')", [w.repoId, w.accountId, w.runnerId]);
-      expect(await claims.claimRunnerRun({ accountId: w.accountId, runnerId: w.runnerId })).toMatchObject({ kind: "claimed", runId });
+      expect(await claims.claimRunnerRun({ pipelineRuns: true, accountId: w.accountId, runnerId: w.runnerId })).toMatchObject({ kind: "claimed", runId });
     });
   });
 });

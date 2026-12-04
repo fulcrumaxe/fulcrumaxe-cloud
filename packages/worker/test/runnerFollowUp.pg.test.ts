@@ -271,7 +271,7 @@ describe("runner follow-up runs [pg]", () => {
       const [c] = await child(parent);
       await admin.query("UPDATE agent_runs SET job_signed = $2::jsonb WHERE id = $1", [c.id, JSON.stringify(signJob(job(c.id), key))]);
       const facade = createRunnerClaimFacade(writerPool, { ...testBinder, visibility: { visibility: async () => "private" }, now: () => clock, randomBetween: (min) => min });
-      expect(await facade.claimRunnerRun({ accountId: A.accountId, runnerId: runnerA })).toMatchObject({ kind: "claimed", runId: c.id, leaseGeneration: 1 });
+      expect(await facade.claimRunnerRun({ pipelineRuns: true, accountId: A.accountId, runnerId: runnerA })).toMatchObject({ kind: "claimed", runId: c.id, leaseGeneration: 1 });
     });
 
     it("a second loss fails the work item instead of making a child", async () => {
@@ -560,10 +560,10 @@ describe("runner follow-up runs [pg]", () => {
       await admin.query("UPDATE agent_runs SET job_signed = $2::jsonb WHERE id = $1", [c.id, JSON.stringify(signJob(job(c.id), key))]);
       const f = facade();
       clock = reset - 1;
-      expect(await f.claimRunnerRun({ accountId: A.accountId, runnerId: runnerA })).toEqual({ kind: "idle", retryAfter: 60 });
+      expect(await f.claimRunnerRun({ pipelineRuns: true, accountId: A.accountId, runnerId: runnerA })).toEqual({ kind: "idle", retryAfter: 60 });
       expect((await admin.query("SELECT status FROM agent_runs WHERE id = $1", [c.id])).rows[0].status).toBe("pending");
       clock = reset;
-      expect(await f.claimRunnerRun({ accountId: A.accountId, runnerId: runnerA })).toMatchObject({ kind: "claimed", runId: c.id });
+      expect(await f.claimRunnerRun({ pipelineRuns: true, accountId: A.accountId, runnerId: runnerA })).toMatchObject({ kind: "claimed", runId: c.id });
     });
 
     it("the claim definer itself refuses a run held back until a later time", async () => {
@@ -860,10 +860,10 @@ describe("runner follow-up runs [pg]", () => {
       // A runner that may take nothing only learns how long to wait.
       await admin.query("UPDATE runners SET allowed_repo_ids = '{}' WHERE id = $1", [runnerA]);
       const f = createRunnerClaimFacade(writerPool, { ...testBinder, visibility: { visibility: async () => "private" }, now: () => clock, randomBetween: (min) => min });
-      expect(await f.claimRunnerRun({ accountId: A.accountId, runnerId: runnerA })).toEqual({ kind: "idle", retryAfter: 60 });
+      expect(await f.claimRunnerRun({ pipelineRuns: true, accountId: A.accountId, runnerId: runnerA })).toEqual({ kind: "idle", retryAfter: 60 });
       // Once the job is there, the same run is work a runner could take: the poll shortens.
       await setJob(id);
-      expect(await f.claimRunnerRun({ accountId: A.accountId, runnerId: runnerA })).toEqual({ kind: "idle", retryAfter: 5 });
+      expect(await f.claimRunnerRun({ pipelineRuns: true, accountId: A.accountId, runnerId: runnerA })).toEqual({ kind: "idle", retryAfter: 5 });
     });
 
     describe("tells the account's runners there is claimable work (the no-DB wake hint)", () => {

@@ -5,7 +5,10 @@ export {
   isUsableEd25519Key,
 } from "./strictEd25519.js";
 export {
+  requireRunnerSurface,
+  runnerSurfaceOn,
   signedUrl,
+  surfaceOffError,
   verifyKeyBoundRequest,
   verifyRunnerRequest,
   verifySelfSignedRequest,

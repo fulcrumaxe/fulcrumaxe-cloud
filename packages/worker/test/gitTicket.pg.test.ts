@@ -115,7 +115,7 @@ describe("git ticket: claim -> ticket -> verify [pg]", () => {
        VALUES ($1, $2, $3, $4, 'runner', 'pending', 'runner_local', $5, $6::jsonb, $7, to_timestamp($8 / 1000.0))`,
       [id, A.accountId, A.workItemId, job.role, A.repoId, JSON.stringify(signJob(job, signing)), A.userId, T0 - 5000],
     );
-    const claimedRun = await claims.claimRunnerRun({ accountId: A.accountId, runnerId: runner });
+    const claimedRun = await claims.claimRunnerRun({ pipelineRuns: true, accountId: A.accountId, runnerId: runner });
     if (claimedRun.kind !== "claimed" || claimedRun.runId !== id) throw new Error("not claimed");
     // Until R5b's claim hands out `runner_verified` runs, the only way to hold one claimed is to change the mode after the claim, which the write-once
     // trigger forbids to every login; the owner pauses it for this one statement. The run is then exactly what R5b's claim will leave behind.

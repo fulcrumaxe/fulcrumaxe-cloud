@@ -11,7 +11,7 @@ import { insertRunnerEvent, type RepoVisibility } from "@fx/runner";
 import { resetPlanDataCache } from "@fx/plan-data";
 import { runnerLimitsFor } from "@fx/spend";
 import { RunActionRefusedError } from "../src/index.js";
-import { createRunnerClaimFacade, type RunnerClaimFacade } from "../src/runnerClaims.js";
+import { ENGINE_RUN_ROLES, createRunnerClaimFacade, isEngineRun, type RunnerClaimFacade } from "../src/runnerClaims.js";
 import { runnerLimits } from "../src/runnerLimits.js";
 
 /** [pg] D#6 R2b-3: claim, heartbeat and events against the real definers (0754), the real compare-and-set writer and a real run-writer login. */
@@ -104,7 +104,7 @@ describe("runner claim, heartbeat and events [pg]", () => {
     return id;
   }
   const row = async (id: string) => (await admin.query("SELECT status, runner_id, lease_generation, lease_expires_at, started_at FROM agent_runs WHERE id = $1", [id])).rows[0];
-  const claim = (runnerId = runner) => facade.claimRunnerRun({ accountId: A.accountId, runnerId });
+  const claim = (runnerId = runner) => facade.claimRunnerRun({ pipelineRuns: true, accountId: A.accountId, runnerId });
   const events = async (id: string, kind: string) => (await admin.query("SELECT payload, runner_seq FROM run_events WHERE run_id = $1 AND kind = $2 ORDER BY seq", [id, kind])).rows;
   const statusEvents = (id: string) => events(id, "run.status_changed");
   /** Claims `id` for `runner` and returns its generation. */
@@ -212,7 +212,7 @@ describe("runner claim, heartbeat and events [pg]", () => {
       const other = await seedAccount(admin, randomUUID());
       const stranger = await insertRunner(admin, other.accountId, other.userId, { credentialMode: "api_key" });
       await admin.query("UPDATE runners SET allowed_repo_ids = $2::uuid[], allowed_roles = $3::text[] WHERE id = $1", [stranger, [other.repoId, A.repoId], ["executor", "code-reviewer"]]);
-      expect((await facade.claimRunnerRun({ accountId: other.accountId, runnerId: stranger })).kind).toBe("idle"); // another account's runner
+      expect((await facade.claimRunnerRun({ pipelineRuns: true, accountId: other.accountId, runnerId: stranger })).kind).toBe("idle"); // another account's runner
       const elsewhere = await newRunner({ repos: [randomUUID()] });
       expect((await claim(elsewhere)).kind).toBe("idle"); // a runner that does not cover the repo
       expect((await row(id)).status).toBe("pending");
@@ -323,7 +323,7 @@ describe("runner claim, heartbeat and events [pg]", () => {
       expect(await claim()).toEqual({ kind: "idle", retryAfter: 5 });
       const range = createRunnerClaimFacade(writerPool, { visibility: { visibility: async () => "private" }, now: () => clock });
       for (let i = 0; i < 20; i++) {
-        const r = await range.claimRunnerRun({ accountId: A.accountId, runnerId: runner });
+        const r = await range.claimRunnerRun({ pipelineRuns: true, accountId: A.accountId, runnerId: runner });
         expect(r.kind === "idle" && r.retryAfter >= 5 && r.retryAfter <= 15).toBe(true);
       }
     });
@@ -468,17 +468,17 @@ describe("runner claim, heartbeat and events [pg]", () => {
         await capable(browser, ["browser_chrome_v1"]);
         const first = await pending({ role: "deploy-verifier", createdAt: T0 - 5000 });
         const second = await pending({ role: "deploy-verifier", createdAt: T0 - 4000 });
-        const results = await Promise.all([facade.claimRunnerRun({ accountId: A.accountId, runnerId: browser, capacity: wide }), facade.claimRunnerRun({ accountId: A.accountId, runnerId: browser, capacity: wide })]);
+        const results = await Promise.all([facade.claimRunnerRun({ pipelineRuns: true, accountId: A.accountId, runnerId: browser, capacity: wide }), facade.claimRunnerRun({ pipelineRuns: true, accountId: A.accountId, runnerId: browser, capacity: wide })]);
         expect(results.filter((r) => r.kind === "claimed")).toHaveLength(1);
         const running = (await admin.query("SELECT id FROM agent_runs WHERE runner_id = $1 AND status = 'running' AND role = 'deploy-verifier'", [browser])).rows;
         expect(running).toHaveLength(1);
-        expect((await facade.claimRunnerRun({ accountId: A.accountId, runnerId: browser, capacity: wide })).kind).toBe("idle");
+        expect((await facade.claimRunnerRun({ pipelineRuns: true, accountId: A.accountId, runnerId: browser, capacity: wide })).kind).toBe("idle");
         // Another job class is not held back by the browser job, and the next browser job goes once the first has ended.
         const reviewer = await pending({ role: "code-reviewer" });
         const other = await newRunner({ roles: ["code-reviewer"] });
         expect(await claim(other)).toMatchObject({ kind: "claimed", runId: reviewer });
         await admin.query("UPDATE agent_runs SET status = 'succeeded' WHERE id = $1", [running[0]!.id]);
-        const again = await facade.claimRunnerRun({ accountId: A.accountId, runnerId: browser, capacity: wide });
+        const again = await facade.claimRunnerRun({ pipelineRuns: true, accountId: A.accountId, runnerId: browser, capacity: wide });
         expect(again.kind).toBe("claimed");
         expect([first, second]).toContain(again.kind === "claimed" ? again.runId : "");
       });
@@ -502,11 +502,11 @@ describe("runner claim, heartbeat and events [pg]", () => {
         const gates = [defer(), defer()];
         const picked = [defer(), defer()];
         const via = (n: 0 | 1) => createRunnerClaimFacade(writerPool, { visibility: { visibility: async () => { picked[n]!.resolve(); await gates[n]!.promise; return "private"; } }, now: () => clock, randomBetween: (min) => min });
-        const one = via(0).claimRunnerRun({ accountId: A.accountId, runnerId: browser, capacity: wide });
+        const one = via(0).claimRunnerRun({ pipelineRuns: true, accountId: A.accountId, runnerId: browser, capacity: wide });
         await picked[0]!.promise;
         await admin.query(`UPDATE agent_runs SET claimable_after = ${later} WHERE id = $1`, [first]);
         await admin.query(`UPDATE agent_runs SET claimable_after = NULL WHERE id = $1`, [second]);
-        const two = via(1).claimRunnerRun({ accountId: A.accountId, runnerId: browser, capacity: wide });
+        const two = via(1).claimRunnerRun({ pipelineRuns: true, accountId: A.accountId, runnerId: browser, capacity: wide });
         await picked[1]!.promise;
         // Both have chosen (one: first, two: second) and neither holds a lease yet. Both runs are claimable again (the database refuses a claim of one held back), and both go to claim.
         await admin.query("UPDATE agent_runs SET claimable_after = NULL WHERE id = ANY($1::uuid[])", [[first, second]]);
@@ -618,6 +618,73 @@ describe("runner claim, heartbeat and events [pg]", () => {
         visibility = "public";
         expect((await claim(fresh)).kind).toBe("idle");
         expect((await row(id)).status).toBe("pending");
+      });
+    });
+
+    // D#893: the run-kind gate. An account without the pipeline surface is handed runs of an engine kind (a survey) and nothing else; the gate is on the START only.
+    describe("the run-kind gate (D#893)", () => {
+      /** Places the repo on `runnerId` and makes its setup wait for exactly run `id`, the survey's own claim condition. */
+      async function awaitSurvey(id: string, runnerId: string): Promise<void> {
+        await admin.query("DELETE FROM project_setups WHERE account_id = $1 AND repo_id = $2", [A.accountId, A.repoId]);
+        await admin.query("DELETE FROM project_placements WHERE account_id = $1 AND (repo_id = $2 OR runner_id = $3)", [A.accountId, A.repoId, runnerId]);
+        await admin.query("INSERT INTO project_placements (repo_id, account_id, runner_id, placed_by) VALUES ($1, $2, $3, 'person')", [A.repoId, A.accountId, runnerId]);
+        await admin.query("INSERT INTO project_setups (id, account_id, repo_id, kind, phase, created_by, survey_run_id) VALUES ($1, $2, $3, 'existing', 'survey', $4, $5)", [randomUUID(), A.accountId, A.repoId, A.userId, id]);
+        await admin.query("INSERT INTO run_events (account_id, run_id, seq, kind, payload) VALUES ($1, $2, 1, 'run.input', $3::jsonb)", [A.accountId, id, JSON.stringify({ meta: { survey_runner_id: runnerId } })]);
+      }
+      const withSurfaces = (runnerId: string, pipelineRuns: boolean) => facade.claimRunnerRun({ accountId: A.accountId, runnerId, pipelineRuns });
+
+      it("hands a pipeline run to an account that has the surface and to nobody else", async () => {
+        const job = await pending();
+        expect((await withSurfaces(runner, false)).kind).toBe("idle");
+        expect(await row(job)).toMatchObject({ status: "pending", runner_id: null });
+        expect(await statusEvents(job)).toEqual([]);
+        expect(await withSurfaces(runner, true)).toMatchObject({ kind: "claimed", runId: job });
+      });
+
+      it("an engine-only runner with only stranded pipeline runs queued gets the idle poll (60 s), not the short queued one", async () => {
+        const stranded = await pending();
+        expect(await withSurfaces(runner, false)).toEqual({ kind: "idle", retryAfter: 60 });
+        expect(await row(stranded)).toMatchObject({ status: "pending" });
+        expect(await withSurfaces(runner, true)).toMatchObject({ kind: "claimed", runId: stranded });
+      });
+
+      it("refuses every cloud-only role by name, and only the survey role on a survey task is an engine kind", () => {
+        for (const role of RUNNER_ELIGIBLE_ROLES) expect(isEngineRun(role, "implement"), role).toBe(false);
+        for (const role of RUNNER_ELIGIBLE_ROLES) expect(isEngineRun(role, "survey"), role).toBe(role === "project-surveyor");
+        expect(isEngineRun("not-a-role", "survey")).toBe(false);
+        expect(ENGINE_RUN_ROLES).toEqual(["project-surveyor"]);
+      });
+
+      it("still hands the engine's survey to an account without the pipeline surface, and leaves the older executor run pending", async () => {
+        const machine = await newRunner({ roles: [] });
+        await capable(machine, ["survey_v1"]);
+        const older = await pending({ createdAt: T0 - 9000 });
+        const survey = await pending({ role: "project-surveyor", createdAt: T0 - 1000 });
+        await awaitSurvey(survey, machine);
+        expect(await withSurfaces(machine, false)).toMatchObject({ kind: "claimed", runId: survey });
+        expect(await row(older)).toMatchObject({ status: "pending", runner_id: null });
+        expect((await withSurfaces(machine, false)).kind).toBe("idle");
+        expect(await row(older)).toMatchObject({ status: "pending", runner_id: null });
+      });
+
+      it("narrows the candidate query itself, so more cloud-only runs than one poll looks at never starve the survey behind them", async () => {
+        const machine = await newRunner({ roles: [] });
+        await capable(machine, ["survey_v1"]);
+        const queue: string[] = [];
+        for (let i = 0; i < 7; i++) queue.push(await pending({ createdAt: T0 - 90_000 + i }));
+        const survey = await pending({ role: "project-surveyor", createdAt: T0 - 1000 });
+        await awaitSurvey(survey, machine);
+        expect(await withSurfaces(machine, false)).toMatchObject({ kind: "claimed", runId: survey });
+        for (const id of queue) expect((await row(id)).status).toBe("pending");
+      });
+
+      it("checks the signed job too: a stored run whose column says survey but whose job is an executor's is never handed to an account without the pipeline surface", async () => {
+        const machine = await newRunner({ roles: [] });
+        await capable(machine, ["survey_v1"]);
+        const disguised = await pending({ role: "executor", columnRole: "project-surveyor" });
+        await awaitSurvey(disguised, machine);
+        expect((await withSurfaces(machine, false)).kind).toBe("idle");
+        expect(await row(disguised)).toMatchObject({ status: "pending", runner_id: null });
       });
     });
 
@@ -1019,7 +1086,7 @@ describe("runner claim, heartbeat and events [pg]", () => {
     it("with a figure of N concurrent jobs, the (N+1)th claim gets no run", async () => {
       const three = createRunnerClaimFacade(writerPool, { visibility: { visibility: async () => "private" }, now: () => clock, randomBetween: (min) => min, limits: () => ({ maxConcurrentRunnerJobs: 3, maxConcurrentHeavyRunnerJobs: 3, maxRunWallClockMs: 7_200_000 }) });
       const ids = [await pending({ createdAt: T0 - 4000 }), await pending({ createdAt: T0 - 3000 }), await pending({ createdAt: T0 - 2000 }), await pending({ createdAt: T0 - 1000 })];
-      const mine = (r: string) => three.claimRunnerRun({ accountId: A.accountId, runnerId: r });
+      const mine = (r: string) => three.claimRunnerRun({ pipelineRuns: true, accountId: A.accountId, runnerId: r });
       for (const id of ids.slice(0, 3)) expect(await mine(await newRunner()), id).toMatchObject({ kind: "claimed", runId: id });
       expect((await mine(await newRunner())).kind).toBe("idle");
       expect((await row(ids[3]!)).status).toBe("pending");
@@ -1108,7 +1175,7 @@ describe("runner claim, heartbeat and events [pg]", () => {
     it("a runner at the binding protocol is handed the job bound to its own runner, account, run and lease generation, for one lease and a margin", async () => {
       await setVersion(runner, JOB_BINDING_PROTOCOL);
       const id = await pending();
-      const result = await binding().claimRunnerRun({ accountId: A.accountId, runnerId: runner });
+      const result = await binding().claimRunnerRun({ pipelineRuns: true, accountId: A.accountId, runnerId: runner });
       if (result.kind !== "claimed") throw new Error("not claimed");
       expect(result.runId).toBe(id);
       const bound = result.signedJob.binding;
@@ -1128,7 +1195,7 @@ describe("runner claim, heartbeat and events [pg]", () => {
         const old = await newRunner();
         await setVersion(old, version);
         const id = await pending();
-        const result = await binding().claimRunnerRun({ accountId: A.accountId, runnerId: old });
+        const result = await binding().claimRunnerRun({ pipelineRuns: true, accountId: A.accountId, runnerId: old });
         if (result.kind !== "claimed") throw new Error("not claimed");
         expect(result.runId).toBe(id);
         expect(Object.keys(result.signedJob).sort()).toEqual(["job", "signature"]);

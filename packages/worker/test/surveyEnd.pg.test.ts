@@ -230,7 +230,7 @@ describe("survey endings and the deadline [pg]", () => {
       const other = await insertRunner(admin, A.accountId, A.userId, { credentialMode: "api_key", protocolVersion: MACHINE_ONBOARDING_MIN_PROTOCOL });
       await admin.query("DELETE FROM project_placements WHERE account_id = $1 AND repo_id = $2", [A.accountId, A.repoId]);
       await admin.query("INSERT INTO project_placements (repo_id, account_id, runner_id, placed_by) VALUES ($1, $2, $3, 'person')", [A.repoId, A.accountId, other]);
-      expect(await claims.claimRunnerRun({ accountId: A.accountId, runnerId: runner })).toMatchObject({ kind: "idle" });
+      expect(await claims.claimRunnerRun({ pipelineRuns: true, accountId: A.accountId, runnerId: runner })).toMatchObject({ kind: "idle" });
       expect((await runOf(runId)).status).toBe("pending");
       const s = (await startedAt(setupId)).getTime();
       expect(await look(runId, setupId, s + DEADLINE_MS - 1)).toMatchObject({ final: false });

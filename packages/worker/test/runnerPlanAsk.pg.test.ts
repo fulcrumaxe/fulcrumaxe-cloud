@@ -93,7 +93,7 @@ describe("the member-plan ask [pg]", { timeout: 120_000 }, () => {
   const runRow = async (id: string) => (await admin.query("SELECT status, runner_id, approved_by FROM agent_runs WHERE id = $1", [id])).rows[0];
   const receipts = async (runId: string) => (await admin.query("SELECT class, chosen, actor FROM decision_receipts WHERE run_id = $1 AND decision_type = 'runner_run_on_member_plan'", [runId])).rows;
   const answer = (userId: string, askId: string, choice: string) => answerAsk({ pool: receiptPool, principal: { accountId: A.accountId, userId } }, { askId, choice });
-  const claim = (runnerId = runner) => facade.claimRunnerRun({ accountId: A.accountId, runnerId });
+  const claim = (runnerId = runner) => facade.claimRunnerRun({ pipelineRuns: true, accountId: A.accountId, runnerId });
   const listed = async (userId: string) => (await listPendingAsks({ pool: receiptPool, principal: { accountId: A.accountId, userId } })).asks.filter((a) => a.decisionType === "runner_run_on_member_plan");
 
   beforeEach(async () => {
@@ -593,7 +593,7 @@ describe("the member-plan ask [pg]", { timeout: 120_000 }, () => {
       const second = await newRunner(holder, { repos: [A.repoId, other] });
       const own = await pending({ initiatedBy: holder });
       const one = createRunnerClaimFacade(writerPool, { visibility: { visibility: async () => "private" }, now: () => T0, randomBetween: (min) => min, raiseMemberPlanAsks: (i) => raise(i.runnerId, i.roles), limits: () => ({ maxConcurrentRunnerJobs: 1, maxConcurrentHeavyRunnerJobs: 1, maxRunWallClockMs: 7_200_000 }) });
-      const claim1 = (runnerId: string) => one.claimRunnerRun({ accountId: A.accountId, runnerId });
+      const claim1 = (runnerId: string) => one.claimRunnerRun({ pipelineRuns: true, accountId: A.accountId, runnerId });
       expect(await claim1(runner)).toMatchObject({ kind: "claimed", runId: own });
       const next = await pending({ initiatedBy: holder, repoId: other });
       const waiting = await pending();

@@ -113,7 +113,7 @@ describe("runner done [pg]", () => {
     return id;
   }
   const claimed = async (id: string, runnerId = runner): Promise<number> => {
-    const r = await claims.claimRunnerRun({ accountId: A.accountId, runnerId });
+    const r = await claims.claimRunnerRun({ pipelineRuns: true, accountId: A.accountId, runnerId });
     if (r.kind !== "claimed" || r.runId !== id) throw new Error("not claimed");
     return r.leaseGeneration;
   };
@@ -1035,7 +1035,7 @@ describe("runner done [pg]", () => {
       fake = new FakeGithub();
       fake.addRepo("acme", "widgets");
       const port = createRunPullRequestPort({ open: async () => fake, appLogin: async () => FAKE_APP_LOGIN });
-      deps = { appUserPool: appPool, origin: ORIGIN, failRunnerLeases: null, leases: { ...claims, ...facade, ...gitTickets }, pullRequests: port };
+      deps = { appUserPool: appPool, origin: ORIGIN, failRunnerLeases: null, surfaceOn: async () => true, leases: { ...claims, ...facade, ...gitTickets }, pullRequests: port };
       runnerKeyed = await newRunner(key);
     });
 

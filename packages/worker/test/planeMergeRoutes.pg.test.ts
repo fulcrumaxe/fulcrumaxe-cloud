@@ -130,7 +130,7 @@ describe("plane-merge routes [pg]", () => {
     },
     ...over,
   });
-  const deps = (over: Partial<RunnerCloudDeps> = {}): RunnerCloudDeps => ({ appUserPool: appPool, origin: ORIGIN, failRunnerLeases: null, now: () => new Date(clock), planePush: hosted(), planeMerge: port(), ...over });
+  const deps = (over: Partial<RunnerCloudDeps> = {}): RunnerCloudDeps => ({ appUserPool: appPool, origin: ORIGIN, failRunnerLeases: null, surfaceOn: async () => true, now: () => new Date(clock), planePush: hosted(), planeMerge: port(), ...over });
 
   const send = (path: string, body: unknown, k: TestKey = key, nonce?: string): RunnerHttpRequest => signed(k, path, body, { created: Math.floor(clock / 1000), ...(nonce ? { nonce } : {}) });
   const claimIt = (d = deps(), k: TestKey = key, nonce?: string) => toResponse(() => planeMergeClaimRun(d, send(PLANE_MERGE_CLAIM_PATH, {}, k, nonce)));

@@ -32,7 +32,7 @@ describe("claim gating on a usage limit [pg]", () => {
     const claims = createRunnerClaimFacade(writerPool, { visibility: { visibility: async () => "private" }, randomBetween: (min) => min });
     const done = createRunnerDoneFacade(writerPool, {});
     const gitTickets = createRunnerGitTicketFacade(null as never, { signer: null, audience: null });
-    deps = { appUserPool: appPool, origin: ORIGIN, failRunnerLeases: null, leases: { ...claims, ...done, ...gitTickets } };
+    deps = { appUserPool: appPool, origin: ORIGIN, failRunnerLeases: null, surfaceOn: async () => true, leases: { ...claims, ...done, ...gitTickets } };
   });
   afterAll(async () => {
     admin.release();

@@ -22,6 +22,9 @@ are thin adapters in `apps/web/app/api/runner/*` (signed by a runner) and `apps/
    (1000 a minute, in `apps/web/lib/runnerRoutes.ts`), before the body is read or any key is looked up; after the signature a runner may make 600 requests a minute
    across all routes (`RUNNER_REQUESTS_PER_MINUTE`, 429 `rate_limited` with `retry_after`, counted before the nonce is stored). The repository token route has its own
    12 an hour per runner and repository in the same store.
+8. Product surface (D#893): a route that belongs to a cloud-only surface (`deps.routeSurface`, set by `withSurface` in `apps/web/lib/runnerRoutes.ts`) asks `deps.surfaceOn` for the
+   runner's own account right after the key lookup, before the request budget and the nonce are written, and answers 404 `surface_off` when the surface is off or no reader is
+   configured. The three report routes (plane-push, plane-merge, deploy-order) are finish paths and are not gated. The shared claim route is never refused: it passes `pipelineRuns` to the worker, which then offers only engine kinds of run (a survey), and it sends no merge or deploy order signal.
 
 Only then does the verifier return a `VerifiedRunner`. `withRunnerSession` accepts nothing else and is the only code that
 sets `app.runner_id` (for one transaction), which 0712's `runner_rotate_key` and `runner_self_revoke` require. A test scans

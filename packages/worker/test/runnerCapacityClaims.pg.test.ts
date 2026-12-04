@@ -76,7 +76,7 @@ describe("claim caps from the runner's declared capacity [pg]", () => {
     return id;
   }
   const cap = (light: [number, number], heavy: [number, number]): ClaimCapacity => ({ light: { limit: light[0], in_use: light[1] }, heavy: { limit: heavy[0], in_use: heavy[1] } });
-  const claim = (runnerId: string, capacity?: ClaimCapacity, f = facade) => f.claimRunnerRun({ accountId: A.accountId, runnerId, ...(capacity ? { capacity } : {}) });
+  const claim = (runnerId: string, capacity?: ClaimCapacity, f = facade) => f.claimRunnerRun({ pipelineRuns: true, accountId: A.accountId, runnerId, ...(capacity ? { capacity } : {}) });
   const held = async (runnerId: string) =>
     (await admin.query<{ role: string }>("SELECT role FROM agent_runs WHERE runner_id = $1 AND status = 'running'", [runnerId])).rows.map((r) => r.role).sort();
   const claimedRole = async (r: Awaited<ReturnType<typeof claim>>): Promise<string | null> =>

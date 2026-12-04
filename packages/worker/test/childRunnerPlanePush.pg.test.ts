@@ -84,7 +84,7 @@ describe("a planned PR child's runner plane push [pg]", { timeout: 60_000 }, () 
        VALUES ($1, $2, $3, 'executor', 'runner', 'pending', 'runner_local', $4, $5::jsonb, $6, to_timestamp($7 / 1000.0), $8)`,
       [id, f.t.accountId, child, f.t.repoId, JSON.stringify(signJob(job, signing)), f.t.userId, T0 - 5000, f.specV1],
     );
-    const claimed = await claims.claimRunnerRun({ accountId: f.t.accountId, runnerId: runner });
+    const claimed = await claims.claimRunnerRun({ pipelineRuns: true, accountId: f.t.accountId, runnerId: runner });
     if (claimed.kind !== "claimed" || claimed.runId !== id) throw new Error("not claimed");
     return { f, child, run: { id, generation: claimed.leaseGeneration }, row: stamped };
   }

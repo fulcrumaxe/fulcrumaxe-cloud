@@ -94,9 +94,9 @@ describe("a runner linked by device code claims nothing until a project is place
     // Everything else a claim needs is in place, so the empty repository list is the only thing that can be the reason.
     await admin.query("UPDATE runners SET allowed_roles = $2::text[], protocol_version = 30 WHERE id = $1", [runner, ["executor"]]);
     const job = await pending();
-    expect((await facade.claimRunnerRun({ accountId: A.accountId, runnerId: runner })).kind).toBe("idle");
+    expect((await facade.claimRunnerRun({ pipelineRuns: true, accountId: A.accountId, runnerId: runner })).kind).toBe("idle");
     expect((await admin.query("SELECT status, runner_id FROM agent_runs WHERE id = $1", [job])).rows[0]).toEqual({ status: "pending", runner_id: null });
     await admin.query("UPDATE runners SET allowed_repo_ids = $2::uuid[] WHERE id = $1", [runner, [A.repoId]]);
-    expect(await facade.claimRunnerRun({ accountId: A.accountId, runnerId: runner })).toMatchObject({ kind: "claimed", runId: job });
+    expect(await facade.claimRunnerRun({ pipelineRuns: true, accountId: A.accountId, runnerId: runner })).toMatchObject({ kind: "claimed", runId: job });
   });
 });
