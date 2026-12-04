@@ -53,8 +53,8 @@ async function call(host: string | null, env: Record<string, string | undefined>
 }
 
 describe("D#4 P02a criterion 1: our own host and the static route", () => {
-  it("GET /api/branding still exports force-static, and the partner path is dynamic", () => {
-    expect(staticRoute.dynamic).toBe("force-static");
+  it("GET /api/branding is now dynamic (D#893), and the partner path is dynamic", () => {
+    expect(staticRoute.dynamic).toBe("force-dynamic");
     expect(partnerRoute.dynamic).toBe("force-dynamic");
   });
 
@@ -65,7 +65,7 @@ describe("D#4 P02a criterion 1: our own host and the static route", () => {
   it("on the FX_APP_ORIGIN host the partner path sends the same bytes as the static route, without asking the resolver", async () => {
     const resolver = resolverFor({ [OUR_HOST]: active() });
     const ours = await call(OUR_HOST, ENV_ON, resolver);
-    expect(ours.text).toBe(JSON.stringify(await staticRoute.GET().json()));
+    expect(ours.text).toBe(JSON.stringify(await (await staticRoute.GET()).json()));
     expect(ours.status).toBe(200);
     expect(resolver.calls).toEqual([]);
   });
