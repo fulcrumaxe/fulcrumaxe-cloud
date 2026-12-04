@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ONBOARDING_APPS, enterOnboardingMode, isOpenStep, parseSteps, parseTracks, resolveAccess } from "../shell/core/onboarding-mode.js";
+import { ONBOARDING_APPS, engineLiveEnded, enterOnboardingMode, isOpenStep, parseSteps, parseTracks, resolveAccess } from "../shell/core/onboarding-mode.js";
 
 const V1 = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "packages", "api", "fixtures", "v1", "getOnboarding");
 const fixture = (name) => JSON.parse(readFileSync(join(V1, name), "utf8"));
@@ -304,5 +304,23 @@ describe("parseTracks: the engine track's setup", () => {
       const p = parseTracks({ ...body, tracks: [body.tracks[0], { ...body.tracks[1], setup: { id, phase: "survey", state: "started", repo_id: given } }] });
       expect(p.setup.repo_id).toBe(held);
     }
+  });
+});
+
+describe("FU-486: the finishing note follows the engine track's Go live step", () => {
+  const T = "2026-11-20T10:00:00.000Z";
+  const track = (live) => [{ step: "install", state: "done", completed_at: T }, { step: "live", state: live, completed_at: live === "done" ? T : null }];
+  it("is over when Go live is done or failed, and not while it is pending or active", () => {
+    expect(engineLiveEnded(track("done"))).toBe(true);
+    expect(engineLiveEnded(track("failed"))).toBe(true);
+    expect(engineLiveEnded(track("pending"))).toBe(false);
+    expect(engineLiveEnded(track("active"))).toBe(false);
+    expect(engineLiveEnded(null)).toBe(false);
+    expect(engineLiveEnded(undefined)).toBe(false);
+  });
+  it("the Onboarding app reads the engine track's steps, not the pipeline track's (st.steps)", () => {
+    const app = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "apps", "onboarding", "onboarding-app.js"), "utf8");
+    expect(app).toMatch(/const liveEnded = \(\) => engineLiveEnded\(st\.parsed && st\.parsed\.engine\);/);
+    expect(app).not.toMatch(/\(st\.steps \|\| \[\]\)\.find\(\(x\) => x && x\.step === "live"\)/);
   });
 });
