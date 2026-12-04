@@ -1,0 +1,26 @@
+{
+  "name": "@fx/app-manifest",
+  "version": "0.1.0",
+  "private": true,
+  "license": "UNLICENSED",
+  "type": "module",
+  "description": "Workspace app manifest: the schema, the bundle checks (caps, paths, hashes) and the emitted JSON Schema with its conformance fixtures.",
+  "main": "src/index.ts",
+  "types": "src/index.ts",
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "gen": "tsx scripts/gen-schema.ts"
+  },
+  "dependencies": {
+    "zod": "^4.6.5"
+  },
+  "devDependencies": {
+    "@fx/test-guard": "workspace:*",
+    "@types/node": "^24.19.0",
+    "ajv": "^8.17.1",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8"
+  }
+}
