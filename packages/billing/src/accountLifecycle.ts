@@ -13,7 +13,7 @@ import {
 import { authorizeAccountWrite, authorizeAccountWriteInTx } from './authorize.js';
 import { recordAccountAction, recordBillingMove } from './audit.js';
 import { buildValidatedReturnUrl } from './returnUrl.js';
-import { appOriginFromEnv, stripeEnginePriceIdFromEnv, stripeEnginePriceIdsFromEnv, stripePriceIdFromEnv } from './env.js';
+import { appOriginFromEnv, hostedPlanPriceConfigured, stripeEnginePriceIdFromEnv, stripeEnginePriceIdsFromEnv, stripePriceIdFromEnv } from './env.js';
 import { addItemToSubscription, ENGINE_ACCOUNT_SQL, engineStanding, HELD_STATUSES, isValidEngineQuantity, logEngineRefusal, moveOutcome, raiseEngineToAtLeast, recordEngineQuantityMove, type EngineAccountRow } from './engineItems.js';
 import { ensurePortalConfigurationId } from './portalConfig.js';
 import { HOSTED_CHECKOUT_LIFETIME_SECONDS, hasHostedCheckoutMarker, hostedCheckoutMetadata } from './hostedCheckout.js';
@@ -605,6 +605,8 @@ export async function createCheckoutSession(
     if (!account.stripe_customer_id || !account.stripe_subscription_id) return { ok: false, reason: 'already_subscribed' };
     const stored = { customerId: account.stripe_customer_id, subscriptionId: account.stripe_subscription_id, status: account.stripe_subscription_status };
     if (!['active', 'trialing'].includes(stored.status)) return { ok: false, reason: 'already_subscribed' };
+    // Ruling 135: after the account-state answers above, and before any Stripe call: a hosted plan with no configured price is not for sale.
+    if (!hostedPlanPriceConfigured(input.plan as PlanId)) return { ok: false, reason: 'hosted_plan_unavailable' };
     const price = stripePriceIdFromEnv(input.plan as PlanId);
     // The held-items check and the write happen under the subscription's lock (ruling 35.6), and the charge is invoiced before the item applies (ruling 35.1).
     const added = await addItemToSubscription(ctx.pool, input.stripe, stored, { price, quantity, kind: 'hosted', key: input.plan as PlanId }, enginePriceIds);
@@ -613,6 +615,7 @@ export async function createCheckoutSession(
     return added.alreadyHeld ? { ok: true, url: successUrl, alreadyHeld: true } : { ok: true, url: successUrl, itemAdded: true };
   }
 
+  if (!isEngine && !hostedPlanPriceConfigured(input.plan as PlanId)) return { ok: false, reason: 'hosted_plan_unavailable' };
   const priceId = isEngine ? stripeEnginePriceIdFromEnv() : stripePriceIdFromEnv(input.plan as PlanId);
   const sessions = input.stripe.checkout.sessions;
   if (!sessions.list || !sessions.expire) return STRIPE_UNAVAILABLE_RESULT;

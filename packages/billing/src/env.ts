@@ -61,9 +61,27 @@ function splitPriceList(raw: string | undefined): string[] {
  * (priceMap.ts), so a retired price still resolves on old subscriptions.
  */
 export function stripePriceIdFromEnv(plan: PlanId): string {
-  const first = splitPriceList(requireEnv(STRIPE_PRICE_ID_ENV_VAR[plan]))[0];
-  if (!first) throw new Error(`${STRIPE_PRICE_ID_ENV_VAR[plan]} must be set`);
+  const first = splitPriceList(process.env[STRIPE_PRICE_ID_ENV_VAR[plan]])[0];
+  if (!first) throw new HostedPlanUnavailableError(plan);
   return first;
+}
+
+/**
+ * Ruling 135: a hosted plan whose price id is not configured is not for sale. Production may deliberately leave the
+ * three ids unset while the hosted_plans surface is off, so this is a refusal the caller can name, not a crash.
+ * The message names the variable, never a value.
+ */
+export class HostedPlanUnavailableError extends Error {
+  readonly code = 'hosted_plan_unavailable' as const;
+  constructor(readonly plan: PlanId) {
+    super(`${STRIPE_PRICE_ID_ENV_VAR[plan]} must be set`);
+    this.name = 'HostedPlanUnavailableError';
+  }
+}
+
+/** True when `plan` has at least one price id configured. */
+export function hostedPlanPriceConfigured(plan: PlanId, env: NodeJS.ProcessEnv = process.env): boolean {
+  return splitPriceList(env[STRIPE_PRICE_ID_ENV_VAR[plan]]).length > 0;
 }
 
 /** Every price id configured for `plan`; empty when the variable is unset. Read for the webhook's price map. */
@@ -71,15 +89,37 @@ export function stripePriceIdsFromEnv(plan: PlanId): string[] {
   return splitPriceList(process.env[STRIPE_PRICE_ID_ENV_VAR[plan]]);
 }
 
+export interface PriceIdBootOptions {
+  /**
+   * Ruling 135. Whether the three hosted plan ids must be present. The caller decides from the hosted_plans surface default for
+   * the deploy environment; when false, a hosted id that is absent (unset or blank) is allowed and hosted checkout refuses cleanly.
+   * Default true: an unconfigured caller keeps the old fail-closed behaviour.
+   */
+  readonly hostedPlansRequired?: boolean;
+}
+
+const PRICE_ID_SHAPE = /^price_[A-Za-z0-9]+$/;
+
 /**
- * D#69 B5: fail closed at boot. Throws when any `STRIPE_PRICE_ID_*` is
- * unset, empty, whitespace-only or a list with no entries, naming every
- * offending variable. Names only; it never echoes a value.
+ * D#69 B5: fail closed at boot. Throws when a hosted `STRIPE_PRICE_ID_*` is set but holds no usable entry or an entry
+ * that is not a Stripe price id (a typo must not boot), and, unless `hostedPlansRequired` is false, when one is unset
+ * or blank. Names only; it never echoes a value.
  */
-export function assertStripePriceIdsConfigured(env: NodeJS.ProcessEnv = process.env): void {
-  const missing = Object.values(STRIPE_PRICE_ID_ENV_VAR).filter((name) => splitPriceList(env[name]).length === 0);
-  if (missing.length > 0) {
-    throw new Error(`${missing.join(', ')} must be set to a non-empty Stripe price id`);
+export function assertStripePriceIdsConfigured(env: NodeJS.ProcessEnv = process.env, options: PriceIdBootOptions = {}): void {
+  const required = options.hostedPlansRequired !== false;
+  const bad: string[] = [];
+  for (const name of Object.values(STRIPE_PRICE_ID_ENV_VAR)) {
+    const raw = env[name];
+    const absent = raw === undefined || raw.trim() === '';
+    if (absent) {
+      if (required) bad.push(name);
+      continue;
+    }
+    const entries = splitPriceList(raw);
+    if (entries.length === 0 || !entries.every((entry) => PRICE_ID_SHAPE.test(entry))) bad.push(name);
+  }
+  if (bad.length > 0) {
+    throw new Error(`${bad.join(', ')} must be set to a non-empty Stripe price id`);
   }
   assertSitekitPriceIdsConfigured(env);
   assertEnginePriceIdConfigured(env);

@@ -475,6 +475,13 @@ describe('D#31 API-7e: billing links', () => {
       expect(stripe.calls).toHaveLength(0);
     });
 
+    it('Ruling 135: a hosted plan with no price configured on this deployment is 422 hosted_plan_unavailable, not a provider outage', async () => {
+      delete process.env.STRIPE_PRICE_ID_STARTER;
+      const start = await seedAccountWithMember(admin, { role: 'owner', status: 'unsubscribed' });
+      const res = await post(CHECKOUT, start, checkoutBody);
+      expect([res.status, await code(res)]).toEqual([422, 'hosted_plan_unavailable']);
+    });
+
     it('a Stripe failure is 502 internal_error with none of its text', async () => {
       const owner = await billedOwner();
       stripe.failWith = new Error('boom cus_leak sk_live_secret');

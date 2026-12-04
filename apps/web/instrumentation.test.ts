@@ -5,14 +5,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const pool = vi.hoisted(() => ({ query: vi.fn(async () => ({ rows: [] })), on: vi.fn() }));
 const createPool = vi.hoisted(() => vi.fn((..._args: unknown[]) => pool));
 
-vi.mock("@fx/billing", () => ({ assertStripePriceIdsConfigured: () => undefined }));
+const assertPrices = vi.hoisted(() => vi.fn((..._args: unknown[]) => undefined));
+vi.mock("@fx/billing", () => ({ assertStripePriceIdsConfigured: assertPrices }));
 vi.mock("@fx/db/src/pool.js", () => ({ createPool }));
 
 import { configureErrorReporter, reportError } from "@fx/telemetry";
 import { getPendingHooks, setPendingHooks } from "@fx/core/src/pendingWork";
 import { register } from "./instrumentation";
 
-const ENV = ["NEXT_RUNTIME", "DATABASE_URL_APP_USER"] as const;
+const ENV = ["NEXT_RUNTIME", "DATABASE_URL_APP_USER", "FX_DEPLOY_ENV"] as const;
 let saved: Record<string, string | undefined>;
 
 beforeEach(() => {
@@ -21,6 +22,7 @@ beforeEach(() => {
   pool.query.mockClear();
   pool.on.mockClear();
   createPool.mockClear();
+  assertPrices.mockClear();
 });
 
 afterEach(() => {
@@ -78,5 +80,29 @@ describe("instrumentation register(): the error reporter", () => {
     process.env.DATABASE_URL_APP_USER = "postgres://app_user@db.example/fx";
     await register();
     expect(createPool).not.toHaveBeenCalled();
+  });
+});
+
+describe("instrumentation register(): hosted plan price ids at boot (Ruling 135)", () => {
+  async function requiredFor(deployEnv: string | undefined): Promise<unknown> {
+    if (deployEnv === undefined) delete process.env.FX_DEPLOY_ENV;
+    else process.env.FX_DEPLOY_ENV = deployEnv;
+    delete process.env.DATABASE_URL_APP_USER;
+    vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    await register();
+    expect(assertPrices).toHaveBeenCalledTimes(1);
+    return (assertPrices.mock.calls[0]![1] as { hostedPlansRequired: boolean }).hostedPlansRequired;
+  }
+
+  it("not required in production, or with FX_DEPLOY_ENV unset or unknown (hosted plans are off by default there)", async () => {
+    expect(await requiredFor("production")).toBe(false);
+    assertPrices.mockClear();
+    expect(await requiredFor(undefined)).toBe(false);
+    assertPrices.mockClear();
+    expect(await requiredFor("prod")).toBe(false);
+  });
+
+  it("required on staging, where hosted plans are on by default", async () => {
+    expect(await requiredFor("staging")).toBe(true);
   });
 });

@@ -75,6 +75,12 @@ export interface EnvVar {
   scope: EnvScope;
   /** Deploy kinds where the variable must be set. Empty: optional everywhere. */
   requiredIn: readonly DeployKind[];
+  /**
+   * Narrows `requiredIn` for production only: the variable is required there only while this surface is on by
+   * default for the deploy environment (FX_DEPLOY_ENV) in the surface catalogue (packages/features). Staging is
+   * unaffected and keeps `requiredIn` as written. Unset: no narrowing.
+   */
+  requiredWhenSurface?: "hosted_plans";
   secret: boolean;
   /** The part of the product it gates. */
   feature: string;
@@ -190,9 +196,9 @@ export const ENV_MANIFEST: readonly EnvVar[] = [
   { name: "STRIPE_WEBHOOK_SECRET", scope: "web", requiredIn: SP, secret: true, feature: "Billing", validation: { type: "stripe-webhook-secret" }, whenMissing: "feature_disabled", note: "Stripe webhook deliveries are refused, so subscriptions never sync" },
   { name: "STRIPE_RECONCILE_KEY", scope: "web", requiredIn: ["production"], secret: true, feature: "Stripe subscription reconcile", validation: { type: "stripe-restricted-key" }, whenMissing: "feature_disabled", note: "Required in production: without it nothing re-syncs a missed webhook. Elsewhere the Stripe reconcile job records not_configured, does nothing and /api/health lists stripe_reconcile_unset. It never falls back to STRIPE_SECRET_KEY, and a secret key here is refused" },
   { name: "APP_ORIGIN", scope: "web", requiredIn: SP, secret: false, feature: "Billing", validation: { type: "origin" }, whenMissing: "feature_disabled", note: "Stripe return URLs cannot be built. Same value as FX_APP_ORIGIN" },
-  { name: "STRIPE_PRICE_ID_STARTER", scope: "web", requiredIn: SP, secret: false, feature: "Billing", validation: { type: "stripe-price-list" }, whenMissing: "boot_error", note: "The server refuses to start. Comma-separated list allowed; the first is sold" },
-  { name: "STRIPE_PRICE_ID_TEAM", scope: "web", requiredIn: SP, secret: false, feature: "Billing", validation: { type: "stripe-price-list" }, whenMissing: "boot_error", note: "The server refuses to start. Comma-separated list allowed; the first is sold" },
-  { name: "STRIPE_PRICE_ID_SCALE", scope: "web", requiredIn: SP, secret: false, feature: "Billing", validation: { type: "stripe-price-list" }, whenMissing: "boot_error", note: "The server refuses to start. Comma-separated list allowed; the first is sold" },
+  { name: "STRIPE_PRICE_ID_STARTER", scope: "web", requiredIn: SP, requiredWhenSurface: "hosted_plans", secret: false, feature: "Billing", validation: { type: "stripe-price-list" }, whenMissing: "boot_error", note: "The server refuses to start. Comma-separated list allowed; the first is sold. In production this is required only while hosted plans are on by default for FX_DEPLOY_ENV (off by default in production, so the Forge production build may leave it unset)" },
+  { name: "STRIPE_PRICE_ID_TEAM", scope: "web", requiredIn: SP, requiredWhenSurface: "hosted_plans", secret: false, feature: "Billing", validation: { type: "stripe-price-list" }, whenMissing: "boot_error", note: "The server refuses to start. Comma-separated list allowed; the first is sold. In production this is required only while hosted plans are on by default for FX_DEPLOY_ENV (off by default in production, so the Forge production build may leave it unset)" },
+  { name: "STRIPE_PRICE_ID_SCALE", scope: "web", requiredIn: SP, requiredWhenSurface: "hosted_plans", secret: false, feature: "Billing", validation: { type: "stripe-price-list" }, whenMissing: "boot_error", note: "The server refuses to start. Comma-separated list allowed; the first is sold. In production this is required only while hosted plans are on by default for FX_DEPLOY_ENV (off by default in production, so the Forge production build may leave it unset)" },
   { name: "STRIPE_PRICE_ID_SITEKIT_SETUP", scope: "web", requiredIn: NONE, secret: false, feature: "Site kit billing", validation: { type: "stripe-price-list" }, whenMissing: "feature_disabled", note: "Site kit checkout is off; both site-kit price names must be set together" },
   { name: "STRIPE_PRICE_ID_SITEKIT_SYNC", scope: "web", requiredIn: NONE, secret: false, feature: "Site kit billing", validation: { type: "stripe-price-list" }, whenMissing: "feature_disabled", note: "Site kit checkout is off; both site-kit price names must be set together" },
   { name: "STRIPE_PRICE_ID_ENGINE", scope: "web", requiredIn: NONE, secret: false, feature: "Engine plan billing", validation: { type: "stripe-price-list" }, whenMissing: "feature_disabled", note: "The Engine plan is not offered (checkout and quantity changes answer invalid_plan) and a subscription's engine item is not recognised. A blank list, or an id also listed under a hosted plan or a site-kit product, refuses to start" },

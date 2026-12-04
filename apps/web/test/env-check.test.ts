@@ -1,7 +1,7 @@
 import { generateKeyPairSync } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { ENV_MANIFEST, type DeployKind, type Validation } from "../env-manifest";
-import { deployKindOf, evaluateEnv, validateValue } from "../lib/env/check";
+import { deployKindOf, evaluateEnv, isRequired, validateValue } from "../lib/env/check";
 import { PLANE_IDENTITY_EMAIL, PLANE_IDENTITY_NAME } from "@fx/core/src/repos/planePushIdentity.js";
 import { machineKekSource } from "@fx/model-connection";
 import { completeEnv } from "./support/envFixtures";
@@ -166,7 +166,7 @@ describe("evaluateEnv", () => {
     });
 
     it(`${kind}: removing any one required setting reports exactly that name as missing`, () => {
-      const required = ENV_MANIFEST.filter((e) => e.requiredIn.includes(kind));
+      const required = ENV_MANIFEST.filter((e) => isRequired(e, completeEnv(kind), kind));
       expect(required.length).toBeGreaterThan(20);
       for (const entry of required) {
         const env = completeEnv(kind);
@@ -194,6 +194,55 @@ describe("evaluateEnv", () => {
   it("rejects an origin with a trailing slash, which the CSRF check would never match", () => {
     const env = { ...completeEnv("production"), FX_APP_ORIGIN: "https://app.example.test/" };
     expect(evaluateEnv(ENV_MANIFEST, env, "production").invalid).toEqual([{ name: "FX_APP_ORIGIN", reason: "not_a_bare_origin" }]);
+  });
+
+  describe("hosted plan prices follow the hosted_plans surface default", () => {
+    const PRICES = ["STRIPE_PRICE_ID_STARTER", "STRIPE_PRICE_ID_TEAM", "STRIPE_PRICE_ID_SCALE"];
+    const without = (env: Record<string, string>) => {
+      const next = { ...env };
+      for (const name of PRICES) delete next[name];
+      return next;
+    };
+
+    it("production with FX_DEPLOY_ENV=production passes without the three price ids", () => {
+      const env = { ...without(completeEnv("production")), FX_DEPLOY_ENV: "production" };
+      expect(evaluateEnv(ENV_MANIFEST, env, "production")).toMatchObject({ ok: true, missing: [], invalid: [] });
+    });
+
+    it("production with FX_DEPLOY_ENV unset or unknown passes without them (the narrowest default)", () => {
+      expect(evaluateEnv(ENV_MANIFEST, without(completeEnv("production")), "production").ok).toBe(true);
+      expect(evaluateEnv(ENV_MANIFEST, { ...without(completeEnv("production")), FX_DEPLOY_ENV: "prod" }, "production").ok).toBe(true);
+    });
+
+    it("staging without them fails, naming all three", () => {
+      const report = evaluateEnv(ENV_MANIFEST, without(completeEnv("staging")), "staging");
+      expect(report.ok).toBe(false);
+      expect(report.missing).toEqual(PRICES);
+    });
+
+    it("production where hosted plans are on by default (FX_DEPLOY_ENV=staging) still requires them", () => {
+      const report = evaluateEnv(ENV_MANIFEST, { ...without(completeEnv("production")), FX_DEPLOY_ENV: "staging" }, "production");
+      expect(report.missing).toEqual(PRICES);
+    });
+
+    it("a price id that is set in production is still validated", () => {
+      const env = { ...completeEnv("production"), FX_DEPLOY_ENV: "production", STRIPE_PRICE_ID_TEAM: "not-a-price" };
+      expect(evaluateEnv(ENV_MANIFEST, env, "production").invalidOptional.map((i) => i.name)).toEqual(["STRIPE_PRICE_ID_TEAM"]);
+    });
+
+    it("only these three are narrowed, and every other production-required name is still required", () => {
+      const env: Record<string, string> = { ...completeEnv("production"), FX_DEPLOY_ENV: "production" };
+      const narrowed = ENV_MANIFEST.filter((e) => e.requiredWhenSurface !== undefined).map((e) => e.name);
+      expect(narrowed).toEqual(PRICES);
+      const required = ENV_MANIFEST.filter((e) => e.requiredIn.includes("production") && !PRICES.includes(e.name));
+      expect(required.length).toBeGreaterThan(20);
+      for (const entry of required) {
+        expect(isRequired(entry, env, "production"), entry.name).toBe(true);
+        const missing = { ...env };
+        delete missing[entry.name];
+        expect(evaluateEnv(ENV_MANIFEST, missing, "production").missing, entry.name).toEqual([entry.name]);
+      }
+    });
   });
 
   it("local needs nothing", () => {
