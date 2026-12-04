@@ -18,6 +18,9 @@ import { h, timeNode, confirmAction } from "../_lib/dom.js";
 import { api, ApiFailure, createRetryGate, isRateLimited, retryWords, waitSeconds } from "../_lib/api.js";
 
 const CONN_URL = "/api/v1/model-connection";
+// Labs (Visual QA live probe): offered only to an owner or admin of an account whose labs surface is on, with an AI Gateway key connected.
+const PROBE_URL = "/api/v1/labs/visual-qa/probe";
+const ENTITLEMENTS_URL = "/api/entitlements/me";
 const PROVIDERS = [
   { id: "ai_gateway", label: "Vercel AI Gateway" },
   { id: "anthropic", label: "Anthropic" },
@@ -60,6 +63,11 @@ export function mountModelKey(host) {
     busy: false,
     keyError: "",
     providerError: "",
+    open: false, // the workspace is fully open (not onboarding mode)
+    labsAsked: false,
+    labs: false, // the account's labs surface is on (cosmetic: the server's 404 surface_off stays authoritative)
+    probeBusy: false,
+    probeText: "", // the probe's last answer, as plain text
   };
   let destroyed = false;
   let generation = 0;
@@ -193,6 +201,7 @@ export function mountModelKey(host) {
       }
     }
     render();
+    maybeLoadLabs();
   }
 
   async function loadRole() {
@@ -200,13 +209,69 @@ export function mountModelKey(host) {
       const me = await api("GET", "/api/cloud/auth/me", undefined, abort.signal);
       if (destroyed) return;
       state.isAdmin = !!(me && me.is_admin === true);
+      state.open = !!(me && me.workspace_access === "open");
     } catch {
       state.isAdmin = false; // cosmetic only: the server's 403 stays authoritative
+    }
+    render();
+    maybeLoadLabs();
+  }
+
+  // The labs flag is asked once, and only where the button could show: an owner or admin of an open workspace (never in onboarding mode) with an AI Gateway key.
+  function maybeLoadLabs() {
+    if (state.labsAsked || destroyed || !state.isAdmin || !state.open || !state.conn || state.conn.provider !== "ai_gateway") return;
+    state.labsAsked = true;
+    loadLabs();
+  }
+  async function loadLabs() {
+    try {
+      const ent = await api("GET", ENTITLEMENTS_URL, undefined, abort.signal);
+      if (destroyed) return;
+      state.labs = !!(ent && ent.surfaces && ent.surfaces.labs === true);
+    } catch {
+      state.labs = false; // not shown when the flag cannot be read
     }
     render();
   }
 
   // ── actions ───────────────────────────────────────────────────────────
+
+  const PROBE_NO_KEY = "Connect an AI Gateway model key to run the live probe.";
+  function probeFailureWords(e) {
+    if (!(e instanceof ApiFailure)) return GENERIC;
+    if (e.status === 0) return NETWORK;
+    if (e.status === 403) return FORBIDDEN;
+    if (e.status === 404) return "Labs is not on for this account.";
+    if (e.status === 409) return e.code === "unpriced_model" ? "The probe model has no price yet, so no call was made." : PROBE_NO_KEY;
+    if (e.status === 429) return "The probe is limited to three runs an hour. " + retryWords(waitSeconds(e));
+    return "The probe could not get an answer from the gateway just now. Try again later.";
+  }
+  /** The probe's answer as plain text: the status, the usage, the provider metadata as received, and a refusal's own words. */
+  function probeWords(r) {
+    const lines = ["Status: " + String(r && r.status)];
+    const u = r && r.usage;
+    lines.push(u ? "Usage: " + u.input_tokens + " in, " + u.output_tokens + " out" : "Usage: none reported");
+    lines.push("Provider metadata: " + (r && r.provider_metadata ? JSON.stringify(r.provider_metadata, null, 2) : "none"));
+    if (r && typeof r.refusal_message === "string") lines.push("Gateway message: " + r.refusal_message);
+    return lines.join("\n");
+  }
+  async function runProbe() {
+    if (state.probeBusy) return;
+    state.probeBusy = true;
+    state.probeText = "";
+    render();
+    try {
+      state.probeText = probeWords(await api("POST", PROBE_URL, undefined, abort.signal));
+    } catch (e) {
+      if (destroyed || (e && e.name === "AbortError")) return;
+      state.probeText = probeFailureWords(e);
+    } finally {
+      state.probeBusy = false;
+      render();
+      const again = statusHost.querySelector('[data-testid="mk-probe"]');
+      if (again) again.focus();
+    }
+  }
 
   // focusId: the data-testid of the control that was acted on. render() rebuilds it, so focus is put back;
   // when it is gone (the key was removed) the paste form's key field takes it.
@@ -369,6 +434,18 @@ export function mountModelKey(host) {
             "Replace key"
           ),
           h("button", { type: "button", class: "mk-btn mk-btn-danger", "data-testid": "mk-remove", disabled: state.busy, onClick: removeKey }, "Remove key")
+        )
+      );
+    }
+    if (state.isAdmin && state.labs && conn.provider === "ai_gateway") {
+      parts.push(
+        h(
+          "div",
+          { class: "mk-labs", "data-testid": "mk-labs" },
+          h("h3", { class: "mk-title" }, "Labs"),
+          h("p", { class: "mk-muted" }, "Visual QA live probe: one small request to the gateway with this key, to see what it answers. It is limited to three runs an hour."),
+          h("button", { type: "button", class: "mk-btn", "data-testid": "mk-probe", disabled: state.probeBusy, onClick: runProbe }, state.probeBusy ? "Running..." : "Run live probe"),
+          h("pre", { class: "mk-probe-result", role: "status", "aria-live": "polite", "data-testid": "mk-probe-result" }, state.probeText)
         )
       );
     }

@@ -29,8 +29,8 @@ const SESSION_SECRET = "s".repeat(32);
 const REFUSAL_MESSAGE = "This feature is not part of your workspace yet.";
 
 const CLOUD_SURFACES: readonly SurfaceKey[] = SURFACE_KEYS.filter((k) => k !== "engine");
-/** Surfaces with no `/api/v1` operation of their own (partner branding and the compute app are web routes and a page; labs is reserved for experiments that have no API). */
-const SURFACES_WITHOUT_OPERATIONS: readonly SurfaceKey[] = ["partners", "compute", "labs"];
+/** Surfaces with no `/api/v1` operation of their own (partner branding and the compute app are web routes and a page). */
+const SURFACES_WITHOUT_OPERATIONS: readonly SurfaceKey[] = ["partners", "compute"];
 const SAMPLED_SURFACES = CLOUD_SURFACES.filter((k) => !SURFACES_WITHOUT_OPERATIONS.includes(k));
 
 function entry(operationId: string): RouteEntry {

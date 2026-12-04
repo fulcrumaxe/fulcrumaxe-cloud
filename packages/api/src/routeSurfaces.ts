@@ -392,6 +392,8 @@ export const OPERATION_SURFACES: Readonly<Record<string, Target>> = {
   getWorkItemVerifyAttempt: "pipeline",
   // work-item-priority (pipeline)
   setWorkItemPriority: "pipeline",
+  // labs (labs)
+  runVisualQaProbe: "labs",
   // work-items (pipeline)
   getWorkItem: "pipeline",
   listWorkItems: "pipeline",

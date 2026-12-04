@@ -471,6 +471,7 @@ describe('ask_routes (0836)', () => {
       'machine.unpark_completed',
       'machine.unpark_failed',
       'machine.unpark_cancelled',
+      'labs.visual_qa_probe',
     ];
 
     it('audit_write accepts every expected action', async () => {

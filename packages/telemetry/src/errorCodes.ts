@@ -661,6 +661,9 @@ export const OWN_ERROR_CODES: readonly string[] = [
   "needs_second_repo",
   "role_batch_refused",
   "role_intake_failed",
+  // Visual QA live probe (labs): the account has no AI Gateway key connected (or the key is another kind), and the gateway could not be reached.
+  "needs_gateway_key",
+  "probe_failed",
   // Proposal inbox refusals (D#483 S3-L2a): thrown through a variable by ProposalRefusedApiError, so the scan cannot see them.
   "not_new",
   "not_rejected",

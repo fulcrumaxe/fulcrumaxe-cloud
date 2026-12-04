@@ -71,6 +71,13 @@ describe('audit_write allowlist carries the engine bridge actions', () => {
     for (const action of ENGINE_AUDIT_ACTIONS) expect(one133).toContain(action);
   });
 
+  it("1159 lists exactly 1136's actions plus labs.visual_qa_probe (Visual QA probe), and every engine action is still on it", () => {
+    const one136 = allowlistOf('1136_machine_unpark_schema.sql');
+    const one159 = allowlistOf('1159_visual_qa_probe_audit.sql');
+    expect(one159).toEqual([...one136, 'labs.visual_qa_probe']);
+    for (const action of ENGINE_AUDIT_ACTIONS) expect(one159).toContain(action);
+  });
+
   it('the action names are exactly the ones later rows depend on', () => {
     expect([...ENGINE_AUDIT_ACTIONS].sort()).toEqual([
       'engine_bridge.data_deleted',

@@ -100,7 +100,7 @@ export async function visionTurn(ctx: ModelCallCtx, p: VisionTurnParams): Promis
     return { url: `https://${hostFor(provider)}/v1/chat/completions`, headers: { Authorization: `Bearer ${key}`, 'content-type': 'application/json', 'user-agent': VISION_UA }, body };
   });
   // The one refusal that is not a plain error: the gateway could not honour the opt-out. Checked first, so it is never read as an http_error.
-  if (isNoTrainingAnswer(res.status, res.text)) throw new ModelCallError('no_training_provider', `model-call (${p.role}): no provider can serve this request without training on it`, res.status);
+  if (isNoTrainingAnswer(res.status, res.text)) throw new ModelCallError('no_training_provider', `model-call (${p.role}): no provider can serve this request without training on it`, res.status, undefined, res.text);
   await failOnStatus(ctx, p.role, res);
   let json: unknown;
   try {

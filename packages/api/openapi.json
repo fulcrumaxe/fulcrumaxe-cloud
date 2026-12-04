@@ -66854,6 +66854,181 @@
           }
         }
       }
+    },
+    "/api/v1/labs/visual-qa/probe": {
+      "post": {
+        "operationId": "runVisualQaProbe",
+        "summary": "Run the Visual QA live probe",
+        "description": "Session only, owner or admin, and only while the `labs` surface is on for the account (404 `surface_off` otherwise, from the dispatcher's surface gate). Makes exactly one call to the AI Gateway with the account's own stored Model Key, read server-side: a 1x1 PNG and a one-line question to the Visual QA model, asking that the prompt is not trained on (`disallowPromptTraining`, never `zeroDataRetention`). Returns the HTTP status, the provider metadata as received, the usage counts and, for a refusal, the gateway's own message. A refusal is an answer (200), not an error. 409 `needs_gateway_key`: no key is connected, or it is not an AI Gateway key (nothing is sent). 409 `unpriced_model`: the model has no price (nothing is sent). 429: three probes an hour per account. 502 `probe_failed`: the gateway could not be reached. The key is never returned, logged or audited; every call is audited with its status and token counts.",
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Run the Visual QA live probe",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991,
+                      "description": "The HTTP status the gateway answered with."
+                    },
+                    "provider_metadata": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "propertyNames": {
+                            "type": "string"
+                          },
+                          "additionalProperties": {}
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "The provider-metadata object of the gateway's reply exactly as received, or null when it carried none (an oversized one is replaced by `{ truncated: true }`)."
+                    },
+                    "usage": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "input_tokens": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            },
+                            "output_tokens": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            }
+                          },
+                          "required": [
+                            "input_tokens",
+                            "output_tokens"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "Token counts the gateway reported, or null when it reported none."
+                    },
+                    "refusal_message": {
+                      "description": "For a refusal or an error answer: the gateway's own words, redacted and cut to 500 characters.",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "status",
+                    "provider_metadata",
+                    "usage"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`surface_off`: the labs surface is not on for this account.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`needs_gateway_key` or `unpriced_model`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Three probes an hour per account.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before trying again.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`probe_failed`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
