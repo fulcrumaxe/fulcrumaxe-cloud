@@ -22,6 +22,8 @@ const AFTER_RESTORE_MS = 300; // script.js restores or opens its first windows 2
 
 /** A step still to do: not finished and not skipped. A skipped step (the preview, once a plan is chosen) is not waiting on anyone. */
 export const isOpenStep = (s) => s.completed_at === null && !s.skipped;
+/** D#845 FU-486: whether the engine track's Go live step has ended (done or failed). Takes the engine track's steps, never the pipeline track's, which has no live step. */
+export const engineLiveEnded = (engineSteps) => { const l = (Array.isArray(engineSteps) ? engineSteps : []).find((x) => x && x.step === "live"); return !!l && (l.state === "done" || l.state === "failed"); };
 
 const validTime = (t) => typeof t === "string" && !Number.isNaN(Date.parse(t));
 /** The pipeline track's six steps in the server's order, or null when they do not fit. `skipped` is true only on a step with no time; a missing field reads as not skipped. */

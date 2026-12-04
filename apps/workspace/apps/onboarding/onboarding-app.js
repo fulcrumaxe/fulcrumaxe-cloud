@@ -16,7 +16,7 @@
 //   * Every node comes from h(); the server's text is never parsed as markup.
 import { h, timeNode, confirmAction } from "../_lib/dom.js";
 import { api, ApiFailure, isBillingRedirect } from "../_lib/api.js";
-import { isOpenStep, parseTracks, shownTracks } from "../../core/onboarding-mode.js";
+import { engineLiveEnded, isOpenStep, parseTracks, shownTracks } from "../../core/onboarding-mode.js";
 import { on, onRefresh } from "../../core/cloud-live.js";
 import { mountPreview } from "./onboarding-preview.js";
 
@@ -272,7 +272,8 @@ function mountOnboarding(host, launchArg) {
 const HELD_NOTE = "You already have the Engine plan.";
 const FINISHING_AGAIN = "Finishing again\u2026";
 const FINISH_STILL = "Still finishing. If it cannot finish, this step will say why.";
-const liveEnded = () => { const l = (st.steps || []).find((x) => x && x.step === "live"); return !!l && (l.state === "done" || l.state === "failed"); };
+// FU-486: the "still finishing" note belongs to the engine track's Go live step. st.steps is the pipeline track, which has no live step.
+const liveEnded = () => engineLiveEnded(st.parsed && st.parsed.engine);
 const FINISH_REREAD_MS = 4000;
 const FINISH_MAX_REREADS = 12;
 let finishRun = 0;
