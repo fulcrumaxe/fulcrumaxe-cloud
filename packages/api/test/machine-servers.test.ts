@@ -239,7 +239,7 @@ describe('machine servers: quote and create', () => {
       expect(made.public_net.ipv6, 'FU-186: the server has no IPv6 address, so the token-to-IP binding (IPv4) is the only way it can reach us').toBeNull();
       const post = JSON.parse(postsTo('/servers')[0]!.body) as Reply;
       expect(post.public_net).toEqual({ enable_ipv4: true, enable_ipv6: false });
-      expect(post.image).toBe('ubuntu-24.04');
+      expect(post.image).toBe('ubuntu-26.04');
       // Never without a key: Hetzner emails a root password when none is given. The server is made with the person's own key, and no key is made or deleted for it.
       expect(post.ssh_keys).toEqual([KEY_ID]);
       expect(world.sshKeys).toHaveLength(1);

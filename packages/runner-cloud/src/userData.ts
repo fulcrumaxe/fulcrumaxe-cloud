@@ -59,7 +59,7 @@ export const BOOT_ERROR_CLASS = "stage_failed";
  */
 export const NODESOURCE_KEY_FINGERPRINT = "6F71F525282841EEDAF851B42F59B5F99B1BE0B4"; // gitleaks:allow (public apt signing-key fingerprint, not a secret)
 /** Packages the stage installs from the distribution (node 22 comes from its own apt repository, below). */
-export const SERVER_PACKAGES = ["git", "python3", "bubblewrap", "build-essential"] as const;
+export const SERVER_PACKAGES = ["git", "python3", "bubblewrap", "socat", "build-essential"] as const;
 /** The stages in order; each is a marker file `<STAGE_DIR>/<name>`, and `done` is written last. */
 export const STAGE_NAMES = ["01-metadata-drop", "02-user", "03-upgrades", "04-packages", "05-claude", "06-runner", "07-register", "08-service", "09-ssh", "10-verify", "done"] as const;
 
@@ -82,6 +82,21 @@ export interface UserDataInput {
 }
 
 const ORIGIN = /^https:\/\/[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?(:[0-9]{1,5})?$/;
+/**
+ * Ubuntu 24.04 sets `kernel.apparmor_restrict_unprivileged_userns=1`, which makes bubblewrap fail ("loopback: Failed RTM_NEWADDR: Operation not permitted") and fails the runner's
+ * sandbox probe at stage 06. The fix is the runner's own preferred profile: user namespaces for the bubblewrap binary only, never the sysctl that lifts the restriction host-wide.
+ * The text restates `apparmorProfile()` / `APPARMOR_PROFILE_PATH` in fx-runner's sandboxFix.ts (this package does not depend on fx-runner); a test pins the two equal.
+ */
+export const BWRAP_APPARMOR_PATH = "/etc/apparmor.d/bwrap";
+/** The runner's user unit (fx-runner's SYSTEMD_UNIT_NAME; this package does not depend on fx-runner, and a test pins the two equal). */
+export const RUNNER_UNIT = "fx-runner.service";
+export const BWRAP_APPARMOR_DIR = "/etc/apparmor.d";
+export const BWRAP_APPARMOR_LOADED = "/sys/kernel/security/apparmor/profiles";
+export const BWRAP_APPARMOR_UBUNTU_FILE = "/etc/apparmor.d/bwrap-userns-restrict";
+/** Can the runtime user make a user and network namespace with bubblewrap. Run before anything is installed and again after the load. */
+export const BWRAP_PROBE = "runuser -u fx -- bwrap --ro-bind / / --unshare-user --unshare-net true >/dev/null 2>&1";
+export const BWRAP_APPARMOR_STAGING_FILE = "/root/.fx-bwrap-apparmor";
+export const BWRAP_APPARMOR_PROFILE = ["abi <abi/4.0>,", "", "profile bwrap /usr/bin/bwrap flags=(unconfined) {", "  userns,", "", "  include if exists <local/bwrap>", "}"];
 const TOKEN = new RegExp(`^${PROVISIONING_TOKEN_PREFIX}[A-Za-z0-9]{40}$`);
 
 const sh = (lines: string[]): string => lines.join("\n") + "\n";
@@ -161,10 +176,33 @@ function bootstrapScript(origin: string, credentialMode: string, bypass: boolean
       ? `s_user() { { id fx >/dev/null 2>&1 || useradd --create-home --shell /bin/bash fx; } && install -d -m u=rwx,go= -o fx -g fx ${BYPASS_DIR} && install -m u=rw,go= -o fx -g fx "$BYPASS_SRC" ${BYPASS_FILE} && rm -f "$BYPASS_SRC"; }`
       : "s_user() { id fx >/dev/null 2>&1 || useradd --create-home --shell /bin/bash fx; }",
     "s_upgrades() { apt-get install -y unattended-upgrades; }",
+    // Only when it is needed: the kernel restricts user namespaces AND bubblewrap does not already work as the runtime user. A bwrap profile already on the host (Ubuntu 26.04 ships its own,
+    // tighter one) is never replaced: with one present and the probe still failing, the stage fails and names it. Otherwise our profile is installed, loaded and probed again.
+    // The staged copy is removed afterwards in every case.
+    "s_apparmor_run() {",
+    '  [ "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null)" = 1 ] || return 0',
+    `  ${BWRAP_PROBE} && return 0`,
+    "  existing=",
+    `  [ -e ${BWRAP_APPARMOR_UBUNTU_FILE} ] && existing=${BWRAP_APPARMOR_UBUNTU_FILE}`,
+    // A profile named bwrap that the kernel has loaded counts, wherever it came from (readable only as root).
+    `  [ -z "$existing" ] && [ -r ${BWRAP_APPARMOR_LOADED} ] && grep -q '^bwrap ' ${BWRAP_APPARMOR_LOADED} && existing="the loaded AppArmor profile named bwrap"`,
+    '  if [ -z "$existing" ]; then',
+    // Any file that defines one counts: profile bwrap {, profile "bwrap" {, profile bwrap{. Our own path is skipped only when it is byte-for-byte our staged profile; a different file there is someone else's.
+    `    for f in ${BWRAP_APPARMOR_DIR}/*; do`,
+    `      [ -f "$f" ] || continue`,
+    `      [ "$f" = ${BWRAP_APPARMOR_PATH} ] && cmp -s "$f" ${BWRAP_APPARMOR_STAGING_FILE} && continue`,
+    `      if [ "$f" = ${BWRAP_APPARMOR_PATH} ] || grep -Eq '^[[:space:]]*profile[[:space:]]+"?bwrap"?([[:space:]{]|$)' "$f"; then existing=$f; break; fi`,
+    "    done",
+    "  fi",
+    '  if [ -n "$existing" ]; then echo "bubblewrap cannot create a user namespace and a bwrap AppArmor profile already exists ($existing); not replacing it"; return 1; fi',
+    `  install -m u=rw,go=r ${BWRAP_APPARMOR_STAGING_FILE} ${BWRAP_APPARMOR_PATH} && apparmor_parser -r ${BWRAP_APPARMOR_PATH} || return 1`,
+    `  ${BWRAP_PROBE} || { echo "bubblewrap still cannot create a user namespace after loading ${BWRAP_APPARMOR_PATH}"; return 1; }`,
+    "}",
+    `s_apparmor() { s_apparmor_run; rc=$?; rm -f ${BWRAP_APPARMOR_STAGING_FILE}; return $rc; }`,
     // The NodeSource key is fetched to a file and checked BEFORE it is trusted: exactly one primary key, and its fingerprint is the pinned one. Only then does it become apt's keyring.
-    's_packages() { k=$(mktemp) && curl --proto =https --tlsv1.2 -fsSL -o "$k" https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key && [ "$(gpg --show-keys --with-colons "$k" | grep -c \'^pub:\')" = 1 ] && [ "$(gpg --show-keys --with-colons "$k" | awk -F: \'$1=="fpr"{print $(NF-1); exit}\')" = "$NODESOURCE_FPR" ] && install -d -m u=rwx,go=rx /etc/apt/keyrings && gpg --batch --yes --dearmor -o /etc/apt/keyrings/nodesource.gpg "$k" && rm -f "$k" && echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_22.x nodistro main" >/etc/apt/sources.list.d/nodesource.list && apt-get update -y && apt-get install -y ' +
+    's_packages() { k=$(mktemp) && curl --proto =https --tlsv1.2 -fsSL -o "$k" https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key && [ "$(gpg --show-keys --with-colons "$k" | grep -c \'^pub:\')" = 1 ] && [ "$(gpg --show-keys --with-colons "$k" | awk -F: \'$1=="fpr" && !s{print $(NF-1); s=1}\')" = "$NODESOURCE_FPR" ] && install -d -m u=rwx,go=rx /etc/apt/keyrings && gpg --batch --yes --dearmor -o /etc/apt/keyrings/nodesource.gpg "$k" && rm -f "$k" && echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_22.x nodistro main" >/etc/apt/sources.list.d/nodesource.list && apt-get update -y && apt-get install -y ' +
       [...SERVER_PACKAGES, "nodejs"].join(" ") +
-      "; }",
+      " && s_apparmor; }",
     "s_claude() { runuser -l fx -c 'set -o pipefail; curl -fsSL https://claude.ai/install.sh | bash'; }",
     // Download to a file, then run it: a refusing install script answers 200 and exits 1, and a pipe would hide that exit. Any non-zero exit fails the stage.
     bypass
@@ -172,9 +210,10 @@ function bootstrapScript(origin: string, credentialMode: string, bypass: boolean
       ? `s_runner() { runuser -l fx -c 'f=$(mktemp) && h=$(mktemp) && printf "${BYPASS_HEADER}: %s\\n" "$(cat ${BYPASS_FILE})" >"$h" && curl --proto =https --tlsv1.2 -fsSL -H @"$h" ${origin}/install.sh -o "$f" && sh "$f" --yes --non-interactive; rc=$?; rm -f "$f" "$h"; exit $rc'; }`
       : `s_runner() { runuser -l fx -c 'f=$(mktemp) && curl --proto =https --tlsv1.2 -fsSL ${origin}/install.sh -o "$f" && sh "$f" --yes --non-interactive; rc=$?; rm -f "$f"; exit $rc'; }`,
     `s_register() { runuser -l fx -c '${env}${fx} register --code-stdin --credential-mode ${credentialMode} --cloud-url ${origin}' <"$TOKEN_FILE" && rm -f "$TOKEN_FILE"; }`,
-    `s_service() { loginctl enable-linger fx && systemctl start "user@$(id -u fx).service" && runuser -l fx -c "XDG_RUNTIME_DIR=/run/user/$(id -u fx) ${env}${fx} service install"; }`,
-    "s_ssh() { passwd -l root && systemctl try-reload-or-restart ssh.service && install -d -m u=rwx,go=rx /run/sshd && sshd -T | grep -qi '^passwordauthentication no'; }",
-    `s_verify() { ! runuser -u fx -- curl -s -m 3 -o /dev/null http://${METADATA_ADDRESS}/ && passwd -S root | grep -q ' L '; }`,
+    `s_service() { loginctl enable-linger fx && systemctl start "user@$(id -u fx).service" && runuser -l fx -c "XDG_RUNTIME_DIR=/run/user/$(id -u fx) ${env}${fx} service install" && runuser -l fx -c "XDG_RUNTIME_DIR=/run/user/$(id -u fx) systemctl --user daemon-reload" && runuser -l fx -c "XDG_RUNTIME_DIR=/run/user/$(id -u fx) systemctl --user enable --now ${RUNNER_UNIT}"; }`,
+    // `service install` only writes the unit and prints the start commands (the same two userServiceStartArgv gives), so they are run here. `ssh-keygen -A` creates only the missing SSH host keys (harmless when they exist, and it covers a first boot where cloud-init has not made them yet). The sshd and passwd output is captured and then grepped, never piped into `grep -q`: under `set -o pipefail`, grep exits on the first match, sshd dies of SIGPIPE (141) and the stage would fail.
+    "s_ssh() { passwd -l root && ssh-keygen -A && systemctl try-reload-or-restart ssh.service && install -d -m u=rwx,go=rx /run/sshd && cfg=\"$(sshd -T)\" && grep -qi '^passwordauthentication no' <<<\"$cfg\"; }",
+    `s_verify() { ! runuser -u fx -- curl -s -m 3 -o /dev/null http://${METADATA_ADDRESS}/ && st="$(passwd -S root)" && grep -q ' L ' <<<"$st" && runuser -l fx -c "XDG_RUNTIME_DIR=/run/user/$(id -u fx) systemctl --user is-active --quiet ${RUNNER_UNIT}"; }`,
     "",
     "stage 01-metadata-drop s_metadata_drop",
     "stage 02-user s_user",
@@ -210,6 +249,7 @@ export function renderUserData(input: UserDataInput): string {
       { path: "/etc/systemd/system/fx-metadata-drop.service", owner: "root:root", permissions: "0644", content: metadataDropUnit() },
       { path: "/etc/apt/apt.conf.d/20auto-upgrades", owner: "root:root", permissions: "0644", content: sh(['APT::Periodic::Update-Package-Lists "1";', 'APT::Periodic::Unattended-Upgrade "1";']) },
       { path: "/etc/ssh/sshd_config.d/00-fx.conf", owner: "root:root", permissions: "0644", content: sh(["PasswordAuthentication no", "KbdInteractiveAuthentication no", "PermitRootLogin prohibit-password"]) },
+      { path: BWRAP_APPARMOR_STAGING_FILE, owner: "root:root", permissions: "0644", content: sh(BWRAP_APPARMOR_PROFILE) },
       { path: BOOTSTRAP_SCRIPT, owner: "root:root", permissions: "0700", content: bootstrapScript(input.origin, input.credentialMode, bypass, report) },
       ...(input.bootReportSecret !== undefined ? [{ path: BOOT_REPORT_FILE, owner: "root:root", permissions: "0600", content: input.bootReportSecret }] : []),
       ...(input.protectionBypass !== undefined ? [{ path: BYPASS_STAGING_FILE, owner: "root:root", permissions: "0600", content: input.protectionBypass }] : []),
