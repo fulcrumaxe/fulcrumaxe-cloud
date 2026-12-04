@@ -1,12 +1,12 @@
 import { spawn, execFileSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { socketTmpRoot } from "../helpers/tmpRoot.js";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { CURRENT_PROTOCOL_VERSION, HelloMessage, PREFLIGHT_CODES, SANDBOX_COMMAND_PURPOSE, sha256Text, type SandboxCommand } from "@fulcrumaxe/runner-protocol";
+import { CURRENT_PROTOCOL_VERSION, HelloMessage, PREFLIGHT_CODES, SANDBOX_COMMAND_PURPOSE, sha256Text, signJob, verifyJob, type SandboxCommand } from "@fulcrumaxe/runner-protocol";
 import { cleanEnv } from "../../src/job/cleanEnv.js";
 import { spillRootFor } from "../../src/job/spillFiles.js";
 import { CliError } from "../../src/cliError.js";
@@ -32,7 +32,7 @@ import { manualClock, until } from "../helpers/manualClock.js";
 import { fakeSandboxHost } from "../helpers/fakeSandboxHost.js";
 import { WSL2_KERNEL, fakeWslMachine, type WslMachineOptions } from "../helpers/fakeWslMachine.js";
 import { startStrictRunnerCloud, type StrictRunnerCloud } from "../helpers/strictRunnerCloud.js";
-import { KEY_ID, KEYRING, OTHER_KEYRING, boundJob, signedJob, signedSandboxCommand } from "../helpers/signedJob.js";
+import { KEY_ID, KEYRING, OTHER_KEYRING, boundJob, jobFor, signedJob, signedSandboxCommand } from "../helpers/signedJob.js";
 import { PACKAGE_DIR } from "../helpers/srcFiles.js";
 import { shellSandboxUsable, testLaunch } from "../helpers/launch.js";
 import { VERCEL_PROTECTED_BODY } from "../helpers/vercelProtected.js";
@@ -169,7 +169,7 @@ describe("1. the keyring is pinned in the build", () => {
     expect(claims()).toBe(0);
   });
 
-  it("the committed table pins nothing for production yet, so run refuses a production address", async () => {
+  it("an address with no pinned keyring is refused job_keyring_missing before any claim", async () => {
     register("https://cloud.example.test");
     const fetchFn = vi.fn(async () => new Response("{}"));
     const { hooks } = { hooks: { searchPath: toolbin } };
@@ -1145,8 +1145,50 @@ describe("1b. nothing at run time changes the keyring", () => {
   const STAGING_HASH = "c99106f0f3e8720c0d2d5f275f8d341a21367d193ffbb416e7a73a9ebb00fe0f";
   const STAGING_KEY = { "staging-2026-10": { kty: "OKP", crv: "Ed25519", x: "FJkPp3H78wE-VIwcXU1bOt7XZDswNqr13ogaq-8tzdo" } };
 
+  const FORGE_ORIGIN = "https://forge.fulcrumaxe.dev";
+  const FORGE_HASH = "9128e3ef0b4fb77615fef1b6f806d342ab3dc43b830da162db4598eb0ca35a6a";
+  const FORGE_X = "oPnj4Mi1t9ujDDCpBC0MaaMeouXyTayPdutMBgjYg80";
+  const FORGE_FINGERPRINT = "86c7b7879a25b69b3ff5caf869654007be7a2985b40551bb3d871827ed01f919";
+
+  it("the production entry is keyed by the hash of the Forge origin and pins one 32-byte key with the expected fingerprint", () => {
+    expect(originHash(FORGE_ORIGIN)).toBe(FORGE_HASH);
+    expect(Object.keys(PINNED_JOB_KEYS[FORGE_HASH]!)).toEqual(["forge-2026-12"]);
+    const jwk = PINNED_JOB_KEYS[FORGE_HASH]!["forge-2026-12"]! as { kty: "OKP"; crv: "Ed25519"; x: string };
+    expect(jwk).toEqual({ kty: "OKP", crv: "Ed25519", x: FORGE_X });
+    const raw = Buffer.from(jwk.x, "base64url");
+    expect(raw).toHaveLength(32);
+    expect(createHash("sha256").update(raw).digest("hex")).toBe(FORGE_FINGERPRINT);
+    expect(keyringFor(FORGE_ORIGIN)).toBe(PINNED_JOB_KEYS[FORGE_HASH]);
+  });
+
+  it("a job signed by a key with the production kid verifies for the Forge origin and is refused under any other origin (throwaway key pair, same kid)", () => {
+    const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+    const jwk = publicKey.export({ format: "jwk" }) as { kty: "OKP"; crv: "Ed25519"; x: string };
+    const table = { [FORGE_HASH]: { "forge-2026-12": jwk } };
+    const signed = signJob(jobFor({ key_id: "forge-2026-12" }), privateKey);
+    const forge = keyringFor(FORGE_ORIGIN, table);
+    expect(forge).toBeDefined();
+    expect(verifyJob(signed, forge!).job_id).toBe(signed.job.job_id);
+    // the same kid under another origin has no keyring at all, so it cannot verify
+    for (const other of ["https://forge.fulcrumaxe.app", "https://other.fulcrumaxe.dev", "http://forge.fulcrumaxe.dev", "https://forge.fulcrumaxe.dev:8443"]) {
+      expect(keyringFor(other, table), other).toBeUndefined();
+    }
+    // and the real pinned key does not verify a job signed by the throwaway key
+    expect(() => verifyJob(signed, PINNED_JOB_KEYS[FORGE_HASH]!)).toThrow();
+  });
+
+  it("the production keyring refuses a job under the staging kid, and the staging keyring refuses the production kid", () => {
+    const { privateKey } = generateKeyPairSync("ed25519");
+    const code = (fn: () => unknown): string | undefined => { try { fn(); return undefined; } catch (e) { return (e as { code?: string }).code; } };
+    const stagingKid = Object.keys(PINNED_JOB_KEYS[STAGING_HASH]!)[0]!;
+    const underStaging = signJob(jobFor({ key_id: stagingKid }), privateKey);
+    const underForge = signJob(jobFor({ key_id: "forge-2026-12" }), privateKey);
+    expect(code(() => verifyJob(underStaging, PINNED_JOB_KEYS[FORGE_HASH]!))).toBe("unknown_key_id");
+    expect(code(() => verifyJob(underForge, PINNED_JOB_KEYS[STAGING_HASH]!))).toBe("unknown_key_id");
+  });
+
   it("the staging entry is keyed by a hash and holds exactly the staging key; no committed table key is an address", () => {
-    expect(Object.keys(PINNED_JOB_KEYS)).toEqual([STAGING_HASH]);
+    expect(Object.keys(PINNED_JOB_KEYS).sort()).toEqual([FORGE_HASH, STAGING_HASH].sort());
     expect(PINNED_JOB_KEYS[STAGING_HASH]).toEqual(STAGING_KEY);
     for (const name of Object.keys(PINNED_JOB_KEYS)) expect(name).toMatch(/^[0-9a-f]{64}$/);
   });

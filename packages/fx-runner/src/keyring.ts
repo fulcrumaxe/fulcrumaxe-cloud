@@ -7,8 +7,8 @@
  *
  * The table is keyed by the SHA-256 (lowercase hex) of the address as `new URL(address).origin` writes it, never by the address
  * text, so that a private host name never appears in public code. An address with no entry has no keyring, and `fx-runner run`
- * refuses it before its first claim (`job_keyring_missing`). The production address has no entry until its key pair exists (an
- * owner action). Add an address as `"<hash>": { "<key_id>": { kty: "OKP", crv: "Ed25519", x: "<43 characters>" } }`.
+ * refuses it before its first claim (`job_keyring_missing`). The production address (the Forge origin) has an entry since its key pair
+ * was generated; only the public half is here. Add an address as `"<hash>": { "<key_id>": { kty: "OKP", crv: "Ed25519", x: "<43 characters>" } }`.
  */
 import { createHash } from "node:crypto";
 import type { JobKeyring } from "@fulcrumaxe/runner-protocol";
@@ -19,6 +19,10 @@ export const PINNED_JOB_KEYS: PinnedKeyrings = Object.freeze({
   // staging (private host; hash only)
   c99106f0f3e8720c0d2d5f275f8d341a21367d193ffbb416e7a73a9ebb00fe0f: Object.freeze({
     "staging-2026-10": Object.freeze({ kty: "OKP", crv: "Ed25519", x: "FJkPp3H78wE-VIwcXU1bOt7XZDswNqr13ogaq-8tzdo" } as const),
+  }),
+  // production (Forge origin; hash only)
+  "9128e3ef0b4fb77615fef1b6f806d342ab3dc43b830da162db4598eb0ca35a6a": Object.freeze({
+    "forge-2026-12": Object.freeze({ kty: "OKP", crv: "Ed25519", x: "oPnj4Mi1t9ujDDCpBC0MaaMeouXyTayPdutMBgjYg80" } as const),
   }),
 });
 
