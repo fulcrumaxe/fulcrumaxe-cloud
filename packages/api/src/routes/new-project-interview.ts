@@ -22,6 +22,8 @@ export interface Facts {
   live: { id: string; kind: string; phase: string; drafts: string[] } | null;
   /** The repo has a finished setup, or sits on a machine. */
   settled: boolean;
+  /** The repo sits on a machine (a placement row), whatever its setup says. Tells "placed" from "finished" so each gets its own words. */
+  placed: boolean;
   /** The account's newest live setup, whatever repo it belongs to. */
   newest: { id: string; name: string | null; phase?: string } | null;
 }
@@ -34,13 +36,16 @@ export function classify(f: Facts): Verdict {
   // One project at a time (a rule of its own: Onboarding shows only the newest live setup).
   const another = (): Verdict | null => (f.newest && f.newest.id !== f.live?.id ? no("another_setup_live", f.newest.phase === "finish" ? `${f.newest.name ?? "The other project"} is still finishing. Open Onboarding to retry it, or remove it in Repos.` : `Onboarding handles one project at a time. Finish or remove ${f.newest.name ?? "the other project"} first.`, { repo: f.newest.name }) : null);
   const s = f.live;
-  if (!s) return f.settled ? no("project_not_new", NOT_NEW) : another() ?? { act: "create" };
-  if (s.kind !== "new") return no("project_not_new", NOT_NEW);
+  const notNew = (): Verdict => (f.placed ? no("project_placed", PLACED) : no("project_not_new", NOT_NEW));
+  if (!s) return f.settled ? notNew() : another() ?? { act: "create" };
+  if (s.kind !== "new") return notNew();
   if (s.phase !== "plan" && s.phase !== "survey") return no("setup_past_plan", "This project has already moved past the plan step.", { setup_id: s.id });
   if (s.drafts.includes("approved")) return no("setup_past_plan", "This project has already moved past the plan step.", { setup_id: s.id });
   if (s.drafts.includes("draft")) return no("plan_has_draft", "This project already has a plan draft. Open the plan review to edit it, or choose Start over there.", { setup_id: s.id });
   return another() ?? { act: "reuse", setupId: s.id };
 }
+// FU-478: a repo placed on a machine (for instance by "Use this machine for another project") says so, and how to start it as new, instead of "already set up".
+const PLACED = "This repository is already placed on a machine as a project, so it can't be started as a new one. To start it as new, remove it in Repos first, then start again.";
 const NOT_NEW = "This repository is already set up as a project, so it can't be started as a new one. Choose a repository you haven't set up.";
 
 async function readFacts(ctx: RouteContext, repoId: string): Promise<Facts> {
@@ -60,6 +65,7 @@ async function readFacts(ctx: RouteContext, repoId: string): Promise<Facts> {
     return {
       repoName: name(repo),
       live: mine ? { id: mine.id, kind: mine.kind, phase: mine.phase, drafts } : null,
+      placed: placed > 0,
       settled: placed > 0 || rows.some((r) => r.repo_id === repoId && r.phase === "done"),
       newest: live[0] ? { id: live[0].id, name: name(live[0]), phase: live[0].phase } : null,
     };
@@ -88,7 +94,7 @@ export const newProjectInterviewRoutes: RouteEntry[] = [
     summary: "Start an interview for a new project",
     description:
       "Session only, owner or admin. Reads the repository's state and does exactly one thing: starts the project as new (the project confirm, kind `new`) and an interview linked to its setup, or starts an interview for the new project's setup that is waiting at the plan step, or refuses before anything is written. " +
-      "409 `plan_has_draft`, `setup_past_plan`, `project_not_new` or `another_setup_live`; 409 `interview_exists` carries the live interview's `session_id`; the confirm's own refusals pass through (`no_eligible_machine`, `machine_not_eligible`, `engine_quantity` as 402, `repo_visibility_unknown`, `account_not_active`). " +
+      "409 `plan_has_draft`, `setup_past_plan`, `project_not_new`, `project_placed` (the repo already sits on a machine; remove it in Repos to start it as new) or `another_setup_live`; 409 `interview_exists` carries the live interview's `session_id`; the confirm's own refusals pass through (`no_eligible_machine`, `machine_not_eligible`, `engine_quantity` as 402, `repo_visibility_unknown`, `account_not_active`). " +
       "503 `interview_unconfigured` when this deployment has no template bundle (checked before anything is written).",
     minRole: "member",
     idempotency: "never",

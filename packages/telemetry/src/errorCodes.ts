@@ -761,6 +761,7 @@ export const OWN_ERROR_CODES: readonly string[] = [
   "plan_has_draft",
   "setup_past_plan",
   "project_not_new",
+  "project_placed",
   "another_setup_live",
   "setup_exists",
   // PI-4b: the interview's model check. Each is a refusal or a failure the route answers with plain words; none carries a prompt, an answer or a key.

@@ -36,11 +36,19 @@ describe("project-interview registration", () => {
 const calls = [];
 let live = [];
 let refusal = null;
+let repoList = [{ id: "r1", full_name: "acme/api" }];
+// FU-477: the shell's live client, with the handlers the app registered so a test can deliver an event.
+const handlers = {};
+let refreshHandlers = [];
+vi.mock("../shell/core/cloud-live.js", () => ({
+  on: (type, fn) => { (handlers[type] ||= []).push(fn); return () => { handlers[type] = (handlers[type] || []).filter((f) => f !== fn); }; },
+  onRefresh: (fn) => { refreshHandlers.push(fn); return () => { refreshHandlers = refreshHandlers.filter((f) => f !== fn); }; },
+}));
 vi.mock("../apps/_lib/api.js", () => ({
   api: async (method, path, body) => {
     calls.push({ method, path, body });
     if (path === "/api/v1/interview-manifests") return { manifests: [{ id: "m1", version: 1, title: "Plan a project" }] };
-    if (path === "/api/v1/repos") return { data: [{ id: "r1", full_name: "acme/api" }] };
+    if (path === "/api/v1/repos") return { data: repoList };
     if (path.startsWith("/api/v1/interview-sessions?")) return { sessions: live };
     if (method === "POST" && path === "/api/v1/interview-sessions") return { id: "s1", rev: 1, answers: {} };
     if (method === "POST" && path === "/api/v1/repos/r1/new-project-interview") { if (refusal) throw refusal; return { setup_id: "u1", session: { id: "s1", rev: 1, answers: {}, setup_id: "u1", repo_id: "r1" } }; }
@@ -132,6 +140,41 @@ describe("project-interview focus refresh", () => {
   });
 });
 
+// FU-477: Repos > Refresh from GitHub adds repos while this window is behind it. The picker hears the shell's repo events and re-reads, without a reload or a focus.
+describe("project-interview repo picker follows the repo list (FU-477)", () => {
+  beforeEach(() => { calls.length = 0; live = []; refusal = null; document.activeElement = null; repoList = [{ id: "r1", full_name: "acme/api" }]; for (const k of Object.keys(handlers)) delete handlers[k]; refreshHandlers = []; });
+  const options = (host) => host.byId("pi-repo").find((e) => e.tag === "option").map((o) => o.attrs.value || o.value);
+
+  it("adds the new repos to the picker when repos.changed arrives, and again for installation.changed and the shell's refresh", async () => {
+    const host = await mountStart();
+    expect(options(host)).toContain("r1");
+    expect(options(host)).not.toContain("r2");
+    repoList = [{ id: "r1", full_name: "acme/api" }, { id: "r2", full_name: "acme/new-one" }];
+    for (const f of handlers["repos.changed"]) f();
+    await until(() => options(host).includes("r2"));
+    repoList = [...repoList, { id: "r3", full_name: "acme/third" }];
+    for (const f of handlers["installation.changed"]) f();
+    await until(() => options(host).includes("r3"));
+    repoList = [...repoList, { id: "r4", full_name: "acme/fourth" }];
+    for (const f of refreshHandlers) f();
+    await until(() => options(host).includes("r4"));
+  });
+
+  it("never redraws under a focused select, and stops listening when the window closes", async () => {
+    const host = await mountStart();
+    document.activeElement = host.byId("pi-repo");
+    repoList = [{ id: "r1", full_name: "acme/api" }, { id: "r2", full_name: "acme/new-one" }];
+    for (const f of handlers["repos.changed"]) f();
+    await settle();
+    expect(options(host)).not.toContain("r2");
+    document.activeElement = null;
+    registered.onClose();
+    expect(handlers["repos.changed"]).toEqual([]);
+    expect(handlers["installation.changed"]).toEqual([]);
+    expect(refreshHandlers).toEqual([]);
+  });
+});
+
 describe("project-interview preview", () => {
   beforeEach(() => { calls.length = 0; live = []; document.activeElement = null; });
 
@@ -149,8 +192,8 @@ describe("project-interview preview", () => {
 });
 
 // D#291 FU-383: Start from the repo picker asks the server what the repository is; the app never decides from its list.
-const CODES = ["plan_has_draft", "setup_past_plan", "project_not_new", "another_setup_live", "forbidden", "no_eligible_machine", "machine_not_eligible", "engine_quantity", "repo_visibility_unknown", "account_not_active"];
-const BUTTONS = { plan_has_draft: "Open the plan review", setup_past_plan: "Open Onboarding", another_setup_live: "Open Onboarding", no_eligible_machine: "Open Runners", machine_not_eligible: "Open Runners", engine_quantity: "Open Budget & billing" };
+const CODES = ["plan_has_draft", "setup_past_plan", "project_not_new", "project_placed", "another_setup_live", "forbidden", "no_eligible_machine", "machine_not_eligible", "engine_quantity", "repo_visibility_unknown", "account_not_active"];
+const BUTTONS = { project_placed: "Open Repos", plan_has_draft: "Open the plan review", setup_past_plan: "Open Onboarding", another_setup_live: "Open Onboarding", no_eligible_machine: "Open Runners", machine_not_eligible: "Open Runners", engine_quantity: "Open Budget & billing" };
 describe("newProjectStartView (FU-383)", () => {
   it("maps every code the route can refuse with to words and, where there is a way on, one button; no placeholder text", () => {
     for (const code of CODES) {

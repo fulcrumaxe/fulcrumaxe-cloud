@@ -18,7 +18,11 @@
 import { h } from "../_lib/dom.js";
 import { renderMarkdown } from "../_lib/markdown.js";
 import { api } from "../_lib/api.js";
+import { on, onRefresh } from "../../core/cloud-live.js";
 
+// FU-477: the repo list changes while this window is not focused (Repos > Refresh from GitHub, an install, an uninstall). The shell's live client says so; the
+// picker then re-reads through the same guarded refresh the window gaining focus uses.
+const REPO_EVENTS = ["repos.changed", "installation.changed"];
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 // Plain words for every refusal the interview routes make, by code. A code not listed falls back to the server's own sentence.
 const WORDS = {
@@ -36,11 +40,12 @@ const WORDS = {
 };
 const words = (e) => (e && WORDS[e.code]) || (e && e.message) || "Something went wrong. Try again.";
 // D#291 FU-383: Start for a new project, refused by what the repository is. By the server's closed code: [words, where to go]. A null sentence is the server's own (it names the other project).
-const GO = { plan: ["Open the plan review", "onboarding"], onb: ["Open Onboarding", "onboarding"], runners: ["Open Runners", "runners"], billing: ["Open Budget & billing", "budget-billing"] };
+const GO = { repos: ["Open Repos", "repos"], plan: ["Open the plan review", "onboarding"], onb: ["Open Onboarding", "onboarding"], runners: ["Open Runners", "runners"], billing: ["Open Budget & billing", "budget-billing"] };
 const REFUSED = {
   plan_has_draft: ["This project already has a plan draft. Open the plan review to edit it, or choose Start over there.", "plan"],
   setup_past_plan: ["This project has already moved past the plan step.", "onb"],
   project_not_new: ["This repository is already set up as a project, so it can't be started as a new one. Choose a repository you haven't set up."],
+  project_placed: ["This repository is already placed on a machine as a project, so it can't be started as a new one. To start it as new, remove it in Repos first, then start again.", "repos"],
   another_setup_live: [null, "onb"],
   forbidden: ["Ask an owner or admin to start a new project."],
   no_eligible_machine: ["Every machine is full or offline. Add a machine, or free one up.", "runners"],
@@ -125,6 +130,8 @@ function mountInterview(host, launchArg) {
       draw();
     } catch (e) { if (!abortish(e)) say(words(e)); } finally { refreshing = false; }
   }
+
+  const offs = [...REPO_EVENTS.map((type) => on(type, refresh)), onRefresh(refresh)];
 
   /** Reads the question and the document it belongs to. The document failing (too long, say) costs the preview only; the walk goes on. */
   async function open(session, questionId) {
@@ -366,7 +373,7 @@ function mountInterview(host, launchArg) {
   }
 
   begin();
-  return { refresh, destroy() { destroyed = true; abort.abort(); window.removeEventListener("pointerup", release); window.removeEventListener("pointercancel", release); flag(false); host.replaceChildren(); } };
+  return { refresh, destroy() { destroyed = true; for (const off of offs) off(); abort.abort(); window.removeEventListener("pointerup", release); window.removeEventListener("pointercancel", release); flag(false); host.replaceChildren(); } };
 }
 
 let current = null;
