@@ -91,7 +91,40 @@ export const WEB_ROUTE_SURFACES: Readonly<Record<string, Target>> = {
   "runners/runs/[id]/approve/route.ts": "pipeline",
 };
 
+/**
+ * The cloud-only routes outside the runner families (D#893 PR-5b), and the crons. The inventory test (`test/cloudRouteSurfaceInventory.test.ts`) holds them to the same rules:
+ * an exact entry per allowlist line of these families, a route that declares its surface in its own source, agreement with the catalogue.
+ *
+ *   - the three `/api/v1` files that exist only for a longer duration or a wired dependency are gated inside the dispatcher, after it resolves the principal
+ *     (`packages/api/src/routeSurfaces.ts`, `surfaceGate.ts`): an account without the surface gets 404 `surface_off`, with no second credential parser in front of it;
+ *   - `branding/partner` and the site-kit page have no caller to ask, so they read the environment level;
+ *   - a gated cron skips its tick while its surface is off everywhere (`lib/surfaces/cronSurface.ts`);
+ *   - the settle crons (`run-action-sweep`, `compute-settle-sweep`) and the three platform sweeps are `always`: gate starts, never finishes.
+ *   - `gh-proxy` is NOT mapped here yet: the proxy's own narrow database login cannot read the surface tables, and a sandbox request resolves to no account. See the PR.
+ */
+export const CLOUD_MAPPED_PREFIXES: readonly string[] = ["cron/", "v1/assistant/", "v1/runs/[id]/handoff/", "v1/repos/[id]/plan-imports/", "branding/partner/"];
+
+export const CLOUD_ROUTE_SURFACES: Readonly<Record<string, Target>> = {
+  "branding/partner/route.ts": "partners",
+  "cron/api-sweep/route.ts": "developer_api",
+  "cron/branch-cleanup/route.ts": "pipeline",
+  "cron/compute-settle-sweep/route.ts": "always", // settle cron: never gated
+  "cron/handoff-sweep/route.ts": "pipeline",
+  "cron/invariant-sweep/route.ts": "always",
+  "cron/merge-queue-sweep/route.ts": "pipeline",
+  "cron/proposal-verify-sweep/route.ts": "pipeline",
+  "cron/reconcile/route.ts": "always",
+  "cron/run-action-sweep/route.ts": "always", // settle cron: never gated
+  "cron/runner-sweeper/route.ts": "always",
+  "cron/setup-request-check/route.ts": "pipeline", // shared: the engine's twin parity always runs; plane parity and the repo file import are skipped
+  "cron/stage-resume-sweep/route.ts": "pipeline",
+  "v1/assistant/messages/route.ts": "assistant",
+  "v1/repos/[id]/plan-imports/route.ts": "pipeline",
+  "v1/runs/[id]/handoff/route.ts": "pipeline",
+};
+
 /** The surface of an allowlist entry, or `undefined` when it is not mapped (a caller treats that as a refusal). */
 export function surfaceOfRoute(entry: string): Target | undefined {
-  return Object.hasOwn(WEB_ROUTE_SURFACES, entry) ? WEB_ROUTE_SURFACES[entry] : undefined;
+  if (Object.hasOwn(WEB_ROUTE_SURFACES, entry)) return WEB_ROUTE_SURFACES[entry];
+  return Object.hasOwn(CLOUD_ROUTE_SURFACES, entry) ? CLOUD_ROUTE_SURFACES[entry] : undefined;
 }

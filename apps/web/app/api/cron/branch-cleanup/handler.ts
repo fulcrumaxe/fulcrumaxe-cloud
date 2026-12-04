@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { runGatedTick } from "@fx/core/src/pendingWork";
 import type { BranchCleanupWorker } from "../../../../lib/worker";
 import { cronAuthorized } from "../../../../lib/cronAuth";
+import { SURFACE_OFF_SKIP } from "../../../../lib/surfaces/cronSurface";
 
 /** The GitHub client opener the worker's sweep takes (the worker keeps the type; this app only passes the function through). */
 type BranchCleanupGithub = Parameters<BranchCleanupWorker["sweepBranchCleanups"]>[0]["github"];
@@ -36,6 +37,8 @@ export interface BranchCleanupHandlerDeps {
   closePr?: ClosePrOpen;
   /** D#598: the read-only pull-request client opener (production: lib/github/prState.ts). Absent: the stale pull-request sweep does not run. */
   prState?: PrStateGithub;
+  /** D#893: false while the cloud-only surface this sweep works for is off everywhere (lib/surfaces/cronSurface.ts); the tick is then a counted skip. Absent: not gated (a unit test). The route passes the real check. */
+  surfaceActive?(): Promise<boolean>;
   log(line: string): void;
   now?(): number;
 }
@@ -43,6 +46,10 @@ export interface BranchCleanupHandlerDeps {
 export async function branchCleanupHandler(req: NextRequest, deps: BranchCleanupHandlerDeps): Promise<NextResponse> {
   if (!cronAuthorized("/api/cron/branch-cleanup", req.headers.get("authorization"), deps.cronSecret)) {
     return NextResponse.json({ error: "unauthenticated" }, { status: 401 });
+  }
+  if (deps.surfaceActive && !(await deps.surfaceActive())) {
+    deps.log("cron.surface_skip branch-cleanup");
+    return NextResponse.json(SURFACE_OFF_SKIP, { status: 200 });
   }
   const ran = await runGatedTick(
     "branch-cleanup",

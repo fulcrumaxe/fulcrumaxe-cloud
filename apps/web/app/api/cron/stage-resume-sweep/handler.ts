@@ -4,6 +4,7 @@ import { registeredStages } from "@fx/pipeline";
 import type { ParkedStageEntryInput } from "@fx/worker";
 import type { StageResumeSweepWorker } from "../../../../lib/worker";
 import { cronAuthorized } from "../../../../lib/cronAuth";
+import { SURFACE_OFF_SKIP } from "../../../../lib/surfaces/cronSurface";
 
 /**
  * D#483 S5-k1b: the parked-stage sweep. A start that a spending limit denied waits inside its workflow for four hours and then the workflow ends
@@ -24,6 +25,8 @@ export interface StageResumeSweepHandlerDeps {
   getWorker(): Promise<StageResumeSweepWorker | null>;
   /** The stages this sweep resumes. Defaults to the pipeline's registry; a test hands its own. */
   registry?: readonly ParkedStageEntryInput[];
+  /** D#893: false while the cloud-only surface this sweep works for is off everywhere (lib/surfaces/cronSurface.ts); the tick is then a counted skip. Absent: not gated (a unit test). The route passes the real check. */
+  surfaceActive?(): Promise<boolean>;
   log(line: string): void;
   now?(): number;
 }
@@ -31,6 +34,10 @@ export interface StageResumeSweepHandlerDeps {
 export async function stageResumeSweepHandler(req: NextRequest, deps: StageResumeSweepHandlerDeps): Promise<NextResponse> {
   if (!cronAuthorized("/api/cron/stage-resume-sweep", req.headers.get("authorization"), deps.cronSecret)) {
     return NextResponse.json({ error: "unauthenticated" }, { status: 401 });
+  }
+  if (deps.surfaceActive && !(await deps.surfaceActive())) {
+    deps.log("cron.surface_skip stage-resume-sweep");
+    return NextResponse.json(SURFACE_OFF_SKIP, { status: 200 });
   }
   const ran = await runGatedTick(
     "stage-resume-sweep",

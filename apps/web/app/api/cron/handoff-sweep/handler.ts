@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { markerDueWithin, runGatedTick } from "@fx/core/src/pendingWork";
 import type { HandoffSweepWorker } from "../../../../lib/worker";
 import { cronAuthorized } from "../../../../lib/cronAuth";
+import { SURFACE_OFF_SKIP } from "../../../../lib/surfaces/cronSurface";
 
 /**
  * D#599 HO-2b: the run handoff sweep. Vercel cannot schedule under a minute, so the cron fires every minute and one invocation makes two
@@ -28,6 +29,8 @@ export interface HandoffSweepHandlerDeps {
   cronSecret: string;
   /** Called only after the request is authenticated and a pass has decided to connect. Null while not configured. */
   getWorker(): Promise<HandoffSweepWorker | null>;
+  /** D#893: false while the cloud-only surface this sweep works for is off everywhere (lib/surfaces/cronSurface.ts); the tick is then a counted skip. Absent: not gated (a unit test). The route passes the real check. */
+  surfaceActive?(): Promise<boolean>;
   log(line: string): void;
   sleep?(ms: number): Promise<void>;
   now?(): number;
@@ -36,6 +39,10 @@ export interface HandoffSweepHandlerDeps {
 export async function handoffSweepHandler(req: NextRequest, deps: HandoffSweepHandlerDeps): Promise<NextResponse> {
   if (!cronAuthorized("/api/cron/handoff-sweep", req.headers.get("authorization"), deps.cronSecret)) {
     return NextResponse.json({ error: "unauthenticated" }, { status: 401 });
+  }
+  if (deps.surfaceActive && !(await deps.surfaceActive())) {
+    deps.log("cron.surface_skip handoff-sweep");
+    return NextResponse.json({ passes: [SURFACE_OFF_SKIP] }, { status: 200 });
   }
   const now = deps.now ?? Date.now;
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));

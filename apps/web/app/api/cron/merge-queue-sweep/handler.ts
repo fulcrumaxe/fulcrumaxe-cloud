@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { runGatedTick } from "@fx/core/src/pendingWork";
 import type { mergeQueue } from "@fx/pipeline";
 import { cronAuthorized } from "../../../../lib/cronAuth";
+import { SURFACE_OFF_SKIP } from "../../../../lib/surfaces/cronSurface";
 
 /**
  * D#519 MQ3-b: the merge queue's sweep. It frees the slot of a holder whose step crashed (an expired lease) and gives every repo with
@@ -20,6 +21,8 @@ export interface MergeQueueSweepHandlerDeps {
   sweep(): Promise<mergeQueue.MergeQueueSweepResult | null>;
   /** When a repo still has work after this pass, the next pass is due this many ms on. */
   recheckMs: number;
+  /** D#893: false while the cloud-only surface this sweep works for is off everywhere (lib/surfaces/cronSurface.ts); the tick is then a counted skip. Absent: not gated (a unit test). The route passes the real check. */
+  surfaceActive?(): Promise<boolean>;
   log(line: string): void;
   now?(): number;
 }
@@ -27,6 +30,10 @@ export interface MergeQueueSweepHandlerDeps {
 export async function mergeQueueSweepHandler(req: NextRequest, deps: MergeQueueSweepHandlerDeps): Promise<NextResponse> {
   if (!cronAuthorized("/api/cron/merge-queue-sweep", req.headers.get("authorization"), deps.cronSecret)) {
     return NextResponse.json({ error: "unauthenticated" }, { status: 401 });
+  }
+  if (deps.surfaceActive && !(await deps.surfaceActive())) {
+    deps.log("cron.surface_skip merge-queue-sweep");
+    return NextResponse.json(SURFACE_OFF_SKIP, { status: 200 });
   }
   const now = deps.now ?? Date.now;
   const ran = await runGatedTick(
