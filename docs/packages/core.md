@@ -204,7 +204,7 @@ changed.
 manifest default) and a cost line computed by `costModel.ts`: the median
 cost per run comes from the tenant's own ledger once it has at least 10
 runs for that role, and from a fixed per-model-tier seed value before
-that. The seed figures (median cost per run by model tier, each plan's
+that. The plan used for the seed run counts is the account's effective plan: the plan on the record only while a hosted plan is paid for, otherwise the entry (starter) tier (`effectivePlan` from `@fx/plan-data`, #1484). The seed figures (median cost per run by model tier, each plan's
 assumed monthly workload) are private plan data read through
 `@fx/plan-data` on each call, and `MEDIAN_COST_SEED_USD_PROVISIONAL`
 marks them as placeholders rather than a finished pricing cut.

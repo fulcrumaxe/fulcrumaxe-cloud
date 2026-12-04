@@ -206,7 +206,8 @@ apps/
                       its first-party apps (pipeline, needs-you, team, runs,
                       repos, roles, ...) are under apps/workspace/apps/
   gh-proxy/           proxy-only deployable for the GitHub proxy
-  ops/                operator console
+  ops/                operator console, including the Surfaces page where staff
+                      switch product areas per environment and per account
   live-e2e/           live end-to-end packs run against a deployed environment
   live-sink/          webhook sink the live suite reads deliveries back from
 packages/
@@ -228,7 +229,8 @@ packages/
   env-build/ env-network/ env-orchestration/ env-presets/ env-spec/
                       the EnvSpec environment model: schema, presets,
                       Dockerfile build plan, network policy, ensure-env step
-  features/           feature-exposure catalogue and emergency floor
+  features/           feature-exposure catalogue and emergency floor, and the
+                      product surfaces (keys, defaults, the cached reader)
   fx-runner/          the local runner: job verification, role tools, the
                       Claude engine, the daemon, `setup`, the verify browser, the engine
                       bridge and the engine host
@@ -272,6 +274,8 @@ packages/
   telemetry/          redacting logger and the error-code allowlist
   test-guard/         vitest setup that fails any test reaching a model API
   trust/              untrusted-text provenance gate
+  visual-qa/          Visual QA experiment core: URL policy, text fence, tools
+                      and the bounded look-act-look loop (not wired in yet)
   webhooks/           outbound webhook sweep: fan-out, retries, auto-disable
   worker/             the pipeline worker's composition root: pools, ports,
                       advance, sweeps, run actions
@@ -361,7 +365,7 @@ Numbering blocks with files at HEAD:
 | `1065`–`1068` | the interview sessions table and its definer role (`1065_interview_sessions.sql`), the session job report facts and the account's operate epoch (`1066_session_job_contract.sql`) and the engine session sandboxes view (`1068_engine_session_sandboxes.sql`); `1067` is not used |
 | `1070`–`1100` | the Claude sign-in link, cloud side (`1070_machine_login.sql`), the setup's push (`1071_setup_push.sql`), the install pull request step and its watch (`1072_setup_install_pr.sql`, `1073_setup_install_watch.sql`), the orphan "kept" mark and the hourly IPv4 price on a managed server (`1074`, `1076`), system stops of engine sessions (`1077_engine_system_stops.sql`), the machine cleanups a removed or moved project leaves (`1082`, `1083`), the finish phase that makes the first Discussions (`1085_setup_finish.sql`), the read of an install's base commit for the merge (`1088`), the engine session lease (`1092_engine_session_lease.sql`), engine updates (`1093_engine_updates.sql`), a server row following a reconnected Hetzner token (`1095`), the public survey's capability and consent (`1096`, `1098`), private repo twins (`1097_repo_twins.sql`, `1099_twin_exclusion_connect.sql`) and the system first start of an engine session (`1100_engine_system_start.sql`); `1069`, `1075`, `1078`, `1079`, `1080`, `1081`, `1084`, `1086`, `1087`, `1089`, `1090`, `1091` and `1094` are not used |
 | `1101`–`1122` | a private twin's paths and plan adoption (`1103_twin_paths_adopt_draft.sql`), the operate queue (`1105_engine_operate_queue.sql`), the twin's install files at the finish (`1107_setup_finish_twin_paths.sql`), the twin's seed, publish, sync, parity check and sync pull request (`1108_twin_seed.sql`, `1110_twin_publish.sql`, `1111_twin_sync.sql`, `1112_twin_parity.sql`, `1115_twin_sync_pr.sql`), the engine update's pull request and restart (`1109_engine_update_pr.sql`) and the wait a job is given while the cloud opens its pull request (`1114_machine_job_cloud_window.sql`), the twin sweep's lists, claims and visibility guard (`1116_twin_work.sql`), a twin's merge audit row and its issue imports (`1117_twin_merge_audit.sql`, `1118_twin_issue_import.sql`), the finish phase started by a person's merge (`1120_setup_install_merged.sql`), a project's GitHub identity (`1121_repo_github_identity.sql`) and the runner's reported platform (`1122_runner_facts_platform.sql`); `1101`, `1102`, `1104`, `1106`, `1113` and `1119` are not used |
-| `1123`–`1155` | carrying an engine's state on a move (`1123_state_carry.sql`, `1124`, `1140`), the GitHub sign-in relay (`1125`) and the GitHub account a runner reports (`1134_runner_github_identity.sql`), the interview's turn ledger and settings (`1126`, `1128`, `1132`) and its link to a setup (`1127`, `1143`, `1144`), the engine version on a system start (`1130`), the runner's report that it stopped a session for a repository token it could not refresh (`1131_engine_repo_token_stop_report.sql`), parking and starting a managed server (`1133_machine_park.sql`, `1135`, `1136`, `1139`, `1141`, `1142`), the restart after a switch back to the app (`1137`), the engine count lock on starts (`1138`), the retry and failure codes of the setup finish (`1145`, `1146`) a draft that came from a public repository (`1147_draft_from_public.sql`), the limits on the "Retry finishing" click (`1148`), the audit actions of the money moves a member starts (`1149_billing_move_audit_actions.sql`), the column-scoped writes and account fences of the security sweep (`1150_column_scoped_writes.sql`, `1151_setup_install_fence.sql`, `1152_account_fences.sql`), the pin on a private twin's approved rule files (`1153_twin_rule_pin.sql`), the platform's on/off settings for product surfaces (`1154_surface_settings.sql`) and the Inbox notice for engines running over the engines paid for (`1155_engines_over_paid_notice.sql`); `1129` is not used |
+| `1123`–`1157` | carrying an engine's state on a move (`1123_state_carry.sql`, `1124`, `1140`), the GitHub sign-in relay (`1125`) and the GitHub account a runner reports (`1134_runner_github_identity.sql`), the interview's turn ledger and settings (`1126`, `1128`, `1132`) and its link to a setup (`1127`, `1143`, `1144`), the engine version on a system start (`1130`), the runner's report that it stopped a session for a repository token it could not refresh (`1131_engine_repo_token_stop_report.sql`), parking and starting a managed server (`1133_machine_park.sql`, `1135`, `1136`, `1139`, `1141`, `1142`), the restart after a switch back to the app (`1137`), the engine count lock on starts (`1138`), the retry and failure codes of the setup finish (`1145`, `1146`) a draft that came from a public repository (`1147_draft_from_public.sql`), the limits on the "Retry finishing" click (`1148`), the audit actions of the money moves a member starts (`1149_billing_move_audit_actions.sql`), the column-scoped writes and account fences of the security sweep (`1150_column_scoped_writes.sql`, `1151_setup_install_fence.sql`, `1152_account_fences.sql`), the pin on a private twin's approved rule files (`1153_twin_rule_pin.sql`), the platform's on/off settings for product surfaces (`1154_surface_settings.sql`) the Inbox notice for engines running over the engines paid for (`1155_engines_over_paid_notice.sql`), what the operator console's Surfaces page may read (`1156_surfaces_console_reads.sql`) and the eleventh surface key, `labs` (`1157_surface_key_labs.sql`); `1129` is not used |
 
 **Ordering rule:** every migration file a pull request adds has to sort after
 every file already on its base, and no two files share a four-digit prefix.
