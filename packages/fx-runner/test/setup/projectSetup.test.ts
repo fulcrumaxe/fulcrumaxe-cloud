@@ -245,6 +245,17 @@ describe("each way a setup fails ends it with one closed code, and nothing is pu
     expect(r.vmCalls.at(-1)).toBe("delete");
   }, 60_000);
 
+  it("D#845 C-A1: a repo that already has a different docs/PRD.md ends finalize_failed with the reason plan_path_exists; the file is kept and nothing is bundled or applied", async () => {
+    const fx = fixtureRepo((dir) => {
+      execFileSync("mkdir", ["-p", path.join(dir, "docs")]);
+      execFileSync("sh", ["-c", `echo '# my own PRD' > "${path.join(dir, "docs", "PRD.md")}"`]);
+    });
+    const r = await run({ fx });
+    expect(last(r)).toBe("finalize:failed:finalize_failed/plan_path_exists");
+    expect(applied(r)).toBe(false);
+    expect(readFileSync(path.join(r.hostWs, "docs", "PRD.md"), "utf8")).toBe("# my own PRD\n");
+  }, 120_000);
+
   it("a status line over 128 bytes, a name outside the closed lists, a step going back and a 65th line each refuse the stream and fail setup_status_refused", async () => {
     const stream = (lines: string[]) => run({ engine: { statusLines: lines } });
     for (const lines of [[`step=preflight state=started ${"x".repeat(200)}`], ["step=bogus state=ok"], ["step=deps state=ok", "step=wiring state=ok"], ["step=preflight state=failed"], ["step=preflight state=started code=interrupted"], ["step=preflight state=started\r"], Array.from({ length: 65 }, () => "step=preflight state=started")]) {

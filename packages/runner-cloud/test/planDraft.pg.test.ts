@@ -217,7 +217,7 @@ describe("plan draft [pg]", () => {
       await h.admin.query("INSERT INTO project_placements (repo_id, account_id, runner_id, placed_by) VALUES ($1, $2, $3, 'auto')", [r.repoId, r.f.accountId, runnerId]);
       await h.admin.query("INSERT INTO engine_releases (version, commit_sha, tarball_sha256, min_runner_protocol, published_by, published_at) VALUES ($1, $2, $3, 22, 'test', now())", [`9.${Math.floor(Math.random() * 90000)}.0`, "c".repeat(40), "e".repeat(64)]);
       const port = pullRequests ?? { defaultBranch: async () => "main", branchState: async () => ({ exists: true, headOid: "d".repeat(40), aheadBy: 0, defaultBranch: "main" }) };
-      const over: Partial<RunnerCloudDeps> = { pullRequests: port as never, engineCommandSigner: async () => ({ keyId: "job-key-1", signMachineJob: (job: MachineJob) => signMachineJob(job, "job-key-1", jobKeys.privateKey) }) as never };
+      const over: Partial<RunnerCloudDeps> = { pullRequests: port as never, setupInstall: { repoLayout: async () => ({ empty: false, root: [], docs: null, epics: null }) } as never, engineCommandSigner: async () => ({ keyId: "job-key-1", signMachineJob: (job: MachineJob) => signMachineJob(job, "job-key-1", jobKeys.privateKey) }) as never };
       return { r, over };
     }
     const jobs = async (r: Rig) => (await h.admin.query<{ attempt: number; state: string }>("SELECT attempt, state FROM machine_jobs WHERE setup_id = $1 ORDER BY attempt", [r.setupId])).rows;
@@ -242,6 +242,15 @@ describe("plan draft [pg]", () => {
       expect((await call(r, "POST", "approve", { version: 1 }, r.f.o1, r.setupId, over)).body).toMatchObject({ install: { attempt: 1 } });
       await refused(issueProjectSetup(r.deps(over), as(r), r.setupId, { fromApprove: true }), 409, "setup_phase");
       expect(await jobs(r)).toEqual([{ attempt: 1, state: expect.not.stringMatching(/^superseded$/) }]);
+    });
+
+    it("C-A1: a repo that already holds engine folders is approved, the install is not issued, and install_error names the clashing paths (nothing runs)", async () => {
+      const { r, over } = await installRig();
+      const clash = { ...over, setupInstall: { repoLayout: async () => ({ empty: false, root: [{ name: "scripts", type: "tree" }, { name: "src", type: "tree" }], docs: [{ name: "PRD.md", type: "blob" }], epics: null }) } as never };
+      const res = (await call(r, "POST", "approve", { version: 1 }, r.f.o1, r.setupId, clash)).body as { approved: boolean; install: unknown; install_error: { code: string; paths: string[] } };
+      expect([res.approved, res.install, res.install_error.code, res.install_error.paths]).toEqual([true, null, "layout_collision", ["docs/PRD.md", "scripts"]]);
+      expect(await jobs(r)).toEqual([]);
+      expect((await draftRow(r.draftId)).status).toBe("approved");
     });
 
     it("a non-HTTP failure of the issuer after the commit is install_error beside the approval, not a 500, and leaks nothing of the error", async () => {

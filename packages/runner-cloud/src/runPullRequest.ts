@@ -140,8 +140,32 @@ export interface CommitChanges {
   complete: boolean;
 }
 
+/** D#845 C-A1: one name in a tree and its kind as GitHub names it (`blob`, `tree`, `commit` for a submodule). */
+export interface LayoutEntry {
+  name: string;
+  type: string;
+  /** The object id of the entry: read for the files in `docs` only (the plan's PRD is told from another by it). */
+  oid?: string;
+}
+/**
+ * D#845 C-A1: what the default branch's head holds at the repository root and under `docs` and `epics`. `empty` is a repository with no commit yet (every list is then empty). `docs` and `epics` are
+ * the entries of that folder, `"file"` when the name is a file (or link) and not a folder, and null when the name does not exist.
+ */
+export interface RepoLayout {
+  empty: boolean;
+  root: LayoutEntry[];
+  docs: LayoutEntry[] | "file" | null;
+  epics: LayoutEntry[] | "file" | null;
+  /** `.autonomous-team`: an `engine-install.json` in it means an engine is already installed here (an update). */
+  team: LayoutEntry[] | "file" | null;
+  /** `.claude/commands`: the installer overwrites three files of it. */
+  commands: LayoutEntry[] | "file" | null;
+}
+
 /** The port the install step uses: the run port plus the one read of a commit's parents (A25, a client of its own that no other call shares). */
 export interface SetupInstallPort extends RunPullRequestPort {
+  /** D#845 C-A1 (A36): the names at the default branch's root and in `docs` and `epics` (the layout check before a setup job is issued). A failed or unreadable answer throws: it is never an empty layout. */
+  repoLayout(input: { repo: PullRequestRepo }): Promise<RepoLayout>;
   /** The parent commit ids of the commit `sha` in the repository, or null when GitHub has no commit of that id. */
   commitParents(input: { repo: PullRequestRepo; sha: string }): Promise<string[] | null>;
   /** D#845 ON-8f2b (A26): makes the engine's labels in the repository, one call each; a label that already exists counts as made. It throws the first failure. */
@@ -545,6 +569,31 @@ export function createRunPullRequestPort(deps: {
       }
       checkStatus(res, [201]);
       return pullRequestRef(res.body, branch, repo, false);
+    },
+
+    async repoLayout({ repo }) {
+      const gh = await client(repo, { setupInstall: true });
+      const data = await query(gh, "RepoLayout", { owner: repo.owner, name: repo.name });
+      const repository = need(isObject(data.repository) && data.repository);
+      // A repository with no commit has no default branch ref: it is empty, which is an answer GitHub gave, not a missing one.
+      if (repository.defaultBranchRef === null) return { empty: true, root: [], docs: null, epics: null, team: null, commands: null };
+      if (!isObject(repository.defaultBranchRef)) return malformed();
+      const entries = (value: unknown, withOid = false): LayoutEntry[] => {
+        if (!isObject(value) || !Array.isArray(value.entries)) return malformed();
+        return (value.entries as unknown[]).map((e) => {
+          if (!isObject(e) || typeof e.name !== "string" || e.name.length === 0 || e.name.length > 255 || typeof e.type !== "string") return malformed();
+          if (!withOid) return { name: e.name, type: e.type };
+          return typeof e.oid === "string" && OID.test(e.oid) ? { name: e.name, type: e.type, oid: e.oid } : malformed();
+        });
+      };
+      // A folder GitHub says is not there is null. A key that is absent, or a value that is not an object, is not an answer: it is malformed, never "absent".
+      const folder = (value: unknown, withOid = false): LayoutEntry[] | "file" | null => {
+        if (value === null) return null;
+        if (!isObject(value)) return malformed();
+        // A blob selects nothing under the tree fragment: the name is a file.
+        return Object.keys(value).length === 0 ? "file" : entries(value, withOid);
+      };
+      return { empty: false, root: entries(repository.root), docs: folder(repository.docs, true), epics: folder(repository.epics), team: folder(repository.team), commands: folder(repository.commands) };
     },
 
     async commitParents({ repo, sha }) {

@@ -3,6 +3,7 @@ import type { PoolClient } from "pg";
 import { EMPTY_BASE_COMMIT, MAX_PLAN_BYTES, MACHINE_JOB_MAX_LIFE_S, PlanFile, canonicalJson, setupPlanPath, type MachineJob } from "@fulcrumaxe/runner-protocol";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { RunnerHttpError, asRunner, pgCode, type RunnerCloudDeps, type RunnerHttpRequest, type RunnerHttpResponse, type SessionPrincipal } from "./http.js";
+import { requireCleanLayout } from "./setupLayout.js";
 import { requireMemberRole } from "./memberRole.js";
 import { blockError, blockFor, readRepoVisibility } from "./repoPrivacy.js";
 import { RunPullRequestError } from "./runPullRequest.js";
@@ -153,6 +154,8 @@ export async function issueProjectSetup(deps: RunnerCloudDeps, principal: Sessio
     return githubFailure(error);
   }
   const built = buildPlanFile({ kind: first.setup.kind, owner: first.repo.owner, name: first.repo.name, login: first.login, draft: first.draft, facts });
+  // D#845 C-A1: before a job exists (and so before any runner work), the repository's files are listed and held against what the install writes.
+  await requireCleanLayout(deps.setupInstall, repo, built.plan);
   const now = (deps.now ?? (() => new Date()))();
   const issued = new Date(now.getTime());
   const expires = new Date(issued.getTime() + MACHINE_JOB_MAX_LIFE_S * 1000);

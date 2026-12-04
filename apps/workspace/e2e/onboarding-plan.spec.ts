@@ -347,6 +347,34 @@ test.describe("the plan review (D#845 ON-11b)", () => {
     await axe(page);
   });
 
+  test("C-A1: a repo that already has files the install would write is refused before anything runs, with the paths as plain text; an unreadable repo says so; no code, server words or markup show", async ({ page }) => {
+    const m = mock();
+    await boot(page, m);
+    const refused = (code: string, paths?: string[]): Reply => ({ json: { approved: true, draft_id: D1, version: 4, review_mode: "standard", install: null, gate: null, install_error: { code, message: "SERVER WORDS <b>x</b>", ...(paths ? { paths } : {}) } } });
+    m.post = () => { m.get = () => ({ json: draftBody({}, { status: "approved" }) }); return refused("layout_collision", ["backend", "docs/PRD.md", "scripts", "<b>bold</b>/x.sh"]); };
+    await t(page, "approve").click();
+    await expect(t(page, "result")).toHaveText("Approved. This repo already has files the install would write: backend, docs/PRD.md, scripts, <b>bold</b>/x.sh. Nothing was changed. Move or rename them first. Choose Start the install to try again.");
+    // the names are text: no element was made from them, and no code or server words are drawn
+    await expect(t(page, "result").locator("b")).toHaveCount(0);
+    await expect(ob(page)).not.toContainText("layout_collision");
+    await expect(ob(page)).not.toContainText("SERVER WORDS");
+    await expect(ob(page)).not.toContainText("undefined");
+    await expect(t(page, "install")).toBeVisible();
+    await noOverflow(page);
+    // a long list shows ten and a count
+    m.post = () => refused("layout_collision", Array.from({ length: 13 }, (_, i) => "scripts/tool-" + i + ".sh"));
+    await t(page, "install").click();
+    await expect(t(page, "result")).toContainText("scripts/tool-9.sh and 3 more. Nothing was changed.");
+    await noOverflow(page);
+    // GitHub could not be read: a refusal in words, never a pass
+    m.post = () => refused("repo_tree_unknown");
+    await t(page, "install").click();
+    await expect(t(page, "result")).toHaveText("Approved. We couldn't read this repo's files, so the install can't start. Try again in a minute. Choose Start the install to try again.");
+    await expect(ob(page)).not.toContainText("repo_tree_unknown");
+    await noOverflow(page);
+    await axe(page);
+  });
+
   test("Discard and Write my own: a discarded plan says there is none and offers Write my own; the empty plan says Keep at least one row and has no rows", async ({ page }) => {
     let draft: Reply = { json: draftBody() };
     const m = mock({ get: () => draft });

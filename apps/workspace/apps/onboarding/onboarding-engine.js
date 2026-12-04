@@ -101,6 +101,9 @@ const FIXES = {
   deps_failed: (nm, d) => FIXES.populate_failed(nm, d),
   bootstrap_failed: (nm, d) => FIXES.populate_failed(nm, d),
   finalize_failed: (nm, d) => FIXES.populate_failed(nm, d),
+  // D#845 C-A1: the cloud's own refusals before an install starts (the answers of Approve and Retry say it with the paths; this is the line for a stored one).
+  layout_collision: () => [layoutWords([])],
+  repo_tree_unknown: () => [INSTALL_BY_ERROR.repo_tree_unknown],
   engine_fetch_failed: (nm) => ["The engine files couldn't be fetched on " + nm + ". Try again"],
   plan_fetch_failed: (nm) => FIXES.engine_fetch_failed(nm),
   job_silent: (nm) => [(nm === "your machine" ? "Your machine" : nm) + " stopped answering during the install. Try again"],
@@ -1117,7 +1120,18 @@ export function draftRefusal(e) {
   const own = e && (e.status === 0 || e.kind === "server_error") && typeof e.message === "string" && e.message !== "";
   return { text: own ? e.message : DRAFT_FAILED, conflict: false, reload: false };
 }
+/** D#845 C-A1: the repo paths a `layout_collision` refusal names: strings only, each a plain repo-relative path (no `..`, no control character, at most 200 characters), at most 50. Anything else is dropped. */
+export const layoutPaths = (paths) => (Array.isArray(paths) ? paths : []).filter((p) => typeof p === "string" && p.length >= 1 && p.length <= 200 && !p.startsWith("/") && !/[\u0000-\u001f\u007f\\]/.test(p) && !p.split("/").some((x) => x === "" || x === "." || x === "..")).slice(0, 50);
+const LAYOUT_SHOWN = 10;
+/** D#845 C-A1: the refusal for a repo that already holds files the install would write, with the paths as plain text (at most ten, then a count). Nothing was written, so it says so. */
+export function layoutWords(paths) {
+  const list = layoutPaths(paths);
+  const shown = list.slice(0, LAYOUT_SHOWN).join(", ");
+  const more = list.length > LAYOUT_SHOWN ? " and " + (list.length - LAYOUT_SHOWN) + " more" : "";
+  return "This repo already has files the install would write" + (list.length ? ": " + shown + more : "") + ". Nothing was changed. Move or rename them first.";
+}
 const INSTALL_BY_ERROR = {
+  layout_collision: layoutWords([]), repo_tree_unknown: "We couldn't read this repo's files, so the install can't start. Try again in a minute.",
   public_repo: "This repo is public, so the engine installs into its private repo instead. Set that up first, then start the install again.", repo_visibility_unknown: "We couldn't tell whether this repo is private, so the install can't start. Try again in a minute.", setup_phase: PLAN_BY_ERROR.setup_phase, forbidden: "Only owners and admins can start the install again.",
   setup_not_placed: "The project isn't placed on a machine yet.", engine_release_unset: "No engine release is available for this machine yet.",
   boss_login_missing: "Your GitHub login couldn't be read, so the install can't be signed. Reconnect GitHub, then start the install again.",
@@ -1127,7 +1141,7 @@ const INSTALL_BY_ERROR = {
 /** FU-313: a refused retry in words (the server's closed code, never its message); `reread` means the setup moved on, so the steps are read again. */
 export const retryRefusal = (e) => {
   const code = e && typeof e.code === "string" ? e.code : "";
-  return { text: Object.hasOwn(INSTALL_BY_ERROR, code) ? INSTALL_BY_ERROR[code] : "The install couldn't be started again. Try again.", reread: code === "not_retryable" || code === "setup_phase" || code === "not_found", ...(code === "public_repo" ? { twin: true } : {}) };
+  return { text: code === "layout_collision" ? layoutWords(e.paths) : Object.hasOwn(INSTALL_BY_ERROR, code) ? INSTALL_BY_ERROR[code] : "The install couldn't be started again. Try again.", reread: code === "not_retryable" || code === "setup_phase" || code === "not_found", ...(code === "public_repo" ? { twin: true } : {}) };
 };
 /** FU-390: a refused Retry finishing in words (the server's closed code). `reread` means the setup moved on, so the steps are read again. */
 export const finishRetryRefusal = (e) => {
@@ -1143,7 +1157,7 @@ export function approveWords(res, ctx = {}) {
   else if (res && res.gate) {
     v.lines.push("Approved. The install starts once the Engine plan covers this project.");
     planGate(v, Object.hasOwn(GATE_NAMES, res.gate.code) ? GATE_NAMES[res.gate.code] : "unavailable", ctx);
-  } else v.lines.push("Approved. " + (res && res.install_error && Object.hasOwn(INSTALL_BY_ERROR, res.install_error.code) ? INSTALL_BY_ERROR[res.install_error.code] : "The install couldn't be started now.") + " Choose Start the install to try again.");
+  } else v.lines.push("Approved. " + (res && res.install_error && res.install_error.code === "layout_collision" ? layoutWords(res.install_error.paths) : res && res.install_error && Object.hasOwn(INSTALL_BY_ERROR, res.install_error.code) ? INSTALL_BY_ERROR[res.install_error.code] : "The install couldn't be started now.") + " Choose Start the install to try again.");
   return v;
 }
 /** The PRD drawn through the public hardened renderer and nothing else (script tags, script-scheme links and raw HTML stay text). The renderer stops at 64 KiB, so a longer PRD says so; the whole text is kept. */

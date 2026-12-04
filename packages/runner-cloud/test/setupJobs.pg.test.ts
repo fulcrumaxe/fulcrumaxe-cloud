@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { EMPTY_BASE_COMMIT, MACHINE_JOB_CLAIM_PATH, PlanFile, setupPlanPath, signMachineJob, verifyMachineJob, type MachineJob } from "@fulcrumaxe/runner-protocol";
 import { seedAccount, type SeedRefs } from "@fx/db/test/helpers/seed.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
-import { ENGINE_SOURCE_REPO, issueProjectSetup, machineJobClaimRun, retryInstall, setupPlanRun, type RunnerCloudDeps, type RunPullRequestPort } from "../src/index.js";
+import { ENGINE_SOURCE_REPO, issueProjectSetup, machineJobClaimRun, retryInstall, setupPlanRun, type RunnerCloudDeps, type RunPullRequestPort, type SetupInstallPort } from "../src/index.js";
 import { HELLO_PATH, runnerHello } from "../src/index.js";
 import { harness, newKey, registerKey, respond, signed, type Harness, type TestKey } from "./helpers.js";
 
@@ -36,9 +36,12 @@ describe("issuing project_setup and the plan route [pg]", () => {
         return { exists: head !== null, headOid: head, aheadBy: 0, defaultBranch: "main" };
       },
     }) as unknown as RunPullRequestPort;
+  const CLEAN = { empty: false, root: [{ name: "src", type: "tree" }, { name: "README.md", type: "blob" }], docs: null, epics: null };
+  const layout = (answer: unknown = CLEAN, seen: unknown[] = []): SetupInstallPort => ({ repoLayout: async (input: unknown) => (seen.push(input), typeof answer === "function" ? (answer as () => unknown)() : answer) }) as unknown as SetupInstallPort;
   const depsFor = (over: Partial<RunnerCloudDeps> = {}): RunnerCloudDeps =>
     h.deps({
       pullRequests: github(),
+      setupInstall: layout(),
       repoVisibility: async () => "private",
       engineCommandSigner: async () => ({ keyId: "job-key-1", signMachineJob: (job: MachineJob) => signMachineJob(job, "job-key-1", jobKeys.privateKey) }) as never,
       ...over,
@@ -174,6 +177,31 @@ describe("issuing project_setup and the plan route [pg]", () => {
     await h.admin.query("UPDATE project_setups SET phase = 'finish' WHERE id = $1", [r.setupId]);
     expect(await refusal(issue(r))).toEqual({ status: 409, code: "setup_phase" });
     expect(await refusal(issueProjectSetup(depsFor(), principal(await rig()), r.setupId))).toEqual({ status: 404, code: "not_found" });
+  });
+
+  it("C-A1: a clash refuses with the paths and writes nothing (no job, the setup stays at its plan step); a clean repo and an empty one proceed; a GitHub failure or no port refuses and nothing runs", async () => {
+    await h.admin.query("DELETE FROM engine_releases");
+    await release("2.0.5");
+    const r = await rig();
+    const jobsOf = async () => (await h.admin.query("SELECT count(*)::int AS n FROM machine_jobs WHERE setup_id = $1", [r.setupId])).rows[0].n as number;
+    const seen: unknown[] = [];
+    const clash = layout({ empty: false, root: [{ name: "backend", type: "tree" }, { name: "scripts", type: "tree" }, { name: "src", type: "tree" }], docs: [{ name: "PRD.md", type: "blob" }, { name: "notes.md", type: "blob" }], epics: [{ name: "01-A1.md", type: "blob" }, { name: "mine.md", type: "blob" }] }, seen);
+    const err = await issue(r, { setupInstall: clash }).then(() => null, (e: unknown) => e as { status: number; code: string; extra: { paths: string[] } });
+    expect([err?.status, err?.code, err?.extra.paths]).toEqual([409, "layout_collision", ["backend", "docs/PRD.md", "epics/01-A1.md", "scripts"]]);
+    expect(seen).toHaveLength(1);
+    expect(await jobsOf()).toBe(0);
+    expect((await h.admin.query("SELECT phase, attempt FROM project_setups WHERE id = $1", [r.setupId])).rows[0]).toEqual({ phase: "plan", attempt: 1 });
+    // a folder named docs or epics that is a file blocks the plan's files under it
+    expect(await refusal(issue(r, { setupInstall: layout({ ...CLEAN, docs: "file", epics: "file" }) }))).toEqual({ status: 409, code: "layout_collision" });
+    // a GitHub failure is a refusal, never a pass; so is no port at all
+    expect(await refusal(issue(r, { setupInstall: layout(() => { throw new Error("boom: secret-name"); }) }))).toEqual({ status: 503, code: "repo_tree_unknown" });
+    expect(await refusal(issue(r, { setupInstall: null }))).toEqual({ status: 503, code: "repo_tree_unknown" });
+    expect(await jobsOf()).toBe(0);
+    // an empty repo (no commit yet), and a repo whose root holds none of the engine's folders, are issued
+    expect((await issue(r, { setupInstall: layout({ empty: true, root: [], docs: null, epics: null }) })).attempt).toBe(1);
+    expect(await jobsOf()).toBe(1);
+    const again = await rig();
+    expect((await issueProjectSetup(depsFor(), principal(again), again.setupId)).attempt).toBe(1);
   });
 
   it("issues a default branch with no commit in direct mode, with the empty base commit, and the next attempt as a pull request once the branch has one", async () => {

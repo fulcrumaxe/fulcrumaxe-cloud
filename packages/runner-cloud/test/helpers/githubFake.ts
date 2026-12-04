@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { GITHUB_GRAPHQL_DOCUMENTS, SETUP_FINISH_DOCUMENTS, SETUP_INSTALL_DOCUMENTS, type GithubClient, type GithubRequest, type GithubResponse } from "../../src/localOnlyGithub.js";
 
 /**
@@ -71,6 +72,11 @@ export interface FakeRepo {
   pulls: FakePullRequest[];
   /** D#845 ON-8f2a: commits by id with their parents (only those a test names; every other id is "no such object", as GitHub answers). */
   commits: Map<string, string[]>;
+  /** D#845 C-A1 (A36): the file paths at the default branch's head (a tree is made from the folders in them). A link is named in `links`. A repository with no branch is empty. */
+  files: string[];
+  links: string[];
+  /** The text of a file by path, for its object id (a file with no text here gets an id made from its path). */
+  contents: Map<string, string>;
   /**
    * D#845 ON-27d3 (A32): the files of a commit's compare against its one parent, by commit id, in the shape GitHub's compare answer gives them (`filename`, `status` and, for a rename or copy, `previous_filename`; `patch` and the
    * url fields are there too, because the real answer carries them). A commit with no entry here compares as an empty change.
@@ -124,7 +130,7 @@ export class FakeGithub implements GithubClient {
   markReadyForbidden = false;
 
   addRepo(owner: string, name: string, over: Partial<Pick<FakeRepo, "defaultBranch" | "supportsDrafts" | "id" | "discussionsEnabled">> & { categories?: string[] } = {}): FakeRepo {
-    const repo: FakeRepo = { id: over.id ?? 1234567, owner, name, defaultBranch: over.defaultBranch ?? "main", supportsDrafts: over.supportsDrafts ?? true, branches: new Map(), pulls: [], commits: new Map(), commitFiles: new Map(), labels: new Map(), discussionsEnabled: over.discussionsEnabled ?? true, categories: [], discussions: [], issues: [], nextNumber: 100 };
+    const repo: FakeRepo = { id: over.id ?? 1234567, owner, name, defaultBranch: over.defaultBranch ?? "main", supportsDrafts: over.supportsDrafts ?? true, branches: new Map(), pulls: [], commits: new Map(), files: [], links: [], contents: new Map(), commitFiles: new Map(), labels: new Map(), discussionsEnabled: over.discussionsEnabled ?? true, categories: [], discussions: [], issues: [], nextNumber: 100 };
     if (repo.discussionsEnabled || over.categories !== undefined) repo.categories = (over.categories ?? ["Announcements", "General", "Ideas", "Polls", "Q&A", "Show and tell"]).map((n, i) => ({ id: `DIC_kwDOFake${repo.id}_${i}`, name: n }));
     repo.branches.set(repo.defaultBranch, { oid: "a".repeat(40), aheadBy: 0, files: [] });
     this.repos.set(`${owner}/${name}`.toLowerCase(), repo);
@@ -467,6 +473,27 @@ export class FakeGithub implements GithubClient {
     const parents = repo.commits.get(String(v.sha));
     if (parents === undefined) return ok({ data: { repository: { object: null } } });
     return ok({ data: { repository: { object: { oid: v.sha, parents: { totalCount: parents.length, nodes: parents.slice(0, 5).map((oid) => ({ oid })) } } } } });
+  }
+
+  /** `RepoLayout`: the entries (name and kind) at the root and under docs and epics. A name that is a file where a folder is asked for selects nothing under the tree fragment, so it answers an empty object, as GitHub does. */
+  private gqlRepoLayout(v: Record<string, unknown>): GithubResponse {
+    const repo = this.repoOf(String(v.owner), String(v.name));
+    if (!repo) return ok({ data: { repository: null }, errors: [{ type: "NOT_FOUND", path: ["repository"], message: "Could not resolve to a Repository." }] });
+    if (repo.branches.size === 0) return ok({ data: { repository: { defaultBranchRef: null, root: null, docs: null, epics: null, team: null, commands: null } } });
+    const all = [...repo.files, ...repo.links];
+    const blobId = (path: string): string => {
+      const text = Buffer.from(repo.contents.get(path) ?? path, "utf8");
+      return createHash("sha1").update(`blob ${String(text.length)}\0`).update(text).digest("hex");
+    };
+    const at = (prefix: string, withOid = false): { entries: Array<{ name: string; type: string; oid?: string }> } | Record<string, never> | null => {
+      if (prefix !== "" && (all.includes(prefix))) return {};
+      const under = prefix === "" ? all : all.filter((f) => f.startsWith(`${prefix}/`)).map((f) => f.slice(prefix.length + 1));
+      if (prefix !== "" && under.length === 0) return null;
+      const names = new Map<string, string>();
+      for (const f of under) names.set(f.split("/")[0]!, f.includes("/") ? "tree" : "blob");
+      return { entries: [...names].map(([name, type]) => ({ name, type, ...(withOid ? { oid: blobId(prefix === "" ? name : `${prefix}/${name}`) } : {}) })) };
+    };
+    return ok({ data: { repository: { defaultBranchRef: { name: repo.defaultBranch }, root: at(""), docs: at("docs", true), epics: at("epics"), team: at(".autonomous-team"), commands: at(".claude/commands") } } });
   }
 
   private gqlRunBranchState(v: Record<string, unknown>): GithubResponse {

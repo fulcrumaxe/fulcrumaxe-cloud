@@ -307,6 +307,9 @@ export const OWN_ERROR_CODES: readonly string[] = [
   "no_runner_mode",
   "public_repo",
   "repo_visibility_unknown",
+  // D#845 C-A1: the setup's layout check (packages/runner-cloud setupLayout.ts), thrown through a variable.
+  "layout_collision",
+  "repo_tree_unknown",
   "repo_not_new",
   "repo_new_unknown",
   "target_not_ready",

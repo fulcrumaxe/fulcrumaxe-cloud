@@ -18,7 +18,7 @@ import { runVmJob, StepRefusal, type VmJobOutcome } from "../vm/jobLifecycle.js"
 import { pullBundle } from "../vm/workspace/bundleOut.js";
 import { DEFAULT_GUEST_PATHS, GuestWorkspaceError, sendWorkspace, type GuestPaths, type WorkspaceArchive } from "../vm/workspace/guestWorkspace.js";
 import type { EngineTransport } from "./engineArchive.js";
-import { BOOTSTRAP, COLDSTART, FINALIZE, MERGE_PROGRAM, runSetupCommand, sendSetupInputs, SetupGuestError } from "./guestScripts.js";
+import { BOOTSTRAP, COLDSTART, FINALIZE, FINALIZE_PLAN_PATH_EXISTS_EXIT, MERGE_PROGRAM, runSetupCommand, sendSetupInputs, SetupGuestError } from "./guestScripts.js";
 import { prepareProjectSetup, type Prepared } from "./prepare.js";
 import { bundleReasonOf, projectSetupPolicy } from "./setupPolicy.js";
 import { pushSetup, type SetupPushDeps } from "./setupPush.js";
@@ -185,7 +185,7 @@ async function setUp(deps: ProjectSetupDeps, job: MachineJobOf<"project_setup">,
           await step("finalize", "started");
           const when = `${String(Math.floor(Date.parse(job.issued_at) / 1000))} +0000`;
           const done = await runSetupCommand(guest, { script: FINALIZE, args: [job.args.engine.version, when, (copy as SetupRepoCopy).archive.commit], limitMs: limits.finalize, onText: sink, signal }, paths);
-          if (done.exitCode !== 0) await fail("finalize", "finalize_failed", done.timedOut ? "timeout" : "exit");
+          if (done.exitCode !== 0) await fail("finalize", "finalize_failed", done.timedOut ? "timeout" : done.exitCode === FINALIZE_PLAN_PATH_EXISTS_EXIT ? "plan_path_exists" : "exit");
           await step("finalize", "ok");
         },
         async bundleOut(name) {

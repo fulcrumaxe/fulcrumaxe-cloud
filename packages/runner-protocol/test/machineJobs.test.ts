@@ -407,3 +407,25 @@ describe("setup progress body", () => {
     });
   });
 });
+
+describe("D#845 C-A1: the layout refusal's closed codes and the paths it names", () => {
+  it("layout_collision and repo_tree_unknown are setup failure codes, and a progress body may fail with either", () => {
+    expect(SETUP_FAILURE_CODES).toEqual(expect.arrayContaining(["layout_collision", "repo_tree_unknown"]));
+    expect(new Set(SETUP_FAILURE_CODES).size).toBe(SETUP_FAILURE_CODES.length);
+  });
+
+  it("a layout path is a plain repo-relative path: no dot segment, no control character, no backslash, a length cap", async () => {
+    const { isLayoutPath, LayoutPaths, LAYOUT_PATHS_MAX, LAYOUT_PATH_MAX_LENGTH } = await import("../src/machineJobs.js");
+    for (const ok of ["scripts", "docs/PRD.md", "epics/01-A1.md", ".claude/x", "a b/c", "x".repeat(LAYOUT_PATH_MAX_LENGTH)]) expect(isLayoutPath(ok), ok).toBe(true);
+    for (const bad of ["", "/abs", "a/", "a//b", "a/../b", "..", ".", "a/./b", "a\\b", "a\nb", "a\u0000b", "a\u007fb", "x".repeat(LAYOUT_PATH_MAX_LENGTH + 1), 1, null, undefined]) expect(isLayoutPath(bad), String(bad)).toBe(false);
+    expect(LayoutPaths.safeParse(Array.from({ length: LAYOUT_PATHS_MAX }, (_, i) => `p${i}`)).success).toBe(true);
+    expect(LayoutPaths.safeParse(Array.from({ length: LAYOUT_PATHS_MAX + 1 }, (_, i) => `p${i}`)).success).toBe(false);
+    expect(LayoutPaths.safeParse(["ok", "../no"]).success).toBe(false);
+  });
+
+  it("planFilePaths is the PRD and one numbered epic per row, two digits at least", async () => {
+    const { planFilePaths } = await import("../src/planFile.js");
+    expect(planFilePaths({ roadmap: [{ row_key: "A1" }, { row_key: "B-2" }] })).toEqual(["docs/PRD.md", "epics/01-A1.md", "epics/02-B-2.md"]);
+    expect(planFilePaths({ roadmap: Array.from({ length: 100 }, (_, i) => ({ row_key: `k${i}` })) }).at(-1)).toBe("epics/100-k99.md");
+  });
+});

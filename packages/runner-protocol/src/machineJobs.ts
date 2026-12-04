@@ -202,6 +202,7 @@ export const SETUP_FAILURE_CODES = [
   // D#845 ON-27d2: what a twin sync may fail with besides the codes above (a path of the private set is `private_path_change`; a public tip that moved is `public_tip_moved`).
   "private_tip_moved", "sync_unsafe_path",
   "engine_fetch_failed", "engine_checksum", "engine_archive_refused", "plan_fetch_failed", "plan_checksum", "plan_invalid", "setup_status_refused", "bootstrap_failed", "finalize_failed",
+  "layout_collision", "repo_tree_unknown",
   "bundle_refused", "push_failed", "direct_raced", "pr_open_failed", "install_head_changed", "pr_scope_refused", "labels_failed", "kind_unsupported", "job_expired", "job_silent", "job_overran", "engine_unsupported", ...SETUP_VM_JOB_CODES,
 ] as const;
 /** The runner's own steps. None reuses a coldstart name (`bundle_out` is not `bundle`, `gh_labels` is not `labels`). */
@@ -211,6 +212,15 @@ export type SetupRunnerStep = (typeof SETUP_RUNNER_STEPS)[number];
 export const MACHINE_JOB_FINAL_STEP: Partial<Record<MachineJobKind, SetupRunnerStep>> = { project_setup: "gh_labels" };
 /** Every sub-step a progress report may name: the runner's steps and the engine's eight coldstart steps. Closed. */
 export const SETUP_SUB_STEPS = ["engine_fetch", "plan_fetch", "sandbox_boot", "workspace_in", "bootstrap", "preflight", "interview", "wiring", "deps", "labels", "sandbox_hook", "bundle", "done", "finalize", "bundle_out", "twin_fetch", "push", "pr_open", "gh_labels"] as const;
+/**
+ * D#845 C-A1: the repo paths a `layout_collision` refusal names. At most `LAYOUT_PATHS_MAX`; each repo-relative, no `..` or `.` segment, no control character, no backslash, at most `LAYOUT_PATH_MAX_LENGTH` characters.
+ * They are the user's own file names: shown as text, never as markup or a link.
+ */
+export const LAYOUT_PATHS_MAX = 50;
+export const LAYOUT_PATH_MAX_LENGTH = 200;
+export const isLayoutPath = (value: unknown): value is string =>
+  typeof value === "string" && value.length >= 1 && value.length <= LAYOUT_PATH_MAX_LENGTH && !value.startsWith("/") && !value.endsWith("/") && !/[\u0000-\u001f\u007f\\]/.test(value) && !value.split("/").some((segment) => segment === "" || segment === "." || segment === "..");
+export const LayoutPaths = z.array(z.string().refine(isLayoutPath)).max(LAYOUT_PATHS_MAX);
 export const SETUP_FAILURE_REASON_PATTERN = /^[a-z][a-z0-9_]{0,31}$/;
 
 const TwinRuleChangeFile = strict({ path: z.string().min(1).max(200), old: z.string().regex(SHA40_PATTERN).nullable(), new: z.string().regex(SHA40_PATTERN) });
