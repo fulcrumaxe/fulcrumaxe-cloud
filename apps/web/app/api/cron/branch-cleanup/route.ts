@@ -5,6 +5,7 @@ import { createPrStateReader } from "../../../../lib/github/prState";
 import { getWorker } from "../../../../lib/worker";
 import { branchCleanupHandler } from "./handler";
 import { cronLog } from "../../../../lib/cronLog";
+import { cronSurfaceActive } from "../../../../lib/surfaces/cronSurface";
 
 /** A pass starts items for 40 seconds at most (packages/worker/src/branchCleanup.ts), well under the minute until the cron fires again. */
 export const maxDuration = 60;
@@ -18,5 +19,6 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
     closePr: createPrCloseOpener(),
     prState: createPrStateReader(),
     log: cronLog,
+    surfaceActive: () => cronSurfaceActive("pipeline"),
   });
 }

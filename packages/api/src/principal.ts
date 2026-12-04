@@ -130,6 +130,18 @@ export function principalIdOf(principal: Principal): string {
   return `session:${principal.userId}`;
 }
 
+/** How many cookies of the Cookie header are the session cookie, named the way `sessionCookieFromHeader` names them (the part before the first `=`, trimmed). */
+export function sessionCookieCount(req: Request): number {
+  const header = req.headers.get("cookie");
+  if (!header) return 0;
+  let n = 0;
+  for (const part of header.split(";")) {
+    const eq = part.indexOf("=");
+    if (eq !== -1 && part.slice(0, eq).trim() === SESSION_COOKIE_NAME) n++;
+  }
+  return n;
+}
+
 export async function resolvePrincipal(
   req: Request,
   pool: Pool,
@@ -146,6 +158,8 @@ export async function resolvePrincipal(
     return resolveApiTokenImpl(pool, authHeader, clientIpFromRequest(req), rateLimitStore);
   }
 
+  // A Cookie header naming the session cookie more than once is ambiguous (parsers disagree on which one counts): refused, whatever the values.
+  if (sessionCookieCount(req) > 1) throw new UnauthenticatedError();
   const cookieToken = sessionCookieFromHeader(req);
   if (cookieToken) {
     const session = await verifySession(cookieToken);

@@ -3,6 +3,7 @@ import type { NextRequest, NextResponse } from "next/server";
 import { getWorker } from "../../../../lib/worker";
 import { proposalVerifySweepHandler, proposalVerifySweepKickHandler } from "./handler";
 import { cronLog } from "../../../../lib/cronLog";
+import { cronSurfaceActive } from "../../../../lib/surfaces/cronSurface";
 
 /**
  * The sweep starts verifier runs itself, and the sandbox target streams and finalizes each run in the invocation that started it (it asks
@@ -17,6 +18,7 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
     cronSecret: process.env.CRON_SECRET ?? "",
     getWorker,
     log: cronLog,
+    surfaceActive: () => cronSurfaceActive("pipeline"),
   });
 }
 
@@ -26,6 +28,7 @@ export async function POST(req: NextRequest): Promise<Response> {
     cronSecret: process.env.CRON_SECRET ?? "",
     getWorker,
     log: cronLog,
+    surfaceActive: () => cronSurfaceActive("pipeline"),
     schedule: (work) => after(() => work),
   });
 }

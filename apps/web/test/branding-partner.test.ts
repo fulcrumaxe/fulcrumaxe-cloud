@@ -14,6 +14,7 @@ import { UNKNOWN_HOST, type HostResolver, type ResolvedHost } from "@fx/partners
 import * as staticRoute from "../app/api/branding/route";
 import * as partnerRoute from "../app/api/branding/partner/route";
 import { partnerBrandingResponse } from "../app/api/branding/partner/handler";
+import { gateDeps } from "../lib/surfaces/routeGates";
 
 const OUR_HOST = "cloud.fulcrumaxe.example";
 const ENV_ON = { FX_PARTNER_LAYER: "on", FX_APP_ORIGIN: `https://${OUR_HOST}` };
@@ -154,6 +155,9 @@ describe("D#4 P02a criterion 4: only the Host header names the host", () => {
   it("the real route function is wired to the Host header: with the layer off it answers the static brand without touching the database", async () => {
     const saved = process.env.FX_PARTNER_LAYER;
     delete process.env.FX_PARTNER_LAYER;
+    // D#893: the route answers only while the `partners` surface is on (its own cases are in cloudRouteSurfaceInventory.test.ts); here it is on, so the layer switch is what is under test.
+    const savedFlags = gateDeps.flags;
+    gateDeps.flags = async () => ({ partners: true }) as never;
     try {
       const req = new NextRequest("https://real.acme.example/api/branding/partner", {
         headers: { host: "real.acme.example", "x-forwarded-host": "victim.example" },
@@ -162,6 +166,7 @@ describe("D#4 P02a criterion 4: only the Host header names the host", () => {
       expect(await res.text()).toBe(JSON.stringify(STATIC_BRAND));
     } finally {
       if (saved !== undefined) process.env.FX_PARTNER_LAYER = saved;
+      gateDeps.flags = savedFlags;
     }
   });
 });

@@ -8,6 +8,7 @@ import { readRepoFileForImport } from "../../../../lib/github/planSource";
 import { liveInstallationTokens } from "@fx/github";
 import { setupRequestCheckHandler } from "./handler";
 import { cronLog } from "../../../../lib/cronLog";
+import { cronSurfaceActive } from "../../../../lib/surfaces/cronSurface";
 
 /** A pass starts checks for 40 seconds at most (checkSweep.ts), well under the minute until the cron fires again. */
 export const maxDuration = 60; // handler.ts TICK_BUDGET_MS: the parity pass starts no check that cannot finish inside it
@@ -26,5 +27,6 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
     twin: { compute: computeTwinParityForJob, ports: twinSweepPorts },
     repoFiles: { read: readRepoFileForImport, liveSecrets: () => liveInstallationTokens() },
     log: cronLog,
+    surfaceActive: () => cronSurfaceActive("pipeline"),
   });
 }

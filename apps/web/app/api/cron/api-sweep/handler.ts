@@ -13,6 +13,7 @@ import {
   type SweepSummary,
 } from "@fx/webhooks";
 import { cronAuthorized } from "../../../../lib/cronAuth";
+import { SURFACE_OFF_SKIP, cronSurfaceActive } from "../../../../lib/surfaces/cronSurface";
 
 /**
  * D#31 API-4a criterion 12: the sweep cron. Matches
@@ -32,6 +33,8 @@ export interface ApiSweepHandlerDeps {
   cronSecret: string;
   platformOpsPool: Parameters<typeof runSweep>[0];
   sender: DeliverySender;
+  /** D#893: false while the cloud-only surface this sweep works for is off everywhere (lib/surfaces/cronSurface.ts); the tick is then a counted skip. Absent: not gated (a unit test). The route passes the real check. */
+  surfaceActive?(): Promise<boolean>;
 }
 
 let cachedPlatformOpsPool: ReturnType<typeof createPool> | undefined;
@@ -76,6 +79,13 @@ export function defaultApiSweepDeps(): ApiSweepHandlerDeps {
   };
 }
 
+/** D#893: the deps the route uses: the defaults plus the gate. A separate function so the defaults (which the sweep's own tests build) stay ungated; the pool getter stays lazy. */
+export function gatedApiSweepDeps(): ApiSweepHandlerDeps {
+  const deps = defaultApiSweepDeps();
+  Object.defineProperty(deps, "surfaceActive", { value: () => cronSurfaceActive("developer_api"), enumerable: true });
+  return deps;
+}
+
 type RunSweepFn = (pool: ApiSweepHandlerDeps["platformOpsPool"], sender: DeliverySender) => Promise<SweepSummary>;
 type NextDueFn = (pool: ApiSweepHandlerDeps["platformOpsPool"]) => Promise<number | null>;
 
@@ -117,6 +127,10 @@ export async function apiSweepHandler(
     return NextResponse.json({ error: "unauthenticated" }, { status: 401 });
   }
 
+  if (deps.surfaceActive && !(await deps.surfaceActive())) {
+    console.info("cron.surface_skip api-sweep");
+    return NextResponse.json(SURFACE_OFF_SKIP, { status: 200 });
+  }
   const summary = await gatedSweep(deps, runSweepFn, nextDueFn, false);
   if (summary === null) return NextResponse.json({ skipped: true, reason: "no_pending_work" }, { status: 200 });
   return NextResponse.json(summary, { status: 200 });
@@ -151,10 +165,16 @@ export async function apiSweepKickHandler(
   if (!verifyApiSweepKick(req.headers.get(API_SWEEP_KICK_HEADER), body, apiSweepKickKey(deps.cronSecret), nowSeconds())) {
     return new Response(null, { status: 401 });
   }
+  const sweepDeps = deps.sweepDeps();
+  // D#893: a signed kick for a surface that is off is acknowledged and starts nothing.
+  if (sweepDeps.surfaceActive && !(await sweepDeps.surfaceActive())) {
+    console.info("cron.surface_skip api-sweep");
+    return new Response(null, { status: 202 });
+  }
   if (!kickSweepInFlight) {
     kickSweepInFlight = true;
     deps.schedule(
-      gatedSweep(deps.sweepDeps(), runSweepFn, nextDueFn, true)
+      gatedSweep(sweepDeps, runSweepFn, nextDueFn, true)
         .catch((err: unknown) => reportError(err, { stage: "cron.api_sweep.kick", route: "/api/cron/api-sweep" }))
         .finally(() => {
           kickSweepInFlight = false;

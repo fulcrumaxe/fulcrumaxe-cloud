@@ -3,6 +3,7 @@ import { runGatedTick } from "@fx/core/src/pendingWork";
 import type { ProposalVerifySweepWorker } from "../../../../lib/worker";
 import { VERIFY_SWEEP_KICK_HEADER, verifySweepKickKey, verifyVerifySweepKick } from "@fx/webhooks";
 import { cronAuthorized } from "../../../../lib/cronAuth";
+import { SURFACE_OFF_SKIP } from "../../../../lib/surfaces/cronSurface";
 
 /**
  * D#483 S4-b2b: the claim verifier cron (every 15 minutes). S4-c2: the same tick first drains the install and payment discovery queue (no cron of its own). One pass of the worker's verifier sweep: proposals waiting to be checked are
@@ -22,6 +23,8 @@ export interface ProposalVerifySweepHandlerDeps {
   cronSecret: string;
   /** Called only after the request is authenticated and the tick has decided to connect. Null while not configured. */
   getWorker(): Promise<ProposalVerifySweepWorker | null>;
+  /** D#893: false while the cloud-only surface this sweep works for is off everywhere (lib/surfaces/cronSurface.ts); the tick is then a counted skip. Absent: not gated (a unit test). The route passes the real check. */
+  surfaceActive?(): Promise<boolean>;
   log(line: string): void;
   now?(): number;
 }
@@ -83,6 +86,10 @@ export async function proposalVerifySweepHandler(req: NextRequest, deps: Proposa
   if (!cronAuthorized("/api/cron/proposal-verify-sweep", req.headers.get("authorization"), deps.cronSecret)) {
     return NextResponse.json({ error: "unauthenticated" }, { status: 401 });
   }
+  if (deps.surfaceActive && !(await deps.surfaceActive())) {
+    deps.log("cron.surface_skip proposal-verify-sweep");
+    return NextResponse.json(SURFACE_OFF_SKIP, { status: 200 });
+  }
   const ran = await gatedTick(deps, false);
   if (ran === null) return NextResponse.json({ skipped: true, reason: "no_pending_work" }, { status: 200 });
   return NextResponse.json(ran.result, { status: 200 });
@@ -108,6 +115,11 @@ export async function proposalVerifySweepKickHandler(req: Request, deps: Proposa
   const nowSeconds = deps.nowSeconds ?? (() => Math.floor(Date.now() / 1000));
   if (!verifyVerifySweepKick(req.headers.get(VERIFY_SWEEP_KICK_HEADER), body, verifySweepKickKey(deps.cronSecret), nowSeconds())) {
     return new Response(null, { status: 401 });
+  }
+  // D#893: a signed kick for a surface that is off is acknowledged and starts nothing.
+  if (deps.surfaceActive && !(await deps.surfaceActive())) {
+    deps.log("cron.surface_skip proposal-verify-sweep");
+    return new Response(null, { status: 202 });
   }
   if (!kickInFlight) {
     kickInFlight = true;

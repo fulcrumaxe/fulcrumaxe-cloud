@@ -35,6 +35,11 @@ export interface SetupRequestCheckHandlerDeps {
   twin?: { compute: TwinParityCompute; ports: TwinWorkPorts };
   /** D#601 MEM-5b: the repo instruction file import, run in the same sweep for the files whose time has come. Absent, none runs. */
   repoFiles?: { read: RepoFileRead; liveSecrets: LiveSecretsSource };
+  /**
+   * D#893: false while `pipeline` is off everywhere (lib/surfaces/cronSurface.ts). This sweep is shared: the private twins' parity and work are the engine's and ALWAYS run, while the plane parity
+   * pass and the repo instruction import are pipeline's and are left out of a tick when this says false (a counted skip of those two parts, not an error). Absent: not gated (a unit test).
+   */
+  surfaceActive?(): Promise<boolean>;
   log(line: string): void;
   now?(): number;
 }
@@ -44,6 +49,10 @@ export async function setupRequestCheckHandler(req: NextRequest, deps: SetupRequ
     return NextResponse.json({ error: "unauthenticated" }, { status: 401 });
   }
   const deadlineAt = (deps.now ?? Date.now)() + TICK_BUDGET_MS;
+  const pipelineOff = deps.surfaceActive !== undefined && !(await deps.surfaceActive());
+  if (pipelineOff) deps.log("cron.surface_skip setup-request-check (plane parity, repo files)");
+  const planeParity = pipelineOff ? undefined : deps.planeParity;
+  const repoFiles = pipelineOff ? undefined : deps.repoFiles;
   const ran = await runGatedTick(
     "setup-request-check",
     async () => {
@@ -52,7 +61,7 @@ export async function setupRequestCheckHandler(req: NextRequest, deps: SetupRequ
         deps.log("setup request check: worker not configured");
         return { result: { configured: false }, workFound: false, nextDueAt: null };
       }
-      const { nextDueAt, ...counts } = await worker.sweepSetupRequestChecks({ envSource: deps.envSource, ...(deps.planeParity ? { planeParity: deps.planeParity } : {}), ...(deps.twin ? { twin: deps.twin } : {}), ...(deps.repoFiles ? { repoFiles: deps.repoFiles } : {}), ...(deps.planeParity || deps.twin || deps.repoFiles ? { deadlineAt } : {}) });
+      const { nextDueAt, ...counts } = await worker.sweepSetupRequestChecks({ envSource: deps.envSource, ...(planeParity ? { planeParity } : {}), ...(deps.twin ? { twin: deps.twin } : {}), ...(repoFiles ? { repoFiles } : {}), ...(planeParity || deps.twin || repoFiles ? { deadlineAt } : {}) });
       return { result: { configured: true, ...counts }, workFound: counts.listed > 0, nextDueAt };
     },
     deps.log,
