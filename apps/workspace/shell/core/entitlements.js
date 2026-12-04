@@ -15,6 +15,26 @@ import { getFeatures } from './features.js';
   const REST_URL = '/api/entitlements/me';
   const WS_PATH  = '/api/ws/entitlements';
 
+  // D#893 PR-8a: which product areas ("surfaces") this account has, exactly as /api/entitlements/me
+  // answers them: `surfaces: { pipeline: false, ... }`. The shell never decides this itself. It lives in
+  // this file (not a new one) because the boot-file budget has no room for another. Unknown (the read
+  // failed or the server sent no map) reads as OFF for everything but `engine`, so a failed read never
+  // shows an off surface; the apps then stay as today's Deny-by-default decisions make them.
+  window.FULCSurfaces = {
+    _flags: null,
+    // Surface keys are lower-case words (engine, pipeline, hosted_plans, ...); `engine` is always on.
+    on(key) {
+      if (key === 'engine') return true;
+      return !!this._flags && this._flags[key] === true;
+    },
+    _apply(map) {
+      if (!map || typeof map !== 'object' || Array.isArray(map)) return;
+      const flags = {};
+      for (const [k, v] of Object.entries(map)) flags[k] = v === true;
+      this._flags = flags;
+    },
+  };
+
   window.FULCEntitlements = {
     _decisions:    new Map(),
     _listeners:    [],
@@ -111,6 +131,7 @@ import { getFeatures } from './features.js';
         if (res.ok) {
           const data = await res.json();
           this._applyDefault(data.default);
+          window.FULCSurfaces._apply(data.surfaces);
           this._applyDecisions(data.entitlements || data.decisions || {});
         }
       } catch (e) {
@@ -142,6 +163,7 @@ import { getFeatures } from './features.js';
         if (res.ok) {
           const data = await res.json();
           this._applyDefault(data.default);
+          window.FULCSurfaces._apply(data.surfaces);
           this._applyDecisions(data.entitlements || data.decisions || {});
         }
       } catch (e) {
@@ -160,7 +182,24 @@ import { getFeatures } from './features.js';
         this._decisions.set(cap, decision);
         changed = true;
       }
+      this._dropOffSurfaceApps();
       if (changed) this._notify();
+    },
+
+    // D#893 PR-8a: an app whose surface is off is ABSENT, not locked. The server marks each one with an
+    // `app.<id>` Deny whose reason is `surface_off`; this narrows the one-way app scope (FULCApps.restrictTo)
+    // so the desktop, launcher, palette, dock, switcher and FULCWM.open() all lose it at once.
+    _dropOffSurfaceApps() {
+      const reg = window.FULCApps;
+      if (!reg || typeof reg.restrictTo !== 'function') return;
+      const keep = [];
+      let dropped = false;
+      for (const app of reg.all()) {
+        const d = this._decisions.get(app.capability || ('app.' + app.id));
+        if (d && d.type === 'Deny' && d.reason === 'surface_off') dropped = true;
+        else keep.push(app.id);
+      }
+      if (dropped) reg.restrictTo(keep);
     },
 
     _applyPatch(patches) {
@@ -175,6 +214,7 @@ import { getFeatures } from './features.js';
           changed = true;
         }
       }
+      this._dropOffSurfaceApps();
       if (changed) this._notify();
     },
 
