@@ -6,7 +6,7 @@ import { SESSION_COOKIE_NAME, signSession } from '@fx/core/src/auth/session.js';
 import { insertApiToken } from '@fx/core/src/tokens/service.js';
 import { MachineOpsError, connectHetznerCredential, machineKekSource } from '@fx/model-connection';
 import { createHetznerCredentialProbe } from '../../hetzner/src/index.js';
-import { newWorld, startStrictHetzner, type FakeWorld, type StrictHetzner } from '../../hetzner/test/helpers/strictHetzner.js';
+import { TEST_SSH_KEY_ID, newWorld, seedSshKey, startStrictHetzner, type FakeWorld, type StrictHetzner } from '../../hetzner/test/helpers/strictHetzner.js';
 import { handleApiRequest } from '../src/handler.js';
 import { effectivePrincipals } from '../src/registry.js';
 import { ROUTES } from '../src/routes/index.js';
@@ -53,6 +53,7 @@ describe('machine read routes', () => {
   beforeEach(async () => {
     token = newToken();
     world = newWorld([token]);
+    seedSshKey(world);
     fake = await startStrictHetzner(world);
     const kek = machineKekSource({ FX_MACHINE_KEK_V1: randomBytes(32).toString('base64') });
     machineServerDeps.getKek = () => kek;
@@ -89,7 +90,7 @@ describe('machine read routes', () => {
   const getJson = async (who: Who, path: string) => { const r = await call(who, 'GET', path); return { status: r.status, body: (await r.json()) as Record<string, any> }; };
   const catalogCalls = () => world.requests.filter((r) => r.path.startsWith('/v1/server_types')).length;
   let n = 0;
-  const makeServer = (who: Who) => call(who, 'POST', '/machine-servers', { body: { server_type: 'cx22', location: 'fsn1', quoted: LIVE }, headers: { 'idempotency-key': `read-${++n}-${randomUUID()}` } });
+  const makeServer = (who: Who) => call(who, 'POST', '/machine-servers', { body: { server_type: 'cx22', location: 'fsn1', ssh_key_id: TEST_SSH_KEY_ID, quoted: LIVE }, headers: { 'idempotency-key': `read-${++n}-${randomUUID()}` } });
 
   describe('the routes', () => {
     it('are session-only; the catalog, credential and list reads are owner-or-admin; the catalog is limited like the quote', () => {

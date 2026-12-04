@@ -6,7 +6,7 @@ import { SESSION_COOKIE_NAME, signSession } from '@fx/core/src/auth/session.js';
 import { insertApiToken } from '@fx/core/src/tokens/service.js';
 import { connectHetznerCredential, machineKekSource, removeHetznerCredential } from '@fx/model-connection';
 import { createHetznerCredentialProbe } from '../../hetzner/src/index.js';
-import { newWorld, startStrictHetzner, type FakeWorld, type StrictHetzner } from '../../hetzner/test/helpers/strictHetzner.js';
+import { TEST_SSH_KEY_ID, newWorld, seedSshKey, startStrictHetzner, type FakeWorld, type StrictHetzner } from '../../hetzner/test/helpers/strictHetzner.js';
 import { handleApiRequest } from '../src/handler.js';
 import { ROUTES } from '../src/routes/index.js';
 import { generateToken } from '../src/tokens/format.js';
@@ -50,6 +50,7 @@ describe('machine servers: lifecycle, orphans and delete', () => {
   beforeEach(async () => {
     token = newToken();
     world = newWorld([token]);
+    seedSshKey(world);
     fake = await startStrictHetzner(world);
     const kek = machineKekSource({ FX_MACHINE_KEK_V1: randomBytes(32).toString('base64') });
     machineServerDeps.getKek = () => kek;
@@ -79,7 +80,7 @@ describe('machine servers: lifecycle, orphans and delete', () => {
   }
   const ctxOf = (who: Who): ServerCtx => ({ pool: appUserPool, principal: who });
   const create = async (who: Who, key: string): Promise<string> => {
-    const res = await call(who, 'POST', '', { server_type: 'cx22', location: 'fsn1', quoted: LIVE }, { 'idempotency-key': key });
+    const res = await call(who, 'POST', '', { server_type: 'cx22', location: 'fsn1', ssh_key_id: TEST_SSH_KEY_ID, quoted: LIVE }, { 'idempotency-key': key });
     expect(res.status).toBe(201);
     return ((await res.json()) as Reply).id;
   };
@@ -109,7 +110,7 @@ describe('machine servers: lifecycle, orphans and delete', () => {
         const id = (await admin.query<{ id: string }>(`SELECT id FROM managed_servers WHERE account_id = $1 ORDER BY created_at DESC LIMIT 1`, [who.accountId])).rows[0]!.id;
         await hook(id);
       };
-      const res = await call(who, 'POST', '', { server_type: 'cx22', location: 'fsn1', quoted: LIVE }, { 'idempotency-key': key });
+      const res = await call(who, 'POST', '', { server_type: 'cx22', location: 'fsn1', ssh_key_id: TEST_SSH_KEY_ID, quoted: LIVE }, { 'idempotency-key': key });
       delete machineServerDeps.checkpoint;
       return res;
     };
@@ -433,11 +434,11 @@ describe('machine servers: lifecycle, orphans and delete', () => {
         k(8005, { 'fx-ephemeral-key': '1', 'fx-account': who.accountId }), // missing the managed label
       );
       await sweepOrphans(ctxOf(who), credId);
-      expect(world.sshKeys.map((x) => x.id).sort()).toEqual([8002, 8003, 8004, 8005]);
+      expect(world.sshKeys.map((x) => x.id).sort()).toEqual([TEST_SSH_KEY_ID, 8002, 8003, 8004, 8005]);
       // Once that create is old, its key is a leftover too.
       await admin.query(`UPDATE managed_servers SET created_at = now() - interval '20 minutes' WHERE id = $1`, [live]);
       await sweepOrphans(ctxOf(who), credId);
-      expect(world.sshKeys.map((x) => x.id).sort()).toEqual([8003, 8004, 8005]);
+      expect(world.sshKeys.map((x) => x.id).sort()).toEqual([TEST_SSH_KEY_ID, 8003, 8004, 8005]);
     });
 
     it('gives a cleanup_failed row the id of the server that landed after all, so Delete can remove it', async () => {

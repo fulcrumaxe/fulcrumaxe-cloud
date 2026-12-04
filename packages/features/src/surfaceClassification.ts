@@ -112,6 +112,7 @@ export const API_MODULES: Readonly<Record<string, ApiModuleClass>> = {
   repoTwins: eng,
   "machine-credential": eng,
   "machine-servers": eng,
+  "machine-ssh-keys": eng,
   "machine-park": eng,
   "machine-unpark": eng,
   "new-project-interview": eng,

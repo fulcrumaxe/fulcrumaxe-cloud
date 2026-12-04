@@ -45,7 +45,7 @@ export type ServerStatus = "running" | "initializing" | "starting" | "stopping" 
 export interface Server { id: number; name: string; status: ServerStatus; created: string; ipv4: string | null; ipv6: string | null; labels: Record<string, string>; serverType: { id: number; name: string }; location: { id: number; name: string }; firewalls: Array<{ id: number; status: string }> }
 export interface FirewallRule { description: string | null; direction: "in" | "out"; protocol: string; port: string | null; sourceIps: string[]; destinationIps: string[] }
 export interface Firewall { id: number; name: string; labels: Record<string, string>; rules: FirewallRule[] }
-export interface SshKey { id: number; name: string; fingerprint: string; labels: Record<string, string> }
+export interface SshKey { id: number; name: string; fingerprint: string; labels: Record<string, string>; created: string }
 export interface Action { id: number; command: string; status: "running" | "success" | "error"; progress: number; started: string; finished: string | null; error: { code: string; message: string } | null }
 /** `createdFromId` is the server a snapshot was taken from (`created_from.id`; `bound_to` is set only on backups); `imageSize` (GB) is null until the image is `available`. */
 export interface Image { id: number; status: ImageStatus; type: string; imageSize: number | null; created: string; labels: Record<string, string>; createdFromId: number | null; description: string | null }
@@ -130,7 +130,7 @@ export const parseFirewall = (v: unknown, at = "firewall"): Firewall => {
 
 export const parseSshKey = (v: unknown, at = "ssh_key"): SshKey => {
   const o = rec(v, at);
-  return { id: int(o.id, `${at}.id`), name: str(o.name, `${at}.name`), fingerprint: str(o.fingerprint, `${at}.fingerprint`), labels: labels(o.labels, `${at}.labels`) };
+  return { id: int(o.id, `${at}.id`), name: str(o.name, `${at}.name`), fingerprint: str(o.fingerprint, `${at}.fingerprint`), labels: labels(o.labels, `${at}.labels`), created: str(o.created, `${at}.created`) };
 };
 
 /** The create response: the server and its action. `root_password` and `next_actions` are deliberately not read. */

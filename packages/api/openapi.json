@@ -14902,6 +14902,18 @@
                               "null"
                             ]
                           },
+                          "ssh_key_id": {
+                            "anyOf": [
+                              {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
                           "failure_code": {
                             "type": [
                               "string",
@@ -15047,6 +15059,7 @@
                           "server_type",
                           "location",
                           "public_ipv4",
+                          "ssh_key_id",
                           "failure_code",
                           "price",
                           "claude_signed_in",
@@ -15125,7 +15138,7 @@
       "post": {
         "operationId": "createHetznerServer",
         "summary": "Create a Hetzner Cloud server with the stored token, at the price the person was shown",
-        "description": "Session only, owner or admin. Needs an `Idempotency-Key`: the same key answers the server the first request made and creates nothing more (the answer carries `Idempotent-Replayed: true`). `quoted` must equal the live price; any difference is 409 `price_changed` and nothing is created. A failure part way undoes what was made (firewall, token, server) and leaves the row `failed`.",
+        "description": "Session only, owner or admin. Needs an `Idempotency-Key`: the same key answers the server the first request made and creates nothing more (the answer carries `Idempotent-Replayed: true`). `quoted` must equal the live price; any difference is 409 `price_changed` and nothing is created. `ssh_key_id` is required and must be one of the account's own SSH keys at Hetzner (422 `ssh_key_not_found`, nothing created); port 22 is open on the server's firewall. A failure part way undoes what was made (firewall, token, server) and leaves the row `failed`.",
         "security": [
           {
             "session": []
@@ -15189,6 +15202,7 @@
                 "required": [
                   "server_type",
                   "location",
+                  "ssh_key_id",
                   "quoted"
                 ],
                 "additionalProperties": false
@@ -15236,6 +15250,18 @@
                       "type": [
                         "string",
                         "null"
+                      ]
+                    },
+                    "ssh_key_id": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
+                        {
+                          "type": "null"
+                        }
                       ]
                     },
                     "failure_code": {
@@ -15383,6 +15409,7 @@
                     "server_type",
                     "location",
                     "public_ipv4",
+                    "ssh_key_id",
                     "failure_code",
                     "price",
                     "claude_signed_in",
@@ -16005,6 +16032,18 @@
                         "null"
                       ]
                     },
+                    "ssh_key_id": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "failure_code": {
                       "type": [
                         "string",
@@ -16150,6 +16189,7 @@
                     "server_type",
                     "location",
                     "public_ipv4",
+                    "ssh_key_id",
                     "failure_code",
                     "price",
                     "claude_signed_in",
@@ -16940,6 +16980,406 @@
           },
           "503": {
             "description": "Error `not_configured`: the queued run cannot be started here. Nothing was done.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/machine-ssh-keys": {
+      "get": {
+        "operationId": "listHetznerSshKeys",
+        "summary": "The SSH keys in the account's Hetzner project that a server can be made with",
+        "description": "Session only, owner or admin. Read from Hetzner on each call, newest first: the id, name, fingerprint and creation time of each key, never the key itself. Keys the app made for servers of an older version are not listed. With no Hetzner token connected the answer is 404 `not_connected`. `credential_invalid` means the stored token was refused; a `hetzner_*` code means Hetzner did not answer or refused.",
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The SSH keys in the account's Hetzner project that a server can be made with",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "type": "object",
+                  "properties": {
+                    "keys": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "integer",
+                            "exclusiveMinimum": 0,
+                            "maximum": 9007199254740991
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "fingerprint": {
+                            "type": "string"
+                          },
+                          "created": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "name",
+                          "fingerprint",
+                          "created"
+                        ],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": [
+                    "keys"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Error `rate_limited`: this account or user made too many calls to this operation in a short time. Carries an integer `Retry-After` in seconds; nothing was done.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before trying again.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "addHetznerSshKey",
+        "summary": "Add a public SSH key (with a name) to the account's Hetzner project",
+        "description": "Session only, owner or admin. `public_key` is one OpenSSH public key line: `ssh-ed25519`, or `ssh-rsa` with at least 3072 bits; anything else is 422 `invalid_ssh_key`. Only the public half is accepted and kept. 409 `ssh_key_exists` (Hetzner already has that key) or `ssh_key_limit` (the Hetzner project is full). Writes one `machine_credential.added` audit row naming the key id, name and fingerprint. With no Hetzner token connected the answer is 404 `not_connected`. `credential_invalid` means the stored token was refused; a `hetzner_*` code means Hetzner did not answer or refused.",
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "maxLength": 200
+                  },
+                  "public_key": {
+                    "type": "string",
+                    "maxLength": 4096
+                  }
+                },
+                "required": [
+                  "name",
+                  "public_key"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Add a public SSH key (with a name) to the account's Hetzner project",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "integer",
+                      "exclusiveMinimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "fingerprint": {
+                      "type": "string"
+                    },
+                    "created": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "name",
+                    "fingerprint",
+                    "created"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Error `rate_limited`: this account or user made too many calls to this operation in a short time. Carries an integer `Retry-After` in seconds; nothing was done.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before trying again.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/machine-ssh-keys/{id}": {
+      "delete": {
+        "operationId": "deleteHetznerSshKey",
+        "summary": "Delete one SSH key from the account's Hetzner project",
+        "description": "Session only, owner or admin. Refused with 409 `ssh_key_in_use` while a server that is not deleted (stopped, being made, starting or ready) was made with the key. A key that is not in the account's Hetzner project is 404. A malformed id is 400 `invalid_request`. Writes one `machine_credential.removed` audit row. With no Hetzner token connected the answer is 404 `not_connected`. `credential_invalid` means the stored token was refused; a `hetzner_*` code means Hetzner did not answer or refused.",
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Delete one SSH key from the account's Hetzner project",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "integer",
+                      "exclusiveMinimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "deleted": {
+                      "type": "boolean",
+                      "const": true
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "deleted"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Error `ssh_key_in_use`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Error `rate_limited`: this account or user made too many calls to this operation in a short time. Carries an integer `Retry-After` in seconds; nothing was done.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before trying again.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Error",
             "content": {
               "application/json": {
                 "schema": {

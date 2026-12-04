@@ -1695,6 +1695,7 @@ export interface Operations {
         server_type: string | null;
         location: string | null;
         public_ipv4: string | null;
+        ssh_key_id: (number) | (null);
         failure_code: string | null;
         price: ({
           currency: string;
@@ -1729,7 +1730,7 @@ export interface Operations {
       server_type: string;
       location: string;
       name?: string;
-      ssh_key_id?: number;
+      ssh_key_id: number;
       quoted: {
         currency: string;
         hourly_gross: string;
@@ -1745,6 +1746,7 @@ export interface Operations {
       server_type: string | null;
       location: string | null;
       public_ipv4: string | null;
+      ssh_key_id: (number) | (null);
       failure_code: string | null;
       price: ({
         currency: string;
@@ -1843,6 +1845,7 @@ export interface Operations {
       server_type: string | null;
       location: string | null;
       public_ipv4: string | null;
+      ssh_key_id: (number) | (null);
       failure_code: string | null;
       price: ({
         currency: string;
@@ -1933,6 +1936,44 @@ export interface Operations {
       id: string;
       repo_id: string;
       status: "deleting";
+    };
+  };
+  listHetznerSshKeys: {
+    path: undefined;
+    query: undefined;
+    body: undefined;
+    response: {
+      keys: Array<{
+        id: number;
+        name: string;
+        fingerprint: string;
+        created: string;
+      }>;
+    };
+  };
+  addHetznerSshKey: {
+    path: undefined;
+    query: undefined;
+    body: {
+      name: string;
+      public_key: string;
+    };
+    response: {
+      id: number;
+      name: string;
+      fingerprint: string;
+      created: string;
+    };
+  };
+  deleteHetznerSshKey: {
+    path: {
+      id: string;
+    };
+    query: undefined;
+    body: undefined;
+    response: {
+      id: number;
+      deleted: true;
     };
   };
   parkHetznerServer: {
@@ -8295,6 +8336,39 @@ export const operations = {
     pathParams: ["id"],
     queryParams: [],
     hasBody: true,
+  },
+  listHetznerSshKeys: {
+    method: "GET",
+    path: "/api/v1/machine-ssh-keys",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: [],
+    queryParams: [],
+    hasBody: false,
+  },
+  addHetznerSshKey: {
+    method: "POST",
+    path: "/api/v1/machine-ssh-keys",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: [],
+    queryParams: [],
+    hasBody: true,
+  },
+  deleteHetznerSshKey: {
+    method: "DELETE",
+    path: "/api/v1/machine-ssh-keys/{id}",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: ["id"],
+    queryParams: [],
+    hasBody: false,
   },
   parkHetznerServer: {
     method: "POST",

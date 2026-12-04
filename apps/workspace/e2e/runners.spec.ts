@@ -157,6 +157,8 @@ async function setup(page: Page, tweak: Omit<Partial<Mock>, "hz"> & { hz?: Parti
       hz.credential = fx("getHetznerCredential", "200-connected.json");
       return json(route, 201, fx("connectHetznerCredential", "201-connected.json"));
     }
+    // D#587: the create dialog reads the account's SSH keys (the contract fixture holds one, id 4242) and sends the one it chose.
+    if (p === "/api/v1/machine-ssh-keys" && req.method() === "GET") return json(route, 200, fx("listHetznerSshKeys", "200-list.json"));
     if (p === "/api/v1/machine-servers" && req.method() === "GET") hz.listReads++;
     if (p === "/api/v1/machine-servers" && req.method() === "GET") return hz.serversFail ? refusal(route, 503, "unavailable") : json(route, 200, { servers: hz.servers });
     if (p === "/api/v1/machine-servers" && req.method() === "POST") {
@@ -1080,7 +1082,7 @@ test.describe("D#845 MC-10b1: the server list and the create dialog", () => {
     await press(go(page));
     await expect(dlg).toHaveCount(0);
     expect(mock.hz.created).toHaveLength(1);
-    expect(mock.hz.created[0]!.body).toEqual({ server_type: "cx32", location: "fsn1", quoted: { currency: "EUR", hourly_gross: "0.0070", monthly_gross: "4.5101", ipv4_monthly_gross: "0.5950" } });
+    expect(mock.hz.created[0]!.body).toEqual({ server_type: "cx32", location: "fsn1", ssh_key_id: 4242, quoted: { currency: "EUR", hourly_gross: "0.0070", monthly_gross: "4.5101", ipv4_monthly_gross: "0.5950" } });
     expect(mock.hz.created[0]!.key).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
     await expect(t(page, "runners-servers-created")).toBeVisible();
     await expect(t(page, "runners-server").first().locator('[data-testid="runners-server-status"]')).toHaveText("Creating");

@@ -6,7 +6,7 @@
 import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  CLEAN_REFUSALS, SERVER_BEING_CREATED, SIGN_IN_AGAIN, TIER_NOTICE, TOO_MANY_TRIES, UNKNOWN_OUTCOME, availableIn, catalogUrl, connectSentence, connectedText, createCreator, createSentence, createServers, moneyText, offeredIn, priceLine, quoteUrl, readCatalog,
+  CLEAN_REFUSALS, SERVER_BEING_CREATED, SIGN_IN_AGAIN, TIER_NOTICE, TOO_MANY_TRIES, UNKNOWN_OUTCOME, availableIn, catalogUrl, connectSentence, connectedText, createCreator as createCreatorRaw, createSentence, createServers, moneyText, offeredIn, priceLine, quoteUrl, readCatalog,
   readCredential, readQuote, readServers, removeSentence, specsText, totalText, unlabelledText, SERVER_WORDS, HETZNER_STEPS, FAILED_BY_CODE, FAILED_OTHER, failedWords,
 } from "../apps/runners/runners-fleet.js";
 
@@ -20,6 +20,12 @@ const TOKEN = ["hz", "T0kenT0kenT0kenT0kenT0kenT0kenT0kenT0ken1234a1b2"].join("_
 const fail = (status, code, extra = {}) => Object.assign(new Error("server text that must never be shown"), { status, code, retryAfter: 0, ...extra });
 const catalogFor = (url) => (url.includes("location=nbg1") ? CATALOG_NBG1 : url.includes("location=fsn1") ? CATALOG_FSN1 : CATALOG_ALL);
 const clean = (v) => expect(JSON.stringify(v)).not.toMatch(/null|undefined|NaN/);
+// D#587: a create always names one of the person's SSH keys. These tests choose one as the page does, as soon as the dialog opens; the tests of the key itself are in runners-sshkeys.test.mjs.
+const KEY_ID = 4242;
+const createCreator = (opts) => {
+  const c = createCreatorRaw(opts);
+  return { ...c, open: () => { const p = c.open(); c.chooseKey(KEY_ID); return p; }, get state() { return c.state; } };
+};
 
 describe("the Hetzner credential", () => {
   it("reads connected, invalid and none from the contract fixtures, and only the last four characters of a hint", () => {
@@ -310,9 +316,9 @@ describe("the create dialog", () => {
     const [a, b] = await Promise.all([c.submit(), c.submit()]);
     expect([a.ok, b.ok].sort()).toEqual([false, true]);
     expect(posts(log)).toHaveLength(1);
-    expect(posts(log)[0]).toMatchObject({ url: "/api/v1/machine-servers", body: { server_type: "cx32", location: "fsn1", quoted: { currency: "EUR", hourly_gross: "0.0070", monthly_gross: "4.5101", ipv4_monthly_gross: "0.5950" } } });
+    expect(posts(log)[0]).toMatchObject({ url: "/api/v1/machine-servers", body: { server_type: "cx32", location: "fsn1", ssh_key_id: KEY_ID, quoted: { currency: "EUR", hourly_gross: "0.0070", monthly_gross: "4.5101", ipv4_monthly_gross: "0.5950" } } });
     expect(posts(log)[0].key).toMatch(/^00000000-0000-4000-8000-\d{12}$/);
-    expect(Object.keys(posts(log)[0].body).sort()).toEqual(["location", "quoted", "server_type"]); // no SSH key and no name are sent
+    expect(Object.keys(posts(log)[0].body).sort()).toEqual(["location", "quoted", "server_type", "ssh_key_id"]); // the person's key is sent; no name is
   });
 
   it("after a price change nothing is created, the new live price shows, and the next press is the second click", async () => {
@@ -636,13 +642,13 @@ describe("the create dialog", () => {
     expect(new Set(posts(log).map((x) => x.key)).size).toBe(1);
   });
 
-  it("the clean list is the server's REFUSED set (as hetzner_ codes) plus the seven handler refusals", () => {
+  it("the clean list is the server's REFUSED set (as hetzner_ codes) plus the eight handler refusals", () => {
     const src = readFileSync(new URL("../../../packages/api/src/machines/servers.ts", import.meta.url), "utf8");
     const m = /const REFUSED = new Set<HetznerCode>\(\[([^\]]*)\]\)/.exec(src);
     expect(m, "REFUSED not found in servers.ts").not.toBeNull();
     const refused = [...m[1].matchAll(/"([a-z_]+)"/g)].map((x) => `hetzner_${x[1]}`);
     expect(refused.length).toBeGreaterThan(0);
-    const six = ["price_changed", "price_unavailable", "credential_invalid", "not_connected", "not_configured", "machine_kek_unset", "create_lock_lost"];
+    const six = ["price_changed", "price_unavailable", "credential_invalid", "not_connected", "not_configured", "machine_kek_unset", "create_lock_lost", "ssh_key_not_found"];
     expect([...CLEAN_REFUSALS].sort()).toEqual([...refused, ...six].sort());
   });
 
