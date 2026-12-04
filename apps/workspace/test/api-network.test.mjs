@@ -291,6 +291,19 @@ describe("api() server_error and what reaches the screen", () => {
     }
   });
 
+  it("D#845 C-A1: a 409 layout_collision carries the paths it names: plain strings only, at most 50, none with a control character; anything else is dropped", async () => {
+    const send = async (paths) => {
+      fetch.mockReset();
+      fetch.mockResolvedValue(reply(409, JSON.stringify({ error: { code: "layout_collision", message: "x" }, paths })));
+      return api("POST", "/api/v1/x", {}).catch((e) => e);
+    };
+    expect((await send(["scripts", "docs/PRD.md"])).paths).toEqual(["scripts", "docs/PRD.md"]);
+    expect((await send(["ok", 5, null, "", "a\nb", "x".repeat(201), { a: 1 }])).paths).toEqual(["ok"]);
+    expect((await send(Array.from({ length: 80 }, (_, i) => "p" + i))).paths).toHaveLength(50);
+    expect((await send("scripts")).paths).toBeUndefined();
+    expect((await send(undefined)).paths).toBeUndefined();
+  });
+
   it("a 5xx with no JSON code has code server_error", async () => {
     fetch.mockResolvedValue(reply(500, "<html>oops</html>"));
     const err = await api("POST", "/api/v1/x", {}).catch((e) => e);

@@ -16,6 +16,7 @@ import {
   cleanOrigin, copyText, describeStep, enginePrice, installDetail, surveyDetail, twinDetail, fixFor, machineChoiceLine, machineCommands, machineContext, prerequisites, visibilityLabel,
   addEngineConfirmed, engineConfirmText, ENGINE_NO_PRICE, ENGINE_CHANGED, readEngineBilling, approveWords, approvedLine, draftRefusal, finishRetryRefusal, engineSection, INTERVIEW_APP, interviewDoorView, interviewOffered, liveInterviewFor, planProblems, readDraft, retryRefusal, toRoadmap,
 } from "../apps/onboarding/onboarding-engine.js";
+import { layoutPaths, layoutWords } from "../apps/onboarding/onboarding-engine.js";
 
 const V1 = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "packages", "api", "fixtures", "v1", "getOnboarding");
 const fixture = (name) => JSON.parse(readFileSync(join(V1, name), "utf8"));
@@ -903,6 +904,27 @@ describe("the plan review (ON-11b)", () => {
     // The client's own fixed sentences (offline, timeout, a 5xx) pass through; nothing else the server wrote does.
     expect(draftRefusal({ status: 0, code: "offline", message: "You're offline. Check your connection and try again." }).text).toBe("You're offline. Check your connection and try again.");
     expect(draftRefusal({ status: 503, kind: "server_error", code: "x", message: "Something went wrong on our side. Try again in a moment." }).text).toBe("Something went wrong on our side. Try again in a moment.");
+  });
+
+  it("D#845 C-A1: a repo that already has files the install would write is refused in words with the paths as text, on Approve and on Retry; an unreadable repo says so; no code or server words show", () => {
+    const paths = ["backend", "docs/PRD.md", "<b>x</b>/y", "scripts"];
+    const text = layoutWords(paths);
+    expect(text).toBe("This repo already has files the install would write: backend, docs/PRD.md, <b>x</b>/y, scripts. Nothing was changed. Move or rename them first.");
+    expect(approveWords({ install: null, gate: null, install_error: { code: "layout_collision", message: "SERVER", paths } }).lines).toEqual(["Approved. " + text + " Choose Start the install to try again."]);
+    expect(retryRefusal({ code: "layout_collision", message: "SERVER", paths })).toEqual({ text, reread: false });
+    // more than ten paths: ten, then a count; a path that is not a plain repo path is dropped; no list at all still reads as a sentence
+    const many = Array.from({ length: 13 }, (_, i) => "scripts/s" + i + ".sh");
+    expect(layoutWords(many)).toContain("scripts/s9.sh and 3 more. Nothing was changed.");
+    expect(layoutPaths(["ok", "../no", "a\u0000b", "/abs", 3, "", "a//b", "x".repeat(201)])).toEqual(["ok"]);
+    expect(layoutWords(undefined)).toBe("This repo already has files the install would write. Nothing was changed. Move or rename them first.");
+    expect(approveWords({ install: null, gate: null, install_error: { code: "repo_tree_unknown", message: "SERVER" } }).lines[0]).toBe("Approved. We couldn't read this repo's files, so the install can't start. Try again in a minute. Choose Start the install to try again.");
+    for (const code of ["layout_collision", "repo_tree_unknown"]) {
+      const words = retryRefusal({ code, message: "SERVER", paths }).text;
+      expect(words).not.toMatch(/layout_collision|repo_tree_unknown|SERVER/);
+    }
+    // a stored failure of either code reads as a sentence, not a code
+    expect(fixFor("layout_collision", "m", {}).text).not.toMatch(/layout_collision/);
+    expect(fixFor("repo_tree_unknown", "m", {}).text).not.toMatch(/repo_tree_unknown/);
   });
 
   it("Approve's answer: the install started, the Engine plan's gate (with its buy button), or an install that could not be issued", () => {

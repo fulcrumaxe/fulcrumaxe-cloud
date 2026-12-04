@@ -110,6 +110,7 @@ describe("the local-only GitHub allowlist (D#6 R2b-3, body criterion 9, C22 sect
       { id: "A33", method: "GET", paths: ["/repos/{owner}/{repo}/issues"], query: ["state", "per_page"], body: "none; state is required and is exactly open", only: "setupInstall" },
       { id: "A34", method: "GET", paths: ["/repos/{owner}/{repo}/issues/{n}"], query: [], body: "none", only: "setupInstall" },
       { id: "A35", method: "POST", paths: ["/repos/{owner}/{repo}/issues"], query: [], body: '{ title, body, labels: ["from-public"] }', only: "setupInstall" },
+      { id: "A36", method: "POST", paths: ["/graphql"], query: [], body: "{ query: RepoLayout, variables: exactly owner, name }", only: "setupInstall" },
     ]);
     expect(Object.isFrozen(LOCAL_ONLY_ALLOWLIST)).toBe(true);
   });

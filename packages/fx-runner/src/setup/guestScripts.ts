@@ -63,12 +63,21 @@ export const COLDSTART = [
   'bash "$E/scripts/coldstart.sh" --path "$W" --name "$NAME" --language "$LANGUAGE" --mode "$MODE" --non-interactive --answers-file "$S/answers.json" --repo-visibility "$VIS" --status-fd 3 3>&1 1>&2',
 ].join("\n");
 
+/** D#845 C-A1: the exit status `FINALIZE` ends with when a plan file's path already holds different content; the runner reports it as the reason `plan_path_exists`. */
+export const FINALIZE_PLAN_PATH_EXISTS_EXIT = 73;
+
 /** args: engine version, the commit time (the job's `issued_at`), the base commit the install commit sits on. */
 export const FINALIZE = [
   ...PRELUDE,
   "V=$1; WHEN=$2; BASE=$3",
   'ANS=$(find "$S/state" -type f -name answers.json -path "*/coldstart/*")',
   '[ -n "$ANS" ] && [ "$(printf \'%s\\n\' "$ANS" | wc -l)" -eq 1 ]',
+  "# D#845 C-A1: a plan file path that already holds different content (or is not a plain file) in the BASE commit is never overwritten: the backstop of the cloud's own layout check. Identical content is left as it is.",
+  "CLASH=0",
+  // a `docs` or `epics` that is not a folder in the base (a file, or a link that would send `cp` somewhere else) is a clash
+  `for d in docs epics; do m=$(git -C "$W" ls-tree "$BASE" -- "$d" | cut -c1-6); if [ -n "$m" ] && [ "$m" != 040000 ]; then CLASH=1; fi; done`,
+  `while IFS="$(printf '\\t')" read -r i p; do if git -C "$W" cat-file -e "$BASE:$p" 2>/dev/null; then if [ "$(git -C "$W" ls-tree "$BASE" -- "$p" | cut -c1-6)" != 100644 ] && [ "$(git -C "$W" ls-tree "$BASE" -- "$p" | cut -c1-6)" != 100755 ]; then CLASH=1; elif ! git -C "$W" show "$BASE:$p" | cmp -s - "$S/plan-$i"; then CLASH=1; fi; fi; done <"$S/plan.lst"`,
+  `[ "$CLASH" -eq 0 ] || exit ${String(FINALIZE_PLAN_PATH_EXISTS_EXIT)}`,
   'python3 -I "$E/scripts/coldstart-interview/generate.py" --answers "$ANS" --out "$W/.autonomous-team"',
   `while IFS="$(printf '\\t')" read -r i p; do mkdir -p "$W/$(dirname -- "$p")"; cp -- "$S/plan-$i" "$W/$p"; done <"$S/plan.lst"`,
   'cd "$W"',

@@ -253,6 +253,20 @@ export const SETUP_INSTALL_DOCUMENTS = Object.freeze({
     }
   }
 }`,
+  /**
+   * D#845 C-A1 (A36): the names of what is at the repository root, in `docs`, `epics`, `.autonomous-team` and `.claude/commands` on the default branch's head, each with its kind: the setup's layout check reads it before a job is issued.
+   * Names and kinds, and the object id of each file in `docs` (to tell the plan's own PRD from another): no file content, no commit, no author. A folder that does not exist is null.
+   */
+  RepoLayout: `query RepoLayout($owner: String!, $name: String!) {
+  repository(owner: $owner, name: $name) {
+    defaultBranchRef { name }
+    root: object(expression: "HEAD:") { ... on Tree { entries { name type } } }
+    docs: object(expression: "HEAD:docs") { ... on Tree { entries { name type oid } } }
+    epics: object(expression: "HEAD:epics") { ... on Tree { entries { name type } } }
+    team: object(expression: "HEAD:.autonomous-team") { ... on Tree { entries { name type } } }
+    commands: object(expression: "HEAD:.claude/commands") { ... on Tree { entries { name type } } }
+  }
+}`,
   /** D#845 ON-20a (A30): the install pull request's state, its head commit and, per file, the path, change type and added and deleted line counts (counts only: no patch, no content). */
   InstallPullRequest: `query InstallPullRequest($owner: String!, $name: String!, $number: Int!, $cursor: String) {
   repository(owner: $owner, name: $name) {
@@ -393,6 +407,8 @@ export const LOCAL_ONLY_ALLOWLIST: readonly LocalOnlyAllowlistEntry[] = Object.f
     { id: "A33", method: "GET", paths: ["/repos/{owner}/{repo}/issues"], query: ["state", "per_page"], body: "none; state is required and is exactly open", only: "setupInstall" },
     { id: "A34", method: "GET", paths: ["/repos/{owner}/{repo}/issues/{n}"], query: [], body: "none", only: "setupInstall" },
     { id: "A35", method: "POST", paths: ["/repos/{owner}/{repo}/issues"], query: [], body: '{ title, body, labels: ["from-public"] }', only: "setupInstall" },
+    // D#845 C-A1: the setup's layout check reads the names at the repository root, in docs and in epics (no content), on the same opt-in client.
+    { id: "A36", method: "POST", paths: ["/graphql"], query: [], body: "{ query: RepoLayout, variables: exactly owner, name }", only: "setupInstall" },
   ].map((entry) => Object.freeze(entry) as LocalOnlyAllowlistEntry),
 );
 
@@ -510,6 +526,7 @@ const GATE1_STATUS_VARIABLES: Readonly<Record<keyof typeof GATE1_STATUS_DOCUMENT
 };
 const SETUP_INSTALL_VARIABLES: Readonly<Record<keyof typeof SETUP_INSTALL_DOCUMENTS, (v: Record<string, unknown>) => boolean>> = {
   CommitParents: (v) => hasExactKeys(v, ["owner", "name", "sha"]) && ownerOrName(v.owner) && ownerOrName(v.name) && typeof v.sha === "string" && SHA.test(v.sha),
+  RepoLayout: (v) => hasExactKeys(v, ["owner", "name"]) && ownerOrName(v.owner) && ownerOrName(v.name),
   InstallPullRequest: (v) => hasExactKeys(v, ["owner", "name", "number"], ["cursor"]) && ownerOrName(v.owner) && ownerOrName(v.name) && positiveInt(v.number) && optionalCursor(v),
 };
 const SETUP_FINISH_VARIABLES: Readonly<Record<keyof typeof SETUP_FINISH_DOCUMENTS, (v: Record<string, unknown>) => boolean>> = {
@@ -572,6 +589,8 @@ function bodyFits(entry: LocalOnlyAllowlistEntry, body: unknown, gate1Attest: bo
       return documentBodyFits(body, GATE1_QUEUE_DOCUMENTS, GATE1_QUEUE_VARIABLES, "Gate1QueueEntries");
     case "A25":
       return documentBodyFits(body, SETUP_INSTALL_DOCUMENTS, SETUP_INSTALL_VARIABLES, "CommitParents");
+    case "A36":
+      return documentBodyFits(body, SETUP_INSTALL_DOCUMENTS, SETUP_INSTALL_VARIABLES, "RepoLayout");
     case "A27":
       return documentBodyFits(body, SETUP_FINISH_DOCUMENTS, SETUP_FINISH_VARIABLES);
     case "A29":

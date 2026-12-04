@@ -59,6 +59,7 @@ describe("a hostile public repo's survey draft is inert until reviewed [pg]", ()
   /** The ports an install needs, so the refusal that answers is the repository's visibility and not a missing signer or repo reader. */
   const jobKeys = generateKeyPairSync("ed25519");
   const installPorts: Partial<RunnerCloudDeps> = {
+    setupInstall: { repoLayout: async () => ({ empty: false, root: [], docs: null, epics: null }) } as never,
     pullRequests: { defaultBranch: async () => "main", branchState: async () => ({ exists: true, headOid: "d".repeat(40), aheadBy: 0, defaultBranch: "main" }) } as never,
     engineCommandSigner: async () => ({ keyId: "job-key-1", signMachineJob: (job: MachineJob) => signMachineJob(job, "job-key-1", jobKeys.privateKey) }) as never,
   };

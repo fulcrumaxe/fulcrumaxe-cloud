@@ -49,3 +49,12 @@ export const PlanFile = strict({
   });
 });
 export type PlanFile = z.infer<typeof PlanFile>;
+
+/**
+ * D#845 C-A1: the repo paths the install writes for an approved plan: `docs/PRD.md` and one `epics/NN-<key>.md` per row (`NN` is the 1-based position, at least two digits). The runner's renderer
+ * writes exactly these files (a test in fx-runner holds the two equal); the cloud's layout check reads them before a job is issued.
+ */
+export function planFilePaths(plan: { roadmap: ReadonlyArray<{ row_key: string }> }): string[] {
+  const width = Math.max(2, String(plan.roadmap.length).length);
+  return ["docs/PRD.md", ...plan.roadmap.map((row, i) => `epics/${String(i + 1).padStart(width, "0")}-${row.row_key}.md`)];
+}
