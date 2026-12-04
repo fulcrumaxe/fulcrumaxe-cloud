@@ -14,6 +14,8 @@ export const ROUTE_LITERALS: ReadonlySet<string> = new Set([
   "auth", "signout", "gh-proxy", "csp-report", "rum",
   // apps/ops (OPS-C2): the staff sign-in, enrollment and health routes.
   "login", "enroll", "options", "verify", "logout", "health",
+  // FU-471: the rented server's boot-report route.
+  "machine-boot", "report",
 ]);
 
 const MAX_ROUTE_SEGMENTS = 16;

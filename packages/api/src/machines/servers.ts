@@ -5,7 +5,7 @@ import { hetznerFakeOptions } from "./hetznerFake.js";
 import { EPHEMERAL_KEY_LABEL, throwawayPublicKey } from "./ephemeralKey.js";
 import { MachineOpsError, machineKekSource, withHetznerToken, withManagedServer, type KekSource } from "@fx/model-connection";
 import { reportError } from "@fx/telemetry";
-import { RunnerHttpError, mintServerProvisioningToken, removeProjectsOnRunner, renderUserData, revokeProvisioningToken, type RunnerCloudDeps } from "@fx/runner-cloud";
+import { RunnerHttpError, hashBootReportSecret, mintServerProvisioningToken, newBootReportSecret, removeProjectsOnRunner, renderUserData, revokeProvisioningToken, type RunnerCloudDeps } from "@fx/runner-cloud";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import type { MembershipRole } from "@fx/core/src/tenancy/authorize.js";
 import { ApiError } from "../errors.js";
@@ -481,15 +481,19 @@ async function createLocked(ctx: ServerCtx, input: CreateInput, lock: PoolClient
         const issued = await mintServerProvisioningToken(deps, ctx.principal, "subscription");
         made.tokenId = issued.id;
         await checkpoint("render");
-        const userData = renderUserData({ origin, credentialMode: "subscription", token: issued, ...bypassInput() });
+        // FU-471: the boot-report secret goes into the user_data (a root-only file the bootstrap removes) and its SHA-256, only, onto the row below.
+        const bootReportSecret = newBootReportSecret();
+        const bootReportSha256 = hashBootReportSecret(bootReportSecret);
+        if (bootReportSha256 === null) throw new Error("the boot report secret is not in its own form");
+        const userData = renderUserData({ origin, credentialMode: "subscription", token: issued, bootReportSecret, ...bypassInput() });
         // 4. The row, with the price stamped (its price columns cannot be changed afterwards). It exists before the server so the server's label names it.
         await checkpoint("insert");
         await withTenant(ctx.pool, accountId, userId, (cl) =>
           cl.query(
-            `INSERT INTO managed_servers (id, account_id, kind, credential_id, name, server_type, location, status, price_hourly_gross, price_monthly_gross, ipv4_monthly_gross, ipv4_hourly_gross, currency, provisioning_token_id, created_by, idempotency_key, provider_ssh_key_id)
-             VALUES ($1, $2, 'hetzner_cloud', (SELECT id FROM machine_provider_credentials WHERE account_id = $2 AND provider = 'hetzner_cloud' AND removed_at IS NULL), $3, $4, $5, 'creating', $6, $7, $8, $13, $9, $10, $11, $12, $14)`,
+            `INSERT INTO managed_servers (id, account_id, kind, credential_id, name, server_type, location, status, price_hourly_gross, price_monthly_gross, ipv4_monthly_gross, ipv4_hourly_gross, currency, provisioning_token_id, created_by, idempotency_key, provider_ssh_key_id, boot_report_sha256)
+             VALUES ($1, $2, 'hetzner_cloud', (SELECT id FROM machine_provider_credentials WHERE account_id = $2 AND provider = 'hetzner_cloud' AND removed_at IS NULL), $3, $4, $5, 'creating', $6, $7, $8, $13, $9, $10, $11, $12, $14, $15)`,
             // The SSH key the server is made with is kept on its row, so an unpark can add the same one; a machine made without one has NULL.
-            [serverId, accountId, name, input.serverType, input.location, live.hourly_gross, live.monthly_gross, live.ipv4_monthly_gross, live.currency, issued.id, userId, input.idempotencyKey, live.ipv4_hourly_gross, input.sshKeyId === undefined ? null : String(input.sshKeyId)],
+            [serverId, accountId, name, input.serverType, input.location, live.hourly_gross, live.monthly_gross, live.ipv4_monthly_gross, live.currency, issued.id, userId, input.idempotencyKey, live.ipv4_hourly_gross, input.sshKeyId === undefined ? null : String(input.sshKeyId), bootReportSha256],
           ),
         );
         made.serverRowId = serverId;

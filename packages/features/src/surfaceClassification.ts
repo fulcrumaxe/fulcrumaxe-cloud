@@ -286,6 +286,7 @@ export const WEB_ROUTE_RULES: readonly WebRouteRule[] = [
   // engine
   { match: "%5Ffake/hetzner/", surface: "engine", note: "Test fake of the machine provider." },
   { match: "machines/", surface: "engine" },
+  { match: "machine-boot/", surface: "engine" },
   { match: "github/create-repo/", surface: "engine" },
   { match: "runner/engine/", surface: "engine" },
   { match: "runner/machine-job/", surface: "engine" },

@@ -46,10 +46,16 @@ export {
   USER_DATA_MAX_BYTES,
   BYPASS_ENV_NAME,
   BYPASS_SECRET,
+  BOOT_ERROR_CLASS,
+  BOOT_REPORT_FILE,
+  BOOT_REPORT_HEADER,
+  BOOT_REPORT_PATH,
+  BOOT_REPORT_SECRET,
   renderUserData,
   type IssuedServerToken,
   type UserDataInput,
 } from "./userData.js";
+export { hashBootReportSecret, newBootReportSecret } from "./bootReport.js";
 export {
   mintServerProvisioningToken,
   type ServerProvisioningToken,
