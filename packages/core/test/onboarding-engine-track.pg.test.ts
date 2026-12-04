@@ -292,8 +292,14 @@ describe('engine track (pg)', () => {
     const repo2 = randomUUID();
     await admin.query(`INSERT INTO repos (id, account_id, installation_id, gh_repo_id, product) SELECT $2, account_id, installation_id, $3, 'team' FROM repos WHERE id = $1`, [a.repoId, repo2, randomInt(1, 2_000_000_000)]);
     await admin.query(`INSERT INTO project_setups (account_id, repo_id, kind, phase, created_by, failure_code, failure_at) VALUES ($1, $2, 'new', 'plan', $3, 'survey_timeout', now())`, [a.accountId, repo2, a.userId]);
-    await setup(a, 'install');
+    const inst = await setup(a, 'install');
+    // FU-483: the failure belongs to the other repo's older setup, so the current project's steps do not show it; account scoping still holds
+    expect((await engine(a)).filter((s) => s.failure)).toEqual([]);
+    // once the newer setup is gone, the other repo's setup is the subject and its own failure shows
+    await admin.query(`UPDATE project_setups SET phase = 'removed' WHERE id = $1`, [inst]);
     expect((await engine(a)).find((s) => s.step === 'plan')).toMatchObject({ state: 'failed', failure: { code: 'survey_timeout' } });
+    // another account's failure (b has seed_failed on its setup) never shows on a's steps
+    expect((await engine(a)).some((s) => s.failure?.code === 'seed_failed')).toBe(false);
   });
 
   // D#845 ON-20b: the install step's pull request comes from this account's own active setup, never another account's, and never another setup's number.
@@ -328,6 +334,116 @@ describe('engine track (pg)', () => {
     const s2 = randomUUID();
     await admin.query(`INSERT INTO project_setups (id, account_id, repo_id, kind, phase, created_by, install_pr) VALUES ($1, $2, $3, 'new', 'await_merge', $4, 52)`, [s2, a.accountId, repo2, a.userId]);
     expect(await install(a)).toMatchObject({ setup_id: s2, pr_number: 52, pr_state: 'open' });
+  });
+
+  // D#845 FU-483: every setup-scoped step comes from ONE setup, never a mix of a newer setup and an older one's dates, pull request or heartbeat.
+  describe('FU-483: one setup for every step', () => {
+    const OLD_PLAN = '2026-11-26T10:00:00.000Z';
+    const OLD_BEAT = '2026-11-17T10:00:00.000Z';
+    const OLD_DONE = '2026-12-02T10:00:00.000Z';
+    const NEW_PLAN = '2026-12-03T20:00:00.000Z';
+    const NEW_BEAT = '2026-12-03T22:30:00.000Z';
+    const step = async (a: Acct, name: string) => (await engine(a)).find((x) => x.step === name)!;
+    /** An account with an old, finished setup (repo 1: its approved plan, its merged pull request 81, an engine heartbeat) and a second repo for the new project. */
+    async function twoSetups() {
+      const a = await account();
+      const r = await runner(a, { engine: 'microvm' });
+      const repo2 = randomUUID();
+      await admin.query(`INSERT INTO repos (id, account_id, installation_id, gh_repo_id, product) SELECT $2, account_id, installation_id, $3, 'team' FROM repos WHERE id = $1`, [a.repoId, repo2, randomInt(1, 2_000_000_000)]);
+      const old = randomUUID();
+      await admin.query(`INSERT INTO project_setups (id, account_id, repo_id, kind, phase, state, created_by, install_pr, created_at) VALUES ($1, $2, $3, 'existing', 'done', 'ok', $4, 81, '2026-11-10T10:00:00Z')`, [old, a.accountId, a.repoId, a.userId]);
+      await admin.query(`UPDATE project_setups SET updated_at = $2 WHERE id = $1`, [old, OLD_DONE]);
+      await admin.query(`INSERT INTO project_drafts (account_id, repo_id, setup_id, source, status, approved_by, approved_at, final_at, created_at, version) VALUES ($1, $2, $3, 'survey', 'approved', $4, $5, $5, $5, 1)`, [a.accountId, a.repoId, old, a.userId, OLD_PLAN]);
+      await admin.query(`INSERT INTO engine_sessions (account_id, runner_id, repo_id, engine_instance_id, session_kind, engine_version, last_heartbeat_at) VALUES ($1, $2, $3, $4, 'engine', '1.0.0', $5)`, [a.accountId, r, a.repoId, randomUUID(), OLD_BEAT]);
+      const fresh = randomUUID();
+      await admin.query(`INSERT INTO project_setups (id, account_id, repo_id, kind, phase, state, created_by) VALUES ($1, $2, $3, 'new', 'install', 'started', $4)`, [fresh, a.accountId, repo2, a.userId]);
+      return { a, r, repo2, old, fresh };
+    }
+
+    it('a new setup that is installing shows nothing of the older, finished one: no date, no setup id, no pull request, no heartbeat', async () => {
+      const { a, fresh } = await twoSetups();
+      const steps = await engine(a);
+      for (const name of ['plan', 'install', 'live']) expect(steps.find((x) => x.step === name)).toMatchObject({ completed_at: null, state: expect.not.stringMatching(/^done$/) });
+      const install = steps.find((x) => x.step === 'install')!;
+      expect(Object.keys(install)).not.toContain('setup_id');
+      expect(Object.keys(install)).not.toContain('pr_number');
+      expect((await readEngineSources(admin, a.accountId, null)).sources.installPr).toBeNull();
+      // its own pull request, once it has one, is the only one shown
+      await admin.query(`UPDATE project_setups SET phase = 'await_merge', install_pr = 90 WHERE id = $1`, [fresh]);
+      expect(await step(a, 'install')).toMatchObject({ setup_id: fresh, pr_number: 90, pr_state: 'open', completed_at: null });
+    });
+
+    it('a newer setup in flight, then done: each step\'s date, setup id and pull request come only from the newer setup', async () => {
+      const { a, r, repo2, old, fresh } = await twoSetups();
+      await admin.query(`UPDATE project_setups SET phase = 'await_merge', install_pr = 90 WHERE id = $1`, [fresh]);
+      await admin.query(`INSERT INTO project_drafts (account_id, repo_id, setup_id, source, status, approved_by, approved_at, final_at, created_at, version) VALUES ($1, $2, $3, 'blank', 'approved', $4, $5, $5, $5, 1)`, [a.accountId, repo2, fresh, a.userId, NEW_PLAN]);
+      expect((await step(a, 'plan')).completed_at).toBe(NEW_PLAN);
+      expect(await step(a, 'install')).toMatchObject({ completed_at: null, setup_id: fresh, pr_number: 90, pr_state: 'open' });
+      // merged: the install step is done by the newer setup's own time, with its own pull request
+      await admin.query(`UPDATE project_setups SET phase = 'finish', state = 'ok' WHERE id = $1`, [fresh]);
+      const at = (await admin.query(`SELECT updated_at FROM project_setups WHERE id = $1`, [fresh])).rows[0].updated_at.toISOString();
+      expect(at > '2026-12-03').toBe(true);
+      expect(await step(a, 'install')).toMatchObject({ state: 'done', completed_at: at, setup_id: fresh, pr_number: 90, pr_state: 'merged' });
+      // the older setup's heartbeat is on another repository: the project is not live yet
+      expect(await step(a, 'live')).toMatchObject({ completed_at: null });
+      // done: the setup row is no longer the live one (the track's `setup` is null), and every step still reads the newer setup
+      await admin.query(`UPDATE project_setups SET phase = 'done' WHERE id = $1`, [fresh]);
+      const done = (await admin.query(`SELECT updated_at FROM project_setups WHERE id = $1`, [fresh])).rows[0].updated_at.toISOString();
+      expect((await getOnboarding(ctx(a), { readMachineFacts: facts(a) })).tracks[1].setup).toBeNull();
+      expect(await step(a, 'plan')).toMatchObject({ completed_at: NEW_PLAN });
+      expect(await step(a, 'install')).toMatchObject({ completed_at: done, setup_id: fresh, pr_number: 90, pr_state: 'merged' });
+      expect(await step(a, 'live')).toMatchObject({ completed_at: null });
+      await admin.query(`INSERT INTO engine_sessions (account_id, runner_id, repo_id, engine_instance_id, session_kind, engine_version, last_heartbeat_at) VALUES ($1, $2, $3, $4, 'engine', '1.0.0', $5)`, [a.accountId, r, repo2, randomUUID(), NEW_BEAT]);
+      expect(await step(a, 'live')).toMatchObject({ state: 'done', completed_at: NEW_BEAT });
+      // never a date or number of the old setup anywhere on the track
+      const all = JSON.stringify(await engine(a));
+      for (const stale of [OLD_PLAN, OLD_BEAT, OLD_DONE, old, '"pr_number":81']) expect(all).not.toContain(stale);
+    });
+
+    it('the live setup wins over a newer finished one, and with none live the newest setup by creation time is the one read', async () => {
+      const { a, repo2, old, fresh } = await twoSetups();
+      // a third, newer setup already done: the installing one stays the subject while it is live
+      const third = randomUUID();
+      await admin.query(`INSERT INTO project_setups (id, account_id, repo_id, kind, phase, state, created_by, install_pr, created_at) VALUES ($1, $2, $3, 'existing', 'done', 'ok', $4, 120, now() + interval '1 minute')`, [third, a.accountId, repo2, a.userId]);
+      const live = await step(a, 'install');
+      expect(Object.keys(live)).not.toContain('pr_number');
+      // with the installing one removed, the newest by creation time (the third) is read, not the older finished one
+      await admin.query(`UPDATE project_setups SET phase = 'removed' WHERE id = $1`, [fresh]);
+      expect(await step(a, 'install')).toMatchObject({ setup_id: third, pr_number: 120, pr_state: 'merged' });
+      expect(old).not.toBe(third);
+    });
+
+    it('an older setup\'s stored failure does not show on a new, clean, in-flight setup', async () => {
+      const { a, old, fresh } = await twoSetups();
+      await admin.query(`UPDATE project_setups SET failure_code = 'seed_failed', failure_at = now() WHERE id = $1`, [old]);
+      expect((await engine(a)).filter((x) => x.failure)).toEqual([]);
+      await admin.query(`UPDATE project_setups SET phase = 'install', failure_code = 'push_denied', failure_at = now() WHERE id = $1`, [fresh]);
+      expect((await engine(a)).find((x) => x.step === 'install')).toMatchObject({ state: 'failed', failure: { code: 'push_denied' } });
+      expect((await engine(a)).find((x) => x.step === 'live')!.failure).toBeNull();
+    });
+
+    // The selection this fix replaced, written inline: it must give the mixed answer on the same data, so the cases above do fail against it.
+    it('the old selection (per-step queries, no subject) mixes the setups on the same data, so these tests would fail against it', async () => {
+      const { a, old } = await twoSetups();
+      await admin.query(`UPDATE project_setups SET failure_code = 'seed_failed', failure_at = now() WHERE id = $1`, [old]);
+      const oldPr = (await admin.query(`SELECT id, install_pr FROM project_setups WHERE account_id = $1 AND install_pr IS NOT NULL AND phase IN ('await_merge', 'finish', 'done') ORDER BY updated_at DESC, id LIMIT 1`, [a.accountId])).rows[0];
+      expect(oldPr).toMatchObject({ id: old, install_pr: 81 });
+      const oldFailures = (await admin.query(`SELECT phase, failure_code FROM project_setups WHERE account_id = $1 AND failure_code IS NOT NULL`, [a.accountId])).rows;
+      expect(oldFailures).toEqual([{ phase: 'done', failure_code: 'seed_failed' }]);
+      // the same data through the new selection carries none of it
+      const install = (await engine(a)).find((x) => x.step === 'install')!;
+      expect(Object.keys(install)).not.toContain('pr_number');
+      expect((await engine(a)).filter((x) => x.failure)).toEqual([]);
+    });
+
+    it('another account\'s setups never count, even for the RLS-bypassing client', async () => {
+      const { a } = await twoSetups();
+      const b = await account();
+      const sb = await setup(b, 'finish');
+      await admin.query(`UPDATE project_setups SET install_pr = 500 WHERE id = $1`, [sb]);
+      expect((await readEngineSources(admin, a.accountId, null)).sources.installPr).toBeNull();
+      expect((await readEngineSources(admin, b.accountId, null)).sources.installPr).toMatchObject({ setup_id: sb, pr_number: 500 });
+    });
   });
 
   // D#845 ON-11a1: the engine track's `setup`, the one setup the screens work on.

@@ -266,7 +266,7 @@ function mountOnboarding(host, launchArg) {
   };
   // D#845 ON-20b: the install step's pull request (number and state) from the engine track, into the view-model's `install.pr`.
   const installCtx = () => { const pr = st.parsed && st.parsed.engine && st.eng ? st.eng.installPr(st.parsed.engine) : null; return pr ? { ...(st.ctx.install || {}), pr } : st.ctx.install; };
-  const engineEnv = () => ({ projectHost, installHost, planHost, surveyHost, interviewHost, twinHost, publicTwinHost, ctx: { ...st.ctx, publicTwin: !!publicTwin && !!st.parsed && !!st.parsed.setup && st.parsed.setup.id === publicTwin, install: installCtx(), setup: st.parsed ? st.parsed.setup : null, machine: machineFacts(), origin: window.location.origin, isAdmin: window.currentIsAdmin !== false, price: st.price, planBusy: st.planBusy, installNote: st.installNote, finishStill: st.finishStill === true, planNote: st.planNote, planNoDraft: st.planNoDraft === true, planAdded: st.planAdded === true, planLink: st.planLink }, price: st.price, announce: (t) => (live.textContent = t), canOpen, openApp, runAction: runPlanAction });
+  const engineEnv = () => ({ projectHost, installHost, planHost, surveyHost, interviewHost, twinHost, publicTwinHost, ctx: { ...st.ctx, publicTwin: !!publicTwin && !!st.parsed && !!st.parsed.setup && st.parsed.setup.id === publicTwin, install: installCtx(), setup: st.parsed ? st.parsed.setup : null, machine: machineFacts(), origin: window.location.origin, isAdmin: window.currentIsAdmin !== false, price: st.price, planBusy: st.planBusy, installNote: st.installNote, finishStill: st.finishStill === true, planNote: st.planNote, planNoDraft: st.planNoDraft === true, detail: st.repoName ? { repo: st.repoName } : undefined, planAdded: st.planAdded === true, planLink: st.planLink }, price: st.price, announce: (t) => (live.textContent = t), canOpen, openApp, runAction: runPlanAction });
   // D#845 ON-22: the project step's purchase buttons. Checkout is the existing one (the server never sells a second subscription: an account that already pays gets the item added, and the answer is its own success path).
   // Returning from Stripe reloads the app, which reads the step again. "Add an engine" changes the quantity on the subscription and reads now; the account follows the provider's confirmation, so the step says so and refreshes when the app is shown again (no timer here).
 const HELD_NOTE = "You already have the Engine plan.";
@@ -274,6 +274,8 @@ const FINISHING_AGAIN = "Finishing again\u2026";
 const FINISH_STILL = "Still finishing. If it cannot finish, this step will say why.";
 const liveEnded = () => { const l = (st.steps || []).find((x) => x && x.step === "live"); return !!l && (l.state === "done" || l.state === "failed"); };
 const FINISH_REREAD_MS = 4000;
+const FINISH_MAX_REREADS = 12;
+let finishRun = 0;
 const ADDED_NOTE = "Engine added. This step updates when the provider confirms the change.";
   // A retry redraws the install step and drops focus to body. Put it back on the retry button (or the step when the button is gone) for the action's own redraw and the next one, within 1.5 s; after that, or on any key or click, background redraws never move focus.
   let refocus = 0;
@@ -336,12 +338,21 @@ const ADDED_NOTE = "Engine added. This step updates when the provider confirms t
       st.installNote = FINISHING_AGAIN;
       live.textContent = FINISHING_AGAIN;
       render();
+      const before = st.eng.liveFailureKey(st.parsed.engine);
+      const mine = ++finishRun;
       await new Promise((resolve) => setTimeout(resolve, FINISH_REREAD_MS));
       if (destroyed) return;
       st.planBusy = false;
       await load();
       while (busy && !destroyed) await new Promise((resolve) => setTimeout(resolve, 50)); // a read already in flight made load() a no-op: wait for the step's own read
-      if (destroyed) return;
+      // FU-484: the pass can report later than this first read (a retry only makes the finish due again), and nothing signals the page when it does. While the step still shows the failure it showed before the click, read again, a bounded number of times, so the step follows the result without a reload.
+      for (let i = 0; i < FINISH_MAX_REREADS && !destroyed && mine === finishRun && st.parsed && st.eng.finishNotReported(st.parsed.engine, before); i++) {
+        await new Promise((resolve) => setTimeout(resolve, FINISH_REREAD_MS));
+        if (destroyed || mine !== finishRun) return;
+        await load();
+        while (busy && !destroyed) await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      if (destroyed || mine !== finishRun) return;
       const ended = liveEnded();
       st.installNote = "";
       st.finishStill = !ended;
@@ -422,6 +433,16 @@ const ADDED_NOTE = "Engine added. This step updates when the provider confirms t
     st.ctx = st.eng.machineContext(runners, Date.now());
     st.price = st.eng.enginePrice(plans);
   }
+  /** D#845 FU-485: the failure words name the setup's repository. Its full name is read once per repository, and only while an engine step is failed (no read on a healthy page). */
+  async function readRepoName(parsed) {
+    const setup = parsed.setup;
+    const failed = parsed.engine.some((x) => x.state === "failed");
+    if (!failed || !setup || typeof setup.repo_id !== "string") { st.repoName = ""; return; }
+    if (st.repoNameFor === setup.repo_id && st.repoName) return;
+    const name = st.eng.repoFullName(await soft(api("GET", "/api/v1/repos/" + encodeURIComponent(setup.repo_id), undefined, abort.signal)));
+    st.repoNameFor = setup.repo_id;
+    st.repoName = name;
+  }
 
   async function load() {
     if (destroyed) return;
@@ -436,6 +457,7 @@ const ADDED_NOTE = "Engine added. This step updates when the provider confirms t
       if (parsed.engine && shownTracks(parsed).includes("engine")) {
         st.eng = await loadEngine();
         await readExtras();
+        await readRepoName(parsed);
       }
       st.parsed = parsed;
       st.steps = parsed.pipeline;

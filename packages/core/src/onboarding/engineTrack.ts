@@ -142,19 +142,34 @@ export async function readEngineSources(
   const project = await one(`SELECT min(placed_at) AS t FROM project_placements WHERE account_id = $1`);
   // D#845 Ruling 102.1: the one live setup (any phase but done or removed, the newest), else null. After `done` the track's own step states carry the history.
   const setup = (await client.query<EngineSetup>(`SELECT id, phase, state, survey_run_id, repo_id, kind FROM project_setups WHERE account_id = $1 AND phase NOT IN ('done', 'removed') ORDER BY created_at DESC, id LIMIT 1`, [accountId])).rows[0] ?? null;
-  // FU-308: the plan and install steps read the CURRENT setup only. With a live setup that is its own approved draft and its own phase; with none, the history of setups that were not removed (a removed project's approval is not this one's).
-  const plan = setup
-    ? iso((await client.query<{ t: Date | null }>(`SELECT min(approved_at) AS t FROM project_drafts WHERE account_id = $1 AND status = 'approved' AND setup_id = $2`, [accountId, setup.id])).rows[0]?.t)
+  // FU-483: every setup-scoped step (plan, install, live and the install pull request) comes from ONE setup, the subject: the live one, else the newest by
+  // created_at that was not removed. Mixing rows of several setups let an older setup's date or merged pull request show on a newer project. With no subject
+  // (no setup yet, or only removed ones) the steps keep reading the account's history as before.
+  const subject = (
+    await client.query<{ id: string; phase: string; repo_id: string; updated_at: Date; install_pr: number | null; failure_code: string | null }>(
+      `SELECT id, phase, repo_id, updated_at, install_pr, failure_code FROM project_setups WHERE account_id = $1 AND phase <> 'removed' ORDER BY (phase = 'done') ASC, created_at DESC, id LIMIT 1`,
+      [accountId],
+    )
+  ).rows[0] ?? null;
+  // FU-308: the plan step reads the subject's own approved draft; with no subject, the history of setups that were not removed (a removed project's approval is not this one's).
+  const plan = subject
+    ? iso((await client.query<{ t: Date | null }>(`SELECT min(approved_at) AS t FROM project_drafts WHERE account_id = $1 AND status = 'approved' AND setup_id = $2`, [accountId, subject.id])).rows[0]?.t)
     : await one(`SELECT min(d.approved_at) AS t FROM project_drafts d WHERE d.account_id = $1 AND d.status = 'approved' AND NOT EXISTS (SELECT 1 FROM project_setups s WHERE s.account_id = d.account_id AND s.id = d.setup_id AND s.phase = 'removed')`);
-  const install = setup
-    ? iso((await client.query<{ t: Date | null }>(`SELECT min(updated_at) AS t FROM project_setups WHERE account_id = $1 AND id = $2 AND phase IN ('finish', 'done')`, [accountId, setup.id])).rows[0]?.t)
+  const install = subject
+    ? (['finish', 'done'].includes(subject.phase) ? iso(subject.updated_at) : null)
     : await one(`SELECT min(updated_at) AS t FROM project_setups WHERE account_id = $1 AND phase IN ('finish', 'done')`);
-  // FU-390: `live` is the CURRENT project's go-live. While a setup is still open (any phase before `done`) an engine heartbeat stamped by an earlier setup does not count; the step then reads as in progress or failed.
-  const live = setup ? null : await one(`SELECT min(last_heartbeat_at) AS t FROM engine_sessions WHERE account_id = $1 AND session_kind = 'engine' AND last_heartbeat_at IS NOT NULL`);
+  // FU-390: `live` is the CURRENT project's go-live. While the subject is still open (any phase before `done`) an engine heartbeat stamped by an earlier setup does not count; the step then reads as in progress or failed.
+  // FU-483: once the subject is done, only heartbeats of its own repository count.
+  const live = subject
+    ? subject.phase === 'done'
+      ? iso((await client.query<{ t: Date | null }>(`SELECT min(last_heartbeat_at) AS t FROM engine_sessions WHERE account_id = $1 AND repo_id = $2 AND session_kind = 'engine' AND last_heartbeat_at IS NOT NULL`, [accountId, subject.repo_id])).rows[0]?.t)
+      : null
+    : await one(`SELECT min(last_heartbeat_at) AS t FROM engine_sessions WHERE account_id = $1 AND session_kind = 'engine' AND last_heartbeat_at IS NOT NULL`);
   const setups = (
     await client.query<{ phase: string; failure_code: string; failure_at: Date }>(
-      `SELECT phase, failure_code, failure_at FROM project_setups WHERE account_id = $1 AND failure_code IS NOT NULL ORDER BY failure_at DESC`,
-      [accountId],
+      // FU-483: with a subject, only its own stored failure counts; another or older setup's failure never shows on the current project's steps.
+      `SELECT phase, failure_code, failure_at FROM project_setups WHERE account_id = $1 AND failure_code IS NOT NULL AND ($2::uuid IS NULL OR id = $2::uuid) ORDER BY failure_at DESC`,
+      [accountId, subject?.id ?? null],
     )
   ).rows;
   const failures: EngineSources['failures'] = {};
@@ -162,16 +177,11 @@ export async function readEngineSources(
     const step = FAILURE_STEP_BY_PHASE[s.phase];
     if (step && !failures[step]) failures[step] = { code: s.failure_code, at: s.failure_at.toISOString() };
   }
-  // D#845 ON-20b: the active setup is the most recently moved one of THIS account that holds an install pull request and has not been removed.
-  const pr = (
-    await client.query<{ id: string; install_pr: number; phase: string; failure_code: string | null }>(
-      `SELECT id, install_pr, phase, failure_code FROM project_setups WHERE account_id = $1 AND install_pr IS NOT NULL AND phase IN ('await_merge', 'finish', 'done') ORDER BY updated_at DESC, id LIMIT 1`,
-      [accountId],
-    )
-  ).rows[0];
-  const installPr: EngineSources['installPr'] = pr
-    ? { setup_id: pr.id, pr_number: pr.install_pr, pr_state: pr.phase !== 'await_merge' ? 'merged' : pr.failure_code === 'pr_closed' ? 'closed' : 'open' }
-    : null;
+  // D#845 ON-20b: the install pull request is the subject's own (FU-483), so an older setup's merged pull request never counts for a newer one.
+  const installPr: EngineSources['installPr'] =
+    subject && subject.install_pr !== null && ['await_merge', 'finish', 'done'].includes(subject.phase)
+      ? { setup_id: subject.id, pr_number: subject.install_pr, pr_state: subject.phase !== 'await_merge' ? 'merged' : subject.failure_code === 'pr_closed' ? 'closed' : 'open' }
+      : null;
   const tier = rn[0]?.sandbox_engine === 'microvm' ? 'microvm' : rn[0]?.sandbox_engine === 'os_sandbox' ? 'standard' : null;
   const runners = rn.map((r) => ({ id: r.id, heardAt: r.last_seen_at.toISOString() }));
   const read: { sources: EngineSources; runners: { id: string; heardAt: string }[] } = {
