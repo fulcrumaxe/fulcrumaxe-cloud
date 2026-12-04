@@ -110,7 +110,7 @@ describe("the runner build path, end to end [pg]", { timeout: 180_000 }, () => {
     const done = createRunnerDoneFacade(writerPool);
     const gitTickets = createRunnerGitTicketFacade(null as never, { signer: null, audience: null });
     const pullRequests = createHarnessPullRequestPort({ github, appLogin: FAKE_APP_LOGIN });
-    cloud = await startCloudServer((origin) => (cloudDeps = { appUserPool: appPool, origin, failRunnerLeases: null, leases: { ...claims, ...done, ...gitTickets }, pullRequests }));
+    cloud = await startCloudServer((origin) => (cloudDeps = { appUserPool: appPool, origin, failRunnerLeases: null, surfaceOn: async () => true, leases: { ...claims, ...done, ...gitTickets }, pullRequests }));
   });
   afterAll(async () => {
     await cloud?.close();

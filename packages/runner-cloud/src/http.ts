@@ -110,6 +110,13 @@ export interface RunnerCloudDeps {
   /** The worker's lease-fail method, or null while no worker is configured. Called after a revoke has committed. */
   failRunnerLeases: FailRunnerLeases | null;
   /**
+   * D#893: whether a product surface is on for an account (apps/web hands in the stored-state reader). Absent, or answering anything but `true`, a gated surface reads as OFF:
+   * the routes of that surface answer 404 `surface_off` and the claim hands out no run of a cloud-only kind. `engine` and `always` never ask it.
+   */
+  surfaceOn?: ((accountId: string, surface: string) => Promise<boolean>) | null;
+  /** D#893: the surface the route being served belongs to, set by the web route's `withSurface`. A runner-signed route that names one is refused, before its nonce is recorded, while that surface is off for the runner's account. */
+  routeSurface?: string;
+  /**
    * The worker's claim, heartbeat and events methods (D#6 R2b-3), or null while no worker is configured (the routes then answer
    * 503). They write `agent_runs`, which only the worker's login may do, so this package never holds that login.
    */
@@ -392,7 +399,7 @@ export type FailRunnerLeases = (input: { accountId: string; runnerId: string; re
  * package cannot import: the worker depends on it). `accountId` and `runnerId` are always the verified runner's.
  */
 export interface RunnerLeaseOps {
-  claimRunnerRun(input: { accountId: string; runnerId: string; capacity?: ClaimCapacity }): Promise<
+  claimRunnerRun(input: { accountId: string; runnerId: string; /** D#893: false hands out only runs of an engine kind (a survey); the route always says. */ pipelineRuns: boolean; capacity?: ClaimCapacity }): Promise<
     { kind: "claimed"; signedJob: SignedJob; runId: string; leaseGeneration: number } | { kind: "idle"; retryAfter: number }
   >;
   heartbeatRunnerRun(input: { accountId: string; runnerId: string; runId: string; leaseGeneration: number }): Promise<

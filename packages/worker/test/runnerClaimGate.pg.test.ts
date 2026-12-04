@@ -73,7 +73,7 @@ describe("the claim's protocol gate [pg]", () => {
     return id;
   }
   const holder = async (id: string) => (await admin.query<{ status: string; runner_id: string | null }>("SELECT status, runner_id FROM agent_runs WHERE id = $1", [id])).rows[0]!;
-  const claim = (runnerId: string) => facade.claimRunnerRun({ accountId: A.accountId, runnerId });
+  const claim = (runnerId: string) => facade.claimRunnerRun({ pipelineRuns: true, accountId: A.accountId, runnerId });
 
   it("a runner one version below the job's gets the idle answer, and the job stays pending and unread", async () => {
     const old = await runnerAt(V - 1);

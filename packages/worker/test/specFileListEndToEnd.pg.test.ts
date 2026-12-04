@@ -126,6 +126,7 @@ describe("a Spec the product wrote is a scope the done check reads [pg]", { time
       appUserPool: appPool,
       origin: ORIGIN,
       failRunnerLeases: null,
+      surfaceOn: async () => true, // D#893: these suites claim pipeline runs; the gate itself is tested in runner-cloud and runnerClaims.pg.test.ts
       leases: { ...claims, ...done, ...gitTickets },
       pullRequests: createRunPullRequestPort({ open: async () => fake, appLogin: async () => FAKE_APP_LOGIN }),
     };

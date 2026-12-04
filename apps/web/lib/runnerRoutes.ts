@@ -1,7 +1,7 @@
 import type { NextRequest } from "next/server";
 import type { Pool } from "pg";
 import { NextResponse } from "next/server";
-import { MAX_BODY_BYTES, RunnerHttpError, errorResponse, readDeviceCodeKey, readDeviceGlobalLimit, readWakeKey, toResponse } from "@fx/runner-cloud";
+import { MAX_BODY_BYTES, RunnerHttpError, errorResponse, readDeviceCodeKey, readDeviceGlobalLimit, readWakeKey, requireRunnerSurface, toResponse } from "@fx/runner-cloud";
 import type { FailRunnerLeases, PlaneMergePort, PlaneMergeStorePort, PlanePushHostedPort, RunnerCloudDeps, RunnerLeaseOps, RunnerHttpRequest, RunnerHttpResponse, SessionPrincipal, SetupInstallPort } from "@fx/runner-cloud";
 import { createMachineLoginSealer, createStateCarrySealer } from "@fx/model-connection";
 import { PgRateLimitStore, type RateLimitStore } from "@fx/api/src/ratelimit/store.js";
@@ -25,6 +25,7 @@ import { createPlaneMergeOps } from "./planeMerge";
 import { openPlanSource } from "./github/planSource";
 import { runnerSeenFromCache } from "./runnerSeenCache";
 import { applyRefreshedSessionCookie, resolveActiveSession } from "./shell/session-guard";
+import { surfaceIsOn } from "./surfaces/requireSurface";
 
 /**
  * D#6 R2a: the thin edge between Next and `@fx/runner-cloud`, which decides everything. The signed URL's origin is
@@ -146,6 +147,8 @@ export function runnerDeps(): RunnerCloudDeps {
   const auth = defaultAuthDeps();
   return {
     appUserPool: auth.appUserPool,
+    // D#893: the stored-state reader behind every gated runner route and the claim's run-kind gate (30 s memo, catalogue fallback, never "all on").
+    surfaceOn: (accountId, surface) => surfaceIsOn(auth.appUserPool, accountId, surface),
     origin: process.env.FX_APP_ORIGIN,
     failRunnerLeases,
     leases,
@@ -284,6 +287,12 @@ export function localPrefilter(routeName: string, limit: number, inner: RequestG
 const apiGuard = localPrefilter("runner-api", RUNNER_LIMIT_PER_IP_PER_MINUTE, perIpLimit("runner-api", RUNNER_LIMIT_PER_IP_PER_MINUTE, () => (guardStore ?? defaultStore)()));
 const defaultGuard: RequestGuard = (req) => apiGuard(req);
 
+/**
+ * D#893: the deps factory of a runner-signed route that belongs to a cloud-only surface. The route is refused with 404 `surface_off` once the signature has named the runner (so
+ * an unsigned call is still a 401) and before anything is written: no request budget bump, no nonce row. The inventory test requires every non-engine runner route to use it.
+ */
+export const withSurface = (surface: string, deps: () => RunnerCloudDeps = runnerDeps) => (): RunnerCloudDeps => ({ ...deps(), routeSurface: surface });
+
 /** A runner-signed route. The per-address guard and then the body cap come before anything else; no cookie or token is read. */
 export async function handleRunnerRequest(
   req: NextRequest,
@@ -313,12 +322,21 @@ const pgLimiter: SessionLimiter = (pool, subject, rule) => enforceSessionRateLim
 export async function handleSessionRequest(
   req: NextRequest,
   run: (deps: RunnerCloudDeps, principal: SessionPrincipal, body: unknown) => Promise<RunnerHttpResponse>,
-  options: { json: boolean; deps?: () => RunnerCloudDeps; sessionPool?: () => Pool; limit?: SessionLimit; limiter?: SessionLimiter } = { json: false },
+  options: { json: boolean; deps?: () => RunnerCloudDeps; sessionPool?: () => Pool; limit?: SessionLimit; limiter?: SessionLimiter; /** D#893: the product surface the route belongs to; absent only for an engine route. */ surface?: string } = { json: false },
 ): Promise<NextResponse> {
   const deps = (options.deps ?? runnerDeps)();
   // The session guard is the one thing here that needs the platform_ops login (it reads the session epoch); the runner code never sees it.
   const resolved = await resolveActiveSession(req, { platformOpsPool: (options.sessionPool ?? (() => defaultAuthDeps().platformOpsPool))() });
   if (!resolved) return send(errorResponse(new RunnerHttpError(401, "unauthorized", "sign in required")));
+  // D#893: the surface gate. The caller is known and signed in; nothing has been charged, read or run yet, so a refused call does no work (a surface the account does not have is a 404 `surface_off`).
+  if (options.surface !== undefined) {
+    try {
+      await requireRunnerSurface(deps, resolved.session.accountId, options.surface);
+    } catch (err) {
+      if (!(err instanceof RunnerHttpError)) throw err;
+      return applyRefreshedSessionCookie(send(errorResponse(err)), resolved.refreshedToken);
+    }
+  }
   // PH-4.9 F1 (CWE-770): the rule the `/api/v1` dispatcher applies to a session caller. A route's own `limit` wins; otherwise a write takes the default write limit and a plain read none.
   // Charged before the body is read or anything runs; a store failure is a 500, never an unlimited call.
   const rule = sessionLimitFor({ method: req.method, sessionLimit: options.limit });

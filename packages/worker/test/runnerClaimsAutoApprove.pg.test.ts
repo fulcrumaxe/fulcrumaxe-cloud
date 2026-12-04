@@ -98,7 +98,7 @@ describe("claim-time auto-approval [pg]", () => {
     return id;
   }
   const row = async (id: string) => (await admin.query("SELECT status, runner_id, approved_by, initiated_by FROM agent_runs WHERE id = $1", [id])).rows[0];
-  const claim = (runnerId = runner) => facade.claimRunnerRun({ accountId: A.accountId, runnerId });
+  const claim = (runnerId = runner) => facade.claimRunnerRun({ pipelineRuns: true, accountId: A.accountId, runnerId });
   const setConsent = (granted: boolean, runnerId = runner, by = registrant) =>
     withTenant(appPool, A.accountId, by, (c) => c.query("SELECT * FROM runner_plan_consent_set($1, $2)", [runnerId, granted]));
   const dial = (disposition: string, repoId = A.repoId) =>
@@ -244,7 +244,7 @@ describe("claim-time auto-approval [pg]", () => {
       },
       now: () => clock,
     });
-    expect((await racing.claimRunnerRun({ accountId: A.accountId, runnerId: runner })).kind).toBe("idle");
+    expect((await racing.claimRunnerRun({ pipelineRuns: true, accountId: A.accountId, runnerId: runner })).kind).toBe("idle");
     expect(await row(id)).toMatchObject({ status: "pending", runner_id: null, approved_by: null });
     expect(await autoAudit(id)).toEqual([]);
     expect(await receipts(id)).toEqual([]);

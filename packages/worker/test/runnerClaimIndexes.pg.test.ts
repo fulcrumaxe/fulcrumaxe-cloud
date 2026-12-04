@@ -169,7 +169,7 @@ describe("the claim reads through its two partial indexes [pg] (D#605 FL-3)", ()
     for (let i = 0; i < POLLS + 10; i++) {
       const runner = runners[i % RUNNERS]!;
       const started = performance.now();
-      const res = await facade.claimRunnerRun({ accountId: A.accountId, runnerId: runner, capacity: cap });
+      const res = await facade.claimRunnerRun({ pipelineRuns: true, accountId: A.accountId, runnerId: runner, capacity: cap });
       const took = performance.now() - started;
       if (res.kind === "claimed") {
         claimed++;

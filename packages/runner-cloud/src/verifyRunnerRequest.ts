@@ -80,6 +80,20 @@ async function checkSignature(deps: Pick<RunnerCloudDeps, "origin" | "now">, pat
   }
 }
 
+/** The refusal of a product surface the account does not have (D#893). One fixed code and message: it names no surface, so it tells a caller nothing about what exists. */
+export const surfaceOffError = (): RunnerHttpError => new RunnerHttpError(404, "surface_off", "This feature is not part of your workspace yet.");
+
+/** True when `surface` is on for the account. `engine` and `always` are on without a read; any other surface is off unless the reader says `true` (no reader: off). */
+export async function runnerSurfaceOn(deps: Pick<RunnerCloudDeps, "surfaceOn">, accountId: string, surface: string): Promise<boolean> {
+  if (surface === "engine" || surface === "always") return true;
+  return (await deps.surfaceOn?.(accountId, surface)) === true;
+}
+
+/** Throws the 404 `surface_off` unless the account has `surface`. */
+export async function requireRunnerSurface(deps: Pick<RunnerCloudDeps, "surfaceOn">, accountId: string, surface: string): Promise<void> {
+  if (!(await runnerSurfaceOn(deps, accountId, surface))) throw surfaceOffError();
+}
+
 /** Verifies a request signed by an already registered runner. */
 export async function verifyRunnerRequest(
   deps: RunnerCloudDeps,
@@ -105,6 +119,9 @@ export async function verifyRunnerRequest(
   if (keyAgeMs > MAX_KEY_AGE_DAYS * 86_400_000) {
     throw new RunnerHttpError(401, "reregister_required", "this runner's key is too old; register it again");
   }
+
+  // D#893: a route of a cloud-only surface asks now that the runner (and so the account) is known, and before anything is written: no budget bump, no nonce row.
+  if (deps.routeSurface !== undefined) await requireRunnerSurface(deps, row.account_id, deps.routeSurface);
 
   // The runner's own request budget (PH-4.2 F3), counted in the shared database store and checked before the nonce row is written, so a flood by a key holder costs one counter bump each.
   const limit = deps.runnerRequestsPerMinute ?? RUNNER_REQUESTS_PER_MINUTE;

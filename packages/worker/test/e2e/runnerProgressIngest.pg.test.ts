@@ -63,7 +63,7 @@ describe("runner progress at ingest [pg]", { timeout: 120_000 }, () => {
     appPool = createPool(process.env.WORKER_DATABASE_URL_APP_USER!);
     facade = createRunnerClaimFacade(writerPool, { visibility: { visibility: async () => "private" }, randomBetween: (min) => min });
     const done = createRunnerDoneFacade(writerPool);
-    cloud = await startCloudServer((origin) => ({ appUserPool: appPool, origin, failRunnerLeases: null, leases: { ...facade, ...done } as never }));
+    cloud = await startCloudServer((origin) => ({ appUserPool: appPool, origin, failRunnerLeases: null, surfaceOn: async () => true, leases: { ...facade, ...done } as never }));
   });
   afterAll(async () => {
     await cloud?.close();
@@ -114,7 +114,7 @@ describe("runner progress at ingest [pg]", { timeout: 120_000 }, () => {
   }
   async function claimed(account: SeedRefs = A, id?: string, rid = runnerId): Promise<{ id: string; g: number }> {
     const runId = id ?? (await pending(account));
-    const result = await facade.claimRunnerRun({ accountId: account.accountId, runnerId: rid });
+    const result = await facade.claimRunnerRun({ accountId: account.accountId, runnerId: rid, pipelineRuns: true });
     if (result.kind !== "claimed" || result.runId !== runId) throw new Error("not claimed");
     return { id: runId, g: result.leaseGeneration };
   }

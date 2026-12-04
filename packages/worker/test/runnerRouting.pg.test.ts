@@ -108,7 +108,7 @@ describe("routing rules in the runner claim [pg]", () => {
     for (const id of heard) await admin.query("UPDATE runners SET last_seen_at = $2::timestamptz WHERE id = $1", [id, iso(to - 1000)]);
   };
   const status = async (id: string) => (await admin.query("SELECT status, runner_id FROM agent_runs WHERE id = $1", [id])).rows[0];
-  const claim = (runnerId: string, capacity?: ClaimCapacity) => facade.claimRunnerRun({ accountId: A.accountId, runnerId, ...(capacity ? { capacity } : {}) });
+  const claim = (runnerId: string, capacity?: ClaimCapacity) => facade.claimRunnerRun({ pipelineRuns: true, accountId: A.accountId, runnerId, ...(capacity ? { capacity } : {}) });
 
   it("the handoff version gate the hold reads is the one the handoff route enforces", () => {
     expect(RUNNER_HANDOFF_MIN_PROTOCOL_VERSION).toBe(HANDOFF_PROTOCOL_VERSION);
@@ -237,7 +237,7 @@ describe("routing rules in the runner claim [pg]", () => {
       const laptop = await runner();
       await routeRepo({ prefer: [desktop] });
       const id = await pending({ claimableSince: T0 - 1000 });
-      expect((await gated.claimRunnerRun({ accountId: A.accountId, runnerId: laptop })).kind).toBe("idle");
+      expect((await gated.claimRunnerRun({ pipelineRuns: true, accountId: A.accountId, runnerId: laptop })).kind).toBe("idle");
       expect((await status(id)).status).toBe("pending");
       // Gate closed: no grant, so the same Desktop is offline after 120 s and holds nothing.
       expect(await claim(laptop)).toMatchObject({ kind: "claimed", runId: id });
@@ -249,7 +249,7 @@ describe("routing rules in the runner claim [pg]", () => {
       const laptop2 = await runner();
       await routeRepo({ prefer: [plain] });
       const id2 = await pending({ claimableSince: T0 - 1000 });
-      expect(await gated.claimRunnerRun({ accountId: A.accountId, runnerId: laptop2 })).toMatchObject({ kind: "claimed", runId: id2 });
+      expect(await gated.claimRunnerRun({ pipelineRuns: true, accountId: A.accountId, runnerId: laptop2 })).toMatchObject({ kind: "claimed", runId: id2 });
 
       // A dead wake Desktop (no claim for longer than the window) holds nothing either.
       A = await seedAccount(admin, randomUUID());
@@ -259,7 +259,7 @@ describe("routing rules in the runner claim [pg]", () => {
       const laptop3 = await runner();
       await routeRepo({ prefer: [dead] });
       const id3 = await pending({ claimableSince: T0 - 1000 });
-      expect(await gated.claimRunnerRun({ accountId: A.accountId, runnerId: laptop3 })).toMatchObject({ kind: "claimed", runId: id3 });
+      expect(await gated.claimRunnerRun({ pipelineRuns: true, accountId: A.accountId, runnerId: laptop3 })).toMatchObject({ kind: "claimed", runId: id3 });
     });
 
     it("a stamp from before the run became claimable does not end the hold", async () => {

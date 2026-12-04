@@ -161,7 +161,7 @@ describe("plane push token and report: claim -> token -> report [pg]", () => {
        VALUES ($1, $2, $3, $4, 'runner', 'pending', 'runner_local', $5, $6::jsonb, $7, to_timestamp($8 / 1000.0))`,
       [id, A.accountId, A.workItemId, job.role, A.repoId, JSON.stringify(signJob(job, signing)), A.userId, T0 - 5000],
     );
-    const claimed = await claims.claimRunnerRun({ accountId: A.accountId, runnerId: runner });
+    const claimed = await claims.claimRunnerRun({ pipelineRuns: true, accountId: A.accountId, runnerId: runner });
     if (claimed.kind !== "claimed" || claimed.runId !== id) throw new Error("not claimed");
     return { id, generation: claimed.leaseGeneration };
   }

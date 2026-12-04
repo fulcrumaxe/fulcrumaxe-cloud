@@ -137,7 +137,7 @@ describe("queued runner runs [pg]", { timeout: 60_000 }, () => {
     const runnerId = await insertRunner(admin, a.accountId, a.userId, { credentialMode: "api_key", protocolVersion: CURRENT_PROTOCOL_VERSION });
     await admin.query("UPDATE runners SET allowed_repo_ids = $2::uuid[], allowed_roles = '{}' WHERE id = $1", [runnerId, [a.repoId]]);
     const claims = createRunnerClaimFacade(writerPool, { ...testBinder, visibility, randomBetween: (min) => min });
-    const claimed = await claims.claimRunnerRun({ accountId: a.accountId, runnerId });
+    const claimed = await claims.claimRunnerRun({ pipelineRuns: true, accountId: a.accountId, runnerId });
     if (claimed.kind !== "claimed") throw new Error("nothing to claim");
     expect(claimed.runId).toBe(runId);
     expect(await row(runId)).toMatchObject({ status: "running", lease_generation: claimed.leaseGeneration });

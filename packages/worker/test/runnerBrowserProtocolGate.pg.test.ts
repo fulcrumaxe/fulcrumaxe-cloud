@@ -54,7 +54,7 @@ describe("the browser job's protocol gate, issuer to claim [pg]", () => {
     return id;
   }
   const holder = async (id: string) => (await admin.query<{ status: string; runner_id: string | null }>("SELECT status, runner_id FROM agent_runs WHERE id = $1", [id])).rows[0]!;
-  const claim = (runnerId: string) => facade.claimRunnerRun({ accountId: A.accountId, runnerId });
+  const claim = (runnerId: string) => facade.claimRunnerRun({ pipelineRuns: true, accountId: A.accountId, runnerId });
 
   it.each([
     ["chrome_runner", "browser_chrome_v1"],

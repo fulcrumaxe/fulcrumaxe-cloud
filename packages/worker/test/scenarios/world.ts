@@ -204,6 +204,7 @@ export async function createWorld(): Promise<World> {
         appUserPool: appPool,
         origin: ORIGIN,
         failRunnerLeases: null,
+        surfaceOn: async () => true, // D#893: these suites claim pipeline runs; the gate itself is tested in runner-cloud and runnerClaims.pg.test.ts
         leases: { ...claims, ...done, ...gitTickets, ...planeFacade } as unknown as RunnerCloudDeps["leases"],
         pullRequests: createRunPullRequestPort({ open: async () => fake, appLogin: async () => FAKE_APP_LOGIN }),
         planePush: publicRepo,

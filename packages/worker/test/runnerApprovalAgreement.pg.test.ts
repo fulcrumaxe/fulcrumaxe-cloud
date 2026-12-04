@@ -107,7 +107,7 @@ describe("the read model and the claim agree [pg]", () => {
     const reason = await reasonOf(w, runId);
     let claimed = false;
     for (const r of runnerIds.filter((x) => x.live)) {
-      if ((await facade.claimRunnerRun({ accountId: w.A.accountId, runnerId: r.id })).kind === "claimed") {
+      if ((await facade.claimRunnerRun({ pipelineRuns: true, accountId: w.A.accountId, runnerId: r.id })).kind === "claimed") {
         claimed = true;
         break;
       }
@@ -192,9 +192,9 @@ describe("the read model and the claim agree [pg]", () => {
     await expect(approveRun(deps, { accountId: w.A.accountId, userId: w.u2 }, run)).rejects.toMatchObject({ status: 409, code: "runner_not_for_repo" });
     expect((await admin.query("SELECT approved_by FROM agent_runs WHERE id = $1", [run])).rows[0].approved_by).toBeNull();
     expect(await reasonOf(w, run)).toBe("waiting_for_approval");
-    expect((await facade.claimRunnerRun({ accountId: w.A.accountId, runnerId: stuck })).kind).toBe("idle");
+    expect((await facade.claimRunnerRun({ pipelineRuns: true, accountId: w.A.accountId, runnerId: stuck })).kind).toBe("idle");
     await expect(approveRun(deps, { accountId: w.A.accountId, userId: w.u3 }, run)).resolves.toMatchObject({ status: 200, body: { approved: true, changed: true } });
     expect(await reasonOf(w, run)).toBeNull();
-    expect(await facade.claimRunnerRun({ accountId: w.A.accountId, runnerId: good })).toMatchObject({ kind: "claimed", runId: run });
+    expect(await facade.claimRunnerRun({ pipelineRuns: true, accountId: w.A.accountId, runnerId: good })).toMatchObject({ kind: "claimed", runId: run });
   });
 });

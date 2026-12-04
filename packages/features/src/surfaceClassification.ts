@@ -261,6 +261,10 @@ export const WEB_ROUTE_RULES: readonly WebRouteRule[] = [
   { match: "runners/repos/[id]/execution-mode/", surface: "pipeline" },
   { match: "runners/repos/[id]/sandbox-allowances/", surface: "pipeline" },
   { match: "runners/repos/[id]/plan-approval-dial/", surface: "pipeline" },
+  // finish paths: report what held work did; they start nothing, so they are never gated (first match wins, so these come before the prefix rules)
+  { match: "runner/plane-push-report/", surface: "always", gate: "content", note: "Finish path; never gated." },
+  { match: "runner/plane-merge-report/", surface: "always", gate: "content", note: "Finish path; never gated." },
+  { match: "runner/deploy-order-report/", surface: "always", gate: "content", note: "Finish path; never gated." },
   { match: "runner/plane-push-", surface: "pipeline" },
   { match: "runner/plane-merge-", surface: "pipeline" },
   { match: "runner/deploy-order-", surface: "pipeline" },

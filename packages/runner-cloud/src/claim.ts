@@ -8,7 +8,7 @@ import { exchangeSandboxCommands } from "./sandboxCommands.js";
 import { offerOf, offeredMachineJobs } from "./machineJob.js";
 import { issueDueCleanups } from "./machineCleanups.js";
 import { RunnerHttpError, asRunner, parseJsonBody, parseMessage, pgCode, requireLeases, type RunnerCloudDeps, type RunnerHttpRequest, type RunnerHttpResponse } from "./http.js";
-import { verifyRunnerRequest, withRunnerSession } from "./verifyRunnerRequest.js";
+import { runnerSurfaceOn, verifyRunnerRequest, withRunnerSession } from "./verifyRunnerRequest.js";
 import { configuredWakeKey, wakeGrantFor, wakeSafetyRetryAfterSeconds } from "./wakeToken.js";
 
 export const CLAIM_PATH = "/api/runner/claim";
@@ -51,6 +51,9 @@ export async function claimRun(deps: RunnerCloudDeps, req: RunnerHttpRequest): P
   const leases = requireLeases(deps);
   // D#6 RUNNER-WAKE R3a: read once per request. With no key the capability row is not even read, and nothing below changes.
   const wakeKey = configuredWakeKey(deps.wakeKey);
+  // D#893: the run-kind gate. The claim is shared by the engine (survey runs) and the pipeline, so the route itself is never gated; what is handed out is. While the account does not have
+  // `pipeline`, no run of a cloud-only kind is offered (the worker's candidate query narrows to engine kinds), and the merge and deploy order signals below stay off. Read once, before any write.
+  const pipelineOn = await runnerSurfaceOn(deps, runner.accountId, "pipeline");
 
   const gate = await asRunner(() => refuseBadInventory(() =>
     withRunnerSession(deps.appUserPool, runner, async (client) => {
@@ -102,7 +105,7 @@ export async function claimRun(deps: RunnerCloudDeps, req: RunnerHttpRequest): P
       // eligibility as `claimNext` in packages/worker/src/runnerPlaneMerge.ts (a test holds the two together): the runner's own rows, listing the capability on its
       // latest hello, in scope, not paused or draining. Only while the merge routes are configured.
       let mergeOrder = false;
-      if (waited <= 0 && message.sandbox_unavailable === undefined && !heldByPerson && deps.planeMerge) {
+      if (waited <= 0 && message.sandbox_unavailable === undefined && !heldByPerson && pipelineOn && deps.planeMerge) {
         const waiting = await client.query<{ one: number }>(
           `SELECT 1 AS one FROM plane_merge_orders o
              JOIN runners rn ON rn.account_id = o.account_id AND rn.id = $2 AND rn.revoked_at IS NULL
@@ -120,7 +123,7 @@ export async function claimRun(deps: RunnerCloudDeps, req: RunnerHttpRequest): P
       // D#749 V2a: whether a deploy order waits for THIS runner (the same transaction, one EXISTS; no poll of its own). The eligibility text is the claim route's own
       // (`DEPLOY_ORDER_ELIGIBLE_SQL`), and it joins the runner's latest hello, so a runner without `deploy_order_v1` finds none and is never sent the key.
       let deployOrder = false;
-      if (waited <= 0 && message.sandbox_unavailable === undefined && !heldByPerson) deployOrder = await deployOrderWaiting(client, runner);
+      if (waited <= 0 && message.sandbox_unavailable === undefined && !heldByPerson && pipelineOn) deployOrder = await deployOrderWaiting(client, runner);
       // D#845 ON-8a: whether a machine job waits for THIS runner and it may be offered it (not held, its latest hello's capability, protocol 22, its sandbox engine for a microVM job): `machineJobOffered`, the same rule the pickup applies.
       let machineJob = false;
       if (waited <= 0 && message.sandbox_unavailable === undefined && !heldByPerson) {
@@ -174,7 +177,7 @@ export async function claimRun(deps: RunnerCloudDeps, req: RunnerHttpRequest): P
     return { status: 200, body: ClaimReply.parse({ retry_after: retryAfter, ...wake }), headers: { "retry-after": String(retryAfter) } };
   }
 
-  const result = await asRunner(() => leases.claimRunnerRun({ accountId: runner.accountId, runnerId: runner.runnerId, ...(message.capacity ? { capacity: message.capacity } : {}) }));
+  const result = await asRunner(() => leases.claimRunnerRun({ accountId: runner.accountId, runnerId: runner.runnerId, pipelineRuns: pipelineOn, ...(message.capacity ? { capacity: message.capacity } : {}) }));
   if (result.kind === "claimed") return { status: 200, body: ClaimReply.parse({ signed_job: result.signedJob, run_id: result.runId, lease_generation: result.leaseGeneration, ...wake }) };
   // D#6 RUNNER-WAKE R3b: a runner given a grant in THIS reply hears of new work from the wake check, so "nothing queued" sends it to the next
   // slot boundary instead of 60 s. Work that is queued but cannot be taken yet (a shorter answer) keeps its short answer, and a runner without

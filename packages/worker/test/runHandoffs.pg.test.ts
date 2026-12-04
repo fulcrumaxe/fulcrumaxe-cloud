@@ -187,19 +187,19 @@ describe("run handoff completion, sweep and child run [pg]", () => {
       await admin.query("SET session_replication_role = DEFAULT");
       const claims = createRunnerClaimFacade(writerPool, { visibility: { visibility: async () => "private" }, randomBetween: (min) => min });
       // The source is excluded, though it is its registrant's own run and the machine is idle.
-      expect(await claims.claimRunnerRun({ accountId: A.accountId, runnerId: runnerA })).toMatchObject({ kind: "idle" });
+      expect(await claims.claimRunnerRun({ pipelineRuns: true, accountId: A.accountId, runnerId: runnerA })).toMatchObject({ kind: "idle" });
       // A subscription runner of another registrant is held back by the same gate that holds back any run (initiated_by / approved_by are copied).
       const stranger = randomUUID();
       await admin.query("INSERT INTO users (id, email) VALUES ($1, $2)", [stranger, `${stranger}@example.test`]);
       await admin.query("INSERT INTO account_members (account_id, user_id, role) VALUES ($1, $2, 'member')", [A.accountId, stranger]);
       const other = await insertRunner(admin, A.accountId, stranger, { credentialMode: "subscription" });
       await admin.query("UPDATE runners SET allowed_repo_ids = $2::uuid[], allowed_roles = '{}' WHERE id = $1", [other, [A.repoId]]);
-      expect(await claims.claimRunnerRun({ accountId: A.accountId, runnerId: other })).toMatchObject({ kind: "idle" });
+      expect(await claims.claimRunnerRun({ pipelineRuns: true, accountId: A.accountId, runnerId: other })).toMatchObject({ kind: "idle" });
       // A second machine of the person who approved the run takes it.
       const second = await insertRunner(admin, A.accountId, approver, { credentialMode: "subscription" });
       await admin.query("INSERT INTO account_members (account_id, user_id, role) VALUES ($1, $2, 'member')", [A.accountId, approver]);
       await admin.query("UPDATE runners SET allowed_repo_ids = $2::uuid[], allowed_roles = '{}' WHERE id = $1", [second, [A.repoId]]);
-      expect(await claims.claimRunnerRun({ accountId: A.accountId, runnerId: second })).toMatchObject({ kind: "claimed", runId: result.childRunId });
+      expect(await claims.claimRunnerRun({ pipelineRuns: true, accountId: A.accountId, runnerId: second })).toMatchObject({ kind: "claimed", runId: result.childRunId });
     });
 
     it("both ways: a cloud run (no signed job) moves to a runner from the branch its caller names, and without one nothing is written", async () => {

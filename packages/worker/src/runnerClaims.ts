@@ -62,7 +62,18 @@ export interface ClaimRunnerRunInput {
    * (never below 0), and holds it to the ceilings. Absent counts as one job in total, any class (an older runner).
    */
   capacity?: ClaimCapacity;
+  /**
+   * D#893 (the run-kind gate of the claim): `false` means the account does not have the `pipeline` surface, so the runner is handed a run of an engine kind only (a survey) and never one
+   * of a cloud-only kind (an executor, a reviewer, a verifier, any role this file does not know). Required, with no default: the route (packages/runner-cloud `claimRun`) always says, and a caller that forgets is a compile error. Gates the START only: heartbeat, events and `done` of a run already held never read it.
+   */
+  pipelineRuns: boolean;
 }
+
+/** D#893: the engine kinds of run, the only ones an account without the pipeline surface is handed. A role not named here is cloud-only (fail closed). */
+export const ENGINE_RUN_ROLES: readonly string[] = [SURVEY_ROLE];
+
+/** True for a run of an engine kind: the survey role on a survey task. Everything else is a pipeline run. */
+export const isEngineRun = (role: string, taskKind: string): boolean => ENGINE_RUN_ROLES.includes(role) && taskKind === "survey";
 
 export type ClaimRunnerRunResult =
   | { kind: "claimed"; signedJob: SignedJob; runId: string; leaseGeneration: number }
@@ -347,13 +358,13 @@ export function createRunnerClaimFacade(runnerPool: Pool, deps: RunnerClaimDeps)
     }
   };
 
-  const idle = async (accountId: string): Promise<ClaimRunnerRunResult> => {
+  const idle = async (accountId: string, offered: readonly string[] | null = null): Promise<ClaimRunnerRunResult> => {
     // A run held back until a reset time, and one with no job yet (a dispatch that has not finished or never will), is not work a
     // runner could take now, so neither shortens the poll (C22 section 3).
     const queued = await withTenant(runnerPool, accountId, async (client) => {
       const { rows } = await client.query(
-        "SELECT 1 FROM agent_runs WHERE account_id = $1 AND runtime = 'runner' AND status = 'pending' AND job_signed IS NOT NULL AND (claimable_after IS NULL OR claimable_after <= $2::timestamptz) LIMIT 1",
-        [accountId, new Date(now())],
+        "SELECT 1 FROM agent_runs WHERE account_id = $1 AND runtime = 'runner' AND status = 'pending' AND job_signed IS NOT NULL AND (claimable_after IS NULL OR claimable_after <= $2::timestamptz) AND ($3::text[] IS NULL OR role = ANY($3::text[])) LIMIT 1",
+        [accountId, new Date(now()), offered],
       );
       return rows.length > 0;
     });
@@ -479,8 +490,11 @@ export function createRunnerClaimFacade(runnerPool: Pool, deps: RunnerClaimDeps)
         const eligible: readonly string[] = RUNNER_ELIGIBLE_ROLES;
         // D#483 S4-b2c: a capability-gated role (the claim verifier) only for a runner whose latest hello advertised it (`runner_capabilities`, rewritten on
         // every hello). A runner built before it never sees such a job; its strict job parse would refuse the role anyway.
-        const roles = rolesForCapabilities(runner.allowed_roles.length === 0 ? [...eligible] : runner.allowed_roles.filter((role) => eligible.includes(role)), runner.capabilities);
-        if (runner.allowed_repo_ids.length === 0 || roles.length === 0) return idle(accountId);
+        const permitted = rolesForCapabilities(runner.allowed_roles.length === 0 ? [...eligible] : runner.allowed_roles.filter((role) => eligible.includes(role)), runner.capabilities);
+        // D#893: without the pipeline surface only the engine kinds are offered (the candidate query takes this list; the parsed job is checked again below).
+        const pipelineRuns = input.pipelineRuns === true;
+        const roles = pipelineRuns ? permitted : permitted.filter((role) => ENGINE_RUN_ROLES.includes(role));
+        if (runner.allowed_repo_ids.length === 0 || roles.length === 0) return idle(accountId, pipelineRuns ? null : ENGINE_RUN_ROLES);
 
         const autoRepos = await autoApprovableRepos(accountId, runnerId, runner);
         // A run on a member's plan under the repo's "ask" setting is why a subscription runner may be offered none: that run is asked about (once). Asked on every way out of this poll
@@ -550,6 +564,8 @@ export function createRunnerClaimFacade(runnerPool: Pool, deps: RunnerClaimDeps)
           const parsed = SignedJobSchema.safeParse(candidate.job_signed);
           // A job that does not parse, or has expired, is left for the sweeper; a runner would refuse it anyway.
           if (!parsed.success || Date.parse(parsed.data.job.expires_at) <= now()) continue;
+          // D#893: the same rule again on the parsed job (the query's role list is the first line): a run of a cloud-only kind is never claimed for an account without the pipeline surface.
+          if (!pipelineRuns && !isEngineRun(parsed.data.job.role, parsed.data.job.task.kind)) continue;
           // PH-4.10x: a runner that requires the binding is never claimed for while this worker cannot sign one: the run stays queued instead of ending on the runner's refusal.
           const bound = (runner.protocol_version ?? 0) >= JOB_BINDING_PROTOCOL;
           if (bound && deps.bindJob === undefined) continue;
@@ -578,7 +594,7 @@ export function createRunnerClaimFacade(runnerPool: Pool, deps: RunnerClaimDeps)
           }
           if (claimed === "at_limit") {
             await askAbout();
-            return idle(accountId);
+            return idle(accountId, pipelineRuns ? null : ENGINE_RUN_ROLES);
           }
           // Tells the runner sweeper when this lease ends, so its cron tick does not open the database before then (D#454 H3c's
           // marker; best effort, and an earlier marker is never pushed later). Heartbeats do not mark: a tick that connects
@@ -591,7 +607,7 @@ export function createRunnerClaimFacade(runnerPool: Pool, deps: RunnerClaimDeps)
           return { kind: "claimed", signedJob, runId: candidate.id, leaseGeneration: claimed.generation };
         }
         await askAbout();
-        return idle(accountId);
+        return idle(accountId, pipelineRuns ? null : ENGINE_RUN_ROLES);
       }),
 
     heartbeatRunnerRun: (input) =>
