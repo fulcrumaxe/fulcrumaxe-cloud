@@ -80,6 +80,10 @@
 .mk-field-error { margin: 4px 0 0; color: #ff6b6b; }
 .mk-field-error[hidden] { display: none; }
 
+.mk-labs { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--border, rgba(26, 255, 128, 0.3)); }
+.mk-probe-result { margin: 8px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 240px; overflow: auto; font: inherit; }
+.mk-probe-result:empty { display: none; }
+
 /* Phone: one column, and touch-sized controls. */
 @container (max-width: 480px) {
   .mk-row { grid-template-columns: 1fr; gap: 0; }

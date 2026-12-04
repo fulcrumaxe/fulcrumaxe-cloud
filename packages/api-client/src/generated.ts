@@ -7552,6 +7552,22 @@ export interface Operations {
       }>;
     };
   };
+  runVisualQaProbe: {
+    path: undefined;
+    query: undefined;
+    body: undefined;
+    response: {
+      status: number;
+      provider_metadata: ({
+        [key: string]: unknown;
+      }) | (null);
+      usage: ({
+        input_tokens: number;
+        output_tokens: number;
+      }) | (null);
+      refusal_message?: string;
+    };
+  };
 }
 
 /** Every operation by operationId. scope is the scope a token needs (null when it needs none or cannot be used). */
@@ -10789,6 +10805,17 @@ export const operations = {
     pathParams: ["id"],
     queryParams: [],
     hasBody: true,
+  },
+  runVisualQaProbe: {
+    method: "POST",
+    path: "/api/v1/labs/visual-qa/probe",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: [],
+    queryParams: [],
+    hasBody: false,
   },
 } as const;
 

@@ -344,6 +344,7 @@ describe('session rate limits', () => {
         resyncGithubRepos: 'github-resync',
         listRepoTwinIssues: 'twin-issues-read',
         listWorkItemReceipts: 'work-item-receipts-read',
+        runVisualQaProbe: 'visual-qa-probe',
         getInterviewRepoSignals: 'interview-signals',
         acceptInterviewSignal: 'interview-signals-accept',
         createRepoIntent: 'github-create-intent',

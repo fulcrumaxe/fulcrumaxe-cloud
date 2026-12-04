@@ -1,5 +1,5 @@
 import { withOpenedKey, type KeyAccessCtx } from '@fx/model-connection/keyAccess';
-import { matchesShape, redactText, SK_ANT_OAT_PATTERN_SOURCE } from '@fx/runtime/src/redact.js';
+import { matchesShape, redactSecrets, redactText, SK_ANT_OAT_PATTERN_SOURCE } from '@fx/runtime/src/redact.js';
 import { requestFor, type RequestParams } from './hosts.js';
 
 export type ModelCallErrorCode = 'forbidden' | 'subscription_credential' | 'key_rejected' | 'timeout' | 'fetch_failed' | 'http_error' | 'credits_exhausted' | 'unsupported_provider' | 'stream_error' | 'unpriced_model' | 'empty_reply' | 'no_training_provider';
@@ -12,6 +12,8 @@ export class ModelCallError extends Error {
     public readonly status?: number,
     /** Set only on 'empty_reply': the provider billed this much for a reply with no text, so the caller can settle at the real cost. Absent when the reply reported none: the cost is then unknown, not zero. */
     public readonly usage?: { inputTokens: number; outputTokens: number },
+    /** Set only on 'no_training_provider': the gateway's own answer text, redacted and cut to 500 characters, so a probe can show it. Never shown by any other caller. */
+    public readonly detail?: string,
   ) {
     super(message);
     this.name = 'ModelCallError';
@@ -62,7 +64,8 @@ export async function callWithKeyBuilt(
       const res = await fetchImpl(req.url, { method: 'POST', headers: req.headers, body: req.body, signal: controller.signal, redirect: 'error' });
       const raw = await res.text();
       // Redact BEFORE truncating: cutting first could split the key and dodge the exact-match redaction.
-      const text = res.ok ? raw : redactText(raw, [key]).slice(0, MAX_ERROR_BODY_CHARS);
+      // A 2xx body is redacted too (exact key only, no truncation, no shape rules that could alter a real reply): a provider that echoes the key must not carry it out of this closure.
+      const text = res.ok ? redactSecrets(raw, [key]) : redactText(raw, [key]).slice(0, MAX_ERROR_BODY_CHARS);
       return { provider, status: res.status, text, used: { connectionId, nonce } };
     } catch {
       // Never interpolate the underlying error: undici embeds header values (the key) in some messages.

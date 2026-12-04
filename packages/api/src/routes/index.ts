@@ -72,6 +72,7 @@ import { newProjectInterviewRoutes } from "./new-project-interview.js";
 import { interviewGapRoutes } from "./interview-gap.js";
 import { interviewSignalsRoutes } from "./interview-signals.js";
 import { interviewTurnRoutes } from "./interview-turn.js";
+import { labsVisualQaRoutes } from "./labs-visual-qa.js";
 
 /**
  * The one array every other piece of API-1 reads from: the catch-all's
@@ -168,6 +169,7 @@ export const ROUTES: RouteEntry[] = [
   ...interviewSignalsRoutes,
   ...interviewTurnRoutes,
   ...interviewGapRoutes,
+  ...labsVisualQaRoutes,
 ];
 
 // Fails fast (at import time, so both the test suite and `next start`
