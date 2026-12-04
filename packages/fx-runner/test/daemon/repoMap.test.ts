@@ -1,4 +1,4 @@
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -185,22 +185,39 @@ describe("the deadline on the whole map build (D#600 CX-3b)", () => {
   });
 
   it("a real git child that stalls is really killed (not left running) when the deadline passes", async () => {
-    const pids: number[] = [];
+    // The child is a sleep that cannot finish on its own inside the test (an hour). The capture settles the moment it sends SIGKILL, without
+    // waiting for the child to be reaped, so how long the exit takes depends on host load: wait for the child's own exit event (bounded), never a fixed pause.
+    const children: ChildProcess[] = [];
+    const exited: Promise<{ code: number | null; signal: NodeJS.Signals | null; at: number }>[] = [];
     const stalling: GitCapture = (_command, _args, env, timeoutMs) =>
       runCapture(((cmd: string, args: readonly string[], opts: object) => {
-        const child = spawn("sleep", ["30"], opts as never);
+        const child = spawn("sleep", ["3600"], opts as never);
         void cmd;
         void args;
-        pids.push(child.pid!);
+        children.push(child);
+        exited.push(new Promise((resolve) => child.once("exit", (code, signal) => resolve({ code, signal, at: Date.now() }))));
         return child;
       }) as unknown as typeof spawn, testLaunch(), "git", [], env, timeoutMs);
     const git = createGit({ capture: stalling });
-    const out = await readRepoMap({ listing: git, small: git, listingCap: LISTING_CAP }, "/m.git", SHA40, { deadlineMs: 300 });
-    expect(out).toBeNull();
-    expect(pids).toHaveLength(1);
-    await new Promise((r) => setTimeout(r, 100));
-    expect(() => process.kill(pids[0]!, 0)).toThrow();
-  });
+    try {
+      const started = Date.now();
+      const out = await readRepoMap({ listing: git, small: git, listingCap: LISTING_CAP }, "/m.git", SHA40, { deadlineMs: 300 });
+      expect(out).toBeNull();
+      expect(children).toHaveLength(1);
+      const pid = children[0]!.pid!;
+      const result = await Promise.race([exited[0]!, new Promise<"never">((r) => setTimeout(() => r("never"), 20_000))]);
+      expect(result).not.toBe("never");
+      const { at, ...ended } = result as { code: number | null; signal: NodeJS.Signals | null; at: number };
+      expect(ended).toEqual({ code: null, signal: "SIGKILL" });
+      // Killed AT the deadline, not eventually: the exit comes shortly after the 300 ms deadline (generous margin for a loaded host, far below the 20 s hang guard).
+      expect(at - started).toBeGreaterThanOrEqual(250);
+      expect(at - started).toBeLessThan(300 + 5000);
+      // Reaped now, so the pid is gone.
+      expect(() => process.kill(pid, 0)).toThrow();
+    } finally {
+      for (const c of children) if (c.exitCode === null && c.signalCode === null) c.kill("SIGKILL");
+    }
+  }, 30_000);
 });
 
 describe("parsing git's listing", () => {
