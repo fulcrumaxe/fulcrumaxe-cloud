@@ -80,7 +80,7 @@ describe("renderUserData (D#845 MC-5)", () => {
     expect(script).toContain("useradd --create-home --shell /bin/bash fx");
     expect(script).not.toMatch(/useradd[^\n]*(-G|--groups|-p |--password)/);
     expect(script).not.toMatch(/sudo|NOPASSWD/);
-    expect(script).toContain("apt-get install -y git python3 bubblewrap build-essential nodejs");
+    expect(script).toContain("apt-get install -y git python3 bubblewrap socat build-essential nodejs");
     expect(script).toContain("node_22.x");
     expect(script).toContain("apt-get install -y unattended-upgrades");
     expect(file(renderUserData(input()), "/etc/apt/apt.conf.d/20auto-upgrades").content).toContain('Unattended-Upgrade "1"');
@@ -121,10 +121,18 @@ describe("renderUserData (D#845 MC-5)", () => {
     expect(ssh).toContain("PermitRootLogin prohibit-password");
     const script = file(text, "/usr/local/sbin/fx-bootstrap").content;
     expect(script).toContain("passwd -l root");
-    expect(script).toContain("sshd -T | grep -qi '^passwordauthentication no'");
+    expect(script).toContain(`cfg="$(sshd -T)" && grep -qi '^passwordauthentication no' <<<"$cfg"`);
+    // Under `set -o pipefail` a pipe into an early-exiting reader (`grep -q`, `head`) makes the writer die of SIGPIPE (rc 141) and fails the stage (found on a real 26.04 server): none may be in the script.
+    expect(script).toContain("set -u -o pipefail");
+    expect(script).not.toMatch(/(?<!\|)\|\s*grep\s+-[A-Za-z]*q/);
+    expect(script).not.toMatch(/\|\s*head\b/);
     // Ubuntu 24.04 socket-activates ssh, so the service is usually not running: a plain reload would fail the stage. This one is a no-op then.
     // `sshd -T` needs its privilege-separation directory, which only a started service makes (found by the local boot: "Missing privilege separation directory: /run/sshd").
-    expect(script).toContain("passwd -l root && systemctl try-reload-or-restart ssh.service && install -d -m u=rwx,go=rx /run/sshd && sshd -T");
+    expect(script).toContain("passwd -l root && ssh-keygen -A && systemctl try-reload-or-restart ssh.service && install -d -m u=rwx,go=rx /run/sshd && cfg=\"$(sshd -T)\"");
+    // The missing host keys are made first (harmless when they exist; covers a first boot before cloud-init has made them).
+    const sshLine = script.split("\n").find((l) => l.startsWith("s_ssh()"))!;
+    expect(sshLine.indexOf("ssh-keygen -A")).toBeGreaterThan(-1);
+    expect(sshLine.indexOf("ssh-keygen -A")).toBeLessThan(sshLine.indexOf("sshd -T"));
     expect(script).not.toMatch(/systemctl reload/);
   });
 
@@ -202,9 +210,9 @@ describe("renderUserData: protection bypass (staging only)", () => {
 
   it("absent: the user_data is byte-for-byte what it was before the option existed", () => {
     const text = renderUserData(input());
-    // The digest was taken from the unchanged function (the version before this option) on this exact input.
-    expect(createHash("sha256").update(text).digest("hex")).toBe("1e8bbb33690c0861910fa5ea68b3b6faeb2a0d4bcbae48d7a40ab2c351bf103c");
-    expect(Buffer.byteLength(text)).toBe(4574);
+    // The digest was taken from the unchanged function (the version before this option) on this exact input; re-taken when socat and the AppArmor step were added to the bootstrap (D#587), with the option absent.
+    expect(createHash("sha256").update(text).digest("hex")).toBe("9ab7d0811009fb0de184d29abebbc5060d129b70f3cf22d8476f846eb734b78a");
+    expect(Buffer.byteLength(text)).toBe(6708);
     expect(renderUserData(input({ protectionBypass: undefined }))).toBe(text);
     expect(text).not.toMatch(/bypass|protection/i);
   });

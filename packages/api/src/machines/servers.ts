@@ -33,7 +33,7 @@ import { ApiError } from "../errors.js";
 export const STANDARD_TIER_NOTICE =
   "Hetzner Cloud servers can't run microVMs (Hetzner doesn't offer nested virtualization on cloud servers). This server will use Standard isolation and host one project. For microVM isolation, add a server you already have that has KVM (see 'A computer or server I have').";
 export const BILLED_BY_NOTICE = "Hetzner bills you directly";
-export const SERVER_IMAGE = "ubuntu-24.04";
+export const SERVER_IMAGE = "ubuntu-26.04";
 
 const MONEY = /^[0-9]{1,6}(\.[0-9]{1,6})?$/;
 const trimMoney = (s: string): string => (s.includes(".") ? s.replace(/0+$/, "").replace(/\.$/, "") : s);
