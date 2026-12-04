@@ -50,7 +50,7 @@ describe('migrate: the 1048 upgrade path (hosted_plan_paid backfill)', () => {
       const pastDue = randomUUID();
       const unsubscribed = randomUUID();
       const customerOnly = randomUUID();
-      await pool.query(`INSERT INTO accounts (id, plan, stripe_customer_id, status, stripe_subscription_id, stripe_subscription_status, compute_cap_usd_month) VALUES ($1, 'scale', $2, 'active', 'sub_a', 'active', 200)`, [paying, `cus_${paying}`]);
+      await pool.query(`INSERT INTO accounts (id, plan, stripe_customer_id, status, stripe_subscription_id, stripe_subscription_status, compute_cap_usd_month) VALUES ($1, 'scale', $2, 'active', 'sub_a', 'active', 31)`, [paying, `cus_${paying}`]);
       await pool.query(`INSERT INTO accounts (id, plan, stripe_customer_id, status, stripe_subscription_id, stripe_subscription_status, subscription_ended_at) VALUES ($1, 'team', $2, 'cancelled', 'sub_b', 'canceled', now())`, [ended, `cus_${ended}`]);
       await pool.query(`INSERT INTO accounts (id, plan, stripe_customer_id, status, stripe_subscription_id, stripe_subscription_status, past_due_since) VALUES ($1, 'team', $2, 'past_due', 'sub_c', 'past_due', now())`, [pastDue, `cus_${pastDue}`]);
       await pool.query(`INSERT INTO accounts (id, plan) VALUES ($1, 'starter')`, [unsubscribed]);
@@ -63,7 +63,7 @@ describe('migrate: the 1048 upgrade path (hosted_plan_paid backfill)', () => {
         `SELECT id, plan, status, hosted_plan_paid, engine_quantity, engine_quantity_below_live_at, compute_cap_usd_month::text AS cap FROM accounts`,
       );
       const by = Object.fromEntries(rows.map((r) => [r.id, r]));
-      expect(by[paying]).toMatchObject({ plan: 'scale', status: 'active', hosted_plan_paid: true, engine_quantity: 0, engine_quantity_below_live_at: null, cap: '200.00' });
+      expect(by[paying]).toMatchObject({ plan: 'scale', status: 'active', hosted_plan_paid: true, engine_quantity: 0, engine_quantity_below_live_at: null, cap: '31.00' });
       // An ended or past-due subscription is marked too: the standing gates, not this fact, refuse those.
       expect(by[ended]).toMatchObject({ plan: 'team', status: 'cancelled', hosted_plan_paid: true });
       expect(by[pastDue]).toMatchObject({ plan: 'team', status: 'past_due', hosted_plan_paid: true });

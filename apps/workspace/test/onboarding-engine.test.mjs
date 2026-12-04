@@ -451,23 +451,23 @@ describe("copyText (criterion 2)", () => {
 
 describe("prerequisites (item 13)", () => {
   it("lists a Claude subscription, a GitHub account, a computer or Hetzner account, the price and the time to Live", () => {
-    expect(prerequisites(29)).toEqual([
+    expect(prerequisites(31)).toEqual([
       "A Claude subscription",
       "A GitHub account",
       "A computer running Linux, macOS or Windows with WSL2, or a Hetzner Cloud account",
-      "Price: $29.00 a month per engine",
+      "Price: $31.00 a month per engine",
       "Time to Live: usually 15–30 minutes",
     ]);
     expect(TIME_TO_LIVE).toBe("usually 15–30 minutes");
   });
   it("the price is read from plan data: change it and the line changes (no price is written in app code)", () => {
     const plans = (price) => ({ plans: [{ id: "starter", price_usd_month: 129 }], engine_plan: { price_usd_month: price } });
-    expect(prerequisites(enginePrice(plans(29)))[3]).toBe("Price: $29.00 a month per engine");
+    expect(prerequisites(enginePrice(plans(31)))[3]).toBe("Price: $31.00 a month per engine");
     expect(prerequisites(enginePrice(plans(35.5)))[3]).toBe("Price: $35.50 a month per engine");
     expect(prerequisites(enginePrice(plans(49)))[3]).toBe("Price: $49.00 a month per engine");
   });
   it("without an Engine plan in the data, the line says where the price will be, never a number or 'undefined'", () => {
-    for (const body of [null, {}, { plans: [] }, { plans: [{ id: "starter", price_usd_month: 129 }], engine_plan: null }, { engine_plan: {} }, { engine_plan: { price_usd_month: "29" } }, { engine_plan: { price_usd_month: NaN } }, { plans: [{ id: "engine", price_usd_month: 29 }] }]) {
+    for (const body of [null, {}, { plans: [] }, { plans: [{ id: "starter", price_usd_month: 129 }], engine_plan: null }, { engine_plan: {} }, { engine_plan: { price_usd_month: "31" } }, { engine_plan: { price_usd_month: NaN } }, { plans: [{ id: "engine", price_usd_month: 31 }] }]) {
       expect(enginePrice(body)).toBeNull();
       expect(prerequisites(enginePrice(body))[3]).toBe("Price: shown when you choose a plan");
     }
@@ -524,7 +524,7 @@ describe("the Engine plan gate on the project step", () => {
   const price = (n) => ({ price: enginePrice({ engine_plan: { price_usd_month: n } }) });
 
   it("plan_required reads 'Pick the Engine plan to run the engine ($X a month per engine)' with Choose plan; the price follows plan data", () => {
-    for (const n of [29, 35.5, 49]) {
+    for (const n of [31, 35.5, 49]) {
       const v = at(gated("plan_required"), "project", price(n));
       expect(v.lines).toEqual(["Pick the Engine plan to run the engine ($" + n.toFixed(2) + " a month per engine)"]);
       expect(v.actions).toEqual([{ id: "choose_plan", label: "Choose plan", run: true }]);
@@ -532,7 +532,7 @@ describe("the Engine plan gate on the project step", () => {
   });
 
   it("without a price in the data the line says what to do and never prints undefined or NaN", () => {
-    for (const ctx of [{}, { price: null }, { price: NaN }, { price: "29" }]) {
+    for (const ctx of [{}, { price: null }, { price: NaN }, { price: "31" }]) {
       const v = at(gated("plan_required"), "project", ctx);
       expect(v.lines).toEqual(["Pick the Engine plan to run the engine"]);
       expect(text(v)).not.toMatch(/undefined|NaN|null/);
