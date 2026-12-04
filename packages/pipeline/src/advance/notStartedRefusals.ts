@@ -61,6 +61,8 @@ export const NOT_STARTED_CLASS = Object.freeze({
   survey_sign_in_unknown: "permanent",
   role_runner_only: "permanent",
   verified_review_not_wired: "permanent",
+  // D#893: the account does not have the pipeline surface; nothing in this item changes that, so the round stops.
+  surface_off: "permanent",
 } as const satisfies Record<string, NotStartedClass>);
 
 export type NotStartedCode = keyof typeof NOT_STARTED_CLASS;

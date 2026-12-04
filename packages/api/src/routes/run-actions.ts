@@ -1,3 +1,4 @@
+import { assertSurfaceOn } from "@fx/features/src/surfaceGuard.js";
 import { markWorkPending } from "@fx/core/src/pendingWork.js";
 import { reportError } from "@fx/telemetry";
 import { createHash } from "node:crypto";
@@ -227,6 +228,8 @@ async function approve(ctx: RouteContext, id: string) {
   const { accountId, userId, tokenId } = ctx.principal;
   const key = ctx.idempotencyKey || undefined;
   const actor = `session:${userId}`;
+  // D#893: an approval writes the approval record and starts the pipeline; refused before the first write when the account's pipeline surface is off.
+  await assertSurfaceOn(ctx.pool, accountId, "pipeline", "work_item_approve");
 
   // D#483 S5-b2d-2b: a follow-up child's launch is its Approve at `triaged`; it is made by the approver below, after this transaction.
   const launched: { launch: { parentId: string; key: string } | null } = { launch: null };

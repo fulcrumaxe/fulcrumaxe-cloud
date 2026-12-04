@@ -1,5 +1,5 @@
 import { NextRequest } from "next/server";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetPlanDataCache } from "@fx/plan-data";
 import { completeEnv } from "../../../test/support/envFixtures";
 import { healthResponse } from "./handler";
@@ -15,7 +15,16 @@ async function call(env: Env, auth: string | null = null) {
 }
 
 describe("GET /api/health", () => {
-  afterEach(() => vi.unstubAllEnvs());
+  // The shared test setup defaults FX_DEPLOY_ENV to "dev" (surfaces); these cases are about the unset value, so each starts without it.
+  const savedDeployEnv = process.env.FX_DEPLOY_ENV;
+  beforeEach(() => {
+    delete process.env.FX_DEPLOY_ENV;
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    if (savedDeployEnv === undefined) delete process.env.FX_DEPLOY_ENV;
+    else process.env.FX_DEPLOY_ENV = savedDeployEnv;
+  });
 
   it("answers 200 {ok:true,config:ok} when nothing is required (local)", async () => {
     expect(await call({})).toMatchObject({ status: 200, body: { ok: true, config: "ok" } });

@@ -19,3 +19,10 @@ if (process.env.FX_PLAN_DATA === undefined) {
     "utf8",
   );
 }
+
+/**
+ * Product surfaces (D#893): an unset FX_DEPLOY_ENV is "production", where only the engine surface is on, and the start-point guards refuse pipeline work there.
+ * Tests exercise the whole product, so a run defaults to the "dev" stage (everything on). A value already in the environment wins, so a test that checks
+ * the engine-only behaviour sets its own.
+ */
+if (process.env.FX_DEPLOY_ENV === undefined) process.env.FX_DEPLOY_ENV = "dev";

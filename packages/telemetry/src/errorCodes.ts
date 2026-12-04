@@ -162,6 +162,8 @@ export const OWN_ERROR_CODES: readonly string[] = [
   "stack_parent_publish_refused",
   "stack_base_unavailable",
   "stack_runtime_unsupported",
+  // D#893: a start point refused an account without the surface (thrown through SURFACE_OFF_CODE, so the thrown-code scan cannot see it).
+  "surface_off",
   "parent_splits",
   "parent_no_envelope",
   "person_required",
