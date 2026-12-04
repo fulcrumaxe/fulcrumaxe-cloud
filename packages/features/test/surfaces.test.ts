@@ -16,7 +16,7 @@ const CLOUD_ONLY = SURFACE_KEYS.filter((k) => k !== "engine");
 
 describe("the surface catalogue", () => {
   it("has exactly the frozen key list, one entry per key, in the same order", () => {
-    expect([...SURFACE_KEYS]).toEqual(["engine", "pipeline", "assistant", "memory", "sitekit", "partners", "vercel", "developer_api", "hosted_plans", "compute", "labs"]);
+    expect([...SURFACE_KEYS]).toEqual(["engine", "pipeline", "assistant", "memory", "sitekit", "partners", "vercel", "developer_api", "hosted_plans", "compute", "labs", "engine_assistant"]);
     expect(SURFACES.map((s) => s.key)).toEqual([...SURFACE_KEYS]);
   });
 
@@ -35,6 +35,15 @@ describe("the surface catalogue", () => {
       expect(s.label).not.toMatch(/_/);
       expect(s.description.length).toBeGreaterThan(10);
     }
+  });
+
+  it("engine_assistant is off in production and on in staging and dev; the Console (engine) is on in all three", () => {
+    const flag = (key: string, env: string) => resolveSurfaces({ deployEnv: env }).find((s) => s.key === key)!.on;
+    expect(["production", "staging", "dev"].map((e) => flag("engine_assistant", e))).toEqual([false, true, true]);
+    expect(["production", "staging", "dev"].map((e) => flag("engine", e))).toEqual([true, true, true]);
+    expect(isSurfaceOn("engine_assistant")).toBe(false);
+    expect(isSurfaceOn("engine_assistant", { deployEnv: "staging" })).toBe(true);
+    expect(isSurfaceOn("engine_assistant", { deployEnv: "production", accountRows: [{ surfaceKey: "engine_assistant", state: "on" }] })).toBe(true);
   });
 
   it("labs is off in production and on in staging and dev", () => {

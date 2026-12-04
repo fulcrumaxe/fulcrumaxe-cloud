@@ -12,10 +12,13 @@ import { PG_ERROR } from './helpers/pgErrors.js';
 /** The frozen key list as migration 1154 wrote it (ten keys). */
 const TEN_KEYS = ['engine', 'pipeline', 'assistant', 'memory', 'sitekit', 'partners', 'vercel', 'developer_api', 'hosted_plans', 'compute'];
 /** The list after migration 1157 added `labs`. packages/features/test/surfaces.test.ts pins the same list on the code side. */
-const KEYS = [...TEN_KEYS, 'labs'];
+const ELEVEN_KEYS = [...TEN_KEYS, 'labs'];
+/** The list after migration 1161 added `engine_assistant`. */
+const KEYS = [...ELEVEN_KEYS, 'engine_assistant'];
 
 const MIGRATION = fileURLToPath(new URL('../migrations/1154_surface_settings.sql', import.meta.url));
 const MIGRATION_LABS = fileURLToPath(new URL('../migrations/1157_surface_key_labs.sql', import.meta.url));
+const MIGRATION_ENGINE_ASSISTANT = fileURLToPath(new URL('../migrations/1161_surface_key_engine_assistant.sql', import.meta.url));
 const SURFACES_TS = fileURLToPath(new URL('../../features/src/surfaces.ts', import.meta.url));
 
 const quoted = (list: string): string[] => [...list.matchAll(/['"]([a-z_]+)['"]/g)].map((m) => m[1]!);
@@ -30,6 +33,13 @@ describe('surface settings: the key list stays in step with the catalogue', () =
 
   it('1157 re-adds both CHECK constraints (same names) with exactly the frozen keys, `labs` last', () => {
     const sql = readFileSync(MIGRATION_LABS, 'utf8');
+    const checks = [...sql.matchAll(/ADD CONSTRAINT (\w+_key_check) CHECK \(surface_key IN \(([^)]*)\)\)/g)];
+    expect(checks.map((m) => m[1])).toEqual(['surface_settings_key_check', 'account_surfaces_key_check']);
+    for (const m of checks) expect(quoted(m[2]!)).toEqual(ELEVEN_KEYS);
+  });
+
+  it('1161 re-adds both CHECK constraints (same names) with exactly the frozen keys, `engine_assistant` last', () => {
+    const sql = readFileSync(MIGRATION_ENGINE_ASSISTANT, 'utf8');
     const checks = [...sql.matchAll(/ADD CONSTRAINT (\w+_key_check) CHECK \(surface_key IN \(([^)]*)\)\)/g)];
     expect(checks.map((m) => m[1])).toEqual(['surface_settings_key_check', 'account_surfaces_key_check']);
     for (const m of checks) expect(quoted(m[2]!)).toEqual(KEYS);
@@ -259,6 +269,18 @@ describe('surface settings [pg]', () => {
         await expect(admin.query(`INSERT INTO account_surfaces (account_id, surface_key, state, changed_by_staff, reason) VALUES ($1, 'labz', 'on', $2, 'seed')`, [acct, staff])).rejects.toMatchObject({ code: PG_ERROR.CHECK_VIOLATION });
       } finally {
         await admin.query(`DELETE FROM surface_settings WHERE surface_key = 'labs'`);
+      }
+    });
+
+    it('the engine_assistant key is accepted on both tables and an unknown key is still refused (1161)', async () => {
+      const staff = await newStaff();
+      const acct = await newAccount();
+      try {
+        await admin.query(`INSERT INTO surface_settings (surface_key, state, changed_by_staff, reason) VALUES ('engine_assistant', 'on', $1, 'seed')`, [staff]);
+        await admin.query(`INSERT INTO account_surfaces (account_id, surface_key, state, changed_by_staff, reason) VALUES ($1, 'engine_assistant', 'on', $2, 'seed')`, [acct, staff]);
+        await expect(admin.query(`INSERT INTO surface_settings (surface_key, state, changed_by_staff, reason) VALUES ('engine_assist', 'on', $1, 'seed')`, [staff])).rejects.toMatchObject({ code: PG_ERROR.CHECK_VIOLATION });
+      } finally {
+        await admin.query(`DELETE FROM surface_settings WHERE surface_key = 'engine_assistant'`);
       }
     });
 

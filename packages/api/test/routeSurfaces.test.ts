@@ -20,6 +20,11 @@ const EXPECTED_OPERATION_COUNT = 295;
 const registryIds = ROUTES.map((r) => r.operationId);
 
 describe("routeSurfaces inventory: every operation is classified, nothing stale", () => {
+  it("engine_assistant has no route yet (the Console chat is phase 2); a route mapped to it later is refused while the surface is off", () => {
+    expect(registryIds.filter((id) => surfaceOfOperation(id) === "engine_assistant")).toEqual([]);
+    expect(SURFACE_KEYS).toContain("engine_assistant");
+  });
+
   it("the registry has the expected number of operations, each id once", () => {
     expect(registryIds).toHaveLength(EXPECTED_OPERATION_COUNT);
     expect(new Set(registryIds).size).toBe(EXPECTED_OPERATION_COUNT);
