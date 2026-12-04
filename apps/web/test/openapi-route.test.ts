@@ -35,4 +35,21 @@ describe("GET /api/v1/openapi.json opening sentence follows the token availabili
     expect(res.headers.get("Cache-Control")).toBe("public, max-age=300");
     expect(Object.keys(((await res.json()) as { paths: object }).paths).length).toBeGreaterThan(10);
   });
+  it("lists only engine and plumbing operations while the catalogue defaults apply (no database here, production defaults)", async () => {
+    setEnv("production", "1");
+    const saved = { deploy: process.env.FX_DEPLOY_ENV, url: process.env.DATABASE_URL_APP_USER };
+    delete process.env.FX_DEPLOY_ENV;
+    delete process.env.DATABASE_URL_APP_USER;
+    try {
+      const paths = ((await (await GET()).json()) as { paths: Record<string, unknown> }).paths;
+      expect(paths["/api/v1/account"]).toBeDefined();
+      expect(paths["/api/v1/engine/repos"]).toBeDefined();
+      expect(paths["/api/v1/work-items"]).toBeUndefined();
+      expect(paths["/api/v1/memory"]).toBeUndefined();
+      expect(paths["/api/v1/tokens"]).toBeUndefined();
+    } finally {
+      if (saved.deploy !== undefined) process.env.FX_DEPLOY_ENV = saved.deploy;
+      if (saved.url !== undefined) process.env.DATABASE_URL_APP_USER = saved.url;
+    }
+  });
 });

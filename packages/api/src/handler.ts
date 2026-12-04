@@ -10,6 +10,8 @@ import { withIdempotency } from "./idempotency.js";
 import { bucketKeyForAnonIp, clientIpFromRequest, enforceTokenRateLimits } from "./ratelimit/limits.js";
 import { enforceSessionRateLimits, sessionLimitFor } from "./ratelimit/session.js";
 import { PgRateLimitStore, type RateLimitStore } from "./ratelimit/store.js";
+import { bodySurface } from "./routeSurfaces.js";
+import { requireBodySurface, requireOperationSurface } from "./surfaceGate.js";
 
 /**
  * Security fix round item 5 (CWE-400, security review of this PR): no
@@ -218,6 +220,8 @@ export async function handleApiRequest(
     const { entry, params } = match;
 
     if (entry.anonymous && entry.anonymousHandler) {
+      // No account yet: the environment level decides, before the per-IP bucket is charged or the body is read.
+      await requireOperationSurface(pool, null, entry.operationId);
       return await handleAnonymous(req, entry, entry.anonymousHandler, params, pool, rateLimitStore, requestId);
     }
     const principal = await resolvePrincipal(req, pool, platformOpsPool, rateLimitStore);
@@ -242,6 +246,10 @@ export async function handleApiRequest(
     }
 
     assertRouteAccess(principal, entry);
+
+    // D#893: the surface gate. After the caller is known and allowed in, before anything is read, charged,
+    // stored or run: a product area the account does not have answers 404 `surface_off` and does no work.
+    await requireOperationSurface(pool, principal.accountId, entry.operationId);
 
     const isBodyless = req.method === "GET" || req.method === "HEAD";
 
@@ -281,6 +289,9 @@ export async function handleApiRequest(
     }
 
     const body = entry.bodySchema ? entry.bodySchema.parse(parsedBody) : parsedBody;
+    // D#893: the two shared routes whose surface depends on the validated body (checkout plan, onboarding track),
+    // checked before the idempotency record is written or the handler runs.
+    await requireBodySurface(pool, principal.accountId, bodySurface(entry.operationId, body));
     const query = entry.querySchema
       ? entry.querySchema.parse(Object.fromEntries(url.searchParams))
       : undefined;

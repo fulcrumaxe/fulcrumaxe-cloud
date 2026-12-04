@@ -4,7 +4,7 @@ export default defineConfig({
   test: {
     environment: "node",
     globalSetup: ["./test/globalSetup.ts"],
-    setupFiles: ["../test-guard/src/setup.ts", "../db/test/support/bind-test-env.ts"],
+    setupFiles: ["../test-guard/src/setup.ts", "../db/test/support/bind-test-env.ts", "./test/helpers/openSurfaceGate.ts"],
     // The commit-order settle window (sse/poller.ts) holds fresh events back in production; the suites
     // insert-then-read immediately, so they run with it off. The tests that exercise the hold-back pass
     // `settleMs` explicitly.
