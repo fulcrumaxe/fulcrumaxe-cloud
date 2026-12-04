@@ -445,6 +445,31 @@ importers:
         specifier: ^2.1.8
         version: 2.1.9(@types/node@24.19.0)(supports-color@10.2.2)
 
+  packages/app-manifest:
+    dependencies:
+      zod:
+        specifier: ^4.6.5
+        version: 4.6.5
+    devDependencies:
+      '@fx/test-guard':
+        specifier: workspace:*
+        version: link:../test-guard
+      '@types/node':
+        specifier: ^24.19.0
+        version: 24.19.0
+      ajv:
+        specifier: ^8.17.1
+        version: 8.20.0
+      tsx:
+        specifier: ^4.19.2
+        version: 4.23.15
+      typescript:
+        specifier: ^5.7.2
+        version: 5.9.3
+      vitest:
+        specifier: ^2.1.8
+        version: 2.1.9(@types/node@24.19.0)(supports-color@10.2.2)
+
   packages/billing:
     dependencies:
       '@fx/core':
@@ -560,6 +585,9 @@ importers:
 
   packages/db:
     dependencies:
+      '@fx/app-manifest':
+        specifier: workspace:*
+        version: link:../app-manifest
       '@fx/decisions':
         specifier: workspace:*
         version: link:../decisions

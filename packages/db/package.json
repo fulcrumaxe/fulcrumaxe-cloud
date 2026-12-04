@@ -9,6 +9,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@fx/app-manifest": "workspace:*",
     "@fx/decisions": "workspace:*",
     "@fx/telemetry": "workspace:*",
     "pg": "^8.13.1"

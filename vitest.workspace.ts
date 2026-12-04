@@ -59,6 +59,7 @@ export default defineWorkspace([
   "apps/ops",
   "packages/api",
   "packages/api-client",
+  "packages/app-manifest",
   "packages/billing",
   "packages/cli",
   "packages/core",
