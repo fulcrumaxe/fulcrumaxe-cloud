@@ -61,7 +61,7 @@ function mountOnboarding(host, launchArg) {
   let wanted = wantedRepo(launchArg);
   const abort = new AbortController();
   const st = { steps: null, parsed: null, eng: null, error: "", ctx: {}, price: null, choosing: false, choiceError: "", planBusy: false, planNote: "", planLink: false };
-  let destroyed = false, busy = false, again = false, preview = null, payShown = false, picker = null, installPanel = null, installKey = "", survey = null, surveyKey = "", interview = null, interviewKey = "", twinChoice = null, twinKey = "", plan = null, planFor = "";
+  let destroyed = false, busy = false, again = false, preview = null, payShown = false, picker = null, installPanel = null, installKey = "", survey = null, surveyKey = "", interview = null, interviewKey = "", twinChoice = null, twinKey = "", publicTwin = null, publicTwinKey = "", publicTwinPanel = null, plan = null, planFor = "";
   // The plan picker opens once, into payHost, and stays until pay is done. The server decides when pay is done.
   function showPlans() {
     if (payShown) return;
@@ -91,6 +91,7 @@ function mountOnboarding(host, launchArg) {
   const surveyHost = h("div", { class: "ob-panel", "data-testid": "ob-survey-host" });
   const interviewHost = h("div", { class: "ob-panel", "data-testid": "ob-interview-host" }); // D#845 ON-12: the door into the project interview, for a new project's setup
   const twinHost = h("div", { class: "ob-panel", "data-testid": "ob-twin-choice-host" }); // D#845 ON-27e (FU-297): the twin's plan choice, drawn for the setup's own repo
+  const publicTwinHost = h("div", { class: "ob-panel", "data-testid": "ob-public-twin-host" }); // FU-479: the private-twin offer in the install step, after a public repo's install is refused
   // The scrolling region is itself focusable, so the keyboard can scroll it when no control is on screen.
   host.replaceChildren(h("div", { class: "ob-app", role: "region", "aria-label": "Setup progress", tabindex: 0, "data-testid": "ob-app" }, title, live, errorEl, body));
 
@@ -108,11 +109,11 @@ function mountOnboarding(host, launchArg) {
 
   // renderBody() re-appends the picker's host (and the other panel hosts) to the body, and moving a node out of the document drops focus to <body> even though the node comes straight back.
   // So the control that held focus inside a panel host (the picker's stage heading, say) is remembered and given focus again once the render is done.
-  const panelHosts = () => [projectHost, installHost, planHost, surveyHost, interviewHost, twinHost];
+  const panelHosts = () => [projectHost, installHost, planHost, surveyHost, interviewHost, twinHost, publicTwinHost];
   const render = (reread) => {
     const held = document.activeElement;
     const keep = held && held !== document.body && panelHosts().some((x) => x.contains(held)) ? held : null;
-    renderBody(); syncPicker(); syncInstall(); syncSurvey(); syncInterview(reread === true); syncTwinChoice(); syncPlan(reread === true); restoreFocus();
+    renderBody(); syncPicker(); syncInstall(); syncSurvey(); syncInterview(reread === true); syncTwinChoice(); syncPublicTwin(); syncPlan(reread === true); restoreFocus();
     if (keep && keep.isConnected && (!document.activeElement || document.activeElement === document.body)) keep.focus({ preventScroll: true });
   };
   /** D#845 ON-20b: the install panel is mounted for one setup's open pull request and goes when the step moves on or the pull request is another's. */
@@ -145,7 +146,7 @@ function mountOnboarding(host, launchArg) {
     if (plan && (!want || planFor !== setup.id)) { plan.destroy(); plan = null; st.planNoDraft = null; }
     if (want && !plan) {
       planFor = setup.id;
-      plan = st.eng.mountPlanReview(planHost, { setupId: setup.id, isAdmin: () => window.currentIsAdmin !== false, announce: (t) => (live.textContent = t), signal: abort.signal, onChanged: load, runAction: runPlanAction, ctx: () => engineEnv().ctx, onDraft: (none) => { if (st.planNoDraft !== none) { st.planNoDraft = none; render(); } } });
+      plan = st.eng.mountPlanReview(planHost, { setupId: setup.id, isAdmin: () => window.currentIsAdmin !== false, announce: (t) => (live.textContent = t), signal: abort.signal, onChanged: load, onPublicRepo: setPublicTwin, runAction: runPlanAction, ctx: () => engineEnv().ctx, onDraft: (none) => { if (st.planNoDraft !== none) { st.planNoDraft = none; render(); } } });
     } else if (plan && reread) plan.refresh(); // a setup change read the steps again: the draft may have moved too
   }
   /** D#845 ON-10e2b: the survey's start card is mounted while the setup waits at the survey with no run (a public repo's survey starts only here, after consent), and goes when the setup moves on. */
@@ -168,6 +169,18 @@ function mountOnboarding(host, launchArg) {
     twinKey = key;
     if (key) twinChoice = st.eng.mountTwinPlanChoice(twinHost, { setup, signal: abort.signal, announce: (t) => (live.textContent = t) });
   }
+  /** FU-479: a public repo's install was refused for want of a private repo (Approve's answer or the install's Try again): the private-twin offer is shown in the install step, for that setup only. */
+  function syncPublicTwin() {
+    const setup = st.parsed ? st.parsed.setup : null;
+    if (publicTwin && (!setup || setup.id !== publicTwin)) publicTwin = null;
+    const want = !destroyed && !!st.eng && !!publicTwin && !!setup && !!setup.repo_id && window.currentIsAdmin !== false && shownTracks(st.parsed).includes("engine");
+    const key = want ? setup.id + ":" + setup.repo_id : "";
+    if (publicTwinKey === key) return;
+    if (publicTwinPanel) { publicTwinPanel.destroy(); publicTwinPanel = null; }
+    publicTwinKey = key;
+    if (key) publicTwinPanel = st.eng.mountPublicTwinOffer(publicTwinHost, { repoId: setup.repo_id, signal: abort.signal, announce: (t) => (live.textContent = t) });
+  }
+  const setPublicTwin = (on) => { const s = st.parsed ? st.parsed.setup : null; publicTwin = on && s ? s.id : null; render(); };
   /** D#845 ON-12: the door into the project interview is mounted while a new project's setup waits with no survey (plan stage not_started), and goes when the setup moves on. */
   function syncInterview(reread) {
     const setup = st.parsed ? st.parsed.setup : null;
@@ -253,7 +266,7 @@ function mountOnboarding(host, launchArg) {
   };
   // D#845 ON-20b: the install step's pull request (number and state) from the engine track, into the view-model's `install.pr`.
   const installCtx = () => { const pr = st.parsed && st.parsed.engine && st.eng ? st.eng.installPr(st.parsed.engine) : null; return pr ? { ...(st.ctx.install || {}), pr } : st.ctx.install; };
-  const engineEnv = () => ({ projectHost, installHost, planHost, surveyHost, interviewHost, twinHost, ctx: { ...st.ctx, install: installCtx(), setup: st.parsed ? st.parsed.setup : null, machine: machineFacts(), origin: window.location.origin, isAdmin: window.currentIsAdmin !== false, price: st.price, planBusy: st.planBusy, installNote: st.installNote, finishStill: st.finishStill === true, planNote: st.planNote, planNoDraft: st.planNoDraft === true, planAdded: st.planAdded === true, planLink: st.planLink }, price: st.price, announce: (t) => (live.textContent = t), canOpen, openApp, runAction: runPlanAction });
+  const engineEnv = () => ({ projectHost, installHost, planHost, surveyHost, interviewHost, twinHost, publicTwinHost, ctx: { ...st.ctx, publicTwin: !!publicTwin && !!st.parsed && !!st.parsed.setup && st.parsed.setup.id === publicTwin, install: installCtx(), setup: st.parsed ? st.parsed.setup : null, machine: machineFacts(), origin: window.location.origin, isAdmin: window.currentIsAdmin !== false, price: st.price, planBusy: st.planBusy, installNote: st.installNote, finishStill: st.finishStill === true, planNote: st.planNote, planNoDraft: st.planNoDraft === true, planAdded: st.planAdded === true, planLink: st.planLink }, price: st.price, announce: (t) => (live.textContent = t), canOpen, openApp, runAction: runPlanAction });
   // D#845 ON-22: the project step's purchase buttons. Checkout is the existing one (the server never sells a second subscription: an account that already pays gets the item added, and the answer is its own success path).
   // Returning from Stripe reloads the app, which reads the step again. "Add an engine" changes the quantity on the subscription and reads now; the account follows the provider's confirmation, so the step says so and refreshes when the app is shown again (no timer here).
 const HELD_NOTE = "You already have the Engine plan.";
@@ -296,10 +309,12 @@ const ADDED_NOTE = "Engine added. This step updates when the provider confirms t
         st.planBusy = false;
         armFocus();
         live.textContent = r.text;
+        if (r.twin) publicTwin = st.parsed && st.parsed.setup ? st.parsed.setup.id : null; // FU-479
         if (r.reread) await load(); else render();
         return;
       }
       st.planBusy = false;
+      publicTwin = null;
       armFocus();
       live.textContent = "The install is running on " + ((st.ctx && st.ctx.name) || "your machine") + ".";
       await load();
@@ -460,6 +475,7 @@ const ADDED_NOTE = "Engine added. This step updates when the provider confirms t
       if (installPanel) installPanel.destroy();
       if (plan) plan.destroy();
       if (twinChoice) twinChoice.destroy();
+      if (publicTwinPanel) publicTwinPanel.destroy();
       host.replaceChildren();
     },
   };

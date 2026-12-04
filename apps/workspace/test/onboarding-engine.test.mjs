@@ -1029,6 +1029,29 @@ describe("the failed install step (FU-313, FU-307)", () => {
     expect(at(failed("job_silent"), "install", { setup: installSetup, name: "box-1" }).lines[0]).toBe("box-1 stopped answering during the install. Try again");
     expect(retryRefusal(null)).toEqual({ text: "The install couldn't be started again. Try again.", reread: false });
   });
+  it("FU-479: a public repo's refusal, from Approve or from Try again, asks for the private-twin offer; no other refusal does", () => {
+    expect(retryRefusal({ code: "public_repo" }).twin).toBe(true);
+    expect(approveWords({ install: null, gate: null, install_error: { code: "public_repo", message: "SERVER" } }).twin).toBe(true);
+    for (const code of ["repo_visibility_unknown", "github_unavailable", "forbidden", "setup_phase"]) {
+      expect(retryRefusal({ code }).twin, code).toBeUndefined();
+      expect(approveWords({ install: null, gate: null, install_error: { code } }).twin, code).toBeUndefined();
+    }
+    expect(approveWords({ install: { job_id: "j", attempt: 1 }, gate: null, install_error: null }).twin).toBeUndefined();
+  });
+  it("FU-479: the section carries the public-twin host in the install step only while the offer is asked for", () => {
+    const find = (n, f, out = []) => (f(n) && out.push(n), (n.children || []).forEach((c) => find(c, f, out)), out);
+    withFakeDom((mk) => {
+      const twinHost = mk("div");
+      const inInstall = (publicTwin) => {
+        const sec = engineSection(track({ machine: "done", claude: "done", github_app: "done", project: "done", plan: "done", install: "pending" }), { ctx: { setup: { id: "s", phase: "plan", state: "ok" }, isAdmin: true, publicTwin }, publicTwinHost: twinHost, canOpen: () => false, openApp() {}, runAction() {}, announce() {} });
+        const li = find(sec, (n) => n.attrs && n.attrs["data-testid"] === "ob-engine-install")[0];
+        return find(li, (n) => n === twinHost).length;
+      };
+      expect(inInstall(true)).toBe(1);
+      expect(inInstall(false)).toBe(0);
+      expect(inInstall(undefined)).toBe(0);
+    });
+  });
   it("gives the install its own words for an unreadable repo visibility, apart from the survey's (FU-445)", () => {
     const install = approveWords({ install: null, gate: null, install_error: { code: "repo_visibility_unknown", message: "SERVER" } }).lines[0];
     expect(install).toBe("Approved. We couldn't tell whether this repo is private, so the install can't start. Try again in a minute. Choose Start the install to try again.");

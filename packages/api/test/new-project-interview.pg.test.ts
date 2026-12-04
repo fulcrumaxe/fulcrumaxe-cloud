@@ -212,7 +212,7 @@ describe('new project interview [pg]', () => {
     }
   });
 
-  it('case E: an existing project, a finished project on a machine, and a repo on a machine with no setup all refuse with project_not_new', async () => {
+  it('case E: an existing project, a finished project on a machine, and a repo on a machine with no setup refuse by what they are: project_not_new, or project_placed when on a machine', async () => {
     const live = await world();
     const r1 = await live.repo();
     const before = await live.setup(r1, 'existing', 'survey');
@@ -222,11 +222,11 @@ describe('new project interview [pg]', () => {
     const r2 = await done.repo();
     await done.setup(r2, 'existing', 'done');
     await admin.query(`INSERT INTO project_placements (account_id, repo_id, runner_id, placed_by) VALUES ($1, $2, $3, $4)`, [done.a.accountId, r2, done.runners[0], 'person']);
-    await refused(done, r2, 409, 'project_not_new');
+    await refused(done, r2, 409, 'project_placed');
     const bare = await world(2);
     const r3 = await bare.repo();
     await admin.query(`INSERT INTO project_placements (account_id, repo_id, runner_id, placed_by) VALUES ($1, $2, $3, $4)`, [bare.a.accountId, r3, bare.runners[0], 'person']);
-    await refused(bare, r3, 409, 'project_not_new');
+    await refused(bare, r3, 409, 'project_placed');
   });
 
   it('case F: another project live in the account refuses with its name; its own repo is case B; another account\'s setups never count', async () => {
@@ -289,7 +289,7 @@ describe('new project interview [pg]', () => {
 });
 
 describe('classify (pure)', () => {
-  const base: Facts = { repoName: 'acme/x', live: null, settled: false, newest: null };
+  const base: Facts = { repoName: 'acme/x', live: null, settled: false, placed: false, newest: null };
   const live = (o: Partial<NonNullable<Facts['live']>> = {}): NonNullable<Facts['live']> => ({ id: 's1', kind: 'new', phase: 'plan', drafts: [], ...o });
   it('reads every case of the Spec in order', () => {
     expect(classify(base)).toEqual({ act: 'create' });
@@ -302,6 +302,11 @@ describe('classify (pure)', () => {
     expect(code({ ...base, live: live({ drafts: ['approved'] }) })).toBe('setup_past_plan');
     expect(code({ ...base, live: live({ kind: 'existing' }) })).toBe('project_not_new');
     expect(code({ ...base, settled: true })).toBe('project_not_new');
+    // FU-478: on a machine is its own refusal, with its own words, whether or not a setup is live.
+    expect(code({ ...base, settled: true, placed: true })).toBe('project_placed');
+    expect(code({ ...base, live: live({ kind: 'existing' }), settled: true, placed: true })).toBe('project_placed');
+    expect((classify({ ...base, settled: true, placed: true }) as { message: string }).message).toMatch(/placed on a machine.*remove it in Repos first/);
+    expect((classify({ ...base, settled: true }) as { message: string }).message).not.toMatch(/placed on a machine/);
     expect(code({ ...base, newest: { id: 'other', name: 'acme/y' } })).toBe('another_setup_live');
     expect(code({ ...base, live: live(), newest: { id: 'newer', name: null } })).toBe('another_setup_live');
     expect(classify({ ...base, newest: { id: 'other', name: null } })).toMatchObject({ message: expect.not.stringMatching(/null|undefined/) });

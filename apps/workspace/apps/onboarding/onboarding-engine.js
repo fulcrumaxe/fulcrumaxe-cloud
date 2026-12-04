@@ -441,6 +441,8 @@ export function engineSection(steps, env) {
       s.step === "plan" && (s.state === "active" || s.state === "done") && env.ctx.setup && env.ctx.setup.phase === "plan" ? env.planHost || null : null,
       // D#845 ON-10e2b: the survey's start card, while the setup waits at the survey with no run (the app mounts it; a public repo's consent is asked there).
       s.step === "plan" && s.state !== "done" && env.ctx.setup && env.ctx.setup.phase === "survey" && env.ctx.setup.state === "started" && env.ctx.setup.survey_run_id === null && env.ctx.setup.kind !== "new" ? env.surveyHost || null : null,
+      // FU-479: a public repo's install is refused for want of a private repo; the twin offer sits in the install step, in a host the app keeps across redraws.
+      s.step === "install" && env.ctx.publicTwin === true ? env.publicTwinHost || null : null,
       // D#845 ON-12: a new project has no survey; its door into the project interview takes that place.
       s.step === "plan" && s.state !== "done" && interviewOffered(env.ctx.setup, env.ctx.planNoDraft) ? env.interviewHost || null : null,
       // D#845 ON-27e (FU-297): the twin's plan choice, in a host the app keeps across redraws, while the setup still waits at the survey with no run.
@@ -890,6 +892,25 @@ export function mountTwinOffer(host, env) {
 }
 
 /**
+ * FU-479: the install step on a public repo. The install is refused (`public_repo`) because the engine installs into a private twin, so the same offer the picker draws ("Make a private twin") is drawn
+ * here, for the setup's repo. The name and visibility come from the picker's own list read; a repo that is not public in that list draws nothing. `env`: { repoId, signal, announce, call? }.
+ */
+export function mountPublicTwinOffer(host, env) {
+  const inner = h("div", { class: "ob-twin-host", "data-testid": "ob-install-twin-host" });
+  let offer = null, dead = false;
+  (async () => {
+    try {
+      const picked = readPicker(await (env.call || api)("GET", "/api/runners/repos/picker", undefined, env.signal));
+      const repo = picked && picked.repos.find((r) => r.id === String(env.repoId).toLowerCase());
+      if (dead || !repo || repo.visibility !== "public") return;
+      host.replaceChildren(inner); // dom-insert-ok: an element built above with h()
+      offer = mountTwinOffer(inner, { repo, signal: env.signal, announce: env.announce, redraw() {}, call: env.call });
+    } catch { /* fx-swallow-ok: an aborted or failed read draws no offer; the refusal's own words stay on screen */ }
+  })();
+  return { destroy() { dead = true; if (offer) offer.destroy(); host.replaceChildren(); } };
+}
+
+/**
  * D#845 ON-27e (FU-297): the twin's plan choice for the setup the engine track names (`setup`: { id, repo_id }), so a reload does not lose it. The setup's repository is the one the picker placed;
  * if it is one half of a live twin, the twin's lines are drawn and, once it is ready or paused, "Use my approved plan" or "Survey again". Any repo without a twin draws nothing.
  * `env`: { setup, signal, announce, call? }.
@@ -1097,7 +1118,7 @@ const INSTALL_BY_ERROR = {
 /** FU-313: a refused retry in words (the server's closed code, never its message); `reread` means the setup moved on, so the steps are read again. */
 export const retryRefusal = (e) => {
   const code = e && typeof e.code === "string" ? e.code : "";
-  return { text: Object.hasOwn(INSTALL_BY_ERROR, code) ? INSTALL_BY_ERROR[code] : "The install couldn't be started again. Try again.", reread: code === "not_retryable" || code === "setup_phase" || code === "not_found" };
+  return { text: Object.hasOwn(INSTALL_BY_ERROR, code) ? INSTALL_BY_ERROR[code] : "The install couldn't be started again. Try again.", reread: code === "not_retryable" || code === "setup_phase" || code === "not_found", ...(code === "public_repo" ? { twin: true } : {}) };
 };
 /** FU-390: a refused Retry finishing in words (the server's closed code). `reread` means the setup moved on, so the steps are read again. */
 export const finishRetryRefusal = (e) => {
@@ -1108,6 +1129,7 @@ const GATE_NAMES = { plan_required: "plan_required", engine_quantity: "engine_qu
 /** What Approve's answer says beside the approval: the install started, or why it did not (the Engine plan's gate, or an install that could not be issued), in words. `lines` and the purchase `actions` are the project step's own. */
 export function approveWords(res, ctx = {}) {
   const v = { lines: [], actions: [] };
+  if (res && res.install_error && res.install_error.code === "public_repo") v.twin = true; // twin: the install needs a private repo, so the private-twin offer is shown (FU-479)
   if (res && res.install) v.lines.push("Approved. The install has started.");
   else if (res && res.gate) {
     v.lines.push("Approved. The install starts once the Engine plan covers this project.");
@@ -1199,6 +1221,7 @@ export function mountPlanReview(host, env) {
     if (!out) return;
     const words = approveWords(out, env.ctx());
     say(words.lines[0]);
+    if (env.onPublicRepo) env.onPublicRepo(words.twin);
     env.onChanged();
     await read(false);
     S.words = words;

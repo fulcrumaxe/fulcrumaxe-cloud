@@ -22,7 +22,7 @@ const DRAFT = "66666666-6666-4666-8666-666666666666";
 const NEW_ROUTE = `/api/v1/repos/${REPO}/new-project-interview`;
 
 type Refusal = { status: number; code: string; message?: string; data?: Record<string, unknown> };
-interface World { refusal: Refusal | null; created: boolean; finished: boolean; moved: boolean; started: unknown[]; failures: string[] }
+interface World { repos: { id: string; full_name: string }[]; refusal: Refusal | null; created: boolean; finished: boolean; moved: boolean; started: unknown[]; failures: string[] }
 const refuse = (r: Refusal) => ({ status: r.status, json: { error: { code: r.code, message: r.message ?? "SERVER WORDS", request_id: "r" }, ...(r.data ? { data: r.data } : {}) } });
 const SECS = [{ section_id: "alpha", heading: "Alpha heading", required: true, question_ids: ["alpha_one"] }];
 const session = (w: World) => ({ id: SID, created_by: REPO, status: w.finished ? "finished" : "active", manifest_id: "prd", manifest_version: "1", repo_id: REPO, setup_id: SETUP, project_draft_id: null, rev: 3, answers: { alpha: { alpha_one: { status: "answered", text: "An answer", source: "user", at: "2026-11-30T10:00:00.000Z" } } }, started_at: "2026-11-30T10:00:00.000Z", finished_at: null, updated_at: "2026-11-30T10:00:00.000Z" });
@@ -46,7 +46,7 @@ async function mock(page: Page, w: World) {
   });
   await page.route("**/api/plans", (route) => route.fulfill({ json: { ...PLANS, plans: PLANS.plans, viewer: { is_owner: true, partner_billed: false } } }));
   await page.route((u) => u.pathname === "/api/runners", (route) => route.fulfill({ json: { runners: [] } }));
-  await page.route((u) => u.pathname === "/api/v1/repos", (route) => route.fulfill({ json: { data: [{ id: REPO, full_name: "acme/web" }], next_cursor: null } }));
+  await page.route((u) => u.pathname === "/api/v1/repos", (route) => route.fulfill({ json: { data: w.repos, next_cursor: null } }));
   await page.route((u) => u.pathname === `/api/v1/repos/${REPO}/twin`, (route) => route.fulfill({ json: { twin: null } }));
   await page.route((u) => u.pathname === "/api/v1/interview-manifests", (route) => route.fulfill({ json: { manifests: [{ id: "prd", version: "1", title: "Product requirements" }] } }));
   await page.route((u) => u.pathname === "/api/v1/interview-sessions", (route) => route.fulfill({ json: { sessions: [] } }));
@@ -71,7 +71,7 @@ async function mock(page: Page, w: World) {
   });
   return problems;
 }
-const world = (over: Partial<World> = {}): World => ({ refusal: null, created: false, finished: false, moved: false, started: [], failures: [], ...over });
+const world = (over: Partial<World> = {}): World => ({ repos: [{ id: REPO, full_name: "acme/web" }], refusal: null, created: false, finished: false, moved: false, started: [], failures: [], ...over });
 const open = (page: Page, id: string) => page.evaluate((app) => (window as unknown as { FULCWM: { open(id: string): void } }).FULCWM.open(app), id);
 const ob = (page: Page) => page.locator('.fulc-window[data-app-id="onboarding"]');
 const pi = (page: Page) => page.locator('.fulc-window[data-app-id="project-interview"]');
@@ -81,6 +81,61 @@ const pick = async (page: Page) => {
   await expect(pi(page).locator('[data-testid="pi-new-hint"]')).toHaveText("Start a new project in acme/web");
 };
 const noOverflow = async (page: Page) => expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+
+/** Hands one account event to the shell's live client over the channel it listens on (as onboarding-state.spec.ts does): only a window subscribed to that event type reacts. */
+const deliver = (page: Page, type: string, data: Record<string, unknown>) =>
+  page.evaluate(
+    async ([t, d]) => {
+      (await import(new URL("core/cloud-live.js", document.baseURI).href)).default.start();
+      const ns = (await import(new URL("core/storage-ns.js", document.baseURI).href)).getNamespace() || "default";
+      const ch = new BroadcastChannel("fx-live-" + ns);
+      ch.postMessage({ type: "event", event: { id: "evt_1", type: t as string, created_at: "2026-09-20T10:00:00.000Z", data: d } });
+      ch.close();
+    },
+    [type, data] as [string, Record<string, unknown>],
+  );
+const NEW_REPO = "99999999-9999-4999-8999-999999999999";
+
+test.describe("the repo picker follows the repo list (FU-477)", () => {
+  test("repos added by Refresh from GitHub appear in an open picker without a reload or a refocus, and the person's choice is kept", async ({ page }) => {
+    const w = world();
+    const problems = await mock(page, w);
+    await page.route("**/api/v1/events", (route) => route.fulfill({ status: 200, contentType: "text/event-stream", body: "event: idle\ndata: {}\n\n" }));
+    await bootToDesktop(page, { url: "/" });
+    await pick(page);
+    const options = pi(page).locator('[data-testid="pi-repo"] option');
+    await expect(options.filter({ hasText: "acme/fresh" })).toHaveCount(0);
+    w.repos = [...w.repos, { id: NEW_REPO, full_name: "acme/fresh" }];
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    await deliver(page, "repos.changed", { kind: "team_readonly", inserted: 1, detached: 0 });
+    await expect(options.filter({ hasText: "acme/fresh" })).toHaveCount(1);
+    expect(await pi(page).innerText()).not.toMatch(PLACEHOLDER);
+    await pi(page).locator('[data-testid="pi-repo"]').selectOption(NEW_REPO);
+    await expect(pi(page).locator('[data-testid="pi-new-hint"]')).toHaveText("Start a new project in acme/fresh");
+    await noOverflow(page);
+    expect(problems).toEqual([]);
+  });
+});
+
+test.describe("a repo placed on a machine says so (FU-478)", () => {
+  test("project_placed: the words say it was placed on a machine and to remove it in Repos first, and Open Repos opens Repos", async ({ page }) => {
+    const w = world({ refusal: { status: 409, code: "project_placed", message: "SERVER WORDS" } });
+    await mock(page, w);
+    await bootToDesktop(page, { url: "/" });
+    await pick(page);
+    await pi(page).locator('[data-testid="pi-start"]').click();
+    const err = pi(page).locator('[data-testid="pi-error"]');
+    await expect(err).toContainText("already placed on a machine as a project");
+    await expect(err).toContainText("remove it in Repos first");
+    await expect(err).not.toContainText("already set up");
+    expect(await pi(page).innerText()).not.toContain("SERVER WORDS");
+    expect(await pi(page).innerText()).not.toMatch(PLACEHOLDER);
+    await pi(page).locator('[data-testid="pi-fix"]').click();
+    await expect(page.locator('.fulc-window[data-app-id="repos"]')).toBeVisible();
+    await noOverflow(page);
+    expect(w.created).toBe(false);
+  });
+});
 
 test.describe("New Project interviews land in plan review (FU-383)", () => {
   for (const alreadyOpen of [false, true]) {
@@ -125,6 +180,7 @@ test.describe("New Project interviews land in plan review (FU-383)", () => {
     { r: { status: 409, code: "plan_has_draft" }, text: "already has a plan draft", button: "Open the plan review", app: "onboarding" },
     { r: { status: 409, code: "setup_past_plan" }, text: "moved past the plan step", button: "Open Onboarding", app: "onboarding" },
     { r: { status: 409, code: "project_not_new" }, text: "can't be started as a new one", button: null },
+    { r: { status: 409, code: "project_placed" }, text: "placed on a machine as a project", button: "Open Repos", app: "repos" },
     { r: { status: 409, code: "another_setup_live", message: "Onboarding handles one project at a time. Finish or remove acme/other first." }, text: "Finish or remove acme/other first", button: "Open Onboarding", app: "onboarding" },
     { r: { status: 403, code: "forbidden" }, text: "Ask an owner or admin", button: null },
     { r: { status: 409, code: "no_eligible_machine" }, text: "full or offline", button: "Open Runners", app: "runners" },

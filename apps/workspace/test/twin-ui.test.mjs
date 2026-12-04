@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ADOPT_COPY, TWIN_COST, TWIN_NOT_PRIVATE, adoptWords, droppedPaths, narrowWarning, parsePathLines, pathLines, readTwin, twinCanAdopt, twinChoice, twinDetail, twinRefusal, twinRows,
 } from "../apps/_lib/dom.js";
-import { mountTwinOffer, mountTwinPlanChoice } from "../apps/onboarding/onboarding-engine.js";
+import { mountPublicTwinOffer, mountTwinOffer, mountTwinPlanChoice } from "../apps/onboarding/onboarding-engine.js";
 import { MEMBER_TEXT, REMOVE_EVERYTHING, TWIN_ENDS_LINE, TWIN_SHEETS, createRemoveFlow, createTwinCard, createTwinController, endsTwinAfter } from "../apps/repos/repos-runners.js";
 
 const PUB = "11111111-1111-4111-8111-111111111111";
@@ -134,6 +134,59 @@ describe("the twin's words and view-model", () => {
     expect(droppedPaths([], ["x"])).toEqual([]);
     expect(narrowWarning(["a"])).toContain("Removing 1 path ");
     expect(narrowWarning(["a", "b"])).toContain("Removing 2 paths ");
+  });
+});
+
+// FU-479: the install step on a public repo draws the picker's own card, for the setup's repo, from the picker's list read and the twin read. Nothing is sent until a button is pressed.
+describe("the install step's twin offer (mountPublicTwinOffer)", () => {
+  const PICKER = (visibility) => ({ repos: [{ id: PUB, name: "acme/site", visibility, active_preset: null }, { id: PRIV, name: "acme/site-private", visibility: "private", active_preset: null }], owners: [] });
+  const mountIt = (routes, repoId = PUB) => {
+    const host = new FakeEl("div");
+    const call = fakeCall(routes);
+    const announce = vi.fn();
+    return { host, call, announce, offer: mountPublicTwinOffer(host, { repoId, call, announce }) };
+  };
+
+  it("draws the choice card the picker draws, and makes the twin through the existing route only when asked", async () => {
+    const { host, call } = mountIt({
+      "GET /api/runners/repos/picker": PICKER("public"),
+      [`GET /api/v1/repos/${PUB}/twin`]: { twin: null },
+      [`POST /api/v1/repos/${PUB}/twin`]: { authorize_url: "https://github.com/login/oauth/authorize?state=s" },
+    });
+    await flush(); await flush();
+    const c = twinChoice("acme", "site");
+    expect(text(byId(host, "ob-twin-make"))).toBe(c.make);
+    expect(text(byId(host, "ob-twin-make-text"))).toBe(c.makeText);
+    expect(call.log.map((l) => l[0])).toEqual(["GET", "GET"]);
+    click(byId(host, "ob-twin-make"));
+    click(byId(host, "ob-twin-continue"));
+    await flush();
+    expect(call.log.filter((l) => l[0] === "POST")).toEqual([["POST", `/api/v1/repos/${PUB}/twin`, { name: "site-private" }]]);
+    expect(assigned).toEqual(["https://github.com/login/oauth/authorize?state=s"]);
+  });
+
+  it("draws nothing for a private repo, a repo the list does not hold, or a list that cannot be read, and never reads the twin then", async () => {
+    for (const routes of [
+      { "GET /api/runners/repos/picker": PICKER("private") },
+      { "GET /api/runners/repos/picker": { repos: [] } },
+      { "GET /api/runners/repos/picker": fail(500, "boom") },
+      { "GET /api/runners/repos/picker": { nope: true } },
+    ]) {
+      const { host, call } = mountIt(routes);
+      await flush(); await flush();
+      expect(host.kids).toEqual([]);
+      expect(call.log.map((l) => l[1])).toEqual(["/api/runners/repos/picker"]);
+    }
+  });
+
+  it("with twins off (503) draws no card, and destroy leaves nothing behind, even when the list answers late", async () => {
+    const { host } = mountIt({ "GET /api/runners/repos/picker": PICKER("public"), [`GET /api/v1/repos/${PUB}/twin`]: fail(503, "not_configured") });
+    await flush(); await flush();
+    expect(text(host)).not.toContain("private twin");
+    const late = mountIt({ "GET /api/runners/repos/picker": PICKER("public"), [`GET /api/v1/repos/${PUB}/twin`]: { twin: null } });
+    late.offer.destroy();
+    await flush(); await flush();
+    expect(late.host.kids).toEqual([]);
   });
 });
 
