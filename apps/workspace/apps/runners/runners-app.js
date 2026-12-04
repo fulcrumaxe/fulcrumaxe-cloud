@@ -12,7 +12,7 @@ import {
   KVM_NOTE, MACHINES_UNAVAILABLE, NO_MACHINES, ONLY_ADMINS_ADD, TABS, addSteps, createMachines, tierText, needsVmInstall, vmInstallNodes, VM_INSTALL_COMMAND, needsVmToken, VM_TOKEN_COMMAND, VM_TOKEN_LINE, VM_TOKEN_STAYS,
   BILLED_BY, CONNECT_FIRST, HETZNER_REFUSED, HETZNER_STEPS, ONLY_ADMINS_CREATE, ONLY_ADMINS_HETZNER, ONLY_ADMINS_SEE, PRICES_FAILED, SLOW_DOWN, TIER_NOTICE, availableIn, connectedText, createCreator, createSentence, createServers, offeredIn, priceLine, specsText, totalText, unlabelledText,
 } from "./runners-fleet.js";
-import { LOGOUT_SENTENCE, ONLY_ADMINS_ACT, REBOOT_SENTENCE, SERVER_WORDS, SLOW_WORDS, createGhSignIn, GH_LOGOUT_SENTENCE, createSignIn, cancelSentence, deleteSentence, isStuck, nameMatches, moveProject, moveTargets, SWITCH_ACTION, loadSwitchTargets, switchProject, switchSentence, notConnectedYet, orphanSentence, serverAct, serverActions, serverLines, ADD_ENGINE, ENGINE_FULL, ENGINE_NO_PRICE, ENGINE_ONLY_OWNER, START_SENTENCE, STOP_SENTENCE, addEngine, engineSheetLine, readEnginePlan, stopStartAct, stopStartLines } from "./runners-fleet.js";
+import { LOGOUT_SENTENCE, ONLY_ADMINS_ACT, REBOOT_SENTENCE, SERVER_WORDS, SLOW_WORDS, BOOT_STALLED_WORDS, bootFailedLine, createGhSignIn, GH_LOGOUT_SENTENCE, createSignIn, cancelSentence, deleteSentence, isStuck, nameMatches, moveProject, moveTargets, SWITCH_ACTION, loadSwitchTargets, switchProject, switchSentence, notConnectedYet, orphanSentence, serverAct, serverActions, serverLines, ADD_ENGINE, ENGINE_FULL, ENGINE_NO_PRICE, ENGINE_ONLY_OWNER, START_SENTENCE, STOP_SENTENCE, addEngine, engineSheetLine, readEnginePlan, stopStartAct, stopStartLines } from "./runners-fleet.js";
 import { retryWords } from "../_lib/api.js";
 
 // D#587: the SSH keys module is loaded with import(), not a static import, so it is not one of the files every cold boot asks for (the boot budget counts them).
@@ -797,7 +797,7 @@ function mountApp(contentEl) {
         admin ? null : h("span", { id: sid(s, "move-" + p.id) + "-why", class: "runners-reason runners-muted", "data-testid": "runners-reason" }, ONLY_ADMINS_ACT)))));
     return [
       ...stopStartLines(s, s.failureCode).map((t, i) => h("p", { class: i === 0 && ["park_failed", "parked"].includes(s.state) && s.job ? "runners-error" : i === 0 && ["parking", "starting"].includes(s.state) ? "runners-note" : "runners-muted", "data-testid": "runners-stopstart-line" }, t)),
-      ...serverLines(s, offlineOf(s), Date.now()).map((t) => h("p", { class: t === SLOW_WORDS ? "runners-note" : "runners-muted", "data-testid": "runners-server-line" }, t)),
+      ...serverLines(s, offlineOf(s), Date.now()).map((t) => h("p", { class: bootFailedLine(t) ? "runners-error" : t === SLOW_WORDS || t === BOOT_STALLED_WORDS ? "runners-note" : "runners-muted", "data-testid": "runners-server-line" }, t)),
       hosted, needsSignIn(s) ? signInPanel(s, admin) : null, ghOn ? ghPanel(s, admin) : null,
       acts.length ? h("div", { class: "runners-controls" }, acts) : null,
       n ? h("p", { class: n.bad ? "runners-error" : "runners-muted", role: n.bad ? "alert" : "status", "data-testid": "runners-server-note" }, n.text) : null,

@@ -5,7 +5,7 @@ import { hetznerFakeOptions } from "./hetznerFake.js";
 import { EPHEMERAL_KEY_LABEL } from "./ephemeralKey.js";
 import { MachineOpsError, machineKekSource, withHetznerToken, withManagedServer, type KekSource } from "@fx/model-connection";
 import { reportError } from "@fx/telemetry";
-import { RunnerHttpError, mintServerProvisioningToken, removeProjectsOnRunner, renderUserData, revokeProvisioningToken, type RunnerCloudDeps } from "@fx/runner-cloud";
+import { RunnerHttpError, hashBootReportSecret, mintServerProvisioningToken, newBootReportSecret, removeProjectsOnRunner, renderUserData, revokeProvisioningToken, type RunnerCloudDeps } from "@fx/runner-cloud";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import type { MembershipRole } from "@fx/core/src/tenancy/authorize.js";
 import { ApiError } from "../errors.js";
@@ -78,9 +78,21 @@ export interface ServerView {
   last_seen_at: string | null;
   /** D#845 ON-26: the stop or start that is still open on this server (its job), or null. Derived on each read from the unfinished job, never stamped. `failed_step` is set while the job waits for Retry or Cancel. */
   job: ParkJobView | null;
+  /** FU-471: the last setup step the server's boot script reported (the closed stage name, `started` or `failed`, and the fixed error word of a failure), or null before its first report. `stalled` is derived on each read, never stamped. */
+  boot: BootView | null;
   /** Owners and admins only: the projects placed on this server's runner. The key is absent, not empty, for anyone else. */
   placed_projects?: Array<{ repo_id: string; name: string }>;
 }
+export interface BootView {
+  stage: string;
+  status: "started" | "failed";
+  error_class: "stage_failed" | null;
+  at: string;
+  /** True when the last report is older than BOOT_STALL_MINUTES, it did not fail, and the server is still being set up (not ready, signed in, deleting or failed). */
+  stalled: boolean;
+}
+/** FU-471: how long a server may go without reporting a setup step before the card says "Setup stalled". */
+export const BOOT_STALL_MINUTES = 20;
 
 /** Staging only, and only when set and not blank: a production deployment never renders a bypass even if the variable were somehow present there. */
 export function protectionBypassFromEnv(env: Readonly<Record<string, string | undefined>> = process.env): string | undefined {
@@ -212,17 +224,21 @@ interface Row {
   id: string; name: string; status: string; server_type: string | null; location: string | null; public_ipv4: string | null; failure_code: string | null;
   price_hourly_gross: string | null; price_monthly_gross: string | null; ipv4_monthly_gross: string | null; currency: string; claude_signed_in: boolean | null; gh_login: boolean; created_at: Date;
   runner_id: string | null; status_at: Date; kept: boolean; last_seen_at: Date | null; job: ParkJobView | null; ssh_key_id: string | null;
+  boot_stage: string | null; boot_stage_status: "started" | "failed" | null; boot_error_class: "stage_failed" | null; boot_stage_at: Date | null; boot_stalled: boolean;
 }
 const COLUMNS = `id, name, status, server_type, location, host(public_ipv4) AS public_ipv4, failure_code, price_hourly_gross::text, price_monthly_gross::text, ipv4_monthly_gross::text, currency,
   (SELECT r.model_auth_present FROM runners r WHERE r.account_id = managed_servers.account_id AND r.id = managed_servers.runner_id AND r.revoked_at IS NULL) AS claude_signed_in,
   COALESCE((SELECT 'gh_login_v1' = ANY (c.capabilities) FROM runner_capabilities c JOIN runners r ON r.id = c.runner_id AND r.account_id = c.account_id WHERE c.account_id = managed_servers.account_id AND c.runner_id = managed_servers.runner_id AND r.revoked_at IS NULL), false) AS gh_login, created_at,
   runner_id, status_at, (kept_at IS NOT NULL) AS kept, (SELECT r.last_seen_at FROM runners r WHERE r.account_id = managed_servers.account_id AND r.id = managed_servers.runner_id) AS last_seen_at,
-  (SELECT json_build_object('direction', j.direction, 'step', j.step, 'failed_step', j.failed_step, 'cancel_requested', j.cancel_requested_at IS NOT NULL) FROM machine_park_jobs j WHERE j.account_id = managed_servers.account_id AND j.server_id = managed_servers.id AND j.finished_at IS NULL) AS job, provider_ssh_key_id AS ssh_key_id`;
+  (SELECT json_build_object('direction', j.direction, 'step', j.step, 'failed_step', j.failed_step, 'cancel_requested', j.cancel_requested_at IS NOT NULL) FROM machine_park_jobs j WHERE j.account_id = managed_servers.account_id AND j.server_id = managed_servers.id AND j.finished_at IS NULL) AS job, provider_ssh_key_id AS ssh_key_id,
+  boot_stage, boot_stage_status, boot_error_class, boot_stage_at,
+  COALESCE(boot_stage_status = 'started' AND boot_stage_at < now() - interval '${BOOT_STALL_MINUTES} minutes' AND status IN ('creating', 'booting', 'installing', 'registering'), false) AS boot_stalled`;
 const viewOf = (r: Row): ServerView => ({
   id: r.id, name: r.name, kind: "hetzner_cloud", status: r.status, server_type: r.server_type, location: r.location, public_ipv4: r.public_ipv4, ssh_key_id: r.ssh_key_id === null || !/^[0-9]{1,15}$/.test(r.ssh_key_id) ? null : Number(r.ssh_key_id), failure_code: r.failure_code,
   // A server found by the orphan sweep was not made through a create, so no price was stamped: it has none, and says so.
   price: r.price_hourly_gross === null || r.price_monthly_gross === null || r.ipv4_monthly_gross === null ? null : { currency: r.currency, hourly_gross: r.price_hourly_gross, monthly_gross: r.price_monthly_gross, ipv4_monthly_gross: r.ipv4_monthly_gross }, claude_signed_in: r.claude_signed_in, gh_login: r.gh_login, created_at: r.created_at.toISOString(),
   runner_id: r.runner_id, status_at: r.status_at.toISOString(), kept: r.kept, last_seen_at: r.last_seen_at === null ? null : r.last_seen_at.toISOString(), job: r.job,
+  boot: r.boot_stage === null || r.boot_stage_status === null || r.boot_stage_at === null ? null : { stage: r.boot_stage, status: r.boot_stage_status, error_class: r.boot_error_class, at: r.boot_stage_at.toISOString(), stalled: r.boot_stalled === true },
 });
 
 /**
@@ -485,15 +501,19 @@ async function createLocked(ctx: ServerCtx, input: CreateInput, lock: PoolClient
         const issued = await mintServerProvisioningToken(deps, ctx.principal, "subscription");
         made.tokenId = issued.id;
         await checkpoint("render");
-        const userData = renderUserData({ origin, credentialMode: "subscription", token: issued, ...bypassInput() });
+        // FU-471: the boot-report secret goes into the user_data (a root-only file the bootstrap removes) and its SHA-256, only, onto the row below.
+        const bootReportSecret = newBootReportSecret();
+        const bootReportSha256 = hashBootReportSecret(bootReportSecret);
+        if (bootReportSha256 === null) throw new Error("the boot report secret is not in its own form");
+        const userData = renderUserData({ origin, credentialMode: "subscription", token: issued, bootReportSecret, ...bypassInput() });
         // 4. The row, with the price stamped (its price columns cannot be changed afterwards). It exists before the server so the server's label names it.
         await checkpoint("insert");
         await withTenant(ctx.pool, accountId, userId, (cl) =>
           cl.query(
-            `INSERT INTO managed_servers (id, account_id, kind, credential_id, name, server_type, location, status, price_hourly_gross, price_monthly_gross, ipv4_monthly_gross, ipv4_hourly_gross, currency, provisioning_token_id, created_by, idempotency_key, provider_ssh_key_id)
-             VALUES ($1, $2, 'hetzner_cloud', (SELECT id FROM machine_provider_credentials WHERE account_id = $2 AND provider = 'hetzner_cloud' AND removed_at IS NULL), $3, $4, $5, 'creating', $6, $7, $8, $13, $9, $10, $11, $12, $14)`,
+            `INSERT INTO managed_servers (id, account_id, kind, credential_id, name, server_type, location, status, price_hourly_gross, price_monthly_gross, ipv4_monthly_gross, ipv4_hourly_gross, currency, provisioning_token_id, created_by, idempotency_key, provider_ssh_key_id, boot_report_sha256)
+             VALUES ($1, $2, 'hetzner_cloud', (SELECT id FROM machine_provider_credentials WHERE account_id = $2 AND provider = 'hetzner_cloud' AND removed_at IS NULL), $3, $4, $5, 'creating', $6, $7, $8, $13, $9, $10, $11, $12, $14, $15)`,
             // The SSH key the server is made with is kept on its row, so an unpark adds the same one.
-            [serverId, accountId, name, input.serverType, input.location, live.hourly_gross, live.monthly_gross, live.ipv4_monthly_gross, live.currency, issued.id, userId, input.idempotencyKey, live.ipv4_hourly_gross, String(input.sshKeyId)],
+            [serverId, accountId, name, input.serverType, input.location, live.hourly_gross, live.monthly_gross, live.ipv4_monthly_gross, live.currency, issued.id, userId, input.idempotencyKey, live.ipv4_hourly_gross, String(input.sshKeyId), bootReportSha256],
           ),
         );
         made.serverRowId = serverId;

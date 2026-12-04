@@ -794,6 +794,42 @@ describe('machine servers: lifecycle, orphans and delete', () => {
       expect(await listed(a)).toBe(false);
     });
 
+    it('FU-471: boot is null before a report, follows the report after it, and stalled is derived on each read: 20 minutes, a start only, and only while the server is being set up', async () => {
+      const who = await owner();
+      const boot = async (id: string) => (await getServer(ctxOf(who), id))!.boot;
+      const hash = 'a'.repeat(64);
+      const a = await create(who, 'fu471-a');
+      expect(await boot(a)).toBeNull();
+      await admin.query(`UPDATE managed_servers SET boot_report_sha256 = $2, status = 'installing' WHERE id = $1`, [a, hash]);
+      await appUserPool.query('SELECT machine_server_boot_report($1, $2, $3, $4)', [hash, '05-claude', 'started', null]);
+      expect(await boot(a)).toMatchObject({ stage: '05-claude', status: 'started', error_class: null, stalled: false, at: expect.stringMatching(/^\d{4}-\d\d-\d\dT/) });
+      const aged = (minutes: number) => admin.query(`UPDATE managed_servers SET boot_stage_at = now() - make_interval(mins => $2) WHERE id = $1`, [a, minutes]);
+      await aged(19);
+      expect((await boot(a))!.stalled).toBe(false);
+      await aged(21);
+      expect((await boot(a))!.stalled).toBe(true);
+      // Every status where the server is being set up stalls; every other does not, whatever the age.
+      for (const status of ['creating', 'booting', 'installing', 'registering']) {
+        await admin.query(`UPDATE managed_servers SET status = $2, deleted_at = NULL WHERE id = $1`, [a, status]);
+        expect((await boot(a))!.stalled, status).toBe(true);
+      }
+      for (const status of ['needs_claude_login', 'ready', 'failed', 'deleting', 'orphaned']) {
+        await admin.query(`UPDATE managed_servers SET status = $2 WHERE id = $1`, [a, status]);
+        expect((await boot(a))!.stalled, status).toBe(false);
+      }
+      // A fresh report clears it, and a failure is never "stalled": it is its own answer.
+      await admin.query(`UPDATE managed_servers SET status = 'registering' WHERE id = $1`, [a]);
+      await appUserPool.query('SELECT machine_server_boot_report($1, $2, $3, $4)', [hash, '07-register', 'started', null]);
+      expect(await boot(a)).toMatchObject({ stage: '07-register', stalled: false });
+      await appUserPool.query('SELECT machine_server_boot_report($1, $2, $3, $4)', [hash, '07-register', 'failed', 'stage_failed']);
+      await aged(60);
+      expect(await boot(a)).toMatchObject({ stage: '07-register', status: 'failed', error_class: 'stage_failed', stalled: false });
+      // The list carries the same view, and no view carries the hash.
+      const listed = (await listServers(ctxOf(who))).find((s) => s.id === a)!;
+      expect(listed.boot).toMatchObject({ status: 'failed' });
+      expect(JSON.stringify(listed)).not.toContain(hash);
+    });
+
     it('stays booting while the create action runs, and fails the row when it errors', async () => {
       const who = await owner();
       const id = await create(who, 's4');

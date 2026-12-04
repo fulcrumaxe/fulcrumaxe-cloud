@@ -17,6 +17,7 @@ describe("routeTemplate keeps the adopted routes readable and still hides anythi
     ["/api/auth/login/options", "/api/auth/login/options"],
     ["/api/auth/enroll/verify?token=abc", "/api/auth/enroll/verify"],
     ["/api/health", "/api/health"],
+    ["/api/machine-boot/report", "/api/machine-boot/report"],
   ])("%s -> %s", (input, expected) => {
     expect(routeTemplate(input)).toBe(expected);
   });

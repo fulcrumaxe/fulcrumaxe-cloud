@@ -997,6 +997,25 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const STUCK_MINS = { creating: 5, booting: 10, installing: 25, registering: 35 };
 export const ONLY_ADMINS_ACT = "Only owners and admins can do this.";
 export const SLOW_WORDS = "Taking longer than usual";
+// FU-471: the setup step a rented server last reported, in plain words. The cloud sends the closed stage name, `started` or `failed`, and `stalled` (derived there on each read,
+// 20 minutes without a report while the server is still being set up). Only a stage in the table is read; nothing the server wrote is ever shown.
+const BOOT_GROUP = { "01-metadata-drop": "prepare", "02-user": "prepare", "03-upgrades": "prepare", "04-packages": "prepare", "05-claude": "claude", "06-runner": "runner", "07-register": "register", "08-service": "finish", "09-ssh": "finish", "10-verify": "finish" };
+export const BOOT_STEP_WORDS = { prepare: "Preparing the server", claude: "Installing Claude", runner: "Installing the runner", register: "Registering", finish: "Finishing setup" };
+const BOOT_FAILED_STEP = { prepare: "preparing the server", claude: "installing Claude", runner: "installing the runner", register: "registering", finish: "finishing setup" };
+export const BOOT_FAILED_PREFIX = "Setup failed while ";
+export const BOOT_STALLED_WORDS = "Setup stalled";
+/** The server's last reported step as `{ group, failed, stalled }`, or null for no report, an unknown stage or any shape that is not the closed one. */
+export function readBoot(b) {
+  if (!b || typeof b !== "object" || typeof b.stage !== "string" || !Object.hasOwn(BOOT_GROUP, b.stage)) return null;
+  if (b.status !== "started" && b.status !== "failed") return null;
+  const failed = b.status === "failed";
+  return { group: BOOT_GROUP[b.stage], failed, stalled: !failed && b.stalled === true };
+}
+/** The row's `boot`, present only once the server has reported a step (an absent key, never a null on the row). */
+const bootField = (b) => {
+  const r = readBoot(b);
+  return r ? { boot: r } : {};
+};
 export const notConnectedYet = (name) => name + " has not connected yet. Sign-in opens once it has.";
 export const CODE_REFUSED = "Claude didn't accept that code. Start again";
 export const LINK_EXPIRED = "That sign-in link expired. Start again";
@@ -1013,7 +1032,7 @@ export function readServerMore(s) {
   const t = (v) => (typeof v === "string" ? v : "");
   const known = Array.isArray(s.placed_projects);
   const placed = known ? s.placed_projects.filter((p) => p && typeof p.repo_id === "string" && UUID.test(p.repo_id)).map((p) => ({ id: p.repo_id, name: t(p.name).trim() || "Unnamed project" })) : [];
-  return { state: Object.hasOwn(SERVER_WORDS, s.status) ? s.status : "", runnerId: typeof s.runner_id === "string" && UUID.test(s.runner_id) ? s.runner_id : "", statusAt: t(s.status_at), lastSeen: t(s.last_seen_at), kept: s.kept === true, ...jobField(s.job), failureCode: t(s.failure_code), ghLogin: s.gh_login === true, claudeIn: s.claude_signed_in === true ? "yes" : s.claude_signed_in === false ? "no" : "", placed, placedKnown: known, cost: costOf(s.price), keyId: Number.isSafeInteger(s.ssh_key_id) && s.ssh_key_id > 0 ? s.ssh_key_id : 0, ipv4: /^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$/.test(t(s.public_ipv4)) ? s.public_ipv4 : "" };
+  return { state: Object.hasOwn(SERVER_WORDS, s.status) ? s.status : "", runnerId: typeof s.runner_id === "string" && UUID.test(s.runner_id) ? s.runner_id : "", statusAt: t(s.status_at), lastSeen: t(s.last_seen_at), kept: s.kept === true, ...jobField(s.job), failureCode: t(s.failure_code), ...bootField(s.boot), ghLogin: s.gh_login === true, claudeIn: s.claude_signed_in === true ? "yes" : s.claude_signed_in === false ? "no" : "", placed, placedKnown: known, cost: costOf(s.price), keyId: Number.isSafeInteger(s.ssh_key_id) && s.ssh_key_id > 0 ? s.ssh_key_id : 0, ipv4: /^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$/.test(t(s.public_ipv4)) ? s.public_ipv4 : "" };
 }
 const minutesSince = (iso, nowMs) => {
   const t = Date.parse(iso);
@@ -1021,9 +1040,18 @@ const minutesSince = (iso, nowMs) => {
 };
 export const isStuck = (s, nowMs) => Object.hasOwn(STUCK_MINS, s.state) && (minutesSince(s.statusAt, nowMs) ?? -1) >= STUCK_MINS[s.state];
 /** The lines under a server's name: where it is in its step, or when it was last heard from. `offline` is true only when the runner's own liveness (the machine list) says it is not live. */
+/** FU-471: the one line a server being set up says about its last reported step, or "". A failure outranks a stall, and a stall outranks the step; only the four setup statuses show it. */
+export function bootLine(s) {
+  const b = s.boot;
+  if (!b || !Object.hasOwn(STUCK_MINS, s.state)) return "";
+  return b.failed ? BOOT_FAILED_PREFIX + BOOT_FAILED_STEP[b.group] : b.stalled ? BOOT_STALLED_WORDS : BOOT_STEP_WORDS[b.group];
+}
+export const bootFailedLine = (t) => typeof t === "string" && t.startsWith(BOOT_FAILED_PREFIX);
+/** Whether a server being set up reported that a step failed (its card then offers Cancel and delete). */
+export const bootFailed = (s) => Object.hasOwn(STUCK_MINS, s.state) && !!s.boot && s.boot.failed;
 export function serverLines(s, offline, nowMs) {
   const ago = (iso) => agoText(iso, nowMs);
-  if (Object.hasOwn(STUCK_MINS, s.state)) return [ago(s.statusAt) ? "This step started " + ago(s.statusAt) : "", isStuck(s, nowMs) ? SLOW_WORDS : ""].filter(Boolean);
+  if (Object.hasOwn(STUCK_MINS, s.state)) return [bootLine(s), ago(s.statusAt) ? "This step started " + ago(s.statusAt) : "", isStuck(s, nowMs) ? SLOW_WORDS : ""].filter(Boolean);
   if (s.state === "ready" && offline) return [ago(s.lastSeen) ? "Last seen " + ago(s.lastSeen) : "Not heard from yet"];
   return s.state === "orphaned" && s.kept ? ["You chose to keep it. We leave it alone."] : [];
 }
@@ -1133,7 +1161,7 @@ export const nameMatches = (typed, name) => String(typed).trim().toLowerCase() =
 export const cancelSentence = (cost) => "This stops creating the server and deletes it and its firewall at Hetzner. It can't be undone." + COSTS(cost);
 /** The buttons a server row offers, in order: [{ id, label, why }]. `why` is non-empty (and the button is disabled) for anyone but an owner or admin. */
 export function serverActions(s, { stuck, isAdmin }) {
-  const ids = s.state === "orphaned" ? [s.kept ? "" : "keep", "delete-orphan"] : stuck ? ["retry"] : Object.hasOwn(STUCK_MINS, s.state) ? ["cancel"] : s.state === "failed" ? ["delete"] : ["ready", "needs_claude_login"].includes(s.state) ? ["stop", "reboot", "delete"] : keylessParked(s) ? ["delete"] : stopStartActions(s);
+  const ids = s.state === "orphaned" ? [s.kept ? "" : "keep", "delete-orphan"] : bootFailed(s) ? ["cancel"] : stuck ? ["retry"] : Object.hasOwn(STUCK_MINS, s.state) ? ["cancel"] : s.state === "failed" ? ["delete"] : ["ready", "needs_claude_login"].includes(s.state) ? ["stop", "reboot", "delete"] : keylessParked(s) ? ["delete"] : stopStartActions(s);
   return ids.filter(Boolean).map((id) => ({ id, label: ACTION_LABELS[id], why: isAdmin ? "" : ONLY_ADMINS_ACT }));
 }
 

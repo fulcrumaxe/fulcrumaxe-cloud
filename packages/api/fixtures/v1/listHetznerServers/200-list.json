@@ -24,6 +24,13 @@
       "kept": false,
       "last_seen_at": null,
       "job": null,
+      "boot": {
+        "stage": "05-claude",
+        "status": "started",
+        "error_class": null,
+        "at": "2026-11-23T10:24:00.000Z",
+        "stalled": false
+      },
       "placed_projects": []
     },
     {
@@ -45,6 +52,7 @@
       "kept": false,
       "last_seen_at": "2026-11-24T09:59:30.000Z",
       "job": null,
+      "boot": null,
       "placed_projects": [
         {
           "repo_id": "9e4b7d21-0a63-4c58-8d17-2b6f3a9c5e80",
