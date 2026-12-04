@@ -239,6 +239,8 @@ export const OWN_ERROR_CODES: readonly string[] = [
   "not_cancellable",
   "not_supported",
   "not_found",
+  // Product surfaces (D#893): a call to a product area the account does not have, refused before any work is done.
+  "surface_off",
   "not_pausable",
   "not_paused",
   "not_reorderable",

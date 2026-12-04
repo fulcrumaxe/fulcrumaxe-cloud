@@ -34,7 +34,8 @@ describe('machine_ops is the only code path that touches the machine key and the
 
   it('is imported only by the package index, the credential route, the server routes and the runner-route deps (each a named caller)', () => {
     const users = filesMatching(/machineOps|machineKekSource|withHetznerToken|withManagedServer|connectHetznerCredential|removeHetznerCredential|createMachineLoginSealer/);
-    expect(users).toEqual([MACHINE_OPS, 'apps/web/lib/runnerRoutes.ts', 'packages/api-client/src/generated.ts', 'packages/api/src/machines/servers.ts', 'packages/api/src/routes/machine-credential.ts', 'packages/model-connection/src/index.ts'].sort());
+    // routeSurfaces.ts, like api-client/src/generated.ts, only names the two credential operationIds in a map; it imports nothing from this package.
+    expect(users).toEqual([MACHINE_OPS, 'apps/web/lib/runnerRoutes.ts', 'packages/api-client/src/generated.ts', 'packages/api/src/routeSurfaces.ts', 'packages/api/src/machines/servers.ts', 'packages/api/src/routes/machine-credential.ts', 'packages/model-connection/src/index.ts'].sort());
   });
 
   it('D#845 MC-8a: the sealed sign-in columns are read through their two definers in the one runner-cloud file, and the sealer is built in the runner routes alone', () => {

@@ -344,6 +344,9 @@ importers:
       '@fx/discussions':
         specifier: workspace:*
         version: link:../discussions
+      '@fx/features':
+        specifier: workspace:*
+        version: link:../features
       '@fx/hetzner':
         specifier: workspace:*
         version: link:../hetzner

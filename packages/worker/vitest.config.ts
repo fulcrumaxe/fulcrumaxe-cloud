@@ -14,6 +14,9 @@ export default defineConfig({
     exclude: [...configDefaults.exclude, "test/e2e/**"],
     globalSetup: ["./test/globalSetup.ts"],
     setupFiles: ["../test-guard/src/setup.ts", "../db/test/support/bind-test-env.ts"],
+    // D#893: the API dispatcher these tests drive refuses product areas an environment has off, and an unset deploy env means production
+    // (engine only). These suites test the cloud routes, so they run as an environment with every surface on.
+    env: { FX_DEPLOY_ENV: "dev" },
     testTimeout: 20000,
     hookTimeout: 20000,
     fileParallelism: false,

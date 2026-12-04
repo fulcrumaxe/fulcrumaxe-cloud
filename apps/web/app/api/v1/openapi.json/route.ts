@@ -1,6 +1,9 @@
 import { NextResponse } from "next/server";
 import openApiDocument from "@fx/api/openapi.json";
 import { describeTokens } from "@fx/api/src/openapi.js";
+import { filterOpenApiBySurfaces } from "@fx/api/src/routeSurfaces.js";
+import { appUserPool } from "@fx/api/src/sse/pools.js";
+import { environmentSurfaceFlags } from "@fx/api/src/surfaceGate.js";
 import { tokensAvailable } from "@fx/api/src/tokens/availability.js";
 
 /**
@@ -17,7 +20,9 @@ import { tokensAvailable } from "@fx/api/src/tokens/availability.js";
 export const dynamic = "force-dynamic";
 
 export async function GET(): Promise<NextResponse> {
-  const res = NextResponse.json(describeTokens(openApiDocument, tokensAvailable()));
+  // D#893: operations of product areas this environment has off are not listed (the environment level, not one account's).
+  const flags = await environmentSurfaceFlags(appUserPool);
+  const res = NextResponse.json(describeTokens(filterOpenApiBySurfaces(openApiDocument, flags), tokensAvailable()));
   res.headers.set("Cache-Control", "public, max-age=300");
   return res;
 }
