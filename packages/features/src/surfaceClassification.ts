@@ -59,8 +59,12 @@ export const DESKTOP_APPS: Readonly<Record<string, Classified>> = {
   compute: { surface: "compute", note: "Listed in dock_order only; not built yet." },
 };
 
-/** Surfaces whose key exists (catalogue, CHECK constraint) before anything is classified under it. None now: `labs` is claimed by the Visual QA probe module. */
-export const RESERVED_SURFACES: readonly SurfaceKey[] = [];
+/**
+ * Surfaces whose key exists (catalogue, CHECK constraint) before anything is classified under it. `engine_assistant` carries the Engine
+ * Console chat (phase 2): no route exists yet, and each chat route will map itself to it in `OPERATION_SURFACES`, at which point the key
+ * leaves this list (`test/surfaceInventory.test.ts` fails while a reserved key is already claimed, so the list cannot go stale).
+ */
+export const RESERVED_SURFACES: readonly SurfaceKey[] = ["engine_assistant"];
 
 // ---------------------------------------------------------------------------
 // Onboarding steps (ENGINE_STEPS in @fx/core engineTrack, ONBOARDING_STEPS in progress)

@@ -29,8 +29,8 @@ const SESSION_SECRET = "s".repeat(32);
 const REFUSAL_MESSAGE = "This feature is not part of your workspace yet.";
 
 const CLOUD_SURFACES: readonly SurfaceKey[] = SURFACE_KEYS.filter((k) => k !== "engine");
-/** Surfaces with no `/api/v1` operation of their own (partner branding and the compute app are web routes and a page). */
-const SURFACES_WITHOUT_OPERATIONS: readonly SurfaceKey[] = ["partners", "compute"];
+/** Surfaces with no `/api/v1` operation of their own (partner branding and the compute app are web routes and a page; engine_assistant has no route until the Console chat, phase 2). */
+const SURFACES_WITHOUT_OPERATIONS: readonly SurfaceKey[] = ["partners", "compute", "engine_assistant"];
 const SAMPLED_SURFACES = CLOUD_SURFACES.filter((k) => !SURFACES_WITHOUT_OPERATIONS.includes(k));
 
 function entry(operationId: string): RouteEntry {
@@ -329,6 +329,31 @@ describe("D#893 PR-4: the /api/v1 surface gate", () => {
         expect(res.status, op).toBe(404);
         expect((await refusalBody(res)).error.code).toBe("surface_off");
         expect(spy, op).not.toHaveBeenCalled();
+      }
+    });
+  });
+
+  describe("engine_assistant: a route mapped to it is refused while it is off", () => {
+    it("refuses in production, runs on an account override, and runs by default in staging and dev", async () => {
+      const op = sampleFor("engine");
+      surfaceGateDeps.surfaceOf = (id) => (id === op ? "engine_assistant" : surfaceOfOperation(id));
+      const refusedSpy = vi.fn();
+      const plain = await newAccount();
+      const refused = await call([spied(op, refusedSpy)], plain, op);
+      expect(refused.status).toBe(404);
+      expect((await refusalBody(refused)).error.code).toBe("surface_off");
+      expect(refusedSpy).not.toHaveBeenCalled();
+
+      const overridden = await newAccount(["engine_assistant"]);
+      const spy = vi.fn();
+      expect((await call([spied(op, spy)], overridden, op)).status).toBe(200);
+      expect(spy).toHaveBeenCalledTimes(1);
+
+      for (const env of ["staging", "dev"]) {
+        process.env.FX_DEPLOY_ENV = env;
+        clearSurfaceMemo();
+        const envSpy = vi.fn();
+        expect((await call([spied(op, envSpy)], await newAccount(), op)).status, env).toBe(200);
       }
     });
   });
