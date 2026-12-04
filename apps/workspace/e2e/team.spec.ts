@@ -825,7 +825,7 @@ test.describe("Team app", () => {
     const F = makeFixtures(Date.now());
     let release!: () => void;
     const held = new Promise<void>((r) => { release = r; });
-    // Routed before the page loads: index.html hints the module with modulepreload, so a later route would find it already fetched.
+    // Routed before the page loads, so the route is in place whichever way the module gets fetched.
     await page.route((u) => u.pathname.endsWith("/team-runners.js"), async (route) => { await held; await route.fallback(); });
     const settings = F.settings({ repos: [F.settingsRepo({ bridged_runner_id: "9d2c7b1e-5f3a-4e8b-8a6d-1c2b3a4d5e66" })] });
     const { errors } = await setup(page, fresh({ settings, runners: F.fleet([F.runner()]) }));
