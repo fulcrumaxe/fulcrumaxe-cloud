@@ -67,6 +67,8 @@
       link.id = 'cloud-login-github';
       link.href = '/api/auth/github';
       link.textContent = 'Sign in with GitHub';
+      // The sign-in redirect drops the page's fragment: an engine email's link is kept for the desktop to open once the person is in.
+      link.addEventListener('click', () => { if (window.FULCDeepLink) window.FULCDeepLink.stashTeamLink(); });
       card.appendChild(link);
 
       screen.appendChild(card);

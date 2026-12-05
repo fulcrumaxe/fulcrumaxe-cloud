@@ -186,7 +186,11 @@ export function mountConsole(host, deps) {
     if (id === "") return;
     asksLoad = asksLoad || import("./team-console-asks.js").then((m) => { asks = m.mountAsks(asksHost, deps); asks.show(asksFor); }).catch(() => { asksLoad = null; asksHost.replaceChildren(h("p", { class: "tm-muted", role: "status", "data-testid": "tc-asks-unavailable" }, "The open asks could not be loaded.")); });
   };
-  host.replaceChildren(asksHost, status, gap, failed, h("div", { class: "tm-panels" }, lanes.el, events.el));
+  // The item an email link names (team-console-item.js): its own lazy module, fetched only when a link asks for it.
+  const itemHost = h("div", { "data-testid": "tc-item-host" });
+  let itemCtl = null, itemLoad = null, itemRepo = "";
+  const clearItem = () => { itemRepo = ""; if (itemCtl) itemCtl.clear(); };
+  host.replaceChildren(itemHost, asksHost, status, gap, failed, h("div", { class: "tm-panels" }, lanes.el, events.el));
   const setText = (el, v) => { if (el.textContent !== v) el.textContent = v; };
   const bar = (l) => { // layout only: the bar's place in the window; the words beside it carry the facts
     const el = h("div", { class: "tc-bar", "data-state": l.state });
@@ -214,5 +218,14 @@ export function mountConsole(host, deps) {
     events.body.replaceChildren(d.feed.length ? h("ul", { class: "tm-list", role: "list", "data-testid": "tc-feed" }, d.feed.map((r) => h("li", { class: "tm-item", "data-testid": "tc-event" }, h("span", { class: "tm-time" }, r.time), " ", r.text))) : h("p", { class: "tm-muted" }, CWORDS.noEvents));
   }
   paint();
-  return { show: (id) => { ctl.show(id); showAsks(id); paint(); }, destroy: () => { ctl.stop(); if (asks) asks.destroy(); asks = null; asksLoad = null; host.replaceChildren(); } };
+  return {
+    show: (id) => { if (id !== itemRepo) clearItem(); ctl.show(id); showAsks(id); paint(); },
+    /** Opens the item a link names, for the repo the Console is showing. */
+    open: (repoId, item) => {
+      itemRepo = repoId;
+      itemLoad = itemLoad || import("./team-console-item.js").then((m) => { itemCtl = m.mountItem(itemHost, { signal: deps.signal, call: deps.call, root: host }); });
+      itemLoad.then(() => { if (itemRepo === repoId) itemCtl.show(repoId, item); }).catch(() => { itemLoad = null; itemHost.replaceChildren(h("p", { class: "tm-muted", role: "status", "data-testid": "tc-item-unavailable" }, "The linked item could not be loaded.")); });
+    },
+    destroy: () => { ctl.stop(); if (asks) asks.destroy(); if (itemCtl) itemCtl.destroy(); asks = null; asksLoad = null; itemCtl = null; itemLoad = null; host.replaceChildren(); },
+  };
 }
