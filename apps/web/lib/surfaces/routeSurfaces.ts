@@ -100,7 +100,7 @@ export const WEB_ROUTE_SURFACES: Readonly<Record<string, Target>> = {
  *   - `branding/partner` and the site-kit page have no caller to ask, so they read the environment level;
  *   - a gated cron skips its tick while its surface is off everywhere (`lib/surfaces/cronSurface.ts`);
  *   - the settle crons (`run-action-sweep`, `compute-settle-sweep`) and the three platform sweeps are `always`: gate starts, never finishes.
- *   - `gh-proxy` is NOT mapped here yet: the proxy's own narrow database login cannot read the surface tables, and a sandbox request resolves to no account. See the PR.
+ *   - `gh-proxy` is NOT mapped here: it is closed by its own auth, and its sandbox path is refused for an account with `pipeline` off (`gateRunResolverBySurface`, pinned by `test/surfaceProbe.test.ts`).
  */
 export const CLOUD_MAPPED_PREFIXES: readonly string[] = ["cron/", "v1/assistant/", "v1/runs/[id]/handoff/", "v1/repos/[id]/plan-imports/", "branding/partner/"];
 
