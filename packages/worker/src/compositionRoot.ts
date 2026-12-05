@@ -73,6 +73,7 @@ import { createRunnerLeaseFacade, type RunnerLeaseFacade } from "./runnerLeases.
 import { sweepInvariants, type InvariantSweeper } from "./invariantSweep.js";
 import { runAskWindowTick } from "./askWindowTick.js";
 import { purgeAap } from "./aapPurge.js";
+import { createTombstoneSweeper, runTombstoneTick } from "./appBackendTombstoneSweep.js";
 import { createRunnerNoticeSweeper, runnerNoticeReports, type RunnerNoticeSweeper } from "./runnerNotices.js";
 import { createRunnerQueueSweeper, type RunnerQueueSweeper } from "./runnerQueueSweep.js";
 import { createRunnerClaimFacade, type RunnerClaimFacade } from "./runnerClaims.js";
@@ -573,11 +574,15 @@ export async function buildWorker(options: BuildWorkerOptions): Promise<BuiltWor
     const runSweepSandboxReap = (input: SweepSandboxReapInput): Promise<SweepSandboxReapResult> =>
       sweepSandboxReap({ pool: pools.runnerPool, port: sandboxPort, stopStray: (run) => sandboxTarget.stopStraySandbox(run) }, input);
     // D#7 DP4b-1: the ask-withdrawal sweep rides the invariant sweep's tick (the same cron, the same cross-tenant shape) on the RECEIPT pool; it never throws, so it cannot fail the invariant result.
+    // Forge FA-03c-3b: the stop of an uninstalled or deleted app's backend rides the same tick, on the platform_ops pool. With the worker's signer it issues stop and delete jobs; without one it still removes aged and reported
+    // tombstones and says once, at startup, that signing is unavailable.
+    const sweepTombstones = createTombstoneSweeper({ pool: pools.platformOpsPool, ...(jobSigner ? { sign: (job: Parameters<typeof jobSigner.signAppBackendJob>[0]) => jobSigner.signAppBackendJob(job) } : {}), warn: (line) => console.warn(line) });
     const runInvariantTick = async (): Promise<Awaited<ReturnType<typeof sweepInvariants>>> => {
       const result = await sweepInvariants({ pool: pools.runnerPool, report: reportError, warn: (line) => console.warn(line) });
       const reversals = options.reversal ? { git: options.reversal, ...(receiptBlock ? { refreshBlock: receiptBlock.refresh } : {}) } : undefined;
       const { nextAskDueAt } = await runAskWindowTick({ pool: pools.receiptPool, warn: (line) => console.warn(line), ...(afterReceipt ? { afterReceipt } : {}), ...(reversals ? { reversals } : {}) });
       await purgeAap({ pool: pools.receiptPool, ready: pools.aapReady, warn: (line) => console.warn(line) });
+      await runTombstoneTick(sweepTombstones, (line) => console.warn(line));
       return { ...result, nextAskDueAt };
     };
     const sweepSetupRequestChecks: Worker["sweepSetupRequestChecks"] = async (input) => {
