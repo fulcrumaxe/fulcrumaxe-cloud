@@ -80,6 +80,19 @@ export class AppCatalog {
     await this.db.query(`SELECT app_delete($1::uuid, $2::uuid)`, [app, user]);
   }
 
+  /**
+   * FA-10b1 (migration 1175): a runner-signed publish. The session must hold app.account_id and app.runner_id; the account comes from the runner's own row and the version
+   * is credited to the user who registered the runner. Always pending. The blobs must already be stored. The database raises its refusals by name (repo_not_connected,
+   * runner_owner_inactive, app_limit_reached, ...); an unknown or revoked runner is an insufficient_privilege error.
+   */
+  async publishFromRunner(i: { repoId: string; path: string; commit: string; manifest: AppManifest; bundleSha256: string; files: VersionInput["files"]; limit: number }): Promise<{ appId: string; versionId: string; created: boolean }> {
+    const files = i.files.map((f) => ({ path: f.path, sha256: f.sha256, content_type: f.contentType }));
+    const { rows } = await this.db.query<{ o_app: string; o_version: string; o_created: boolean }>(`SELECT * FROM app_publish_from_runner($1::uuid, $2, $3, $4::jsonb, $5, $6::jsonb, $7)`, [
+      i.repoId, i.path, i.commit, JSON.stringify(i.manifest), i.bundleSha256, JSON.stringify(files), i.limit,
+    ]);
+    return { appId: rows[0]!.o_app, versionId: rows[0]!.o_version, created: rows[0]!.o_created };
+  }
+
   async list(): Promise<CatalogRow[]> {
     const { rows } = await this.db.query(`SELECT * FROM app_catalog_list()`);
     return rows.map((r) => ({
