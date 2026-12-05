@@ -4442,6 +4442,7 @@ export interface Operations {
           skipped: boolean;
         }>;
         chosen_at: string | null;
+        offered: boolean;
       }, {
         track: "engine";
         steps: Array<{
@@ -4477,6 +4478,7 @@ export interface Operations {
           repo_id: string;
           kind: "existing" | "new";
         }) | (null);
+        offered: boolean;
       }];
     };
   };

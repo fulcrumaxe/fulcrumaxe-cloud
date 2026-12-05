@@ -1307,6 +1307,40 @@ test.describe("the engine track and the track choice (D#845 ON-6)", () => {
     await expect(ob(page).locator('[data-testid="ob-add-other"]')).toHaveAttribute("aria-label", "Add the other track: Let the cloud run builds");
   });
 
+  // D#893 PR-9: the server marks the pipeline track `offered: false` for a workspace with no pipeline. The shell then has one track: no choice screen, no
+  // "Add the other track", no pipeline steps (even for an account with old pipeline progress), no finish-setup strip, and the gate reads the engine track.
+  const pipelineOff = <B extends { tracks: [Record<string, unknown>, Record<string, unknown>] }>(body: B): B => ({ ...body, tracks: [{ ...body.tracks[0], offered: false }, { ...body.tracks[1], offered: true }] });
+
+  test("pipeline track not offered: a first visit goes straight to the engine track, with no choice, no other track and no strip", async ({ page }) => {
+    const x = extra();
+    await engineSetup(page, mock({ onboarding: [json(pipelineOff(withChosen(states({ machine: "active" }), { pipeline: null, engine: null })))] }), x);
+    await bootToDesktop(page);
+    await expect(ob(page).locator('[data-testid="ob-track-engine"]')).toBeVisible();
+    await expect(ob(page).locator('[data-testid="ob-choice"], ol[aria-label="Setup steps"], [data-testid="ob-add-other"], [data-testid="ob-choose-pipeline"]')).toHaveCount(0);
+    await expect(page.locator('[data-testid="setup-strip"]')).toHaveCount(0);
+    await expect(dock(page, "pipeline")).toHaveCount(0);
+    expect(x.trackPuts).toEqual([]);
+    await noOverflow(page);
+    await noPlaceholder(page);
+  });
+
+  test("pipeline track not offered: old pipeline progress does not bring the pipeline steps back", async ({ page }) => {
+    const body = pipelineOff(withChosen(withSteps(states({ machine: "active" }), ONB.step3.steps), { pipeline: "2026-09-20T08:30:00.000Z", engine: null }));
+    await engineSetup(page, mock({ onboarding: [json(body)] }), extra());
+    await bootToDesktop(page);
+    await expect(ob(page).locator('[data-testid="ob-track-engine"]')).toBeVisible();
+    await expect(ob(page).locator('ol[aria-label="Setup steps"], [data-testid="ob-add-other"]')).toHaveCount(0);
+    await expect(page.locator('[data-testid="setup-strip"]')).toHaveCount(0);
+  });
+
+  test("pipeline track not offered: the gate follows the engine track, so every engine step done is the subscription gate", async ({ page }) => {
+    const allDone = pipelineOff(withChosen(withEngine(ONB.new, engineTrack({ machine: "done", claude: "done", github_app: "done", project: "done", plan: "done", install: "done", live: "done" })), { engine: "2026-11-20T10:00:00.000Z" }));
+    await engineSetup(page, mock({ onboarding: [json(allDone)] }), extra());
+    await page.goto("/");
+    await expect(page.locator("#subscription-gate-screen")).toBeVisible({ timeout: 20_000 });
+    await expect(page.locator("#desktop-screen")).toHaveClass(/hidden/);
+  });
+
   test("an account with pipeline progress and no recorded choice keeps its steps and is not asked to choose", async ({ page }) => {
     await engineSetup(page, mock({ onboarding: [json(withChosen(ONB.step3, { pipeline: null }))] }), extra());
     await bootToDesktop(page);
