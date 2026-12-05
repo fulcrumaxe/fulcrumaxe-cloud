@@ -91,6 +91,7 @@ test.beforeAll(async () => {
     if (path === "/app.html") return send("text/html", APP);
     if (path === "/core/apps-bridge.js") return send("text/javascript", CORE("apps-bridge.js"));
     if (path === "/core/apps-bridge-schema.js") return send("text/javascript", CORE("apps-bridge-schema.js"));
+    if (path === "/core/apps-bridge-fixtures.js") return send("text/javascript", CORE("apps-bridge-fixtures.js"));
     res.writeHead(404).end();
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));

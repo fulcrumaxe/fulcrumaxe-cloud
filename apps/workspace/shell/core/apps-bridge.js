@@ -14,7 +14,11 @@
 //   - The reply to a hello carries a protocol version and the theme, nothing else. The session is never handed to the app: the shell makes the
 //     request with its own cookies and relays only the answer, with errors reduced to the closed table.
 //   - Each window is capped at 120 calls a minute; the excess is dropped and counted.
+//   - Which bridge a window gets is fixed by its type when the shell creates it (D#473 FA-05c). createBridge() makes the live one, which refuses a window
+//     without an install id and a hash. createPreviewBridge() makes the fixture one: its transport is bundled fixtures and the shell's own fetch is not
+//     reachable from it. Nothing an app says can change which one a window has, so a preview window's forged "live" hello reaches no server.
 import { checkCall, isHello, mapError, PROTOCOL_VERSION, WINDOW_CAP_PER_MINUTE } from "./apps-bridge-schema.js";
+import { fixtureTransport } from "./apps-bridge-fixtures.js";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const HASH = /^[0-9a-f]{64}$/;
@@ -41,7 +45,16 @@ function themeOf(win) {
  * One bridge per shell window. `transport`, `win`, `now` and `Channel` are injectable for tests; the defaults are the browser's own.
  * attach() returns `{ detach, reload, stats }`; stats() counts what was dropped, by reason, so a drop is never invisible.
  */
-export function createBridge({ win = window, transport = fetchTransport, now = () => Date.now(), Channel = MessageChannel, getTheme = () => themeOf(win) } = {}) {
+export function createBridge(opts = {}) {
+  return buildBridge(opts, false);
+}
+
+/** The bridge for preview windows (no install, no server): every answer comes from the bundled fixtures. There is no `transport` option on purpose. */
+export function createPreviewBridge({ transport: _ignored, ...opts } = {}) {
+  return buildBridge({ ...opts, transport: fixtureTransport }, true);
+}
+
+function buildBridge({ win = window, transport = fetchTransport, now = () => Date.now(), Channel = MessageChannel, getTheme = () => themeOf(win) }, preview) {
   const windows = new Set();
   let listening = false;
 
@@ -94,8 +107,11 @@ export function createBridge({ win = window, transport = fetchTransport, now = (
    * (default: only the sandboxed frame's "null"). `onRefusal(code)` lets the shell draw its "reload" / "removed" / "paused" states.
    */
   function attach({ iframe, installId, bundleSha256, origins = ["null"], onRefusal = null }) {
-    if (typeof installId !== "string" || !UUID.test(installId)) throw new Error("apps bridge: a window needs an install id");
-    if (typeof bundleSha256 !== "string" || !HASH.test(bundleSha256)) throw new Error("apps bridge: a window needs a bundle hash");
+    if (preview) { installId = null; bundleSha256 = null; } // a preview window has neither, and never gets one from anywhere
+    else {
+      if (typeof installId !== "string" || !UUID.test(installId)) throw new Error("apps bridge: a window needs an install id");
+      if (typeof bundleSha256 !== "string" || !HASH.test(bundleSha256)) throw new Error("apps bridge: a window needs a bundle hash");
+    }
     const rec = { iframe, installId, bundleSha256, origins, onRefusal, port: null, awaiting: true, loaded: false, recent: [], dropped: {} };
     // Call attach() before the frame is given its src, so the first `load` is the first page's.
     const onLoad = () => {
