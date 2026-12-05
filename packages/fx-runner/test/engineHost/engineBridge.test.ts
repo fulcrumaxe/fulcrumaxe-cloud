@@ -1,5 +1,5 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -49,6 +49,27 @@ const until = async (cond: () => boolean, what: string): Promise<void> => {
   throw new Error(`timed out waiting for ${what}`);
 };
 
+/** One connect that is closed at once: true when something is accepting on `file`. A socket file exists from bind, before listen, so existence alone does not mean it is accepting. */
+const accepts = (file: string): Promise<boolean> =>
+  new Promise((resolve) => {
+    const c = net.connect(file);
+    c.on("connect", () => {
+      c.destroy();
+      resolve(true);
+    });
+    c.on("error", () => resolve(false));
+  });
+/** Waits until the supervisor stand-in is accepting, then the bridge: the bridge connects upstream per connection and closes the host's side if that is refused, so the stand-in must be first. Only the startup window is retried. */
+const listening = async (upstream: string, bridge: string): Promise<void> => {
+  for (const file of [upstream, bridge]) {
+    let ok = false;
+    await until(() => {
+      void accepts(file).then((r) => (ok ||= r));
+      return ok;
+    }, `${file} to accept`);
+  }
+};
+
 describe("the guest files of the engine session", () => {
   it("the bridge parses, serves the one port the host connects to, and answers only the host", () => {
     expect(spawnSync("python3", ["-I", "-m", "py_compile", path.join(GUEST_DIR, "engine-bridge.py")]).status).toBe(0);
@@ -81,7 +102,7 @@ describe.skipIf(skip)("engine-bridge.py", () => {
 
   it("carries a connection's bytes to the supervisor's socket and its answer back, one connection at a time or several", async () => {
     const { sock, dir } = start();
-    await until(() => existsSync(sock) && existsSync(path.join(dir, "run", "channel.sock")), "the bridge and the stand-in to listen");
+    await listening(path.join(dir, "run", "channel.sock"), sock);
     const one = (text: string): Promise<string> =>
       new Promise((resolve, reject) => {
         const c = net.connect(sock);
@@ -97,7 +118,7 @@ describe.skipIf(skip)("engine-bridge.py", () => {
 
   it("shuts the host's connection in both directions once the supervisor has answered and closed, so a host that keeps its own side open (over vsock a half close does not end it) never holds a slot", async () => {
     const { sock, dir } = start();
-    await until(() => existsSync(sock) && existsSync(path.join(dir, "run", "channel.sock")), "the bridge and the stand-in to listen");
+    await listening(path.join(dir, "run", "channel.sock"), sock);
     const open: net.Socket[] = [];
     // twelve requests in a row, more than the bridge's eight slots: the client reads the answer to its end but never ends its own side
     for (let i = 0; i < 12; i++) {
