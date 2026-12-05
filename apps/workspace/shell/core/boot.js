@@ -33,6 +33,7 @@ import { setNamespace } from "./storage-ns.js";
 // markDesktopReady() itself lives in script.js's showDesktop() -- this
 // file only marks the sign-in path, which it renders directly.
 import { markSigninVisible } from "./boot-metrics.js";
+import { openTeamLinkWhenReady } from "./deep-link.js";
 
 (function () {
   'use strict';
@@ -403,6 +404,8 @@ import { markSigninVisible } from "./boot-metrics.js";
       window.showDesktop(cloudSession.username || cloudSession.email, !!cloudSession.is_admin);
       // WS-F9b: the finish-setup strip (owners/admins only); not awaited, so the desktop never waits on it.
       if (window.FULCOnboardingMode) window.FULCOnboardingMode.startSetupStrip(cloudSession);
+      // An engine email's link (`#/team/console?...`), kept across the sign-in if the person had to sign in first: opens the Team app on it.
+      openTeamLinkWhenReady();
       return;
     }
 
