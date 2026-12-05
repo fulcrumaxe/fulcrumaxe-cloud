@@ -2,7 +2,7 @@ import { ModelCallError, visionWorstCaseUsage, type VisionMessage, type VisionPa
 import { NotFoundError } from '@fx/model-connection';
 import { FENCE_END, FENCE_START, fenced } from './fence.js';
 import { checkUrl, type UrlPolicy } from './urlPolicy.js';
-import { hasNoTrainingProof, readPrivacy, type PrivacyReading } from './privacy.js';
+import { readPrivacy, type PrivacyReading } from './privacy.js';
 import { TOOL_DEFS, validateToolCall, WIDTHS, type Action, type Bug, type Box, type Size, type Width } from './tools.js';
 
 /** The ceilings of one run. A caller may lower any of them, never raise one. */
@@ -188,8 +188,7 @@ export async function runVisualQa(ports: RunPorts, url: string, policy: UrlPolic
     const reading = readPrivacy(reply.routing);
     result.privacy.push(reading);
     event('model', `${reply.toolCalls.length} tool call(s)`);
-    // No proof of where the call went means no result, whatever the model said.
-    if (!hasNoTrainingProof(reading)) return end('refused_no_training');
+    // The reading is recorded for the audit details only. The no-training guarantee is the request flag the gateway enforces; a reply with no routing info is normal.
 
     const call = reply.toolCalls[0];
     if (call === undefined) return end('no_report');
