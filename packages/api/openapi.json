@@ -60508,7 +60508,7 @@
       "post": {
         "operationId": "clearEngineRepoHalt",
         "summary": "Lift one repo's engine halt. Only a person can; the epoch stays",
-        "description": "Clears the marker and writes `engine_halt.cleared` in the same transaction. The `halt_epoch` does not change. The engine is not restarted: a person starts it again. A clear when the repo is not halted answers 200 and writes nothing. Owner or admin, session only: no API token, runner or engine command can clear a halt.",
+        "description": "Clears the marker and writes `engine_halt.cleared` in the same transaction. The `halt_epoch` does not change. The engine is not restarted: a person starts it again. A clear when the repo is not halted answers 200 and writes nothing. Owner or admin, session only: no API token, runner or engine command can clear a halt. The session must have signed in within the last 10 minutes; an older one is refused with 403 `reauth_required` and nothing changes, and the person signs in again and retries.",
         "security": [
           {
             "session": []
