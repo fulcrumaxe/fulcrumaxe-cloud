@@ -46,7 +46,13 @@ export const ENGINE_ORIGINS = ["interactive", "cron", "host"] as const;
 /** The roadmap's real closed status set. A row with any other status is left out by the emitter; the snapshot is still sent. */
 export const ROADMAP_STATUSES = ["not_started", "in_progress", "done", "blocked", "deferred", "split", "removed", "superseded"] as const;
 const Origin = z.enum(ENGINE_ORIGINS);
-const HostReason = z.enum(["stopped_by_person", "halted", "crash_loop", "operate_off", "machine_shutdown"]).optional();
+/** The closed reasons a `host_started` or `host_stopped` may carry. */
+export const HOST_REASONS = ["stopped_by_person", "halted", "crash_loop", "operate_off", "machine_shutdown"] as const;
+const HostReason = z.enum(HOST_REASONS).optional();
+/** The closed reasons a `spawn_blocked` carries, and the gates and results a `gate_receipt` names. Exported so the Console's "Why" table is checked against them. */
+export const SPAWN_BLOCKED_REASONS = ["circuit_breaker", "budget", "planned_prs", "no_spec", "halted", "cloud_denied", "cloud_unreachable", "other"] as const;
+export const GATE_NAMES = ["gate1", "code_review", "security_review", "acceptance", "browser", "ci_full"] as const;
+export const GATE_RESULTS = ["pass", "fail", "error", "skipped"] as const;
 const TickKind = z.enum(["loop", "checkin", "start_day", "command", "reorient"]);
 const TickOutcome = z.enum(["ok", "error", "interrupted"]).optional();
 const BridgeReason = z.enum(["schema", "oversize", "redaction", "partial_line"]).optional();
@@ -70,10 +76,10 @@ const KIND_SCHEMAS = [
   kind("agent_started", { spawn_id: SpawnId, role: RoleOrOther, discussion: ghNumber.optional(), background: z.boolean(), isolation: z.enum(["worktree", "none"]), model: ModelId.optional() }),
   kind("agent_linked", { spawn_id: SpawnId, agent_id: AgentId }),
   kind("agent_stopped", { agent_id: AgentId, role: RoleOrOther, verdict: z.enum(["pass", "fail", "done", "blocked", "needs_fix", "unknown"]), discussion: ghNumber.optional(), pr: ghNumber.optional(), duration_s: seconds.optional(), model: ModelId.optional(), credential_mode: CredentialMode, usage: EngineUsage.optional() }),
-  kind("spawn_blocked", { role: RoleOrOther, discussion: ghNumber.optional(), reason: z.enum(["circuit_breaker", "budget", "planned_prs", "no_spec", "halted", "cloud_denied", "cloud_unreachable", "other"]) }),
+  kind("spawn_blocked", { role: RoleOrOther, discussion: ghNumber.optional(), reason: z.enum(SPAWN_BLOCKED_REASONS) }),
   kind("merge_lane", { pr: ghNumber, discussion: ghNumber.optional(), state: z.enum(["queued", "testing", "merged", "failed", "dequeued", "refused"]) }),
   kind("merged", { pr: ghNumber, discussion: ghNumber.optional(), closes: z.boolean() }),
-  kind("gate_receipt", { pr: ghNumber, gate: z.enum(["gate1", "code_review", "security_review", "acceptance", "browser", "ci_full"]), result: z.enum(["pass", "fail", "error", "skipped"]), head_sha: Sha40 }),
+  kind("gate_receipt", { pr: ghNumber, gate: z.enum(GATE_NAMES), result: z.enum(GATE_RESULTS), head_sha: Sha40 }),
   kind("team_log_line", { line_id: LineId, actor_role: ActorRole, category: z.enum(["activated", "starting", "spawning", "merged", "needs_boss", "blocked", "heartbeat", "other"]), discussion: ghNumber.optional(), pr: ghNumber.optional() }),
   kind("loop_tick", { origin: Origin, duration_s: seconds }),
   kind("checkin_tick", { name: RowKey, origin: Origin }),
