@@ -37,6 +37,37 @@ describe("buildEmailText", () => {
   });
 });
 
+describe("buildEmailText links", () => {
+  const origin = "https://app.example/";
+  const repo = "11111111-1111-4111-8111-111111111111";
+  const other = "22222222-2222-4222-8222-222222222222";
+  const ask = "33333333-3333-4333-8333-333333333333";
+  const cmd = "44444444-4444-4444-8444-444444444444";
+  it("gives a repo link and one link per ask or command, with no double slash after the origin", () => {
+    const t = buildEmailText({ appOrigin: origin, first: 1, reminder: 0, engine: [{ kind: "command_not_confirmed", count: 1 }], links: [{ repoId: repo, items: [{ kind: "ask", id: ask }, { kind: "command", id: cmd }] }] });
+    expect(t.text).toContain(`https://app.example/#/team/console?repo=${repo}\n`);
+    expect(t.text).toContain(`https://app.example/#/team/console?repo=${repo}&item=ask:${ask}`);
+    expect(t.text).toContain(`https://app.example/#/team/console?repo=${repo}&item=command:${cmd}`);
+    expect(t.text).not.toContain("example//");
+  });
+  it("a repo with no ask or command gets the repo link only", () => {
+    const t = buildEmailText({ appOrigin: origin, first: 0, reminder: 0, engine: [{ kind: "halt_applied", count: 1 }], links: [{ repoId: other }] });
+    expect(t.text).toContain(`#/team/console?repo=${other}`);
+    expect(t.text).not.toContain("item=");
+  });
+  it("drops anything that is not a uuid, so no text can ride in, and caps repos and items", () => {
+    const t = buildEmailText({ appOrigin: origin, first: 1, reminder: 0, links: [{ repoId: "my-secret-repo" }, { repoId: repo, items: [{ kind: "ask", id: "not a uuid" }] }] });
+    expect(t.text).not.toContain("my-secret-repo");
+    expect(t.text).not.toContain("not a uuid");
+    expect(t.text).not.toContain("item=");
+    const many = buildEmailText({ appOrigin: origin, first: 12, reminder: 0, links: [{ repoId: repo, items: Array.from({ length: 12 }, (_, i) => ({ kind: "ask" as const, id: `00000000-0000-4000-8000-${String(i).padStart(12, "0")}` })) }] });
+    expect(many.text.match(/item=/g)).toHaveLength(10);
+  });
+  it("with no links the text is what it was", () => {
+    expect(buildEmailText({ appOrigin: origin, first: 1, reminder: 0, links: [] })).toEqual(buildEmailText({ appOrigin: origin, first: 1, reminder: 0 }));
+  });
+});
+
 describe("buildEmailText with engine kinds", () => {
   const origin = "https://app.example";
   it("names each kind in fixed words with counts, and only whole numbers for a halt or a failed gate", () => {

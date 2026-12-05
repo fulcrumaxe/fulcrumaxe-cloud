@@ -3,7 +3,7 @@ import { isAccountNotifyWindowOpen, listAsksDueForNotify } from "@fx/db/src/askN
 import { NOTIFY_OWED_LIMIT, listAskNotifyOwed, listEngineNotifyOwed, recordNotifyDelivery, type EngineNotifyKind, type NotifyOwed } from "@fx/db/src/engineNotify.js";
 import { loadNotifyConfig } from "./config.js";
 import { createResendTransport, type EmailMessage, type EmailTransport, type SendCode, type SendResult } from "./resend.js";
-import { buildEmailText, type EngineMailItem } from "./template.js";
+import { buildEmailText, type EngineMailItem, type MailRepoLinks } from "./template.js";
 
 /** One email per account per window. The window is read from the database (migrations 0932 and 1163), so concurrent or later invocations agree on it. */
 export const NOTIFY_WINDOW_SECONDS = 15 * 60;
@@ -122,7 +122,7 @@ async function notifyAccount(
         const of = g.items.filter((i) => i.kind === kind);
         return { kind, count: of.length, nums: of.flatMap((i) => (i.num === null ? [] : [i.num])) };
       });
-      const text = buildEmailText({ appOrigin: config.appOrigin, first, reminder, engine });
+      const text = buildEmailText({ appOrigin: config.appOrigin, first, reminder, engine, links: repoLinks(g.items) });
       for (let i = 0; i < g.to.length; i += MAX_RECIPIENTS) {
         const chunk = g.to.slice(i, i + MAX_RECIPIENTS);
         const sent = await sendWithin(transport, deps.sendBoundMs ?? SEND_BOUND_MS, { from: config.from, to: chunk.map((c) => c.email), subject: text.subject, text: text.text });
@@ -161,6 +161,18 @@ async function notifyAccount(
   } finally {
     client.release();
   }
+}
+
+/** The repos a message's items belong to, each with the items that have a card of their own (an ask, a command). Ids only. */
+function repoLinks(items: readonly NotifyOwed[]): MailRepoLinks[] {
+  const byRepo = new Map<string, Array<{ kind: "ask" | "command"; id: string }>>();
+  for (const i of items) {
+    if (i.repoId === null) continue;
+    const list = byRepo.get(i.repoId) ?? byRepo.set(i.repoId, []).get(i.repoId)!;
+    if (i.kind === "ask_first" || i.kind === "ask_reminder") list.push({ kind: "ask", id: i.ref });
+    else if (i.kind === "command_not_confirmed") list.push({ kind: "command", id: i.ref });
+  }
+  return [...byRepo].map(([repoId, list]) => ({ repoId, items: list }));
 }
 
 /** The hard bound on holding the account's transaction open for the provider call. */
