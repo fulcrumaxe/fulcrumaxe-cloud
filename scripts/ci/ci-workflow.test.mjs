@@ -1302,6 +1302,97 @@ test("workflows: the production migration secret is readable by exactly one job 
   }
 });
 
+/**
+ * Violations of the production migration job's gate: a step written in the workflow file must prove the sha is on main before the sha is
+ * checked out or any step sees the secret, and nothing may let the job carry on when that step fails or skip it.
+ */
+function migrationOrderViolations(doc) {
+  const out = [];
+  const job = doc.jobs?.migrate ?? {};
+  const steps = job.steps ?? [];
+  const isCheckout = (st) => String(st.uses ?? "").startsWith("actions/checkout@");
+  const SHA_EXPR = "${{ inputs.sha }}";
+  const shaCheckout = steps.findIndex((st) => isCheckout(st) && /inputs\.sha/.test(String(st.with?.ref ?? "")));
+  const ancestry = steps.findIndex((st) => typeof st.run === "string" && /\bgit\b[^\n]*\bfetch origin main/.test(st.run) && /git merge-base --is-ancestor "\$SHA" origin\/main/.test(st.run) && /refs\/heads\/main/.test(st.run));
+  if (ancestry < 0) out.push("no ancestry step");
+  if (shaCheckout < 0) out.push("no sha checkout");
+  if (ancestry >= 0 && shaCheckout >= 0 && ancestry > shaCheckout) out.push("ancestry step is after the sha checkout");
+  const first = steps.findIndex(isCheckout);
+  if (first < 0 || first > ancestry || first === shaCheckout || String(steps[first].with?.ref) !== "${{ github.sha }}") out.push("the first checkout is not github.sha before the ancestry step");
+  steps.forEach((st, i) => {
+    if (i < ancestry && /inputs\.sha/.test(String(st.with?.ref ?? ""))) out.push(`step ${i} checks out inputs.sha before the ancestry check`);
+    if (i < ancestry && /\bscripts\//.test(String(st.run ?? ""))) out.push(`step ${i} runs a script before the ancestry check`);
+    if (isCheckout(st) && st.with?.["persist-credentials"] !== false) out.push(`checkout step ${i} does not set persist-credentials: false`);
+    if (st["continue-on-error"] !== undefined) out.push(`step ${i} sets continue-on-error`);
+    if (ancestry >= 0 && i >= ancestry && st.if !== undefined) out.push(`step ${i} has an if: at or after the ancestry step`);
+  });
+  if (job["continue-on-error"] !== undefined) out.push("the job sets continue-on-error");
+  if (ancestry >= 0) {
+    const st = steps[ancestry];
+    if (st.env?.SHA !== SHA_EXPR) out.push("the ancestry step's SHA is not exactly inputs.sha");
+    const last = steps[steps.length - 1];
+    if (last?.env?.SHA !== SHA_EXPR) out.push("the final step's SHA is not exactly inputs.sha");
+    if (!/^\s*set -e/m.test(st.run)) out.push("the ancestry step does not run under set -e");
+    // the merge-base command must end its line, or be followed only by a refusal that exits 1
+    const line = st.run.split("\n").find((l) => /git merge-base --is-ancestor/.test(l)) ?? "";
+    const tail = line.slice(line.indexOf("origin/main") + "origin/main".length);
+    if (!(tail.trim() === "" || /^\s*\|\|\s*\{[^}]*\bexit 1;?\s*\}\s*$/.test(tail)) || /\|\|\s*(true|:)/.test(tail)) out.push("the merge-base result is not a refusal");
+  }
+  if (secretUse({ env: job.env }).used || secretUse({ env: doc.env }).used) out.push("the secret is in job-level or workflow-level env");
+  const secretSteps = steps.map((st, i) => (secretUse(st).used ? i : -1)).filter((i) => i >= 0);
+  if (secretSteps.length !== 1 || secretSteps[0] !== steps.length - 1) out.push("the secret must appear only in the final step");
+  if (ancestry >= 0 && secretSteps.some((i) => i < ancestry)) out.push("the secret appears before the ancestry check");
+  return out;
+}
+
+test("workflows: the production migration proves the sha is on main from the workflow file before checking it out, and only the last step has the secret", () => {
+  const mp = workflows.find((w) => w.file === "migrate-production.yml");
+  if (mp) {
+    assert.deepEqual(migrationOrderViolations(mp.doc), []);
+    const steps = mp.doc.jobs.migrate.steps;
+    assert.ok(steps.some((st) => typeof st.run === "string" && /\[\[ "\$SHA" =~/.test(st.run)), "input validation is kept");
+    for (const st of steps.filter((x) => String(x.uses ?? "").startsWith("actions/"))) assert.match(st.uses, /@[0-9a-f]{40}\b/, "actions stay pinned to a sha");
+  }
+  // The same checks bite on broken copies. Each fixture is a good copy with one edit.
+  const good = {
+    jobHead: "",
+    wfEnv: "",
+    co1: "          persist-credentials: false\n",
+    co2: "          persist-credentials: false\n",
+    ancExtra: "",
+    ancEnvSha: "${{ inputs.sha }}",
+    ancRun: '          set -euo pipefail\n          [ "$REF" = "refs/heads/main" ]\n          git fetch origin main\n          git merge-base --is-ancestor "$SHA" origin/main || { echo refuse >&2; exit 1; }\n',
+    laterExtra: "",
+    finalSha: "${{ inputs.sha }}",
+    secretEnv: "          S: ${{ secrets.FX_MIGRATOR_DATABASE_URL }}\n",
+  };
+  const make = (o = {}) => {
+    const f = { ...good, ...o };
+    return parseYamlText(
+      `on: workflow_dispatch\n${f.wfEnv}jobs:\n  migrate:\n${f.jobHead}    runs-on: ubuntu-latest\n    steps:\n` +
+        `      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n        with:\n          ref: \${{ github.sha }}\n${f.co1}` +
+        `      - name: anc\n${f.ancExtra}        env:\n          SHA: ${f.ancEnvSha}\n        run: |\n${f.ancRun}` +
+        `      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n        with:\n          ref: \${{ inputs.sha }}\n${f.co2}${f.laterExtra}` +
+        `      - name: migrate\n        env:\n${f.secretEnv}          SHA: ${f.finalSha}\n        run: echo\n`,
+    );
+  };
+  assert.deepEqual(migrationOrderViolations(make()), []);
+  const bad = (name, over, expected) => assert.ok(migrationOrderViolations(make(over)).some((v) => expected.test(v)), `${name}: ${migrationOrderViolations(make(over)).join("; ")}`);
+  bad("continue-on-error on the ancestry step", { ancExtra: "        continue-on-error: true\n" }, /sets continue-on-error/);
+  bad("continue-on-error on the job", { jobHead: "    continue-on-error: true\n" }, /job sets continue-on-error/);
+  bad("an if on the ancestry step", { ancExtra: "        if: always()\n" }, /if: at or after/);
+  bad("an if on a later step", { laterExtra: "      - name: later\n        if: always()\n        run: echo\n" }, /if: at or after/);
+  bad("|| true after merge-base", { ancRun: good.ancRun.replace("|| { echo refuse >&2; exit 1; }", "|| true") }, /not a refusal/);
+  bad("a refusal that does not exit 1", { ancRun: good.ancRun.replace("exit 1;", "exit 0;") }, /not a refusal/);
+  bad("the ancestry SHA is github.sha", { ancEnvSha: "${{ github.sha }}" }, /ancestry step's SHA/);
+  bad("the final SHA differs", { finalSha: "${{ github.sha }}" }, /final step's SHA/);
+  bad("the secret in job-level env", { jobHead: "    env:\n      S: ${{ secrets.FX_MIGRATOR_DATABASE_URL }}\n" }, /job-level or workflow-level env/);
+  bad("the secret in workflow-level env", { wfEnv: "env:\n  S: ${{ secrets.FX_MIGRATOR_DATABASE_URL }}\n" }, /job-level or workflow-level env/);
+  bad("the first checkout persists credentials", { co1: "" }, /checkout step 0 does not set persist-credentials/);
+  bad("the second checkout persists credentials", { co2: "" }, /checkout step 2 does not set persist-credentials/);
+  bad("the ancestry step has no set -e", { ancRun: good.ancRun.replace("          set -euo pipefail\n", "") }, /set -e/);
+});
+
 test("workflows: no job asks for more than read except the label job's actions write and the release publishers' contents write, and no secrets are declared for a reusable call", () => {
   for (const { file, doc } of workflows) {
     for (const [name, job] of jobsOf(doc)) {
