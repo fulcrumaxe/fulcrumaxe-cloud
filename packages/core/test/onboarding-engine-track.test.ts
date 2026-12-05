@@ -118,8 +118,11 @@ describe('buildEngineSteps', () => {
 describe('claudeDoneAt (Ruling 18: done while a live machine\'s latest hello says model credentials are present)', () => {
   const runners = [{ id: 'r1', heardAt: T(5) }, { id: 'r2', heardAt: T(4) }];
   const facts = (m: Record<string, boolean | null>) => async () => new Map(Object.entries(m).map(([k, v]) => [k, { model_auth_present: v }]));
-  it('true on a machine: done with that machine\'s heard time', async () => {
-    expect(await claudeDoneAt(runners, 'a', 'u', facts({ r1: false, r2: true }))).toBe(T(4));
+  it('true on the machine the track names (the newest): done with that machine\'s heard time', async () => {
+    expect(await claudeDoneAt(runners, 'a', 'u', facts({ r1: true, r2: false }))).toBe(T(5));
+  });
+  it('another machine being signed in does not mark the named (newest) machine done', async () => {
+    expect(await claudeDoneAt(runners, 'a', 'u', facts({ r1: false, r2: true }))).toBeNull();
   });
   it('false, never said (null) or no machine: open (fail closed)', async () => {
     expect(await claudeDoneAt(runners, 'a', 'u', facts({ r1: false, r2: null }))).toBeNull();

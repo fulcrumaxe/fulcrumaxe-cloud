@@ -147,6 +147,27 @@ describe('engine track (pg)', () => {
     expect((await engine(other))[0]!.preflight!.map((p) => p.code)).toEqual(['disk_low']);
   });
 
+  it('a managed server is named, and its sign-in decides the claude step, not an older signed-in machine', async () => {
+    const a = await account();
+    await runner(a, { auth: true });
+    await new Promise((res) => setTimeout(res, 20));
+    const server = await runner(a, { auth: false });
+    expect((await states(a)).claude).toBe('active');
+    await admin.query(`UPDATE runners SET model_auth_present = true WHERE id = $1`, [server]);
+    expect((await states(a)).claude).toBe('done');
+  });
+
+  it('a managed server never gets the virtualization hints (Hetzner cloud cannot do them); another machine still does', async () => {
+    const a = await account();
+    const server = await runner(a, { kvm: 'absent', preflight: ['kvm_no_vt', 'kvm_no_access', 'kvm_absent', 'linger_off'] });
+    const hints = async () => ((await engine(a))[0] as { preflight?: { code: string }[] }).preflight?.map((p) => p.code);
+    expect(await hints()).toEqual(['kvm_absent', 'kvm_no_access', 'kvm_no_vt', 'linger_off']);
+    const cred = (await admin.query<{ id: string }>(`INSERT INTO machine_provider_credentials (account_id, provider, ciphertext, nonce, wrapped_dek, kek_version, token_hint, created_by) VALUES ($1, 'hetzner_cloud', '\\x01', '\\x000000000000000000000000', '\\x01', 1, 'abcd', $2) RETURNING id`, [a.accountId, a.userId])).rows[0]!.id;
+    const tok = (await admin.query<{ id: string }>(`INSERT INTO runner_provisioning_tokens (account_id, created_by, token_sha256, credential_mode, expires_at) VALUES ($1, $2, $3, 'subscription', now() + interval '1 hour') RETURNING id`, [a.accountId, a.userId, 'a'.repeat(64)])).rows[0]!.id;
+    await admin.query(`INSERT INTO managed_servers (account_id, kind, credential_id, name, status, runner_id, provisioning_token_id, created_by) VALUES ($1, 'hetzner_cloud', $2, 'fx-test', 'needs_claude_login', $3, $4, $5)`, [a.accountId, cred, server, tok, a.userId]);
+    expect(await hints()).toEqual(['linger_off']);
+  });
+
   it('claude: done while the latest hello says true; false, never said and a revoked machine leave it open', async () => {
     const a = await account();
     const r = await runner(a, { auth: null });
