@@ -10,7 +10,7 @@ import {
   CONFLICT_FACTS_CAPABILITY, DISCOVERY_ANALYST_CAPABILITY, ENGINE_BRIDGE_CAPABILITY, ENGINE_SESSION_CAPABILITY, REPO_TOKEN_REFRESH_CAPABILITY, PROJECT_SETUP_CAPABILITY, TWIN_CAPABILITY, PLATFORM_FACT_HELLO_CAPABILITY, PLATFORM_FACT_CAPABILITY, ENGINE_CARRY_CAPABILITY, SURVEY_CAPABILITY, SURVEY_PUBLIC_CAPABILITY, KVM_FACT_HELLO_CAPABILITY, PREFLIGHT_HELLO_CAPABILITY, HEARTBEAT_INVENTORY_HELLO_CAPABILITY, ENGINE_LEASE_HELLO_CAPABILITY, ENGINE_LEASE_CAPABILITY, type EngineLease, WATCH_MODE_HELLO_CAPABILITY, ORDERED_FACTS_CAPABILITY, OVERLAP_FACTS_CAPABILITY, TIP_PUBLISH_CAPABILITY, MEM_PROPOSAL_CAPABILITY, MEMORY_PROPOSALS_PATH, MemoryProposalsMessage, MemoryProposalsReply, MEMORY_LIMIT_CAPABILITY, PLANE_MERGE_CAPABILITY, PLANE_MERGE_QUEUE_CAPABILITY, PLANE_MERGE_CLAIM_PATH, PLANE_MERGE_REPORT_PATH, PLANE_MERGE_VERIFY_PATH, PlaneMergeClaimMessage, PlaneMergeClaimReply, PlaneMergeReportMessage, PlaneMergeReportReply, PlaneMergeRetryReply, PlaneMergeVerifyMessage, PlaneMergeVerifyReply,
   BROWSER_CHROME_CAPABILITY, BROWSER_PLAYWRIGHT_CAPABILITY, DEPLOY_ORDER_CAPABILITY, DEPLOY_ORDER_CLAIM_PATH, DEPLOY_ORDER_REPORT_PATH, DeployOrderClaimMessage, DeployOrderClaimReply, DeployOrderReportMessage, DeployOrderReportReply,
   PLANE_PUSH_PAIRING_PATH, PLANE_PUSH_REPORT_PATH, PLANE_PUSH_TOKEN_PATH, PlanePushPairingMessage, PlanePushPairingReply, PlanePushReportMessage, PlanePushReportReply, PlanePushTokenMessage, PlanePushTokenReply, type ClaimCapacity, type ContextLedgerWire, type DoneCheck, type LocalOnlyEvent, type SandboxUnavailableReason, type SignedJob, type StopReason,
-  MACHINE_JOB_CLAIM_PATH, MachineJobClaimMessage, MachineJobClaimReply, MAX_PLAN_BYTES, SessionJobProgressBody, SetupProgressBody, SetupProgressReply, SetupPushTokenMessage, SetupPushTokenReply, REPO_TOKEN_PATH, REPO_TOKEN_STOP_PATH, RepoTokenMessage, RepoTokenReply, RepoTokenStopReply, machineJobProgressPath, setupPlanPath, setupProgressPath, setupPushTokenPath, type SignedMachineJob,
+  APP_BACKEND_STATE_PATH, AppBackendClaimReply, AppBackendStateReply, AppBackendStateReport, type SignedAppBackendJob, MACHINE_JOB_CLAIM_PATH, MachineJobClaimMessage, MachineJobClaimReply, MAX_PLAN_BYTES, SessionJobProgressBody, SetupProgressBody, SetupProgressReply, SetupPushTokenMessage, SetupPushTokenReply, REPO_TOKEN_PATH, REPO_TOKEN_STOP_PATH, RepoTokenMessage, RepoTokenReply, RepoTokenStopReply, machineJobProgressPath, setupPlanPath, setupProgressPath, setupPushTokenPath, type SignedMachineJob,
   GITHUB_IDENTITY_PATH, GithubIdentityMessage, GithubIdentityReply,
 } from "@fulcrumaxe/runner-protocol";
 import { errorCodeOf, signedGet, signedPost, type CloudReply } from "../cloud.js";
@@ -93,7 +93,7 @@ export type DeployOrderClaimed = Extract<DeployOrderClaimReply, { order_id: stri
 export type DeployOrderClaimResult = { kind: "order"; order: DeployOrderClaimed } | { kind: "none"; retryAfter: number } | { kind: "fenced" } | CallError;
 export type DeployOrderReportResult = { kind: "recorded" } | { kind: "fenced"; code?: string } | CallError;
 /** D#845 ON-8c: a machine job taken, once; the signed job is checked by the caller against the runner's keyring before anything is read from it. */
-export type MachineJobClaimResult = { kind: "job"; signedJob: SignedMachineJob } | { kind: "none"; retryAfter: number } | CallError;
+export type MachineJobClaimResult = { kind: "job"; signedJob: SignedMachineJob } | { kind: "app_job"; signedJob: SignedAppBackendJob } | { kind: "none"; retryAfter: number } | CallError;
 /** 404 and 409 are the cloud's closed refusals of a report: this job is not the setup's current one, is not running, or the number is not above the last. */
 export type SetupProgressResult = { kind: "recorded" } | { kind: "refused"; status: 404 | 409; code?: string } | CallError;
 /** The session job report route answers with the setup route's replies, so one reply type serves both. */
@@ -160,6 +160,8 @@ export interface RunnerClient {
   deployOrderReport(message: DeployOrderReportMessage): Promise<DeployOrderReportResult>;
   /** D#845 ON-8c. The calls of a machine job: take it (only after a claim reply said `machine_job`), report one step of a setup, and read a setup's plan file. */
   machineJobClaim(): Promise<MachineJobClaimResult>;
+  /** Forge FA-11c: what this runner says about an app backend install: a closed state and code (the install is in the path). `recorded` also for the cloud's 404 (not this runner's install), which is nothing to retry. */
+  appBackendState(installId: string, report: AppBackendStateReport): Promise<{ kind: "recorded" } | CallError>;
   setupProgress(setupId: string, body: SetupProgressBody): Promise<SetupProgressResult>;
   /** D#845 ON-13a1: a session job's report, keyed by its own job id (the cloud's machine-job route); the replies are `setupProgress`'s. */
   machineJobProgress(jobId: string, body: SessionJobProgressBody): Promise<MachineJobProgressResult>;
@@ -497,9 +499,19 @@ export function createRunnerClient(config: RunnerClientConfig): RunnerClient {
     async machineJobClaim() {
       const reply = await send(MACHINE_JOB_CLAIM_PATH, MachineJobClaimMessage.parse({}));
       if (reply?.status !== 200) return fail(reply);
+      const app = AppBackendClaimReply.safeParse(reply.body);
+      if (app.success) return { kind: "app_job", signedJob: app.data.signed_job };
       const parsed = MachineJobClaimReply.safeParse(reply.body);
       if (!parsed.success) return fail(reply, "invalid_reply");
       return "signed_job" in parsed.data ? { kind: "job", signedJob: parsed.data.signed_job } : { kind: "none", retryAfter: parsed.data.retry_after };
+    },
+
+    async appBackendState(installId, report) {
+      const parsed = AppBackendStateReport.safeParse(report);
+      if (!parsed.success || !UUID_TEXT.test(installId)) return fail(undefined, "invalid_message");
+      const reply = await send(APP_BACKEND_STATE_PATH(installId.toLowerCase()), parsed.data);
+      if (reply?.status === 200) return AppBackendStateReply.safeParse(reply.body).success ? { kind: "recorded" } : fail(reply, "invalid_reply");
+      return reply?.status === 404 ? { kind: "recorded" } : fail(reply);
     },
 
     async setupProgress(setupId, body) {
