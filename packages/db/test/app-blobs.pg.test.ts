@@ -232,7 +232,8 @@ describe('app blobs [pg]', () => {
       expect(rows).toHaveLength(2);
       for (const r of rows) expect([r.relrowsecurity, r.relforcerowsecurity]).toEqual([true, true]);
       const pol = await admin.query<{ roles: string[] }>(`SELECT polroles::regrole[]::text[] AS roles FROM pg_policy WHERE polrelid IN ('app_blobs'::regclass, 'app_blob_refs'::regclass)`);
-      expect(pol.rows.map((p) => p.roles)).toEqual([['app_blob_definer'], ['app_blob_definer']]);
+      // 1170 (FA-11a) lets app_backend_definer read the size of a blob (column grant on sha256 and size only), through its own policy on app_blobs.
+      expect(pol.rows.map((p) => p.roles).flat().sort()).toEqual(['app_backend_definer', 'app_blob_definer', 'app_blob_definer']);
     });
   });
 });

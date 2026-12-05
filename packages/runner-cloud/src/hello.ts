@@ -17,7 +17,8 @@ export const protocolVersionSupported = (version: number, current: number = CURR
 
 /**
  * POST /api/runner/hello. Records the protocol and binary versions (and the display-only isolation tier) for
- * compatibility and the runner list; none of it is a security fact. A version below the floor is 426 `upgrade_required`, one above the
+ * compatibility and the runner list; none of it is a security fact, with one deliberate exception: the sandbox engine of the machine facts (the runner's own report that it runs microVMs) is one input
+ * of the cloud's isolation table for marketplace app backends (migration 1170, `app_backend_isolation`). A runner that lies about it weakens only its own owner's isolation: the apps run on the owner's own machine. A version below the floor is 426 `upgrade_required`, one above the
  * current version is 426 `protocol_too_new`; neither response names a download location.
  */
 export async function runnerHello(deps: RunnerCloudDeps, req: RunnerHttpRequest): Promise<RunnerHttpResponse> {

@@ -61,11 +61,11 @@ export const DESKTOP_APPS: Readonly<Record<string, Classified>> = {
 
 /**
  * Surfaces whose key exists (catalogue, CHECK constraint) before anything is classified under it. `engine_assistant` carries the Engine
- * Console chat (phase 2) and `apps` and `app_market` (D#473 FA-01) wait for the app routes and windows. No route exists yet for any of them; each
+ * Console chat (phase 2) and `app_market` (D#473 FA-01) waits for its routes and windows (`apps` left the list with the backend job routes, FA-11a). No route exists yet for either; each
  * route will map itself to its key in `OPERATION_SURFACES`, at which point the key leaves this list (`test/surfaceInventory.test.ts` fails while a
  * reserved key is already claimed, so the list cannot go stale).
  */
-export const RESERVED_SURFACES: readonly SurfaceKey[] = ["engine_assistant", "apps", "app_market"];
+export const RESERVED_SURFACES: readonly SurfaceKey[] = ["engine_assistant", "app_market"];
 
 // ---------------------------------------------------------------------------
 // Onboarding steps (ENGINE_STEPS in @fx/core engineTrack, ONBOARDING_STEPS in progress)
@@ -284,6 +284,7 @@ export const WEB_ROUTE_RULES: readonly WebRouteRule[] = [
   { match: "v1/assistant/", surface: "assistant" },
   { match: "v1/runs/[id]/handoff/", surface: "pipeline" },
   { match: "v1/repos/[id]/plan-imports/", surface: "pipeline" },
+  { match: "v1/apps/[id]/backend/", surface: "apps", note: "Tier A and D app backend jobs; only a start asks the surface in the handler, a stop and a delete are always allowed." },
   { match: "branding/partner/", surface: "partners" },
   // shared, gated by content (run kind, webhook event, operationId), never by route
   { match: "runner/claim/", surface: "always", gate: "content", note: "Gated by run kind at the start: survey and setup are engine, a pipeline stage is pipeline." },

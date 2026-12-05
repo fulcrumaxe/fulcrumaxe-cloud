@@ -266,6 +266,7 @@ export {
   type StopHold,
   type PersonStopReason,
 } from "./engineSession.js";
+export { issueAppBackendJob, type AppBackendAction } from "./appBackendJobs.js";
 export { cancelGhLogin, ghLoginReportRun, readGhLogin, signOutOfGh, startGhLogin } from "./ghLogin.js";
 export {
   cancelClaudeLogin,

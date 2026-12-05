@@ -27,7 +27,7 @@ describe("engine_carry_v1 on the hello", () => {
     expect(RUNNER_CAPABILITIES.indexOf(GH_LOGIN_CAPABILITY)).toBe(RUNNER_CAPABILITIES.indexOf(ENGINE_CARRY_CAPABILITY) + 1);
     // D#845 ON-13b2 (Ruling 128.2): `engine_session_v1` is newer than all of them and is the protocol's last name; checked by index.
     expect(RUNNER_CAPABILITIES.indexOf("engine_session_v1")).toBe(RUNNER_CAPABILITIES.indexOf(GH_LOGIN_CAPABILITY) + 1);
-    expect(RUNNER_CAPABILITIES.indexOf("engine_session_v1")).toBe(RUNNER_CAPABILITIES.length - 1);
+    expect(RUNNER_CAPABILITIES.indexOf("engine_session_v1")).toBe(RUNNER_CAPABILITIES.length - 2); // Forge FA-11a: `app_backend_v1` is now the last name; no build lists it
     expect(HelloMessage.safeParse({ ...base, capabilities: caps }).success).toBe(true);
   });
 
