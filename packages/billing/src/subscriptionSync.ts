@@ -96,8 +96,12 @@ const respond = (status: number, body: Record<string, unknown>): WebhookResponse
  * outside any DB transaction), never from the payload.
  */
 /** G2: Stripe turned automatic tax off because the customer's location is not usable; reported with fixed text and no ids. */
+function taxSwitchedOff(subscription: Stripe.Subscription): boolean {
+  return subscription.automatic_tax?.enabled === false && subscription.automatic_tax.disabled_reason === 'requires_location_inputs';
+}
+
 function reportTaxSwitchedOff(subscription: Stripe.Subscription): void {
-  if (subscription.automatic_tax?.enabled === false && subscription.automatic_tax.disabled_reason === 'requires_location_inputs') {
+  if (taxSwitchedOff(subscription)) {
     reportError(new Error('subscription automatic tax is off: the customer location is not usable'), { stage: "billing.tax_disabled", route: "/api/stripe/webhook" });
   }
 }
@@ -174,7 +178,7 @@ export async function syncSubscriptionEvent(event: Stripe.Event, deps: StripeWeb
     return respond(200, { received: true, handled: false, reason: 'livemode_mismatch' });
   }
   // G2: Stripe raises no error when a customer's location stops being usable at renewal: it turns automatic tax off on the subscription and finalizes the invoice untaxed.
-  // Reported here (a fixed class, no ids), so an untaxed renewal path is seen; the Inbox notice to the person needs its own migration and is not wired yet.
+  // Reported here (a fixed class, no ids), so an untaxed renewal path is seen; the person's Inbox notice is posted in the apply step (migration 1168).
   reportTaxSwitchedOff(subscription);
   const enginePriceIds = deps.enginePriceIds ?? stripeEnginePriceIdsFromEnv();
   const resolution = resolveSubscriptionPlan(priceMap, subscription, enginePriceIds);
@@ -422,6 +426,10 @@ async function applySubscriptionInTx(
     // FU-452: the same transition (the shortfall's first sighting, under the account row lock) tells the account's owners and admins in the Inbox, once per episode. A repeat of the same shortfall is not this branch; a shortfall that cleared and returned is.
     await client.query('SELECT billing_engines_over_paid_notice_post($1)', [accountId]);
   }
+  // G2b: tax switched off by Stripe for an unusable address tells the account's owners and admins once per episode (migration 1168); tax on again closes the episode, so a later loss tells again.
+  // An ended subscription (canceled, incomplete_expired) has no next invoice, so it is never told.
+  if (taxSwitchedOff(subscription) && subscription.status !== 'canceled' && subscription.status !== 'incomplete_expired') await client.query('SELECT billing_tax_location_notice_post($1, true)', [accountId]);
+  else if (subscription.automatic_tax?.enabled === true) await client.query('SELECT billing_tax_location_notice_post($1, false)', [accountId]);
   // D#483 S4-c (P6): this write moved the SUBSCRIPTION itself to active or trialing (it was another status, none, or a different
   // subscription before; recovering from past_due is not one). Derived from the subscription's own stored status, not the account's derived status, so an account that
   // pays while paused or with a broken model key still reports it; the discovery run then decides, when it starts, whether the
@@ -576,7 +584,7 @@ export async function applyFetchedSubscription(
     return { applied: false, reason: 'price_map_invalid' };
   }
   // G2: Stripe raises no error when a customer's location stops being usable at renewal: it turns automatic tax off on the subscription and finalizes the invoice untaxed.
-  // Reported here (a fixed class, no ids), so an untaxed renewal path is seen; the Inbox notice to the person needs its own migration and is not wired yet.
+  // Reported here (a fixed class, no ids), so an untaxed renewal path is seen; the person's Inbox notice is posted in the apply step (migration 1168).
   reportTaxSwitchedOff(subscription);
   const enginePriceIds = deps.enginePriceIds ?? stripeEnginePriceIdsFromEnv();
   const resolution = resolveSubscriptionPlan(priceMap, subscription, enginePriceIds);
