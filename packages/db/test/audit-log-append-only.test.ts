@@ -573,6 +573,8 @@ describe('audit_write / audit_write_system: append-only, unforgeable audit_log (
         '1158_machine_boot_report.sql',
         // 1167 (D#845 TR-1) restates 1153's twin audit policy and adds functions to 1097's repo_twins_owner, so it goes with them.
         '1167_twin_two_repo_mode.sql',
+        // 1170 (Forge FA-11a) adds a role over 1053's machine_jobs and 1164's catalogue tables, widens 1053's checks and restates 1125's capability list, so it goes with them.
+        '1170_app_backend_jobs.sql',
       ];
       const AUDIT_WRITE_MIGRATIONS = allFiles.filter(
         (f) => BUILDS_ON_HELD_BACK.includes(f) || isAuditWriteMigration(readFileSync(path.join(DEFAULT_MIGRATIONS_DIR, f), 'utf8')),

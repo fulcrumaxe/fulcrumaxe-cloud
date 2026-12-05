@@ -36,11 +36,14 @@ import {
   signEngineCommand,
   signSandboxCommand,
   signMachineJob,
+  signAppBackendJob,
   signMachineCommand,
   HOSTED_CLAIM_REPLY_BUDGET_BYTES,
   worstCaseClaimReplyBytes,
   type AllowanceSet,
   type MachineJob,
+  type AppBackendJob,
+  type SignedAppBackendJob,
   type MachineCommand,
   type SignedMachineCommand,
   type SignedMachineJob,
@@ -140,6 +143,8 @@ export interface JobSigner {
   signSandboxCommand(command: SandboxCommand): SignedSandboxCommand;
   /** D#845 ON-8b: signs a machine job with the same key and `key_id`. */
   signMachineJob(job: MachineJob): SignedMachineJob;
+  /** Forge FA-11a: signs an app backend job with the same key and `key_id`. */
+  signAppBackendJob(job: AppBackendJob): SignedAppBackendJob;
   /** D#845 MC-8a: signs a machine command (`purpose: machine_command_v1`) with the same key and `key_id`. */
   signMachineCommand(command: MachineCommand): SignedMachineCommand;
   /** PH-4.10x: binds an already signed job to the runner that claimed it (purpose `job_claim_v1`, short life), with the same key and `key_id`. Called at claim time by the worker. */
@@ -152,7 +157,7 @@ export function createJobSigner(input: { keyId: string; privateKey: KeyObject })
     throw new TypeError("createJobSigner: the key must be an Ed25519 private key");
   }
   const { keyId, privateKey } = input;
-  return { keyId, sign: (job) => signJob({ ...job, key_id: keyId }, privateKey), signEngineCommand: (command) => signEngineCommand(command, keyId, privateKey), signSandboxCommand: (command) => signSandboxCommand(command, keyId, privateKey), signMachineJob: (job) => signMachineJob(job, keyId, privateKey), signMachineCommand: (command) => signMachineCommand(command, keyId, privateKey), bindClaim: (signed, input) => bindJob(signed, input, privateKey) };
+  return { keyId, sign: (job) => signJob({ ...job, key_id: keyId }, privateKey), signEngineCommand: (command) => signEngineCommand(command, keyId, privateKey), signSandboxCommand: (command) => signSandboxCommand(command, keyId, privateKey), signMachineJob: (job) => signMachineJob(job, keyId, privateKey), signAppBackendJob: (job) => signAppBackendJob(job, keyId, privateKey), signMachineCommand: (command) => signMachineCommand(command, keyId, privateKey), bindClaim: (signed, input) => bindJob(signed, input, privateKey) };
 }
 
 /** The branch prefix of every run branch the executor works on. */

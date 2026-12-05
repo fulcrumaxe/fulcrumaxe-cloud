@@ -114,6 +114,8 @@ export interface RunnerCloudDeps {
    * the routes of that surface answer 404 `surface_off` and the claim hands out no run of a cloud-only kind. `engine` and `always` never ask it.
    */
   surfaceOn?: ((accountId: string, surface: string) => Promise<boolean>) | null;
+  /** Forge FA-11a: how many app backends the account's plan allows (plan data with the paid check). Absent reads as 0: no backend, never unlimited. */
+  appBackendLimit?: ((account: { plan: string; hosted_plan_paid: boolean | null }) => number) | null;
   /** D#893: the surface the route being served belongs to, set by the web route's `withSurface`. A runner-signed route that names one is refused, before its nonce is recorded, while that surface is off for the runner's account. */
   routeSurface?: string;
   /**
