@@ -202,7 +202,7 @@ function mountOnboarding(host, launchArg) {
     // The track choice on the first visit; otherwise each chosen track in the order it was chosen, with "Add the other track" while one is missing.
     const parts = (pipelineNodes) => [
       ...(shown.length === 0 ? [choiceScreen()] : shown.flatMap((t) => [shown.length > 1 ? h("h3", { class: "ob-sub" }, CHOICE[t]) : "", ...(t === "pipeline" ? pipelineNodes : [st.parsed.engine ? st.eng.engineSection(st.parsed.engine, engineEnv()) : engineUnreadable()])])),
-      shown.length === 1 ? h("button", { type: "button", class: "ob-btn", "data-testid": "ob-add-other", "aria-label": ADD_OTHER + ": " + CHOICE[shown[0] === "engine" ? "pipeline" : "engine"], onClick: () => choose(shown[0] === "engine" ? "pipeline" : "engine") }, ADD_OTHER) : "",
+      shown.length === 1 && st.parsed.offered.pipeline ? h("button", { type: "button", class: "ob-btn", "data-testid": "ob-add-other", "aria-label": ADD_OTHER + ": " + CHOICE[shown[0] === "engine" ? "pipeline" : "engine"], onClick: () => choose(shown[0] === "engine" ? "pipeline" : "engine") }, ADD_OTHER) : "",
     ].filter(Boolean);
     if (!shown.includes("pipeline")) {
       if (preview) { preview.destroy(); preview = null; }
@@ -465,7 +465,7 @@ const ADDED_NOTE = "Engine added. This step updates when the provider confirms t
       if (liveEnded()) st.finishStill = false; // FU-394: the live step turned failed or done, so the "still finishing" note goes
       st.error = "";
       // WS-F9b: the shell's finish-setup strip follows what this app has just read (owners/admins only; no-op otherwise).
-      if (window.FULCOnboardingMode && window.FULCOnboardingMode.reportSteps) window.FULCOnboardingMode.reportSteps(parsed.pipeline);
+      if (parsed.offered.pipeline && window.FULCOnboardingMode && window.FULCOnboardingMode.reportSteps) window.FULCOnboardingMode.reportSteps(parsed.pipeline);
     } catch (e) {
       if (e && e.name === "AbortError") return;
       st.error = e instanceof ApiFailure && e.status === 403 ? FORBIDDEN : LOAD_FAILED;

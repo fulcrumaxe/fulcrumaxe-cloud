@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ONBOARDING_APPS, engineLiveEnded, enterOnboardingMode, isOpenStep, parseSteps, parseTracks, resolveAccess } from "../shell/core/onboarding-mode.js";
+import { ONBOARDING_APPS, engineLiveEnded, enterOnboardingMode, isOpenStep, parseSteps, parseTracks, resolveAccess, shownTracks } from "../shell/core/onboarding-mode.js";
 
 const V1 = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "packages", "api", "fixtures", "v1", "getOnboarding");
 const fixture = (name) => JSON.parse(readFileSync(join(V1, name), "utf8"));
@@ -322,5 +322,85 @@ describe("FU-486: the finishing note follows the engine track's Go live step", (
     const app = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "apps", "onboarding", "onboarding-app.js"), "utf8");
     expect(app).toMatch(/const liveEnded = \(\) => engineLiveEnded\(st\.parsed && st\.parsed\.engine\);/);
     expect(app).not.toMatch(/\(st\.steps \|\| \[\]\)\.find\(\(x\) => x && x\.step === "live"\)/);
+  });
+});
+
+describe("D#893 PR-9: a pipeline track that is not offered", () => {
+  const T = "2026-11-20T10:00:00.000Z";
+  /** A fixture with the pipeline track not offered; `engineDone` marks every engine step done. */
+  const engineOnly = (name = "200-new.json", engineDone = false) => {
+    const b = fixture(name);
+    const engine = engineDone ? b.tracks[1].steps.map((s) => ({ ...s, state: "done", completed_at: T })) : b.tracks[1].steps;
+    return { ...b, tracks: [{ ...b.tracks[0], offered: false }, { ...b.tracks[1], steps: engine, offered: true }] };
+  };
+
+  it("parseTracks reads offered; a body without the field (an older server) offers the pipeline track", () => {
+    expect(parseTracks(engineOnly()).offered).toEqual({ pipeline: false, engine: true });
+    expect(parseTracks(fixture("200-new.json")).offered).toEqual({ pipeline: true, engine: true });
+    const old = fixture("200-new.json");
+    delete old.tracks[0].offered;
+    delete old.tracks[1].offered;
+    expect(parseTracks(old).offered.pipeline).toBe(true);
+  });
+
+  it("only an explicit false hides it: other values do not", () => {
+    for (const v of [null, 0, "false", undefined]) {
+      const b = fixture("200-new.json");
+      b.tracks[0].offered = v;
+      expect(parseTracks(b).offered.pipeline, String(v)).toBe(true);
+    }
+  });
+
+  it("shownTracks is the engine track alone: no choice screen on a first visit, and old pipeline progress does not bring the pipeline track back", () => {
+    expect(shownTracks(parseTracks(engineOnly("200-new.json")))).toEqual(["engine"]);
+    const progressed = engineOnly("200-step3.json");
+    progressed.tracks[0].chosen_at = T;
+    expect(shownTracks(parseTracks(progressed))).toEqual(["engine"]);
+    expect(shownTracks(parseTracks(fixture("200-new.json")))).toEqual([]);
+  });
+
+  it("parseSteps (the strip) reads nothing from a pipeline track that is not offered", () => {
+    expect(parseSteps(engineOnly())).toBeNull();
+    expect(parseSteps(fixture("200-new.json"))).not.toBeNull();
+  });
+
+  it("the gate reads the engine track: a step open is onboarding mode, after exactly one read", async () => {
+    const doFetch = reply(200, engineOnly());
+    expect(await resolveAccess({ workspace_access: "no_subscription" }, doFetch)).toBe("onboarding");
+    expect(doFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("the gate ignores an open pipeline step when the pipeline track is not offered: engine all done is the gate", async () => {
+    const body = engineOnly("200-new.json", true);
+    expect(body.tracks[0].steps.some(isOpenStep)).toBe(true);
+    expect(await resolveAccess({ workspace_access: "no_subscription" }, reply(200, body))).toBe("gate");
+  });
+
+  it("a failed engine step still holds the account in onboarding mode so the failure can be read", async () => {
+    const b = engineOnly("200-new.json", true);
+    b.tracks[1].steps = b.tracks[1].steps.map((s) => (s.step === "live" ? { ...s, state: "failed", completed_at: null, failure: { code: "x", at: T } } : s));
+    expect(await resolveAccess({ workspace_access: "no_subscription" }, reply(200, b))).toBe("onboarding");
+  });
+
+  it("an engine track that does not fit fails closed to the gate", async () => {
+    const b = engineOnly();
+    b.tracks[1].steps = b.tracks[1].steps.slice(1);
+    expect(await resolveAccess({ workspace_access: "no_subscription" }, reply(200, b))).toBe("gate");
+  });
+
+  it("an offered pipeline track keeps today's decision (an open pipeline step, engine all done)", async () => {
+    const b = fixture("200-new.json");
+    b.tracks[1].steps = b.tracks[1].steps.map((s) => ({ ...s, state: "done", completed_at: T }));
+    expect(await resolveAccess({ workspace_access: "no_subscription" }, reply(200, b))).toBe("onboarding");
+  });
+
+  it("the engine-only desktop keeps the same four apps: Machines is not added (a wider unpaid desktop needs its own ruling)", () => {
+    expect([...ONBOARDING_APPS].sort()).toEqual(["model-key", "onboarding", "repos", "themes"]);
+  });
+
+  it("the Onboarding app hides 'Add the other track' and does not feed the strip when the pipeline track is not offered", () => {
+    const app = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "apps", "onboarding", "onboarding-app.js"), "utf8");
+    expect(app).toMatch(/shown\.length === 1 && st\.parsed\.offered\.pipeline \?/);
+    expect(app).toMatch(/parsed\.offered\.pipeline && window\.FULCOnboardingMode/);
   });
 });
