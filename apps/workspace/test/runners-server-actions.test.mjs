@@ -226,6 +226,8 @@ describe("the Claude sign-in", () => {
   it("accepts the same link addresses the cloud takes from a machine, and no other", () => {
     expect(CLAUDE_AUTH_URL.source).toBe(CLAUDE_AUTH_URL_PATTERN.source);
     expect(CLAUDE_AUTH_URL.test(LINK)).toBe(true);
+    for (const ok of ["https://claude.ai/oauth/authorize?z-rpECB7J1WqadidpzgiVRgVtrLhb0uQbeH_z5112A5_8", "https://claude.ai/cai/oauth/authorize?a=b", "https://claude.com/oauth/authorize?a=b"]) expect(CLAUDE_AUTH_URL.test(ok), ok).toBe(true);
+    for (const bad of ["https://console.anthropic.com/oauth/authorize?a=b", "https://console.anthropic.com/cai/oauth/authorize?a=b"]) expect(CLAUDE_AUTH_URL.test(bad), bad).toBe(false);
     for (const bad of ["javascript:alert(1)", "http://claude.com/cai/oauth/authorize?a=b", "https://evil.example/cai/oauth/authorize?a=b", "https://claude.com.evil.example/cai/oauth/authorize?a=b", "https://claude.com/other?a=b", LINK + " x", LINK + "<"]) expect(CLAUDE_AUTH_URL.test(bad), bad).toBe(false);
   });
   it("reads the newest request: live states, the link only while it waits for a code, and a failure older than the server's state is history", () => {

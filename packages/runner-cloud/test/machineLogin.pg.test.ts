@@ -226,7 +226,7 @@ describe("machine login: start, link, code, report, sign out [pg]", () => {
     const r = await runner(f);
     const id = requestIdOf(await start(f, f.o1, r));
     expect(await read(f, f.o1, r)).toMatchObject({ status: 200, body: { request: { request_id: id, status: "pending", auth_url: null } } });
-    for (const bad of ["https://claude.ai/oauth/authorize?x=1", "https://console.anthropic.com/login/x", "https://claude.com.evil.example/x", "https://claude.com@evil.example/x", "http://claude.com/x", "https://evil.example/x", "javascript:alert(1)", "https://claude.com/a b"]) {
+    for (const bad of ["https://console.anthropic.com/oauth/authorize?x=1", "https://console.anthropic.com/cai/oauth/authorize?x=1", "https://console.anthropic.com/login/x", "https://claude.com.evil.example/x", "https://claude.com@evil.example/x", "http://claude.com/x", "https://evil.example/x", "javascript:alert(1)", "https://claude.com/a b"]) {
       expect(await report(r, id, { state: "awaiting_code", auth_url: bad }), bad).toMatchObject({ status: 400 });
     }
     expect(await report(r, id, { state: "awaiting_code" })).toMatchObject({ status: 400 });

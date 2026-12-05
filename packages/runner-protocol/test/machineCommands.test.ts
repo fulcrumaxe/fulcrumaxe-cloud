@@ -2,7 +2,7 @@ import { generateKeyPairSync, sign } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { JobSignatureError, canonicalJson } from "../src/jobSignature.js";
 import { ENGINE_COMMAND_MAX_LIFE_S, MAX_CLOCK_SKEW_S } from "../src/engineCommands.js";
-import { CLAUDE_AUTH_ORIGIN, CLAUDE_AUTH_URL_PATTERN, MACHINE_COMMAND_MAX_CLOCK_SKEW_S, MACHINE_COMMAND_MAX_LIFE_S, MACHINE_COMMAND_REFUSALS, MachineCommandAck, MachineLoginCode, MachineLoginReport, ClaudeAuthUrl, MACHINE_COMMAND_KINDS, MACHINE_COMMAND_PURPOSE, GH_DEVICE_URL, GH_LOGIN_FAILURE_CODES, GhLoginReport, ghLoginReportPath, MachineCommand, signMachineCommand, verifyMachineCommand, type MachineCommand as Command } from "../src/machineCommands.js";
+import { CLAUDE_AUTH_URL_PATTERN, MACHINE_COMMAND_MAX_CLOCK_SKEW_S, MACHINE_COMMAND_MAX_LIFE_S, MACHINE_COMMAND_REFUSALS, MachineCommandAck, MachineLoginCode, MachineLoginReport, ClaudeAuthUrl, MACHINE_COMMAND_KINDS, MACHINE_COMMAND_PURPOSE, GH_DEVICE_URL, GH_LOGIN_FAILURE_CODES, GhLoginReport, ghLoginReportPath, MachineCommand, signMachineCommand, verifyMachineCommand, type MachineCommand as Command } from "../src/machineCommands.js";
 import { SANDBOX_COMMAND_PURPOSE, signSandboxCommand } from "../src/sandboxCommands.js";
 
 const { publicKey, privateKey } = generateKeyPairSync("ed25519");
@@ -48,12 +48,12 @@ describe("machine command schema", () => {
 
 describe("claude auth url", () => {
   const good = (value: unknown): boolean => ClaudeAuthUrl.safeParse(value).success;
-  it("takes an https URL on claude.ai or console.anthropic.com", () => {
+  it("takes an https URL on claude.com or claude.ai only", () => {
     expect(good("https://claude.ai/cai/oauth/authorize?code=true&client_id=abc-1&state=x%20y")).toBe(true);
-    expect(good("https://console.anthropic.com/cai/oauth/authorize?x=1")).toBe(true);
+    expect(good("https://console.anthropic.com/cai/oauth/authorize?x=1")).toBe(false);
+    expect(good("https://console.anthropic.com/oauth/authorize?x=1")).toBe(false);
     // The real URL (Ruling 52.10, values redacted): claude.com, and a scope parameter that joins its words with `+`.
     expect(good("https://claude.com/cai/oauth/authorize?code=true&client_id=REDACTED&response_type=code&redirect_uri=https%3A%2F%2Fplatform.claude.com%2Foauth%2Fcode%2Fcallback&scope=user%3Aprofile+user%3Ainference&code_challenge=REDACTED&code_challenge_method=S256&state=REDACTED")).toBe(true);
-    expect(CLAUDE_AUTH_ORIGIN).toBe("https://claude.com");
     expect(CLAUDE_AUTH_URL_PATTERN.source.startsWith("^https:")).toBe(true);
   });
   it("refuses any other host, scheme, space, control character, quote or length over 2,000", () => {
@@ -68,8 +68,11 @@ describe("claude auth url", () => {
     for (const junk of [null, 5, undefined, {}]) expect(good(junk)).toBe(false);
   });
   it("pins the path to /cai/oauth/authorize? (a link on an allowed host at any other path is refused)", () => {
-    for (const url of ["https://claude.com/login?x=1", "https://claude.com/oauth/authorize?x=1", "https://claude.com/cai/oauth/authorizeX?x=1", "https://claude.com/cai/oauth/authorize", "https://claude.com/cai/oauth/authorize?", "https://claude.com/x/cai/oauth/authorize?x=1", "https://claude.com//cai/oauth/authorize?x=1", "https://claude.ai/oauth/authorize?x=1", "https://console.anthropic.com/login/x", "https://claude.com/cai/oauth/../logout?x=1"]) expect(good(url), url).toBe(false);
+    for (const url of ["https://claude.com/login?x=1", "https://claude.com/cai/oauth/authorizeX?x=1", "https://claude.com/cai/oauth/authorize", "https://claude.com/cai/oauth/authorize?", "https://claude.com/x/cai/oauth/authorize?x=1", "https://claude.com//cai/oauth/authorize?x=1", "https://claude.com/cai/oauth/x?x=1", "https://claude.com/oauth/authorizeX?x=1", "https://claude.ai/login?x=1", "https://console.anthropic.com/login/x", "https://claude.com/cai/oauth/../logout?x=1"]) expect(good(url), url).toBe(false);
     expect(good("https://claude.com/cai/oauth/authorize?x=1")).toBe(true);
+    // the newer CLI prints a short link at /oauth/authorize on claude.ai
+    expect(good("https://claude.ai/oauth/authorize?z-rpECB7J1WqadidpzgiVRgVtrLhb0uQbeH_z5112A5_8")).toBe(true);
+    expect(good("https://claude.com/oauth/authorize?x=1")).toBe(true);
   });
 });
 
