@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { SESSION_COOKIE_NAME, verifySession } from "@fx/core/src/auth/session";
+import { verifySession } from "@fx/core/src/auth/session";
+import { sessionTokenFromCookieHeader } from "@fx/core/src/auth/sessionCookie";
 import { hostBrandStep } from "@fx/partners/host";
 import { csrfStep } from "./lib/shell/csrf";
 import { SHELL_SECURITY_HEADERS } from "./lib/shell/headers";
@@ -41,7 +42,7 @@ type MiddlewareStep = (
  * trust these headers as an auth source.
  */
 async function sessionStep(req: NextRequest, headers: Headers): Promise<void> {
-  const token = req.cookies.get(SESSION_COOKIE_NAME)?.value;
+  const token = sessionTokenFromCookieHeader(req.headers.get("cookie"));
   if (!token) return;
   const payload = await verifySession(token);
   if (!payload) return;

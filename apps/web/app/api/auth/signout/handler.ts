@@ -1,6 +1,7 @@
 import type { Pool } from "pg";
 import { NextRequest, NextResponse } from "next/server";
-import { SESSION_COOKIE_NAME, absoluteLimitSeconds } from "@fx/core/src/auth/session";
+import { absoluteLimitSeconds } from "@fx/core/src/auth/session";
+import { hasSessionCookie } from "@fx/core/src/auth/sessionCookie";
 import { bumpSessionEpoch, revokeSession } from "@fx/core/src/auth/identity";
 import { defaultAuthDeps } from "../_lib/deps";
 import { clearSessionCookie } from "../_lib/sessionCookie";
@@ -96,7 +97,7 @@ export async function signOutHandler(
   // when there's actually a cookie to resolve -- matches the previous
   // "no cookie needs no pool" behaviour for the everywhere-only path,
   // now extended to the plain-sign-out revoke below too.
-  const hasCookie = req.cookies.has(SESSION_COOKIE_NAME);
+  const hasCookie = hasSessionCookie(req.headers.get("cookie"));
   if (hasCookie) {
     const resolved = await resolveActiveSession(req, { platformOpsPool: resolvePool() });
     if (resolved) {

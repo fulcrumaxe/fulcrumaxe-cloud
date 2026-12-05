@@ -1,12 +1,12 @@
 import type { Pool } from "pg";
 import { NextRequest, NextResponse } from "next/server";
 import {
-  SESSION_COOKIE_NAME,
   refreshSession,
   sessionCookieAttributes,
   verifySession,
   type VerifiedSession,
 } from "@fx/core/src/auth/session";
+import { sessionTokenFromCookieHeader } from "@fx/core/src/auth/sessionCookie";
 import { getSessionEpochAndRevocation } from "@fx/core/src/auth/identity";
 
 export interface SessionGuardDeps {
@@ -72,7 +72,7 @@ export async function resolveActiveSession(
 ): Promise<ResolvedSession | null> {
   const env = options.env ?? process.env;
   const now = options.now ?? Date.now;
-  const token = req.cookies.get(SESSION_COOKIE_NAME)?.value;
+  const token = sessionTokenFromCookieHeader(req.headers.get("cookie"));
   if (!token) return null;
   const session = await verifySession(token, env, now);
   if (!session) return null;

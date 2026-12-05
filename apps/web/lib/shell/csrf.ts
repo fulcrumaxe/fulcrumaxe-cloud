@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { SESSION_COOKIE_NAME } from "@fx/core/src/auth/session";
+import { hasSessionCookie } from "@fx/core/src/auth/sessionCookie";
 
 /**
  * D#31 API-1, correction C1 (D#31 comment 18494517,
@@ -73,7 +73,7 @@ export function evaluateCsrf(req: NextRequest): NextResponse | null {
   const method = req.method.toUpperCase();
   const isMutation = method !== "GET" && method !== "HEAD";
   const isV1 = pathname.startsWith("/api/v1/");
-  const hasCookie = req.cookies.has(SESSION_COOKIE_NAME);
+  const hasCookie = hasSessionCookie(req.headers.get("cookie"));
   const authHeader = req.headers.get("authorization");
   const hasAuth = authHeader !== null && authHeader.length > 0;
 
