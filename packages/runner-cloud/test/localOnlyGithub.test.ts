@@ -96,7 +96,7 @@ describe("the local-only GitHub allowlist (D#6 R2b-3, body criterion 9, C22 sect
       { id: "A19", method: "GET", paths: ["/repos/{owner}/{repo}/pulls/{n}"], query: [], body: "none", only: "engineRemove" },
       { id: "A20", method: "GET", paths: ["/repos/{owner}/{repo}/git/trees/{sha}"], query: ["recursive"], body: "none", only: "engineRemove" },
       { id: "A21", method: "GET", paths: ["/repos/{owner}/{repo}/git/ref/heads/{branch}"], query: [], body: "none", only: "engineRemove" },
-      { id: "A22", method: "POST", paths: ["/repos/{owner}/{repo}/git/trees"], query: [], body: "{ base_tree, tree: 1 to 500 deletions { path, mode, type: blob, sha: null } }", only: "engineRemove" },
+      { id: "A22", method: "POST", paths: ["/repos/{owner}/{repo}/git/trees"], query: [], body: "{ base_tree, tree: 1 to 500 entries: a deletion { path, mode, type: blob, sha: null }, or (CLAUDE.md and .gitignore only) an edit { path, mode, type: blob, content } }", only: "engineRemove" },
       { id: "A23", method: "POST", paths: ["/repos/{owner}/{repo}/git/commits"], query: [], body: "{ message, tree, parents: [one commit] }", only: "engineRemove" },
       { id: "A24", method: "POST", paths: ["/repos/{owner}/{repo}/git/refs"], query: [], body: "{ ref: refs/heads/fx/engine-remove-<major.minor.patch>, sha }", only: "engineRemove" },
       { id: "A25", method: "POST", paths: ["/graphql"], query: [], body: "{ query: CommitParents, variables: exactly owner, name, sha }", only: "setupInstall" },
@@ -111,6 +111,7 @@ describe("the local-only GitHub allowlist (D#6 R2b-3, body criterion 9, C22 sect
       { id: "A34", method: "GET", paths: ["/repos/{owner}/{repo}/issues/{n}"], query: [], body: "none", only: "setupInstall" },
       { id: "A35", method: "POST", paths: ["/repos/{owner}/{repo}/issues"], query: [], body: '{ title, body, labels: ["from-public"] }', only: "setupInstall" },
       { id: "A36", method: "POST", paths: ["/graphql"], query: [], body: "{ query: RepoLayout, variables: exactly owner, name }", only: "setupInstall" },
+      { id: "A37", method: "GET", paths: ["/repos/{owner}/{repo}/git/blobs/{sha}"], query: [], body: "none", only: "engineRemove" },
     ]);
     expect(Object.isFrozen(LOCAL_ONLY_ALLOWLIST)).toBe(true);
   });

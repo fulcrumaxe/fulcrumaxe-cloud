@@ -20,6 +20,11 @@ export class FakeRepoDataApi implements GithubClient {
   truncate = false;
   pageSize = 2;
   private n = 0;
+  private blobs = new Map<string, string>();
+  /** Blob reads served, by blob id: a test asserts which files' text was ever read. */
+  readonly blobReads: string[] = [];
+  /** Makes the next blob reads answer this encoding instead of base64 (a fake of GitHub's utf-8 answer for a text blob). */
+  blobEncoding: "base64" | "utf-8" = "base64";
   private trees = new Map<string, Tree>();
   private commits = new Map<string, { tree: string; parents: string[] }>();
   private refs = new Map<string, string>();
@@ -40,12 +45,22 @@ export class FakeRepoDataApi implements GithubClient {
     const tree: Tree = new Map(parent ? this.trees.get(this.commits.get(parent)!.tree) : []);
     for (const [path, content] of Object.entries(changes)) {
       if (content === null) tree.delete(path);
-      else tree.set(path, { mode, blob: blobId(content) });
+      else tree.set(path, { mode, blob: this.store(content) });
     }
     const sha = sha1(`commit ${this.n++} ${this.put(tree)}`);
     this.commits.set(sha, { tree: this.put(tree), parents: parent ? [parent] : [] });
     this.refs.set(`refs/heads/${branch}`, sha);
     return sha;
+  }
+  private store(content: string): string {
+    const id = blobId(content);
+    this.blobs.set(id, content);
+    return id;
+  }
+  /** The text of a file at a branch's head. */
+  text(branch: string, path: string): string | undefined {
+    const e = this.trees.get(this.commits.get(this.refs.get(`refs/heads/${branch}`)!)!.tree)!.get(path);
+    return e && this.blobs.get(e.blob);
   }
   /** Records a merged install pull request whose merge commit is `sha` and whose changed files are `files`. */
   merged(number: number, sha: string, files: Array<{ path: string; changeType: string }>, merged = true): void {
@@ -99,11 +114,23 @@ export class FakeRepoDataApi implements GithubClient {
       const list = [...tree].filter(([p]) => recursive || !p.includes("/")).map(([path, e]) => ({ path, mode: e.mode, type: "blob", sha: e.blob }));
       return ok({ sha: this.commits.get(tr[1]!)?.tree ?? tr[1], tree: list, truncated: this.truncate });
     }
+    const blob = /^git\/blobs\/([0-9a-f]{40})$/.exec(rest);
+    if (req.method === "GET" && blob) {
+      const text = this.blobs.get(blob[1]!);
+      if (text === undefined) return { status: 404, body: {} };
+      this.blobReads.push(blob[1]!);
+      return ok({ sha: blob[1], size: Buffer.byteLength(text), encoding: this.blobEncoding, content: this.blobEncoding === "base64" ? Buffer.from(text).toString("base64").replace(/(.{60})/g, "$1\n") : text });
+    }
     if (req.method === "POST" && rest === "git/trees") {
       const base = this.trees.get(b["base_tree"]);
       if (!base) return bad("base_tree not found");
       const next: Tree = new Map(base);
       for (const e of b["tree"] as Array<Record<string, any>>) {
+        if (typeof e["content"] === "string" && e["sha"] === undefined) {
+          if (!next.has(e["path"])) return bad("tree entry invalid"); // the fake only edits: a new file is not part of the removal
+          next.set(e["path"], { mode: e["mode"], blob: this.store(e["content"]) });
+          continue;
+        }
         if (e["sha"] !== null || !next.has(e["path"])) return bad("tree entry invalid");
         next.delete(e["path"]);
       }
