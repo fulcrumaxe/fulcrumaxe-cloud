@@ -88,8 +88,13 @@ const SENTENCE = {
   ask_raised: (d) => "Needs you: " + (text(d.ask_kind) || "a question") + dis(d), ask_cleared: () => "A question was cleared",
   halt_applied: () => "Halt applied", host_started: (d) => "Engine started" + (text(d.reason) ? ": " + d.reason : ""), host_stopped: (d) => "Engine stopped" + (text(d.reason) ? ": " + d.reason : ""),
 };
+/** The rows with a closed reason a person may ask about: [table group, the code, the gate if any]. The words are in team-why.js, loaded only when "Why?" is chosen. */
+const WHY = { spawn_blocked: (d) => ["spawn_blocked", d.reason, ""], host_stopped: (d) => ["host_stopped", d.reason, ""], gate_receipt: (d) => ["gate", d.result, d.gate] };
 export function feedRows(items) {
-  return items.filter((i) => Object.hasOwn(SENTENCE, i.kind)).slice(0, FEED_LIMIT).map((i) => ({ id: i.session_id + ":" + i.seq, time: hm(i.ts), text: SENTENCE[i.kind](i.detail) }));
+  return items.filter((i) => Object.hasOwn(SENTENCE, i.kind)).slice(0, FEED_LIMIT).map((i) => {
+    const w = Object.hasOwn(WHY, i.kind) ? WHY[i.kind](i.detail) : null; // a missing code is asked about as "no code", and gets the neutral line
+    return { id: i.session_id + ":" + i.seq, time: hm(i.ts), text: SENTENCE[i.kind](i.detail), why: w && { group: w[0], code: text(w[1]), gate: text(w[2]) } };
+  });
 }
 
 const tokenWords = (t) => (t ? "in " + t.input.toLocaleString("en-US") + " · out " + t.output.toLocaleString("en-US") + " · cache read " + t.cacheRead.toLocaleString("en-US") + " · cache write " + t.cacheWrite.toLocaleString("en-US") : CWORDS.noFigure);
@@ -165,6 +170,17 @@ export function createConsole({ call = api, signal, now = Date.now, setTimer = s
 }
 
 const bdi = (v) => h("bdi", null, v);
+let whySeq = 0;
+const whyOpen = new Set(); // rows whose "Why?" is open: kept across a rebuild of the list
+const WHY_FAILED = "The explanation could not be loaded. Try again.";
+/** A "Why?" link and the region it opens. The table (team-why.js) is fetched by a literal import() on the first click, so it is not counted at boot. A failed fetch says so. */
+const whyLink = (key, w) => {
+  const id = "tc-why-" + ++whySeq, region = h("p", { class: "tm-muted tm-why", id, hidden: true, "data-testid": "tc-why-text" });
+  const btn = h("button", { type: "button", class: "tm-why-btn", "aria-expanded": "false", "aria-controls": id, "data-focus": "why-" + key, "data-testid": "tc-why", onClick: () => run() }, "Why?");
+  const run = (want) => import("./team-why.js").then((m) => { if (m.toggleWhy(btn, region, w.group, w.code, { gate: w.gate }, want)) whyOpen.add(key); else whyOpen.delete(key); }).catch(() => { region.replaceChildren(h("span", null, WHY_FAILED)); region.hidden = false; btn.setAttribute("aria-expanded", "true"); });
+  if (whyOpen.has(key)) run(true);
+  return [" ", btn, region];
+};
 /** Draws the Console into `host`. Every node is built with h(), so a server string is a text node and never markup. Returns the controller team-app.js calls. */
 export function mountConsole(host, deps) {
   const ctl = createConsole({ ...deps, onChange: () => paint() });
@@ -202,7 +218,9 @@ export function mountConsole(host, deps) {
     if (s === sig) return;
     sig = s;
     lanes.body.replaceChildren(d.lanes.length ? h("ul", { class: "tm-list", role: "list", "data-testid": "tc-lane-list" }, d.lanes.map(laneItem)) : h("p", { class: "tm-muted", "data-testid": "tc-lanes-empty" }, CWORDS.noAgents));
-    events.body.replaceChildren(d.feed.length ? h("ul", { class: "tm-list", role: "list", "data-testid": "tc-feed" }, d.feed.map((r) => h("li", { class: "tm-item", "data-testid": "tc-event" }, h("span", { class: "tm-time" }, r.time), " ", r.text))) : h("p", { class: "tm-muted" }, CWORDS.noEvents));
+    const held = events.body.contains(document.activeElement) ? document.activeElement.getAttribute("data-focus") : null; // focus stays on the same "Why?" through a rebuild
+    events.body.replaceChildren(d.feed.length ? h("ul", { class: "tm-list", role: "list", "data-testid": "tc-feed" }, d.feed.map((r) => h("li", { class: "tm-item", "data-testid": "tc-event" }, h("span", { class: "tm-time" }, r.time), " ", r.text, r.why ? whyLink(r.id, r.why) : null))) : h("p", { class: "tm-muted" }, CWORDS.noEvents));
+    if (held) { const again = [...events.body.querySelectorAll("[data-focus]")].find((el) => el.getAttribute("data-focus") === held); if (again) again.focus(); }
   }
   paint();
   return { show: (id) => { ctl.show(id); paint(); }, destroy: () => { ctl.stop(); host.replaceChildren(); } };

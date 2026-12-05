@@ -161,3 +161,8 @@
 @media (max-width: 480px) { .tcb-row { flex-direction: column; } .tcb-actions .tcb-btn { flex: 1 1 100%; } }
 .tcb-live { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .tcb-state:focus-visible { outline: 2px solid var(--text-primary, #1aff80); outline-offset: 2px; }
+/* "Why?": a link-looking button (44 px to touch) and the sentence it opens */
+.tm-why-btn { min-height: 44px; min-width: 44px; padding: 0 8px; background: none; border: 0; color: inherit; font: inherit; text-decoration: underline; cursor: pointer; }
+.tm-why-btn:focus-visible { outline: 2px solid var(--text-primary, #1aff80); outline-offset: 2px; }
+.tm-why[hidden] { display: none; }
+.tm-why { margin: 4px 0 8px; }
