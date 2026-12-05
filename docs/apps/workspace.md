@@ -129,6 +129,15 @@ The build also strips comments from the shipped JS and CSS (`apps/workspace/buil
 
 The build splits what it ships into boot files and lazy files (`apps/workspace/build/build.mjs`, #1524). It walks the import graph and marks each edge static or dynamic: a first-party app's string-literal `import()` is told apart from an `import ... from` by the TypeScript syntax tree (`dynamicOnly` in `apps/workspace/build/first-party.mjs`), and a shell file's line is dynamic when it has an `import("...")` and no `from`. The boot set is what the seeds reach through static edges only. A module reached only through `import()` is still shipped and hashed, but it counts toward neither the boot request cap nor the boot bytes and gets no `modulepreload` hint, so a preload cannot fetch it at boot. The build result lists the two sets as `bootFiles` and `lazyFiles`.
 
+## Product surfaces in the shell
+
+The shell shows only the product areas an account has. `/api/entitlements/me` returns a `surfaces` map and an `app.<id>` denial (reason `surface_off`) for each app of an off surface; `apps/workspace/shell/core/entitlements.js` narrows the one-way app scope with `FULCApps.restrictTo` before the desktop shows them, so the dock, desktop icons, launcher search and window opening all follow (#1494, #1512). A missing, failed or unusable answer reads as "only the engine", never "everything" (#1536, #1539). The server side is on [the apps/web page](web.md#product-surfaces).
+
+Two changes are in open pull requests and are not merged yet:
+
+- #1567: `GET /api/v1/onboarding` adds an `offered` flag to each track, and the Onboarding app shows the engine track straight away, with no track choice, when the pipeline track is not offered. The gate then reads the engine track instead of the pipeline track.
+- #1570: inside the engine apps the hosted-only parts are not drawn when their surface is off: the Machines Fleet tab, the Repos auto-merge controls, the hosted plan and budget parts of Budget & Billing, and the assistant panel on a run. `GET /api/v1/usage` leaves out its model and compute fields for an account without hosted plans.
+
 ## Tests
 
 `apps/workspace/test/profile.test.mjs` unit-tests `loadProfile` and
