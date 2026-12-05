@@ -31,3 +31,13 @@ export function checkoutTaxParams(customerId: string | null | undefined): Pick<S
     ...(customerId ? { customer_update: { address: 'auto' as const, name: 'auto' as const } } : {}),
   };
 }
+
+/**
+ * G2b: the Inbox notice for kind `billing.tax_location_needed` (posted by the billing sync, migration 1168). Plain words, no ids and none of Stripe's wording; the link is the app's own Billing page,
+ * where "Manage billing" opens the portal and the address can be edited there.
+ */
+export const TAX_LOCATION_NOTICE = Object.freeze({
+  kind: 'billing.tax_location_needed',
+  text: 'Your billing address needs updating so tax can be added to your next invoice. Open Manage billing and update your address.',
+  linkPath: '/billing',
+} as const);

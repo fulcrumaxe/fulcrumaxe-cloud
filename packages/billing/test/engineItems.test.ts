@@ -402,6 +402,45 @@ describe('engine plan items (real Postgres, strict Stripe fake)', () => {
       expect(JSON.stringify(reports.classes)).not.toContain(off.sub);
     });
 
+    it('G2b: an ended subscription (canceled, incomplete_expired) with tax switched off tells nobody and opens no episode', async () => {
+      for (const status of ['canceled', 'incomplete_expired'] as const) {
+        const t = await billed([{ priceId: STARTER, quantity: 1 }]);
+        t.fake.status = status;
+        t.fake.automatic_tax = false;
+        t.fake.automatic_tax_disabled_reason = 'requires_location_inputs';
+        await sync(t.sub);
+        expect((await admin.query('SELECT 1 FROM account_notices WHERE account_id = $1', [t.accountId])).rowCount, status).toBe(0);
+        expect((await admin.query('SELECT 1 FROM billing_tax_notice_episodes WHERE account_id = $1', [t.accountId])).rowCount, status).toBe(0);
+      }
+    });
+
+    it('G2b: the sync tells the account once per episode (the notice carries a kind only), and tax enabled again re-arms it', async () => {
+      const t = await billed([{ priceId: STARTER, quantity: 1 }]);
+      const notices = async () => (await admin.query('SELECT kind, ref FROM account_notices WHERE account_id = $1', [t.accountId])).rows;
+      const resync = async () => {
+        await admin.query(`UPDATE accounts SET stripe_synced_at = NULL WHERE id = $1`, [t.accountId]);
+        await sync(t.sub);
+      };
+      await sync(t.sub);
+      expect(await notices()).toEqual([]);
+      t.fake.automatic_tax = false;
+      t.fake.automatic_tax_disabled_reason = 'requires_location_inputs';
+      await resync();
+      const first = await notices();
+      expect(first.length).toBeGreaterThan(0);
+      expect(first.every((r) => r.kind === 'billing.tax_location_needed' && r.ref === null)).toBe(true);
+      await resync();
+      expect(await notices()).toHaveLength(first.length);
+      t.fake.automatic_tax = true;
+      t.fake.automatic_tax_disabled_reason = undefined;
+      await resync();
+      expect(await notices()).toHaveLength(first.length);
+      t.fake.automatic_tax = false;
+      t.fake.automatic_tax_disabled_reason = 'requires_location_inputs';
+      await resync();
+      expect(await notices()).toHaveLength(first.length * 2);
+    });
+
     it('mirrors a quantity change and an item removed from Stripe (to 0)', async () => {
       const t = await billed([{ priceId: STARTER, quantity: 1 }, { priceId: ENGINE, quantity: 3 }]);
       await sync(t.sub);
