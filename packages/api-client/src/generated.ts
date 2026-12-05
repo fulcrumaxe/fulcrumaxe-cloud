@@ -6981,6 +6981,30 @@ export interface Operations {
       };
     };
   };
+  listAccountNotices: {
+    path: undefined;
+    query: undefined;
+    body: undefined;
+    response: {
+      notices: Array<{
+        id: string;
+        kind: string;
+        ref: (string) | (null);
+        created_at: string;
+      }>;
+    };
+  };
+  dismissAccountNotice: {
+    path: {
+      id: string;
+    };
+    query: undefined;
+    body: undefined;
+    response: {
+      id: string;
+      dismissed: true;
+    };
+  };
   getEngineRepoPlan: {
     path: {
       id: string;
@@ -10670,6 +10694,28 @@ export const operations = {
     pathParams: [],
     queryParams: [],
     hasBody: true,
+  },
+  listAccountNotices: {
+    method: "GET",
+    path: "/api/v1/account/notices",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: [],
+    queryParams: [],
+    hasBody: false,
+  },
+  dismissAccountNotice: {
+    method: "POST",
+    path: "/api/v1/account/notices/{id}/dismiss",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: ["id"],
+    queryParams: [],
+    hasBody: false,
   },
   getEngineRepoPlan: {
     method: "GET",
