@@ -29,8 +29,8 @@ const SESSION_SECRET = "s".repeat(32);
 const REFUSAL_MESSAGE = "This feature is not part of your workspace yet.";
 
 const CLOUD_SURFACES: readonly SurfaceKey[] = SURFACE_KEYS.filter((k) => k !== "engine");
-/** Surfaces with no `/api/v1` operation of their own (partner branding and the compute app are web routes and a page; engine_assistant has no route until the Console chat, phase 2). */
-const SURFACES_WITHOUT_OPERATIONS: readonly SurfaceKey[] = ["partners", "compute", "engine_assistant"];
+/** Surfaces with no `/api/v1` operation of their own (partner branding and the compute app are web routes and a page; engine_assistant has no route until the Console chat, phase 2; apps and app_market wait for the app routes). */
+const SURFACES_WITHOUT_OPERATIONS: readonly SurfaceKey[] = ["partners", "compute", "engine_assistant", "apps", "app_market"];
 const SAMPLED_SURFACES = CLOUD_SURFACES.filter((k) => !SURFACES_WITHOUT_OPERATIONS.includes(k));
 
 function entry(operationId: string): RouteEntry {
@@ -474,12 +474,12 @@ describe("D#893 PR-4: the /api/v1 surface gate", () => {
       expect(filtered.paths["/api/v1/account"]).toEqual(synthetic.paths["/api/v1/account"]);
     });
 
-    it("when no pool can be built, the environment flags are the catalogue defaults (engine only in production)", async () => {
+    it("when no pool can be built, the environment flags are the catalogue defaults (engine and apps in production)", async () => {
       surfaceGateDeps.read = getSurfaces;
       const flags = await environmentSurfaceFlags(() => {
         throw new Error("no database configured");
       });
-      expect(Object.entries(flags).filter(([, on]) => on).map(([k]) => k)).toEqual(["engine"]);
+      expect(Object.entries(flags).filter(([, on]) => on).map(([k]) => k)).toEqual(["engine", "apps"]);
     });
 
     it("the environment flags follow the stored environment rows", async () => {

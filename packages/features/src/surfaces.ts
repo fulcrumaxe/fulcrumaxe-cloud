@@ -38,6 +38,8 @@ export const SURFACE_KEYS = [
   "compute",
   "labs",
   "engine_assistant",
+  "apps",
+  "app_market",
 ] as const;
 
 export type SurfaceKey = (typeof SURFACE_KEYS)[number];
@@ -79,6 +81,8 @@ export const SURFACES: readonly SurfaceEntry[] = [
   { key: "compute", label: "Compute", defaults: CLOUD_DEFAULTS, description: "The Compute app (not built yet; its key is reserved)." },
   { key: "labs", label: "Labs", defaults: CLOUD_DEFAULTS, description: "Experiments that are not part of a launched product: Visual QA. Off in production, on in staging and dev." },
   { key: "engine_assistant", label: "Engine assistant", defaults: CLOUD_DEFAULTS, description: "The model chat in the Engine Console. The Console itself is part of the engine surface; only the chat sits behind this key. Off in production, on in staging and dev." },
+  { key: "apps", label: "Workspace apps", defaults: { production: true, staging: true, dev: true }, description: "Custom workspace apps: windows, the bridge, the private app list, tier A backends and tier D backends. On everywhere because Forge needs it; staff can switch it off for one account." },
+  { key: "app_market", label: "App marketplace", defaults: CLOUD_DEFAULTS, description: "Publishing and installing apps from the public marketplace. Off in production until review staffing exists, on in staging and dev." },
 ];
 
 export function isSurfaceKey(value: unknown): value is SurfaceKey {

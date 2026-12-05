@@ -52,6 +52,13 @@ const planSchema = z
      * "unavailable", never a default. `scripts/ops/plan-data-check.mjs` requires it on every plan.
      */
     watch: watchSchema.optional(),
+    /**
+     * D#473 FA-01: how many custom workspace apps (windows) an account may keep installed on this plan, and how many of them may run a backend. Optional so data that
+     * predates them still loads; a missing figure reads as 0 (fail closed: no custom apps), never as unlimited. Only a paid account reads these (see `customAppLimitFor`); an unpaid
+     * account reads 0 whatever plan it records.
+     */
+    customAppLimit: count.optional(),
+    appBackendLimit: count.optional(),
   })
   .strict();
 

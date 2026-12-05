@@ -44,15 +44,15 @@ describe("mapSurfaceStates: surface_states() rows into the resolver's rows", () 
 });
 
 describe("precedence through the reader", () => {
-  it("with no rows, production is engine only and staging is everything", async () => {
-    expect(onKeys(surfaceFlags(await rig().reader.get(POOL)))).toEqual(["engine"]);
+  it("with no rows, production is engine and apps and staging is everything", async () => {
+    expect(onKeys(surfaceFlags(await rig().reader.get(POOL)))).toEqual(["engine", "apps"]);
     const staging = rig({}, "staging");
     expect(Object.values(surfaceFlags(await staging.reader.get(POOL))).every(Boolean)).toBe(true);
   });
-  it("a truly unset deploy env reads as production: engine only with no rows, for the environment and for an account", async () => {
+  it("a truly unset deploy env reads as production: engine and apps with no rows, for the environment and for an account", async () => {
     const r = rig({}, undefined);
-    expect(onKeys(surfaceFlags(await r.reader.get(POOL)))).toEqual(["engine"]);
-    expect(onKeys(surfaceFlags(await r.reader.get(POOL, ACCOUNT)))).toEqual(["engine"]);
+    expect(onKeys(surfaceFlags(await r.reader.get(POOL)))).toEqual(["engine", "apps"]);
+    expect(onKeys(surfaceFlags(await r.reader.get(POOL, ACCOUNT)))).toEqual(["engine", "apps"]);
   });
   it("an environment row beats the default", async () => {
     const r = rig({ env: [row("pipeline", "on", null)] });
@@ -127,7 +127,7 @@ describe("fallback when the database cannot be read", () => {
     r.fail(true);
     const snap = await r.reader.get(POOL);
     expect(snap.fallback).toBe(true);
-    expect(onKeys(surfaceFlags(snap))).toEqual(["engine"]);
+    expect(onKeys(surfaceFlags(snap))).toEqual(["engine", "apps"]);
     expect(r.logs).toHaveLength(1);
     expect(r.logs[0]).toEqual({ deployEnv: "production", errorName: "Error" });
   });
@@ -136,19 +136,19 @@ describe("fallback when the database cannot be read", () => {
     r.fail(true);
     expect(Object.values(surfaceFlags(await r.reader.get(POOL))).every(Boolean)).toBe(true);
   });
-  it("an unset or misspelled deploy env falls back to production, engine only", async () => {
+  it("an unset or misspelled deploy env falls back to production, engine and apps", async () => {
     for (const env of [undefined, "prod", "STAGINGG"]) {
       const r = rig({}, env);
       r.fail(true);
-      expect(onKeys(surfaceFlags(await r.reader.get(POOL)))).toEqual(["engine"]);
+      expect(onKeys(surfaceFlags(await r.reader.get(POOL)))).toEqual(["engine", "apps"]);
     }
   });
-  it("a truly unset deploy env falls back to engine only, and the fallback reports the production stage", async () => {
+  it("a truly unset deploy env falls back to engine and apps, and the fallback reports the production stage", async () => {
     const r = rig({ env: [row("pipeline", "on", null)] }, undefined);
     r.fail(true);
     const snap = await r.reader.get(POOL);
     expect(snap.fallback).toBe(true);
-    expect(onKeys(surfaceFlags(snap))).toEqual(["engine"]);
+    expect(onKeys(surfaceFlags(snap))).toEqual(["engine", "apps"]);
     expect(r.logs[0]).toEqual({ deployEnv: "production", errorName: "Error" });
   });
   it("does not memoise the fallback: the first read after recovery sees the stored rows", async () => {

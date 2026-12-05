@@ -339,3 +339,42 @@ describe("the public-push identity settings (D#598 P1f-2b)", () => {
     expect([...ok.invalidOptional.map((i) => i.name), ...ok.disabled.map((d) => d.name)]).not.toContain(NAME);
   });
 });
+
+describe("D#473 FA-01.3: the settings custom workspace apps need", () => {
+  const DOMAIN = "FX_USERCONTENT_DOMAIN";
+  const PEM = "FX_APP_TOKEN_SIGNING_KEY_PEM";
+  const KID = "FX_APP_TOKEN_KEY_ID";
+  const PREVIOUS = "FX_APP_TOKEN_PREVIOUS_PUBLIC_JWK";
+  const pem = generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+  const appsOff = (report: ReturnType<typeof evaluateEnv>) => report.disabled.filter((d) => d.feature === "Custom workspace apps").map((d) => d.name);
+
+  it("lists all four entries, none required on its own, and names each unset one that switches the apps off", () => {
+    for (const name of [DOMAIN, PEM, KID, PREVIOUS]) expect(ENV_MANIFEST.find((e) => e.name === name), name).toMatchObject({ scope: "web", requiredIn: [] });
+    for (const kind of ["staging", "production"] as const) {
+      const report = evaluateEnv(ENV_MANIFEST, completeEnv(kind), kind);
+      expect(report.missing).toEqual([]);
+      expect(appsOff(report)).toEqual([DOMAIN, PEM, KID]);
+    }
+  });
+
+  it("stops naming each one as it is set", () => {
+    const env = { ...completeEnv("production"), [DOMAIN]: "apps.example.test", [PEM]: pem, [KID]: "app-key-1" };
+    const report = evaluateEnv(ENV_MANIFEST, env, "production");
+    expect(appsOff(report)).toEqual([]);
+    expect(report.invalidOptional).toEqual([]);
+    const half = evaluateEnv(ENV_MANIFEST, { ...completeEnv("production"), [KID]: "app-key-1" }, "production");
+    expect(appsOff(half)).toEqual([DOMAIN, PEM]);
+  });
+
+  it("names a malformed value as invalid without echoing it", () => {
+    const env = { ...completeEnv("production"), [DOMAIN]: "https://apps.example.test/zq9x7", [PEM]: "not a key zq9x7", [KID]: "bad id zq9x7" };
+    const report = evaluateEnv(ENV_MANIFEST, env, "production");
+    expect(report.invalidOptional.map((i) => i.name).sort()).toEqual([DOMAIN, KID, PEM].sort());
+    expect(JSON.stringify(report)).not.toContain("zq9x7");
+  });
+
+  it("marks the signing key and the key ids secret, so the health report never shows them", () => {
+    for (const name of [PEM, KID, PREVIOUS]) expect(ENV_MANIFEST.find((e) => e.name === name)?.secret, name).toBe(true);
+    expect(ENV_MANIFEST.find((e) => e.name === DOMAIN)?.secret).toBe(false);
+  });
+});

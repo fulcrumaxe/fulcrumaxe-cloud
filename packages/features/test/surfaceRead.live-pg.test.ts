@@ -72,24 +72,24 @@ describe("D#893: getSurfaces through surface_states(), against real Postgres", (
     for (const pool of [appUserPool, opsPool]) {
       const snap = await reader("production").get(pool);
       expect(snap.fallback).toBe(false);
-      expect(onKeys(surfaceFlags(snap))).toEqual(["engine", "pipeline"]);
+      expect(onKeys(surfaceFlags(snap))).toEqual(["apps", "engine", "pipeline"]);
     }
   });
 
   it("an account override beats the environment row, and the environment row beats the default", async () => {
     const a = await reader("production").get(appUserPool, acctA);
     expect(a.fallback).toBe(false);
-    expect(onKeys(surfaceFlags(a))).toEqual(["engine", "sitekit"]);
+    expect(onKeys(surfaceFlags(a))).toEqual(["apps", "engine", "sitekit"]);
     expect(a.surfaces.find((s) => s.key === "pipeline")).toMatchObject({ on: false, source: "account" });
     expect(a.surfaces.find((s) => s.key === "sitekit")).toMatchObject({ on: true, source: "account" });
     const b = await reader("production").get(appUserPool, acctB);
-    expect(onKeys(surfaceFlags(b))).toEqual(["engine", "memory", "pipeline"]);
+    expect(onKeys(surfaceFlags(b))).toEqual(["apps", "engine", "memory", "pipeline"]);
     expect(b.surfaces.find((s) => s.key === "pipeline")).toMatchObject({ on: true, source: "environment" });
   });
 
   it("an account with no override sees the environment level, and never another account's overrides", async () => {
     const c = await reader("production").get(appUserPool, acctC);
-    expect(onKeys(surfaceFlags(c))).toEqual(["engine", "pipeline"]);
+    expect(onKeys(surfaceFlags(c))).toEqual(["apps", "engine", "pipeline"]);
     const r = reader("production");
     const a = await r.get(appUserPool, acctA);
     const c2 = await r.get(appUserPool, acctC);
@@ -113,7 +113,7 @@ describe("D#893: getSurfaces through surface_states(), against real Postgres", (
     logs.length = 0;
     const snap = await reader("production").get(dead, acctA);
     expect(snap.fallback).toBe(true);
-    expect(onKeys(surfaceFlags(snap))).toEqual(["engine"]);
+    expect(onKeys(surfaceFlags(snap))).toEqual(["apps", "engine"]);
     expect(logs).toHaveLength(1);
     expect(logs[0]).toMatchObject({ deployEnv: "production" });
   });

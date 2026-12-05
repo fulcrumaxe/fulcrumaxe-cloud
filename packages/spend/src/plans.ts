@@ -90,6 +90,37 @@ export function webhookEndpointLimitFor(plan: PlanId): number {
 }
 
 /**
+ * D#473 FA-01: how many custom workspace apps an account may keep, and how many of them may run a backend. The one place the app routes read the caps from.
+ * Only an account that carries a paid hosted plan (`hosted_plan_paid === true`, written by the billing sync alone) reads its plan's figure; every other account
+ * reads 0, whatever its recorded plan says, because `accounts.plan` is the last hosted plan and not an entitlement. A missing figure, a plan the data does not
+ * define, a malformed figure, or plan data that is not available at all also reads 0: no custom apps, never unlimited. There is no plan-id-only reader.
+ */
+export interface AppLimitAccount {
+  plan: string;
+  hosted_plan_paid: boolean | null | undefined;
+}
+
+export function customAppLimitFor(account: AppLimitAccount): number {
+  return appFigure(account, 'customAppLimit');
+}
+
+export function appBackendLimitFor(account: AppLimitAccount): number {
+  return appFigure(account, 'appBackendLimit');
+}
+
+function appFigure(account: AppLimitAccount, field: 'customAppLimit' | 'appBackendLimit'): number {
+  if (account.hosted_plan_paid !== true) return 0;
+  try {
+    const data = loadPlanData().plans;
+    if (!Object.hasOwn(data, account.plan)) return 0;
+    return data[account.plan as PlanId][field] ?? 0;
+  } catch (e) {
+    if (e instanceof PlanDataMissingError) return 0;
+    throw e;
+  }
+}
+
+/**
  * H05 pass/fail 4d: the background budget is `base + per-repo x repos`,
  * capped at the ceiling, recomputed when a repo is added or removed. For a
  * flat plan repoCount has no effect -- this is the one place both shapes
