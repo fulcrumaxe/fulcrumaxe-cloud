@@ -110,6 +110,7 @@ shell/session/route.ts
 stripe/webhook/route.ts
 system/mode/route.ts
 v1/[...path]/route.ts
+v1/account/export/route.ts
 v1/assistant/messages/route.ts
 v1/engine/repos/[id]/carry/abandon/route.ts
 v1/engine/repos/[id]/carry/retry/route.ts

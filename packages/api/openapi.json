@@ -502,6 +502,108 @@
         }
       }
     },
+    "/api/v1/account/export": {
+      "post": {
+        "operationId": "exportAccountData",
+        "summary": "Download the account's data as JSON",
+        "description": "Owner or admin, session only; a token is 403 `session_required`. The session must have signed in within the last 15 minutes, else 403 `reauth_required`. At most 1 export per 10 minutes and 5 per day per account (429 `rate_limited`), and one at a time per person. A file over 25 MB is refused with 413 `export_too_large` before anything is counted. Each export writes an `account.export` audit row. The file holds settings, members (sign-in name and role), repos, discussions, work items, runs and run events, usage, this account's audit log and connection metadata; it never holds a key, token, hash, invitee email or anything of another account.",
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Download the account's data as JSON",
+            "headers": {
+              "Content-Disposition": {
+                "description": "attachment; filename=\"account-data.json\"",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string",
+                  "description": "One JSON object: `{ format_version, exported_at, account_id, tables: { <name>: [rows] } }`."
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Error `rate_limited`: this account or user made too many calls to this operation in a short time. Carries an integer `Retry-After` in seconds; nothing was done.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before trying again.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/runs": {
       "get": {
         "operationId": "listRuns",

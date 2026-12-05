@@ -6,6 +6,7 @@
  * page, a URL or an instruction. The list holds the window title each app registers, which the prompt prints (a test pins both against the app manifests).
  */
 export const VERIFY_START_APPS: Readonly<Record<string, string>> = {
+  account: 'Account',
   'budget-billing': 'Budget & Billing',
   developer: 'Developer',
   memory: 'Memory',

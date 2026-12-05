@@ -61,6 +61,12 @@ export interface Operations {
       status: string;
     };
   };
+  exportAccountData: {
+    path: undefined;
+    query: undefined;
+    body: undefined;
+    response: string;
+  };
   listRuns: {
     path: undefined;
     query: {
@@ -7730,6 +7736,17 @@ export const operations = {
     scope: null,
     tokenSelfOnly: false,
     idempotency: "optional",
+    pathParams: [],
+    queryParams: [],
+    hasBody: false,
+  },
+  exportAccountData: {
+    method: "POST",
+    path: "/api/v1/account/export",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
     pathParams: [],
     queryParams: [],
     hasBody: false,

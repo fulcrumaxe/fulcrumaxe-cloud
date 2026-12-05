@@ -1,0 +1,32 @@
+/* PH-3.13 H6a: Account window. Theme variables come from the shell; the fallbacks only matter if a theme leaves one out. */
+.ac-app {
+  container-type: inline-size;
+  box-sizing: border-box;
+  height: 100%;
+  overflow: auto;
+  padding: 14px;
+  background: var(--bg-base, #000);
+  color: var(--text-primary, #1aff80);
+  font-family: var(--font-mono, monospace);
+  font-size: 0.85rem;
+  line-height: 1.45;
+}
+.ac-heading { margin: 0 0 8px; font-size: 1rem; letter-spacing: 0.06em; font-weight: 600; }
+.ac-text, .ac-muted { margin: 4px 0 8px; overflow-wrap: anywhere; }
+.ac-muted { font-size: 0.8rem; }
+.ac-button {
+  min-height: 44px;
+  padding: 8px 16px;
+  border: 1px solid var(--border, rgba(26, 255, 128, 0.5));
+  background: var(--bg-surface, #0a0a0a);
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.ac-button:focus-visible { outline: 2px solid var(--accent-bright, var(--accent, #1aff80)); outline-offset: 2px; }
+.ac-button:disabled { opacity: 0.6; cursor: default; }
+.ac-notice { margin: 0; }
+.ac-notice-on { margin: 10px 0 0; padding: 6px 10px; border: 1px solid var(--border, rgba(26, 255, 128, 0.3)); background: var(--bg-surface, #0a0a0a); }
+.ac-notice-error { border-color: #ff6b6b; border-left-width: 6px; }
+.ac-link { display: inline-block; margin-top: 10px; min-height: 24px; color: inherit; text-decoration: underline; }
+.ac-link[hidden] { display: none; }
