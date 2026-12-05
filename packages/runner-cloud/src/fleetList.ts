@@ -23,15 +23,21 @@ export function supportText(platform: string | null, os: string): string | null 
   }
 }
 
+/** The virtualization hints a managed (Hetzner cloud) server never gets: the provider cannot offer them, so the hint would only mislead. The same codes the onboarding read drops for such a server. */
+export const MANAGED_SERVER_HIDDEN_PREFLIGHT: readonly string[] = ["kvm_absent", "kvm_no_vt", "kvm_no_access"];
+
 export const readReportedFacts: ReportedFactsLoader = async (client: PoolClient, accountId: string) => {
   // D#845 ON-21b: the preflight codes sit on the runner's own row; both tables are named by the account, on top of row security. What is shown is only what the closed set names, each with its fixed line.
-  const { rows } = await client.query<{ runner_id: string; os: string; arch: string; sandbox_engine: string; platform: string | null; preflight: string[] | null }>(
-    `SELECT f.runner_id, f.os, f.arch, f.sandbox_engine, f.platform, r.preflight FROM runner_facts f
+  const { rows } = await client.query<{ runner_id: string; os: string; arch: string; sandbox_engine: string; platform: string | null; preflight: string[] | null; managed: boolean }>(
+    // "Managed" is derived each read from a live managed_servers row of the same account (not deleted, not on its way out), never stamped on the runner: a server that is deleted gets its hints back.
+    `SELECT f.runner_id, f.os, f.arch, f.sandbox_engine, f.platform, r.preflight,
+            EXISTS (SELECT 1 FROM managed_servers s WHERE s.account_id = f.account_id AND s.runner_id = f.runner_id AND s.deleted_at IS NULL AND s.status NOT IN ('deleting', 'deleted', 'failed', 'orphaned')) AS managed
+       FROM runner_facts f
        LEFT JOIN runners r ON r.id = f.runner_id AND r.account_id = f.account_id
       WHERE f.account_id = $1`,
     [accountId],
   );
-  return new Map(rows.map((r) => [r.runner_id, { os: r.os, arch: r.arch, engine: r.sandbox_engine, platform: r.platform, support: supportText(r.platform, r.os), preflight: r.preflight === null ? null : preflightView(r.preflight) }]));
+  return new Map(rows.map((r) => [r.runner_id, { os: r.os, arch: r.arch, engine: r.sandbox_engine, platform: r.platform, support: supportText(r.platform, r.os), preflight: r.preflight === null ? null : preflightView(r.managed ? r.preflight.filter((c) => !MANAGED_SERVER_HIDDEN_PREFLIGHT.includes(c)) : r.preflight) }]));
 };
 
 /**

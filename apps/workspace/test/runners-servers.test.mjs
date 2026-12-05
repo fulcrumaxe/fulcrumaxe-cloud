@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   CLEAN_REFUSALS, SERVER_BEING_CREATED, SIGN_IN_AGAIN, TIER_NOTICE, TOO_MANY_TRIES, UNKNOWN_OUTCOME, availableIn, catalogUrl, connectSentence, connectedText, createCreator as createCreatorRaw, createSentence, createServers, moneyText, offeredIn, priceLine, quoteUrl, readCatalog,
-  readCredential, readQuote, readServers, removeSentence, specsText, totalText, unlabelledText, SERVER_WORDS, HETZNER_STEPS, FAILED_BY_CODE, FAILED_OTHER, failedWords,
+  readCredential, readQuote, readServers, createdNoticeOver, removeSentence, specsText, totalText, unlabelledText, SERVER_WORDS, HETZNER_STEPS, FAILED_BY_CODE, FAILED_OTHER, failedWords,
 } from "../apps/runners/runners-fleet.js";
 
 const fixture = (op, name) => JSON.parse(readFileSync(new URL(`../../../packages/api/fixtures/v1/${op}/${name}`, import.meta.url), "utf8"));
@@ -729,5 +729,29 @@ describe("the create dialog", () => {
     expect(c.state.all).toBe(true);
     const rest = c.state.catalog.types.filter((t) => offeredIn(t, "fsn1") && t.name !== "cx32" && t.name !== "cx42");
     expect(rest.map((t) => t.name)).toEqual(["cx22", "ccx13", "cax21"]);
+  });
+});
+
+// FU-536: the "being created" notice ends as soon as the created server is in the list, and a delete afterwards never brings it back.
+describe("the notice that a server is being created", () => {
+  const ready = (ids) => ({ status: "ready", items: ids.map((id) => ({ id })) });
+  it("stays while the list does not yet hold a new server, and ends once it does", () => {
+    const base = new Set(["old"]);
+    expect(createdNoticeOver(ready(["old"]), base)).toBe(false);
+    expect(createdNoticeOver(ready([]), new Set())).toBe(false);
+    expect(createdNoticeOver(ready(["old", "new"]), base)).toBe(true);
+    expect(createdNoticeOver(ready(["new"]), new Set())).toBe(true);
+  });
+  it("a list that was not freshly read (loading, error, forbidden) never ends it", () => {
+    for (const status of ["loading", "error", "forbidden"]) expect(createdNoticeOver({ status, items: [{ id: "new" }] }, new Set())).toBe(false);
+  });
+  it("a server that is deleted afterwards still counts as seen (the page latches the end), and a base that was never taken counts any server as new", () => {
+    expect(createdNoticeOver({ status: "ready", items: [{ id: "new", state: "deleted" }] }, new Set())).toBe(true);
+    expect(createdNoticeOver(ready(["x"]), null)).toBe(true);
+  });
+  it("the page ends the notice from that helper and keeps it ended (latched), taking the base when the create is accepted", () => {
+    const app = readFileSync(new URL("../apps/runners/runners-app.js", import.meta.url), "utf8");
+    expect(app).toContain("if (created && createdNoticeOver(l, createdBase)) created = false;");
+    expect(app).toContain("createdBase = new Set(servers.list.items.map((x) => x.id))");
   });
 });

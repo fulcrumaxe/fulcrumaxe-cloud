@@ -121,6 +121,50 @@ describe("the fleet page read [pg]", () => {
       expect((await readReportedFacts(h.admin as never, randomUUID())).size).toBe(0);
     });
 
+    // FU-537: a live managed server of the same account never shows the virtualization hints (Hetzner cloud cannot offer them); everything else about it, and every other machine, is unchanged.
+    describe("a managed server's virtualization hints", () => {
+      const KVM_AND_MORE = ["kvm_no_vt", "kvm_no_access", "kvm_absent", "disk_low"];
+      const codes = async (f: F2Fixture, id: string) => (await factsOf(f, id))!.preflight!.map((p) => p.code);
+      const manage = async (accountId: string, userId: string, runnerId: string | null, status = "needs_claude_login", deleted = false): Promise<void> => {
+        // One active credential per account: a second server of the same account reuses it.
+        const cred = (await h.admin.query<{ id: string }>("SELECT id FROM machine_provider_credentials WHERE account_id = $1 AND removed_at IS NULL", [accountId])).rows[0]?.id
+          ?? (await h.admin.query<{ id: string }>("INSERT INTO machine_provider_credentials (account_id, provider, ciphertext, nonce, wrapped_dek, kek_version, token_hint, created_by) VALUES ($1, 'hetzner_cloud', '\\x01', '\\x000000000000000000000000', '\\x01', 1, 'abcd', $2) RETURNING id", [accountId, userId])).rows[0]!.id;
+        const tok = (await h.admin.query<{ id: string }>("INSERT INTO runner_provisioning_tokens (account_id, created_by, token_sha256, credential_mode, expires_at) VALUES ($1, $2, $3, 'subscription', now() + interval '1 hour') RETURNING id", [accountId, userId, randomUUID().replaceAll("-", "").repeat(2)])).rows[0]!.id;
+        await h.admin.query(`INSERT INTO managed_servers (account_id, kind, credential_id, name, status, runner_id, provisioning_token_id, created_by, deleted_at, deleted_by) VALUES ($1, 'hetzner_cloud', $2, 'fx-test', $3, $4, $5, $6, ${deleted ? "now()" : "NULL"}, ${deleted ? "$6" : "NULL"})`, [accountId, cred, status, runnerId, tok, userId]);
+      };
+
+      it("drops kvm_absent, kvm_no_vt and kvm_no_access for a live managed server and keeps the other hints; an unmanaged machine keeps all of them", async () => {
+        const f = await fresh();
+        const server = await withFacts(f, KVM_AND_MORE);
+        const own = await withFacts(f, KVM_AND_MORE);
+        await manage(f.accountId, f.a1, server);
+        expect(await codes(f, server)).toEqual(["disk_low"]);
+        expect(await codes(f, own)).toEqual(["kvm_absent", "kvm_no_access", "kvm_no_vt", "disk_low"]);
+      });
+
+      it("a deleted or leaving server gets its hints back (derived each read, not stamped)", async () => {
+        const f = await fresh();
+        const gone = await withFacts(f, KVM_AND_MORE);
+        const leaving = await withFacts(f, KVM_AND_MORE);
+        await manage(f.accountId, f.a1, gone, "deleted", true);
+        await manage(f.accountId, f.a1, leaving, "deleting");
+        expect(await codes(f, gone)).toContain("kvm_absent");
+        expect(await codes(f, leaving)).toContain("kvm_absent");
+      });
+
+      it("another account's managed server never hides this account's hints, and the database refuses a server row that names another account's runner", async () => {
+        const f = await fresh();
+        const other = await fresh();
+        const mine = await withFacts(f, KVM_AND_MORE);
+        const theirs = await withFacts(other, KVM_AND_MORE);
+        await manage(other.accountId, other.a1, theirs);
+        await expect(manage(other.accountId, other.a1, mine)).rejects.toThrow(/foreign key/);
+        expect(await codes(f, mine)).toContain("kvm_absent");
+        expect((await readReportedFacts(h.admin as never, f.accountId)).get(mine)!.preflight!.map((p) => p.code)).toContain("kvm_absent");
+        expect((await readReportedFacts(h.admin as never, other.accountId)).get(theirs)!.preflight!.map((p) => p.code)).toEqual(["disk_low"]);
+      });
+    });
+
     it("only members of the closed set are ever shown: a value planted past the constraint is dropped", async () => {
       const f = await fresh();
       const id = await withFacts(f, ["kvm_absent"]);

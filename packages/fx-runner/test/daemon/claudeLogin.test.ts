@@ -277,6 +277,70 @@ describe("links that are not the sign-in link", () => {
   });
 });
 
+describe("OSC-8 hyperlinks", () => {
+  const ESC = "\x1b";
+  const link = (target: string, label: string, term: "bel" | "st"): string => {
+    const end = term === "bel" ? "\x07" : `${ESC}\\`;
+    return `${ESC}]8;;${target}${end}${label}${ESC}]8;;${end}`;
+  };
+  const accepted = async (line: string): Promise<void> => {
+    const runner = make();
+    const started = runner.start(REQ);
+    await settle();
+    children[0]!.print(`${line}\r\n`);
+    expect(await started).toEqual({ ok: true });
+    expect(reports).toEqual([{ id: REQ, report: { state: "awaiting_code", auth_url: URL_LINE } }]);
+  };
+  const refused = async (line: string): Promise<void> => {
+    const runner = make();
+    const started = runner.start(REQ);
+    await settle();
+    children[0]!.print(`${line}\r\n`);
+    expect(await started).toEqual({ ok: false, refusal: "failed" });
+    expect(reports).toEqual([{ id: REQ, report: { state: "failed", failure_code: "bad_link" } }]);
+    expect(children[0]!.killed).toBe(1);
+  };
+  for (const term of ["bel", "st"] as const) {
+    it(`the real shape (visible URL equals the target, ${term} terminator) is accepted`, async () => {
+      await accepted(`visit: ${link(URL_LINE, URL_LINE, term)}`);
+    });
+    it(`a "click here" label with a valid target is accepted (${term})`, async () => {
+      await accepted(`Sign in: ${link(URL_LINE, "click here", term)}`);
+    });
+    it(`a valid visible URL with a different valid target is refused (${term})`, async () => {
+      await refused(link("https://claude.ai/oauth/authorize?x=other", URL_LINE, term));
+    });
+    for (const [name, target] of [
+      ["a lookalike host", "https://claude.com.evil.example/cai/oauth/authorize?x=1"],
+      ["userinfo", "https://claude.com@evil.example/cai/oauth/authorize?x=1"],
+      ["javascript:", "javascript:alert(1)"],
+      ["plain http", "http://claude.com/cai/oauth/authorize?x=1"],
+      ["another origin", "https://console.anthropic.com/cai/oauth/authorize?x=1"],
+    ] as const) {
+      it(`a "click here" label with ${name} as target is refused (${term})`, async () => {
+        await refused(link(target, "click here", term));
+      });
+    }
+  }
+  it("a valid visible URL wins over an invalid target", () => {
+    expect(findLink(link("javascript:alert(1)", URL_LINE, "bel"))).toEqual({ kind: "valid", url: URL_LINE });
+  });
+  it("an invalid visible URL is bad even with a valid target", () => {
+    expect(findLink(link(URL_LINE, "https://claude.com.evil.example/cai/oauth/authorize?x=1", "bel"))).toEqual({ kind: "bad" });
+  });
+  it("an escape that closes a link (empty target) is not a target", () => {
+    expect(findLink(`${ESC}]8;;${ESC}\\ nothing`)).toBeUndefined();
+  });
+  it("the refused link is not written to the runner's journal", async () => {
+    const runner = make();
+    const started = runner.start(REQ);
+    await settle();
+    children[0]!.print(`${link("https://claude.com.evil.example/cai/oauth/authorize?SECRETQ=1", "click here", "bel")}\r\n`);
+    await started;
+    expect(JSON.stringify(logLines)).not.toContain("SECRETQ");
+  });
+});
+
 describe("a start that cannot go ahead reports failed itself", () => {
   it("not on Linux: unsupported, reported, nothing started", async () => {
     const runner = make({ platform: "darwin" });

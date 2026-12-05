@@ -1084,8 +1084,8 @@ test.describe("D#845 MC-10b1: the server list and the create dialog", () => {
     expect(mock.hz.created).toHaveLength(1);
     expect(mock.hz.created[0]!.body).toEqual({ server_type: "cx32", location: "fsn1", ssh_key_id: 4242, quoted: { currency: "EUR", hourly_gross: "0.0070", monthly_gross: "4.5101", ipv4_monthly_gross: "0.5950" } });
     expect(mock.hz.created[0]!.key).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
-    await expect(t(page, "runners-servers-created")).toBeVisible();
     await expect(t(page, "runners-server").first().locator('[data-testid="runners-server-status"]')).toHaveText("Creating");
+    await expect(t(page, "runners-servers-created")).toHaveCount(0); // the notice ends once the new server is in the list
     await expect(t(page, "runners-srv-create")).toBeFocused();
     await clean(page, errors);
   });
@@ -1344,8 +1344,8 @@ test.describe("D#845 MC-10b1: a create whose outcome is unknown", () => {
     await go(page).dispatchEvent("click"); // Playwright would wait for aria-disabled to clear, so the press is sent as an event
     expect(mock.hz.created).toHaveLength(1);
     await expect(dlgOf(page)).toHaveCount(0, { timeout: 15000 }); // the answer arrived: the reopened dialog is closed by it
-    await expect(t(page, "runners-servers-created")).toHaveCount(1); // with the normal notice
-    await expect(t(page, "runners-server")).toHaveCount(1); // and the list was read
+    await expect(t(page, "runners-server")).toHaveCount(1); // the list was read
+    await expect(t(page, "runners-servers-created")).toHaveCount(0); // and the notice ended with the new server in it
     await expect(go(page)).toHaveCount(0); // no Create button is live
     await page.waitForTimeout(300);
     expect(mock.hz.created).toHaveLength(1); // and nothing was sent after the answer

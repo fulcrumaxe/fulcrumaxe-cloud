@@ -199,11 +199,11 @@ interface Session {
 const CONTROL = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]|\r/g;
 const clean = (text: string): string => text.replace(CONTROL, "");
 
-/** A link on a complete line: `valid` when it passes the pattern and the one sign-in origin, `bad` when a link-shaped word is there and does not. */
-export function findLink(line: string): { kind: "valid"; url: string } | { kind: "bad" } | undefined {
-  const found = line.match(/https?:\/\/\S+/);
-  if (found === null) return undefined;
-  const url = found[0];
+/** The OSC-8 hyperlink targets on a raw line (`ESC ] 8 ; params ; URL` ended by BEL or `ESC \`). An empty target only closes a link. */
+const OSC8 = /\x1b\]8;[^;\x07\x1b]*;([^\x07\x1b]*)(?:\x07|\x1b\\)/g;
+
+/** One candidate link: `valid` when it passes the pattern and the one sign-in origin set, else `bad`. */
+function judge(url: string): { kind: "valid"; url: string } | { kind: "bad" } {
   if (!CLAUDE_AUTH_URL_PATTERN.test(url)) return { kind: "bad" };
   try {
     return CLAUDE_AUTH_ORIGINS.includes(new URL(url).origin) ? { kind: "valid", url } : { kind: "bad" };
@@ -211,6 +211,23 @@ export function findLink(line: string): { kind: "valid"; url: string } | { kind:
     // fx-swallow-ok: a link that does not parse is a bad link, in fixed words
     return { kind: "bad" };
   }
+}
+
+/**
+ * A link on a complete line (raw, escapes allowed): `valid` when it passes the pattern and the sign-in origins, `bad` when a link-shaped word is there and does not.
+ * The visible text is preferred. An OSC-8 target is the fallback when the label shows no link (a future CLI may print "click here"); when both are valid
+ * and differ, the line is `bad` (a label that differs from its target is a spoof signal). The link is never logged here.
+ */
+export function findLink(line: string): { kind: "valid"; url: string } | { kind: "bad" } | undefined {
+  const found = clean(line).match(/https?:\/\/\S+/);
+  const visible = found === null ? undefined : judge(found[0]);
+  const target = [...line.matchAll(OSC8)].map((m) => m[1]!).find((t) => t !== "");
+  if (visible !== undefined && target !== undefined && visible.kind === "valid") {
+    const t = judge(target);
+    return t.kind === "valid" && t.url !== visible.url ? { kind: "bad" } : visible;
+  }
+  if (visible !== undefined) return visible;
+  return target === undefined ? undefined : judge(target);
 }
 
 function openLog(dir: string, requestId: string, uid: number | undefined): number {
@@ -347,7 +364,8 @@ export function createClaudeLoginRunner(config: {
     if (!s.codeWritten) {
       // Everything the CLI prints before the code exists is the log's.
       logLine(s, text);
-      s.pending += clean(text);
+      // Raw text: the line is cleaned inside findLink, which also reads an OSC-8 target.
+      s.pending += text;
       let nl = s.pending.indexOf("\n");
       while (nl >= 0 && !s.linkReported) {
         const line = s.pending.slice(0, nl);
