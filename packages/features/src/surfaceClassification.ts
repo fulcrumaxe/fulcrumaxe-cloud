@@ -128,6 +128,7 @@ export const API_MODULES: Readonly<Record<string, ApiModuleClass>> = {
   // shared (route-level always on; cloud-only behaviour inside is gated by content)
   account: always,
   accountExport: always,
+  accountDisconnectAll: always,
   events: always,
   github: always,
   "audit-log": always,

@@ -67,6 +67,25 @@ export interface Operations {
     body: undefined;
     response: string;
   };
+  disconnectAllAccount: {
+    path: undefined;
+    query: undefined;
+    body: undefined;
+    response: {
+      parts: Array<{
+        part: "model_key" | "vercel" | "hetzner";
+        label: string;
+        result: "disconnected" | "not_connected" | "failed";
+        message: string;
+        reason: ("credential_in_use") | (null);
+      }>;
+      installations: Array<{
+        name: string;
+        app_kind: "team" | "team_readonly" | "site_kit";
+        uninstall_url: string;
+      }>;
+    };
+  };
   listRuns: {
     path: undefined;
     query: {
@@ -7743,6 +7762,17 @@ export const operations = {
   exportAccountData: {
     method: "POST",
     path: "/api/v1/account/export",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: [],
+    queryParams: [],
+    hasBody: false,
+  },
+  disconnectAllAccount: {
+    method: "POST",
+    path: "/api/v1/account/disconnect-all",
     tokenAccess: false,
     scope: null,
     tokenSelfOnly: false,

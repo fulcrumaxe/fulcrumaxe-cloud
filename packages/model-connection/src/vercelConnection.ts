@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Pool } from 'pg';
+import { emitDomainEvent } from '@fx/core/src/domain-events/emit.js';
 import { withTenant } from '@fx/db/src/withTenant.js';
 import { getMemberRole, requireOwnerOrAdmin } from '@fx/core/src/tenancy/authorize.js';
 import { assertActiveMembership } from '@fx/core/src/tenancy/scopedAccess.js';
@@ -224,6 +225,8 @@ export async function removeVercel(ctx: Pick<VercelConnectionCtx, 'pool' | 'prin
     const { rowCount } = await client.query(`DELETE FROM vercel_connections WHERE account_id = $1`, [accountId]);
     if (!rowCount) throw new NotFoundError('vercel_connections: no connection for this account');
     await client.query(`SELECT audit_write('vercel_connection.remove', $1::jsonb)`, [JSON.stringify({})]);
+    // Tell the open windows, in the same transaction (as the model key's removal does).
+    await emitDomainEvent(client, { type: 'vercel_connection.changed', accountId, payload: { state: 'removed' } });
   });
 }
 

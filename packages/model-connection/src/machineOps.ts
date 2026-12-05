@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
+import { emitDomainEvent } from '@fx/core/src/domain-events/emit.js';
 import { withTenant } from '@fx/db/src/withTenant.js';
 import { getMemberRole, requireOwnerOrAdmin } from '@fx/core/src/tenancy/authorize.js';
 import { open, openBytes, seal } from './crypto.js';
@@ -242,6 +243,7 @@ export async function removeHetznerCredential(ctx: MachineOpsCtx): Promise<void>
     );
     if (!rows[0]) throw new MachineOpsError('not_connected');
     await client.query(`SELECT audit_write('machine_credential.removed', $1::jsonb)`, [JSON.stringify({ credential_id: rows[0].id, provider: PROVIDER })]);
+    await emitDomainEvent(client, { type: 'machine_credential.changed', accountId, payload: { state: 'removed' } });
   });
 }
 

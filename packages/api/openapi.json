@@ -604,6 +604,186 @@
         }
       }
     },
+    "/api/v1/account/disconnect-all": {
+      "post": {
+        "operationId": "disconnectAllAccount",
+        "summary": "Remove every stored provider key of the account",
+        "description": "Owner or admin, session only; a token is 403 `session_required`. The session must have signed in within the last 15 minutes, else 403 `reauth_required` and nothing is removed. At most 3 an hour per account (429 `rate_limited`), and one at a time per account. Removes the model key, the Vercel token and the Hetzner token, each on its own: the answer is 200 with a result for every part (`disconnected`, `not_connected` or `failed`), and a part that failed does not stop the others. Servers at Hetzner are left as they are. Nothing is removed on GitHub: `installations` lists the account's GitHub App installations by owner name and App kind, each with GitHub's own page to uninstall it there. Writes one `account.disconnect_all` audit row holding only each part's result.",
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Remove every stored provider key of the account",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "type": "object",
+                  "properties": {
+                    "parts": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "part": {
+                            "type": "string",
+                            "enum": [
+                              "model_key",
+                              "vercel",
+                              "hetzner"
+                            ]
+                          },
+                          "label": {
+                            "type": "string"
+                          },
+                          "result": {
+                            "type": "string",
+                            "enum": [
+                              "disconnected",
+                              "not_connected",
+                              "failed"
+                            ]
+                          },
+                          "message": {
+                            "type": "string"
+                          },
+                          "reason": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "enum": [
+                                  "credential_in_use"
+                                ]
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          }
+                        },
+                        "required": [
+                          "part",
+                          "label",
+                          "result",
+                          "message",
+                          "reason"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "installations": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string"
+                          },
+                          "app_kind": {
+                            "type": "string",
+                            "enum": [
+                              "team",
+                              "team_readonly",
+                              "site_kit"
+                            ]
+                          },
+                          "uninstall_url": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "app_kind",
+                          "uninstall_url"
+                        ],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": [
+                    "parts",
+                    "installations"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Error `rate_limited`: this account or user made too many calls to this operation in a short time. Carries an integer `Retry-After` in seconds; nothing was done.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before trying again.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/runs": {
       "get": {
         "operationId": "listRuns",

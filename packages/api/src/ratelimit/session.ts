@@ -83,6 +83,8 @@ const TEN_PER_MINUTE: readonly SessionWindow[] = [{ limit: 10, seconds: 60 }];
  * `DEFAULT_SESSION_WRITE_LIMIT`.
  */
 export const SESSION_LIMITS = {
+  /** PH-3.13 H6b: disconnect-all removes every stored provider key of the account: 3 an hour per account (D#454 section 3). */
+  accountDisconnectAll: { name: "account-disconnect-all", account: [{ limit: 3, seconds: 3600 }] },
   /** Visual QA live probe (labs): one real, billed gateway call on the account's own key. Three an hour per account, nothing finer. */
   visualQaProbe: { name: "visual-qa-probe", account: [{ limit: 3, seconds: 3600 }] },
   /** Saving or testing a model key calls the provider's key-check endpoint on every call: one per 10 s, 30 an hour, per account. */

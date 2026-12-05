@@ -104,7 +104,7 @@ function platformOpsPool(): Pool {
  * it uses: `getStatus` (the GET) touches none of them, so it never needs
  * the platform_ops URL or the KEK to be configured.
  */
-function serviceCtx(ctx: RouteContext): ModelConnectionCtx {
+export function serviceCtx(ctx: RouteContext): ModelConnectionCtx {
   return {
     pool: ctx.pool,
     principal: { accountId: ctx.principal.accountId, userId: ctx.principal.userId },

@@ -6,7 +6,7 @@
 // Controls use aria-disabled, not disabled, so a pressed control keeps focus while its request is in flight, and a second press is ignored.
 // After a dialog closes, focus goes back to the control that opened it, found by id because the list is rebuilt after every read.
 import { h, timeNode } from "../_lib/dom.js";
-import { onRefresh } from "../../core/cloud-live.js";
+import { on, onRefresh } from "../../core/cloud-live.js";
 import {
   CHECK_READ_FAILED, SANDBOX_ACTION, MODE_WORDS, ONLY_ADMINS, TTL_CHOICES, FLEET_REFRESH_MS, accountText, agoText, capacityText, controlList, createAdder, createFleet, factsText, NO_PREFLIGHT, PREFLIGHT_OK, preflightLines, heldBackText, loadRepoChoices, provText, runnerLimitText, sandboxCommandText, sandboxConfirm, sandboxControls, sandboxLine, sandboxQuotaLines, sandboxStatusText, stateParts, versionText,
   KVM_NOTE, MACHINES_UNAVAILABLE, NO_MACHINES, ONLY_ADMINS_ADD, TABS, addSteps, createMachines, tierText, needsVmInstall, vmInstallNodes, VM_INSTALL_COMMAND, needsVmToken, VM_TOKEN_COMMAND, VM_TOKEN_LINE, VM_TOKEN_STAYS,
@@ -955,7 +955,10 @@ function mountApp(contentEl) {
   paint();
   fleet.load();
   machines.load();
-  const off = onRefresh(() => (fleet.load(), machines.load(), tab === "servers" && loadServers()));
+  const offRefresh = onRefresh(() => (fleet.load(), machines.load(), tab === "servers" && loadServers()));
+  // The Hetzner token was removed somewhere else (Account: Disconnect everything): read the Servers tab again.
+  const offCredential = on("machine_credential.changed", () => { if (tab === "servers") loadServers(); });
+  const off = () => { offRefresh(); offCredential(); };
   // Read again on its own while the page is open and showing, so the check-in time and capacity never go stale on screen.
   const refreshTimer = setInterval(() => {
     if (root.ownerDocument.hidden) return;

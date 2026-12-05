@@ -340,6 +340,7 @@ describe('session rate limits', () => {
     it('every route that calls an outside service or starts compute declares its own rule', () => {
       const own = new Map(ROUTES.filter((r) => r.sessionLimit).map((r) => [r.operationId, r.sessionLimit!.name]));
       expect(Object.fromEntries(own)).toEqual({
+        disconnectAllAccount: 'account-disconnect-all',
         getInstallUrl: 'github-install-url',
         resyncGithubRepos: 'github-resync',
         listRepoTwinIssues: 'twin-issues-read',
