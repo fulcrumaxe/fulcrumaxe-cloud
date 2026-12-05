@@ -6947,6 +6947,40 @@ export interface Operations {
       released: boolean;
     };
   };
+  getEngineNotificationPreferences: {
+    path: undefined;
+    query: undefined;
+    body: undefined;
+    response: {
+      kinds: {
+        halt_applied: boolean;
+        agent_blocked: boolean;
+        gate_failed: boolean;
+        command_not_confirmed: boolean;
+        machine_quiet: boolean;
+      };
+    };
+  };
+  setEngineNotificationPreferences: {
+    path: undefined;
+    query: undefined;
+    body: {
+      halt_applied?: boolean;
+      agent_blocked?: boolean;
+      gate_failed?: boolean;
+      command_not_confirmed?: boolean;
+      machine_quiet?: boolean;
+    };
+    response: {
+      kinds: {
+        halt_applied: boolean;
+        agent_blocked: boolean;
+        gate_failed: boolean;
+        command_not_confirmed: boolean;
+        machine_quiet: boolean;
+      };
+    };
+  };
   getEngineRepoPlan: {
     path: {
       id: string;
@@ -10614,6 +10648,28 @@ export const operations = {
     pathParams: ["id"],
     queryParams: ["browser_id"],
     hasBody: false,
+  },
+  getEngineNotificationPreferences: {
+    method: "GET",
+    path: "/api/v1/notification-preferences/engine",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: [],
+    queryParams: [],
+    hasBody: false,
+  },
+  setEngineNotificationPreferences: {
+    method: "PUT",
+    path: "/api/v1/notification-preferences/engine",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: [],
+    queryParams: [],
+    hasBody: true,
   },
   getEngineRepoPlan: {
     method: "GET",
