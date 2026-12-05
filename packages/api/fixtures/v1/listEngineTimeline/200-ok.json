@@ -1,0 +1,46 @@
+{
+  "items": [
+    {
+      "session_id": "0b1c2d3e-4f50-4a61-8b72-93a4b5c6d7e8",
+      "seq": 41,
+      "ts": "2026-11-16T09:58:00.000Z",
+      "kind": "merge_lane",
+      "detail": {
+        "pr": 7,
+        "discussion": 42,
+        "state": "queued"
+      }
+    },
+    {
+      "session_id": "0b1c2d3e-4f50-4a61-8b72-93a4b5c6d7e8",
+      "seq": 40,
+      "ts": "2026-11-16T09:57:00.000Z",
+      "kind": "agent_stopped",
+      "detail": {
+        "agent_id": "agent-1",
+        "role": "executor",
+        "verdict": "pass",
+        "discussion": 42,
+        "pr": 7,
+        "duration_s": 600,
+        "model": "sonnet-5",
+        "credential_mode": "subscription",
+        "usage": { "input": 1200, "output": 340, "cache_read": 9000, "cache_write": 150 }
+      }
+    }
+  ],
+  "next_cursor": null,
+  "as_of": "2026-11-16T10:00:30.000Z",
+  "heard_age_s": 20,
+  "source_ages_s": {
+    "loop": 60,
+    "team_log": 120,
+    "plan": 3600,
+    "merge_queue": 300
+  },
+  "gaps": [],
+  "missing_events": 0,
+  "held_events": 0,
+  "oldest_seq": null,
+  "withheld_events": 0
+}

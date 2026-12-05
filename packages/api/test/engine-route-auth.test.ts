@@ -39,6 +39,7 @@ const EXPECTED_ROLES: Record<string, 'member' | 'admin' | 'owner'> = {
   listEngineGates: 'member',
   listEngineAsks: 'member',
   listEngineLog: 'member',
+  listEngineTimeline: 'member',
   getEngineUsage: 'member',
   getEngineStats: 'member',
   getEngineSettings: 'member',

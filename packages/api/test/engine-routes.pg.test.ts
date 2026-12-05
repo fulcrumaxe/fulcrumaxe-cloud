@@ -397,6 +397,80 @@ describe('engine read routes and settings [pg]', () => {
     for (const b of all) expect(freeText(b)).toEqual([]);
   });
 
+  it('timeline: closed fields only, newest first, paged by cursor, with the repo gaps reported; member-readable; another account and an unticked repo are 404', async () => {
+    const at = (i: number) => ago(1000 - i);
+    const ev = (seq: number, i: number, kind: string, body: object) =>
+      q(`INSERT INTO engine_events (session_id, seq, account_id, ts, kind, body) VALUES ($1, $2, $3, $4, $5, $6)`, [engineSession, seq, A.accountId, at(i), kind, JSON.stringify(body)]);
+    await ev(30, 1, 'agent_started', { spawn_id: 'toolu_abc', role: 'executor', discussion: 893, background: false, isolation: 'worktree', model: 'sonnet-5' });
+    await ev(31, 2, 'agent_stopped', { agent_id: 'ag1', role: 'executor', verdict: 'pass', pr: 5, duration_s: 90, credential_mode: 'subscription', usage: { input: 10, output: 20, cache_read: 30, cache_write: 40 } });
+    await ev(32, 3, 'spawn_blocked', { role: 'code-reviewer', reason: 'budget' });
+    await ev(33, 4, 'gate_receipt', { pr: 5, gate: 'gate1', result: 'pass', head_sha: 'a'.repeat(40) });
+    await ev(34, 5, 'team_log_line', { line_id: 'f'.repeat(16), actor_role: 'team-lead', category: 'merged' });
+    await ev(35, 6, 'usage_tick', { model_tier: 'sonnet', input_tokens: 1, output_tokens: 1, cache_read_tokens: 0, cache_write_tokens: 0, window_s: 60 });
+    const url = `/engine/repos/${A.repoId}/timeline`;
+    const first = await call(owner(), 'GET', url);
+    expect(first.status).toBe(200);
+    // Only the listed kinds appear (not the team log, not usage ticks), newest first, and `detail` holds nothing but the listed fields.
+    expect(first.body.items.map((i: Json) => i.kind)).toEqual(['gate_receipt', 'spawn_blocked', 'agent_stopped', 'agent_started']);
+    expect(first.body.items[2].detail).toEqual({ agent_id: 'ag1', role: 'executor', verdict: 'pass', pr: 5, duration_s: 90, credential_mode: 'subscription', usage: { input: 10, output: 20, cache_read: 30, cache_write: 40 } });
+    expect(first.body.items[3].detail).toEqual({ spawn_id: 'toolu_abc', role: 'executor', discussion: 893, background: false, isolation: 'worktree', model: 'sonnet-5' });
+    for (const i of first.body.items) expect(Object.keys(i).sort()).toEqual(['detail', 'kind', 'seq', 'session_id', 'ts']);
+    expect(freeText(first.body)).toEqual([]);
+    // The hole seeded in beforeEach (seq 10 to 14) is on the envelope, with its count: a page is never read as complete when it is not.
+    expect(first.body.gaps).toEqual([expect.objectContaining({ from_seq: 10, to_seq: 14 })]);
+    expect(first.body.missing_events).toBe(5);
+    expect(first.body.withheld_events).toBe(0);
+    // Cursor paging: two at a time, no row twice, none missing.
+    const seen: number[] = [];
+    let cursor = '';
+    for (let n = 0; n < 6; n++) {
+      const pg = (await call(owner(), 'GET', `${url}?limit=2${cursor}`)).body;
+      expect(pg.items.length).toBeLessThanOrEqual(2);
+      seen.push(...pg.items.map((i: Json) => i.seq));
+      if (pg.next_cursor === null) break;
+      cursor = `&cursor=${pg.next_cursor}`;
+    }
+    expect(seen).toEqual([33, 32, 31, 30]);
+    expect((await call(owner(), 'GET', `${url}?cursor=not-a-cursor`)).status).toBe(422);
+    expect((await call(owner(), 'GET', `${url}?limit=201`)).status).toBe(422);
+    // A plain member reads it; another account, an unticked repo and a malformed id are 404.
+    expect((await call(member, 'GET', url)).body.items).toHaveLength(4);
+    expect((await call(other, 'GET', url)).status).toBe(404);
+    expect((await call(owner(), 'GET', `/engine/repos/${randomUUID()}/timeline`)).status).toBe(404);
+    expect((await call(owner(), 'GET', '/engine/repos/nope/timeline')).status).toBe(404);
+    // Events of other repos must never reach this repo's pages: a second repo of the SAME account (one ticked, one unticked) and another account's repo, each with sessions and listed-kind events.
+    const mkRepoWithEvents = async (account: { accountId: string }, ticked: boolean, runner: string) => {
+      const repo = (await q(`INSERT INTO repos (account_id, installation_id, gh_repo_id, product) VALUES ($1, NULL, $2, 'web') RETURNING id`, [account.accountId, Math.floor(Math.random() * 1e9)])).rows[0].id as string;
+      if (ticked) await q(`INSERT INTO engine_bridge_repos (account_id, repo_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, [account.accountId, repo]);
+      const sid = randomUUID();
+      await q(`INSERT INTO engine_sessions (id, account_id, runner_id, repo_id, engine_instance_id, engine_version, first_event_at, last_event_at, last_heard_at, last_heartbeat_at, session_kind) VALUES ($1, $2, $3, $4, $5, '1.0.0', now(), now(), now(), now(), 'engine')`, [sid, account.accountId, runner, repo, randomUUID()]);
+      for (const seq of [1, 2, 3]) await q(`INSERT INTO engine_events (session_id, seq, account_id, ts, kind, body) VALUES ($1, $2, $3, now(), 'merged', $4)`, [sid, seq, account.accountId, JSON.stringify({ pr: 900 + seq, closes: false })]);
+      return { repo, sid };
+    };
+    const otherRunner = randomUUID();
+    await q(`INSERT INTO runners (id, account_id, registered_by, public_key_jwk, jkt, credential_mode) VALUES ($1, $2, $3, '{"kty":"OKP","crv":"Ed25519","x":"AAAA"}', $4, 'subscription')`, [otherRunner, other.accountId, other.userId, 'j'.repeat(43)]);
+    const sameTicked = await mkRepoWithEvents(A, true, runnerId);
+    const sameUnticked = await mkRepoWithEvents(A, false, runnerId);
+    const foreign = await mkRepoWithEvents(other, true, otherRunner);
+    const strangers = new Set([sameTicked.sid, sameUnticked.sid, foreign.sid]);
+    const mine = await call(owner(), 'GET', `${url}?limit=200`);
+    expect(mine.body.items).toHaveLength(4);
+    expect(mine.body.items.filter((i: Json) => strangers.has(i.session_id))).toEqual([]);
+    expect(mine.body.items.map((i: Json) => i.detail.pr).filter((p: unknown) => typeof p === 'number' && p >= 900)).toEqual([]);
+    // The ticked sibling reads only its own three; the unticked one and the other account's are 404 for the owner.
+    const sib = await call(owner(), 'GET', `/engine/repos/${sameTicked.repo}/timeline`);
+    expect(sib.body.items.map((i: Json) => i.session_id)).toEqual([sameTicked.sid, sameTicked.sid, sameTicked.sid]);
+    expect((await call(owner(), 'GET', `/engine/repos/${sameUnticked.repo}/timeline`)).status).toBe(404);
+    expect((await call(owner(), 'GET', `/engine/repos/${foreign.repo}/timeline`)).status).toBe(404);
+    // Row security on its own (the repo filter does not help here): as the app login with this account's tenant, the other account's events are not visible at all.
+    await withTenant(appUserPool, A.accountId, A.userId, async (c) => {
+      expect((await c.query(`SELECT count(*)::int AS n FROM engine_events WHERE session_id = $1`, [foreign.sid])).rows[0].n).toBe(0);
+      expect((await c.query(`SELECT count(*)::int AS n FROM engine_events WHERE session_id = $1`, [sameTicked.sid])).rows[0].n).toBe(3);
+    });
+    await q(`DELETE FROM repos WHERE id = ANY($1::uuid[])`, [[sameTicked.repo, sameUnticked.repo, foreign.repo]]);
+    await q(`DELETE FROM runners WHERE id = $1`, [otherRunner]);
+  });
+
   it('free text: every GET route under /api/v1/engine, taken from the route list, serves only ids, enums, counts, dates and cloud-side names', async () => {
     await q(`INSERT INTO engine_agents (account_id, session_id, agent_id, role, discussion, background, started_at, model) VALUES ($1, $2, 'walk-agent', 'executor', 842, false, $3, 'sonnet-5')`, [A.accountId, engineSession, ago(300)]);
     await q(`INSERT INTO engine_lanes (account_id, session_id, pr, discussion, state, updated_at) VALUES ($1, $2, 7, 842, 'queued', now())`, [A.accountId, engineSession]);
@@ -404,9 +478,10 @@ describe('engine read routes and settings [pg]', () => {
     await q(`INSERT INTO engine_asks (account_id, session_id, ask_id, ask_kind, source, discussion, raised_at) VALUES ($1, $2, $3, 'owner_decision', 'team_log', 842, now())`, [A.accountId, engineSession, 'b'.repeat(16)]);
     await q(`INSERT INTO engine_events (session_id, seq, account_id, ts, kind, body) VALUES ($1, 90, $2, now(), 'team_log_line', $3)`, [engineSession, A.accountId, JSON.stringify({ line_id: 'c'.repeat(16), actor_role: 'team-lead', category: 'merged', pr: 7 })]);
     await q(`INSERT INTO engine_agent_usage (account_id, session_id, subject_kind, subject_id, credential_mode, model, input_tokens, output_tokens, api_equivalent_usd, price_table_version) VALUES ($1, $2, 'agent', 'walk-agent', 'subscription', 'sonnet-5', 100, 50, 1.5, 'v1')`, [A.accountId, engineSession]);
+    await q(`INSERT INTO engine_events (session_id, seq, account_id, ts, kind, body) VALUES ($1, 91, $2, now(), 'agent_stopped', $3)`, [engineSession, A.accountId, JSON.stringify({ agent_id: 'walk-agent', role: 'executor', verdict: 'pass', credential_mode: 'subscription', usage: { input: 1, output: 2, cache_read: 3, cache_write: 4 } })]);
     engineSettingsDeps.getVisibility = () => async () => 'private';
     const routes = ROUTES.filter((r) => r.method === 'GET' && r.path.startsWith('/api/v1/engine') && engineReadRoutes.includes(r));
-    expect(routes.map((r) => r.operationId).sort()).toEqual(['getEngineSettings', 'getEngineStats', 'getEngineUsage', 'listEngineAgents', 'listEngineAsks', 'listEngineGates', 'listEngineLanes', 'listEngineLog', 'listEngineRepos']);
+    expect(routes.map((r) => r.operationId).sort()).toEqual(['getEngineSettings', 'getEngineStats', 'getEngineUsage', 'listEngineAgents', 'listEngineAsks', 'listEngineGates', 'listEngineLanes', 'listEngineLog', 'listEngineRepos', 'listEngineTimeline']);
     for (const r of routes) {
       const query = r.path.endsWith('/asks') ? '?state=all' : r.path.endsWith('/agents') ? '?state=running' : '';
       const res = await call(owner(), 'GET', r.path.replace('/api/v1', '').replace('{id}', A.repoId) + query);
