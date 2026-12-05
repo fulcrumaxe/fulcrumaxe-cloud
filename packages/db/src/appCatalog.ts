@@ -1,0 +1,93 @@
+import type { AppManifest } from "@fx/app-manifest";
+import type { Pool } from "pg";
+
+/** Forge workspace apps (FA-03): the catalogue (migration 1164), through its definer functions. Every call needs app.account_id set by the caller's transaction. */
+
+type Queryable = Pick<Pool, "query">;
+
+/*
+ * For the route layer (not enforced here):
+ *  - hash the stored bytes server-side; never trust a client-supplied sha256 or bundle hash.
+ *  - map the foreign-key error for a blob that was never stored to one generic refusal, so the response is not an existence test.
+ *  - app_name is user text: render it escaped everywhere it is shown (lists, audit).
+ *  - the limit given to create() comes from plan data with the paid check, customAppLimitFor({ plan, hosted_plan_paid }) (#1534), never from the request.
+ */
+
+export interface CatalogRow {
+  appId: string;
+  name: string;
+  versionId: string;
+  version: string;
+  status: "pending" | "approved";
+  bundleSha256: string;
+  requestedScopes: string[];
+  sourceRepoId: string | null;
+  sourceCommit: string | null;
+  sourcePath: string | null;
+  createdBy: string | null;
+  createdAt: Date;
+  installed: boolean;
+  approvedScopes: string[];
+}
+export interface VersionSource {
+  repoId: string;
+  commit: string;
+  path: string;
+}
+export interface VersionInput {
+  version: string;
+  manifest: AppManifest;
+  bundleSha256: string;
+  files: readonly { path: string; sha256: string; contentType: string }[];
+  source?: VersionSource;
+}
+
+export class AppCatalog {
+  constructor(private readonly db: Queryable) {}
+
+  /** The plan limit comes from the caller (plan data; missing is 0). Over it, the database says `app_limit_reached`. */
+  async create(name: string, user: string, limit: number): Promise<string> {
+    const { rows } = await this.db.query<{ id: string }>(`SELECT app_create($1, $2::uuid, $3) AS id`, [name, user, limit]);
+    return rows[0]!.id;
+  }
+
+  /** Makes the pending version and lists its files in one call. The blobs must already be stored. The holder is the returned id, chosen by the database. */
+  async createVersion(app: string, user: string, v: VersionInput): Promise<string> {
+    const files = v.files.map((f) => ({ path: f.path, sha256: f.sha256, content_type: f.contentType }));
+    const { rows } = await this.db.query<{ id: string }>(`SELECT app_version_create($1::uuid, $2, $3::jsonb, $4, $5::jsonb, $6::uuid, $7::uuid, $8, $9) AS id`, [
+      app, v.version, JSON.stringify(v.manifest), v.bundleSha256, JSON.stringify(files), user, v.source?.repoId ?? null, v.source?.commit ?? null, v.source?.path ?? null,
+    ]);
+    return rows[0]!.id;
+  }
+
+  async install(app: string, user: string, bundleSha256: string, scopes: readonly string[]): Promise<string> {
+    const { rows } = await this.db.query<{ id: string }>(`SELECT app_install($1::uuid, $2, $3::text[], $4::uuid) AS id`, [app, bundleSha256, scopes, user]);
+    return rows[0]!.id;
+  }
+  async approve(app: string, user: string, bundleSha256: string, scopes: readonly string[]): Promise<void> {
+    await this.db.query(`SELECT app_version_approve($1::uuid, $2, $3::text[], $4::uuid)`, [app, bundleSha256, scopes, user]);
+  }
+  async reject(app: string, user: string): Promise<void> {
+    await this.db.query(`SELECT app_version_reject($1::uuid, $2::uuid)`, [app, user]);
+  }
+  async revokeScope(app: string, user: string, scope: string): Promise<void> {
+    await this.db.query(`SELECT app_scope_revoke($1::uuid, $2, $3::uuid)`, [app, scope, user]);
+  }
+  async uninstall(app: string, user: string): Promise<void> {
+    await this.db.query(`SELECT app_uninstall($1::uuid, $2::uuid)`, [app, user]);
+  }
+  async remove(app: string, user: string): Promise<void> {
+    await this.db.query(`SELECT app_delete($1::uuid, $2::uuid)`, [app, user]);
+  }
+
+  async list(): Promise<CatalogRow[]> {
+    const { rows } = await this.db.query(`SELECT * FROM app_catalog_list()`);
+    return rows.map((r) => ({
+      appId: r.app_id, name: r.name, versionId: r.version_id, version: r.version, status: r.status, bundleSha256: r.bundle_sha256, requestedScopes: r.scopes,
+      sourceRepoId: r.source_repo_id, sourceCommit: r.source_commit, sourcePath: r.source_path, createdBy: r.created_by, createdAt: r.created_at, installed: r.installed, approvedScopes: r.approved_scopes,
+    }));
+  }
+}
+
+/** The database raises its named refusals as the message of a plain exception (app_limit_reached, empty_bundle, version_mismatch, ...). */
+export const appCatalogCode = (e: unknown): string | null => (e instanceof Error && /^[a-z_]+$/.test(e.message) ? e.message : null);
