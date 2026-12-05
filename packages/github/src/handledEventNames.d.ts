@@ -12,4 +12,8 @@ export declare const HANDLED_EVENT_NAMES: readonly [
   'check_run',
   'check_suite',
   'status',
+  'repository',
+  'repository_ruleset',
+  'branch_protection_rule',
+  'branch_protection_configuration',
 ];

@@ -239,6 +239,14 @@ export interface InstallationReposEvent {
   kind: 'installation_repos';
   removedGhRepoIds: number[];
   addedCount: number;
+  /** D#845 TR-1: the added repositories' GitHub ids, for the two-repo check's due mark. */
+  addedGhRepoIds: number[];
+}
+
+/** D#845 TR-1: `repository` and `repository_ruleset` carry the repository's GitHub id; a twin in two-repo mode that holds it has its check marked due (nothing else happens). */
+export interface TwoRepoMarkEvent {
+  kind: 'two_repo_mark_due';
+  ghRepoIds: number[];
 }
 
 /**
@@ -294,6 +302,7 @@ export type MappedEvent =
   | RouteMcpConfigEvent
   | WriteRepoNamesEvent
   | InstallationReposEvent
+  | TwoRepoMarkEvent
   | IgnoredEvent;
 
 /** `{ login }` on an issue/comment/discussion/PR/review actor. */
@@ -375,6 +384,11 @@ export interface GithubInstallationRepositoriesPayload {
   repositories_added?: Array<{ id: number }>;
   repositories_removed?: Array<{ id: number }>;
 }
+/** `repository` and `repository_ruleset` deliveries: only the repository's id is read. */
+export interface GithubRepositoryPayload {
+  action?: string;
+  repository?: { id?: number };
+}
 export interface GithubPushPayload {
   ref: string;
   repository: { default_branch: string };
@@ -391,6 +405,7 @@ export type GithubWebhookPayload =
   | GithubInstallationPayload
   | GithubInstallationRepositoriesPayload
   | GithubPushPayload
+  | GithubRepositoryPayload
   | GithubCiPayload;
 
 function trustOf(
@@ -573,9 +588,18 @@ export function mapEvent(
           ? list.map((r) => (r as { id?: unknown } | null)?.id).filter((id): id is number => typeof id === 'number' && Number.isSafeInteger(id) && id > 0)
           : [];
       if (p.action === 'added' || p.action === 'removed') {
-        return { kind: 'installation_repos', removedGhRepoIds: ids(p.repositories_removed), addedCount: ids(p.repositories_added).length };
+        return { kind: 'installation_repos', removedGhRepoIds: ids(p.repositories_removed), addedCount: ids(p.repositories_added).length, addedGhRepoIds: ids(p.repositories_added) };
       }
       return { kind: 'ignored', reason: `installation_repositories.${String(p.action).slice(0, 40)}: only added/removed act` };
+    }
+
+    case 'repository':
+    case 'repository_ruleset':
+    case 'branch_protection_rule':
+    case 'branch_protection_configuration': {
+      const id = (payload as GithubRepositoryPayload).repository?.id;
+      if (typeof id === 'number' && Number.isSafeInteger(id) && id > 0) return { kind: 'two_repo_mark_due', ghRepoIds: [id] };
+      return { kind: 'ignored', reason: `${eventName}: no usable repository id` };
     }
 
     case 'push': {
@@ -682,7 +706,18 @@ export type ApplyResult =
   | { applied: 'mcp_config_routed' }
   | { applied: 'repo_names_written'; count: number }
   | { applied: 'repos_detached'; count: number; installationId: string; syncRequested: boolean }
+  | { applied: 'two_repo_marked'; count: number }
   | { applied: 'skipped'; reason: string };
+
+/** D#845 TR-1: `twin_two_repo_mark_due` per repository id (migration 1167). It marks only twins already in two-repo mode and never reads GitHub; returns how many twins it marked. */
+async function markTwoRepoDue(client: PoolClient, ghRepoIds: number[]): Promise<number> {
+  let marked = 0;
+  for (const id of new Set(ghRepoIds)) {
+    const { rows } = await client.query<{ o_count: number }>('SELECT o_count FROM twin_two_repo_mark_due($1::bigint)', [id]);
+    marked += rows[0]?.o_count ?? 0;
+  }
+  return marked;
+}
 
 const PR_URL_BASE = 'https://github.com';
 /** D#31 resolved disagreement 8's own pattern: a repo.full_name that
@@ -1183,6 +1218,9 @@ export async function applyMappedEvent(client: PoolClient, ctx: ApplyEventCtx, m
       return { applied: 'repo_names_written', count: written };
     }
 
+    case 'two_repo_mark_due':
+      return { applied: 'two_repo_marked', count: await markTwoRepoDue(client, mapped.ghRepoIds) };
+
     case 'installation_repos': {
       // H17b-2: never deletes. Only rows attached to THIS delivery's installation
       // (ctx.installationId, resolved from the verified envelope) are detached.
@@ -1197,6 +1235,8 @@ export async function applyMappedEvent(client: PoolClient, ctx: ApplyEventCtx, m
         await client.query('DELETE FROM repo_context_maps WHERE account_id = $1 AND repo_id = ANY($2::uuid[])', [ctx.accountId, rows.map((r) => r.id)]);
         count = rowCount ?? 0;
       }
+      // D#845 TR-1: a repository added to or removed from the installation changes what the two-repo check sees (the App on the public repo, one installation).
+      await markTwoRepoDue(client, [...mapped.removedGhRepoIds, ...mapped.addedGhRepoIds]);
       return { applied: 'repos_detached', count, installationId: ctx.installationId, syncRequested: mapped.addedCount > 0 };
     }
   }

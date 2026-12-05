@@ -5,6 +5,7 @@ import { descriptionHash } from "@fx/core/src/github/createRepoState.js";
 import { validateNewRepo } from "@fx/core/src/github/repoName.js";
 import { assertRepoIdShape } from "@fx/core/src/repos/read.js";
 import { approveTwinRules, changeRepoTwin, checkRepoTwinAgain, getRepoTwin, getTwinCreateFacts, TWIN_ENABLED, TwinRuleChangedError, TwinStateError, type RepoTwin, type TwinAction } from "@fx/core/src/repos/twins.js";
+import { setTwinMode, TWO_REPO_ENABLED, TwoRepoRefusedError, type TwoRepoDeps } from "@fx/core/src/repos/twinTwoRepo.js";
 import { adoptTwinPlanWhenReady } from "@fx/core/src/repos/twinAdopt.js";
 import { getTwinPaths, setTwinPaths, TwinPathsConflictError, TwinRemovedError, TWIN_FIXED_PRIVATE, type TwinPaths } from "@fx/core/src/repos/twinPaths.js";
 import type { RouteEntry } from "../registry.js";
@@ -27,7 +28,11 @@ export const twinRouteDeps: {
   listIssues: ((input: { accountId: string; userId: string; twinId: string }) => Promise<TwinIssuesAnswer>) | null;
   /** D#845 ON-27f: brings one public issue into the private twin (set by the app). With none, the route answers 503 `not_configured`. */
   bringIssue: ((input: { accountId: string; userId: string; twinId: string; issue: number }) => Promise<TwinBringAnswer>) | null;
-} = { enabled: TWIN_ENABLED, closePublishPr: null, closeSyncPr: null, mergePr: null, listIssues: null, bringIssue: null };
+  /** D#845 TR-1: the two-repo check's GitHub reads (the App's installation token) and our App's slug, set by the app. With none, the mode route answers 503 `not_configured`. */
+  twoRepo: TwoRepoDeps | null;
+  /** D#845 TR-1: the kill switch for two-repo mode. A server constant, off; tests flip it. */
+  twoRepoEnabled: boolean;
+} = { enabled: TWIN_ENABLED, closePublishPr: null, closeSyncPr: null, mergePr: null, listIssues: null, bringIssue: null, twoRepo: null, twoRepoEnabled: TWO_REPO_ENABLED };
 
 /** The answers `listIssues` and `bringIssue` give (the shapes of runner-cloud's `TwinIssueList` and `TwinIssueBring`, which this package cannot import). */
 export type TwinIssuesAnswer =
@@ -52,6 +57,13 @@ const enabled = (): void => {
 const idParams = z.object({ id: z.string() });
 const createBody = z.object({ name: z.string().optional() }).strict();
 const mergeBody = z.object({ pr: z.literal("publish") }).strict();
+const modeBody = z
+  .object({
+    mode: z.enum(["publish", "two_repo"]),
+    q5: z.object({ version: z.literal("q5-1"), no_actions_secrets_reachable: z.literal(true), secrets_in_default_branch_environments: z.literal(true), no_self_hosted_runners: z.literal(true) }).strict().optional(),
+  })
+  .strict()
+  .refine((b) => b.mode !== "two_repo" || b.q5 !== undefined, { message: "two_repo needs the q5 statement" });
 const sha40 = z.string().regex(/^[0-9a-f]{40}$/);
 const approveBody = z
   .object({ identifier_sha: sha40.optional(), plan_data_sha: sha40.optional() })
@@ -326,6 +338,38 @@ export const repoTwinRoutes: RouteEntry[] = [
       } catch (err) {
         if (err instanceof TwinStateError) throw new ApiError(409, "twin_state", `a twin that is ${err.state} is not waiting on a rule change`, undefined, { state: err.state });
         if (err instanceof TwinRuleChangedError) throw new ApiError(409, "twin_rules_changed", "the rule change is not the one you were shown; look at it again");
+        throw err;
+      }
+    },
+  },
+  {
+    method: "POST",
+    path: "/api/v1/twins/{id}/mode",
+    operationId: "setRepoTwinMode",
+    summary: "Switch a twin between publish mode and two-repo mode (owner or admin)",
+    description:
+      "`{id}` is the twin. `publish` is today's flow and needs nothing. `two_repo` keeps code, CI and merges on the public repo and needs `q5`, the person's statement (all three fields `true`, `version` `q5-1`), and a two-repo check that passes NOW: the cloud re-reads GitHub (the App is on the public repo, the twin's Actions are off, the public default branch is protected by a ruleset or classic protection our App cannot bypass with a review that goes stale on a push, the workflow token is read-only and cannot approve pull requests, no self-hosted runners, the two repos are private and public as expected and on one installation) and refuses with a closed `data.code` otherwise. The statement is kept whole on the `twin.mode_changed` audit row. Off until two-repo mode is switched on.",
+    extraResponses: {
+      "404": "`not_found`: no such twin.",
+      "409": "`two_repo_refused` (`data.code` is one of the closed codes: `app_not_on_public_repo`, `not_same_installation`, `public_repo_not_public`, `twin_repo_not_private`, `twin_actions_enabled`, `actions_settings_unreadable`, `workflow_token_not_read_only`, `actions_can_approve_prs`, `self_hosted_runners`, `no_protected_default_branch`, `default_branch_unreadable`, `github_unavailable`, `check_missing`, `check_stale`, `q5_required`) or `twin_state`. Nothing changed.",
+      "503": "`not_configured`: two-repo mode is not on yet.",
+    },
+    minRole: "admin",
+    idempotency: "never",
+    rateClass: "write",
+    paramsSchema: idParams,
+    bodySchema: modeBody,
+    responseSchema: z.object({ mode: z.enum(["publish", "two_repo"]), changed: z.boolean(), public_default_branch: z.string().nullable() }),
+    async handler(ctx, input) {
+      enabled();
+      if (!twinRouteDeps.twoRepoEnabled || twinRouteDeps.twoRepo === null) throw new ApiError(503, "not_configured", "two-repo mode is not available yet");
+      const body = input.body as z.infer<typeof modeBody>;
+      try {
+        const out = await setTwinMode({ pool: ctx.pool, principal: ctx.principal }, input.params.id!, body.mode, body.q5, twinRouteDeps.twoRepo);
+        return { mode: out.mode, changed: out.changed, public_default_branch: out.publicDefaultBranch };
+      } catch (err) {
+        if (err instanceof TwoRepoRefusedError) throw new ApiError(409, "two_repo_refused", `two-repo mode refused: ${err.code}`, undefined, { code: err.code });
+        if (err instanceof TwinStateError) throw new ApiError(409, "twin_state", `a twin that is ${err.state} cannot change mode`, undefined, { state: err.state });
         throw err;
       }
     },

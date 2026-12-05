@@ -122,6 +122,7 @@ export const OPERATION_SURFACES: Readonly<Record<string, Target>> = {
   bringRepoTwinIssue: "engine",
   checkRepoTwinAgain: "engine",
   createRepoTwinIntent: "engine",
+  setRepoTwinMode: "engine",
   getRepoTwin: "engine",
   getRepoTwinPaths: "engine",
   listRepoTwinIssues: "engine",
