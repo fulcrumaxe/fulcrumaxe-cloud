@@ -16,7 +16,7 @@ const CLOUD_ONLY = SURFACE_KEYS.filter((k) => k !== "engine");
 
 describe("the surface catalogue", () => {
   it("has exactly the frozen key list, one entry per key, in the same order", () => {
-    expect([...SURFACE_KEYS]).toEqual(["engine", "pipeline", "assistant", "memory", "sitekit", "partners", "vercel", "developer_api", "hosted_plans", "compute", "labs", "engine_assistant"]);
+    expect([...SURFACE_KEYS]).toEqual(["engine", "pipeline", "assistant", "memory", "sitekit", "partners", "vercel", "developer_api", "hosted_plans", "compute", "labs", "engine_assistant", "apps", "app_market"]);
     expect(SURFACES.map((s) => s.key)).toEqual([...SURFACE_KEYS]);
   });
 
@@ -25,8 +25,8 @@ describe("the surface catalogue", () => {
     expect(SURFACES[0]!.defaults).toEqual({ production: true, staging: true, dev: true });
   });
 
-  it("every non-engine surface is off in production and on in staging and dev", () => {
-    for (const s of SURFACES.filter((e) => e.key !== "engine")) expect(s.defaults).toEqual({ production: false, staging: true, dev: true });
+  it("every non-engine surface except apps is off in production and on in staging and dev", () => {
+    for (const s of SURFACES.filter((e) => e.key !== "engine" && e.key !== "apps")) expect(s.defaults).toEqual({ production: false, staging: true, dev: true });
   });
 
   it("labels and descriptions are plain words, never the internal key", () => {
@@ -51,6 +51,25 @@ describe("the surface catalogue", () => {
     expect([labs("production"), labs("staging"), labs("dev")]).toEqual([false, true, true]);
   });
 
+  // FA-01.1 (D#473): Forge needs workspace apps, so `apps` is on everywhere; the marketplace waits for review staffing.
+  it("FA-01.1: apps is on and app_market is off in production, and every other cloud key is off, with no stored rows", () => {
+    for (const env of ["production", "staging", "dev"]) {
+      const on = resolveSurfaces({ deployEnv: env }).filter((s) => s.on).map((s) => s.key);
+      if (env === "production") expect(on).toEqual(["engine", "apps"]);
+      else expect(on).toEqual([...SURFACE_KEYS]);
+    }
+    const prod = resolveSurfaces({ deployEnv: "production" });
+    expect(prod.find((s) => s.key === "app_market")).toMatchObject({ on: false, source: "default" });
+    expect(prod.find((s) => s.key === "apps")).toMatchObject({ on: true, source: "default" });
+  });
+
+  it("apps and app_market can each be switched off or on per account and per environment", () => {
+    const row = (surfaceKey: string, state: string) => [{ surfaceKey, state }];
+    expect(isSurfaceOn("apps", { deployEnv: "production", accountRows: row("apps", "off") })).toBe(false);
+    expect(isSurfaceOn("apps", { deployEnv: "production", environmentRows: row("apps", "off") })).toBe(false);
+    expect(isSurfaceOn("app_market", { deployEnv: "production", accountRows: row("app_market", "on") })).toBe(true);
+  });
+
   it("isSurfaceKey rejects unknown and non-string values", () => {
     expect(isSurfaceKey("pipeline")).toBe(true);
     for (const v of ["", "Pipeline", "__proto__", "toString", null, undefined, 3]) expect(isSurfaceKey(v)).toBe(false);
@@ -66,9 +85,9 @@ describe("normalizeDeployEnv", () => {
 });
 
 describe("resolveSurfaces: the default when no setting exists", () => {
-  it("with no input at all, only the engine is on (the production default)", () => {
+  it("with no input at all, only the engine and apps are on (the production default)", () => {
     const on = resolveSurfaces().filter((s) => s.on).map((s) => s.key);
-    expect(on).toEqual(["engine"]);
+    expect(on).toEqual(["engine", "apps"]);
     for (const s of resolveSurfaces()) expect(s.source).toBe(s.key === "engine" ? "always_on" : "default");
   });
 
@@ -77,7 +96,7 @@ describe("resolveSurfaces: the default when no setting exists", () => {
   });
 
   it("a mis-set deploy env fails closed to the production default", () => {
-    expect(resolveSurfaces({ deployEnv: "stagin" }).filter((s) => s.on).map((s) => s.key)).toEqual(["engine"]);
+    expect(resolveSurfaces({ deployEnv: "stagin" }).filter((s) => s.on).map((s) => s.key)).toEqual(["engine", "apps"]);
   });
 
   it("isSurfaceOn: unknown keys are off whatever the rows say", () => {

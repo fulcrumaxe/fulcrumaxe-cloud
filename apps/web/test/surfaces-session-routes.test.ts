@@ -71,16 +71,19 @@ interface EntBody {
 }
 
 const ALL_KEYS = [...SURFACE_KEYS];
+const PRODUCTION_ON = ["engine", "apps"];
+const PRODUCTION_OFF = ALL_KEYS.filter((k) => !PRODUCTION_ON.includes(k));
 const appsOf = (surface: string): string[] => Object.entries(DESKTOP_APPS).filter(([, c]) => c.surface === surface).map(([id]) => `app.${id}`);
 
 describe("D#893 PR-7 criterion 1: /api/entitlements/me returns the surfaces and the app denials", () => {
-  it("an engine-only account: every non-engine flag is false, and every app of an off surface is denied with surface_off", async () => {
+  it("an engine-only account: every flag but engine and apps is false, and every app of an off surface is denied with surface_off", async () => {
     const body = (await (await get("/api/entitlements/me", async () => snapshot("production"))).json()) as EntBody;
     expect(Object.keys(body.surfaces).sort()).toEqual([...ALL_KEYS].sort());
     expect(body.surfaces.engine).toBe(true);
-    for (const key of ALL_KEYS.filter((k) => k !== "engine")) expect(body.surfaces[key]).toBe(false);
+    for (const key of PRODUCTION_OFF) expect(body.surfaces[key]).toBe(false);
+    expect(body.surfaces.apps).toBe(true);
     const denied = Object.keys(body.entitlements).sort();
-    const expected = ALL_KEYS.filter((k) => k !== "engine").flatMap(appsOf).sort();
+    const expected = PRODUCTION_OFF.flatMap(appsOf).sort();
     expect(expected.length).toBeGreaterThan(8);
     expect(denied).toEqual(expected);
     for (const decision of Object.values(body.entitlements)) expect(decision).toMatchObject({ type: "Deny", reason: "surface_off" });
@@ -119,7 +122,7 @@ describe("D#893 PR-7 criterion 1: /api/entitlements/me returns the surfaces and 
     expect(Object.keys(body.entitlements)).toEqual(appsOf("developer_api"));
   });
 
-  it("the database read fails: the REAL reader falls back to the catalogue defaults, engine only, never all on", async () => {
+  it("the database read fails: the REAL reader falls back to the catalogue defaults (engine and apps), never all on", async () => {
     const reader = createSurfaceReader({
       deployEnv: () => "production",
       onFallback: () => {},
@@ -129,8 +132,9 @@ describe("D#893 PR-7 criterion 1: /api/entitlements/me returns the surfaces and 
     });
     const body = (await (await get("/api/entitlements/me", (pool, accountId) => reader.get(pool, accountId))).json()) as EntBody;
     expect(body.surfaces.engine).toBe(true);
-    for (const key of ALL_KEYS.filter((k) => k !== "engine")) expect(body.surfaces[key]).toBe(false);
-    expect(Object.keys(body.entitlements).sort()).toEqual(ALL_KEYS.filter((k) => k !== "engine").flatMap(appsOf).sort());
+    for (const key of PRODUCTION_OFF) expect(body.surfaces[key]).toBe(false);
+    expect(body.surfaces.apps).toBe(true);
+    expect(Object.keys(body.entitlements).sort()).toEqual(PRODUCTION_OFF.flatMap(appsOf).sort());
   });
 
   it("the account read is the session's own account, never a request value", async () => {

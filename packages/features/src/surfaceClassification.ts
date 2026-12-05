@@ -61,10 +61,11 @@ export const DESKTOP_APPS: Readonly<Record<string, Classified>> = {
 
 /**
  * Surfaces whose key exists (catalogue, CHECK constraint) before anything is classified under it. `engine_assistant` carries the Engine
- * Console chat (phase 2): no route exists yet, and each chat route will map itself to it in `OPERATION_SURFACES`, at which point the key
- * leaves this list (`test/surfaceInventory.test.ts` fails while a reserved key is already claimed, so the list cannot go stale).
+ * Console chat (phase 2) and `apps` and `app_market` (D#473 FA-01) wait for the app routes and windows. No route exists yet for any of them; each
+ * route will map itself to its key in `OPERATION_SURFACES`, at which point the key leaves this list (`test/surfaceInventory.test.ts` fails while a
+ * reserved key is already claimed, so the list cannot go stale).
  */
-export const RESERVED_SURFACES: readonly SurfaceKey[] = ["engine_assistant"];
+export const RESERVED_SURFACES: readonly SurfaceKey[] = ["engine_assistant", "apps", "app_market"];
 
 // ---------------------------------------------------------------------------
 // Onboarding steps (ENGINE_STEPS in @fx/core engineTrack, ONBOARDING_STEPS in progress)
