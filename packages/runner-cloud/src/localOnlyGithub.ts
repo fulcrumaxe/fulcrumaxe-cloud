@@ -386,7 +386,7 @@ export const LOCAL_ONLY_ALLOWLIST: readonly LocalOnlyAllowlistEntry[] = Object.f
     { id: "A19", method: "GET", paths: ["/repos/{owner}/{repo}/pulls/{n}"], query: [], body: "none", only: "engineRemove" },
     { id: "A20", method: "GET", paths: ["/repos/{owner}/{repo}/git/trees/{sha}"], query: ["recursive"], body: "none", only: "engineRemove" },
     { id: "A21", method: "GET", paths: ["/repos/{owner}/{repo}/git/ref/heads/{branch}"], query: [], body: "none", only: "engineRemove" },
-    { id: "A22", method: "POST", paths: ["/repos/{owner}/{repo}/git/trees"], query: [], body: "{ base_tree, tree: 1 to 500 deletions { path, mode, type: blob, sha: null } }", only: "engineRemove" },
+    { id: "A22", method: "POST", paths: ["/repos/{owner}/{repo}/git/trees"], query: [], body: "{ base_tree, tree: 1 to 500 entries: a deletion { path, mode, type: blob, sha: null }, or (CLAUDE.md and .gitignore only) an edit { path, mode, type: blob, content } }", only: "engineRemove" },
     { id: "A23", method: "POST", paths: ["/repos/{owner}/{repo}/git/commits"], query: [], body: "{ message, tree, parents: [one commit] }", only: "engineRemove" },
     { id: "A24", method: "POST", paths: ["/repos/{owner}/{repo}/git/refs"], query: [], body: "{ ref: refs/heads/fx/engine-remove-<major.minor.patch>, sha }", only: "engineRemove" },
     // D#845 ON-8f2a: the install step's one extra read, on a client built with `setupInstall` only.
@@ -409,6 +409,8 @@ export const LOCAL_ONLY_ALLOWLIST: readonly LocalOnlyAllowlistEntry[] = Object.f
     { id: "A35", method: "POST", paths: ["/repos/{owner}/{repo}/issues"], query: [], body: '{ title, body, labels: ["from-public"] }', only: "setupInstall" },
     // D#845 C-A1: the setup's layout check reads the names at the repository root, in docs and in epics (no content), on the same opt-in client.
     { id: "A36", method: "POST", paths: ["/graphql"], query: [], body: "{ query: RepoLayout, variables: exactly owner, name }", only: "setupInstall" },
+    // D#845 C-A2: the one read of a file's text, on the removal client: the blob of CLAUDE.md or .gitignore, to take the engine's marked section out. Which blob is the builder's code (the fence cannot tie a sha to a path).
+    { id: "A37", method: "GET", paths: ["/repos/{owner}/{repo}/git/blobs/{sha}"], query: [], body: "none", only: "engineRemove" },
   ].map((entry) => Object.freeze(entry) as LocalOnlyAllowlistEntry),
 );
 
@@ -545,14 +547,17 @@ const GATE1_QUEUE_VARIABLES: Readonly<Record<keyof typeof GATE1_QUEUE_DOCUMENTS,
 const ENGINE_REMOVE_REF = /^refs\/heads\/fx\/engine-remove-[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}$/;
 const TREE_PATH = /^(?!\/)(?!.*(?:^|\/)\.{1,2}(?:\/|$))[^\u0000-\u001f\u007f\\]{1,500}$/;
 const isSha = (v: unknown): boolean => typeof v === "string" && SHA.test(v);
-/** A22: only deletions (sha null) of files and links, from one base tree. A23: one commit on one parent. A24: only the removal branch. */
+/** The only two files whose text the removal may rewrite (the engine's marked sections), and the size of text it may write back. */
+export const ENGINE_REMOVE_EDITABLE_PATHS: readonly string[] = Object.freeze(["CLAUDE.md", ".gitignore"]);
+const ENGINE_REMOVE_EDIT_MAX = 1_048_576;
+/** A22: deletions (sha null) of files and links, or an edit of text for CLAUDE.md or .gitignore only (a regular file), from one base tree. A23: one commit on one parent. A24: only the removal branch. */
 const engineRemoveBodyFits = (id: string, body: unknown): boolean => {
   if (!isPlainObject(body)) return false;
   if (id === "A24") return hasExactKeys(body, ["ref", "sha"]) && typeof body.ref === "string" && ENGINE_REMOVE_REF.test(body.ref) && isSha(body.sha);
   if (id === "A23") return hasExactKeys(body, ["message", "tree", "parents"]) && typeof body.message === "string" && body.message.length >= 1 && body.message.length <= 500 && isSha(body.tree) && Array.isArray(body.parents) && body.parents.length === 1 && isSha(body.parents[0]);
   return (
     hasExactKeys(body, ["base_tree", "tree"]) && isSha(body.base_tree) && Array.isArray(body.tree) && body.tree.length >= 1 && body.tree.length <= 500 &&
-    body.tree.every((e) => isPlainObject(e) && hasExactKeys(e, ["path", "mode", "type", "sha"]) && typeof e.path === "string" && TREE_PATH.test(e.path) && (e.mode === "100644" || e.mode === "100755" || e.mode === "120000") && e.type === "blob" && e.sha === null)
+    body.tree.every((e) => isPlainObject(e) && typeof e.path === "string" && TREE_PATH.test(e.path) && e.type === "blob" && (hasExactKeys(e, ["path", "mode", "type", "sha"]) ? (e.mode === "100644" || e.mode === "100755" || e.mode === "120000") && e.sha === null : hasExactKeys(e, ["path", "mode", "type", "content"]) && ENGINE_REMOVE_EDITABLE_PATHS.includes(e.path) && (e.mode === "100644" || e.mode === "100755") && typeof e.content === "string" && Buffer.byteLength(e.content, "utf8") <= ENGINE_REMOVE_EDIT_MAX))
   );
 };
 const FX_GATE1_FAILURE_DESCRIPTIONS: readonly string[] = Object.values(FX_GATE1_DESCRIPTIONS.failure);
