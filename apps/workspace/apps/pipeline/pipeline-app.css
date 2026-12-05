@@ -218,6 +218,13 @@
 .pl-inbox-amount:focus-visible { outline: 2px solid var(--accent, #1aff80); outline-offset: 2px; }
 .pl-inbox-note { box-sizing: border-box; min-height: 44px; min-width: 12em; max-width: 100%; padding: 4px 8px; background: var(--bg-base, #000); color: inherit; border: 1px solid var(--accent, #1aff80); font: inherit; }
 .pl-inbox-sentence, .pl-plan-sentence { margin: 6px 0; overflow-wrap: anywhere; }
+.pl-notices { padding: 8px 14px 0; }
+.pl-notices[hidden] { display: none; }
+.pl-notices-list { list-style: none; margin: 0; padding: 0; }
+.pl-notice { box-sizing: border-box; border: 1px solid var(--border, rgba(26, 255, 128, 0.3)); background: var(--bg-surface, #0a0a0a); padding: 8px 10px; margin-bottom: 8px; overflow-wrap: anywhere; }
+.pl-notice-title { margin: 0 0 4px; font-size: 0.9rem; font-weight: 600; }
+.pl-notice-text { margin: 2px 0; }
+.pl-notice .pl-btn { min-height: 44px; }
 .pl-inbox-more { margin-top: 6px; }
 .pl-plan-head { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; }
 .pl-plan-line { margin: 4px 0; overflow-wrap: anywhere; }
