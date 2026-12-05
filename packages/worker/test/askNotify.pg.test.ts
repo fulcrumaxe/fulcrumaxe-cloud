@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { listEngineNotifyOwed, recordNotifyDelivery } from "@fx/db/src/engineNotify.js";
 import { createPool } from "@fx/db/src/pool.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { seedAccount, type SeedRefs } from "@fx/db/test/helpers/seed.js";
@@ -44,6 +45,12 @@ describe("notifyAsks [pg]", { timeout: 120_000 }, () => {
     fake = await startStrictResend(newResendWorld([KEY], ["verified.example"]));
     // Other test files leave asks behind in this shared database: record them as long since emailed so only this test's asks are due.
     await shiftStamps(`state IN ('open', 'overdue')`, -120, true);
+    // The same for engine events (migration 1163) other files left: they would add emails to this tick's counts.
+    for (let i = 0; i < 20; i++) {
+      const left = await listEngineNotifyOwed(receiptPool, 500);
+      if (left.length === 0) break;
+      for (const d of left) await recordNotifyDelivery(receiptPool, d.accountId, d.userId, d.kind, d.ref, false);
+    }
   });
   afterEach(async () => {
     await fake.close();
@@ -63,6 +70,8 @@ describe("notifyAsks [pg]", { timeout: 120_000 }, () => {
       } else {
         await admin.query(`UPDATE decision_asks SET notified_at = notified_at + make_interval(mins => $1), renotified_at = renotified_at + make_interval(mins => $1) WHERE ${where}`, [minutes]);
       }
+      // The window also counts the per-person delivery rows of those accounts (migration 1163), so they move with the ask stamps.
+      await admin.query(`UPDATE notify_deliveries SET stamped_at = stamped_at + make_interval(mins => $1) WHERE account_id IN (SELECT account_id FROM decision_asks WHERE ${where})`, [minutes]);
       await admin.query("COMMIT");
     } catch (err) {
       await admin.query("ROLLBACK");
