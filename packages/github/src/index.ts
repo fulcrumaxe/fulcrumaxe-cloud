@@ -40,6 +40,7 @@ export * from './issueReader.js';
 export * from './loginPermission.js';
 export * from './installationHttp.js';
 export * from './repoTreeSource.js';
+export * from './appBundleRead.js';
 export * from './repoInstallationResolver.js';
 export * from './installationOwnership.js';
 export * from './discoveryReaders.js';
