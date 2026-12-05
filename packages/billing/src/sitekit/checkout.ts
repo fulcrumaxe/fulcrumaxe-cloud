@@ -11,7 +11,7 @@ import {
 } from '../env.js';
 import { withPlatformOps } from '../pg.js';
 import { buildValidatedReturnUrl } from '../returnUrl.js';
-import { STRIPE_UNAVAILABLE_RESULT, noRefundsCheckoutLine, termsUrlFromEnv, type StripeLike } from '../stripeClient.js';
+import { STRIPE_UNAVAILABLE_RESULT, noRefundsCheckoutLine, privacyUrlFromEnv, termsUrlFromEnv, type StripeLike } from '../stripeClient.js';
 import { TAX_UNAVAILABLE_RESULT, checkoutTaxParams, isTaxUnavailableError } from '../tax.js';
 import type { BillingCtx } from '../types.js';
 import { SITEKIT_PLANS, SITEKIT_PRICES_PROVISIONAL, type SitekitProduct } from './plans.js';
@@ -163,7 +163,7 @@ export async function createSitekitCheckout(ctx: BillingCtx, input: SitekitCheck
         // An hour, so a session left behind stays payable only briefly (Stripe's minimum is 30 minutes).
         expires_at: Math.floor(Date.now() / 1000) + SESSION_LIFETIME_SECONDS,
         consent_collection: { terms_of_service: 'required' },
-        custom_text: { terms_of_service_acceptance: { message: noRefundsCheckoutLine(termsUrlFromEnv()) } },
+        custom_text: { terms_of_service_acceptance: { message: noRefundsCheckoutLine(termsUrlFromEnv(), privacyUrlFromEnv()) } },
         // The account's own Stripe customer, when it has one. A customer Checkout creates is never written to `accounts`.
         ...(account.stripe_customer_id ? { customer: account.stripe_customer_id } : {}),
         // G2 (Ruling 152): tax, tax id and billing address, as on the hosted checkout.

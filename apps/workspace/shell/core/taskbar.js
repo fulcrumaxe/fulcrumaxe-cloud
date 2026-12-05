@@ -583,7 +583,7 @@ import { workspaceMenuItems, syncElsewhereMarker, bindMenuKeys } from "./workspa
   // ── User menu ────────────────────────────────────────────────────
   // D#37 WS-C2 criterion 12: "Sign out" reachable from the dock/user
   // menu. userEl (the account name in the tray) is that entry point --
-  // clicking or activating it with the keyboard opens a one-item popup.
+  // clicking or activating it with the keyboard opens a popup (Help, when a support page is set, and Sign out).
 
   var userMenuOpen = false;
 
@@ -623,6 +623,21 @@ import { workspaceMenuItems, syncElsewhereMarker, bindMenuKeys } from "./workspa
       'display:block;width:100%;padding:8px 14px;background:none;border:none;' +
       'color:inherit;font:inherit;text-align:left;cursor:pointer;';
     signOutBtn.textContent = 'Sign out';
+    // G3: a Help entry that opens the support page. Hidden until /api/branding has served an https support_url.
+    var supportUrl = window.brandingData && window.brandingData.support_url;
+    if (typeof supportUrl === 'string' && /^https:\/\//.test(supportUrl)) {
+      var helpLink = document.createElement('a');
+      helpLink.setAttribute('role', 'menuitem');
+      helpLink.id = 'taskbar-help';
+      helpLink.href = supportUrl;
+      helpLink.target = '_blank';
+      helpLink.rel = 'noopener';
+      helpLink.style.cssText =
+        'display:block;width:100%;box-sizing:border-box;padding:8px 14px;color:inherit;font:inherit;text-align:left;text-decoration:none;';
+      helpLink.textContent = 'Help';
+      helpLink.addEventListener('click', closeUserMenu);
+      popup.appendChild(helpLink);
+    }
     popup.appendChild(signOutBtn);
     document.body.appendChild(popup);
     signOutBtn.addEventListener('click', function () {

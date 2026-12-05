@@ -109,6 +109,7 @@ describe('@fx/billing public export surface (security-review fix round 3, MUST 3
       'listPlans', // the plan list, read from the plan data (D#536)
       'noRefundsCheckoutLine',
       'termsUrlFromEnv',
+      'privacyUrlFromEnv',
       // D#3 K09a: the site-kit entitlement reads, the go-live check and two env readers.
       'isSetupPaid',
       'isSyncEntitled',

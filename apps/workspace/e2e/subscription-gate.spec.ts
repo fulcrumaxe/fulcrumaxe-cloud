@@ -144,7 +144,7 @@ test.describe("D#37 WS-L1 criterion 8: subscription-gate.spec.ts, four accounts"
     }
   });
 
-  test("a member of the SAME unsubscribed account sees the member copy (no support line)", async () => {
+  test("a member of the SAME unsubscribed account sees the member copy (support link)", async () => {
     await seedAccountStatus({ githubUserId: UNSUBSCRIBED_OWNER.githubUserId, status: "unsubscribed" });
     await seedMemberOfAccount({
       ownerGithubUserId: UNSUBSCRIBED_OWNER.githubUserId,
@@ -159,8 +159,8 @@ test.describe("D#37 WS-L1 criterion 8: subscription-gate.spec.ts, four accounts"
       await expect(page.locator("#subscription-gate-body")).toHaveText(
         "Your account doesn't have a subscription yet. Ask an owner or admin of this account to choose a plan.",
       );
-      // Member copy carries no "contact support" sentence.
-      await expect(page.locator("#subscription-gate-support-slot")).toBeEmpty();
+      // The support link shows for a member as well; it comes from /api/branding's support_url.
+      await expect(page.locator("#subscription-gate-support-slot a")).toHaveAttribute("href", /^https:\/\//);
 
       assertNoGatedRequests(requests, NO_SUBSCRIPTION_ALLOWED_V1);
       expect(cspViolations, `CSP violations: ${JSON.stringify(cspViolations)}`).toEqual([]);
@@ -321,6 +321,10 @@ test.describe("D#37 WS-F6: the gate screen's plan list (mocked API)", () => {
       const res = await route.fetch();
       await route.fulfill({ response: res, json: { ...(await res.json()), workspace_access: opts.access ?? "no_subscription", is_admin: !!opts.isAdmin } });
     });
+    await page.route("**/api/branding", async (route) => {
+      const res = await route.fetch();
+      await route.fulfill({ response: res, json: { ...(await res.json()), support_url: "https://help.example.test" } });
+    });
     await page.route("**/api/plans", (route) =>
       opts.plansUnavailable
         ? gateJson(route, 503, { error: { code: "plan_data_unavailable", message: "SECRET-SERVICE-TEXT" } })
@@ -347,6 +351,8 @@ test.describe("D#37 WS-F6: the gate screen's plan list (mocked API)", () => {
     await expect(page.locator('[data-plan="team"]')).toContainText("Up to 6 repos, always-on security reviewer");
     await expect(page.locator('[data-plan="scale"]')).toContainText("Unlimited repos, always-on security reviewer, priority queue");
     await expect(page.locator(".subscription-gate-subscribe")).toHaveCount(3);
+    // G3: the support link is the one /api/branding served.
+    await expect(page.locator("#subscription-gate-support-slot a")).toHaveAttribute("href", "https://help.example.test");
     expect(seen.requests.filter((r) => r === "GET /api/plans")).toHaveLength(1);
     expect(seen.requests.filter((r) => r === "GET /api/v1/onboarding")).toHaveLength(1);
     expect(v1AndEntitlements(seen.requests), "no /api/v1 or entitlements call before a click").toEqual([]);

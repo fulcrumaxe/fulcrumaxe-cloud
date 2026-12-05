@@ -213,13 +213,13 @@ describe("D#893 PR-7 criterion 3: /api/branding is dynamic from the product prof
 
   it("every surface on: the umbrella name, all six keys built from it", async () => {
     const body = await (await brandingResponse(read(flags()))).json();
-    expect(body).toEqual(brandBody(PRODUCT_NAME_CLOUD));
+    expect(body).toEqual({ ...brandBody(PRODUCT_NAME_CLOUD), support_url: "https://help.formalhosting.com" });
     expect(body).toMatchObject({ product_name: "fulcrumaxe cloud", welcome_message: "Welcome to fulcrumaxe cloud." });
   });
 
   it("any surface off: the Forge name", async () => {
     for (const off of [["pipeline"], ["compute"], SURFACE_KEYS.filter((k) => k !== "engine")]) {
-      expect(await (await brandingResponse(read(flags(off)))).json()).toEqual(brandBody(PRODUCT_NAME_FORGE));
+      expect(await (await brandingResponse(read(flags(off)))).json()).toEqual({ ...brandBody(PRODUCT_NAME_FORGE), support_url: "https://help.formalhosting.com" });
     }
   });
 
@@ -227,7 +227,7 @@ describe("D#893 PR-7 criterion 3: /api/branding is dynamic from the product prof
     const res = await brandingResponse(async () => {
       throw new Error("boom");
     });
-    expect(await res.json()).toEqual(brandBody(PRODUCT_NAME_FORGE));
+    expect(await res.json()).toEqual({ ...brandBody(PRODUCT_NAME_FORGE), support_url: "https://help.formalhosting.com" });
   });
 
   it("the route with no database login configured answers the catalogue default for production: Forge", async () => {
@@ -235,9 +235,9 @@ describe("D#893 PR-7 criterion 3: /api/branding is dynamic from the product prof
     try {
       delete process.env.DATABASE_URL_PLATFORM_OPS;
       delete process.env.FX_DEPLOY_ENV;
-      expect(await (await brandingGET()).json()).toEqual(brandBody(PRODUCT_NAME_FORGE));
+      expect(await (await brandingGET()).json()).toEqual({ ...brandBody(PRODUCT_NAME_FORGE), support_url: "https://help.formalhosting.com" });
       process.env.FX_DEPLOY_ENV = "staging";
-      expect(await (await brandingGET()).json()).toEqual(brandBody(PRODUCT_NAME_CLOUD));
+      expect(await (await brandingGET()).json()).toEqual({ ...brandBody(PRODUCT_NAME_CLOUD), support_url: "https://help.formalhosting.com" });
     } finally {
       if (saved.url !== undefined) process.env.DATABASE_URL_PLATFORM_OPS = saved.url;
       if (saved.env === undefined) delete process.env.FX_DEPLOY_ENV;

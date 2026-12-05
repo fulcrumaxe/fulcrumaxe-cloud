@@ -127,6 +127,7 @@ describe("D#37 WS-C criterion 2: static anonymous contract routes", () => {
         system_tag: "fulcrumaxe Forge",
         copyright: "© fulcrumaxe",
         welcome_message: "Welcome to fulcrumaxe Forge.",
+        support_url: "https://help.formalhosting.com",
       });
     } finally {
       if (savedDeployEnv === undefined) delete process.env.FX_DEPLOY_ENV;
