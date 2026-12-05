@@ -5,7 +5,7 @@
 //
 // Registration goes through the FULC global (see the Developer app's header
 // comment: an ES import of the SDK would blow the boot request budget).
-import { h, timeNode } from "../_lib/dom.js";
+import { h, surfaceOn, timeNode } from "../_lib/dom.js";
 import { renderMarkdown } from "../_lib/markdown.js";
 import { crossesBoundary, displayText, hasToolName, nextCarry } from "./runs-display-filter.js";
 import { openRunStream } from "../_lib/stream.js";
@@ -501,7 +501,7 @@ function mountApp(contentEl, launchArg) {
         const mine = (detail = { status: "ready", run: d.run, events: d.events.slice(0, EVENT_CAP), capped: d.capped, insight: undefined, ui: {} });
         mine.approval = { entry: null, copy: null, phase: null };
         mine.context = undefined;
-        if (isUuid(d.run.work_item_id)) {
+        if (isUuid(d.run.work_item_id) && surfaceOn("assistant")) { // D#893 PR-8b: no assistant panel for an account without the assistant
           mine.assistant = createAssistantPanel({ itemId: d.run.work_item_id, repoId: (signal) => loadWorkItemRepoId(d.run.work_item_id, undefined, signal) });
           mine.assistant.setRunEvents(mine.events);
         }

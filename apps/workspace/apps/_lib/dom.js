@@ -64,6 +64,15 @@ export function usd(n) {
   return "$" + n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 4 });
 }
 
+/**
+ * D#893 PR-8b: whether the account has a product area (a surface), as the shell read it at boot. Here for the same reason as usd(): a new _lib file costs a
+ * boot request. Anything but a clear yes is a no, so an unread, failed or missing answer never shows a hosted part; `engine` is always on.
+ */
+export function surfaceOn(key) {
+  const s = typeof window !== "undefined" ? window.FULCSurfaces : null;
+  return !!s && typeof s.on === "function" && s.on(key) === true;
+}
+
 // ───────── D#600 CX-9b: the context rules panel ─────────
 // D#600 CX-9b: the context rules panel, shared by the Repos app (a repository's rules and its budget) and the Pipeline item pane (one item's rules).
 // Lives in this file because each new app file costs a boot request and the boot budget is full. A pin keeps a file in the run's prompt; an exclude keeps a path out of what the

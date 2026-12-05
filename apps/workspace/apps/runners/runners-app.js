@@ -5,7 +5,7 @@
 // The words and every decision come from GET /api/runners (runners-fleet.js words them). Every node is built with h(), so server text renders as text.
 // Controls use aria-disabled, not disabled, so a pressed control keeps focus while its request is in flight, and a second press is ignored.
 // After a dialog closes, focus goes back to the control that opened it, found by id because the list is rebuilt after every read.
-import { h, timeNode } from "../_lib/dom.js";
+import { h, surfaceOn, timeNode } from "../_lib/dom.js";
 import { onRefresh } from "../../core/cloud-live.js";
 import {
   CHECK_READ_FAILED, SANDBOX_ACTION, MODE_WORDS, ONLY_ADMINS, TTL_CHOICES, FLEET_REFRESH_MS, accountText, agoText, capacityText, controlList, createAdder, createFleet, factsText, NO_PREFLIGHT, PREFLIGHT_OK, preflightLines, heldBackText, loadRepoChoices, provText, runnerLimitText, sandboxCommandText, sandboxConfirm, sandboxControls, sandboxLine, sandboxQuotaLines, sandboxStatusText, stateParts, versionText,
@@ -326,14 +326,17 @@ function mountApp(contentEl) {
     // A server that waits for a Claude sign-in has its request read once, so a page opened mid-sign-in shows where it is; a live one is then followed by the panel itself.
     servers.loadList().then(() => servers.list.items.filter((s) => s.runnerId).forEach((s) => (needsSignIn(s) && signin.load(s.runnerId, s.statusAt), s.ghLogin && gh.load(s.runnerId, s.statusAt))));
   }
+  // D#893 PR-8b: the Fleet tab serves hosted pipeline runs, so it is there only for an account that has the pipeline. The Machines and Servers tabs always are.
+  const visibleTabs = () => TABS.filter(([id]) => id !== "fleet" || surfaceOn("pipeline"));
   function selectTab(id) {
+    if (!visibleTabs().some(([t]) => t === id)) id = "machines";
     tab = id;
     created = false;
     paint();
     if (id === "servers") loadServers();
   }
   const tabBar = () =>
-    h("div", { class: "runners-tabs", role: "tablist", "aria-label": "Machines sections" }, TABS.map(([id, label], i) =>
+    h("div", { class: "runners-tabs", role: "tablist", "aria-label": "Machines sections" }, visibleTabs().map(([id, label], i, tabs) =>
       h("button", {
         type: "button", role: "tab", id: "runners-tab-" + id, class: "runners-btn", "aria-selected": tab === id ? "true" : "false", "aria-controls": "runners-panel", "data-testid": "runners-tab-" + id,
         onClick: () => selectTab(id),
@@ -341,7 +344,7 @@ function mountApp(contentEl) {
           const to = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
           if (to === 0) return;
           e.preventDefault();
-          selectTab(TABS[(i + to + TABS.length) % TABS.length][0]);
+          selectTab(tabs[(i + to + tabs.length) % tabs.length][0]);
           focusId("runners-tab-" + tab);
         },
       }, label)));
@@ -914,6 +917,7 @@ function mountApp(contentEl) {
   function paint() {
     const doc = root.ownerDocument;
     const held = root.contains(doc.activeElement) ? doc.activeElement.id : "";
+    if (tab === "fleet" && !surfaceOn("pipeline")) tab = "machines";
     if (tab === "fleet") paintFleet();
     else root.replaceChildren(h("div", { class: "runners-page" }, tabBar(), tab === "machines" ? paintMachines() : paintServers()));
     if (held) focusId(held);

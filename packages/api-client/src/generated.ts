@@ -3811,24 +3811,24 @@ export interface Operations {
     body: undefined;
     response: {
       period_start: string;
-      model: {
+      model?: {
         spent_usd: number;
         reserved_usd: number;
         limit_usd: number;
       };
-      foreground_compute: {
+      foreground_compute?: {
         spent_usd: number;
         reserved_usd: number;
         limit_usd: number;
       };
-      background_compute: {
+      background_compute?: {
         spent_usd: number;
         reserved_usd: number;
         limit_usd: number;
       };
       own_plan_api_equivalent_usd: number;
       engine_api_equivalent_usd: number;
-      compute_notice: ({
+      compute_notice?: ({
         code: "compute_allowance_80";
         message: string;
       }) | (null);
