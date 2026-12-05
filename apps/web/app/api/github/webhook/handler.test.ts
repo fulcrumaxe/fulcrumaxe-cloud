@@ -578,3 +578,44 @@ describe("the webhook's sibling conflict wake", () => {
     }
   });
 });
+
+// D#893: the wakes of the merge queue, gate re-ask, sibling conflicts, plane parity and instruction import belong to the pipeline. The delivery says whether the account has
+// that surface; with it off only the twin parity wake runs (it is shared engine plumbing).
+describe("the webhook's repo wakes follow the pipeline surface", () => {
+  const event = (pipelineOn?: boolean) => ({
+    accountId: "11111111-1111-4111-8111-111111111111",
+    repoId: "22222222-2222-4222-8222-222222222222",
+    eventName: "push" as const,
+    payload: { ref: "refs/heads/main", repository: { full_name: "acme/widgets", default_branch: "main" }, commits: [{ added: [], modified: ["CLAUDE.md"], removed: [] }] },
+    ...(pipelineOn === undefined ? {} : { pipelineOn }),
+  });
+  async function wake(e: ReturnType<typeof event>): Promise<void> {
+    vi.stubEnv("DATABASE_URL_APP_USER", "postgres://u:p@127.0.0.1:1/none");
+    vi.stubEnv("DATABASE_URL_PLATFORM_OPS", "postgres://u:p@127.0.0.1:1/none");
+    siblingWake.calls.length = 0;
+    recorded.statements.length = 0;
+    try {
+      await defaultGithubWebhookDeps().onRepoEvent!(e as never).catch(() => undefined);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  }
+  const instructionMarks = () => recorded.statements.filter((s) => /INSERT INTO repo_instruction_files/.test(s.sql));
+
+  it("surface off: no queue, sibling or instruction wake runs", async () => {
+    await wake(event(false));
+    expect(siblingWake.calls).toEqual([]);
+    expect(instructionMarks()).toEqual([]);
+  });
+
+  it("surface on: the wakes run as before", async () => {
+    await wake(event(true));
+    expect(siblingWake.calls).toHaveLength(1);
+    expect(instructionMarks()).toHaveLength(1);
+  });
+
+  it("no flag (a caller that does not say): the wakes run as before", async () => {
+    await wake(event());
+    expect(siblingWake.calls).toHaveLength(1);
+  });
+});

@@ -1,3 +1,4 @@
+import { ENGINE_RUN_ROLES, logSurfaceSkip, surfaceOnWith } from '@fx/features/src/surfaceGuard.js';
 import type { Pool, PoolClient } from 'pg';
 import { withTenant } from './pg.js';
 import { backgroundBudgetUsd, foregroundBudgetUsd } from './plans.js';
@@ -225,6 +226,13 @@ export async function reserveWith(client: PoolClient, params: ReserveParams): Pr
     );
   }
 
+  // D#893: a reservation starts paid work. Before any write, an account without the pipeline surface is refused with one fixed code. A run of an engine role
+  // (the project survey) is engine work and is never held by this surface; a handoff reservation (no run yet) is pipeline work.
+  if (!(await engineRun(client, params)) && !(await surfaceOnWith(client, params.accountId, 'pipeline'))) {
+    logSurfaceSkip('pipeline', 'reserve');
+    return { decision: 'deny', reason: 'surface_off' };
+  }
+
   const purpose: Purpose = params.purpose ?? 'run';
   const estimateModelUsd = params.estimateModelUsd ?? 0;
   const estimateComputeUsd = params.estimateComputeUsd ?? 0;
@@ -406,6 +414,13 @@ export async function reserveWith(client: PoolClient, params: ReserveParams): Pr
   if (envelopeId !== null && envelopeCharge > 0) await recordEnvelopeCharge(client, params.accountId, params.runId!, envelopeId, envelopeCharge);
 
   return { decision: 'admit', reservations: admitted };
+}
+
+/** True when the reservation is for a run whose role is engine work (read under the account's own transaction; a missing run is not one). */
+async function engineRun(client: PoolClient, params: ReserveParams): Promise<boolean> {
+  if (params.runId === null) return false;
+  const { rows } = await client.query<{ role: string }>('SELECT role FROM agent_runs WHERE account_id = $1 AND id = $2', [params.accountId, params.runId]);
+  return rows[0] !== undefined && ENGINE_RUN_ROLES.includes(rows[0].role);
 }
 
 /** Opens its own `withTenant` transaction, then delegates every decision to `reserveWith`. */

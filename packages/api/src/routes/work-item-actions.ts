@@ -1,3 +1,4 @@
+import { assertSurfaceOn } from "@fx/features/src/surfaceGuard.js";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { requestRunAction } from "@fx/core/src/runActions/index.js";
@@ -70,6 +71,8 @@ async function driven(ctx: RouteContext, id: string, write: (move: Parameters<ty
   const signal = runActionDeps.getRunActionSignal();
   if (!signal) throw new RunActionsUnavailableError();
   const key = ctx.idempotencyKey || undefined;
+  // D#893: these moves write, then start the stage driver; refused before the write when the account's pipeline surface is off.
+  await assertSurfaceOn(ctx.pool, ctx.principal.accountId, "pipeline", `work_item_${kind}`);
 
   await guarded(() => write({ pool: ctx.pool, principal: ctx.principal, idempotencyKey: key ?? null }, id));
 
@@ -181,6 +184,7 @@ async function requestChangesRoute(ctx: RouteContext, id: string, note: string) 
   if (!signal) throw new RunActionsUnavailableError();
   const key = ctx.idempotencyKey || undefined;
   const { accountId, userId, tokenId } = ctx.principal;
+  await assertSurfaceOn(ctx.pool, accountId, "pipeline", "work_item_request_changes");
   const seen = key
     ? await withTenant(ctx.pool, accountId, userId, tokenId, async (client) => (await client.query("SELECT 1 FROM run_action_requests WHERE requested_by = $1 AND idempotency_key = $2", [`session:${userId}`, key])).rowCount !== 0)
     : false;

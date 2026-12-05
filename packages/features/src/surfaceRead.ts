@@ -85,10 +85,37 @@ interface MemoEntry {
   readonly snapshot: SurfaceSnapshot;
 }
 
+/** The part of a transaction client the in-transaction read needs. */
+export interface SurfaceClient {
+  query(sql: string): Promise<{ rows: SurfaceStateRow[] }>;
+}
+
 export interface SurfaceReader {
   /** `accountId` omitted or null reads the environment level (no account's overrides). */
   get(pool: DbPool, accountId?: string | null): Promise<SurfaceSnapshot>;
+  /**
+   * The same answer for an account, read on a client that is already inside that account's transaction (`reserveWith`'s). Shares the memo with `get`. A
+   * failed read is rolled back to a savepoint, so the caller's transaction stays usable, and answers the catalogue defaults.
+   */
+  getWith(client: SurfaceClient, accountId: string): Promise<SurfaceSnapshot>;
   clear(): void;
+}
+
+/** One `surface_states()` call on a client inside a transaction, behind a savepoint so a failure does not abort the transaction. */
+async function queryStatesOnClient(client: SurfaceClient, accountId: string): Promise<readonly SurfaceStateRow[]> {
+  await client.query("SAVEPOINT surface_read");
+  try {
+    // surface_states() answers for the connection's own account. A client set to another account must not fill (or read) this account's memo entry.
+    const bound = await client.query("SELECT current_setting('app.account_id', true) AS account_id");
+    if ((bound.rows[0] as unknown as { account_id?: string | null } | undefined)?.account_id !== accountId) throw new Error("surface read: the client's account is not the one asked for");
+    const { rows } = await client.query("SELECT surface_key, env_state, account_state FROM surface_states()");
+    await client.query("RELEASE SAVEPOINT surface_read");
+    return rows;
+  } catch (err) {
+    await client.query("ROLLBACK TO SAVEPOINT surface_read");
+    await client.query("RELEASE SAVEPOINT surface_read");
+    throw err;
+  }
 }
 
 export function createSurfaceReader(options: SurfaceReaderOptions = {}): SurfaceReader {
@@ -103,13 +130,12 @@ export function createSurfaceReader(options: SurfaceReaderOptions = {}): Surface
 
   const fresh = (entry: MemoEntry | undefined): SurfaceSnapshot | undefined => (entry !== undefined && now() - entry.at < ttl && now() >= entry.at ? entry.snapshot : undefined);
 
-  return {
-    async get(pool, accountId = null) {
+  const load = async (accountId: string | null, read: () => Promise<readonly SurfaceStateRow[]>): Promise<SurfaceSnapshot> => {
       const hit = fresh(accountId === null ? environmentEntry : accountEntries.get(accountId));
       if (hit !== undefined) return hit;
       const env = deployEnv();
       try {
-        const { environmentRows, accountRows } = mapSurfaceStates(await readRows(pool, accountId));
+        const { environmentRows, accountRows } = mapSurfaceStates(await read());
         const snapshot: SurfaceSnapshot = { surfaces: resolveSurfaces({ deployEnv: env, environmentRows, accountRows }), fallback: false };
         const entry: MemoEntry = { at: now(), snapshot };
         if (accountId === null) environmentEntry = entry;
@@ -127,7 +153,11 @@ export function createSurfaceReader(options: SurfaceReaderOptions = {}): Surface
         onFallback({ deployEnv: normalizeDeployEnv(env), errorName: err instanceof Error ? err.name : "unknown" });
         return { surfaces: resolveSurfaces({ deployEnv: env }), fallback: true };
       }
-    },
+  };
+
+  return {
+    get: (pool, accountId = null) => load(accountId, () => readRows(pool, accountId)),
+    getWith: (client, accountId) => load(accountId, () => queryStatesOnClient(client, accountId)),
     clear() {
       environmentEntry = undefined;
       accountEntries.clear();
@@ -140,6 +170,11 @@ const defaultReader = createSurfaceReader();
 /** The process-wide reader: `getSurfaces(pool)` for the environment, `getSurfaces(pool, accountId)` for one account. */
 export function getSurfaces(pool: DbPool, accountId?: string | null): Promise<SurfaceSnapshot> {
   return defaultReader.get(pool, accountId);
+}
+
+/** The same read for a client already inside the account's transaction (a failed read does not abort that transaction). */
+export function getSurfacesWith(client: SurfaceClient, accountId: string): Promise<SurfaceSnapshot> {
+  return defaultReader.getWith(client, accountId);
 }
 
 /** Test seam for the process-wide reader's memo. */

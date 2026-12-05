@@ -212,6 +212,7 @@ const ADMIT_DENY_REASON_SET: Readonly<Record<AdmitDenyReason, true>> = {
   envelope_exceeded: true,
   model_budget_exceeded: true,
   compute_cap_exceeded: true,
+  surface_off: true,
   runner_daily_limit: true,
   public_repo: true,
   repo_visibility_unknown: true,

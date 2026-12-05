@@ -129,7 +129,10 @@ export function defaultGithubWebhookDeps(): GithubWebhookHandlerDeps {
     // D#519 MQ3-b: a pull request or CI event for a repo with a live merge-queue entry wakes the queue. The merge gate asks itself again when the public pull
     // request opens or its checks finish green (D#6). A merged pull request also wakes the repository's other open pull requests that now conflict. They are independent: one failing does not skip the others.
     onRepoEvent: async (event) => {
-      const results = await Promise.allSettled([wakeMergeQueue(cachedAppUserPool!, event), wakeGateReask(cachedAppUserPool!, event), wakeSiblingConflicts(cachedAppUserPool!, event), wakePlaneParity(cachedAppUserPool!, event), wakeTwinParity(cachedAppUserPool!, event, markTwinParityDue), wakeRepoInstructionImport(cachedAppUserPool!, event)]);
+      // D#893: the wakes of the merge queue, gate re-ask, sibling conflicts, plane parity and instruction import are the pipeline's; an account without that surface gets only the twin parity wake.
+      const pool = cachedAppUserPool!;
+      const wakes: Array<Promise<unknown>> = event.pipelineOn === false ? [wakeTwinParity(pool, event, markTwinParityDue)] : [wakeMergeQueue(pool, event), wakeGateReask(pool, event), wakeSiblingConflicts(pool, event), wakePlaneParity(pool, event), wakeTwinParity(pool, event, markTwinParityDue), wakeRepoInstructionImport(pool, event)];
+      const results = await Promise.allSettled(wakes);
       const failed = results.find((r): r is PromiseRejectedResult => r.status === "rejected");
       if (failed) throw failed.reason;
     },

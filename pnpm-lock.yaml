@@ -542,6 +542,9 @@ importers:
       '@fx/decisions':
         specifier: workspace:*
         version: link:../decisions
+      '@fx/features':
+        specifier: workspace:*
+        version: link:../features
       '@fx/plan-data':
         specifier: workspace:*
         version: link:../plan-data
@@ -908,6 +911,9 @@ importers:
       '@fx/db':
         specifier: workspace:*
         version: link:../db
+      '@fx/features':
+        specifier: workspace:*
+        version: link:../features
       '@fx/gh-policy':
         specifier: workspace:*
         version: link:../gh-policy
@@ -1637,6 +1643,9 @@ importers:
       '@fx/core':
         specifier: workspace:*
         version: link:../core
+      '@fx/features':
+        specifier: workspace:*
+        version: link:../features
       '@fx/plan-data':
         specifier: workspace:*
         version: link:../plan-data
@@ -1803,6 +1812,9 @@ importers:
       '@fx/decisions':
         specifier: workspace:*
         version: link:../decisions
+      '@fx/features':
+        specifier: workspace:*
+        version: link:../features
       '@fx/github':
         specifier: workspace:*
         version: link:../github

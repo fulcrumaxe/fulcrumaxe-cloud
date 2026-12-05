@@ -1,3 +1,4 @@
+import { assertSurfaceOn } from "@fx/features/src/surfaceGuard.js";
 import { markWorkPending } from "@fx/core/src/pendingWork.js";
 import { z } from "zod";
 import { childLaunchSentence } from "@fx/core/src/decisions/childLaunch.js";
@@ -101,6 +102,8 @@ export const subItemApprovalRoutes: RouteEntry[] = [
       const { accountId, userId, tokenId } = ctx.principal;
       const id = input.params.id!;
       const key = input.params.key!;
+      // D#893: launching a sub-item starts pipeline work. Checked here, on the request's own pool, before the worker's approval writes its receipt, so a refusal leaves no receipt.
+      await assertSurfaceOn(ctx.pool, accountId, "pipeline", "sub_item_approve");
       try {
         const done = await approve({ principal: { accountId, userId, ...(tokenId ? { tokenId } : {}) }, workItemId: id, key });
         if (done.replayed) ctx.markReplayed?.();
