@@ -1317,7 +1317,7 @@ test.describe("the engine track and the track choice (D#845 ON-6)", () => {
 
   test("machine step open: the prerequisites, then the commands from this origin; Copy copies exactly the text shown", async ({ page, context }) => {
     await context.grantPermissions(["clipboard-read", "clipboard-write"]);
-    const m = mock({ onboarding: [json(states({ machine: "active" }))], ...withEnginePlan(29) });
+    const m = mock({ onboarding: [json(states({ machine: "active" }))], ...withEnginePlan(31) });
     await engineSetup(page, m, extra({ machine: null }));
     await bootToDesktop(page);
     const origin = new URL(page.url()).origin;
@@ -1325,7 +1325,7 @@ test.describe("the engine track and the track choice (D#845 ON-6)", () => {
       "A Claude subscription",
       "A GitHub account",
       "A computer running Linux, macOS or Windows with WSL2, or a Hetzner Cloud account",
-      "Price: $29.00 a month per engine",
+      "Price: $31.00 a month per engine",
       "Time to Live: usually 15–30 minutes",
     ]);
     const shown = await eng(page, "machine").locator('[data-testid="ob-cmd"]').allTextContents();
@@ -1351,7 +1351,7 @@ test.describe("the engine track and the track choice (D#845 ON-6)", () => {
   });
 
   test("an Engine plan listed among the hosted plans is not the Engine price: the line does not invent one", async ({ page }) => {
-    await engineSetup(page, mock({ onboarding: [json(states({ machine: "active" }))], plans: [...PLANS.plans, { id: "engine", price_usd_month: 29, repo_limit: 1 }] }), extra());
+    await engineSetup(page, mock({ onboarding: [json(states({ machine: "active" }))], plans: [...PLANS.plans, { id: "engine", price_usd_month: 31, repo_limit: 1 }] }), extra());
     await bootToDesktop(page);
     await expect(ob(page).locator('[data-testid="ob-prereq-line"]').nth(3)).toHaveText("Price: shown when you choose a plan");
   });
