@@ -571,6 +571,8 @@ describe('audit_write / audit_write_system: append-only, unforgeable audit_log (
         '1153_twin_rule_pin.sql',
         // 1158 (D#587 FU-471) adds columns, a grant and policies over 1035's managed_servers and a function to 0786's provisioning role, so it goes with them.
         '1158_machine_boot_report.sql',
+        // 1167 (D#845 TR-1) restates 1153's twin audit policy and adds functions to 1097's repo_twins_owner, so it goes with them.
+        '1167_twin_two_repo_mode.sql',
       ];
       const AUDIT_WRITE_MIGRATIONS = allFiles.filter(
         (f) => BUILDS_ON_HELD_BACK.includes(f) || isAuditWriteMigration(readFileSync(path.join(DEFAULT_MIGRATIONS_DIR, f), 'utf8')),

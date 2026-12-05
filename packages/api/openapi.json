@@ -22174,6 +22174,206 @@
         }
       }
     },
+    "/api/v1/twins/{id}/mode": {
+      "post": {
+        "operationId": "setRepoTwinMode",
+        "summary": "Switch a twin between publish mode and two-repo mode (owner or admin)",
+        "description": "`{id}` is the twin. `publish` is today's flow and needs nothing. `two_repo` keeps code, CI and merges on the public repo and needs `q5`, the person's statement (all three fields `true`, `version` `q5-1`), and a two-repo check that passes NOW: the cloud re-reads GitHub (the App is on the public repo, the twin's Actions are off, the public default branch is protected by a ruleset or classic protection our App cannot bypass with a review that goes stale on a push, the workflow token is read-only and cannot approve pull requests, no self-hosted runners, the two repos are private and public as expected and on one installation) and refuses with a closed `data.code` otherwise. The statement is kept whole on the `twin.mode_changed` audit row. Off until two-repo mode is switched on.",
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {
+                  "mode": {
+                    "type": "string",
+                    "enum": [
+                      "publish",
+                      "two_repo"
+                    ]
+                  },
+                  "q5": {
+                    "type": "object",
+                    "properties": {
+                      "version": {
+                        "type": "string",
+                        "const": "q5-1"
+                      },
+                      "no_actions_secrets_reachable": {
+                        "type": "boolean",
+                        "const": true
+                      },
+                      "secrets_in_default_branch_environments": {
+                        "type": "boolean",
+                        "const": true
+                      },
+                      "no_self_hosted_runners": {
+                        "type": "boolean",
+                        "const": true
+                      }
+                    },
+                    "required": [
+                      "version",
+                      "no_actions_secrets_reachable",
+                      "secrets_in_default_branch_environments",
+                      "no_self_hosted_runners"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "required": [
+                  "mode"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Switch a twin between publish mode and two-repo mode (owner or admin)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "type": "object",
+                  "properties": {
+                    "mode": {
+                      "type": "string",
+                      "enum": [
+                        "publish",
+                        "two_repo"
+                      ]
+                    },
+                    "changed": {
+                      "type": "boolean"
+                    },
+                    "public_default_branch": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "mode",
+                    "changed",
+                    "public_default_branch"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`: no such twin.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`two_repo_refused` (`data.code` is one of the closed codes: `app_not_on_public_repo`, `not_same_installation`, `public_repo_not_public`, `twin_repo_not_private`, `twin_actions_enabled`, `actions_settings_unreadable`, `workflow_token_not_read_only`, `actions_can_approve_prs`, `self_hosted_runners`, `no_protected_default_branch`, `default_branch_unreadable`, `github_unavailable`, `check_missing`, `check_stale`, `q5_required`) or `twin_state`. Nothing changed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Error `rate_limited`: this account or user made too many calls to this operation in a short time. Carries an integer `Retry-After` in seconds; nothing was done.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before trying again.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`not_configured`: two-repo mode is not on yet.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/twins/{id}/merge": {
       "post": {
         "operationId": "mergeRepoTwinPr",
