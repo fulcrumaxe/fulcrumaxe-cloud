@@ -66,6 +66,7 @@ import { loadGitTicketSigner } from "./gitTicketSigner.js";
 import { createRunnerGitTicketFacade, type RunnerGitTicketFacade } from "./runnerGitTicket.js";
 import { createRunnerPlanePushFacade, type RunnerPlanePushFacade } from "./runnerPlanePush.js";
 import { createRunnerMemoryProposalsFacade, type RunnerMemoryProposalsFacade } from "./runnerMemoryProposals.js";
+import { createRunnerAppPublishFacade, type RunnerAppPublishDeps, type RunnerAppPublishFacade } from "./runnerAppPublish.js";
 import { createRunnerPlaneMergeStore, type RunnerPlaneMergeStore } from "./runnerPlaneMerge.js";
 import { createPlanePublish, createPublishSettler, type PlanePublish, type PlanePublishDeps } from "./planePublish.js";
 import { createRunActionFacade, type RunActionFacade } from "./runActions.js";
@@ -168,6 +169,8 @@ export interface WorkerPorts {
   /** D#6 R2b criterion 12: the runner tier's limits. Absent, they are read from the plan data (`runnerLimitsFor`), and unavailable plan data refuses every runner run. */
   runnerLimits?: RunnerLimitsPort;
   /** D#598 P1f-5b: what the paired-publish step needs from outside the worker (the built hook, the commit identity, the GitHub reads). Absent, the step answers `not_configured` and starts nothing. */
+  /** D#473 FA-10b2: a `repo_map` tree reader for one repository (apps/web supplies the live one). Absent, a runner-signed app publish is refused `not_configured` (503). */
+  appPublishTree?: RunnerAppPublishDeps["openTree"];
   planePublish?: Pick<PlanePublishDeps, "hook" | "identity" | "privateHead" | "privateDefaultHead" | "hosted" | "pullRequests" | "stackBase">;
 }
 
@@ -237,7 +240,7 @@ export interface CreateWorkerOptions {
  * worker's own sweep/kick only, never directly callable from a user request.
  * H14c-3b's CARRY-28 enforces caller authorisation.
  */
-export interface Worker extends PlanePublish, Pick<SurveyStartFacade, "startSurveyRun" | "endSurveyAtDeadline">, RunActionFacade, RunnerLeaseFacade, RunnerClaimFacade, RunnerDoneFacade, RunnerGitTicketFacade, RunnerPlanePushFacade, RunnerMemoryProposalsFacade, RunnerQueueSweeper, RunnerLeaseSweeper, Pick<RunHandoffs, "sweepRunHandoffs" | "completeRunHandoff" | "completeHandoffOnDone">, RunnerNoticeSweeper, InvariantSweeper, Pick<StageResume, "sweepParkedStages">, Pick<GateReask, "wakeMergeGate" | "wakeConflictingSiblings">, PreviewFacade, RetryFacade, AdvanceFacade, ResumeFacade, ContinueFacade {
+export interface Worker extends PlanePublish, Pick<SurveyStartFacade, "startSurveyRun" | "endSurveyAtDeadline">, RunActionFacade, RunnerLeaseFacade, RunnerClaimFacade, RunnerDoneFacade, RunnerGitTicketFacade, RunnerPlanePushFacade, RunnerMemoryProposalsFacade, RunnerAppPublishFacade, RunnerQueueSweeper, RunnerLeaseSweeper, Pick<RunHandoffs, "sweepRunHandoffs" | "completeRunHandoff" | "completeHandoffOnDone">, RunnerNoticeSweeper, InvariantSweeper, Pick<StageResume, "sweepParkedStages">, Pick<GateReask, "wakeMergeGate" | "wakeConflictingSiblings">, PreviewFacade, RetryFacade, AdvanceFacade, ResumeFacade, ContinueFacade {
   registry: ExecutionTargetRegistry;
   /** EB-8a: signs an engine bridge command with the job-signing key; null while that key is not configured (the pull route then answers 503). */
   engineCommandSigner: Pick<JobSigner, "keyId" | "signEngineCommand" | "signSandboxCommand" | "signMachineJob" | "signMachineCommand"> | null;
@@ -609,6 +612,7 @@ export async function buildWorker(options: BuildWorkerOptions): Promise<BuiltWor
       ...runnerGitTickets,
       ...runnerPlanePush,
       ...createRunnerMemoryProposalsFacade(pools.runnerPool),
+      ...createRunnerAppPublishFacade(pools.runnerPool, options.ports.appPublishTree),
       ...runnerLeaseSweep,
       sweepRunHandoffs: runHandoffs.sweepRunHandoffs,
       sweepParkedStages: stageResume.sweepParkedStages,
@@ -710,6 +714,8 @@ export function createWorker(options: CreateWorkerOptions): Promise<Worker> {
       planePushReportContext,
       planePushRecordReport,
       memoryProposals,
+      appPublish,
+      appPublishReady,
       sweepRunnerLeases,
       sweepRunHandoffs,
       completeRunHandoff,
@@ -815,6 +821,8 @@ export function createWorker(options: CreateWorkerOptions): Promise<Worker> {
         openPublicPullRequest,
         planePushRecordReport,
         memoryProposals,
+        appPublish,
+        appPublishReady,
         sweepRunnerLeases,
         sweepRunHandoffs,
         completeRunHandoff,

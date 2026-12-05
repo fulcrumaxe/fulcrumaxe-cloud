@@ -81,7 +81,7 @@ export class AppCatalog {
   }
 
   /**
-   * FA-10b1 (migration 1175): a runner-signed publish. The session must hold app.account_id and app.runner_id; the account comes from the runner's own row and the version
+   * FA-10b1 (migration 1175): a runner-signed publish. The session must hold app.account_id and the runner session value; the account comes from the runner's own row and the version
    * is credited to the user who registered the runner. Always pending. The blobs must already be stored. The database raises its refusals by name (repo_not_connected,
    * runner_owner_inactive, app_limit_reached, ...); an unknown or revoked runner is an insufficient_privilege error.
    */

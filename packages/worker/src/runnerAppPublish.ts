@@ -70,3 +70,37 @@ export async function publishAppFromRunner(deps: RunnerAppPublishDeps, input: Ru
     throw e;
   }
 }
+
+/** The worker method behind `POST /api/runner/app-publish`. One method; the runner login's pool is captured here and never exposed. */
+export interface RunnerAppPublishFacade {
+  /** False when no tree reader was supplied: the route answers 503 BEFORE it spends the account's hourly slot. */
+  appPublishReady(): boolean;
+  appPublish(input: RunnerAppPublishInput): Promise<RunnerAppPublishResult>;
+}
+
+/**
+ * `openTree` is the one outside dependency (apps/web supplies the live `repo_map` reader). Without it every publish is refused `not_configured`, which the route answers 503: nothing is read or written.
+ * The repository's name is read from the account's own row, so a repository id of another account resolves to nothing.
+ */
+export function createRunnerAppPublishFacade(runnerPool: Pool, openTree?: RunnerAppPublishDeps["openTree"]): RunnerAppPublishFacade {
+  return {
+    appPublishReady: () => openTree !== undefined,
+    appPublish: async (input) => {
+      if (!openTree) return { kind: "refused", code: "not_configured" };
+      return publishAppFromRunner(
+        {
+          pool: runnerPool,
+          openTree,
+          limitFor: appLimitFromAccount(runnerPool),
+          resolveRepo: (accountId, repoId) =>
+            withTenant(runnerPool, accountId, async (client) => {
+              const { rows } = await client.query<{ gh_owner: string | null; gh_name: string | null }>("SELECT gh_owner, gh_name FROM repos WHERE id = $1 AND account_id = $2", [repoId, accountId]);
+              const r = rows[0];
+              return r?.gh_owner && r.gh_name ? { owner: r.gh_owner, name: r.gh_name } : null;
+            }),
+        },
+        input,
+      );
+    },
+  };
+}

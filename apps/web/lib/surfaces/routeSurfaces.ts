@@ -41,6 +41,7 @@ export const WEB_ROUTE_SURFACES: Readonly<Record<string, Target>> = {
   "runner/machine-login/[request_id]/gh-report/route.ts": "engine",
   "runner/machine-login/[request_id]/report/route.ts": "engine",
   "runner/memory-proposals/route.ts": "memory",
+  "runner/app-publish/route.ts": "apps",
   "runner/plane-merge-claim/route.ts": "pipeline",
   "runner/plane-merge-report/route.ts": "always", // finish path: never gated
   "runner/plane-merge-verify/route.ts": "pipeline",

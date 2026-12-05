@@ -61,11 +61,11 @@ export const DESKTOP_APPS: Readonly<Record<string, Classified>> = {
 
 /**
  * Surfaces whose key exists (catalogue, CHECK constraint) before anything is classified under it. `engine_assistant` carries the Engine
- * Console chat (phase 2) and `apps` and `app_market` (D#473 FA-01) wait for the app routes and windows. No route exists yet for any of them; each
+ * Console chat (phase 2) and `app_market` (D#473 FA-01) wait for the app routes and windows (`apps` left the list with the runner app-publish route, FA-10b2). No route exists yet for either; each
  * route will map itself to its key in `OPERATION_SURFACES`, at which point the key leaves this list (`test/surfaceInventory.test.ts` fails while a
  * reserved key is already claimed, so the list cannot go stale).
  */
-export const RESERVED_SURFACES: readonly SurfaceKey[] = ["engine_assistant", "apps", "app_market"];
+export const RESERVED_SURFACES: readonly SurfaceKey[] = ["engine_assistant", "app_market"];
 
 // ---------------------------------------------------------------------------
 // Onboarding steps (ENGINE_STEPS in @fx/core engineTrack, ONBOARDING_STEPS in progress)
@@ -280,6 +280,7 @@ export const WEB_ROUTE_RULES: readonly WebRouteRule[] = [
   { match: "runner/plane-merge-", surface: "pipeline" },
   { match: "runner/deploy-order-", surface: "pipeline" },
   { match: "runner/memory-proposals/", surface: "memory" },
+  { match: "runner/app-publish/", surface: "apps" },
   { match: "gh-proxy/", surface: "pipeline", note: "Hosted sandbox git proxy." },
   { match: "v1/assistant/", surface: "assistant" },
   { match: "v1/runs/[id]/handoff/", surface: "pipeline" },

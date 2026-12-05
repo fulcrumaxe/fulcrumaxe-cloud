@@ -275,6 +275,15 @@ export type PlanePushReportReply = z.infer<typeof PlanePushReportReply>;
 export const MemoryProposalsReply = z.object({ status: z.enum(["ingested", "already_ingested"]), stored: z.number().int().min(0).max(3), refused: z.number().int().min(0).max(3) }).strict();
 export type MemoryProposalsReply = z.infer<typeof MemoryProposalsReply>;
 
+/**
+ * D#473 FA-10b2: 200 from app-publish. The ids of the app and of the new PENDING version, the version hash the owner will see, and whether this publish made the app. `marketplace_submitted` is always false here: a request to submit is
+ * accepted when the marketplace is on and recorded nowhere (FA-17 owns submission). Nothing in it approves or installs anything.
+ */
+export const AppPublishReply = z
+  .object({ status: z.literal("pending"), app_id: z.string().uuid(), version_id: z.string().uuid(), version_hash: z.string().regex(/^[0-9a-f]{64}$/), created: z.boolean(), marketplace_submitted: z.literal(false) })
+  .strict();
+export type AppPublishReply = z.infer<typeof AppPublishReply>;
+
 /** D#6 PUBLIC-MERGE PR2a: an order lasts at most this long from its placement; a runner holds a claim for at most the lease. */
 export const PLANE_MERGE_ORDER_DEADLINE_MINUTES = 60;
 export const PLANE_MERGE_LEASE_SECONDS = 600;
@@ -360,6 +369,7 @@ export const RUNNER_REPLIES = {
   plane_push_pairing: PlanePushPairingReply,
   plane_push_report: PlanePushReportReply,
   memory_proposals: MemoryProposalsReply,
+  app_publish: AppPublishReply,
   plane_merge_claim: PlaneMergeClaimReply,
   plane_merge_verify: PlaneMergeVerifyReply,
   plane_merge_report: PlaneMergeReportReply,

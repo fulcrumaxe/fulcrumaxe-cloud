@@ -486,6 +486,15 @@ export interface RunnerLeaseOps {
     { kind: "run_not_yours" | "run_not_finished" | "capability_missing" } | { kind: "ingested" | "already_ingested"; stored: number; refused: number }
   >;
   /**
+   * D#473 FA-10b2: publish an app folder of a connected repository at an exact commit as a pending version (packages/worker `publishAppFromRunner`, which this package cannot import).
+   * The account and runner are the verified signature's. `refused` carries a named code and no file content. Absent from an older worker: the route then answers 503 `not_configured`.
+   */
+  /** True when the worker can read repositories to publish from; checked before the budget is spent. Absent: assumed ready. */
+  appPublishReady?(): Promise<boolean>;
+  appPublish?(input: { accountId: string; runnerId: string; repoId: string; commitSha: string; appPath: string }): Promise<
+    { kind: "published"; appId: string; versionId: string; created: boolean; versionHash: string } | { kind: "refused"; code: string }
+  >;
+  /**
    * D#599 HO-2b: `done` from a run that has a live handoff finishes the handoff instead of judging the run: the parent ends handed off (it
    * has no result of its own) and the new run is made on the other side. `none` means no handoff was live and the ordinary `done` goes on;
    * `retry` means GitHub could not be asked and nothing was written. Absent from an older worker.
