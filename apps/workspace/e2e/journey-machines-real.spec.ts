@@ -311,8 +311,8 @@ test("J7 create a server: the tier sentence before the price, the button equals 
   const errors = watch(page);
   await openServers(page);
   s1 = await createServer(page, "J7");
-  await expect(t(page, "runners-servers-created")).toBeVisible();
   await expect(card(page, s1.name)).toHaveCount(1);
+  await expect(t(page, "runners-servers-created")).toHaveCount(0); // the notice ends once the server is in the list
   await toOnline(page, "J7", s1.name);
   ipBefore = String((await listApi(page)).find((s) => s.id === s1.id)?.public_ipv4 ?? "");
   ledger("J7", "ipv4_before_stop", ipBefore);

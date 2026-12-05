@@ -709,6 +709,11 @@ export function readServer(s) {
   const str = (v) => (typeof v === "string" ? v : "");
   return { id: s.id, name: str(s.name).trim() || "Unnamed server", status: Object.hasOwn(SERVER_WORDS, s.status) ? SERVER_WORDS[s.status] : "Status not reported", size: str(s.server_type), location: str(s.location), created: str(s.created_at), why: s.status === "failed" ? failedWords(s.failure_code) : "" };
 }
+/**
+ * FU-536: the "Your server is being created" notice is over once a read of the list shows a server that was not in it when the create was accepted (`base`, the set of ids then),
+ * whatever happens to that server afterwards. A list that is not freshly read says nothing, so a failed or pending read keeps the notice.
+ */
+export const createdNoticeOver = (list, base) => list.status === "ready" && list.items.some((x) => !base || !base.has(x.id));
 export const readServers = (b) => (b && Array.isArray(b.servers) ? b.servers.map((s) => { const r = readServer(s); return r && { ...r, ...readServerMore(s) }; }).filter(Boolean) : null); // readServerMore: D#845 MC-10b2, below
 
 /** The catalog: the locations, every type with where it is offered, and the cloud's own Small and Medium picks for the location asked for. */

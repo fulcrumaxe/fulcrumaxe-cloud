@@ -12,7 +12,7 @@ import {
   KVM_NOTE, MACHINES_UNAVAILABLE, NO_MACHINES, ONLY_ADMINS_ADD, TABS, addSteps, createMachines, tierText, needsVmInstall, vmInstallNodes, VM_INSTALL_COMMAND, needsVmToken, VM_TOKEN_COMMAND, VM_TOKEN_LINE, VM_TOKEN_STAYS,
   BILLED_BY, CONNECT_FIRST, HETZNER_REFUSED, HETZNER_STEPS, ONLY_ADMINS_CREATE, ONLY_ADMINS_HETZNER, ONLY_ADMINS_SEE, PRICES_FAILED, SLOW_DOWN, TIER_NOTICE, availableIn, connectedText, createCreator, createSentence, createServers, offeredIn, priceLine, specsText, totalText, unlabelledText,
 } from "./runners-fleet.js";
-import { LOGOUT_SENTENCE, ONLY_ADMINS_ACT, REBOOT_SENTENCE, SERVER_WORDS, SLOW_WORDS, BOOT_STALLED_WORDS, bootFailedLine, createGhSignIn, GH_LOGOUT_SENTENCE, createSignIn, cancelSentence, deleteSentence, isStuck, nameMatches, moveProject, moveTargets, SWITCH_ACTION, loadSwitchTargets, switchProject, switchSentence, notConnectedYet, orphanSentence, serverAct, serverActions, serverLines, ADD_ENGINE, ENGINE_FULL, ENGINE_NO_PRICE, ENGINE_ONLY_OWNER, START_SENTENCE, STOP_SENTENCE, addEngine, engineSheetLine, readEnginePlan, stopStartAct, stopStartLines } from "./runners-fleet.js";
+import { LOGOUT_SENTENCE, ONLY_ADMINS_ACT, REBOOT_SENTENCE, SERVER_WORDS, SLOW_WORDS, BOOT_STALLED_WORDS, bootFailedLine, createGhSignIn, GH_LOGOUT_SENTENCE, createSignIn, cancelSentence, deleteSentence, isStuck, nameMatches, moveProject, moveTargets, SWITCH_ACTION, loadSwitchTargets, switchProject, switchSentence, notConnectedYet, orphanSentence, serverAct, serverActions, serverLines, ADD_ENGINE, ENGINE_FULL, ENGINE_NO_PRICE, ENGINE_ONLY_OWNER, START_SENTENCE, STOP_SENTENCE, addEngine, engineSheetLine, readEnginePlan, stopStartAct, stopStartLines, createdNoticeOver } from "./runners-fleet.js";
 import { retryWords } from "../_lib/api.js";
 
 // D#587: the SSH keys module is loaded with import(), not a static import, so it is not one of the files every cold boot asks for (the boot budget counts them).
@@ -77,7 +77,8 @@ function mountApp(contentEl) {
   let keyMaking = false;
   let createEl = null; // the create dialog's container, repainted as the catalog and the quote arrive
   let syncConnect = null; // brings the open connect dialog in line with the rate-limit wait
-  let created = false; // a create was accepted: the list says so until the next read
+  let created = false; // a create was accepted: the notice shows until the created server is in the list (or the next Refresh)
+  let createdBase = null; // the ids the list held when that create was accepted: a server not among them is the one just made
 
   const root = h("div", { class: "runners-app", "data-testid": "runners-app" });
   contentEl.replaceChildren(root);
@@ -582,7 +583,7 @@ function mountApp(contentEl) {
           const r = await creator.submit();
           // The dialog that sent this may be gone, and another open now: a late answer only reads the list again and never touches the dialog on screen.
           // Made, even when the dialog that sent it was cancelled: the notice shows, and a reopened create dialog (locked to this attempt) closes. Another dialog is left alone.
-          if (r.ok) return (created = true), createEl ? ((returnTo = "runners-srv-create"), closeDialog(), servers.loadList()) : (paint(), servers.loadList());
+          if (r.ok) return (created = true), (createdBase = new Set(servers.list.items.map((x) => x.id))), createEl ? ((returnTo = "runners-srv-create"), closeDialog(), servers.loadList()) : (paint(), servers.loadList());
           if (r.stale || r.unknown) return servers.loadList();
           if (["hetzner_unauthorized", "credential_invalid", "not_connected"].includes(r.code)) servers.loadCredential();
         }),
@@ -818,6 +819,8 @@ function mountApp(contentEl) {
     const c = servers.cred;
     const l = servers.list;
     const v = c.value;
+    // The notice ends as soon as the new server is in the list. It stays ended: a server deleted or gone afterwards never brings it back.
+    if (created && createdNoticeOver(l, createdBase)) created = false;
     const member = (f && !f.isAdmin) || c.status === "forbidden";
     const fleetDown = !f && fleet.state.status === "error"; // who the caller is was never read, so nothing about servers was asked
     const checking = c.status === "loading" || c.status === "checking";
