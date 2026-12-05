@@ -71,7 +71,7 @@ several internal functions are *not* on this list.
 - `env.ts`: `requireEnv(name)`, `stripeSecretKeyFromEnv()`, `stripeWebhookSecretFromEnv()`, `appOriginFromEnv()`, `stripePriceIdFromEnv(plan)`
 - `pg.ts`: `createPool(connectionString)`, `withPlatformOps(pool, fn)`
 - `accountSettings.ts`: `AccountSettingResult`, `SetAccountBudgetsInput`, `setAccountBudgets(ctx, input)`, `SetSharePublicFiguresInput`, `setSharePublicFigures(ctx, input)`
-- `statusReasons.ts` also exports `AccountBillingBoundaries`; `env.ts` also exports `assertStripePriceIdsConfigured`, `assertEnginePriceIdConfigured`, `stripeEnginePriceIdFromEnv`, `stripeEnginePriceIdsFromEnv`, `assertSitekitPriceIdsConfigured`, `stripeKeyIsLive`, `stripeReconcileKeyFromEnv`, `stripeSitekitPriceIdFromEnv`, `sitekitBundleCouponFromEnv`
+- `statusReasons.ts` also exports `AccountBillingBoundaries`; `env.ts` also exports `assertStripePriceIdsConfigured(env?, options?)`, `PriceIdBootOptions`, `hostedPlanPriceConfigured(plan, env?)`, `HostedPlanUnavailableError`, `assertEnginePriceIdConfigured`, `stripeEnginePriceIdFromEnv`, `stripeEnginePriceIdsFromEnv`, `assertSitekitPriceIdsConfigured`, `stripeKeyIsLive`, `stripeReconcileKeyFromEnv`, `stripeSitekitPriceIdFromEnv`, `sitekitBundleCouponFromEnv`
 - `engineItems.ts` (#1166, #1168): `setEngineQuantity(ctx, input)`, `enginePlanOffered()`, `MAX_ENGINE_QUANTITY` (100), and, since #1201, `raiseEngineToAtLeast`, `engineStanding`, `HELD_STATUSES`, `ENGINE_ACCOUNT_SQL` and `logEngineRefusal`; `portalConfig.ts` stays internal. `enginePricePerMonthUsd` is re-exported read-only from `@fx/spend` beside `listPlans`.
 - `priceCheck.ts`: `checkPlanPrices`, `planPriceRefused`, `planPricesUnverified`, `PLAN_PRICE_MISMATCH`, `checkPaymentLinks`, `PAYMENT_LINK_SELLS_PLAN` and the `PriceKey`, `PriceReader`, `PlanPriceCheck` types (`audit.ts` and `hostedCheckout.ts` stay internal)
 - `priceMap.ts`: the `PriceMap` type; `subscriptionSync.ts`: `NO_REFUNDS_POLICY_VERSION`; and `listPlans`/`Plan`, re-exported read-only from `@fx/spend`
@@ -241,7 +241,7 @@ for a required Terms checkbox and the plain no-refunds line
 `{APP_ORIGIN}/terms`, a placeholder for the owner's text). It returns
 `already_subscribed`, with no Stripe call, when the stored subscription
 standing is `active`, `trialing`, `past_due`, `unpaid`, `incomplete` or
-`paused`. `closeAccount(ctx, {accountId, stripe})` cancels a live stored
+`paused`. A hosted plan (Starter, Team or Scale) whose `STRIPE_PRICE_ID_*` is not configured is not for sale: after those account-state answers and before any Stripe call, `createCheckoutSession` returns `hosted_plan_unavailable` (#1518; `stripePriceIdFromEnv` throws `HostedPlanUnavailableError` for the same case). The boot check `assertStripePriceIdsConfigured` takes `{ hostedPlansRequired: false }` from a caller whose deploy has hosted plans off by default, and then lets an unset or blank id through; an id that is set but not shaped like `price_...` still refuses to boot. `closeAccount(ctx, {accountId, stripe})` cancels a live stored
 subscription once, between two transactions and before `deleted_at` is set;
 a Stripe failure leaves the account open (`stripe_unavailable`). The sync
 lets a checkout replace the subscription on file only when that one has

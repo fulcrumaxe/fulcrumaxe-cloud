@@ -109,6 +109,7 @@ package deep-imports the specific file it needs, for example
 - `tenancy/membership.ts`: `setMemberRole(pool, accountId, actorUserId, targetUserId, newRole)`, `removeMember(pool, accountId, actorUserId, targetUserId)`
 - `tenancy/scopedAccess.ts`: `ScopedTable`, `assertActiveMembership(client, accountId, userId)`, `getTenantRowOrNotFound(pool, accountId, userId, table, id)`
 - `tenancy/errors.ts`: `NotFoundError`, `ForbiddenError`, `AccountNotActiveError` (`#152`; thrown by `tokens/service.ts`'s `insertApiToken` when the minting account isn't active)
+- `auth/sessionCookie.ts` (#1541): `SessionCookieRead`, `readSessionCookie(header)`, `hasSessionCookie(header)`, `sessionTokenFromCookieHeader(header)`. The one reader of the session cookie out of a raw `Cookie` header; pure string work, so it runs in the Edge middleware as well as in Node.
 - `auth/session.ts`: `SESSION_COOKIE_NAME`, `SESSION_IDLE_SECONDS_DEFAULT`, `SESSION_ABSOLUTE_SECONDS_DEFAULT`, `SESSION_MAX_AGE_SECONDS`, `idleLimitSeconds(env?)`, `absoluteLimitSeconds(env?)`, `SessionCookieAttributes`, `sessionCookieAttributes(env?)`, `SessionPayload`, `VerifiedSession`, `SignSessionOptions`, `signSession(payload, env?, options?)`, `verifySession(token, env?, now?)`, `refreshSession(verified, env?, now?)`
 - `auth/identity.ts`: `IdentityRecord`, `findOrCreateUserByGithub(pool, identity)`, `getUserEmail(pool, userId)`, `getUserProfile(pool, userId)`, `Membership`, `listMemberships(pool, userId)`, `createAccountForNewOwner(pool, ownerUserId)`, `SignedInSession`, `signUpOrSignIn(pool, identity)`, `bumpSessionEpoch(pool, userId)`, `currentSessionEpoch(pool, userId)`
 - `auth/invitations.ts`: `InvalidInvitationError`, `generateInvitationToken()`, `hashInvitationToken(rawToken)`, `createInvitation(pool, accountId, actorUserId, invitee)`, `AcceptInvitationResult`, `acceptInvitation(pools, rawToken, invitee)`
@@ -162,6 +163,8 @@ row even on a self-removal. After the transaction commits, both also call `revok
 an active member of the account before returning a row, since a 30-day
 session cookie cannot itself be revoked server-side if the caller was
 removed from the account after it was issued.
+
+`auth/sessionCookie.ts` is the only code that reads the session cookie from a request: the Next middleware, the session guard, the sign-out and RUM handlers and the `/api/v1` principal all pass it the raw Cookie header. It counts every piece of the header whose name (trimmed) is the session cookie's name. None is `absent`; one is `one` with its percent-decoded value (or `undecodable` for a malformed `%` escape); more than one is `ambiguous`, which every caller refuses with a 401 rather than choosing a copy. `hasSessionCookie` is true for anything but `absent`, which is what the CSRF rules mean by "a cookie was sent".
 
 `auth/session.ts` signs and verifies a JWT-based session cookie
 (`__Host-fx_session`) with an idle deadline and a separate absolute

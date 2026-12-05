@@ -131,6 +131,8 @@ clean.
 the actor is `ctx.principal`), a null value means inherit, and undo is a new version. `raiseAsk` resolves its policy from these rows when
 no explicit policy is passed.
 
+`appBlobs.ts` (#1526) is the content store for workspace app bundles over migration 1162: `PgBundleStore` calls the six `app_blob_*` functions (`put`, `read`, `has`, `link`, `unlink`, `deleteUnreferenced`) behind a `BundleStore` interface so an object store can replace Postgres later, and `storeBundle` runs the bundle checks of `@fx/app-manifest` (which is why `packages/db/package.json` now depends on it) before storing the files and listing them for a holder. `has` and the `created` flag of `put` must never reach an API caller, since they would be a cross-account existence test. `engineNotify.ts` (#1529) reads and records what the email sweep owes over migration 1163: `listEngineNotifyOwed`, `listAskNotifyOwed` (both at most 500 rows, optionally for one account) and `recordNotifyDelivery`, with the five engine kinds in `ENGINE_NOTIFY_KINDS`. `askNotify.ts`'s window check now asks the shared window (`account_notify_window_open_all`).
+
 `askRoutes.ts` stores escalation routes (levels, working hours, repeat) in `ask_routes` (migration 0836), append-only like the ask
 settings: `writeAskRoute` validates the whole route (`validateRoute` in `@fx/decisions`, including that a named member is an owner or
 admin now) and appends one version with its `ask_route.changed` audit row in one transaction. `removeAskRoute` appends a tombstone (no
