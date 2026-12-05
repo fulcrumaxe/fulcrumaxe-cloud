@@ -75,5 +75,15 @@ export function makeFixtures(nowMs) {
     agents_by_role: { value: { executor: 2, "code-reviewer": 1 }, provenance: prov(6) }, duration_s: { n: 3, median: 120.5, p90: 300, provenance: prov(3) },
     merges: { value: 4, provenance: prov(4) }, gate_pass_rate: { value: 0.75, numerator: 3, denominator: 4, provenance: prov(1) }, ...over,
   });
-  return { runner, fleet, iso, envelope, repo, settingsRepo, settings, agent, lane, gate, list, command, commands, dial, dials, operateOn, logLine, logLines, plan, stats, usage, usageItem, prov };
+  // The timeline route's closed items (newest first) and body: one agent that started, was linked and stopped with tokens, one still running, one blocked spawn, one merge.
+  const SID = "0b1c2d3e-4f50-4a61-8b72-93a4b5c6d7e8";
+  const tl = (seq, agoS, kind, detail) => ({ session_id: SID, seq, ts: iso(agoS), kind, detail });
+  const timelineItems = () => [
+    tl(9, 20, "merged", { pr: 7, discussion: 42 }), tl(8, 40, "spawn_blocked", { role: "security-reviewer", discussion: 43, reason: "dial_denied" }),
+    tl(7, 60, "agent_started", { spawn_id: "sp-2", role: "code-reviewer", discussion: 43 }),
+    tl(5, 300, "agent_stopped", { agent_id: "ag-1", role: "executor", verdict: "pass", discussion: 42, pr: 7, duration_s: 600, usage: { input: 1200, output: 340, cache_read: 9000, cache_write: 150 } }),
+    tl(3, 800, "agent_linked", { spawn_id: "sp-1", agent_id: "ag-1" }), tl(2, 900, "agent_started", { spawn_id: "sp-1", role: "executor", discussion: 42 }),
+  ];
+  const timeline = (items = timelineItems(), over = {}) => ({ ...envelope(items), withheld_events: 0, ...over });
+  return { timeline, timelineItems, runner, fleet, iso, envelope, repo, settingsRepo, settings, agent, lane, gate, list, command, commands, dial, dials, operateOn, logLine, logLines, plan, stats, usage, usageItem, prov };
 }
