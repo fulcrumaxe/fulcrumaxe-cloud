@@ -5,6 +5,7 @@ import { hostBrandStep } from "@fx/partners/host";
 import { csrfStep } from "./lib/shell/csrf";
 import { SHELL_SECURITY_HEADERS } from "./lib/shell/headers";
 import { SHELL_PATH_HEADER, shellSessionRewriteStep } from "./lib/shell/shell-paths";
+import { usercontentHostStep } from "./lib/usercontent/step";
 
 /**
  * D#2607 X3.1: "H06 apps/web/middleware.ts runs an ordered array of
@@ -71,7 +72,7 @@ function renderPathCaseStep(req: NextRequest): NextResponse | void {
   return res;
 }
 
-const STEPS: MiddlewareStep[] = [csrfStep, renderPathCaseStep, hostBrandStep, sessionStep, shellSessionRewriteStep];
+const STEPS: MiddlewareStep[] = [csrfStep, usercontentHostStep, renderPathCaseStep, hostBrandStep, sessionStep, shellSessionRewriteStep];
 
 export async function middleware(req: NextRequest): Promise<NextResponse> {
   const headers = new Headers(req.headers);
@@ -108,5 +109,10 @@ export async function middleware(req: NextRequest): Promise<NextResponse> {
 }
 
 export const config = {
-  matcher: ["/((?!_next/static|_next/image|favicon.ico).*)"],
+  matcher: [
+    "/((?!_next/static|_next/image|favicon.ico).*)",
+    // Forge FA-04: an install's host answers every path itself, so the shell's own assets and its not-found page are never served there. The domain is a
+    // setting and a matcher is fixed at build time, so the host is matched by shape: a uuid label, then anything.
+    { source: "/:path*", has: [{ type: "host", value: "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\\..+" }] },
+  ],
 };

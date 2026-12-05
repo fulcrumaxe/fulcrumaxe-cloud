@@ -45,8 +45,19 @@ import type { NextResponse } from "next/server";
  * be created at all -- there is no pass-through default policy to
  * quietly widen this later.
  */
-export const WORKSPACE_CSP =
-  "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; require-trusted-types-for 'script'; trusted-types 'none'; form-action 'self' https://github.com; upgrade-insecure-requests; report-to csp";
+/**
+ * Forge FA-04 (G8): `frame-src` is `'self'` (kept for the site-kit preview render), and with FX_USERCONTENT_DOMAIN set it also names that domain's installs, so the
+ * shell may frame an app and nothing else. Nothing else in the policy depends on the setting. The list is built when the module loads, so a change of the setting
+ * takes effect at the next deploy. next.config.mjs carries the same builder and the same hostname test.
+ */
+const USERCONTENT_DOMAIN_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
+export function buildWorkspaceCsp(usercontentDomain: string | undefined): string {
+  const domain = usercontentDomain?.trim().toLowerCase();
+  const frames = domain && USERCONTENT_DOMAIN_RE.test(domain) ? `'self' https://*.${domain}` : "'self'";
+  return `default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-src ${frames}; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; require-trusted-types-for 'script'; trusted-types 'none'; form-action 'self' https://github.com; upgrade-insecure-requests; report-to csp`;
+}
+
+export const WORKSPACE_CSP = buildWorkspaceCsp(process.env.FX_USERCONTENT_DOMAIN);
 
 export const WORKSPACE_REPORTING_ENDPOINTS = 'csp="/api/csp-report"';
 

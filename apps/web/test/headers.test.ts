@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { SHELL_SECURITY_HEADERS, SHELL_STATIC_ASSET_HEADERS } from "../lib/shell/headers";
 import nextConfig from "../next.config.mjs";
 import { middleware } from "../middleware";
@@ -170,5 +170,69 @@ describe("PH-4.9 F2: every non-API page is frame-protected", () => {
 
   it("the shell and API paths still carry exactly the shell policy", async () => {
     for (const pathname of ["/", "/s/app.js", "/api/x"]) expect((await configHeaders(pathname))["Content-Security-Policy"]).toBe(SHELL_CSP);
+  });
+});
+
+/**
+ * Forge FA-04 (G8): with FX_USERCONTENT_DOMAIN set, `frame-src` is the only directive that changes, in both copies; unset, the policy is main's string.
+ * The expected strings are written out by hand from main's value, not built from either source.
+ */
+describe("FA-04 G8: frame-src follows FX_USERCONTENT_DOMAIN in both copies", () => {
+  const MAIN_CSP = EXPECTED_HEADERS[0]!.value;
+  const WITH_DOMAIN = MAIN_CSP.replace("frame-src 'self';", "frame-src 'self' https://*.apps.usercontent-fake.test;");
+  const load = async (domain: string | undefined) => {
+    vi.resetModules();
+    if (domain === undefined) vi.unstubAllEnvs();
+    else vi.stubEnv("FX_USERCONTENT_DOMAIN", domain);
+    const headers = await import("../lib/shell/headers");
+    const config = (await import("../next.config.mjs")).default;
+    const entries = await config.headers!();
+    return { ts: headers.WORKSPACE_CSP, js: entries[0]!.headers.find((h: { key: string }) => h.key === "Content-Security-Policy")!.value, entries };
+  };
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("unset: both copies are main's string", async () => {
+    const { ts, js } = await load(undefined);
+    expect([ts, js]).toEqual([MAIN_CSP, MAIN_CSP]);
+  });
+
+  it("set: both copies differ from main only in frame-src, which names the domain's installs", async () => {
+    const { ts, js } = await load("Apps.Usercontent-Fake.test");
+    expect([ts, js]).toEqual([WITH_DOMAIN, WITH_DOMAIN]);
+    const split = (csp: string) => csp.split("; ");
+    const changed = split(ts).filter((d, i) => d !== split(MAIN_CSP)[i]);
+    expect(changed).toEqual(["frame-src 'self' https://*.apps.usercontent-fake.test"]);
+    expect(split(ts)).toHaveLength(split(MAIN_CSP).length);
+  });
+
+  it("a malformed value changes nothing, so a header cannot be injected through it", async () => {
+    for (const bad of ["a.test; script-src *", "https://a.test", "a b.test", "*.a.test", "localhost"]) {
+      const { ts, js } = await load(bad);
+      expect([bad, ts, js]).toEqual([bad, MAIN_CSP, MAIN_CSP]);
+    }
+  });
+
+  it("set: the page rule skips the usercontent hosts so X-Frame-Options: DENY never reaches an app; unset, the rules are main's", async () => {
+    const set = await load("apps.usercontent-fake.test");
+    const page = set.entries.find((e: { source: string }) => e.source === EXPECTED_PAGE_SOURCE) as { missing?: { type: string; value: string }[] };
+    expect(page.missing).toHaveLength(1);
+    expect(new RegExp(`^${page.missing![0]!.value}$`).test("0b6a1c5e-1111-4222-8333-444455556666.apps.usercontent-fake.test")).toBe(true);
+    expect(new RegExp(`^${page.missing![0]!.value}$`).test("cloud.example.test")).toBe(false);
+    const unset = await load(undefined);
+    expect(unset.entries.find((e: { source: string }) => e.source === EXPECTED_PAGE_SOURCE)).not.toHaveProperty("missing");
+  });
+});
+
+describe("FA-04: with the setting on, no shell rule reaches a usercontent host", () => {
+  it("every rule gains the same host exemption, and with it unset none has one", async () => {
+    vi.resetModules();
+    vi.stubEnv("FX_USERCONTENT_DOMAIN", "apps.usercontent-fake.test");
+    const on = await (await import("../next.config.mjs")).default.headers!();
+    expect(on).toHaveLength(6);
+    for (const entry of on as { missing?: { value: string }[] }[]) expect(entry.missing).toEqual([{ type: "host", value: "[^.]+\\.apps\\.usercontent-fake\\.test" }]);
+    vi.unstubAllEnvs();
+    vi.resetModules();
+    const off = await (await import("../next.config.mjs")).default.headers!();
+    for (const entry of off) expect(entry).not.toHaveProperty("missing");
   });
 });
