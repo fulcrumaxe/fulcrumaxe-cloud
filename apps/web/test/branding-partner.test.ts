@@ -112,7 +112,7 @@ describe("D#4 P02a criterion 2: an approved partner host", () => {
 });
 
 describe("D#4 P02a criterion 3: every other host looks the same", () => {
-  const STATIC_TEXT = JSON.stringify(STATIC_BRAND);
+  const STATIC_TEXT = JSON.stringify({ ...STATIC_BRAND, support_url: "https://help.formalhosting.com" });
 
   const cases: [string, Record<string, ResolvedHost>, string | null][] = [
     ["an unknown host", {}, "nobody.example.com"],
@@ -173,7 +173,7 @@ describe("D#4 P02a criterion 4: only the Host header names the host", () => {
         headers: { host: "real.acme.example", "x-forwarded-host": "victim.example" },
       });
       const res = await partnerRoute.GET(req);
-      expect(await res.text()).toBe(JSON.stringify(STATIC_BRAND));
+      expect(await res.text()).toBe(JSON.stringify({ ...STATIC_BRAND, support_url: "https://help.formalhosting.com" }));
     } finally {
       if (saved !== undefined) process.env.FX_PARTNER_LAYER = saved;
       gateDeps.flags = savedFlags;
@@ -186,7 +186,7 @@ describe("D#4 P02a criterion 5: FX_PARTNER_LAYER unset or off", () => {
     const resolver = resolverFor({ "build.acme.example": active() });
     const res = await call("build.acme.example", { ...ENV_ON, FX_PARTNER_LAYER: value }, resolver);
     expect(resolver.calls).toEqual([]);
-    expect(res.text).toBe(JSON.stringify(STATIC_BRAND));
+    expect(res.text).toBe(JSON.stringify({ ...STATIC_BRAND, support_url: "https://help.formalhosting.com" }));
     expect(res.status).toBe(200);
   });
 });

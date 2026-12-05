@@ -952,12 +952,13 @@ describe('H10 account lifecycle (real Postgres)', () => {
         expect(line).toContain('No refunds');
         expect(line).toContain('starts immediately');
         expect(line).toContain('(https://terms.example.test/tos)');
+        expect(line).toContain(`[Privacy Policy](${APP_ORIGIN}/privacy)`);
       } finally {
         delete process.env.BILLING_TERMS_URL;
       }
     });
 
-    it('the Terms link falls back to a placeholder path on the app origin', async () => {
+    it('the Terms link falls back to the /terms page on the app origin', async () => {
       const t = await withStanding(null);
       const { create, stripe } = recording();
       await createCheckoutSession(ctxFor(t), input(t, stripe));

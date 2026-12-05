@@ -349,6 +349,9 @@ test.describe("cloud profile: sign-out failure (D#37 WS-C2 fix round item 2, W1,
 
     await page.locator("#taskbar-user").click();
     await expect(page.locator("#taskbar-user-menu")).toBeVisible();
+    // G3: the Help entry links the support page /api/branding served, and opens in a new tab.
+    await expect(page.locator("#taskbar-help")).toHaveAttribute("href", "https://help.example.test");
+    await expect(page.locator("#taskbar-help")).toHaveAttribute("target", "_blank");
     await page.locator("#taskbar-signout").click();
 
     await expect(page.locator(".fulc-toast__title")).toHaveText("Sign-out failed. Try again.");

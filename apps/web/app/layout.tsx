@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { renderStylesheet, TOKEN_SETS } from "@fx/design";
 import { Header, Footer } from "@fx/design/react";
+import { LEGAL_FOOTER_LINKS } from "../lib/legal";
 
 export const metadata = {
   title: "fulcrumaxe",
@@ -22,7 +23,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
       <body>
         <Header siteName="fulcrumaxe" links={[]} />
         {children}
-        <Footer creditText="fulcrumaxe" />
+        <Footer creditText="fulcrumaxe" links={LEGAL_FOOTER_LINKS} />
       </body>
     </html>
   );

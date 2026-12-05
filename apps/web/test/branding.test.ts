@@ -17,6 +17,8 @@ const RULED_BODY = {
   system_tag: "fulcrumaxe Forge",
   copyright: "© fulcrumaxe",
   welcome_message: "Welcome to fulcrumaxe Forge.",
+  // G3: the support page, served so every "contact support" screen and the Help entry read one value.
+  support_url: "https://help.formalhosting.com",
 };
 
 describe("D#37 C19d WS-B1 criterion 1: GET /api/branding", () => {
@@ -34,7 +36,7 @@ describe("D#37 C19d WS-B1 criterion 1: GET /api/branding", () => {
     expect(dynamic).toBe("force-dynamic");
   });
 
-  it("returns exactly the six owner-ruled keys and values -- no more, no fewer", async () => {
+  it("returns exactly the six owner-ruled keys and values plus the support link -- no more, no fewer", async () => {
     const body = await (await GET()).json();
     // toEqual is a full structural match: an extra key on either side
     // (version, env, host, account data, or the old name/shortName pair)

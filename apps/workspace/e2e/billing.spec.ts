@@ -354,6 +354,8 @@ test.describe("D#37 WS-F6: Budget & Billing (mocked API)", () => {
     const seen = await boot(page, { admin: true, owner: true, account: NO_SUBSCRIPTION });
     await expect(page.locator(`${WIN} [data-testid^="bb-plan-"]`)).toHaveCount(3);
     await expect(tid(page, "bb-plan-team")).toContainText("$399.00 / month");
+    await expect(tid(page, "bb-terms-link")).toHaveAttribute("href", "/terms");
+    await expect(tid(page, "bb-privacy-link")).toHaveAttribute("href", "/privacy");
     await expect(tid(page, "bb-plan-team")).toContainText("Up to 6 repos, always-on security reviewer");
     await expect(tid(page, "bb-plan-scale")).toContainText("Unlimited repos, always-on security reviewer, priority queue");
     await tid(page, "bb-subscribe-team").click();

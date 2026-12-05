@@ -65,7 +65,7 @@ several internal functions are *not* on this list.
 - `accountStatus.ts`: `AccountStatus`, `AccountPlan` (re-exported `PlanId` from `@fx/spend`), `StatusEvent`, `isLegalPlan(value)`, `nextAccountStatus(current, event)`, `IllegalStatusTransitionError`, `ReadAccountStatusInput`, `readAccountStatus(ctx, input)`
 - `accountLifecycle.ts`: `LifecycleResult`, `PauseAccountInput`, `pauseAccount(ctx, input)`, `ResumeAccountInput`, `resumeAccount(ctx, input)`, `CloseAccountInput`, `closeAccount(ctx, input)`, `BillingPortalResult`, `GetBillingPortalUrlInput`, `getBillingPortalUrl(ctx, input)`, `CheckoutSessionResult`, `CreateCheckoutSessionInput`, `createCheckoutSession(ctx, input)`
 - `statusReasons.ts`: `StatusReason`, `StatusReasonCode`, `StatusReasonAction`, `AccountBillingFacts`, `accountStatusReasons(facts)`, `AccountBillingSummary`, `ReadAccountBillingSummaryInput`, `readAccountBillingSummary(ctx, input)`
-- `stripeClient.ts`: `StripeLike`, `STRIPE_UNAVAILABLE_RESULT`, `STRIPE_API_VERSION`, `noRefundsCheckoutLine(termsUrl)`, `termsUrlFromEnv()`, `defaultStripeClient()`
+- `stripeClient.ts`: `StripeLike`, `STRIPE_UNAVAILABLE_RESULT`, `STRIPE_API_VERSION`, `NO_REFUNDS_STATEMENT`, `noRefundsCheckoutLine(termsUrl, privacyUrl?)`, `termsUrlFromEnv()`, `privacyUrlFromEnv()`, `defaultStripeClient()`
 - `webhook.ts`: `StripeWebhookDeps`, `WebhookResponse`, `handleStripeWebhookRequest(rawBody, signatureHeader, deps)`
 - `returnUrl.ts`: `buildValidatedReturnUrl(path, appOrigin)`
 - `env.ts`: `requireEnv(name)`, `stripeSecretKeyFromEnv()`, `stripeWebhookSecretFromEnv()`, `appOriginFromEnv()`, `stripePriceIdFromEnv(plan)`
@@ -238,7 +238,8 @@ rather than accepting a caller-supplied URL directly.
 **Checkout consent, duplicates and close.** `createCheckoutSession` asks Stripe
 for a required Terms checkbox and the plain no-refunds line
 (`noRefundsCheckoutLine`; the Terms link is `BILLING_TERMS_URL`, else
-`{APP_ORIGIN}/terms`, a placeholder for the owner's text). It returns
+`{APP_ORIGIN}/terms`, the page `apps/web` serves, and the Privacy link is
+`{APP_ORIGIN}/privacy`; `NO_REFUNDS_POLICY_VERSION` was bumped for the added link). It returns
 `already_subscribed`, with no Stripe call, when the stored subscription
 standing is `active`, `trialing`, `past_due`, `unpaid`, `incomplete` or
 `paused`. A hosted plan (Starter, Team or Scale) whose `STRIPE_PRICE_ID_*` is not configured is not for sale: after those account-state answers and before any Stripe call, `createCheckoutSession` returns `hosted_plan_unavailable` (#1518; `stripePriceIdFromEnv` throws `HostedPlanUnavailableError` for the same case). The boot check `assertStripePriceIdsConfigured` takes `{ hostedPlansRequired: false }` from a caller whose deploy has hosted plans off by default, and then lets an unset or blank id through; an id that is set but not shaped like `price_...` still refuses to boot. `closeAccount(ctx, {accountId, stripe})` cancels a live stored
