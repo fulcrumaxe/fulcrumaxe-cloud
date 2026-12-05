@@ -160,8 +160,14 @@ import { getFeatures } from './features.js';
         const res = await fetch(REST_URL);
         if (res.ok) {
           this._applyAnswer(await res.json());
+        } else if (res.status !== 401) {
+          // A 5xx or other error answer: read the surfaces as unknown, as a failed boot read does. A 401 is
+          // a sign-out, which cloud-live.js handles; it is left as it was.
+          window.FULCSurfaces._apply(null);
         }
       } catch (e) {
+        // A network error or a non-JSON body: the same fail-closed read of the surfaces.
+        window.FULCSurfaces._apply(null);
         console.warn('[entitlements] focus refetch failed:', e);
       }
     },
@@ -175,6 +181,7 @@ import { getFeatures } from './features.js';
       this._applyDefault(d.default);
       window.FULCSurfaces._apply(d.surfaces);
       this._applyDecisions(d.entitlements || d.decisions || {});
+      // One notification per answer; the answer replaced the decisions, so it always counts as a change.
       this._notify();
     },
 
@@ -184,13 +191,8 @@ import { getFeatures } from './features.js';
     },
 
     _applyDecisions(decisions) {
-      let changed = false;
-      for (const [cap, decision] of Object.entries(decisions)) {
-        this._decisions.set(cap, decision);
-        changed = true;
-      }
+      for (const [cap, decision] of Object.entries(decisions)) this._decisions.set(cap, decision);
       this._dropOffSurfaceApps();
-      if (changed) this._notify();
     },
 
     // D#893 PR-8a: an app whose surface is off is ABSENT, not locked. The server marks each one with an
