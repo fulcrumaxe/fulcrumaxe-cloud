@@ -135,7 +135,7 @@ export const bypassInput = (): { protectionBypass?: string } => {
   const v = machineServerDeps.getProtectionBypass?.();
   return v === undefined ? {} : { protectionBypass: v };
 };
-export type CreateStep = "price" | "firewall" | "token" | "render" | "insert" | "sshkey" | "server" | "finalize" | "audit" | "unwind_record";
+export type CreateStep = "price" | "firewall" | "token" | "render" | "insert" | "sshkey" | "server" | "finalize" | "audit" | "present" | "unwind_record";
 const checkpoint = async (step: CreateStep): Promise<void> => {
   if (process.env.NODE_ENV === "test") await machineServerDeps.checkpoint?.(step);
 };
@@ -542,7 +542,8 @@ async function createLocked(ctx: ServerCtx, input: CreateInput, lock: PoolClient
           await cl.query("SELECT audit_write('server.create_confirmed', $1::jsonb)", [JSON.stringify({ server_id: serverId, server_type: input.serverType, location: input.location })]);
           return rows[0];
         });
-        return { server: (await present(ctx, [row]))[0]!, reused: false };
+        // Only the row is returned here: reading it back for the reply happens after this try, so a read that fails once the server is confirmed can never reach the unwind below.
+        return row;
       } catch (e) {
         // The original error is rethrown unchanged, so the token reader still sees a 401 and marks the credential invalid.
         try {
@@ -554,10 +555,12 @@ async function createLocked(ctx: ServerCtx, input: CreateInput, lock: PoolClient
         }
         throw e;
       }
-    }).then(async (out) => {
+    }).then(async (row) => {
       // The queued status worker follows the row to ready or failed. A start that is refused does not undo a server that now exists and is billed: it is reported, and the person's Delete still works.
-      try { await machineServerDeps.startStatusWorker?.({ accountId, userId, serverId: out.server.id }); } catch (e) { reportError(e, { stage: "machine_server.start_status_worker", route: "/api/v1/machine-servers" }); }
-      return out;
+      try { await machineServerDeps.startStatusWorker?.({ accountId, userId, serverId: row.id }); } catch (e) { reportError(e, { stage: "machine_server.start_status_worker", route: "/api/v1/machine-servers" }); }
+      // Outside the unwind: a failure to read the confirmed server back answers an error but never deletes a server that is already billed.
+      await checkpoint("present");
+      return { server: (await present(ctx, [row]))[0]!, reused: false };
     });
   } catch (e) {
     const raced = isUniqueKey(e);

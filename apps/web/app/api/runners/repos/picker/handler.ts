@@ -1,6 +1,6 @@
 import type { NextRequest } from "next/server";
 import type { Pool } from "pg";
-import { listPickerRepos, type RunnerCloudDeps, type RunnerHttpResponse, type SessionPrincipal } from "@fx/runner-cloud";
+import { listPickerRepos, requirePickerRole, type RunnerCloudDeps, type RunnerHttpResponse, type SessionPrincipal } from "@fx/runner-cloud";
 import { RateLimitedError } from "@fx/api/src/errors.js";
 import { pgSessionLimiter, SESSION_LIMITS, type SessionSubject } from "@fx/api/src/ratelimit/session.js";
 import { handleSessionRequest } from "../../../../../lib/runnerRoutes";
@@ -10,11 +10,12 @@ export type PickerLimiter = (pool: Pool, subject: SessionSubject) => Promise<voi
 const defaultLimiter: PickerLimiter = (pool, subject) => pgSessionLimiter(pool, SESSION_LIMITS.runnerRepoPicker)(subject);
 
 /**
- * The picker read behind the limit. The limit is charged first, so a refused call reads neither the database nor GitHub; a limiter that cannot run is a 500, never an
+ * The picker read behind the limit. The owner/admin check runs first, so a member's refused call spends none of the account's budget; the limit is charged next, so an over-limit call reads neither the picker data nor GitHub; a limiter that cannot run is a 500, never an
  * unlimited read. The refusal is the runner routes' own `rate_limited` shape with `retry_after`.
  */
-export function pickerRun(limit: PickerLimiter = defaultLimiter, read: typeof listPickerRepos = listPickerRepos, newCheck: string | null = null) {
+export function pickerRun(limit: PickerLimiter = defaultLimiter, read: typeof listPickerRepos = listPickerRepos, newCheck: string | null = null, gate: typeof requirePickerRole = requirePickerRole) {
   return async (deps: RunnerCloudDeps, principal: SessionPrincipal): Promise<RunnerHttpResponse> => {
+    await gate(deps, principal);
     try {
       await limit(deps.appUserPool, { accountId: principal.accountId, userId: principal.userId });
     } catch (err) {

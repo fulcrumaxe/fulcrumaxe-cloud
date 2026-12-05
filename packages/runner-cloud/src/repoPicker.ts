@@ -89,6 +89,13 @@ async function readOwners(deps: RunnerCloudDeps, ids: readonly number[]): Promis
 
 const NEW_CHECK_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/** Owner or admin only, checked on its own short transaction so a caller can refuse a member before charging anything. `listPickerRepos` checks again. */
+export async function requirePickerRole(deps: RunnerCloudDeps, principal: SessionPrincipal): Promise<void> {
+  await withTenant(deps.appUserPool, principal.accountId, principal.userId, async (client) => {
+    if ((await requireMemberRole(client)) === "member") throw new RunnerHttpError(403, "forbidden", "only an owner or admin can pick a project");
+  });
+}
+
 /**
  * `newCheck` is the repo id the address named after a create (`?create=ok&repo=`): the answer's `new_check` is `{ id, newness }`, what GitHub says right now about whether that repo has
  * any commit (PH-4.9-F3). The page uses this answer, never the address, to call a project new. An id that is not one of the account's repos, or not a uuid, gets no `new_check`.

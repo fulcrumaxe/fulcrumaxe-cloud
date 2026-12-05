@@ -480,6 +480,22 @@ describe('machine servers: quote and create', () => {
       };
     };
 
+    it('FU-273: a failure reading the server back after Hetzner confirmed the create deletes and undoes nothing', async () => {
+      const who = await owner();
+      failAt('present');
+      world.requests.length = 0;
+      const res = await create(who, 'k-present');
+      expect(res.status).toBeGreaterThanOrEqual(400);
+      expect(world.requests.filter((r) => r.method === 'DELETE'), 'no delete of anything is sent').toEqual([]);
+      expect(world.servers).toHaveLength(1);
+      expect(world.firewalls).toHaveLength(1);
+      expect(await auditCount(who.accountId, 'server.create_confirmed')).toBe(1);
+      const rows = await serversOf(who.accountId);
+      expect(rows).toHaveLength(1);
+      expect(rows[0].status).not.toBe('failed');
+      for (const t of await tokenRows(who.accountId)) expect(t.revoked_at, 'the token is not revoked').toBeNull();
+    });
+
     it('firewall: Hetzner refuses it, so no token, row or server exists', async () => {
       const who = await owner();
       world.failNext.push({ method: 'POST', path: '/firewalls', status: 500, code: 'server_error' });

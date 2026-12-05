@@ -442,6 +442,7 @@ export {
   PICKER_VISIBILITY_TTL_MS,
   clearPickerVisibilityCache,
   listPickerRepos,
+  requirePickerRole,
   type PickerOwner,
   type PickerRepo,
 } from "./repoPicker.js";
