@@ -63,6 +63,10 @@ export interface FakeSubscription {
   items?: FakeItem[];
   /** D#845 ON-22a: a change waiting for its invoice to be paid; the items above do not include it. */
   pending_update?: FakePendingUpdate | null;
+  /** G2: whether Stripe Tax is on for the subscription. Absent means on, as for one made by Checkout with automatic tax. */
+  automatic_tax?: boolean;
+  /** G2: why Stripe turned tax off by itself (the customer's location stopped being usable). */
+  automatic_tax_disabled_reason?: 'requires_location_inputs';
 }
 
 export type FakeChange = { kind: 'add'; price: string; quantity: number } | { kind: 'set'; itemId: string; quantity: number };
@@ -116,6 +120,10 @@ export interface StripeWorld {
   portalSessions: FakePortalSession[];
   /** The next N write (POST) requests are applied and then the connection is destroyed before any answer is sent: the caller sees a connection error for a change that did happen. */
   dropWriteReplies: number;
+  /** G2: Stripe Tax has no head office (the sandbox today): any request that turns automatic tax on is a 400 with Stripe's wording and no code. */
+  taxUnavailable: boolean;
+  /** G2: the parameters (decoded form fields) of each Checkout Session the fake accepted. */
+  checkoutSessions: Record<string, string>[];
   /** Run before each answer is built; lets a test land a webhook write "while the fetch is in flight". */
   onRequest?: (req: SeenRequest) => void | Promise<void>;
 }
@@ -177,6 +185,7 @@ const subscriptionObject = (s: FakeSubscription) => ({
   cancel_at_period_end: s.cancel_at_period_end,
   current_period_end: s.current_period_end,
   livemode: s.livemode,
+  automatic_tax: { enabled: s.automatic_tax ?? true, disabled_reason: s.automatic_tax_disabled_reason ?? null },
   pending_update: s.pending_update ? { expires_at: s.pending_update.expires_at, subscription_items: s.pending_update.changes.map((c) => (c.kind === 'add' ? { price: c.price, quantity: c.quantity } : { id: c.itemId, quantity: c.quantity })) } : null,
   items: { object: 'list', data: itemsOf(s).map((i) => ({ id: i.id, object: 'subscription_item', quantity: i.quantity, subscription: s.id, price: priceObject(i.priceId) })), has_more: false, url: `/v1/subscription_items?subscription=${s.id}` },
 });
@@ -187,7 +196,7 @@ function itemsOf(s: FakeSubscription): FakeItem[] {
 }
 
 export function newWorld(): StripeWorld {
-  return { customers: new Set(), prices: new Set(), subscriptions: [], failNext: [], paymentOutcome: 'paid', invoices: [], ignoreWrites: false, dropWriteReplies: 0, priceProducts: new Map(), portalConfigurations: [], portalSessions: [] };
+  return { customers: new Set(), prices: new Set(), subscriptions: [], failNext: [], paymentOutcome: 'paid', invoices: [], ignoreWrites: false, dropWriteReplies: 0, priceProducts: new Map(), portalConfigurations: [], portalSessions: [], taxUnavailable: false, checkoutSessions: [] };
 }
 
 export interface StrictStripeOptions {
@@ -233,6 +242,7 @@ export async function startStrictStripe(options: StrictStripeOptions, world: Str
     if (req.method === 'POST' && one) return writeSubscription(req, one[1]!);
     const item = /^\/v1\/subscription_items\/(si_[A-Za-z0-9_]+)$/.exec(req.path);
     if (req.method === 'POST' && item) return writeItem(req, item[1]!);
+    if (req.path === '/v1/checkout/sessions') return req.method === 'GET' ? { status: 200, body: { object: 'list', url: req.path, data: [], has_more: false } } : req.method === 'POST' ? createCheckoutSession(req) : err(405, 'invalid_request_error', 'Method not allowed.');
     if (kind === 'restricted') return err(403, 'invalid_request_error', 'The provided key does not have the required permissions for this endpoint.');
     const price = /^\/v1\/prices\/([A-Za-z0-9_]+)$/.exec(req.path);
     if (req.method === 'GET' && price) {
@@ -362,16 +372,63 @@ export async function startStrictStripe(options: StrictStripeOptions, world: Str
     return null;
   }
 
+  const NO_HEAD_OFFICE = 'In order to use Stripe Tax, you must set your head office address in the Dashboard. Learn more at https://dashboard.stripe.com/settings/tax.';
+
+  /** `automatic_tax[enabled]` on a subscription or a session: a boolean, and refused while Stripe Tax has no head office (`world.taxUnavailable`). Returns the value, or an error answer. */
+  function readAutomaticTax(params: URLSearchParams) {
+    const value = params.get('automatic_tax[enabled]');
+    if (value === null) return null;
+    if (value !== 'true' && value !== 'false') return err(400, 'invalid_request_error', `Invalid boolean: ${value}`, { code: 'parameter_invalid_boolean', param: 'automatic_tax[enabled]' });
+    if (value === 'true' && world.taxUnavailable) return err(400, 'invalid_request_error', NO_HEAD_OFFICE);
+    return value === 'true';
+  }
+
+  /** `POST /v1/checkout/sessions` (G2): what our code touches about tax. Stripe refuses `tax_id_collection` with an existing customer unless `customer_update[name]=auto`, and automatic tax with one unless `customer_update[address]=auto`. */
+  function createCheckoutSession(req: SeenRequest) {
+    const params = new URLSearchParams(req.body);
+    const tax = readAutomaticTax(params);
+    if (tax !== null && typeof tax === 'object') return tax;
+    const billing = params.get('billing_address_collection');
+    if (billing !== null && billing !== 'auto' && billing !== 'required') return err(400, 'invalid_request_error', `Invalid billing_address_collection: ${billing}`, { code: 'parameter_invalid_enum', param: 'billing_address_collection' });
+    const customer = params.get('customer');
+    if (customer !== null) {
+      if (!world.customers.has(customer)) return err(404, 'invalid_request_error', `No such customer: '${customer}'`, { code: 'resource_missing', param: 'customer' });
+      if (params.get('tax_id_collection[enabled]') === 'true' && params.get('customer_update[name]') !== 'auto') return err(400, 'invalid_request_error', 'tax_id_collection[enabled] requires customer_update[name]=auto when an existing customer is passed.', { param: 'customer_update[name]' });
+      if (tax === true && params.get('customer_update[address]') !== 'auto') return err(400, 'invalid_request_error', 'automatic_tax[enabled] requires customer_update[address]=auto when an existing customer is passed.', { param: 'customer_update[address]' });
+    } else if (params.has('customer_update[address]') || params.has('customer_update[name]')) {
+      return err(400, 'invalid_request_error', 'customer_update can only be used with an existing customer.', { param: 'customer_update' });
+    }
+    world.checkoutSessions.push(Object.fromEntries(params));
+    const id = `cs_test_${world.checkoutSessions.length}`;
+    return { status: 200, body: { id, object: 'checkout.session', url: `https://checkout.stripe.test/c/pay/${id}`, status: 'open' } };
+  }
+
+  /** Stripe's pending-updates page: with `payment_behavior=pending_if_incomplete` a subscription update accepts only these top-level parameters (`automatic_tax` is not one: set tax in a write of its own). */
+  const PENDING_UPDATE_PARAMS = new Set(['items', 'proration_behavior', 'proration_date', 'billing_cycle_anchor', 'trial_end', 'trial_from_plan', 'discounts', 'coupon', 'promotion_code', 'metadata', 'cancel_at_period_end', 'add_invoice_items', 'expand', 'payment_behavior']);
+  function refusePendingParams(params: URLSearchParams) {
+    if (params.get('payment_behavior') !== 'pending_if_incomplete') return null;
+    for (const key of params.keys()) {
+      const name = key.split('[')[0]!;
+      if (!PENDING_UPDATE_PARAMS.has(name)) return err(400, 'invalid_request_error', `The parameter ${name} is not supported with payment_behavior=pending_if_incomplete.`, { code: 'parameter_invalid_empty', param: name });
+    }
+    return null;
+  }
+
   function writeSubscription(req: SeenRequest, id: string) {
     const params = new URLSearchParams(req.body);
     const seenKey = replay(req, params);
     if ('answer' in seenKey) return seenKey.answer;
+    const notPending = refusePendingParams(params);
+    if (notPending) return notPending;
     const sub = world.subscriptions.find((s) => s.id === id);
     if (!sub) return err(404, 'invalid_request_error', `No such subscription: '${id}'`, { code: 'resource_missing', param: 'subscription' });
     const refused = validatePayment(params);
     if (refused) return refused;
+    const tax = readAutomaticTax(params);
+    if (tax !== null && typeof tax === 'object') return tax;
     const parsed = parseAddedItems(sub, params);
     if ('status' in parsed) return parsed;
+    if (typeof tax === 'boolean' && !world.ignoreWrites) sub.automatic_tax = tax;
     if (parsed.changes.length > 0 && !world.ignoreWrites) {
       voidPending(sub); // a later update with a non-empty items list drops the pending one
       const failed = settle(sub, parsed.changes, params);
@@ -422,6 +479,7 @@ export async function startStrictStripe(options: StrictStripeOptions, world: Str
     const owner = world.subscriptions.find((s) => itemsOf(s).some((i) => i.id === id));
     if (!owner) return err(404, 'invalid_request_error', `No such subscription_item: '${id}'`, { code: 'resource_missing', param: 'subscription_item' });
     if (owner.status === 'canceled') return err(400, 'invalid_request_error', 'A canceled subscription can only update its cancellation_details.');
+    // `payment_behavior=pending_if_incomplete` on an item update accepts price, quantity, proration_behavior, proration_date, discounts, payment_behavior and expand; the list above is a subset of it.
     const refused = validatePayment(params);
     if (refused) return refused;
     const quantity = params.get('quantity');

@@ -34036,7 +34036,7 @@
             }
           },
           "503": {
-            "description": "`billing_not_configured`: Stripe is not set up on this deployment.",
+            "description": "`billing_not_configured`: Stripe is not set up on this deployment, or `tax_unavailable`: Stripe could not calculate tax for the purchase, so nothing was charged.",
             "content": {
               "application/json": {
                 "schema": {
@@ -34221,7 +34221,7 @@
             }
           },
           "503": {
-            "description": "`billing_not_configured`: Stripe is not set up on this deployment.",
+            "description": "`billing_not_configured`: Stripe is not set up on this deployment, or `tax_unavailable`: Stripe could not calculate tax for the purchase, so nothing was charged.",
             "content": {
               "application/json": {
                 "schema": {
@@ -34388,7 +34388,7 @@
             }
           },
           "503": {
-            "description": "`billing_not_configured`: Stripe is not set up on this deployment.",
+            "description": "`billing_not_configured`: Stripe is not set up on this deployment, or `tax_unavailable`: Stripe could not calculate tax for the purchase, so nothing was charged.",
             "content": {
               "application/json": {
                 "schema": {

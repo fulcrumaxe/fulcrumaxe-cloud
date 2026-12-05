@@ -95,6 +95,13 @@ const respond = (status: number, body: Record<string, unknown>): WebhookResponse
  * come from a subscription FETCHED from Stripe (one `retrieve` per event,
  * outside any DB transaction), never from the payload.
  */
+/** G2: Stripe turned automatic tax off because the customer's location is not usable; reported with fixed text and no ids. */
+function reportTaxSwitchedOff(subscription: Stripe.Subscription): void {
+  if (subscription.automatic_tax?.enabled === false && subscription.automatic_tax.disabled_reason === 'requires_location_inputs') {
+    reportError(new Error('subscription automatic tax is off: the customer location is not usable'), { stage: "billing.tax_disabled", route: "/api/stripe/webhook" });
+  }
+}
+
 export async function syncSubscriptionEvent(event: Stripe.Event, deps: StripeWebhookDeps): Promise<WebhookResponse> {
   // Before any DB query or Stripe call: a test-mode event never touches a live database.
   if (event.livemode !== deps.livemode) {
@@ -166,6 +173,9 @@ export async function syncSubscriptionEvent(event: Stripe.Event, deps: StripeWeb
   if (subscription.livemode !== deps.livemode) {
     return respond(200, { received: true, handled: false, reason: 'livemode_mismatch' });
   }
+  // G2: Stripe raises no error when a customer's location stops being usable at renewal: it turns automatic tax off on the subscription and finalizes the invoice untaxed.
+  // Reported here (a fixed class, no ids), so an untaxed renewal path is seen; the Inbox notice to the person needs its own migration and is not wired yet.
+  reportTaxSwitchedOff(subscription);
   const enginePriceIds = deps.enginePriceIds ?? stripeEnginePriceIdsFromEnv();
   const resolution = resolveSubscriptionPlan(priceMap, subscription, enginePriceIds);
   const engineQuantity = engineQuantityOf(subscription, enginePriceIds);
@@ -565,6 +575,9 @@ export async function applyFetchedSubscription(
     // fx-swallow-ok: the refusal is returned to the caller as a reason code; the price-map error text names env vars only
     return { applied: false, reason: 'price_map_invalid' };
   }
+  // G2: Stripe raises no error when a customer's location stops being usable at renewal: it turns automatic tax off on the subscription and finalizes the invoice untaxed.
+  // Reported here (a fixed class, no ids), so an untaxed renewal path is seen; the Inbox notice to the person needs its own migration and is not wired yet.
+  reportTaxSwitchedOff(subscription);
   const enginePriceIds = deps.enginePriceIds ?? stripeEnginePriceIdsFromEnv();
   const resolution = resolveSubscriptionPlan(priceMap, subscription, enginePriceIds);
   const engineQuantity = engineQuantityOf(subscription, enginePriceIds);

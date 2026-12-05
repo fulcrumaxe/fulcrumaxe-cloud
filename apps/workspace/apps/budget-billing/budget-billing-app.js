@@ -158,6 +158,7 @@ export const ENGINE_REFUSED = {
   subscription_not_paying: { text: ENGINE_COPY.notPaying, hint: "not_paying" },
   payment_pending: { text: ENGINE_COPY.paymentPending, hint: "payment" },
   plan_price_updating: { text: "This plan's price is being updated; try again shortly." },
+  tax_unavailable: { text: "Tax could not be worked out for this purchase, so nothing was charged. Try again shortly; if it keeps happening, contact support." },
   already_subscribed: { text: "This account already has that plan. Use plus or minus to change the number of engines." },
 };
 export const ENGINE_BY_STATUS = { 403: "Only the account owner can change the Engine plan.", 422: "That quantity isn't accepted." };
@@ -173,7 +174,7 @@ export function engineRaiseQuestion(body, total) {
   const price = body && body.price_usd_month;
   if (typeof price !== "number" || !Number.isFinite(price) || price <= 0 || !Number.isInteger(total) || total < 1) return null;
   const each = Number.isInteger(price) ? "$" + price : money(price);
-  return "Add an engine? You will pay for " + total + " engine" + (total === 1 ? "" : "s") + " at " + each + " a month each. The extra engine is charged now, prorated for the rest of this month, and renews monthly.";
+  return "Add an engine? You will pay for " + total + " engine" + (total === 1 ? "" : "s") + " at " + each + " a month each, plus any sales tax or VAT. The extra engine is charged now, prorated for the rest of this month, and renews monthly.";
 }
 export const ENGINE_PRICE_UNREADABLE = "The engine price couldn't be read, so nothing was changed. Try again in a moment.";
 /** Raising asks first and posts only on an explicit yes. Lowering is a credit (the server refuses a total below the engines running, so none is stopped) and posts at once. Returns "posted", "declined" or "no_price". */

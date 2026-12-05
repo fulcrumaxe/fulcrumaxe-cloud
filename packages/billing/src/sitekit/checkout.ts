@@ -12,6 +12,7 @@ import {
 import { withPlatformOps } from '../pg.js';
 import { buildValidatedReturnUrl } from '../returnUrl.js';
 import { STRIPE_UNAVAILABLE_RESULT, noRefundsCheckoutLine, termsUrlFromEnv, type StripeLike } from '../stripeClient.js';
+import { TAX_UNAVAILABLE_RESULT, checkoutTaxParams, isTaxUnavailableError } from '../tax.js';
 import type { BillingCtx } from '../types.js';
 import { SITEKIT_PLANS, SITEKIT_PRICES_PROVISIONAL, type SitekitProduct } from './plans.js';
 
@@ -165,12 +166,15 @@ export async function createSitekitCheckout(ctx: BillingCtx, input: SitekitCheck
         custom_text: { terms_of_service_acceptance: { message: noRefundsCheckoutLine(termsUrlFromEnv()) } },
         // The account's own Stripe customer, when it has one. A customer Checkout creates is never written to `accounts`.
         ...(account.stripe_customer_id ? { customer: account.stripe_customer_id } : {}),
+        // G2 (Ruling 152): tax, tax id and billing address, as on the hosted checkout.
+        ...checkoutTaxParams(account.stripe_customer_id),
         ...(coupon ? { discounts: [{ coupon }] } : {}),
         // A fixed marker, no ids: the webhook only ever uses it to refuse a stray event (see webhook.ts).
         ...(mode === 'subscription' ? { subscription_data: { metadata: { [SITEKIT_MARKER_KEY]: SITEKIT_MARKER_VALUE } } } : {}),
       }, { timeout }));
     } catch (err) {
       reportError(err, { stage: "billing.sitekit.checkout" });
+      if (isTaxUnavailableError(err)) return TAX_UNAVAILABLE_RESULT;
       return STRIPE_UNAVAILABLE_RESULT;
     }
     if (!session.url || !session.id) return STRIPE_UNAVAILABLE_RESULT;
