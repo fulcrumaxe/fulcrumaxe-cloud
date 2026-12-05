@@ -21,6 +21,7 @@
  */
 import { z } from "zod";
 import { DeployOrderClaimReply, DeployOrderReportReply } from "./deployOrder.js";
+import { AppBackendDigest } from "./appBackendJobs.js";
 import { MachineJobClaimReply, SetupProgressReply } from "./machineJobs.js";
 import { SignedJobSchema } from "./job.js";
 import { pairingDigest } from "./pairingDigest.js";
@@ -86,8 +87,14 @@ export type EngineLease = z.infer<typeof EngineLease>;
 export const ENGINE_LEASE_RETRY_AFTER_MAX_SECONDS = 300;
 const engineLease = EngineLease.optional();
 
+/**
+ * Forge FA-11b: the digest of the app backends this runner is to run (appBackendJobs.ts). Sent on every claim and heartbeat reply, and only to a runner whose latest hello (protocol 22 or later) listed `app_backend_v1`: an older runner
+ * parses these replies strictly, so for it the replies stay byte for byte what they were. A digest that differs from the one the runner last applied tells it to fetch the list and stop anything not on it, without waiting for a job slot.
+ */
+const appBackendDigest = AppBackendDigest.optional();
+
 /** Nothing for this runner to do right now. */
-export const ClaimIdleReply = z.object({ retry_after: retryAfter(3600), wake, merge_order: mergeOrder, deploy_order: deployOrder, machine_job: machineJob, sandbox_commands: sandboxCommands, machine_commands: machineCommands, engine_lease: engineLease }).strict();
+export const ClaimIdleReply = z.object({ retry_after: retryAfter(3600), wake, merge_order: mergeOrder, deploy_order: deployOrder, machine_job: machineJob, sandbox_commands: sandboxCommands, machine_commands: machineCommands, engine_lease: engineLease, app_backend_digest: appBackendDigest }).strict();
 export type ClaimIdleReply = z.infer<typeof ClaimIdleReply>;
 
 /**
@@ -95,7 +102,7 @@ export type ClaimIdleReply = z.infer<typeof ClaimIdleReply>;
  * later write with it. `run_id` repeats the signed job's own so a runner can key on it before it opens the job.
  */
 export const ClaimedReply = z
-  .object({ signed_job: SignedJobSchema, run_id: z.string().uuid(), lease_generation: safeInt.min(1), wake, merge_order: mergeOrder, deploy_order: deployOrder, machine_job: machineJob, sandbox_commands: sandboxCommands, machine_commands: machineCommands, engine_lease: engineLease })
+  .object({ signed_job: SignedJobSchema, run_id: z.string().uuid(), lease_generation: safeInt.min(1), wake, merge_order: mergeOrder, deploy_order: deployOrder, machine_job: machineJob, sandbox_commands: sandboxCommands, machine_commands: machineCommands, engine_lease: engineLease, app_backend_digest: appBackendDigest })
   .strict()
   .refine((reply) => reply.signed_job.job.run_id === reply.run_id, { message: "run_id must be the signed job's run" });
 export type ClaimedReply = z.infer<typeof ClaimedReply>;
@@ -143,7 +150,7 @@ export type HandoffSignal = z.infer<typeof HandoffSignal>;
  * reply from a cloud older than D#599 parses unchanged. The schema stays strict, so a runner built before `handoff` existed refuses a
  * reply that carries it; the cloud therefore sends it only to a run whose runner can read it (D#599 HO-2a).
  */
-export const HeartbeatReply = z.object({ continue: z.literal(true), lease_expires_at: utcTimestamp, handoff: HandoffSignal.optional(), sandboxes_recorded: z.literal(true).optional(), engine_lease: engineLease }).strict();
+export const HeartbeatReply = z.object({ continue: z.literal(true), lease_expires_at: utcTimestamp, handoff: HandoffSignal.optional(), sandboxes_recorded: z.literal(true).optional(), engine_lease: engineLease, app_backend_digest: appBackendDigest }).strict();
 export type HeartbeatReply = z.infer<typeof HeartbeatReply>;
 
 /** 200 from events: `accepted` rows were newly written, `duplicates` were dropped by the database guard. */

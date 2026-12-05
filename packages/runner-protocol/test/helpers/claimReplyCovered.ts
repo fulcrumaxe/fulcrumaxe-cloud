@@ -18,6 +18,7 @@ export const COVERED: Record<string, string> = {
   "wake.transport": ENVELOPE,
   merge_order: ENVELOPE,
   deploy_order: ENVELOPE,
+  app_backend_digest: ENVELOPE,
   machine_job: ENVELOPE,
   // D#845 ON-13c3: the engine session lease, three short fixed fields
   engine_lease: CONTAINER,

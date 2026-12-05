@@ -3,6 +3,7 @@ import { reportError } from "@fx/telemetry";
 import { handoffDeadlineFor } from "./handoff.js";
 import { asRunner, parseJsonBody, parseMessage, requireLeases, type RunnerCloudDeps, type RunnerHttpRequest, type RunnerHttpResponse } from "./http.js";
 import { refuseBadInventory } from "./claim.js";
+import { appBackendDigestFor } from "./appBackendReconcile.js";
 import { engineLeaseFor } from "./engineLease.js";
 import { verifyRunnerRequest, withRunnerSession } from "./verifyRunnerRequest.js";
 
@@ -53,5 +54,10 @@ export async function heartbeatRun(deps: RunnerCloudDeps, req: RunnerHttpRequest
     reportError(error, { stage: "runner.heartbeat_engine_lease", route: HEARTBEAT_PATH });
     return null;
   });
-  return { status: 200, body: HeartbeatReply.parse({ continue: true, lease_expires_at: result.leaseExpiresAt.toISOString(), ...handoff, ...(recorded ? { sandboxes_recorded: true as const } : {}), ...(lease === null ? {} : { engine_lease: lease }) }) };
+  // Forge FA-11b: the digest of the app backends this runner is to run, only for a runner that listed `app_backend_v1`; a failed read leaves it out and never costs the lease.
+  const digest = await asRunner(() => withRunnerSession(deps.appUserPool, runner, (client) => appBackendDigestFor(client, deps, runner))).catch((error: unknown) => {
+    reportError(error, { stage: "runner.heartbeat_app_backend_digest", route: HEARTBEAT_PATH });
+    return null;
+  });
+  return { status: 200, body: HeartbeatReply.parse({ continue: true, lease_expires_at: result.leaseExpiresAt.toISOString(), ...handoff, ...(recorded ? { sandboxes_recorded: true as const } : {}), ...(lease === null ? {} : { engine_lease: lease }), ...(digest === null ? {} : { app_backend_digest: digest }) }) };
 }

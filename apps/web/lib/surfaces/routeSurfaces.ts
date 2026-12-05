@@ -14,7 +14,9 @@ import type { Target } from "@fx/features/src/surfaceClassification";
 export const MAPPED_PREFIXES: readonly string[] = ["runner/", "runners/"];
 
 export const WEB_ROUTE_SURFACES: Readonly<Record<string, Target>> = {
+  "runner/app-backend/desired/route.ts": "always", // an empty list is the answer while the surface is off: never gated
   "runner/app-backend/installs/[id]/state/route.ts": "always", // finish path: never gated
+  "runner/app-backend/jobs/[job_id]/file/route.ts": "always", // bound to a delivered job; the route asks the apps surface itself
   "runner/app-backend/jobs/[job_id]/secrets/route.ts": "always", // bound to a delivered job; the route asks the apps surface itself
   "runner/claim/route.ts": "always", // gated by run kind inside the claim, never by route
   "runner/deploy-order-claim/route.ts": "pipeline",
