@@ -277,7 +277,7 @@ describe("app backend jobs [pg]", () => {
       const ins = (repo: string | null, install: string | null) => { const id = randomUUID(); return h.admin.query("INSERT INTO machine_jobs (id, account_id, runner_id, repo_id, install_id, kind, job, issued_at, expires_at) VALUES ($1, $2, $3, $4, $5, 'app_backend_stop', $6::jsonb, $7, $8)", [id, r.who.accountId, r.runnerId, repo, install, job(id, install), now, new Date(Date.now() + 60_000).toISOString()]); };
       await expect(ins(r.who.repoId, r.installId)).rejects.toMatchObject({ code: "23514" });
       await expect(ins(null, null)).rejects.toMatchObject({ code: "23514" });
-      await expect(ins(null, randomUUID())).rejects.toMatchObject({ code: "23503" });
+      await expect(ins(r.who.repoId, null)).rejects.toMatchObject({ code: "23514" }); // 1177 dropped the install key (a tombstone outlives its install), so a missing install is no longer refused here
     });
   });
 });
