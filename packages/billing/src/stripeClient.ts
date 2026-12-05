@@ -52,17 +52,23 @@ export const STRIPE_API_VERSION: Stripe.LatestApiVersion = '2025-02-24.acacia';
  * `NO_REFUNDS_POLICY_VERSION` (subscriptionSync.ts), which is stored with each
  * acceptance. The wording is a placeholder for the owner's and counsel's text.
  */
-export function noRefundsCheckoutLine(termsUrl: string): string {
-  return (
-    'No refunds, including for a partial period: a cancellation takes effect at the end of the paid period, ' +
-    'and a plan change applies from the next renewal. Your service starts immediately, and you agree it does. ' +
-    `See the [Terms](${termsUrl}).`
-  );
+export const NO_REFUNDS_STATEMENT =
+  'No refunds, including for a partial period: a cancellation takes effect at the end of the paid period, ' +
+  'and a plan change applies from the next renewal. Your service starts immediately, and you agree it does.';
+
+export function noRefundsCheckoutLine(termsUrl: string, privacyUrl?: string): string {
+  const links = privacyUrl ? `the [Terms](${termsUrl}) and the [Privacy Policy](${privacyUrl})` : `the [Terms](${termsUrl})`;
+  return `${NO_REFUNDS_STATEMENT} See ${links}.`;
 }
 
 /** The Terms link: `BILLING_TERMS_URL`, else a placeholder path on the app origin. */
 export function termsUrlFromEnv(): string {
   return process.env.BILLING_TERMS_URL || `${appOriginFromEnv()}/terms`;
+}
+
+/** The Privacy link: the page on the app origin. */
+export function privacyUrlFromEnv(): string {
+  return `${appOriginFromEnv()}/privacy`;
 }
 
 /**
