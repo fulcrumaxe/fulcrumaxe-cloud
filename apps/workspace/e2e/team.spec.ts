@@ -321,6 +321,19 @@ const open = async (page: Page) => {
   await expect(t(page, "tm-loading")).toHaveCount(0);
   return win;
 };
+// The Team window after a page reload. The shell puts the saved layout back ~200 ms after the desktop is up, and it brings the
+// Team window back with it. A dock click that lands once that is done is a click on a running, focused app, which minimises it;
+// one that lands before it just opens the app. Which of the two a blind click did depended on timing, so wait for the layout
+// restore to finish and only then take the window as it is (clicking the dock only if the restore did not bring it back).
+const reopen = async (page: Page) => {
+  await page.waitForFunction(() => { const wm = (window as unknown as { FULCWM?: { isRestorePending?: () => boolean } }).FULCWM; return !!wm && wm.isRestorePending?.() === false; });
+  if ((await page.locator(WIN).count()) === 0) return open(page);
+  const win = page.locator(WIN);
+  await expect(win).toBeVisible();
+  await expect(win).not.toHaveClass(/opening|minimized/);
+  await expect(t(page, "tm-loading")).toHaveCount(0);
+  return win;
+};
 const press = async (loc: ReturnType<Page["locator"]>) => {
   if (test.info().project.name === "phone") await loc.tap();
   else await loc.click();
@@ -797,7 +810,7 @@ test.describe("Team app", () => {
     await expect(t(page, `tm-repo-${REPO_A}`)).not.toBeChecked();
     await page.reload();
     await waitForDesktop(page);
-    await open(page);
+    await reopen(page);
     await press(t(page, "tm-settings-btn"));
     await expect(t(page, `tm-repo-${REPO_A}`)).not.toBeChecked();
     await clean(page, errors);
@@ -1807,7 +1820,7 @@ test.describe("Team app", () => {
     await page.bringToFront();
     await page.reload();
     await waitForDesktop(page);
-    await open(page);
+    await reopen(page);
     const rows = page.locator(`${WIN} [data-testid="tm-log-line"]`);
     await expect(rows).toHaveCount(100);
     let most = 100, pages = 1;
