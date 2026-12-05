@@ -10,6 +10,8 @@ import { SESSION_LIMITS } from "../ratelimit/session.js";
 import { ApiError } from "../errors.js";
 import { platformOpsPool } from "../sse/pools.js";
 import { readMachineSpend } from "../machines/spend.js";
+import { surfaceGateDeps } from "../surfaceGate.js";
+import { surfaceFlags } from "@fx/features/src/surfaceRead.js";
 
 /** D#31 API-7e: `{ url }` and nothing else -- never a Stripe session id, customer id or key. */
 export const billingLinkResponseSchema = z.object({ url: z.string().url() });
@@ -115,9 +117,10 @@ const budgetUsageSchema = z.object({
 /** D#31 API-7a: the month so far per budget. `spent_usd` is settled only, `reserved_usd` is open reservations only. */
 export const usageResponseSchema = z.object({
   period_start: z.string(),
-  model: budgetUsageSchema,
-  foreground_compute: budgetUsageSchema,
-  background_compute: budgetUsageSchema,
+  // D#893 PR-8b: the three budget lines and the compute notice are the hosted plans' own figures. An account without the hosted_plans surface gets none of them (the keys are absent, not zero); the two api-equivalent figures below stay.
+  model: budgetUsageSchema.optional().describe("Absent for an account without the hosted_plans surface."),
+  foreground_compute: budgetUsageSchema.optional().describe("Absent for an account without the hosted_plans surface."),
+  background_compute: budgetUsageSchema.optional().describe("Absent for an account without the hosted_plans surface."),
   // D#6 R2b-5a: the API-equivalent of this month's runs on the person's own machine. Information; never part of any budget above.
   own_plan_api_equivalent_usd: z.number().describe("What this month's runs on the person's own machine would have cost at API prices. Information, never spend, and not part of any budget above. The same figure the stats endpoint calls runner_api_equivalent_usd (named differently there because the stats key guard refuses keys containing plan)."),
   engine_api_equivalent_usd: z.number().describe("What this month's usage of the person's own engine (the tokens it reported, priced by the cloud) would have cost at API prices. Information, never spend, and not part of any budget above."),
@@ -125,7 +128,8 @@ export const usageResponseSchema = z.object({
   compute_notice: z
     .object({ code: z.enum(["compute_allowance_80"]), message: z.string() })
     .nullable()
-    .describe("Set from 80% of a compute budget's cap until that budget reaches its cap, then null (the pause shows instead). A notice only: it never pauses work or denies a start. Computed from this month's usage on each read, so a higher cap or a new month removes it."),
+    .optional()
+    .describe("Set from 80% of a compute budget's cap until that budget reaches its cap, then null (the pause shows instead). A notice only: it never pauses work or denies a start. Computed from this month's usage on each read, so a higher cap or a new month removes it. Absent for an account without the hosted_plans surface."),
 });
 
 /** `model_usd_month` of 0 means "not set" (the column default). */
@@ -285,7 +289,13 @@ export const billingRoutes: RouteEntry[] = [
     operationId: "getUsage",
     summary: "This month's spend per budget",
     responseSchema: usageResponseSchema,
-    handler: (ctx) => getUsage(ctx),
+    handler: async (ctx) => {
+      const usage = await getUsage(ctx);
+      // D#893 PR-8b (FU-462): this read stays open to every account because the engine's own figures live here, but an account without hosted plans must not see the hosted budget lines.
+      const hosted = surfaceFlags(await surfaceGateDeps.read(ctx.pool, ctx.principal.accountId)).hosted_plans === true;
+      if (hosted) return usage;
+      return { period_start: usage.period_start, own_plan_api_equivalent_usd: usage.own_plan_api_equivalent_usd, engine_api_equivalent_usd: usage.engine_api_equivalent_usd };
+    },
   },
   {
     ...readRoute,

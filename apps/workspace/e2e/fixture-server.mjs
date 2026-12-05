@@ -108,7 +108,13 @@ function fixtureRoutes(features) {
   // every app, including Themes, come back Deny and open the upgrade
   // modal instead of the app -- found by claude-code-gate.spec.ts
   // actually opening Themes, which no earlier WS-B/WS-C1 test did.
-  routes.set("/api/entitlements/me", { entitlements: {}, default: "allow" });
+  // D#893 PR-8b: also what the real route sends -- `surfaces`, every product area this fully-entitled fixture account has. The shell reads a missing map as "off" for
+  // everything but the engine, so without it the Fleet tab, the auto-merge rows, the hosted budget parts and the assistant would vanish from every spec that uses them.
+  routes.set("/api/entitlements/me", {
+    entitlements: {},
+    default: "allow",
+    surfaces: { engine: true, pipeline: true, assistant: true, memory: true, sitekit: true, partners: true, vercel: true, developer_api: true, hosted_plans: true, compute: true },
+  });
   routes.set("/api/profile", { id: "1", username: "idle-e2e", isAdmin: false });
   routes.set("/api/preferences", {});
   routes.set("/api/license/status", { state: "Licensed" });

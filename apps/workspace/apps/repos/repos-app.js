@@ -6,7 +6,7 @@
 // server's message. The install URL carries a signed state: it is navigated to
 // and never written into the page, storage or a log. Live: the list re-reads on
 // refresh and on the install / repo-sync events.
-import { h, mountRepoRules } from "../_lib/dom.js";
+import { h, mountRepoRules, surfaceOn } from "../_lib/dom.js";
 import { api, ApiFailure, createRetryGate, isRateLimited, retryWords, waitSeconds } from "../_lib/api.js";
 import { on, onRefresh } from "../../core/cloud-live.js";
 import { autoMergeDisabled, lockNote } from "./repos-lock.js";
@@ -130,7 +130,8 @@ function mountRepos(host, installNote) {
   const makeDial = () => {
     dial = st.openId ? createDialControl({ signal: abort.signal, repoId: st.openId, data: runners.data }) : null;
     if (dial) dial.load();
-    autoMerge = st.openId ? createAutoMergeControl({ signal: abort.signal, repoId: st.openId }) : null;
+    // D#893 PR-8b: the auto-merge rows belong to the hosted pipeline; an account without it has no control to build and no read to make.
+    autoMerge = st.openId && surfaceOn("pipeline") ? createAutoMergeControl({ signal: abort.signal, repoId: st.openId }) : null;
     if (autoMerge) autoMerge.load();
     const rid = st.openId; // the repo this control belongs to: a save still out when another repo opens must not touch that repo's panel
     mode = rid ? createModeControl({ signal: abort.signal, repoId: rid, onApplied: (next) => { allowances.setMode(rid, next); if (autoMerge) autoMerge.reload(); }, onMode: (next) => allowances.setMode(rid, next) }) : null;
@@ -250,11 +251,13 @@ function mountRepos(host, installNote) {
       ...(lockNote(st.settings) ? [line(lockNote(st.settings), "repos-human-merge-only", "repos-muted")] : []),
       // dom-insert-ok: queueView built this with h(); the text is fixed sentences, drawn as text nodes
       queueView(st.settings, { open: st.queueHelp, onToggle: () => { st.queueHelp = !st.queueHelp; renderDetail(); focusTestId("repos-queue-about"); }, onRetry: () => loadSettings(st.openId, true) }),
-      toggle("Auto-merge", "Merge a pull request automatically once it passes review.", st.settings.auto_merge, "repos-auto-merge", (on) => patch({ auto_merge: on }),
-        autoMergeDisabled(st.settings, { isAdmin: st.isAdmin, saving: st.saving })),
-      toggle("Block auto-merge for outside contributors", "Pull requests from people outside your account are never merged automatically.",
-        st.settings.block_external_auto_merge && !st.pendingOff, "repos-guard", guardChanged),
-      ...(st.pendingOff ? [renderConfirm()] : []),
+      ...(surfaceOn("pipeline") ? [
+        toggle("Auto-merge", "Merge a pull request automatically once it passes review.", st.settings.auto_merge, "repos-auto-merge", (on) => patch({ auto_merge: on }),
+          autoMergeDisabled(st.settings, { isAdmin: st.isAdmin, saving: st.saving })),
+        toggle("Block auto-merge for outside contributors", "Pull requests from people outside your account are never merged automatically.",
+          st.settings.block_external_auto_merge && !st.pendingOff, "repos-guard", guardChanged),
+        ...(st.pendingOff ? [renderConfirm()] : []),
+      ] : []),
       // dom-insert-ok: dial.el is the fieldset createDialControl built with h()
       ...(dial ? [dial.el] : []),
       // dom-insert-ok: mode.el is the fieldset createModeControl built with h()

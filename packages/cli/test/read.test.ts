@@ -103,6 +103,14 @@ describe("read commands", () => {
     expect(res.stdout).toContain("(untitled)");
     expect(res.stdout).not.toContain("null");
   });
+
+  it("usage for an account without hosted plans prints no budget line and no undefined", async () => {
+    server.reply = answer({ "/api/v1/usage": { status: 200, body: fixture("getUsage", "200-engine-only.json") } });
+    const res = await fx(["usage"]);
+    expect(res.code).toBe(0);
+    expect(res.stdout).toContain("own plan, api-equivalent:");
+    expect(res.stdout).not.toMatch(/model:|compute:|\bundefined\b|\bnull\b/);
+  });
 });
 
 describe("run titles (one extra read, never more)", () => {

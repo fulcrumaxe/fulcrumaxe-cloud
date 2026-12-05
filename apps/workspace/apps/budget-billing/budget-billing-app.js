@@ -14,7 +14,7 @@
 //     stays the enforcement.
 //   * Every node is built with the shared h(); nothing here parses markup.
 import { on, onRefresh } from "../../core/cloud-live.js";
-import { h, confirmAction, usd as money } from "../_lib/dom.js"; // money: 600 -> $600.00, 12.3456 -> $12.3456; the one currency formatter every screen shares
+import { h, confirmAction, surfaceOn, usd as money } from "../_lib/dom.js"; // money: 600 -> $600.00, 12.3456 -> $12.3456; the one currency formatter every screen shares
 import { api, ApiFailure, createRetryGate, isRateLimited, retryWords, waitSeconds, isBillingRedirect, BILLING_REDIRECT_HOSTS } from "../_lib/api.js";
 export { isBillingRedirect, BILLING_REDIRECT_HOSTS }; // the shared check lives in _lib/api.js; re-exported for the redirect test
 
@@ -338,6 +338,9 @@ export function machineSpendNode(body, ui, act) {
 }
 
 export function mountBudgetBilling(host) {
+  // D#893 PR-8b: the hosted parts (plan row, plan list, model and compute budgets, public-figures switch) are there only for an account with hosted plans. The Engine row, the
+  // machines' own spend and the billing status are not hosted parts. The server hides the same fields from usage and refuses budgets and plans for such an account.
+  const hosted = () => surfaceOn("hosted_plans");
   const abort = new AbortController();
   const state = {
     usage: undefined,
@@ -462,7 +465,9 @@ export function mountBudgetBilling(host) {
 
   const loadAll = () => {
     state.engineHint = ""; // what a refusal taught lasts until the next full read
-    return Promise.all([read("usage", USAGE), read("budgets", BUDGETS), read("account", ACCOUNT), read("plans", PLANS), read("engine", ENGINE), read("machines", MACHINES)]).then(render);
+    // The budgets are asked for only with hosted plans: the server refuses them otherwise, and that refusal must not read as a failed load. The plan read always goes: without hosted
+    // plans it answers an empty list, but its `viewer` (owner, partner-billed) still decides what the billing status offers, and plansView() draws no list from it.
+    return Promise.all([read("usage", USAGE), hosted() ? read("budgets", BUDGETS) : undefined, read("account", ACCOUNT), read("plans", PLANS), read("engine", ENGINE), read("machines", MACHINES)]).then(render);
   };
   const loadUsage = () => read("usage", USAGE).then(render);
   const loadEngine = () => read("engine", ENGINE).then(render);
@@ -765,7 +770,7 @@ export function mountBudgetBilling(host) {
       h(
         "dl",
         { class: "bb-facts" },
-        row("Plan", shown === null ? noPlanWords(state.budgets, state.failed.budgets) : p ? cap(p.id) + " (" + money(p.price_usd_month) + " / month)" : cap(shown), "bb-plan"),
+        hosted() ? row("Plan", shown === null ? noPlanWords(state.budgets, state.failed.budgets) : p ? cap(p.id) + " (" + money(p.price_usd_month) + " / month)" : cap(shown), "bb-plan") : null,
         row("Status", h("span", { class: "bb-pill bb-pill-" + a.status }, STATUS_TEXT[a.status] || "Unknown"), "bb-status"),
         ending() ? row("Subscription", endsWords(), "bb-ends") : null
       ),
@@ -846,14 +851,14 @@ export function mountBudgetBilling(host) {
       { "aria-labelledby": uid + "-usage" },
       h("h2", { class: "bb-heading", id: uid + "-usage" }, "This month"),
       periodWords(state.usage.period_start) ? h("p", { class: "bb-muted", "data-testid": "bb-period" }, periodWords(state.usage.period_start)) : null,
-      h("p", { class: "bb-muted", "data-testid": "bb-reserved-note" }, RESERVED_WORDS),
-      unpaidView(),
+      hosted() ? h("p", { class: "bb-muted", "data-testid": "bb-reserved-note" }, RESERVED_WORDS) : null,
+      hosted() ? unpaidView() : null,
       // D#483 S5-k3: the 80% compute notice. Information only: the API derives it on each read and sends the sentence, so the text is not
       // retyped here and the notice goes away on the next load once the cap is raised or the month turns.
-      state.usage.compute_notice && typeof state.usage.compute_notice.message === "string"
+      hosted() && state.usage.compute_notice && typeof state.usage.compute_notice.message === "string"
         ? h("p", { class: "bb-muted", role: "status", "data-testid": "bb-compute-notice" }, state.usage.compute_notice.message)
         : null,
-      h("div", { class: "bb-grid" }, BUDGET_VIEWS.map(budgetCard)),
+      hosted() ? h("div", { class: "bb-grid" }, BUDGET_VIEWS.filter(([key]) => !!state.usage[key]).map(budgetCard)) : null,
       // D#6 R2b-5b: what this month's runs on the person's own machine would have cost at API prices. Information, apart from the budgets.
       Number.isFinite(state.usage.own_plan_api_equivalent_usd) && state.usage.own_plan_api_equivalent_usd > 0
         ? h("p", { class: "bb-muted", "data-testid": "bb-own-plan" }, "On your own plan (API-equivalent): " + money(state.usage.own_plan_api_equivalent_usd))
@@ -866,7 +871,7 @@ export function mountBudgetBilling(host) {
   }
 
   function modelView() {
-    if (!state.budgets) return null;
+    if (!hosted() || !state.budgets) return null;
     const set = state.budgets.model_usd_month;
     if (!state.isAdmin) {
       return h("p", { class: "bb-muted", "data-testid": "bb-model-readonly" }, "Monthly model budget: " + (set === 0 ? "Not set" : money(set)) + ". Only owners and admins can change it.");
@@ -909,6 +914,7 @@ export function mountBudgetBilling(host) {
   }
 
   function plansView() {
+    if (!hosted()) return null;
     if (state.plansUnavailable) {
       return h(
         "section",
@@ -956,7 +962,7 @@ export function mountBudgetBilling(host) {
   const engineView = () => engineNode(engineModel(state.engine, { failed: state.failed.engine === true, hint: state.engineHint }), state.engine, { total: changeEngines, choose: chooseEngines, portal: () => openPortal(undefined, "bb-engine-portal"), retry: loadEngine }, engineNotice, state.busy || waiting());
 
   function shareView() {
-    if (!state.account) return null;
+    if (!hosted() || !state.account) return null;
     const on_ = state.account.share_public_figures === true;
     return h(
       "section",
