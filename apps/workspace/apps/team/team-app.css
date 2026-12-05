@@ -132,3 +132,14 @@
 .tm-move { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; }
 .tm-move .tm-select { max-width: 100%; }
 .tm-next[hidden] { display: none; }
+
+/* The Console tab: the tab strip, and the swim lanes. A lane's state is carried by the bar's fill and the words beside it, never by colour alone. */
+.tm-tabs { display: flex; gap: 6px; margin: 0 0 8px; }
+.tm-tabs[hidden], .tm-console[hidden] { display: none; }
+.tm-tab { min-height: 44px; padding: 4px 16px; background: var(--bg-surface, #0a0a0a); border: 1px solid var(--border, rgba(26, 255, 128, 0.3)); border-bottom-width: 3px; color: inherit; font: inherit; cursor: pointer; }
+.tm-tab[aria-selected="true"] { border-color: var(--accent, #1aff80); font-weight: 800; }
+.tm-tab:focus-visible { outline: 2px solid var(--text-primary, #1aff80); outline-offset: 2px; }
+.tc-track { position: relative; height: 10px; margin: 6px 0 2px; border: 1px solid var(--border, rgba(26, 255, 128, 0.3)); }
+.tc-bar { position: absolute; top: 0; bottom: 0; background: var(--accent, #1aff80); min-width: 3px; }
+.tc-bar[data-state="running"] { background: repeating-linear-gradient(90deg, var(--accent, #1aff80) 0 6px, transparent 6px 9px); }
+.tc-bar[data-state="unknown"] { background: transparent; border: 1px dashed var(--accent, #1aff80); }

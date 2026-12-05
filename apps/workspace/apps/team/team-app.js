@@ -65,7 +65,22 @@ function mountApp(contentEl) {
   const notices = h("ul", { class: "tm-notices", role: "list", "data-testid": "tm-notices" });
   const note = h("p", { class: "tm-muted", "data-testid": "tm-refresh-failed" });
   const sheet = h("div", { class: "tm-sheet", id: "tm-sheet", "data-testid": "tm-sheet" });
-  const body = h("div", { class: "tm-body" });
+  const body = h("div", { class: "tm-body", id: "tm-body", role: "tabpanel", "aria-labelledby": "tm-tab-team" });
+  // The Console tab: a second view of the same repo. Its module is fetched by import() the first time the tab is chosen and is not a boot file; until then, and whenever the tab
+  // is not shown, nothing of it listens or reads.
+  let tab = "team", consoleCtl = null, consoleLoad = null;
+  const tabBtn = (id, label) => h("button", { type: "button", class: "tm-tab", role: "tab", id: "tm-tab-" + id, "aria-controls": id === "team" ? "tm-body" : "tm-console", "data-testid": "tm-tab-" + id, onClick: () => selectTab(id) }, label);
+  const tabs = h("div", { class: "tm-tabs", role: "tablist", "aria-label": "Team views", onKeydown: (e) => {
+    const to = { ArrowRight: "console", ArrowLeft: "team", Home: "team", End: "console" }[e.key];
+    if (to) { e.preventDefault(); selectTab(to); document.getElementById("tm-tab-" + to).focus(); }
+  } }, tabBtn("team", "Team"), tabBtn("console", "Console"));
+  const consoleBox = h("div", { class: "tm-console", id: "tm-console", role: "tabpanel", "aria-labelledby": "tm-tab-console", "data-testid": "tm-console" });
+  consoleBox.hidden = true;
+  function selectTab(id) {
+    tab = id;
+    if (id === "console") consoleLoad = consoleLoad || import("./team-console.js").then((m) => { if (ac.signal.aborted) return; consoleCtl = m.mountConsole(consoleBox, { signal: ac.signal, subscribe: onRefresh, listen: on, hidden: () => document.hidden, visibility: onVisible }); paint(); }).catch(() => { consoleLoad = null; if (!ac.signal.aborted) consoleBox.replaceChildren(h("p", { class: "tm-error", role: "alert", "data-testid": "tm-console-unavailable" }, "The Console could not be loaded. Choose the tab to try again.")); });
+    paint();
+  }
   // The operate half (owners and admins): built once, so what is typed in a field survives every refresh. A control that is locked keeps its place in the
   // Tab order with aria-disabled and names the sentence that says why; syncGates() sets that on every [data-gate] after each paint.
   const gated = (attrs, fn, ...kids) => {
@@ -107,7 +122,7 @@ function mountApp(contentEl) {
   updateBox.hidden = true;
   const nextBox = h("div", { class: "tm-panel tm-next", role: "group", "aria-label": "Next step", "data-testid": "tm-next" });
   nextBox.hidden = true;
-  root.replaceChildren(h("div", { class: "tm-page" }, heading, bar, nextBox, stopBox, updateBox, watchBar, live, banner, notices, note, haltBox, sheet, body, opWrap));
+  root.replaceChildren(h("div", { class: "tm-page" }, heading, bar, tabs, nextBox, stopBox, updateBox, watchBar, live, banner, notices, note, haltBox, sheet, body, consoleBox, opWrap));
 
   // A control that cannot be used right now keeps its place in the Tab order (aria-disabled, not disabled): focus stays on it through a save, and a member who tabs to it hears why.
   const box = (attrs, checked, enabled, why, set) => h("input", { type: "checkbox", checked, "aria-disabled": enabled ? null : "true", "aria-describedby": enabled ? null : why, onClick: (e) => { if (!enabled) e.preventDefault(); }, onChange: (e) => set(e.target.checked), ...attrs });
@@ -504,6 +519,14 @@ function mountApp(contentEl) {
     paintStop(d.stopFail || null);
     paintUpdate(d.updateCard || null);
     paintNext(d.next || null);
+    // The tabs: shown with the panels. The Console shows in place of the panels and the operate half; its module is told which repo to follow, or "" when it is not shown.
+    const inConsole = hasRepos && tab === "console";
+    tabs.hidden = !hasRepos;
+    for (const id of ["team", "console"]) { const b = tabs.querySelector("#tm-tab-" + id); b.setAttribute("aria-selected", String(tab === id)); b.tabIndex = tab === id ? 0 : -1; }
+    body.hidden = inConsole;
+    consoleBox.hidden = !inConsole;
+    if (inConsole) opWrap.hidden = true;
+    if (consoleCtl) consoleCtl.show(inConsole ? team.state.selectedId : "");
     if (want) { // a control that closed a part asks for focus on one that lives in another part
       const el = [...root.querySelectorAll("[data-focus]")].find((e) => e.getAttribute("data-focus") === want);
       if (el) { el.focus(); want = null; }
@@ -585,6 +608,7 @@ function mountApp(contentEl) {
   team.start({ subscribe: onRefresh, listen: on, hidden: () => document.hidden, visibility: onVisible });
   return {
     destroy() {
+      if (consoleCtl) consoleCtl.destroy();
       team.stop();
       ac.abort();
       contentEl.replaceChildren();
