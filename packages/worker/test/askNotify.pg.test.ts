@@ -261,7 +261,8 @@ describe("notifyAsks [pg]", { timeout: 120_000 }, () => {
     await run();
     const body = fake.requests.map((r) => r.body).join("\n");
     expect(body).not.toContain(MARK);
-    expect(body).not.toContain(id);
+    // The ask's id is an opaque uuid and rides in its own card link (migration 1166); only the link may carry it.
+    expect(body.replaceAll(`item=ask:${id}`, "")).not.toContain(id);
     expect(body).not.toContain(refs.accountId);
     expect(sentTo(emails)[0]!.text).toContain("Open Needs you to answer: https://app.example");
     expect(lines.join("\n")).not.toMatch(/@example\.test|re_test_key/);

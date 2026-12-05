@@ -20,6 +20,8 @@ export interface NotifyOwed {
   ref: string;
   /** The halt epoch (`halt_applied`) or the PR number (`gate_failed`); null for every other kind. */
   num: number | null;
+  /** The repo the item belongs to (migration 1166), an opaque id; null for an ask raised with no repo. Only ever used to build a link, never shown as text. */
+  repoId: string | null;
 }
 
 /**
@@ -27,21 +29,21 @@ export interface NotifyOwed {
  * delivery row for the item, is not listed, so an item with no one owed drops out by itself.
  */
 export async function listEngineNotifyOwed(pool: Pick<Pool, 'query'>, limit: number = NOTIFY_OWED_LIMIT, accountId: string | null = null): Promise<NotifyOwed[]> {
-  const { rows } = await pool.query<{ o_account_id: string; o_user_id: string; o_email: string; o_kind: EngineNotifyKind; o_ref: string; o_num: string | null }>(
-    'SELECT o_account_id, o_user_id, o_email, o_kind, o_ref, o_num FROM engine_notify_owed($1::integer, $2::uuid)',
+  const { rows } = await pool.query<{ o_account_id: string; o_user_id: string; o_email: string; o_kind: EngineNotifyKind; o_ref: string; o_num: string | null; o_repo_id: string | null }>(
+    'SELECT o_account_id, o_user_id, o_email, o_kind, o_ref, o_num, o_repo_id FROM engine_notify_owed($1::integer, $2::uuid)',
     [limit, accountId],
   );
-  return rows.map((r) => ({ accountId: r.o_account_id, userId: r.o_user_id, email: r.o_email, kind: r.o_kind, ref: r.o_ref, num: r.o_num === null ? null : Number(r.o_num) }));
+  return rows.map((r) => ({ accountId: r.o_account_id, userId: r.o_user_id, email: r.o_email, kind: r.o_kind, ref: r.o_ref, num: r.o_num === null ? null : Number(r.o_num), repoId: r.o_repo_id }));
 }
 
 /** With an account id the list is that account's only (the sender re-reads it inside its transaction, under the account lock, so membership changes since the tick began are honoured). */
 /** The asks (open: first email; overdue: the one reminder) each owner and admin is still owed (`ask_notify_owed`). `proceed_recommended` asks are never listed. */
 export async function listAskNotifyOwed(pool: Pick<Pool, 'query'>, limit: number = NOTIFY_OWED_LIMIT, accountId: string | null = null): Promise<NotifyOwed[]> {
-  const { rows } = await pool.query<{ o_account_id: string; o_user_id: string; o_email: string; o_kind: AskNotifyItemKind; o_ref: string }>(
-    'SELECT o_account_id, o_user_id, o_email, o_kind, o_ref FROM ask_notify_owed($1::integer, $2::uuid)',
+  const { rows } = await pool.query<{ o_account_id: string; o_user_id: string; o_email: string; o_kind: AskNotifyItemKind; o_ref: string; o_repo_id: string | null }>(
+    'SELECT o_account_id, o_user_id, o_email, o_kind, o_ref, o_repo_id FROM ask_notify_owed($1::integer, $2::uuid)',
     [limit, accountId],
   );
-  return rows.map((r) => ({ accountId: r.o_account_id, userId: r.o_user_id, email: r.o_email, kind: r.o_kind, ref: r.o_ref, num: null }));
+  return rows.map((r) => ({ accountId: r.o_account_id, userId: r.o_user_id, email: r.o_email, kind: r.o_kind, ref: r.o_ref, num: null, repoId: r.o_repo_id }));
 }
 
 /**

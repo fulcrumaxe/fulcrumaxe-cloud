@@ -166,10 +166,41 @@ describe("engine kinds in the notify window [pg]", { timeout: 120_000 }, () => {
     expect(fake.world.sent.length).toBe(1);
     const everything = JSON.stringify(fake.requests.map((r) => r.body)) + lines.join("\n");
     expect(everything).not.toContain(CANARY);
-    expect(everything).not.toContain(w.refs.repoId);
+    // The repo id is an opaque uuid and now rides in the Console link (migration 1166); the session, the account and any repo text still never do.
     expect(everything).not.toContain(w.sessionId);
     expect(everything).not.toContain(w.refs.accountId);
     expect(fake.world.sent[0]!.text).toContain("Open the Team app: https://app.example");
+  });
+
+  it("links: the repo Console link is in the email, an ask and a command also get their own item link, a halt, gate and blocked agent do not", async () => {
+    const w = await world();
+    await halt(w, 2);
+    await blocked(w);
+    await gate(w, 9, "fail");
+    await unconfirmed(w);
+    const askId = await raiseAsk(w);
+    const commandId = (await admin.query<{ id: string }>("SELECT id FROM engine_commands WHERE account_id = $1 AND state = 'not_confirmed'", [w.refs.accountId])).rows[0]!.id;
+    await run();
+    expect(fake.world.sent.length).toBe(1);
+    const text = fake.world.sent[0]!.text ?? "";
+    const base = `https://app.example/#/team/console?repo=${w.refs.repoId}`;
+    expect(text.split("\n").filter((l) => l.endsWith(base))).toHaveLength(1);
+    expect(text).toContain(`${base}&item=ask:${askId}`);
+    expect(text).toContain(`${base}&item=command:${commandId}`);
+    expect(text.match(/item=/g)).toHaveLength(2);
+    for (const secret of [w.sessionId, w.refs.accountId, CANARY]) expect(JSON.stringify(fake.requests.map((r) => r.body))).not.toContain(secret);
+  });
+
+  it("the owed reads return the repo of every kind", async () => {
+    const w = await world();
+    await halt(w, 1);
+    await blocked(w);
+    await gate(w, 5, "error");
+    await unconfirmed(w);
+    await raiseAsk(w);
+    const owed = [...(await listEngineNotifyOwed(receiptPool, 500, w.refs.accountId)), ...(await listAskNotifyOwed(receiptPool, 500, w.refs.accountId))];
+    expect(new Set(owed.map((o) => o.kind))).toEqual(new Set(["halt_applied", "agent_blocked", "gate_failed", "command_not_confirmed", "ask_first"]));
+    for (const o of owed) expect(o.repoId).toBe(w.refs.repoId);
   });
 
   it("a second event inside the window waits; after 15 minutes it goes out once and nothing is sent for the same events again", async () => {

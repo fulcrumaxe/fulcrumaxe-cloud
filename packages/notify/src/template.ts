@@ -1,4 +1,7 @@
-/** The app has no deep link to a single screen, so the one link every email carries is the app origin itself; the copy says where to go once it is open. */
+/**
+ * Every email carries the app origin. When an item's repo is known it also carries links into that repo's Console (`/#/team/console?repo=<uuid>`), and an ask or a command also gets a
+ * link to its own card (`&item=ask:<uuid>` or `&item=command:<uuid>`). The ids are opaque uuids; no repo text is ever put in an email.
+ */
 
 export interface EmailText {
   subject: string;
@@ -13,6 +16,31 @@ export interface EngineMailItem {
   count: number;
   /** Whole numbers only (a halt epoch or a PR number). Anything that is not a positive safe integer is dropped here, so no string can ride in. */
   nums?: readonly number[];
+}
+
+/** The items of one repo that get their own link. Halts, gates, blocked agents and quiet machines have no card of their own: they get the repo link only. */
+export interface MailRepoLinks {
+  repoId: string;
+  items?: readonly { kind: "ask" | "command"; id: string }[];
+}
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const MAX_LINKED_REPOS = 5;
+const MAX_LINKED_ITEMS = 10;
+
+function linkLines(origin: string, repos: readonly MailRepoLinks[]): string[] {
+  const base = origin.replace(/\/+$/, "");
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const r of repos) {
+    if (!UUID.test(r.repoId) || seen.has(r.repoId) || seen.size >= MAX_LINKED_REPOS) continue;
+    seen.add(r.repoId);
+    const repoLink = `${base}/#/team/console?repo=${r.repoId}`;
+    out.push(`Console for one of your repos: ${repoLink}`);
+    const items = (r.items ?? []).filter((i) => (i.kind === "ask" || i.kind === "command") && UUID.test(i.id)).slice(0, MAX_LINKED_ITEMS);
+    for (const i of items) out.push(`  ${i.kind === "ask" ? "A decision" : "A command"}: ${repoLink}&item=${i.kind}:${i.id}`);
+  }
+  return out;
 }
 
 const ENGINE_ORDER: readonly EngineKind[] = ["halt_applied", "agent_blocked", "gate_failed", "command_not_confirmed", "machine_quiet"];
@@ -42,7 +70,7 @@ function engineLine(item: EngineMailItem): string {
  * `first` is asks never emailed before; `reminder` is overdue asks getting their one reminder. `engine` lists the engine kinds with a count each (and, for a halt or a
  * failed gate, the whole numbers only); with none given the output is exactly what it was before engine kinds existed.
  */
-export function buildEmailText(input: { appOrigin: string; first: number; reminder: number; engine?: readonly EngineMailItem[] }): EmailText {
+export function buildEmailText(input: { appOrigin: string; first: number; reminder: number; engine?: readonly EngineMailItem[]; links?: readonly MailRepoLinks[] }): EmailText {
   const { first, reminder } = input;
   const engine = ENGINE_ORDER.flatMap((k) => (input.engine ?? []).filter((e) => e.kind === k && e.count > 0));
   const total = first + reminder;
@@ -59,7 +87,10 @@ export function buildEmailText(input: { appOrigin: string; first: number; remind
   } else {
     subject = "Decisions and engine events are waiting for you";
   }
-  lines.push("", `Open ${total > 0 ? "Needs you to answer" : "the Team app"}: ${input.appOrigin}`, "");
+  lines.push("", `Open ${total > 0 ? "Needs you to answer" : "the Team app"}: ${input.appOrigin}`);
+  const links = linkLines(input.appOrigin, input.links ?? []);
+  if (links.length > 0) lines.push("", ...links);
+  lines.push("");
   lines.push(total > 0 ? "You get one email per 15 minutes at most, and at most one reminder for each decision." : "You get one email per 15 minutes at most. You can turn each kind off in your engine email preferences.");
   return { subject, text: lines.join("\n") };
 }
