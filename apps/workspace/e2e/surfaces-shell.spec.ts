@@ -122,6 +122,17 @@ test.describe("D#893 PR-8a: all-on account is unchanged", () => {
     }
   });
 
+  test("a later answer without a surfaces map reads every non-engine surface as off", async ({ page }) => {
+    await boot(page, ALL_ON);
+    const on = (key: string) => page.evaluate((k) => (window as unknown as { FULCSurfaces: { on(k: string): boolean } }).FULCSurfaces.on(k), key);
+    expect(await on("pipeline")).toBe(true);
+    await page.route((u) => u.pathname === "/api/entitlements/me", (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ default: "allow", entitlements: {} }) }));
+    await page.evaluate(() => (window as unknown as { FULCEntitlements: { _refetch(): Promise<void> } }).FULCEntitlements._refetch());
+    expect(await on("pipeline")).toBe(false);
+    expect(await on("hosted_plans")).toBe(false);
+    expect(await on("engine")).toBe(true);
+  });
+
   test("a cloud app still opens", async ({ page }) => {
     await page.route((u) => u.pathname.startsWith("/api/v1/"), (route) => route.fulfill({ status: 200, contentType: "application/json", body: "{}" }));
     await boot(page, ALL_ON);

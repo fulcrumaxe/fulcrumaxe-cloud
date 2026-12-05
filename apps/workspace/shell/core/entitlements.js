@@ -28,7 +28,8 @@ import { getFeatures } from './features.js';
       return !!this._flags && this._flags[key] === true;
     },
     _apply(map) {
-      if (!map || typeof map !== 'object' || Array.isArray(map)) return;
+      // A later answer with no usable map must not keep the earlier one: fail closed to unknown (null).
+      if (!map || typeof map !== 'object' || Array.isArray(map)) { this._flags = null; return; }
       const flags = {};
       for (const [k, v] of Object.entries(map)) flags[k] = v === true;
       this._flags = flags;
@@ -129,10 +130,7 @@ import { getFeatures } from './features.js';
       try {
         const res = await fetch(REST_URL);
         if (res.ok) {
-          const data = await res.json();
-          this._applyDefault(data.default);
-          window.FULCSurfaces._apply(data.surfaces);
-          this._applyDecisions(data.entitlements || data.decisions || {});
+          this._applyAnswer(await res.json());
         }
       } catch (e) {
         console.warn('[entitlements] init fetch failed:', e);
@@ -161,14 +159,23 @@ import { getFeatures } from './features.js';
       try {
         const res = await fetch(REST_URL);
         if (res.ok) {
-          const data = await res.json();
-          this._applyDefault(data.default);
-          window.FULCSurfaces._apply(data.surfaces);
-          this._applyDecisions(data.entitlements || data.decisions || {});
+          this._applyAnswer(await res.json());
         }
       } catch (e) {
         console.warn('[entitlements] focus refetch failed:', e);
       }
+    },
+
+    // A fresh REST answer fully replaces the earlier one in both directions: a Deny or default the new
+    // answer no longer carries (an upgrade, an account switch) must not linger. Live WS patches stay incremental.
+    _applyAnswer(data) {
+      const d = data && typeof data === 'object' ? data : {};
+      this._decisions.clear();
+      this._defaultType = null;
+      this._applyDefault(d.default);
+      window.FULCSurfaces._apply(d.surfaces);
+      this._applyDecisions(d.entitlements || d.decisions || {});
+      this._notify();
     },
 
     _applyDefault(defaultValue) {

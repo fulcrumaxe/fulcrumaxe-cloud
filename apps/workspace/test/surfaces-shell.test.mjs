@@ -104,3 +104,48 @@ describe("shell surfaces: all-on and failed reads", () => {
     expect(w.FULCApps.ids()).toContain("memory");
   });
 });
+
+describe("shell surfaces: a later answer fully replaces the earlier one", () => {
+  const answer = (reply) => {
+    global.fetch = vi.fn(() => Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve(reply) }));
+  };
+
+  it("an answer without a surfaces map after one with it leaves the flags unknown", async () => {
+    const w = await boot({ default: "allow", surfaces: { engine: true, pipeline: true }, entitlements: {} });
+    expect(w.FULCSurfaces.on("pipeline")).toBe(true);
+    answer({ default: "allow", entitlements: {} });
+    await w.FULCEntitlements._refetch();
+    expect(w.FULCSurfaces._flags).toBeNull();
+    expect(w.FULCSurfaces.on("pipeline")).toBe(false);
+    expect(w.FULCSurfaces.on("engine")).toBe(true);
+  });
+
+  it("an error-shaped or non-object map also fails closed", async () => {
+    const w = await boot({ default: "allow", surfaces: { engine: true, pipeline: true }, entitlements: {} });
+    for (const bad of [{ error: "boom" }, { surfaces: [] }, { surfaces: "x" }, null]) {
+      w.FULCSurfaces._apply({ pipeline: true });
+      answer(bad);
+      await w.FULCEntitlements._refetch();
+      expect(w.FULCSurfaces._flags).toBeNull();
+    }
+  });
+
+  it("a fresh answer that allows clears an earlier Deny and default", async () => {
+    const w = await boot({ default: "deny", surfaces: { engine: true }, entitlements: { "app.memory": { type: "Deny", reason: "plan" } } });
+    expect(w.FULCEntitlements.can("app.memory")).toBe(false);
+    answer({ default: "allow", surfaces: { engine: true }, entitlements: {} });
+    await w.FULCEntitlements._refetch();
+    expect(w.FULCEntitlements.can("app.memory")).toBe(true);
+    expect(w.FULCEntitlements.decision("app.memory").type).toBe("Allow");
+  });
+
+  it("account switch: the new account's answer replaces the old one entirely", async () => {
+    const w = await boot({ default: "allow", surfaces: { engine: true, pipeline: true, memory: true }, entitlements: { "app.team": { type: "Deny", reason: "plan" } } });
+    answer({ default: "allow", surfaces: { engine: true, memory: true }, entitlements: { "app.runners": { type: "Deny", reason: "plan" } } });
+    await w.FULCEntitlements._refetch();
+    expect(w.FULCSurfaces.on("pipeline")).toBe(false);
+    expect(w.FULCSurfaces.on("memory")).toBe(true);
+    expect(w.FULCEntitlements.can("app.team")).toBe(true);
+    expect(w.FULCEntitlements.can("app.runners")).toBe(false);
+  });
+});
