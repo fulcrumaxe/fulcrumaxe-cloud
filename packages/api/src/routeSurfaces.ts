@@ -53,6 +53,9 @@ export const OPERATION_SURFACES: Readonly<Record<string, Target>> = {
   // engine-halt (engine)
   clearEngineRepoHalt: "engine",
   haltEngineRepo: "engine",
+  // notification-preferences (engine)
+  getEngineNotificationPreferences: "engine",
+  setEngineNotificationPreferences: "engine",
   // engine-watch (engine)
   stopWatchingEngineRepo: "engine",
   watchEngineRepo: "engine",

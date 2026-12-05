@@ -61283,6 +61283,270 @@
         }
       }
     },
+    "/api/v1/notification-preferences/engine": {
+      "get": {
+        "operationId": "getEngineNotificationPreferences",
+        "summary": "Which engine events the caller gets by email",
+        "description": "Owner or admin, session only. One true or false per kind (`halt_applied`, `agent_blocked`, `gate_failed`, `command_not_confirmed`, `machine_quiet`); a kind never set reads true. These are the caller's own choices.",
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Which engine events the caller gets by email",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "type": "object",
+                  "properties": {
+                    "kinds": {
+                      "type": "object",
+                      "properties": {
+                        "halt_applied": {
+                          "type": "boolean"
+                        },
+                        "agent_blocked": {
+                          "type": "boolean"
+                        },
+                        "gate_failed": {
+                          "type": "boolean"
+                        },
+                        "command_not_confirmed": {
+                          "type": "boolean"
+                        },
+                        "machine_quiet": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "halt_applied",
+                        "agent_blocked",
+                        "gate_failed",
+                        "command_not_confirmed",
+                        "machine_quiet"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "kinds"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "operationId": "setEngineNotificationPreferences",
+        "summary": "Turn engine email kinds on or off for the caller",
+        "description": "Owner or admin, session only. Send only the kinds to change; the rest are left as they are. Turning a kind off stops that kind from the next email; it never affects anyone else. Answers every kind's current value.",
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {
+                  "halt_applied": {
+                    "type": "boolean"
+                  },
+                  "agent_blocked": {
+                    "type": "boolean"
+                  },
+                  "gate_failed": {
+                    "type": "boolean"
+                  },
+                  "command_not_confirmed": {
+                    "type": "boolean"
+                  },
+                  "machine_quiet": {
+                    "type": "boolean"
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Turn engine email kinds on or off for the caller",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "type": "object",
+                  "properties": {
+                    "kinds": {
+                      "type": "object",
+                      "properties": {
+                        "halt_applied": {
+                          "type": "boolean"
+                        },
+                        "agent_blocked": {
+                          "type": "boolean"
+                        },
+                        "gate_failed": {
+                          "type": "boolean"
+                        },
+                        "command_not_confirmed": {
+                          "type": "boolean"
+                        },
+                        "machine_quiet": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "halt_applied",
+                        "agent_blocked",
+                        "gate_failed",
+                        "command_not_confirmed",
+                        "machine_quiet"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "kinds"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Error `rate_limited`: this account or user made too many calls to this operation in a short time. Carries an integer `Retry-After` in seconds; nothing was done.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before trying again.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/engine/repos/{id}/plan": {
       "get": {
         "operationId": "getEngineRepoPlan",

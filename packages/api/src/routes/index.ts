@@ -65,6 +65,7 @@ import { memoryRoutes } from "./memory.js";
 import { engineRoutes } from "./engine.js";
 import { engineHaltRoutes } from "./engine-halt.js";
 import { engineWatchRoutes } from "./engine-watch.js";
+import { notificationPreferenceRoutes } from "./notification-preferences.js";
 import { enginePlanRoutes } from "./enginePlan.js";
 import { repoGithubIdentityRoutes } from "./repo-github-identity.js";
 import { interviewSessionRoutes } from "./interview-sessions.js";
@@ -162,6 +163,7 @@ export const ROUTES: RouteEntry[] = [
   ...engineRoutes,
   ...engineHaltRoutes,
   ...engineWatchRoutes,
+  ...notificationPreferenceRoutes,
   ...enginePlanRoutes,
   ...repoGithubIdentityRoutes,
   ...interviewSessionRoutes,
