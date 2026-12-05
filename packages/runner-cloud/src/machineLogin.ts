@@ -1,5 +1,5 @@
 import {
-  CLAUDE_AUTH_ORIGIN,
+  CLAUDE_AUTH_ORIGINS,
   GH_LOGIN_CAPABILITY,
   MACHINE_COMMAND_PURPOSE,
   MACHINE_LOGIN_CAPABILITY,
@@ -240,7 +240,7 @@ export async function machineLoginReportRun(deps: RunnerCloudDeps, req: RunnerHt
   if (!UUID.test(requestId)) throw new RunnerHttpError(404, "not_found", "no such sign-in request");
   const report = parseMessage(MachineLoginReport, parseJsonBody(req));
   // The pattern already holds the host to three; the origin check is the one fixed constant of Ruling 52, so a link on any other host is refused whatever the pattern allows.
-  if (report.auth_url !== undefined && new URL(report.auth_url).origin !== CLAUDE_AUTH_ORIGIN) throw new RunnerHttpError(400, "invalid_message", "the message does not match the protocol");
+  if (report.auth_url !== undefined && !CLAUDE_AUTH_ORIGINS.includes(new URL(report.auth_url).origin)) throw new RunnerHttpError(400, "invalid_message", "the message does not match the protocol");
   const ct = report.auth_url === undefined ? null : sealed(() => sealerOf(deps).seal({ accountId: runner.accountId, requestId, runnerId: runner.runnerId }, "auth_url", report.auth_url!));
   try {
     await asRunner(() =>

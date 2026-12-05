@@ -15,7 +15,7 @@
  */
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, rmSync, unlinkSync, writeSync } from "node:fs";
 import path from "node:path";
-import { CLAUDE_AUTH_ORIGIN, CLAUDE_AUTH_URL_PATTERN, type MachineCommandAck, type MachineLoginReport } from "@fulcrumaxe/runner-protocol";
+import { CLAUDE_AUTH_ORIGINS, CLAUDE_AUTH_URL_PATTERN, type MachineCommandAck, type MachineLoginReport } from "@fulcrumaxe/runner-protocol";
 
 /** The name the CLI is resolved by, from the child's search path. Production always uses it; only a test hands the host another name (a stand-in whose name is not the real CLI's). */
 export const CLAUDE_CLI_NAME = "claude";
@@ -206,7 +206,7 @@ export function findLink(line: string): { kind: "valid"; url: string } | { kind:
   const url = found[0];
   if (!CLAUDE_AUTH_URL_PATTERN.test(url)) return { kind: "bad" };
   try {
-    return new URL(url).origin === CLAUDE_AUTH_ORIGIN ? { kind: "valid", url } : { kind: "bad" };
+    return CLAUDE_AUTH_ORIGINS.includes(new URL(url).origin) ? { kind: "valid", url } : { kind: "bad" };
   } catch {
     // fx-swallow-ok: a link that does not parse is a bad link, in fixed words
     return { kind: "bad" };
@@ -329,6 +329,8 @@ export function createClaudeLoginRunner(config: {
       s.logFd = undefined;
     }
     if (active === s) active = undefined;
+    // Fixed words only (never CLI text): the journal said nothing about why a sign-in ended, which hid a refused link.
+    if (how.state === "failed") config.log(`fx-runner: the Claude sign-in ended: ${how.code}`);
     // A start still waiting for its link is answered here: the sign-in never got that far.
     s.settleStart({ ok: false, refusal: "failed" });
     const done = reportOnce(s.requestId, how.state === "done" ? { state: "done" } : { state: "failed", failure_code: how.code }).then((r) => {

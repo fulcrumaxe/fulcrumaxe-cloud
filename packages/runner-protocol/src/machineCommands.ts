@@ -16,12 +16,12 @@ export const MACHINE_COMMAND_KINDS = ["claude_login_start", "claude_login_code",
 export type MachineCommandKind = (typeof MACHINE_COMMAND_KINDS)[number];
 
 /**
- * The one URL a Claude sign-in report may carry: https, on claude.com, claude.ai or console.anthropic.com, at most 2,000 characters in all, the one path the real CLI prints (`/cai/oauth/authorize?`, Ruling 52.10) followed by a query from a short safe set (so no space, no control
+ * The one URL a Claude sign-in report may carry: https, on claude.com or claude.ai, at most 2,000 characters in all, the path the real CLI prints (`/cai/oauth/authorize?` on claude.com, `/oauth/authorize?` on claude.ai, Ruling 52.10) followed by a query from a short safe set (so no space, no control
  * character, no quote, no angle bracket and no `javascript:`; `+` is in the set because the real URL's scope parameter uses it, Ruling 52.10), and nothing after it. The host stays anchored.
  */
-export const CLAUDE_AUTH_URL_PATTERN = /^https:\/\/(claude\.com|claude\.ai|console\.anthropic\.com)\/cai\/oauth\/authorize\?[A-Za-z0-9/_\-.?=&%+]{1,2000}$/;
-/** The one origin a sign-in link may point at (the host the real CLI prints). The report route checks the parsed origin against it as well as the pattern. */
-export const CLAUDE_AUTH_ORIGIN = "https://claude.com" as const;
+export const CLAUDE_AUTH_URL_PATTERN = /^https:\/\/(claude\.com|claude\.ai)(?:\/cai)?\/oauth\/authorize\?[A-Za-z0-9/_\-.?=&%+]{1,2000}$/;
+/** The origins a sign-in link may point at: the CLI prints claude.com (older builds, `/cai/oauth/authorize`) or claude.ai (newer builds, `/oauth/authorize`). console.anthropic.com is never offered. */
+export const CLAUDE_AUTH_ORIGINS: readonly string[] = ["https://claude.com", "https://claude.ai"];
 export const ClaudeAuthUrl = z.string().max(2000).regex(CLAUDE_AUTH_URL_PATTERN);
 
 const strict = <S extends z.ZodRawShape>(shape: S) => z.object(shape).strict();

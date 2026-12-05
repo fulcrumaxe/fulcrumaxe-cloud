@@ -1287,7 +1287,7 @@ export async function switchProject(repoId, runnerId, toRepoId, repoName, { call
 export const moveTargets = (machines, fromRunnerId) => machines.filter((m) => m.live && m.id !== fromRunnerId && !(m.tier === "standard" && m.running !== null));
 
 /** The sign-in link is shown only when it is the one kind of address the cloud itself accepts from a machine (a test pins this to the protocol's pattern). */
-export const CLAUDE_AUTH_URL = /^https:\/\/(claude\.com|claude\.ai|console\.anthropic\.com)\/cai\/oauth\/authorize\?[A-Za-z0-9/_\-.?=&%+]{1,2000}$/;
+export const CLAUDE_AUTH_URL = /^https:\/\/(claude\.com|claude\.ai)(?:\/cai)?\/oauth\/authorize\?[A-Za-z0-9/_\-.?=&%+]{1,2000}$/;
 const LIVE_LOGIN = ["pending", "awaiting_code", "code_ready"];
 const NO_LOGIN = { status: "idle", authUrl: "", words: "" };
 /**

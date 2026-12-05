@@ -254,7 +254,7 @@ describe("links that are not the sign-in link", () => {
     ["userinfo", "visit: https://claude.com@evil.example/cai/oauth/authorize?x=1"],
     ["plain http", "visit: http://claude.com/cai/oauth/authorize?x=1"],
     ["another path", "visit: https://claude.com/other?x=1"],
-    ["the right pattern on another origin", "visit: https://claude.ai/cai/oauth/authorize?x=1"],
+    ["the right pattern on another origin", "visit: https://console.anthropic.com/cai/oauth/authorize?x=1"],
   ] as const) {
     it(`${name} is never reported: the request fails as bad_link`, async () => {
       const runner = make();
@@ -266,6 +266,11 @@ describe("links that are not the sign-in link", () => {
       expect(children[0]!.killed).toBe(1);
     });
   }
+  it("findLink takes the newer CLI's claude.ai link at /oauth/authorize (the shape a real server printed)", () => {
+    const line = "https://claude.ai/oauth/authorize?z-rpECB7J1WqadidpzgiVRgVtrLhb0uQbeH_z5112A5_8";
+    expect(findLink(line)).toEqual({ kind: "valid", url: line });
+    expect(findLink("https://claude.ai/login?x=1")).toEqual({ kind: "bad" });
+  });
   it("findLink says what it saw", () => {
     expect(findLink(`visit: ${URL_LINE}`)).toEqual({ kind: "valid", url: URL_LINE });
     expect(findLink("no link here")).toBeUndefined();
