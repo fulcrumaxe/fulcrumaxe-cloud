@@ -940,6 +940,15 @@ export function mountBudgetBilling(host) {
             planAction(p, owner)
           )
         )
+      ),
+      h(
+        "p",
+        { class: "bb-muted", "data-testid": "bb-legal" },
+        "Subscribing is subject to the ",
+        h("a", { href: "/terms", target: "_blank", rel: "noopener", "data-testid": "bb-terms-link" }, "Terms"),
+        " and the ",
+        h("a", { href: "/privacy", target: "_blank", rel: "noopener", "data-testid": "bb-privacy-link" }, "Privacy Policy"),
+        "."
       )
     );
   }

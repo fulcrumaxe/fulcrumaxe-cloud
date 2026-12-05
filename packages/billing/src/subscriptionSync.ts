@@ -11,7 +11,7 @@ import { isOurHostedCheckout } from './hostedCheckout.js';
 import type { StripeWebhookDeps, WebhookResponse } from './webhook.js';
 
 /** Version of the no-refunds terms accepted at checkout, stored beside `terms_accepted_at`. Bump on any wording change. */
-export const NO_REFUNDS_POLICY_VERSION = '2026-09-18';
+export const NO_REFUNDS_POLICY_VERSION = '2026-12-05';
 
 /** The event types the sync handles. Anything else is acknowledged and ignored. */
 const SYNC_EVENT_TYPES: ReadonlySet<string> = new Set([
