@@ -26,6 +26,12 @@ export const isOpenStep = (s) => s.completed_at === null && !s.skipped;
 export const engineLiveEnded = (engineSteps) => { const l = (Array.isArray(engineSteps) ? engineSteps : []).find((x) => x && x.step === "live"); return !!l && (l.state === "done" || l.state === "failed"); };
 
 const validTime = (t) => typeof t === "string" && !Number.isNaN(Date.parse(t));
+/**
+ * D#893 PR-9: whether the server offers the pipeline track. Only an explicit `offered: false` hides it; a body without the field (an older server) offers it, as it always did.
+ * The engine track is always offered.
+ */
+function pipelineOffered(track) { return !(track && track.offered === false); }
+
 /** The pipeline track's six steps in the server's order, or null when they do not fit. `skipped` is true only on a step with no time; a missing field reads as not skipped. */
 function parsePipeline(list) {
   if (!Array.isArray(list) || list.length !== STEP_IDS.length) return null;
@@ -102,7 +108,7 @@ export function parseTracks(body) {
   if (!pipeline) return null;
   if (p.chosen_at !== null && !validTime(p.chosen_at)) return null;
   if (e.chosen_at !== null && !validTime(e.chosen_at)) return null;
-  return { pipeline, engine, setup: parseSetup(e.setup), chosen: { pipeline: p.chosen_at, engine: e.chosen_at } };
+  return { pipeline, engine, setup: parseSetup(e.setup), chosen: { pipeline: p.chosen_at, engine: e.chosen_at }, offered: { pipeline: pipelineOffered(p), engine: true } };
 }
 
 /**
@@ -110,6 +116,8 @@ export function parseTracks(body) {
  * in it (before tracks existed it was the only one), so no one's setup disappears. An empty list is the first visit: the track choice.
  */
 export function shownTracks(parsed) {
+  // D#893 PR-9: with the pipeline track not offered there is nothing to choose: the engine track is the whole screen, chosen or not, and no earlier pipeline progress brings the other track back.
+  if (parsed.offered && !parsed.offered.pipeline) return ["engine"];
   const { pipeline, chosen } = parsed;
   const started = pipeline.some((s) => s.completed_at !== null || s.skipped);
   const list = ["pipeline", "engine"].filter((t) => chosen[t] !== null || (t === "pipeline" && started));
@@ -119,7 +127,20 @@ export function shownTracks(parsed) {
 /** The pipeline track's six steps (`tracks[0]`), or null when they do not fit. The gate and the strip read only this, so an engine track they do not use can never close the desktop. */
 export function parseSteps(body) {
   if (!body || typeof body !== "object" || !Array.isArray(body.tracks) || !body.tracks[0] || body.tracks[0].track !== "pipeline") return null;
+  // D#893 PR-9: a pipeline track that is not offered has no steps for the gate or the strip to read.
+  if (!pipelineOffered(body.tracks[0])) return null;
   return parsePipeline(body.tracks[0].steps);
+}
+
+/**
+ * D#893 PR-9: the engine track's seven steps (`tracks[1]`) when the pipeline track is NOT offered, else null. That is the case where the gate reads the engine track
+ * instead of the pipeline track. A pipeline track with no `offered` field, or `offered: true`, never gets here, so today's gate is unchanged for it.
+ */
+export function parseEngineOnlySteps(body) {
+  if (!body || typeof body !== "object" || !Array.isArray(body.tracks) || body.tracks.length !== 2) return null;
+  const [p, e] = body.tracks;
+  if (!p || p.track !== "pipeline" || pipelineOffered(p) || !e || e.track !== "engine") return null;
+  return parseEngine(e.steps);
 }
 
 // The steps resolveAccess last parsed, so the setup strip (below) does not read a second time.
@@ -135,7 +156,14 @@ export async function resolveAccess(session, doFetch = (...a) => fetch(...a)) {
   try {
     const res = await doFetch("/api/v1/onboarding", { credentials: "include", headers: { Accept: "application/json" }, signal: controller.signal });
     if (!res.ok) return "gate";
-    const steps = parseSteps(await res.json());
+    const body = await res.json();
+    // D#893 PR-9: with no pipeline track offered, the engine track decides: a step still open (not done, a failed one included) is onboarding mode, all done is the gate.
+    if (body && Array.isArray(body.tracks) && body.tracks[0] && body.tracks[0].offered === false) {
+      bootSteps = null;
+      const engine = parseEngineOnlySteps(body);
+      return engine && engine.some((s) => s.completed_at === null) ? "onboarding" : "gate";
+    }
+    const steps = parseSteps(body);
     bootSteps = steps;
     return steps && steps.some(isOpenStep) ? "onboarding" : "gate";
   } catch (_) {

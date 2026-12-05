@@ -67,7 +67,8 @@
           "skipped": false
         }
       ],
-      "chosen_at": null
+      "chosen_at": null,
+      "offered": true
     },
     {
       "track": "engine",
@@ -123,7 +124,8 @@
         }
       ],
       "chosen_at": null,
-      "setup": null
+      "setup": null,
+      "offered": true
     }
   ]
 }

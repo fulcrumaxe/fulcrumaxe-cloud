@@ -67,7 +67,8 @@
           "skipped": false
         }
       ],
-      "chosen_at": null
+      "chosen_at": null,
+      "offered": true
     },
     {
       "track": "engine",
@@ -133,7 +134,8 @@
         "survey_run_id": null,
         "repo_id": "3b7f6a0e-9d2c-4e51-8a14-5c6d7e8f9a0b",
         "kind": "existing"
-      }
+      },
+      "offered": true
     }
   ]
 }
