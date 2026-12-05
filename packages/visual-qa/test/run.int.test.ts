@@ -5,7 +5,7 @@ import { buildAad, connect, getStatus, seal } from '@fx/model-connection';
 import { visionTurn, type ModelCallCtx } from '@fx/model-call';
 import { fakeKekSource } from '../../model-connection/test/helpers/fakeKek.js';
 import { seedAccountWithMember } from '../../model-connection/test/helpers/seed.js';
-import { startVisionGateway, visionReply, type VisionGateway } from '../../model-call/test/helpers/visionGateway.js';
+import { NO_TRAINING_PROVIDER_400, startVisionGateway, visionReply, type VisionGateway } from '../../model-call/test/helpers/visionGateway.js';
 import { runVisualQa, type CapturePort, type RunPorts, type Shot, type UrlPolicy, type Width } from '../src/index.js';
 
 // Counts how many times the key is opened: the real function, wrapped.
@@ -113,7 +113,7 @@ describe('a whole Visual QA run through the real key path (strict local TLS gate
 
   it('a gateway with no provider for the privacy setting ends refused_no_training after exactly one request', async () => {
     const t = await setup();
-    gw.replies.push({ status: 404, json: { error: { message: 'No providers available that satisfy the privacy setting', type: 'invalid_request_error' } }, }, tool('report_bugs', { bugs: [BUG] }));
+    gw.replies.push(NO_TRAINING_PROVIDER_400, tool('report_bugs', { bugs: [BUG] }));
     const r = await runVisualQa(t.ports, URL_OK, POLICY);
     expect(r).toMatchObject({ status: 'refused_no_training', bugs: [], steps: 1 });
     expect(gw.calls).toHaveLength(1);
@@ -123,12 +123,15 @@ describe('a whole Visual QA run through the real key path (strict local TLS gate
     expect(t.settles).toEqual([0]);
   });
 
-  it('a reply with no routing metadata at all is refused_no_training, not ok', async () => {
+  it('a normal reply with no routing metadata at all is a finished run: the guarantee is the flag the gateway enforces', async () => {
     const t = await setup();
     gw.replies.push(visionReply({ toolCalls: [{ id: 'c1', name: 'report_bugs', args: { bugs: [BUG] } }], meta: null }));
     const r = await runVisualQa(t.ports, URL_OK, POLICY);
-    expect(r).toMatchObject({ status: 'refused_no_training', bugs: [] });
+    expect(r).toMatchObject({ status: 'ok' });
+    expect(r.bugs).toHaveLength(1);
+    expect(r.privacy).toEqual([{ provider: null, attempts: null }]);
     expect(gw.calls).toHaveLength(1);
+    expect(gw.calls[0]!.body!.providerOptions).toEqual({ gateway: { disallowPromptTraining: true } });
   });
 
   it('a rejected key is key_rejected after one request', async () => {

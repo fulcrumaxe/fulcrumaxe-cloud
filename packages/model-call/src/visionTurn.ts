@@ -71,11 +71,47 @@ function chatMessages(system: string, messages: VisionMessage[]): unknown[] {
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const count = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null);
 
-/** The gateway refusing because no provider can serve the request under the privacy setting. Matched on words the refusal must carry; the probe pins the real wording. */
+/**
+ * The ONE place a vision request body is built. The gateway itself is the enforcement point for "not used for training": with the flag below it routes only
+ * to providers that do not train on the data, and answers 400 when none is available. So the flag is never optional, and nothing infers the guarantee from
+ * the routing metadata of a reply.
+ */
+export function visionRequestBody(p: Pick<VisionTurnParams, 'system' | 'messages' | 'tools' | 'maxOutputTokens'>): Record<string, unknown> {
+  const body = {
+    model: VISION_MODEL,
+    max_tokens: p.maxOutputTokens,
+    messages: chatMessages(p.system, p.messages),
+    providerOptions: VISION_PROVIDER_OPTIONS,
+    ...(p.tools.length > 0 ? { tools: p.tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.input_schema } })) } : {}),
+  };
+  assertDisallowsTraining(body);
+  return body;
+}
+
+/** Fails closed: a body whose `providerOptions.gateway.disallowPromptTraining` is not exactly `true` (missing, false, a string) is refused before any request is made. */
+export function assertDisallowsTraining(body: unknown): void {
+  const po = isObj(body) && isObj(body.providerOptions) ? body.providerOptions : null;
+  const gw = po !== null && isObj(po.gateway) ? po.gateway : null;
+  if (gw === null || gw.disallowPromptTraining !== true) throw new ModelCallError('no_training_provider', 'model-call: the request does not forbid prompt training, so no call was made');
+}
+
+/**
+ * The gateway refusing because no provider can serve the request without training on it. The documented answer is 400 `invalid_request_error` with the message
+ * "No providers that disallow prompt training available for model: ...". Matched on that message, on a 400 only.
+ */
 function isNoTrainingAnswer(status: number, text: string): boolean {
-  if (status < 400 || status === 401 || status === 402 || status === 403 || status === 429 || status >= 500) return false;
-  const t = text.toLowerCase();
-  return t.includes('provider') && (t.includes('privacy') || t.includes('training'));
+  // Only the documented answer: HTTP 400 with that message. Any other 4xx (a 404, a 422, a different 400 that merely mentions privacy) stays a plain http_error.
+  if (status !== 400) return false;
+  let message = text;
+  try {
+    const j: unknown = JSON.parse(text);
+    const e = isObj(j) ? j.error : undefined;
+    if (isObj(e) && typeof e.message === 'string') message = e.message;
+    else if (typeof e === 'string') message = e;
+  } catch {
+    // fx-swallow-ok: a body that is not JSON is matched as plain text
+  }
+  return message.toLowerCase().includes('no providers that disallow prompt training');
 }
 
 /**
@@ -89,13 +125,7 @@ export async function visionTurn(ctx: ModelCallCtx, p: VisionTurnParams): Promis
     // Only the gateway can serve this model and honour the opt-out; any other key type sends nothing.
     if (provider !== 'ai_gateway') throw new ModelCallError('unsupported_provider', `model-call (${p.role}): only an AI Gateway key can run this model`);
     if (gatewayPricedModel(VISION_MODEL) === null) throw new ModelCallError('unpriced_model', `model-call (${p.role}): the model has no price, so no call was made`);
-    const body = JSON.stringify({
-      model: VISION_MODEL,
-      max_tokens: p.maxOutputTokens,
-      messages: chatMessages(p.system, p.messages),
-      providerOptions: VISION_PROVIDER_OPTIONS,
-      ...(p.tools.length > 0 ? { tools: p.tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.input_schema } })) } : {}),
-    });
+    const body = JSON.stringify(visionRequestBody(p));
     if (Buffer.byteLength(body) > MAX_BODY_BYTES) throw new ModelCallError('http_error', `model-call (${p.role}): the request is too large, so no call was made`);
     return { url: `https://${hostFor(provider)}/v1/chat/completions`, headers: { Authorization: `Bearer ${key}`, 'content-type': 'application/json', 'user-agent': VISION_UA }, body };
   });

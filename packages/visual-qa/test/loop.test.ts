@@ -197,10 +197,11 @@ describe('runVisualQa: no retry, no result without proof', () => {
     expect(r.costMicroUsd).toBe(b.holds[0]);
   });
 
-  it('a reply with no routing metadata is refused_no_training and its bug list is discarded', async () => {
+  it('a reply with no routing metadata is not a refusal: the gateway enforces the flag, the reading is information only', async () => {
     const w = world([say('report_bugs', { bugs: [BUG] }, { routing: null })]);
     const r = await runVisualQa(w.ports, URL_OK, POLICY);
-    expect(r).toMatchObject({ status: 'refused_no_training', bugs: [], steps: 1 });
+    expect(r).toMatchObject({ status: 'ok', steps: 1 });
+    expect(r.bugs).toHaveLength(1);
     expect(r.privacy).toEqual([{ provider: null, attempts: null }]);
   });
 });

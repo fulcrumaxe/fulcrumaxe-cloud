@@ -139,3 +139,12 @@ export function visionReply(opts: { text?: string; toolCalls?: Array<{ id: strin
     },
   };
 }
+
+/**
+ * The gateway's documented refusal when `disallowPromptTraining` is set and no provider of the model qualifies (AI Gateway docs, "Disallow prompt training"):
+ * HTTP 400, `error` / `type` / `statusCode`, the message naming prompt training. Not faked faithfully: any further fields the real body carries.
+ */
+export const NO_TRAINING_PROVIDER_400: VisionReply = {
+  status: 400,
+  json: { error: { message: 'No providers that disallow prompt training available for model: deepseek/deepseek-v4-flash-vision-exp', type: 'invalid_request_error' }, statusCode: 400 },
+};

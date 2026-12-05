@@ -91,11 +91,11 @@ describe('Visual QA live probe route [pg]', () => {
   it('answers a refusal as a result with the gateway words, and the key echoed by the gateway never comes back', async () => {
     priced();
     const p = await person();
-    gw.replies.push({ status: 400, json: { error: { message: `No provider is available for the privacy setting (key ${p.key})`, type: 'invalid_request_error' } } });
+    gw.replies.push({ status: 400, json: { error: { message: `No providers that disallow prompt training available for model: deepseek/deepseek-v4-flash-vision-exp (key ${p.key})`, type: 'invalid_request_error' } } });
     const r = await probe(p);
     expect(r.status).toBe(200);
     expect(r.json).toMatchObject({ status: 400, provider_metadata: null, usage: null });
-    expect(r.json.refusal_message).toContain('No provider is available for the privacy setting');
+    expect(r.json.refusal_message).toContain('No providers that disallow prompt training available');
     expect(r.text).not.toContain(p.key);
     expect(JSON.stringify(await audits(p))).not.toContain(p.key);
     expect(gw.calls).toHaveLength(1);

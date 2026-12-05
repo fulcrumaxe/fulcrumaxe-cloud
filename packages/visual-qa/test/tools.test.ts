@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { FENCE_END, FENCE_START, fenced, hasNoTrainingProof, readPrivacy, TOOL_NAMES, validateToolCall, type Size, type Width } from '../src/index.js';
+import { FENCE_END, FENCE_START, fenced, readPrivacy, TOOL_NAMES, validateToolCall, type Size, type Width } from '../src/index.js';
 
 const sizes: Partial<Record<Width, Size>> = { 390: { w: 390, h: 2000 }, 820: { w: 820, h: 1500 }, 1280: { w: 1280, h: 1000 } };
 const v = (name: string, input: Record<string, unknown>) => validateToolCall(name, input, sizes);
@@ -78,12 +78,11 @@ describe('the privacy reading', () => {
     expect(readPrivacy({ gateway: { routing: { resolvedProvider: 'p' } } })).toEqual({ provider: 'p', attempts: null });
     expect(readPrivacy({ gateway: { routing: { attempts: [] } } })).toEqual({ provider: null, attempts: [] });
   });
-  it('gives no proof for absent or foreign metadata, and proof only when a provider is named', () => {
+  it('reads absent or foreign metadata as all-null, and is information only (it exports no permission check)', async () => {
     for (const meta of [null, {}, { gateway: {} }, { gateway: { routing: {} } }, { other: { routing: { finalProvider: 'a' } } }]) {
-      const r = readPrivacy(meta);
-      expect(r).toEqual({ provider: null, attempts: null });
-      expect(hasNoTrainingProof(r)).toBe(false);
+      expect(readPrivacy(meta)).toEqual({ provider: null, attempts: null });
     }
-    expect(hasNoTrainingProof(readPrivacy({ gateway: { routing: { finalProvider: 'deepinfra' } } }))).toBe(true);
+    const exported = await import('../src/index.js');
+    expect(Object.keys(exported).filter((k) => /proof|permit|allow/i.test(k))).toEqual([]);
   });
 });

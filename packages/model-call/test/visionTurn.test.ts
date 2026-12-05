@@ -5,8 +5,8 @@ import { createPool } from '@fx/db/src/pool.js';
 import { buildAad, connect, seal } from '@fx/model-connection';
 import { fakeKekSource } from '../../model-connection/test/helpers/fakeKek.js';
 import { seedAccountWithMember } from '../../model-connection/test/helpers/seed.js';
-import { ModelCallError, pricedModelOf, visionTurn, visionWorstCaseUsage, VISION_IMAGE_TOKENS, VISION_MODEL, type ModelCallCtx, type VisionTurnParams } from '../src/index.js';
-import { startVisionGateway, visionReply, type VisionGateway } from './helpers/visionGateway.js';
+import { ModelCallError, assertDisallowsTraining, pricedModelOf, visionRequestBody, visionTurn, VISION_PROVIDER_OPTIONS, visionWorstCaseUsage, VISION_IMAGE_TOKENS, VISION_MODEL, type ModelCallCtx, type VisionTurnParams } from '../src/index.js';
+import { NO_TRAINING_PROVIDER_400, startVisionGateway, visionReply, type VisionGateway } from './helpers/visionGateway.js';
 
 const KEY = ['vck', 'sentinel', '0'.repeat(16)].join('_');
 const params: VisionTurnParams = {
@@ -78,13 +78,62 @@ describe('visionTurn (strict local TLS gateway only; no real network)', () => {
     expect(gw.calls[1]!.body!.messages).toHaveLength(4);
   });
 
-  it('a gateway that has no provider for the privacy setting ends in no_training_provider after exactly one request, with no retry and no request without the flag', async () => {
+  it('the documented 400 for "no provider that disallows prompt training" is no_training_provider after exactly one request, with no retry and the flag on it', async () => {
     const t = await tenant();
-    gw.replies.push({ status: 404, json: { error: { message: 'No providers available for model deepseek/deepseek-v4-flash-vision-exp that satisfy the privacy setting (disallowPromptTraining)', type: 'invalid_request_error' } } });
+    gw.replies.push(NO_TRAINING_PROVIDER_400);
     await expect(visionTurn(t.ctx, params)).rejects.toMatchObject({ name: 'ModelCallError', code: 'no_training_provider' });
     expect(gw.calls).toHaveLength(1);
     expect(gw.unscripted).toBe(0);
-    expect(gw.calls.every((c) => c.body?.providerOptions !== undefined)).toBe(true);
+    expect(gw.calls[0]!.body!.providerOptions).toEqual({ gateway: { disallowPromptTraining: true } });
+  });
+
+  it.each([
+    [404, 'No provider satisfies the privacy setting for this model'],
+    [422, 'Unprocessable: no providers that disallow prompt training available for model x'],
+    [400, 'Unknown provider option "disallowPromptTraining" for training'],
+  ])('a %i that is not the documented refusal stays http_error after exactly one request', async (status, message) => {
+    const t = await tenant();
+    gw.replies.push({ status, json: { error: { message, type: 'invalid_request_error' } } });
+    await expect(visionTurn(t.ctx, params)).rejects.toMatchObject({ name: 'ModelCallError', code: 'http_error' });
+    expect(gw.calls).toHaveLength(1);
+    expect(gw.unscripted).toBe(0);
+  });
+
+  it('the documented refusal is matched case-insensitively, and from a plain-text body too', async () => {
+    const t = await tenant();
+    gw.replies.push({ status: 400, json: { error: { message: 'NO PROVIDERS THAT DISALLOW PROMPT TRAINING available for model: m', type: 'invalid_request_error' } } });
+    await expect(visionTurn(t.ctx, params)).rejects.toMatchObject({ code: 'no_training_provider' });
+    gw.replies.push({ status: 400, text: 'No providers that disallow prompt training available for model: m' });
+    await expect(visionTurn(t.ctx, params)).rejects.toMatchObject({ code: 'no_training_provider' });
+  });
+
+  it('a 200 reply with no routing metadata is accepted (routing is null); the flag was still on the request', async () => {
+    const t = await tenant();
+    gw.replies.push(visionReply({ text: 'fine', meta: null }));
+    expect(await visionTurn(t.ctx, params)).toMatchObject({ text: 'fine', routing: null });
+    expect(gw.calls[0]!.body!.providerOptions).toEqual({ gateway: { disallowPromptTraining: true } });
+  });
+
+  it('every request body is built by one function and carries the flag; a body without it (or with anything but true) is refused before any fetch', () => {
+    const body = visionRequestBody(params);
+    expect(body.providerOptions).toEqual({ gateway: { disallowPromptTraining: true } });
+    expect(JSON.stringify(body)).not.toContain('zeroDataRetention');
+    expect(() => assertDisallowsTraining(body)).not.toThrow();
+    const bad: unknown[] = [null, {}, { providerOptions: {} }, { providerOptions: { gateway: {} } }, { providerOptions: { gateway: { disallowPromptTraining: false } } }, { providerOptions: { gateway: { disallowPromptTraining: 'true' } } }, { providerOptions: { other: { disallowPromptTraining: true } } }];
+    for (const b of bad) expect(() => assertDisallowsTraining(b)).toThrowError(expect.objectContaining({ code: 'no_training_provider' }));
+  });
+
+  it('the options object cannot be changed at run time, so no call path can switch the flag off', async () => {
+    const t = await tenant();
+    const original = VISION_PROVIDER_OPTIONS.gateway as { disallowPromptTraining: boolean };
+    expect(Object.isFrozen(VISION_PROVIDER_OPTIONS)).toBe(true);
+    expect(Object.isFrozen(original)).toBe(true);
+    expect(() => {
+      original.disallowPromptTraining = false;
+    }).toThrow();
+    gw.replies.push(visionReply({ text: 'x' }));
+    await visionTurn(t.ctx, params);
+    expect(gw.calls[0]!.body!.providerOptions).toEqual({ gateway: { disallowPromptTraining: true } });
   });
 
   it('a rejected key is key_rejected after one request and breaks the connection', async () => {
