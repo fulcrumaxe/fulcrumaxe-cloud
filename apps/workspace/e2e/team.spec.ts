@@ -1344,6 +1344,9 @@ test.describe("Team app", () => {
     await open(page);
     await expect(t(page, "tm-cmd-state")).toHaveText(["Pending", "Delivered", "Applied", "Delivered", "Refused", "Expired", "Not confirmed", "Cancelled", "Expired"]);
     await expect(t(page, "tm-cmd").nth(4).locator('[data-testid="tm-cmd-detail"]')).toHaveText("The engine host is not running on that machine.");
+    await expect(t(page, "tm-cmd-why")).toHaveCount(1); // only the refused one has a "Why?"
+    await t(page, "tm-cmd").nth(4).getByTestId("tm-cmd-why").click();
+    await expect(t(page, "tm-cmd-why-text")).toContainText("The engine is not running on that machine. Next: Start the engine");
     await expect(t(page, "tm-cmd-cancel")).toHaveCount(1);
     await expect(t(page, "tm-cmd-cancel")).toHaveAttribute("aria-label", "Cancel: Pause the loop");
     await clean(page, errors);

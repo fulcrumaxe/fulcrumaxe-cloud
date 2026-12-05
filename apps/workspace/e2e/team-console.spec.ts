@@ -122,6 +122,68 @@ test.describe("Console tab", () => {
     expect(await page.evaluate(() => (window as unknown as { __pwned?: number }).__pwned)).toBeUndefined();
   });
 
+  test("a Why? link on a blocked spawn, a stopped engine and a gate opens one sentence and a next step; an unknown reason gets the neutral line; all text nodes", async ({ page }) => {
+    const F = makeFixtures(Date.now());
+    const SID = "0b1c2d3e-4f50-4a61-8b72-93a4b5c6d7e8", row = (seq: number, ago: number, kind: string, detail: Obj) => ({ session_id: SID, seq, ts: F.iso(ago), kind, detail });
+    await setup(page, F.timeline([
+      row(5, 10, "spawn_blocked", { role: "executor", discussion: 9, reason: "planned_prs" }), row(4, 20, "host_stopped", { reason: "crash_loop" }),
+      row(3, 30, "gate_receipt", { pr: 7, gate: "security_review", result: "fail", head_sha: "a".repeat(40) }), row(2, 40, "spawn_blocked", { role: "executor", reason: HOSTILE }), row(1, 50, "merged", { pr: 7 }),
+    ]));
+    await openConsole(page);
+    await expect(t(page, "tc-event")).toHaveCount(5);
+    await expect(t(page, "tc-why")).toHaveCount(4); // the merge has none
+    const row0 = t(page, "tc-event").nth(0);
+    await expect(row0.getByTestId("tc-why")).toHaveAttribute("aria-expanded", "false");
+    await expect(row0.getByTestId("tc-why-text")).toBeHidden();
+    await row0.getByTestId("tc-why").click();
+    await expect(row0.getByTestId("tc-why")).toHaveAttribute("aria-expanded", "true");
+    await expect(row0.getByTestId("tc-why-text")).toContainText("The Spec does not say how many pull requests it needs");
+    await expect(row0.getByTestId("tc-why-text")).toContainText("Next: Add a planned_prs: N line");
+    await t(page, "tc-event").nth(1).getByTestId("tc-why").click();
+    await expect(t(page, "tc-event").nth(1).getByTestId("tc-why-text")).toContainText("The engine kept crashing");
+    await t(page, "tc-event").nth(2).getByTestId("tc-why").click();
+    await expect(t(page, "tc-event").nth(2).getByTestId("tc-why-text")).toContainText("The security review failed.");
+    await t(page, "tc-event").nth(3).getByTestId("tc-why").click();
+    const unknown = t(page, "tc-event").nth(3).getByTestId("tc-why-text");
+    await expect(unknown).toContainText("this page does not know");
+    await expect(unknown).not.toContainText(HOSTILE);
+    await row0.getByTestId("tc-why").click(); // a second click closes it
+    await expect(row0.getByTestId("tc-why-text")).toBeHidden();
+    await expect(page.locator(`${WIN} #tm-console :is(img, script, iframe, b, a, svg)`)).toHaveCount(0);
+    expect(await page.evaluate(() => { const a = document.querySelector(".tm-app") as HTMLElement; return a.scrollWidth <= a.clientWidth + 1; })).toBe(true); // no sideways scroll at any width
+    const box = await row0.getByTestId("tc-why").boundingBox();
+    expect(box!.height).toBeGreaterThanOrEqual(44); // a touch target
+  });
+
+  test("an open Why? and the focus on its button survive a rebuild of the list; a table that cannot be fetched says so", async ({ page }) => {
+    const F = makeFixtures(Date.now());
+    const SID = "0b1c2d3e-4f50-4a61-8b72-93a4b5c6d7e8", row = (seq: number, ago: number, kind: string, detail: Obj) => ({ session_id: SID, seq, ts: F.iso(ago), kind, detail });
+    const first = [row(2, 20, "spawn_blocked", { role: "executor", discussion: 9, reason: "planned_prs" }), row(1, 30, "host_stopped", { reason: "crash_loop" })];
+    const { mock } = await setup(page, F.timeline(first));
+    await openConsole(page);
+    const why = t(page, "tc-event").nth(0).getByTestId("tc-why");
+    await why.click();
+    await expect(t(page, "tc-why-text").first()).toContainText("The Spec does not say how many pull requests it needs");
+    await why.focus();
+    mock.timeline = F.timeline([row(3, 5, "merged", { pr: 7 }), ...first]); // a new row on top: the list is drawn again
+    await push(page, notice(["log"]));
+    await expect.poll(() => mock.reads.length, { timeout: 30_000 }).toBe(2);
+    await expect(t(page, "tc-event")).toHaveCount(3);
+    const again = t(page, "tc-event").nth(1).getByTestId("tc-why");
+    await expect(again).toHaveAttribute("aria-expanded", "true");
+    await expect(t(page, "tc-event").nth(1).getByTestId("tc-why-text")).toBeVisible();
+    await expect(again).toBeFocused();
+  });
+
+  test("a Why? whose table cannot be fetched shows a plain line instead of a dead button", async ({ page }) => {
+    await page.route((u) => u.pathname.endsWith("/team-why.js"), (r) => r.abort());
+    await setup(page);
+    await openConsole(page);
+    const why = t(page, "tc-event").filter({ hasText: "blocked" }).getByTestId("tc-why");
+    await why.click();
+    await expect(t(page, "tc-event").filter({ hasText: "blocked" }).getByTestId("tc-why-text")).toHaveText("The explanation could not be loaded. Try again.");
+  });
+
   test("axe finds nothing serious (its contrast rule holds 4.5 for the text) and the tab shows a focus ring of 2 px or more, in three themes", async ({ page }) => {
     await setup(page);
     await openConsole(page);

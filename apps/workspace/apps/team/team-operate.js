@@ -459,7 +459,7 @@ export function commandRow(c, nowMs, agentName) {
   if (state === "applied" && c.ackedAt === "") state = "delivered"; // applied is the runner's own report: no report, no "Applied"
   if (state === "pending" && exp !== null && exp <= nowMs) state = "expired";
   const detail = state === "refused" ? (Object.hasOwn(REFUSALS, c.refusal) ? REFUSALS[c.refusal] : "The runner refused it.") : STATE_DETAIL[state];
-  return { id: c.id, text: argText(c, agentName), state, word: STATE_WORD[state], detail, cancel: state === "pending" };
+  return { id: c.id, text: argText(c, agentName), state, word: STATE_WORD[state], detail, cancel: state === "pending", refusal: state === "refused" && /^[a-z][a-z0-9_]{0,63}$/.test(c.refusal) ? c.refusal : "", refused: state === "refused" };
 }
 const pendingStops = (commands) => new Set((commands || []).filter((c) => c.kind === "stop_agent" && (c.state === "pending" || c.state === "delivered") && isAgentId(c.args.agent_id)).map((c) => c.args.agent_id));
 
