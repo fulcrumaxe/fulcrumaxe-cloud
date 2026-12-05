@@ -379,6 +379,8 @@ test.describe("the plan review (D#845 ON-11b)", () => {
     let draft: Reply = { json: draftBody() };
     const m = mock({ get: () => draft });
     await boot(page, m);
+    // The draft is read when the panel opens, which can be after boot returns: wait for the plan to show before the server starts answering 404, or the first read can get the 404 and there is no Discard button.
+    await expect(t(page, "prd")).toHaveValue("# Plan\n\nBuild the thing.");
     draft = err(404, "not_found");
     await t(page, "discard").click();
     await expect(t(page, "none")).toHaveText("There is no plan to review. Write your own.");
