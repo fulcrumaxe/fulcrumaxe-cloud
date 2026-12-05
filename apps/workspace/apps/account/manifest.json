@@ -1,0 +1,5 @@
+{
+  "id": "account",
+  "entry": "account-app.js",
+  "styles": ["account-app.css"]
+}

@@ -1,5 +1,6 @@
 import { validateRegistry, type RouteEntry } from "../registry.js";
 import { accountRoutes } from "./account.js";
+import { accountExportRoutes } from "./accountExport.js";
 import { runRoutes } from "./runs.js";
 import { workItemRoutes } from "./work-items.js";
 import { workItemPriorityRoutes } from "./work-item-priority.js";
@@ -97,6 +98,7 @@ import { labsVisualQaRoutes } from "./labs-visual-qa.js";
  */
 export const ROUTES: RouteEntry[] = [
   ...accountRoutes,
+  ...accountExportRoutes,
   ...runRoutes,
   ...workItemRoutes,
   ...workItemPriorityRoutes,

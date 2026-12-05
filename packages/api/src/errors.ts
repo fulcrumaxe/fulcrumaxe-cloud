@@ -67,6 +67,13 @@ export class ReauthRequiredError extends ApiError {
   }
 }
 
+/** PH-3.13 H6a: the account's data is bigger than one download may be (25 MB). Nothing was written or counted against the person's export allowance. */
+export class ExportTooLargeError extends ApiError {
+  constructor(message = "your data is too large to download in one file") {
+    super(413, "export_too_large", message);
+  }
+}
+
 /** A cookie-authenticated stream open that a browser sent from another site (D#31 API-5b): its own code, not `insufficient_role`. */
 export class CrossSiteRefusedError extends ApiError {
   constructor(message = "cross-site stream request refused") {

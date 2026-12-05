@@ -121,6 +121,7 @@ reads `false`) if that fetch fails.
 - `model-key`: the account's model connection.
 - `vercel`: the Vercel connection screen.
 - `budget-billing`: the plan, the three monthly budgets and billing standing.
+- `account`: "Download my data" (the account export; the delete and disconnect controls follow).
 - `developer`: API tokens, webhooks and the API reference.
 
 Two shell and shared-helper behaviors worth knowing: a press anywhere inside a window raises it (`pointerdown` in the capture phase of `apps/workspace/shell/core/window-manager.js`, so an app that stops the event still raises its window), and a dock tap on a focused window that something covers brings it forward instead of minimizing it. Billing redirects (the plan checkout and the billing portal) are followed only when the link is https on `checkout.stripe.com` or `billing.stripe.com`, or on the app's own origin for a success path (`isBillingRedirect` in `apps/workspace/apps/_lib/api.js`); a lookalike host, another scheme, or a link with credentials or a port is refused.

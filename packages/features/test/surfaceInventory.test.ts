@@ -75,7 +75,7 @@ describe("desktop apps", () => {
     expect(by("sitekit")).toEqual(["site-review"]);
     expect(by("vercel")).toEqual(["vercel"]);
     expect(by("compute")).toEqual(["compute"]);
-    expect(by("always")).toEqual(["heritage", "themes"]);
+    expect(by("always")).toEqual(["account", "heritage", "themes"]);
   });
 });
 

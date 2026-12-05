@@ -245,6 +245,7 @@ export const OWN_ERROR_CODES: readonly string[] = [
   "not_pausable",
   "not_paused",
   "not_reorderable",
+  "export_too_large",
   "payload_too_large",
   "payment_not_settled",
   "plan_data_unavailable",
@@ -849,6 +850,7 @@ export const CLIENT_ANONYMOUS_CODE = "client.anonymous";
 
 /** The workspace windows a signed-in report may name (the app directory names under apps/workspace, and `shell` for the shell's own scripts). */
 export const CLIENT_WINDOW_IDS: readonly string[] = [
+  "account",
   "activation",
   "agents",
   "budget-billing",

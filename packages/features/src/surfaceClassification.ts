@@ -47,6 +47,7 @@ export const DESKTOP_APPS: Readonly<Record<string, Classified>> = {
   "model-key": { surface: "engine", note: "Shared and optional for an engine account." },
   "budget-billing": { surface: "engine", note: "Engine plan and machine billing stay; hosted plans, budgets and the share-figures switch are hidden under hosted_plans." },
   themes: always,
+  account: always,
   heritage: { surface: "always", note: "Shell build module, not an app of its own." },
   pipeline: pipe,
   "needs-you": pipe,
@@ -126,6 +127,7 @@ export const API_MODULES: Readonly<Record<string, ApiModuleClass>> = {
   runnerDevice: eng,
   // shared (route-level always on; cloud-only behaviour inside is gated by content)
   account: always,
+  accountExport: always,
   events: always,
   github: always,
   "audit-log": always,
@@ -322,6 +324,7 @@ export const WEB_ROUTE_RULES: readonly WebRouteRule[] = [
   { match: "rum/", surface: "always" },
   { match: "shell/session/", surface: "always" },
   { match: "system/mode/", surface: "always" },
+  { match: "v1/account/export/", surface: "always", gate: "content", note: "The dispatcher gates it (operationId exportAccountData is always)." },
   { match: "v1/events/", surface: "always" },
   { match: "v1/openapi.json/", surface: "always", note: "Later filtered to the surfaces that are on." },
   { match: "v1/runs/[id]/events/", surface: "always" },
