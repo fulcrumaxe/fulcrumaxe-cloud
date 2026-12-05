@@ -127,6 +127,7 @@ export const OWN_ERROR_CODES: readonly string[] = [
   "twin_pr_changed",
   "twin_pr_blocked",
   "twin_rules_changed",
+  "two_repo_refused",
   "twin_merge_audit_failed",
   "twin_issue_record_failed",
   "issue_not_open",

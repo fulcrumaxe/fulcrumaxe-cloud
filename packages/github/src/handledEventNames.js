@@ -18,4 +18,10 @@ export const HANDLED_EVENT_NAMES = Object.freeze([
   'check_run',
   'check_suite',
   'status',
+  // D#845 TR-1: a twin in two-repo mode re-checks the public repo's branch protection, Actions settings and visibility when these arrive (they only mark a check due).
+  'repository',
+  'repository_ruleset',
+  // Classic branch protection changes (the other source the two-repo check accepts).
+  'branch_protection_rule',
+  'branch_protection_configuration',
 ]);

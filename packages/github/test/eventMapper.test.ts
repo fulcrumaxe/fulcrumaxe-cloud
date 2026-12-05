@@ -41,6 +41,10 @@ describe('mapEvent (D#2 H13a body criterion 2)', () => {
         'check_run',
         'check_suite',
         'status',
+        'repository',
+        'repository_ruleset',
+        'branch_protection_rule',
+        'branch_protection_configuration',
       ].sort(),
     );
   });
@@ -54,6 +58,19 @@ describe('mapEvent (D#2 H13a body criterion 2)', () => {
     // GitHub's real X-GitHub-Event value for issues is 'issues', not 'issue'.
     expect(isHandledEventName('issues')).toBe(true);
     expect(isHandledEventName('issue')).toBe(false);
+  });
+
+  describe('repository and repository_ruleset (D#845 TR-1)', () => {
+    it.each(['repository', 'repository_ruleset', 'branch_protection_rule', 'branch_protection_configuration'] as const)('%s maps to a due mark for its repository id and nothing else', (name) => {
+      const input = { allowlist: [] };
+      expect(mapEvent(name, { action: 'edited', repository: { id: 42 } }, input)).toEqual({ kind: 'two_repo_mark_due', ghRepoIds: [42] });
+      for (const repository of [undefined, {}, { id: 0 }, { id: -1 }, { id: 1.5 }, { id: '42' }]) {
+        expect(mapEvent(name, { action: 'edited', repository } as never, input).kind).toBe('ignored');
+      }
+    });
+    it('installation_repositories also names the added repositories for the mark', () => {
+      expect(mapEvent('installation_repositories', { action: 'added', repositories_added: [{ id: 5 }, { id: 6 }] }, { allowlist: [] })).toMatchObject({ kind: 'installation_repos', addedCount: 2, addedGhRepoIds: [5, 6] });
+    });
   });
 
   describe('installation', () => {

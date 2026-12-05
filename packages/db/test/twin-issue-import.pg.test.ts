@@ -263,10 +263,10 @@ describe('twin_issue_record [pg]', () => {
     await expect(admin.query('INSERT INTO twin_issue_imports (twin_id, account_id, public_issue, private_issue, claim_until) VALUES ($1, $2, 71, 8, now())', [ta, b.accountId])).rejects.toMatchObject({ code: PG_ERROR.FOREIGN_KEY_VIOLATION });
   });
 
-  it("pins the audit policy's exact action list: 1118's ten plus twin.rules_approved (1153), nothing more and nothing less", async () => {
+  it("pins the audit policy's exact action list: 1118's ten plus twin.rules_approved (1153) and twin.mode_changed (1167), nothing more and nothing less", async () => {
     const pol = (await admin.query<{ with_check: string }>("SELECT with_check FROM pg_policies WHERE tablename = 'audit_log' AND policyname = 'repo_twins_owner_audit'")).rows[0]!;
     const actions = [...pol.with_check.matchAll(/'(twin\.[a-z_]+)'/g)].map((m) => m[1]).sort();
-    expect(actions).toEqual(['twin.connected', 'twin.created', 'twin.install_paths_added', 'twin.issue_brought', 'twin.merged', 'twin.paused', 'twin.paths_changed', 'twin.refused', 'twin.removed', 'twin.resumed', 'twin.rules_approved'].sort());
+    expect(actions).toEqual(['twin.connected', 'twin.created', 'twin.install_paths_added', 'twin.issue_brought', 'twin.merged', 'twin.paused', 'twin.paths_changed', 'twin.refused', 'twin.removed', 'twin.resumed', 'twin.rules_approved', 'twin.mode_changed'].sort());
     const others = [...pol.with_check.matchAll(/'([a-z_.]+)'/g)].map((m) => m[1]!).filter((w) => !w.startsWith('twin.'));
     expect(others).toEqual(['app.account_id']);
   });

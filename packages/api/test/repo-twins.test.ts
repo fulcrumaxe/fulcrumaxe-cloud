@@ -11,6 +11,7 @@ import { githubRouteDeps } from '../src/routes/github.js';
 import { repoPairingDeps, type PairingRepoInspector } from '../src/routes/repoPairing.js';
 import { TWIN_ENABLED } from '@fx/core/src/repos/twins.js';
 import { bringTwinIssue, mergeTwinPr } from '@fx/runner-cloud';
+import { evaluateTwoRepo, type TwoRepoDeps } from '@fx/core/src/repos/twinTwoRepo.js';
 import { twinRouteDeps, type TwinBringAnswer, type TwinIssuesAnswer, type TwinMergeAnswer } from '../src/routes/repoTwins.js';
 import { seedAccountWithMember, seedUser } from './helpers/seed.js';
 
@@ -65,6 +66,8 @@ describe('repo twins API', () => {
     twinRouteDeps.mergePr = null;
     twinRouteDeps.listIssues = null;
     twinRouteDeps.bringIssue = null;
+    twinRouteDeps.twoRepo = null;
+    twinRouteDeps.twoRepoEnabled = false;
   });
   afterAll(async () => {
     repoPairingDeps.getInspector = () => null;
@@ -698,5 +701,117 @@ describe('repo twins API', () => {
     }
     expect((await admin.query('SELECT 1 FROM repo_pairing WHERE repo_id = $1', [pub])).rows).toHaveLength(0);
     expect((await admin.query('SELECT 1 FROM repo_twins WHERE public_repo_id = $1', [pub])).rows).toHaveLength(1);
+  });
+
+  // D#845 TR-1: POST /twins/:id/mode. GitHub is the documented-shape fake of core's fixtures; the check itself is covered line by line in core's twinTwoRepo.test.ts.
+  describe('TR-1: twin mode', () => {
+    const Q5 = { version: 'q5-1', no_actions_secrets_reachable: true, secrets_in_default_branch_environments: true, no_self_hosted_runners: true };
+    const reply = (over: Record<string, { status: number; body: unknown }> = {}): TwoRepoDeps => {
+      const table: Record<string, { status: number; body: unknown }> = {
+        '': { status: 200, body: { id: 111, private: false, default_branch: 'trunk' } },
+        'private:': { status: 200, body: { id: 222, private: true, default_branch: 'main' } },
+        'private:/actions/permissions': { status: 200, body: { enabled: false } },
+        '/actions/permissions/workflow': { status: 200, body: { default_workflow_permissions: 'read', can_approve_pull_request_reviews: false } },
+        '/actions/runners': { status: 200, body: { total_count: 0, runners: [] } },
+        '/rulesets?includes_parents=true&per_page=100': { status: 200, body: [{ id: 7, enforcement: 'active' }] },
+        '/rulesets/7': { status: 200, body: { id: 7, target: 'branch', enforcement: 'active', current_user_can_bypass: 'never', conditions: { ref_name: { include: ['~DEFAULT_BRANCH'], exclude: [] } }, rules: [{ type: 'pull_request', parameters: { required_approving_review_count: 1, require_last_push_approval: true, dismiss_stale_reviews_on_push: true } }, { type: 'non_fast_forward' }, { type: 'deletion' }] } },
+        ...over,
+      };
+      return { appSlug: 'fulcrumaxe-cloud', github: { get: async (r, path) => (owners.push(`${r.owner}/${r.name}`), table[r.name.endsWith('-private') ? `private:${path}` : path] ?? (table[`private:${path}`] && r.name.endsWith('-private') ? table[`private:${path}`]! : { status: 404, body: {} })) } };
+    };
+    const owners: string[] = [];
+    const on = (deps: TwoRepoDeps = reply()) => {
+      twinRouteDeps.twoRepoEnabled = true;
+      twinRouteDeps.twoRepo = deps;
+    };
+    const paired = async (who: Identity) => {
+      const t = await readyTwin(who);
+      await admin.query('UPDATE repos SET installation_id = (SELECT id FROM installations WHERE account_id = $1) WHERE id IN ($2, $3)', [who.accountId, t.pub, t.priv]);
+      await admin.query('UPDATE repos SET gh_repo_id = 111 WHERE id = $1', [t.pub]);
+      await admin.query("UPDATE repos SET gh_repo_id = 222, gh_owner = 'acme-twin' WHERE id = $1", [t.priv]);
+      return t;
+    };
+    const modeOf = async (id: string) => (await admin.query('SELECT mode, public_default_branch FROM repo_twins WHERE id = $1', [id])).rows[0];
+
+    it('is off by default: 503 not_configured and nothing changes, with no GitHub read', async () => {
+      const owner = await account();
+      const t = await paired(owner);
+      const res = await call(owner, 'POST', `/twins/${t.id}/mode`, { mode: 'two_repo', q5: Q5 });
+      expect(res.status).toBe(503);
+      expect(await res.json()).toMatchObject({ error: { code: 'not_configured' } });
+      twinRouteDeps.twoRepoEnabled = true;
+      expect((await call(owner, 'POST', `/twins/${t.id}/mode`, { mode: 'two_repo', q5: Q5 })).status).toBe(503);
+      expect(await modeOf(t.id)).toEqual({ mode: 'publish', public_default_branch: null });
+    });
+
+    it('switches to two_repo when the check passes, stores the branch it just read and the Q5 statement, and switches back with no check', async () => {
+      const owner = await account();
+      const t = await paired(owner);
+      on();
+      const res = await call(owner, 'POST', `/twins/${t.id}/mode`, { mode: 'two_repo', q5: Q5 });
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ mode: 'two_repo', changed: true, public_default_branch: 'trunk' });
+      expect((await admin.query("SELECT payload FROM audit_log WHERE account_id = $1 AND action = 'twin.mode_changed'", [owner.accountId])).rows[0]!.payload).toMatchObject({ twin_id: t.id, to: 'two_repo', q5: Q5 });
+      expect(await (await call(owner, 'POST', `/twins/${t.id}/mode`, { mode: 'two_repo', q5: Q5 })).json()).toMatchObject({ changed: false });
+      expect(await (await call(owner, 'POST', `/twins/${t.id}/mode`, { mode: 'publish' })).json()).toMatchObject({ mode: 'publish', changed: true });
+    });
+
+    it('reads the twin under the twin repo\'s own owner and refuses when GitHub names another repository id', async () => {
+      const owner = await account();
+      const t = await paired(owner);
+      owners.length = 0;
+      on();
+      expect((await call(owner, 'POST', `/twins/${t.id}/mode`, { mode: 'two_repo', q5: Q5 })).status).toBe(200);
+      expect(owners).toContain('acme-twin/widgets-private');
+      expect(owners).not.toContain('acme/widgets-private');
+      await call(owner, 'POST', `/twins/${t.id}/mode`, { mode: 'publish' });
+      on(reply({ 'private:': { status: 200, body: { id: 999, private: true } } }));
+      const res = await call(owner, 'POST', `/twins/${t.id}/mode`, { mode: 'two_repo', q5: Q5 });
+      expect(res.status).toBe(409);
+      expect(await res.json()).toMatchObject({ data: { code: 'not_same_installation' } });
+    });
+
+    it('refuses a failing check with 409 two_repo_refused and its closed code, and the mode stays publish', async () => {
+      const owner = await account();
+      const t = await paired(owner);
+      const cases: Array<[string, Record<string, { status: number; body: unknown }>]> = [
+        ['self_hosted_runners', { '/actions/runners': { status: 200, body: { total_count: 1, runners: [{ id: 1 }] } } }],
+        ['actions_settings_unreadable', { '/actions/permissions/workflow': { status: 403, body: {} } }],
+        ['no_protected_default_branch', { '/rulesets?includes_parents=true&per_page=100': { status: 200, body: [] } }],
+      ];
+      for (const [code, over] of cases) {
+        on(reply(over));
+        const res = await call(owner, 'POST', `/twins/${t.id}/mode`, { mode: 'two_repo', q5: Q5 });
+        expect(res.status, code).toBe(409);
+        expect(await res.json()).toMatchObject({ error: { code: 'two_repo_refused' }, data: { code } });
+      }
+      expect(await modeOf(t.id)).toMatchObject({ mode: 'publish' });
+      expect((await admin.query("SELECT 1 FROM audit_log WHERE account_id = $1 AND action = 'twin.mode_changed'", [owner.accountId])).rows).toHaveLength(0);
+    });
+
+    it('needs the whole Q5 statement (422 otherwise) and is for an owner or admin only: a member is 403, a stranger 404', async () => {
+      const owner = await account();
+      const t = await paired(owner);
+      on();
+      for (const body of [{ mode: 'two_repo' }, { mode: 'two_repo', q5: { ...Q5, no_self_hosted_runners: false } }, { mode: 'two_repo', q5: { ...Q5, version: 'q5-0' } }, { mode: 'bogus' }, { mode: 'publish', extra: 1 }]) {
+        expect((await call(owner, 'POST', `/twins/${t.id}/mode`, body)).status, JSON.stringify(body)).toBe(422);
+      }
+      expect((await call(await addMember(owner.accountId, 'member'), 'POST', `/twins/${t.id}/mode`, { mode: 'two_repo', q5: Q5 })).status).toBe(403);
+      expect((await call(await account(), 'POST', `/twins/${t.id}/mode`, { mode: 'two_repo', q5: Q5 })).status).toBe(404);
+      expect(await modeOf(t.id)).toMatchObject({ mode: 'publish' });
+    });
+
+    it('a removed twin cannot change mode (409 twin_state)', async () => {
+      const owner = await account();
+      const t = await paired(owner);
+      on();
+      expect((await call(owner, 'DELETE', `/twins/${t.id}`)).status).toBe(200);
+      expect((await call(owner, 'POST', `/twins/${t.id}/mode`, { mode: 'two_repo', q5: Q5 })).status).toBe(409);
+    });
+
+    it('the check is the one core exports (a smoke of the wiring: the fake satisfies evaluateTwoRepo)', async () => {
+      const out = await evaluateTwoRepo({ publicRepo: { owner: 'acme', name: 'widgets', installationId: '1', ghRepoId: 111 }, twinRepo: { owner: 'acme', name: 'widgets-private', installationId: '1', ghRepoId: 222 } }, reply());
+      expect(out.result).toEqual({ ok: true });
+    });
   });
 });

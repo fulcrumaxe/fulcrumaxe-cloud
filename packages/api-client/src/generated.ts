@@ -2469,6 +2469,26 @@ export interface Operations {
       updated_at: string;
     };
   };
+  setRepoTwinMode: {
+    path: {
+      id: string;
+    };
+    query: undefined;
+    body: {
+      mode: "publish" | "two_repo";
+      q5?: {
+        version: "q5-1";
+        no_actions_secrets_reachable: true;
+        secrets_in_default_branch_environments: true;
+        no_self_hosted_runners: true;
+      };
+    };
+    response: {
+      mode: "publish" | "two_repo";
+      changed: boolean;
+      public_default_branch: string | null;
+    };
+  };
   mergeRepoTwinPr: {
     path: {
       id: string;
@@ -8727,6 +8747,17 @@ export const operations = {
   approveRepoTwinRules: {
     method: "POST",
     path: "/api/v1/twins/{id}/approve-rules",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: ["id"],
+    queryParams: [],
+    hasBody: true,
+  },
+  setRepoTwinMode: {
+    method: "POST",
+    path: "/api/v1/twins/{id}/mode",
     tokenAccess: false,
     scope: null,
     tokenSelfOnly: false,
