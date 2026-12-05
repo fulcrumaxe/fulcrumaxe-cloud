@@ -143,3 +143,8 @@
 .tc-bar { position: absolute; top: 0; bottom: 0; background: var(--accent, #1aff80); min-width: 3px; }
 .tc-bar[data-state="running"] { background: repeating-linear-gradient(90deg, var(--accent, #1aff80) 0 6px, transparent 6px 9px); }
 .tc-bar[data-state="unknown"] { background: transparent; border: 1px dashed var(--accent, #1aff80); }
+/* "Why?": a link-looking button (44 px to touch) and the sentence it opens */
+.tm-why-btn { min-height: 44px; min-width: 44px; padding: 0 8px; background: none; border: 0; color: inherit; font: inherit; text-decoration: underline; cursor: pointer; }
+.tm-why-btn:focus-visible { outline: 2px solid var(--text-primary, #1aff80); outline-offset: 2px; }
+.tm-why[hidden] { display: none; }
+.tm-why { margin: 4px 0 8px; }

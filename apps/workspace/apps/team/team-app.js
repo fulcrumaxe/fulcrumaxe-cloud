@@ -533,8 +533,19 @@ function mountApp(contentEl) {
     }
   }
 
+  let whySeq = 0;
+  const whyOpen = new Set(); // commands whose "Why?" is open: kept across a rebuild of the list (focus is kept by data-focus, as for the other buttons)
+  // A refused command's "Why?": the table (team-why.js) is fetched by a literal import() on the first click, so it is not a boot file. A failed fetch says so.
+  const whyLink = (key, code) => {
+    const id = "tm-cmd-why-" + ++whySeq, region = h("p", { class: "tm-muted tm-why", id, hidden: true, "data-testid": "tm-cmd-why-text" });
+    const btn = h("button", { type: "button", class: "tm-why-btn", "aria-expanded": "false", "aria-controls": id, "data-focus": "why-" + key, "data-testid": "tm-cmd-why", onClick: () => run() }, "Why?");
+    const run = (want) => import("./team-why.js").then((m) => { if (m.toggleWhy(btn, region, "refusal", code, undefined, want)) whyOpen.add(key); else whyOpen.delete(key); }).catch(() => { region.replaceChildren(h("span", null, "The explanation could not be loaded. Try again.")); region.hidden = false; btn.setAttribute("aria-expanded", "true"); });
+    if (whyOpen.has(key)) run(true);
+    return [" ", btn, region];
+  };
   const cmdItem = (c) => h("li", { class: "tm-item", "data-testid": "tm-cmd", "data-state": c.state },
     h("span", { class: "tm-role" }, c.text), " ", h("strong", { class: "tm-state", "data-testid": "tm-cmd-state" }, c.word), " ", h("span", { class: "tm-cmd-detail", "data-testid": "tm-cmd-detail" }, c.detail),
+    c.refused ? whyLink(c.id, c.refusal) : null,
     c.cancel ? gated({ "data-cancel": "1", "data-testid": "tm-cmd-cancel", "data-focus": "cancel-" + c.id, "aria-label": OP_WORDS.cancel + ": " + c.text }, () => { want = "cmds-head"; ops.cancel(c.id); }, OP_WORDS.cancel) : null);
   const listHead = (title, p, key, testid) => h("div", { class: "tm-panel-head" }, h("h4", { class: "tm-sub", tabindex: "-1", "data-focus": key }, title), h("span", { class: "tm-asof", "data-testid": testid }, p.asOf));
   // A command's outcome is said once, when its state changes to one of these; what was already there when the list was first read is not news.
