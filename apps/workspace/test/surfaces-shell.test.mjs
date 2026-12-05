@@ -148,4 +148,57 @@ describe("shell surfaces: a later answer fully replaces the earlier one", () => 
     expect(w.FULCEntitlements.can("app.team")).toBe(true);
     expect(w.FULCEntitlements.can("app.runners")).toBe(false);
   });
+
+  it("a default the new answer lacks is cleared (_defaultType)", async () => {
+    const w = await boot({ default: "allow", surfaces: { engine: true }, entitlements: {} });
+    expect(w.FULCEntitlements.decision("app.memory").type).toBe("Allow");
+    answer({ surfaces: { engine: true }, entitlements: {} });
+    await w.FULCEntitlements._refetch();
+    expect(w.FULCEntitlements._defaultType).toBeNull();
+    expect(w.FULCEntitlements.decision("app.memory")).toEqual({ type: "Deny", reason: "unknown" });
+  });
+
+  it("a non-empty answer notifies listeners once, an empty one once too", async () => {
+    const w = await boot({ default: "allow", surfaces: { engine: true }, entitlements: {} });
+    const seen = vi.fn();
+    w.FULCEntitlements.onChange(seen);
+    answer({ default: "allow", surfaces: { engine: true }, entitlements: { "app.team": { type: "Deny", reason: "plan" } } });
+    await w.FULCEntitlements._refetch();
+    expect(seen).toHaveBeenCalledTimes(1);
+    answer({ default: "allow", surfaces: { engine: true }, entitlements: {} });
+    await w.FULCEntitlements._refetch();
+    expect(seen).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("shell surfaces: a failed refetch fails closed", () => {
+  const ALL = { default: "allow", surfaces: { engine: true, pipeline: true }, entitlements: {} };
+  const refetchWith = async (w, f) => {
+    global.fetch = vi.fn(f);
+    await w.FULCEntitlements._refetch();
+  };
+
+  it("a 500, a network error and a non-JSON body each read every non-engine surface as off", async () => {
+    const cases = [
+      () => Promise.resolve({ ok: false, status: 500, json: () => Promise.resolve({}) }),
+      () => Promise.reject(new TypeError("network down")),
+      () => Promise.resolve({ ok: true, status: 200, json: () => Promise.reject(new SyntaxError("bad json")) }),
+    ];
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    for (const failing of cases) {
+      const w = await boot(ALL);
+      expect(w.FULCSurfaces.on("pipeline")).toBe(true);
+      await refetchWith(w, failing);
+      expect(w.FULCSurfaces._flags).toBeNull();
+      expect(w.FULCSurfaces.on("pipeline")).toBe(false);
+      expect(w.FULCSurfaces.on("engine")).toBe(true);
+      vi.resetModules();
+    }
+  });
+
+  it("a 401 leaves the earlier answer as it was", async () => {
+    const w = await boot(ALL);
+    await refetchWith(w, () => Promise.resolve({ ok: false, status: 401, json: () => Promise.resolve({}) }));
+    expect(w.FULCSurfaces.on("pipeline")).toBe(true);
+  });
 });
