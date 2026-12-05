@@ -1206,6 +1206,9 @@ const SECRET_ALLOWLIST = {
   "runner-release.yml": { sign: { environment: "release", secrets: ["TUF_ONLINE_KEY", "TUF_TARGETS_KEY"] } },
   "microvm-image-release.yml": { sign: { environment: "release", secrets: ["TUF_ONLINE_KEY", "TUF_TARGETS_KEY"] } },
   "tuf-timestamp.yml": { refresh: { environment: "tuf-timestamp", secrets: ["TUF_ONLINE_KEY"] } },
+  // The production migration login (a private-plane workflow dispatched by hand). Not a signing job, but the same shape: one job,
+  // one protected environment, one secret. The file is not shipped to the public plane, so this entry only has teeth in the private tree.
+  "migrate-production.yml": { migrate: { environment: "production-migrate", secrets: ["FX_MIGRATOR_DATABASE_URL"] } },
 };
 /** The text of every `${{ }}` expression under a node, and of every `if:` value (which needs no braces). Plain words in names and comments do not count. */
 function expressionTexts(node, key = "", out = []) {
@@ -1272,6 +1275,31 @@ test("workflows: no pull_request_target or workflow_run trigger, secrets only in
   assert.deepEqual(secretViolations(rr, fixture({ top: "env:\n  K: \${{ secrets.TUF_ONLINE_KEY }}\n" })), ["top level"]);
   // a plain word "secrets" in a name is not a read
   assert.deepEqual(secretViolations("ci.yml", parseYamlText("on: push\njobs:\n  j:\n    runs-on: ubuntu-latest\n    steps:\n      - name: no secrets here\n        run: echo secrets\n")), []);
+});
+
+test("workflows: the production migration secret is readable by exactly one job of exactly one file, in exactly its environment", () => {
+  const mp = "migrate-production.yml";
+  const fixture = ({ job = "migrate", environment = "production-migrate", expr = "secrets.FX_MIGRATOR_DATABASE_URL", on = "workflow_dispatch" } = {}) =>
+    parseYamlText(`on: ${on}\njobs:\n  ${job}:\n    runs-on: ubuntu-latest\n${environment === null ? "" : `    environment: ${environment}\n`}    steps:\n      - run: echo \${{ ${expr} }}\n`);
+  assert.deepEqual(secretViolations(mp, fixture()), []);
+  // a second workflow reading that secret, or another job of the same file, fails
+  assert.deepEqual(secretViolations("other.yml", fixture()), ["migrate is not an allowed secret reader"]);
+  assert.deepEqual(secretViolations("ci.yml", fixture({ job: "check" })), ["check is not an allowed secret reader"]);
+  assert.deepEqual(secretViolations(mp, fixture({ job: "build" })), ["build is not an allowed secret reader"]);
+  // the migration file reading any other secret, in the wrong environment, or by a dynamic name fails
+  assert.deepEqual(secretViolations(mp, fixture({ expr: "secrets.TUF_ONLINE_KEY" })), ["migrate reads TUF_ONLINE_KEY"]);
+  assert.deepEqual(secretViolations(mp, fixture({ environment: null })), ["migrate must run in environment production-migrate"]);
+  assert.deepEqual(secretViolations(mp, fixture({ environment: "release" })), ["migrate must run in environment production-migrate"]);
+  assert.deepEqual(secretViolations(mp, fixture({ expr: "toJSON(secrets)" })), ["migrate reads secrets by a dynamic name"]);
+  // no other file's job gained a secret by this entry; the entry names exactly one job with exactly one secret
+  assert.deepEqual(Object.keys(SECRET_ALLOWLIST[mp]), ["migrate"]);
+  assert.deepEqual(SECRET_ALLOWLIST[mp].migrate.secrets, ["FX_MIGRATOR_DATABASE_URL"]);
+  assert.equal(Object.entries(SECRET_ALLOWLIST).filter(([, jobs]) => Object.values(jobs).some((j) => j.secrets.includes("FX_MIGRATOR_DATABASE_URL"))).length, 1);
+  // when the private file is present it is manual-only and every general rule above also applies to it
+  for (const { file, doc } of workflows.filter((w) => w.file === mp)) {
+    const on = triggersOf(doc);
+    assert.deepEqual(typeof on === "string" ? [on] : Array.isArray(on) ? on : Object.keys(on), ["workflow_dispatch"], `${file} must be manual-only`);
+  }
 });
 
 test("workflows: no job asks for more than read except the label job's actions write and the release publishers' contents write, and no secrets are declared for a reusable call", () => {
