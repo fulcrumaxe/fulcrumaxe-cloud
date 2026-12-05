@@ -55,6 +55,8 @@ function sitekitError(reason: string): ApiError {
       return new ApiError(409, "sitekit_prices_provisional", "site kit prices are not final, so live checkout is closed");
     case "invalid_return_url":
       return new ApiError(422, "invalid_return_url", "a return path was not accepted");
+    case "tax_unavailable":
+      return new ApiError(503, "tax_unavailable", "tax could not be calculated for this purchase, so nothing was charged");
     case "price_not_configured":
       return new ApiError(503, "billing_not_configured", "billing is not configured");
     default:

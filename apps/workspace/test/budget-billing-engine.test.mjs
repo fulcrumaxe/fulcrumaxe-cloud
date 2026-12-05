@@ -239,7 +239,7 @@ describe("FU-371: raising the engine total asks first", () => {
   });
   it("the question shows the new total, the price each, the proration and the renewal", async () => {
     const r = await run({}, 1, true);
-    expect(r.asked).toEqual(["Add an engine? You will pay for 4 engines at $17 a month each. The extra engine is charged now, prorated for the rest of this month, and renews monthly."]);
+    expect(r.asked).toEqual(["Add an engine? You will pay for 4 engines at $17 a month each, plus any sales tax or VAT. The extra engine is charged now, prorated for the rest of this month, and renews monthly."]);
     expect(engineRaiseQuestion({ price_usd_month: 12.5 }, 1)).toContain("1 engine at $12.50 a month each");
   });
   it.each([undefined, null, "17", NaN, 0, -3, Infinity])("an unreadable price (%s) asks nothing and sends nothing", async (price) => {

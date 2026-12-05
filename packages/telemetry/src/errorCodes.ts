@@ -271,6 +271,8 @@ export const OWN_ERROR_CODES: readonly string[] = [
   "hosted_plan_unavailable",
   "sync_already_active",
   "sync_not_active",
+  // G2 (Ruling 152): Stripe could not calculate tax; checkout is refused, never opened untaxed.
+  "tax_unavailable",
   "tokens_not_available",
   "unauthenticated",
   "unknown_role",

@@ -63,6 +63,9 @@ function billingLinkError(reason: string): ApiError {
       return new ApiError(422, "hosted_plan_unavailable", "this plan is not available on this deployment");
     case "account_not_found":
       return new ApiError(404, "not_found", "not found");
+    case "tax_unavailable":
+      // Stripe could not calculate tax: no untaxed checkout is opened in its place.
+      return new ApiError(503, "tax_unavailable", "tax could not be calculated for this purchase, so nothing was charged");
     default:
       // stripe_unavailable and anything unexpected: one body, no detail.
       return new ApiError(502, "internal_error", "the billing provider is unavailable");
@@ -100,7 +103,7 @@ const linkErrors = {
   "402": "`payment_pending` (engine quantity, an item added to the subscription, or a checkout: an earlier change is still waiting for payment, or the charge for this change was not collected, so nothing changed).",
   "422": "`invalid_return_url` (a path that is not a plain absolute path on this app), `invalid_plan`, `hosted_plan_unavailable` (a hosted plan that has no price configured on this deployment) or `invalid_quantity`.",
   "502": "`internal_error`: the billing provider could not be reached. No detail is returned.",
-  "503": "`billing_not_configured`: Stripe is not set up on this deployment.",
+  "503": "`billing_not_configured`: Stripe is not set up on this deployment, or `tax_unavailable`: Stripe could not calculate tax for the purchase, so nothing was charged.",
 };
 
 const budgetUsageSchema = z.object({

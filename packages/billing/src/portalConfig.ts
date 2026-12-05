@@ -14,7 +14,7 @@ import type { StripeLike } from './stripeClient.js';
  * off; otherwise the active configuration carrying this marker is used, and when there is none it is created under a fixed idempotency key, so two instances racing at first use make one. The id is cached for the
  * life of the process. A change to the configuration below bumps `PORTAL_CONFIG_VERSION`, which makes the next lookup create a new one and leave the old one unused.
  */
-export const PORTAL_CONFIG_VERSION = 'plan-portal-v2';
+export const PORTAL_CONFIG_VERSION = 'plan-portal-v3';
 const MARKER_KEY = 'fx_portal_config';
 export const PORTAL_CONFIGURATION_ENV_VAR = 'STRIPE_PORTAL_CONFIGURATION_ID';
 
@@ -57,7 +57,8 @@ export async function ensurePortalConfigurationId(stripe: StripeLike, env: NodeJ
     }
     const params: Stripe.BillingPortal.ConfigurationCreateParams = {
       features: {
-        customer_update: { enabled: false },
+        // G2: a customer fixes a wrong or moved address and adds a tax id here; Stripe Tax calculates from the address.
+        customer_update: { enabled: true, allowed_updates: ['address', 'tax_id', 'name'] },
         invoice_history: { enabled: true },
         payment_method_update: { enabled: true },
         subscription_cancel: { enabled: true, mode: 'at_period_end' },

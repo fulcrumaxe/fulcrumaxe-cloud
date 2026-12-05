@@ -18,6 +18,7 @@ import { addItemToSubscription, ENGINE_ACCOUNT_SQL, engineStanding, HELD_STATUSE
 import { ensurePortalConfigurationId } from './portalConfig.js';
 import { HOSTED_CHECKOUT_LIFETIME_SECONDS, hasHostedCheckoutMarker, hostedCheckoutMetadata } from './hostedCheckout.js';
 import { STRIPE_UNAVAILABLE_RESULT, noRefundsCheckoutLine, termsUrlFromEnv, type StripeLike } from './stripeClient.js';
+import { TAX_UNAVAILABLE_RESULT, checkoutTaxParams, isTaxUnavailableError } from './tax.js';
 import type { BillingCtx } from './types.js';
 
 export type LifecycleResult = { ok: true } | { ok: false; reason: string };
@@ -643,6 +644,8 @@ export async function createCheckoutSession(
         consent_collection: { terms_of_service: 'required' },
         custom_text: { terms_of_service_acceptance: { message: noRefundsCheckoutLine(termsUrlFromEnv()) } },
         ...(current.stripe_customer_id ? { customer: current.stripe_customer_id } : {}),
+        // G2 (Ruling 152): tax, tax id and billing address on every session.
+        ...checkoutTaxParams(current.stripe_customer_id),
       });
       if (!session.url) return STRIPE_UNAVAILABLE_RESULT;
       createdSessionId = sessionIdOf(session);
@@ -653,6 +656,8 @@ export async function createCheckoutSession(
     return created;
   } catch (err) {
     reportError(err, { stage: "billing.checkout_session" });
+    // G2: tax cannot be calculated: a closed answer, never a checkout without tax.
+    if (isTaxUnavailableError(err)) return TAX_UNAVAILABLE_RESULT;
     return STRIPE_UNAVAILABLE_RESULT;
   }
 }

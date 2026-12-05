@@ -482,6 +482,14 @@ describe('D#31 API-7e: billing links', () => {
       expect([res.status, await code(res)]).toEqual([422, 'hosted_plan_unavailable']);
     });
 
+    it('G2: Stripe unable to calculate tax is 503 tax_unavailable on checkout (the engine paths are covered in @fx/billing)', async () => {
+      const taxError = () => Object.assign(new Error('In order to use Stripe Tax, you must set your head office address cus_leak'), { type: 'StripeInvalidRequestError' });
+      const start = await seedAccountWithMember(admin, { role: 'owner', status: 'unsubscribed' });
+      stripe.failWith = taxError();
+      const res = await post(CHECKOUT, start, checkoutBody);
+      expect([res.status, await code(res)]).toEqual([503, 'tax_unavailable']);
+    });
+
     it('a Stripe failure is 502 internal_error with none of its text', async () => {
       const owner = await billedOwner();
       stripe.failWith = new Error('boom cus_leak sk_live_secret');

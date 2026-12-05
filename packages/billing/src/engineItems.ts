@@ -10,6 +10,7 @@ import { authorizeAccountWrite } from './authorize.js';
 import { stripeEnginePriceIdFromEnv, stripeEnginePriceIdsFromEnv, stripeKeyIsLive, stripeSecretKeyFromEnv } from './env.js';
 import { planPriceRefusedInApp, priceMatchesPlanData, shownPriceUsd, type PriceKey } from './priceCheck.js';
 import { STRIPE_UNAVAILABLE_RESULT, type StripeLike } from './stripeClient.js';
+import { AUTOMATIC_TAX, TAX_UNAVAILABLE_RESULT, isTaxUnavailableError } from './tax.js';
 import type { BillingCtx } from './types.js';
 
 /**
@@ -149,6 +150,27 @@ export interface NewItem {
 /** PH-4.10n: the charge would differ from the price shown, or the price could not be checked; nothing was written. */
 const PRICE_UPDATING_RESULT = Object.freeze({ ok: false, reason: 'plan_price_updating' } as const);
 
+/**
+ * G2: when Stripe reports the subscription as untaxed (`automatic_tax.enabled === false`, e.g. made before Stripe Tax was on), turns tax on with a write of its own (own idempotency key) and checks
+ * that the answer says it is on. Null when nothing is needed or it worked; otherwise the closed answer (`tax_unavailable` for a tax error or an answer still untaxed, `stripe_unavailable` for any other failure).
+ * Tax is a configuration change: no invoice, no proration, no pending update.
+ */
+async function switchTaxOn(stripe: StripeLike, stored: StoredSubscription, fetched: Stripe.Subscription, stage: string): Promise<EngineResult | null> {
+  if (fetched.automatic_tax?.enabled !== false) return null;
+  if (!stripe.subscriptions.update) return STRIPE_UNAVAILABLE_RESULT;
+  try {
+    const answer = await stripe.subscriptions.update(stored.subscriptionId, { ...AUTOMATIC_TAX }, { idempotencyKey: `engine-tax:${stored.subscriptionId}:${randomUUID()}` });
+    if (answer.automatic_tax?.enabled !== true) {
+      reportError(new Error('automatic tax still off after the switch-on write'), { stage });
+      return TAX_UNAVAILABLE_RESULT;
+    }
+    return null;
+  } catch (err) {
+    reportError(err, { stage });
+    return isTaxUnavailableError(err) ? TAX_UNAVAILABLE_RESULT : STRIPE_UNAVAILABLE_RESULT;
+  }
+}
+
 /** The add itself, on a subscription already fetched; the caller holds the subscription's lock. */
 async function addUnlocked(pool: BillingCtx['pool'], scope: LockScope, stripe: StripeLike, stored: StoredSubscription, sub: Stripe.Subscription, item: NewItem, engineIds: readonly string[]): Promise<EngineResult> {
   // An earlier change is still waiting for payment: an add (hosted or engine) sends a non-empty `items` list, which voids that pending update and its invoice, so it is refused with no write (see changeEngineUnlocked).
@@ -166,6 +188,9 @@ async function addUnlocked(pool: BillingCtx['pool'], scope: LockScope, stripe: S
   if (item.kind === 'engine' && items.some((i) => isEngineItem(i, engineIds))) return { ok: false, reason: 'already_subscribed' };
   // PH-4.10n: no Stripe page shows this price first, so it must have been checked against the shown one in this process.
   if (await planPriceRefusedInApp(stripe, item.key)) return PRICE_UPDATING_RESULT;
+  // G2: tax first, as its own write (`automatic_tax` is not accepted beside `pending_if_incomplete`), so the invoice this add raises is taxed.
+  const untaxed = await switchTaxOn(stripe, stored, sub, 'billing.engine_add_item');
+  if (untaxed) return untaxed;
   try {
     // One key per call (ruling 35.3): a stored answer for an earlier, different request can never stand in for this one.
     await stripe.subscriptions.update(stored.subscriptionId, { items: [{ price: item.price, quantity: item.quantity }], ...PAID_BEFORE_APPLIED }, { idempotencyKey: `add-item:${stored.subscriptionId}:${randomUUID()}` });
@@ -274,6 +299,11 @@ async function changeEngineUnlocked(pool: BillingCtx['pool'], scope: LockScope, 
   }
   // PH-4.10n: a raise bills at the price the existing item already carries, which may be an older one than the configured price; it must still equal the shown price. A lowering is a credit and stays allowed.
   if (quantity > current && !priceMatchesPlanData(only.price, shownPriceUsd('engine'))) return PRICE_UPDATING_RESULT;
+  // G2: an item takes no tax setting, so an untaxed subscription is switched on first. A lowering is a credit, not a charge: it is never blocked on a customer's address.
+  if (quantity > current) {
+    const untaxed = await switchTaxOn(stripe, stored, fetched, 'billing.engine_quantity');
+    if (untaxed) return untaxed;
+  }
   try {
     // A raise is invoiced now and applies when paid; a lowering is a credit and keeps the provider's default (ruling 35.1). One key per call (35.3).
     await stripe.subscriptionItems.update(only.id, { quantity, ...(quantity > current ? PAID_BEFORE_APPLIED : {}) }, { idempotencyKey: `engine-quantity:${only.id}:${randomUUID()}` });

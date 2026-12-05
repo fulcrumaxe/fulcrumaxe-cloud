@@ -197,6 +197,27 @@ describe('D#3 K09b site-kit checkout and cancel services (real Postgres, fake St
     expect(reports.classes).toEqual([{ service: 'test', route: '/', stage: 'billing.sitekit.price', code: 'other' }]);
   });
 
+  it('G2: every session asks for tax, a tax id and a billing address; customer_update only rides with an existing customer', async () => {
+    const withCustomer = await seed('owner');
+    for (const product of ['setup', 'sync'] as const) {
+      expect(await checkout(withCustomer, product)).toMatchObject({ ok: true });
+      expect(create.mock.calls.at(-1)![0]).toMatchObject({ automatic_tax: { enabled: true }, tax_id_collection: { enabled: true }, billing_address_collection: 'required', customer_update: { address: 'auto', name: 'auto' } });
+    }
+    const fresh = await seed('owner', { status: 'unsubscribed', stripeCustomerId: null });
+    expect(await checkout(fresh, 'sync')).toMatchObject({ ok: true });
+    const args = create.mock.calls.at(-1)![0];
+    expect(args).toMatchObject({ automatic_tax: { enabled: true }, tax_id_collection: { enabled: true }, billing_address_collection: 'required' });
+    expect(args).not.toHaveProperty('customer_update');
+  });
+
+  it('G2: Stripe saying tax cannot be calculated is tax_unavailable with no row and no untaxed retry', async () => {
+    const f = await seed();
+    create.mockRejectedValueOnce(Object.assign(new Error('In order to use Stripe Tax, you must set your head office address cus_leak'), { type: 'StripeInvalidRequestError' }));
+    expect(await checkout(f, 'setup')).toEqual({ ok: false, reason: 'tax_unavailable' });
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(await rows(f.siteId)).toEqual([]);
+  });
+
   it('a Stripe failure, or a session without a url, is stripe_unavailable and stores no row', async () => {
     const f = await seed();
     const reports = captureReports();

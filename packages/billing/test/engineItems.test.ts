@@ -73,6 +73,8 @@ describe('engine plan items (real Postgres, strict Stripe fake)', () => {
     server.world.paymentOutcome = 'paid';
     server.world.ignoreWrites = false;
     server.world.dropWriteReplies = 0;
+    server.world.taxUnavailable = false;
+    server.world.checkoutSessions.length = 0;
     server.world.onRequest = undefined;
     delete process.env.STRIPE_PORTAL_CONFIGURATION_ID;
     resetPortalConfigurationCache();
@@ -384,6 +386,22 @@ describe('engine plan items (real Postgres, strict Stripe fake)', () => {
   });
 
   describe('syncing the engine item quantity', () => {
+    it('G2: a subscription Stripe has switched untaxed because the customer location is unusable is reported (fixed class, no ids); a taxed one and an untaxed one with no reason are not', async () => {
+      const reports = captureReports();
+      const taxed = await billed([{ priceId: STARTER, quantity: 1 }]);
+      await sync(taxed.sub);
+      const noReason = await billed([{ priceId: STARTER, quantity: 1 }]);
+      noReason.fake.automatic_tax = false;
+      await sync(noReason.sub);
+      expect(reports.classes.filter((c) => c.stage === 'billing.tax_disabled')).toEqual([]);
+      const off = await billed([{ priceId: STARTER, quantity: 1 }]);
+      off.fake.automatic_tax = false;
+      off.fake.automatic_tax_disabled_reason = 'requires_location_inputs';
+      await sync(off.sub);
+      expect(reports.classes.filter((c) => c.stage === 'billing.tax_disabled')).toHaveLength(1);
+      expect(JSON.stringify(reports.classes)).not.toContain(off.sub);
+    });
+
     it('mirrors a quantity change and an item removed from Stripe (to 0)', async () => {
       const t = await billed([{ priceId: STARTER, quantity: 1 }, { priceId: ENGINE, quantity: 3 }]);
       await sync(t.sub);
@@ -796,8 +814,10 @@ describe('engine plan items (real Postgres, strict Stripe fake)', () => {
       expect(features.subscription_update).not.toHaveProperty('default_allowed_updates');
       expect(features.payment_method_update).toMatchObject({ enabled: true });
       expect(features.invoice_history).toMatchObject({ enabled: true });
+      expect(features.customer_update).toMatchObject({ enabled: true });
+      expect(Object.values((features.customer_update as { allowed_updates?: object }).allowed_updates!)).toEqual(['address', 'tax_id', 'name']);
       expect(features.subscription_cancel).toMatchObject({ enabled: true, mode: 'at_period_end' });
-      expect(server.world.portalConfigurations[0]!.metadata).toEqual({ fx_portal_config: 'plan-portal-v2' });
+      expect(server.world.portalConfigurations[0]!.metadata).toEqual({ fx_portal_config: 'plan-portal-v3' });
       resetPortalConfigurationCache();
       expect(await ensurePortalConfigurationId(like())).toBe(first);
       expect(server.world.portalConfigurations).toHaveLength(1);
@@ -1086,6 +1106,108 @@ describe('engine plan items (real Postgres, strict Stripe fake)', () => {
       const t = await billed([{ priceId: TEAM, quantity: 1 }]);
       expect(await createCheckoutSession(ctx(t), input(t, { plan: 'starter' }))).toEqual({ ok: false, reason: 'already_subscribed' });
       expect(writes()).toEqual([]);
+    });
+  });
+
+  describe('G2 (Ruling 152): tax on every Stripe write that starts or changes a charge', () => {
+    const taxOf = (body: string) => new URLSearchParams(body).get('automatic_tax[enabled]');
+
+    it('a hosted checkout for a new customer, and for an existing one, reaches Stripe with tax, tax id and address collection (and customer_update only for the existing one)', async () => {
+      const fresh = await seedAccountWithMember(admin, 'owner', { status: 'unsubscribed' });
+      expect(await createCheckoutSession(ctx(fresh), input(fresh, { plan: 'engine', quantity: 1 }))).toMatchObject({ ok: true });
+      const known = await seedAccountWithMember(admin, 'owner');
+      const cus = `cus_test_${known.accountId}`;
+      server.world.customers.add(cus);
+      expect(await createCheckoutSession(ctx(known), input(known, { plan: 'engine', quantity: 1 }))).toMatchObject({ ok: true });
+      const [first, second] = server.world.checkoutSessions;
+      expect(first).toMatchObject({ 'automatic_tax[enabled]': 'true', 'tax_id_collection[enabled]': 'true', billing_address_collection: 'required' });
+      expect(first).not.toHaveProperty('customer_update[address]');
+      expect(second).toMatchObject({ customer: cus, 'automatic_tax[enabled]': 'true', 'tax_id_collection[enabled]': 'true', billing_address_collection: 'required', 'customer_update[address]': 'auto', 'customer_update[name]': 'auto' });
+    });
+
+    it('adding an item sends no automatic_tax beside pending_if_incomplete: a taxed subscription gets one write; an untaxed one gets a tax-only write first, and its answer is checked', async () => {
+      const a = await billed([{ priceId: ENGINE, quantity: 2 }]);
+      expect(await createCheckoutSession(ctx(a), input(a, { plan: 'team' }))).toMatchObject({ ok: true, itemAdded: true });
+      expect(writes().map((w) => [w.path, taxOf(w.body)])).toEqual([[`/v1/subscriptions/${a.sub}`, null]]);
+      expect(new URLSearchParams(writes()[0]!.body).get('payment_behavior')).toBe('pending_if_incomplete');
+      server.seen.length = 0;
+      const b = await billed([{ priceId: STARTER, quantity: 1 }]);
+      b.fake.automatic_tax = false;
+      expect(await setEngineQuantity(ctx(b), { liveEngines: live(b), accountId: b.accountId, quantity: 2, stripe: like() })).toEqual({ ok: true });
+      const [tax, item] = writes();
+      expect([tax!.path, taxOf(tax!.body), new URLSearchParams(tax!.body).get('payment_behavior')]).toEqual([`/v1/subscriptions/${b.sub}`, 'true', null]);
+      expect(tax!.headers['idempotency-key']).not.toBe(item!.headers['idempotency-key']);
+      expect([taxOf(item!.body), new URLSearchParams(item!.body).get('payment_behavior')]).toEqual([null, 'pending_if_incomplete']);
+      expect(b.fake.automatic_tax).toBe(true);
+    });
+
+    it('the tax switch-on answer is checked: a write after which Stripe still says untaxed is tax_unavailable and the item is not written', async () => {
+      const t = await billed([{ priceId: STARTER, quantity: 1 }]);
+      t.fake.automatic_tax = false;
+      server.world.ignoreWrites = true; // the write answers 200 and changes nothing
+      const reports = captureReports();
+      expect(await setEngineQuantity(ctx(t), { liveEngines: live(t), accountId: t.accountId, quantity: 2, stripe: like() })).toEqual({ ok: false, reason: 'tax_unavailable' });
+      expect(writes()).toHaveLength(1);
+      expect(reports.classes.map((c) => c.stage)).toContain('billing.engine_add_item');
+    });
+
+    it('the fake refuses automatic_tax beside pending_if_incomplete (the shape real Stripe refuses), and accepts the same write without it', async () => {
+      const t = await billed([{ priceId: STARTER, quantity: 1 }]);
+      const sdk = stripeClient();
+      const item = { items: [{ price: ENGINE, quantity: 1 }], payment_behavior: 'pending_if_incomplete' as const, proration_behavior: 'always_invoice' as const };
+      await expect(sdk.subscriptions.update(t.sub, { ...item, automatic_tax: { enabled: true } }, { idempotencyKey: randomUUID() })).rejects.toMatchObject({ type: 'StripeInvalidRequestError', message: expect.stringContaining('automatic_tax') });
+      expect(t.fake.items).toHaveLength(1);
+      await expect(sdk.subscriptions.update(t.sub, item, { idempotencyKey: randomUUID() })).resolves.toMatchObject({ id: t.sub });
+    });
+
+    it('a quantity change on a subscription Stripe reports as untaxed switches tax on first; on a taxed one it makes no extra write (an item takes no tax setting)', async () => {
+      const taxed = await billed([{ priceId: ENGINE, quantity: 1 }]);
+      expect(await setEngineQuantity(ctx(taxed), { liveEngines: live(taxed), accountId: taxed.accountId, quantity: 3, stripe: like() })).toEqual({ ok: true });
+      expect(writes().map((w) => w.path)).toEqual([`/v1/subscription_items/${taxed.fake.items![0]!.id}`]);
+      server.seen.length = 0;
+      const old = await billed([{ priceId: ENGINE, quantity: 1 }]);
+      old.fake.automatic_tax = false;
+      expect(await setEngineQuantity(ctx(old), { liveEngines: live(old), accountId: old.accountId, quantity: 3, stripe: like() })).toEqual({ ok: true });
+      expect(writes().map((w) => [w.path, taxOf(w.body)])).toEqual([[`/v1/subscriptions/${old.sub}`, 'true'], [`/v1/subscription_items/${old.fake.items![0]!.id}`, null]]);
+      expect(old.fake.automatic_tax).toBe(true);
+      expect(old.fake.items![0]!.quantity).toBe(3);
+    });
+
+    it('a lowering is never blocked on tax: an untaxed subscription is lowered with no tax write, even while Stripe Tax is unable to calculate', async () => {
+      server.world.taxUnavailable = true;
+      const t = await billed([{ priceId: ENGINE, quantity: 3 }]);
+      t.fake.automatic_tax = false;
+      expect(await setEngineQuantity(ctx(t), { liveEngines: live(t), accountId: t.accountId, quantity: 1, stripe: like() })).toEqual({ ok: true });
+      expect(writes().map((w) => w.path)).toEqual([`/v1/subscription_items/${t.fake.items![0]!.id}`]);
+    });
+
+    it('the fake itself refuses an item update that names automatic_tax, and tax_id_collection with a customer and no customer_update', async () => {
+      const t = await billed([{ priceId: ENGINE, quantity: 1 }]);
+      const sdk = stripeClient();
+      await expect(sdk.subscriptionItems.update(t.fake.items![0]!.id, { automatic_tax: { enabled: true } } as never, { idempotencyKey: randomUUID() })).rejects.toMatchObject({ code: 'parameter_unknown' });
+      await expect(sdk.checkout.sessions.create({ mode: 'subscription', customer: t.cus, line_items: [{ price: ENGINE, quantity: 1 }], tax_id_collection: { enabled: true }, success_url: 'https://app.test/ok' })).rejects.toMatchObject({ type: 'StripeInvalidRequestError' });
+    });
+
+    it('with Stripe Tax unable to calculate (no head office): checkout, an item add and a quantity switch-on answer tax_unavailable, open no session, and change nothing', async () => {
+      server.world.taxUnavailable = true;
+      const fresh = await seedAccountWithMember(admin, 'owner', { status: 'unsubscribed' });
+      const reports = captureReports();
+      expect(await createCheckoutSession(ctx(fresh), input(fresh, { plan: 'engine', quantity: 1 }))).toEqual({ ok: false, reason: 'tax_unavailable' });
+      expect(server.world.checkoutSessions).toEqual([]);
+      const engines = await billed([{ priceId: ENGINE, quantity: 2 }]);
+      engines.fake.automatic_tax = false;
+      expect(await createCheckoutSession(ctx(engines), input(engines, { plan: 'team' }))).toEqual({ ok: false, reason: 'tax_unavailable' });
+      expect(engines.fake.items!.map((i) => i.priceId)).toEqual([ENGINE]);
+      const untaxed = await billed([{ priceId: ENGINE, quantity: 1 }]);
+      untaxed.fake.automatic_tax = false;
+      expect(await setEngineQuantity(ctx(untaxed), { liveEngines: live(untaxed), accountId: untaxed.accountId, quantity: 4, stripe: like() })).toEqual({ ok: false, reason: 'tax_unavailable' });
+      expect(untaxed.fake.items![0]!.quantity).toBe(1);
+      // The closed answer carries no Stripe wording (it is a fixed code), and an ordinary provider failure is still stripe_unavailable.
+      expect(JSON.stringify(reports.classes)).not.toContain('head office');
+      expect(reports.classes.map((c) => c.stage)).toEqual(expect.arrayContaining(['billing.engine_add_item', 'billing.engine_quantity']));
+      server.world.taxUnavailable = false;
+      server.world.failNext.push(500, 500, 500);
+      expect(await createCheckoutSession(ctx(fresh), input(fresh, { plan: 'engine', quantity: 1 }))).toEqual({ ok: false, reason: 'stripe_unavailable' });
     });
   });
 });
