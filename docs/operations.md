@@ -80,6 +80,25 @@ The GitHub App has to be subscribed to the `check_run`, `check_suite` and `statu
 
 The sandbox image is pinned by digest, `image.repository@image.digest` in `infra/sandbox-image/versions.lock.json`; `packages/runner/src/sandboxRuntime.ts` reads it and refuses to start with an empty or malformed digest. Changing the image (it now carries Postgres 18 server binaries and a Playwright Chromium for the review sandbox) means publishing it and recording the new digest in that file.
 
+## Turning product areas on and off
+
+A production deployment starts as the engine workspace: with `FX_DEPLOY_ENV` unset or `production` and no stored state, only the `engine` surface is on, and every other product area answers `404 surface_off` (the list of surfaces and what each gate covers is on [the apps/web page](apps/web.md#product-surfaces)). `FX_DEPLOY_ENV=staging` or `dev` turns every surface on. The environment flag is the coarse switch and needs a redeploy; the routine way to open one area at a time needs no deploy.
+
+1. A member of staff signs in to the operator console (`apps/ops`, a WebAuthn sign-in) and opens the Surfaces page.
+2. They switch a surface on or off for the whole environment, or for one account looked up by its id. Every change needs a written reason of 1 to 1000 characters, and every change, including clearing a setting, is written to the staff audit log. The `engine` surface cannot be changed.
+3. The server reads the stored state through `getSurfaces`, which caches it for 30 seconds per warm instance, so a change reaches every instance within about that long. The shell reads it again on its next entitlements fetch (it refetches when the window regains focus), so a person may need to refocus or reload the tab.
+
+Things to know when using it:
+
+- Turning a surface off stops new starts only. Work already in flight settles, because the settle paths are never gated.
+- A failed read of the stored state never opens anything: the answer falls back to the defaults for the deploy environment, which in production is engine only.
+- An environment setting is the default for every account; an account setting overrides it for that account alone. A cron that starts work for one surface skips its tick while the surface is off at the environment level and no account has it on.
+- The three hosted plan prices (`STRIPE_PRICE_ID_STARTER`, `_TEAM`, `_SCALE`) are required in production only while `hosted_plans` is on by default, so an engine-only production does not need them.
+- The product name the workspace shows follows the environment: while any surface is off it reads "fulcrumaxe Forge".
+- The operator-console page and its audit view are described in the operator runbooks, which are not part of this public tree.
+
+Checking an environment: in an open pull request (#1568) a probe suite sends every `/api/v1` operation and walks every line of the web route allowlist, and expects every cloud-only route to answer `404 surface_off` under the production defaults and under an account override that turns every cloud surface off, while engine and platform routes stay reachable. It runs against fakes, not a live environment; the engine-only run through a real deployment is a separate, later step and is not described here as done.
+
 ## The database tests' self-provisioned cluster
 
 `packages/db/test/globalSetup.ts` runs once per vitest process, before any test file in that project. Unless `DATABASE_URL_TEST` (and its `_APP_USER`/`_PLATFORM_OPS`/`_PARTNER_USER` counterparts) are set, it provisions a throwaway ephemeral Postgres cluster, applies the full migration chain to it, and tears it down afterward — so `pnpm test` needs no pre-existing database. The provisioned connection info is handed to the project's own test workers through vitest's `provide()`/`inject()` mechanism rather than a `process.env` write in `globalSetup` itself, which is exactly the pattern `scripts/check-globalsetup-env.sh` (above) exists to keep from regressing.
