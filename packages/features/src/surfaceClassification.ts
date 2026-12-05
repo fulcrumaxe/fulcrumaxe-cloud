@@ -276,6 +276,7 @@ export const WEB_ROUTE_RULES: readonly WebRouteRule[] = [
   { match: "runner/plane-push-report/", surface: "always", gate: "content", note: "Finish path; never gated." },
   { match: "runner/plane-merge-report/", surface: "always", gate: "content", note: "Finish path; never gated." },
   { match: "runner/deploy-order-report/", surface: "always", gate: "content", note: "Finish path; never gated." },
+  { match: "runner/app-backend/", surface: "always", gate: "content", note: "Bound to a delivered job or an assigned install, which the cloud's own rows decide; a stop must always be reportable and listed, so the route is never gated (the secrets pull asks the apps surface itself)." },
   { match: "runner/plane-push-", surface: "pipeline" },
   { match: "runner/plane-merge-", surface: "pipeline" },
   { match: "runner/deploy-order-", surface: "pipeline" },

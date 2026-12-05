@@ -93,30 +93,57 @@ const WRAPPED_DEK_BYTES = 60;
 const HEADER_BYTES = 1 + KEK_VERSION_BYTES;
 const loginAad = (ids: MachineLoginIds, purpose: MachineLoginPurpose): Buffer => Buffer.from(`${ids.accountId}:${ids.requestId}:${ids.runnerId}:claude_login_${purpose}`, 'utf8');
 
+/** One blob in the layout above, sealed under the KEK's current version with `aad`. */
+function sealBlob(kek: KekSource, aad: Buffer, plaintext: string): Buffer {
+  const version = kek.currentVersion();
+  const sealed = seal({ kek: keyOrThrow(kek, version), aad }, plaintext);
+  const header = Buffer.alloc(HEADER_BYTES);
+  header[0] = LOGIN_BLOB_FORMAT;
+  header.writeUInt32BE(version, 1);
+  return Buffer.concat([header, sealed.nonce, sealed.wrappedDek, sealed.ciphertext]);
+}
+
+function openBlob(kek: KekSource, aad: Buffer, blob: Buffer): string {
+  if (blob.length < HEADER_BYTES + NONCE_BYTES + WRAPPED_DEK_BYTES + 16 || blob[0] !== LOGIN_BLOB_FORMAT) throw new MachineOpsError('unseal_failed');
+  const version = blob.readUInt32BE(1);
+  // A version of 0 is never written; any other the source does not hold answers as an unset key, and one it holds under another key fails the cipher below. Both are fixed codes.
+  if (version === 0) throw new MachineOpsError('unseal_failed');
+  const key = keyOrThrow(kek, version);
+  const body = blob.subarray(HEADER_BYTES);
+  try {
+    return open({ kek: key, aad }, { nonce: body.subarray(0, NONCE_BYTES), wrappedDek: body.subarray(NONCE_BYTES, NONCE_BYTES + WRAPPED_DEK_BYTES), ciphertext: body.subarray(NONCE_BYTES + WRAPPED_DEK_BYTES) });
+  } catch {
+    // fx-swallow-ok: a blob that does not open (tampered, moved to another request, runner, purpose or account, wrong key) fails closed; the cipher error names key material, so only a fixed code is kept
+    throw new MachineOpsError('unseal_failed');
+  }
+}
+
 export function createMachineLoginSealer(kek: KekSource = machineKekSource()): MachineLoginSealer {
   return {
-    seal(ids, purpose, plaintext) {
-      const version = kek.currentVersion();
-      const sealed = seal({ kek: keyOrThrow(kek, version), aad: loginAad(ids, purpose) }, plaintext);
-      const header = Buffer.alloc(HEADER_BYTES);
-      header[0] = LOGIN_BLOB_FORMAT;
-      header.writeUInt32BE(version, 1);
-      return Buffer.concat([header, sealed.nonce, sealed.wrappedDek, sealed.ciphertext]);
-    },
-    open(ids, purpose, blob) {
-      if (blob.length < HEADER_BYTES + NONCE_BYTES + WRAPPED_DEK_BYTES + 16 || blob[0] !== LOGIN_BLOB_FORMAT) throw new MachineOpsError('unseal_failed');
-      const version = blob.readUInt32BE(1);
-      // A version of 0 is never written; any other the source does not hold answers as an unset key, and one it holds under another key fails the cipher below. Both are fixed codes.
-      if (version === 0) throw new MachineOpsError('unseal_failed');
-      const key = keyOrThrow(kek, version);
-      const body = blob.subarray(HEADER_BYTES);
-      try {
-        return open({ kek: key, aad: loginAad(ids, purpose) }, { nonce: body.subarray(0, NONCE_BYTES), wrappedDek: body.subarray(NONCE_BYTES, NONCE_BYTES + WRAPPED_DEK_BYTES), ciphertext: body.subarray(NONCE_BYTES + WRAPPED_DEK_BYTES) });
-      } catch {
-        // fx-swallow-ok: a blob that does not open (tampered, moved to another request, runner, purpose or account, wrong key) fails closed; the cipher error names key material, so only a fixed code is kept
-        throw new MachineOpsError('unseal_failed');
-      }
-    },
+    seal: (ids, purpose, plaintext) => sealBlob(kek, loginAad(ids, purpose), plaintext),
+    open: (ids, purpose, blob) => openBlob(kek, loginAad(ids, purpose), blob),
+  };
+}
+
+/**
+ * Forge FA-11b: the value of one secret of an installed app (the installer's, written by the install flow), sealed in the same one-blob layout under the machine KEK. The AAD binds the account, the install and the secret's
+ * name, so a blob copied to another install, name or account fails to open. The caller gives the plaintext to nothing but the one reply of a runner's pull for a delivered start job. Errors are fixed codes of {@link MachineOpsError}.
+ */
+export interface AppSecretIds {
+  accountId: string;
+  installId: string;
+  name: string;
+}
+export interface AppSecretSealer {
+  seal(ids: AppSecretIds, plaintext: string): Buffer;
+  open(ids: AppSecretIds, blob: Buffer): string;
+}
+const appSecretAad = (ids: AppSecretIds): Buffer => Buffer.from(`${ids.accountId.toLowerCase()}:${ids.installId.toLowerCase()}:${ids.name}:app_secret`, 'utf8');
+
+export function createAppSecretSealer(kek: KekSource = machineKekSource()): AppSecretSealer {
+  return {
+    seal: (ids, plaintext) => sealBlob(kek, appSecretAad(ids), plaintext),
+    open: (ids, blob) => openBlob(kek, appSecretAad(ids), blob),
   };
 }
 

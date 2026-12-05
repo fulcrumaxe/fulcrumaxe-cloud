@@ -31,6 +31,8 @@ machine-boot/report/route.ts
 machines/route.ts
 mode/route.ts
 rum/route.ts
+runner/app-backend/installs/[id]/state/route.ts
+runner/app-backend/jobs/[job_id]/secrets/route.ts
 runner/claim/route.ts
 runner/deploy-order-claim/route.ts
 runner/deploy-order-report/route.ts

@@ -104,3 +104,21 @@ export function signAppBackendJob(jobToSign: AppBackendJob, keyId: string, priva
 
 /** True when a runner may be offered an app backend job: protocol 22 or later and `app_backend_v1` on its latest hello. The cloud's isolation check (`app_backend_offerable`) comes on top of this. Fails closed. */
 export const appBackendJobOffered = (runner: RunnerOffer): boolean => runner.protocol_version >= MACHINE_ONBOARDING_MIN_PROTOCOL && runner.capabilities.includes(APP_BACKEND_CAPABILITY);
+
+/**
+ * Forge workspace apps FA-11b: what a runner asks of the cloud about an app backend, over runner-signed routes (each request has its own nonce). Nothing here carries a secret except the one reply of the secrets route, which is
+ * `no-store` and which no log line, job row or other reply repeats. Every message is closed: no free text goes either way.
+ */
+export const APP_BACKEND_SECRETS_PATH = (jobId: string): string => `/api/runner/app-backend/jobs/${jobId}/secrets`;
+export const APP_BACKEND_STATE_PATH = (installId: string): string => `/api/runner/app-backend/installs/${installId}/state`;
+export const APP_BACKEND_STATES = ["starting", "running", "crashed", "resource_abuse", "stopped", "failed"] as const;
+export const APP_BACKEND_STATE_CODES = ["none", "start_failed", "bundle_mismatch", "secret_unavailable", "exit_nonzero", "out_of_memory", "disk_full", "resource_limit", "egress_abuse", "unsupported"] as const;
+export const APP_BACKEND_SECRET_VALUE_MAX_CHARS = 16_384;
+
+/** The secrets route takes an empty body: the job id in the path is the whole question. */
+export const AppBackendSecretsRequest = strict({});
+export const AppBackendSecretsReply = strict({ secrets: z.array(strict({ name: secretName, value: z.string().max(APP_BACKEND_SECRET_VALUE_MAX_CHARS) })).max(20) });
+/** What a runner says about an install: a state and a code, both closed. The install is in the path. */
+export const AppBackendStateReport = strict({ state: z.enum(APP_BACKEND_STATES), code: z.enum(APP_BACKEND_STATE_CODES) });
+export const AppBackendStateReply = strict({ recorded: z.literal(true) });
+export type AppBackendStateReport = z.infer<typeof AppBackendStateReport>;
