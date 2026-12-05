@@ -120,6 +120,7 @@ that is not a preview also needs `accounts.hosted_plan_paid` (migration 1048):
 the account's subscription must carry a hosted-plan item. An account that pays
 only for engines is `active` but has no hosted entitlement, so `reserve()` and
 `checkHeadroom()` deny it `account_not_active` (#1166).
+Before any write, `reserveWith` also refuses with `surface_off` (a `DenyReason`) when the account's `pipeline` surface is off (#1503); a run of an engine role such as the project survey is engine work and is never held by it, and a handoff reservation with no run yet is pipeline work.
 `monthToDateUsd`'s month boundary is computed by `@fx/core`'s
 `utcMonthStart()` (`packages/core/src/time.ts`, `#175`), not the process's
 local timezone -- a prior local-time computation could disagree with the
