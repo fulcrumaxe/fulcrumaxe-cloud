@@ -604,7 +604,7 @@ describe("the sandbox check", () => {
   type Case = [name: string, files: Record<string, string>, sysctls: Record<string, string>, stderr: string, line: string, fix: string];
   const cases: Case[] = [
     ["userns_disabled", OS("ID=debian"), { "user.max_user_namespaces": "0\n" }, "bwrap: No permissions to create new namespace", "userns_disabled: this kernel has unprivileged user namespaces switched off", "sudo sysctl -w user.max_user_namespaces=15000"],
-    ["apparmor_userns_restricted on Ubuntu", OS("ID=ubuntu"), { "kernel.apparmor_restrict_unprivileged_userns": "1\n" }, "bwrap: setting up uid map: Permission denied", "apparmor_userns_restricted: AppArmor restricts", "sudo apparmor_parser -r /etc/apparmor.d/bwrap"],
+    ["apparmor_userns_restricted on Ubuntu", OS("ID=ubuntu"), { "kernel.apparmor_restrict_unprivileged_userns": "1\n" }, "bwrap: setting up uid map: Permission denied", "apparmor_userns_restricted: AppArmor restricts", "sudo apparmor_parser -r /etc/apparmor.d/fx-runner-bwrap"],
     ["probe_failed_other on Fedora", OS("ID=fedora"), {}, "bwrap: odd failure", "probe_failed_other: bwrap: odd failure", "Run: sudo dnf install -y bubblewrap socat"],
     ["probe_failed_other on NixOS", { "/etc/NIXOS": "" }, {}, "bwrap: odd failure", "probe_failed_other: bwrap: odd failure", "environment.systemPackages = [ pkgs.bubblewrap pkgs.socat ];"],
   ];
@@ -619,6 +619,54 @@ describe("the sandbox check", () => {
       expect(result.code).toBe(1);
     });
   }
+
+  it("on Ubuntu with its own bubblewrap profile on disk but not loaded, the doctor says to load that one and offers no profile to save", async () => {
+    register();
+    const files = { ...OS("ID=ubuntu"), "/etc/apparmor.d/bwrap-userns-restrict": "" };
+    const result = await doctor({ host: { sandbox: fakeSandboxHost({ files, sysctls: { "kernel.apparmor_restrict_unprivileged_userns": "1\n" }, outcome: failing("bwrap: setting up uid map: Permission denied") }) } });
+    expect(result.out).toContain("Load it first: sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict");
+    expect(result.out).not.toContain("Save this as");
+    expect(result.out).not.toContain("fx-runner-bwrap");
+  });
+
+  const restricted = { "kernel.apparmor_restrict_unprivileged_userns": "1\n" };
+  const denied = (): ReturnType<typeof failing> => failing("bwrap: setting up uid map: Permission denied");
+
+  it("with the older profile file on disk and no readable kernel list, the doctor says it may not be loaded, says to load that one, and never says to save over it", async () => {
+    register();
+    const files = { ...OS("ID=ubuntu"), "/etc/apparmor.d/bwrap": "" };
+    const result = await doctor({ host: { sandbox: fakeSandboxHost({ files, sysctls: restricted, outcome: denied() }) } });
+    expect(result.out).toContain("may not be loaded");
+    expect(result.out).toContain("sudo apparmor_parser -r /etc/apparmor.d/bwrap");
+    expect(result.out).not.toContain("Save this as");
+    expect(result.out).not.toContain("profile fx-runner-bwrap");
+  });
+
+  it("with the kernel list readable and the older file not in it, the doctor states it is not loaded", async () => {
+    register();
+    const files = { ...OS("ID=ubuntu"), "/etc/apparmor.d/bwrap": "", "/sys/kernel/security/apparmor/profiles": "snap.x (enforce)\n" };
+    const result = await doctor({ host: { sandbox: fakeSandboxHost({ files, sysctls: restricted, outcome: denied() }) } });
+    expect(result.out).toContain("is not loaded");
+    expect(result.out).not.toContain("may not be loaded");
+    expect(result.out).not.toContain("Save this as");
+  });
+
+  for (const name of ["unpriv_bwrap", "fx-runner-bwrap"]) {
+    it(`with only ${name} loaded, the doctor says a bubblewrap profile is loaded and offers nothing to save`, async () => {
+      register();
+      const files = { ...OS("ID=ubuntu"), "/sys/kernel/security/apparmor/profiles": `${name} (enforce)\n` };
+      const result = await doctor({ host: { sandbox: fakeSandboxHost({ files, sysctls: restricted, outcome: denied() }) } });
+      expect(result.out).toContain(`already loaded (${name})`);
+      expect(result.out).not.toContain("Save this as");
+    });
+  }
+
+  it("with our file and Ubuntu's both on disk, the doctor says to delete ours", async () => {
+    register();
+    const files = { ...OS("ID=ubuntu"), "/etc/apparmor.d/bwrap-userns-restrict": "", "/etc/apparmor.d/fx-runner-bwrap": "" };
+    const result = await doctor({ host: { sandbox: fakeSandboxHost({ files, sysctls: restricted, outcome: denied() }) } });
+    expect(result.out).toContain("delete it so it cannot shadow Ubuntu's profile");
+  });
 
   it("a missing bubblewrap is bwrap_missing with the install line for the distro, and nothing is started", async () => {
     register();

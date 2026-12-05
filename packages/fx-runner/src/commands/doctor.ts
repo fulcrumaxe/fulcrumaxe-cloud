@@ -23,7 +23,7 @@ import { UNENFORCED_LINE, detectScopeSupport, type ScopeSupport } from "../sandb
 import { SandboxRefused, detectPlatform, wslFacts } from "../sandbox/platform.js";
 import { probeMachine, type SandboxHost } from "../sandbox/probe.js";
 import { clearWsl } from "../sandbox/wslGate.js";
-import { detectDistro, sandboxFixLines } from "../sandbox/sandboxFix.js";
+import { detectDistro, readAppArmorFacts, sandboxFixLines } from "../sandbox/sandboxFix.js";
 import { checkJobShell } from "../sandbox/jobShellProbe.js";
 import { toolchainReport } from "../sandbox/toolchain.js";
 import { findCliStubs } from "../daemon/cliStubs.js";
@@ -111,7 +111,7 @@ async function sandboxCheck(ctx: CommandContext, host: DoctorHost, binaryPath: s
   }
   line("FAIL", "Sandbox", `${result.reason}: ${result.detail}`);
   const distro = detectDistro({ platform: host.platform, osRelease: host.sandbox.readText(OS_RELEASE), nixosMarker: host.sandbox.isFile(NIXOS_MARKER) });
-  for (const text of sandboxFixLines(distro, result.reason, result.bwrapPath)) ctx.out(text === "" ? "" : `      ${text}`);
+  for (const text of sandboxFixLines(distro, result.reason, result.bwrapPath, result.reason === "apparmor_userns_restricted" ? readAppArmorFacts(host.sandbox) : undefined)) ctx.out(text === "" ? "" : `      ${text}`);
   return false;
 }
 

@@ -14,9 +14,90 @@ export const CLAUDE_SANDBOX_DOC_URL = "https://code.claude.com/docs/en/sandboxin
 export const APPARMOR_PROFILE_PATH = "/etc/apparmor.d/bwrap";
 export const DEFAULT_BWRAP_PATH = "/usr/bin/bwrap";
 /** The profile for the bubblewrap the probe ran. A path with anything unusual in it is not printed into a profile; the usual one is named instead. */
-export function apparmorProfile(bwrapPath: string | undefined): string[] {
+export function apparmorProfile(bwrapPath: string | undefined, name: string = "bwrap"): string[] {
   const target = bwrapPath !== undefined && /^\/[A-Za-z0-9._+/-]{1,200}$/.test(bwrapPath) && !bwrapPath.includes("..") ? bwrapPath : DEFAULT_BWRAP_PATH;
-  return ["abi <abi/4.0>,", "", `profile bwrap ${target} flags=(unconfined) {`, "  userns,", "", "  include if exists <local/bwrap>", "}"];
+  return ["abi <abi/4.0>,", "", `profile ${name} ${target} flags=(unconfined) {`, "  userns,", "", `  include if exists <local/${name}>`, "}"];
+}
+
+/**
+ * What the doctor offers: a profile under its own name and file, so it can never replace one a distribution ships. Ubuntu 26.04 enables `bwrap-userns-restrict`
+ * (its profile is named `bwrap`), and a second profile of that name would swap Ubuntu's tighter one for ours. The server bootstrap in runner-cloud still pins the
+ * default-named profile above, and guards it with its own check, so that one is left as it is.
+ */
+export const DOCTOR_PROFILE_NAME = "fx-runner-bwrap";
+export const DOCTOR_PROFILE_PATH = "/etc/apparmor.d/fx-runner-bwrap";
+export const UBUNTU_PROFILE_PATH = "/etc/apparmor.d/bwrap-userns-restrict";
+/** A file a person may have written from the older advice; its profile is named `bwrap`. */
+export const LEGACY_PROFILE_PATH = APPARMOR_PROFILE_PATH;
+export const APPARMOR_LOADED_PATH = "/sys/kernel/security/apparmor/profiles";
+
+/** What the machine says about bubblewrap profiles. `loaded` is undefined when the kernel's list could not be read (it usually needs root). */
+export interface AppArmorFacts {
+  loaded: string[] | undefined;
+  files: { ubuntu: boolean; legacy: boolean; ours: boolean };
+}
+
+/** Names of the loaded profiles from the kernel's list: one `name (mode)` per line. */
+export function loadedProfileNames(text: string | undefined): string[] | undefined {
+  if (text === undefined) return undefined;
+  return text
+    .split("\n")
+    .map((line) => line.replace(/ \((?:enforce|complain|kill|unconfined|prompt)\)\s*$/, "").trim())
+    .filter((name) => name !== "");
+}
+
+/** Reads the facts through the probe's own file readers; nothing is run. */
+export function readAppArmorFacts(host: { isFile(target: string): boolean; readText(target: string): string | undefined }): AppArmorFacts {
+  return {
+    loaded: loadedProfileNames(host.readText(APPARMOR_LOADED_PATH)),
+    files: { ubuntu: host.isFile(UBUNTU_PROFILE_PATH), legacy: host.isFile(LEGACY_PROFILE_PATH), ours: host.isFile(DOCTOR_PROFILE_PATH) },
+  };
+}
+
+const SHADOW_LINE = `${DOCTOR_PROFILE_PATH} is also on disk: delete it so it cannot shadow Ubuntu's profile for the same program.`;
+const isBwrapProfile = (name: string): boolean => name.includes("bwrap");
+
+/** The AppArmor lines. The probe already said bubblewrap cannot create a user namespace; what is offered depends on which profile is already there. Nothing replaces a file that exists. */
+function apparmorLines(bwrapPath: string | undefined, facts: AppArmorFacts | undefined): string[] {
+  const weaker = "Weaker (it lifts the restriction for every program on this machine): sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0";
+  const links = [`Why Ubuntu does this: ${UBUNTU_USERNS_URL}`, `Claude Code sandboxing: ${CLAUDE_SANDBOX_DOC_URL}`];
+  const loaded = facts?.loaded?.filter(isBwrapProfile) ?? [];
+  const files = facts?.files ?? { ubuntu: false, legacy: false, ours: false };
+  // The kernel's list is root-only: when it could not be read, "not loaded" is a guess, so the text says so.
+  const notLoaded = facts?.loaded === undefined ? "may not be loaded (this check could not read the kernel's list, which needs root; if it is loaded, the bubblewrap in use is probably not the program it covers)" : "is not loaded";
+  if (loaded.length > 0) {
+    return [
+      `A bubblewrap profile is already loaded (${loaded.join(", ")}), so do not add another: two profiles for one program can stop it matching either.`,
+      files.ubuntu
+        ? `That is Ubuntu's own profile (${UBUNTU_PROFILE_PATH}). It covers ${DEFAULT_BWRAP_PATH} only, so check that the bubblewrap in use is that one${bwrapPath === undefined ? "" : ` (the test ran ${bwrapPath})`}.`
+        : "If that profile is yours, change it instead of adding a new one.",
+      ...(files.ubuntu && files.ours ? [SHADOW_LINE] : []),
+      weaker,
+      ...links,
+    ];
+  }
+  if (files.ubuntu) {
+    return [
+      `Ubuntu ships a profile for bubblewrap (${UBUNTU_PROFILE_PATH}) and it ${notLoaded}. Load it first: sudo apparmor_parser -r ${UBUNTU_PROFILE_PATH}`,
+      ...(files.ours ? [SHADOW_LINE] : []),
+      "Then run this check again. It is tighter than a profile this tool could offer: it lets bubblewrap make the namespace and keeps what runs inside it restricted.",
+      weaker,
+      ...links,
+    ];
+  }
+  const existing = files.legacy ? LEGACY_PROFILE_PATH : files.ours ? DOCTOR_PROFILE_PATH : undefined;
+  if (existing !== undefined) {
+    return [`A profile file already exists at ${existing} but ${notLoaded}. Read it, then load it: sudo apparmor_parser -r ${existing}`, "This tool does not suggest saving over it.", weaker, ...links];
+  }
+  return [
+    `Preferred: allow user namespaces for bubblewrap only. Save this as a new file, ${DOCTOR_PROFILE_PATH}:`,
+    ...apparmorProfile(bwrapPath, DOCTOR_PROFILE_NAME).map((text) => (text === "" ? "" : `  ${text}`)),
+    "The profile names the bubblewrap that was tested; if that path is a link, name the file it points to.",
+    "Trade-off: with this profile any local program can create user namespaces by running that bubblewrap.",
+    `Then load it: sudo apparmor_parser -r ${DOCTOR_PROFILE_PATH}`,
+    weaker,
+    ...links,
+  ];
 }
 
 export const INSTALL_COMMAND: Record<Exclude<Distro, "nixos" | "macos" | "other">, string> = {
@@ -53,19 +134,8 @@ function installLines(distro: Distro): string[] {
 }
 
 /** The lines to print under a failed sandbox check. Nothing here is taken from the machine or from the tool's output. */
-export function sandboxFixLines(distro: Distro, reason: SandboxReason, bwrapPath?: string): string[] {
-  if (reason === "apparmor_userns_restricted") {
-    return [
-      "Preferred: allow user namespaces for bubblewrap only. Save this as " + APPARMOR_PROFILE_PATH + ":",
-      ...apparmorProfile(bwrapPath).map((text) => (text === "" ? "" : `  ${text}`)),
-      "The profile names the bubblewrap that was tested; if that path is a link, name the file it points to.",
-      "Trade-off: with this profile any local program can create user namespaces by running that bubblewrap.",
-      `Then load it: sudo apparmor_parser -r ${APPARMOR_PROFILE_PATH}`,
-      "Weaker (it lifts the restriction for every program on this machine): sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0",
-      `Why Ubuntu does this: ${UBUNTU_USERNS_URL}`,
-      `Claude Code sandboxing: ${CLAUDE_SANDBOX_DOC_URL}`,
-    ];
-  }
+export function sandboxFixLines(distro: Distro, reason: SandboxReason, bwrapPath?: string, apparmor?: AppArmorFacts): string[] {
+  if (reason === "apparmor_userns_restricted") return apparmorLines(bwrapPath, apparmor);
   if (reason === "userns_disabled" && distro === "nixos") {
     // /etc is generated on NixOS, so the setting goes into the configuration.
     return [
