@@ -18,6 +18,7 @@
     "@fulcrumaxe/runner-protocol": "workspace:*",
     "@fx/core": "workspace:*",
     "@fx/db": "workspace:*",
+    "@fx/features": "workspace:*",
     "@fx/gh-policy": "workspace:*",
     "@fx/net-guard": "workspace:*",
     "@fx/runner": "workspace:*",

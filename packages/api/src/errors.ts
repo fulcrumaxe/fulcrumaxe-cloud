@@ -1,4 +1,5 @@
 import { ZodError } from "zod";
+import { SURFACE_OFF_CODE, SurfaceOffError } from "@fx/features/src/surfaceGuard.js";
 import { AccountNotActiveError, ForbiddenError, NotFoundError } from "@fx/core/src/tenancy/errors.js";
 import { HumanMergeOnlyError, InvalidRoleSettingsInputError } from "@fx/core/src/role-settings/errors.js";
 import { DiscussionsError, RepoNotFoundError } from "@fx/discussions";
@@ -468,6 +469,13 @@ export function mapError(
     return {
       status: 503,
       body: { error: { code: "plan_data_unavailable", message: "plan data is unavailable", request_id: requestId } },
+    };
+  }
+  if (err instanceof SurfaceOffError) {
+    // D#893: a start point inside a domain function refused an account that does not have the surface. The same answer the dispatcher's own gate gives.
+    return {
+      status: 404,
+      body: { error: { code: SURFACE_OFF_CODE, message: "This feature is not part of your workspace yet.", request_id: requestId } },
     };
   }
   if (err instanceof NotFoundError) {

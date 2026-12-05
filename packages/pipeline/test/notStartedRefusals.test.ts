@@ -61,7 +61,7 @@ describe("every not-started refusal is classified once", () => {
     expect(bySource.startRun).toBeGreaterThanOrEqual(8);
     expect(bySource.seat).toBe(12);
     expect(bySource.admit).toBeGreaterThanOrEqual(7);
-    expect(bySource.spend).toBe(8);
+    expect(bySource.spend).toBe(9);
     expect(codes.has("sandbox_reaping")).toBe(true);
     expect(codes.has("verified_consent_stale")).toBe(true);
     expect(codes.has("runner_daily_limit")).toBe(true);

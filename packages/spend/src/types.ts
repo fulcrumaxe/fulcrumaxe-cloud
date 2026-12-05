@@ -69,7 +69,8 @@ export type DenyReason =
   | 'work_item_cap_exceeded'
   | 'envelope_exceeded'
   | 'model_budget_exceeded'
-  | 'compute_cap_exceeded';
+  | 'compute_cap_exceeded'
+  | 'surface_off';
 
 export interface ReservationRef {
   id: string;

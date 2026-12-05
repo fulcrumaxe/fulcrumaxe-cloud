@@ -7,7 +7,7 @@
 // DECISION, 2026-09-25 (discussioncomment-18606574), not placeholders --
 // this test is the pin that keeps them from drifting.
 
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { GET, dynamic } from "../app/api/branding/route";
 
 const RULED_BODY = {
@@ -20,6 +20,16 @@ const RULED_BODY = {
 };
 
 describe("D#37 C19d WS-B1 criterion 1: GET /api/branding", () => {
+  // The shared test setup defaults FX_DEPLOY_ENV to "dev" (every surface on, so the cloud name); these cases pin the unset value, so each starts without it.
+  const savedDeployEnv = process.env.FX_DEPLOY_ENV;
+  beforeEach(() => {
+    delete process.env.FX_DEPLOY_ENV;
+  });
+  afterEach(() => {
+    if (savedDeployEnv === undefined) delete process.env.FX_DEPLOY_ENV;
+    else process.env.FX_DEPLOY_ENV = savedDeployEnv;
+  });
+
   it("is dynamic (D#893: the product name follows the product profile)", () => {
     expect(dynamic).toBe("force-dynamic");
   });

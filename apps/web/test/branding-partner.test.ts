@@ -7,7 +7,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { NextRequest } from "next/server";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { PartnerOverride } from "@fx/design";
 import { PartnerBrandingEnvelope, STATIC_BRAND } from "@fx/partners/context";
 import { UNKNOWN_HOST, type HostResolver, type ResolvedHost } from "@fx/partners/host";
@@ -54,6 +54,16 @@ async function call(host: string | null, env: Record<string, string | undefined>
 }
 
 describe("D#4 P02a criterion 1: our own host and the static route", () => {
+  // The shared test setup defaults FX_DEPLOY_ENV to "dev" (every surface on, so the cloud name); these cases pin the unset value, so each starts without it.
+  const savedDeployEnv = process.env.FX_DEPLOY_ENV;
+  beforeEach(() => {
+    delete process.env.FX_DEPLOY_ENV;
+  });
+  afterEach(() => {
+    if (savedDeployEnv === undefined) delete process.env.FX_DEPLOY_ENV;
+    else process.env.FX_DEPLOY_ENV = savedDeployEnv;
+  });
+
   it("GET /api/branding is now dynamic (D#893), and the partner path is dynamic", () => {
     expect(staticRoute.dynamic).toBe("force-dynamic");
     expect(partnerRoute.dynamic).toBe("force-dynamic");

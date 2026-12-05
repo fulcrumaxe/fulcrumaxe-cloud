@@ -1,4 +1,5 @@
 import type { PoolClient } from 'pg';
+import { assertSurfaceOn } from '@fx/features/src/surfaceGuard.js';
 import { NotFoundError } from '../tenancy/errors.js';
 import { cleanWorkItemTitle } from '../work-items/title.js';
 import { mapRefusal, ProposalRefusedError, readProposal, proposalTenant, UUID_RE, type ProposalCtx, type ProposalRow } from './proposals.js';
@@ -131,6 +132,8 @@ async function workItemFor(c: PoolClient, p: ProposalFacts): Promise<string> {
 
 export async function approveProposal(ctx: ProposalCtx, id: string, requestStart: RequestStart | null, planEnvelope: PlanEnvelope | null = null): Promise<ApproveResult> {
   if (!UUID_RE.test(id)) throw new NotFoundError('proposal not found');
+  // D#893: an approval creates a work item and starts the pipeline. Refused before any write when the account does not have that surface.
+  await assertSurfaceOn(ctx.pool, ctx.principal.accountId, 'pipeline', 'approve_proposal');
   const done = await proposalTenant(ctx, async (c) => {
     const { rows } = await c.query<ProposalFacts>(FACTS_SQL, [id]);
     const p = rows[0];
@@ -197,6 +200,7 @@ export interface ApproveBatchResult {
  */
 export async function approveProposalBatch(ctx: ProposalCtx, repoId: string, ids: string[], requestStart: RequestStart | null, planEnvelope: PlanEnvelope): Promise<ApproveBatchResult> {
   if (!UUID_RE.test(repoId) || ids.length === 0 || new Set(ids).size !== ids.length || !ids.every((i) => UUID_RE.test(i))) throw new NotFoundError('proposal not found');
+  await assertSurfaceOn(ctx.pool, ctx.principal.accountId, 'pipeline', 'approve_proposal_batch');
   const done = await proposalTenant(ctx, async (c) => {
     const facts: Array<ProposalFacts & { id: string }> = [];
     for (const id of ids) {

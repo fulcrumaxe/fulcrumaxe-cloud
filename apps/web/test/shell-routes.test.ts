@@ -115,15 +115,23 @@ describe("D#37 WS-C criterion 2: static anonymous contract routes", () => {
     // six branding keys the shell actually reads, not name/shortName --
     // see apps/web/test/branding.test.ts for the full pin of this body.
     expect(brandingDynamic).toBe("force-dynamic");
-    const body = await (await brandingGET()).json();
-    expect(body).toEqual({
-      page_title: "fulcrumaxe",
-      product_name: "fulcrumaxe Forge",
-      os_name: "fulcrumaxe Forge",
-      system_tag: "fulcrumaxe Forge",
-      copyright: "© fulcrumaxe",
-      welcome_message: "Welcome to fulcrumaxe Forge.",
-    });
+    // The shared test setup defaults FX_DEPLOY_ENV to "dev" (every surface on, so the cloud name); this case pins the unset value.
+    const savedDeployEnv = process.env.FX_DEPLOY_ENV;
+    delete process.env.FX_DEPLOY_ENV;
+    try {
+      const body = await (await brandingGET()).json();
+      expect(body).toEqual({
+        page_title: "fulcrumaxe",
+        product_name: "fulcrumaxe Forge",
+        os_name: "fulcrumaxe Forge",
+        system_tag: "fulcrumaxe Forge",
+        copyright: "© fulcrumaxe",
+        welcome_message: "Welcome to fulcrumaxe Forge.",
+      });
+    } finally {
+      if (savedDeployEnv === undefined) delete process.env.FX_DEPLOY_ENV;
+      else process.env.FX_DEPLOY_ENV = savedDeployEnv;
+    }
   });
 });
 

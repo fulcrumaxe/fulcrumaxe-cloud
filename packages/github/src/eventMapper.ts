@@ -27,6 +27,7 @@ import { decideOwnerProcess, PRODUCT_LABEL } from '@fx/core/src/plan/ownerProces
 import { isLabelPermission, setProposalOwnerFromLabel, type LabelPermission } from '@fx/core/src/plan/ownerFromLabel.js';
 import { labelNeedsIntake, productLabelDelivery } from './productLabel.js';
 import { markWorkPending } from '@fx/core/src/pendingWork.js';
+import { logSurfaceSkip, surfaceOnFor } from '@fx/features/src/surfaceGuard.js';
 import { CHILD_BINDING_KIND, CHILD_BINDING_PR_KIND, recordChildPullRequest } from '@fx/runner';
 import { applyIssueChange, fencedIssueSummary, proposalOrigin, proposalTitle, proposeFromIssue, type IssueChange, type ProposalOrigin, type ProposeOutcome } from './issueProposal.js';
 
@@ -654,7 +655,16 @@ export interface ApplyEventCtx {
   /** X-GitHub-Delivery -- recordStage's source_ref; C18's dedup key. */
   deliveryId: string;
   hooks?: ApplyHooks;
+  /**
+   * D#893: true when the account's `pipeline` surface is off. The delivery then writes nothing for the pipeline (work items, proposals, stage moves,
+   * push and queue facts); the engine's own pull-request watches (setup, engine update, twin) still run. Absent means on, so a direct caller keeps its behaviour;
+   * `handleGithubWebhookEvent` always sets it from the account's surfaces, which fail closed.
+   */
+  pipelineOff?: boolean;
 }
+
+/** The mapped kinds that only the pipeline uses. `transition_pr` is split inside its own case, because the setup, update and twin watches share it. */
+const PIPELINE_ONLY_KINDS: ReadonlySet<MappedEvent['kind']> = new Set(['create_work_item', 'propose_issue', 'product_label', 'issue_proposal_change', 'record_pr_push', 'record_queue_event']);
 
 export type ApplyResult =
   | { applied: 'created'; workItemId: string }
@@ -923,6 +933,7 @@ async function findBodyLinkedItem(client: PoolClient, accountId: string, repoId:
  * webhook's transaction runs, given the pure decision mapEvent produced.
  */
 export async function applyMappedEvent(client: PoolClient, ctx: ApplyEventCtx, mapped: MappedEvent): Promise<ApplyResult> {
+  if (ctx.pipelineOff === true && PIPELINE_ONLY_KINDS.has(mapped.kind)) return { applied: 'skipped', reason: 'surface_off' };
   switch (mapped.kind) {
     case 'ignored':
       return { applied: 'skipped', reason: mapped.reason };
@@ -1007,6 +1018,8 @@ export async function applyMappedEvent(client: PoolClient, ctx: ApplyEventCtx, m
         const outcome = rows[0]?.r;
         if (outcome === 'merged' || outcome === 'closed') return { applied: 'twin_sync_pr_closed', outcome };
       }
+      // D#893: everything above is shared (setup, engine update, twin); from here the delivery is the pipeline's stage move.
+      if (ctx.pipelineOff === true) return { applied: 'skipped', reason: 'surface_off' };
       // D#483 P1: a close or merge also finds the item a runner run opened this pull request for (its body carries no "Closes #N"). An open or a push never does: those keep the body link.
       const closing = mapped.toStage === 'merged' || mapped.toStage === 'closed_unmerged';
       // D#483 S5-b2c-2: a planned PR child's own pull request is found first, on every action; it never falls through to the parent's issue.
@@ -1248,7 +1261,7 @@ export interface GithubWebhookDbDeps {
    * change what the merge queue should do (a pull request opened, pushed to, closed or retargeted; a check or status finished; a push to
    * the default branch). It only wakes the queue; a throw here is logged as a fixed line and never fails the delivery.
    */
-  onRepoEvent?: (event: { accountId: string; repoId: string; eventName: GithubWebhookEventName; payload: GithubWebhookPayload }) => Promise<unknown>;
+  onRepoEvent?: (event: { accountId: string; repoId: string; eventName: GithubWebhookEventName; payload: GithubWebhookPayload; pipelineOn?: boolean }) => Promise<unknown>;
 }
 
 export type HandleWebhookResult =
@@ -1389,6 +1402,14 @@ export async function handleGithubWebhookEvent(
 
   const [repoOwner, repoName] = (envelope.repoFullName ?? '').split('/');
 
+  // D#893: one read of the account's surfaces per delivery (30 s memo; a failed read answers the catalogue defaults, engine only in production). A delivery the
+  // pipeline alone uses is acknowledged and skipped before it costs a GitHub call or a write; a shared one still runs, minus its pipeline parts.
+  const pipelineOn = await surfaceOnFor(deps.appUserPool, tenant.accountId, 'pipeline');
+  if (!pipelineOn && eventName === 'issues') {
+    logSurfaceSkip('pipeline', `webhook.${eventName}`);
+    return { handled: false, reason: 'surface_off' };
+  }
+
   // A later event for an open issue we never took in (its `opened` delivery was lost) is handled as the `opened` it stands in for.
   // Issues we already know (a work item or a proposal) keep their usual handling, and cost no GitHub call.
   let intakeName: GithubWebhookEventName = eventName;
@@ -1427,10 +1448,11 @@ export async function handleGithubWebhookEvent(
   const result = await withTenant(deps.appUserPool, tenant.accountId, (client) =>
     applyMappedEvent(
       client,
-      { accountId: tenant.accountId, installationId: tenant.installationId, repoId: tenant.repoId, repo: tenant.repo, deliveryId, hooks: deps.hooks },
+      { accountId: tenant.accountId, installationId: tenant.installationId, repoId: tenant.repoId, repo: tenant.repo, deliveryId, hooks: deps.hooks, ...(pipelineOn ? {} : { pipelineOff: true }) },
       mapped,
     ),
   );
+  if (!pipelineOn && result.applied === 'skipped' && result.reason === 'surface_off') logSurfaceSkip('pipeline', `webhook.${eventName}`);
 
   // D#483 S4-b2b: a proposal is `pending` for the claim verifier from the moment its row commits: a new outsider proposal (intake), or an
   // edited one sent back through `proposal_requeue_verification`. Marked after the commit, void and best-effort, so an idle platform's
@@ -1456,11 +1478,12 @@ export async function handleGithubWebhookEvent(
     }
   }
 
-  await queueDiscoveryForDelivery(deps, tenant, eventName, payload, deliveryId);
+  // D#893: discovery feeds the pipeline's inbox; with the surface off nothing is queued.
+  if (pipelineOn) await queueDiscoveryForDelivery(deps, tenant, eventName, payload, deliveryId);
 
   if (deps.onRepoEvent) {
     try {
-      await deps.onRepoEvent({ accountId: tenant.accountId, repoId: tenant.repoId, eventName, payload });
+      await deps.onRepoEvent({ accountId: tenant.accountId, repoId: tenant.repoId, eventName, payload, pipelineOn });
     } catch {
       // fx-swallow-ok: the delivery already committed; a fixed line is logged (no repository, no payload) and the sweep wakes the queue anyway
       (deps.warn ?? console.warn)('github webhook: waking the merge queue failed');

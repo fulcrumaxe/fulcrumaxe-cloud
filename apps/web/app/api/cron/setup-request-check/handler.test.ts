@@ -208,7 +208,7 @@ describe("GET /api/cron/setup-request-check: the twin sweep (D#845 ON-27d4b)", (
     const route = readFileSync(new URL("./route.ts", import.meta.url), "utf8");
     expect(route).toMatch(/twin: \{ compute: computeTwinParityForJob, ports: twinSweepPorts \}/);
     const webhook = readFileSync(new URL("../../github/webhook/handler.ts", import.meta.url), "utf8");
-    expect(webhook).toMatch(/wakeTwinParity\(cachedAppUserPool!, event, markTwinParityDue\)/);
+    expect(webhook).toMatch(/wakeTwinParity\(pool, event, markTwinParityDue\)/);
   });
 });
 

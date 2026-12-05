@@ -12,6 +12,7 @@
   "dependencies": {
     "@fulcrumaxe/runner-protocol": "workspace:*",
     "@fx/db": "workspace:*",
+    "@fx/features": "workspace:*",
     "@fx/decisions": "workspace:*",
     "@fx/plan-data": "workspace:*",
     "@fx/roles": "workspace:*",

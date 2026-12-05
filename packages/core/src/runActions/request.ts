@@ -1,4 +1,5 @@
 import type { Pool } from 'pg';
+import { assertSurfaceOn } from '@fx/features/src/surfaceGuard.js';
 import { markWorkPending } from '../pendingWork.js';
 import { withTenant } from '../tenancy/withTenant.js';
 import type { RunActionKind, RunActionMessage, RunActionSignal } from './signal.js';
@@ -9,6 +10,12 @@ export interface RunActionCtx {
   /** `tokenId` is set for a token principal, and `userId` is then the token's creator. */
   principal: { accountId: string; userId: string; tokenId?: string };
 }
+
+/**
+ * D#893: the kinds that START or restart pipeline work. They are refused when the account's `pipeline` surface is off; the cancel kinds and
+ * `resume_decision` finish or settle work already started and are never gated.
+ */
+export const SURFACE_GATED_RUN_ACTION_KINDS: readonly RunActionKind[] = Object.freeze(['retry_run', 'continue_work_item', 'start_preview', 'advance_work_item', 'respec_work_item', 'amend_spec_work_item']);
 
 export interface RunActionRequestInput {
   kind: RunActionKind;
@@ -45,6 +52,7 @@ export async function requestRunAction(
   deps: RunActionDeps,
 ): Promise<RunActionRequestResult> {
   const { accountId, userId, tokenId } = ctx.principal;
+  if (SURFACE_GATED_RUN_ACTION_KINDS.includes(input.kind)) await assertSurfaceOn(ctx.pool, accountId, 'pipeline', `run_action.${input.kind}`);
   const row = await withTenant(ctx.pool, accountId, userId, tokenId, async (client) => {
     const { rows } = await client.query<{ action_id: string; state: string; replayed: boolean }>(
       'SELECT action_id, state, replayed FROM run_action_request($1, $2, $3, $4)',
