@@ -4380,6 +4380,46 @@ export interface Operations {
       next_cursor: string | null;
     };
   };
+  callAppBridge: {
+    path: {
+      id: string;
+    };
+    query: undefined;
+    body: {
+      op: string;
+      args: {
+        [key: string]: unknown;
+      };
+      bundle_sha256: string;
+      idempotency_key?: string;
+    };
+    response: {
+      result: unknown;
+    };
+  };
+  listAppBridgeCalls: {
+    path: undefined;
+    query: {
+      limit?: string;
+    };
+    body: undefined;
+    response: {
+      data: Array<{
+        id: string;
+        user_id: string;
+        app_name: string | null;
+        install_id: (string) | (null);
+        bundle_sha256: string | null;
+        op: string;
+        phase: "dispatched" | "final" | "aggregate";
+        outcome: "started" | "ok" | "refused" | "error" | "rate_limited";
+        error_code: string | null;
+        target_id: string | null;
+        count: number;
+        at: string;
+      }>;
+    };
+  };
   cancelRun: {
     path: {
       id: string;
@@ -9633,6 +9673,28 @@ export const operations = {
     idempotency: "never",
     pathParams: [],
     queryParams: ["limit","cursor"],
+    hasBody: false,
+  },
+  callAppBridge: {
+    method: "POST",
+    path: "/api/v1/app-installs/{id}/calls",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: ["id"],
+    queryParams: [],
+    hasBody: true,
+  },
+  listAppBridgeCalls: {
+    method: "GET",
+    path: "/api/v1/app-bridge-calls",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: [],
+    queryParams: ["limit"],
     hasBody: false,
   },
   cancelRun: {

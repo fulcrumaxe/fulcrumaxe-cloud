@@ -358,8 +358,18 @@ describe('app catalogue [pg]', () => {
       );
       expect(rows).toHaveLength(11);
       for (const r of rows) expect([r.owner, r.prosecdef, r.proconfig]).toEqual(['app_catalog_definer', true, ['search_path=pg_catalog, public, pg_temp']]);
-      const pol = await db.query<{ roles: string[] }>(`SELECT polroles::regrole[]::text[] AS roles FROM pg_policy WHERE polrelid::regclass::text = ANY($1)`, [['apps', 'app_versions', 'app_installs', 'app_install_scopes', 'app_audit']]);
-      expect(pol.rows.map((p) => p.roles)).toEqual(Array(5).fill(['app_catalog_definer']));
+      // The bridge (migration 1171) adds one SELECT policy to each catalogue table except app_audit; everything else here stays catalogue-only.
+      const pol = await db.query<{ tbl: string; roles: string[]; cmd: string }>(
+        `SELECT polrelid::regclass::text AS tbl, polroles::regrole[]::text[] AS roles, polcmd AS cmd FROM pg_policy WHERE polrelid::regclass::text = ANY($1)`,
+        [['apps', 'app_versions', 'app_installs', 'app_install_scopes', 'app_audit']],
+      );
+      const bridge = pol.rows.filter((p) => p.roles.includes('app_bridge_definer'));
+      expect(bridge.map((p) => [p.tbl, p.roles, p.cmd]).sort()).toEqual(
+        ['app_install_scopes', 'app_installs', 'app_versions', 'apps'].map((t) => [t, ['app_bridge_definer'], 'r']).sort(),
+      );
+      const catalogue = pol.rows.filter((p) => !p.roles.includes('app_bridge_definer'));
+      expect(catalogue.map((p) => p.roles)).toEqual(Array(5).fill(['app_catalog_definer']));
+      expect(catalogue.map((p) => p.tbl).sort()).toEqual(['app_audit', 'app_install_scopes', 'app_installs', 'app_versions', 'apps']);
     });
   });
 });

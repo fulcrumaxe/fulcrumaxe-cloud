@@ -65,7 +65,7 @@ export const DESKTOP_APPS: Readonly<Record<string, Classified>> = {
  * route will map itself to its key in `OPERATION_SURFACES`, at which point the key leaves this list (`test/surfaceInventory.test.ts` fails while a
  * reserved key is already claimed, so the list cannot go stale).
  */
-export const RESERVED_SURFACES: readonly SurfaceKey[] = ["engine_assistant", "apps", "app_market"];
+export const RESERVED_SURFACES: readonly SurfaceKey[] = ["engine_assistant", "app_market"];
 
 // ---------------------------------------------------------------------------
 // Onboarding steps (ENGINE_STEPS in @fx/core engineTrack, ONBOARDING_STEPS in progress)
@@ -129,6 +129,7 @@ export const API_MODULES: Readonly<Record<string, ApiModuleClass>> = {
   events: always,
   github: always,
   "audit-log": always,
+  "app-bridge": { surface: "apps" },
   "model-connection": always,
   repos: always,
   onboarding: { ...shared, note: "/onboarding/preview and the pipeline track choice are pipeline." },
