@@ -126,6 +126,7 @@ export const API_MODULES: Readonly<Record<string, ApiModuleClass>> = {
   runnerDevice: eng,
   // shared (route-level always on; cloud-only behaviour inside is gated by content)
   account: always,
+  "account-notices": always,
   events: always,
   github: always,
   "audit-log": always,
