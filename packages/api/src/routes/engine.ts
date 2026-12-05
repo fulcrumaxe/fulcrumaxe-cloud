@@ -18,6 +18,7 @@ import {
   toFreshness,
   type Envelope,
 } from "@fx/core/src/engine/panels.js";
+import { readTimeline } from "@fx/core/src/engine/timeline.js";
 import { assertRepoIdShape } from "@fx/core/src/repos/read.js";
 import { NotFoundError } from "@fx/core/src/tenancy/errors.js";
 import { readEngineUpdateCard, readRepoCarries, readRepoMachines, type RepoMachine } from "@fx/runner-cloud";
@@ -100,6 +101,12 @@ const askItem = z.object({ ask_id: z.string(), ask_kind: z.string(), source: z.s
   decision_id: z.string().uuid().nullable(), decision_type: z.enum(["engine_spawn", "engine_merge", "engine_spec_ready"]).nullable(),
 });
 const logItem = z.object({ line_id: z.string(), actor_role: z.string(), category: z.string(), discussion: nnum, pr: nnum, ts: z.string() });
+/** The timeline's closed item: the sort key, the kind and a `detail` of allowlisted scalars (plus the four token counts of a stop). No other shape can be served. */
+const timelineItem = z.object({
+  session_id: z.string().uuid(), seq: z.number().int(), ts: z.string(), kind: z.string(),
+  detail: z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.object({ input: num, output: num, cache_read: num, cache_write: num }).strict()])),
+}).strict();
+const timelineResponse = envelope(timelineItem).extend({ withheld_events: z.number().int() });
 const provenance = z.object({ kinds: z.array(z.string()), count: num, seqs: z.array(z.object({ session_id: z.string(), seq: num })) });
 const usageItem = z.object({
   subject_kind: z.enum(["agent", "tick"]), subject_id: z.string(), model: nstr, credential_mode: nstr,
@@ -250,6 +257,21 @@ export const engineRoutes: RouteEntry[] = [
     handler: (ctx, input) => {
       const query = q<typeof listQuery>(input);
       return listOf(ctx, input.params.id!, "log", (c) => readLog(c, input.params.id!, parseLimit(query.limit), query.cursor));
+    },
+  },
+  {
+    method: "GET", path: "/api/v1/engine/repos/{id}/timeline", operationId: "listEngineTimeline", ...READ,
+    summary: "The repo's engine events in time order, newest first, as closed fields only (agent starts and stops, blocks, merges, gates, asks, halts, ticks)",
+    description: "Each item is the event's kind, its sort key and a `detail` of the fields allowed for that kind; nothing else is passed through. `gaps` and `missing_events` report the holes in the event numbering across the repo, and `withheld_events` counts events on this page that were left out because they could not be shown. A repo that is not ticked, or is another account's, is a 404.",
+    paramsSchema: idParams, querySchema: listQuery, responseSchema: timelineResponse,
+    handler: (ctx, input) => {
+      const query = q<typeof listQuery>(input);
+      return onRepo(ctx, input.params.id!, async (client) => {
+        const { withheld_events, ...page } = await readTimeline(client, input.params.id!, parseLimit(query.limit), query.cursor);
+        // The stamp is the repo-wide one: the timeline reads many kinds, so no single panel's "as of" describes it.
+        const fresh = toFreshness(await freshnessWithSeen(client, ctx.principal.accountId, input.params.id!, await readEngineRepoFreshness(client, input.params.id!, ctx.principal.accountId)));
+        return { ...page, ...fresh, withheld_events };
+      });
     },
   },
   {

@@ -6661,6 +6661,47 @@ export interface Operations {
       oldest_seq: (number) | (null);
     };
   };
+  listEngineTimeline: {
+    path: {
+      id: string;
+    };
+    query: {
+      limit?: string;
+      cursor?: string;
+    };
+    body: undefined;
+    response: {
+      items: Array<{
+        session_id: string;
+        seq: number;
+        ts: string;
+        kind: string;
+        detail: {
+          [key: string]: (string) | (number) | (boolean) | ({
+            input: number;
+            output: number;
+            cache_read: number;
+            cache_write: number;
+          });
+        };
+      }>;
+      next_cursor: string | null;
+      as_of: string;
+      heard_age_s: number | null;
+      source_ages_s: {
+        [key: string]: number;
+      };
+      gaps: Array<{
+        from_seq: number;
+        to_seq: number;
+        before_ts: string | null;
+      }>;
+      missing_events: number;
+      held_events: number;
+      oldest_seq: (number) | (null);
+      withheld_events: number;
+    };
+  };
   getEngineUsage: {
     path: {
       id: string;
@@ -10456,6 +10497,17 @@ export const operations = {
   listEngineLog: {
     method: "GET",
     path: "/api/v1/engine/repos/{id}/log",
+    tokenAccess: true,
+    scope: "read",
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: ["id"],
+    queryParams: ["limit","cursor"],
+    hasBody: false,
+  },
+  listEngineTimeline: {
+    method: "GET",
+    path: "/api/v1/engine/repos/{id}/timeline",
     tokenAccess: true,
     scope: "read",
     tokenSelfOnly: false,
