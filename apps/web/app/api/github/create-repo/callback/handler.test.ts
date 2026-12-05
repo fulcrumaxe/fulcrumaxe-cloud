@@ -154,6 +154,9 @@ describe("GET /api/github/create-repo/callback", () => {
     ["a suffix look-alike host", "https://evilgithub.com/a"],
     ["userinfo", "https://github.com@evil.example/a/b"],
     ["a port", "https://github.com:8443/a/b"],
+    ["a username and password", "https://user:pass@github.com/a/b"],
+    ["a username only", "https://user@github.com/a/b"],
+    ["a password only", "https://:pass@github.com/a/b"],
     ["a relative path", "//evil.example/x"],
     ["javascript", "javascript:alert(1)"],
   ])("a URL that is %s is dropped, never redirected to", async (_n, bad) => {
