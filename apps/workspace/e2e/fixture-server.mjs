@@ -75,6 +75,7 @@ function fixtureRoutes(features) {
     copyright: "2026 Test Fixture",
     welcome_message: "WELCOME",
     page_title: "FULC TEST",
+    support_url: "https://help.example.test",
   });
 
   routes.set("/api/mode", { mode: "cloud", profile: "cloud", container: false, features });

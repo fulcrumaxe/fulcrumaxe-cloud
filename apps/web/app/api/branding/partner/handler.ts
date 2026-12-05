@@ -5,6 +5,7 @@ import {
   brandingBodyFor,
   resolvePartnerContext,
 } from "@fx/partners/context";
+import { supportUrlFromEnv } from "../../../../lib/support";
 import type { HostResolver, PartnerEnv } from "@fx/partners/host";
 
 /**
@@ -34,5 +35,8 @@ export async function partnerBrandingResponse(
       { status: 503, headers: BRANDING_RESPONSE_HEADERS },
     );
   }
-  return NextResponse.json(brandingBodyFor(context), { headers: BRANDING_RESPONSE_HEADERS });
+  // Our own hosts get the same body as GET /api/branding, support link included; a partner's customers get the partner's own envelope.
+  const body = brandingBodyFor(context);
+  const answer = context.kind === "direct" ? { ...body, support_url: supportUrlFromEnv() } : body;
+  return NextResponse.json(answer, { headers: BRANDING_RESPONSE_HEADERS });
 }

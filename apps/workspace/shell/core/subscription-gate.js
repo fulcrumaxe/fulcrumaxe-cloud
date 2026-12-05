@@ -51,27 +51,19 @@
     return text.replace('{product}', name);
   }
 
+  // G3: the support page comes from the same public setting as the Help entry (`support_url` in /api/branding, from FX_SUPPORT_URL).
+  // Only an https address is linked; with none, the sentence is left out rather than shown without a link.
   function contactLine() {
-    // D#37 WS-L1 criterion 6 / C10 (in-product Help entry, not yet
-    // merged): the support email must come from the same public-config
-    // source C10's Help entry reads (`FX_SUPPORT_EMAIL`), never a
-    // retyped literal. C10 hasn't landed yet, so there is no shipped
-    // field carrying it today -- this reads it defensively off
-    // `window.brandingData` (populated by boot.js's fetchBranding()
-    // before this ever renders) so the sentence appears automatically
-    // once a later PR adds the field, and degrades gracefully (the
-    // sentence is simply omitted, matching C10 criterion 2's own "unset
-    // -> hidden" rule) until then. See this PR's description for the
-    // full account of this gap.
-    const email = window.brandingData && window.brandingData.support_email;
-    if (!email) return null;
+    const url = window.brandingData && window.brandingData.support_url;
+    if (typeof url !== 'string' || !/^https:\/\//.test(url)) return null;
     const line = document.createElement('p');
     line.className = 'subscription-gate-support';
-    const text = document.createTextNode('To subscribe, contact ');
     const link = document.createElement('a');
-    link.href = `mailto:${email}`;
-    link.textContent = email;
-    line.append(text, link);
+    link.href = url;
+    link.target = '_blank';
+    link.rel = 'noopener';
+    link.textContent = 'Contact support';
+    line.append(document.createTextNode('Need help? '), link);
     return line;
   }
 
@@ -341,10 +333,8 @@
       body.textContent = text;
 
       supportSlot.replaceChildren();
-      if (isAdmin) {
-        const support = contactLine();
-        if (support) supportSlot.appendChild(support);
-      }
+      const support = contactLine();
+      if (support) supportSlot.appendChild(support);
 
       screen.classList.remove('hidden');
       loadPlans(document.getElementById('subscription-gate-plans-slot'));

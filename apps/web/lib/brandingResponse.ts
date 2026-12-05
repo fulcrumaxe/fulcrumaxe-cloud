@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { brandBody, DEFAULT_PRODUCT_NAME, PRODUCT_NAME_CLOUD } from "@fx/design";
+import { supportUrlFromEnv } from "./support";
 import type { SurfaceKey } from "@fx/features/src/surfaces";
 
 /**
@@ -20,5 +21,5 @@ export async function brandingResponse(readFlags: () => Promise<Record<SurfaceKe
     // fx-swallow-ok: a failed read keeps the narrow default name; the reader already logged its own failure
     name = DEFAULT_PRODUCT_NAME;
   }
-  return NextResponse.json(brandBody(name));
+  return NextResponse.json({ ...brandBody(name), support_url: supportUrlFromEnv() });
 }
