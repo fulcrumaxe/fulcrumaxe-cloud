@@ -129,6 +129,7 @@ export const API_MODULES: Readonly<Record<string, ApiModuleClass>> = {
   account: always,
   accountExport: always,
   accountDisconnectAll: always,
+  accountDeletion: always,
   events: always,
   github: always,
   "audit-log": always,

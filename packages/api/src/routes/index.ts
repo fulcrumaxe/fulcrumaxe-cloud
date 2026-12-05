@@ -2,6 +2,7 @@ import { validateRegistry, type RouteEntry } from "../registry.js";
 import { accountRoutes } from "./account.js";
 import { accountExportRoutes } from "./accountExport.js";
 import { accountDisconnectAllRoutes } from "./accountDisconnectAll.js";
+import { accountDeletionRoutes } from "./accountDeletion.js";
 import { runRoutes } from "./runs.js";
 import { workItemRoutes } from "./work-items.js";
 import { workItemPriorityRoutes } from "./work-item-priority.js";
@@ -101,6 +102,7 @@ export const ROUTES: RouteEntry[] = [
   ...accountRoutes,
   ...accountExportRoutes,
   ...accountDisconnectAllRoutes,
+  ...accountDeletionRoutes,
   ...runRoutes,
   ...workItemRoutes,
   ...workItemPriorityRoutes,

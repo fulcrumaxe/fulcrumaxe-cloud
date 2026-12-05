@@ -136,8 +136,10 @@ export const OPERATION_SURFACES: Readonly<Record<string, Target>> = {
   denyRunnerDeviceCode: "engine",
   lookupRunnerDeviceCode: "engine",
   // account (always)
+  cancelAccountDeletion: "always",
   disconnectAllAccount: "always",
   exportAccountData: "always",
+  requestAccountDeletion: "always",
   getAccount: "always",
   pauseAccount: "always",
   resumeAccount: "always",

@@ -33,6 +33,9 @@ export interface Operations {
       cancel_at_period_end: boolean;
       current_period_end: string | null;
       model_source: "operator_subscription" | "own_key";
+      deletion_due_at: string | null;
+      deletion_confirm_text: string;
+      your_role: "owner" | "admin" | "member";
     };
   };
   updateAccountSettings: {
@@ -84,6 +87,38 @@ export interface Operations {
         app_kind: "team" | "team_readonly" | "site_kit";
         uninstall_url: string;
       }>;
+    };
+  };
+  requestAccountDeletion: {
+    path: undefined;
+    query: undefined;
+    body: {
+      confirm: string;
+    };
+    response: {
+      due_at: string;
+      subscription: "none" | "ends_with_period" | "already_ending" | "ended";
+      parts: Array<{
+        part: "model_key" | "vercel" | "hetzner";
+        label: string;
+        result: "disconnected" | "not_connected" | "failed";
+        message: string;
+        reason: ("credential_in_use") | (null);
+      }>;
+      installations: Array<{
+        name: string;
+        app_kind: "team" | "team_readonly" | "site_kit";
+        uninstall_url: string;
+      }>;
+    };
+  };
+  cancelAccountDeletion: {
+    path: undefined;
+    query: undefined;
+    body: undefined;
+    response: {
+      subscription: "none" | "ends_with_period" | "already_ending" | "ended";
+      still_paused: boolean;
     };
   };
   listRuns: {
@@ -7773,6 +7808,28 @@ export const operations = {
   disconnectAllAccount: {
     method: "POST",
     path: "/api/v1/account/disconnect-all",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: [],
+    queryParams: [],
+    hasBody: false,
+  },
+  requestAccountDeletion: {
+    method: "POST",
+    path: "/api/v1/account/delete",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: [],
+    queryParams: [],
+    hasBody: true,
+  },
+  cancelAccountDeletion: {
+    method: "POST",
+    path: "/api/v1/account/delete/cancel",
     tokenAccess: false,
     scope: null,
     tokenSelfOnly: false,

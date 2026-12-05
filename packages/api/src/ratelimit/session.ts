@@ -84,6 +84,8 @@ const TEN_PER_MINUTE: readonly SessionWindow[] = [{ limit: 10, seconds: 60 }];
  */
 export const SESSION_LIMITS = {
   /** PH-3.13 H6b: disconnect-all removes every stored provider key of the account: 3 an hour per account (D#454 section 3). */
+  /** PH-3.13 H6c: a deletion request starts a 14-day window and removes the keys: 5 an hour per account (D#454 section 3). */
+  accountDelete: { name: "account-delete", account: [{ limit: 5, seconds: 3600 }] },
   accountDisconnectAll: { name: "account-disconnect-all", account: [{ limit: 3, seconds: 3600 }] },
   /** Visual QA live probe (labs): one real, billed gateway call on the account's own key. Three an hour per account, nothing finer. */
   visualQaProbe: { name: "visual-qa-probe", account: [{ limit: 3, seconds: 3600 }] },

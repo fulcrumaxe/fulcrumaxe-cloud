@@ -2,7 +2,7 @@ import { z } from "zod";
 import { reportError } from "@fx/telemetry";
 import { remove as removeModelKey, removeVercel } from "@fx/model-connection";
 import { RateLimitedError, ReauthRequiredError } from "../errors.js";
-import type { RouteEntry } from "../registry.js";
+import type { RouteContext, RouteEntry } from "../registry.js";
 import { SESSION_LIMITS } from "../ratelimit/session.js";
 import { EXPORT_MAX_SESSION_AGE_MS } from "../account/export.js";
 import { auditDisconnectAll, listInstallationLinks, runDisconnectAll, type DisconnectPart } from "../account/disconnectAll.js";
@@ -30,6 +30,17 @@ const installationSchema = z.object({
   uninstall_url: z.string(),
 });
 export const disconnectAllResponseSchema = z.object({ parts: z.array(partSchema), installations: z.array(installationSchema) });
+
+/** The three removals, each through the service the single removal uses. Shared with the deletion request (H6c), which runs the same set. */
+export function disconnectParts(ctx: RouteContext): DisconnectPart[] {
+  const { accountId, userId } = ctx.principal;
+  return [
+    { id: "model_key", label: "Model key", remove: () => removeModelKey(modelKeyCtx(ctx)) },
+    { id: "vercel", label: "Vercel", remove: () => removeVercel({ pool: ctx.pool, principal: { accountId, userId } }) },
+    // Refused while a server is being deleted (it needs the token for its last step), as the single removal is.
+    { id: "hetzner", label: "Hetzner", remove: () => removeStoredHetznerCredential(ctx) },
+  ];
+}
 
 /**
  * PH-3.13 H6b (D#454 item 6): `POST /api/v1/account/disconnect-all`. Owner or admin, session only (a token is 403 `session_required`),
@@ -62,12 +73,7 @@ export const accountDisconnectAllRoutes: RouteEntry[] = [
       if (started !== undefined && now - started < IN_FLIGHT_TTL_MS) throw new RateLimitedError(60, "a disconnect is already running");
       inFlight.set(accountId, now);
       try {
-        const parts: DisconnectPart[] = [
-          { id: "model_key", label: "Model key", remove: () => removeModelKey(modelKeyCtx(ctx)) },
-          { id: "vercel", label: "Vercel", remove: () => removeVercel({ pool: ctx.pool, principal: { accountId, userId } }) },
-          // Refused while a server is being deleted (it needs the token for its last step), as the single removal is.
-          { id: "hetzner", label: "Hetzner", remove: () => removeStoredHetznerCredential(ctx) },
-        ];
+        const parts = disconnectParts(ctx);
         const outcomes = await runDisconnectAll(parts);
         const installations = await listInstallationLinks(ctx.pool, accountId, userId);
         try {

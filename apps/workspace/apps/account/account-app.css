@@ -51,3 +51,8 @@
 .ac-list { margin: 4px 0 8px; padding-left: 1.2em; }
 .ac-part, .ac-install { margin: 2px 0; overflow-wrap: anywhere; }
 .ac-part-failed { border-left: 4px solid #ff6b6b; padding-left: 6px; }
+
+/* H6c: the deletion banner, shown to every member while a request is open. Colour is never the only signal: the sentence and a heavy left border say it too. */
+.ac-banner { margin: 0 0 14px; padding: 10px 12px; border: 1px solid #ff6b6b; border-left-width: 6px; background: var(--bg-surface, #0a0a0a); }
+.ac-banner[hidden] { display: none; }
+.ac-banner-text { margin: 0 0 8px; overflow-wrap: anywhere; font-weight: 600; }

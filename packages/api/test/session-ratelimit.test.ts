@@ -341,6 +341,7 @@ describe('session rate limits', () => {
       const own = new Map(ROUTES.filter((r) => r.sessionLimit).map((r) => [r.operationId, r.sessionLimit!.name]));
       expect(Object.fromEntries(own)).toEqual({
         disconnectAllAccount: 'account-disconnect-all',
+        requestAccountDeletion: 'account-delete',
         getInstallUrl: 'github-install-url',
         resyncGithubRepos: 'github-resync',
         listRepoTwinIssues: 'twin-issues-read',

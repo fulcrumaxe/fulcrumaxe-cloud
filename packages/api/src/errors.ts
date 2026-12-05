@@ -67,6 +67,41 @@ export class ReauthRequiredError extends ApiError {
   }
 }
 
+/** PH-3.13 H6c: a deletion request is already open on the account (a second request, or a resume while the window runs). Nothing was changed. */
+export class DeletionPendingError extends ApiError {
+  constructor(message = "this account is already waiting to be deleted; cancel the deletion first") {
+    super(409, "deletion_pending", message);
+  }
+}
+
+/** PH-3.13 H6c: there is no open deletion request to cancel. */
+export class NoDeletionPendingError extends ApiError {
+  constructor(message = "this account has no deletion request to cancel") {
+    super(409, "no_deletion_pending", message);
+  }
+}
+
+/** PH-3.13 H6c: the deletion request this cancel meant to clear was cancelled and replaced while it ran. Nothing was cleared. */
+export class DeletionChangedError extends ApiError {
+  constructor(message = "the deletion request changed while this ran; look again") {
+    super(409, "deletion_changed", message);
+  }
+}
+
+/** PH-3.13 H6c: the deletion request is open, but billing did not confirm the subscription change (the answer was lost or Stripe failed). Cancelling the deletion undoes whatever was applied. */
+export class DeletionBillingUnconfirmedError extends ApiError {
+  constructor(message = "the deletion is pending, but billing could not be confirmed; cancel the deletion to undo it, or leave it") {
+    super(502, "billing_unconfirmed", message);
+  }
+}
+
+/** PH-3.13 H6c: the typed confirmation does not match the account's name. Nothing was changed. */
+export class ConfirmationMismatchError extends ApiError {
+  constructor(message = "the confirmation does not match") {
+    super(422, "confirmation_mismatch", message);
+  }
+}
+
 /** PH-3.13 H6a: the account's data is bigger than one download may be (25 MB). Nothing was written or counted against the person's export allowance. */
 export class ExportTooLargeError extends ApiError {
   constructor(message = "your data is too large to download in one file") {

@@ -1,6 +1,6 @@
 // apps/workspace/e2e/account.spec.ts
 //
-// PH-3.13 H6a, H6b: the Account window's "Download my data" and "Disconnect everything", against the built cloud dist served by fixture-server.mjs. The
+// PH-3.13 H6a, H6b, H6c: the Account window's "Download my data", "Disconnect everything" and "Delete this account", against the built cloud dist served by fixture-server.mjs. The
 // export answer is mocked with page.route(); the document carries the production CSP and Trusted Types directives, so a
 // sink in the app fails here for real. Runs under the desktop, phone and tablet projects.
 
@@ -28,8 +28,17 @@ const RESULT = {
 };
 const FILE = { format_version: 1, exported_at: "2026-12-05T12:00:00.000Z", account_id: "a1", tables: { repos: [{ gh_name: "demo" }] } };
 
+/** What GET /api/v1/account answers, and what the delete and cancel routes do, for the H6c tests. Reset by each boot. */
+const DUE = "2027-01-19T12:00:00.000Z";
+const state = { account: { deletion_due_at: null as string | null, deletion_confirm_text: "octocat", your_role: "owner" }, deletes: [] as unknown[], cancels: 0, deleteAnswer: null as null | ((route: Route) => Promise<void>), cancelAnswer: null as null | ((route: Route) => Promise<void>) };
+
 async function boot(page: Page, answer: (route: Route) => Promise<void>, disconnect: (route: Route) => Promise<void> = (route) => json(route, 200, RESULT)): Promise<{ posts: number; disconnects: number; errors: string[] }> {
   const seen = { posts: 0, disconnects: 0, errors: [] as string[] };
+  state.account = { deletion_due_at: null, deletion_confirm_text: "octocat", your_role: "owner" };
+  state.deletes = [];
+  state.cancels = 0;
+  state.deleteAnswer = null;
+  state.cancelAnswer = null;
   page.on("console", (m) => m.type() === "error" && !m.text().startsWith("Failed to load resource") && seen.errors.push(m.text()));
   page.on("pageerror", (e) => seen.errors.push(`pageerror: ${e.message}`));
   await page.route((u) => u.pathname === "/", async (route) => {
@@ -37,6 +46,19 @@ async function boot(page: Page, answer: (route: Route) => Promise<void>, disconn
     await route.fulfill({ response: res, headers: { ...res.headers(), "content-security-policy": CSP } });
   });
   await page.route("**/api/v1/events", (route) => route.fulfill({ status: 200, contentType: "text/event-stream", body: "event: idle\ndata: {}\n\n" }));
+  await page.route("**/api/v1/account", (route) => json(route, 200, state.account));
+  await page.route("**/api/v1/account/delete", async (route) => {
+    state.deletes.push(route.request().postDataJSON());
+    if (state.deleteAnswer) return state.deleteAnswer(route);
+    state.account.deletion_due_at = DUE;
+    return json(route, 200, { due_at: DUE, subscription: "ends_with_period", parts: RESULT.parts.map((p) => ({ ...p, result: "disconnected", reason: null })), installations: RESULT.installations });
+  });
+  await page.route("**/api/v1/account/delete/cancel", async (route) => {
+    state.cancels++;
+    if (state.cancelAnswer) return state.cancelAnswer(route);
+    state.account.deletion_due_at = null;
+    return json(route, 200, { subscription: "none", still_paused: false });
+  });
   await page.route("**/api/v1/account/export", (route) => {
     seen.posts++;
     return answer(route);
@@ -63,6 +85,19 @@ test.describe("PH-3.13 H6a, H6b: Account window", () => {
     await expect(tid(page, "ac-export")).toBeEnabled();
     expect(seen.posts).toBe(1);
     expect(seen.errors).toEqual([]);
+  });
+
+  test("delete: a pending-but-unconfirmed answer (502 billing_unconfirmed) reloads the account, so the banner and Cancel deletion appear, and says so", async ({ page }) => {
+    await boot(page, (route) => json(route, 200, FILE));
+    state.deleteAnswer = (route) => {
+      state.account.deletion_due_at = DUE;
+      return json(route, 502, err("billing_unconfirmed"));
+    };
+    await tid(page, "ac-delete-confirm").fill("octocat");
+    await tid(page, "ac-delete-button").click();
+    await expect(tid(page, "ac-delete-notice")).toContainText("pending");
+    await expect(tid(page, "ac-banner")).toBeVisible();
+    await expect(tid(page, "ac-cancel-delete")).toBeVisible();
   });
 
   for (const [name, status, code, headers, words] of [
@@ -173,5 +208,124 @@ test.describe("PH-3.13 H6a, H6b: Account window", () => {
     const results = await new AxeBuilder({ page }).include(WIN).analyze();
     expect(results.violations).toEqual([]);
     for (const id of ["ac-confirm", "ac-disconnect"]) expect((await tid(page, id).boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  });
+
+  test("Delete this account waits for the typed text, asks once, then shows the date in words, each part, and the banner with Cancel deletion", async ({ page }) => {
+    const seen = await boot(page, (route) => json(route, 200, FILE));
+    const button = tid(page, "ac-delete-button");
+    await expect(tid(page, "ac-delete-label")).toHaveText('Type "octocat" to confirm');
+    await expect(tid(page, "ac-banner")).toBeHidden();
+    await expect(button).toBeDisabled();
+    await tid(page, "ac-delete-confirm").fill("octoca");
+    await expect(button).toBeDisabled();
+    await button.click({ force: true });
+    expect(state.deletes).toHaveLength(0);
+    await tid(page, "ac-delete-confirm").fill("OctoCat");
+    await expect(button).toBeEnabled();
+    await button.click();
+    await expect(tid(page, "ac-banner")).toBeVisible();
+    const banner = (await tid(page, "ac-banner-text").textContent()) ?? "";
+    expect(banner).toMatch(/^This account will be deleted on .*2027\.$/);
+    expect(banner).not.toMatch(/T12:00|2027-01|undefined|null|NaN/);
+    await expect(tid(page, "ac-delete-notice")).toContainText("Your subscription will end with the period you have paid for.");
+    await expect(page.locator(`${WIN} [data-testid="ac-delete-results"] [data-testid="ac-part"]`)).toHaveCount(3);
+    expect(state.deletes).toEqual([{ confirm: "OctoCat" }]);
+    expect(seen.errors).toEqual([]);
+  });
+
+  for (const [name, status, code, headers, words] of [
+    ["an old sign-in", 403, "reauth_required", {}, "sign in again"],
+    ["a non-owner", 403, "insufficient_role", {}, "Only an owner"],
+    ["a wrong text", 422, "confirmation_mismatch", {}, "not the text"],
+    ["a second request", 409, "deletion_pending", {}, "already waiting"],
+    ["the cap", 429, "rate_limited", { "retry-after": "1800" }, "30 minutes"],
+    ["billing down", 502, "internal_error", {}, "Nothing was changed"],
+    ["a server fault", 500, "internal_error", {}, "That didn't work"],
+  ] as const) {
+    test(`delete: ${name} is a fixed sentence, never the server's text, no banner appears and the button works again`, async ({ page }) => {
+      await boot(page, (route) => json(route, 200, FILE));
+      state.deleteAnswer = (route) => json(route, status, err(code), { ...headers });
+      await tid(page, "ac-delete-confirm").fill("octocat");
+      await tid(page, "ac-delete-button").click();
+      const notice = tid(page, "ac-delete-notice");
+      await expect(notice).toContainText(words);
+      expect((await notice.textContent()) ?? "").not.toMatch(/SECRET-SERVICE-TEXT|undefined|null|NaN|\[object/);
+      await expect(tid(page, "ac-banner")).toBeHidden();
+      await expect(tid(page, "ac-delete-button")).toBeEnabled();
+      const link = tid(page, "ac-delete-signin");
+      if (code === "reauth_required") await expect(link).toHaveAttribute("href", "/api/auth/github");
+      else await expect(link).toBeHidden();
+    });
+  }
+
+  test("a window opened while a deletion is open shows the banner at once; Cancel deletion lifts it; a failing cancel keeps it and says so", async ({ page }) => {
+    await boot(page, (route) => json(route, 200, FILE));
+    // Re-open the window with the server now reporting an open deletion.
+    state.account.deletion_due_at = DUE;
+    await page.evaluate(() => (window as unknown as { FULCWM: Record<string, (id: string) => void> }).FULCWM.close("account"));
+    await page.evaluate(() => (window as unknown as { FULCWM: Record<string, (id: string) => void> }).FULCWM.open("account"));
+    await expect(tid(page, "ac-banner")).toBeVisible();
+    await expect(tid(page, "ac-delete-button")).toHaveCount(0);
+    state.cancelAnswer = (route) => json(route, 502, err("internal_error"));
+    await tid(page, "ac-cancel-delete").click();
+    await expect(tid(page, "ac-cancel-notice")).toContainText("Nothing was changed");
+    await expect(tid(page, "ac-banner")).toBeVisible();
+    state.cancelAnswer = null;
+    await tid(page, "ac-cancel-delete").click();
+    await expect(tid(page, "ac-banner")).toBeHidden();
+    await expect(tid(page, "ac-delete-notice")).toHaveText("Deletion cancelled. Your account is running again.");
+    await expect(tid(page, "ac-delete-button")).toBeVisible();
+    expect(state.cancels).toBe(2);
+  });
+
+  test("when the paid period ended during the window the cancel says to subscribe again", async ({ page }) => {
+    await boot(page, (route) => json(route, 200, FILE));
+    state.account.deletion_due_at = DUE;
+    await page.evaluate(() => (window as unknown as { FULCWM: Record<string, (id: string) => void> }).FULCWM.close("account"));
+    await page.evaluate(() => (window as unknown as { FULCWM: Record<string, (id: string) => void> }).FULCWM.open("account"));
+    state.cancelAnswer = async (route) => {
+      state.account.deletion_due_at = null;
+      return json(route, 200, { subscription: "ended", still_paused: false });
+    };
+    await tid(page, "ac-cancel-delete").click();
+    await expect(tid(page, "ac-delete-notice")).toContainText("subscribe again");
+  });
+
+  test("the delete controls and the banner have no accessibility violations and are full-size touch targets", async ({ page }) => {
+    await boot(page, (route) => json(route, 200, FILE));
+    await tid(page, "ac-delete-confirm").fill("octocat");
+    for (const id of ["ac-delete-confirm", "ac-delete-button"]) await expect.poll(async () => (await tid(page, id).boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    expect((await new AxeBuilder({ page }).include(WIN).analyze()).violations).toEqual([]);
+    await tid(page, "ac-delete-button").click();
+    await expect(tid(page, "ac-banner")).toBeVisible();
+    await expect.poll(async () => (await tid(page, "ac-cancel-delete").boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    expect((await new AxeBuilder({ page }).include(WIN).analyze()).violations).toEqual([]);
+  });
+
+  test("a member sees the date but is offered neither Cancel deletion nor the delete form; an earlier owner pause is not called running again", async ({ page }) => {
+    await boot(page, (route) => json(route, 200, FILE));
+    state.account.deletion_due_at = DUE;
+    state.account.your_role = "member";
+    await page.evaluate(() => (window as unknown as { FULCWM: Record<string, (id: string) => void> }).FULCWM.close("account"));
+    await page.evaluate(() => (window as unknown as { FULCWM: Record<string, (id: string) => void> }).FULCWM.open("account"));
+    await expect(tid(page, "ac-banner-text")).toContainText("This account will be deleted on");
+    await expect(tid(page, "ac-cancel-delete")).toHaveCount(0);
+    state.account.deletion_due_at = null;
+    await page.evaluate(() => (window as unknown as { FULCWM: Record<string, (id: string) => void> }).FULCWM.close("account"));
+    await page.evaluate(() => (window as unknown as { FULCWM: Record<string, (id: string) => void> }).FULCWM.open("account"));
+    await expect(tid(page, "ac-delete")).toContainText("Only an owner can ask");
+    await expect(tid(page, "ac-delete-button")).toHaveCount(0);
+
+    state.account.your_role = "admin";
+    state.account.deletion_due_at = DUE;
+    state.cancelAnswer = async (route) => {
+      state.account.deletion_due_at = null;
+      return json(route, 200, { subscription: "none", still_paused: true });
+    };
+    await page.evaluate(() => (window as unknown as { FULCWM: Record<string, (id: string) => void> }).FULCWM.close("account"));
+    await page.evaluate(() => (window as unknown as { FULCWM: Record<string, (id: string) => void> }).FULCWM.open("account"));
+    await tid(page, "ac-cancel-delete").click();
+    await expect(tid(page, "ac-delete-notice")).toContainText("still paused");
+    await expect(tid(page, "ac-delete-notice")).not.toContainText("running again");
   });
 });

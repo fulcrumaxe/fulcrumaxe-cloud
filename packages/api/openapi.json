@@ -61,6 +61,23 @@
                         "operator_subscription",
                         "own_key"
                       ]
+                    },
+                    "deletion_due_at": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "deletion_confirm_text": {
+                      "type": "string"
+                    },
+                    "your_role": {
+                      "type": "string",
+                      "enum": [
+                        "owner",
+                        "admin",
+                        "member"
+                      ]
                     }
                   },
                   "required": [
@@ -71,7 +88,10 @@
                     "share_public_figures",
                     "cancel_at_period_end",
                     "current_period_end",
-                    "model_source"
+                    "model_source",
+                    "deletion_due_at",
+                    "deletion_confirm_text",
+                    "your_role"
                   ],
                   "additionalProperties": false
                 }
@@ -451,7 +471,7 @@
             }
           },
           "409": {
-            "description": "Error `not_paused` or `payment_not_settled`.",
+            "description": "Error `not_paused`, `payment_not_settled`, or `deletion_pending` (a deletion request is open: cancel it to resume).",
             "content": {
               "application/json": {
                 "schema": {
@@ -734,6 +754,365 @@
           },
           "404": {
             "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Error `rate_limited`: this account or user made too many calls to this operation in a short time. Carries an integer `Retry-After` in seconds; nothing was done.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before trying again.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/account/delete": {
+      "post": {
+        "operationId": "requestAccountDeletion",
+        "summary": "Ask to delete the account (owner, session only)",
+        "description": "Owner only, session only (a token is 403 `session_required`). The session must have signed in within the last 15 minutes, else 403 `reauth_required`. Body `{ confirm }` must be the text `deletion_confirm_text` of `GET /api/v1/account` (422 `confirmation_mismatch` otherwise; nothing is changed). At most 5 an hour per account. Starts a 14-day window: the account is paused, the model key, Vercel token and Hetzner token are removed (a part that failed says so; use disconnect-all to retry it), the Stripe subscription is set to end with its paid period, and one `account.delete_requested` audit row is written. Nothing on GitHub is removed: `installations` lists them with GitHub's own page. 409 `deletion_pending` when a request is already open (nothing is changed); 502 `internal_error` when billing refused the change (nothing is changed, try again); 502 `billing_unconfirmed` when billing did not answer: the deletion IS pending, and cancelling it undoes whatever billing applied.",
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {
+                  "confirm": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  }
+                },
+                "required": [
+                  "confirm"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Ask to delete the account (owner, session only)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "type": "object",
+                  "properties": {
+                    "due_at": {
+                      "type": "string"
+                    },
+                    "subscription": {
+                      "type": "string",
+                      "enum": [
+                        "none",
+                        "ends_with_period",
+                        "already_ending",
+                        "ended"
+                      ]
+                    },
+                    "parts": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "part": {
+                            "type": "string",
+                            "enum": [
+                              "model_key",
+                              "vercel",
+                              "hetzner"
+                            ]
+                          },
+                          "label": {
+                            "type": "string"
+                          },
+                          "result": {
+                            "type": "string",
+                            "enum": [
+                              "disconnected",
+                              "not_connected",
+                              "failed"
+                            ]
+                          },
+                          "message": {
+                            "type": "string"
+                          },
+                          "reason": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "enum": [
+                                  "credential_in_use"
+                                ]
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          }
+                        },
+                        "required": [
+                          "part",
+                          "label",
+                          "result",
+                          "message",
+                          "reason"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "installations": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string"
+                          },
+                          "app_kind": {
+                            "type": "string",
+                            "enum": [
+                              "team",
+                              "team_readonly",
+                              "site_kit"
+                            ]
+                          },
+                          "uninstall_url": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "app_kind",
+                          "uninstall_url"
+                        ],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": [
+                    "due_at",
+                    "subscription",
+                    "parts",
+                    "installations"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Error `deletion_pending`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Error `confirmation_mismatch`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Error `rate_limited`: this account or user made too many calls to this operation in a short time. Carries an integer `Retry-After` in seconds; nothing was done.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before trying again.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Error `internal_error` (nothing changed) or `billing_unconfirmed` (the deletion is pending).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/account/delete/cancel": {
+      "post": {
+        "operationId": "cancelAccountDeletion",
+        "summary": "Cancel a deletion request (owner or admin, session only)",
+        "description": "Owner or admin, session only. Clears the window, lifts the pause the request made (a pause the owner chose earlier stays) and undoes the Stripe setting the request made, so the paid period continues. `subscription: ended` means the paid period ran out during the window: the account is back, and the person must subscribe again. Keys removed by the request are not restored. `still_paused: true` means an earlier pause by the owner remains. 409 `no_deletion_pending` when there is nothing to cancel, or `deletion_changed` when the request was replaced while this ran (nothing is cleared); 502 when the billing provider could not be reached (the window stays open; try again). Writes one `account.delete_cancelled` audit row.",
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Cancel a deletion request (owner or admin, session only)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "type": "object",
+                  "properties": {
+                    "subscription": {
+                      "type": "string",
+                      "enum": [
+                        "none",
+                        "ends_with_period",
+                        "already_ending",
+                        "ended"
+                      ]
+                    },
+                    "still_paused": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "subscription",
+                    "still_paused"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Error `no_deletion_pending` or `deletion_changed`.",
             "content": {
               "application/json": {
                 "schema": {
