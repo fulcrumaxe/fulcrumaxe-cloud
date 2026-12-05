@@ -1,0 +1,6 @@
+{
+  "notices": [
+    { "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa02", "kind": "billing.tax_location_needed", "ref": null, "created_at": "2026-12-05T09:30:00.000Z" },
+    { "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa01", "kind": "billing.engines_over_paid", "ref": null, "created_at": "2026-12-04T15:00:00.000Z" }
+  ]
+}

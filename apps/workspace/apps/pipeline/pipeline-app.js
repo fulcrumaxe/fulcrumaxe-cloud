@@ -27,6 +27,7 @@ import { NEEDS_YOU_APP, createInsightPanel, createPlan } from "./pipeline-insigh
 // One source for the count: the Needs you app's own reads and row rules (D#37 C47). Nothing of them is copied here.
 import { LIVE_EVENTS, entryLabel, readNeedsYouCount } from "../needs-you/needs-you-model.js";
 import { approveView, canApprove, createApprove, createInbox } from "./pipeline-actions.js";
+import { createNotices } from "./pipeline-notices.js";
 import { createRepoLoader, getAllPages } from "./pipeline-storage.js";
 
 const FULC = window.FULC;
@@ -502,9 +503,11 @@ function mountTabs(contentEl, launchArg) {
     board.select(id);
   };
   const inbox = createInbox({ call: api, getRepo: repoOf, onOpenWorkItem: goBoard });
+  // FU-562: the account's own notices sit above the proposals; they do not depend on the repository picker.
+  const notices = createNotices({ call: api });
   const plan = createPlan({ call: api, getRepo: repoOf });
   const views = {
-    inbox: { host: h("div", { class: "pl-tab-panel", id: "pl-panel-inbox", role: "tabpanel", "aria-labelledby": "pl-tab-inbox", "data-tab": "inbox" }, inbox.el), ctl: inbox },
+    inbox: { host: h("div", { class: "pl-tab-panel", id: "pl-panel-inbox", role: "tabpanel", "aria-labelledby": "pl-tab-inbox", "data-tab": "inbox" }, notices.el, inbox.el), ctl: { load: () => { notices.load(); inbox.load(); } } },
     plan: { host: h("div", { class: "pl-tab-panel", id: "pl-panel-plan", role: "tabpanel", "aria-labelledby": "pl-tab-plan", "data-tab": "plan" }, plan.el), ctl: plan },
   };
   const bar = h("div", { class: "pl-tabs", role: "tablist", "aria-label": "Pipeline views", "data-testid": "pl-tabs" });
@@ -622,6 +625,7 @@ function mountTabs(contentEl, launchArg) {
       }
       board.destroy();
       inbox.destroy();
+      notices.destroy();
       plan.destroy();
       contentEl.replaceChildren();
     },

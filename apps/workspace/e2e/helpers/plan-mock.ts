@@ -115,6 +115,12 @@ export interface PlanMock {
   estimateMeta: { margin_pct: number | null; remaining_budget_usd: number; first_run_usd: number };
   /** D#483 S5-b1a-2: what the weekly auto-start route answers; null (the default) leaves it unanswered (404), as before the Inbox read it. */
   autostart: Record<string, unknown> | null;
+  /** FU-562: the account notices the list route answers (newest first); null (the default) leaves the route unanswered (404), as before the Inbox read it. */
+  notices: { id: string; kind: string; ref: string | null; created_at: string }[] | null;
+  /** FU-562: the next answers to a dismiss, consumed one per POST (then the stand-in removes the notice and answers 200). */
+  dismiss: Reply[];
+  /** FU-562: what the billing portal route answers (default: a Stripe billing portal link). */
+  portal: Reply;
   /** Requests held open until released (see holdRequest). Each holds the first request that matches, once. */
   holds: { re: RegExp; used: boolean; release: () => void; gate: Promise<void> }[];
 }
@@ -157,6 +163,9 @@ export function newMock(): PlanMock {
     estimates: null,
     estimateMeta: { margin_pct: 20, remaining_budget_usd: 437, first_run_usd: 10 },
     autostart: null,
+    notices: null,
+    dismiss: [],
+    portal: { status: 200, json: { url: "https://billing.stripe.com/p/session/test_123" } },
     holds: [],
   };
 }
@@ -187,6 +196,7 @@ export async function installMock(page: Page, m: PlanMock) {
       await hold.gate;
     }
     if (req.method() === "GET") {
+      if (p === "/api/v1/account/notices" && m.notices) return send(route, { status: 200, json: { notices: m.notices } });
       if (p === "/api/v1/work-items") return send(route, { status: 200, json: { data: [], next_cursor: null } });
       if (p === "/api/v1/account/autostart-envelope" && m.autostart) return send(route, { status: 200, json: m.autostart });
       if (p === "/api/v1/repos") return m.reposFail ? send(route, refusal(500, "internal_error")) : send(route, { status: 200, json: m.repos });
@@ -233,6 +243,15 @@ export async function installMock(page: Page, m: PlanMock) {
       return send(route, refusal(404, "not_found"));
     }
     m.posts.push({ method: req.method(), path: p, key: req.headers()["idempotency-key"], type: req.headers()["content-type"], body: req.postData() });
+    if (p === "/api/v1/billing/portal-session") return send(route, m.portal);
+    const nd = /^\/api\/v1\/account\/notices\/([^/]+)\/dismiss$/.exec(p);
+    if (nd) {
+      const forced = m.dismiss.shift();
+      if (forced) return send(route, forced);
+      if (!m.notices || !m.notices.some((x) => x.id === nd[1])) return send(route, refusal(404, "not_found"));
+      m.notices = m.notices.filter((x) => x.id !== nd[1]);
+      return send(route, { status: 200, json: { id: nd[1], dismissed: true } });
+    }
     if (/\/plan-imports$/.test(p)) {
       const r = m.importReply.shift() ?? { status: 202, json: fx("startPlanImport", "202-started.json") };
       if (r.status === 202 && m.onImport) m.onImport();
