@@ -87,6 +87,9 @@ describe('surface settings [pg]', () => {
     }
   };
   /** Runs `fn` as the staff console for one staff member; `check` runs as the migration owner on the same transaction before it rolls back. */
+  // Everything an asStaff body writes lands in one transaction, so created_at ties (now() is fixed per
+  // transaction) and ids are random uuids. cmin is the command counter that inserted the row: strictly
+  // increasing per statement, unlike ctid, which follows free space and can come back reversed.
   const asStaff = async <T>(staff: string | undefined, fn: (c: PoolClient) => Promise<T>, check?: (c: PoolClient) => Promise<void>): Promise<T> => {
     await admin.query('BEGIN');
     try {
@@ -397,7 +400,7 @@ describe('surface settings [pg]', () => {
         expect((await setEnv(c, 'pipeline', 'on', '  open the pipeline  ')).rows).toEqual([{ v: 'on' }]);
         await setEnv(c, 'pipeline', 'off', 'closing it again');
       }, async (c) => {
-        const rows = await c.query(`SELECT action, account_id, reason, payload FROM staff_audit_log WHERE staff_id = $1 ORDER BY ctid`, [staff]);
+        const rows = await c.query(`SELECT action, account_id, reason, payload FROM staff_audit_log WHERE staff_id = $1 ORDER BY cmin::text::int`, [staff]);
         expect(rows.rows).toEqual([
           { action: 'surface.environment_set', account_id: null, reason: 'open the pipeline', payload: { surface_key: 'pipeline', state: 'on', previous: null } },
           { action: 'surface.environment_set', account_id: null, reason: 'closing it again', payload: { surface_key: 'pipeline', state: 'off', previous: 'on' } },
@@ -413,12 +416,12 @@ describe('surface settings [pg]', () => {
         await setAcct(c, acct, 'memory', 'on', 'private beta reason');
         await c.query(`SELECT ops_clear_account_surface($1, 'memory', 'beta over')`, [acct]);
       }, async (c) => {
-        const staffRows = await c.query(`SELECT action, reason, payload FROM staff_audit_log WHERE staff_id = $1 AND account_id = $2 ORDER BY ctid`, [staff, acct]);
+        const staffRows = await c.query(`SELECT action, reason, payload FROM staff_audit_log WHERE staff_id = $1 AND account_id = $2 ORDER BY cmin::text::int`, [staff, acct]);
         expect(staffRows.rows).toEqual([
           { action: 'surface.account_set', reason: 'private beta reason', payload: { surface_key: 'memory', state: 'on', previous: null } },
           { action: 'surface.account_cleared', reason: 'beta over', payload: { surface_key: 'memory', previous: 'on' } },
         ]);
-        const tenantRows = await c.query(`SELECT action, actor, payload FROM audit_log WHERE account_id = $1 AND actor = $2 ORDER BY ctid`, [acct, `staff:${staff}`]);
+        const tenantRows = await c.query(`SELECT action, actor, payload FROM audit_log WHERE account_id = $1 AND actor = $2 ORDER BY cmin::text::int`, [acct, `staff:${staff}`]);
         expect(tenantRows.rows).toEqual([
           { action: 'surface.account_set', actor: `staff:${staff}`, payload: { surface_key: 'memory', state: 'on', previous: null } },
           { action: 'surface.account_cleared', actor: `staff:${staff}`, payload: { surface_key: 'memory', previous: 'on' } },
@@ -437,7 +440,7 @@ describe('surface settings [pg]', () => {
         expect((await c.query(`SELECT ops_clear_account_surface($1, 'vercel', 'nothing here') AS v`, [acct])).rows).toEqual([{ v: false }]);
       }, async (c) => {
         expect((await c.query(`SELECT 1 FROM surface_settings WHERE surface_key = 'vercel'`)).rowCount).toBe(0);
-        const actions = (await c.query(`SELECT action FROM staff_audit_log WHERE staff_id = $1 ORDER BY ctid`, [staff])).rows.map((r) => r.action);
+        const actions = (await c.query(`SELECT action FROM staff_audit_log WHERE staff_id = $1 ORDER BY cmin::text::int`, [staff])).rows.map((r) => r.action);
         expect(actions).toEqual(['surface.environment_set', 'surface.environment_cleared']);
       });
     });
