@@ -1,7 +1,8 @@
 import type { Pool } from "pg";
 import { getMemberRole, type MembershipRole } from "@fx/core/src/tenancy/authorize.js";
 import { getSessionEpochAndRevocation } from "@fx/core/src/auth/identity.js";
-import { SESSION_COOKIE_NAME, verifySession } from "@fx/core/src/auth/session.js";
+import { verifySession } from "@fx/core/src/auth/session.js";
+import { readSessionCookie } from "@fx/core/src/auth/sessionCookie.js";
 import { UnauthenticatedError } from "./errors.js";
 import type { PrincipalKind, Scope } from "./registry.js";
 import { clientIpFromRequest } from "./ratelimit/limits.js";
@@ -22,13 +23,15 @@ export interface Principal {
 }
 
 /**
- * Extracts `SESSION_COOKIE_NAME`'s value from a raw `Cookie` header.
- * Deliberately hand-rolled rather than `NextRequest`'s `.cookies` API:
- * `packages/api` has no dependency on `next/server` at all (see
- * `handler.ts`'s own file-level note on why it takes the Fetch API's
- * plain `Request`), and `test/handler.test.ts` builds requests with
- * `new Request(...)`, which has no `.cookies` property to read. Returns
- * undefined when the header, or the named cookie within it, is absent.
+ * Extracts the session cookie's value from a raw `Cookie` header with the ONE shared strict parser
+ * (`@fx/core/src/auth/sessionCookie.ts`), the same one the Next middleware and every `apps/web`
+ * session route use. `packages/api` has no dependency on `next/server` (see `handler.ts`'s
+ * file-level note on why it takes the Fetch API's plain `Request`), so it hands that parser the
+ * header string. Returns undefined when the cookie is absent.
+ *
+ * A header that names the session cookie more than once, in any spelling, throws
+ * `UnauthenticatedError` (401): it is never resolved to one of the copies, because the two old
+ * parsers picked different ones (the account holder could steer a gate and the dispatcher apart).
  *
  * Security fix round item (CWE-755, #126 security re-review, API-1c's
  * to fix): `decodeURIComponent` throws `URIError` on a malformed `%`
@@ -42,22 +45,9 @@ export interface Principal {
  * meaningfully different from no credential at all.
  */
 export function sessionCookieFromHeader(req: Request): string | undefined {
-  const header = req.headers.get("cookie");
-  if (!header) return undefined;
-  for (const part of header.split(";")) {
-    const eq = part.indexOf("=");
-    if (eq === -1) continue;
-    const name = part.slice(0, eq).trim();
-    if (name === SESSION_COOKIE_NAME) {
-      try {
-        return decodeURIComponent(part.slice(eq + 1).trim());
-      } catch {
-        // fx-swallow-ok: a cookie with a malformed % escape (URIError) is no session; the caller is unauthenticated
-        return undefined;
-      }
-    }
-  }
-  return undefined;
+  const read = readSessionCookie(req.headers.get("cookie"));
+  if (read.kind === "ambiguous") throw new UnauthenticatedError();
+  return read.kind === "one" ? read.value : undefined;
 }
 
 /**
@@ -130,18 +120,6 @@ export function principalIdOf(principal: Principal): string {
   return `session:${principal.userId}`;
 }
 
-/** How many cookies of the Cookie header are the session cookie, named the way `sessionCookieFromHeader` names them (the part before the first `=`, trimmed). */
-export function sessionCookieCount(req: Request): number {
-  const header = req.headers.get("cookie");
-  if (!header) return 0;
-  let n = 0;
-  for (const part of header.split(";")) {
-    const eq = part.indexOf("=");
-    if (eq !== -1 && part.slice(0, eq).trim() === SESSION_COOKIE_NAME) n++;
-  }
-  return n;
-}
-
 export async function resolvePrincipal(
   req: Request,
   pool: Pool,
@@ -158,8 +136,7 @@ export async function resolvePrincipal(
     return resolveApiTokenImpl(pool, authHeader, clientIpFromRequest(req), rateLimitStore);
   }
 
-  // A Cookie header naming the session cookie more than once is ambiguous (parsers disagree on which one counts): refused, whatever the values.
-  if (sessionCookieCount(req) > 1) throw new UnauthenticatedError();
+  // sessionCookieFromHeader refuses (401) a header that names the session cookie more than once, whatever the values.
   const cookieToken = sessionCookieFromHeader(req);
   if (cookieToken) {
     const session = await verifySession(cookieToken);

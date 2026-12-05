@@ -6,7 +6,7 @@ import { bucketKeyForAnonIp, clientIpFromRequest } from "@fx/api/src/ratelimit/l
 import { pgSessionLimiter, SESSION_LIMITS, type SessionSubject } from "@fx/api/src/ratelimit/session.js";
 import { RateLimitedError } from "@fx/api/src/errors.js";
 import { platformOpsPool } from "@fx/api/src/sse/pools.js";
-import { SESSION_COOKIE_NAME } from "@fx/core/src/auth/session";
+import { hasSessionCookie } from "@fx/core/src/auth/sessionCookie";
 import { CLIENT_ANONYMOUS_CODE, CLIENT_ERROR_CODES, CLIENT_WINDOW_IDS, reportError } from "@fx/telemetry";
 import { resolveActiveSession } from "../../../lib/shell/session-guard";
 import { applySecurityHeaders } from "../../../lib/shell/headers";
@@ -115,7 +115,7 @@ function defaultDeps(): RumDeps {
 
 async function defaultResolveSession(req: NextRequest): Promise<SessionSubject | null> {
   // No cookie is the common anonymous case and must not open a database connection.
-  if (!req.cookies.has(SESSION_COOKIE_NAME)) return null;
+  if (!hasSessionCookie(req.headers.get("cookie"))) return null;
   const resolved = await resolveActiveSession(req, { platformOpsPool: platformOpsPool() });
   return resolved ? { accountId: resolved.session.accountId, userId: resolved.session.userId } : null;
 }

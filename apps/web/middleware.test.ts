@@ -49,6 +49,17 @@ describe("middleware session step", () => {
     delete process.env.FX_SESSION_SECRET;
   });
 
+  it("exposes no identity when the session cookie is repeated, in any spelling, and still exposes it for a single whitespace-spelled copy", async () => {
+    const token = await signSession({ userId: "u-1", accountId: "a-1" }, env);
+    process.env.FX_SESSION_SECRET = env.FX_SESSION_SECRET;
+    const call = (cookie: string) => middleware(new NextRequest("https://example.test/", { headers: { cookie } }));
+    for (const cookie of [`${SESSION_COOKIE_NAME}=${token}; ${SESSION_COOKIE_NAME}=${token}`, `${SESSION_COOKIE_NAME}=${token}; ${SESSION_COOKIE_NAME} =x`, `${SESSION_COOKIE_NAME}=x;\t${SESSION_COOKIE_NAME}=${token}`]) {
+      expect((await call(cookie)).headers.get("x-middleware-request-x-fx-user-id"), cookie).toBeNull();
+    }
+    expect((await call(`${SESSION_COOKIE_NAME} =${token}`)).headers.get("x-middleware-request-x-fx-user-id")).toBe("u-1");
+    delete process.env.FX_SESSION_SECRET;
+  });
+
   // Security fix round item 2: middleware.ts:39 copied req.headers verbatim
   // (via `new Headers(req.headers)`) and sessionStep only ever SET the
   // x-fx-* headers, never cleared them -- so a caller with no cookie, or an
