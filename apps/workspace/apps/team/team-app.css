@@ -143,3 +143,23 @@
 .tc-bar { position: absolute; top: 0; bottom: 0; background: var(--accent, #1aff80); min-width: 3px; }
 .tc-bar[data-state="running"] { background: repeating-linear-gradient(90deg, var(--accent, #1aff80) 0 6px, transparent 6px 9px); }
 .tc-bar[data-state="unknown"] { background: transparent; border: 1px dashed var(--accent, #1aff80); }
+
+/* The Console's pinned asks: the Needs you app's answer controls (the same markup, the ny- classes) drawn inside the Team app, so they carry their own rules here. */
+.tc-asks { margin-bottom: 12px; }
+.tc-sr { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; border: 0; }
+.tc-ask .ny-sentence { margin: 0; overflow-wrap: anywhere; font-weight: 600; }
+.tc-ask .ny-refs { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 4px 0; }
+.tc-ask .ny-link { display: inline-block; min-height: 24px; color: inherit; text-decoration: underline; }
+.tc-ask .ny-answer { margin-top: 8px; }
+.tc-ask .ny-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.tc-ask .ny-btn { min-height: 44px; padding: 4px 12px; background: var(--bg-surface, #0a0a0a); border: 1px solid var(--border, rgba(26, 255, 128, 0.3)); border-radius: var(--border-radius-sm, 0); color: inherit; font: inherit; cursor: pointer; }
+.tc-ask .ny-btn[aria-disabled="true"] { opacity: 0.55; cursor: not-allowed; border-style: dashed; }
+.tc-ask .ny-note-field { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; }
+.tc-ask .ny-note-label { font-weight: 600; }
+.tc-ask .ny-note { box-sizing: border-box; width: 100%; min-height: 44px; padding: 4px 8px; background: var(--bg-surface, #0a0a0a); border: 1px solid var(--border, rgba(26, 255, 128, 0.3)); border-radius: var(--border-radius-sm, 0); color: inherit; font: inherit; }
+.tc-ask .ny-note[aria-disabled="true"] { border-style: dashed; }
+.tc-ask .ny-count, .tc-ask .ny-muted { font-size: 0.8rem; }
+.tc-ask .ny-warn { margin: 6px 0; padding-left: 8px; border-left: 3px solid var(--accent, #1aff80); font-weight: 600; overflow-wrap: anywhere; }
+.tc-ask .ny-reason { margin: 6px 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.tc-ask :is(.ny-btn, .ny-note, .ny-link):focus-visible { outline: 3px solid var(--text-primary, #1aff80); outline-offset: 2px; }
+@container (max-width: 520px) { .tc-ask .ny-btn { flex: 1 1 100%; } }
