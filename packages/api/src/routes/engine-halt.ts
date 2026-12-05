@@ -5,6 +5,7 @@ import { markRunnerWork } from "@fx/core/src/pendingWork.js";
 import { assertRepoIdShape } from "@fx/core/src/repos/read.js";
 import { ForbiddenError, NotFoundError } from "@fx/core/src/tenancy/errors.js";
 import { withTenant } from "@fx/core/src/tenancy/withTenant.js";
+import { ReauthRequiredError } from "../errors.js";
 import type { RouteEntry } from "../registry.js";
 
 /**
@@ -33,6 +34,9 @@ const clearReplySchema = z.object({
   halt_epoch: z.number().int(),
   halted: z.literal(false),
 });
+
+/** Clearing a halt needs a sign-in no older than this. The check reads the cookie's own `sessionStart` (fixed at sign-in, never moved by a refresh), so a long-lived tab cannot keep it fresh. */
+const CLEAR_HALT_MAX_SESSION_AGE_MS = 10 * 60 * 1000;
 
 /** Maps the halt module's refusals to the API's. Everything else is rethrown as it is. */
 function mapHaltError(error: unknown): unknown {
@@ -82,7 +86,8 @@ export const engineHaltRoutes: RouteEntry[] = [
     summary: "Lift one repo's engine halt. Only a person can; the epoch stays",
     description:
       "Clears the marker and writes `engine_halt.cleared` in the same transaction. The `halt_epoch` does not change. The engine is not restarted: a person starts it again. " +
-      "A clear when the repo is not halted answers 200 and writes nothing. Owner or admin, session only: no API token, runner or engine command can clear a halt.",
+      "A clear when the repo is not halted answers 200 and writes nothing. Owner or admin, session only: no API token, runner or engine command can clear a halt. " +
+      "The session must have signed in within the last 10 minutes; an older one is refused with 403 `reauth_required` and nothing changes, and the person signs in again and retries.",
     principals: ["session"],
     minRole: "admin",
     idempotency: "never",
@@ -93,7 +98,9 @@ export const engineHaltRoutes: RouteEntry[] = [
     async handler(ctx, input) {
       const repoId = input.params.id!;
       assertRepoIdShape(repoId);
-      const { accountId, userId } = ctx.principal;
+      const { accountId, userId, sessionStartMs } = ctx.principal;
+      // After the shape check, before any read or write. A session with no start time (not expected on a session route) is treated as too old: it fails closed.
+      if (sessionStartMs === undefined || Date.now() - sessionStartMs > CLEAR_HALT_MAX_SESSION_AGE_MS) throw new ReauthRequiredError("sign in again to clear the halt");
       try {
         const result = await withTenant(ctx.pool, accountId, userId, async (client) => {
           const r = await clearEngineHalt(client, repoId);

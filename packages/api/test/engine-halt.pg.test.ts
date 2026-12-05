@@ -52,6 +52,12 @@ describe('EB-11a: engine halt routes', () => {
     const req = new Request(`http://localhost/api/v1${urlPath}`, { method, headers: h, body: method === 'GET' ? undefined : JSON.stringify(body ?? {}) });
     return handleApiRequest(req, appUserPool, platformOpsPool, ROUTES);
   }
+  /** A session that signed in `ageMs` ago (its `sessionStart`), as a refresh of an old sign-in would still carry. */
+  async function callAged(identity: Identity, ageMs: number, method: string, urlPath: string): Promise<Response> {
+    const cookie = await signSession(identity, process.env, { now: () => Date.now() - ageMs });
+    const req = new Request(`http://localhost/api/v1${urlPath}`, { method, headers: { cookie: `${SESSION_COOKIE_NAME}=${cookie}`, 'content-type': 'application/json' }, body: method === 'GET' ? undefined : '{}' });
+    return handleApiRequest(req, appUserPool, platformOpsPool, ROUTES);
+  }
   async function addMember(accountId: string, role: 'admin' | 'member'): Promise<Identity> {
     const userId = randomUUID();
     await seedUser(admin, userId);
@@ -155,6 +161,41 @@ describe('EB-11a: engine halt routes', () => {
       expect(res.status, url).toBe(401);
     }
     expect(await marker(f.repoId)).toBeUndefined();
+  });
+
+  it('clear needs a recent sign-in: a session older than 10 minutes gets 403 reauth_required and the halt, its marker and the audit trail are untouched', async () => {
+    const f = await fixture();
+    await call(f.owner, 'POST', `/engine/repos/${f.repoId}/halt`);
+    for (const who of [f.owner, f.adminUser]) {
+      const res = await callAged(who, 10 * 60_000 + 5_000, 'POST', `/engine/repos/${f.repoId}/halt/clear`);
+      expect(res.status).toBe(403);
+      expect((await errOf(res)).error.code).toBe('reauth_required');
+    }
+    expect(await marker(f.repoId)).toEqual({ halted: true, halt_epoch: 1 });
+    expect((await audits(f.owner.accountId)).map((r) => r.action)).toEqual(['engine_halt.set']);
+  });
+
+  it('clear with a fresh sign-in passes (9 minutes old is inside the window), and the same old session can still halt: only the clear needs the recent sign-in', async () => {
+    const f = await fixture();
+    const old = await callAged(f.owner, 3_600_000, 'POST', `/engine/repos/${f.repoId}/halt`);
+    expect(old.status).toBe(200);
+    const res = await callAged(f.adminUser, 9 * 60_000, 'POST', `/engine/repos/${f.repoId}/halt/clear`);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ halt_epoch: 1, halted: false });
+    expect(await marker(f.repoId)).toEqual({ halted: false, halt_epoch: 1 });
+  });
+
+  it('the role and account checks come first and are unchanged: an old session of a member is 403 insufficient_role, of another account 404, a token still session_required', async () => {
+    const f = await fixture();
+    await call(f.owner, 'POST', `/engine/repos/${f.repoId}/halt`);
+    const member = await callAged(f.member, 3_600_000, 'POST', `/engine/repos/${f.repoId}/halt/clear`);
+    expect(member.status).toBe(403);
+    expect((await errOf(member)).error.code).toBe('insufficient_role');
+    const other = await call(f.other, 'POST', `/engine/repos/${f.repoId}/halt/clear`);
+    expect(other.status).toBe(404);
+    const res = await call(f.owner, 'POST', `/engine/repos/${f.repoId}/halt/clear`, {}, await tokenFor(f.owner));
+    expect((await errOf(res)).error.code).toBe('session_required');
+    expect(await marker(f.repoId)).toEqual({ halted: true, halt_epoch: 1 });
   });
 
   it('L3: a plain member gets 403 on both routes, and nothing is written', async () => {

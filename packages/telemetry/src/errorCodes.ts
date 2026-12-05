@@ -258,6 +258,7 @@ export const OWN_ERROR_CODES: readonly string[] = [
   "preview_used",
   "public_default_branch_not_main",
   "rate_limited",
+  "reauth_required",
   "repo_not_connected",
   "run_actions_unavailable",
   "run_not_retryable",

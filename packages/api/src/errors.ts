@@ -60,6 +60,13 @@ export class InsufficientScopeError extends ApiError {
   }
 }
 
+/** A step that needs a recent sign-in (clearing an engine halt) was tried on an older session: the person signs in again and tries once more. Nothing was changed. */
+export class ReauthRequiredError extends ApiError {
+  constructor(message = "sign in again to do this") {
+    super(403, "reauth_required", message);
+  }
+}
+
 /** A cookie-authenticated stream open that a browser sent from another site (D#31 API-5b): its own code, not `insufficient_role`. */
 export class CrossSiteRefusedError extends ApiError {
   constructor(message = "cross-site stream request refused") {

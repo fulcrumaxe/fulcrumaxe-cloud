@@ -18,6 +18,8 @@ export interface Principal {
   /** A session's scopes are unrestricted by definition -- callers should check `role`, not `scopes`, for a session principal. Populated (as the intersection with the creator's current role) for a token principal from API-3b onward. */
   scopes: Scope[];
   tokenId?: string;
+  /** A session principal only: when the person signed in, in ms since epoch (the cookie's `sessionStart`, which a refresh never changes). A token principal has none. */
+  sessionStartMs?: number;
   /** D#597 CC-4: set only on an assistant delegation token -- the one repo it is bound to and the client that asked. */
   delegation?: { repoId: string; clientId: string };
 }
@@ -145,7 +147,7 @@ export async function resolvePrincipal(
       if (live && live.epoch === session.epoch && !live.revoked) {
         const role = await getMemberRole(pool, session.accountId, session.userId);
         if (role) {
-          return { kind: "session", accountId: session.accountId, userId: session.userId, role, scopes: [] };
+          return { kind: "session", accountId: session.accountId, userId: session.userId, role, scopes: [], sessionStartMs: session.sessionStart };
         }
       }
     }
