@@ -65,6 +65,9 @@ coverage/
 # regenerable understand-anything knowledge graph -- docs cite code, not this
 .ua/
 
+# Per-checkout Vercel link (.vercel/project.json). Written locally by vercel link and copied into deploy trees; never committed.
+.vercel/
+
 # >>> AUTONOMOUS_TEAM_BOOTSTRAP_GITIGNORE_START >>>
 # Installed by loop-bootstrap. Everything below is runtime state the team
 # regenerates — never commit it. Everything bootstrap installed that is NOT
