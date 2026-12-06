@@ -33,7 +33,7 @@
 .tm-chip { padding: 2px 8px; border: 1px solid var(--accent, #1aff80); font-weight: 600; }
 .tm-chip:empty { display: none; }
 .tm-runner { overflow-wrap: anywhere; }
-.tm-banner, .tm-op-why { margin: 8px 0; padding: 8px 10px; border: 2px solid var(--accent, #1aff80); font-weight: 600; }
+.tm-banner, .tm-link-note, .tm-op-why { margin: 8px 0; padding: 8px 10px; border: 2px solid var(--accent, #1aff80); font-weight: 600; }
 .tm-notices { margin: 0 0 8px; padding: 0; list-style: none; }
 .tm-watch { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 8px 0; }
 .tm-watch[hidden] { display: none; }

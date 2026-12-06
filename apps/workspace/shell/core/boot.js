@@ -33,6 +33,35 @@ import { setNamespace } from "./storage-ns.js";
 // markDesktopReady() itself lives in script.js's showDesktop() -- this
 // file only marks the sign-in path, which it renders directly.
 import { markSigninVisible } from "./boot-metrics.js";
+// Email deep links (`#/team/console?...`, or one kept in sessionStorage across the GitHub sign-in redirect) are handled by ./deep-link.js, which is loaded ONLY when a link is
+// present: it must not count against the boot budget for everyone else. The cheap test below mirrors the module's own (it re-validates the link strictly).
+const TEAM_LINK_HASH = "#/team/console";
+const TEAM_LINK_KEY = "fulc.team-link"; // same key as deep-link.js / apps/team/team-link.js
+const hasTeamLink = () => {
+  if (window.location.hash.startsWith(TEAM_LINK_HASH)) return true;
+  try { return !!window.sessionStorage.getItem(TEAM_LINK_KEY); } catch { return false; } // fx-swallow-ok: storage refused; no stashed link to restore
+};
+let deepLinkLoad = null;
+// (The build follows an import() only from a line that starts with `import`, hence the layout: that is what ships deep-link.js as a lazy file.)
+const loadDeepLink = () => {
+  if (!deepLinkLoad) {
+    deepLinkLoad =
+    import("./deep-link.js");
+  }
+  return deepLinkLoad;
+};
+// Loaded at boot when a link is present, so the sign-in button can keep it across the redirect (window.FULCDeepLink). A failed load only loses the link.
+if (hasTeamLink()) loadDeepLink().catch(() => { deepLinkLoad = null; }); // fx-swallow-ok: the app opens without the deep link
+// After the desktop is up: opens the Team app on a present link; with none yet, waits for the first hash change to one.
+const openDeepLinkWhenReady = () => {
+  const open = () => loadDeepLink().then((m) => m.openTeamLinkWhenReady()).catch(() => { deepLinkLoad = null; }); // fx-swallow-ok: the person opens the Console by hand
+  if (hasTeamLink()) { open(); return; }
+  window.addEventListener("hashchange", function onHash() {
+    if (!window.location.hash.startsWith(TEAM_LINK_HASH)) return;
+    window.removeEventListener("hashchange", onHash);
+    open();
+  });
+};
 
 (function () {
   'use strict';
@@ -403,6 +432,8 @@ import { markSigninVisible } from "./boot-metrics.js";
       window.showDesktop(cloudSession.username || cloudSession.email, !!cloudSession.is_admin);
       // WS-F9b: the finish-setup strip (owners/admins only); not awaited, so the desktop never waits on it.
       if (window.FULCOnboardingMode) window.FULCOnboardingMode.startSetupStrip(cloudSession);
+      // An engine email's link (`#/team/console?...`), kept across the sign-in if the person had to sign in first: opens the Team app on it.
+      openDeepLinkWhenReady();
       return;
     }
 
