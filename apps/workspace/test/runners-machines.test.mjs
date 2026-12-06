@@ -11,10 +11,10 @@ const wire = (over = {}) => ({ id: R1, name: "Desktop", tier: "microvm", live: t
 describe("a machine row", () => {
   it("words the tier, never guesses one a machine has not reported", () => {
     expect(tierText("microvm")).toBe("MicroVM isolation");
-    expect(tierText("standard", "absent")).toBe("Standard isolation: one project on this machine (no KVM)");
-    expect(tierText("standard", "present")).toBe("Standard isolation: one project on this machine");
-    expect(tierText("standard", null)).toBe("Standard isolation: one project on this machine"); // an older runner that never reported: nothing said about KVM
-    expect(tierText("standard")).toBe("Standard isolation: one project on this machine");
+    expect(tierText("standard", "absent")).toBe("Standard isolation (no KVM)");
+    expect(tierText("standard", "present")).toBe("Standard isolation");
+    expect(tierText("standard", null)).toBe("Standard isolation"); // an older runner that never reported: nothing said about KVM
+    expect(tierText("standard")).toBe("Standard isolation");
     expect(tierText("microvm", "absent")).toBe("MicroVM isolation");
     expect(tierText(null, "present")).toBe("Isolation not reported yet");
     expect(tierText(null)).toBe("Isolation not reported yet");

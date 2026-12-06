@@ -773,7 +773,7 @@ test.describe("D#845 MC-10a: the Machines app", () => {
     await expect(rows.nth(0)).toContainText("Online");
     await expect(rows.nth(0)).toContainText("Running acme/web");
     await expect(rows.nth(1)).toContainText("Unnamed machine");
-    await expect(rows.nth(1)).toContainText("Standard isolation: one project on this machine (no KVM)");
+    await expect(rows.nth(1)).toContainText("Standard isolation (no KVM)");
     await expect(rows.nth(1)).toContainText("Offline");
     await expect(rows.nth(1).locator('[data-testid="runners-machine-capacity"]')).toHaveText("Free");
     await expect(rows.nth(2)).toContainText("Isolation not reported yet");
@@ -795,14 +795,14 @@ test.describe("D#845 MC-10a: the Machines app", () => {
     await expect(rows).toHaveCount(3);
     const tier = (i: number) => rows.nth(i).locator('[data-testid="runners-machine-tier"]');
     const hint = (i: number) => rows.nth(i).locator('[data-testid="runners-machine-vminstall"]');
-    await expect(tier(0)).toHaveText("Standard isolation: one project on this machine (no KVM)");
+    await expect(tier(0)).toHaveText("Standard isolation (no KVM)");
     await expect(hint(0)).toHaveCount(0);
-    await expect(tier(1)).toHaveText("Standard isolation: one project on this machine");
+    await expect(tier(1)).toHaveText("Standard isolation");
     await expect(hint(1)).toContainText("HasKvm can run microVMs. Run fx-runner vm install on it. It asks for your password once.");
     await expect(hint(1).locator("pre")).toHaveText("fx-runner vm install");
     await press(rows.nth(1).locator('[data-testid="runners-machine-vminstall-copy"]'));
     expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("fx-runner vm install");
-    await expect(tier(2)).toHaveText("Standard isolation: one project on this machine");
+    await expect(tier(2)).toHaveText("Standard isolation");
     await expect(hint(2)).toHaveCount(0);
     await expect(rows.nth(2)).not.toContainText("KVM");
     expect(await page.locator(WIN).innerText()).not.toMatch(/undefined|null/);
@@ -1738,7 +1738,7 @@ test.describe("D#845 MC-10b2: move to another machine", () => {
     await expect(dlg.locator('[data-testid="runners-move-to"] option')).toHaveText(["Laptop"]);
     mock.hz.actRefusals = [{ status: 409, code: "machine_single_project" }];
     await press(yes(page));
-    await expect(dlg.locator('[data-testid="runners-confirm-error"]')).toHaveText("That machine uses Standard isolation and already hosts a project");
+    await expect(dlg.locator('[data-testid="runners-confirm-error"]')).toHaveText("One project per machine: that machine is already running a project");
     await press(yes(page));
     await expect(dlg).toHaveCount(0);
     expect(mock.hz.acts.at(-1)).toEqual({ method: "POST", path: `/api/runners/repos/${REPO_WEB}/move`, body: { to_runner_id: RUN2 } });

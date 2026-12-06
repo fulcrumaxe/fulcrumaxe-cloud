@@ -32,7 +32,7 @@ The `/link` page is the real component (`apps/web/app/link/*`, bundled for the b
 | Project B on the second machine | J4.3 | `sandboxes_per_machine` (`1+1`, two different `fx-engine-<id>`) | the cards, the rows and the sandbox lists, after a reload | the same |
 | `gh api repos/<B>` from A's session | J4.3 | `gh_api_b_status` (404 or 403) | the mock's answer (`fixture`) | `J4.gh_api_b_status`: from inside A's session VM, `gh api repos/<B> -i` with A's token (ON-18.4); write the status line's code |
 | A's session VM against a concurrent job VM on its machine | J4.3 | `vm_probe_reachable` (0) | the mock records the refusal (`fixture`) | `J4.vm_probe_reachable`: the B-4 probe, on the **nested VM** (it needs the microVM tier; the Hetzner box cannot give it) |
-| Third placement on the J1 machine | J4.4 | `third_placement_machine_single_project` (1: status 409 and that `code`), `third_project_placed` (false) | the mock answers as the cloud does | the real route |
+| Third placement on the J1 machine | J4.4 | the machine's option is greyed with "One project per machine" and Confirm is disabled; `third_placement_machine_single_project` (1: status 409 and that `code`, from a direct place call), `third_project_placed` (false) | the mock answers as the cloud does | the real route |
 | Revoke the second machine | J4.5 | `machine_listed_after_revoke` (0), `revoked_machine_offered_for_placement` (0) | the Remove control, then a reload | the same; the Fleet tab keeps the runner as a Revoked row with no controls (that is the product's history view, not the machine list) |
 
 Live variables beyond J1's: `JOURNEY_REPO_A`, `JOURNEY_REPO_B`, `JOURNEY_REPO_C` (three throwaway repos from the Create flow) and, in the machine file, `J4.machine_a`, `J4.machine_b` (the machines' names as the page shows them),
@@ -42,8 +42,8 @@ Live variables beyond J1's: `JOURNEY_REPO_A`, `JOURNEY_REPO_B`, `JOURNEY_REPO_C`
 check only: B-4's probe needs the microVM tier, so it always runs on a nested VM. The #1415 cleanup guard deletes only what the run created. Each further machine needs its own Claude sign-in click, done in the same window as J1's.
 Remove the second machine in the run (J4.5); delete the throwaway repos after.
 
-**Known wording.** The third placement's refusal sentence is the product's: "Standard isolation hosts one project, and that machine already has one. Pick another machine." It is shown for a microVM machine too (the cloud's
-code is the same on both tiers). The journey checks the code and the sentence's second half, and does not change the copy.
+**Known wording.** The project step greys a machine that already runs a project, on every tier, with "One project per machine: this machine is running <repo>." The cloud's refusal to a placement that still reaches it
+is the same code on both tiers; its sentence starts "One project per machine". The journey checks the greyed option, the code and the unchanged state, and does not change the copy.
 
 ## J5, halt and operate on a session VM
 

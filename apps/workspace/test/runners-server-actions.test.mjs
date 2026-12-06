@@ -164,7 +164,7 @@ describe("the server actions", () => {
     const r = recorder({});
     expect(await moveProject(REPO, RUNNER, { call: r.call })).toBe("");
     expect(r.calls).toEqual([["POST", "/api/runners/repos/" + REPO + "/move", { to_runner_id: RUNNER }]]);
-    expect(await moveProject(REPO, RUNNER, { call: recorder(fail(409, "machine_single_project")).call })).toBe("That machine uses Standard isolation and already hosts a project");
+    expect(await moveProject(REPO, RUNNER, { call: recorder(fail(409, "machine_single_project")).call })).toBe("One project per machine: that machine is already running a project");
     const t = recorder({});
     expect(await moveProject(REPO, RUNNER, { call: t.call, carry: true })).toBe("");
     expect(t.calls).toEqual([["POST", "/api/runners/repos/" + REPO + "/move", { to_runner_id: RUNNER, carry_state: true }]]);
