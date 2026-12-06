@@ -62,7 +62,7 @@ function parseEngine(list) {
     const f = s.failure === undefined ? null : s.failure;
     if (f !== null && !(f && typeof f.code === "string" && f.code !== "" && validTime(f.at))) return null;
     if ((s.state === "failed") !== (f !== null)) return null;
-    const entry = { step: s.step, state: s.state, completed_at: t, tier, failure: f === null ? null : { code: f.code, at: f.at } };
+    const entry = { step: s.step, state: s.state, completed_at: t, tier, failure: f === null ? null : { code: f.code, at: f.at, ...(typeof f.reason === "string" && /^[a-z][a-z0-9_]{0,31}$/.test(f.reason) ? { reason: f.reason } : {}) } };
     // D#845 ON-6c: the machine step's KVM fact and helper_missing, both optional. Anything but the closed values is "the machine has not said", never a failure of the whole track.
     if (s.step === "machine") {
       if (s.kvm === "present" || s.kvm === "absent") entry.kvm = s.kvm;

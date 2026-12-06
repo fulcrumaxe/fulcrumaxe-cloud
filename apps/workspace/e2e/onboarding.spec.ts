@@ -1403,10 +1403,10 @@ test.describe("the engine track and the track choice (D#845 ON-6)", () => {
     await expectLines(page, "machine", [`${BOX} connected · MicroVM isolation`]);
     await expect(eng(page, "machine").locator('[data-testid="ob-engine-state"]')).toContainText("Done");
     await expect(eng(page, "machine").locator("time")).toHaveCount(1);
-    await expectLines(page, "claude", ["Virtual machine mode needs a Claude token on this machine. On that machine run fx-runner credentials set-vm-token.", "The token stays on that machine and is never sent to us."]);
-    await expect(eng(page, "claude").locator('[data-testid="ob-cmd"]')).toHaveText("fx-runner credentials set-vm-token");
+    await expectLines(page, "claude", [`Run claude on ${BOX} and sign in`, "Virtual machine mode needs a Claude token on this machine. On that machine run fx-runner credentials set-vm-token.", "The token stays on that machine and is never sent to us."]);
+    await expect(eng(page, "claude").locator('[data-testid="ob-cmd"]')).toHaveText(["claude", "fx-runner credentials set-vm-token"]);
     await expect(eng(page, "claude").locator("input, textarea")).toHaveCount(0); // no token field: the token is typed on the machine
-    await expect(eng(page, "claude")).not.toContainText(/sign in|signed in|undefined|null/i, { useInnerText: true });
+    await expect(eng(page, "claude")).not.toContainText(/undefined|null/i, { useInnerText: true });
     await expect(ob(page).locator('[data-testid="ob-track-engine"] [aria-current="step"]')).toHaveAttribute("data-testid", "ob-engine-claude");
     await expect(ob(page).locator('[data-testid="ob-prereq"]')).toHaveCount(0); // the list is for before the first command
     await expectLines(page, "github_app", ["Finish Give the machine a Claude token first"]);
@@ -1417,7 +1417,7 @@ test.describe("the engine track and the track choice (D#845 ON-6)", () => {
     await context.grantPermissions(["clipboard-read", "clipboard-write"]);
     await engineSetup(page, mock({ onboarding: [json(states({ machine: "done", claude: "active" }, { tier: "microvm" }))] }), extra());
     await bootToDesktop(page);
-    await eng(page, "claude").locator('[data-testid="ob-copy"]').click();
+    await eng(page, "claude").locator('[data-testid="ob-copy"]').last().click(); // the headline's command is the first; the token command is the last
     expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("fx-runner credentials set-vm-token");
   });
 
@@ -1474,7 +1474,8 @@ test.describe("the engine track and the track choice (D#845 ON-6)", () => {
     await engineSetup(page, mock({ onboarding: [json(states({ machine: "done", claude: "active" }, { tier: "microvm" }))] }), extra({ machine: { name: BOX, state: "offline", minutesAgo: 14 } }));
     await bootToDesktop(page);
     await settled(page);
-    await expectLines(page, "claude", [`${BOX} was last seen 14 min ago`]);
+    await expectLines(page, "claude", [`${BOX} is offline (last seen 14 min ago)`]);
+    await expectLines(page, "machine", [`${BOX} connected · MicroVM isolation`, `${BOX} is offline (last seen 14 min ago)`]);
     await expect(eng(page, "claude").locator('[data-testid="ob-cmd"]')).toHaveCount(0);
   });
 
