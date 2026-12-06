@@ -1,4 +1,6 @@
 import {
+  APP_BACKEND_JOB_KINDS,
+  AppBackendClaimReply,
   CLAIM_IDLE_RETRY_AFTER_SECONDS,
   MACHINE_JOB_CLAIM_PATH,
   MachineJobClaimMessage,
@@ -6,9 +8,11 @@ import {
   SessionJobProgressBody,
   SetupProgressBody,
   SetupProgressReply,
+  appBackendJobOffered,
   machineJobOffered,
   machineJobProgressPath,
   setupProgressPath,
+  type AppBackendJobKind,
   type MachineJobKind,
   type RunnerOffer,
 } from "@fulcrumaxe/runner-protocol";
@@ -57,10 +61,17 @@ export async function offerOf(client: PoolClient, runner: { accountId: string; r
 export async function offeredMachineJobs(client: PoolClient, runner: { accountId: string; runnerId: string }): Promise<string[]> {
   const held = await client.query<{ held: boolean }>("SELECT (paused_at IS NOT NULL OR draining) AS held FROM runner_settings WHERE runner_id = $1", [runner.runnerId]);
   if (held.rows[0]?.held === true) return [];
-  const pending = await client.query<{ o_id: string; o_kind: MachineJobKind; o_requires_engine: "microvm" | "any" }>("SELECT o_id, o_kind, o_requires_engine FROM machine_job_pending()");
+  const pending = await client.query<{ o_id: string; o_kind: MachineJobKind | AppBackendJobKind; o_requires_engine: "microvm" | "any" }>("SELECT o_id, o_kind, o_requires_engine FROM machine_job_pending()");
   if (pending.rows.length === 0) return [];
   const offer = await offerOf(client, runner);
-  return pending.rows.filter((job) => machineJobOffered(job.o_kind, job.o_requires_engine, offer)).map((job) => job.o_id);
+  const offered: string[] = [];
+  for (const job of pending.rows) {
+    if ((APP_BACKEND_JOB_KINDS as readonly string[]).includes(job.o_kind)) {
+      // Forge FA-11a: an app backend job needs the capability AND the cloud's own isolation check, derived now from the machine's reported engine and the placements (never stored), and for a start that the job is still the install's current one.
+      if (appBackendJobOffered(offer) && (await client.query<{ ok: boolean }>("SELECT app_backend_offerable($1::uuid) AS ok", [job.o_id])).rows[0]?.ok === true) offered.push(job.o_id);
+    } else if (machineJobOffered(job.o_kind as MachineJobKind, job.o_requires_engine, offer)) offered.push(job.o_id);
+  }
+  return offered;
 }
 
 export async function machineJobClaimRun(deps: RunnerCloudDeps, req: RunnerHttpRequest): Promise<RunnerHttpResponse> {
@@ -76,7 +87,8 @@ export async function machineJobClaimRun(deps: RunnerCloudDeps, req: RunnerHttpR
     }),
   );
   if (signed === null) return { status: 200, body: MachineJobClaimReply.parse({ retry_after: CLAIM_IDLE_RETRY_AFTER_SECONDS }), headers: { ...NO_STORE, "retry-after": String(CLAIM_IDLE_RETRY_AFTER_SECONDS) } };
-  return { status: 200, body: MachineJobClaimReply.parse({ signed_job: signed }), headers: NO_STORE };
+  const isApp = (APP_BACKEND_JOB_KINDS as readonly string[]).includes((signed as { job?: { kind?: string } }).job?.kind ?? "");
+  return { status: 200, body: (isApp ? AppBackendClaimReply : MachineJobClaimReply).parse({ signed_job: signed }), headers: NO_STORE };
 }
 
 export async function setupProgressRun(deps: RunnerCloudDeps, req: RunnerHttpRequest, setupId: string): Promise<RunnerHttpResponse> {

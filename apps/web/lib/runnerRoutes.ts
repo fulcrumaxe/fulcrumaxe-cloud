@@ -26,6 +26,7 @@ import { openPlanSource } from "./github/planSource";
 import { runnerSeenFromCache } from "./runnerSeenCache";
 import { applyRefreshedSessionCookie, resolveActiveSession } from "./shell/session-guard";
 import { surfaceIsOn } from "./surfaces/requireSurface";
+import { appBackendLimitFor } from "@fx/spend";
 
 /**
  * D#6 R2a: the thin edge between Next and `@fx/runner-cloud`, which decides everything. The signed URL's origin is
@@ -176,6 +177,7 @@ export function runnerDeps(): RunnerCloudDeps {
     runnerSeen: runnerSeenFromCache(),
     deviceCodeKey: () => readDeviceCodeKey(process.env),
     deviceFlowGlobalPerHour: () => readDeviceGlobalLimit(process.env),
+    appBackendLimit: appBackendLimitFor,
     engineCommandSigner: async () => (await getWorker())?.engineCommandSigner ?? null,
     machineLoginSealer: (machineLoginSealer ??= createMachineLoginSealer()),
     stateCarrySealer: (stateCarrySealer ??= createStateCarrySealer()),

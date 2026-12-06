@@ -359,7 +359,8 @@ describe('app catalogue [pg]', () => {
       expect(rows).toHaveLength(11);
       for (const r of rows) expect([r.owner, r.prosecdef, r.proconfig]).toEqual(['app_catalog_definer', true, ['search_path=pg_catalog, public, pg_temp']]);
       const pol = await db.query<{ roles: string[] }>(`SELECT polroles::regrole[]::text[] AS roles FROM pg_policy WHERE polrelid::regclass::text = ANY($1)`, [['apps', 'app_versions', 'app_installs', 'app_install_scopes', 'app_audit']]);
-      expect(pol.rows.map((p) => p.roles)).toEqual(Array(5).fill(['app_catalog_definer']));
+      // 1170 (FA-11a): app_backend_definer reads four of these tables, by column and in the session's account (neon-shape entry 1170).
+      expect(pol.rows.map((p) => p.roles).flat().filter((r) => r !== 'app_backend_definer')).toEqual(Array(5).fill('app_catalog_definer'));
     });
   });
 });
