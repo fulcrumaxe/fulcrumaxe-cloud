@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { SANDBOX_PINNED_VCPUS, PINNED_MEMORY_MB, computeComputeUsd } from "@fx/spend";
 import { ONBOARDING_STEPS, getOnboarding } from "@fx/core/src/onboarding/progress.js";
-import { ENGINE_STEPS, SETUP_PHASES, SETUP_STATES, TRACKS, chooseTrack } from "@fx/core/src/onboarding/engineTrack.js";
+import { BUNDLE_REFUSED_REASONS, ENGINE_STEPS, SETUP_PHASES, SETUP_STATES, TRACKS, chooseTrack } from "@fx/core/src/onboarding/engineTrack.js";
 import { PREFLIGHT_CODES } from "@fulcrumaxe/runner-protocol";
 import { readMachineFacts } from "@fx/runner-cloud";
 import { enginePlanOffered } from "@fx/billing";
@@ -66,7 +66,10 @@ const engineStepsSchema = z.array(
     setup_id: z.string().uuid().optional(),
     pr_number: z.number().int().positive().optional(),
     pr_state: z.enum(["open", "merged", "closed"]).optional(),
-    failure: z.object({ code: z.string(), at: z.string() }).nullable(),
+    // D#845 ON-17a2s: machine step only, whole GB to one decimal, left out when the machine never reported its load.
+    mem_free_gb: z.number().nonnegative().optional(),
+    // `reason` only on a `bundle_refused` failure, one closed word.
+    failure: z.object({ code: z.string(), at: z.string(), reason: z.enum(BUNDLE_REFUSED_REASONS).optional() }).nullable(),
   }),
 );
 const engineSetupSchema = z.object({ id: z.string().uuid(), phase: z.enum(SETUP_PHASES), state: z.enum(SETUP_STATES), survey_run_id: z.string().uuid().nullable(), repo_id: z.string().uuid(), kind: z.enum(["existing", "new"]) }).nullable();
@@ -151,7 +154,7 @@ export const onboardingRoutes: RouteEntry[] = [
       "`completed_at` is a server time, or null while the step is open. `skipped` is true for a step that is not open but was never done: the free `preview` once the plan is chosen without one (it then has no time; a preview that finishes later turns it into a done step with its real time). Choosing a plan does not wait for any earlier step. Works for an account that has not subscribed yet. " +
       "`model_key` and `readonly_app` follow the current state, so they reopen when the model key is removed or stops working, or when the read-only GitHub App is uninstalled or suspended; the other steps are milestones that stay done. " +
       "`steps` is the pipeline track and is also `tracks[0].steps`. `tracks` lists the pipeline track, then the engine track (`machine`, `claude`, `github_app`, `project`, `plan`, `install`, `live`), each with `chosen_at` (null until the person chooses it) and `offered`: false on the pipeline track when this account's workspace has no pipeline (the track is then not shown, and choosing it answers 404 `surface_off`); the engine track is always offered. " +
-      "Every engine step is derived from current rows on each read: `state` is `done`, `failed` (a stored failure for that step while its source is still false; it clears when the source turns true), `active` (the first step not done) or `pending`. `tier` is on `machine` only. `plan_gate` is on `project` only, when the Engine plan does not cover one more engine: `plan_required`, `engine_quantity`, `plan_ended` (the plan ended, payment failed past its grace, or the subscription is not paying), `account_held` (a platform hold or a partner suspension; an owner's own pause is not one) or `unavailable` (the plan cannot be bought right now); it is derived on every read. `engines` (also on `project` only) is `{ quantity, live }`: the engines the plan pays for and the engines live now, present once the plan has a quantity. `install` also carries `setup_id`, `pr_number` and `pr_state` (`open`, `merged` or `closed`) from the account's active setup that holds an install pull request, and none of the three when no setup does. The engine track also carries `setup`: `{ id, phase, state, survey_run_id, repo_id }` of the account's one live setup (any phase but `done` or `removed`), else null.",
+      "Every engine step is derived from current rows on each read: `state` is `done`, `failed` (a stored failure for that step while its source is still false; it clears when the source turns true), `active` (the first step not done) or `pending`. `tier` is on `machine` only. `plan_gate` is on `project` only, when the Engine plan does not cover one more engine: `plan_required`, `engine_quantity`, `plan_ended` (the plan ended, payment failed past its grace, or the subscription is not paying), `account_held` (a platform hold or a partner suspension; an owner's own pause is not one) or `unavailable` (the plan cannot be bought right now); it is derived on every read. `engines` (also on `project` only) is `{ quantity, live }`: the engines the plan pays for and the engines live now, present once the plan has a quantity. `install` also carries `setup_id`, `pr_number` and `pr_state` (`open`, `merged` or `closed`) from the account's active setup that holds an install pull request, and none of the three when no setup does. The `machine` step also carries `mem_free_gb` (the free memory the account's latest-heard machine reported, in GB to one decimal; left out when it never reported its load). A `bundle_refused` failure also carries `failure.reason`, one of `size`, `symlink`, `path` or `workflow`. The engine track also carries `setup`: `{ id, phase, state, survey_run_id, repo_id }` of the account's one live setup (any phase but `done` or `removed`), else null.",
     principals: ["session"],
     minRole: "admin",
     idempotency: "never",
