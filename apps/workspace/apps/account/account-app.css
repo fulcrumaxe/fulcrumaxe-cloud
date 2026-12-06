@@ -56,3 +56,4 @@
 .ac-banner { margin: 0 0 14px; padding: 10px 12px; border: 1px solid #ff6b6b; border-left-width: 6px; background: var(--bg-surface, #0a0a0a); }
 .ac-banner[hidden] { display: none; }
 .ac-banner-text { margin: 0 0 8px; overflow-wrap: anywhere; font-weight: 600; }
+.ac-warning { margin: 4px 0 8px; padding: 6px 10px; border-left: 6px solid #ff6b6b; overflow-wrap: anywhere; font-weight: 600; }

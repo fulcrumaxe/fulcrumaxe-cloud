@@ -199,3 +199,10 @@
         transform: none;
     }
 }
+
+/* PH-3.13 H6c-2: the shell-wide "this account will be deleted" bar. */
+.deletion-banner { position: fixed; top: 0; left: 0; right: 0; z-index: 100000; display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 8px 14px; background: #7a1010; color: #fff; border-bottom: 2px solid #ff6b6b; font-size: 14px; }
+.deletion-banner-text { font-weight: 600; overflow-wrap: anywhere; }
+.deletion-banner-cancel { min-height: 44px; min-width: 44px; padding: 6px 14px; background: #fff; color: #7a1010; border: 0; font-weight: 700; cursor: pointer; }
+.deletion-banner-cancel:disabled { opacity: 0.6; cursor: default; }
+.deletion-banner-note { overflow-wrap: anywhere; }

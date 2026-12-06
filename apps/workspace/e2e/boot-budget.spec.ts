@@ -74,6 +74,8 @@ test.describe("D#37 WS-D criterion 6: cold-start static request count (every run
 
     expect(urls.length, `static requests at boot:\n${urls.join("\n")}`).toBeLessThanOrEqual(BOOT_BUDGET.maxStaticRequests);
     for (const u of urls) expect(u, "no .wasm ships at boot").not.toMatch(/\.wasm$/);
+    // The account-deletion banner is import()-only, fetched after sign-in, so a signed-out load asks for none of it.
+    for (const u of urls) expect(u, "no deletion-banner file at boot").not.toMatch(/deletion-banner/);
   });
 });
 
