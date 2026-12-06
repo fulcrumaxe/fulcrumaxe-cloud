@@ -16,19 +16,22 @@ const STAGING_HOST = /^cloud-staging\.vercel\.app$|^cloud-staging-([a-z0-9]{9}|g
 export function isStagingHost(host: string): boolean {
   return STAGING_HOST.test(host);
 }
-/** A live run needs the origin named twice (so a stray variable can never point it at the wrong place) and it must be a staging host, whatever is typed twice. */
-export function liveOrigin(): string | null {
-  if (!LIVE) return null;
-  const o = process.env.JOURNEY_ORIGIN ?? "";
-  if (o === "" || o !== process.env.JOURNEY_CONFIRM_ORIGIN) throw new Error("a live run needs JOURNEY_ORIGIN and the same value in JOURNEY_CONFIRM_ORIGIN");
+/** An origin a run may point at: named twice (so a stray variable can never point it at the wrong place), a bare https origin, and a staging host, whatever is typed twice. `env` is injectable for tests. */
+export function stagingOrigin(env: Record<string, string | undefined> = process.env): string {
+  const o = env.JOURNEY_ORIGIN ?? "";
+  if (o === "" || o !== env.JOURNEY_CONFIRM_ORIGIN) throw new Error("a live run needs JOURNEY_ORIGIN and the same value in JOURNEY_CONFIRM_ORIGIN");
   let u: URL;
   try { u = new URL(o); } catch { throw new Error("JOURNEY_ORIGIN is not a URL"); }
   if (u.protocol !== "https:" || u.port !== "" || u.origin !== o || !isStagingHost(u.hostname)) throw new Error(`refusing ${u.hostname}: a live run goes only to cloud-staging.vercel.app or a *-formalhosting.vercel.app preview of the cloud-staging project, as a bare https origin`);
   return o;
 }
+/** The operate journeys' live origin, or null for a dry run. */
+export function liveOrigin(): string | null {
+  return LIVE ? stagingOrigin() : null;
+}
 /** The saved sign-in must be a real file, so a typo fails at the start and not as a signed-out page. */
-export function storageStateFile(): string {
-  const f = process.env.JOURNEY_STORAGE_STATE ?? "";
+export function storageStateFile(env: Record<string, string | undefined> = process.env): string {
+  const f = env.JOURNEY_STORAGE_STATE ?? "";
   if (f === "" || !existsSync(f) || !statSync(f).isFile()) throw new Error("JOURNEY_STORAGE_STATE must name an existing saved sign-in file");
   return f;
 }
