@@ -30,7 +30,7 @@ function fakeServer({ identity = "app", machine = "Studio laptop", writeError = 
       if (writeError) throw writeError;
       current = body.github_identity;
     }
-    return { github_identity: current, machine, ...(scopes ? { scopes } : {}) };
+    return { github_identity: current, machine, github_scopes: scopes ?? null };
   });
   return { call, log };
 }
@@ -138,6 +138,13 @@ describe("the GitHub identity setting: the view and its confirm dialog", () => {
     expect(findAll(dlg, (e) => e.getAttribute("data-testid") === "repos-identity-scope").map((e) => e.textContent)).toEqual(["This sign-in can change GitHub Actions workflows in every repo it reaches."]);
     expect(dlg.textContent).toContain(IDENTITY_WORDS.tick);
     expect(log.filter(([m]) => m === "PUT")).toHaveLength(0);
+  });
+
+  it("a token without the workflow scope shows no workflow warning line", async () => {
+    const { view, body } = await open({ scopes: ["repo", "read:org"] });
+    byId(view.el, "repos-identity-button").on.click();
+    const dlg = byId(body, "repos-identity-dialog");
+    expect(findAll(dlg, (e) => e.getAttribute("data-testid") === "repos-identity-scope")).toHaveLength(0);
   });
 
   it("the confirm stays off until the box is ticked; ticked, one PUT, the dialog closes and the line says it acts as you", async () => {
