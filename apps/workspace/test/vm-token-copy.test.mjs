@@ -5,7 +5,7 @@
 
 import { describe, expect, it } from "vitest";
 import * as engine from "../apps/onboarding/onboarding-engine.js";
-import { describeStep } from "../apps/onboarding/onboarding-engine.js";
+import { describeStep, fixFor } from "../apps/onboarding/onboarding-engine.js";
 import * as fleet from "../apps/runners/runners-fleet.js";
 import { needsVmToken, readMachine, VM_TOKEN_COMMAND, VM_TOKEN_LINE, VM_TOKEN_STAYS } from "../apps/runners/runners-fleet.js";
 
@@ -39,12 +39,12 @@ describe("the words", () => {
 });
 
 describe("Onboarding: the claude step on a microVM machine", () => {
-  it("says what to run, that the token stays there, and shows a command to copy; no sign-in wording", () => {
+  it("headline is the shared signed-out line; under it what to run and that the token stays there, with the token command to copy (ON-17a2p)", () => {
     const v = at(track({ machine: "done", claude: "active" }, "microvm"), "claude");
-    expect(v.lines).toEqual([WORDS, VM_TOKEN_STAYS]);
-    expect(v.commands).toEqual([{ label: "", text: VM_TOKEN_COMMAND }]);
+    expect(v.lines).toEqual([fixFor("claude_signed_out", "box-1", {}).text, WORDS, VM_TOKEN_STAYS]);
+    expect(v.commands).toEqual([{ label: "", text: "claude" }, { label: "", text: VM_TOKEN_COMMAND }]);
     expect(v.label).toBe("Give the machine a Claude token");
-    expect(JSON.stringify(v)).not.toMatch(/sign in|signed in|undefined|null/i);
+    expect(JSON.stringify(v)).not.toMatch(/undefined|null/i);
   });
   it("a later step names the token step, not the sign-in", () => {
     expect(at(track({ machine: "done", claude: "active" }, "microvm"), "plan").lines).toEqual(["Finish Give the machine a Claude token first"]);
@@ -64,7 +64,7 @@ describe("Onboarding: the claude step on a microVM machine", () => {
   });
   it("an offline microvm machine says it is offline, not the token notice", () => {
     const v = at(track({ machine: "done", claude: "active" }, "microvm"), "claude", { offline: true, last_seen_min: 4 });
-    expect(v.lines).toEqual(["box-1 was last seen 4 min ago"]);
+    expect(v.lines).toEqual(["box-1 is offline (last seen 4 min ago)"]);
   });
 });
 

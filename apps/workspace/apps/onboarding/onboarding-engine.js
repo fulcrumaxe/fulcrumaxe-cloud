@@ -33,6 +33,8 @@ const ASK_RETRY = "Ask an owner or admin to try again";
 export const FINISH_STILL = "Still finishing. If it cannot finish, this step will say why.";
 const FINISHING ="Finishing: creating your project's Discussions and team log";
 const FINISH_OUT = "Or remove the project in Repos.";
+const ENGINE_MEMORY_GB = 4; // the runner's own floor (its preflight line says "an engine needs 4 GB")
+const FAILURE_REASON = /^[a-z][a-z0-9_]{0,31}$/;
 const GENERIC_FAIL = "This step stopped. Try again.";
 const CLAUDE_INSTALL = "curl -fsSL https://claude.ai/install.sh | bash";
 const SUB_STEPS = {
@@ -116,6 +118,8 @@ const FIXES = {
   bundle_refused: (nm, d) => ["The install produced changes we couldn't accept" + par(d.reason) + ". Nothing was pushed"],
   push_denied: (nm, d) => ["The GitHub App can't push to " + (d.repo || "the repository") + ". Check its write access in Repos"],
   pr_failed: () => ["Couldn't open the install PR. Try again"],
+  // D#845 ON-17a2p: the install PR was closed unmerged (the stored code the install step's pull request state is read from).
+  pr_closed: () => ["The install PR was closed. Reopen it, or Start install again"],
   seed_failed: (nm, d) => ["The first Discussions couldn't be created. Turn on Discussions in " + (d.repo || "the repository") + "'s settings, then try again"],
   // FU-392: the finish step's own codes. The first says what to check; the second says it gave up and that Retry starts it again.
   token_unavailable: (nm, d) => ["The GitHub App can't write Discussions and issues on " + (d.repo || "this repository") + ". Check the App's permissions for " + (d.repo || "this repository") + ", then Retry"],
@@ -307,7 +311,9 @@ export function describeStep(steps, i, ctx = {}) {
     if (f.cmd) v.commands.push({ label: "", text: f.cmd });
   };
   if (step.state === "failed") {
-    fix(step.failure.code, ctx.detail);
+    // A closed one-word reason the runner recorded beside the code (`bundle_refused` with `size`, `symlink`, `path`) is said in the copy; anything else is left out.
+    const why = typeof step.failure.reason === "string" && FAILURE_REASON.test(step.failure.reason) ? { reason: step.failure.reason } : {};
+    fix(step.failure.code, { ...ctx.detail, ...why });
     // FU-313: a failed install is retried in place (the cloud takes the retry only while the setup sits at the install step; a member reads the reason and is told who can retry).
     if (step.step === "install" && ctx.setup && ctx.setup.phase === "install") {
       if (ctx.isAdmin === false) v.lines.push(ASK_RETRY); else v.actions.push(run("retry_install", "Try again"));
@@ -343,9 +349,13 @@ export function describeStep(steps, i, ctx = {}) {
         v.lines.push(cleanOrigin(ctx.origin) ? "It prints a code. Open " + ctx.origin + "/link and type the code there." : "", "Waiting for your machine…");
       }
       if (step.state !== "done") for (const c of Array.isArray(m.doctor) ? m.doctor : []) if (c && Object.hasOwn(FIXES, c.code)) fix(c.code, c);
+      // D#845 ON-17a2p: a machine that is out of touch says so in the §4 words, with how long ago it was last heard.
+      if (ctx.offline) fix("machine_offline", { last_seen_min: ctx.last_seen_min });
       // D#845 ON-21b: what the machine's own preflight found, each code's one fixed line (the cloud's, never retyped here), the same lines the Machines row shows. The reported `kvm_absent` line says it better than the generic
       // no-KVM sentence, so it takes that one's place; identical lines are said once.
       for (const text of preflightTexts(m.preflight)) {
+        // D#845 ON-17a2p: low memory is said in the §4 words, with the machine's name (the engine needs 4 GB, as the check says); the free amount is not sent to the page, so the line leaves it out.
+        if (m.preflight.some((p) => p.code === "vm_memory_low" && p.fix === text)) { fix("vm_memory_low", { need_gb: ENGINE_MEMORY_GB }); continue; }
         if (m.preflight.some((p) => p.code === "kvm_absent" && p.fix === text)) {
           const at = v.lines.indexOf(NO_KVM);
           if (at >= 0) v.lines.splice(at, 1);
@@ -355,8 +365,13 @@ export function describeStep(steps, i, ctx = {}) {
       break;
     case "claude":
       if (step.state === "done") v.lines.push(vmMode(steps) ? "A Claude token is set on " + nm : "Claude is signed in on " + nm);
-      else if (ctx.offline) v.lines.push(Number.isInteger(ctx.last_seen_min) ? nm + " was last seen " + ctx.last_seen_min + " min ago" : nm + " is offline");
-      else if (vmMode(steps)) { v.lines.push(VM_TOKEN_LINE, VM_TOKEN_STAYS); v.commands.push({ label: "", text: VM_TOKEN_COMMAND }); }
+      else if (ctx.offline) fix("machine_offline", { last_seen_min: ctx.last_seen_min });
+      else if (vmMode(steps)) {
+        // D#845 ON-17a2p: the headline is the same §4 line as everywhere; on a machine in virtual machine mode the token is what it needs, so that explanation stays under it.
+        fix("claude_signed_out");
+        v.lines.push(VM_TOKEN_LINE, VM_TOKEN_STAYS);
+        v.commands.push({ label: "", text: VM_TOKEN_COMMAND });
+      }
       else fix("claude_signed_out");
       break;
     case "github_app":
@@ -381,7 +396,7 @@ export function describeStep(steps, i, ctx = {}) {
     case "install": {
       const n = ctx.install || {};
       if (n.pr && Number.isInteger(n.pr.number) && n.pr.state === "open") v.lines.push("Review and merge the install PR #" + n.pr.number);
-      else if (n.pr && n.pr.state === "closed") v.lines.push("The install PR was closed. Reopen it, or start install again");
+      else if (n.pr && n.pr.state === "closed") fix("pr_closed");
       else if (step.state === "active" && ctx.setup && ctx.setup.phase === "install" && ctx.setup.state === "started") v.lines.push("The install is running on " + nm + ".");
       else if (Array.isArray(n.sub_steps)) for (const s of n.sub_steps) if (s && SUB_STEPS[s.id] && SUB_WORDS[s.state]) v.list.push({ label: SUB_STEPS[s.id], word: SUB_WORDS[s.state] });
       if (step.state === "done") v.lines.push("The engine is installed");

@@ -44,8 +44,10 @@ describe("the machine step's preflight lines (ON-21b)", () => {
   it("every code has a fixture: its fixed line is on the machine step, and only that code's", () => {
     for (const code of PREFLIGHT_CODES) {
       const v = render([code]);
-      expect(v.lines, code).toContain(PREFLIGHT_FIX[code]);
-      expect(v.lines.filter((l) => l === PREFLIGHT_FIX[code]), code).toHaveLength(1);
+      // ON-17a2p: low memory is the one code said in the §4 words (the machine's name, what an engine needs) instead of its fixed line.
+      const line = code === "vm_memory_low" ? fixFor("vm_memory_low", "box-1", { need_gb: 4 }).text : PREFLIGHT_FIX[code];
+      expect(v.lines, code).toContain(line);
+      expect(v.lines.filter((l) => l === line), code).toHaveLength(1);
       expect(v.commands, code).toEqual([]);
     }
   });
@@ -123,6 +125,14 @@ describe("parseTracks and parseSteps", () => {
     const moved = { ...body, steps: [], tracks: [{ ...body.tracks[0], steps: fixture("200-complete.json").steps }, body.tracks[1]] };
     expect(parseSteps(moved).every((s) => s.completed_at !== null)).toBe(true);
     expect(parseSteps({ steps: body.steps })).toBeNull(); // a body without `tracks` does not fit
+  });
+
+  it("a failure keeps its closed reason word and drops any other", () => {
+    const body = fixture("200-new.json");
+    const engine = (reason) => parseTracks({ ...body, tracks: [body.tracks[0], { ...body.tracks[1], steps: body.tracks[1].steps.map((s) => (s.step === "install" ? { ...s, state: "failed", completed_at: null, failure: { code: "bundle_refused", at: T, ...(reason === undefined ? {} : { reason }) } } : s)) }] }).engine[5].failure;
+    expect(engine("symlink")).toEqual({ code: "bundle_refused", at: T, reason: "symlink" });
+    expect(engine("Free text, long")).toEqual({ code: "bundle_refused", at: T });
+    expect(engine(undefined)).toEqual({ code: "bundle_refused", at: T });
   });
 
   it("a broken engine track leaves the pipeline track readable (engine is null) and never touches the pipeline read the gate relies on", () => {
@@ -286,12 +296,36 @@ describe("the engine track's states (criterion 1: one fixture and one copy asser
     expect(open.lines).toContain("No KVM on box-1. It will use Standard isolation (one project)");
   });
 
+  // D#845 ON-17a2p: the three §4 lines that read differently on screen before, and the reason in the bundle line.
+  it("machine / offline says the §4 line, with how long ago, beside the step's own words", () => {
+    const v = at(track({ machine: "done" }, { tier: "microvm" }), "machine", { offline: true, last_seen_min: 9 });
+    expect(v.lines).toEqual(["box-1 connected · MicroVM isolation", fixFor("machine_offline", "box-1", { last_seen_min: 9 }).text]);
+    expect(at(track({ machine: "done" }, { tier: "microvm" }), "machine", { offline: false }).lines).toEqual(["box-1 connected · MicroVM isolation"]);
+  });
+  it("machine / low memory in the preflight is said as the §4 line, once, not as the preflight's own sentence", () => {
+    const fix = "This machine has less than 4 GB of free memory; an engine needs 4 GB. Stop another engine or add memory";
+    const v = at(track({ machine: "done" }, { tier: "microvm" }), "machine", { machine: { preflight: [{ code: "vm_memory_low", fix }, { code: "clock_skew", fix: "clock" }] } });
+    expect(v.lines).toEqual(["box-1 connected · MicroVM isolation", fixFor("vm_memory_low", "box-1", { need_gb: 4 }).text, "clock"]);
+    expect(v.lines.join(" ")).not.toContain("This machine has less than");
+  });
+  it("a failed step passes the recorded closed reason into its line, and ignores anything that is not a closed word", () => {
+    const failed = (reason) => {
+      const steps = track({ machine: "done", claude: "done", github_app: "done", project: "done", plan: "done", install: "failed" }, { code: "bundle_refused" });
+      steps[5].failure = { ...steps[5].failure, ...(reason === undefined ? {} : { reason }) };
+      return at(steps, "install", { setup: { phase: "install" } }).lines[0];
+    };
+    expect(failed("workflow")).toBe(fixFor("bundle_refused", "box-1", { reason: "workflow" }).text);
+    expect(failed("workflow")).toBe("The install produced changes we couldn't accept (workflow). Nothing was pushed");
+    expect(failed(undefined)).toBe("The install produced changes we couldn't accept. Nothing was pushed");
+    expect(failed("Not a closed word!")).toBe("The install produced changes we couldn't accept. Nothing was pushed");
+  });
+
   it("claude / open, and offline", () => {
     const steps = track({ machine: "done", claude: "active" });
     const open = at(steps, "claude");
     expect(open.lines).toEqual(["Run claude on box-1 and sign in"]);
     expect(open.commands.map((c) => c.text)).toEqual(["claude"]);
-    expect(at(steps, "claude", { offline: true, last_seen_min: 12 }).lines).toEqual(["box-1 was last seen 12 min ago"]);
+    expect(at(steps, "claude", { offline: true, last_seen_min: 12 }).lines).toEqual(["box-1 is offline (last seen 12 min ago)"]);
     expect(at(steps, "claude", { offline: true }).lines).toEqual(["box-1 is offline"]);
   });
 
@@ -331,7 +365,8 @@ describe("the engine track's states (criterion 1: one fixture and one copy asser
     const running = at(steps, "install", { install: { sub_steps: [{ id: "archive", state: "ok" }, { id: "boot", state: "running" }, { id: "populate", state: "pending" }, { id: "open_pr", state: "failed" }, { id: "bogus", state: "ok" }] } });
     expect(running.list).toEqual([{ label: "Archive", word: "Done" }, { label: "Boot the sandbox", word: "Running" }, { label: "Populate", word: "Pending" }, { label: "Open the pull request", word: "Failed" }]);
     expect(at(steps, "install", { install: { pr: { number: 42, state: "open" } } }).lines).toEqual(["Review and merge the install PR #42"]);
-    expect(at(steps, "install", { install: { pr: { number: 42, state: "closed" } } }).lines).toEqual(["The install PR was closed. Reopen it, or start install again"]);
+    expect(at(steps, "install", { install: { pr: { number: 42, state: "closed" } } }).lines).toEqual(["The install PR was closed. Reopen it, or Start install again"]);
+    expect(fixFor("pr_closed", "box-1", {}).text).toBe("The install PR was closed. Reopen it, or Start install again");
     expect(at(steps, "install", { install: { pr: { number: "x", state: "open" } } }).lines).toEqual([]); // a number that is not one is not printed
     const failed = track({ machine: "done", claude: "done", github_app: "done", project: "done", plan: "done", install: "failed" }, { code: "provision_failed" });
     expect(at(failed, "install", { detail: { sub_step: "provision" } }).lines).toEqual(["Engine install stopped at provision. Try again (it picks up where it stopped)"]);
