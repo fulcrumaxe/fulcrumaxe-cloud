@@ -20,6 +20,24 @@
   let scope = null;
   const inScope = (id) => scope === null || scope.indexOf(id) !== -1;
 
+  // An app module can run after boot has already shown the desktop (slow network, a deferred script). The dock and
+  // the desktop icons were built from the registry as it stood then, so a late register() announces itself with one
+  // 'fulc:apps-changed' window event; the taskbar and the desktop listen for it (their init) and rebuild. Nothing
+  // happens before the desktop is up (the first build reads the full registry), and several register() calls in
+  // the same frame share one event.
+  let announcePending = false;
+  function announceLateRegistration() {
+    if (window.currentStep !== 'DESKTOP' || announcePending) return;
+    if (typeof window.dispatchEvent !== 'function' || typeof CustomEvent !== 'function') return;
+    announcePending = true;
+    const fire = () => {
+      announcePending = false;
+      window.dispatchEvent(new CustomEvent('fulc:apps-changed'));
+    };
+    if (typeof window.requestAnimationFrame === 'function') window.requestAnimationFrame(fire);
+    else setTimeout(fire, 16);
+  }
+
   // kept on window for MCP devtools reads — see epic-26/08.md keep-list
   window.FULCApps = {
     register(id, app) {
@@ -30,6 +48,7 @@
         ? app.keywords.filter((k) => typeof k === 'string' && k.trim() !== '')
         : [];
       apps[id] = app;
+      announceLateRegistration();
     },
 
     unregister(id) {

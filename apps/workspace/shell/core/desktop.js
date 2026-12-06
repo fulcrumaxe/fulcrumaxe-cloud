@@ -869,6 +869,8 @@ export const FULCDesktop = {};
   function init() {
     render();
     applyWallpaper(getWallpaper());
+    // An app module that registers after the desktop is up (see app-registry.js) adds its icon here.
+    window.addEventListener('fulc:apps-changed', function () { render(); });
     // Re-render icons when entitlements change (live toggle from admin panel)
     if (window.FULCEntitlements) {
       window.FULCEntitlements.onChange(function () { render(); });

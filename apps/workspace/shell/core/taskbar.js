@@ -704,6 +704,8 @@ import { workspaceMenuItems, syncElsewhereMarker, bindMenuKeys } from "./workspa
     updateBadge();
     applyPhoneMode();
     if (FULCPhoneMode) FULCPhoneMode.onChange(applyPhoneMode);
+    // An app module that registers after the desktop is up (see app-registry.js) adds its dock icon here.
+    window.addEventListener('fulc:apps-changed', function () { update(); });
     // Re-render dock when entitlements change (live toggle from admin panel)
     if (window.FULCEntitlements) {
       window.FULCEntitlements.onChange(function () { update(); });
