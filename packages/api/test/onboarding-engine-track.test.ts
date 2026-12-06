@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Pool, PoolClient } from 'pg';
 import { PREFLIGHT_FIX } from '@fulcrumaxe/runner-protocol';
+import { readFileSync } from 'node:fs';
+import { BUNDLE_REFUSED_REASONS } from '@fx/core/src/onboarding/engineTrack.js';
 import { createPool } from '@fx/db/src/pool.js';
 import { insertApiToken, type Scope } from '@fx/core/src/tokens/service.js';
 import { SESSION_COOKIE_NAME, signSession } from '@fx/core/src/auth/session.js';
@@ -165,6 +167,44 @@ describe('D#845 ON-5: onboarding engine track routes', () => {
       const noKvmStep = ((await (await call(noKvm, 'GET')).json()) as Body).tracks[1]!.steps[0]!;
       expect(noKvmStep).toMatchObject({ kvm: 'absent' });
       expect(Object.keys(noKvmStep)).not.toContain('helper_missing');
+    });
+
+    // D#845 ON-17a2s: the machine step's free memory (GB, one decimal) comes from the account's own latest-heard machine, and is left out when the machine never reported its load.
+    it('the machine step carries mem_free_gb from the reported load, and none for a machine that never reported', async () => {
+      const w = await who('owner');
+      const id = await runner(w, null, 'os_sandbox');
+      const machine = async (x: Identity) => ((await (await call(x, 'GET')).json()) as Body).tracks[1]!.steps[0]! as Record<string, unknown>;
+      expect(Object.keys(await machine(w))).not.toContain('mem_free_gb');
+      await admin.query(`UPDATE runner_facts SET host_mem_avail_mb = 2970, host_disk_free_mb = 50000, host_setups_running = 0, host_load_at = now() WHERE runner_id = $1`, [id]);
+      expect((await machine(w)).mem_free_gb).toBe(2.9);
+      // another account with a NEWER-heard machine and a large reported memory: neither side sees the other's figure
+      const other = await who('owner');
+      const otherId = await runner(other, null, 'os_sandbox');
+      await admin.query(`UPDATE runners SET last_seen_at = now() + interval '1 minute' WHERE id = $1`, [otherId]);
+      await admin.query(`UPDATE runner_facts SET host_mem_avail_mb = 64000, host_disk_free_mb = 50000, host_setups_running = 0, host_load_at = now() WHERE runner_id = $1`, [otherId]);
+      expect((await machine(w)).mem_free_gb).toBe(2.9);
+      expect((await machine(other)).mem_free_gb).toBe(62.5);
+    });
+
+    // D#845 ON-17a2s: a bundle_refused failure carries its closed reason; a word outside the set, or a reason on another code, is left out.
+    it('failure carries reason for bundle_refused only, from the closed set', async () => {
+      const w = await who('owner');
+      const { id } = await liveSetupFor(w);
+      const failure = async () => ((await (await call(w, 'GET')).json()) as Body).tracks[1]!.steps.find((x) => x.step === 'install')! as unknown as { failure: Record<string, unknown> | null };
+      const set = (code: string, reason: string | null) => admin.query(`UPDATE project_setups SET phase = 'install', state = 'failed', failure_code = $2, failure_reason = $3, failure_at = now() WHERE id = $1`, [id, code, reason]);
+      await set('bundle_refused', 'workflow');
+      expect((await failure()).failure).toMatchObject({ code: 'bundle_refused', reason: 'workflow' });
+      await set('bundle_refused', 'something_else');
+      expect(Object.keys((await failure()).failure!)).not.toContain('reason');
+      await set('push_failed', 'branch');
+      expect(Object.keys((await failure()).failure!)).not.toContain('reason');
+    });
+
+    it('the server list of bundle reasons is the runner\'s own list', () => {
+      // fx-runner exposes only its index, so the runner's list is read from its source: `BUNDLE_REASONS = ["size", ...] as const`.
+      const source = readFileSync(new URL('../../fx-runner/src/setup/setupPolicy.ts', import.meta.url), 'utf8');
+      const listed = /BUNDLE_REASONS = \[([^\]]*)\] as const/.exec(source)?.[1]?.split(',').map((w) => w.trim().replace(/"/g, ''));
+      expect([...BUNDLE_REFUSED_REASONS]).toEqual(listed);
     });
 
     // D#845 ON-21b: the machine step carries the preflight codes with their fixed lines; a machine that never said has no key, an empty list is kept, and another account's codes never show.

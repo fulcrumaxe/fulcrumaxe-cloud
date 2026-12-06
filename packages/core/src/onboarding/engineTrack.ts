@@ -4,7 +4,7 @@ import { withTenant } from '../tenancy/withTenant.js';
 import type { RunActionCtx } from '../runActions/request.js';
 import { emitDomainEvent } from '../domain-events/emit.js';
 import { planGateOf, readEngineCoverage, type EngineCoverage, type PlanGate } from './engineCoverage.js';
-import { preflightView } from '@fulcrumaxe/runner-protocol';
+import { MACHINE_ONBOARDING_MIN_PROTOCOL, preflightView } from '@fulcrumaxe/runner-protocol';
 
 /**
  * D#845 ON-5: the engine track of onboarding. The seven steps are DERIVED from current rows on every read, so a step reopens when what it stands for goes away.
@@ -39,8 +39,19 @@ export interface EngineStep {
   setup_id?: string;
   pr_number?: number;
   pr_state?: InstallPrState;
-  /** The stored failure for this step; null unless `state` is `failed`. */
-  failure: { code: string; at: string } | null;
+  /** D#845 ON-17a2s, machine step only: the free memory the machine last reported, in GB to one decimal, for the "has N GB free" line. Left out when the machine never reported its load (or reports an older protocol): unknown, never a guess. A claim by a semi-trusted machine, for display only. */
+  mem_free_gb?: number;
+  /** The stored failure for this step; null unless `state` is `failed`. `reason` is on a `bundle_refused` failure only: one of `BUNDLE_REFUSED_REASONS`. */
+  failure: { code: string; at: string; reason?: BundleRefusedReason } | null;
+}
+
+/** D#845 ON-17a2s: the closed reasons a refused install bundle carries (the runner's `BUNDLE_REASONS` in fx-runner setupPolicy.ts; a test keeps the two lists equal). */
+export const BUNDLE_REFUSED_REASONS = ['size', 'symlink', 'path', 'workflow'] as const;
+export type BundleRefusedReason = (typeof BUNDLE_REFUSED_REASONS)[number];
+
+/** The failure the answer carries: `reason` only for a `bundle_refused` code and only when it is a member of the closed set; anything else (free-form words, other codes) is left out. */
+export function failureView(code: string, at: string, reason: string | null | undefined): { code: string; at: string; reason?: BundleRefusedReason } {
+  return code === 'bundle_refused' && (BUNDLE_REFUSED_REASONS as readonly string[]).includes(reason ?? '') ? { code, at, reason: reason as BundleRefusedReason } : { code, at };
 }
 
 /** The install pull request as the setup's own rows say: `merged` once the setup is past the merge, `closed` when it was closed without one, else `open`. */
@@ -73,7 +84,9 @@ export interface EngineSources {
   coverage?: EngineCoverage;
   /** The most recently heard machine's stored preflight codes; null when it never said. */
   preflight?: string[] | null;
-  failures: Partial<Record<EngineStepKey, { code: string; at: string }>>;
+  /** The latest-heard machine's reported free memory in MB; null when it never reported (or on an older protocol). */
+  memAvailMb?: number | null;
+  failures: Partial<Record<EngineStepKey, { code: string; at: string; reason?: BundleRefusedReason }>>;
   /** D#845 ON-20b: the account's active setup that holds an install pull request; null or absent when none does. */
   installPr?: { setup_id: string; pr_number: number; pr_state: InstallPrState } | null;
 }
@@ -102,7 +115,7 @@ export function buildEngineSteps(src: EngineSources): EngineStep[] {
     if (state !== 'done' && state !== 'pending') activeTaken = true;
     const machine =
       step === 'machine'
-        ? { ...(src.kvm ? { kvm: src.kvm } : {}), ...(src.kvm === 'present' && src.tier === 'standard' ? { helper_missing: true as const } : {}), ...(src.preflight ? { preflight: preflightView(src.preflight) } : {}) }
+        ? { ...(src.kvm ? { kvm: src.kvm } : {}), ...(src.kvm === 'present' && src.tier === 'standard' ? { helper_missing: true as const } : {}), ...(src.preflight ? { preflight: preflightView(src.preflight) } : {}), ...(typeof src.memAvailMb === 'number' ? { mem_free_gb: Math.round(Math.max(0, src.memAvailMb) / 102.4) / 10 } : {}) }
         : {};
     // A placed project needs no purchase prompt; only an ended plan still matters then (its engine is stopped).
     const gate = step === 'project' && src.coverage ? planGateOf(src.coverage) : null;
@@ -134,8 +147,8 @@ export async function readEngineSources(
   enginePlanOffered?: boolean,
 ): Promise<{ sources: EngineSources; runners: { id: string; heardAt: string }[] }> {
   const rn = (
-    await client.query<{ id: string; last_seen_at: Date; sandbox_engine: string | null; kvm: string | null; preflight: string[] | null; managed: boolean }>(
-      `SELECT rn.id, rn.last_seen_at, rn.kvm, rn.preflight, f.sandbox_engine, EXISTS (SELECT 1 FROM managed_servers s WHERE s.account_id = rn.account_id AND s.runner_id = rn.id AND s.deleted_at IS NULL AND s.status NOT IN ('deleting', 'deleted', 'failed', 'orphaned')) AS managed FROM runners rn LEFT JOIN runner_facts f ON f.account_id = rn.account_id AND f.runner_id = rn.id
+    await client.query<{ id: string; last_seen_at: Date; sandbox_engine: string | null; kvm: string | null; preflight: string[] | null; managed: boolean; protocol_version: number | null; host_mem_avail_mb: number | null }>(
+      `SELECT rn.id, rn.last_seen_at, rn.kvm, rn.preflight, rn.protocol_version, f.host_mem_avail_mb, f.sandbox_engine, EXISTS (SELECT 1 FROM managed_servers s WHERE s.account_id = rn.account_id AND s.runner_id = rn.id AND s.deleted_at IS NULL AND s.status NOT IN ('deleting', 'deleted', 'failed', 'orphaned')) AS managed FROM runners rn LEFT JOIN runner_facts f ON f.account_id = rn.account_id AND f.runner_id = rn.id
         WHERE rn.account_id = $1 AND rn.revoked_at IS NULL AND rn.protocol_version IS NOT NULL AND rn.last_seen_at IS NOT NULL ORDER BY rn.last_seen_at DESC, rn.id`,
       [accountId],
     )
@@ -168,16 +181,16 @@ export async function readEngineSources(
       : null
     : await one(`SELECT min(last_heartbeat_at) AS t FROM engine_sessions WHERE account_id = $1 AND session_kind = 'engine' AND last_heartbeat_at IS NOT NULL`);
   const setups = (
-    await client.query<{ phase: string; failure_code: string; failure_at: Date }>(
+    await client.query<{ phase: string; failure_code: string; failure_reason: string | null; failure_at: Date }>(
       // FU-483: with a subject, only its own stored failure counts; another or older setup's failure never shows on the current project's steps.
-      `SELECT phase, failure_code, failure_at FROM project_setups WHERE account_id = $1 AND failure_code IS NOT NULL AND ($2::uuid IS NULL OR id = $2::uuid) ORDER BY failure_at DESC`,
+      `SELECT phase, failure_code, failure_reason, failure_at FROM project_setups WHERE account_id = $1 AND failure_code IS NOT NULL AND ($2::uuid IS NULL OR id = $2::uuid) ORDER BY failure_at DESC`,
       [accountId, subject?.id ?? null],
     )
   ).rows;
   const failures: EngineSources['failures'] = {};
   for (const s of setups) {
     const step = FAILURE_STEP_BY_PHASE[s.phase];
-    if (step && !failures[step]) failures[step] = { code: s.failure_code, at: s.failure_at.toISOString() };
+    if (step && !failures[step]) failures[step] = failureView(s.failure_code, s.failure_at.toISOString(), s.failure_reason);
   }
   // D#845 ON-20b: the install pull request is the subject's own (FU-483), so an older setup's merged pull request never counts for a newer one.
   const installPr: EngineSources['installPr'] =
@@ -187,7 +200,7 @@ export async function readEngineSources(
   const tier = rn[0]?.sandbox_engine === 'microvm' ? 'microvm' : rn[0]?.sandbox_engine === 'os_sandbox' ? 'standard' : null;
   const runners = rn.map((r) => ({ id: r.id, heardAt: r.last_seen_at.toISOString() }));
   const read: { sources: EngineSources; runners: { id: string; heardAt: string }[] } = {
-    sources: { setup, ...(enginePlanOffered === undefined ? {} : { coverage: await readEngineCoverage(client, accountId, enginePlanOffered) }), done: { machine: iso(rn[0]?.last_seen_at), claude: null, github_app: githubAppAt, project, plan, install, live }, tier, kvm: rn[0]?.kvm === 'present' || rn[0]?.kvm === 'absent' ? rn[0].kvm : null, failures, installPr },
+    sources: { setup, ...(enginePlanOffered === undefined ? {} : { coverage: await readEngineCoverage(client, accountId, enginePlanOffered) }), done: { machine: iso(rn[0]?.last_seen_at), claude: null, github_app: githubAppAt, project, plan, install, live }, tier, memAvailMb: rn[0] && (rn[0].protocol_version ?? 0) >= MACHINE_ONBOARDING_MIN_PROTOCOL ? rn[0].host_mem_avail_mb : null, kvm: rn[0]?.kvm === 'present' || rn[0]?.kvm === 'absent' ? rn[0].kvm : null, failures, installPr },
     runners,
   };
   // A server the cloud made is a Hetzner Cloud server, which cannot do nested virtualization: the BIOS / provider / KVM-group hints would send the person after something that cannot be done. Its isolation is Standard.
