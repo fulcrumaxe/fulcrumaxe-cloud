@@ -19,6 +19,7 @@ const ABSENT_ON_PURPOSE: Record<string, string> = {
   merge_order: "only on a claim answer that holds a run back",
   deploy_order: "only on a claim answer that holds a run back",
   machine_job: "only on a claim answer that holds a run back",
+  "app_backend_digest": "the desired-list digest rides on a claim answer for a runner that lists app_backend_v1 (no build does yet): one fixed 64-character hash (envelope)",
   "engine_lease": "the engine session lease rides on a claim answer for a runner that lists engine_lease_v1: three short fixed fields (envelope)",
   "engine_lease.repo_gh_id": "the engine session lease rides on a claim answer for a runner that lists engine_lease_v1: three short fixed fields (envelope)",
   "engine_lease.operate_epoch": "the engine session lease rides on a claim answer for a runner that lists engine_lease_v1: three short fixed fields (envelope)",

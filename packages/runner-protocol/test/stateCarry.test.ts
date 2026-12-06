@@ -30,9 +30,9 @@ describe("engine_carry_v1 (D#845 MC-9b2)", () => {
     expect(RUNNER_CAPABILITIES.indexOf("gh_login_v1")).toBe(RUNNER_CAPABILITIES.indexOf(ENGINE_CARRY_CAPABILITY) + 1);
     // D#845 ON-13b2 (Ruling 128.2): `engine_session_v1` is newer than all of them and is the last name; checked by index.
     expect(RUNNER_CAPABILITIES.indexOf("engine_session_v1")).toBe(RUNNER_CAPABILITIES.indexOf("gh_login_v1") + 1);
-    // Forge FA-11a: `app_backend_v1` is the newest and the last name; no runner build lists it yet.
-    expect(RUNNER_CAPABILITIES.indexOf("engine_session_v1")).toBe(RUNNER_CAPABILITIES.length - 2);
-    expect(RUNNER_CAPABILITIES.at(-1)).toBe("app_backend_v1");
+    // Forge FA-11a and FA-10b2: `app_backend_v1` and `app_publish_v1` are the newest names, in that order; no runner build lists app_backend_v1 yet.
+    expect(RUNNER_CAPABILITIES.indexOf("engine_session_v1")).toBe(RUNNER_CAPABILITIES.length - 3);
+    expect(RUNNER_CAPABILITIES.at(-1)).toBe("app_publish_v1");
     expect(RUNNER_CAPABILITIES.indexOf(ENGINE_CARRY_CAPABILITY)).toBeGreaterThan(RUNNER_CAPABILITIES.indexOf(TWIN_CAPABILITY));
     expect(RUNNER_CAPABILITIES.indexOf(ENGINE_CARRY_CAPABILITY)).toBeGreaterThan(RUNNER_CAPABILITIES.indexOf(PLATFORM_FACT_HELLO_CAPABILITY));
   });

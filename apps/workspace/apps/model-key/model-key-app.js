@@ -476,7 +476,7 @@ export function mountModelKey(host) {
     keyInput.value = "";
   };
   window.addEventListener("pagehide", clearKey);
-  const unsubscribe = [on("model_connection.broken", () => load()), onRefresh(() => load())];
+  const unsubscribe = [on("model_connection.broken", () => load()), on("model_connection.changed", () => load()), onRefresh(() => load())];
 
   return {
     // The shell hid the window: what was typed does not wait behind it.

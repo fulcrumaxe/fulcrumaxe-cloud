@@ -81,7 +81,7 @@
     {"package":"packages/worker","watch":["packages/**","apps/**"],"reason":"packages/worker/test/conflictRoundSource.test.ts and other source scans walk packages and apps"},
     {"package":"packages/test-guard","watch":["packages/*/vitest.config.ts","apps/*/vitest.config.ts","packages/*/package.json","apps/*/package.json","pnpm-workspace.yaml","vitest.workspace.ts"],"reason":"packages/test-guard/test/workspace-coverage.test.ts walks every workspace package and checks its vitest.config.ts wires in the model-call guard"},
     {"package":"apps/live-e2e","watch":["apps/**","packages/**"],"reason":"apps/live-e2e/test/routing.test.ts lists every tracked file and reconciles it with the routing ledger"},
-    {"package":"packages/features","watch":["apps/workspace/profiles/**","packages/api/src/routes/**","apps/web/**"],"reason":"packages/features/test/surfaceInventory.test.ts reads the cloud profile, every API route module, the web route allowlist and vercel.json to check each is classified"},
+    {"package":"packages/features","watch":["apps/**","packages/api/src/routes/**"],"reason":"packages/features/test/surfaceInventory.test.ts reads the cloud profile, every API route module, the web route allowlist and vercel.json to check each is classified"},
     {"package":"packages/decisions","watch":["apps/**","packages/**"],"reason":"packages/decisions/test/neverDialledWorkspace.test.ts bans an identifier across every source and Markdown file in the repository (Markdown outside the two trees is an ignored path, left to the full run on main)"}
   ],
   "extra_edges": [

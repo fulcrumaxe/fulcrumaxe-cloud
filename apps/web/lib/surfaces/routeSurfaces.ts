@@ -14,6 +14,10 @@ import type { Target } from "@fx/features/src/surfaceClassification";
 export const MAPPED_PREFIXES: readonly string[] = ["runner/", "runners/"];
 
 export const WEB_ROUTE_SURFACES: Readonly<Record<string, Target>> = {
+  "runner/app-backend/desired/route.ts": "always", // an empty list is the answer while the surface is off: never gated
+  "runner/app-backend/installs/[id]/state/route.ts": "always", // finish path: never gated
+  "runner/app-backend/jobs/[job_id]/file/route.ts": "always", // bound to a delivered job; the route asks the apps surface itself
+  "runner/app-backend/jobs/[job_id]/secrets/route.ts": "always", // bound to a delivered job; the route asks the apps surface itself
   "runner/claim/route.ts": "always", // gated by run kind inside the claim, never by route
   "runner/deploy-order-claim/route.ts": "pipeline",
   "runner/deploy-order-report/route.ts": "always", // finish path: never gated
@@ -41,6 +45,7 @@ export const WEB_ROUTE_SURFACES: Readonly<Record<string, Target>> = {
   "runner/machine-login/[request_id]/gh-report/route.ts": "engine",
   "runner/machine-login/[request_id]/report/route.ts": "engine",
   "runner/memory-proposals/route.ts": "memory",
+  "runner/app-publish/route.ts": "apps",
   "runner/plane-merge-claim/route.ts": "pipeline",
   "runner/plane-merge-report/route.ts": "always", // finish path: never gated
   "runner/plane-merge-verify/route.ts": "pipeline",
@@ -102,7 +107,7 @@ export const WEB_ROUTE_SURFACES: Readonly<Record<string, Target>> = {
  *   - the settle crons (`run-action-sweep`, `compute-settle-sweep`) and the three platform sweeps are `always`: gate starts, never finishes.
  *   - `gh-proxy` is NOT mapped here: it is closed by its own auth, and its sandbox path is refused for an account with `pipeline` off (`gateRunResolverBySurface`, pinned by `test/surfaceProbe.test.ts`).
  */
-export const CLOUD_MAPPED_PREFIXES: readonly string[] = ["cron/", "v1/assistant/", "v1/runs/[id]/handoff/", "v1/repos/[id]/plan-imports/", "branding/partner/"];
+export const CLOUD_MAPPED_PREFIXES: readonly string[] = ["cron/", "v1/assistant/", "v1/runs/[id]/handoff/", "v1/repos/[id]/plan-imports/", "branding/partner/", "shell/app-ticket/"];
 
 export const CLOUD_ROUTE_SURFACES: Readonly<Record<string, Target>> = {
   "branding/partner/route.ts": "partners",
@@ -118,6 +123,7 @@ export const CLOUD_ROUTE_SURFACES: Readonly<Record<string, Target>> = {
   "cron/runner-sweeper/route.ts": "always",
   "cron/setup-request-check/route.ts": "pipeline", // shared: the engine's twin parity always runs; plane parity and the repo file import are skipped
   "cron/stage-resume-sweep/route.ts": "pipeline",
+  "shell/app-ticket/route.ts": "apps",
   "v1/assistant/messages/route.ts": "assistant",
   "v1/repos/[id]/plan-imports/route.ts": "pipeline",
   "v1/runs/[id]/handoff/route.ts": "pipeline",

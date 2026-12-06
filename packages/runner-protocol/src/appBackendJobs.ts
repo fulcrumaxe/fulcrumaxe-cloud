@@ -4,7 +4,7 @@
  * Every shape is closed, and nothing the author wrote reaches a command line: the runner will exec a fixed argv (`node`, `--`, the entry) with no flag from a job. A job carries secret NAMES only; the values are pulled
  * by the runner over a signed route bound to the delivered job (FA-11b). Which runner is offered one is `appBackendJobOffered` plus the cloud's own isolation check at offer time. No runner build lists `app_backend_v1` yet.
  */
-import { sign, type KeyObject } from "node:crypto";
+import { createHash, sign, type KeyObject } from "node:crypto";
 import { z } from "zod";
 import { canonicalJson } from "./jobSignature.js";
 import { MACHINE_ONBOARDING_MIN_PROTOCOL } from "./messages.js";
@@ -17,6 +17,8 @@ export const APP_BACKEND_STOP_REASONS = ["person", "uninstall", "takedown", "iso
 /** The ceilings no job may exceed (plan data may only lower them). */
 export const APP_BACKEND_CEILINGS = { memory_mb: 256, tasks: 128, cpu_percent: 50, disk_mb: 1024 } as const;
 export const APP_BACKEND_MAX_JOB_BYTES = 8192;
+/** The message of the schema issue raised for a job over `APP_BACKEND_MAX_JOB_BYTES`, so the issuing route can answer it by name instead of as a fault. */
+export const APP_BACKEND_JOB_TOO_LARGE = "the job is over 8 KiB";
 export const APP_BACKEND_BUNDLE_DIR = "server-dist/";
 
 /** Names the author may not give a secret: they would change how the process or the platform's own tools run. The database applies the same rule at issue. */
@@ -83,7 +85,7 @@ export const AppBackendJob = z
     if (!j.egress_from_secret.every((n) => j.secret_names.includes(n))) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "egress_from_secret names a declared secret", path: ["egress_from_secret"] });
     if (!j.files.some((f) => f.path === j.entry)) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "the entry is one of the listed files", path: ["entry"] });
     if (!unique(j.files.map((f) => f.path))) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "a path is listed once", path: ["files"] });
-    if (Buffer.byteLength(canonicalJson(j), "utf8") > APP_BACKEND_MAX_JOB_BYTES) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "the job is over 8 KiB", path: [] });
+    if (Buffer.byteLength(canonicalJson(j), "utf8") > APP_BACKEND_MAX_JOB_BYTES) ctx.addIssue({ code: z.ZodIssueCode.custom, message: APP_BACKEND_JOB_TOO_LARGE, path: [] });
   });
 export type AppBackendJob = z.infer<typeof AppBackendJob>;
 
@@ -104,3 +106,39 @@ export function signAppBackendJob(jobToSign: AppBackendJob, keyId: string, priva
 
 /** True when a runner may be offered an app backend job: protocol 22 or later and `app_backend_v1` on its latest hello. The cloud's isolation check (`app_backend_offerable`) comes on top of this. Fails closed. */
 export const appBackendJobOffered = (runner: RunnerOffer): boolean => runner.protocol_version >= MACHINE_ONBOARDING_MIN_PROTOCOL && runner.capabilities.includes(APP_BACKEND_CAPABILITY);
+
+/**
+ * Forge workspace apps FA-11b: what a runner asks of the cloud about an app backend, over runner-signed routes (each request has its own nonce). Nothing here carries a secret except the one reply of the secrets route, which is
+ * `no-store` and which no log line, job row or other reply repeats. Every message is closed: no free text goes either way.
+ */
+export const APP_BACKEND_SECRETS_PATH = (jobId: string): string => `/api/runner/app-backend/jobs/${jobId}/secrets`;
+export const APP_BACKEND_FILE_PATH = (jobId: string): string => `/api/runner/app-backend/jobs/${jobId}/file`;
+export const APP_BACKEND_DESIRED_PATH = "/api/runner/app-backend/desired";
+export const APP_BACKEND_STATE_PATH = (installId: string): string => `/api/runner/app-backend/installs/${installId}/state`;
+export const APP_BACKEND_STATES = ["starting", "running", "crashed", "resource_abuse", "stopped", "failed"] as const;
+export const APP_BACKEND_STATE_CODES = ["none", "start_failed", "bundle_mismatch", "secret_unavailable", "exit_nonzero", "out_of_memory", "disk_full", "resource_limit", "egress_abuse", "unsupported"] as const;
+export const APP_BACKEND_SECRET_VALUE_MAX_CHARS = 16_384;
+
+/** The secrets route takes an empty body: the job id in the path is the whole question. */
+export const AppBackendSecretsRequest = strict({});
+export const AppBackendSecretsReply = strict({ secrets: z.array(strict({ name: secretName, value: z.string().max(APP_BACKEND_SECRET_VALUE_MAX_CHARS) })).max(20) });
+/** What a runner says about an install: a state and a code, both closed. The install is in the path. */
+export const AppBackendStateReport = strict({ state: z.enum(APP_BACKEND_STATES), code: z.enum(APP_BACKEND_STATE_CODES) });
+export const AppBackendStateReply = strict({ recorded: z.literal(true) });
+export type AppBackendStateReport = z.infer<typeof AppBackendStateReport>;
+
+/** The file route takes the one path to read: it must be one of the job's own signed files (the database checks), and the reply is that file's raw bytes. */
+export const AppBackendFileRequest = strict({ path: z.string().refine(isAppBackendPath, "not a server-dist path") });
+/** The list route takes an empty body. */
+export const AppBackendDesiredRequest = strict({});
+const digestString = z.string().regex(/^[0-9a-f]{64}$/);
+export const AppBackendDesiredReply = strict({ digest: digestString, installs: z.array(strict({ install_id: z.string().uuid(), generation: safeInt.min(1) })).max(1000) });
+export type AppBackendDesiredReply = z.infer<typeof AppBackendDesiredReply>;
+/** The digest a claim or heartbeat reply carries, only to a runner that listed `app_backend_v1`: it changes whenever an install enters or leaves the runner's list or its generation moves. */
+export const AppBackendDigest = digestString;
+
+/** A hash over the list and every install's generation: the installs sorted by id, one `id:generation` line each, under a fixed prefix. The runner compares it with the one it last applied and fetches the list on a difference. */
+export const appBackendDesiredDigest = (installs: readonly { install_id: string; generation: number }[]): string =>
+  createHash("sha256")
+    .update(`fx-app-backend-desired-v1\n${[...installs].map((i) => `${i.install_id.toLowerCase()}:${i.generation}\n`).sort().join("")}`, "utf8")
+    .digest("hex");

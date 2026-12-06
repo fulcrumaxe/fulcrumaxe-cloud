@@ -1,10 +1,10 @@
 import { z } from "zod";
 import type { Pool } from "pg";
-import { pauseAccount, resumeAccount, setSharePublicFigures, type LifecycleResult } from "@fx/billing";
+import { ACCOUNT_CONFIRM_NAME_SQL, pauseAccount, resumeAccount, setSharePublicFigures, type LifecycleResult } from "@fx/billing";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { NotFoundError } from "@fx/core/src/tenancy/errors.js";
 import type { RouteContext, RouteEntry } from "../registry.js";
-import { NotPausableError, NotPausedError, PaymentNotSettledError } from "../errors.js";
+import { DeletionPendingError, NotPausableError, NotPausedError, PaymentNotSettledError } from "../errors.js";
 import { platformOpsPool } from "../sse/pools.js";
 import { onboardingDeps } from "./onboarding.js";
 
@@ -32,6 +32,7 @@ async function lifecycle(
   const { accountId, userId } = ctx.principal;
   const result: LifecycleResult = await write({ pool: accountDeps.getPlatformOpsPool(), principal: { accountId, userId } }, { accountId });
   if (!result.ok) {
+    if (result.reason === "deletion_pending") throw new DeletionPendingError();
     if (result.reason === "illegal_transition") throw await illegal();
     throw new NotFoundError(`account ${accountId} not found`);
   }
@@ -53,6 +54,12 @@ export const accountResponseSchema = z.object({
   current_period_end: z.string().nullable(),
   /** Which model path the account's runs use: our operator subscription, or the account's own model key. Names no setting or value. */
   model_source: z.enum(["operator_subscription", "own_key"]),
+  /** PH-3.13 H6c: when the account will be deleted (ISO 8601), or null when no deletion request is open. Every member sees it, for the banner. */
+  deletion_due_at: z.string().nullable(),
+  /** PH-3.13 H6c: the text an owner types to confirm a deletion request (an owner's GitHub login, else a fixed phrase). */
+  deletion_confirm_text: z.string(),
+  /** PH-3.13 H6c: the caller's own role on the account, so the window offers only what the caller may do. */
+  your_role: z.enum(["owner", "admin", "member"]),
 });
 
 export const accountSettingsResponseSchema = z.object({ share_public_figures: z.boolean() });
@@ -80,11 +87,16 @@ export const accountRoutes: RouteEntry[] = [
           share_public_figures: boolean;
           cancel_at_period_end: boolean;
           current_period_end: Date | null;
+          deletion_due_at: Date | null;
+          deletion_confirm_text: string;
+          your_role: "owner" | "admin" | "member";
         }>(
           `SELECT id, plan, status, (partner_id IS NOT NULL) AS partner_billed, share_public_figures,
-                  stripe_cancel_at_period_end AS cancel_at_period_end, stripe_current_period_end AS current_period_end
+                  stripe_cancel_at_period_end AS cancel_at_period_end, stripe_current_period_end AS current_period_end,
+                  deletion_due_at, (${ACCOUNT_CONFIRM_NAME_SQL}) AS deletion_confirm_text,
+                  (SELECT m.role FROM account_members m WHERE m.account_id = accounts.id AND m.user_id = $2) AS your_role
              FROM accounts WHERE id = $1`,
-          [ctx.principal.accountId],
+          [ctx.principal.accountId, ctx.principal.userId],
         );
         return rows[0] ?? null;
       });
@@ -94,6 +106,7 @@ export const accountRoutes: RouteEntry[] = [
       return {
         ...row,
         current_period_end: row.current_period_end ? row.current_period_end.toISOString() : null,
+        deletion_due_at: row.deletion_due_at ? row.deletion_due_at.toISOString() : null,
         model_source: onboardingDeps.isOperatorAccount?.(row.id) === true ? ("operator_subscription" as const) : ("own_key" as const),
       };
     },
@@ -141,7 +154,7 @@ export const accountRoutes: RouteEntry[] = [
     summary: "Resume a paused account (owner or admin, session only)",
     description:
       "Returns the status the account derives once the pause is cleared, which is `past_due` when a payment failure is still open. 409 `not_paused` when the account is not paused, or `payment_not_settled` when it is past due and not paused.",
-    extraResponses: { "409": "Error `not_paused` or `payment_not_settled`." },
+    extraResponses: { "409": "Error `not_paused`, `payment_not_settled`, or `deletion_pending` (a deletion request is open: cancel it to resume)." },
     minRole: "admin",
     idempotency: "optional",
     rateClass: "write",

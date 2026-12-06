@@ -6,5 +6,8 @@
   "share_public_figures": false,
   "cancel_at_period_end": false,
   "current_period_end": "2026-10-01T00:00:00.000Z",
-  "model_source": "own_key"
+  "model_source": "own_key",
+  "deletion_due_at": null,
+  "deletion_confirm_text": "delete my account",
+  "your_role": "owner"
 }

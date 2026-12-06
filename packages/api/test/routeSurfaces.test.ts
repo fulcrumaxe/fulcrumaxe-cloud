@@ -19,6 +19,25 @@ const EXPECTED_OPERATION_COUNT = 301;
 
 const registryIds = ROUTES.map((r) => r.operationId);
 
+// Operations added after the count above was last bumped, one per line so a later PR adds lines instead of editing one.
+const ADDED_APP_OPERATIONS = [
+  "approveAppVersion",
+  "callAppBridge",
+  "cancelAccountDeletion",
+  "deleteApp",
+  "disconnectAllAccount",
+  "exportAccountData",
+  "installApp",
+  "listAppAudit",
+  "listAppBridgeCalls",
+  "listApps",
+  "rejectAppVersion",
+  "requestAccountDeletion",
+  "revokeAppScope",
+  "uninstallApp",
+];
+const TOTAL_OPERATION_COUNT = EXPECTED_OPERATION_COUNT + ADDED_APP_OPERATIONS.length;
+
 describe("routeSurfaces inventory: every operation is classified, nothing stale", () => {
   it("engine_assistant has no route yet (the Console chat is phase 2); a route mapped to it later is refused while the surface is off", () => {
     expect(registryIds.filter((id) => surfaceOfOperation(id) === "engine_assistant")).toEqual([]);
@@ -26,8 +45,12 @@ describe("routeSurfaces inventory: every operation is classified, nothing stale"
   });
 
   it("the registry has the expected number of operations, each id once", () => {
-    expect(registryIds).toHaveLength(EXPECTED_OPERATION_COUNT);
-    expect(new Set(registryIds).size).toBe(EXPECTED_OPERATION_COUNT);
+    expect(registryIds).toHaveLength(TOTAL_OPERATION_COUNT);
+    expect(new Set(registryIds).size).toBe(TOTAL_OPERATION_COUNT);
+  });
+
+  it("every added operation is in the registry", () => {
+    for (const id of ADDED_APP_OPERATIONS) expect(registryIds, id).toContain(id);
   });
 
   it("every registry operation has an entry (an unclassified route would be refused, so it must not ship)", () => {
@@ -39,7 +62,7 @@ describe("routeSurfaces inventory: every operation is classified, nothing stale"
     const known = new Set(registryIds);
     const stale = Object.keys(OPERATION_SURFACES).filter((id) => !known.has(id));
     expect(stale).toEqual([]);
-    expect(Object.keys(OPERATION_SURFACES)).toHaveLength(EXPECTED_OPERATION_COUNT);
+    expect(Object.keys(OPERATION_SURFACES)).toHaveLength(TOTAL_OPERATION_COUNT);
   });
 
   it("every value is a catalogue surface key or `always`", () => {

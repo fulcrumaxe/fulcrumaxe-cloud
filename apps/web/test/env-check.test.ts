@@ -358,7 +358,7 @@ describe("D#473 FA-01.3: the settings custom workspace apps need", () => {
   });
 
   it("stops naming each one as it is set", () => {
-    const env = { ...completeEnv("production"), [DOMAIN]: "apps.example.test", [PEM]: pem, [KID]: "app-key-1" };
+    const env = { ...completeEnv("production"), [DOMAIN]: "apps.usercontent-fake.test", [PEM]: pem, [KID]: "app-key-1" };
     const report = evaluateEnv(ENV_MANIFEST, env, "production");
     expect(appsOff(report)).toEqual([]);
     expect(report.invalidOptional).toEqual([]);
@@ -371,6 +371,16 @@ describe("D#473 FA-01.3: the settings custom workspace apps need", () => {
     const report = evaluateEnv(ENV_MANIFEST, env, "production");
     expect(report.invalidOptional.map((i) => i.name).sort()).toEqual([DOMAIN, KID, PEM].sort());
     expect(JSON.stringify(report)).not.toContain("zq9x7");
+  });
+
+  it("FA-04 item 8: a domain equal to, inside or above the app's own is reported by name and the host routing stays off", () => {
+    const base = completeEnv("production");
+    const appHost = new URL(base.FX_APP_ORIGIN as string).hostname;
+    for (const domain of [appHost, `apps.${appHost}`, appHost.split(".").slice(-2).join(".")]) {
+      const report = evaluateEnv(ENV_MANIFEST, { ...base, [DOMAIN]: domain }, "production");
+      expect(report.invalidOptional, domain).toEqual([{ name: DOMAIN, reason: "inside_the_app_domain" }]);
+    }
+    expect(evaluateEnv(ENV_MANIFEST, { ...base, [DOMAIN]: "apps.usercontent-fake.test" }, "production").invalidOptional).toEqual([]);
   });
 
   it("marks the signing key and the key ids secret, so the health report never shows them", () => {

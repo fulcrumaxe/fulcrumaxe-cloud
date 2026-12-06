@@ -33,6 +33,9 @@ export interface Operations {
       cancel_at_period_end: boolean;
       current_period_end: string | null;
       model_source: "operator_subscription" | "own_key";
+      deletion_due_at: string | null;
+      deletion_confirm_text: string;
+      your_role: "owner" | "admin" | "member";
     };
   };
   updateAccountSettings: {
@@ -59,6 +62,63 @@ export interface Operations {
     body: undefined;
     response: {
       status: string;
+    };
+  };
+  exportAccountData: {
+    path: undefined;
+    query: undefined;
+    body: undefined;
+    response: string;
+  };
+  disconnectAllAccount: {
+    path: undefined;
+    query: undefined;
+    body: undefined;
+    response: {
+      parts: Array<{
+        part: "model_key" | "vercel" | "hetzner";
+        label: string;
+        result: "disconnected" | "not_connected" | "failed";
+        message: string;
+        reason: ("credential_in_use") | (null);
+      }>;
+      installations: Array<{
+        name: string;
+        app_kind: "team" | "team_readonly" | "site_kit";
+        uninstall_url: string;
+      }>;
+    };
+  };
+  requestAccountDeletion: {
+    path: undefined;
+    query: undefined;
+    body: {
+      confirm: string;
+    };
+    response: {
+      due_at: string;
+      subscription: "none" | "ends_with_period" | "already_ending" | "ended";
+      parts: Array<{
+        part: "model_key" | "vercel" | "hetzner";
+        label: string;
+        result: "disconnected" | "not_connected" | "failed";
+        message: string;
+        reason: ("credential_in_use") | (null);
+      }>;
+      installations: Array<{
+        name: string;
+        app_kind: "team" | "team_readonly" | "site_kit";
+        uninstall_url: string;
+      }>;
+    };
+  };
+  cancelAccountDeletion: {
+    path: undefined;
+    query: undefined;
+    body: undefined;
+    response: {
+      subscription: "none" | "ends_with_period" | "already_ending" | "ended";
+      still_paused: boolean;
     };
   };
   listRuns: {
@@ -1995,6 +2055,113 @@ export interface Operations {
     response: {
       id: number;
       deleted: true;
+    };
+  };
+  listApps: {
+    path: undefined;
+    query: undefined;
+    body: undefined;
+    response: {
+      items: Array<{
+        appId: string;
+        appName: string;
+        version: string;
+        displayName: string;
+        status: "pending" | "approved";
+        requestedScopes: Array<string>;
+        approvedScopes: Array<string>;
+        installed: boolean;
+        uploaderName: string;
+      }>;
+    };
+  };
+  listAppAudit: {
+    path: undefined;
+    query: {
+      limit: number;
+    };
+    body: undefined;
+    response: {
+      items: Array<{
+        id: string;
+        appId: string;
+        appName: string;
+        action: string;
+        actorName: string;
+        bundleSha256?: string;
+        detail: {
+          [key: string]: unknown;
+        };
+        at: string;
+      }>;
+    };
+  };
+  installApp: {
+    path: {
+      id: string;
+    };
+    query: undefined;
+    body: {
+      bundleSha256: string;
+      scopes: Array<"engine:timeline:read" | "engine:repos:read" | "engine:commands:send" | "backend:call" | "identity:token" | "runs:read" | "work_items:read" | "repos:read" | "usage:read" | "discussions:read" | "work_items:write" | "runs:cancel" | "comments:write">;
+    };
+    response: {
+      installId: string;
+    };
+  };
+  approveAppVersion: {
+    path: {
+      id: string;
+    };
+    query: undefined;
+    body: {
+      bundleSha256: string;
+      scopes: Array<"engine:timeline:read" | "engine:repos:read" | "engine:commands:send" | "backend:call" | "identity:token" | "runs:read" | "work_items:read" | "repos:read" | "usage:read" | "discussions:read" | "work_items:write" | "runs:cancel" | "comments:write">;
+    };
+    response: {
+      ok: true;
+    };
+  };
+  rejectAppVersion: {
+    path: {
+      id: string;
+    };
+    query: undefined;
+    body: undefined;
+    response: {
+      ok: true;
+    };
+  };
+  revokeAppScope: {
+    path: {
+      id: string;
+    };
+    query: undefined;
+    body: {
+      scope: "engine:timeline:read" | "engine:repos:read" | "engine:commands:send" | "backend:call" | "identity:token" | "runs:read" | "work_items:read" | "repos:read" | "usage:read" | "discussions:read" | "work_items:write" | "runs:cancel" | "comments:write";
+    };
+    response: {
+      ok: true;
+    };
+  };
+  uninstallApp: {
+    path: {
+      id: string;
+    };
+    query: undefined;
+    body: undefined;
+    response: {
+      ok: true;
+    };
+  };
+  deleteApp: {
+    path: {
+      id: string;
+    };
+    query: undefined;
+    body: undefined;
+    response: {
+      ok: true;
     };
   };
   parkHetznerServer: {
@@ -4378,6 +4545,46 @@ export interface Operations {
         created_at: string;
       }>;
       next_cursor: string | null;
+    };
+  };
+  callAppBridge: {
+    path: {
+      id: string;
+    };
+    query: undefined;
+    body: {
+      op: string;
+      args: {
+        [key: string]: unknown;
+      };
+      bundle_sha256: string;
+      idempotency_key?: string;
+    };
+    response: {
+      result: unknown;
+    };
+  };
+  listAppBridgeCalls: {
+    path: undefined;
+    query: {
+      limit?: string;
+    };
+    body: undefined;
+    response: {
+      data: Array<{
+        id: string;
+        user_id: string;
+        app_name: string | null;
+        install_id: (string) | (null);
+        bundle_sha256: string | null;
+        op: string;
+        phase: "dispatched" | "final" | "aggregate";
+        outcome: "started" | "ok" | "refused" | "error" | "rate_limited";
+        error_code: string | null;
+        target_id: string | null;
+        count: number;
+        at: string;
+      }>;
     };
   };
   cancelRun: {
@@ -7758,6 +7965,50 @@ export const operations = {
     queryParams: [],
     hasBody: false,
   },
+  exportAccountData: {
+    method: "POST",
+    path: "/api/v1/account/export",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: [],
+    queryParams: [],
+    hasBody: false,
+  },
+  disconnectAllAccount: {
+    method: "POST",
+    path: "/api/v1/account/disconnect-all",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: [],
+    queryParams: [],
+    hasBody: false,
+  },
+  requestAccountDeletion: {
+    method: "POST",
+    path: "/api/v1/account/delete",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: [],
+    queryParams: [],
+    hasBody: true,
+  },
+  cancelAccountDeletion: {
+    method: "POST",
+    path: "/api/v1/account/delete/cancel",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: [],
+    queryParams: [],
+    hasBody: false,
+  },
   listRuns: {
     method: "GET",
     path: "/api/v1/runs",
@@ -8520,6 +8771,94 @@ export const operations = {
   deleteHetznerSshKey: {
     method: "DELETE",
     path: "/api/v1/machine-ssh-keys/{id}",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: ["id"],
+    queryParams: [],
+    hasBody: false,
+  },
+  listApps: {
+    method: "GET",
+    path: "/api/v1/apps",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: [],
+    queryParams: [],
+    hasBody: false,
+  },
+  listAppAudit: {
+    method: "GET",
+    path: "/api/v1/apps/audit",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: [],
+    queryParams: ["limit"],
+    hasBody: false,
+  },
+  installApp: {
+    method: "POST",
+    path: "/api/v1/apps/{id}/install",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: ["id"],
+    queryParams: [],
+    hasBody: true,
+  },
+  approveAppVersion: {
+    method: "POST",
+    path: "/api/v1/apps/{id}/versions/approve",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: ["id"],
+    queryParams: [],
+    hasBody: true,
+  },
+  rejectAppVersion: {
+    method: "POST",
+    path: "/api/v1/apps/{id}/versions/reject",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: ["id"],
+    queryParams: [],
+    hasBody: false,
+  },
+  revokeAppScope: {
+    method: "POST",
+    path: "/api/v1/apps/{id}/scopes/revoke",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: ["id"],
+    queryParams: [],
+    hasBody: true,
+  },
+  uninstallApp: {
+    method: "POST",
+    path: "/api/v1/apps/{id}/uninstall",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: ["id"],
+    queryParams: [],
+    hasBody: false,
+  },
+  deleteApp: {
+    method: "DELETE",
+    path: "/api/v1/apps/{id}",
     tokenAccess: false,
     scope: null,
     tokenSelfOnly: false,
@@ -9659,6 +9998,28 @@ export const operations = {
     idempotency: "never",
     pathParams: [],
     queryParams: ["limit","cursor"],
+    hasBody: false,
+  },
+  callAppBridge: {
+    method: "POST",
+    path: "/api/v1/app-installs/{id}/calls",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: ["id"],
+    queryParams: [],
+    hasBody: true,
+  },
+  listAppBridgeCalls: {
+    method: "GET",
+    path: "/api/v1/app-bridge-calls",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: [],
+    queryParams: ["limit"],
     hasBody: false,
   },
   cancelRun: {

@@ -3,6 +3,8 @@ import { createPrivateKey } from "node:crypto";
 import { parseKek32 } from "../../../../packages/model-connection/src/kekFormat.ts";
 import { resolveSurfaces } from "../../../../packages/features/src/surfaces.ts";
 import type { DeployKind, EnvVar, Validation } from "../../env-manifest";
+import { APP_ENV } from "../../../../packages/features/src/appEnv.ts";
+import { usercontentDomainClashes } from "../usercontent/config.ts";
 
 /**
  * Judges an environment against the manifest (apps/web/env-manifest.ts).
@@ -198,6 +200,8 @@ export function evaluateEnv(manifest: readonly EnvVar[], env: EnvLike, kind: Dep
     if (reason === null) continue;
     (required ? report.invalid : report.invalidOptional).push({ name: entry.name, reason });
   }
+  // Forge FA-04: an apps domain that could share cookies with the app is refused (the host routing stays off), and reported by name.
+  if (usercontentDomainClashes(env)) report.invalidOptional.push({ name: APP_ENV.usercontentDomain, reason: "inside_the_app_domain" });
   report.ok = report.missing.length === 0 && report.invalid.length === 0;
   return report;
 }

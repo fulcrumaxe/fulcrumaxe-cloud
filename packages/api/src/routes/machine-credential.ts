@@ -68,11 +68,20 @@ export const hetznerCredentialStatusSchema = z.object({
 });
 
 const toDto = (v: HetznerCredentialView) => ({ ...v, created_at: v.created_at.toISOString() });
-const serviceCtx = (ctx: { pool: Parameters<typeof removeHetznerCredential>[0]["pool"]; principal: { accountId: string; userId: string } }) => ({
+export const serviceCtx = (ctx: { pool: Parameters<typeof removeHetznerCredential>[0]["pool"]; principal: { accountId: string; userId: string } }) => ({
   pool: ctx.pool,
   principal: { accountId: ctx.principal.accountId, userId: ctx.principal.userId },
   kek: machineCredentialDeps.getKek(),
 });
+
+/**
+ * Removes the account's stored Hetzner token: refused while a server is being deleted, since that delete needs the token for its last step.
+ * The one place the removal is spelled, shared by the DELETE route below and "Disconnect everything" (which maps the refusal itself).
+ */
+export async function removeStoredHetznerCredential(ctx: Parameters<typeof refuseWhileDeleting>[0]): Promise<void> {
+  await refuseWhileDeleting(ctx);
+  await removeHetznerCredential(serviceCtx(ctx));
+}
 
 export const machineCredentialRoutes: RouteEntry[] = [
   {
@@ -135,9 +144,8 @@ export const machineCredentialRoutes: RouteEntry[] = [
     successStatus: 204,
     async handler(ctx) {
       // A server being deleted needs this token for its last step; without it the server would keep billing and nothing could delete it. Replacing a token is this call, then a connect.
-      await refuseWhileDeleting(ctx);
       try {
-        await removeHetznerCredential(serviceCtx(ctx));
+        await removeStoredHetznerCredential(ctx);
         return null;
       } catch (err) {
         throw mapError(err);

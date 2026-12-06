@@ -601,7 +601,8 @@ test.describe("D#37 WS-F5: Model Key app (mocked API)", () => {
     await close();
     await expect(page.locator(MK)).toHaveCount(0);
     const baseline = await count();
-    expect(open1 - baseline).toBe(2); // the app's two subscriptions
+    // Three subscriptions: model_connection.broken, model_connection.changed (added by the account batch) and the refresh hook.
+    expect(open1 - baseline).toBe(3);
     for (let i = 0; i < 20; i++) {
       await page.evaluate(() => (window as unknown as { FULCWM: { open: (id: string) => void } }).FULCWM.open("model-key"));
       await expect(page.locator(MK)).toBeVisible();

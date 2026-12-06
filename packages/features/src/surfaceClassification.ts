@@ -47,6 +47,7 @@ export const DESKTOP_APPS: Readonly<Record<string, Classified>> = {
   "model-key": { surface: "engine", note: "Shared and optional for an engine account." },
   "budget-billing": { surface: "engine", note: "Engine plan and machine billing stay; hosted plans, budgets and the share-figures switch are hidden under hosted_plans." },
   themes: always,
+  account: always,
   heritage: { surface: "always", note: "Shell build module, not an app of its own." },
   pipeline: pipe,
   "needs-you": pipe,
@@ -61,7 +62,7 @@ export const DESKTOP_APPS: Readonly<Record<string, Classified>> = {
 
 /**
  * Surfaces whose key exists (catalogue, CHECK constraint) before anything is classified under it. `engine_assistant` carries the Engine
- * Console chat (phase 2) and `app_market` (D#473 FA-01) waits for its routes and windows (`apps` left the list with the backend job routes, FA-11a). No route exists yet for either; each
+ * Console chat (phase 2) and `app_market` (D#473 FA-01) waits for its routes and windows (`apps` left the list with the backend job routes, FA-11a, and the runner app-publish route, FA-10b2). No route exists yet for either; each
  * route will map itself to its key in `OPERATION_SURFACES`, at which point the key leaves this list (`test/surfaceInventory.test.ts` fails while a
  * reserved key is already claimed, so the list cannot go stale).
  */
@@ -115,6 +116,7 @@ export const API_MODULES: Readonly<Record<string, ApiModuleClass>> = {
   "machine-credential": eng,
   "machine-servers": eng,
   "machine-ssh-keys": eng,
+  apps: { surface: "apps" },
   "machine-park": eng,
   "machine-unpark": eng,
   "new-project-interview": eng,
@@ -127,9 +129,13 @@ export const API_MODULES: Readonly<Record<string, ApiModuleClass>> = {
   // shared (route-level always on; cloud-only behaviour inside is gated by content)
   account: always,
   "account-notices": always,
+  accountExport: always,
+  accountDisconnectAll: always,
+  accountDeletion: always,
   events: always,
   github: always,
   "audit-log": always,
+  "app-bridge": { surface: "apps" },
   "model-connection": always,
   repos: always,
   onboarding: { ...shared, note: "/onboarding/preview and the pipeline track choice are pipeline." },
@@ -277,10 +283,12 @@ export const WEB_ROUTE_RULES: readonly WebRouteRule[] = [
   { match: "runner/plane-push-report/", surface: "always", gate: "content", note: "Finish path; never gated." },
   { match: "runner/plane-merge-report/", surface: "always", gate: "content", note: "Finish path; never gated." },
   { match: "runner/deploy-order-report/", surface: "always", gate: "content", note: "Finish path; never gated." },
+  { match: "runner/app-backend/", surface: "always", gate: "content", note: "Bound to a delivered job or an assigned install, which the cloud's own rows decide; a stop must always be reportable and listed, so the route is never gated (the secrets pull asks the apps surface itself)." },
   { match: "runner/plane-push-", surface: "pipeline" },
   { match: "runner/plane-merge-", surface: "pipeline" },
   { match: "runner/deploy-order-", surface: "pipeline" },
   { match: "runner/memory-proposals/", surface: "memory" },
+  { match: "runner/app-publish/", surface: "apps" },
   { match: "gh-proxy/", surface: "pipeline", note: "Hosted sandbox git proxy." },
   { match: "v1/assistant/", surface: "assistant" },
   { match: "v1/runs/[id]/handoff/", surface: "pipeline" },
@@ -323,7 +331,9 @@ export const WEB_ROUTE_RULES: readonly WebRouteRule[] = [
   { match: "mode/", surface: "always" },
   { match: "rum/", surface: "always" },
   { match: "shell/session/", surface: "always" },
+  { match: "shell/app-ticket/", surface: "apps", note: "Mints a load ticket for an install of the signed-in account; the route asks the apps surface itself, so with it off nothing is signed." },
   { match: "system/mode/", surface: "always" },
+  { match: "v1/account/export/", surface: "always", gate: "content", note: "The dispatcher gates it (operationId exportAccountData is always)." },
   { match: "v1/events/", surface: "always" },
   { match: "v1/openapi.json/", surface: "always", note: "Later filtered to the surfaces that are on." },
   { match: "v1/runs/[id]/events/", surface: "always" },

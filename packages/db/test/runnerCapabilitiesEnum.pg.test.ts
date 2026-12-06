@@ -1,0 +1,57 @@
+import { randomUUID } from 'node:crypto';
+import type { Pool, PoolClient } from 'pg';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { RUNNER_CAPABILITIES } from '@fulcrumaxe/runner-protocol';
+import { createPool } from '../src/pool.js';
+import { withTenant } from '../src/withTenant.js';
+import { insertRunner } from './helpers/runnerFixtures.js';
+import { seedAccount, type SeedRefs } from './helpers/seed.js';
+
+/**
+ * Every capability the protocol lets a runner declare must be stored by the database: the CHECK on runner_capabilities and the closed list inside
+ * runner_capabilities_record both name the values, and each migration that widens them rewrites the whole list (1178 does). A later merge that drops a value
+ * from either would make a hello that lists it fail, so this fails first.
+ */
+describe('RUNNER_CAPABILITIES against the database lists [pg]', () => {
+  let adminPool: Pool;
+  let appPool: Pool;
+  let admin: PoolClient;
+  let a: SeedRefs;
+  let runner: string;
+
+  beforeAll(async () => {
+    adminPool = createPool(process.env.DATABASE_URL!);
+    appPool = createPool(process.env.DATABASE_URL_APP_USER!);
+    admin = await adminPool.connect();
+    a = await seedAccount(admin, randomUUID());
+    runner = await insertRunner(admin, a.accountId, a.userId);
+  });
+  afterAll(async () => {
+    admin.release();
+    await Promise.all([adminPool.end(), appPool.end()]);
+  });
+
+  const record = (caps: string[]): Promise<void> =>
+    withTenant(appPool, a.accountId, async (client) => {
+      await client.query(`SELECT set_config('app.runner_id', $1, true)`, [runner]);
+      await client.query('SELECT runner_capabilities_record($1::text[])', [caps]);
+    });
+
+  it('records every value of the enum, one at a time and all together, and the table holds what was sent', async () => {
+    for (const cap of RUNNER_CAPABILITIES) {
+      await record([cap]);
+      expect((await admin.query('SELECT capabilities FROM runner_capabilities WHERE runner_id = $1', [runner])).rows[0].capabilities, cap).toEqual([cap]);
+    }
+    await record([...RUNNER_CAPABILITIES]);
+    expect((await admin.query('SELECT capabilities FROM runner_capabilities WHERE runner_id = $1', [runner])).rows[0].capabilities).toEqual([...RUNNER_CAPABILITIES]);
+  });
+
+  it('the table CHECK alone accepts every value too (a write that does not go through the definer)', async () => {
+    await expect(admin.query('UPDATE runner_capabilities SET capabilities = $2::text[] WHERE runner_id = $1', [runner, [...RUNNER_CAPABILITIES]])).resolves.toBeDefined();
+  });
+
+  it('names app_publish_v1, and still refuses a value the protocol does not have', async () => {
+    expect(RUNNER_CAPABILITIES).toContain('app_publish_v1');
+    await expect(record(['not_a_capability'])).rejects.toMatchObject({ code: '22023' });
+  });
+});

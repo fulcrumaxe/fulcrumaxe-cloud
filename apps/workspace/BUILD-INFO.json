@@ -130,6 +130,9 @@
     "core/boot-metrics.js",
     "core/preload-auth.js",
     "core/phone-mode.js",
-    "core/window-switcher.js"
+    "core/window-switcher.js",
+    "core/apps-bridge.js",
+    "core/apps-bridge-schema.js",
+    "core/apps-bridge-fixtures.js"
   ]
 }

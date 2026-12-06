@@ -18,9 +18,11 @@ const HEADERS_TS = readFileSync(new URL("../../web/lib/shell/headers.ts", import
 const ROUTE_TS = readFileSync(new URL("../../../packages/api/src/routes/sitePreview.ts", import.meta.url), "utf8");
 
 const realWorkspaceCsp = (): string => {
-  const m = /export const WORKSPACE_CSP =\s*"([^"]+)"/.exec(HEADERS_TS);
-  if (!m) throw new Error("WORKSPACE_CSP not found in apps/web/lib/shell/headers.ts");
+  // The policy is built by buildWorkspaceCsp(); with no usercontent domain set (as here) its frame-src is 'self' alone.
+  const m = /export function buildWorkspaceCsp[\s\S]*?return `([^`]+)`;/.exec(HEADERS_TS);
+  if (!m) throw new Error("buildWorkspaceCsp not found in apps/web/lib/shell/headers.ts");
   return m[1]!
+    .replace("${frames}", "'self'")
     .split(";")
     .map((d) => d.trim())
     .filter((d) => d !== "upgrade-insecure-requests" && d !== "report-to csp")

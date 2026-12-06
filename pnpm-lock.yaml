@@ -399,6 +399,9 @@ importers:
       '@fulcrumaxe/fx-runner':
         specifier: workspace:*
         version: link:../fx-runner
+      '@fx/app-manifest':
+        specifier: workspace:*
+        version: link:../app-manifest
       '@fx/roles':
         specifier: workspace:*
         version: link:../roles
@@ -1806,6 +1809,9 @@ importers:
       '@fulcrumaxe/runner-protocol':
         specifier: workspace:*
         version: link:../runner-protocol
+      '@fx/app-manifest':
+        specifier: workspace:*
+        version: link:../app-manifest
       '@fx/core':
         specifier: workspace:*
         version: link:../core

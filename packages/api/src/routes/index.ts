@@ -1,5 +1,8 @@
 import { validateRegistry, type RouteEntry } from "../registry.js";
 import { accountRoutes } from "./account.js";
+import { accountExportRoutes } from "./accountExport.js";
+import { accountDisconnectAllRoutes } from "./accountDisconnectAll.js";
+import { accountDeletionRoutes } from "./accountDeletion.js";
 import { runRoutes } from "./runs.js";
 import { workItemRoutes } from "./work-items.js";
 import { workItemPriorityRoutes } from "./work-item-priority.js";
@@ -17,6 +20,7 @@ import { vercelConnectionRoutes } from "./vercel-connection.js";
 import { machineCredentialRoutes } from "./machine-credential.js";
 import { machineServerRoutes } from "./machine-servers.js";
 import { machineSshKeyRoutes } from "./machine-ssh-keys.js";
+import { appRoutes } from "./apps.js";
 import { machineParkRoutes } from "./machine-park.js";
 import { machineUnparkRoutes } from "./machine-unpark.js";
 import { repoRoutes } from "./repos.js";
@@ -46,6 +50,7 @@ import { buildConcurrencyRoutes } from "./build-concurrency.js";
 import { verifySettingsRoutes } from "./verify-settings.js";
 import { runnerRoutingRoutes } from "./runner-routing.js";
 import { auditLogRoutes } from "./audit-log.js";
+import { appBridgeRoutes } from "./app-bridge.js";
 import { runActionRoutes } from "./run-actions.js";
 import { workItemActionRoutes } from "./work-item-actions.js";
 import { onboardingRoutes } from "./onboarding.js";
@@ -98,6 +103,9 @@ import { labsVisualQaRoutes } from "./labs-visual-qa.js";
  */
 export const ROUTES: RouteEntry[] = [
   ...accountRoutes,
+  ...accountExportRoutes,
+  ...accountDisconnectAllRoutes,
+  ...accountDeletionRoutes,
   ...runRoutes,
   ...workItemRoutes,
   ...workItemPriorityRoutes,
@@ -116,6 +124,7 @@ export const ROUTES: RouteEntry[] = [
   ...machineCredentialRoutes,
   ...machineServerRoutes,
   ...machineSshKeyRoutes,
+  ...appRoutes,
   ...machineParkRoutes,
   ...machineUnparkRoutes,
   ...repoRoutes,
@@ -143,6 +152,7 @@ export const ROUTES: RouteEntry[] = [
   ...verifySettingsRoutes,
   ...runnerRoutingRoutes,
   ...auditLogRoutes,
+  ...appBridgeRoutes,
   ...runActionRoutes,
   ...onboardingRoutes,
   ...runEventsExportRoutes,

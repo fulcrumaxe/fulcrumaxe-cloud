@@ -245,6 +245,12 @@ export const OWN_ERROR_CODES: readonly string[] = [
   "not_pausable",
   "not_paused",
   "not_reorderable",
+  "export_too_large",
+  "deletion_pending",
+  "billing_unconfirmed",
+  "deletion_changed",
+  "no_deletion_pending",
+  "confirmation_mismatch",
   "payload_too_large",
   "payment_not_settled",
   "plan_data_unavailable",
@@ -558,6 +564,15 @@ export const OWN_ERROR_CODES: readonly string[] = [
   "public_unavailable",
   "public_tip_moved",
   "app_not_installed",
+  "app_taken_down",
+  "no_pending_version",
+  // Forge apps bridge (D#473 FA-05a): the closed set of refusals an app's call can get.
+  "version_not_approved",
+  "op_not_allowed",
+  "scope_not_approved",
+  "forbidden_role",
+  "workspace_paused",
+  "audit_unavailable",
   "code_repo_installation_not_owned",
   "token_scope_mismatch",
   // Fix round base sync (FIXROUND-BASE-SYNC)
@@ -849,6 +864,7 @@ export const CLIENT_ANONYMOUS_CODE = "client.anonymous";
 
 /** The workspace windows a signed-in report may name (the app directory names under apps/workspace, and `shell` for the shell's own scripts). */
 export const CLIENT_WINDOW_IDS: readonly string[] = [
+  "account",
   "activation",
   "agents",
   "budget-billing",

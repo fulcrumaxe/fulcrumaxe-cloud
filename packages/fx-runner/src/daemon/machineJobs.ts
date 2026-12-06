@@ -10,10 +10,11 @@
  * never back, and the job ends when its last step is reported `ok` (the cloud closes it as `done`) or any step is reported `failed`. After that, or when the cloud says the job is no longer
  * running, `report` sends nothing and says `closed`, and the job's `signal` aborts so a handler stops working for a job the cloud has already ended.
  */
-import { JobSignatureError, SESSION_JOB_STEP_ORDER, SETUP_FAILURE_REASON_PATTERN, SETUP_RUNNER_STEPS, verifyMachineJob, type ColdstartState, type JobKeyring, type MachineJob, type MachineJobKind, type MachineJobOf, type SessionJobKind, type SessionJobProgressBody, type SetupProgressBody } from "@fulcrumaxe/runner-protocol";
+import { JobSignatureError, SESSION_JOB_STEP_ORDER, verifyAppBackendJob, type AppBackendJob, SETUP_FAILURE_REASON_PATTERN, SETUP_RUNNER_STEPS, verifyMachineJob, type ColdstartState, type JobKeyring, type MachineJob, type MachineJobKind, type MachineJobOf, type SessionJobKind, type SessionJobProgressBody, type SetupProgressBody } from "@fulcrumaxe/runner-protocol";
 import type { RunnerClient, SetupProgressResult } from "./client.js";
 import { engineRefusal } from "../vm/engineGate.js";
 import type { SandboxEngine } from "../vm/limits.js";
+import { appBackendLocalRefusal, createAppBackendGenerations, type AppBackendGenerations } from "./appBackendGate.js";
 
 export const LAST_RUNNER_STEP = SETUP_RUNNER_STEPS[SETUP_RUNNER_STEPS.length - 1];
 /** Tries for one report that got no answer (the cloud treats the second try at one `seq` as already recorded). */
@@ -65,10 +66,12 @@ export interface MachineJobContext<K extends MachineJobKind> {
 export type MachineJobHandler<K extends MachineJobKind> = (context: MachineJobContext<K>) => Promise<void>;
 export type MachineJobHandlers = { [K in MachineJobKind]?: MachineJobHandler<K> };
 
-export type MachineJobEvent = { event: "dropped"; code: string } | { event: "unsupported"; kind: MachineJobKind } | { event: "ended"; kind: MachineJobKind } | { event: "handler_error"; kind: MachineJobKind } | { event: "engine_mismatch"; kind: MachineJobKind };
+export type MachineJobEvent = { event: "dropped"; code: string } | { event: "app_backend"; kind: AppBackendJob["kind"]; outcome: "stale" | "refused" | "unsupported" } | { event: "unsupported"; kind: MachineJobKind } | { event: "ended"; kind: MachineJobKind } | { event: "handler_error"; kind: MachineJobKind } | { event: "engine_mismatch"; kind: MachineJobKind };
 
 export interface MachineJobDeps {
-  client: Pick<RunnerClient, "machineJobClaim" | "setupProgress" | "machineJobProgress">;
+  client: Pick<RunnerClient, "machineJobClaim" | "setupProgress" | "machineJobProgress"> & Partial<Pick<RunnerClient, "appBackendState">>;
+  /** Forge FA-11c. The generation memory (one per runner process) and whether this machine holds an engine session or project now; a caller that cannot tell leaves `engineBusy` out and a marketplace start is refused unless the engine is a microVM. */
+  appBackend?: { generations?: AppBackendGenerations; engineBusy?: () => boolean };
   keyring: JobKeyring;
   runnerId: string;
   now: () => Date;
@@ -182,6 +185,31 @@ export function createMachineJobDispatcher(deps: MachineJobDeps): MachineJobDisp
   const log = deps.log ?? (() => undefined);
   let active: MachineJobKind | undefined;
   let busy = false;
+  const generations = deps.appBackend?.generations ?? createAppBackendGenerations();
+  /** An app backend job: verified like any signed job, then ignored if stale, refused locally if a marketplace app may not start here, and otherwise reported `unsupported` (no handler runs app code yet). Nothing is recorded as applied. */
+  const appJob = async (signedJob: unknown): Promise<void> => {
+    let job: AppBackendJob;
+    try {
+      job = verifyAppBackendJob(signedJob, deps.keyring, deps.runnerId, deps.now());
+    } catch (error) {
+      // fx-swallow-ok: only the closed code is logged; a job that does not verify is dropped and the cloud lets it expire
+      log({ event: "dropped", code: error instanceof JobSignatureError ? error.code : "malformed" });
+      return;
+    }
+    if (generations.stale(job)) {
+      log({ event: "app_backend", kind: job.kind, outcome: "stale" });
+      return;
+    }
+    // TODO(FA-12, from the FA-11c review): when the start handler is added here, (1) refuse a secret value that holds a NUL byte, (2) refuse a delete whose generation is older than the install's own (not only at or below the applied one),
+    // and (3) read the engine state again at spawn time, not only here: `engineBusy` can change between this check and the process starting.
+    const refused = appBackendLocalRefusal(job, { engine: deps.sandboxEngine(), engineBusy: deps.appBackend?.engineBusy?.() ?? true }) !== undefined;
+    log({ event: "app_backend", kind: job.kind, outcome: refused ? "refused" : "unsupported" });
+    try {
+      await deps.client.appBackendState?.(job.install_id, { state: "failed", code: refused ? "start_failed" : "unsupported" });
+    } catch {
+      // fx-swallow-ok: the report is best effort; the cloud's own record of the job does not depend on it
+    }
+  };
   return {
     setupsRunning: () => (active === "project_setup" ? 1 : 0),
     async run() {
@@ -189,6 +217,10 @@ export function createMachineJobDispatcher(deps: MachineJobDeps): MachineJobDisp
       busy = true;
       try {
         const claimed = await deps.client.machineJobClaim();
+        if (claimed.kind === "app_job") {
+          await appJob(claimed.signedJob);
+          return "handled";
+        }
         if (claimed.kind !== "job") return "none";
         let job: MachineJob;
         try {

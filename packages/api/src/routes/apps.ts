@@ -1,0 +1,296 @@
+import { z } from "zod";
+import type { PoolClient } from "pg";
+import { AccountNotActiveError } from "@fx/core/src/tenancy/errors.js";
+import { AppCatalog, APP_SCOPES, appCatalogCode } from "@fx/db/src/appCatalog.js";
+import { withTenant } from "@fx/db/src/withTenant.js";
+import { ApiError } from "../errors.js";
+import type { RouteContext, RouteEntry } from "../registry.js";
+import { SESSION_LIMITS } from "../ratelimit/session.js";
+
+/**
+ * D#473 FA-03c-1 and -2: the owner's HTTP layer over the app catalogue (migration 1164). Session only, owner or admin, and the account comes from the principal alone. The database does the
+ * work and the checks (the hash is compared to the stored version's, scopes against its manifest, every call inside one transaction with its audit row); a refusal rolls the transaction back,
+ * so a refused call changes nothing and writes no audit row.
+ */
+
+const UNKNOWN = "Unknown";
+const sha256 = z.string().regex(/^[0-9a-f]{64}$/);
+const scopeName = z.enum(APP_SCOPES);
+
+const idParams = z.object({ id: z.string() });
+const installBody = z
+  .object({
+    bundleSha256: sha256,
+    scopes: z.array(scopeName).max(APP_SCOPES.length).refine((a) => new Set(a).size === a.length, "scopes must be unique"),
+  })
+  .strict();
+
+const rowSchema = z.object({
+  appId: z.string(),
+  appName: z.string(),
+  version: z.string(),
+  displayName: z.string(),
+  status: z.enum(["pending", "approved"]),
+  requestedScopes: z.array(z.string()),
+  approvedScopes: z.array(z.string()),
+  installed: z.boolean(),
+  uploaderName: z.string(),
+});
+const listResponse = z.object({ items: z.array(rowSchema) });
+const auditSchema = z.object({
+  id: z.string(),
+  appId: z.string(),
+  appName: z.string(),
+  action: z.string(),
+  actorName: z.string(),
+  bundleSha256: z.string().optional(),
+  detail: z.record(z.string(), z.unknown()),
+  at: z.string(),
+});
+const auditResponse = z.object({ items: z.array(auditSchema) });
+const auditQuery = z.object({ limit: z.coerce.number().int().min(1).max(200).default(50) }).strict();
+const revokeBody = z.object({ scope: scopeName }).strict();
+const installResponse = z.object({ installId: z.string() });
+const doneResponse = z.object({ ok: z.literal(true) });
+
+/** Every named refusal the migration raises, with its status. A code missing here is a 500, and the test fails when the migration gains one the table lacks. */
+export const APP_REFUSALS: Readonly<Record<string, { status: number; message: string }>> = {
+  app_not_found: { status: 404, message: "no such app" },
+  already_installed: { status: 409, message: "the app is already installed" },
+  app_not_installed: { status: 409, message: "the app is not installed" },
+  no_pending_version: { status: 409, message: "there is no version waiting for approval" },
+  scope_not_approved: { status: 409, message: "that scope is not approved" },
+  version_mismatch: { status: 409, message: "that is not the version waiting to be installed" },
+  scope_not_requested: { status: 422, message: "the app never asked for one of those scopes" },
+  app_limit_reached: { status: 409, message: "the account has reached its app limit" },
+  empty_bundle: { status: 422, message: "the version has no files" },
+  invalid_manifest: { status: 422, message: "the manifest is not valid" },
+};
+
+/** Database refusals become their named code; anything else passes through untouched and the dispatcher answers 500 `internal_error` with no database text. */
+export function mapAppError(err: unknown): unknown {
+  if (err instanceof ApiError || err instanceof AccountNotActiveError) return err;
+  const code = appCatalogCode(err);
+  const refusal = code !== null && Object.hasOwn(APP_REFUSALS, code) ? APP_REFUSALS[code] : undefined;
+  return code !== null && refusal ? new ApiError(refusal.status, code, refusal.message) : err;
+}
+
+/**
+ * Staff takedown (FA-18) has no column yet. Install and approve ask this one function; FA-18 fills it. Until then nothing is taken down.
+ */
+export const appRouteDeps = {
+  isTakenDown: async (_client: PoolClient, _appId: string): Promise<boolean> => false,
+};
+
+function appId(raw: string): string {
+  if (!z.string().uuid().safeParse(raw).success) throw new ApiError(400, "invalid_request", "invalid app id");
+  return raw;
+}
+
+/** The account's own row only; a paused or cancelled account may not start anything new (it can always get out). */
+async function requireActive(client: PoolClient, accountId: string): Promise<void> {
+  const row = (await client.query<{ status: string }>("SELECT status FROM accounts WHERE id = $1", [accountId])).rows[0];
+  if (row?.status === "paused" || row?.status === "cancelled") throw new AccountNotActiveError(`account ${accountId} is not active`);
+}
+
+const inTenant = <T>(ctx: RouteContext, f: (cat: AppCatalog, client: PoolClient) => Promise<T>): Promise<T> =>
+  withTenant(ctx.pool, ctx.principal.accountId, ctx.principal.userId, async (client) => {
+    try {
+      return await f(new AppCatalog(client), client);
+    } catch (err) {
+      throw mapAppError(err);
+    }
+  });
+
+/** Names of the people behind uploads and audit rows. A missing or unnamed user is "Unknown", never a blank. */
+async function userNames(client: PoolClient, ids: (string | null)[]): Promise<Map<string, string>> {
+  const want = [...new Set(ids.filter((i): i is string => i !== null))];
+  if (want.length === 0) return new Map();
+  const { rows } = await client.query<{ id: string; name: string | null }>("SELECT id, name FROM users WHERE id = ANY($1::uuid[])", [want]);
+  return new Map(rows.filter((r) => r.name && r.name.trim() !== "").map((r) => [r.id, r.name as string]));
+}
+
+const COMMON = { minRole: "admin", idempotency: "never", rateClass: "write", sessionLimit: SESSION_LIMITS.appOwner, paramsSchema: idParams } as const;
+const OWNER_NOTE =
+  "Session only, owner or admin; the account is the caller's own. App names are user text: show them escaped. 404 `surface_off` when apps are off for the account; 404 `app_not_found` for an app that is not this account's.";
+
+export const appRoutes: RouteEntry[] = [
+  {
+    method: "GET",
+    path: "/api/v1/apps",
+    operationId: "listApps",
+    summary: "List the account's apps, one row per app and version",
+    description: `${OWNER_NOTE} Each row has the app name, the version, its status (\`pending\` or \`approved\`), the scopes it asks for, the scopes approved, whether that version is the installed one, and who uploaded it ("Unknown" when no one is recorded). \`displayName\` is the name with the version, for pickers.`,
+    minRole: "admin",
+    idempotency: "never",
+    responseSchema: listResponse,
+    async handler(ctx) {
+      return inTenant(ctx, async (cat, client) => {
+        const rows = await cat.list();
+        const names = await userNames(client, rows.map((r) => r.createdBy));
+        return {
+          items: rows.map((r) => ({
+            appId: r.appId,
+            appName: r.name,
+            version: r.version,
+            displayName: `${r.name} ${r.version}`,
+            status: r.status,
+            requestedScopes: r.requestedScopes,
+            approvedScopes: r.approvedScopes,
+            installed: r.installed,
+            uploaderName: (r.createdBy && names.get(r.createdBy)) || UNKNOWN,
+          })),
+        };
+      });
+    },
+  },
+  {
+    method: "GET",
+    path: "/api/v1/apps/audit",
+    operationId: "listAppAudit",
+    summary: "The account's app audit trail, newest first (a deleted app keeps its name)",
+    description: `${OWNER_NOTE} \`limit\` is 1 to 200 (default 50). Each row names the actor ("Unknown" when no one is recorded).`,
+    minRole: "admin",
+    idempotency: "never",
+    querySchema: auditQuery,
+    responseSchema: auditResponse,
+    async handler(ctx, input) {
+      const { limit } = input.query as z.infer<typeof auditQuery>;
+      return inTenant(ctx, async (cat, client) => {
+        const rows = await cat.auditList(limit);
+        const names = await userNames(client, rows.map((r) => r.actor));
+        return {
+          items: rows.map((r) => ({
+            id: r.id,
+            appId: r.appId,
+            appName: r.appName,
+            action: r.action,
+            actorName: (r.actor && names.get(r.actor)) || UNKNOWN,
+            ...(r.bundleSha256 ? { bundleSha256: r.bundleSha256 } : {}),
+            detail: r.detail ?? {},
+            at: r.at.toISOString(),
+          })),
+        };
+      });
+    },
+  },
+  {
+    ...COMMON,
+    method: "POST",
+    path: "/api/v1/apps/{id}/install",
+    operationId: "installApp",
+    summary: "Install an app's pending version with the scopes the owner allows",
+    description:
+      `${OWNER_NOTE} The hash is compared with the stored version's on the server. A subset of the requested scopes may be sent; the rest are not granted. Refused with nothing written: 409 \`already_installed\`, \`version_mismatch\`, \`app_taken_down\`, 422 \`scope_not_requested\`, ` +
+      "and the account's normal not-active answer for a paused or cancelled account.",
+    bodySchema: installBody,
+    responseSchema: installResponse,
+    successStatus: 201,
+    extraResponses: { "409": "Error `already_installed`, `version_mismatch`, `app_taken_down` or `account_not_active`.", "422": "Error `scope_not_requested`." },
+    async handler(ctx, input) {
+      const id = appId((input.params as { id: string }).id);
+      const body = input.body as z.infer<typeof installBody>;
+      return inTenant(ctx, async (cat, client) => {
+        await requireActive(client, ctx.principal.accountId);
+        if (await appRouteDeps.isTakenDown(client, id)) throw new ApiError(409, "app_taken_down", "staff have taken this app down");
+        return { installId: await cat.install(id, ctx.principal.userId, body.bundleSha256, body.scopes) };
+      });
+    },
+  },
+  {
+    ...COMMON,
+    method: "POST",
+    path: "/api/v1/apps/{id}/versions/approve",
+    operationId: "approveAppVersion",
+    summary: "Approve the version waiting for approval; the scopes sent are the full set the owner now allows",
+    description:
+      `${OWNER_NOTE} The hash is compared with the waiting version's on the server. The approved scopes become exactly the list sent: a scope the update added is granted only if it is in the list, and one left out is removed (the audit row records \`added\` and \`removed\`). ` +
+      "Refused with nothing written: 409 `app_not_installed`, `no_pending_version`, `version_mismatch`, `app_taken_down`, `account_not_active`, 422 `scope_not_requested`.",
+    bodySchema: installBody,
+    responseSchema: doneResponse,
+    extraResponses: { "409": "Error `app_not_installed`, `no_pending_version`, `version_mismatch`, `app_taken_down` or `account_not_active`.", "422": "Error `scope_not_requested`." },
+    async handler(ctx, input) {
+      const id = appId((input.params as { id: string }).id);
+      const body = input.body as z.infer<typeof installBody>;
+      return inTenant(ctx, async (cat, client) => {
+        await requireActive(client, ctx.principal.accountId);
+        if (await appRouteDeps.isTakenDown(client, id)) throw new ApiError(409, "app_taken_down", "staff have taken this app down");
+        const mine = (await cat.list()).filter((r) => r.appId === id);
+        if (mine.some((r) => r.installed) && !mine.some((r) => r.status === "pending")) throw new ApiError(409, "no_pending_version", APP_REFUSALS["no_pending_version"]!.message);
+        await cat.approve(id, ctx.principal.userId, body.bundleSha256, body.scopes);
+        return { ok: true as const };
+      });
+    },
+  },
+  {
+    ...COMMON,
+    method: "POST",
+    path: "/api/v1/apps/{id}/versions/reject",
+    operationId: "rejectAppVersion",
+    summary: "Reject the version waiting for approval; the approved version is untouched",
+    description: `${OWNER_NOTE} Drops the waiting version and its unreferenced files. 409 \`no_pending_version\` when nothing is waiting.`,
+    responseSchema: doneResponse,
+    extraResponses: { "409": "Error `no_pending_version`." },
+    async handler(ctx, input) {
+      const id = appId((input.params as { id: string }).id);
+      return inTenant(ctx, async (cat) => {
+        await cat.reject(id, ctx.principal.userId);
+        return { ok: true as const };
+      });
+    },
+  },
+  {
+    ...COMMON,
+    method: "POST",
+    path: "/api/v1/apps/{id}/scopes/revoke",
+    operationId: "revokeAppScope",
+    summary: "Revoke one approved scope; the app stays installed, even with no scopes left",
+    description: `${OWNER_NOTE} Takes effect on the next bridge call that needs the scope. Never blocked by a paused or cancelled account. 409 \`app_not_installed\` when the app is not installed, \`scope_not_approved\` when the scope is not approved.`,
+    bodySchema: revokeBody,
+    responseSchema: doneResponse,
+    extraResponses: { "409": "Error `app_not_installed` or `scope_not_approved`." },
+    async handler(ctx, input) {
+      const id = appId((input.params as { id: string }).id);
+      const body = input.body as z.infer<typeof revokeBody>;
+      return inTenant(ctx, async (cat) => {
+        const mine = (await cat.list()).filter((r) => r.appId === id);
+        if (mine.length > 0 && !mine.some((r) => r.installed)) throw new ApiError(409, "app_not_installed", APP_REFUSALS["app_not_installed"]!.message);
+        await cat.revokeScope(id, ctx.principal.userId, body.scope);
+        return { ok: true as const };
+      });
+    },
+  },
+  {
+    ...COMMON,
+    method: "POST",
+    path: "/api/v1/apps/{id}/uninstall",
+    operationId: "uninstallApp",
+    summary: "Uninstall an app: the install and its approved scopes go together; the app and its versions stay",
+    description: `${OWNER_NOTE} Takes effect on the next bridge call. Never blocked by a paused or cancelled account. 409 \`app_not_installed\` when it is not installed.`,
+    responseSchema: doneResponse,
+    extraResponses: { "409": "Error `app_not_installed`." },
+    async handler(ctx, input) {
+      const id = appId((input.params as { id: string }).id);
+      return inTenant(ctx, async (cat) => {
+        await cat.uninstall(id, ctx.principal.userId);
+        return { ok: true as const };
+      });
+    },
+  },
+  {
+    ...COMMON,
+    method: "DELETE",
+    path: "/api/v1/apps/{id}",
+    operationId: "deleteApp",
+    summary: "Delete an app, its versions and its unreferenced files; the audit rows stay with the app's name",
+    description: `${OWNER_NOTE} Never blocked by a paused or cancelled account. Every later call on the id is 404 \`app_not_found\`.`,
+    responseSchema: doneResponse,
+    async handler(ctx, input) {
+      const id = appId((input.params as { id: string }).id);
+      return inTenant(ctx, async (cat) => {
+        await cat.remove(id, ctx.principal.userId);
+        return { ok: true as const };
+      });
+    },
+  },
+];

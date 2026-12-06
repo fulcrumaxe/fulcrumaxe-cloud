@@ -26,8 +26,12 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // 'none' (C16c criterion 3 -- the shell needs no policy, so none is
 // allowed to be created). See lib/shell/headers.ts's own copy for the
 // full reasoning.
-const WORKSPACE_CSP =
-  "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; require-trusted-types-for 'script'; trusted-types 'none'; form-action 'self' https://github.com; upgrade-insecure-requests; report-to csp";
+// Forge FA-04 (G8): frame-src is 'self', plus the usercontent domain's installs when FX_USERCONTENT_DOMAIN is set. Same builder and hostname test as
+// lib/shell/headers.ts (buildWorkspaceCsp); headers.test.ts pins both. Built when this file loads, so a change takes effect at the next deploy.
+const USERCONTENT_DOMAIN_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
+const usercontentDomain = process.env.FX_USERCONTENT_DOMAIN?.trim().toLowerCase();
+const FRAME_SRC = usercontentDomain && USERCONTENT_DOMAIN_RE.test(usercontentDomain) ? `'self' https://*.${usercontentDomain}` : "'self'";
+const WORKSPACE_CSP = `default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-src ${FRAME_SRC}; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; require-trusted-types-for 'script'; trusted-types 'none'; form-action 'self' https://github.com; upgrade-insecure-requests; report-to csp`;
 
 const SHELL_SECURITY_HEADERS = [
   { key: "Content-Security-Policy", value: WORKSPACE_CSP },
@@ -71,6 +75,9 @@ const PAGE_SECURITY_HEADERS = [
 // Every path that has no rule of its own above: not "/", not "/s", "/s/*", "/api", "/api/*", and not Next's own "/_next/*" assets.
 const PAGE_SOURCE = "/:path((?!api(?:/|$)|s(?:/|$)|_next(?:/|$)).+)";
 
+// Forge FA-04: the usercontent hosts carry their own policy on every answer, so no rule below may add to it or override it there.
+const NOT_USERCONTENT = FRAME_SRC === "'self'" ? {} : { missing: [{ type: "host", value: `[^.]+\\.${usercontentDomain.replaceAll(".", "\\.")}` }] };
+
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   // Pin the tracing root to the monorepo root. Next inferred the wrong
@@ -103,12 +110,12 @@ const nextConfig = {
   transpilePackages: ["@fx/design"],
   async headers() {
     return [
-      { source: "/", headers: SHELL_SECURITY_HEADERS },
-      { source: "/s/:path*", headers: SHELL_STATIC_ASSET_HEADERS },
-      { source: "/api", headers: SHELL_SECURITY_HEADERS },
-      { source: `/api/:path((?!${RENDER_PATH}$).*)`, headers: SHELL_SECURITY_HEADERS },
-      { source: "/api/v1/sites/:id/preview/render", headers: RENDER_FRAME_HEADERS },
-      { source: PAGE_SOURCE, headers: PAGE_SECURITY_HEADERS },
+      { source: "/", headers: SHELL_SECURITY_HEADERS, ...NOT_USERCONTENT },
+      { source: "/s/:path*", headers: SHELL_STATIC_ASSET_HEADERS, ...NOT_USERCONTENT },
+      { source: "/api", headers: SHELL_SECURITY_HEADERS, ...NOT_USERCONTENT },
+      { source: `/api/:path((?!${RENDER_PATH}$).*)`, headers: SHELL_SECURITY_HEADERS, ...NOT_USERCONTENT },
+      { source: "/api/v1/sites/:id/preview/render", headers: RENDER_FRAME_HEADERS, ...NOT_USERCONTENT },
+      { source: PAGE_SOURCE, headers: PAGE_SECURITY_HEADERS, ...NOT_USERCONTENT },
     ];
   },
   // D#37 WS-C criterion 5's "reached through rewrites" is implemented in

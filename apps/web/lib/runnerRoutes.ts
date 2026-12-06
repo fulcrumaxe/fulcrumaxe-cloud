@@ -3,7 +3,7 @@ import type { Pool } from "pg";
 import { NextResponse } from "next/server";
 import { MAX_BODY_BYTES, RunnerHttpError, errorResponse, readDeviceCodeKey, readDeviceGlobalLimit, readWakeKey, requireRunnerSurface, toResponse } from "@fx/runner-cloud";
 import type { FailRunnerLeases, PlaneMergePort, PlaneMergeStorePort, PlanePushHostedPort, RunnerCloudDeps, RunnerLeaseOps, RunnerHttpRequest, RunnerHttpResponse, SessionPrincipal, SetupInstallPort } from "@fx/runner-cloud";
-import { createMachineLoginSealer, createStateCarrySealer } from "@fx/model-connection";
+import { createAppSecretSealer, createMachineLoginSealer, createStateCarrySealer } from "@fx/model-connection";
 import { PgRateLimitStore, type RateLimitStore } from "@fx/api/src/ratelimit/store.js";
 import { RateLimitedError } from "@fx/api/src/errors.js";
 import { enforceSessionRateLimits, sessionLimitFor, type SessionLimit, type SessionSubject } from "@fx/api/src/ratelimit/session.js";
@@ -58,6 +58,8 @@ const leases: RunnerLeaseOps = {
   planePushReportContext: async (input) => (await requireWorker()).planePushReportContext(input),
   planePushRecordReport: async (input) => (await requireWorker()).planePushRecordReport(input),
   memoryProposals: async (input) => (await requireWorker()).memoryProposals(input),
+  appPublish: async (input) => (await requireWorker()).appPublish(input),
+  appPublishReady: async () => (await requireWorker()).appPublishReady(),
 };
 
 /** The live GitHub side of an executor's `done` (D#6 R2b-3f). Built once; it opens a client per call, so nothing is read from the environment until a `done` needs one. */
@@ -135,6 +137,7 @@ function planePushIdentity(): { name: string; email: string } | null {
 /** D#845 MC-8a: the machine key reader for the Claude sign-in link. Built once; the key is read on each use, so an unset key is a 503 on the sign-in routes and nothing more. */
 let machineLoginSealer: ReturnType<typeof createMachineLoginSealer> | undefined;
 let stateCarrySealer: ReturnType<typeof createStateCarrySealer> | undefined;
+let appSecretSealer: ReturnType<typeof createAppSecretSealer> | undefined;
 
 /** D#845 ON-10b2: the worker's survey start and deadline look, resolved per call (null, and so a 503 `not_configured`, while no worker is configured). */
 const surveyRuns: NonNullable<RunnerCloudDeps["surveyRuns"]> = async () => {
@@ -181,6 +184,7 @@ export function runnerDeps(): RunnerCloudDeps {
     engineCommandSigner: async () => (await getWorker())?.engineCommandSigner ?? null,
     machineLoginSealer: (machineLoginSealer ??= createMachineLoginSealer()),
     stateCarrySealer: (stateCarrySealer ??= createStateCarrySealer()),
+    appSecretSealer: (appSecretSealer ??= createAppSecretSealer()),
     surveyRuns,
     surveyDeadline,
   };
