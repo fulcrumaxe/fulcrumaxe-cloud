@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Pool, PoolClient } from 'pg';
 import { createPool } from '@fx/db/src/pool.js';
@@ -8,8 +8,8 @@ import { handleApiRequest } from '../src/handler.js';
 import { ROUTES } from '../src/routes/index.js';
 import { accountDeps } from '../src/routes/account.js';
 import { exportChunks } from '../src/account/export.js';
-import { EXPORT_MANIFEST, FORBIDDEN_COLUMN, outputName } from '../src/account/manifest.js';
-import { EXCLUDED_TABLES } from './helpers/excludedTables.js';
+import { ALLOWED_DIGEST_COLUMNS, EXPORT_MANIFEST, FORBIDDEN_COLUMN, isForbiddenColumn, outputName } from '../src/account/manifest.js';
+import { APP_EXCLUDED_REASONS, EXCLUDED_TABLES } from './helpers/excludedTables.js';
 import { generateToken, displayHint } from '../src/tokens/format.js';
 import { hashToken } from '../src/tokens/resolve.js';
 import { seedAccountWithMember } from './helpers/seed.js';
@@ -60,6 +60,13 @@ describe('PH-3.13 H6a: account export', () => {
     await admin.query(`INSERT INTO invitations (account_id, email, role, token_hash, invited_by, expires_at) VALUES ($1, $2, 'member', $3, $4, now() + interval '1 day')`, [who.accountId, `invitee-${tag}@example.test`, `HASH-${tag}`, who.userId]);
     await admin.query(`INSERT INTO memory_entries (account_id, scope, kind, body, why, author_kind, created_by, content_sha256) VALUES ($1, 'account', 'fact', $2, 'because', 'person', $3, encode(sha256(convert_to($2, 'UTF8')), 'hex'))`, [who.accountId, `memory-${tag}`, who.userId]);
     await admin.query(`INSERT INTO project_drafts (account_id, repo_id, source, prd_md, roadmap, status) VALUES ($1, (SELECT id FROM repos WHERE account_id = $1), 'interview', $2, '[]'::jsonb, 'draft')`, [who.accountId, `prd-${tag}`]);
+    const app = (await admin.query(`INSERT INTO apps (account_id, name, created_by) VALUES ($1, $2, $3) RETURNING id`, [who.accountId, `app-${tag}`, who.userId])).rows[0].id;
+    const ver = (await admin.query(
+      `INSERT INTO app_versions (id, account_id, app_id, version, manifest, bundle_sha256, files, status, decided_by, decided_at) VALUES ($1, $2, $3, '1.0.0', $4::jsonb, $5, $6::jsonb, 'approved', $7, now()) RETURNING id`,
+      [randomUUID(), who.accountId, app, JSON.stringify({ manifest_version: 1, name: `app-${tag}`, version: '1.0.0', entry: 'index.html', scopes: [] }), createHash('sha256').update(`bundle-${tag}`).digest('hex'), JSON.stringify([{ path: 'index.html', sha256: createHash('sha256').update(tag).digest('hex'), size: 4 }]), who.userId],
+    )).rows[0].id;
+    await admin.query(`INSERT INTO app_installs (account_id, app_id, version_id, installed_by) VALUES ($1, $2, $3, $4)`, [who.accountId, app, ver, who.userId]);
+    await admin.query(`INSERT INTO app_install_secrets (install_id, account_id, name, sealed) SELECT id, account_id, 'API_KEY', $2 FROM app_installs WHERE app_id = $1`, [app, Buffer.from(`SEALED-${tag}`)]);
     await admin.query(`UPDATE users SET github_login = $2 WHERE id = $1`, [who.userId, `login-${tag}`]);
   }
 
@@ -75,8 +82,16 @@ describe('PH-3.13 H6a: account export', () => {
     expect([...real].filter((t) => !listed.has(t) && !excluded.has(t)), 'unclassified tables').toEqual([]);
     expect([...excluded].filter((t) => !real.has(t)), 'excluded names that no longer exist').toEqual([]);
     expect([...excluded].filter((t) => listed.has(t)), 'in both lists').toEqual([]);
-    const cols = EXPORT_MANIFEST.flatMap((e) => e.columns.map(outputName));
-    expect(cols.filter((c) => FORBIDDEN_COLUMN.test(c))).toEqual([]);
+    expect(EXPORT_MANIFEST.flatMap((e) => e.columns.map(outputName).filter((c) => isForbiddenColumn(e.key, c)).map((c) => `${e.key}.${c}`))).toEqual([]);
+    // The digest allowlist is exactly the named column, FORBIDDEN_COLUMN itself still catches it, and the same name under another entry is refused.
+    expect([...ALLOWED_DIGEST_COLUMNS]).toEqual(['app_versions.bundle_sha256']);
+    expect('bundle_sha256').toMatch(FORBIDDEN_COLUMN);
+    expect(isForbiddenColumn('apps', 'bundle_sha256')).toBe(true);
+    expect(isForbiddenColumn('app_versions', 'bundle_sha256')).toBe(false);
+    expect(Object.keys(APP_EXCLUDED_REASONS).sort()).toEqual(['app_audit', 'app_backends', 'app_blob_refs', 'app_bridge_calls', 'app_install_secrets']);
+    for (const t of Object.keys(APP_EXCLUDED_REASONS)) expect(excluded.has(t), t).toBe(true);
+    // Entries read through a function name a function call, never a bare table.
+    for (const e of EXPORT_MANIFEST.filter((x) => x.viaFunction)) expect(e.from, e.key).toMatch(/^app_export_[a-z]+\(\)$/);
     expect(new Set(EXPORT_MANIFEST.map((e) => e.key)).size).toBe(EXPORT_MANIFEST.length);
   });
 
@@ -115,7 +130,12 @@ describe('PH-3.13 H6a: account export', () => {
     expect(file.tables.memory_entries).toMatchObject([{ body: 'memory-alpha', why: 'because' }]);
     expect(file.tables.project_drafts).toMatchObject([{ prd_md: 'prd-alpha' }]);
     for (const needle of ['CIPHER', 'NONCE', 'WRAPPED', 'FINGERPRINT', 'invitee-', 'HASH-', 'example.test', 'bravo', b.accountId, b.userId]) expect(text, needle).not.toContain(needle);
-    for (const row of Object.values(file.tables).flat()) for (const k of Object.keys(row)) expect(k).not.toMatch(FORBIDDEN_COLUMN);
+    for (const [tableKey, tableRows] of Object.entries(file.tables)) for (const row of tableRows) for (const k of Object.keys(row)) expect(isForbiddenColumn(tableKey, k), `${tableKey}.${k}`).toBe(false);
+    // A's own app records are there, B's are not, and no sealed secret or file hash of either leaks.
+    expect(file.tables.apps).toMatchObject([{ name: 'app-alpha', created_by: a.userId }]);
+    expect(file.tables.app_versions).toMatchObject([{ app_id: file.tables.apps![0]!.id, version: '1.0.0', status: 'approved', manifest: { name: 'app-alpha' }, bundle_sha256: createHash('sha256').update('bundle-alpha').digest('hex') }]);
+    expect(file.tables.app_installs).toMatchObject([{ app_id: file.tables.apps![0]!.id, version_id: file.tables.app_versions![0]!.id, installed_by: a.userId }]);
+    for (const needle of ['SEALED', 'app-bravo', createHash('sha256').update('bundle-bravo').digest('hex')]) expect(text, needle).not.toContain(needle);
   });
 
   it('writes one account.export audit row naming the actor, with no data in it, and the next request inside 10 minutes is 429 with Retry-After and no second row', async () => {

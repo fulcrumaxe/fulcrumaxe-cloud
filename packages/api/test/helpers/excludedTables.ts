@@ -12,7 +12,7 @@
 export const EXCLUDED_TABLES: readonly string[] = [
   "twin_two_repo_checks", "aap_instances", "aap_provisioner_tokens", "account_features", "account_interview_settings", "account_notices",
   "account_runner_concurrency", "account_surfaces", "action_approvals", "agent_run_idempotency_keys",
-  "api_tokens", "app_audit", "app_backends", "app_bridge_calls", "app_install_secrets", "billing_tax_notice_episodes", "app_blob_refs", "app_installs", "app_versions", "approval_envelopes", "apps",
+  "api_tokens", "app_audit", "app_backends", "app_bridge_calls", "app_install_secrets", "billing_tax_notice_episodes", "app_blob_refs", "approval_envelopes",
   "ask_routes", "assistant_conversation_holds", "assistant_conversations", "assistant_link_codes", "attestations",
   "board_listings", "board_repo_settings", "branch_cleanups", "build_concurrency_settings", "capacity_queue",
   "claim_attestations", "claim_fundings", "claims", "context_budget_overrides", "context_rules",
@@ -53,3 +53,15 @@ export const EXCLUDED_TABLES: readonly string[] = [
   "work_item_driver_event_details", "work_item_driver_events", "work_item_follow_ups", "work_item_supersedes",
   "work_item_transitions",
 ];
+
+/**
+ * Why the app tables that stay out are out (the other three, `apps`, `app_versions` and `app_installs`, are exported through
+ * definer functions: migration 1179 and the `viaFunction` entries in the manifest).
+ */
+export const APP_EXCLUDED_REASONS: Readonly<Record<string, string>> = {
+  app_install_secrets: "sealed secret values (bytea ciphertext): a credential, never exported",
+  app_bridge_calls: "per-call outcome rows of the app bridge, kept 90 days (machinery, nothing a person typed)",
+  app_backends: "runner-side desired state and generation of an app's backend: machine state rebuilt from the install",
+  app_audit: "owner-action log of the catalogue (detail jsonb not vetted for export); the app records themselves are in the export, this log is not",
+  app_blob_refs: "file listing duplicated in app_versions.files; bytes live in shared app_blobs",
+};
