@@ -2049,6 +2049,41 @@ export interface Operations {
       installId: string;
     };
   };
+  approveAppVersion: {
+    path: {
+      id: string;
+    };
+    query: undefined;
+    body: {
+      bundleSha256: string;
+      scopes: Array<"engine:timeline:read" | "engine:repos:read" | "engine:commands:send" | "backend:call" | "identity:token" | "runs:read" | "work_items:read" | "repos:read" | "usage:read" | "discussions:read" | "work_items:write" | "runs:cancel" | "comments:write">;
+    };
+    response: {
+      ok: true;
+    };
+  };
+  rejectAppVersion: {
+    path: {
+      id: string;
+    };
+    query: undefined;
+    body: undefined;
+    response: {
+      ok: true;
+    };
+  };
+  revokeAppScope: {
+    path: {
+      id: string;
+    };
+    query: undefined;
+    body: {
+      scope: "engine:timeline:read" | "engine:repos:read" | "engine:commands:send" | "backend:call" | "identity:token" | "runs:read" | "work_items:read" | "repos:read" | "usage:read" | "discussions:read" | "work_items:write" | "runs:cancel" | "comments:write";
+    };
+    response: {
+      ok: true;
+    };
+  };
   uninstallApp: {
     path: {
       id: string;
@@ -8625,6 +8660,39 @@ export const operations = {
   installApp: {
     method: "POST",
     path: "/api/v1/apps/{id}/install",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: ["id"],
+    queryParams: [],
+    hasBody: true,
+  },
+  approveAppVersion: {
+    method: "POST",
+    path: "/api/v1/apps/{id}/versions/approve",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: ["id"],
+    queryParams: [],
+    hasBody: true,
+  },
+  rejectAppVersion: {
+    method: "POST",
+    path: "/api/v1/apps/{id}/versions/reject",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: ["id"],
+    queryParams: [],
+    hasBody: false,
+  },
+  revokeAppScope: {
+    method: "POST",
+    path: "/api/v1/apps/{id}/scopes/revoke",
     tokenAccess: false,
     scope: null,
     tokenSelfOnly: false,

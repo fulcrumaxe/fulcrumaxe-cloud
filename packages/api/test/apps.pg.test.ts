@@ -30,9 +30,10 @@ const BASE = 'http://localhost/api/v1/apps';
 type Who = { accountId: string; userId: string };
 interface Err { error: { code: string; message: string; request_id: string } }
 const MIGRATION = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'db', 'migrations', '1164_app_catalog.sql');
-const ROUTE_IDS = ['listApps', 'listAppAudit', 'installApp', 'uninstallApp', 'deleteApp'];
+const ROUTE_IDS = ['listApps', 'listAppAudit', 'installApp', 'uninstallApp', 'deleteApp', 'approveAppVersion', 'rejectAppVersion', 'revokeAppScope'];
+const EXTRA: Array<[string, string, unknown?]> = [['POST', '/versions/approve', { bundleSha256: 'a'.repeat(64), scopes: [] }], ['POST', '/versions/reject'], ['POST', '/scopes/revoke', { scope: 'repos:read' }]];
 
-describe('owner app routes (FA-03c-1)', () => {
+describe('owner app routes (FA-03c-1 and -2)', () => {
   let adminPool: Pool;
   let admin: PoolClient;
   let appUserPool: Pool;
@@ -109,7 +110,7 @@ describe('owner app routes (FA-03c-1)', () => {
     await insertApiToken(appUserPool, { accountId: o.accountId, createdBy: o.userId, tokenHash: hashToken(bearer), displayHint: 'fxat_...test', scopes: ['read'], expiresAt: new Date(Date.now() + 86_400_000) });
     const id = randomUUID();
     const body = { bundleSha256: 'a'.repeat(64), scopes: [] };
-    const calls: Array<[string, string, unknown?]> = [['GET', ''], ['GET', '/audit'], ['POST', `/${id}/install`, body], ['POST', `/${id}/uninstall`], ['DELETE', `/${id}`]];
+    const calls: Array<[string, string, unknown?]> = [['GET', ''], ['GET', '/audit'], ['POST', `/${id}/install`, body], ['POST', `/${id}/uninstall`], ['DELETE', `/${id}`], ...EXTRA.map(([m, p, b]): [string, string, unknown?] => [m, `/${id}${p}`, b])];
     expect(appRoutes.map((r) => r.operationId).sort()).toEqual([...ROUTE_IDS].sort());
     for (const [method, path, b] of calls) {
       const label = `${method} ${path}`;
@@ -128,7 +129,7 @@ describe('owner app routes (FA-03c-1)', () => {
     const b = await owner();
     const { appId, hash } = await seedApp(a);
     const stranger = randomUUID();
-    const pairs: Array<[string, string, (id: string) => unknown]> = [['POST', 'install', (_) => ({ bundleSha256: hash, scopes: [] })], ['POST', 'uninstall', () => undefined]];
+    const pairs: Array<[string, string, (id: string) => unknown]> = [['POST', 'install', (_) => ({ bundleSha256: hash, scopes: [] })], ['POST', 'uninstall', () => undefined], ['POST', 'versions/approve', () => ({ bundleSha256: hash, scopes: [] })], ['POST', 'versions/reject', () => undefined], ['POST', 'scopes/revoke', () => ({ scope: 'repos:read' })]];
     for (const [method, op, bodyOf] of pairs) {
       const theirs = await errOf(await call(b, method, `/${appId}/${op}`, bodyOf(appId)));
       const random = await errOf(await call(b, method, `/${stranger}/${op}`, bodyOf(stranger)));
@@ -201,18 +202,21 @@ describe('owner app routes (FA-03c-1)', () => {
     for (const id of ROUTE_IDS) expect(surfaceOfOperation(id), id).toBe('apps');
     const list = vi.spyOn(AppCatalog.prototype, 'list');
     const taken = vi.spyOn(appRouteDeps, 'isTakenDown');
+    const approve = vi.spyOn(AppCatalog.prototype, 'approve');
     const before = await n("SELECT count(*) AS n FROM rate_limit_windows WHERE bucket_key LIKE 'session%'");
-    const calls: Array<[string, string, unknown?]> = [['GET', ''], ['GET', '/audit'], ['POST', `/${appId}/install`, { bundleSha256: hash, scopes: [] }], ['POST', `/${appId}/uninstall`], ['DELETE', `/${appId}`]];
+    const calls: Array<[string, string, unknown?]> = [['GET', ''], ['GET', '/audit'], ['POST', `/${appId}/install`, { bundleSha256: hash, scopes: [] }], ['POST', `/${appId}/uninstall`], ['DELETE', `/${appId}`], ...EXTRA.map(([m, p, b]): [string, string, unknown?] => [m, `/${appId}${p}`, b])];
     for (const [method, path, b] of calls) {
       const res = await call(o, method, path, b, true);
       expect(await errOf(res), `${method} ${path}`).toMatchObject({ status: 404, code: 'surface_off' });
     }
     expect(list).not.toHaveBeenCalled();
     expect(taken).not.toHaveBeenCalled();
+    expect(approve).not.toHaveBeenCalled();
     expect(await n("SELECT count(*) AS n FROM rate_limit_windows WHERE bucket_key LIKE 'session%'")).toBe(before);
     expect(await installRow(appId)).toBe(0);
     list.mockRestore();
     taken.mockRestore();
+    approve.mockRestore();
   });
 
   it.each(['paused', 'cancelled'] as const)('a %s account cannot install but can always uninstall and delete', async (status) => {
@@ -272,5 +276,155 @@ describe('owner app routes (FA-03c-1)', () => {
     expect((await call(o, 'GET', '/audit?limit=201')).status).toBe(422);
     expect((await call(o, 'GET', '/audit?limit=0')).status).toBe(422);
     expect((await call(o, 'POST', `/${appId}/uninstall`)).status).toBe(404);
+  });
+
+  // ---- FA-03c-2: approve, reject, revoke, the takedown check, and what the bridge reads after each undo ----
+  const SCOPES2 = [...SCOPES, 'runs:read'];
+  /** A second version, pending, whose manifest asks for one more scope (an update), made through the real catalogue. */
+  async function addUpdate(who: Who, appId: string, scopes: string[] = SCOPES2): Promise<string> {
+    await acting(who.accountId);
+    const tag = randomUUID();
+    const text = `<html>${tag}</html>`;
+    await new PgBundleStore(admin).put(new TextEncoder().encode(text), 'text/html; charset=utf-8');
+    const hash = sha(`update ${tag}`);
+    const m = { ...manifest, version: '2.0.0', scopes } as unknown as Parameters<AppCatalog['createVersion']>[2]['manifest'];
+    await new AppCatalog(admin).createVersion(appId, who.userId, { version: '2.0.0', manifest: m, bundleSha256: hash, files: [{ path: 'index.html', sha256: sha(text), contentType: 'text/html; charset=utf-8' }] });
+    return hash;
+  }
+  /** What the bridge reads on every call and caches nowhere (C5): the install row, its approved scopes and the approved hash, straight from the rows. The bridge itself is FA-04/FA-05 and is not in this tree. */
+  async function bridgeView(appId: string): Promise<{ installed: boolean; scopes: string[]; hash: string | null }> {
+    const inst = await admin.query<{ id: string; sha: string }>('SELECT i.id, v.bundle_sha256 AS sha FROM app_installs i JOIN app_versions v ON v.id = i.version_id WHERE i.app_id = $1', [appId]);
+    if (inst.rows.length === 0) return { installed: false, scopes: [], hash: null };
+    const sc = await admin.query<{ scope: string }>('SELECT scope FROM app_install_scopes WHERE install_id = $1 ORDER BY scope', [inst.rows[0]!.id]);
+    return { installed: true, scopes: sc.rows.map((r) => r.scope), hash: inst.rows[0]!.sha };
+  }
+  const approve = (who: Who, appId: string, hash: string, scopes: string[]) => call(who, 'POST', `/${appId}/versions/approve`, { bundleSha256: hash, scopes });
+  const reject = (who: Who, appId: string) => call(who, 'POST', `/${appId}/versions/reject`);
+  const revoke = (who: Who, appId: string, scope: string) => call(who, 'POST', `/${appId}/scopes/revoke`, { scope });
+  const pendingRows = (appId: string) => n("SELECT count(*) AS n FROM app_versions WHERE app_id = $1 AND status = 'pending'", [appId]);
+  const auditRows = async (o: Who) => ((await (await call(o, 'GET', '/audit?limit=200')).json()) as { items: Array<{ action: string; actorName: string; detail: { added?: string[]; removed?: string[]; scope?: string } }> }).items;
+
+  it('approve sets exactly the scopes sent: a scope the update added is granted only when ticked, and a stale client never gets it', async () => {
+    const o = await owner();
+    const { appId, hash: v1 } = await seedApp(o);
+    expect((await install(o, appId, v1)).status).toBe(201);
+    const v2 = await addUpdate(o, appId);
+    // the approved version keeps running, and the list shows both for the screen's diff
+    const rows = ((await (await call(o, 'GET', '')).json()) as { items: Array<{ version: string; status: string; installed: boolean }> }).items;
+    expect(rows.map((r) => [r.version, r.status, r.installed]).sort()).toEqual([['1.0.0', 'approved', true], ['2.0.0', 'pending', false]]);
+    const audits = (await auditRows(o)).length;
+    // refusals change nothing and write no row
+    expect(await errOf(await approve(o, appId, sha('other'), SCOPES))).toMatchObject({ status: 409, code: 'version_mismatch' });
+    expect(await errOf(await approve(o, appId, v1, SCOPES))).toMatchObject({ status: 409, code: 'version_mismatch' });
+    expect(await errOf(await approve(o, appId, v2, ['usage:read']))).toMatchObject({ status: 422, code: 'scope_not_requested' });
+    expect(await bridgeView(appId)).toEqual({ installed: true, scopes: [...SCOPES].sort(), hash: v1 });
+    expect((await auditRows(o)).length).toBe(audits);
+    // a client holding the old list gets the update without the new scope, and dropping one is recorded
+    expect((await approve(o, appId, v2, ['repos:read'])).status).toBe(200);
+    expect(await bridgeView(appId)).toEqual({ installed: true, scopes: ['repos:read'], hash: v2 });
+    expect(await pendingRows(appId)).toBe(0);
+    const a = await auditRows(o);
+    expect(a.length).toBe(audits + 1);
+    expect(a[0]).toMatchObject({ action: 'version_approved', actorName: 'Olive Owner', detail: { added: [], removed: ['engine:timeline:read'] } });
+    expect(await errOf(await approve(o, appId, v2, ['repos:read']))).toMatchObject({ status: 409, code: 'no_pending_version' });
+  });
+
+  it('approve ticking the new scope grants it, and approve is refused when the app is not installed', async () => {
+    const o = await owner();
+    const { appId, hash: v1 } = await seedApp(o);
+    expect(await errOf(await approve(o, appId, v1, []))).toMatchObject({ status: 409, code: 'app_not_installed' });
+    expect((await install(o, appId, v1, ['repos:read'])).status).toBe(201);
+    const v2 = await addUpdate(o, appId);
+    expect((await approve(o, appId, v2, SCOPES2)).status).toBe(200);
+    expect(await bridgeView(appId)).toEqual({ installed: true, scopes: [...SCOPES2].sort(), hash: v2 });
+    expect((await auditRows(o))[0]).toMatchObject({ action: 'version_approved', detail: { added: ['engine:timeline:read', 'runs:read'], removed: [] } });
+    // uninstalled: the old scopes are not remembered and approve answers app_not_installed
+    expect((await call(o, 'POST', `/${appId}/uninstall`)).status).toBe(200);
+    expect(await errOf(await approve(o, appId, v2, SCOPES2))).toMatchObject({ status: 409, code: 'app_not_installed' });
+  });
+
+  it('reject drops the pending version and nothing else; with nothing waiting it is no_pending_version', async () => {
+    const o = await owner();
+    const { appId, hash: v1 } = await seedApp(o);
+    expect((await install(o, appId, v1)).status).toBe(201);
+    expect(await errOf(await reject(o, appId))).toMatchObject({ status: 409, code: 'no_pending_version' });
+    await addUpdate(o, appId);
+    const audits = (await auditRows(o)).length;
+    expect((await reject(o, appId)).status).toBe(200);
+    expect(await pendingRows(appId)).toBe(0);
+    expect(await bridgeView(appId)).toEqual({ installed: true, scopes: [...SCOPES].sort(), hash: v1 });
+    const a = await auditRows(o);
+    expect(a.length).toBe(audits + 1);
+    expect(a[0]).toMatchObject({ action: 'version_rejected', actorName: 'Olive Owner' });
+    expect(await errOf(await reject(o, appId))).toMatchObject({ status: 409, code: 'no_pending_version' });
+    expect((await auditRows(o)).length).toBe(audits + 1);
+  });
+
+  it('revoke deletes one scope row, leaves the others and the app, and the last one is allowed', async () => {
+    const o = await owner();
+    const { appId, hash } = await seedApp(o);
+    expect(await errOf(await revoke(o, appId, 'repos:read'))).toMatchObject({ status: 409, code: 'app_not_installed' });
+    expect((await install(o, appId, hash)).status).toBe(201);
+    const audits = (await auditRows(o)).length;
+    expect(await errOf(await revoke(o, appId, 'runs:read'))).toMatchObject({ status: 409, code: 'scope_not_approved' });
+    expect(await errOf(await revoke(o, appId, 'not:a:scope'))).toMatchObject({ status: 422 });
+    expect(await errOf(await call(o, 'POST', `/${appId}/scopes/revoke`, { scope: 'repos:read', extra: 1 }))).toMatchObject({ status: 422 });
+    expect((await auditRows(o)).length).toBe(audits);
+    expect((await revoke(o, appId, 'repos:read')).status).toBe(200);
+    expect(await bridgeView(appId)).toEqual({ installed: true, scopes: ['engine:timeline:read'], hash });
+    expect((await auditRows(o))[0]).toMatchObject({ action: 'scope_revoked', actorName: 'Olive Owner', detail: { scope: 'repos:read' } });
+    expect((await revoke(o, appId, 'engine:timeline:read')).status).toBe(200);
+    expect(await bridgeView(appId)).toEqual({ installed: true, scopes: [], hash });
+    expect(await installRow(appId)).toBe(1);
+    // uninstalled: revoke answers app_not_installed
+    expect((await call(o, 'POST', `/${appId}/uninstall`)).status).toBe(200);
+    expect(await errOf(await revoke(o, appId, 'repos:read'))).toMatchObject({ status: 409, code: 'app_not_installed' });
+  });
+
+  it('a taken-down app cannot be approved, but revoke, reject, uninstall and delete still work', async () => {
+    const o = await owner();
+    const { appId, hash: v1 } = await seedApp(o);
+    expect((await install(o, appId, v1)).status).toBe(201);
+    const v2 = await addUpdate(o, appId);
+    appRouteDeps.isTakenDown = async (_c, id) => id === appId;
+    expect(await errOf(await approve(o, appId, v2, SCOPES))).toMatchObject({ status: 409, code: 'app_taken_down' });
+    expect(await bridgeView(appId)).toEqual({ installed: true, scopes: [...SCOPES].sort(), hash: v1 });
+    expect(await pendingRows(appId)).toBe(1);
+    expect((await revoke(o, appId, 'repos:read')).status).toBe(200);
+    expect((await reject(o, appId)).status).toBe(200);
+    expect((await call(o, 'POST', `/${appId}/uninstall`)).status).toBe(200);
+    expect((await call(o, 'DELETE', `/${appId}`)).status).toBe(200);
+  });
+
+  it.each(['paused', 'cancelled'] as const)('a %s account cannot approve but can still revoke and reject', async (status) => {
+    const o = await owner({ status });
+    const { appId, hash: v1 } = await seedApp(o);
+    await acting(o.accountId);
+    await new AppCatalog(admin).install(appId, o.userId, v1, SCOPES);
+    const v2 = await addUpdate(o, appId);
+    expect(await errOf(await approve(o, appId, v2, SCOPES))).toMatchObject({ status: 409, code: 'account_not_active' });
+    expect(await pendingRows(appId)).toBe(1);
+    expect((await revoke(o, appId, 'repos:read')).status).toBe(200);
+    expect((await reject(o, appId)).status).toBe(200);
+  });
+
+  it('the next read after an undo already shows it: revoke, approve, uninstall and delete leave nothing cached to read', async () => {
+    const o = await owner();
+    const { appId, hash: v1 } = await seedApp(o);
+    expect(await bridgeView(appId)).toEqual({ installed: false, scopes: [], hash: null });
+    expect((await install(o, appId, v1)).status).toBe(201);
+    expect(await bridgeView(appId)).toMatchObject({ installed: true, hash: v1 });
+    expect((await revoke(o, appId, 'repos:read')).status).toBe(200);
+    expect((await bridgeView(appId)).scopes).toEqual(['engine:timeline:read']);
+    const v2 = await addUpdate(o, appId);
+    expect((await approve(o, appId, v2, ['engine:timeline:read'])).status).toBe(200);
+    expect((await bridgeView(appId)).hash).toBe(v2);
+    expect((await call(o, 'POST', `/${appId}/uninstall`)).status).toBe(200);
+    expect(await bridgeView(appId)).toEqual({ installed: false, scopes: [], hash: null });
+    expect((await install(o, appId, v2, [])).status).toBe(201);
+    expect(await bridgeView(appId)).toEqual({ installed: true, scopes: [], hash: v2 });
+    expect((await call(o, 'DELETE', `/${appId}`)).status).toBe(200);
+    expect(await bridgeView(appId)).toEqual({ installed: false, scopes: [], hash: null });
+    expect(await n('SELECT count(*) AS n FROM app_versions WHERE app_id = $1', [appId])).toBe(0);
   });
 });

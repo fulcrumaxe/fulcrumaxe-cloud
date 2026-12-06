@@ -8,7 +8,7 @@ import type { RouteContext, RouteEntry } from "../registry.js";
 import { SESSION_LIMITS } from "../ratelimit/session.js";
 
 /**
- * D#473 FA-03c-1: the owner's HTTP layer over the app catalogue (migration 1164). Session only, owner or admin, and the account comes from the principal alone. The database does the
+ * D#473 FA-03c-1 and -2: the owner's HTTP layer over the app catalogue (migration 1164). Session only, owner or admin, and the account comes from the principal alone. The database does the
  * work and the checks (the hash is compared to the stored version's, scopes against its manifest, every call inside one transaction with its audit row); a refusal rolls the transaction back,
  * so a refused call changes nothing and writes no audit row.
  */
@@ -49,6 +49,7 @@ const auditSchema = z.object({
 });
 const auditResponse = z.object({ items: z.array(auditSchema) });
 const auditQuery = z.object({ limit: z.coerce.number().int().min(1).max(200).default(50) }).strict();
+const revokeBody = z.object({ scope: scopeName }).strict();
 const installResponse = z.object({ installId: z.string() });
 const doneResponse = z.object({ ok: z.literal(true) });
 
@@ -75,7 +76,7 @@ export function mapAppError(err: unknown): unknown {
 }
 
 /**
- * Staff takedown (FA-18) has no column yet. Install (and, in FA-03c-2, approve) ask this one function; FA-18 fills it. Until then nothing is taken down.
+ * Staff takedown (FA-18) has no column yet. Install and approve ask this one function; FA-18 fills it. Until then nothing is taken down.
  */
 export const appRouteDeps = {
   isTakenDown: async (_client: PoolClient, _appId: string): Promise<boolean> => false,
@@ -193,6 +194,69 @@ export const appRoutes: RouteEntry[] = [
         await requireActive(client, ctx.principal.accountId);
         if (await appRouteDeps.isTakenDown(client, id)) throw new ApiError(409, "app_taken_down", "staff have taken this app down");
         return { installId: await cat.install(id, ctx.principal.userId, body.bundleSha256, body.scopes) };
+      });
+    },
+  },
+  {
+    ...COMMON,
+    method: "POST",
+    path: "/api/v1/apps/{id}/versions/approve",
+    operationId: "approveAppVersion",
+    summary: "Approve the version waiting for approval; the scopes sent are the full set the owner now allows",
+    description:
+      `${OWNER_NOTE} The hash is compared with the waiting version's on the server. The approved scopes become exactly the list sent: a scope the update added is granted only if it is in the list, and one left out is removed (the audit row records \`added\` and \`removed\`). ` +
+      "Refused with nothing written: 409 `app_not_installed`, `no_pending_version`, `version_mismatch`, `app_taken_down`, `account_not_active`, 422 `scope_not_requested`.",
+    bodySchema: installBody,
+    responseSchema: doneResponse,
+    extraResponses: { "409": "Error `app_not_installed`, `no_pending_version`, `version_mismatch`, `app_taken_down` or `account_not_active`.", "422": "Error `scope_not_requested`." },
+    async handler(ctx, input) {
+      const id = appId((input.params as { id: string }).id);
+      const body = input.body as z.infer<typeof installBody>;
+      return inTenant(ctx, async (cat, client) => {
+        await requireActive(client, ctx.principal.accountId);
+        if (await appRouteDeps.isTakenDown(client, id)) throw new ApiError(409, "app_taken_down", "staff have taken this app down");
+        const mine = (await cat.list()).filter((r) => r.appId === id);
+        if (mine.some((r) => r.installed) && !mine.some((r) => r.status === "pending")) throw new ApiError(409, "no_pending_version", APP_REFUSALS["no_pending_version"]!.message);
+        await cat.approve(id, ctx.principal.userId, body.bundleSha256, body.scopes);
+        return { ok: true as const };
+      });
+    },
+  },
+  {
+    ...COMMON,
+    method: "POST",
+    path: "/api/v1/apps/{id}/versions/reject",
+    operationId: "rejectAppVersion",
+    summary: "Reject the version waiting for approval; the approved version is untouched",
+    description: `${OWNER_NOTE} Drops the waiting version and its unreferenced files. 409 \`no_pending_version\` when nothing is waiting.`,
+    responseSchema: doneResponse,
+    extraResponses: { "409": "Error `no_pending_version`." },
+    async handler(ctx, input) {
+      const id = appId((input.params as { id: string }).id);
+      return inTenant(ctx, async (cat) => {
+        await cat.reject(id, ctx.principal.userId);
+        return { ok: true as const };
+      });
+    },
+  },
+  {
+    ...COMMON,
+    method: "POST",
+    path: "/api/v1/apps/{id}/scopes/revoke",
+    operationId: "revokeAppScope",
+    summary: "Revoke one approved scope; the app stays installed, even with no scopes left",
+    description: `${OWNER_NOTE} Takes effect on the next bridge call that needs the scope. Never blocked by a paused or cancelled account. 409 \`app_not_installed\` when the app is not installed, \`scope_not_approved\` when the scope is not approved.`,
+    bodySchema: revokeBody,
+    responseSchema: doneResponse,
+    extraResponses: { "409": "Error `app_not_installed` or `scope_not_approved`." },
+    async handler(ctx, input) {
+      const id = appId((input.params as { id: string }).id);
+      const body = input.body as z.infer<typeof revokeBody>;
+      return inTenant(ctx, async (cat) => {
+        const mine = (await cat.list()).filter((r) => r.appId === id);
+        if (mine.length > 0 && !mine.some((r) => r.installed)) throw new ApiError(409, "app_not_installed", APP_REFUSALS["app_not_installed"]!.message);
+        await cat.revokeScope(id, ctx.principal.userId, body.scope);
+        return { ok: true as const };
       });
     },
   },

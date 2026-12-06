@@ -21,10 +21,13 @@ const registryIds = ROUTES.map((r) => r.operationId);
 
 // Operations added after the count above was last bumped, one per line so a later PR adds lines instead of editing one.
 const ADDED_APP_OPERATIONS = [
+  "approveAppVersion",
   "deleteApp",
   "installApp",
   "listAppAudit",
   "listApps",
+  "rejectAppVersion",
+  "revokeAppScope",
   "uninstallApp",
 ];
 const TOTAL_OPERATION_COUNT = EXPECTED_OPERATION_COUNT + ADDED_APP_OPERATIONS.length;

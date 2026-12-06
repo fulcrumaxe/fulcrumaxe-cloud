@@ -86,10 +86,13 @@ export const OPERATION_SURFACES: Readonly<Record<string, Target>> = {
   // interview-turn (engine)
   checkInterviewSection: "engine",
   // apps (apps)
+  approveAppVersion: "apps",
   deleteApp: "apps",
   installApp: "apps",
   listAppAudit: "apps",
   listApps: "apps",
+  rejectAppVersion: "apps",
+  revokeAppScope: "apps",
   uninstallApp: "apps",
   // machine-credential (engine)
   connectHetznerCredential: "engine",
