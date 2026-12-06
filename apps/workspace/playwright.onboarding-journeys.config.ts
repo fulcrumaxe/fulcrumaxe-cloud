@@ -38,10 +38,13 @@ export default defineConfig({
           env: { FX_PLAN_DATA: process.env.FX_PLAN_DATA ?? PLAN_DATA(), NODE_ENV: "test" },
         },
       }),
-  // ON-17a2 and ON-17a4 each add one entry here, with their own spec file.
+  // Each journey family adds its id here, with its own spec file `journey-onboarding-<id>.spec.ts`. J1b, J2, J11 and J12 also run as `<id>-phone` and `<id>-tablet` (the profiles of playwright.config.ts).
   projects: [
-    { name: "j1", testMatch: "journey-onboarding-j1.spec.ts", use: { ...devices["Desktop Chrome"] } },
-    { name: "j4", testMatch: "journey-onboarding-j4.spec.ts", use: { ...devices["Desktop Chrome"] } },
-    { name: "j5", testMatch: "journey-onboarding-j5.spec.ts", use: { ...devices["Desktop Chrome"] } },
+    ...["j1", "j4", "j5"].map((id) => ({ name: id, testMatch: `journey-onboarding-${id}.spec.ts`, use: { ...devices["Desktop Chrome"] } })),
+    ...["j1b", "j2", "j11", "j12"].flatMap((id) => [
+      { name: id, testMatch: `journey-onboarding-${id}.spec.ts`, use: { ...devices["Desktop Chrome"] } },
+      { name: `${id}-phone`, testMatch: `journey-onboarding-${id}.spec.ts`, use: { ...devices["Pixel 7"] } },
+      { name: `${id}-tablet`, testMatch: `journey-onboarding-${id}.spec.ts`, use: { viewport: { width: 1024, height: 768 }, hasTouch: true, isMobile: false, defaultBrowserType: "chromium" as const } },
+    ]),
   ],
 });
