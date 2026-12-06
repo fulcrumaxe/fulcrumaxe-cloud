@@ -418,6 +418,15 @@ describe("a reload remembers an answer that is still waiting or taken", () => {
     const { list } = await ready({ commands: c });
     expect(list.engineSent(ROW)).toMatchObject({ state: "pending", note: "" });
   });
+  it("a recovered empty, unknown or prototype choice never prints undefined", () => {
+    for (const c of ["", "nope", "__proto__", "constructor", "toString", undefined, null, 5]) {
+      for (const fn of [ANSWER_WORDS.sent, ANSWER_WORDS.applied, ANSWER_WORDS.answered]) {
+        expect(fn(c)).not.toMatch(/undefined|null|\[object|function/);
+        expect(fn(c)).toContain("your answer");
+      }
+    }
+    expect(ANSWER_WORDS.applied("approve")).toContain("Approve");
+  });
   it("shows an applied answer as a locked applied state, at the time the engine took it, and sends no second answer", async () => {
     const { list, posts } = await ready({ commands: waiting("applied", { acked_at: ACKED }) });
     const s = list.engineSent(ROW);

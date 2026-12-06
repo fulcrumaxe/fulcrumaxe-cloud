@@ -76,6 +76,8 @@ export const commandsUrl = (repoId) => "/api/v1/engine/repos/" + encodeURICompon
 export const decisionAnswerUrl = (decisionId) => "/api/v1/engine/decisions/" + encodeURIComponent(decisionId) + "/answer";
 
 export const CHOICE_LABELS = { approve: "Approve", decline: "Decline", defer: "Defer" };
+// A recovered choice may be empty or unknown (or a prototype key); the sentence then says "your answer", never "undefined".
+const choiceWord = (choice) => (typeof choice === "string" && Object.hasOwn(CHOICE_LABELS, choice) ? CHOICE_LABELS[choice] : "your answer");
 
 /** The words this part of the screen adds. Nothing from the server is ever shown: every sentence here is fixed. */
 export const ANSWER_WORDS = {
@@ -101,9 +103,9 @@ export const ANSWER_WORDS = {
   sendAgain: "Send again",
   noteSent: "Your note",
   // The states of a sent answer.
-  sent: (choice) => "Sent: " + (CHOICE_LABELS[choice] ?? "your answer") + ". Waiting for the engine to confirm.",
-  applied: (choice) => "The engine took your answer: " + CHOICE_LABELS[choice] + ". This ask leaves the list once the engine clears it.",
-  answered: (choice) => "Answered: " + CHOICE_LABELS[choice] + ". This ask leaves the list once the engine clears it.",
+  sent: (choice) => "Sent: " + choiceWord(choice) + ". Waiting for the engine to confirm.",
+  applied: (choice) => "The engine took your answer: " + choiceWord(choice) + ". This ask leaves the list once the engine clears it.",
+  answered: (choice) => "Answered: " + choiceWord(choice) + ". This ask leaves the list once the engine clears it.",
   expired: "The engine did not pick the answer up within 10 minutes, so it was dropped. Send it again.",
   notConfirmed: "The engine may have taken the answer, but it never confirmed. Check the ask before you send it again.",
   // Why the engine refused an answer it received (the closed list of refusals).
@@ -647,12 +649,12 @@ const byAge = (a, b) => a.raisedMs - b.raisedMs || (a.id < b.id ? -1 : a.id > b.
  * then shows how old they are). A cloud without the engine routes (404 on the repo list) has no engine asks and no error. A cancelled read still cancels.
  * `cache` (repo id -> rows) is the caller's, kept between reads.
  */
-export async function readEngine(call, signal, cache, now = Date.now()) {
+export async function readEngine(call, signal, cache, now = Date.now(), only = "") {
   let repos;
   try {
     const res = await call("GET", ENGINE_REPOS_URL, undefined, signal);
     if (!res || !Array.isArray(res.items)) throw new Error("shape");
-    repos = res.items.filter((r) => r && typeof r.repo_id === "string" && r.repo_id !== "" && typeof r.full_name === "string" && r.watch_enabled !== false).map((r) => ({ repo_id: r.repo_id, full_name: r.full_name, watch_enabled: r.watch_enabled !== false, operate_enabled: r.operate_enabled === true, halted: r.halted === true }));
+    repos = res.items.filter((r) => r && typeof r.repo_id === "string" && r.repo_id !== "" && typeof r.full_name === "string" && r.watch_enabled !== false && (only === "" || r.repo_id === only)).map((r) => ({ repo_id: r.repo_id, full_name: r.full_name, watch_enabled: r.watch_enabled !== false, operate_enabled: r.operate_enabled === true, halted: r.halted === true }));
   } catch (e) {
     if (cancelled(e)) throw e;
     if (e && e.status === 404) {
@@ -700,6 +702,12 @@ export function engineChangeWords(before, after, wasFailed, nowFailed) {
   return parts.join(" ");
 }
 
+/** The engine's asks of one repo as a read of the whole list, for a screen that shows only them (the Team Console): the same rows, the same freshness words, no other part of the list. */
+export async function readEngineOnly(call, signal, cache, now, only) {
+  const e = await readEngine(call, signal, cache, now, only);
+  return { rows: e.rows, truncated: false, moreAsks: false, moreItems: false, notShown: 0, engineFailed: e.failed, engineMore: e.more };
+}
+
 /** The five reads behind the list, and the rows they make (the one place the row rules live; the Pipeline board's count calls it too). Any failed read rejects. */
 export async function readAll(call, signal, engineCache = new Map(), now = Date.now()) {
   const [data, asks, merges, stalled, items, signIn, engine] = await Promise.all([call("GET", LIST_URL, undefined, signal), readPages(call, ASKS_FIRST_URL, signal), call("GET", MERGE_URL, undefined, signal), call("GET", STALLED_URL, undefined, signal), readPages(call, NEEDS_HUMAN_URL, signal), readSignInItems(call, signal), readEngine(call, signal, engineCache, now)]);
@@ -735,7 +743,7 @@ export function entryLabel(c) {
  * The list: the open requests the cloud returns, then the ones this person closed in this window, each showing its outcome (a request put back
  * by a failed check is open again and so is simply in the open part). `state` is { status, rows, truncated, announce, error }.
  */
-export function createNeedsYou({ call = api, signal, onChange = () => {}, now = Date.now } = {}) {
+export function createNeedsYou({ call = api, signal, onChange = () => {}, now = Date.now, engineRepo = "" } = {}) {
   let st = { status: "loading", rows: [], truncated: false, moreAsks: false, moreItems: false, notShown: 0, engineFailed: false, engineMore: false, isAdmin: false, announce: "", focusId: null, focusAct: null, error: "" };
   // EB-6c: the engine asks' last good read per repo, and the ids heard about last (null until the first read, so the first draw says nothing).
   const engineCache = new Map();
@@ -784,7 +792,7 @@ export function createNeedsYou({ call = api, signal, onChange = () => {}, now = 
     try {
       // Every read must answer: a screen that showed only some of them would say nothing is waiting while another part is unread.
       adminRead ||= Promise.resolve(call("GET", ME_URL, undefined, signal)).then((me) => !!me && me.is_admin === true, () => false);
-      const [all, isAdmin] = await Promise.all([readAll(call, signal, engineCache, now()), adminRead]);
+      const [all, isAdmin] = await Promise.all([engineRepo !== "" ? readEngineOnly(call, signal, engineCache, now(), engineRepo) : readAll(call, signal, engineCache, now()), adminRead]);
       if (mine !== gen) return;
       open = stillAsked(all.rows);
       for (const r of open) closed.delete(r.id);
@@ -890,7 +898,7 @@ export function createNeedsYou({ call = api, signal, onChange = () => {}, now = 
   async function loadEngine() {
     const mine = gen;
     try {
-      const eng = await readEngine(call, signal, engineCache, now());
+      const eng = await readEngine(call, signal, engineCache, now(), engineRepo);
       if (mine !== gen || st.status !== "ready") return;
       const shown = stillAsked(eng.rows);
       open = insertEngine(open, shown);

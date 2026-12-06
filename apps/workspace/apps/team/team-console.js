@@ -193,7 +193,16 @@ export function mountConsole(host, deps) {
     return { asof, warn, body, el: h("section", { class: "tm-panel", "aria-labelledby": "tc-" + key, "data-testid": testid }, h("div", { class: "tm-panel-head" }, heading, asof, warn), body) };
   };
   const lanes = panel("lanes", CWORDS.lanes, "tc-lanes"), events = panel("events", CWORDS.events, "tc-events");
-  host.replaceChildren(status, gap, failed, h("div", { class: "tm-panels" }, lanes.el, events.el));
+  // The pinned asks (team-console-asks.js): their own lazy module, fetched when the tab first shows a repo; until then, and while the tab is not shown, nothing of it listens or reads.
+  const asksHost = h("div", { "data-testid": "tc-asks-host" });
+  let asks = null, asksLoad = null, asksFor = "";
+  const showAsks = (id) => {
+    asksFor = id;
+    if (asks) { asks.show(id); return; }
+    if (id === "") return;
+    asksLoad = asksLoad || import("./team-console-asks.js").then((m) => { asks = m.mountAsks(asksHost, deps); asks.show(asksFor); }).catch(() => { asksLoad = null; asksHost.replaceChildren(h("p", { class: "tm-muted", role: "status", "data-testid": "tc-asks-unavailable" }, "The open asks could not be loaded.")); });
+  };
+  host.replaceChildren(asksHost, status, gap, failed, h("div", { class: "tm-panels" }, lanes.el, events.el));
   const setText = (el, v) => { if (el.textContent !== v) el.textContent = v; };
   const bar = (l) => { // layout only: the bar's place in the window; the words beside it carry the facts
     const el = h("div", { class: "tc-bar", "data-state": l.state });
@@ -223,5 +232,5 @@ export function mountConsole(host, deps) {
     if (held) { const again = [...events.body.querySelectorAll("[data-focus]")].find((el) => el.getAttribute("data-focus") === held); if (again) again.focus(); }
   }
   paint();
-  return { show: (id) => { ctl.show(id); paint(); }, destroy: () => { ctl.stop(); host.replaceChildren(); } };
+  return { show: (id) => { ctl.show(id); showAsks(id); paint(); }, destroy: () => { ctl.stop(); if (asks) asks.destroy(); asks = null; asksLoad = null; host.replaceChildren(); } };
 }
