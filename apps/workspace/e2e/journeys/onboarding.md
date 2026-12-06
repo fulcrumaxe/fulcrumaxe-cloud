@@ -1,7 +1,7 @@
 # Onboarding journeys (J1 here; J3, J4, J5 and J-TW stack on it)
 
 Spec: `apps/workspace/e2e/journey-onboarding-j1.spec.ts`. Shared code, the mock and the gate: `apps/workspace/e2e/helpers/onboarding-journey.ts` (the staging
-origin rules are `helpers/journey.ts`'s). Config: `apps/workspace/playwright.onboarding-journeys.config.ts`, one project per journey family (`j1`). Every journey
+origin rules are `helpers/journey.ts`'s). Config: `apps/workspace/playwright.onboarding-journeys.config.ts`, one project per journey family (`j1`, `j4`, `j5`). Every journey
 acts through the app's own controls, reloads and reads the result back. Ledger rows (`test-results/onboarding-ledger.jsonl`, or `JOURNEY_LEDGER`) carry
 `mode` (`dry` or `live`), `label` (`mock` in a dry run; `nested`, `real-hetzner` or `dev install` live), journey, name, value and source (`ui`, `api`, `machine`, `fixture`).
 
@@ -18,6 +18,46 @@ acts through the app's own controls, reloads and reads the result back. Ledger r
 | Live | J1.5 | `merge_to_live_s` (180 or less), `discussions_created` equals `rows_kept` | the page; discussions from the API, as a difference from before |
 | Machines and Fleet | J1.6 | `sandbox_listed` (`fx-engine-<repo gh id>`), `snapshots_before_remove`, `preflight_lines_shown` | the page; the name from the VM |
 | Remove (undo) | J1.7 | `sandboxes_after_remove` (0), `snapshots_after_remove` (0), `repo_in_pick_list` | the page |
+
+## J4, phishing guard and isolation
+
+Spec `journey-onboarding-j4.spec.ts` (project `j4`). Dry run against `MockFleet` (`helpers/onboarding-fleet.ts`): the J1 machine already hosts project A, a second machine is linked, project B is placed on it.
+The `/link` page is the real component (`apps/web/app/link/*`, bundled for the browser), so the field and the buttons are the product's own; only the device routes it calls are the mock's.
+
+| Step | Test | Number in the ledger | Dry run | Live half |
+|---|---|---|---|---|
+| `/link?code=<code>&user_code=<code>` | J4.1 | `link_field_chars` (0), Look up disabled, 0 again after a reload | the real page, read from the field | the same, on the staging `/link` |
+| Second machine linked by typing its code | J4.1 | `second_machine_linked` | the mock adds it | the real link; **owner step 3**: that machine's own Claude sign-in click |
+| New machine has 0 claimable jobs | J4.2 | `new_machine_projects` (0), `new_machine_runs` (0), `claimable_jobs_new_machine` (0) | the Machines card says Free, the Fleet row says No repos and Nothing (`ui`); the claim count is the mock's (`fixture`) | `J4.claimable_jobs_new_machine` from the runner's own claim answer on that machine (`machine`) |
+| Project B on the second machine | J4.3 | `sandboxes_per_machine` (`1+1`, two different `fx-engine-<id>`) | the cards, the rows and the sandbox lists, after a reload | the same |
+| `gh api repos/<B>` from A's session | J4.3 | `gh_api_b_status` (404 or 403) | the mock's answer (`fixture`) | `J4.gh_api_b_status`: from inside A's session VM, `gh api repos/<B> -i` with A's token (ON-18.4); write the status line's code |
+| A's session VM against a concurrent job VM on its machine | J4.3 | `vm_probe_reachable` (0) | the mock records the refusal (`fixture`) | `J4.vm_probe_reachable`: the B-4 probe, on the **nested VM** (it needs the microVM tier; the Hetzner box cannot give it) |
+| Third placement on the J1 machine | J4.4 | `third_placement_machine_single_project` (1: status 409 and that `code`), `third_project_placed` (false) | the mock answers as the cloud does | the real route |
+| Revoke the second machine | J4.5 | `machine_listed_after_revoke` (0), `revoked_machine_offered_for_placement` (0) | the Remove control, then a reload | the same; the Fleet tab keeps the runner as a Revoked row with no controls (that is the product's history view, not the machine list) |
+
+Live variables beyond J1's: `JOURNEY_REPO_A`, `JOURNEY_REPO_B`, `JOURNEY_REPO_C` (three throwaway repos from the Create flow) and, in the machine file, `J4.machine_a`, `J4.machine_b` (the machines' names as the page shows them),
+`J4.link_code_b`, `J4.claimable_jobs_new_machine`, `J4.gh_api_b_status`, `J4.vm_probe_reachable`.
+
+**The second machine.** Either a second nested VM (the same steps as J1's VM section; label `nested`) or the Hetzner box of MC-14 (standard tier; label `real-hetzner, standard`). The box carries the cross-repo `gh api`
+check only: B-4's probe needs the microVM tier, so it always runs on a nested VM. The #1415 cleanup guard deletes only what the run created. Each further machine needs its own Claude sign-in click, done in the same window as J1's.
+Remove the second machine in the run (J4.5); delete the throwaway repos after.
+
+**Known wording.** The third placement's refusal sentence is the product's: "Standard isolation hosts one project, and that machine already has one. Pick another machine." It is shown for a microVM machine too (the cloud's
+code is the same on both tiers). The journey checks the code and the sentence's second half, and does not change the copy.
+
+## J5, halt and operate on a session VM
+
+Spec `journey-onboarding-j5.spec.ts` (project `j5`). It drives the Team app's own controls, reusing the operate journeys' `FakeCloud` (`helpers/journey.ts`, D#842 O8) and adding the session's state, the timeline and the start route.
+
+| Step | Number in the ledger | Dry run | Live half |
+|---|---|---|---|
+| Halt, through the confirm step | `halt_applied_s` (30 or less), read from the chip going Halting, then Halted | the page | the same, on the J1 VM's project |
+| How the halt was applied | `halt_applied_method` (`vm_stop`), `halt_applied_survivors` (0), read from the timeline route after a reload | the fake's event (`fixture`) | the cloud's own timeline (`api`): the runner's real report of the VM stop |
+| Resume while halted | `resume_refused_while_halted` (1): locked with "The engine is halted." and no request sent | the page | the same |
+| Clear halt, then **Start engine** | `halt_cleared_after_reload` (1), `live_again_after_start` (1): after a reload the chip reads "Engine connection: Live" and the Start engine card is gone | the page | the same, then check `fx-runner engine-host status` on the VM |
+
+Live: `JOURNEY_REPO` (as the Team picker names it) and the same name in `JOURNEY_CONFIRM_REPO`, because a halt is not undone by itself. A failed run leaves the engine halted or stopped: clear the halt and press Start engine by hand.
+Also read on the VM: no process is left in the session's cgroup (`systemd-cgls`), as O8 does.
 
 ## Dry run (offline, no account, nothing created)
 
@@ -74,3 +114,5 @@ Treat `test-results/` (traces and the saved sign-in file) as secret: it holds se
 - **Dry run:** every number the page shows (steps, chip, copy, rows, lines, lists, counts after reloads). The VM's numbers are the mock's (`source: fixture`) and say nothing about a real VM.
 - **Live run:** the same page numbers on real machinery, plus the VM's own numbers (`source: machine`): preflight counts, install sub-steps, the sandbox's name.
 - **Neither:** J1b, J2, J11 and J12 (ON-17b).
+
+Dry run, one project at a time: `--project=j1`, `--project=j4`, `--project=j5`.

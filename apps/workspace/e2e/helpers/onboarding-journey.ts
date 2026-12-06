@@ -8,12 +8,12 @@ import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { Page } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 import { isStagingHost, stagingOrigin, storageStateFile } from "./journey";
 import { engineTrack, withEngine, type OnboardingBody } from "./onboarding-body";
 
 type Obj = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
-const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..");
+export const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..");
 const fx = (...p: string[]) => JSON.parse(readFileSync(join(ROOT, "packages", "api", "fixtures", "v1", ...p), "utf8"));
 export const LIVE = process.env.FX_JOURNEY_ONBOARDING_LIVE === "1";
 /** How long one wait may take: a live setup runs minutes (the install, then Live within 180 s); a dry run waits seconds. */
@@ -91,9 +91,24 @@ export const PR_URL = "https://github.com/acme/widgets/pull/12";
 const PLANS = JSON.parse(readFileSync(join(ROOT, "apps", "workspace", "e2e", "plans-fixture.json"), "utf8"));
 const CSP = "script-src 'self'; object-src 'none'; base-uri 'self'; require-trusted-types-for 'script'; trusted-types 'none'";
 const err = (status: number, code: string) => ({ status, json: { error: { code, message: "server text that must never be shown", request_id: "r" } } });
-type Reply = { status: number; json: unknown };
+export type Reply = { status: number; json: unknown };
 export type Stage = "unlinked" | "linking" | "linked" | "placed" | "surveying" | "draft" | "installing" | "await_merge" | "finishing" | "live" | "removing" | "removed";
 const ORDER: Stage[] = ["unlinked", "linking", "linked", "placed", "surveying", "draft", "installing", "await_merge", "finishing", "live", "removing", "removed"];
+
+/** A sandbox row as the runner reports it. */
+export const sandboxRow = (name: string, snapshots: number): Obj => ({ name, state: "running", created_at: new Date().toISOString(), last_used_at: new Date().toISOString(), disk_bytes: 1_500_000_000, snapshot_count: snapshots, snapshot_newest_secs: 60 });
+export const sandboxesDto = (box: Obj[]): Obj => ({ status: "current", seen_at: new Date().toISOString(), can_command: true, limits: { vms: 4, vcpus: 16, memory_mb: 32768, templates: [] }, sandboxes: box, commands: [] });
+/** One runner as GET /api/runners lists it (defaults: the J1 machine, online, no repos); `over` replaces any field. */
+export function runnerDto(over: Obj = {}): Obj {
+  const ok = { allowed: true, reason: null };
+  return {
+    id: IDS.runner, credential_mode: "subscription", registered_by: { id: IDS.me, name: "Owner" }, binary_version: "0.9.1", last_seen_at: new Date().toISOString(), state: "online_idle", state_note: null, revoked_reason: null, sandbox_unavailable: null,
+    plan_consent: { granted: false, changed_at: null }, can_change_plan_consent: true, repos: [], running: { light: 0, heavy: 0 },
+    capacity: { light: { limit: 8, in_use: 0 }, heavy: { limit: 4, in_use: 0 }, total_limit: 8, limited_by: null }, load_label: null, provisioning: null, name: MACHINE, has_name: true, labels: [],
+    facts: { os: "linux", arch: "x64", engine: "microvm", preflight: [{ code: "clock_skew", fix: CLOCK_FIX }] }, current_runs: [], paused: false, draining: false,
+    controls: { pause: ok, drain: ok, resume: { allowed: false, reason: "Not paused." }, rename: ok, remove: ok }, register_again: null, sandboxes: sandboxesDto([]), ...over,
+  };
+}
 
 export class MockOnboarding {
   stage: Stage = "unlinked";
@@ -155,16 +170,8 @@ export class MockOnboarding {
     return { ...body, tracks: [body.tracks[0], { ...body.tracks[1], ...(setup ? { setup } : {}) }] };
   }
   private runner(): Obj {
-    const box = !this.reached("finishing") || this.stage === "removed" ? [] : [{ name: SANDBOX, state: "running", created_at: new Date().toISOString(), last_used_at: new Date().toISOString(), disk_bytes: 1_500_000_000, snapshot_count: 1, snapshot_newest_secs: 60 }];
-    const ok = { allowed: true, reason: null };
-    return {
-      id: IDS.runner, credential_mode: "subscription", registered_by: { id: IDS.me, name: "Owner" }, binary_version: "0.9.1", last_seen_at: new Date().toISOString(), state: "online_idle", state_note: null, revoked_reason: null, sandbox_unavailable: null,
-      plan_consent: { granted: false, changed_at: null }, can_change_plan_consent: true, repos: this.placed ? [{ id: IDS.repo, name: REPO.name }] : [], running: { light: 0, heavy: 0 },
-      capacity: { light: { limit: 8, in_use: 0 }, heavy: { limit: 4, in_use: 0 }, total_limit: 8, limited_by: null }, load_label: null, provisioning: null, name: MACHINE, has_name: true, labels: [],
-      facts: { os: "linux", arch: "x64", engine: "microvm", preflight: [{ code: "clock_skew", fix: CLOCK_FIX }] }, current_runs: [], paused: false, draining: false,
-      controls: { pause: ok, drain: ok, resume: { allowed: false, reason: "Not paused." }, rename: ok, remove: ok }, register_again: null,
-      sandboxes: { status: "current", seen_at: new Date().toISOString(), can_command: true, limits: { vms: 4, vcpus: 16, memory_mb: 32768, templates: [] }, sandboxes: box, commands: [] },
-    };
+    const box = !this.reached("finishing") || this.stage === "removed" ? [] : [sandboxRow(SANDBOX, 1)];
+    return runnerDto({ repos: this.placed ? [{ id: IDS.repo, name: REPO.name }] : [], sandboxes: sandboxesDto(box) });
   }
   private repos(): Obj {
     const removal = this.stage === "removing" ? { state: "removing", machine_name: MACHINE, failure_code: null } : null;
@@ -296,4 +303,20 @@ export class MockOnboarding {
       return route.fulfill({ contentType: "text/html", body: `<title>Test mode checkout</title><p>Test mode</p><input id="card" aria-label="Card number"><button id="pay" type="button">Pay</button><script>document.getElementById("pay").onclick=()=>{if(document.getElementById("card").value.replace(/\\s/g,"")==="4242424242424242")location.href=${JSON.stringify(back)}};</script>` });
     });
   }
+}
+
+// ── What the journey specs share on the page ──
+/** A call to the app's own API from the page, with its session (a live run) or through the mock's routes (a dry run). */
+export async function api(page: Page, method: string, path: string, body?: unknown): Promise<{ status: number; body: any }> { // eslint-disable-line @typescript-eslint/no-explicit-any
+  return page.evaluate(async ([m, p, b]) => {
+    const r = await fetch(p as string, { method: m as string, headers: { Accept: "application/json", "Content-Type": "application/json" }, credentials: "same-origin", body: b === null ? undefined : JSON.stringify(b) });
+    return { status: r.status, body: await r.json().catch(() => null) };
+  }, [method, path, body ?? null] as const).then((r) => r as { status: number; body: any }); // eslint-disable-line @typescript-eslint/no-explicit-any
+}
+/** Opens an app's window and waits for it to settle (the shell puts the saved windows back 200 ms after the desktop is up, so a window is never pressed before that). */
+export async function openApp(page: Page, id: string) {
+  await page.evaluate(() => new Promise<void>((done) => setTimeout(done, 400)));
+  await page.evaluate((a) => (window as unknown as { FULCWM: { open: (x: string) => void } }).FULCWM.open(a), id);
+  await expect(page.locator(`#windows-container .fulc-window[data-app-id="${id}"]`)).toBeVisible();
+  await expect(page.locator(`#windows-container .fulc-window[data-app-id="${id}"]`)).not.toHaveClass(/opening/);
 }
