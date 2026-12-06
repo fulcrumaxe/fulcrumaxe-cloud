@@ -37,6 +37,7 @@ const PART_LABELS = { model_key: "Model key", vercel: "Vercel", hetzner: "Hetzne
 const KIND_WORDS = { team: "Team App", team_readonly: "Read-only team App", site_kit: "Site kit App" };
 const REASON_WORDS = { credential_in_use: "a server is being deleted with this token. Wait for it to finish, then try again." };
 const CONFIRM_WORD = "disconnect";
+const DISCONNECT_WARNING = "Requesting deletion disconnects your model key, Vercel token and Hetzner token now; cancelling will not reconnect them.";
 const DELETE_SENTENCES = {
   reauth_required: "For your safety, sign in again, then try again.",
   insufficient_role: "Only an owner can delete the account.",
@@ -167,6 +168,7 @@ export function mountAccount(host) {
         ? h("div", {}, h("p", { class: "ac-text" }, "A deletion is waiting. Until " + dueWords(dueAt) + " the account is paused and nothing has been deleted; cancel it from the banner at the top to carry on."), deleteNotice)
         : h("div", {},
             h("p", { class: "ac-text" }, "Asks to delete the account. For 14 days nothing is deleted: the account is paused, the stored model key, Vercel token and Hetzner token are removed, and your subscription ends with the period you have paid for. Cancel any time in those 14 days to carry on (the removed keys must be connected again). Only an owner can ask. You must have signed in within the last 15 minutes."),
+            h("p", { class: "ac-warning", role: "note", "data-testid": "ac-delete-warning" }, DISCONNECT_WARNING),
             role !== "owner" ? h("p", { class: "ac-muted" }, "Only an owner can ask to delete the account.") : confirmText === "" ? null : h("div", {}, deleteLabel, deleteInput, deleteButton),
             deleteNotice, deleteSignIn),
       deleteResults,
@@ -199,6 +201,7 @@ export function mountAccount(host) {
       if (destroyed) return;
       dueAt = data.due_at;
       renderDelete();
+      window.dispatchEvent(new CustomEvent("fulc:account-deletion-changed"));
       showResults(data, deleteResults);
       const words = SUBSCRIPTION_WORDS[data.subscription] || "";
       sayIn(deleteNotice, "The account will be deleted on " + dueWords(dueAt) + "." + (words ? " " + words : ""), false);
@@ -223,6 +226,7 @@ export function mountAccount(host) {
       if (destroyed) return;
       dueAt = null;
       renderDelete();
+      window.dispatchEvent(new CustomEvent("fulc:account-deletion-changed"));
       const words = [
         "Deletion cancelled.",
         data && data.still_paused === true ? "The account is still paused from before; resume it when you are ready." : "Your account is running again.",

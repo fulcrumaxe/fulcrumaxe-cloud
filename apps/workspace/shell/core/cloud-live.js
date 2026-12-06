@@ -444,7 +444,13 @@ export default live;
 // Start once the desktop is up (D2). boot-metrics.js marks boot:desktop-ready
 // only on the signed-in path, after /api/cloud/auth/me answered 200.
 if (typeof PerformanceObserver === "function" && typeof performance !== "undefined") {
-  const go = () => live.start();
+  const go = () => {
+    live.start();
+    // Lazy: the account-deletion banner is fetched only once the desktop is up (signed-in), never at boot.
+    import("./deletion-banner.js")
+      .then((m) => m.startDeletionBanner())
+      .catch(() => { /* no banner is not a reason to break the desktop */ });
+  };
   if (performance.getEntriesByName("boot:desktop-ready").length) go();
   else {
     try {
