@@ -1613,7 +1613,7 @@ const ID_SCOPE_LINES = { workflow: "This sign-in can change GitHub Actions workf
 /** The warning lines for a closed list of GitHub scope names (the runner reports it; none until it does). A name that is not listed adds nothing. */
 export const identityScopeLines = (scopes) => [].concat(scopes.includes("workflow") ? [ID_SCOPE_LINES.workflow] : [], scopes.includes("delete_repo") || scopes.includes("admin:org") ? [ID_SCOPE_LINES.danger] : []);
 export const identitySentence = (e) => (e && e.status === 403 ? IDENTITY_WORDS.adminOnly : e && e.status === 409 && e.code === "personal_identity_public_repo" ? IDENTITY_WORDS.public : e && e.status === 409 && e.code === "repo_visibility_unknown" ? IDENTITY_WORDS.unknown : IDENTITY_WORDS.failed);
-const readIdentity = (b) => (b && (b.github_identity === "app" || b.github_identity === "personal") ? { identity: b.github_identity, machine: typeof b.machine === "string" && b.machine.trim() !== "" ? b.machine.trim() : null, scopes: Array.isArray(b.scopes) ? b.scopes.filter((s) => typeof s === "string") : [] } : null);
+const readIdentity = (b) => (b && (b.github_identity === "app" || b.github_identity === "personal") ? { identity: b.github_identity, machine: typeof b.machine === "string" && b.machine.trim() !== "" ? b.machine.trim() : null, scopes: Array.isArray(b.github_scopes) ? b.github_scopes.filter((s) => typeof s === "string") : [] } : null);
 
 /** One repo's identity: read it, PUT the other value, show what the server answered. No DOM. */
 export function createGithubIdentityController({ call = api, signal, repoId, onChange = () => {}, onSaved = () => {} } = {}) {
