@@ -135,7 +135,7 @@ export class MockOnboarding {
   private pokeTimer: NodeJS.Timeout | null = null;
   constructor(private manual = false) {}
   private reached = (s: Stage) => ORDER.indexOf(this.stage) >= ORDER.indexOf(s);
-  private go(s: Stage) { this.stage = s; this.frame = `id: c-${Date.now()}\nevent: setup.changed\ndata: ${JSON.stringify({ id: "e1", type: "setup.changed", created_at: new Date().toISOString(), data: { setup_id: IDS.setup } })}\n\n`; }
+  protected go(s: Stage) { this.stage = s; this.frame = `id: c-${Date.now()}\nevent: setup.changed\ndata: ${JSON.stringify({ id: "e1", type: "setup.changed", created_at: new Date().toISOString(), data: { setup_id: IDS.setup } })}\n\n`; }
   private later(ms: number, fn: () => void) {
     if (this.manual) { this.queue.push(fn); return; }
     this.timers.push(setTimeout(fn, ms));

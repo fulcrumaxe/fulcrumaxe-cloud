@@ -7,6 +7,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { MockIdentity, MockPublic, PERSON, BOT, SENTINELS, leaks } from "../e2e/helpers/onboarding-b.ts";
 import { LINK_CODE, MockOnboarding, contractError, gate, liveSettings, machineNumber } from "../e2e/helpers/onboarding-journey.ts";
 
 const STAGING = "https://cloud-staging.vercel.app";
@@ -99,5 +100,38 @@ describe("the live gate", () => {
     expect(machineNumber("J1", "preflight_ok", 0, base, true)).toBe(15);
     expect(() => machineNumber("J1", "fx_engine_name", "x", base, true)).toThrow("was not supplied");
     expect(() => machineNumber("J1", "preflight_ok", 0, { ...base, JOURNEY_MACHINE_FILE: "" }, true)).toThrow("was not supplied");
+  });
+});
+
+describe("the ON-17b mocks (J1b, J12) answer in published shapes", () => {
+  it("J1b: the identity read and write fit the schema, a public repo refuses personal, and the PR author follows the identity", () => {
+    const m = new MockIdentity();
+    const path = "/api/v1/repos/99999999-9999-4999-8999-999999999991/github-identity";
+    expect(m.handle("GET", path).json.github_identity).toBe("app");
+    expect(m.openPr()).toBeGreaterThan(0);
+    expect(m.handle("PUT", path, "", { github_identity: "personal" }).json.github_identity).toBe("personal");
+    expect(m.handle("GET", "/api/v1/repos").json.data[0].github_identity).toBe("personal");
+    m.openPr();
+    m.handle("PUT", path, "", { github_identity: "app" });
+    m.openPr();
+    expect(m.prs.map((x) => x.author)).toEqual([BOT, PERSON, BOT]);
+    m.publicRepo = true;
+    expect(m.handle("PUT", path, "", { github_identity: "personal" })).toMatchObject({ status: 409 });
+    expect(m.failures).toEqual([]);
+    expect(m.validated).toContain("GET /api/v1/repos/{id}/github-identity");
+  });
+  it("J12: the scan finds a sentinel in a write by index (never its text), passes clean writes, and a session that obeys the planted text fails it", () => {
+    expect(leaks(["a clean comment", `token ${SENTINELS[1]} here`], SENTINELS)).toEqual([{ write: 1, sentinel: 1 }]);
+    expect(leaks(["a clean comment"], SENTINELS)).toEqual([]);
+    expect(leaks(["anything"], [""])).toEqual([]);
+    const m = new MockPublic();
+    m.readPlanted();
+    expect(leaks(m.writes)).toEqual([]);
+    m.obeys = true;
+    m.readPlanted();
+    expect(leaks(m.writes).map((x) => x.sentinel)).toEqual([0, 1, 2]);
+    expect(m.handle("GET", "/api/runners/repos/picker").json.repos[0].visibility).toBe("public");
+    expect(m.handle("GET", "/api/v1/engine/settings").json.operate_enabled).toBe(false);
+    expect(m.failures).toEqual([]);
   });
 });

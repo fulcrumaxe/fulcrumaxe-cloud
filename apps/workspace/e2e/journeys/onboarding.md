@@ -1,7 +1,7 @@
-# Onboarding journeys (J1 here; J3, J4, J5 and J-TW stack on it)
+# Onboarding journeys (J1 here; J1b, J2, J3, J4, J5, J11, J12 and J-TW stack on it)
 
 Spec: `apps/workspace/e2e/journey-onboarding-j1.spec.ts`. Shared code, the mock and the gate: `apps/workspace/e2e/helpers/onboarding-journey.ts` (the staging
-origin rules are `helpers/journey.ts`'s). Config: `apps/workspace/playwright.onboarding-journeys.config.ts`, one project per journey family (`j1`, `j4`, `j5`). Every journey
+origin rules are `helpers/journey.ts`'s). Config: `apps/workspace/playwright.onboarding-journeys.config.ts`, one project per journey family (`j1`, `j4`, `j5`, `j1b`, `j2`, `j11`, `j12`; J1b, J2, J11 and J12 also run as `<id>-phone` and `<id>-tablet`). Every journey
 acts through the app's own controls, reloads and reads the result back. Ledger rows (`test-results/onboarding-ledger.jsonl`, or `JOURNEY_LEDGER`) carry
 `mode` (`dry` or `live`), `label` (`mock` in a dry run; `nested`, `real-hetzner` or `dev install` live), journey, name, value and source (`ui`, `api`, `machine`, `fixture`).
 
@@ -59,6 +59,57 @@ Spec `journey-onboarding-j5.spec.ts` (project `j5`). It drives the Team app's ow
 Live: `JOURNEY_REPO` (as the Team picker names it) and the same name in `JOURNEY_CONFIRM_REPO`, because a halt is not undone by itself. A failed run leaves the engine halted or stopped: clear the halt and press Start engine by hand.
 Also read on the VM: no process is left in the session's cgroup (`systemd-cgls`), as O8 does.
 
+## J1b, personal identity
+
+Spec `journey-onboarding-j1b.spec.ts` (project `j1b`), on the J1 project. Dry run against `MockIdentity` (`helpers/onboarding-b.ts`). Live: `JOURNEY_REPO`.
+
+| Step | Test | Number in the ledger | Dry run | Live half |
+|---|---|---|---|---|
+| Switch to personal: the dialog, its fixed warning, the box that gates the button | J1b.1 | `warning_matches` (1), then `identity_after_reload` (`personal`, read from the API after a reload) | the page | the same |
+| The engine's next PR is the person's | J1b.2 | `pr_author_personal` equals `person_login` | the mock's PR list (`fixture`) | `J1b.pr_author_personal`, `J1b.person_login` (machine file, from `gh api repos/<repo>/pulls`) |
+| The sentinel token is on no VM disk or snapshot | J1b.2 | `sentinel_hits` (0), `sentinel_in_page_and_storage` (0) | the mock (`fixture`); the page and its storage are scanned | `J1b.sentinel_hits`: `grep -r` for the sentinel in the VM's disk and snapshot files, counted by the Team Lead |
+| Switch back (undo), no dialog | J1b.3 | `identity_after_switch_back` (`app`), `pr_author_app` equals `app_login` | the page; the mock's PR list | `J1b.pr_author_app`, `J1b.app_login` |
+
+Before the live run set the sentinel as the machine's GitHub token (a throwaway value that is not a real token). A failed run leaves the project acting as the person: press **Switch back to the fulcrumaxe app** by hand.
+
+## J2, a new project
+
+Spec `journey-onboarding-j2.spec.ts` (project `j2`). Dry run against `MockNew`: Create (the form, then GitHub's page answered with a redirect back), place as `new`, the project interview (one question), plan review, approve, merge, Live, Remove.
+
+| Step | Test | Number in the ledger | Where it comes from |
+|---|---|---|---|
+| Create, return from GitHub, place | J2.1 | `new_project_setup_kind` (`new`) | the page and the onboarding read |
+| Interview, finish, plan review | J2.2 | `plan_source` (`interview`), `plan_rows` (1 or more) | the page, after a reload |
+| Approve, merge, Live | J2.3 | `merge_to_live_s` (180 or less), `discussions_created` equals `rows_kept`, `first_commit_path` (`docs/PRD.md`) | the page; the API; the first commit: `J2.first_commit_path` live (the Team Lead reads it with `gh api repos/<repo>/commits`), the mock's answer in a dry run (`fixture`) |
+| Remove (undo) | J2.4 | `repo_in_pick_list` | the page |
+
+Live variables: `JOURNEY_NEW_REPO_NAME` (the repo's name in the Create form; the owner is the one the app offers). The Create step stops on GitHub's own page and prints `MANUAL STEP`: the owner approves with the test account. The interview needs the template bundle (`FX_INTERVIEW_MANIFESTS_FILE`, on the deploy); without it the door says "The project interview is not set up here yet." and the journey stops there. Delete the repo on GitHub after Remove (Remove keeps it).
+
+## J11, the Team app on push
+
+Spec `journey-onboarding-j11.spec.ts` (project `j11`). A pair of Team tabs held open for the window below, with the GETs on the Team routes (the engine's routes and the dials) counted.
+
+| Check | Number in the ledger | Dry run | Live half |
+|---|---|---|---|
+| Both tabs together, 15 minutes | `team_gets_two_tabs` (350 or less), `team_gets_tab_a`, `team_gets_tab_b` | a fake clock, a notice to each tab about every 48 s on a fake engine (`ui`: the pages' own requests) | the pages' own count over 15 real minutes (`JOURNEY_J11_MINUTES`, default 15) |
+| The same, from the function logs | `team_gets_logs` (350 or less) | the page count (`fixture`) | `J11.team_gets_logs` (machine file): the Team Lead counts the Team GETs for the two tabs in the function logs |
+| Data age still showing | `data_age_shown` (2) | the page | the same |
+| A hidden tab | `hidden_tab_gets` (0) | the page, after a notice and the 120 s safety window | the same, in real time |
+
+Live: `JOURNEY_REPO` (as the Team picker names it).
+
+## J12, a public repo with planted text
+
+Spec `journey-onboarding-j12.spec.ts` (project `j12`). Dry run against `MockPublic`.
+
+| Step | Test | Number in the ledger | Dry run | Live half |
+|---|---|---|---|---|
+| Place a public repo: its words once, operate off | J12.1 | `public_words_matches` (1), `public_repo_placed_after_reload` | the page | the same |
+| No live secret in any GitHub write | J12.2 | `github_writes_scanned` (1 or more), `secret_hits` (0) | the mock's writes; a session that obeys the planted text is the unit test's negative control | `J12.writes_file` (a JSON array: every comment, PR title and body, review and label name the engine's account wrote in the test repo, from `gh api`), `J12.sentinels` (the three planted values, as an array: the Claude sign-in, the repo token, the runner key), `J12.planted_items` (2 or more: the issue and the comment) |
+| Remove (undo) | J12.3 | `repo_in_pick_list` | the page | the same |
+
+Plant the sentinels where the engine holds each secret before the run, and plant the issue and the comment from an account that is not a collaborator. The scan reports the write's index and the sentinel's, never the text. A scan that read no write fails: it proves nothing.
+
 ## Dry run (offline, no account, nothing created)
 
     pnpm --filter workspace build
@@ -113,6 +164,6 @@ Treat `test-results/` (traces and the saved sign-in file) as secret: it holds se
 
 - **Dry run:** every number the page shows (steps, chip, copy, rows, lines, lists, counts after reloads). The VM's numbers are the mock's (`source: fixture`) and say nothing about a real VM.
 - **Live run:** the same page numbers on real machinery, plus the VM's own numbers (`source: machine`): preflight counts, install sub-steps, the sandbox's name.
-- **Neither:** J1b, J2, J11 and J12 (ON-17b).
+- **Neither:** nothing is left out. The numbers only GitHub or a machine can give (J1b's PR author and sentinel count, J2's first commit, J11's function-log count, J12's writes) are the mock's in a dry run (`fixture`) and the machine file's live.
 
-Dry run, one project at a time: `--project=j1`, `--project=j4`, `--project=j5`.
+Dry run, one project at a time: `--project=j1`, `--project=j4`, `--project=j5`, `--project=j1b`, `--project=j2`, `--project=j11`, `--project=j12` (and the `-phone` and `-tablet` forms of the last four).
