@@ -25,7 +25,7 @@ import { requireBodySurface, requireOperationSurface } from "./surfaceGate.js";
  * below, so a future route with a genuine reason for a larger body has
  * one constant to reconsider instead of a magic number to rediscover.
  */
-const MAX_REQUEST_BODY_BYTES = 256 * 1024;
+export const MAX_REQUEST_BODY_BYTES = 256 * 1024;
 
 /**
  * Security fix round item (CWE-400, #126 security re-review, API-1c's

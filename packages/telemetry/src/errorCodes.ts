@@ -558,6 +558,13 @@ export const OWN_ERROR_CODES: readonly string[] = [
   "public_unavailable",
   "public_tip_moved",
   "app_not_installed",
+  // Forge apps bridge (D#473 FA-05a): the closed set of refusals an app's call can get.
+  "version_not_approved",
+  "op_not_allowed",
+  "scope_not_approved",
+  "forbidden_role",
+  "workspace_paused",
+  "audit_unavailable",
   "code_repo_installation_not_owned",
   "token_scope_mismatch",
   // Fix round base sync (FIXROUND-BASE-SYNC)

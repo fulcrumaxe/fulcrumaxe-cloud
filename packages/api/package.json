@@ -38,6 +38,7 @@
   },
   "devDependencies": {
     "@fulcrumaxe/fx-runner": "workspace:*",
+    "@fx/app-manifest": "workspace:*",
     "@fx/roles": "workspace:*",
     "@fx/runner": "workspace:*",
     "@fx/sitekit-checks": "workspace:*",

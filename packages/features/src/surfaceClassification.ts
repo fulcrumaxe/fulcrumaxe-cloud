@@ -130,6 +130,7 @@ export const API_MODULES: Readonly<Record<string, ApiModuleClass>> = {
   events: always,
   github: always,
   "audit-log": always,
+  "app-bridge": { surface: "apps" },
   "model-connection": always,
   repos: always,
   onboarding: { ...shared, note: "/onboarding/preview and the pipeline track choice are pipeline." },

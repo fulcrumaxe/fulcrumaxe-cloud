@@ -226,6 +226,32 @@ export async function enforceTokenRateLimits(
   }
 }
 
+/** What the apps bridge asks `enforceBridgeRateLimits` to charge: the account and the install the URL names (not yet checked to be the account's own). */
+export interface BridgeRateLimitSubject {
+  accountId: string;
+  installId: string;
+}
+
+/**
+ * FA-05a: the per-minute caps of an apps-bridge call, the plan's existing per-token and per-tenant figures. The install's own bucket (`app-<install>`, a session-style
+ * window of 60 seconds) and the tenant bucket shared with tokens are both charged on every call, before anything else is checked, so a refused call counts too. The
+ * install id is only a key here: a made-up one costs a bucket row and nothing else. `limits` replaces the plan's figures (tests). Returns the refusal's seconds, or
+ * null when the call may go on; it never swallows a store failure.
+ */
+export async function enforceBridgeRateLimits(
+  store: RateLimitStore,
+  pool: Pool,
+  subject: BridgeRateLimitSubject,
+  limits?: { install: number; tenant: number },
+): Promise<number | null> {
+  return withTenant(pool, subject.accountId, async (client) => {
+    const plan = limits ?? ((l) => ({ install: l.perTokenPerMinute, tenant: l.perTenantPerMinute }))(apiLimitsFor(await getAccountPlanId(client, subject.accountId)));
+    const own = await store.checkAndIncrement(`session:${subject.accountId}:app-${subject.installId.toLowerCase()}:w60`, plan.install, client, 60);
+    const tenant = await store.checkAndIncrement(`tenant:${subject.accountId}`, plan.tenant, client);
+    return own.allowed && tenant.allowed ? null : Math.max(own.allowed ? 0 : own.retryAfterSeconds, tenant.allowed ? 0 : tenant.retryAfterSeconds);
+  });
+}
+
 /**
  * C13c criterion 5. Called from `tokens/resolve.ts` on every rejected
  * Bearer credential (unknown, expired, revoked, bad checksum -- "the

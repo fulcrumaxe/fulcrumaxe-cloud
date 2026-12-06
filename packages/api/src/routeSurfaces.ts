@@ -142,6 +142,9 @@ export const OPERATION_SURFACES: Readonly<Record<string, Target>> = {
   pauseAccount: "always",
   resumeAccount: "always",
   updateAccountSettings: "always",
+  // app-bridge (apps)
+  callAppBridge: "apps",
+  listAppBridgeCalls: "apps",
   // audit-log (always)
   listAuditLog: "always",
   // billing (always)

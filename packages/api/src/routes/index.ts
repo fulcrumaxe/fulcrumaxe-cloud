@@ -46,6 +46,7 @@ import { buildConcurrencyRoutes } from "./build-concurrency.js";
 import { verifySettingsRoutes } from "./verify-settings.js";
 import { runnerRoutingRoutes } from "./runner-routing.js";
 import { auditLogRoutes } from "./audit-log.js";
+import { appBridgeRoutes } from "./app-bridge.js";
 import { runActionRoutes } from "./run-actions.js";
 import { workItemActionRoutes } from "./work-item-actions.js";
 import { onboardingRoutes } from "./onboarding.js";
@@ -143,6 +144,7 @@ export const ROUTES: RouteEntry[] = [
   ...verifySettingsRoutes,
   ...runnerRoutingRoutes,
   ...auditLogRoutes,
+  ...appBridgeRoutes,
   ...runActionRoutes,
   ...onboardingRoutes,
   ...runEventsExportRoutes,

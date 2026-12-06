@@ -15,7 +15,7 @@ export function createEngineEventsPrune(opts: { batchSize?: number } = {}): Reco
     name: ENGINE_EVENTS_PRUNE_JOB,
     maxCalls: 0,
     async run(ctx) {
-      for (const fn of ['engine_events_prune', 'engine_plan_prune'] as const) {
+      for (const fn of ['engine_events_prune', 'engine_plan_prune', 'app_bridge_calls_prune'] as const) {
         for (;;) {
           if (ctx.msLeft() <= 0) return { cursor: null, wrapped: false };
           const { rows } = await ctx.pool.query<{ n: number }>(`SELECT ${fn}($1::int) AS n`, [batchSize]);
