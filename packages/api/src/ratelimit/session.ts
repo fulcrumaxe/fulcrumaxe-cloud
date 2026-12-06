@@ -100,6 +100,8 @@ export const SESSION_LIMITS = {
   machineServerReboot: { name: "machine-server-reboot", account: [{ limit: 3, seconds: 60 }, { limit: 30, seconds: 3600 }] },
   /** MC-6a1: a stop, its retry and its cancel start queued compute and move a billed machine; a few a minute is plenty for a person. */
   machineServerPark: { name: "machine-server-park", account: [{ limit: 5, seconds: 60 }, { limit: 60, seconds: 3600 }] },
+  /** D#473 FA-03c: an owner's app writes (install, uninstall, delete) are rare, deliberate clicks; 30 a minute and 300 an hour per account only stops a loop. The bridge has its own per-install limits. */
+  appOwner: { name: "app-owner", account: [{ limit: 30, seconds: 60 }, { limit: 300, seconds: 3600 }] },
   /** Keeping an orphan calls nothing outside; the limit only stops a loop. */
   machineServerKeep: { name: "machine-server-keep", account: [{ limit: 10, seconds: 60 }, { limit: 120, seconds: 3600 }] },
   /** D#587: adding or deleting an SSH key opens the stored token and calls Hetzner once or twice; a few a minute is plenty for a person. */

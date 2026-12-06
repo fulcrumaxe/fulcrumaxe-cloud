@@ -42,6 +42,17 @@ export interface VersionInput {
   source?: VersionSource;
 }
 
+export interface AuditRow {
+  id: string;
+  appId: string;
+  appName: string;
+  action: string;
+  actor: string | null;
+  bundleSha256: string | null;
+  detail: Record<string, unknown>;
+  at: Date;
+}
+
 export class AppCatalog {
   constructor(private readonly db: Queryable) {}
 
@@ -80,6 +91,12 @@ export class AppCatalog {
     await this.db.query(`SELECT app_delete($1::uuid, $2::uuid)`, [app, user]);
   }
 
+  /** Newest first; the database clamps the limit to 1..200. */
+  async auditList(limit: number): Promise<AuditRow[]> {
+    const { rows } = await this.db.query(`SELECT * FROM app_audit_list($1)`, [limit]);
+    return rows.map((r) => ({ id: String(r.id), appId: r.app_id, appName: r.app_name, action: r.action, actor: r.actor, bundleSha256: r.bundle_sha256, detail: r.detail, at: r.at }));
+  }
+
   async list(): Promise<CatalogRow[]> {
     const { rows } = await this.db.query(`SELECT * FROM app_catalog_list()`);
     return rows.map((r) => ({
@@ -88,6 +105,9 @@ export class AppCatalog {
     }));
   }
 }
+
+/** The scope names an app may ask for; the route layer checks names against this and leaves "was it requested" to the database. */
+export { APP_SCOPES } from "@fx/app-manifest";
 
 /** The database raises its named refusals as the message of a plain exception (app_limit_reached, empty_bundle, version_mismatch, ...). */
 export const appCatalogCode = (e: unknown): string | null => (e instanceof Error && /^[a-z_]+$/.test(e.message) ? e.message : null);

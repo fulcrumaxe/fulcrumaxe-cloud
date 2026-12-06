@@ -133,6 +133,13 @@ const isCloudOnly = (operationId: string): boolean => {
 const cloudRoutes = ROUTES.filter((r) => isCloudOnly(r.operationId));
 const openRoutes = ROUTES.filter((r) => !isCloudOnly(r.operationId));
 
+/** Surfaces that are on in production by default (the catalogue's `apps` entry: Forge needs it). Under the production defaults their operations are open; an account override that turns them off refuses them like any other. */
+const ON_BY_DEFAULT: readonly string[] = ['apps'];
+const onByDefault = (operationId: string): boolean => ON_BY_DEFAULT.includes(surfaceOfOperation(operationId) ?? '');
+/** The cloud-only and open operations a scenario expects: the production defaults open the on-by-default surfaces, an account override does not. */
+const cloudFor = (scenario: Scenario): RouteEntry[] => (scenario === 'production defaults' ? cloudRoutes.filter((r) => !onByDefault(r.operationId)) : cloudRoutes);
+const openFor = (scenario: Scenario): RouteEntry[] => (scenario === 'production defaults' ? ROUTES.filter((r) => !cloudFor(scenario).includes(r)) : openRoutes);
+
 describe('the probe is generated from the registry, and it is not empty', () => {
   it('splits the whole registry into cloud-only and open operations, with every cloud surface of the map represented', () => {
     expect(cloudRoutes.length + openRoutes.length).toBe(ROUTES.length);
@@ -162,7 +169,7 @@ describe.each<Scenario>(['production defaults', 'account override'])('engine-onl
 
   it('every cloud-only operation answers 404 surface_off with the fixed body, and no handler runs', async () => {
     const bad: string[] = [];
-    for (const entry of cloudRoutes) {
+    for (const entry of cloudFor(scenario)) {
       // Anonymous operations have no account to carry an override: only the environment level decides them, which the production defaults cover.
       if (entry.anonymous && scenario === 'account override') continue;
       const out = await probe(entry);
@@ -173,7 +180,7 @@ describe.each<Scenario>(['production defaults', 'account override'])('engine-onl
 
   it('every engine and always operation is still dispatched', async () => {
     const bad: string[] = [];
-    for (const entry of openRoutes) {
+    for (const entry of openFor(scenario)) {
       const out = await probe(entry);
       if (!out.handlerRan || out.status < 200 || out.status > 299) bad.push(`${entry.method} ${entry.path} (${entry.operationId}) -> ${out.status} ${out.code}`);
     }
@@ -182,7 +189,7 @@ describe.each<Scenario>(['production defaults', 'account override'])('engine-onl
 
   it('the refusal does not depend on the method or the body: an unknown body and a hostile one are refused the same way', async () => {
     const bad: string[] = [];
-    for (const entry of cloudRoutes.filter((r) => r.method !== 'GET' && !r.anonymous)) {
+    for (const entry of cloudFor(scenario).filter((r) => r.method !== 'GET' && !r.anonymous)) {
       for (const body of [{ plan: 'engine', track: 'engine' }, { __proto__: { surface: 'pipeline' }, surface: 'pipeline' }]) {
         const out = await probe(entry, body);
         if (out.status !== 404 || out.code !== BODY.code || out.handlerRan) bad.push(`${entry.operationId} ${JSON.stringify(body)} -> ${out.status} ${out.code}`);
@@ -208,8 +215,8 @@ describe.each<Scenario>(['production defaults', 'account override'])('engine-onl
     const flags = surfaceFlags(await reader.get(pool as never, null));
     const doc = filterOpenApiBySurfaces(openapi as { paths: Record<string, Record<string, unknown>> }, scenario === 'production defaults' ? flags : engineOnlyFlags());
     const listed = new Set(Object.values(doc.paths).flatMap((item) => Object.values(item).map((op) => (op as { operationId?: string }).operationId)));
-    for (const entry of cloudRoutes) expect(listed.has(entry.operationId), entry.operationId).toBe(false);
-    for (const entry of openRoutes) expect(listed.has(entry.operationId), entry.operationId).toBe(true);
+    for (const entry of cloudFor(scenario)) expect(listed.has(entry.operationId), entry.operationId).toBe(false);
+    for (const entry of openFor(scenario)) expect(listed.has(entry.operationId), entry.operationId).toBe(true);
   });
 });
 
@@ -243,7 +250,7 @@ describe('a read that fails', () => {
     const bad: string[] = [];
     for (const entry of ROUTES) {
       const out = await probe(entry);
-      const cloud = isCloudOnly(entry.operationId);
+      const cloud = isCloudOnly(entry.operationId) && !onByDefault(entry.operationId);
       const ok = cloud ? out.status === 404 && out.code === BODY.code && !out.handlerRan : out.handlerRan;
       if (!ok) bad.push(`${entry.method} ${entry.path} (${entry.operationId}) -> ${out.status} ${out.code}`);
     }

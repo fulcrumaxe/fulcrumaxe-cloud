@@ -1997,6 +1997,78 @@ export interface Operations {
       deleted: true;
     };
   };
+  listApps: {
+    path: undefined;
+    query: undefined;
+    body: undefined;
+    response: {
+      items: Array<{
+        appId: string;
+        appName: string;
+        version: string;
+        displayName: string;
+        status: "pending" | "approved";
+        requestedScopes: Array<string>;
+        approvedScopes: Array<string>;
+        installed: boolean;
+        uploaderName: string;
+      }>;
+    };
+  };
+  listAppAudit: {
+    path: undefined;
+    query: {
+      limit: number;
+    };
+    body: undefined;
+    response: {
+      items: Array<{
+        id: string;
+        appId: string;
+        appName: string;
+        action: string;
+        actorName: string;
+        bundleSha256?: string;
+        detail: {
+          [key: string]: unknown;
+        };
+        at: string;
+      }>;
+    };
+  };
+  installApp: {
+    path: {
+      id: string;
+    };
+    query: undefined;
+    body: {
+      bundleSha256: string;
+      scopes: Array<"engine:timeline:read" | "engine:repos:read" | "engine:commands:send" | "backend:call" | "identity:token" | "runs:read" | "work_items:read" | "repos:read" | "usage:read" | "discussions:read" | "work_items:write" | "runs:cancel" | "comments:write">;
+    };
+    response: {
+      installId: string;
+    };
+  };
+  uninstallApp: {
+    path: {
+      id: string;
+    };
+    query: undefined;
+    body: undefined;
+    response: {
+      ok: true;
+    };
+  };
+  deleteApp: {
+    path: {
+      id: string;
+    };
+    query: undefined;
+    body: undefined;
+    response: {
+      ok: true;
+    };
+  };
   parkHetznerServer: {
     path: {
       id: string;
@@ -8520,6 +8592,61 @@ export const operations = {
   deleteHetznerSshKey: {
     method: "DELETE",
     path: "/api/v1/machine-ssh-keys/{id}",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: ["id"],
+    queryParams: [],
+    hasBody: false,
+  },
+  listApps: {
+    method: "GET",
+    path: "/api/v1/apps",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: [],
+    queryParams: [],
+    hasBody: false,
+  },
+  listAppAudit: {
+    method: "GET",
+    path: "/api/v1/apps/audit",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: [],
+    queryParams: ["limit"],
+    hasBody: false,
+  },
+  installApp: {
+    method: "POST",
+    path: "/api/v1/apps/{id}/install",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: ["id"],
+    queryParams: [],
+    hasBody: true,
+  },
+  uninstallApp: {
+    method: "POST",
+    path: "/api/v1/apps/{id}/uninstall",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: ["id"],
+    queryParams: [],
+    hasBody: false,
+  },
+  deleteApp: {
+    method: "DELETE",
+    path: "/api/v1/apps/{id}",
     tokenAccess: false,
     scope: null,
     tokenSelfOnly: false,

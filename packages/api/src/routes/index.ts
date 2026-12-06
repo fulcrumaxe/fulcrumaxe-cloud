@@ -17,6 +17,7 @@ import { vercelConnectionRoutes } from "./vercel-connection.js";
 import { machineCredentialRoutes } from "./machine-credential.js";
 import { machineServerRoutes } from "./machine-servers.js";
 import { machineSshKeyRoutes } from "./machine-ssh-keys.js";
+import { appRoutes } from "./apps.js";
 import { machineParkRoutes } from "./machine-park.js";
 import { machineUnparkRoutes } from "./machine-unpark.js";
 import { repoRoutes } from "./repos.js";
@@ -116,6 +117,7 @@ export const ROUTES: RouteEntry[] = [
   ...machineCredentialRoutes,
   ...machineServerRoutes,
   ...machineSshKeyRoutes,
+  ...appRoutes,
   ...machineParkRoutes,
   ...machineUnparkRoutes,
   ...repoRoutes,

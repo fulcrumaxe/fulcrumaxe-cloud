@@ -115,6 +115,7 @@ export const API_MODULES: Readonly<Record<string, ApiModuleClass>> = {
   "machine-credential": eng,
   "machine-servers": eng,
   "machine-ssh-keys": eng,
+  apps: { surface: "apps" },
   "machine-park": eng,
   "machine-unpark": eng,
   "new-project-interview": eng,
