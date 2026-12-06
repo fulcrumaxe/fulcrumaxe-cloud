@@ -776,6 +776,18 @@ describe('machine servers: lifecycle, orphans and delete', () => {
       expect(await signedIn(b)).toBeNull();
     });
 
+    it('last_seen_at follows the linked runner the same way claude_signed_in does: a removed runner no longer reports when it was last seen', async () => {
+      const who = await owner();
+      const seen = async (id: string) => (await getServer(ctxOf(who), id))!.last_seen_at;
+      const c = await create(who, 's3c2');
+      await admin.query(`UPDATE managed_servers SET status = 'registering' WHERE id = $1`, [c]);
+      await link(who, c, false);
+      await admin.query(`UPDATE runners SET last_seen_at = now() WHERE id = (SELECT runner_id FROM managed_servers WHERE id = $1)`, [c]);
+      expect(await seen(c)).not.toBeNull();
+      await admin.query(`UPDATE runners SET revoked_at = now() WHERE id = (SELECT runner_id FROM managed_servers WHERE id = $1)`, [c]);
+      expect(await seen(c)).toBeNull();
+    });
+
     it('lists gh_login only while the linked runner\'s hello lists gh_login_v1: no runner, a runner without it and a removed runner read false', async () => {
       const who = await owner();
       const listed = async (id: string) => (await getServer(ctxOf(who), id))!.gh_login;
