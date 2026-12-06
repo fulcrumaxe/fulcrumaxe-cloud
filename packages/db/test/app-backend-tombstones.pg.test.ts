@@ -272,6 +272,66 @@ describe('app backend tombstones [pg]', () => {
     expect(await n(`SELECT count(*) AS n FROM machine_jobs WHERE install_id = $1`, [b.installId])).toBe(0);
   });
 
+  /** An uninstalled backend whose stop job is set by `set` (SQL assignments) and whose tombstone is `age` days old; returns the answer and whether the job row is left. */
+  const removalWith = async (set: string, age = 31): Promise<{ why: string | null; left: number }> => {
+    const r = await rig();
+    await as(person, r.who);
+    await asWorker(worker, r.who);
+    const a = await running(r);
+    await uninstall(person, r, a);
+    const job = await issueStop(r, a);
+    await admin.query(`UPDATE machine_jobs SET ${set} WHERE id = $1`, [job.id]);
+    await admin.query(`UPDATE app_backends SET updated_at = ${days(age)} WHERE install_id = $1`, [a.installId]);
+    const why = await removal(r, a);
+    return { why, left: await n(`SELECT count(*) AS n FROM machine_jobs WHERE id = $1`, [job.id]) };
+  };
+  // A delivered job that issued 11 minutes ago and whose signed life ended a minute ago; the progress columns are what differ.
+  const PAST = `issued_at = now() - interval '11 minutes', expires_at = now() - interval '1 minute', state = 'delivered'`;
+  const SIGNED_PAST = `, job = jsonb_set(jsonb_set(job, '{job,issued_at}', to_jsonb((now() - interval '11 minutes')::text)), '{job,expires_at}', to_jsonb((now() - interval '1 minute')::text))`;
+
+  it('FU-592 removal expires a job by the machine_job_expire rule: progress keeps it, silence or a 3-hour overrun does not', async () => {
+    const live = await removalWith(`${PAST}${SIGNED_PAST}, delivered_at = now() - interval '9 minutes', last_seq = 3, last_progress_at = now() - interval '30 seconds'`);
+    expect(live).toEqual({ why: 'aged', left: 1 }); // reported 30 s ago: past expires_at, still alive
+    const silent = await removalWith(`${PAST}${SIGNED_PAST}, delivered_at = now() - interval '20 minutes', last_seq = 3, last_progress_at = now() - interval '10 minutes 5 seconds'`);
+    expect(silent).toEqual({ why: 'aged', left: 0 });
+    const overran = await removalWith(`${PAST}${SIGNED_PAST}, delivered_at = now() - interval '3 hours 1 minute', last_seq = 3, last_progress_at = now() - interval '5 seconds'`);
+    expect(overran).toEqual({ why: 'aged', left: 0 });
+    const justUnder = await removalWith(`${PAST}${SIGNED_PAST}, delivered_at = now() - interval '2 hours 59 minutes', last_seq = 3, last_progress_at = now() - interval '9 minutes 50 seconds'`);
+    expect(justUnder).toEqual({ why: 'aged', left: 1 });
+  });
+
+  /** Whether the uninstalled backend whose stop job is set by `set` is listed as due (that is, has no current job). */
+  const dueWith = async (set: string): Promise<boolean> => {
+    const r = await rig();
+    await as(person, r.who);
+    await asWorker(worker, r.who);
+    const a = await running(r);
+    await uninstall(person, r, a);
+    const job = await issueStop(r, a);
+    await admin.query(`UPDATE machine_jobs SET ${set} WHERE id = $1`, [job.id]);
+    return (await due(r)).includes(a.installId);
+  };
+
+  it('FU-592 due: a job past its signed expiry that is still reporting is current (not due); a silent one is not current (due)', async () => {
+    expect(await dueWith(`${PAST}${SIGNED_PAST}, delivered_at = now() - interval '9 minutes', last_seq = 3, last_progress_at = now() - interval '30 seconds'`)).toBe(false);
+    expect(await dueWith(`${PAST}${SIGNED_PAST}, delivered_at = now() - interval '20 minutes', last_seq = 3, last_progress_at = now() - interval '10 minutes 5 seconds'`)).toBe(true);
+    expect(await dueWith(`${PAST}${SIGNED_PAST}, delivered_at = now() - interval '3 hours 1 minute', last_seq = 3, last_progress_at = now() - interval '5 seconds'`)).toBe(true);
+    expect(await dueWith(`${PAST}${SIGNED_PAST}, delivered_at = now() - interval '10 minutes'`)).toBe(true); // never reported, past expires_at
+    expect(await dueWith(`state = 'issued'`)).toBe(false); // inside its signed window
+  });
+
+  it('FU-592 a job that never reported is kept inside its signed window and expired past it, (aged path)', async () => {
+    const inside = await removalWith(`issued_at = now() - interval '1 minute', expires_at = now() + interval '5 minutes', job = jsonb_set(jsonb_set(job, '{job,issued_at}', to_jsonb((now() - interval '1 minute')::text)), '{job,expires_at}', to_jsonb((now() + interval '5 minutes')::text))`);
+    expect(inside).toEqual({ why: 'aged', left: 1 });
+    const past = await removalWith(`${PAST}${SIGNED_PAST}, delivered_at = now() - interval '10 minutes'`);
+    expect(past).toEqual({ why: 'aged', left: 0 });
+  });
+
+  it('FU-592 the 30-day boundary: a tombstone just under 30 days is kept, one just over is removed as aged', async () => {
+    expect((await removalWith(`state = 'issued'`, 29)).why).toBeNull();
+    expect((await removalWith(`state = 'issued'`, 31)).why).toBe('aged');
+  });
+
   it('FA-03c-3.13 the worker pass of one account cannot read or change another account\'s tombstone', async () => {
     const [ra, rb] = [await rig(), await rig()];
     await as(person, rb.who);
