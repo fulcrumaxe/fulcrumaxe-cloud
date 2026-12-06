@@ -522,8 +522,10 @@ test.describe("D#483 S3-L2b fix round: focus, announcements and names", () => {
     m.decide = [refusal(403, "insufficient_role"), refusal(403, "insufficient_role")];
     const approve = tid(page, "pl-inbox-approve");
     await press(page, approve);
-    await expect(tid(page, "pl-inbox-sentence")).toBeVisible();
-    const sentence = (await tid(page, "pl-inbox-sentence").textContent()) ?? "";
+    // The row's sentence reads "Approving…" while the request is out, and that one is visible first. The refusal's own words are the
+    // thing to wait for: taking whatever is showing captured "Approving…" on a slow frame, whose announcement the refusal replaces.
+    const sentence = "Only an owner or an admin can decide proposals.";
+    await expect(tid(page, "pl-inbox-sentence")).toHaveText(sentence);
     await expect.poll(() => page.evaluate((t) => (window as unknown as { __said: string[] }).__said.filter((s) => s === t).length, sentence)).toBe(1);
     await press(page, approve);
     await expect.poll(() => page.evaluate((t) => (window as unknown as { __said: string[] }).__said.filter((s) => s === t).length, sentence)).toBe(2);
