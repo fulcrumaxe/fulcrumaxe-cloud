@@ -34,7 +34,7 @@ export const FINISH_STILL = "Still finishing. If it cannot finish, this step wil
 const FINISHING ="Finishing: creating your project's Discussions and team log";
 const FINISH_OUT = "Or remove the project in Repos.";
 const ENGINE_MEMORY_GB = 4; // the runner's own floor (its preflight line says "an engine needs 4 GB")
-const FAILURE_REASON = /^[a-z][a-z0-9_]{0,31}$/;
+const FAILURE_REASON = /^(?:size|symlink|path|workflow)$/; // the four words a refused bundle can name (the Spec's §4 `bundle_refused` row); any other word is left out
 const GENERIC_FAIL = "This step stopped. Try again.";
 const CLAUDE_INSTALL = "curl -fsSL https://claude.ai/install.sh | bash";
 const SUB_STEPS = {
@@ -354,8 +354,8 @@ export function describeStep(steps, i, ctx = {}) {
       // D#845 ON-21b: what the machine's own preflight found, each code's one fixed line (the cloud's, never retyped here), the same lines the Machines row shows. The reported `kvm_absent` line says it better than the generic
       // no-KVM sentence, so it takes that one's place; identical lines are said once.
       for (const text of preflightTexts(m.preflight)) {
-        // D#845 ON-17a2p: low memory is said in the §4 words, with the machine's name (the engine needs 4 GB, as the check says); the free amount is not sent to the page, so the line leaves it out.
-        if (m.preflight.some((p) => p.code === "vm_memory_low" && p.fix === text)) { fix("vm_memory_low", { need_gb: ENGINE_MEMORY_GB }); continue; }
+        // D#845 ON-17a2p: low memory is said in the §4 words, with the machine's name (the engine needs 4 GB, as the check says). FU-601: with the machine's reported free memory the line reads "has N GB free"; without it, "is low on memory".
+        if (m.preflight.some((p) => p.code === "vm_memory_low" && p.fix === text)) { fix("vm_memory_low", { need_gb: ENGINE_MEMORY_GB, ...(Number.isFinite(m.mem_free_gb) ? { free_gb: m.mem_free_gb } : {}) }); continue; }
         if (m.preflight.some((p) => p.code === "kvm_absent" && p.fix === text)) {
           const at = v.lines.indexOf(NO_KVM);
           if (at >= 0) v.lines.splice(at, 1);

@@ -308,6 +308,31 @@ describe("the engine track's states (criterion 1: one fixture and one copy asser
     expect(v.lines).toEqual(["box-1 connected · MicroVM isolation", fixFor("vm_memory_low", "box-1", { need_gb: 4 }).text, "clock"]);
     expect(v.lines.join(" ")).not.toContain("This machine has less than");
   });
+  it("machine / low memory says 'has N GB free' when the machine reported it, and 'is low on memory' when it did not (FU-601)", () => {
+    const fix = "This machine has less than 4 GB of free memory; an engine needs 4 GB. Stop another engine or add memory";
+    const line = (machine) => at(track({ machine: "done" }, { tier: "microvm" }), "machine", { machine: { preflight: [{ code: "vm_memory_low", fix }], ...machine } }).lines[1];
+    expect(line({ mem_free_gb: 2.9 })).toBe("box-1 has 2.9 GB free; an engine needs 4 GB. Stop another engine or add memory");
+    expect(line({ mem_free_gb: 0 })).toContain("has 0 GB free");
+    expect(line({})).toBe("box-1 is low on memory; an engine needs 4 GB. Stop another engine or add memory");
+    expect(line({ mem_free_gb: "2.9" })).toContain("is low on memory");
+  });
+  it("a failed bundle names only size, symlink, path or workflow; any other word, even a well-formed one, is left out (FU-601)", () => {
+    const failed = (reason) => {
+      const steps = track({ machine: "done", claude: "done", github_app: "done", project: "done", plan: "done", install: "failed" }, { code: "bundle_refused" });
+      steps[5].failure = { ...steps[5].failure, reason };
+      return at(steps, "install").lines[0];
+    };
+    for (const w of ["size", "symlink", "path", "workflow"]) expect(failed(w)).toBe(fixFor("bundle_refused", "box-1", { reason: w }).text);
+    for (const w of ["disk_full", "secrets", "a", "SIZE", "size "]) expect(failed(w)).toBe(fixFor("bundle_refused", "box-1", {}).text);
+  });
+  it("parseTracks keeps mem_free_gb on the machine step, as a non-negative number only (FU-601)", () => {
+    const body = fixture("200-new.json");
+    const withMem = (v, step = 0) => parseTracks({ ...body, tracks: [body.tracks[0], { ...body.tracks[1], steps: body.tracks[1].steps.map((s, i) => (i === step ? { ...s, mem_free_gb: v } : s)) }] }).engine;
+    expect(withMem(3.4)[0].mem_free_gb).toBe(3.4);
+    expect(withMem(0)[0].mem_free_gb).toBe(0);
+    expect(Object.keys(withMem(-1)[0])).not.toContain("mem_free_gb");
+    expect(Object.keys(withMem("3.4")[0])).not.toContain("mem_free_gb");
+  });
   it("a failed step passes the recorded closed reason into its line, and ignores anything that is not a closed word", () => {
     const failed = (reason) => {
       const steps = track({ machine: "done", claude: "done", github_app: "done", project: "done", plan: "done", install: "failed" }, { code: "bundle_refused" });
