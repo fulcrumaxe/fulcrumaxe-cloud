@@ -1,7 +1,7 @@
 import type { Pool } from "pg";
 import { CURRENT_PROTOCOL_VERSION, MAX_CREATED_SKEW_SECONDS, MIN_SUPPORTED_PROTOCOL_VERSION, type ClaimCapacity, type ContextLedgerBody, type DoneCheck, type Job, type LocalOnlyEvent, type PlaneMergeOrderedConfig, type PlaneMergeOrderedFact, type SignedJob, type StopReason, type SurveyFailureReason } from "@fulcrumaxe/runner-protocol";
 import { reportError } from "@fx/telemetry";
-import type { MachineLoginSealer, StateCarrySealer } from "@fx/model-connection";
+import type { AppSecretSealer, MachineLoginSealer, StateCarrySealer } from "@fx/model-connection";
 import type { CloudClose, ScopeRefusal } from "@fx/core/src/work-items/scopeRefusal.js";
 import type { EngineUsagePort } from "./ingestEngineEvents.js";
 import type { EngineCommandSigner } from "./engineCommands.js";
@@ -96,6 +96,8 @@ export interface RunnerCloudDeps {
   machineLoginSealer?: MachineLoginSealer | null;
   /** D#845 MC-9b2: seals and opens the state-carry chunks under the machine key. Absent, or answering with a key error: the chunk routes answer 503 and nothing is stored or opened. */
   stateCarrySealer?: StateCarrySealer | null;
+  /** Forge FA-11b: opens the installer's sealed app secrets under the machine key, for the one runner pull of a delivered start job. Absent, or answering with a key error: the pull answers 503 and nothing is opened. */
+  appSecretSealer?: AppSecretSealer | null;
   /** The configured public origin (FX_APP_ORIGIN). The only source of the URL a signature is checked against. */
   origin: string | undefined;
   /** EB-8a: the signer for engine bridge commands (the job-signing key, held by the worker). Absent, or answering null, the pull route is 503 `not_configured` and delivers nothing. */
@@ -486,6 +488,15 @@ export interface RunnerLeaseOps {
    */
   memoryProposals?(input: { accountId: string; runnerId: string; runId: string; proposals: ReadonlyArray<{ scope: string; kind: string; body: string }> }): Promise<
     { kind: "run_not_yours" | "run_not_finished" | "capability_missing" } | { kind: "ingested" | "already_ingested"; stored: number; refused: number }
+  >;
+  /**
+   * D#473 FA-10b2: publish an app folder of a connected repository at an exact commit as a pending version (packages/worker `publishAppFromRunner`, which this package cannot import).
+   * The account and runner are the verified signature's. `refused` carries a named code and no file content. Absent from an older worker: the route then answers 503 `not_configured`.
+   */
+  /** True when the worker can read repositories to publish from; checked before the budget is spent. Absent: assumed ready. */
+  appPublishReady?(): Promise<boolean>;
+  appPublish?(input: { accountId: string; runnerId: string; repoId: string; commitSha: string; appPath: string }): Promise<
+    { kind: "published"; appId: string; versionId: string; created: boolean; versionHash: string } | { kind: "refused"; code: string }
   >;
   /**
    * D#599 HO-2b: `done` from a run that has a live handoff finishes the handoff instead of judging the run: the parent ends handed off (it

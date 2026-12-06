@@ -1,0 +1,58 @@
+/* PH-3.13 H6a, H6b: Account window. Theme variables come from the shell; the fallbacks only matter if a theme leaves one out. */
+.ac-app {
+  container-type: inline-size;
+  box-sizing: border-box;
+  height: 100%;
+  overflow: auto;
+  padding: 14px;
+  background: var(--bg-base, #000);
+  color: var(--text-primary, #1aff80);
+  font-family: var(--font-mono, monospace);
+  font-size: 0.85rem;
+  line-height: 1.45;
+}
+.ac-heading { margin: 0 0 8px; font-size: 1rem; letter-spacing: 0.06em; font-weight: 600; }
+.ac-text, .ac-muted { margin: 4px 0 8px; overflow-wrap: anywhere; }
+.ac-muted { font-size: 0.8rem; }
+.ac-button {
+  min-height: 44px;
+  padding: 8px 16px;
+  border: 1px solid var(--border, rgba(26, 255, 128, 0.5));
+  background: var(--bg-surface, #0a0a0a);
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.ac-button:focus-visible { outline: 2px solid var(--accent-bright, var(--accent, #1aff80)); outline-offset: 2px; }
+.ac-button:disabled { opacity: 0.6; cursor: default; }
+.ac-notice { margin: 0; }
+.ac-notice-on { margin: 10px 0 0; padding: 6px 10px; border: 1px solid var(--border, rgba(26, 255, 128, 0.3)); background: var(--bg-surface, #0a0a0a); }
+.ac-notice-error { border-color: #ff6b6b; border-left-width: 6px; }
+.ac-link { display: inline-block; margin-top: 10px; min-height: 24px; color: inherit; text-decoration: underline; }
+.ac-link[hidden] { display: none; }
+
+.ac-section { margin-top: 22px; }
+.ac-subheading { margin: 12px 0 4px; font-size: 0.9rem; font-weight: 600; }
+.ac-label { display: block; margin: 8px 0 4px; }
+.ac-input {
+  box-sizing: border-box;
+  display: block;
+  width: 100%;
+  max-width: 20rem;
+  min-height: 44px;
+  margin: 0 0 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border, rgba(26, 255, 128, 0.5));
+  background: var(--bg-surface, #0a0a0a);
+  color: inherit;
+  font: inherit;
+}
+.ac-input:focus-visible { outline: 2px solid var(--accent-bright, var(--accent, #1aff80)); outline-offset: 2px; }
+.ac-list { margin: 4px 0 8px; padding-left: 1.2em; }
+.ac-part, .ac-install { margin: 2px 0; overflow-wrap: anywhere; }
+.ac-part-failed { border-left: 4px solid #ff6b6b; padding-left: 6px; }
+
+/* H6c: the deletion banner, shown to every member while a request is open. Colour is never the only signal: the sentence and a heavy left border say it too. */
+.ac-banner { margin: 0 0 14px; padding: 10px 12px; border: 1px solid #ff6b6b; border-left-width: 6px; background: var(--bg-surface, #0a0a0a); }
+.ac-banner[hidden] { display: none; }
+.ac-banner-text { margin: 0 0 8px; overflow-wrap: anywhere; font-weight: 600; }

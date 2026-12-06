@@ -189,6 +189,9 @@ describe('D#31 API-7a: usage, budgets, account.partner_billed', () => {
       cancel_at_period_end: false,
       current_period_end: null,
       model_source: 'own_key',
+      deletion_due_at: null,
+      deletion_confirm_text: 'delete my account',
+      your_role: 'member',
     });
     const resoldBody = (await (await get('/api/v1/account', { session: resold })).json()) as Record<string, unknown>;
     expect(resoldBody).toMatchObject({ id: resold.accountId, partner_billed: true });

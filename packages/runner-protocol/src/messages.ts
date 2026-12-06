@@ -697,6 +697,22 @@ export type MemoryProposalsMessage = z.infer<typeof MemoryProposalsMessage>;
 export const MEMORY_PROPOSALS_PATH = "/api/runner/memory-proposals";
 
 /**
+ * D#473 FA-10b2: publish an app folder of a connected repository at an exact commit. The account, the runner and the user the version is credited to are the cloud's own rows, never this body; the body only names which
+ * repository (one of the account's), which commit (40 hex, never a branch) and which folder. `submit_to_marketplace` is accepted and validated; the answer says it was not submitted (marketplace review is a later step).
+ */
+export const AppPublishMessage = z
+  .object({
+    repo_id: uuid,
+    commit_sha: z.string().regex(/^[0-9a-f]{40}$/),
+    app_path: z.string().min(1).max(200).regex(/^[\x21-\x7e]+$/),
+    submit_to_marketplace: z.boolean().optional(),
+  })
+  .strict();
+export type AppPublishMessage = z.infer<typeof AppPublishMessage>;
+/** The signed route a runner publishes an app folder on. */
+export const APP_PUBLISH_PATH = "/api/runner/app-publish";
+
+/**
  * D#6 PUBLIC-MERGE PR2a: the three messages of a merge order on the local runner (design: the cloud decides, the runner checks content and merges,
  * GitHub enforces the sha). Nothing a runner sends names a repository, branch, pull request or sha that is then USED: every such value is compared with
  * the order's own row. There is no field that can hold file content, a diff, a patch or a token (test/planeMerge.test.ts walks the schemas).
@@ -1025,6 +1041,7 @@ export const RUNNER_MESSAGES = {
   plane_push_pairing: PlanePushPairingMessage,
   plane_push_report: PlanePushReportMessage,
   memory_proposals: MemoryProposalsMessage,
+  app_publish: AppPublishMessage,
   plane_merge_claim: PlaneMergeClaimMessage,
   plane_merge_verify: PlaneMergeVerifyMessage,
   plane_merge_report: PlaneMergeReportMessage,

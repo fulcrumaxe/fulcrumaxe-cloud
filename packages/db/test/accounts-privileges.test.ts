@@ -102,6 +102,24 @@ describe('accounts privileges: billing/lifecycle columns are platform_ops-only',
     ).resolves.toMatchObject({ rowCount: 1 });
   });
 
+  // PH-3.13 H6c (migration 1176): the deletion stamps are written by the request and cancel (platform_ops) only, and always as a set.
+  it.each(['deletion_requested_at = now()', 'deletion_due_at = now() + interval \'1 day\'', 'deletion_sub_cancel_set = true'])('app_user cannot UPDATE %s (42501)', async (set) => {
+    await expect(
+      withTenant(appUserPool, refsA.accountId, async (client) => {
+        await client.query(`UPDATE accounts SET ${set} WHERE id = $1`, [refsA.accountId]);
+      }),
+    ).rejects.toMatchObject({ code: '42501' });
+  });
+
+  it('platform_ops writes the three deletion stamps together, and the database refuses them apart', async () => {
+    const accountId = randomUUID();
+    await seedAccount(admin, accountId);
+    await expect(platformOpsPool.query(`UPDATE accounts SET deletion_due_at = now() + interval '1 day' WHERE id = $1`, [accountId])).rejects.toMatchObject({ code: '23514' });
+    await expect(
+      platformOpsPool.query(`UPDATE accounts SET deletion_requested_at = now(), deletion_due_at = now() + interval '14 days', deletion_sub_cancel_set = true WHERE id = $1`, [accountId]),
+    ).resolves.toMatchObject({ rowCount: 1 });
+  });
+
   it('platform_ops counts an account\'s placements (one column, SELECT only) and reads nothing else of them (migration 1048, the sync\'s below-live check)', async () => {
     const a = await seedAccount(admin, randomUUID());
     const b = await seedAccount(admin, randomUUID());

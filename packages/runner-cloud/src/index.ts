@@ -1,6 +1,8 @@
 /** @fx/runner-cloud: the cloud side of the local runner (private). R2a is runner identity; see README.md. */
 export { readRepoMachines, type RepoMachine } from "./repoMachine.js";
 export * from "./http.js";
+export { appBackendSecretsRun, appBackendStateRun } from "./appBackendPull.js";
+export { appBackendDesiredFor, appBackendDesiredRun, appBackendDigestFor, appBackendFileRun } from "./appBackendReconcile.js";
 export {
   isUsableEd25519Key,
 } from "./strictEd25519.js";
@@ -322,6 +324,7 @@ export {
 export {
   memoryProposalsRun,
 } from "./memoryProposals.js";
+export { APP_PUBLISHES_PER_HOUR, appPublishRun } from "./appPublish.js";
 export {
   PLANE_PUSH_REPORT_CODES,
   planePushPairingRun,

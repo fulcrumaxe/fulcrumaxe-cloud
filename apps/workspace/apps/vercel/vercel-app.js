@@ -9,7 +9,7 @@
 //   * Names come from the server as text; every node is built with the shared h(), so a project named
 //     like markup stays text. Ids never reach this screen (the route does not send them).
 //   * There is no 401 branch: a lost session is the shell's business.
-import { onRefresh } from "../../core/cloud-live.js";
+import { on, onRefresh } from "../../core/cloud-live.js";
 import { h, timeNode, confirmAction } from "../_lib/dom.js";
 import { api, ApiFailure, createRetryGate, isRateLimited, retryWords, waitSeconds } from "../_lib/api.js";
 
@@ -357,7 +357,7 @@ export function mountVercel(host) {
     tokenInput.value = "";
   };
   window.addEventListener("pagehide", clearToken);
-  const unsubscribe = [onRefresh(() => load())];
+  const unsubscribe = [onRefresh(() => load()), on("vercel_connection.changed", () => load())];
 
   return {
     clearToken,

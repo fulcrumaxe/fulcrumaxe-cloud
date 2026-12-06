@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SESSION_COOKIE_NAME, signSession } from '@fx/core/src/auth/session.js';
 import { createSurfaceReader, surfaceFlags, type SurfaceStateRow } from '@fx/features/src/surfaceRead.js';
-import { SURFACE_KEYS, type SurfaceKey } from '@fx/features/src/surfaces.js';
+import { SURFACE_KEYS, SURFACES, type SurfaceKey } from '@fx/features/src/surfaces.js';
 import { handleApiRequest } from '../src/handler.js';
 import { ROUTES } from '../src/routes/index.js';
 import { effectivePrincipals, matchRoute, type RouteEntry } from '../src/registry.js';
@@ -126,16 +126,23 @@ beforeEach(() => {
   ran.length = 0;
 });
 
+/** A surface that is on in production with no stored row (`apps`: Forge needs it): its operations are open by default and only an account override refuses them. */
+const onByDefault = (key: string): boolean => SURFACES.find((x) => x.key === key)?.defaults.production === true;
+const isDefaultOnCloud = (operationId: string): boolean => {
+  const s = surfaceOfOperation(operationId);
+  return s !== undefined && s !== 'engine' && s !== 'always' && onByDefault(s);
+};
 const isCloudOnly = (operationId: string): boolean => {
   const s = surfaceOfOperation(operationId);
-  return s !== undefined && s !== 'engine' && s !== 'always';
+  return s !== undefined && s !== 'engine' && s !== 'always' && !onByDefault(s);
 };
 const cloudRoutes = ROUTES.filter((r) => isCloudOnly(r.operationId));
-const openRoutes = ROUTES.filter((r) => !isCloudOnly(r.operationId));
+const defaultOnRoutes = ROUTES.filter((r) => isDefaultOnCloud(r.operationId));
+const openRoutes = ROUTES.filter((r) => !isCloudOnly(r.operationId) && !isDefaultOnCloud(r.operationId));
 
 describe('the probe is generated from the registry, and it is not empty', () => {
   it('splits the whole registry into cloud-only and open operations, with every cloud surface of the map represented', () => {
-    expect(cloudRoutes.length + openRoutes.length).toBe(ROUTES.length);
+    expect(cloudRoutes.length + defaultOnRoutes.length + openRoutes.length).toBe(ROUTES.length);
     expect(cloudRoutes.length).toBeGreaterThan(50);
     expect(openRoutes.length).toBeGreaterThan(50);
     // The three operations whose route files only hand the request to the dispatcher, and two that sit in the middle of the pipeline.
@@ -169,6 +176,15 @@ describe.each<Scenario>(['production defaults', 'account override'])('engine-onl
       if (out.status !== 404 || out.code !== BODY.code || out.message !== BODY.message || out.handlerRan) bad.push(`${entry.method} ${entry.path} (${entry.operationId}) -> ${out.status} ${out.code} ran=${out.handlerRan}`);
     }
     expect(bad).toEqual([]);
+  });
+
+  it('an operation on a surface that is on in production runs by default, and only an account override refuses it', async () => {
+    expect(defaultOnRoutes.length).toBeGreaterThan(0);
+    for (const entry of defaultOnRoutes) {
+      const out = await probe(entry);
+      if (scenario === 'production defaults') expect([entry.operationId, out.handlerRan], entry.operationId).toEqual([entry.operationId, true]);
+      else expect([entry.operationId, out.status, out.code, out.handlerRan], entry.operationId).toEqual([entry.operationId, 404, BODY.code, false]);
+    }
   });
 
   it('every engine and always operation is still dispatched', async () => {

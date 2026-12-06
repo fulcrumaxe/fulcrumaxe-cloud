@@ -575,6 +575,10 @@ describe('audit_write / audit_write_system: append-only, unforgeable audit_log (
         '1167_twin_two_repo_mode.sql',
         // 1170 (Forge FA-11a) adds a role over 1053's machine_jobs and 1164's catalogue tables, widens 1053's checks and restates 1125's capability list, so it goes with them.
         '1170_app_backend_jobs.sql',
+        // 1174 (Forge FA-11b) adds a role and functions over 1170's app_backends, app_install_secrets and machine_jobs, so it goes with them.
+        '1174_app_backend_runner_access.sql',
+        // 1177 (Forge FA-03c-3a) restates 1164's uninstall and delete and 1170's issue, and adds functions over 1170's tables, so it goes with them.
+        '1177_app_backend_tombstones.sql',
       ];
       const AUDIT_WRITE_MIGRATIONS = allFiles.filter(
         (f) => BUILDS_ON_HELD_BACK.includes(f) || isAuditWriteMigration(readFileSync(path.join(DEFAULT_MIGRATIONS_DIR, f), 'utf8')),

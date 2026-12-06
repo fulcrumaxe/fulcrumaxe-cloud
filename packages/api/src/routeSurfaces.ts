@@ -85,6 +85,15 @@ export const OPERATION_SURFACES: Readonly<Record<string, Target>> = {
   getInterviewRepoSignals: "engine",
   // interview-turn (engine)
   checkInterviewSection: "engine",
+  // apps (apps)
+  approveAppVersion: "apps",
+  deleteApp: "apps",
+  installApp: "apps",
+  listAppAudit: "apps",
+  listApps: "apps",
+  rejectAppVersion: "apps",
+  revokeAppScope: "apps",
+  uninstallApp: "apps",
   // machine-credential (engine)
   connectHetznerCredential: "engine",
   getHetznerCredential: "engine",
@@ -136,12 +145,19 @@ export const OPERATION_SURFACES: Readonly<Record<string, Target>> = {
   denyRunnerDeviceCode: "engine",
   lookupRunnerDeviceCode: "engine",
   // account (always)
+  cancelAccountDeletion: "always",
+  disconnectAllAccount: "always",
+  exportAccountData: "always",
+  requestAccountDeletion: "always",
   getAccount: "always",
   listAccountNotices: "always",
   dismissAccountNotice: "always",
   pauseAccount: "always",
   resumeAccount: "always",
   updateAccountSettings: "always",
+  // app-bridge (apps)
+  callAppBridge: "apps",
+  listAppBridgeCalls: "apps",
   // audit-log (always)
   listAuditLog: "always",
   // billing (always)

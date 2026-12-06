@@ -66,6 +66,7 @@ import { loadGitTicketSigner } from "./gitTicketSigner.js";
 import { createRunnerGitTicketFacade, type RunnerGitTicketFacade } from "./runnerGitTicket.js";
 import { createRunnerPlanePushFacade, type RunnerPlanePushFacade } from "./runnerPlanePush.js";
 import { createRunnerMemoryProposalsFacade, type RunnerMemoryProposalsFacade } from "./runnerMemoryProposals.js";
+import { createRunnerAppPublishFacade, type RunnerAppPublishDeps, type RunnerAppPublishFacade } from "./runnerAppPublish.js";
 import { createRunnerPlaneMergeStore, type RunnerPlaneMergeStore } from "./runnerPlaneMerge.js";
 import { createPlanePublish, createPublishSettler, type PlanePublish, type PlanePublishDeps } from "./planePublish.js";
 import { createRunActionFacade, type RunActionFacade } from "./runActions.js";
@@ -73,6 +74,7 @@ import { createRunnerLeaseFacade, type RunnerLeaseFacade } from "./runnerLeases.
 import { sweepInvariants, type InvariantSweeper } from "./invariantSweep.js";
 import { runAskWindowTick } from "./askWindowTick.js";
 import { purgeAap } from "./aapPurge.js";
+import { createTombstoneSweeper, runTombstoneTick } from "./appBackendTombstoneSweep.js";
 import { createRunnerNoticeSweeper, runnerNoticeReports, type RunnerNoticeSweeper } from "./runnerNotices.js";
 import { createRunnerQueueSweeper, type RunnerQueueSweeper } from "./runnerQueueSweep.js";
 import { createRunnerClaimFacade, type RunnerClaimFacade } from "./runnerClaims.js";
@@ -168,6 +170,8 @@ export interface WorkerPorts {
   /** D#6 R2b criterion 12: the runner tier's limits. Absent, they are read from the plan data (`runnerLimitsFor`), and unavailable plan data refuses every runner run. */
   runnerLimits?: RunnerLimitsPort;
   /** D#598 P1f-5b: what the paired-publish step needs from outside the worker (the built hook, the commit identity, the GitHub reads). Absent, the step answers `not_configured` and starts nothing. */
+  /** D#473 FA-10b2: a `repo_map` tree reader for one repository (apps/web supplies the live one). Absent, a runner-signed app publish is refused `not_configured` (503). */
+  appPublishTree?: RunnerAppPublishDeps["openTree"];
   planePublish?: Pick<PlanePublishDeps, "hook" | "identity" | "privateHead" | "privateDefaultHead" | "hosted" | "pullRequests" | "stackBase">;
 }
 
@@ -237,7 +241,7 @@ export interface CreateWorkerOptions {
  * worker's own sweep/kick only, never directly callable from a user request.
  * H14c-3b's CARRY-28 enforces caller authorisation.
  */
-export interface Worker extends PlanePublish, Pick<SurveyStartFacade, "startSurveyRun" | "endSurveyAtDeadline">, RunActionFacade, RunnerLeaseFacade, RunnerClaimFacade, RunnerDoneFacade, RunnerGitTicketFacade, RunnerPlanePushFacade, RunnerMemoryProposalsFacade, RunnerQueueSweeper, RunnerLeaseSweeper, Pick<RunHandoffs, "sweepRunHandoffs" | "completeRunHandoff" | "completeHandoffOnDone">, RunnerNoticeSweeper, InvariantSweeper, Pick<StageResume, "sweepParkedStages">, Pick<GateReask, "wakeMergeGate" | "wakeConflictingSiblings">, PreviewFacade, RetryFacade, AdvanceFacade, ResumeFacade, ContinueFacade {
+export interface Worker extends PlanePublish, Pick<SurveyStartFacade, "startSurveyRun" | "endSurveyAtDeadline">, RunActionFacade, RunnerLeaseFacade, RunnerClaimFacade, RunnerDoneFacade, RunnerGitTicketFacade, RunnerPlanePushFacade, RunnerMemoryProposalsFacade, RunnerAppPublishFacade, RunnerQueueSweeper, RunnerLeaseSweeper, Pick<RunHandoffs, "sweepRunHandoffs" | "completeRunHandoff" | "completeHandoffOnDone">, RunnerNoticeSweeper, InvariantSweeper, Pick<StageResume, "sweepParkedStages">, Pick<GateReask, "wakeMergeGate" | "wakeConflictingSiblings">, PreviewFacade, RetryFacade, AdvanceFacade, ResumeFacade, ContinueFacade {
   registry: ExecutionTargetRegistry;
   /** EB-8a: signs an engine bridge command with the job-signing key; null while that key is not configured (the pull route then answers 503). */
   engineCommandSigner: Pick<JobSigner, "keyId" | "signEngineCommand" | "signSandboxCommand" | "signMachineJob" | "signAppBackendJob" | "signMachineCommand"> | null;
@@ -573,11 +577,15 @@ export async function buildWorker(options: BuildWorkerOptions): Promise<BuiltWor
     const runSweepSandboxReap = (input: SweepSandboxReapInput): Promise<SweepSandboxReapResult> =>
       sweepSandboxReap({ pool: pools.runnerPool, port: sandboxPort, stopStray: (run) => sandboxTarget.stopStraySandbox(run) }, input);
     // D#7 DP4b-1: the ask-withdrawal sweep rides the invariant sweep's tick (the same cron, the same cross-tenant shape) on the RECEIPT pool; it never throws, so it cannot fail the invariant result.
+    // Forge FA-03c-3b: the stop of an uninstalled or deleted app's backend rides the same tick, on the platform_ops pool. With the worker's signer it issues stop and delete jobs; without one it still removes aged and reported
+    // tombstones and says once, at startup, that signing is unavailable.
+    const sweepTombstones = createTombstoneSweeper({ pool: pools.platformOpsPool, ...(jobSigner ? { sign: (job: Parameters<typeof jobSigner.signAppBackendJob>[0]) => jobSigner.signAppBackendJob(job) } : {}), warn: (line) => console.warn(line) });
     const runInvariantTick = async (): Promise<Awaited<ReturnType<typeof sweepInvariants>>> => {
       const result = await sweepInvariants({ pool: pools.runnerPool, report: reportError, warn: (line) => console.warn(line) });
       const reversals = options.reversal ? { git: options.reversal, ...(receiptBlock ? { refreshBlock: receiptBlock.refresh } : {}) } : undefined;
       const { nextAskDueAt } = await runAskWindowTick({ pool: pools.receiptPool, warn: (line) => console.warn(line), ...(afterReceipt ? { afterReceipt } : {}), ...(reversals ? { reversals } : {}) });
       await purgeAap({ pool: pools.receiptPool, ready: pools.aapReady, warn: (line) => console.warn(line) });
+      await runTombstoneTick(sweepTombstones, (line) => console.warn(line));
       return { ...result, nextAskDueAt };
     };
     const sweepSetupRequestChecks: Worker["sweepSetupRequestChecks"] = async (input) => {
@@ -609,6 +617,7 @@ export async function buildWorker(options: BuildWorkerOptions): Promise<BuiltWor
       ...runnerGitTickets,
       ...runnerPlanePush,
       ...createRunnerMemoryProposalsFacade(pools.runnerPool),
+      ...createRunnerAppPublishFacade(pools.runnerPool, options.ports.appPublishTree),
       ...runnerLeaseSweep,
       sweepRunHandoffs: runHandoffs.sweepRunHandoffs,
       sweepParkedStages: stageResume.sweepParkedStages,
@@ -710,6 +719,8 @@ export function createWorker(options: CreateWorkerOptions): Promise<Worker> {
       planePushReportContext,
       planePushRecordReport,
       memoryProposals,
+      appPublish,
+      appPublishReady,
       sweepRunnerLeases,
       sweepRunHandoffs,
       completeRunHandoff,
@@ -815,6 +826,8 @@ export function createWorker(options: CreateWorkerOptions): Promise<Worker> {
         openPublicPullRequest,
         planePushRecordReport,
         memoryProposals,
+        appPublish,
+        appPublishReady,
         sweepRunnerLeases,
         sweepRunHandoffs,
         completeRunHandoff,

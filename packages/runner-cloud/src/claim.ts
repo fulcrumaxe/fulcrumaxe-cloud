@@ -1,6 +1,7 @@
 import { CLAIM_IDLE_RETRY_AFTER_SECONDS, CLAIM_MIN_INTERVAL_SECONDS, machineJobOffered, ClaimMessage, ClaimReply, ClaimRateLimitedReply, PLANE_MERGE_CAPABILITY, PLANE_MERGE_MAX_ATTEMPTS, type SignedMachineCommand, type SignedSandboxCommand } from "@fulcrumaxe/runner-protocol";
 import { PAUSED_RETRY_AFTER_SECONDS } from "@fx/runner";
 import { allowRunnerWake } from "@fx/core/src/pendingWork.js";
+import { appBackendDigestFor } from "./appBackendReconcile.js";
 import { clampRetryAfter, engineLeaseFor } from "./engineLease.js";
 import { deployOrderWaiting } from "./deployOrder.js";
 import { exchangeMachineCommands } from "./machineLogin.js";
@@ -134,7 +135,9 @@ export async function claimRun(deps: RunnerCloudDeps, req: RunnerHttpRequest): P
       }
       // D#845 ON-13c3: the engine session lease, renewed from this claim's inventory and read back (only for a runner that listed `engine_lease_v1`, and only on a database that has it).
       const engineLease = waited <= 0 ? await engineLeaseFor(client, runner.runnerId, message.sandboxes) : null;
-      return { waited, pausedFor, heldByPerson, capabilities, mergeOrder, deployOrder, machineJob, sandboxCommands, machineCommands, engineLease };
+      // Forge FA-11b: the digest of the app backends this runner is to run, on every answer, only for a runner that listed `app_backend_v1` (an older runner's replies stay what they were).
+      const appBackendDigest = waited <= 0 ? await appBackendDigestFor(client, deps, runner) : null;
+      return { waited, pausedFor, heldByPerson, capabilities, mergeOrder, deployOrder, machineJob, sandboxCommands, machineCommands, engineLease, appBackendDigest };
     }),
   ));
   const wait = gate.waited;
@@ -160,6 +163,7 @@ export async function claimRun(deps: RunnerCloudDeps, req: RunnerHttpRequest): P
     ...(gate.machineCommands.length > 0 ? { machine_commands: gate.machineCommands } : {}),
     // D#845 ON-13c3: only while a lease is held, and only to a runner that listed `engine_lease_v1`.
     ...(gate.engineLease === null ? {} : { engine_lease: gate.engineLease }),
+    ...(gate.appBackendDigest === null ? {} : { app_backend_digest: gate.appBackendDigest }),
   };
   // D#6 RUNNER-WAKE R3b: the allow record the wake check requires, written only for a runner this claim just verified in the database and granted.
   if (wakeGrant) await allowRunnerWake(runner, (deps.now?.() ?? new Date()).getTime());

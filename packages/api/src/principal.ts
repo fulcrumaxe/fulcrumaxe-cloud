@@ -22,6 +22,8 @@ export interface Principal {
   sessionStartMs?: number;
   /** D#597 CC-4: set only on an assistant delegation token -- the one repo it is bound to and the client that asked. */
   delegation?: { repoId: string; clientId: string };
+  /** FA-05a: set only on the principal an apps-bridge call hands an inner route: the install and app the call came through. Attribution only; it grants nothing. */
+  viaApp?: { installId: string; appId: string };
 }
 
 /**

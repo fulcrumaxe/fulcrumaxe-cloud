@@ -36,7 +36,7 @@ const SESSION_ROUTE_OPERATIONS: Readonly<Record<string, { method: string; path: 
 
 describe("the path map of the cloud-only routes (static)", () => {
   it("has an exact entry for every line of these families, and none for a route that is gone", () => {
-    expect(mapped.length).toBe(16);
+    expect(mapped.length).toBe(17);
     expect(Object.keys(CLOUD_ROUTE_SURFACES).sort()).toEqual([...mapped].sort());
   });
 

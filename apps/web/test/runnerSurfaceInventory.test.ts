@@ -5,7 +5,7 @@ import { beforeAll, afterAll, afterEach, describe, expect, it, vi } from "vitest
 import { NextRequest } from "next/server";
 import { jwkThumbprint, signRequest, type Ed25519Jwk } from "@fulcrumaxe/runner-protocol";
 import { classifyWebRoute } from "@fx/features/src/surfaceClassification";
-import { resolveSurfaces, type SurfaceKey } from "@fx/features/src/surfaces";
+import { resolveSurfaces, SURFACE_KEYS, type SurfaceKey } from "@fx/features/src/surfaces";
 import { MAPPED_PREFIXES, WEB_ROUTE_SURFACES, surfaceOfRoute } from "../lib/surfaces/routeSurfaces";
 import { surfaceDeps, surfaceIsOn } from "../lib/surfaces/requireSurface";
 import "./helpers/allowRunnerGuard";
@@ -125,7 +125,7 @@ async function callAll(entry: string): Promise<Array<{ method: string; status: n
   return out;
 }
 
-const withSurfacesOn = (on: ReadonlySet<SurfaceKey>) => async () => ({ surfaces: resolveSurfaces({ deployEnv: "production", environmentRows: [...on].map((surfaceKey) => ({ surfaceKey, state: "on" })) }), fallback: false });
+const withSurfacesOn = (on: ReadonlySet<SurfaceKey>) => async () => ({ surfaces: resolveSurfaces({ deployEnv: "production", environmentRows: SURFACE_KEYS.map((surfaceKey) => ({ surfaceKey, state: on.has(surfaceKey) ? "on" : "off" })) }), fallback: false });
 const realRead = surfaceDeps.read;
 const gatedEntries = mapped.filter((entry) => WEB_ROUTE_SURFACES[entry] !== "engine" && WEB_ROUTE_SURFACES[entry] !== "always");
 const openEntries = mapped.filter((entry) => !gatedEntries.includes(entry));
@@ -160,7 +160,7 @@ describe("the runner routes, engine-only and all-on (behaviour)", () => {
   afterEach(() => { statements.length = 0; });
 
   it("covers the whole gated set (a guard against an emptied list)", () => {
-    expect(gatedEntries.length).toBe(15);
+    expect(gatedEntries.length).toBe(16);
     expect(openEntries.length).toBeGreaterThan(50);
   });
 
@@ -177,7 +177,7 @@ describe("the runner routes, engine-only and all-on (behaviour)", () => {
     expect(writes, entry).toEqual([]);
     statements.length = 0;
 
-    surfaceDeps.read = withSurfacesOn(new Set<SurfaceKey>(["pipeline", "memory"]));
+    surfaceDeps.read = withSurfacesOn(new Set<SurfaceKey>(["pipeline", "memory", "apps"]));
     const on = await callAll(entry);
     for (const r of on) expect(r.code, `${r.method} ${entry}`).not.toBe("surface_off");
     statements.length = 0;
@@ -193,6 +193,7 @@ describe("the runner routes, engine-only and all-on (behaviour)", () => {
     const reader = createSurfaceReader({ deployEnv: () => "production", onFallback: () => undefined, readRows: async () => { throw new Error("db down"); } });
     surfaceDeps.read = (pool, accountId) => reader.get(pool, accountId);
     for (const entry of ["runners/approvals/route.ts", "runner/plane-push-token/route.ts", "runner/memory-proposals/route.ts"]) for (const r of await callAll(entry)) expect(r.code, entry).toBe("surface_off");
+    // `apps` is on by default in production (D#473 FA-01), so its runner route is not refused by the fallback; engine-only above sets every cloud key off explicitly.
     for (const entry of ["runners/route.ts"]) for (const r of await callAll(entry)) expect(r.code, entry).not.toBe("surface_off");
   });
 });

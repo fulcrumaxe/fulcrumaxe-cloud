@@ -466,7 +466,7 @@ describe('migration 0793 gives platform_ops nothing', () => {
            AND NOT (c.relname = 'work_items' AND a.attname = 'halt_epoch' AND p.privilege_type = 'SELECT')
            -- 1048 (D#845 ON-22a) adds accounts.engine_quantity, which platform_ops writes through its table-wide privilege on accounts: the billing sync mirrors the engine item's quantity into it. The column's
            -- grants (app_user cannot write it, platform_ops can) are pinned in accounts-privileges.test.ts, and 1048 grants platform_ops nothing else on these tables (its one-column SELECT on project_placements is outside them and pinned in accounts-privileges.test.ts).
-           AND NOT (c.relname = 'accounts' AND a.attname IN ('engine_quantity', 'hosted_plan_paid', 'engine_quantity_below_live_at'))
+           AND NOT (c.relname = 'accounts' AND a.attname IN ('engine_quantity', 'hosted_plan_paid', 'engine_quantity_below_live_at', 'deletion_requested_at', 'deletion_due_at', 'deletion_sub_cancel_set'))
          ORDER BY 1`),
       policies: await q(`
         SELECT tablename || ' ' || policyname || ' ' || cmd || ' ' || coalesce(qual, '') || ' ' || coalesce(with_check, '') AS x FROM pg_policies

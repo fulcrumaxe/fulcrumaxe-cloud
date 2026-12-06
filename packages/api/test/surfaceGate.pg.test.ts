@@ -29,9 +29,11 @@ const SESSION_SECRET = "s".repeat(32);
 const REFUSAL_MESSAGE = "This feature is not part of your workspace yet.";
 
 const CLOUD_SURFACES: readonly SurfaceKey[] = SURFACE_KEYS.filter((k) => k !== "engine");
-/** Surfaces with no `/api/v1` operation of their own (partner branding and the compute app are web routes and a page; engine_assistant has no route until the Console chat, phase 2; apps and app_market wait for the app routes). */
-const SURFACES_WITHOUT_OPERATIONS: readonly SurfaceKey[] = ["partners", "compute", "engine_assistant", "apps", "app_market"];
-const SAMPLED_SURFACES = CLOUD_SURFACES.filter((k) => !SURFACES_WITHOUT_OPERATIONS.includes(k));
+/** Default-on in production (Forge needs it), so an engine-only snapshot still opens its operations. */
+const DEFAULT_ON_CLOUD_SURFACE: SurfaceKey = "apps";
+/** Surfaces with no `/api/v1` operation of their own (partner branding and the compute app are web routes and a page; engine_assistant has no route until the Console chat, phase 2; app_market waits for the marketplace). */
+const SURFACES_WITHOUT_OPERATIONS: readonly SurfaceKey[] = ["partners", "compute", "engine_assistant", "app_market"];
+const SAMPLED_SURFACES = CLOUD_SURFACES.filter((k) => !SURFACES_WITHOUT_OPERATIONS.includes(k) && k !== DEFAULT_ON_CLOUD_SURFACE);
 
 function entry(operationId: string): RouteEntry {
   const found = ROUTES.find((r) => r.operationId === operationId);
@@ -138,6 +140,7 @@ describe("D#893 PR-4: the /api/v1 surface gate", () => {
     it("the surfaces without a sample really have no operation", () => {
       for (const surface of SURFACES_WITHOUT_OPERATIONS) expect(Object.values(OPERATION_SURFACES)).not.toContain(surface);
       for (const surface of SAMPLED_SURFACES) expect(Object.values(OPERATION_SURFACES)).toContain(surface);
+      expect(Object.values(OPERATION_SURFACES)).toContain(DEFAULT_ON_CLOUD_SURFACE);
     });
 
     it("gets 404 surface_off, with nothing else in the answer, on a sample of every cloud surface, and no handler runs", async () => {
@@ -160,7 +163,7 @@ describe("D#893 PR-4: the /api/v1 surface gate", () => {
 
     it("reaches engine and plumbing operations", async () => {
       const who = await newAccount();
-      for (const op of [sampleFor("engine"), sampleFor("always")]) {
+      for (const op of [sampleFor("engine"), sampleFor("always"), sampleFor(DEFAULT_ON_CLOUD_SURFACE)]) {
         const spy = vi.fn();
         const res = await call([spied(op, spy)], who, op);
         expect(res.status, op).toBe(200);
@@ -207,7 +210,7 @@ describe("D#893 PR-4: the /api/v1 surface gate", () => {
   describe("an account with every cloud surface on", () => {
     it("is unaffected: the same samples reach their handlers", async () => {
       const who = await newAccount(CLOUD_SURFACES);
-      for (const surface of [...SAMPLED_SURFACES, "engine", "always"]) {
+      for (const surface of [...SAMPLED_SURFACES, DEFAULT_ON_CLOUD_SURFACE, "engine", "always"]) {
         const op = sampleFor(surface);
         const spy = vi.fn();
         const res = await call([spied(op, spy)], who, op);
@@ -404,7 +407,7 @@ describe("D#893 PR-4: the /api/v1 surface gate", () => {
       let reachable = 0;
       for (const route of ROUTES) {
         const surface = surfaceOfOperation(route.operationId);
-        const cloud = surface !== undefined && surface !== "engine" && surface !== "always";
+        const cloud = surface !== undefined && surface !== "engine" && surface !== "always" && surface !== DEFAULT_ON_CLOUD_SURFACE;
         const outcome = await requireOperationSurface(stub, accountId, route.operationId).then(
           () => "allowed",
           (err: unknown) => (err instanceof ApiError && err.status === 404 && err.code === "surface_off" ? "refused" : `wrong error ${String(err)}`),
@@ -429,7 +432,7 @@ describe("D#893 PR-4: the /api/v1 surface gate", () => {
         for (const route of ROUTES) {
           const own = surfaceOfOperation(route.operationId);
           const allowed = await requireOperationSurface(stub, accountId, route.operationId).then(() => true, () => false);
-          expect(allowed, `${surface} on, ${route.operationId} (${String(own)})`).toBe(own === "engine" || own === "always" || own === surface);
+          expect(allowed, `${surface} on, ${route.operationId} (${String(own)})`).toBe(own === "engine" || own === "always" || own === DEFAULT_ON_CLOUD_SURFACE || own === surface);
         }
       }
     });
@@ -449,9 +452,9 @@ describe("D#893 PR-4: the /api/v1 surface gate", () => {
       const filtered = filterOpenApiBySurfaces(doc, flagsFor("production"));
       const listed = idsOf(filtered);
       expect(listed.length).toBeGreaterThan(60);
-      for (const id of listed) expect(["engine", "always"], id).toContain(surfaceOfOperation(id));
+      for (const id of listed) expect(["engine", "always", DEFAULT_ON_CLOUD_SURFACE], id).toContain(surfaceOfOperation(id));
       const hidden = ROUTES.map((r) => r.operationId).filter((id) => !listed.includes(id));
-      for (const id of hidden) expect(["engine", "always"], id).not.toContain(surfaceOfOperation(id));
+      for (const id of hidden) expect(["engine", "always", DEFAULT_ON_CLOUD_SURFACE], id).not.toContain(surfaceOfOperation(id));
       expect(filtered.components).toEqual(doc.components);
       expect(filtered.info).toEqual(doc.info);
       for (const [path, item] of Object.entries(filtered.paths)) expect(Object.keys(item).length, path).toBeGreaterThan(0);

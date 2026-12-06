@@ -340,7 +340,10 @@ describe('session rate limits', () => {
     it('every route that calls an outside service or starts compute declares its own rule', () => {
       const own = new Map(ROUTES.filter((r) => r.sessionLimit).map((r) => [r.operationId, r.sessionLimit!.name]));
       expect(Object.fromEntries(own)).toEqual({
+        disconnectAllAccount: 'account-disconnect-all',
+        requestAccountDeletion: 'account-delete',
         getInstallUrl: 'github-install-url',
+        callAppBridge: 'app-bridge',
         resyncGithubRepos: 'github-resync',
         listRepoTwinIssues: 'twin-issues-read',
         listWorkItemReceipts: 'work-item-receipts-read',
@@ -362,6 +365,12 @@ describe('session rate limits', () => {
         keepOrphanedServer: 'machine-server-keep',
         deleteOrphanedServer: 'machine-server-delete',
         deleteHetznerServerWithProject: 'machine-server-delete',
+        installApp: 'app-owner',
+        uninstallApp: 'app-owner',
+        approveAppVersion: 'app-owner',
+        rejectAppVersion: 'app-owner',
+        revokeAppScope: 'app-owner',
+        deleteApp: 'app-owner',
         parkHetznerServer: 'machine-server-park',
         cancelHetznerServerPark: 'machine-server-park',
         retryHetznerServerPark: 'machine-server-park',

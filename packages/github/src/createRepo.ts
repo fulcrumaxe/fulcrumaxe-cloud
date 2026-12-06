@@ -1,5 +1,6 @@
 import { reportError } from "@fx/telemetry";
 import { CREATE_LIMIT_PER_DAY, CREATE_LIMIT_PER_HOUR, descriptionHash, verifyCreateRepoState, type CreateRepoClaims } from "@fx/core/src/github/createRepoState.js";
+import { installationSettingsUrl } from "@fx/core/src/github/installationUrl.js";
 import { withPlatformOps } from "@fx/core/src/tenancy/withPlatformOps.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { GH_OWNER_LOGIN_RE } from "./eventMapper.js";
@@ -205,10 +206,7 @@ async function attempt(deps: CreateRepoDeps, input: CreateRepoInput, claims: Cre
   const twin = claims.purpose === "twin" && claims.twin_of ? await recordTwin(deps, input, claims.twin_of, repoId, ghRepoId, claims.name) : undefined;
   if (connected && repoId !== undefined) return { outcome: "ok", repoUrl, repoId, ...(twin ? { twin } : {}) };
   if (connected) return { outcome: "ok", repoUrl, ...(twin ? { twin } : {}) };
-  const installationUrl =
-    type === "User"
-      ? `https://github.com/settings/installations/${rec.ghInstallationId}`
-      : `https://github.com/organizations/${login}/settings/installations/${rec.ghInstallationId}`;
+  const installationUrl = installationSettingsUrl({ type: type === "User" ? "User" : "Organization", login, installationId: rec.ghInstallationId });
   return { outcome: "created_not_connected", repoUrl, installationUrl, ...(twin ? { twin } : {}) };
 }
 

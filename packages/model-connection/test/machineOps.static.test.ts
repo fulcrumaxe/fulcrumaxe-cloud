@@ -51,6 +51,11 @@ describe('machine_ops is the only code path that touches the machine key and the
     expect(filesMatching(/state_carry_chunk_put|state_carry_chunk_take/)).toEqual(['packages/runner-cloud/src/stateCarry.ts']);
   });
 
+  it('Forge FA-11b: the app-secret sealer is built in the runner routes alone, and the sealed app secrets reach the database through their one definer in the one runner-cloud file', () => {
+    expect(filesMatching(/createAppSecretSealer\(/)).toEqual([MACHINE_OPS, 'apps/web/lib/runnerRoutes.ts'].sort());
+    expect(filesMatching(/app_backend_secrets|app_install_secrets/)).toEqual(['packages/runner-cloud/src/appBackendPull.ts']);
+  });
+
   it('the guard can fail: the scan finds the three words in machineOps.ts, so an empty result is not a broken scan', () => {
     const text = readFileSync(path.join(ROOT, MACHINE_OPS), 'utf8');
     for (const word of ['FX_MACHINE_KEK_V1', 'machine_credential_use', 'server.unsealed']) expect(text).toContain(word);

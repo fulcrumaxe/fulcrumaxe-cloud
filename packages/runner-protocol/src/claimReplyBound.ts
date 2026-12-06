@@ -81,5 +81,6 @@ export function worstCaseClaimReplyBytes(signedJob: unknown, runId: string): num
     wake: { token: "a".repeat(WAKE_TOKEN_MAX_LENGTH), poll_s: Number.MAX_SAFE_INTEGER, transport: "a".repeat(32) },
     merge_order: true,
     deploy_order: true,
+    app_backend_digest: "a".repeat(64),
   });
 }

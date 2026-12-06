@@ -1,4 +1,4 @@
-import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
+import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import { canonicalJson, signMachineJob, type JobKeyring, type MachineJob, type PlanFile, type SignedMachineJob } from "@fulcrumaxe/runner-protocol";
 
 export const JOB_KEY_ID = "job-key-1";
@@ -54,3 +54,18 @@ export function jobOf(over: Record<string, unknown> = {}, args: Record<string, u
   } as MachineJob;
 }
 export const signedJob = (job: MachineJob = jobOf()): SignedMachineJob => signMachineJob(job, JOB_KEY_ID, pair.privateKey);
+
+/** Forge FA-11c: an app backend job for `RUNNER_ID`, signed with the same key (`over` replaces fields before signing, and may add a forbidden one: it is signed as given, so a test can prove the runner's own check). */
+export function signedAppJob(over: Record<string, unknown> = {}, kind: "app_backend_start" | "app_backend_stop" | "app_backend_delete" = "app_backend_start"): { job: Record<string, unknown>; key_id: string; signature: string } {
+  const issued = Date.now() - 1000;
+  const sha = createHash("sha256").update("main").digest("hex");
+  const base = { v: 1, job_id: randomUUID(), runner_id: RUNNER_ID, install_id: randomUUID(), generation: 1, origin: "authored", requires_engine: "any", issued_at: new Date(issued).toISOString(), expires_at: new Date(issued + 600_000).toISOString() };
+  const own =
+    kind === "app_backend_start"
+      ? { kind, runtime: "node22", entry: "server-dist/main.js", limits: { memory_mb: 256, tasks: 128, cpu_percent: 50, disk_mb: 100 }, egress_hosts: [], egress_from_secret: [], secret_names: ["API_KEY"], files: [{ path: "server-dist/main.js", sha256: sha, size: 4 }] }
+      : kind === "app_backend_stop"
+        ? { kind, reason: "person" }
+        : { kind };
+  const job = { ...base, ...own, ...over };
+  return { job, key_id: JOB_KEY_ID, signature: sign(null, Buffer.from(canonicalJson(job), "utf8"), pair.privateKey).toString("base64url") };
+}

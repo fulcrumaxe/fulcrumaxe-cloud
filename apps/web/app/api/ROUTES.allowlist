@@ -31,6 +31,11 @@ machine-boot/report/route.ts
 machines/route.ts
 mode/route.ts
 rum/route.ts
+runner/app-backend/desired/route.ts
+runner/app-backend/installs/[id]/state/route.ts
+runner/app-backend/jobs/[job_id]/file/route.ts
+runner/app-backend/jobs/[job_id]/secrets/route.ts
+runner/app-publish/route.ts
 runner/claim/route.ts
 runner/deploy-order-claim/route.ts
 runner/deploy-order-report/route.ts
@@ -106,10 +111,12 @@ runners/repos/picker/route.ts
 runners/revoke-all/route.ts
 runners/route.ts
 runners/runs/[id]/approve/route.ts
+shell/app-ticket/route.ts
 shell/session/route.ts
 stripe/webhook/route.ts
 system/mode/route.ts
 v1/[...path]/route.ts
+v1/account/export/route.ts
 v1/apps/[id]/backend/delete/route.ts
 v1/apps/[id]/backend/start/route.ts
 v1/apps/[id]/backend/stop/route.ts

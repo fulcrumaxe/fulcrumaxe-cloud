@@ -40,6 +40,13 @@ export {
   createCheckoutSession,
 } from './accountLifecycle.js';
 export {
+  ACCOUNT_CONFIRM_NAME_SQL,
+  DELETION_GRACE_DAYS,
+  type DeletionResult,
+  cancelAccountDeletion,
+  requestAccountDeletion,
+} from './accountDeletion.js';
+export {
   type AccountSettingResult,
   type SetAccountBudgetsInput,
   setAccountBudgets,

@@ -330,6 +330,9 @@ export async function resumeAccount(ctx: BillingCtx, input: ResumeAccountInput):
     if (current === null) return { ok: false, reason: 'account_not_found' };
     const next = nextAccountStatus(current, 'resume');
     if (next === null) return { ok: false, reason: 'illegal_transition' };
+    // PH-3.13 H6c: while a deletion request is open the pause is part of it; the way out is to cancel the deletion.
+    const open = await client.query('SELECT 1 FROM accounts WHERE id = $1 AND deletion_requested_at IS NOT NULL', [input.accountId]);
+    if (open.rowCount) return { ok: false, reason: 'deletion_pending' };
 
     await client.query('UPDATE accounts SET owner_paused_at = NULL, updated_at = now() WHERE id = $1', [
       input.accountId,

@@ -82,6 +82,8 @@ describe('@fx/billing public export surface (security-review fix round 3, MUST 3
     const knownFunctionNames = new Set([
       'pauseAccount',
       'resumeAccount',
+      'requestAccountDeletion',
+      'cancelAccountDeletion',
       'setAccountBudgets',
       'setSharePublicFigures',
       'closeAccount',

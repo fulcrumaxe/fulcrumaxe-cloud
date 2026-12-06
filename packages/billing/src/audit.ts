@@ -15,6 +15,8 @@ export type AccountAction =
   | 'account.resumed'
   | 'account.budgets_changed'
   | 'account.share_public_figures_changed'
+  | 'account.delete_requested'
+  | 'account.delete_cancelled'
   | BillingMoveAction;
 
 /**
