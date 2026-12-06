@@ -1,0 +1,103 @@
+// apps/workspace/test/onboarding-journey-helper.test.mjs
+//
+// D#845 ON-17a1: the onboarding journeys' shared helper (e2e/helpers/onboarding-journey.ts). Two things are pinned here, with no browser:
+//  1. every answer MockOnboarding gives, through the whole setup (machine, survey, plan, install, finish, remove), fits the published response schema of its operation;
+//  2. a live run refuses production, a non-bare origin, an unmatched confirmation and a missing sign-in file, names each missing variable, and a dry run refuses a staging host.
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { LINK_CODE, MockOnboarding, contractError, gate, liveSettings, machineNumber } from "../e2e/helpers/onboarding-journey.ts";
+
+const STAGING = "https://cloud-staging.vercel.app";
+const dir = mkdtempSync(join(tmpdir(), "fx-onb-"));
+const signin = join(dir, "state.json");
+const machineFile = join(dir, "machine.json");
+writeFileSync(signin, "{}");
+writeFileSync(machineFile, JSON.stringify({ "J1.preflight_ok": 15 }));
+const base = { FX_JOURNEY_ONBOARDING_LIVE: "1", JOURNEY_ORIGIN: STAGING, JOURNEY_CONFIRM_ORIGIN: STAGING, JOURNEY_STORAGE_STATE: signin, JOURNEY_MACHINE_FILE: machineFile };
+
+describe("MockOnboarding answers fit the published schemas", () => {
+  it("every answer of the whole journey validates, and a wrong shape is caught", () => {
+    const m = new MockOnboarding(true);
+    const get = (p) => m.handle("GET", p);
+    const post = (p, body = {}) => m.handle("POST", p, "", body);
+    const stages = [];
+    const read = () => { const r = get("/api/v1/onboarding"); stages.push(m.stage); return r.json.tracks[1].steps.map((s) => `${s.step}:${s.state}`).join(" "); };
+    expect(read()).toBe("machine:active claude:pending github_app:pending project:pending plan:pending install:pending live:pending");
+    expect(post("/api/v1/runners/device/approve", { user_code: "WRONG", confirm: true }).status).toBe(404);
+    post("/api/v1/runners/device/approve", { user_code: LINK_CODE, confirm: true });
+    m.flush();
+    expect(read()).toContain("machine:done claude:done github_app:done project:active");
+    expect(get("/api/v1/onboarding").json.tracks[1].steps[3].plan_gate).toBe("plan_required");
+    expect(post("/api/runners/repos/x/place", { kind: "existing" }).status).toBe(402);
+    const session = post("/api/v1/billing/checkout-session", { plan: "engine", quantity: 1 }).json.url.split("/").pop();
+    expect(m.pay("cs_test_other", "4242 4242 4242 4242")).toBe(false);
+    expect(m.pay(session, "4000 0000 0000 0002")).toBe(false);
+    expect(m.pay(session, "4242 4242 4242 4242")).toBe(true);
+    expect(get("/api/v1/onboarding").json.tracks[1].steps[3].plan_gate).toBeUndefined();
+    get("/api/runners"); get("/api/machines"); get("/api/runners/repos/picker"); get("/api/v1/engine/settings"); get("/api/v1/repos"); get("/api/v1/repos/x/settings");
+    post("/api/runners/repos/x/place", { kind: "existing" });
+    expect(read()).toContain("project:done plan:active");
+    post("/api/v1/setups/s/survey/start");
+    m.flush();
+    expect(m.handle("GET", "/api/v1/setups/s/draft").json.draft.version).toBe(1);
+    expect(m.handle("PUT", "/api/v1/setups/s/draft", "", { version: 9, prd_md: "x", roadmap: [] }).status).toBe(409);
+    const d = m.handle("GET", "/api/v1/setups/s/draft").json.draft;
+    const saved = m.handle("PUT", "/api/v1/setups/s/draft", "", { version: d.version, prd_md: d.prd_md, roadmap: d.roadmap.map((r, i) => (i ? r : { ...r, title: "Edited" })) });
+    expect(saved.json.version).toBe(2);
+    expect(m.handle("GET", "/api/v1/setups/s/draft").json.draft.roadmap[0].title).toBe("Edited");
+    post("/api/v1/setups/s/draft/approve", { version: 2 });
+    m.flush();
+    expect(read()).toContain("install:active");
+    expect(get("/api/v1/onboarding").json.tracks[1].steps[5]).toMatchObject({ pr_number: 12, pr_state: "open" });
+    expect(m.handle("GET", "/api/v1/setups/s/install/summary").json.merged).toBe(false);
+    post("/api/v1/setups/s/install/merge");
+    expect(read()).toContain("install:done live:active");
+    m.flush();
+    expect(read()).toContain("live:done");
+    expect(get("/api/v1/discussions").json.data).toHaveLength(3);
+    expect(get("/api/runners").json.runners[0].sandboxes.sandboxes.map((b) => b.name)).toEqual(["fx-engine-812345679"]);
+    post("/api/runners/repos/x/remove", { delete_sandbox: true, removal_pr: false });
+    expect(get("/api/v1/repos").json.data[0].removal.state).toBe("removing");
+    m.flush();
+    expect(get("/api/runners").json.runners[0].sandboxes.sandboxes).toEqual([]);
+    expect(get("/api/runners/repos/picker").json.repos).toHaveLength(1);
+    expect(m.failures).toEqual([]);
+    for (const op of ["GET /api/v1/onboarding", "GET /api/v1/repos", "GET /api/v1/discussions", "POST /api/v1/billing/checkout-session", "GET /api/v1/engine/settings"]) expect(m.validated).toContain(op);
+    expect(contractError("GET", "/api/v1/discussions", 200, { data: [{ id: 1 }], next_cursor: null })).not.toBe("");
+    expect(contractError("GET", "/api/v1/not-published", 200, {})).toContain("not a published response");
+  });
+});
+
+describe("the live gate", () => {
+  it("accepts a bare staging origin typed twice with a sign-in file and a machine file", () => {
+    expect(liveSettings(base)).toMatchObject({ origin: STAGING, storageState: signin, machineFile });
+  });
+  it("is off without FX_JOURNEY_ONBOARDING_LIVE=1, and names every missing variable", () => {
+    expect(() => liveSettings({ ...base, FX_JOURNEY_ONBOARDING_LIVE: "" })).toThrow("FX_JOURNEY_ONBOARDING_LIVE=1");
+    expect(() => liveSettings({ FX_JOURNEY_ONBOARDING_LIVE: "1" })).toThrow("JOURNEY_ORIGIN, JOURNEY_CONFIRM_ORIGIN, JOURNEY_STORAGE_STATE, JOURNEY_MACHINE_FILE");
+    expect(() => liveSettings({ ...base, JOURNEY_MACHINE_FILE: "" })).toThrow("JOURNEY_MACHINE_FILE");
+  });
+  it.each([
+    "https://cloud.fulcrumaxe.com", "https://cloud-staging.vercel.app:8443", "http://cloud-staging.vercel.app", "https://cloud-staging.vercel.app/", "https://cloud-staging.vercel.app.evil.com", "https://user@cloud-staging.vercel.app",
+  ])("refuses %s even when typed twice", (origin) => {
+    expect(() => liveSettings({ ...base, JOURNEY_ORIGIN: origin, JOURNEY_CONFIRM_ORIGIN: origin })).toThrow();
+  });
+  it("refuses an unmatched confirmation and a sign-in file that is not there", () => {
+    expect(() => liveSettings({ ...base, JOURNEY_CONFIRM_ORIGIN: "https://cloud-staging-abc123xyz-formalhosting.vercel.app" })).toThrow("same value");
+    expect(() => liveSettings({ ...base, JOURNEY_STORAGE_STATE: join(dir, "missing.json") })).toThrow("saved sign-in file");
+    expect(() => liveSettings({ ...base, JOURNEY_STORAGE_STATE: dir })).toThrow("saved sign-in file");
+  });
+  it("a dry run refuses a staging host, and a live run refuses any other", () => {
+    expect(() => gate(STAGING, false)).toThrow("refusing to run a dry run");
+    expect(() => gate("http://127.0.0.1:4100", false)).not.toThrow();
+    expect(() => gate("http://127.0.0.1:4100", true)).toThrow("needs a staging host");
+    expect(() => gate(STAGING, true)).not.toThrow();
+  });
+  it("a live run fails without the VM's number", () => {
+    expect(machineNumber("J1", "preflight_ok", 0, base, true)).toBe(15);
+    expect(() => machineNumber("J1", "fx_engine_name", "x", base, true)).toThrow("was not supplied");
+    expect(() => machineNumber("J1", "preflight_ok", 0, { ...base, JOURNEY_MACHINE_FILE: "" }, true)).toThrow("was not supplied");
+  });
+});
