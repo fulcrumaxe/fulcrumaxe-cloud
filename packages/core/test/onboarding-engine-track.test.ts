@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ENGINE_STEPS, FAILURE_STEP_BY_PHASE, buildEngineSteps, claudeDoneAt, type EngineSources, type EngineStepKey } from '../src/onboarding/engineTrack.js';
+import { ENGINE_STEPS, FAILURE_STEP_BY_PHASE, buildEngineSteps, claudeDoneAt, failureView, type EngineSources, type EngineStepKey } from '../src/onboarding/engineTrack.js';
 import { PREFLIGHT_FIX } from '@fulcrumaxe/runner-protocol';
 
 const T = (n: number) => `2026-11-0${n}T00:00:00.000Z`;
@@ -138,5 +138,22 @@ describe('claudeDoneAt (Ruling 18: done while a live machine\'s latest hello say
     expect(steps.find((s) => s.step === 'install')).toMatchObject(installPr);
     expect(steps.filter((s) => 'pr_number' in s || 'setup_id' in s || 'pr_state' in s).map((s) => s.step)).toEqual(['install']);
     for (const none of [src(), src({}, { installPr: null })]) expect(Object.keys(buildEngineSteps(none).find((s) => s.step === 'install')!)).not.toEqual(expect.arrayContaining(['pr_number']));
+  });
+});
+
+describe('D#845 ON-17a2s failure reason and free memory', () => {
+  it('failureView keeps a closed reason on bundle_refused only', () => {
+    expect(failureView('bundle_refused', T(1), 'size')).toEqual({ code: 'bundle_refused', at: T(1), reason: 'size' });
+    expect(failureView('bundle_refused', T(1), 'nope')).toEqual({ code: 'bundle_refused', at: T(1) });
+    expect(failureView('bundle_refused', T(1), null)).toEqual({ code: 'bundle_refused', at: T(1) });
+    expect(failureView('push_failed', T(1), 'size')).toEqual({ code: 'push_failed', at: T(1) });
+  });
+  it('mem_free_gb is on the machine step only, rounded to one decimal, and absent when unknown', () => {
+    const step = (memAvailMb: number | null | undefined) => buildEngineSteps(src({ machine: T(1) }, { memAvailMb }));
+    expect(step(3481)[0]).toMatchObject({ mem_free_gb: 3.4 });
+    expect(step(0)[0]).toMatchObject({ mem_free_gb: 0 });
+    expect(Object.keys(step(null)[0]!)).not.toContain('mem_free_gb');
+    expect(Object.keys(step(undefined)[0]!)).not.toContain('mem_free_gb');
+    expect(step(3481).slice(1).some((x) => 'mem_free_gb' in x)).toBe(false);
   });
 });

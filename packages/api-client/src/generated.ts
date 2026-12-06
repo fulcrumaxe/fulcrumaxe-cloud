@@ -4484,9 +4484,11 @@ export interface Operations {
           setup_id?: string;
           pr_number?: number;
           pr_state?: "open" | "merged" | "closed";
+          mem_free_gb?: number;
           failure: ({
             code: string;
             at: string;
+            reason?: "size" | "symlink" | "path" | "workflow";
           }) | (null);
         }>;
         chosen_at: string | null;
