@@ -38,6 +38,10 @@ export default defineConfig({
           env: { FX_PLAN_DATA: process.env.FX_PLAN_DATA ?? PLAN_DATA(), NODE_ENV: "test" },
         },
       }),
-  // ON-17a2 to a4 each add one entry here, with their own spec file.
-  projects: [{ name: "j1", testMatch: "journey-onboarding-j1.spec.ts", use: { ...devices["Desktop Chrome"] } }],
+  // ON-17a2 and ON-17a4 each add one entry here, with their own spec file.
+  projects: [
+    { name: "j1", testMatch: "journey-onboarding-j1.spec.ts", use: { ...devices["Desktop Chrome"] } },
+    { name: "j4", testMatch: "journey-onboarding-j4.spec.ts", use: { ...devices["Desktop Chrome"] } },
+    { name: "j5", testMatch: "journey-onboarding-j5.spec.ts", use: { ...devices["Desktop Chrome"] } },
+  ],
 });

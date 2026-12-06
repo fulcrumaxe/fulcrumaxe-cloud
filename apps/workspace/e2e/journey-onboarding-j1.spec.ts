@@ -7,7 +7,7 @@
 // the workspace dist): the dry run calls the same two device routes that page calls; a live run opens the real /link page.
 import { test, expect, type Page } from "@playwright/test";
 import { waitForDesktop } from "./helpers/boot";
-import { LINK_CODE, LIVE, MACHINE, MockOnboarding, PREFLIGHT, PR_NUMBER, REPO, SANDBOX, WAIT, gate, ledger, machineNumber, say } from "./helpers/onboarding-journey";
+import { LINK_CODE, LIVE, MACHINE, MockOnboarding, PREFLIGHT, PR_NUMBER, REPO, SANDBOX, WAIT, api, gate, ledger, machineNumber, openApp, say } from "./helpers/onboarding-journey";
 
 const J = "J1";
 const mock = new MockOnboarding();
@@ -20,18 +20,6 @@ const lines = (page: Page, step: string) => eng(page, step).locator('[data-testi
 const secs = (from: number) => Math.round(((Date.now() - from) / 1000) * 10) / 10;
 let baseURL = "";
 
-async function api(page: Page, method: string, path: string, body?: unknown): Promise<{ status: number; body: any }> { // eslint-disable-line @typescript-eslint/no-explicit-any
-  return page.evaluate(async ([m, p, b]) => {
-    const r = await fetch(p as string, { method: m as string, headers: { Accept: "application/json", "Content-Type": "application/json" }, credentials: "same-origin", body: b === null ? undefined : JSON.stringify(b) });
-    return { status: r.status, body: await r.json().catch(() => null) };
-  }, [method, path, body ?? null] as const).then((r) => r as { status: number; body: any }); // eslint-disable-line @typescript-eslint/no-explicit-any
-}
-async function openApp(page: Page, id: string) {
-  await page.evaluate(() => new Promise<void>((done) => setTimeout(done, 400))); // the shell puts the saved windows back 200 ms after the desktop is up
-  await page.evaluate((a) => (window as unknown as { FULCWM: { open: (x: string) => void } }).FULCWM.open(a), id);
-  await expect(page.locator(`#windows-container .fulc-window[data-app-id="${id}"]`)).toBeVisible();
-  await expect(page.locator(`#windows-container .fulc-window[data-app-id="${id}"]`)).not.toHaveClass(/opening/);
-}
 /** A reload, the way a person does it: the desktop comes up again and the Onboarding window is opened. */
 async function reload(page: Page) {
   await page.reload();
