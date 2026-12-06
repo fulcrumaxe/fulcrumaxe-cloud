@@ -67,6 +67,7 @@ import {
   validateThemeNames,
 } from "./profile.mjs";
 import { stripShippedComments } from "./strip-comments.mjs";
+import { scanModuleImports } from "./module-imports.mjs";
 import { loadFirstPartyApps, createFirstPartyOutput, renderTags, tagPaths } from "./first-party.mjs";
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
@@ -106,7 +107,23 @@ const ALWAYS_INCLUDE_DIRS = ["core/themes", "fonts"];
 // otherwise.
 const HERITAGE_CSS_FILES = ["apps/themes/heritage/orchard.css", "apps/themes/heritage/crystal.css"];
 
-const IMPORT_SPEC_RE = /^\s*(?:import|export)\b.*?["'](\.[^"']+)["']/;
+// Shell-root-relative POSIX paths of shipped files that may contain an
+// import() whose argument is not a string literal. Such a call cannot be
+// followed, so its target would not ship; the build refuses it unless the
+// file is listed here (or passed as build()'s dynamicImportAllowlist). Empty on
+// purpose: add a path only with the reason next to it.
+export const DYNAMIC_IMPORT_ALLOWLIST = new Set([]);
+
+// import("<spec>") calls whose target is allowed to be absent from the shell
+// tree: "<importing file>|<specifier as written>". Only for a call the code
+// itself guards (try/catch around the await) because the app may not be in
+// the build. When the target exists it is followed and shipped like any other;
+// when it is missing the call is skipped instead of failing the build. Any
+// other missing target still fails.
+export const OPTIONAL_DYNAMIC_IMPORTS = new Set([
+  // command-registry.js loads the command builder inside try/catch ("command-builder not loaded; non-fatal").
+  "core/command-registry.js|../apps/command-builder/command-builder-app.js",
+]);
 
 function parseArgs(argv) {
   const args = {};
@@ -175,8 +192,9 @@ function walkAll(dir, base = dir, acc = []) {
 // import("./x.js") is followed like a static import for shipping, but the edge
 // is marked dynamic: bootClosure() below keeps only static edges, so a module
 // reached solely through import() ships as LAZY and counts toward neither the
-// boot bytes nor the boot requests. A shell file is read line by line,
-// so only a line that starts with import/export is seen. `seeds` are
+// boot bytes nor the boot requests. A shell file is tokenized (see
+// module-imports.mjs), so an import()/import/export is found wherever it sits
+// on the line and never inside a comment or string. `seeds` are
 // shell-root-relative POSIX paths already known to exist.
 // Returns { reachable: Set<string>, edges: Map<from, Array<{to, dynamic}>>, dangling: Array<{from, spec, resolved}>,
 // traversal: Array<{from, spec}> } -- `dangling` is a resolved-but-missing
@@ -197,11 +215,12 @@ function walkAll(dir, base = dir, acc = []) {
 // its app is not in app_modules); the edge is recorded in `forbidden` and not
 // followed. drop_core/app_modules only ever filtered index.html tags, so
 // without this a first-party import re-ships what the profile removed.
-function walkImportGraph(shellDir, seeds, fp = null, forbid = null) {
+function walkImportGraph(shellDir, seeds, fp = null, forbid = null, optionalDynamic = OPTIONAL_DYNAMIC_IMPORTS) {
   const reachable = new Set();
   const dangling = [];
   const traversal = [];
   const forbidden = [];
+  const nonLiteral = [];
   const edges = new Map();
   const addEdge = (from, to, dynamic) => {
     if (!edges.has(from)) edges.set(from, []);
@@ -245,33 +264,33 @@ function walkImportGraph(shellDir, seeds, fp = null, forbid = null) {
     if (!existsSync(abs)) continue; // reported by the caller's own existence pass
 
     const content = readFileSync(abs, "utf8");
-    for (const line of content.split("\n")) {
-      const m = line.match(IMPORT_SPEC_RE);
-      if (!m) continue;
-      const resolved = resolveImport(relPath, m[1]);
+    const found = scanModuleImports(content);
+    for (const nl of found.nonLiteral) nonLiteral.push({ from: relPath, line: nl.line });
+    const refs = [
+      ...found.static.map((r) => ({ ...r, dynamic: false })),
+      ...found.dynamic.map((r) => ({ ...r, dynamic: true })),
+    ];
+    for (const ref of refs) {
+      // Only relative specifiers are shell files; a bare name or URL is not ours to ship.
+      if (!ref.spec.startsWith(".")) continue;
+      const resolved = resolveImport(relPath, ref.spec);
       if (resolved === null) {
-        traversal.push({ from: relPath, spec: m[1] });
+        traversal.push({ from: relPath, spec: ref.spec });
         continue;
       }
       const resolvedAbs = join(shellDir, ...resolved.split("/"));
       const resolvedExists = fp !== null && fp.owns(resolved) ? fp.has(resolved) : existsSync(resolvedAbs);
       if (!resolvedExists) {
-        dangling.push({ from: relPath, spec: m[1], resolved });
+        if (ref.dynamic && optionalDynamic.has(`${relPath}|${ref.spec}`)) continue;
+        dangling.push({ from: relPath, spec: ref.spec, resolved });
         continue;
       }
-      addEdge(relPath, resolved, isDynamicShellImport(line, m[1]));
+      addEdge(relPath, resolved, ref.dynamic);
       if (!reachable.has(resolved)) queue.push(resolved);
     }
   }
 
-  return { reachable, edges, dangling, traversal, forbidden };
-}
-
-// A shell line is a dynamic import when the matched specifier is the literal
-// argument of import(...) and the line has no `from "..."` clause.
-function isDynamicShellImport(line, spec) {
-  const esc = spec.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp(`\\bimport\\s*\\(\\s*["']${esc}["']`).test(line) && !/\bfrom\s*["']/.test(line);
+  return { reachable, edges, dangling, traversal, forbidden, nonLiteral };
 }
 
 // The boot set: everything reachable from `seeds` through static edges only.
@@ -321,6 +340,9 @@ export function build({
   // D#37 WS-D4: comments are stripped from the shipped JS and CSS (dist only).
   // `false` is for the byte report's "before" build and nothing else.
   stripComments = true,
+  // Shipped shell files allowed to hold an import() with a non-literal argument.
+  dynamicImportAllowlist = DYNAMIC_IMPORT_ALLOWLIST,
+  optionalDynamicImports = OPTIONAL_DYNAMIC_IMPORTS,
 } = {}) {
   const checksOpts = { allowlistPath, buildInfoPath };
 
@@ -390,7 +412,7 @@ export function build({
     if (droppedSet.has(resolved)) return "dropped by the profile (drop_core)";
     return null;
   };
-  const { reachable, edges, dangling, traversal, forbidden } = walkImportGraph(shellDir, seeds, fp, forbid);
+  const { reachable, edges, dangling, traversal, forbidden, nonLiteral } = walkImportGraph(shellDir, seeds, fp, forbid, optionalDynamicImports);
 
   if (forbidden.length > 0) {
     const lines = forbidden.map((f) => `  ${f.from} -> "${f.spec}" (resolved: ${f.resolved}): ${f.reason}`);
@@ -411,6 +433,16 @@ export function build({
     const lines = dangling.map((d) => `  ${d.from} -> "${d.spec}" (resolved: ${d.resolved})`);
     throw new Error(
       `build.mjs: ${dangling.length} import(s) in the kept file set point at a missing file:\n${lines.join("\n")}`
+    );
+  }
+
+  const unlisted = nonLiteral.filter((n) => !dynamicImportAllowlist.has(n.from));
+  if (unlisted.length > 0) {
+    const lines = unlisted.map((n) => `  ${n.from}:${n.line}`);
+    throw new Error(
+      `build.mjs: ${unlisted.length} import() call(s) in shipped code have a non-literal argument, so the build cannot ` +
+        `follow them and their target would not ship. Use a string literal, or allowlist the file in ` +
+        `DYNAMIC_IMPORT_ALLOWLIST:\n${lines.join("\n")}`
     );
   }
 
