@@ -105,6 +105,20 @@ describe("app backend tombstone sweep [pg]", () => {
     expect(waiting[0]!.job.job["generation"]).toBe(2);
   });
 
+  it("a job past its signed expiry that is still reporting gets no second job; a silent one is replaced", async () => {
+    const r = await rig();
+    const t = await tombstone(r);
+    await sweeper()();
+    await expire(t);
+    await admin.query(`UPDATE machine_jobs SET state = 'delivered', delivered_at = now() - interval '9 minutes', last_seq = 3, last_progress_at = now() - interval '30 seconds' WHERE install_id = $1`, [t.install]);
+    const out = await sweeper()();
+    expect(out.issued).toBe(0);
+    expect((await jobs(t)).map((j) => j.state)).toEqual(["delivered"]);
+    await admin.query(`UPDATE machine_jobs SET last_progress_at = now() - interval '11 minutes' WHERE install_id = $1`, [t.install]);
+    expect((await sweeper()()).issued).toBe(1);
+    expect((await jobs(t)).length).toBe(2);
+  });
+
   it("FA-03c-3.11 the tombstone goes only after a fresh stopped report from the assigned runner; a stale, foreign or failed report leaves it", async () => {
     const r = await rig();
     const other = await insertRunner(admin, r.who.accountId, r.who.userId);
