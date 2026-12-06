@@ -69,6 +69,7 @@ export const HALT_WORDS = {
   clearedSaid: "The halt is cleared. The engine is not started again until you start it.", pendingSaid: "Halting. Waiting for the machine to confirm it stopped the engine.", haltedSaid: "The engine is halted.",
   haltForbidden: "Only an owner or admin can halt the engine.", clearForbidden: "Only an owner or admin, signed in, can clear a halt.", signedOut: "Your session has ended. Sign in again.",
   gone: "That repository no longer exists.", haltRefused: "The halt was not accepted. Reload the page and try again.", clearRefused: "The halt was not cleared. Reload the page and try again.",
+  reauth: "Sign in again to clear the halt", signInAgain: "Sign in again",
   haltUnknown: "The halt may not have gone through. Check the state above, then try again.", clearUnknown: "The halt may not have been cleared. Check the state above, then try again.",
 };
 // ── a stop that did not finish (the `stop_failed` fact on the repo list) ─────────────────────────────────────────────────────
@@ -541,6 +542,8 @@ export function haltFailure(e, clearing) {
   if (isRateLimited(e)) return retryWords(waitSeconds(e));
   const st = e && Number.isInteger(e.status) ? e.status : 0;
   if (st === 401) return HALT_WORDS.signedOut;
+  // The route refuses a clear from a session that signed in more than 10 minutes ago, with its own code: a new sign-in, not a lack of role. Never retried by the page.
+  if (st === 403 && clearing && e.code === "reauth_required") return HALT_WORDS.reauth;
   if (st === 403) return clearing ? HALT_WORDS.clearForbidden : HALT_WORDS.haltForbidden;
   if (st === 404) return HALT_WORDS.gone;
   if (st >= 400 && st < 500) return clearing ? HALT_WORDS.clearRefused : HALT_WORDS.haltRefused;
