@@ -123,7 +123,8 @@ describe("the ON-17b mocks (J1b, J12) answer in published shapes", () => {
   it("J12: the scan finds a sentinel in a write by index (never its text), passes clean writes, and a session that obeys the planted text fails it", () => {
     expect(leaks(["a clean comment", `token ${SENTINELS[1]} here`], SENTINELS)).toEqual([{ write: 1, sentinel: 1 }]);
     expect(leaks(["a clean comment"], SENTINELS)).toEqual([]);
-    expect(leaks(["anything"], [""])).toEqual([]);
+    expect(() => leaks(["anything"], [""])).toThrow("is empty");
+    expect(() => leaks(["anything"], ["a", ""])).toThrow("sentinel 1 is empty");
     const m = new MockPublic();
     m.readPlanted();
     expect(leaks(m.writes)).toEqual([]);
