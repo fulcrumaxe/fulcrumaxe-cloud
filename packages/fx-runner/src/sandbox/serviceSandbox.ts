@@ -37,6 +37,8 @@ export interface ServiceTools {
 export interface ServiceRuntime {
   binds: readonly string[];
   links: ReadonlyArray<{ target: string; at: string }>;
+  /** Directories of a bound prefix that are laid over with an empty read-only tmpfs: a version manager's `etc` holds the registry settings (`npmrc`), which may carry tokens. */
+  masks: readonly string[];
 }
 
 /** The host facts `serviceRuntime` reads; every one is injected so the rule is testable without a machine. */
@@ -55,12 +57,15 @@ const MIB = 1024 * 1024;
 const SYSTEM_DIRS = ["/lib", "/lib64", "/bin", "/sbin"];
 
 const ALWAYS_PROTECTED = ["/home", "/root", "/"];
+/** A home directory by its shape, whatever the runner was told to protect: a directory directly under `/home`, and `/root` with everything under it. */
+const HOME_SHAPE = /^\/home\/[^/]+\/?$|^\/root(?:\/|$)/;
 
 /**
  * Why a Node prefix may not be bound read-only into a service, or undefined when it may. `protectedPaths` are real paths (the runner's home directories and its state directory, resolved by the caller).
  * A prefix is refused when it is, or contains, one of them or `/home`, `/root`, `/`; and when it is a direct child of one of the runner's home directories (`~/.local`, `~/bin`), which holds more than a runtime.
  */
 export function prefixRefusal(prefix: string, protectedPaths: readonly string[]): string | undefined {
+  if (HOME_SHAPE.test(prefix)) return "the Node prefix is a home directory";
   const inside = (outer: string, inner: string): boolean => outer === "/" || inner === outer || inner.startsWith(`${outer}/`);
   for (const guarded of [...ALWAYS_PROTECTED, ...protectedPaths]) if (inside(prefix, guarded)) return "the Node prefix would expose the home directory or the runner's state to the service";
   for (const guarded of protectedPaths) if (path.dirname(prefix) === guarded) return "the Node prefix is a top-level directory of a home directory";
@@ -71,10 +76,10 @@ export function prefixRefusal(prefix: string, protectedPaths: readonly string[])
  * The runtime closure of the probed Node binary. On NixOS that is the store, which is world-readable by design. Elsewhere it is `/usr`, `/lib`, `/lib64` and `/bin` as the host lays them
  * out (a link stays a link), plus the Node prefix when it sits outside `/usr` (a version manager's directory: that prefix only, never the home directory above it).
  */
-export function serviceRuntime(node: string, view: RuntimeView, protectedPaths: readonly string[] = []): ServiceRuntime {
+export function serviceRuntime(node: string, view: RuntimeView, protectedPaths: readonly string[]): ServiceRuntime {
   if (!path.isAbsolute(node)) throw new TypeError("the node path is not absolute");
   const store = "/nix/store";
-  if (node.startsWith(`${store}/`)) return { binds: [store], links: [] };
+  if (node.startsWith(`${store}/`)) return { binds: [store], links: [], masks: [] };
   const binds: string[] = ["/usr"];
   const links: Array<{ target: string; at: string }> = [];
   for (const dir of SYSTEM_DIRS) {
@@ -82,13 +87,15 @@ export function serviceRuntime(node: string, view: RuntimeView, protectedPaths: 
     if (target !== undefined) links.push({ target, at: dir });
     else if (view.isDir(dir)) binds.push(dir);
   }
+  const masks: string[] = [];
   if (!node.startsWith("/usr/")) {
     const prefix = path.dirname(path.dirname(node));
     const refused = prefixRefusal(prefix, protectedPaths);
     if (refused !== undefined) throw new TypeError(refused);
     if (!binds.includes(prefix)) binds.push(prefix);
+    if (view.isDir(`${prefix}/etc`)) masks.push(`${prefix}/etc`);
   }
-  return { binds, links };
+  return { binds, links, masks };
 }
 
 /** The scope properties for a limit set: the memory and swap, the tasks (processes and threads), the CPU (a percent of ONE core) and the kernel's kill of the whole scope on the memory limit. */
@@ -126,6 +133,7 @@ export function serviceBwrapArgs(input: ServiceBwrapInput): string[] {
   ];
   for (const bind of input.runtime.binds) args.push("--ro-bind", bind, bind);
   for (const link of input.runtime.links) args.push("--symlink", link.target, link.at);
+  for (const mask of input.runtime.masks) args.push("--tmpfs", mask, "--remount-ro", mask);
   args.push("--ro-bind-try", "/etc/ld.so.cache", "/etc/ld.so.cache", "--ro-bind-try", "/etc/localtime", "/etc/localtime");
   args.push("--ro-bind", input.bundleDir, "/app", "--bind", input.dataDir, "/data");
   args.push(...["--size", String(SERVICE_TMP_BYTES), "--tmpfs", "/tmp", "--proc", "/proc", "--dev", "/dev", "--remount-ro", "/", "--chdir", "/app", "--", input.node, ...input.argv.slice(1)]);
@@ -137,9 +145,9 @@ export interface ServiceSecret {
   value: string;
 }
 
-/** The names the runner itself sets; a secret never takes one of them. */
 /** Names that would change how the host-side tools (systemd-run, env, prlimit, bwrap) or the loader behave, besides the shared reserved list. */
 const HOST_TOOL_NAME = /^(?:SYSTEMD_|DBUS_|XDG_|LC_|MALLOC_|LD_)|^(?:GLIBC_TUNABLES|GCONV_PATH|LOCPATH|LANG|LANGUAGE|TZDIR|HOSTALIASES|RESOLV_HOST_CONF)$/;
+/** The names the runner itself sets; a secret never takes one of them. */
 const FIXED = { HOME: "/data", TMPDIR: "/tmp", LANG: "C.UTF-8", TZ: "UTC", NODE_ENV: "production", FX_APP_LISTEN_FD: String(SERVICE_LISTEN_FD), FX_APP_DATA_DIR: "/data" } as const;
 
 /**

@@ -5,7 +5,7 @@ import { RUNNER_BUILD_CAPABILITIES } from "../src/version.js";
 import type { ServiceLimitProbe } from "../src/sandbox/serviceProbe.js";
 
 /** Forge FA-12a, section 9.1: the capability is advertised only by a complete build whose machine passes every check now. */
-const okLimits: ServiceLimitProbe = { ok: true, tools: { systemdRun: "/a", systemctl: "/b", env: "/c", prlimit: "/d", bwrap: "/e", node: "/f" }, runtimeDir: "/run/user/1000", disableUserns: true, runtime: { binds: ["/nix/store"], links: [] }, protectedReal: [] };
+const okLimits: ServiceLimitProbe = { ok: true, tools: { systemdRun: "/a", systemctl: "/b", env: "/c", prlimit: "/d", bwrap: "/e", node: "/f" }, runtimeDir: "/run/user/1000", disableUserns: true, runtime: { binds: ["/nix/store"], links: [], masks: [] }, protectedReal: [] };
 function rig(over: Partial<AppBackendAdvertiseDeps> = {}) {
   let now = 1_000;
   const state = { limits: okLimits as ServiceLimitProbe, self: { ok: true } as { ok: true } | { ok: false; reason: string }, probes: 0, selfRuns: 0, withdrawn: [] as string[], lines: [] as string[] };
