@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { fileDigest } from "../../../scripts/file-digest.mjs";
 import { copyFileSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -26,7 +26,6 @@ export interface SignedRelease {
   close(): Promise<void>;
 }
 
-const sha = (b: Buffer): string => createHash("sha256").update(b).digest("hex");
 
 export async function signRelease(input: { template?: string; files: ReadonlyArray<{ kind: "kernel" | "rootfs" | "agent"; arch: "amd64" | "arm64"; file: string }>; now?: Date }): Promise<SignedRelease> {
   const work = mkdtempSync(path.join(tmpdir(), "fx-vm-release-"));
@@ -49,7 +48,7 @@ export async function signRelease(input: { template?: string; files: ReadonlyArr
   run(["init-root", "--dir", meta, "--root-key", keyFiles["root"]!, "--targets-pubkey", pub["targets"]!, "--online-pubkey", pub["online"]!]);
   copyFileSync(path.join(meta, "1.root.json"), trusted);
   const out = path.join(work, "release");
-  const { tag, manifest } = vmManifest({ template: input.template ?? "fx-agent", files: [...input.files], outDir: out });
+  const { tag, manifest } = await vmManifest({ template: input.template ?? "fx-agent", files: [...input.files], outDir: out });
   run(["release", "--dir", meta, "--trusted-root", trusted, "--manifest", path.join(out, "vm-manifest.json"), "--targets-key", keyFiles["targets"]!, "--online-key", keyFiles["online"]!]);
 
   const server = await startTufServer({ rootText: "", metadata: new Map(), files: new Map(), keys: undefined as never });
@@ -60,7 +59,7 @@ export async function signRelease(input: { template?: string; files: ReadonlyArr
   for (const entry of manifest) server.files.set(entry.target, readFileSync(path.join(out, entry.target)));
   const stateDir = mkdtempSync(path.join(tmpdir(), "fx-vm-release-state-"));
   const build: TufBuildConfig = { root: readFileSync(path.join(meta, "1.root.json"), "utf8"), metadataBaseUrl: server.metadataBase, targetBaseUrl: server.targetBase };
-  const sums = new Map(input.files.map((f) => [`${f.kind}:${f.arch}`, sha(readFileSync(f.file))]));
+  const sums = new Map(input.files.map((f) => [`${f.kind}:${f.arch}`, fileDigest(f.file).sha256]));
   return {
     tag,
     client: new TufClient({ stateDir, build, ca: server.ca }),

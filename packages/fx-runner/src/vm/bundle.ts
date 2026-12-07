@@ -7,11 +7,18 @@
  * The signed names are `vmhelper-<arch>-<sha256>`, `jailer-<arch>-<sha256>` and `firecracker-<arch>-<sha256>` at the top of the
  * targets, and `vm-<template>-<id12>/<kind>-<arch>-<sha256>` for each template file (as `scripts/vm-manifest.mjs` writes them). A name that
  * is not listed fails closed with "not listed". The image lock's upstream pin is not signed metadata and is never read here.
+ *
+ * A root disk is over 2 GiB and a release asset must be under it, so it is listed as `rootfs-<arch>-<sha256 of the raw disk>.gz`: the signed
+ * length and hash are the compressed file's (checked by the update client as it downloads), and the name's digest is the raw disk's. It is
+ * decompressed here while streaming, and the raw digest must equal the one in the name. No file is read whole: a disk over 2 GiB cannot be.
  */
 import { createHash } from "node:crypto";
-import { closeSync, constants, mkdtempSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, constants, createReadStream, createWriteStream, mkdtempSync, mkdirSync, openSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { Transform } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import { createGunzip } from "node:zlib";
 import { CliError } from "../cliError.js";
 import type { TufClient } from "../update/tuf.js";
 import { LAYOUT } from "./installPlan.js";
@@ -48,6 +55,8 @@ export interface StageOptions {
   readonly templates?: readonly string[];
   /** Where the 0700 staging directory is made. Tests only; the default is the system temp directory. */
   readonly tmpRoot?: string;
+  /** The most a compressed disk may expand to. Tests only; the default is `MAX_RAW_BYTES`. */
+  readonly maxRawBytes?: number;
 }
 
 /** The architecture the signed names use for a Node `os.arch()` value; anything else is not a VM host. The caller reads the machine. */
@@ -59,15 +68,21 @@ export function hostArch(nodeArch: string): Arch {
 
 interface Pick1 {
   readonly path: string;
+  /** The digest the name carries: of the file itself, or of the raw disk when `gzip`. */
   readonly sha256: string;
+  /** Listed compressed: the signed bytes are a gzip stream of the file the name's digest is of. */
+  readonly gzip: boolean;
 }
+
+/** The most a compressed disk may expand to (8 GiB, about four times the root disk). The signed name carries no raw length, so this bounds a decompression bomb. */
+export const MAX_RAW_BYTES = 8 * 1024 * 1024 * 1024;
 
 /** The one listed path matching `pattern`, with the sha256 its name carries. Zero or several is a refusal that names the file, never a digest. */
 function pickOne(paths: readonly string[], pattern: RegExp, label: string): Pick1 {
   const found = paths.flatMap((p) => {
     const m = p.match(pattern);
     // the patterns only match 64 lower-case hex digits
-    return m !== null ? [{ path: p, sha256: m[1]! }] : [];
+    return m !== null ? [{ path: p, sha256: m[1]!, gzip: m[2] !== undefined }] : [];
   });
   if (found.length === 0) throw new CliError(`install: ${label} is not listed in the signed release metadata`);
   if (found.length > 1) throw new CliError(`install: ${label} is listed more than once in the signed release metadata`);
@@ -89,7 +104,7 @@ export function selectTargets(paths: readonly string[], arch: Arch, templates: r
   const binaries = Object.fromEntries(BINARIES.map((b) => [b, pickOne(paths, new RegExp(`^${b}-${arch}-([0-9a-f]{64})$`), `the ${b} for ${arch}`)])) as Record<BinaryName, Pick1>;
   const picked: Record<string, Record<TemplateKind, Pick1>> = {};
   for (const id of templates) {
-    const kinds = Object.fromEntries(TEMPLATE_KINDS.map((k) => [k, pickOne(paths, new RegExp(`^vm-${id}-[0-9a-f]{12}/${k}-${arch}-([0-9a-f]{64})$`), `the ${k} of template ${id} for ${arch}`)])) as Record<TemplateKind, Pick1>;
+    const kinds = Object.fromEntries(TEMPLATE_KINDS.map((k) => [k, pickOne(paths, new RegExp(`^vm-${id}-[0-9a-f]{12}/${k}-${arch}-([0-9a-f]{64})${k === "rootfs" ? "(\\.gz)?" : ""}$`), `the ${k} of template ${id} for ${arch}`)])) as Record<TemplateKind, Pick1>;
     picked[id] = kinds;
   }
   return { binaries, templates: picked };
@@ -100,14 +115,43 @@ function makeStagingDir(root: string): string {
   return mkdtempSync(path.join(root, "fx-vm-bundle-"));
 }
 
-/** Reads a file without following a final symlink (a directory or device fails the read). */
-function readNoFollow(file: string): Buffer {
-  const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW);
-  try {
-    return readFileSync(fd);
-  } finally {
-    closeSync(fd);
+/** Passes bytes through, counting and hashing them; refuses more than `limit`. */
+class Tally extends Transform {
+  readonly hash = createHash("sha256");
+  length = 0;
+  constructor(private readonly limit: number) {
+    super();
   }
+  override _transform(chunk: Buffer, _encoding: BufferEncoding, done: (error?: Error | null, data?: Buffer) => void): void {
+    this.length += chunk.length;
+    if (this.length > this.limit) {
+      done(new Error("too large"));
+      return;
+    }
+    this.hash.update(chunk);
+    done(null, chunk);
+  }
+}
+
+/**
+ * Copies `from` (a final symlink is refused) to a NEW file `to` (O_EXCL, 0600) in pieces, decompressing when `gzip`, and returns the
+ * digests of both sides and the length written. Memory stays flat whatever the size. A failure leaves nothing at `to`.
+ */
+async function copyStreaming(from: string, to: string, gzip: boolean, limit: number): Promise<{ signedSha256: string; rawSha256: string; length: number }> {
+  const fd = openSync(from, constants.O_RDONLY | constants.O_NOFOLLOW);
+  const signed = new Tally(Number.MAX_SAFE_INTEGER);
+  const raw = new Tally(limit);
+  try {
+    // the read stream owns the descriptor and closes it when it ends or fails
+    const source = createReadStream(from, { fd, autoClose: true });
+    const sink = createWriteStream(to, { flags: "wx", mode: 0o600 });
+    if (gzip) await pipeline(source, signed, createGunzip(), raw, sink);
+    else await pipeline(source, signed, raw, sink);
+  } catch (error) {
+    rmSync(to, { force: true });
+    throw error;
+  }
+  return { signedSha256: signed.hash.digest("hex"), rawSha256: raw.hash.digest("hex"), length: raw.length };
 }
 
 /** Writes a new file; O_EXCL refuses anything already at the path, a symlink, hard link or file alike. */
@@ -120,19 +164,29 @@ function writeNew(file: string, bytes: Buffer): void {
   }
 }
 
-const sha256Of = (bytes: Buffer): string => createHash("sha256").update(bytes).digest("hex");
-
-/** Downloads one listed file through the verifying client and stages a copy whose bytes are hashed again. */
-async function stageOne(tuf: StageOptions["tuf"], pick: Pick1, to: string, dest: string, label: string): Promise<StagedFile> {
+/** Downloads one listed file through the verifying client and stages a copy whose bytes are hashed again (decompressed first, for a compressed disk). */
+async function stageOne(tuf: StageOptions["tuf"], pick: Pick1, to: string, dest: string, label: string, maxRawBytes: number): Promise<StagedFile> {
   const got = await tuf.fetchTarget(pick.path);
   if (!got.ok) throw new CliError(`install: ${label} could not be downloaded and verified (${got.state})`);
-  // The name carries the digest, the metadata carries the digest: they must agree, and so must the bytes on disk.
-  if (got.sha256 !== pick.sha256) throw new CliError(`install: ${label} does not match the digest in its signed name`);
-  const bytes = readNoFollow(got.file);
-  if (sha256Of(bytes) !== pick.sha256) throw new CliError(`install: ${label} does not match the signed length and hash`);
-  writeNew(to, bytes);
-  rmSync(got.file, { force: true });
-  return { file: to, sha256: pick.sha256, length: bytes.length, dest };
+  // A plain file: the name carries the digest and the metadata carries the digest, and they must agree. A compressed file's signed digest
+  // is of the compressed bytes and the name's digest is of the raw disk, which is checked after decompression, below.
+  if (!pick.gzip && got.sha256 !== pick.sha256) throw new CliError(`install: ${label} does not match the digest in its signed name`);
+  let copied;
+  try {
+    copied = await copyStreaming(got.file, to, pick.gzip, maxRawBytes);
+  } catch (error) {
+    // something already at the staging path (a planted link or file) is reported as it is: it is not a damaged download
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") throw error;
+    // fx-swallow-ok: the stream's error text can carry a path; the refusal names the file and what was being done
+    throw new CliError(`install: ${label} could not be ${pick.gzip ? "decompressed and " : ""}staged`);
+  } finally {
+    rmSync(got.file, { force: true });
+  }
+  if ((pick.gzip && copied.signedSha256 !== got.sha256) || copied.rawSha256 !== pick.sha256) {
+    rmSync(to, { force: true });
+    throw new CliError(`install: ${label} does not match the signed length and hash`);
+  }
+  return { file: to, sha256: pick.sha256, length: copied.length, dest };
 }
 
 /**
@@ -146,17 +200,18 @@ export async function stageBundle(options: StageOptions): Promise<StagedBundle> 
     throw new CliError(`install: the signed release metadata could not be verified (${state})`);
   }
   const selection = selectTargets(listing.paths, options.arch, options.templates);
+  const maxRawBytes = options.maxRawBytes ?? MAX_RAW_BYTES;
   const dir = makeStagingDir(options.tmpRoot ?? tmpdir());
   try {
     const binaries = {} as Record<BinaryName, StagedFile>;
     const dests: Record<BinaryName, string> = { vmhelper: LAYOUT.helperBinary, jailer: LAYOUT.jailerBinary, firecracker: LAYOUT.firecrackerBinary };
-    for (const name of BINARIES) binaries[name] = await stageOne(options.tuf, selection.binaries[name], path.join(dir, name), dests[name], `the ${name}`);
+    for (const name of BINARIES) binaries[name] = await stageOne(options.tuf, selection.binaries[name], path.join(dir, name), dests[name], `the ${name}`, maxRawBytes);
     const templates: Record<string, Record<TemplateKind, StagedFile>> = {};
     const manifest: Record<string, Record<TemplateKind, string>> = {};
     for (const [id, kinds] of Object.entries(selection.templates)) {
       mkdirSync(path.join(dir, "templates", id), { recursive: true, mode: 0o700 });
       const staged = {} as Record<TemplateKind, StagedFile>;
-      for (const kind of TEMPLATE_KINDS) staged[kind] = await stageOne(options.tuf, kinds[kind], path.join(dir, "templates", id, kind), path.posix.join(LAYOUT.templateDir, id, kind), `the ${kind} of template ${id}`);
+      for (const kind of TEMPLATE_KINDS) staged[kind] = await stageOne(options.tuf, kinds[kind], path.join(dir, "templates", id, kind), path.posix.join(LAYOUT.templateDir, id, kind), `the ${kind} of template ${id}`, maxRawBytes);
       templates[id] = staged;
       manifest[id] = { kernel: staged.kernel.sha256, rootfs: staged.rootfs.sha256 };
     }

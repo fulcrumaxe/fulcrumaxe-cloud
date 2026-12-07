@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { gunzipSync } from "node:zlib";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { vmManifest } from "../../scripts/vm-manifest.mjs";
@@ -57,7 +58,7 @@ async function released(arches: Array<"amd64" | "arm64"> = ["amd64", "arm64"], o
     }
   }
   const out = path.join(work, "release");
-  const { tag, manifest } = vmManifest({ template: "fx-agent", files, outDir: out });
+  const { tag, manifest } = await vmManifest({ template: "fx-agent", files, outDir: out });
   const release = run(["release", "--dir", meta, "--trusted-root", trusted, "--manifest", path.join(out, "vm-manifest.json"), "--targets-key", keyFiles["targets"]!, "--online-key", keyFiles["online"]!]);
   expect(release.err).toBe("");
   expect(release.code).toBe(0);
@@ -173,7 +174,7 @@ describe("the boot gate, against metadata signed by the real release tools", () 
       writeFileSync(file, Buffer.from(`${kind} second image`.repeat(40)));
       files2.push({ kind, arch: "amd64", file });
     }
-    const v2 = vmManifest({ template: "fx-agent", files: files2, outDir: second });
+    const v2 = await vmManifest({ template: "fx-agent", files: files2, outDir: second });
     expect(v2.tag).not.toBe(first.tag);
     const sign = (extra: string[]) => first.run(["release", "--dir", first.meta, "--trusted-root", first.trusted, ...extra, "--targets-key", first.keyFiles["targets"]!, "--online-key", first.keyFiles["online"]!]);
     expect(sign(["--manifest", path.join(second, "vm-manifest.json")]).code).toBe(0);
@@ -224,7 +225,7 @@ describe("the boot gate, against metadata signed by the real release tools", () 
       writeFileSync(file, Buffer.from(`${kind} after the rotation`.repeat(40)));
       files2.push({ kind, arch: "amd64", file });
     }
-    const next = vmManifest({ template: "fx-agent", files: files2, outDir: second });
+    const next = await vmManifest({ template: "fx-agent", files: files2, outDir: second });
     const sign = (extra: string[]) => first.run(["release", "--dir", first.meta, "--trusted-root", first.trusted, "--manifest", path.join(second, "vm-manifest.json"), "--artifacts", second, ...extra, "--targets-key", targets2.key, "--online-key", online2.key]);
 
     // the old image's disk is not in --artifacts: refused, and the message names the vm release and the way out, not only runner files
@@ -246,10 +247,11 @@ describe("the boot gate, against metadata signed by the real release tools", () 
 
   it("a listed file downloads through the client verified against its signed length and digest", async () => {
     const { client, manifest, contents } = await released(["amd64"]);
-    const rootfs = manifest.find((m: { target: string }) => m.target.includes("/rootfs-amd64-"))!;
+    const rootfs = manifest.find((m: { target: string }) => m.target.includes("/rootfs-amd64-") && m.target.endsWith(".gz"))!;
     const outcome = await client.fetchTarget(rootfs.target);
     expect(outcome.ok).toBe(true);
-    if (outcome.ok) expect(readFileSync(outcome.file).equals(contents.get("rootfs:amd64")!)).toBe(true);
+    // the root disk is released gzip-compressed (a release asset must be under 2 GiB): what downloads, verified, is the .gz of the disk
+    if (outcome.ok) expect(gunzipSync(readFileSync(outcome.file)).equals(contents.get("rootfs:amd64")!)).toBe(true);
   });
 
   it("the runner's own update check does not mistake a vm file for a runner release", () => {
@@ -258,13 +260,13 @@ describe("the boot gate, against metadata signed by the real release tools", () 
     expect(runnerPattern.test(`vm-fx-agent-0123456789ab/rootfs-amd64-${"a".repeat(64)}`)).toBe(false);
   });
 
-  it("the manifest tool and the signing tool agree on the file names, and the signing tool refuses a forged entry", () => {
+  it("the manifest tool and the signing tool agree on the file names, and the signing tool refuses a forged entry", async () => {
     const work = mkdtempSync(path.join(tmpdir(), "fx-vm-man-"));
     cleanups.push(() => rmSync(work, { recursive: true, force: true }));
     const file = path.join(work, "k");
     writeFileSync(file, "kernel bytes");
-    const a = vmManifest({ template: "fx-agent", files: [{ kind: "kernel", arch: "amd64", file }], outDir: path.join(work, "a") });
-    const b = vmManifest({ template: "fx-agent", files: [{ kind: "kernel", arch: "amd64", file }], outDir: path.join(work, "b") });
+    const a = await vmManifest({ template: "fx-agent", files: [{ kind: "kernel", arch: "amd64", file }], outDir: path.join(work, "a") });
+    const b = await vmManifest({ template: "fx-agent", files: [{ kind: "kernel", arch: "amd64", file }], outDir: path.join(work, "b") });
     expect(a.tag).toBe(b.tag);
     expect(a.tag).toMatch(/^vm-fx-agent-[0-9a-f]{12}$/);
     expect(a.manifest[0]).toEqual({ target: `${a.tag}/kernel-amd64-${sha("kernel bytes")}`, sha256: sha("kernel bytes"), size: 12 });
@@ -273,11 +275,30 @@ describe("the boot gate, against metadata signed by the real release tools", () 
     for (const forged of [{ ...a.manifest[0], sha256: sha("other") }, { ...a.manifest[0], size: 0 }, { ...a.manifest[0], target: target.replace("kernel-amd64", "initrd-amd64") }, { ...a.manifest[0], target: `../${target}` }, { ...a.manifest[0], target: target.replace("vm-fx-agent", "v1.0.0") }]) {
       expect(() => targetEntries([forged]), JSON.stringify(forged)).toThrow(/vm/);
     }
-    expect(() => vmManifest({ template: "fx-agent", files: [], outDir: path.join(work, "c") })).toThrow(/no files/);
-    expect(() => vmManifest({ template: "fx-agent", files: [{ kind: "initrd", arch: "amd64", file }], outDir: path.join(work, "c") })).toThrow(/unknown kind/);
-    expect(() => vmManifest({ template: "fx-agent", files: [{ kind: "kernel", arch: "amd64", file }, { kind: "kernel", arch: "amd64", file }], outDir: path.join(work, "c") })).toThrow(/twice/);
+    // .gz is for the root disk only: the name carries the raw digest, and the signed hash is the compressed file's
+    const raw = sha("raw disk");
+    const gzHash = sha("compressed disk");
+    const gzOk = { target: `${a.tag}/rootfs-amd64-${raw}.gz`, sha256: gzHash, size: 9 };
+    expect(targetEntries([gzOk])).toEqual([{ path: gzOk.target, length: 9, hashes: { sha256: gzHash } }]);
+    for (const forged of [
+      { target: `${a.tag}/kernel-amd64-${raw}.gz`, sha256: gzHash, size: 9 },
+      { target: `${a.tag}/agent-arm64-${raw}.gz`, sha256: gzHash, size: 9 },
+      { target: `${a.tag}/kernel-amd64-${raw}.gz`, sha256: raw, size: 9 },
+      { target: `${a.tag}/agent-amd64-${raw}.gz`, sha256: raw, size: 9 },
+      { ...gzOk, sha256: raw },
+      { ...gzOk, sha256: "zz".repeat(32) },
+      { ...gzOk, sha256: gzHash.toUpperCase() },
+      { ...gzOk, sha256: gzHash.slice(0, 62) },
+      { ...gzOk, sha256: undefined },
+      { ...gzOk, size: 0 },
+    ]) {
+      expect(() => targetEntries([forged]), JSON.stringify(forged)).toThrow(/vm/);
+    }
+    await expect(vmManifest({ template: "fx-agent", files: [], outDir: path.join(work, "c") })).rejects.toThrow(/no files/);
+    await expect(vmManifest({ template: "fx-agent", files: [{ kind: "initrd", arch: "amd64", file }], outDir: path.join(work, "c") })).rejects.toThrow(/unknown kind/);
+    await expect(vmManifest({ template: "fx-agent", files: [{ kind: "kernel", arch: "amd64", file }, { kind: "kernel", arch: "amd64", file }], outDir: path.join(work, "c") })).rejects.toThrow(/twice/);
     mkdirSync(path.join(work, "empty"));
     writeFileSync(path.join(work, "empty", "z"), "");
-    expect(() => vmManifest({ template: "fx-agent", files: [{ kind: "agent", arch: "arm64", file: path.join(work, "empty", "z") }], outDir: path.join(work, "c") })).toThrow(/empty/);
+    await expect(vmManifest({ template: "fx-agent", files: [{ kind: "agent", arch: "arm64", file: path.join(work, "empty", "z") }], outDir: path.join(work, "c") })).rejects.toThrow(/empty/);
   });
 });

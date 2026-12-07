@@ -16,7 +16,7 @@
  * the updater is "not configured in this build": it makes no network call and writes nothing.
  */
 import { createHash, randomBytes } from "node:crypto";
-import { chmodSync, existsSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, openSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { Updater, type Fetcher } from "tuf-js";
 import { BadVersionError, DownloadError, DownloadLengthMismatchError, ExpiredMetadataError, RepositoryError, RuntimeError, ValueError } from "tuf-js/dist/error.js";
@@ -62,7 +62,7 @@ export interface TufClientOptions {
 }
 
 /** The largest release file this client will download (the metadata's own length is checked as well). */
-export const MAX_TARGET_BYTES = 512 * 1024 * 1024;
+export const MAX_TARGET_BYTES = 2 * 1024 * 1024 * 1024 - 1; // a GitHub release asset is under 2 GiB, so a signed file is too
 const SHA256_HEX = /^[0-9a-f]{64}$/;
 /** A target path is relative, plain and short: no dot segments, no encoded characters, no query or fragment. */
 const TARGET_PATH = /^[A-Za-z0-9][A-Za-z0-9._+-]*(?:\/[A-Za-z0-9][A-Za-z0-9._+-]*)*$/;
@@ -102,8 +102,21 @@ function seedRoot(dir: string, buildRoot: string): void {
   renameSync(staging, file);
 }
 
+/** Hashed in pieces: a release file can be over 2 GiB, which `readFileSync` refuses. */
 function sha256File(file: string): string {
-  return createHash("sha256").update(readFileSync(file)).digest("hex");
+  const hash = createHash("sha256");
+  const buffer = Buffer.allocUnsafe(1024 * 1024);
+  const fd = openSync(file, "r");
+  try {
+    for (;;) {
+      const n = readSync(fd, buffer, 0, buffer.length, null);
+      if (n === 0) break;
+      hash.update(buffer.subarray(0, n));
+    }
+  } finally {
+    closeSync(fd);
+  }
+  return hash.digest("hex");
 }
 
 function dateOf(bytes: Buffer | undefined): string | undefined {

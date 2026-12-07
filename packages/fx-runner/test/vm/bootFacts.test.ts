@@ -92,6 +92,20 @@ describe("the facts of the one signed release (criteria 1 to 3)", () => {
     }
   });
 
+  it("takes a .gz root disk by the digest in its name, and only for the root disk", async () => {
+    const gz = (kind: string, d: string): string => `${path1("0123456789ab", kind, h(d))}.gz`;
+    const plain = (kind: string, d: string): string => path1("0123456789ab", kind, h(d));
+    // a compressed root disk resolves, with the raw digest
+    const ok = source({ answers: [okListing(plain("kernel", "a"), gz("rootfs", "b"), plain("agent", "c"))] });
+    expect(await ok.src.inspect()).toEqual({ ok: true, arch: "amd64", release: "vm-fx-agent-0123456789ab", digests: { kernel: h("a"), rootfs: h("b"), agent: h("c") } });
+    // a compressed kernel is not a kernel entry (mutation: .gz accepted for any kind)
+    expect(await codeOf(source({ answers: [okListing(gz("kernel", "a"), plain("rootfs", "b"), plain("agent", "c"))] }).src)).toBe("image_not_listed");
+    // a compressed agent is not an agent entry
+    expect(await codeOf(source({ answers: [okListing(plain("kernel", "a"), plain("rootfs", "b"), gz("agent", "c"))] }).src)).toBe("image_incomplete");
+    // the same root disk listed plain and compressed
+    expect(await codeOf(source({ answers: [okListing(plain("kernel", "a"), plain("rootfs", "b"), gz("rootfs", "b"), plain("agent", "c"))] }).src)).toBe("image_listed_ambiguous");
+  });
+
   it("is image_incomplete when the matching release has no agent entry", async () => {
     expect(await codeOf(source({ answers: [okListing(path1("0123456789ab", "kernel", h("a")), path1("0123456789ab", "rootfs", h("b")))] }).src)).toBe("image_incomplete");
     expect(await codeOf(source({ answers: [okListing(path1("0123456789ab", "kernel", h("a")), path1("0123456789ab", "rootfs", h("b")), path1("0123456789ab", "agent", h("c"), "arm64"))] }).src)).toBe("image_incomplete");

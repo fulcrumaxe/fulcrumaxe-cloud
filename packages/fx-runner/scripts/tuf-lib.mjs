@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import { Metadata, MetaFile, Signature, Snapshot, TargetFile, Targets, Timestamp } from "@tufjs/models";
 import { SIDECAR_ENTRY, artifactName } from "./release-manifest.mjs";
 import { SIDECAR_ARCHIVE } from "./sidecar.mjs";
+import { fileDigest } from "./file-digest.mjs";
 
 const DAY_MS = 86_400_000;
 const SPEC_VERSION = "1.0.31";
@@ -19,7 +20,8 @@ const SEMVER = /^\d+\.\d+\.\d+$/;
 const SHA256_HEX = /^[0-9a-f]{64}$/;
 /** The release tag of a microVM image, `vm-<template>-<12 hex>`: every file of one image lives under it. */
 const VM_TAG = /^vm-[a-z][a-z0-9-]{0,30}-[0-9a-f]{12}$/;
-const VM_TARGET = /^vm-[a-z][a-z0-9-]{0,30}-[0-9a-f]{12}\/(?:kernel|rootfs|agent)-(?:amd64|arm64)-([0-9a-f]{64})$/;
+// A root disk is released gzip-compressed (a release asset must be under 2 GiB): `rootfs-<arch>-<sha256 of the RAW disk>.gz`, whose signed length and hash are the .gz file's.
+const VM_TARGET = /^vm-[a-z][a-z0-9-]{0,30}-[0-9a-f]{12}\/(?:(?:kernel|agent)-(?:amd64|arm64)-([0-9a-f]{64})|rootfs-(?:amd64|arm64)-([0-9a-f]{64})(\.gz)?)$/;
 
 /** Days each role lives for, unless a flag says otherwise. The runbook states the re-sign cadence these imply. */
 export const DEFAULT_EXPIRY_DAYS = Object.freeze({ root: 365, targets: 90, snapshot: 14, timestamp: 14 });
@@ -388,8 +390,8 @@ function compareArtifact(artifacts, name, entry) {
     return "missing";
   }
   if (!stat.isFile()) fail(`the artifact for ${name} is not a regular file`);
-  const bytes = readFileSync(file);
-  if (bytes.length !== entry.length || sha256(bytes) !== entry.hashes?.sha256) fail(`the artifact for ${name} does not match the length and SHA-256 the signed targets list`);
+  const digest = fileDigest(file);
+  if (digest.size !== entry.length || digest.sha256 !== entry.hashes?.sha256) fail(`the artifact for ${name} does not match the length and SHA-256 the signed targets list`);
   return "ok";
 }
 
@@ -403,7 +405,11 @@ export function targetEntries(manifest) {
       // A microVM image file (D#587 B-1): named by its own digest, so a released file is never replaced and a digest can be looked up by name.
       const named = VM_TARGET.exec(String(entry.target));
       if (named === null) fail("a manifest entry has a target that is not vm-<template>-<12 hex>/<kernel|rootfs|agent>-<arch>-<sha256>");
-      if (entry.sha256 !== named[1] || !Number.isSafeInteger(entry.size) || entry.size < 1) fail("a vm manifest entry's sha256 must be the one in its name, and its size a positive integer");
+      // The name's digest is the signed one, except for a compressed root disk: its name has the raw disk's digest and its signed hash is the .gz file's.
+      const compressed = named[3] !== undefined;
+      const nameDigest = named[1] ?? named[2];
+      if (compressed ? typeof entry.sha256 !== "string" || !SHA256_HEX.test(entry.sha256) || entry.sha256 === nameDigest : entry.sha256 !== nameDigest) fail("a vm manifest entry's sha256 must be the one in its name (the compressed file's, for a .gz root disk), and its size a positive integer");
+      if (!Number.isSafeInteger(entry.size) || entry.size < 1) fail("a vm manifest entry's sha256 must be the one in its name (the compressed file's, for a .gz root disk), and its size a positive integer");
       return { path: entry.target, length: entry.size, hashes: { sha256: entry.sha256 } };
     }
     if (typeof entry.version !== "string" || !SEMVER.test(entry.version)) fail("a manifest entry has a version that is not x.y.z");
