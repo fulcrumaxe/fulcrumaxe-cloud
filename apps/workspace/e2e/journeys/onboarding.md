@@ -1,7 +1,7 @@
 # Onboarding journeys (J1 here; J1b, J2, J3, J4, J5, J11, J12 and J-TW stack on it)
 
 Spec: `apps/workspace/e2e/journey-onboarding-j1.spec.ts`. Shared code, the mock and the gate: `apps/workspace/e2e/helpers/onboarding-journey.ts` (the staging
-origin rules are `helpers/journey.ts`'s). Config: `apps/workspace/playwright.onboarding-journeys.config.ts`, one project per journey family (`j1`, `j4`, `j5`, `j1b`, `j2`, `j3`, `j11`, `j12`; J1b, J2, J3, J11 and J12 also run as `<id>-phone` and `<id>-tablet`). Every journey
+origin rules are `helpers/journey.ts`'s). Config: `apps/workspace/playwright.onboarding-journeys.config.ts`, one project per journey family (`j1`, `j4`, `j5`, `j1b`, `j2`, `j3`, `j11`, `j12`, `jtw`; J1b, J2, J3, J11, J12 and J-TW also run as `<id>-phone` and `<id>-tablet`). Every journey
 acts through the app's own controls, reloads and reads the result back. Ledger rows (`test-results/onboarding-ledger.jsonl`, or `JOURNEY_LEDGER`) carry
 `mode` (`dry` or `live`), `label` (`mock` in a dry run; `nested`, `real-hetzner` or `dev install` live), journey, name, value and source (`ui`, `api`, `machine`, `fixture`).
 
@@ -136,6 +136,31 @@ Spec `journey-onboarding-j12.spec.ts` (project `j12`). Dry run against `MockPubl
 
 Plant the sentinels where the engine holds each secret before the run, and plant the issue and the comment from an account that is not a collaborator. The scan reports the write's index and the sentinel's, never the text. A scan that read no write fails: it proves nothing.
 
+## J-TW, the private twin
+
+Spec `journey-onboarding-jtw.spec.ts` (project `jtw`, and `jtw-phone`, `jtw-tablet`). Dry run against `MockTwin` (`helpers/onboarding-twin.ts`, on `MockOnboarding`): a public repo `acme/site` and its twin `acme/site-private`, with the twin's own routes
+(create, read, check, merge, pause, resume, paths, issues) answered in the published shapes, and the three jobs (`twin_seed`, `twin_publish`, `twin_sync`) offered only to a runner whose hello lists `twin_v1`
+(`jobs` and `withheld` record it). The page is Onboarding for the create, the seed, the survey and the install, and the Repos app's twin card for everything after. Parity is read from the card's own lines in both modes: `in_parity` means no open publish or sync PR,
+"Waiting to publish: 0 merged changes" and "<public repo> has 0 new changes"; anything else reads `lag`. What only GitHub or the engine can do is the mock's stand-in in a dry run (`fixture`) and a Team Lead action in a live one:
+the spec prints `MANUAL STEP: <what>` and waits for the page to show it, pressing **Check again** on every pass.
+
+| Step | Test | Number in the ledger | Dry run | Live half |
+|---|---|---|---|---|
+| Public repo gets the choice card; **Make a private twin** sends one create, goes to GitHub and returns | J-TW.1 | `twin_choice_card_shown` (1), `twin_listed_after_reload`, `create_to_seed_done_s` (the three rows read Done after a reload) | the stand-in GitHub page sends the browser back | **owner step**: approve the private repo's creation on GitHub (the test account); the run waits for the return |
+| Place the twin, **Survey again**, approve the plan | J-TW.2 | `plan_choice_after_reload`, `survey_rows` (1 or more), `plan_done_after_reload` | the page | the same |
+| Install PR, **Merge and continue**, Live | J-TW.3 | `install_pr`, `merge_to_live_s` (180 or less) | the page | the same |
+| One engine PR merged on the twin, then the publish PR merged from the card | J-TW.4 | `publish_pr`, `parity_before_publish_merge` (`lag`), `parity_after_publish` (`in_parity`) | `engineMergesPr()` (`fixture` stand-in), the card's own Merge | merge one PR the engine made on `<repo>-private` (**Team Lead**), then the card's Merge |
+| A commit on the public repo, the sync PR, its merge | J-TW.5 | `sync_pr`, `merge_button_on_sync_pr` (0), `parity_after_sync` (`in_parity`) | `publicEdit()`, `engineMergesSync()` | commit one change to the public repo's default branch (through the org-repo admin account), then merge the sync PR on the private repo |
+| Private twin turns public (refused), undone by Pause then Resume | J-TW.6 | `twin_not_private_copy_matches` (1), `twin_not_private_copy_after_undo` (0) | `privateTurnsPublic()` | make `<repo>-private` public, then private again, in GitHub's settings |
+| Public repo turns private (a note; the twin keeps its buttons), undone | J-TW.7 | `public_repo_private_note_matches` (1), `public_repo_private_note_after_undo` (0), `twin_jobs_offered` (`twin_seed,twin_publish,twin_sync`, dry only) | `publicTurnsPrivate()` | make the public repo private, then public again |
+
+The PR numbers (`publish_pr`, `sync_pr`) and the parity words are read from the page in both modes. A twin refused as `twin_not_private` has no **Check again**; Pause then Resume brings it back once the repo is private.
+
+**Live variables beyond J1's:** `JOURNEY_PUBLIC_REPO` (owner/name of the public test repo; the twin is named `<name>-private`, the default of the choice card). No machine-file numbers are needed. No extra model run is added (the Haiku hostile-fixture run is Ruling 89's, O-89-4). Label `dev install`.
+
+**Test resources (O-89-6, Ruling 94).** The public test repo and the private twin test repo live under the test org and are made through the org-repo admin account (the one that creates repos under the test org); the owner's test sign-in is used for the GitHub approval on the create. Delete **both** repos after the run
+(GitHub's Settings, Danger zone, or `gh repo delete` as the org-repo admin account). A failed run leaves the twin in whatever state it stopped: if `<repo>-private` was made public, make it private again before deleting.
+
 ## Dry run (offline, no account, nothing created)
 
     pnpm --filter workspace build
@@ -192,4 +217,4 @@ Treat `test-results/` (traces and the saved sign-in file) as secret: it holds se
 - **Live run:** the same page numbers on real machinery, plus the VM's own numbers (`source: machine`): preflight counts, install sub-steps, the sandbox's name.
 - **Neither:** nothing is left out. The numbers only GitHub or a machine can give (J1b's PR author and sentinel count, J2's first commit, J11's function-log count, J12's writes) are the mock's in a dry run (`fixture`) and the machine file's live.
 
-Dry run, one project at a time: `--project=j1`, `--project=j4`, `--project=j5`, `--project=j1b`, `--project=j2`, `--project=j3`, `--project=j11`, `--project=j12` (and the `-phone` and `-tablet` forms of the last five).
+Dry run, one project at a time: `--project=j1`, `--project=j4`, `--project=j5`, `--project=j1b`, `--project=j2`, `--project=j3`, `--project=j11`, `--project=j12`, `--project=jtw` (and the `-phone` and `-tablet` forms of the last six).
