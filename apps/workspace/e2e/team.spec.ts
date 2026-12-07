@@ -2772,7 +2772,7 @@ test.describe("Team app", () => {
     await open(page);
     await press(t(page, "tm-next-move"));
     await press(t(page, "tm-move-go"));
-    await expect(t(page, "tm-next-note")).toHaveText("That machine can't take the project right now. Pick another.");
+    await expect(t(page, "tm-next-note")).toHaveText("One project per machine: that machine is already running a project. Pick another.");
     await expect(t(page, "tm-move")).toBeVisible();
     await clean(page, errors);
   });

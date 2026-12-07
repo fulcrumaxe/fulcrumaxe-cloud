@@ -516,7 +516,7 @@ export const TABS = [["machines", "Machines"], ["servers", "Servers"], ["fleet",
  * the KVM fact as absent; one that reported nothing (an older runner) says nothing about KVM.
  */
 export const tierText = (tier, kvm) =>
-  tier === "microvm" ? "MicroVM isolation" : tier === "standard" ? "Standard isolation: one project on this machine" + (kvm === "absent" ? " (no KVM)" : "") : "Isolation not reported yet";
+  tier === "microvm" ? "MicroVM isolation" : tier === "standard" ? "Standard isolation" + (kvm === "absent" ? " (no KVM)" : "") : "Isolation not reported yet";
 
 // D#845 FU-225: the vm-install hint a standard machine with KVM shows. The Onboarding app says the same words (onboarding-engine.js, microvm_helper_missing); a test pins that they match.
 export const VM_INSTALL_COMMAND = "fx-runner vm install";
@@ -1217,7 +1217,7 @@ const ACTION_BY_CODE = {
   repo_visibility_unknown: "GitHub didn't say whether that repository is public or private. Try again in a minute",
   operate_public_pending: "Operate isn't available for public repos yet. The engine can watch this repo, but won't act on it",
   machine_not_eligible: "That machine can't take this project right now",
-  machine_single_project: "That machine uses Standard isolation and already hosts a project",
+  machine_single_project: "One project per machine: that machine is already running a project",
   placement_busy: "Another change to that machine is in progress. Try again in a moment",
   carry_pending: "The team's memory is still on its way from the last move. Wait for it, or choose Start without the memory on the Team page",
 };

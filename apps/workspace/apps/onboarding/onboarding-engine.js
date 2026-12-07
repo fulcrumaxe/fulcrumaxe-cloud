@@ -86,7 +86,7 @@ const FIXES = {
   claude_missing: (nm) => ["Claude isn't installed on " + nm + ". Install it:", CLAUDE_INSTALL],
   claude_signed_out: (nm) => ["Run claude on " + nm + " and sign in", "claude"],
   claude_too_old: (nm) => ["Claude on " + nm + " is too old. Update it:", "claude update"],
-  microvm_no_kvm: (nm) => ["No KVM on " + nm + ". It will use Standard isolation (one project)"],
+  microvm_no_kvm: (nm) => ["No KVM on " + nm + ". It will use Standard isolation"],
   microvm_helper_missing: (nm) => [nm + " can run microVMs. Run fx-runner vm install on it. It asks for your password once.", "fx-runner vm install"],
   microvm_helper_not_ready: (nm) => ["The microVM helper on " + nm + " isn't ready. Restart it:", "sudo systemctl restart fx-vmhelper"],
   microvm_helper_out_of_date: (nm) => ["The microVM helper on " + nm + " is out of date. Update it:", "fx-runner vm install"],
@@ -163,8 +163,8 @@ export function machineContext(body, nowMs) {
   return { name: typeof r.name === "string" && r.has_name !== false ? r.name.trim() : "", offline: r.state === "offline" || r.state === "not_responding", last_seen_min: Math.max(0, Math.floor((nowMs - heard(r)) / 60000)) };
 }
 
-/** The copy of the project step's machine list for a machine that cannot take another project, or "". */
-export const machineChoiceLine = (m) => (m && m.tier === "standard" && m.hasProject === true ? "Standard isolation hosts one project" : "");
+/** The copy of the project step's machine list for a machine that cannot take another project, or "". One engine per machine on every tier, so the isolation tier plays no part; `repo` names the project it runs when known. */
+export const machineChoiceLine = (m) => (m && m.hasProject === true ? "One project per machine: this machine is running " + (typeof m.repo === "string" && m.repo.trim() !== "" ? m.repo.trim() : "a project") + "." : "");
 /** "Public" or "Private" for a repo in the picker; "" when GitHub has not said. */
 export const visibilityLabel = (v) => (v === "public" ? "Public" : v === "private" ? "Private" : "");
 
@@ -526,7 +526,7 @@ export function linkedLine(at, ip) {
 
 /**
  * The machines the confirm offers, from GET /api/runners (names, state, link facts) and, when it answered, GET /api/machines (isolation tier and the project a machine hosts).
- * `ok` is whether it can take this project now; otherwise `note` says why. A standard-isolation machine that hosts a project is greyed, never hidden.
+ * `ok` is whether it can take this project now; otherwise `note` says why. A machine that hosts a project is greyed, never hidden.
  */
 export function machineChoices(runners, machines) {
   const extra = new Map((machines && Array.isArray(machines.machines) ? machines.machines : []).filter((m) => m && typeof m.id === "string").map((m) => [m.id, m]));
@@ -535,7 +535,7 @@ export function machineChoices(runners, machines) {
     const engine = r.facts && r.facts.engine;
     const tier = m.tier === "microvm" || m.tier === "standard" ? m.tier : engine === "microvm" ? "microvm" : engine === "os_sandbox" ? "standard" : null;
     const live = m.live === true || (m.live === undefined && (r.state === "online_idle" || r.state === "busy"));
-    const full = machineChoiceLine({ tier, hasProject: !!m.running });
+    const full = machineChoiceLine({ tier, hasProject: !!m.running, repo: m.running && m.running.name });
     return { id: r.id, name: typeof r.name === "string" && r.name.trim() !== "" ? r.name.trim() : "Unnamed machine", tier, linked: linkedLine(r.linked_at, r.linked_from_ip), ok: live && !full, note: !live ? "Offline" : full };
   });
 }
@@ -557,7 +557,7 @@ const PLACE_BY_CODE = {
   setup_exists: ["This repo is already being set up.", "setup"],
   account_not_active: ["This account isn't active, so a project can't be placed right now."],
   project_already_placed: ["This project is already placed on a machine."],
-  machine_single_project: ["Standard isolation hosts one project, and that machine already has one. Pick another machine."],
+  machine_single_project: ["One project per machine, and that machine already has one. Pick another machine."],
   machine_not_eligible: ["That machine can't take a project right now. Pick another machine."],
   no_eligible_machine: [NO_MACHINE + ". Add a machine, or free one up.", "machine"],
   operate_consent_stale: ["The repos operate would also run have changed. Read the list again and confirm again."],

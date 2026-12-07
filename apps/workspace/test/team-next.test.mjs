@@ -296,7 +296,7 @@ describe("the buttons", () => {
       [e(402, "plan_required"), "The engine needs the Engine plan. Choose it in Onboarding."], [e(402, "engine_quantity"), "Every engine on your plan is in use. Add an engine in Onboarding."],
       [e(402, "plan_ended"), "The Engine plan ended. Renew it first."], [e(402, "account_held"), "This account is on hold."],
       [e(409, "operate_off"), "Operate is off. Turn it on first."], [e(409, "start_pending"), "A start is already waiting for the machine."], [e(409, "not_placed"), "This project isn't on a machine."],
-      [e(409, "machine_single_project"), "That machine can't take the project right now. Pick another."], [e(409, "project_not_placed"), "This project isn't on a machine."], [e(409, "placement_busy"), "That didn't go through. Try again."],
+      [e(409, "machine_single_project"), "One project per machine: that machine is already running a project. Pick another."], [e(409, "project_not_placed"), "This project isn't on a machine."], [e(409, "placement_busy"), "That didn't go through. Try again."],
       [e(403, "forbidden"), "Only an owner or admin can do that."], [e(404, "not_found"), "That repository or machine no longer exists."], [e(401, "x"), "Your session has ended. Sign in again."],
       [e(500, "something_new"), "That didn't go through. Try again."], [e(409, "constructor"), "That didn't go through. Try again."],
     ];
@@ -378,7 +378,7 @@ describe("the buttons", () => {
     const refused = await rig(gone(), { routes: { ["POST " + MOVE]: e(409, "machine_single_project") } });
     await refused.t.operate.askMove();
     expect(await refused.t.operate.moveNow()).toBe(false);
-    expect(refused.t.view().next.note).toBe("That machine can't take the project right now. Pick another.");
+    expect(refused.t.view().next.note).toBe("One project per machine: that machine is already running a project. Pick another.");
     expect(refused.t.view().next.move).not.toBeNull();
     const down = await rig(gone());
     down.table["GET /api/runners"] = e(500, "x");

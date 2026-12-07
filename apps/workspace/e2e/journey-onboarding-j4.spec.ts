@@ -113,16 +113,25 @@ test("J4.3 project B goes to the second machine; each machine lists only its own
   expect(Number(machineNumber(J, "vm_probe_reachable", LIVE ? 0 : mock.probe(mock.machines[0]!.id) === "refused" ? 0 : 1))).toBe(0);
 });
 
-test("J4.4 a third placement on the J1 machine answers 1 machine_single_project, and nothing is placed", async ({ page }) => {
-  await choose(page, C, nameA);
-  const answered = page.waitForResponse((r) => /\/api\/runners\/repos\/[^/]+\/place$/.test(new URL(r.url()).pathname) && r.request().method() === "POST");
-  await ob(page, "ob-pick-confirm").click();
-  const res = await answered;
-  const body = (await res.json()) as { error?: { code?: string } };
-  expect([res.status(), body.error?.code]).toEqual([409, "machine_single_project"]);
+test("J4.4 a third placement on the J1 machine is not offered, the cloud answers 1 machine_single_project, and nothing is placed", async ({ page }) => {
+  // The project step greys the machine that already runs a project and says why (any tier), so Confirm cannot be pressed for it.
+  await openApp(page, "onboarding");
+  await ob(page, "ob-pick-repo").filter({ hasText: C }).click();
+  await expect(ob(page, "ob-pick-heading")).toContainText(C);
+  const option = ob(page, "ob-pick-machine").filter({ hasText: nameA });
+  await expect(option).toContainText("One project per machine");
+  await expect(option).not.toContainText("Standard isolation");
+  await expect(option.locator("input")).toBeDisabled();
+  await expect(ob(page, "ob-pick-confirm")).toBeDisabled();
+  // What the cloud answers to a placement that gets past the page (a second tab, a stale list): read from the app's own routes.
+  const repos = (await api(page, "GET", "/api/runners/repos/picker")).body.repos as { id: string; name: string }[];
+  const machines = (await api(page, "GET", "/api/machines")).body.machines as { id: string; name: string }[];
+  const repo = repos.find((r) => r.name === C);
+  const machine = machines.find((m) => m.name === nameA);
+  expect([Boolean(repo), Boolean(machine)]).toEqual([true, true]);
+  const res = await api(page, "POST", `/api/runners/repos/${repo!.id}/place`, { runner_id: machine!.id });
+  expect([res.status, res.body?.error?.code]).toEqual([409, "machine_single_project"]);
   ledger(J, "third_placement_machine_single_project", 1, "api");
-  await expect(ob(page, "ob-pick-error")).toContainText("Pick another machine.");
-  await expect(ob(page, "ob-pick-error")).not.toContainText("server text");
   await reload(page, "runners");
   await tab(page, "machines");
   await expect(fact(card(page, nameA), "Capacity")).toHaveText(`Running ${A}`);

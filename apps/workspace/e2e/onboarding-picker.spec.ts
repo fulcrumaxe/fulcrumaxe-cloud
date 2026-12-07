@@ -188,7 +188,7 @@ test.describe("the project picker and confirm (D#845 ON-7b)", () => {
     });
     await boot(page, m);
     await pickRepo(page, R1);
-    await expect(ob(page).locator('[data-testid="ob-pick-machine"]').first()).toContainText("Standard isolation hosts one project");
+    await expect(ob(page).locator('[data-testid="ob-pick-machine"]').first()).toContainText("One project per machine: this machine is running acme/other.");
     await expect(ob(page).locator('[data-testid="ob-pick-machine"]').nth(1)).toContainText("Offline");
     await expect(tid(page, "no-eligible")).toHaveText("Every machine is full or offline");
     await expect(tid(page, "confirm")).toBeDisabled();
@@ -203,7 +203,7 @@ test.describe("the project picker and confirm (D#845 ON-7b)", () => {
     [409, "account_not_active", /This account isn't active/],
     [409, "repo_visibility_unknown", /GitHub didn't say whether acme\/api is public or private\. Try again in a minute\./],
     [409, "project_already_placed", /already placed on a machine/],
-    [409, "machine_single_project", /Standard isolation hosts one project/],
+    [409, "machine_single_project", /One project per machine, and that machine already has one/],
     [409, "machine_not_eligible", /That machine can't take a project right now/],
     [409, "no_eligible_machine", /Every machine is full or offline/],
     [409, "operate_consent_stale", /have changed/],

@@ -293,7 +293,7 @@ describe("the engine track's states (criterion 1: one fixture and one copy asser
     // while the step is still open, a doctor line for a machine with no KVM is informational and does not mark the step failed
     const open = at(track({ machine: "active" }), "machine", { machine: { doctor: [{ code: "microvm_no_kvm" }] } });
     expect(open.failed).toBe(false);
-    expect(open.lines).toContain("No KVM on box-1. It will use Standard isolation (one project)");
+    expect(open.lines).toContain("No KVM on box-1. It will use Standard isolation");
   });
 
   // D#845 ON-17a2p: the three §4 lines that read differently on screen before, and the reason in the bundle line.
@@ -359,9 +359,13 @@ describe("the engine track's states (criterion 1: one fixture and one copy asser
     const v = at(steps, "project", { project: { no_eligible_machine: true } });
     expect(v.lines).toEqual(["Every machine is full or offline"]);
     expect(v.actions).toEqual([{ id: "add_machine", label: "Add a machine", app: "runners" }]);
-    expect(machineChoiceLine({ tier: "standard", hasProject: true })).toBe("Standard isolation hosts one project");
+    expect(machineChoiceLine({ tier: "standard", hasProject: true, repo: "acme/web" })).toBe("One project per machine: this machine is running acme/web.");
+    expect(machineChoiceLine({ tier: "standard", hasProject: true })).toBe("One project per machine: this machine is running a project.");
     expect(machineChoiceLine({ tier: "standard", hasProject: false })).toBe("");
-    expect(machineChoiceLine({ tier: "microvm", hasProject: true })).toBe("");
+    // A microVM-capable machine hosts one project too, and its sentence does not mention the isolation tier.
+    expect(machineChoiceLine({ tier: "microvm", hasProject: true, repo: "acme/web" })).toBe("One project per machine: this machine is running acme/web.");
+    expect(machineChoiceLine({ tier: "microvm", hasProject: true })).not.toMatch(/Standard isolation/);
+    expect(machineChoiceLine({ tier: "microvm", hasProject: false })).toBe("");
     expect(machineChoiceLine(null)).toBe("");
   });
 
@@ -693,7 +697,11 @@ describe("the project picker's reads and words (ON-7b)", () => {
     ] };
     const machines = { machines: [{ id: C, tier: "standard", live: true, running: { repo_id: A, name: "acme/a" } }] };
     const out = machineChoices(runners, machines);
-    expect(out.map((m) => [m.name, m.ok, m.note])).toEqual([["box-1", true, ""], ["Unnamed machine", false, "Offline"], ["std", false, "Standard isolation hosts one project"]]);
+    expect(out.map((m) => [m.name, m.ok, m.note])).toEqual([["box-1", true, ""], ["Unnamed machine", false, "Offline"], ["std", false, "One project per machine: this machine is running acme/a."]]);
+    // A microVM-capable machine that already runs a project is full as well, and the sentence does not mention Standard isolation.
+    const mv = machineChoices({ runners: [{ id: A, name: "box-1", state: "online_idle", facts: { engine: "microvm" } }] }, { machines: [{ id: A, tier: "microvm", live: true, running: { repo_id: C, name: "acme/b" } }] });
+    expect(mv[0]).toMatchObject({ tier: "microvm", ok: false, note: "One project per machine: this machine is running acme/b." });
+    expect(mv[0].note).not.toMatch(/Standard isolation/);
     expect(out[0].linked).toBe("Linked 2026-11-20 from 203.0.113.9");
     expect(out[1].linked).toBe("");
     // Without the machines read, tier comes from what the runner reported and nothing is greyed for a project it cannot see.
@@ -771,7 +779,7 @@ describe("the project picker's reads and words (ON-7b)", () => {
     expect(placeRefusal({ code: "machine_not_eligible", status: 409, reason: 7 }).text).toBe(plain);
     expect(placeRefusal({ code: "machine_not_eligible", status: 409, reason: "__proto__" }).text).toBe(plain);
     // A reason beside any other code changes nothing: machine_single_project keeps its own sentence.
-    expect(placeRefusal({ code: "machine_single_project", status: 409, reason: "low_disk" }).text).toMatch(/Standard isolation hosts one project/);
+    expect(placeRefusal({ code: "machine_single_project", status: 409, reason: "low_disk" }).text).toMatch(/^One project per machine/);
     expect(placeRefusal({ code: "machine_not_eligible", status: 409, reason: "low_memory" }).text).toMatch(/4 GB/);
     expect(placeRefusal({ code: "machine_not_eligible", status: 409, reason: "low_disk" }).text).toMatch(/10 GB/);
   });
