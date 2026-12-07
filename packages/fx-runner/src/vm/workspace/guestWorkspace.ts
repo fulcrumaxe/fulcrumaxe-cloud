@@ -28,7 +28,7 @@ export const DEFAULT_GUEST_PATHS: GuestPaths = Object.freeze({ workspace: GUEST_
 const UNPACK_MS = 10 * 60_000;
 
 export class GuestWorkspaceError extends Error {
-  constructor(readonly code: "unpack_failed" | "unpack_timeout" | "guest_unreachable" | "workspace_missing") {
+  constructor(readonly code: "unpack_failed" | "unpack_timeout" | "guest_unreachable" | "workspace_missing" | "aborted") {
     super(code);
     this.name = "GuestWorkspaceError";
   }
@@ -135,15 +135,29 @@ export async function runInGuest(guest: SdkSandbox, spec: { cmd: string; args: r
   }
 }
 
+/** How long the cleanup after a stop may take: it is best effort, and a guest that does not answer is the caller's VM teardown to deal with. */
+const ABORT_CLEANUP_MS = 10_000;
+
 /**
  * Puts the verified archive into the guest and builds its git state. Any failure is a closed `GuestWorkspaceError`; nothing the guest printed is kept.
+ *
+ * A stopped `signal` takes effect during the transfer and the unpack, not only between steps: the file transfer is abandoned, a running unpack is killed, and the call throws
+ * `GuestWorkspaceError("aborted")`. Whatever the stop left in the guest (the staging files, a half-unpacked workspace) is then removed, best effort; the caller still owns the guest
+ * and ends it, so a cleanup the guest could not answer leaves nothing the caller's teardown would miss.
  */
-export async function sendWorkspace(guest: SdkSandbox, archive: WorkspaceArchive, paths: GuestPaths = DEFAULT_GUEST_PATHS): Promise<void> {
+export async function sendWorkspace(guest: SdkSandbox, archive: WorkspaceArchive, paths: GuestPaths = DEFAULT_GUEST_PATHS, signal?: AbortSignal): Promise<void> {
+  const aborted = (): boolean => signal?.aborted === true;
+  const abandon = async (): Promise<never> => {
+    await runInGuest(guest, { cmd: "sh", args: ["-c", 'rm -rf -- "$1" "$2"', "fx-abandon", paths.workspace, paths.stage] }, ABORT_CLEANUP_MS).catch(() => undefined); // fx-swallow-ok: best effort; a guest that cannot answer is ended by its owner, and the stop is reported either way
+    throw new GuestWorkspaceError("aborted");
+  };
+  if (aborted()) throw new GuestWorkspaceError("aborted");
   const files = archive.items.filter((i) => i.mode !== "120000").map((i) => i.path).join("\n");
   const links = archive.items.filter((i) => i.mode === "120000").map((i) => i.path).join("\n");
   const index = archive.items.map((i) => `${i.mode} ${i.oid}\t${i.path}\0`).join("");
   // the staging directory is made by the agent user: the guest's file transfer would make a missing one as root, and the unpack then could not clean it
-  const made = await runInGuest(guest, { cmd: "sh", args: ["-c", 'mkdir -p -m 700 -- "$1"', "fx-stage", paths.stage] }, 60_000).catch(() => undefined); // fx-swallow-ok: an unreachable guest is the closed code just below
+  const made = await runInGuest(guest, { cmd: "sh", args: ["-c", 'mkdir -p -m 700 -- "$1"', "fx-stage", paths.stage] }, 60_000, undefined, undefined, signal).catch(() => undefined); // fx-swallow-ok: an unreachable guest is the closed code just below
+  if (made?.aborted === true || aborted()) return abandon();
   if (made?.exitCode !== 0) throw new GuestWorkspaceError("guest_unreachable");
   try {
     await guest.writeFiles([
@@ -152,15 +166,17 @@ export async function sendWorkspace(guest: SdkSandbox, archive: WorkspaceArchive
       { path: `${paths.stage}/links.lst`, content: links === "" ? "" : `${links}\n`, mode: 0o644 },
       { path: `${paths.stage}/index.info`, content: index, mode: 0o644 },
       { path: `${paths.stage}/commit.txt`, content: archive.commitText.toString("utf8"), mode: 0o644 },
-    ]);
+    ], signal === undefined ? undefined : { signal });
   } catch {
+    if (aborted()) return abandon();
     // fx-swallow-ok: replaced by the closed code; the daemon's error text could hold a path
     throw new GuestWorkspaceError("guest_unreachable");
   }
-  const ran = await runInGuest(guest, { cmd: "sh", args: ["-c", UNPACK_SCRIPT, "fx-unpack", paths.workspace, paths.stage, archive.tree, archive.commit] }, UNPACK_MS).catch(() => {
+  const ran = await runInGuest(guest, { cmd: "sh", args: ["-c", UNPACK_SCRIPT, "fx-unpack", paths.workspace, paths.stage, archive.tree, archive.commit] }, UNPACK_MS, undefined, undefined, signal).catch(() => {
     // fx-swallow-ok: replaced by the closed code; nothing from the guest is kept
     throw new GuestWorkspaceError("guest_unreachable");
   });
+  if (ran.aborted === true || aborted()) return abandon();
   if (ran.timedOut) throw new GuestWorkspaceError("unpack_timeout");
   if (ran.exitCode !== 0) throw new GuestWorkspaceError("unpack_failed");
 }

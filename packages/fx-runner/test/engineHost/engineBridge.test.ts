@@ -1,5 +1,6 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,8 +20,34 @@ const GUEST_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..
 const python = spawnSync("python3", ["-c", "import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)"]).status === 0;
 const skip = !python || unixSocketsRefused();
 const kids: ChildProcess[] = [];
-afterEach(() => {
-  for (const k of kids.splice(0)) if (k.exitCode === null) k.kill("SIGKILL");
+/** Where each stand-in supervisor wrote its own pid: the bridge starts it in a session of its own, so signalling the bridge does not reach it. */
+const standinPidFiles: string[] = [];
+const exited = (k: ChildProcess): Promise<void> => new Promise((resolve) => (k.exitCode !== null || k.signalCode !== null ? resolve() : void k.once("exit", () => resolve())));
+afterEach(async () => {
+  for (const k of kids.splice(0)) {
+    if (k.exitCode !== null || k.signalCode !== null) continue;
+    // SIGINT first: the bridge's own `finally` then kills the supervisor's session. SIGKILL would end the bridge before it could, and leave the supervisor running for good.
+    k.kill("SIGINT");
+    let timer: NodeJS.Timeout | undefined;
+    const gone = await Promise.race([exited(k).then(() => true), new Promise<boolean>((resolve) => (timer = setTimeout(() => resolve(false), 3000)))]);
+    clearTimeout(timer);
+    if (!gone) {
+      k.kill("SIGKILL");
+      await exited(k);
+    }
+  }
+  // whatever the bridge did not reach: the stand-in is its own session leader, so its process group is the stand-in alone
+  for (const file of standinPidFiles.splice(0)) {
+    const pid = Number(await readFile(file, "utf8").catch(() => "")); // fx-swallow-ok: no file means the stand-in never started
+    if (!Number.isInteger(pid) || pid <= 1) continue;
+    const cmdline = await readFile(`/proc/${pid}/cmdline`, "utf8").catch(() => ""); // fx-swallow-ok: no such process is the wanted outcome
+    if (!cmdline.includes("standin.js")) continue;
+    try {
+      process.kill(-pid, "SIGKILL");
+    } catch {
+      // already gone
+    }
+  }
 });
 
 const frame = (o: unknown): Buffer => {
@@ -88,7 +115,10 @@ describe.skipIf(skip)("engine-bridge.py", () => {
   function start(exitAfterMs?: number): { sock: string; child: ChildProcess; dir: string } {
     const dir = tempDir("fxb-", socketTmpRoot());
     const entry = path.join(dir, "standin.js");
-    writeFileSync(entry, exitAfterMs === undefined ? STANDIN : `${STANDIN}setTimeout(() => process.exit(0), ${exitAfterMs});\n`);
+    const pidFile = path.join(dir, "standin.pid");
+    standinPidFiles.push(pidFile);
+    const body = exitAfterMs === undefined ? STANDIN : `${STANDIN}setTimeout(() => process.exit(0), ${exitAfterMs});\n`;
+    writeFileSync(entry, `require("fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));\n${body}`);
     const sock = path.join(dir, "bridge.sock");
     const sockDir = path.join(dir, "run");
     mkdirSync(sockDir, { mode: 0o700 });

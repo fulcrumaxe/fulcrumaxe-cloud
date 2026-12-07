@@ -221,10 +221,10 @@ export function createCheckInVm(deps: { port: Pick<FreshCheckPort, "guestOf">; a
       await guest.updateNetworkPolicy(policyOf([...input.networkPolicy]));
       if (stopped()) return failed("start_failed", STOPPED);
       try {
-        await sendWorkspace(guest, archive, deps.paths);
+        await sendWorkspace(guest, archive, deps.paths, input.signal);
       } catch {
         // fx-swallow-ok: replaced by a closed reason; the error text could hold a path
-        return failed("start_failed", "the check could not be started: the new tip could not be sent into the check VM");
+        return failed("start_failed", stopped() ? STOPPED : "the check could not be started: the new tip could not be sent into the check VM");
       }
       if (stopped()) return failed("start_failed", STOPPED);
       return await runGuestCheck({ check: input.check, guest, baseFile: input.baseFile, now: deps.now, ...(deps.paths === undefined ? {} : { paths: deps.paths }), ...(input.signal === undefined ? {} : { signal: input.signal }) });
@@ -271,10 +271,10 @@ export function createFreshVmCheck(deps: { port: FreshCheckPort; archive: (repoD
       await guest.updateNetworkPolicy(policyOf([...input.networkPolicy]));
       if (stopped()) return failed("start_failed", STOPPED);
       try {
-        await sendWorkspace(guest, archive, deps.paths);
+        await sendWorkspace(guest, archive, deps.paths, input.signal);
       } catch {
         // fx-swallow-ok: replaced by a closed reason; the error text could hold a path
-        return failed("start_failed", "the check could not be started: the new tip could not be sent into the check VM");
+        return failed("start_failed", stopped() ? STOPPED : "the check could not be started: the new tip could not be sent into the check VM");
       }
       if (stopped()) return failed("start_failed", STOPPED);
       return await runGuestCheck({ check: input.check, guest, baseFile: input.baseFile, now: deps.now, ...(deps.paths === undefined ? {} : { paths: deps.paths }), ...(input.signal === undefined ? {} : { signal: input.signal }) });
