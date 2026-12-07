@@ -325,7 +325,7 @@ describe('apps bridge [pg]', () => {
     it('the op set is exact: no run events, no usage ops, no scope maps usage:read, and a confirm op never names a route (and nor does the model op)', () => {
       expect(OP_TABLE.map((r) => r.op).sort()).toEqual(
         ['runs.list', 'runs.get', 'runs.cancel', 'work_items.list', 'work_items.get', 'work_items.timeline', 'work_items.setPriority', 'repos.list', 'repos.get', 'discussions.list',
-          'discussions.get', 'discussions.comments', 'discussions.postComment', 'engine.command', 'model.call'].sort(),
+          'discussions.get', 'discussions.comments', 'discussions.postComment', 'engine.command', 'model.call', 'backend.fetch'].sort(),
       );
       const names = OP_TABLE.flatMap((r) => [r.op, r.operationId ?? '']);
       for (const gone of ['listRunEvents', 'getUsage', 'getStats']) expect(names).not.toContain(gone);

@@ -399,6 +399,11 @@ describe("the message format FE-01 builds against", () => {
   it("matches the server's dispatch ops (read from the server's table source)", () => {
     const src = readFileSync(OPS_TS, "utf8");
     const serverOps = [...src.matchAll(/(?:read\(|\{ op: )"([a-z_]+\.[A-Za-z_]+)"/g)].map((m) => m[1]).filter((o) => o !== "engine.command");
-    expect(serverOps.sort()).toEqual([...OPS].sort());
+    // Server ops the shell does not expose yet. Named and closed: any other difference in either direction still fails.
+    // `backend.fetch` (FA-14, the relay to the installer's machine) is server-only until the shell gets its call path; no roadmap row names that
+    // work yet (FA-16, the tier D install flow in the Apps window, is the nearest, and FA-15 is the runner side), so the row must be added there.
+    const SERVER_ONLY_OPS = ["backend.fetch"];
+    expect(serverOps.filter((o) => !SERVER_ONLY_OPS.includes(o)).sort()).toEqual([...OPS].sort());
+    expect(serverOps).toEqual(expect.arrayContaining(SERVER_ONLY_OPS));
   });
 });

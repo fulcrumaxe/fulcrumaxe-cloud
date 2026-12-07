@@ -573,6 +573,14 @@ export const OWN_ERROR_CODES: readonly string[] = [
   "forbidden_role",
   "workspace_paused",
   "audit_unavailable",
+  // Forge apps relay (D#473 FA-14): the closed set a `backend.fetch` call can end in (`machine_offline` and `rate_limited` are listed elsewhere).
+  "backend_not_installed",
+  "backend_unavailable",
+  "backend_crashed",
+  "relay_timeout",
+  "relay_queue_full",
+  "body_too_large",
+  "response_too_large",
   "code_repo_installation_not_owned",
   "token_scope_mismatch",
   // Fix round base sync (FIXROUND-BASE-SYNC)

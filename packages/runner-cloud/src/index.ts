@@ -596,3 +596,6 @@ export {
   catalogueResolver,
   defaultEngineDialsPorts,
 } from "./engineDialsDefaults.js";
+
+// Forge FA-14: the one "is this runner there?" rule, for the apps relay (packages/api has no direct dependency on @fx/runner).
+export { runnerIsLive } from "@fx/runner";

@@ -15,6 +15,7 @@ import { ROUTES } from "../routes/index.js";
 import { opRow, type OpRow } from "./ops.js";
 import { MODEL_CALL_OP, MODEL_CALLS_PER_DAY, MODEL_CALLS_PER_MINUTE } from "./modelCaps.js";
 import { modelRefusal, parseModelArgs, requireGatewayKey, runModelCall } from "./model.js";
+import { relayFetch } from "./relay.js";
 
 /**
  * Forge workspace apps (FA-05a): one apps-bridge call, from the person's own session to an inner route.
@@ -160,6 +161,7 @@ export async function callBridge(ctx: RouteContext, call: BridgeCall): Promise<u
     if (call.bundleSha256 !== install.bundleSha256) throw refuse("version_not_approved");
     // 7. The op, and only a dispatch or model op: a `confirm` op is the shell's to run, never the server's.
     if (row === undefined || (row.cls === "confirm") || (row.cls === "dispatch" && row.operationId === undefined)) throw refuse("op_not_allowed");
+    // (The relay op, `backend.fetch`, passes this check too: it has no inner route, so below it asks for a member.)
     // 8. The permission the owner approved, then 9. the role of the person using the app.
     if (!install.approvedScopes.includes(row.scope)) throw scopeRefusal(row.scope);
     if (row.cls === "model") {
@@ -188,9 +190,9 @@ export async function callBridge(ctx: RouteContext, call: BridgeCall): Promise<u
       if (!out.ok) throw out.error;
       return { text: out.text, usage: out.usage === null ? null : { input_tokens: out.usage.inputTokens, output_tokens: out.usage.outputTokens } };
     }
-    const entry = bridgeDeps.routes().find((r) => r.operationId === row.operationId);
-    if (entry === undefined) throw refuse("op_not_allowed");
-    if (ROLE_RANK[principal.role] < ROLE_RANK[entry.minRole]) throw refuse("forbidden_role");
+    const entry = row.cls === "relay" ? undefined : bridgeDeps.routes().find((r) => r.operationId === row.operationId);
+    if (row.cls === "dispatch" && entry === undefined) throw refuse("op_not_allowed");
+    if (ROLE_RANK[principal.role] < ROLE_RANK[entry?.minRole ?? "member"]) throw refuse("forbidden_role");
     // 10. Dispatch as the person, with no recent-sign-in time, and written to the record first when it writes.
     const inner: Principal = { ...principal, viaApp: { installId: call.installId, appId: install.appId } };
     delete inner.sessionStartMs;
@@ -198,7 +200,7 @@ export async function callBridge(ctx: RouteContext, call: BridgeCall): Promise<u
       // The record holds an id only once the inner route's own params schema has accepted it; anything else leaves it empty (dispatch refuses the call below).
       const named: Record<string, string> = {};
       for (const k of row.params) if (typeof call.args[k] === "string") named[k] = call.args[k] as string;
-      const okParams = entry.paramsSchema ? entry.paramsSchema.safeParse(named) : { success: true as const, data: named };
+      const okParams = entry === undefined ? { success: false as const } : entry.paramsSchema ? entry.paramsSchema.safeParse(named) : { success: true as const, data: named };
       const id: unknown = okParams.success ? (okParams.data as Record<string, unknown>).id : undefined;
       target = typeof id === "string" ? id.slice(0, 64) : null;
       try {
@@ -209,6 +211,12 @@ export async function callBridge(ctx: RouteContext, call: BridgeCall): Promise<u
       }
       wrote = true;
     }
+    if (row.cls === "relay") {
+      const out = await relayFetch(pool, { installId: call.installId, appId: install.appId, userId: principal.userId, accountId: principal.accountId, args: call.args });
+      await final("ok", null);
+      return out;
+    }
+    if (entry === undefined) throw refuse("op_not_allowed");
     const result = await dispatch(ctx, entry, row, call, inner);
     await final("ok", null);
     return result;

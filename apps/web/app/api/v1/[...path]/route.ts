@@ -44,6 +44,8 @@ import { createAppRepoIsNew } from "../../../../lib/github/repoIsNew";
 import { repoPreflightDeps } from "@fx/api/src/routes/repoPreflight.js";
 import { getPairingInspector } from "../../../../lib/github/pairingInspector";
 import { createAppRunPullRequestPort } from "../../../../lib/github/runnerPullRequest";
+import { relayDeps } from "@fx/api/src/appBridge/relay.js";
+import { createRelayTokenMinter } from "../../../../lib/appToken/relayToken";
 
 /**
  * D#31 API-1b: the one catch-all every `/api/v1/*` request goes through
@@ -146,6 +148,8 @@ onboardingDeps.projectPreviewResult = parsePreviewResult;
 onboardingDeps.previewAvailable = previewEnabled;
 // The operator exception: an operator account needs no model connection of its own for a preview (the same decision the worker takes).
 onboardingDeps.isOperatorAccount = (accountId) => operatorMode(process.env, accountId).active;
+// Forge FA-14: the apps relay signs its per-call token here, because packages/api never holds a key.
+relayDeps.mintToken = createRelayTokenMinter(process.env);
 
 async function dispatch(req: NextRequest): Promise<Response> {
   return handleApiRequest(req, appUserPool(), platformOpsPool());
