@@ -160,7 +160,7 @@ describe('owner app routes (FA-03c-1 and -2)', () => {
   });
 
   it('every refusal the migration can raise has its status and code; an unknown error is a 500 with no database text', async () => {
-    const codes = [...readFileSync(MIGRATION, 'utf8').matchAll(/RAISE EXCEPTION '([a-z_]+)'/g)].map((m) => m[1]!);
+    const codes = [...[MIGRATION, MIGRATION.replace('1164_app_catalog', '1181_app_version_files_validation')].map((f) => readFileSync(f, 'utf8')).join('\n').matchAll(/RAISE EXCEPTION '([a-z_]+)'/g)].map((m) => m[1]!);
     expect(codes.length).toBeGreaterThan(5);
     for (const code of new Set(codes)) {
       expect(APP_REFUSALS[code], `the table has no entry for ${code}`).toBeDefined();
