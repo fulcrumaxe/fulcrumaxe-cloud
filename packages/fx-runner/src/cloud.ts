@@ -117,7 +117,9 @@ export function signedGet(input: Omit<SignedPost, "body"> & { headers: Record<st
   return signedRequest("GET", "", input.headers, input);
 }
 
-async function signedRequest(method: "GET" | "POST", text: string, extra: Record<string, string>, input: Omit<SignedPost, "body" | "key" | "now"> & { key?: RunnerKey; now?: Date }): Promise<CloudReply> {
+type RequestInput = Omit<SignedPost, "body" | "key" | "now"> & { key?: RunnerKey; now?: Date };
+
+async function sendSigned(method: "GET" | "POST", text: string, extra: Record<string, string>, input: RequestInput): Promise<Response> {
   const url = `${input.origin}${input.path}`;
   const headers =
     input.key === undefined || input.now === undefined
@@ -143,6 +145,60 @@ async function signedRequest(method: "GET" | "POST", text: string, extra: Record
   } catch {
     throw new CliError("could not reach the cloud; check --cloud-url and your network, then try again");
   }
+  return response;
+}
+
+/** What `signedPostBytes` hands back: the status, and for a 200 either the exact bytes (never more than the caller's bound) or `tooLarge`; any other status carries the parsed error body. */
+export interface BytesReply {
+  status: number;
+  bytes: Buffer | undefined;
+  tooLarge: boolean;
+  body: unknown;
+}
+
+/**
+ * One signed POST whose 200 reply is raw bytes (an app backend's bundle file). The read is bounded by `maxBytes`, the size the signed job lists: a declared length over it, or a stream that goes past it, ends the read
+ * at once (at most `maxBytes + 1` bytes are ever held) and answers `tooLarge`. Everything else (the headers, the signature, no redirect, the timeout) is as for `signedPost`.
+ */
+export async function signedPostBytes(input: SignedPost, maxBytes: number): Promise<BytesReply> {
+  const response = await sendSigned("POST", JSON.stringify(input.body), { "content-type": "application/json" }, input);
+  if (response.status !== 200) {
+    const raw = await readCapped(response, MAX_REPLY_BYTES);
+    let body: unknown;
+    try {
+      body = JSON.parse(raw);
+    } catch {
+      // fx-swallow-ok: a refusal that is not JSON has no code to read
+      body = undefined;
+    }
+    return { status: response.status, bytes: undefined, tooLarge: false, body };
+  }
+  const declared = Number(response.headers.get("content-length"));
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    await response.body?.cancel().catch(() => undefined);
+    return { status: 200, bytes: undefined, tooLarge: true, body: undefined };
+  }
+  const reader = response.body?.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (reader !== undefined && total <= maxBytes) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const piece = value.length > maxBytes + 1 - total ? value.subarray(0, maxBytes + 1 - total) : value;
+      chunks.push(piece);
+      total += piece.length;
+    }
+  } catch {
+    throw new CliError("could not read the cloud's reply; try again");
+  } finally {
+    await reader?.cancel().catch(() => undefined);
+  }
+  return total > maxBytes ? { status: 200, bytes: undefined, tooLarge: true, body: undefined } : { status: 200, bytes: Buffer.concat(chunks), tooLarge: false, body: undefined };
+}
+
+async function signedRequest(method: "GET" | "POST", text: string, extra: Record<string, string>, input: RequestInput): Promise<CloudReply> {
+  const response = await sendSigned(method, text, extra, input);
   const raw = await readCapped(response, replyCapFor(input.path));
   let body: unknown;
   try {
