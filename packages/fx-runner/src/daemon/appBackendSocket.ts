@@ -56,3 +56,24 @@ export function connectToSocketPath(socketPath: unknown, stateRoot: string): Pro
     socket.once("error", () => resolve(false));
   });
 }
+
+/**
+ * One request over a UNIX socket path and the start of the reply: writes `request` once connected, and returns what arrived, latin1, as soon as it holds a CRLF or `maxBytes` bytes. The wait is bounded
+ * by `timeoutMs` from the start. Anything else (a refused connection, a close before a line, the timeout) returns an empty string. Nothing is kept past the first `maxBytes`.
+ */
+export function askSocketPath(socketPath: unknown, stateRoot: string, request: string, timeoutMs: number, maxBytes: number): Promise<string> {
+  const validated = validateSocketPath(socketPath, stateRoot);
+  return new Promise((resolve) => {
+    const socket = net.connect(validated);
+    let head = "";
+    const finish = (text: string): void => (clearTimeout(timer), socket.destroy(), resolve(text));
+    const timer = setTimeout(() => finish(""), timeoutMs);
+    socket.once("connect", () => socket.write(request));
+    socket.on("data", (chunk: Buffer) => {
+      head += chunk.toString("latin1");
+      if (/\r\n/.test(head) || head.length >= maxBytes) finish(head.slice(0, maxBytes));
+    });
+    socket.once("error", () => finish(""));
+    socket.once("close", () => finish(""));
+  });
+}

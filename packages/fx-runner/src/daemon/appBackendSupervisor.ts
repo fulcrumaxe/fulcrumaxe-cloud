@@ -2,7 +2,7 @@
  * Forge FA-12b1: the supervisor of ONE persistent app backend. It starts the install through the launch chain FA-12a builds, hands it the runner-owned listening socket as descriptor 3,
  * drains its output into a fixed ring (nothing is ever written or sent), watches it, restarts it with a backoff and a cap, and ends it whole.
  *
- * What it reports, as closed states and codes: `starting` at each spawn; `running` once the process has lived 5 seconds and the runner can connect to the socket within 30 seconds (else `failed`
+ * What it reports, as closed states and codes: `starting` at each spawn; `running` once the process has lived 5 seconds and answers `GET /.well-known/fx-health` over the socket with a 2xx within 30 seconds (else `failed`
  * / `start_failed`, counted as an exit); `crashed` at the cap with the last exit's code; `resource_abuse` (sustained CPU: `resource_limit`; disk over the limit or too many entries: `disk_full`),
  * which is never restarted; `stopped` after a stop. A report goes out only when the state or code changes.
  *
@@ -14,7 +14,7 @@
 import type { AppBackendStateReport } from "@fulcrumaxe/runner-protocol";
 import { serviceDirs, serviceLaunch, serviceUnit, type ServiceRuntime, type ServiceSecret, type ServiceStartJob, type ServiceTools } from "../sandbox/serviceSandbox.js";
 import type { ScopeControl } from "../sandbox/serviceScope.js";
-import { CPU_SAMPLE_MS, DISK_POLL_MS, createCpuWatch, createTail, diskUsage, paceGc, type DiskUsage, type Tail } from "./appBackendMonitors.js";
+import { CPU_SAMPLE_MS, DISK_POLL_MS, createCpuWatch, createTail, diskUsage, paceGc, unlinkedUsage, type DiskUsage, type Tail } from "./appBackendMonitors.js";
 import { createRestartPolicy } from "./appBackendRestart.js";
 import path from "node:path";
 
@@ -22,6 +22,8 @@ export const HEALTH_AFTER_MS = 5_000;
 export const HEALTH_WINDOW_MS = 30_000;
 export const TERM_GRACE_MS = 10_000;
 const KILL_CONFIRM_MS = 5_000;
+/** The most one poll's scan may hold the scope frozen (FU-637): the freeze taking hold and the whole scan, together. A scan that does not finish is `blind`. */
+export const SCAN_FREEZE_MS = 2_000;
 /** The most the kill loop keeps trying while the child still has not exited (a scope whose registration is slow): after this the stop reports the scope not empty. */
 const KILL_HARD_MS = 60_000;
 const TICK_MS = 1_000;
@@ -51,8 +53,11 @@ export interface SupervisorPorts {
   wait(ms: number, signal: AbortSignal): Promise<void>;
   start(launch: { command: string; args: string[]; env: Record<string, string> }, listenFd: number): StartedService;
   bind(runDir: string): Promise<ServiceListener>;
-  connect(socketPath: string): Promise<boolean>;
+  /** The app-level health probe (FU-638): whether the service answered `GET /.well-known/fx-health` on this socket with a 2xx status line. A connect alone proves only the runner's own backlog. */
+  health(socketPath: string): Promise<boolean>;
   disk?(dir: string): Promise<DiskUsage>;
+  /** The bytes held by files the scope's processes have open, mapped or otherwise hold unlinked (FU-637); `blind` when a table cannot be read. `fileCapBytes` is what a file that cannot be sized counts as. */
+  unlinked?(pids: readonly number[], dir: string, fileCapBytes: number): Promise<{ bytes: number; blind: boolean }>;
   say(line: string): void;
 }
 
@@ -96,6 +101,8 @@ export function createServiceSupervisor(input: SupervisorInput, ports: Superviso
   const tail: { stdout: Tail; stderr: Tail } = { stdout: createTail(), stderr: createTail() };
   const policy = createRestartPolicy();
   const disk = ports.disk ?? diskUsage;
+  const unlinked = ports.unlinked ?? unlinkedUsage;
+  const limitBytes = limits.disk_mb * 1024 * 1024;
   let secrets: readonly ServiceSecret[] = input.secrets;
   let counter = 0;
   let unit: string | undefined;
@@ -121,7 +128,8 @@ export function createServiceSupervisor(input: SupervisorInput, ports: Superviso
     return running;
   };
   async function terminateOnce(name: string): Promise<boolean> {
-    const gone = async (): Promise<boolean> => childExited && (await ports.scope.procs(name)).length === 0;
+    // A process list that cannot be read is "not gone yet": the kill is repeated, never skipped.
+    const gone = async (): Promise<boolean> => childExited && (await ports.scope.procs(name).catch(() => [1])).length === 0;
     const never = new AbortController().signal;
     // TERM is repeated every second until the child has exited: a TERM sent before the scope exists reaches nothing.
     for (let waited = 0; waited < TERM_GRACE_MS && !(await gone()); waited += 200) {
@@ -156,7 +164,7 @@ export function createServiceSupervisor(input: SupervisorInput, ports: Superviso
     if (stopping.signal.aborted) return { stopped: true };
     const usage = await disk(dataDir);
     if (stopping.signal.aborted) return { stopped: true };
-    if (usage.capped || usage.bytes > limits.disk_mb * 1024 * 1024) return { end: { state: "resource_abuse", code: "disk_full" } };
+    if (usage.capped || usage.bytes >= limitBytes) return { end: { state: "resource_abuse", code: "disk_full" } };
     const oomBefore = await ports.scope.userOomKills();
     if (stopping.signal.aborted) return { stopped: true };
     const listener = await ports.bind(runDir);
@@ -194,8 +202,10 @@ export function createServiceSupervisor(input: SupervisorInput, ports: Superviso
     const health = (async () => {
       await ports.wait(HEALTH_AFTER_MS, signal);
       if (signal.aborted) return;
-      for (let waited = 0; waited < HEALTH_WINDOW_MS && !signal.aborted; waited += TICK_MS) {
-        if (await ports.connect(listener.connectPath)) return void report({ state: "running", code: "none" });
+      // The window is read off the clock, not counted in ticks: a probe that waits out its own timeout must not stretch it.
+      const closes = ports.now() + HEALTH_WINDOW_MS;
+      while (ports.now() < closes && !signal.aborted) {
+        if (await ports.health(listener.connectPath)) return void report({ state: "running", code: "none" });
         await ports.wait(TICK_MS, signal);
       }
       if (!ended.signal.aborted && !stopping.signal.aborted) {
@@ -223,8 +233,10 @@ export function createServiceSupervisor(input: SupervisorInput, ports: Superviso
         }
         if (now >= nextDisk) {
           nextDisk = now + diskEvery;
-          const seen = await disk(dataDir);
-          if (seen.capped || seen.bytes > limits.disk_mb * 1024 * 1024) return void (await stopFor({ state: "resource_abuse", code: "disk_full" }));
+          // The scope is frozen for the whole scan: no process forks, exits, hands a file on or renames a directory while the tables and the walk are read. A scope that cannot be frozen in time, a process
+          // list that cannot be read and a scan that outlasts the deadline are all `blind`, which is over the limit.
+          const scanned = await ports.scope.scanFrozen(name, SCAN_FREEZE_MS, async (pids) => ({ seen: await disk(dataDir), hidden: await unlinked(pids, dataDir, limitBytes) }));
+          if (scanned.blind || scanned.value.seen.capped || scanned.value.hidden.blind || scanned.value.seen.bytes + scanned.value.hidden.bytes >= limitBytes) return void (await stopFor({ state: "resource_abuse", code: "disk_full" }));
         }
       }
     })();
@@ -232,7 +244,7 @@ export function createServiceSupervisor(input: SupervisorInput, ports: Superviso
     const exit = await exitPromise;
     const ranMs = ports.now() - began;
     await Promise.all([health, monitor, drains]);
-    if ((await ports.scope.procs(name)).length > 0) await terminate(name);
+    if ((await ports.scope.procs(name).catch(() => [1])).length > 0) await terminate(name);
     oom ||= (await ports.scope.result(name)) === "oom-kill";
     // The scope's own counter is gone with the scope. A death by SIGKILL that nobody here asked for, while the user manager's counter rose, is the kernel's memory killer.
     if (!oom && (exit.signal === "SIGKILL" || exit.code === SIGKILL_EXIT) && oomBefore !== undefined) oom = ((await ports.scope.userOomKills()) ?? oomBefore) > oomBefore;

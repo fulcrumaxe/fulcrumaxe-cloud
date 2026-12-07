@@ -3,11 +3,11 @@
  * supervisor sees a healthy service. `links` fills `/data` with what a hostile app would leave for the runner's own file handling to trip over, then writes `/data/done`.
  */
 import fs from "node:fs";
-import net from "node:net";
+import { serveHealth } from "./healthServe.js";
 
 const env = process.env as Record<string, string>;
 
-net.createServer((socket) => (socket.on("error", () => undefined), socket.end("pong\n"))).listen({ fd: 3 });
+serveHealth(3);
 if (env["SCENARIO"] === "links") {
   // Links to the filesystem root, to the runner's state directory and to another install's directory (by the host paths the test gives); the same by a relative path; a loop; a dangling link; a very deep chain.
   fs.symlinkSync("/", "/data/to-root");

@@ -5,6 +5,7 @@
  *  - `socket` and `socketpair` are allowed only for the families given (default: `AF_UNIX`); `AF_INET`, `AF_INET6`, `AF_NETLINK`, `AF_PACKET`, `AF_VSOCK` and every other family answer EPERM;
  *  - `clone` and `unshare` that ask for any new namespace answer EPERM, as does `setns`;
  *  - `personality` answers EPERM for any value other than 0 and 0xffffffff (the query);
+ *  - `sendmsg` and `sendmmsg` answer EPERM: they are the only calls that can send a descriptor (`SCM_RIGHTS`), and one in flight in a socket queue is in no descriptor table the runner can count;
  *  - every call below in `DENIED` answers EPERM: io_uring (a ring can open sockets without going through `socket`), ptrace and cross-process memory access, the kernel keyring,
  *    bpf, perf and userfaultfd, mounting in all its forms (old and new API), handle-based opens, and loading or replacing kernel code;
  *  - every other call is allowed.
@@ -14,19 +15,19 @@
 import os from "node:os";
 import { AF_UNIX, ALLOW, CLONE3, DENY, JEQ_K, JGE_K, JSET_K, LD_W_ABS, NEW_NAMESPACE_FLAGS, NO_SUCH_CALL, RET_K, X32_BIT, assemble, type Step } from "./checkSeccomp.js";
 
-type Numbers = { audit: number; socket: number; socketpair: number; clone: number; unshare: number; personality: number; x32: boolean; denied: readonly number[] };
+type Numbers = { audit: number; socket: number; socketpair: number; clone: number; unshare: number; personality: number; sendmsg: number; sendmmsg: number; write: number; writev: number; sendto: number; x32: boolean; denied: readonly number[] };
 
 // Numbers shared by both architectures (the unified table): io_uring_setup/enter/register, and the new mount API (open_tree .. fspick, mount_setattr).
 const SHARED_DENIED = [425, 426, 427, 428, 429, 430, 431, 432, 433, 442];
 const ARCHES: Readonly<Record<string, Numbers>> = Object.freeze({
   x64: {
-    audit: 0xc000003e, socket: 41, socketpair: 53, clone: 56, unshare: 272, personality: 135, x32: true,
+    audit: 0xc000003e, socket: 41, socketpair: 53, clone: 56, unshare: 272, personality: 135, sendmsg: 46, sendmmsg: 307, write: 1, writev: 20, sendto: 44, x32: true,
     // ptrace, process_vm_readv/writev, add_key, request_key, keyctl, bpf, perf_event_open, userfaultfd, mount, umount2, pivot_root, name_to_handle_at, open_by_handle_at, setns,
     // kexec_load, kexec_file_load, init_module, finit_module, delete_module
     denied: [101, 310, 311, 248, 249, 250, 321, 298, 323, 165, 166, 155, 303, 304, 308, 246, 320, 175, 313, 176, ...SHARED_DENIED],
   },
   arm64: {
-    audit: 0xc00000b7, socket: 198, socketpair: 199, clone: 220, unshare: 97, personality: 92, x32: false,
+    audit: 0xc00000b7, socket: 198, socketpair: 199, clone: 220, unshare: 97, personality: 92, sendmsg: 211, sendmmsg: 269, write: 64, writev: 66, sendto: 206, x32: false,
     denied: [117, 270, 271, 217, 218, 219, 280, 241, 282, 40, 39, 41, 264, 265, 268, 104, 294, 105, 273, 106, ...SHARED_DENIED],
   },
 });
@@ -40,9 +41,9 @@ export function serviceDeniedCalls(arch: string = os.arch()): readonly number[] 
 }
 
 /** The numbers of the calls the policy treats by argument, for the tests. */
-export function serviceCallNumbers(arch: string = os.arch()): { socket: number; socketpair: number; clone: number; unshare: number; personality: number } | undefined {
+export function serviceCallNumbers(arch: string = os.arch()): { socket: number; socketpair: number; clone: number; unshare: number; personality: number; sendmsg: number; sendmmsg: number; write: number; writev: number; sendto: number } | undefined {
   const known = ARCHES[arch];
-  return known === undefined ? undefined : { socket: known.socket, socketpair: known.socketpair, clone: known.clone, unshare: known.unshare, personality: known.personality };
+  return known === undefined ? undefined : { socket: known.socket, socketpair: known.socketpair, clone: known.clone, unshare: known.unshare, personality: known.personality, sendmsg: known.sendmsg, sendmmsg: known.sendmmsg, write: known.write, writev: known.writev, sendto: known.sendto };
 }
 
 /** The filter for an architecture name as `os.arch()` gives it (default: this machine's), allowing sockets of exactly these families; undefined for an architecture this file does not know. */
@@ -64,6 +65,9 @@ export function serviceFilter(arch: string = os.arch(), families: readonly numbe
     { code: JEQ_K, k: known.socket, jt: "family" },
     { code: JEQ_K, k: known.socketpair, jt: "family" },
     { code: JEQ_K, k: known.personality, jt: "persona" },
+    // sendmsg and sendmmsg are the only way to pass a descriptor over a socket (SCM_RIGHTS), and a descriptor in flight is in no process's table (FU-637). Streams are written with write/writev and send/sendto, which stay allowed.
+    { code: JEQ_K, k: known.sendmsg, jt: "deny" },
+    { code: JEQ_K, k: known.sendmmsg, jt: "deny" },
     ...known.denied.map((nr): Step => ({ code: JEQ_K, k: nr, jt: "deny" })),
     { code: RET_K, k: ALLOW },
     ...familySteps("family"),
