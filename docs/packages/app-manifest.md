@@ -9,6 +9,7 @@ Sources:
 - `packages/app-manifest/app-manifest.schema.json`
 - `packages/app-manifest/package.json`
 - `packages/db/src/appBlobs.ts`
+- `packages/db/src/appCatalog.ts`
 - `packages/db/migrations/1162_app_blobs.sql`
 
 ## The manifest and the bundle checks
@@ -18,3 +19,5 @@ The manifest is a strict object with a closed scope list and an optional backend
 ## The bundle store
 
 `app_blobs` keeps each file once, keyed by the sha256 of its bytes. `app_blob_refs` lists the files of a holder (a version) and its foreign key stops a listed blob being deleted. No tenant role reads either table; everything goes through six definer functions (`app_blob_put`, `has`, `link`, `unlink`, `read`, `sweep`), scoped to the session account. `put` re-hashes the bytes in the database. `BundleStore` is the interface; `PgBundleStore` is the Postgres implementation, so an object store can replace it later. `storeBundle` validates, then stores and lists the files in one transaction, so a refused bundle stores nothing.
+
+A file list is checked before any SQL runs. `assertValidFilePaths` (`packages/db/src/appBlobs.ts`) refuses a repeated path, and any path the table's own `app_blob_refs_path_check` would refuse (1 to 200 characters, `/`-separated segments of letters, digits and `. _ @ + ~ -`, no `.` or `..` segment, no leading, trailing or doubled `/`). `PgBundleStore.link` and `AppCatalog.createVersion` both call it, and it throws `InvalidFilesError`, which the owner routes answer as `422 invalid_files`. If a bad path still reaches the database, `appCatalogCode` maps the primary-key and path-check violations on `app_blob_refs` to the same `invalid_files` instead of a 500 (#1635).
