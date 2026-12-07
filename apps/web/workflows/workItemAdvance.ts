@@ -101,6 +101,12 @@ const MERGE_REPO_BUSY_WAIT_MS = 60 * 60_000;
 const CONFLICT_REENTRIES_MAX = 5;
 /** How many times the plane-order path has asked again after a block that time clears (a busy repository, an unreadable resource). */
 type OrderAsks = { busy: number; unreadable: number };
+/**
+ * The merge step re-enters itself after a wait, a conflict round or a re-ask. Its helpers (waitForMergeOrder, conflictRound) take it as an argument instead of calling
+ * it by name: the Vercel workflow build's graph extractor follows calls by name, and the cycle of named calls made it recurse until the stack ran out, which dropped
+ * the graph of every workflow from the build manifest.
+ */
+type MergeAfterPass = (args: AdvanceStartArgs, pr: { number: number; headSha: string }, afterConflict?: boolean, reentries?: number, asks?: OrderAsks) => Promise<Result | null>;
 /** D#483 S5-j2e: the only gate reasons a round is started for (a workflow body imports no value from a package; the gate's own words). */
 const ORDER_REROUTE_REASONS: readonly string[] = ["overlap_unreviewed", "ordered_resource_out_of_order"];
 
@@ -1834,7 +1840,7 @@ async function personFixRound(args: AdvanceStartArgs, ctx: ReviewCtx, answered =
  * until it is over: merged (GitHub says so, read by the cloud), a head moved (review again), or a stop for a person with the order's fixed reason. An order past its
  * 60-minute deadline is expired by the step itself (`runner_merge_timeout`).
  */
-async function waitForMergeOrder(args: AdvanceStartArgs, pr: { number: number; headSha: string }, reentries = 0, afterConflict = false, asks: OrderAsks = { busy: 0, unreadable: 0 }): Promise<{ next: "continue" } | { next: "end"; result: Result }> {
+async function waitForMergeOrder(args: AdvanceStartArgs, pr: { number: number; headSha: string }, reentries = 0, afterConflict = false, asks: OrderAsks, reenter: MergeAfterPass): Promise<{ next: "continue" } | { next: "end"; result: Result }> {
   const { accountId, userId, workItemId } = args;
   const stop = async (code: string, record: boolean): Promise<{ next: "end"; result: Result }> => {
     if (record) await advanceEventStep(accountId, userId, workItemId, { kind: "merge_gate", dedupeKey: `${pr.headSha}:order:${code}`, code: "ready_human_merges", reasons: [code], headSha: pr.headSha, prNumber: pr.number });
@@ -1861,12 +1867,12 @@ async function waitForMergeOrder(args: AdvanceStartArgs, pr: { number: number; h
     if (order.state === "blocked" && ((order.code === "merge_repo_busy" && asks.busy < MERGE_REPO_BUSY_WAIT_MS / MERGE_REPO_BUSY_POLL_MS) || (order.code === "ordered_resource_unreadable" && asks.unreadable < 1))) {
       await advanceLogStep("advance.merge_order", { work_item_id: workItemId, pr: pr.number, state: "reask", code: order.code });
       await sleep(MERGE_REPO_BUSY_POLL_MS);
-      const again = await mergeAfterPass(args, pr, afterConflict, reentries, order.code === "merge_repo_busy" ? { ...asks, busy: asks.busy + 1 } : { ...asks, unreadable: asks.unreadable + 1 });
+      const again = await reenter(args, pr, afterConflict, reentries, order.code === "merge_repo_busy" ? { ...asks, busy: asks.busy + 1 } : { ...asks, unreadable: asks.unreadable + 1 });
       return again === null ? { next: "continue" } : { next: "end", result: again };
     }
     // D#483 S5-j2e-RUNNER: a block for an overlap starts the round from the facts the runner sent (the step checks the gate's reasons); anything else about it is today's stop.
     if (order.state === "blocked" && (order.code === "overlap_unreviewed" || order.code === "ordered_resource_out_of_order")) {
-      const round = await conflictRound(args, pr, reentries, advanceRunnerOrderRerouteStep);
+      const round = await conflictRound(args, pr, reentries, advanceRunnerOrderRerouteStep, reenter);
       if (round !== "not_applicable") return round === null ? { next: "continue" } : { next: "end", result: round };
     }
     // The go phase already recorded the gate's own reasons for a block it found; a stop the gate never saw (a claim-time takeover or pairing change, a go phase
@@ -1874,7 +1880,7 @@ async function waitForMergeOrder(args: AdvanceStartArgs, pr: { number: number; h
     if (order.state === "blocked") return stop(order.code ?? "runner_merge_failed", order.gateRecorded !== true);
     // D#519 MQ4-e2-b: a failed order that carries the runner's conflict verdict starts the round (or the foreign stop); anything else about it is today's stop.
     if (order.state === "failed" && (order.code === "merge_conflict_runner" || order.code === "merge_conflict_foreign")) {
-      const round = await conflictRound(args, pr, reentries, advanceRunnerConflictStep);
+      const round = await conflictRound(args, pr, reentries, advanceRunnerConflictStep, reenter);
       if (round !== "not_applicable") return round === null ? { next: "continue" } : { next: "end", result: round };
     }
     if (order.state === "failed") return stop(order.code ?? "runner_merge_failed", true);
@@ -1937,14 +1943,14 @@ async function mergeAfterPass(args: AdvanceStartArgs, pr: { number: number; head
   // The head moved while the gate ran: review the new head.
   if (gate.outcome === "head_moved") return null;
   if (gate.outcome === "merge_delegated") {
-    const waited = await waitForMergeOrder(args, pr, reentries, afterConflict, asks);
+    const waited = await waitForMergeOrder(args, pr, reentries, afterConflict, asks, mergeAfterPass);
     return waited.next === "continue" ? null : waited.result;
   }
   // D#519 MQ4-e1-a: the pull request does not merge cleanly. An item with no queue entry and no public copy gets a fix round; any other item stops as it always did.
   // The round starts from the head the gate read: a start (and every capacity-wait poll) for a different head answers review-again.
   const gateHead = gate.headSha ?? pr.headSha;
   if (gate.outcome === "ready_human_merges" && gate.reasons.includes("merge_conflict")) {
-    const round = await conflictRound(args, pr, reentries, (accountId, userId, workItemId, haltEpoch) => advanceConflictStartStep(accountId, userId, workItemId, haltEpoch, gateHead));
+    const round = await conflictRound(args, pr, reentries, (accountId, userId, workItemId, haltEpoch) => advanceConflictStartStep(accountId, userId, workItemId, haltEpoch, gateHead), mergeAfterPass);
     if (round !== "not_applicable") return round;
   }
   // D#483 S5-j2e: a clean overlap with what the default branch gained, or a migration number out of order, goes into the same round, but only when ordering is the SOLE stop: any other
@@ -1953,7 +1959,7 @@ async function mergeAfterPass(args: AdvanceStartArgs, pr: { number: number; head
   const orderOnly = gate.outcome === "ready_human_merges" && gate.reasons.length > 0 && gate.reasons.every((r) => ORDER_REROUTE_REASONS.includes(r));
   const reroute = orderOnly ? (gate.reasons.includes("overlap_unreviewed") ? "overlap" : "renumber") : null;
   if (reroute !== null) {
-    const round = await conflictRound(args, pr, reentries, (accountId, userId, workItemId, haltEpoch) => advanceRerouteStartStep(accountId, userId, workItemId, haltEpoch, reroute, gateHead));
+    const round = await conflictRound(args, pr, reentries, (accountId, userId, workItemId, haltEpoch) => advanceRerouteStartStep(accountId, userId, workItemId, haltEpoch, reroute, gateHead), mergeAfterPass);
     if (round !== "not_applicable") return round;
   }
   if (gate.outcome === "error" || gate.outcome === "refused") await stopped(args, "merge_gate", gate.reasons[0] ?? gate.outcome, { head: pr.headSha, pr: pr.number });
@@ -1964,7 +1970,7 @@ async function mergeAfterPass(args: AdvanceStartArgs, pr: { number: number; head
  * D#519 MQ4-e1-a: the fix round of a pull request that conflicts, for an item with no queue entry. Starts the round, then waits on it (a durable sleep and one read per poll, as the
  * queue wait does). `not_applicable`: not this path's item, so the gate's own stop stands. Null: review the (new) head. A passed delta review of the merge commit re-enters the gate.
  */
-async function conflictRound(args: AdvanceStartArgs, pr: { number: number; headSha: string }, reentries: number, startStep: (accountId: string, userId: string, workItemId: string, haltEpoch: number) => Promise<ConflictStartOut>): Promise<Result | null | "not_applicable"> {
+async function conflictRound(args: AdvanceStartArgs, pr: { number: number; headSha: string }, reentries: number, startStep: (accountId: string, userId: string, workItemId: string, haltEpoch: number) => Promise<ConflictStartOut>, reenter: MergeAfterPass): Promise<Result | null | "not_applicable"> {
   const { accountId, userId, workItemId } = args;
   let started = await startStep(accountId, userId, workItemId, args.haltEpoch);
   for (let waited = 0; started.state === "waiting" && waited < MERGE_QUEUE_WAIT_MAX_MS; waited += MERGE_QUEUE_WAIT_POLL_MS) {
@@ -1989,7 +1995,7 @@ async function conflictRound(args: AdvanceStartArgs, pr: { number: number; headS
     if (look.state === "halted") return haltedEnd(args, "merge_conflict");
     // The round ended back in review (a person pushed, or the checks of its end said so): the review loop reads the head and goes on from there.
     if (look.state === "in_review") return null;
-    if (look.state === "passed") return mergeAfterPass(args, { number: pr.number, headSha: look.headSha }, true);
+    if (look.state === "passed") return reenter(args, { number: pr.number, headSha: look.headSha }, true);
     if (look.state === "merged" || look.state === "closed") return { status: look.state };
     if (look.state === "stopped") {
       await stopped(args, "merge_conflict", look.reason, { head: pr.headSha, pr: pr.number });
@@ -2003,7 +2009,7 @@ async function conflictRound(args: AdvanceStartArgs, pr: { number: number; headS
         return { status: "needs_human", detail: "conflict_round_unreadable" };
       }
       await sleep(MERGE_QUEUE_WAIT_POLL_MS);
-      return mergeAfterPass(args, pr, false, reentries + 1);
+      return reenter(args, pr, false, reentries + 1);
     }
     await sleep(MERGE_QUEUE_WAIT_POLL_MS);
   }
