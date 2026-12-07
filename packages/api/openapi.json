@@ -18206,7 +18206,7 @@
       "get": {
         "operationId": "listApps",
         "summary": "List the account's apps, one row per app and version",
-        "description": "Session only, owner or admin; the account is the caller's own. App names are user text: show them escaped. 404 `surface_off` when apps are off for the account; 404 `app_not_found` for an app that is not this account's. Each row has the app name, the version, its status (`pending` or `approved`), the scopes it asks for, the scopes approved, whether that version is the installed one, and who uploaded it (\"Unknown\" when no one is recorded). `displayName` is the name with the version, for pickers.",
+        "description": "Session only, owner or admin; the account is the caller's own. App names are user text: show them escaped. 404 `surface_off` when apps are off for the account; 404 `app_not_found` for an app that is not this account's. Each row has the app name, the version, its status (`pending` or `approved`), the scopes it asks for, the scopes approved, whether that version is the installed one, and who uploaded it (\"Unknown\" when no one is recorded). `displayName` is the name with the version, for pickers. Each row carries its version's `bundleSha256`. The installed row also carries the install record the app window is built from: `installId`, the manifest `entry` path and `usercontentOrigin` (null while apps are not set up on the deployment); those three are null on every other row. Every row also carries `uploadedAt` and a `backend` summary (whether the version's manifest declares a backend, the hosts it may reach, and the names of the secrets whose own host is also allowed).",
         "security": [
           {
             "session": []
@@ -18262,6 +18262,56 @@
                           },
                           "uploaderName": {
                             "type": "string"
+                          },
+                          "bundleSha256": {
+                            "type": "string"
+                          },
+                          "installId": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "entry": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "usercontentOrigin": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "uploadedAt": {
+                            "type": "string"
+                          },
+                          "backend": {
+                            "type": "object",
+                            "properties": {
+                              "declared": {
+                                "type": "boolean"
+                              },
+                              "egress": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string"
+                                }
+                              },
+                              "egressFromSecret": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string"
+                                }
+                              }
+                            },
+                            "required": [
+                              "declared",
+                              "egress",
+                              "egressFromSecret"
+                            ],
+                            "additionalProperties": false
                           }
                         },
                         "required": [
@@ -18273,7 +18323,13 @@
                           "requestedScopes",
                           "approvedScopes",
                           "installed",
-                          "uploaderName"
+                          "uploaderName",
+                          "bundleSha256",
+                          "installId",
+                          "entry",
+                          "usercontentOrigin",
+                          "uploadedAt",
+                          "backend"
                         ],
                         "additionalProperties": false
                       }

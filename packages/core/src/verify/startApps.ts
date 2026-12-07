@@ -8,6 +8,7 @@
 export const VERIFY_START_APPS: Readonly<Record<string, string>> = {
   account: 'Account',
   'budget-billing': 'Budget & Billing',
+  'custom-apps': 'Apps',
   developer: 'Developer',
   memory: 'Memory',
   'model-key': 'Model Key',

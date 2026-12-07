@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { PoolClient } from "pg";
 import { AccountNotActiveError } from "@fx/core/src/tenancy/errors.js";
-import { AppCatalog, APP_SCOPES, appCatalogCode } from "@fx/db/src/appCatalog.js";
+import { AppCatalog, APP_SCOPES, appCatalogCode, installRecords, versionBackends } from "@fx/db/src/appCatalog.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { ApiError } from "../errors.js";
 import type { RouteContext, RouteEntry } from "../registry.js";
@@ -14,6 +14,13 @@ import { SESSION_LIMITS } from "../ratelimit/session.js";
  */
 
 const UNKNOWN = "Unknown";
+const DOMAIN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
+
+/** An install's own origin, `https://<installId>.<FX_USERCONTENT_DOMAIN>`; null while the setting is unset or malformed (the window then draws "not set up"). */
+export function usercontentOriginFor(installId: string, env: NodeJS.ProcessEnv = process.env): string | null {
+  const domain = env.FX_USERCONTENT_DOMAIN?.trim().toLowerCase();
+  return domain && DOMAIN.test(domain) ? `https://${installId}.${domain}` : null;
+}
 const sha256 = z.string().regex(/^[0-9a-f]{64}$/);
 const scopeName = z.enum(APP_SCOPES);
 
@@ -35,6 +42,15 @@ const rowSchema = z.object({
   approvedScopes: z.array(z.string()),
   installed: z.boolean(),
   uploaderName: z.string(),
+  bundleSha256: z.string(),
+  /** The next three are set only on the installed row (they are the install record the app window host is built from); null elsewhere. */
+  installId: z.string().nullable(),
+  entry: z.string().nullable(),
+  usercontentOrigin: z.string().nullable(),
+  /** When the version was uploaded (ISO). With the name, version and uploader it tells two uploads of one name apart. */
+  uploadedAt: z.string(),
+  /** What the manifest says about the app's backend, for the consent screen: no backend means `declared` false and no hosts. */
+  backend: z.object({ declared: z.boolean(), egress: z.array(z.string()), egressFromSecret: z.array(z.string()) }),
 });
 const listResponse = z.object({ items: z.array(rowSchema) });
 const auditSchema = z.object({
@@ -121,7 +137,7 @@ export const appRoutes: RouteEntry[] = [
     path: "/api/v1/apps",
     operationId: "listApps",
     summary: "List the account's apps, one row per app and version",
-    description: `${OWNER_NOTE} Each row has the app name, the version, its status (\`pending\` or \`approved\`), the scopes it asks for, the scopes approved, whether that version is the installed one, and who uploaded it ("Unknown" when no one is recorded). \`displayName\` is the name with the version, for pickers.`,
+    description: `${OWNER_NOTE} Each row has the app name, the version, its status (\`pending\` or \`approved\`), the scopes it asks for, the scopes approved, whether that version is the installed one, and who uploaded it ("Unknown" when no one is recorded). \`displayName\` is the name with the version, for pickers. Each row carries its version's \`bundleSha256\`. The installed row also carries the install record the app window is built from: \`installId\`, the manifest \`entry\` path and \`usercontentOrigin\` (null while apps are not set up on the deployment); those three are null on every other row. Every row also carries \`uploadedAt\` and a \`backend\` summary (whether the version's manifest declares a backend, the hosts it may reach, and the names of the secrets whose own host is also allowed).`,
     minRole: "admin",
     idempotency: "never",
     responseSchema: listResponse,
@@ -129,8 +145,12 @@ export const appRoutes: RouteEntry[] = [
       return inTenant(ctx, async (cat, client) => {
         const rows = await cat.list();
         const names = await userNames(client, rows.map((r) => r.createdBy));
+        const installs = await installRecords(client);
+        const backends = await versionBackends(client);
         return {
-          items: rows.map((r) => ({
+          items: rows.map((r) => {
+            const rec = r.installed ? installs.get(r.appId) : undefined;
+            return {
             appId: r.appId,
             appName: r.name,
             version: r.version,
@@ -140,7 +160,14 @@ export const appRoutes: RouteEntry[] = [
             approvedScopes: r.approvedScopes,
             installed: r.installed,
             uploaderName: (r.createdBy && names.get(r.createdBy)) || UNKNOWN,
-          })),
+            bundleSha256: r.bundleSha256,
+            installId: rec?.installId ?? null,
+            entry: rec?.entry ?? null,
+            usercontentOrigin: rec ? usercontentOriginFor(rec.installId) : null,
+            uploadedAt: r.createdAt.toISOString(),
+            backend: backends.get(r.versionId) ?? { declared: false, egress: [], egressFromSecret: [] },
+            };
+          }),
         };
       });
     },

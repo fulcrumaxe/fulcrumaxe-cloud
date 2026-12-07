@@ -56,6 +56,7 @@ export const DESKTOP_APPS: Readonly<Record<string, Classified>> = {
   memory: { surface: "memory" },
   "site-review": { surface: "sitekit" },
   vercel: { surface: "vercel" },
+  "custom-apps": { surface: "apps", note: "The Apps window: the account's private app list and installs." },
   developer: { surface: "developer_api" },
   compute: { surface: "compute", note: "Listed in dock_order only; not built yet." },
 };
