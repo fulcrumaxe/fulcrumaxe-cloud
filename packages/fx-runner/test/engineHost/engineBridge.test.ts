@@ -21,7 +21,7 @@ const python = spawnSync("python3", ["-c", "import sys; sys.exit(0 if sys.versio
 const skip = !python || unixSocketsRefused();
 const kids: ChildProcess[] = [];
 /** Where each stand-in supervisor wrote its own pid: the bridge starts it in a session of its own, so signalling the bridge does not reach it. */
-const standinPidFiles: string[] = [];
+const standinPidFiles: { pidFile: string; entry: string }[] = [];
 const exited = (k: ChildProcess): Promise<void> => new Promise((resolve) => (k.exitCode !== null || k.signalCode !== null ? resolve() : void k.once("exit", () => resolve())));
 afterEach(async () => {
   for (const k of kids.splice(0)) {
@@ -37,11 +37,11 @@ afterEach(async () => {
     }
   }
   // whatever the bridge did not reach: the stand-in is its own session leader, so its process group is the stand-in alone
-  for (const file of standinPidFiles.splice(0)) {
+  for (const { pidFile: file, entry } of standinPidFiles.splice(0)) {
     const pid = Number(await readFile(file, "utf8").catch(() => "")); // fx-swallow-ok: no file means the stand-in never started
     if (!Number.isInteger(pid) || pid <= 1) continue;
     const cmdline = await readFile(`/proc/${pid}/cmdline`, "utf8").catch(() => ""); // fx-swallow-ok: no such process is the wanted outcome
-    if (!cmdline.includes("standin.js")) continue;
+    if (!cmdline.split("\0").includes(entry)) continue; // the exact entry path this stand-in was started from, not any process that has a standin.js
     try {
       process.kill(-pid, "SIGKILL");
     } catch {
@@ -116,7 +116,7 @@ describe.skipIf(skip)("engine-bridge.py", () => {
     const dir = tempDir("fxb-", socketTmpRoot());
     const entry = path.join(dir, "standin.js");
     const pidFile = path.join(dir, "standin.pid");
-    standinPidFiles.push(pidFile);
+    standinPidFiles.push({ pidFile, entry });
     const body = exitAfterMs === undefined ? STANDIN : `${STANDIN}setTimeout(() => process.exit(0), ${exitAfterMs});\n`;
     writeFileSync(entry, `require("fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));\n${body}`);
     const sock = path.join(dir, "bridge.sock");

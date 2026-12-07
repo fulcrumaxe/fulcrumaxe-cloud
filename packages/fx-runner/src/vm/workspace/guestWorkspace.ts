@@ -135,7 +135,7 @@ export async function runInGuest(guest: SdkSandbox, spec: { cmd: string; args: r
   }
 }
 
-/** How long the cleanup after a stop may take: it is best effort, and a guest that does not answer is the caller's VM teardown to deal with. */
+/** The limit handed to `runInGuest` for the cleanup after a stop. It bounds the command only: a guest that does not answer then gets a kill and up to `KILL_DRAIN_MS` more, so the worst case is about twice this. The cleanup is best effort, and a guest that does not answer is the caller's VM teardown to deal with. */
 const ABORT_CLEANUP_MS = 10_000;
 
 /**
