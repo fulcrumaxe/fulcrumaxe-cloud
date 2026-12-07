@@ -1,0 +1,205 @@
+/**
+ * Forge FA-12a: how one persistent app backend is started. This file only BUILDS the launch (the program, its arguments, its environment); it starts nothing. The supervisor that
+ * starts it, drains its output and restarts it is FA-12b.
+ *
+ * The service is untrusted code that holds its own install's secrets, so it does not get the agent jobs' sandbox (`--ro-bind / /` and a list of hidden directories: everything not on
+ * the list stays readable). It gets an allow-list root instead: bubblewrap's empty tmpfs, with only what a Node program needs laid on it, and nothing else exists inside:
+ *  - read-only: the Node runtime's closure, `/etc/ld.so.cache` and `/etc/localtime`, and the install's bundle at `/app`;
+ *  - read-write: the install's data directory at `/data`;
+ *  - `/tmp` is memory (charged to the scope's memory limit), `/proc` is a fresh one for this PID namespace, `/dev` is bubblewrap's minimal set.
+ * Each install has its own user, PID, network, IPC, UTS and cgroup namespace, all capabilities are dropped, and the process dies with its parent.
+ *
+ * Nothing from a job reaches a path or an argument except through here: the paths are derived from the install's UUID and the generation by the runner, the program's argv is
+ * `appBackendArgv` (the checked entry) with `node` replaced by the probed absolute Node path, and the limits are numbers the schema bounds. The environment is built from an empty
+ * object, never from the runner's; secrets travel only in it, never in argv or a file.
+ *
+ * The chain: `systemd-run --scope` (the memory, swap, task and CPU limits), `env -u` (the user manager's variables come out), `prlimit` (core, file size, open files), `bwrap`, Node.
+ * Every program is an absolute real path found once, at probe time.
+ */
+import path from "node:path";
+import { APP_BACKEND_CEILINGS, appBackendArgv, appBackendDataDir, isAppBackendSecretName, type AppBackendJob } from "@fulcrumaxe/runner-protocol";
+
+export type ServiceLimits = Extract<AppBackendJob, { kind: "app_backend_start" }>["limits"];
+export type ServiceStartJob = Extract<AppBackendJob, { kind: "app_backend_start" }>;
+
+/** Absolute real paths, each found once at probe time. */
+export interface ServiceTools {
+  systemdRun: string;
+  systemctl: string;
+  env: string;
+  prlimit: string;
+  bwrap: string;
+  /** The Node 22 binary the service runs under. */
+  node: string;
+}
+
+/** What the sandbox lays on its empty root so the Node binary can run: read-only binds at their own path, and links the host's layout has (`/lib64`, `/bin`). */
+export interface ServiceRuntime {
+  binds: readonly string[];
+  links: ReadonlyArray<{ target: string; at: string }>;
+}
+
+/** The host facts `serviceRuntime` reads; every one is injected so the rule is testable without a machine. */
+export interface RuntimeView {
+  isDir(target: string): boolean;
+  /** The target of a symbolic link, or undefined when the path is not one. */
+  readLink(target: string): string | undefined;
+}
+
+export const SERVICE_UID = 1000;
+export const SERVICE_NOFILE = 1024;
+export const SERVICE_TMP_BYTES = 64 * 1024 * 1024;
+/** Descriptor 3 carries the runner-owned listening socket (FA-12b); the seccomp filter goes on a descriptor of the caller's choice. */
+export const SERVICE_LISTEN_FD = 3;
+const MIB = 1024 * 1024;
+const SYSTEM_DIRS = ["/lib", "/lib64", "/bin", "/sbin"];
+
+const ALWAYS_PROTECTED = ["/home", "/root", "/"];
+
+/**
+ * Why a Node prefix may not be bound read-only into a service, or undefined when it may. `protectedPaths` are real paths (the runner's home directories and its state directory, resolved by the caller).
+ * A prefix is refused when it is, or contains, one of them or `/home`, `/root`, `/`; and when it is a direct child of one of the runner's home directories (`~/.local`, `~/bin`), which holds more than a runtime.
+ */
+export function prefixRefusal(prefix: string, protectedPaths: readonly string[]): string | undefined {
+  const inside = (outer: string, inner: string): boolean => outer === "/" || inner === outer || inner.startsWith(`${outer}/`);
+  for (const guarded of [...ALWAYS_PROTECTED, ...protectedPaths]) if (inside(prefix, guarded)) return "the Node prefix would expose the home directory or the runner's state to the service";
+  for (const guarded of protectedPaths) if (path.dirname(prefix) === guarded) return "the Node prefix is a top-level directory of a home directory";
+  return undefined;
+}
+
+/**
+ * The runtime closure of the probed Node binary. On NixOS that is the store, which is world-readable by design. Elsewhere it is `/usr`, `/lib`, `/lib64` and `/bin` as the host lays them
+ * out (a link stays a link), plus the Node prefix when it sits outside `/usr` (a version manager's directory: that prefix only, never the home directory above it).
+ */
+export function serviceRuntime(node: string, view: RuntimeView, protectedPaths: readonly string[] = []): ServiceRuntime {
+  if (!path.isAbsolute(node)) throw new TypeError("the node path is not absolute");
+  const store = "/nix/store";
+  if (node.startsWith(`${store}/`)) return { binds: [store], links: [] };
+  const binds: string[] = ["/usr"];
+  const links: Array<{ target: string; at: string }> = [];
+  for (const dir of SYSTEM_DIRS) {
+    const target = view.readLink(dir);
+    if (target !== undefined) links.push({ target, at: dir });
+    else if (view.isDir(dir)) binds.push(dir);
+  }
+  if (!node.startsWith("/usr/")) {
+    const prefix = path.dirname(path.dirname(node));
+    const refused = prefixRefusal(prefix, protectedPaths);
+    if (refused !== undefined) throw new TypeError(refused);
+    if (!binds.includes(prefix)) binds.push(prefix);
+  }
+  return { binds, links };
+}
+
+/** The scope properties for a limit set: the memory and swap, the tasks (processes and threads), the CPU (a percent of ONE core) and the kernel's kill of the whole scope on the memory limit. */
+export function scopeProperties(limits: Pick<ServiceLimits, "memory_mb" | "tasks" | "cpu_percent">): string[] {
+  return [`MemoryMax=${limits.memory_mb}M`, "MemorySwapMax=0", `TasksMax=${limits.tasks}`, `CPUQuota=${limits.cpu_percent}%`, "OOMPolicy=kill"];
+}
+
+/** What the kernel must read back from the scope's cgroup for `scopeProperties` (the probe compares against this, so launch and probe cannot drift). */
+export function expectedCgroupLimits(limits: Pick<ServiceLimits, "memory_mb" | "tasks" | "cpu_percent">): Readonly<Record<"memory.max" | "memory.swap.max" | "pids.max" | "cpu.max", string>> {
+  return { "memory.max": String(limits.memory_mb * MIB), "memory.swap.max": "0", "pids.max": String(limits.tasks), "cpu.max": `${limits.cpu_percent * 1000} 100000` };
+}
+
+export interface ServiceBwrapInput {
+  runtime: ServiceRuntime;
+  bundleDir: string;
+  dataDir: string;
+  /** The descriptor bubblewrap reads the seccomp filter from. */
+  seccompFd: number;
+  /** Whether the probed bubblewrap lists `--disable-userns`. */
+  disableUserns: boolean;
+  node: string;
+  argv: readonly string[];
+}
+
+/** The bubblewrap arguments, the namespace flags first and the command last. Only runner-derived paths go in; no flag here is optional (no `-try` on a namespace). */
+export function serviceBwrapArgs(input: ServiceBwrapInput): string[] {
+  for (const dir of [input.bundleDir, input.dataDir]) if (!path.isAbsolute(dir) || dir.includes("\0")) throw new TypeError("a service directory is not an absolute path");
+  const args = [
+    "--unshare-user", "--unshare-pid", "--unshare-net", "--unshare-ipc", "--unshare-uts", "--unshare-cgroup",
+    "--uid", String(SERVICE_UID), "--gid", String(SERVICE_UID),
+    "--cap-drop", "ALL",
+    ...(input.disableUserns ? ["--disable-userns"] : []),
+    "--die-with-parent", "--new-session", "--hostname", "fx-app",
+    "--seccomp", String(input.seccompFd),
+  ];
+  for (const bind of input.runtime.binds) args.push("--ro-bind", bind, bind);
+  for (const link of input.runtime.links) args.push("--symlink", link.target, link.at);
+  args.push("--ro-bind-try", "/etc/ld.so.cache", "/etc/ld.so.cache", "--ro-bind-try", "/etc/localtime", "/etc/localtime");
+  args.push("--ro-bind", input.bundleDir, "/app", "--bind", input.dataDir, "/data");
+  args.push(...["--size", String(SERVICE_TMP_BYTES), "--tmpfs", "/tmp", "--proc", "/proc", "--dev", "/dev", "--remount-ro", "/", "--chdir", "/app", "--", input.node, ...input.argv.slice(1)]);
+  return args;
+}
+
+export interface ServiceSecret {
+  name: string;
+  value: string;
+}
+
+/** The names the runner itself sets; a secret never takes one of them. */
+/** Names that would change how the host-side tools (systemd-run, env, prlimit, bwrap) or the loader behave, besides the shared reserved list. */
+const HOST_TOOL_NAME = /^(?:SYSTEMD_|DBUS_|XDG_|LC_|MALLOC_|LD_)|^(?:GLIBC_TUNABLES|GCONV_PATH|LOCPATH|LANG|LANGUAGE|TZDIR|HOSTALIASES|RESOLV_HOST_CONF)$/;
+const FIXED = { HOME: "/data", TMPDIR: "/tmp", LANG: "C.UTF-8", TZ: "UTC", NODE_ENV: "production", FX_APP_LISTEN_FD: String(SERVICE_LISTEN_FD), FX_APP_DATA_DIR: "/data" } as const;
+
+/**
+ * The environment of the spawn, built from an empty object (never from the runner's own): the fixed names, the declared secrets and `XDG_RUNTIME_DIR` (which `systemd-run` needs to reach the user manager;
+ * `env -u` takes it out again before bubblewrap). A name the schema would refuse, a repeated name, one of the fixed names and a value with a NUL byte are refused; the message never holds a value.
+ */
+export function serviceEnv(secrets: readonly ServiceSecret[], runtimeDir: string): Record<string, string> {
+  if (!path.isAbsolute(runtimeDir)) throw new TypeError("the runtime directory is not an absolute path");
+  const out: Record<string, string> = { ...FIXED };
+  for (const secret of secrets) {
+    if (!isAppBackendSecretName(secret.name) || secret.name in out || HOST_TOOL_NAME.test(secret.name)) throw new TypeError("a secret name is not allowed");
+    if (secret.value.includes("\0")) throw new TypeError("a secret value is not usable");
+    out[secret.name] = secret.value;
+  }
+  out["XDG_RUNTIME_DIR"] = runtimeDir;
+  return out;
+}
+
+export interface ServiceLaunchInput {
+  tools: ServiceTools;
+  runtime: ServiceRuntime;
+  /** The runner's state directory; the install's directories are derived from it and the job's install id. */
+  stateDir: string;
+  job: ServiceStartJob;
+  /** A unit name: `fxa-<install uuid>-<tag><n>`. */
+  unit: string;
+  runtimeDir: string;
+  secrets: readonly ServiceSecret[];
+  seccompFd: number;
+  disableUserns: boolean;
+}
+
+const UNIT = /^fxa-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-[a-z0-9]{1,16}$/;
+
+/** The unit name for an install, a per-process tag and a counter: a failed unit left by an earlier process can never take the name of a new one. */
+export const serviceUnit = (installId: string, tag: string, counter: number): string => `fxa-${installId.toLowerCase()}-${tag}${counter}`;
+
+/** The install's directories under `<stateDir>/app-backends/<install uuid>/`, derived only from the UUID and the generation. */
+export function serviceDirs(stateDir: string, job: Pick<ServiceStartJob, "install_id" | "generation">): { bundleDir: string; dataDir: string } {
+  const base = appBackendDataDir(stateDir, job.install_id);
+  return { bundleDir: path.posix.join(base, `bundle-${job.generation}`), dataDir: path.posix.join(base, "data") };
+}
+
+/** The whole chain as one program and its arguments, with the environment to start it with. Nothing from the job but the entry, the limits and the ids reaches the result. */
+export function serviceLaunch(input: ServiceLaunchInput): { command: string; args: string[]; env: Record<string, string> } {
+  if (!UNIT.test(input.unit)) throw new TypeError("the unit name is not one of the runner's");
+  const limits = input.job.limits;
+  for (const key of ["memory_mb", "tasks", "cpu_percent", "disk_mb"] as const) if (!(limits[key] > 0 && limits[key] <= APP_BACKEND_CEILINGS[key])) throw new TypeError("a limit is outside the ceilings");
+  const argv = appBackendArgv(input.job);
+  const { bundleDir, dataDir } = serviceDirs(input.stateDir, input.job);
+  const tools = input.tools;
+  return {
+    command: tools.systemdRun,
+    args: [
+      "--user", "--scope", "--quiet", "--collect", `--unit=${input.unit}`,
+      ...scopeProperties(limits).flatMap((property) => ["-p", property]),
+      "--", tools.env, "-u", "XDG_RUNTIME_DIR", "-u", "DBUS_SESSION_BUS_ADDRESS", "-u", "INVOCATION_ID",
+      tools.prlimit, "--core=0", `--fsize=${limits.disk_mb * MIB}`, `--nofile=${SERVICE_NOFILE}`, "--",
+      tools.bwrap, ...serviceBwrapArgs({ runtime: input.runtime, bundleDir, dataDir, seccompFd: input.seccompFd, disableUserns: input.disableUserns, node: tools.node, argv }),
+    ],
+    env: serviceEnv(input.secrets, input.runtimeDir),
+  };
+}

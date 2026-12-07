@@ -131,6 +131,9 @@ export const ALLOWED_BUILTINS: Readonly<Record<string, readonly string[]>> = {
   "src/sandbox/checkProtected.ts": ["fs", "path"], // D#6 R-CHK-2: lists the workspace root for `.env*` names (a read of one directory) to know which protected files exist
   "src/sandbox/checkHome.ts": ["fs", "path"], // D#6 chknested: makes the check's own home (a fresh mkdtemp directory with two exclusively created files) inside the job's temp directory; nothing is read
   "src/sandbox/checkSeccomp.ts": ["os"], // D#6 R-CHK-2: os.arch() picks the system call numbers of the seccomp filter the check runs under; nothing else
+  "src/sandbox/serviceSeccomp.ts": ["os"], // Forge FA-12a: os.arch() picks the system call numbers of the service filter; nothing else
+  "src/sandbox/serviceSandbox.ts": ["path"], // Forge FA-12a: path joins and absolute-path checks for the service launch; it builds the program and arguments and starts nothing
+  "src/sandbox/serviceProbe.ts": ["path"], // Forge FA-12a: the search path of the service tools; every program (systemd-run, node, the probe service) runs through the injected capture
   "src/job/lockfileCheck.ts": ["path"], // D#6 C44-4: normalising a repo-relative link target
   "src/daemon/conflictAttest.ts": ["fs", "path"], // D#519 MQ4-e2-c1: the same throwaway object store as the conflict facts, in a directory the caller supplies; every program runs through the shared reader
   "src/daemon/conflictFacts.ts": ["fs", "path"], // D#519 MQ4-e2-a: the throwaway object store of a conflict check gets an alternates file (mkdir, write) and its path is joined; every program runs through the shared reader
@@ -252,12 +255,12 @@ export const ALLOWED_BUILTINS: Readonly<Record<string, readonly string[]>> = {
 };
 
 /**
- * Files that may hold the exact string token `/proc` and nothing longer: the sandbox probe hands it to bubblewrap as the mount point of a
+ * Files that may hold the exact string token `/proc` and nothing longer (the service launch, Forge FA-12a, mounts a fresh one the same way): the sandbox probe hands it to bubblewrap as the mount point of a
  * fresh process table, as the installed agent CLI does, so the probe fails where a job would on a host that masks it; the Nix client view (D#6 R7c) does the
  * same for the same reason. A path below it
  * (`/proc/`), the process table's environment files and a `proc` segment anywhere else stay banned in every file.
  */
-export const EXACT_PROC_TOKEN_FILES: readonly string[] = ["src/sandbox/probe.ts", "src/sandbox/nixView.ts"];
+export const EXACT_PROC_TOKEN_FILES: readonly string[] = ["src/sandbox/probe.ts", "src/sandbox/nixView.ts", "src/sandbox/serviceSandbox.ts"];
 
 /**
  * The checkout search's list of places it never enters (ON-BR-1): the exact token `/proc` as an element of the array `SKIPPED_PATHS` in this one file, and
