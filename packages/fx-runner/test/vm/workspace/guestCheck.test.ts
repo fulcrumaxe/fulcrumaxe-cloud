@@ -11,6 +11,7 @@ import { createGit } from "../../../src/daemon/git.js";
 import { findOnPath } from "../../helpers/findOnPath.js";
 import { fixtureRepo, GIT_ENV, localGuest, scratchDir } from "./helpers.js";
 import { MICROVM_PINNED_ENV } from "../../../src/vm/sandboxd/guestEnv.js";
+import { MicrovmSandboxRefused } from "../../../src/vm/sandboxd/microvmSandbox.js";
 
 const NOW = (): Date => new Date();
 /** The guest's `PATH` is its own (`/usr/bin` and the like), which a Nix host does not have: the few programs a test script needs are named by absolute path. */
@@ -388,5 +389,76 @@ describe("the check in a fresh VM", () => {
     stop.abort();
     expect((await shell.step({ ...shell.base, signal: stop.signal })).passed).toBe(false);
     expect(shell.made).toEqual([]);
+  });
+
+  it("a network rule the engine never applies (a header to inject, the GitHub proxy) ends the check closed before any VM is made or any policy written, in either flow", async () => {
+    const r = freshRig("exit 0\n");
+    for (const rule of [{ host: "a.example.test", purpose: "x", authHeader: "authorization" }, { host: "b.example.test", purpose: "github_proxy" }]) {
+      const out = await r.step({ ...r.base, networkPolicy: [rule] as never });
+      expect(out).toMatchObject({ passed: false, body: { reason: "sandbox_refused", exit_code: null } });
+    }
+    expect(r.made).toEqual([]);
+    expect(r.deleted).toEqual([]);
+    await r.port.createSandbox({ sandboxName: "rc-run-1", retention: { persistent: false }, timeoutMs: 1000 });
+    const inVm = createCheckInVm({ port: r.port, archive: r.archive, now: NOW, paths: r.paths });
+    const out = await inVm({ ...r.base, networkPolicy: [{ host: "a.example.test", purpose: "x", authValue: "secret" }] as never }, { runId: "", sandboxName: "rc-run-1", sessionId: "" });
+    expect(out).toMatchObject({ passed: false, body: { reason: "sandbox_refused" } });
+    expect(JSON.stringify(out)).not.toContain("secret");
+    expect(r.made[0]?.guest.sent.policies).toEqual([]);
+  });
+
+  it("a stop that arrives during each setup step ends the check closed at that step: nothing later runs, and the VM made so far is deleted", async () => {
+    // stop while the tip is being archived: no VM is made
+    const early = freshRig("exit 0\n");
+    const c0 = new AbortController();
+    const slowArchive = createFreshVmCheck({ port: early.port, archive: async (d, c) => (c0.abort(), early.archive(d, c)), now: NOW, maxTimeoutMs: 24 * 3600_000, paths: early.paths });
+    expect(await slowArchive({ ...early.base, signal: c0.signal })).toMatchObject({ passed: false, body: { reason: "start_failed" } });
+    expect(early.made).toEqual([]);
+    // stop while the VM is being made, while its guest is being reached, and while the policy is being written
+    for (const during of ["createSandbox", "guestOf", "policy"] as const) {
+      const r = freshRig("exit 0\n");
+      const stop = new AbortController();
+      const port: FreshCheckPort = {
+        createSandbox: async (o) => {
+          const h = await r.port.createSandbox(o);
+          if (during === "createSandbox") stop.abort();
+          return h;
+        },
+        deleteSandbox: (h) => r.port.deleteSandbox(h),
+        guestOf: async (h) => {
+          const g = await r.port.guestOf(h);
+          if (during === "guestOf") stop.abort();
+          if (during !== "policy") return g;
+          return new Proxy(g, { get: (t, k, rcv) => (k === "updateNetworkPolicy" ? async (p: unknown) => (await t.updateNetworkPolicy(p), stop.abort()) : Reflect.get(t, k, rcv)) });
+        },
+      };
+      const step = createFreshVmCheck({ port, archive: r.archive, now: NOW, maxTimeoutMs: 24 * 3600_000, paths: r.paths });
+      const out = await step({ ...r.base, signal: stop.signal });
+      expect(out, during).toMatchObject({ passed: false, body: { reason: "start_failed", exit_code: null } });
+      expect(r.deleted, during).toEqual(["rc-run-1"]);
+      // nothing was sent into the guest after the stop: no workspace, no check
+      expect(r.made[0]?.guest.sent.files, during).toEqual([]);
+      expect(r.made[0]?.guest.sent.commands, during).toEqual([]);
+    }
+    // the same, in a VM the caller made: the caller deletes it, and nothing is sent after the stop
+    const g = freshRig("exit 0\n");
+    await g.port.createSandbox({ sandboxName: "rc-run-1", retention: { persistent: false }, timeoutMs: 1000 });
+    const stop = new AbortController();
+    const inVm = createCheckInVm({ port: { guestOf: async (h) => (stop.abort(), g.port.guestOf(h)) }, archive: g.archive, now: NOW, paths: g.paths });
+    expect(await inVm({ ...g.base, signal: stop.signal }, { runId: "", sandboxName: "rc-run-1", sessionId: "" })).toMatchObject({ passed: false, body: { reason: "start_failed" } });
+    expect(g.made[0]?.guest.sent.policies).toEqual([]);
+    expect(g.deleted).toEqual([]);
+  });
+
+  it("a VM that may exist after createSandbox failed is deleted at once by its name; a refusal the port made before creating one is not, so another VM's name is never deleted", async () => {
+    const r = freshRig("exit 0\n");
+    const make = (error: Error) => createFreshVmCheck({ port: { ...r.port, createSandbox: async () => Promise.reject(error) }, archive: r.archive, now: NOW, maxTimeoutMs: 24 * 3600_000, paths: r.paths });
+    const lost = await make(new Error("/host/secret/path"))(r.base);
+    expect(lost).toMatchObject({ passed: false, body: { reason: "sandbox_unavailable" } });
+    expect(lost.body.summary).not.toContain("/host/secret/path");
+    expect(r.deleted).toEqual(["rc-run-1"]);
+    r.deleted.length = 0;
+    expect(await make(new MicrovmSandboxRefused("sandbox_exists"))(r.base)).toMatchObject({ passed: false, body: { reason: "sandbox_unavailable" } });
+    expect(r.deleted).toEqual([]);
   });
 });

@@ -19,7 +19,7 @@ import { createFailedFiles, normalised, skippedTests, type CheckOutcome } from "
 import type { CreateSandboxOptions, NetworkRule, SandboxHandle } from "../../sandbox/port.js";
 import type { SdkSandbox } from "../sandboxd/sdkSlice.js";
 import { guestEnvOf } from "../sandboxd/guestEnv.js";
-import { policyOf } from "../sandboxd/microvmSandbox.js";
+import { assertRules, MicrovmSandboxRefused, policyOf } from "../sandboxd/microvmSandbox.js";
 import { DEFAULT_GUEST_PATHS, runInGuest, sendWorkspace, type GuestPaths, type WorkspaceArchive } from "./guestWorkspace.js";
 
 /** How much raw output is kept before redaction, as on the host. */
@@ -180,6 +180,19 @@ export interface FreshCheckInput {
   signal?: AbortSignal;
 }
 
+/** The same rule check every other policy change goes through, as a yes or no: a rule the engine never applies ends the check closed, before a VM is made. */
+function rulesAllowed(rules: readonly NetworkRule[]): boolean {
+  try {
+    assertRules(rules);
+    return true;
+  } catch {
+    // fx-swallow-ok: the refusal becomes a closed reason; the rule's content is not repeated
+    return false;
+  }
+}
+
+const STOPPED = "the check was stopped before it started";
+
 /** Time the fresh VM may take beyond the check's own limit: boot, the unpack, the pins. */
 const SETUP_MARGIN_MS = 30 * 60_000;
 
@@ -192,6 +205,8 @@ export function createCheckInVm(deps: { port: Pick<FreshCheckPort, "guestOf">; a
     const failed = (reason: CheckNotRunReason, summary: string): CheckOutcome => ({ passed: false, body: { exit_code: null, duration_ms: 0, timed_out: false, skipped_tests: null, summary: `${summary}\n${CHECK_HEADER_END}\n`, reason } });
     if (input.check.dev_shell) return failed("sandbox_refused", "the check needs the repository's Nix dev shell, which a microVM does not have");
     if (input.signal?.aborted === true) return failed("start_failed", "the check could not be started");
+    if (!rulesAllowed(input.networkPolicy)) return failed("sandbox_refused", "the check's network rules are not allowed in a microVM");
+    const stopped = (): boolean => input.signal?.aborted === true;
     let archive: WorkspaceArchive;
     try {
       archive = await deps.archive(input.repoDir, input.tip);
@@ -200,14 +215,18 @@ export function createCheckInVm(deps: { port: Pick<FreshCheckPort, "guestOf">; a
       return failed("start_failed", "the check could not be started: the new tip could not be archived");
     }
     try {
+      if (stopped()) return failed("start_failed", STOPPED);
       const guest = await deps.port.guestOf(vm);
+      if (stopped()) return failed("start_failed", STOPPED);
       await guest.updateNetworkPolicy(policyOf([...input.networkPolicy]));
+      if (stopped()) return failed("start_failed", STOPPED);
       try {
         await sendWorkspace(guest, archive, deps.paths);
       } catch {
         // fx-swallow-ok: replaced by a closed reason; the error text could hold a path
         return failed("start_failed", "the check could not be started: the new tip could not be sent into the check VM");
       }
+      if (stopped()) return failed("start_failed", STOPPED);
       return await runGuestCheck({ check: input.check, guest, baseFile: input.baseFile, now: deps.now, ...(deps.paths === undefined ? {} : { paths: deps.paths }), ...(input.signal === undefined ? {} : { signal: input.signal }) });
     } catch {
       // fx-swallow-ok: replaced by a closed reason; the error text could hold a name or a path
@@ -225,6 +244,8 @@ export function createFreshVmCheck(deps: { port: FreshCheckPort; archive: (repoD
     const failed = (reason: CheckNotRunReason, summary: string): CheckOutcome => ({ passed: false, body: { exit_code: null, duration_ms: 0, timed_out: false, skipped_tests: null, summary: `${summary}\n${CHECK_HEADER_END}\n`, reason } });
     if (input.check.dev_shell) return failed("sandbox_refused", "the check needs the repository's Nix dev shell, which a microVM does not have");
     if (input.signal?.aborted === true) return failed("start_failed", "the check could not be started");
+    if (!rulesAllowed(input.networkPolicy)) return failed("sandbox_refused", "the check's network rules are not allowed in a microVM");
+    const stopped = (): boolean => input.signal?.aborted === true;
     let archive: WorkspaceArchive;
     try {
       archive = await deps.archive(input.repoDir, input.tip);
@@ -232,18 +253,30 @@ export function createFreshVmCheck(deps: { port: FreshCheckPort; archive: (repoD
       // fx-swallow-ok: replaced by a closed reason; the error text could hold a path
       return failed("start_failed", "the check could not be started: the new tip could not be archived");
     }
+    if (stopped()) return failed("start_failed", STOPPED);
     let handle: SandboxHandle | undefined;
+    // a name of its own: the agent's VM is `rn-<run>`, and this one is never it
+    const sandboxName = `rc-${input.runId}`;
     try {
-      // a name of its own: the agent's VM is `rn-<run>`, and this one is never it
-      handle = await deps.port.createSandbox({ sandboxName: `rc-${input.runId}`, retention: { persistent: false }, timeoutMs: Math.min(input.check.timeout_s * 1000 + SETUP_MARGIN_MS, deps.maxTimeoutMs) });
+      try {
+        handle = await deps.port.createSandbox({ sandboxName, retention: { persistent: false }, timeoutMs: Math.min(input.check.timeout_s * 1000 + SETUP_MARGIN_MS, deps.maxTimeoutMs) });
+      } catch (error) {
+        // the daemon may have made the VM before the call failed: end it now, not at its timer. A refusal of the port's own (a taken name, a bad request) came before any VM was made, and a name another VM holds is never ours to delete.
+        if (!(error instanceof MicrovmSandboxRefused)) await deps.port.deleteSandbox({ runId: "", sandboxName }).catch(() => undefined); // fx-swallow-ok: a VM that cannot be deleted now ends with its own timer; the verdict stands
+        throw error;
+      }
+      if (stopped()) return failed("start_failed", STOPPED);
       const guest = await deps.port.guestOf(handle);
+      if (stopped()) return failed("start_failed", STOPPED);
       await guest.updateNetworkPolicy(policyOf([...input.networkPolicy]));
+      if (stopped()) return failed("start_failed", STOPPED);
       try {
         await sendWorkspace(guest, archive, deps.paths);
       } catch {
         // fx-swallow-ok: replaced by a closed reason; the error text could hold a path
         return failed("start_failed", "the check could not be started: the new tip could not be sent into the check VM");
       }
+      if (stopped()) return failed("start_failed", STOPPED);
       return await runGuestCheck({ check: input.check, guest, baseFile: input.baseFile, now: deps.now, ...(deps.paths === undefined ? {} : { paths: deps.paths }), ...(input.signal === undefined ? {} : { signal: input.signal }) });
     } catch {
       // fx-swallow-ok: replaced by a closed reason; the error text could hold a name or a path
