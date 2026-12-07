@@ -14,7 +14,9 @@ export const BOT = "fulcrumaxe[bot]";
 export const SENTINELS = ["sk-ant-oat01-SENTINEL-J1B-J12", "ghs_SENTINELrepoTokenJ12", "fxr_SENTINEL_runner_key_J12"];
 /** Which sentinels appear in which write: indexes only, never the text. An empty list is a pass. */
 export function leaks(writes: string[], sentinels: string[] = SENTINELS): Array<{ write: number; sentinel: number }> {
-  return writes.flatMap((w, write) => sentinels.flatMap((s, sentinel) => (s !== "" && w.includes(s) ? [{ write, sentinel }] : [])));
+  const empty = sentinels.findIndex((s) => s === "");
+  if (empty >= 0) throw new Error(`sentinel ${empty} is empty; an empty sentinel cannot prove a leak is absent`);
+  return writes.flatMap((w, write) => sentinels.flatMap((s, sentinel) => (w.includes(s) ? [{ write, sentinel }] : [])));
 }
 
 export abstract class Checked extends MockOnboarding {
