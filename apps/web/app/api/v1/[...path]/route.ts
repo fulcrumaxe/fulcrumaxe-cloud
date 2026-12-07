@@ -41,6 +41,7 @@ import { engineSeen } from "@fx/core/src/engine/panels.js";
 import { runnerSeenFromCache } from "../../../../lib/runnerSeenCache";
 import { createAppRepoVisibility } from "../../../../lib/github/repoVisibility";
 import { createAppRepoIsNew } from "../../../../lib/github/repoIsNew";
+import { repoPreflightDeps } from "@fx/api/src/routes/repoPreflight.js";
 import { getPairingInspector } from "../../../../lib/github/pairingInspector";
 import { createAppRunPullRequestPort } from "../../../../lib/github/runnerPullRequest";
 
@@ -91,6 +92,8 @@ engineSettingsDeps.getVisibility = () => (accountId, repoId) => (engineVisibilit
 // PH-4.9-F3: the new-project interview confirms `kind: "new"`, which the server only accepts for a repo GitHub says has no commit.
 let engineIsNew: ReturnType<typeof createAppRepoIsNew> | undefined;
 engineSettingsDeps.getIsNew = () => (accountId, repoId) => (engineIsNew ??= createAppRepoIsNew()).isNew({ accountId, repoId });
+// D#893 G8: the repo preflight reads the repo's settings through the App's read-only installation token (Metadata read), one client per call.
+repoPreflightDeps.open = (target) => openInstallationHttp("read", target);
 // The engine panels count the runner's wake check (`seen:<rid>`) as hearing from it, so a quiet runner that uploads every 5 minutes still reads live.
 engineSeen.reader = () => runnerSeenFromCache();
 // D#291 PI-6b: the interview reads a repository's shape through the read-only App's `repo_signals` client (the kind refuses every other App itself).

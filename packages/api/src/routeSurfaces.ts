@@ -125,6 +125,8 @@ export const OPERATION_SURFACES: Readonly<Record<string, Target>> = {
   // repo-github-identity (engine)
   getRepoGithubIdentity: "engine",
   setRepoGithubIdentity: "engine",
+  // repoPreflight (engine)
+  runRepoPreflight: "engine",
   // repoTwins (engine)
   adoptRepoTwinPlan: "engine",
   approveRepoTwinRules: "engine",

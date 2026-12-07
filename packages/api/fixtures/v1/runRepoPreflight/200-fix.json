@@ -1,0 +1,8 @@
+{
+  "checks": [
+    { "id": "squash_merge", "status": "fix", "message": "Squash merging is turned off. The engine merges its pull requests with a squash merge, so turn on \"Allow squash merging\" in the repository settings.", "link": "https://github.com/acme/site/settings" },
+    { "id": "discussions", "status": "ok", "message": "Discussions are turned on.", "link": "https://github.com/acme/site/settings" },
+    { "id": "branch_rulesets", "status": "fix", "message": "A rule on main requires approving reviews. The engine merges its own reviewed pull requests, so this stops it. Turn off required approving reviews and required status checks for the default branch. If you let the engine's identity bypass the rule instead, we can't see bypass settings, so this check keeps showing even after you add it; you can ignore it once you have.", "link": "https://github.com/acme/site/settings/rules" },
+    { "id": "classic_protection", "status": "unknown", "message": "We couldn't check classic branch protection on main: GitHub only shows it to a repository admin. Open the branches page to confirm that it doesn't require approving reviews or named status checks.", "link": "https://github.com/acme/site/settings/branches" }
+  ]
+}

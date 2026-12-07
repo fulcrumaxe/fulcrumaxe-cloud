@@ -114,6 +114,8 @@ export const SESSION_LIMITS = {
   machineSshKeyRead: { name: "machine-ssh-key-read", account: [{ limit: 20, seconds: 60 }, { limit: 300, seconds: 3600 }] },
   /** Connecting a Hetzner token calls Hetzner three times (a read, a probe key made and deleted, a server list): same budget as a model key. */
   machineCredentialPut: { name: "machine-credential-put", account: [{ limit: 1, seconds: 10 }, { limit: 30, seconds: 3600 }] },
+  /** D#893 G8: one preflight is three GitHub reads and a short-lived token for one repo; it runs on a click and on Check again, so a few a minute is plenty for a person. */
+  repoPreflight: { name: "repo-preflight", account: [{ limit: 10, seconds: 60 }, { limit: 120, seconds: 3600 }] },
   /** Building a GitHub install link, and minting a repo-create link (which also has its own hour and day count). */
   githubInstallUrl: { name: "github-install-url", account: TEN_PER_MINUTE },
   githubCreateIntent: { name: "github-create-intent", account: TEN_PER_MINUTE },

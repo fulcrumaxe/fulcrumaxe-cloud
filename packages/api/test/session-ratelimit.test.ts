@@ -345,6 +345,7 @@ describe('session rate limits', () => {
         getInstallUrl: 'github-install-url',
         callAppBridge: 'app-bridge',
         resyncGithubRepos: 'github-resync',
+        runRepoPreflight: 'repo-preflight',
         listRepoTwinIssues: 'twin-issues-read',
         listWorkItemReceipts: 'work-item-receipts-read',
         runVisualQaProbe: 'visual-qa-probe',

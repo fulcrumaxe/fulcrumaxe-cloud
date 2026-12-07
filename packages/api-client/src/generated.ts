@@ -7308,6 +7308,21 @@ export interface Operations {
       restart_pending: boolean;
     };
   };
+  runRepoPreflight: {
+    path: {
+      id: string;
+    };
+    query: undefined;
+    body: undefined;
+    response: {
+      checks: Array<{
+        id: "squash_merge" | "discussions" | "branch_rulesets" | "classic_protection";
+        status: "ok" | "fix" | "unknown";
+        message: string;
+        link: string;
+      }>;
+    };
+  };
   listInterviewManifests: {
     path: undefined;
     query: undefined;
@@ -11145,6 +11160,17 @@ export const operations = {
     pathParams: ["id"],
     queryParams: [],
     hasBody: true,
+  },
+  runRepoPreflight: {
+    method: "POST",
+    path: "/api/v1/repos/{id}/preflight",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: ["id"],
+    queryParams: [],
+    hasBody: false,
   },
   listInterviewManifests: {
     method: "GET",
