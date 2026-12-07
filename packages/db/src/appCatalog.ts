@@ -1,5 +1,6 @@
 import type { AppManifest } from "@fx/app-manifest";
 import type { Pool } from "pg";
+import { assertValidFilePaths } from "./appBlobs.js";
 
 /** Forge workspace apps (FA-03): the catalogue (migration 1164), through its definer functions. Every call needs app.account_id set by the caller's transaction. */
 
@@ -64,6 +65,7 @@ export class AppCatalog {
 
   /** Makes the pending version and lists its files in one call. The blobs must already be stored. The holder is the returned id, chosen by the database. */
   async createVersion(app: string, user: string, v: VersionInput): Promise<string> {
+    assertValidFilePaths(v.files);
     const files = v.files.map((f) => ({ path: f.path, sha256: f.sha256, content_type: f.contentType }));
     const { rows } = await this.db.query<{ id: string }>(`SELECT app_version_create($1::uuid, $2, $3::jsonb, $4, $5::jsonb, $6::uuid, $7::uuid, $8, $9) AS id`, [
       app, v.version, JSON.stringify(v.manifest), v.bundleSha256, JSON.stringify(files), user, v.source?.repoId ?? null, v.source?.commit ?? null, v.source?.path ?? null,
@@ -123,4 +125,10 @@ export class AppCatalog {
 export { APP_SCOPES } from "@fx/app-manifest";
 
 /** The database raises its named refusals as the message of a plain exception (app_limit_reached, empty_bundle, version_mismatch, ...). */
-export const appCatalogCode = (e: unknown): string | null => (e instanceof Error && /^[a-z_]+$/.test(e.message) ? e.message : null);
+export const appCatalogCode = (e: unknown): string | null => {
+  if (!(e instanceof Error)) return null;
+  // Backstop: a duplicate or malformed path that reached app_blob_link fails app_blob_refs' primary key or path check; name it whatever the message says.
+  const { code, constraint } = e as { code?: string; constraint?: string };
+  if ((code === "23505" && constraint === "app_blob_refs_pkey") || (code === "23514" && constraint === "app_blob_refs_path_check")) return "invalid_files";
+  return /^[a-z_]+$/.test(e.message) ? e.message : null;
+};

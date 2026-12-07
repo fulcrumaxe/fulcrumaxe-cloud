@@ -31,6 +31,26 @@ export interface BundleStore {
   deleteUnreferenced(sha256s: readonly string[]): Promise<number>;
 }
 
+/** The shape rule of app_blob_refs_path_check (migration 1162): 1 to 200 characters, `/`-separated segments of [A-Za-z0-9._@+~-], no `.` or `..` segment, no leading, trailing or doubled `/`. */
+const FILE_PATH = /^(?:(?!\.\.?\/)[A-Za-z0-9._@+~-]+\/)*(?!\.\.?$)[A-Za-z0-9._@+~-]+$/;
+
+/** Thrown before any SQL when a file list repeats a path or lists one the database would refuse. Its message is the named refusal the route maps to 422. */
+export class InvalidFilesError extends Error {
+  constructor() {
+    super("invalid_files");
+    this.name = "InvalidFilesError";
+  }
+}
+
+/** Refuses a duplicate path and any path that fails the database's own shape rule, so the failure is a named refusal and not a constraint violation inside app_blob_link. */
+export function assertValidFilePaths(files: readonly { path: string }[]): void {
+  const seen = new Set<string>();
+  for (const { path } of files) {
+    if (typeof path !== "string" || path.length < 1 || path.length > 200 || !FILE_PATH.test(path) || seen.has(path)) throw new InvalidFilesError();
+    seen.add(path);
+  }
+}
+
 export const sha256Of = (bytes: Uint8Array): string => createHash("sha256").update(bytes).digest("hex");
 
 export class PgBundleStore implements BundleStore {
@@ -55,6 +75,7 @@ export class PgBundleStore implements BundleStore {
   }
 
   async link(holder: string, files: readonly BlobRef[]): Promise<number> {
+    assertValidFilePaths(files);
     const list = files.map((f) => ({ path: f.path, sha256: f.sha256, content_type: f.contentType }));
     const { rows } = await this.db.query<{ n: number }>(`SELECT app_blob_link($1::uuid, $2::jsonb) AS n`, [holder, JSON.stringify(list)]);
     return rows[0]!.n;
