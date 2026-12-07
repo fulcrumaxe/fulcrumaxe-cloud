@@ -19,6 +19,33 @@ export class SetupGuestError extends Error {
   }
 }
 
+/**
+ * FU-641: the engine's coldstart writes the guest's own `repo_path` and `state_dir` into `.autonomous-team/project.json`; committed, they name directories that exist only in a guest that is gone. Run just before the
+ * install commit: a `repo_path` inside the guest's job root becomes `.` (the repository root, where the engine runs) and a `state_dir` there becomes `~/.<project_name>-state`, the engine's own default (its
+ * `state-dir.sh` and `state_paths.py` expand the `~`; the runner's bridge does too). Any other value is the user's and stays. The file is rewritten only when a value changed, and one that is not a JSON object is left as it is with a warning on stderr (the bridge refuses it later with its own reason). Reads the workspace and stage directories as `$1` and `$2`.
+ */
+export const SANITIZE_PROJECT_PATHS = [
+  "import json, os, sys",
+  "w, s = sys.argv[1:3]",
+  'p = w + "/.autonomous-team/project.json"',
+  "if not os.path.isfile(p): sys.exit(0)",
+  "try:",
+  "    d = json.load(open(p))",
+  "except Exception:",
+  "    d = None",
+  "if not isinstance(d, dict):",
+  '    print("fx-setup: warning: .autonomous-team/project.json is not a JSON object; left unchanged", file=sys.stderr)',
+  "    sys.exit(0)",
+  "inside = lambda v: isinstance(v, str) and any(v == r or v.startswith(r + os.sep) for r in (w, s))",
+  "n = dict(d)",
+  'if inside(n.get("repo_path")): n["repo_path"] = "."',
+  'if inside(n.get("state_dir")) and isinstance(n.get("project_name"), str) and n["project_name"]: n["state_dir"] = "~/." + n["project_name"] + "-state"',
+  "# written only when a value changed, so a file that is already clean keeps the user's own formatting",
+  'if n != d: open(p, "w").write(json.dumps(n, indent=2) + "\\n")',
+].join("\n");
+/** The shell lines that run `SANITIZE_PROJECT_PATHS` over the guest's workspace; the program goes in through a quoted here-document, never spliced. */
+const SANITIZE_LINES = ["python3 -I - \"$W\" \"$S\" <<'FX_SANITIZE_EOF'", SANITIZE_PROJECT_PATHS, "FX_SANITIZE_EOF"];
+
 const PRELUDE = [
   "set -eu",
   "umask 022",
@@ -83,6 +110,7 @@ export const FINALIZE = [
   'cd "$W"',
   "# whatever commits the engine or the guest made are folded away: the one install commit sits directly on the base and holds the final tree",
   'git reset --soft "$BASE"',
+  ...SANITIZE_LINES,
   "git add -A",
   'GIT_AUTHOR_NAME=fulcrumaxe GIT_AUTHOR_EMAIL=runner@localhost GIT_COMMITTER_NAME=fulcrumaxe GIT_COMMITTER_EMAIL=runner@localhost GIT_AUTHOR_DATE="$WHEN" GIT_COMMITTER_DATE="$WHEN" git -c core.hooksPath=/dev/null -c commit.gpgsign=false commit -q --no-verify -m "Install the fulcrumaxe engine $V"',
 ].join("\n");
@@ -93,6 +121,7 @@ export const UPDATE_COMMIT = [
   "V=$1; WHEN=$2; BASE=$3",
   'cd "$W"',
   'git reset --soft "$BASE"',
+  ...SANITIZE_LINES,
   "git add -A",
   'GIT_AUTHOR_NAME=fulcrumaxe GIT_AUTHOR_EMAIL=runner@localhost GIT_COMMITTER_NAME=fulcrumaxe GIT_COMMITTER_EMAIL=runner@localhost GIT_AUTHOR_DATE="$WHEN" GIT_COMMITTER_DATE="$WHEN" git -c core.hooksPath=/dev/null -c commit.gpgsign=false commit -q --no-verify -m "Update the fulcrumaxe engine to $V"',
 ].join("\n");

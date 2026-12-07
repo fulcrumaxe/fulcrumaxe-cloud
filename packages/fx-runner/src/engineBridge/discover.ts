@@ -51,6 +51,8 @@ export interface ProjectFile {
   projectName: string | undefined;
   /** The file's `state_dir`, only when it is a plain absolute path. */
   stateDir: string | undefined;
+  /** The file's `state_dir` when it is written `~/<plain relative path>` (what an install made in the cloud commits): resolved against the user's home by `conventionStateDir`. */
+  homeStateDir?: string;
 }
 export interface Candidate {
   root: string;
@@ -142,6 +144,8 @@ export function readCapped(file: string, cap: number, uid: number | undefined, v
   }
 }
 
+const HOME_RELATIVE = /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/;
+
 /** The two facts the engine's convention needs from `.autonomous-team/project.json`. Null when the file is missing, damaged, too large or has neither fact. */
 export function parseProjectFile(text: string): ProjectFile | null {
   let value: unknown;
@@ -155,13 +159,18 @@ export function parseProjectFile(text: string): ProjectFile | null {
   const rec = value as Record<string, unknown>;
   const projectName = typeof rec.project_name === "string" && PROJECT_NAME.test(rec.project_name) ? rec.project_name : undefined;
   let stateDir: string | undefined;
-  if (rec.state_dir !== undefined && rec.state_dir !== null && rec.state_dir !== "") {
+  let homeStateDir: string | undefined;
+  if (typeof rec.state_dir === "string" && rec.state_dir.startsWith("~/")) {
+    const rest = rec.state_dir.slice(2);
+    if (!HOME_RELATIVE.test(rest) || rest.split("/").some((seg) => seg === "." || seg === "..")) return null;
+    homeStateDir = rest;
+  } else if (rec.state_dir !== undefined && rec.state_dir !== null && rec.state_dir !== "") {
     // A relative path, one with `..`, or one that is not plain is refused rather than skipped: the file names a place the bridge must not guess at.
     if (!isPlainAbsolute(rec.state_dir)) return null;
     stateDir = rec.state_dir;
   }
-  if (projectName === undefined && stateDir === undefined) return null;
-  return { projectName, stateDir };
+  if (projectName === undefined && stateDir === undefined && homeStateDir === undefined) return null;
+  return homeStateDir === undefined ? { projectName, stateDir } : { projectName, stateDir, homeStateDir };
 }
 
 /** True for a real directory (not a link) at `p`. */
@@ -402,6 +411,7 @@ export type StateDirSource = "project_state_dir" | "project_name" | "env";
 /** The engine's state directory for a checkout: the project file's `state_dir`, else `$HOME/.<project_name>-state`, else (the file giving neither a usable fact, for example no home directory) `$AUTONOMOUS_TEAM_STATE_DIR`. */
 export function conventionStateDir(project: ProjectFile, home: string | undefined, envOverride: string | undefined): { dir: string; source: StateDirSource } | undefined {
   if (project.stateDir !== undefined) return { dir: project.stateDir, source: "project_state_dir" };
+  if (project.homeStateDir !== undefined && home !== undefined && isPlainAbsolute(home)) return { dir: path.join(home, project.homeStateDir), source: "project_state_dir" };
   if (project.projectName !== undefined && home !== undefined && isPlainAbsolute(home)) return { dir: path.join(home, `.${project.projectName}-state`), source: "project_name" };
   if (envOverride !== undefined && isPlainAbsolute(envOverride)) return { dir: envOverride, source: "env" };
   return undefined;

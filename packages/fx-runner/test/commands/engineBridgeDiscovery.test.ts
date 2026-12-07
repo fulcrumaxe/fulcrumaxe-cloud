@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli.js";
 import { saveRegistration } from "../../src/config.js";
 import { BRIDGE_SETTINGS_FILE, loadBridgeSettings, saveBridgeSettings } from "../../src/engineBridge/settings.js";
-import { realOps, type DiscoveryOps } from "../../src/engineBridge/discover.js";
+import { parseProjectFile, realOps, type DiscoveryOps } from "../../src/engineBridge/discover.js";
 import { generateRunnerKey, saveRunnerKey } from "../../src/keys.js";
 import { startFakeCommands, type FakeCommands } from "../helpers/strictEngineCommands.js";
 
@@ -225,6 +225,38 @@ describe("engine-bridge enable with only --repo (D ON-BR-1)", () => {
     expect(await cli({}, "engine-bridge", "enable", "--repo", "acme/widgets")).toBe(2);
     expect(err.join("")).toContain(`state_dir_unreadable: ${eng}`);
     expect(settingsText()).toBeNull();
+  });
+
+  describe("FU-641: a project file that carries another machine's paths", () => {
+    const foreign = "/home/someone/.cache/fx-runner/setup-guests/g-007d5bc9c1cb4c98/stage/state/.widgets-state";
+    it("a foreign absolute state_dir falls back to the engine's default next to home when that directory exists", async () => {
+      const dir = checkout(path.join(home, "code", "widgets"), { project_name: "widgets", repo_path: "/gone/work", state_dir: foreign });
+      mkdirSync(path.join(home, ".widgets-state"), { mode: 0o700 });
+      expect(await cli({}, "engine-bridge", "enable", "--repo", "acme/widgets")).toBe(0);
+      expect(saved()).toEqual([{ repo_gh_id: 77, full_name: "acme/widgets", state_dir: path.join(home, ".widgets-state"), repo_root: dir }]);
+      expect(all()).toContain("does not exist on this machine");
+    });
+    it("with neither directory present it still refuses state_dir_missing, creates nothing and names --state-dir", async () => {
+      checkout(path.join(home, "code", "widgets"), { project_name: "widgets", state_dir: foreign });
+      expect(await cli({}, "engine-bridge", "enable", "--repo", "acme/widgets")).toBe(2);
+      expect(err.join("")).toContain(`state_dir_missing: ${foreign}`);
+      expect(err.join("")).toContain("--state-dir");
+      expect(settingsText()).toBeNull();
+      expect(() => readFileSync(path.join(home, ".widgets-state"))).toThrow(/ENOENT/);
+    });
+    it("--state-dir overrides the foreign path", async () => {
+      const eng = stateOf("f");
+      const dir = checkout(path.join(home, "code", "widgets"), { project_name: "widgets", state_dir: foreign });
+      expect(await cli({}, "engine-bridge", "enable", "--repo", "acme/widgets", "--repo-root", dir, "--state-dir", eng)).toBe(0);
+      expect(saved()![0]!.state_dir).toBe(eng);
+    });
+    it("the `~/.<name>-state` the cloud install now commits resolves against home; a `~/..` escape is refused as the wrong layout", async () => {
+      const dir = checkout(path.join(home, "code", "widgets"), { project_name: "widgets", repo_path: ".", state_dir: "~/.widgets-state" });
+      mkdirSync(path.join(home, ".widgets-state"), { mode: 0o700 });
+      expect(await cli({}, "engine-bridge", "enable", "--repo", "acme/widgets")).toBe(0);
+      expect(saved()).toEqual([{ repo_gh_id: 77, full_name: "acme/widgets", state_dir: path.join(home, ".widgets-state"), repo_root: dir }]);
+      expect(parseProjectFile(JSON.stringify({ project_name: "widgets", state_dir: "~/../x" }))).toBeNull();
+    });
   });
 
   it.skipIf(uid === 0)("item 8: a state dir this user cannot read is refused state_dir_unreadable", async () => {
