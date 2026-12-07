@@ -234,6 +234,7 @@ export function createDaemonSdk(config: AdapterConfig): DaemonSdk {
           throw translated(err);
         }
       },
+      // An abort ends the wait only (see `raced`): the write itself is not cancelled and may still land in the sandbox after the caller has been told it was aborted.
       async writeFiles(files, opts) {
         meta.updatedAt = now();
         await raced((async () => (await live()).writeFiles(files.map((f) => ({ path: f.path, content: Buffer.from(f.content, "utf8"), ...(f.mode !== undefined && { mode: f.mode }) }))))().catch(translate), opts?.signal);
