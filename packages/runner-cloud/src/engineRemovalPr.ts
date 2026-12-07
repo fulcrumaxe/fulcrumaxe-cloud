@@ -1,4 +1,4 @@
-import { ENGINE_SECTION_MARKERS, isPyBlank, stripMarkedSection } from "./engineMarkedSection.js";
+import { ENGINE_SECTION_MARKERS, isPyBlank, stripEngineSection } from "./engineMarkedSection.js";
 import type { LocalOnlyGithub } from "./localOnlyGithub.js";
 
 /**
@@ -40,7 +40,7 @@ export interface EngineRemovalResult {
   /** Files whose engine section the pull request takes out (the rest of the file is written back as it was). */
   edited: string[];
   /** Paths left in place, with why. */
-  left: Array<{ path: string; why: "changed_by_install" | "changed_since" | "markers_unclear" | "section_edited" }>;
+  left: Array<{ path: string; why: "changed_by_install" | "changed_since" | "markers_unclear" | "section_edited" | "user_file" }>;
 }
 
 type Entry = { sha: string; mode: string };
@@ -50,6 +50,10 @@ const LIST_MAX = 100;
 /** GitHub lists at most 3000 files of a pull request, 100 a page. */
 const MAX_PAGES = 30;
 const BODY_MAX = 60_000;
+/** Files that belong to the project, not the engine, even when the install pull request added them: the removal never deletes them (the cloud's own config under `.fulcrumaxe/`, and the plan's PRD). */
+const USER_FILES: readonly string[] = [".fulcrumaxe/runner-sandbox.json", ".fulcrumaxe/env.yaml", ".fulcrumaxe/roadmap.json", "docs/PRD.md"];
+/** The most entries one tree call may hold (the fence's cap, `engineRemoveBodyFits`). */
+const TREE_ENTRIES_MAX = 500;
 /** The largest file whose text is read or written back (the fence holds the write to the same size). */
 const TEXT_MAX = 1_048_576;
 const fail = (): never => {
@@ -136,19 +140,20 @@ export async function buildEngineRemovalPr(github: LocalOnlyGithub, input: Engin
     const then = atInstall.get(path);
     const now = nowTree.get(path);
     if (now === undefined) continue; // already gone
-    if (then !== undefined && then.sha === now.sha && then.mode === now.mode) deletions.push({ path, mode: now.mode, type: "blob", sha: null });
+    if (USER_FILES.includes(path)) left.push({ path, why: "user_file" });
+    else if (then !== undefined && then.sha === now.sha && then.mode === now.mode) deletions.push({ path, mode: now.mode, type: "blob", sha: null });
     else left.push({ path, why: "changed_since" });
   }
   // The engine's marked sections in CLAUDE.md and .gitignore: read at the head, stripped in memory, written back. A file we are already deleting whole is not read.
   const edits: Array<{ path: string; mode: string; type: "blob"; content: string }> = [];
-  for (const [path, markers] of Object.entries(ENGINE_SECTION_MARKERS)) {
+  for (const path of Object.keys(ENGINE_SECTION_MARKERS)) {
     const now = nowTree.get(path);
     if (now === undefined || deletions.some((d) => d.path === path)) continue;
     const text = now.mode === "120000" ? null : await readText(github, root, now.sha);
     // The same file as the install left it. A section somebody changed since is theirs now: it is kept, like a whole file changed since.
     const then = atInstall.get(path);
     const installed = text === null ? null : then === undefined || then.mode === "120000" ? null : then.sha === now.sha ? text : await readText(github, root, then.sha);
-    const out = text === null ? ({ kind: "unclear" } as const) : stripMarkedSection(text, markers.start, markers.end, installed);
+    const out = text === null ? ({ kind: "unclear" } as const) : stripEngineSection(path, text, installed);
     if (out.kind === "absent") continue;
     const i = left.findIndex((l) => l.path === path);
     if (i >= 0) left.splice(i, 1);
@@ -163,21 +168,30 @@ export async function buildEngineRemovalPr(github: LocalOnlyGithub, input: Engin
   const already = await existing(paths, editedPaths);
   if (already !== null) return result("exists", already, paths, left, editedPaths);
   if (deletions.length + edits.length === 0) return result("nothing_to_remove", null, [], left);
-  if (deletions.length + edits.length > 500) return fail(); // one tree call holds at most 500 (the fence's cap); a bigger install needs a person
   const changes = [...deletions, ...edits];
-
-  const tree = await github.request({ method: "POST", path: `${root}/git/trees`, body: { base_tree: headTree["sha"], tree: changes } });
-  const treeSha = rec(tree.body)["sha"];
-  if (tree.status !== 201 || typeof treeSha !== "string") return fail();
-  const commit = await github.request({ method: "POST", path: `${root}/git/commits`, body: { message: `Remove the engine from the repository (v${version})`, tree: treeSha, parents: [headCommit] } });
-  const commitSha = rec(commit.body)["sha"];
-  if (commit.status !== 201 || typeof commitSha !== "string") return fail();
+  // One tree call holds at most 500 entries (the fence's cap), and an engine install is far bigger (layout 2's `.fulcrumaxe/engine/` alone is over a thousand files): the changes go in
+  // as a chain of commits, each on the one before, and the branch is created at the last. Nothing is visible until the ref exists, so a failure part way leaves no branch.
+  const parts = Math.ceil(changes.length / TREE_ENTRIES_MAX);
+  let parent = headCommit;
+  let baseTree: string = headTree["sha"];
+  for (let i = 0; i < parts; i++) {
+    const tree = await github.request({ method: "POST", path: `${root}/git/trees`, body: { base_tree: baseTree, tree: changes.slice(i * TREE_ENTRIES_MAX, (i + 1) * TREE_ENTRIES_MAX) } });
+    const treeSha = rec(tree.body)["sha"];
+    if (tree.status !== 201 || typeof treeSha !== "string") return fail();
+    const message = `Remove the engine from the repository (v${version})${parts > 1 ? `, part ${i + 1} of ${parts}` : ""}`;
+    const commit = await github.request({ method: "POST", path: `${root}/git/commits`, body: { message, tree: treeSha, parents: [parent] } });
+    const commitSha = rec(commit.body)["sha"];
+    if (commit.status !== 201 || typeof commitSha !== "string") return fail();
+    parent = commitSha;
+    baseTree = treeSha;
+  }
+  const commitSha = parent;
   // 422: the name is taken (or collides with another ref). A ref under `fx/` cannot be read through the fence, so a branch we did not just make is never trusted.
   const ref = await github.request({ method: "POST", path: `${root}/git/refs`, body: { ref: `refs/heads/${branch}`, sha: commitSha } });
   if (ref.status === 422) throw new EngineRemovalError("removal_branch_conflict");
   if (ref.status !== 201) return fail();
 
-  const why = { changed_by_install: "the install changed it, it did not add it", changed_since: "changed since the install", markers_unclear: "the engine's section could not be found with certainty, so the file was not touched", section_edited: "the engine's section was edited since the install, so the file was not touched" } as const;
+  const why = { changed_by_install: "the install changed it, it did not add it", changed_since: "changed since the install", markers_unclear: "the engine's section could not be found with certainty, so the file was not touched", section_edited: "the engine's section was edited since the install, so the file was not touched", user_file: "it is your project's own file, not the engine's, so it is kept" } as const;
   const rows = left.map((l) => `- \`${l.path.replaceAll("`", "'")}\` (${why[l.why]})`);
   const more = rows.length > LIST_MAX ? `\n- and ${rows.length - LIST_MAX} more` : "";
   const leftText = left.length === 0 ? "" : `\n\nLeft in place (${left.length}):\n\n${rows.slice(0, LIST_MAX).join("\n")}${more}`;
