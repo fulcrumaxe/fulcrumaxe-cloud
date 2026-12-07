@@ -28,8 +28,10 @@ export function createDeletionBanner(env = {}) {
   let el = null;
   let shown = ""; // "<due>|<role>" of the bar on screen, so a refresh that finds no change leaves it (and its note) alone
   let destroyed = false;
+  let gen = 0; // bumped whenever the bar is removed or replaced; a Cancel answer from an older bar is dropped
 
   function remove() {
+    gen++;
     if (el) el.remove();
     el = null;
     shown = "";
@@ -90,15 +92,17 @@ export function createDeletionBanner(env = {}) {
 
   async function cancel(btn, dueAt, role) {
     btn.disabled = true;
+    const started = gen;
     try {
       const res = await fetchApi("/api/v1/account/delete/cancel", { method: "POST", headers: { Accept: "application/json", "Content-Type": "application/json" } });
-      if (destroyed) return;
+      if (destroyed || gen !== started) return; // cleared or replaced meanwhile: a late answer never brings the bar back
       if (res.ok) {
         remove();
         win.dispatchEvent(new win.CustomEvent(CHANGED_EVENT));
         return;
       }
       const body = await json(res);
+      if (gen !== started) return;
       const code = body && body.error && body.error.code;
       if (code === "no_deletion_pending" || code === "deletion_changed") {
         show(dueAt, role, CANCEL_STALE);
@@ -107,7 +111,7 @@ export function createDeletionBanner(env = {}) {
       }
       show(dueAt, role, code === "insufficient_role" ? NO_RIGHTS : code === "reauth_required" ? SIGN_IN : CANCEL_FAILED);
     } catch {
-      if (!destroyed) show(dueAt, role, CANCEL_FAILED);
+      if (!destroyed && gen === started) show(dueAt, role, CANCEL_FAILED);
     }
   }
 
