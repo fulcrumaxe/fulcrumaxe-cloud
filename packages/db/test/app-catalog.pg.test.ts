@@ -377,4 +377,56 @@ describe('app catalogue [pg]', () => {
       expect(catalogue.map((p) => p.tbl).sort()).toEqual(['app_audit', 'app_install_scopes', 'app_installs', 'app_versions', 'apps']);
     });
   });
+
+  describe('FU-609 (migration 1181): the files list is checked before it is stored', () => {
+    /** Calls the function directly so the list can be any JSON, which the typed client cannot build. */
+    const create = (app: string, files: unknown) =>
+      db.query(`SELECT app_version_create($1::uuid, '1.0.0', $2::jsonb, $3, $4::jsonb, $5::uuid, NULL, NULL, NULL) AS id`, [app, JSON.stringify(manifest), sha('bundle fu609'), JSON.stringify(files), U]).then(() => null, appCatalogCode);
+    const good = async () => {
+      const text = `fu609 ${randomUUID()}`;
+      await store.put(new TextEncoder().encode(text), 'text/plain; charset=utf-8');
+      return { path: 'a.txt', sha256: sha(text), content_type: 'text/plain; charset=utf-8' };
+    };
+
+    it('a valid list is accepted and stored exactly as sent', async () => {
+      const app = await cat.create('Valid', U, 99);
+      const f = await good();
+      expect(await create(app, [f])).toBeNull();
+      expect((await db.query(`SELECT files FROM app_versions WHERE app_id = $1`, [app])).rows[0]!.files).toEqual([f]);
+      await cat.remove(app, U);
+    });
+
+    it('a missing key, an extra key, a bad hash, a wrong type, a bad path length, a non-object element and a non-array are all invalid_files and leave no row', async () => {
+      const app = await cat.create('Invalid', U, 99);
+      const f = await good();
+      const { content_type: _ct, ...noType } = f;
+      const cases: [string, unknown][] = [
+        ['missing key', [noType]],
+        ['extra key', [{ ...f, size: 3 }]],
+        ['upper-case hash', [{ ...f, sha256: f.sha256.toUpperCase() }]],
+        ['short hash', [{ ...f, sha256: f.sha256.slice(1) }]],
+        ['non-hex hash', [{ ...f, sha256: 'z'.repeat(64) }]],
+        ['numeric path', [{ ...f, path: 7 }]],
+        ['null content type', [{ ...f, content_type: null }]],
+        ['empty path', [{ ...f, path: '' }]],
+        ['201-character path', [{ ...f, path: 'a'.repeat(201) }]],
+        ['non-object element', [f, 'a.txt']],
+        ['an object', { ...f }],
+        ['a string', 'a.txt'],
+        ['201 files', Array.from({ length: 201 }, (_, i) => ({ ...f, path: `f${i}` }))],
+      ];
+      for (const [name, files] of cases) expect(await create(app, files), name).toBe('invalid_files');
+      expect(await n(`SELECT count(*) AS n FROM app_versions WHERE app_id = $1`, [app])).toBe(0);
+      await cat.remove(app, U);
+    });
+
+    it('the empty list stays empty_bundle, as does SQL NULL; a JSON null is a non-array', async () => {
+      const app = await cat.create('Empty2', U, 99);
+      expect(await create(app, [])).toBe('empty_bundle');
+      expect(await create(app, null)).toBe('invalid_files');
+      const sqlNull = await db.query(`SELECT app_version_create($1::uuid, '1.0.0', $2::jsonb, $3, NULL, $4::uuid, NULL, NULL, NULL)`, [app, JSON.stringify(manifest), sha('x'), U]).then(() => null, appCatalogCode);
+      expect(sqlNull).toBe('empty_bundle');
+      await cat.remove(app, U);
+    });
+  });
 });

@@ -65,6 +65,7 @@ export const APP_REFUSALS: Readonly<Record<string, { status: number; message: st
   app_limit_reached: { status: 409, message: "the account has reached its app limit" },
   empty_bundle: { status: 422, message: "the version has no files" },
   invalid_manifest: { status: 422, message: "the manifest is not valid" },
+  invalid_files: { status: 422, message: "the version's file list is not valid" },
 };
 
 /** Database refusals become their named code; anything else passes through untouched and the dispatcher answers 500 `internal_error` with no database text. */
