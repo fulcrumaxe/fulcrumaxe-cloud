@@ -337,6 +337,8 @@ async function autonomySetup(page: Page, a: Autonomy) {
       }
       await expect(t(page, "ob-preset-now")).toHaveText("Right now: Balanced (default)");
       await expect(t(page, "ob-preset-balanced")).toBeChecked();
+      // The window opens with a scale-in; measure its final size, not a frame of it (a loaded run saw the options at 460 px mid-animation on a 412 px screen).
+      await win(page, "onboarding").evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
       // Sizes: every option is a full-width block at least 44 px tall, and the buttons are too.
       const root = await box(picker(page));
       for (let i = 0; i < SETTINGS.presets.length; i++) {
