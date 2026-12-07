@@ -16,7 +16,8 @@ export const BOOT_BUDGET = Object.freeze({
   // e2e`) is the one that holds. The build-time file count alone cannot see a
   // fetch(); the eight theme files were 8 requests over it until theme-manager
   // loaded only the theme in use.
-  maxStaticRequests: 139, // +2 for apps/project-interview/ (its script and stylesheet, D#291 PI-7a: a new first-party app is two boot files; needs the PM's nod)
+  maxStaticRequests: 140, // (was 139:) +1 for apps/custom-apps/ (D#473 FA-08a: the Apps window script; its styles ride in core/window-manager.css, so no second file; needs the PM's nod)
+  // (was 137:) +2 for apps/project-interview/ (its script and stylesheet, D#291 PI-7a: a new first-party app is two boot files; needs the PM's nod)
   // (was 136:) +1 for apps/onboarding/onboarding-engine.js (D#845 ON-6, a Spec-named file, loaded with import() only when the engine track is shown)
   // (was 138:) +1 for apps/runners/runners-sshkeys.js (FU-472, loaded with import() only when the SSH keys view is used)
   // Total brotli (q11) bytes over the same set.

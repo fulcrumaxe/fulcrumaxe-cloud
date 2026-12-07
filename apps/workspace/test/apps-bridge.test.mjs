@@ -391,7 +391,7 @@ describe("the message format FE-01 builds against", () => {
       "runs.list", "work_items.get", "work_items.list", "work_items.setPriority", "work_items.timeline",
     ]);
     expect(Object.keys(ERROR_MESSAGES).sort()).toEqual([
-      "app_not_installed", "audit_unavailable", "forbidden_role", "internal", "invalid_request", "not_found", "op_not_allowed", "rate_limited",
+      "app_not_installed", "app_taken_down", "audit_unavailable", "forbidden_role", "internal", "invalid_request", "not_found", "op_not_allowed", "rate_limited",
       "scope_not_approved", "signed_out", "surface_off", "version_not_approved", "workspace_paused",
     ]);
   });

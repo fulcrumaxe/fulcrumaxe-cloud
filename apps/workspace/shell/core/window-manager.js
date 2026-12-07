@@ -1895,6 +1895,21 @@ import { getItem, setItem, removeItem } from "./storage-ns.js";
       el.setAttribute('inert', '');
     }
     markAsClone(clone);
+    // A third-party app's frame is never copied (a copy would load the app a second time): the copy shows the app's name and the badge instead (D#473 FA-07).
+    // Inline on purpose: apps-window-host.js is loaded when an app window opens, and a static import here would put it in the boot budget.
+    clone.querySelectorAll('iframe[data-forge-app]').forEach(function (frame) {
+      const box = document.createElement('div');
+      box.className = 'app-host-placeholder';
+      box.setAttribute('data-app-placeholder', '');
+      const badge = document.createElement('span');
+      badge.className = 'app-host-badge';
+      badge.textContent = 'Third-party app';
+      const name = document.createElement('span');
+      name.className = 'app-host-name';
+      name.textContent = frame.getAttribute('data-app-name') || 'App';
+      box.append(badge, name);
+      frame.replaceWith(box);
+    });
     // A hover preview or an Alt+Tab thumbnail is a second copy of the window's DOM. Its test hooks would make every
     // [data-testid] query (and any script that counts cards or columns) see each node twice, so the copy drops them.
     clone.removeAttribute('data-testid');

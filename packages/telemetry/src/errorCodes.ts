@@ -565,6 +565,7 @@ export const OWN_ERROR_CODES: readonly string[] = [
   "public_tip_moved",
   "app_not_installed",
   "app_taken_down",
+  "app_not_configured",
   "no_pending_version",
   // Forge apps bridge (D#473 FA-05a): the closed set of refusals an app's call can get.
   "version_not_approved",
@@ -868,6 +869,7 @@ export const CLIENT_WINDOW_IDS: readonly string[] = [
   "activation",
   "agents",
   "budget-billing",
+  "custom-apps",
   "developer",
   "kanban",
   "memory",
