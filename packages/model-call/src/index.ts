@@ -8,5 +8,7 @@ export { ModelCallError } from './keyUse.js';
 export type { ModelCallErrorCode } from './keyUse.js';
 export { MODEL_HOSTS, defaultModelFor, pricedModelOf } from './hosts.js';
 export { TOOL_PREAMBLE_OVERHEAD_TOKENS } from './streamGateway.js';
-export { visionTurn, visionRequestBody, assertDisallowsTraining, visionWorstCaseUsage, VISION_MODEL, VISION_PROVIDER_OPTIONS, VISION_IMAGE_TOKENS } from './visionTurn.js';
+export { visionTurn, visionRequestBody, assertDisallowsTraining, visionWorstCaseUsage, VISION_MODEL, NO_TRAINING_PROVIDER_OPTIONS, VISION_IMAGE_TOKENS } from './visionTurn.js';
+export { artifactTurn, artifactRequestBody, ARTIFACT_MODEL } from './artifactTurn.js';
+export type { ArtifactTurnParams, ArtifactTurnResult } from './artifactTurn.js';
 export type { VisionTurnParams, VisionTurnResult, VisionMessage, VisionPart, VisionToolCall } from './visionTurn.js';

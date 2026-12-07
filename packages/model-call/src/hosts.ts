@@ -70,6 +70,8 @@ const GATEWAY_PRICED_MODEL: Readonly<Record<string, string>> = Object.freeze({
   'anthropic/claude-opus-5': 'opus-5',
   // The vision model of the Visual QA experiment: its own exact row, never a sibling's price.
   'deepseek/deepseek-v4-flash-vision-exp': 'deepseek-v4-flash-vision',
+  // The artifact builder's model (Forge artifacts): its own exact row, so a missing plan-data price leaves the call unpriced, never priced as a sibling.
+  'alibaba/qwen4-35b-a3b': 'qwen4-35b-a3b',
 });
 export function gatewayPricedModel(gatewayModelId: string): string | null {
   return Object.hasOwn(GATEWAY_PRICED_MODEL, gatewayModelId) ? GATEWAY_PRICED_MODEL[gatewayModelId]! : null;

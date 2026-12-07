@@ -60,6 +60,7 @@ export default defineWorkspace([
   "packages/api",
   "packages/api-client",
   "packages/app-manifest",
+  "packages/artifact-builder",
   "packages/billing",
   "packages/cli",
   "packages/core",
