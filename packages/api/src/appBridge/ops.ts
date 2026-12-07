@@ -9,6 +9,7 @@ import { effectivePrincipals, type RouteEntry, type Scope } from "../registry.js
  *
  * Three classes:
  *   - `dispatch`: the server runs the named inner route (see bridge.ts for how and as whom).
+ *   - `relay` (FA-14): `backend.fetch`. The server calls no route; it queues the call for the install's backend on the installer's machine (relay.ts).
  *   - `confirm`: the server never calls a route. The shell draws its own confirmation and, once the person agrees, makes the person's own call from shell code. The
  *     endpoint answers a `confirm` op with `op_not_allowed`, and the table may never give one an `operationId`.
  *   - `model` (AR-04): the one gateway model call, run by the bridge itself on the account's own key (see model.ts). It names no inner route and is held to the fixed
@@ -19,7 +20,7 @@ import { effectivePrincipals, type RouteEntry, type Scope } from "../registry.js
  */
 export interface OpRow {
   op: string;
-  cls: "dispatch" | "confirm" | "model";
+  cls: "dispatch" | "confirm" | "model" | "relay";
   /** The app scope the owner approved at install time. */
   scope: string;
   /** The inner route (dispatch only). */
@@ -55,6 +56,8 @@ export const OP_TABLE: readonly OpRow[] = [
   { op: "discussions.postComment", cls: "dispatch", scope: "comments:write", operationId: "postComment", surface: "pipeline", writes: true, params: ["id"], input: "body", inputKeys: ["body", "reply_to_id"] },
   // AR-04: no inner route. The arguments are checked by model.ts, not by a route schema.
   { op: MODEL_CALL_OP, cls: "model", scope: "model:call", surface: "always", writes: false, params: [], input: "none", inputKeys: ["prompt", "system", "max_tokens"] },
+  // Tier D only: scope `backend:call`, which the owner approves with the manifest's backend block. Audited like a write (the backend may change something).
+  { op: "backend.fetch", cls: "relay", scope: "backend:call", surface: "apps", writes: true, params: [], input: "none", inputKeys: ["method", "path", "body"] },
   // FA-06 owns what the shell does with this one. The server only refuses it.
   { op: "engine.command", cls: "confirm", scope: "engine:commands:send", surface: "engine", writes: true, params: [], input: "none", inputKeys: [] },
 ];
@@ -91,7 +94,7 @@ export function validateOpTable(rows: readonly OpRow[], routes: readonly Pick<Ro
     seen.add(r.op);
     if (!OP_NAME_RE.test(r.op)) bad.push(`${r.op}: not a valid op name`);
     if (r.scope === "usage:read") bad.push(`${r.op}: usage:read maps to no op`);
-    if (r.cls === "confirm" || r.cls === "model") {
+    if (r.cls === "confirm" || r.cls === "model" || r.cls === "relay") {
       if (r.operationId !== undefined) bad.push(`${r.op}: a ${r.cls} op names a route`);
       if (r.cls === "model" && r.writes) bad.push(`${r.op}: a model op is not a write`);
       continue;

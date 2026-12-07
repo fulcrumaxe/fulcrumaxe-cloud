@@ -246,9 +246,11 @@ describe('apps bridge record [pg]', () => {
     );
     expect(rows).toHaveLength(5);
     for (const r of rows) expect([r.owner, r.prosecdef, r.proconfig]).toEqual(['app_bridge_definer', true, ['search_path=pg_catalog, public, pg_temp']]);
-    const pol = await db.query<{ roles: string[] }>(`SELECT polroles::regrole[]::text[] AS roles FROM pg_policy WHERE polrelid = 'app_bridge_calls'::regclass`);
+    const pol = await db.query<{ name: string; roles: string[] }>(`SELECT polname AS name, polroles::regrole[]::text[] AS roles FROM pg_policy WHERE polrelid = 'app_bridge_calls'::regclass`);
     expect(pol.rows.length).toBeGreaterThan(0);
-    for (const p of pol.rows) expect(p.roles).toEqual(['app_bridge_definer']);
+    // 1183 adds exactly one SELECT policy, for the relay's daily count, to the relay definer; every other policy is the bridge definer's alone.
+    for (const p of pol.rows) expect(p.roles).toEqual(p.name === 'app_relay_definer_use' ? ['app_backend_definer'] : ['app_bridge_definer']);
+    expect(pol.rows.filter((p) => p.name === 'app_relay_definer_use')).toHaveLength(1);
     expect((await db.query(`SELECT relrowsecurity, relforcerowsecurity FROM pg_class WHERE oid = 'app_bridge_calls'::regclass`)).rows[0]).toEqual({ relrowsecurity: true, relforcerowsecurity: true });
   });
 });

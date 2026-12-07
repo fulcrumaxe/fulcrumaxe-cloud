@@ -581,6 +581,8 @@ describe('audit_write / audit_write_system: append-only, unforgeable audit_log (
         '1177_app_backend_tombstones.sql',
         // 1180 (FU-592) restates 1177's tombstone removal, so it goes with it.
         '1180_backend_remove_expiry_progress.sql',
+        // 1183 (Forge FA-14) adds a table and functions over 1164's app_installs and 1170's app_backends, so it goes with them.
+        '1183_app_relay_calls.sql',
       ];
       const AUDIT_WRITE_MIGRATIONS = allFiles.filter(
         (f) => BUILDS_ON_HELD_BACK.includes(f) || isAuditWriteMigration(readFileSync(path.join(DEFAULT_MIGRATIONS_DIR, f), 'utf8')),
