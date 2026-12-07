@@ -5,7 +5,7 @@ import { resolveSurfaces } from "../../../../packages/features/src/surfaces.ts";
 import type { DeployKind, EnvVar, Validation } from "../../env-manifest";
 import { APP_ENV } from "../../../../packages/features/src/appEnv.ts";
 import { usercontentDomainClashes } from "../usercontent/config.ts";
-import { loadAppTokenSigner } from "../appToken/signer.ts";
+import { loadAppTokenSigner } from "../appToken/keyConfig.ts";
 
 /**
  * Judges an environment against the manifest (apps/web/env-manifest.ts).
