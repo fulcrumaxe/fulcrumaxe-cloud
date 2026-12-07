@@ -869,6 +869,7 @@ export const CLIENT_WINDOW_IDS: readonly string[] = [
   "activation",
   "agents",
   "budget-billing",
+  "custom-apps",
   "developer",
   "kanban",
   "memory",

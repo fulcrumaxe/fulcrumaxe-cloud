@@ -1,6 +1,6 @@
 {
   "name": "cloud",
-  "app_modules": ["themes", "heritage", "developer", "repos", "runners", "model-key", "pipeline", "needs-you", "team", "runs", "memory", "roles", "site-review", "budget-billing", "account", "vercel", "onboarding", "project-interview"],
+  "app_modules": ["themes", "heritage", "developer", "repos", "runners", "model-key", "pipeline", "needs-you", "team", "runs", "memory", "roles", "site-review", "budget-billing", "account", "vercel", "onboarding", "project-interview", "custom-apps"],
   "excluded_themes": ["windows-aero", "ubuntu-gnome"],
   "default_theme": "classic-crt",
   "dock_order": [
@@ -19,6 +19,7 @@
     "vercel",
     "budget-billing",
     "account",
+    "custom-apps",
     "compute",
     "developer",
     "themes"
