@@ -10,7 +10,7 @@ import {
   CONFLICT_FACTS_CAPABILITY, DISCOVERY_ANALYST_CAPABILITY, ENGINE_BRIDGE_CAPABILITY, ENGINE_SESSION_CAPABILITY, REPO_TOKEN_REFRESH_CAPABILITY, PROJECT_SETUP_CAPABILITY, TWIN_CAPABILITY, PLATFORM_FACT_HELLO_CAPABILITY, PLATFORM_FACT_CAPABILITY, ENGINE_CARRY_CAPABILITY, SURVEY_CAPABILITY, SURVEY_PUBLIC_CAPABILITY, KVM_FACT_HELLO_CAPABILITY, PREFLIGHT_HELLO_CAPABILITY, HEARTBEAT_INVENTORY_HELLO_CAPABILITY, ENGINE_LEASE_HELLO_CAPABILITY, ENGINE_LEASE_CAPABILITY, type EngineLease, WATCH_MODE_HELLO_CAPABILITY, ORDERED_FACTS_CAPABILITY, OVERLAP_FACTS_CAPABILITY, TIP_PUBLISH_CAPABILITY, MEM_PROPOSAL_CAPABILITY, MEMORY_PROPOSALS_PATH, MemoryProposalsMessage, MemoryProposalsReply, MEMORY_LIMIT_CAPABILITY, PLANE_MERGE_CAPABILITY, PLANE_MERGE_QUEUE_CAPABILITY, PLANE_MERGE_CLAIM_PATH, PLANE_MERGE_REPORT_PATH, PLANE_MERGE_VERIFY_PATH, PlaneMergeClaimMessage, PlaneMergeClaimReply, PlaneMergeReportMessage, PlaneMergeReportReply, PlaneMergeRetryReply, PlaneMergeVerifyMessage, PlaneMergeVerifyReply,
   BROWSER_CHROME_CAPABILITY, BROWSER_PLAYWRIGHT_CAPABILITY, DEPLOY_ORDER_CAPABILITY, DEPLOY_ORDER_CLAIM_PATH, DEPLOY_ORDER_REPORT_PATH, DeployOrderClaimMessage, DeployOrderClaimReply, DeployOrderReportMessage, DeployOrderReportReply,
   PLANE_PUSH_PAIRING_PATH, PLANE_PUSH_REPORT_PATH, PLANE_PUSH_TOKEN_PATH, PlanePushPairingMessage, PlanePushPairingReply, PlanePushReportMessage, PlanePushReportReply, PlanePushTokenMessage, PlanePushTokenReply, type ClaimCapacity, type ContextLedgerWire, type DoneCheck, type LocalOnlyEvent, type SandboxUnavailableReason, type SignedJob, type StopReason,
-  APP_BACKEND_FILE_PATH, APP_BACKEND_STATE_PATH, AppBackendClaimReply, AppBackendFileRequest, AppBackendStateReply, AppBackendStateReport, type SignedAppBackendJob, MACHINE_JOB_CLAIM_PATH, MachineJobClaimMessage, MachineJobClaimReply, MAX_PLAN_BYTES, SessionJobProgressBody, SetupProgressBody, SetupProgressReply, SetupPushTokenMessage, SetupPushTokenReply, REPO_TOKEN_PATH, REPO_TOKEN_STOP_PATH, RepoTokenMessage, RepoTokenReply, RepoTokenStopReply, machineJobProgressPath, setupPlanPath, setupProgressPath, setupPushTokenPath, type SignedMachineJob,
+  APP_BACKEND_DESIRED_PATH, APP_BACKEND_FILE_PATH, APP_BACKEND_SECRETS_PATH, APP_BACKEND_STATE_PATH, AppBackendClaimReply, AppBackendFileRequest, AppBackendStateReply, AppBackendStateReport, type SignedAppBackendJob, MACHINE_JOB_CLAIM_PATH, MachineJobClaimMessage, MachineJobClaimReply, MAX_PLAN_BYTES, SessionJobProgressBody, SetupProgressBody, SetupProgressReply, SetupPushTokenMessage, SetupPushTokenReply, REPO_TOKEN_PATH, REPO_TOKEN_STOP_PATH, RepoTokenMessage, RepoTokenReply, RepoTokenStopReply, machineJobProgressPath, setupPlanPath, setupProgressPath, setupPushTokenPath, type SignedMachineJob,
   GITHUB_IDENTITY_PATH, GithubIdentityMessage, GithubIdentityReply,
 } from "@fulcrumaxe/runner-protocol";
 import { errorCodeOf, signedGet, signedPost, signedPostBytes, type CloudReply } from "../cloud.js";
@@ -164,6 +164,9 @@ export interface RunnerClient {
   appBackendState(installId: string, report: AppBackendStateReport): Promise<{ kind: "recorded" } | CallError>;
   /** Forge FA-12b2: one file of a start job's bundle, raw bytes, read no further than `maxBytes` (the size the signed job lists). `missing` is the cloud's 404. */
   appBackendFile(jobId: string, path: string, maxBytes: number): Promise<{ kind: "file"; bytes: Buffer } | { kind: "too_large" } | { kind: "missing" } | CallError>;
+  /** Forge FA-12b3: the desired list and one start's secrets, as the cloud's unparsed JSON (the caller checks it with `parseAppBackendDesired` / `parseAppBackendSecrets`). The secrets body is never logged. */
+  appBackendDesired(): Promise<{ kind: "body"; body: unknown } | CallError>;
+  appBackendSecrets(jobId: string): Promise<{ kind: "body"; body: unknown } | CallError>;
   setupProgress(setupId: string, body: SetupProgressBody): Promise<SetupProgressResult>;
   /** D#845 ON-13a1: a session job's report, keyed by its own job id (the cloud's machine-job route); the replies are `setupProgress`'s. */
   machineJobProgress(jobId: string, body: SessionJobProgressBody): Promise<MachineJobProgressResult>;
@@ -514,6 +517,17 @@ export function createRunnerClient(config: RunnerClientConfig): RunnerClient {
       const reply = await send(APP_BACKEND_STATE_PATH(installId.toLowerCase()), parsed.data);
       if (reply?.status === 200) return AppBackendStateReply.safeParse(reply.body).success ? { kind: "recorded" } : fail(reply, "invalid_reply");
       return reply?.status === 404 ? { kind: "recorded" } : fail(reply);
+    },
+
+    async appBackendDesired() {
+      const reply = await send(APP_BACKEND_DESIRED_PATH, {});
+      return reply?.status === 200 ? { kind: "body", body: reply.body } : fail(reply);
+    },
+
+    async appBackendSecrets(jobId) {
+      if (!UUID_TEXT.test(jobId)) return fail(undefined, "invalid_message");
+      const reply = await send(APP_BACKEND_SECRETS_PATH(jobId.toLowerCase()), {});
+      return reply?.status === 200 ? { kind: "body", body: reply.body } : fail(reply);
     },
 
     async appBackendFile(jobId, path, maxBytes) {
