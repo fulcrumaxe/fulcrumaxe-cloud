@@ -68,10 +68,10 @@ describe("the ticket key settings are read in one place", () => {
     return out;
   }
 
-  it("only the worker's signer loader and the env manifest spell the two names; no other source file does", () => {
+  it("only the shared ticket key module (packages/features/src/gitTicketKey.ts) and the env manifest spell the two names; no other source file does", () => {
     const root = path.join(HERE, "..", "..", "..");
     const sources = [...walk(path.join(root, "packages")), ...walk(path.join(root, "apps"))].filter((f) => !/(^|\/)test\/|\.test\.tsx?$/.test(path.relative(root, f).split(path.sep).join("/")));
     const files = sources.filter((f) => /FX_GIT_TICKET_(SIGNING_KEY_PEM|KEY_ID)/.test(readFileSync(f, "utf8"))).map((f) => path.relative(root, f).split(path.sep).join("/")).sort();
-    expect(files).toEqual(["apps/web/env-manifest.ts", "packages/worker/src/gitTicketSigner.ts"]);
+    expect(files).toEqual(["apps/web/env-manifest.ts", "packages/features/src/gitTicketKey.ts"]);
   });
 });

@@ -5,6 +5,7 @@ import { resolveSurfaces } from "../../../../packages/features/src/surfaces.ts";
 import type { DeployKind, EnvVar, Validation } from "../../env-manifest";
 import { APP_ENV } from "../../../../packages/features/src/appEnv.ts";
 import { usercontentDomainClashes } from "../usercontent/config.ts";
+import { loadAppTokenSigner } from "../appToken/signer.ts";
 
 /**
  * Judges an environment against the manifest (apps/web/env-manifest.ts).
@@ -202,6 +203,11 @@ export function evaluateEnv(manifest: readonly EnvVar[], env: EnvLike, kind: Dep
   }
   // Forge FA-04: an apps domain that could share cookies with the app is refused (the host routing stays off), and reported by name.
   if (usercontentDomainClashes(env)) report.invalidOptional.push({ name: APP_ENV.usercontentDomain, reason: "inside_the_app_domain" });
+  // Forge FA-09: an app token key that is the git ticket or runner job key (or shares its id) is refused and reported by name; the signer stays off.
+  const appToken = loadAppTokenSigner(env);
+  if (!appToken.ok && (appToken.reason === "same_key_as_other_signer" || appToken.reason === "same_key_id_as_other_signer") && appToken.variable !== undefined) {
+    report.invalidOptional.push({ name: appToken.variable, reason: appToken.reason });
+  }
   report.ok = report.missing.length === 0 && report.invalid.length === 0;
   return report;
 }
