@@ -7,7 +7,7 @@
  * so no private pull request title, Discussion number, repository name or twin name can reach the public text. The runner builds it from what it computed itself, and the route scans it with the commit.
  * GitHub turns `@name` and `#12` into notifications and links, so the paths sit in a code fence, where it does not; a path with a backtick or a control character is counted but not listed.
  */
-export const TWIN_FIXED_PRIVATE: readonly string[] = [".autonomous-team/**", "**/.claude/**", "**/CLAUDE.md", "**/CLAUDE.project.md", "docs/PRD.md", "epics/**", "**/.env", "**/.env.*", "**/CLAUDE.local.md", "**/.mcp.json", "**/*.pem", "**/*.key",
+export const TWIN_FIXED_PRIVATE: readonly string[] = [".autonomous-team/**", ".fulcrumaxe/engine/**","**/.claude/**", "**/CLAUDE.md", "**/CLAUDE.project.md", "docs/PRD.md", "epics/**", "**/.env", "**/.env.*", "**/CLAUDE.local.md", "**/.mcp.json", "**/*.pem", "**/*.key",
   // Secret files at any depth.
   "**/.npmrc", "**/*.tfstate*", "**/*.tfvars", "**/id_rsa*", "**/id_ed25519*", "**/*.p12", "**/*.pfx", "**/credentials.json", "**/.envrc",
   // Agent instruction files. The sync pull request is merged by the engine, so a public change to one of these must never be carried in by it, and a private one is not published: a person copies it by hand when they mean to.

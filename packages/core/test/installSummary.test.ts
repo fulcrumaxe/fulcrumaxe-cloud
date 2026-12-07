@@ -31,6 +31,27 @@ describe("summarizeInstall", () => {
     expect(s.categories[0]).toMatchObject({ label: "The sandbox hook", additions: 5 });
   });
 
+  it("a layout 2 install groups under .fulcrumaxe/engine/: the sandbox hook stays its own group, the rest of the folder is the engine's, and layout 1 does not move", () => {
+    const layout2 = summarizeInstall([
+      f(".fulcrumaxe/engine/hooks/sandbox.py"), f(".fulcrumaxe/engine/hooks/sandbox_rules.py"), f(".fulcrumaxe/engine/hooks/other.py"),
+      f(".fulcrumaxe/engine/scripts/a.sh"), f(".fulcrumaxe/engine/fx_engine/x.py"), f(".fulcrumaxe/engine/VERSION"),
+      f(".claude/agents/fx-executor.md"), f("CLAUDE.md", 3, 2, "MODIFIED"), f(".autonomous-team/engine-install.json"),
+    ]);
+    expect(layout2.categories.map((c) => [c.id, c.label, c.files])).toEqual([
+      ["team", "The team's settings (`.autonomous-team/`)", 1],
+      ["agents", "The agents' instructions (`CLAUDE.md`, `.claude/`)", 2],
+      ["hook", "The sandbox hook", 2],
+      ["engine", "4 engine files (`.fulcrumaxe/engine/`)", 4],
+    ]);
+    expect(layout2.categories.reduce((n, c) => n + c.files, 0)).toBe(layout2.totals.files);
+    const layout1 = summarizeInstall([f("hooks/sandbox.py"), f("hooks/sandbox_rules.py"), f("scripts/a.sh"), f("backend/x.py")]);
+    expect(layout1.categories.map((c) => [c.id, c.files])).toEqual([["scripts", 1], ["hook", 2], ["other", 1]]);
+    // look-alikes are not the engine's folder
+    for (const path of [".fulcrumaxe/engine", ".fulcrumaxe/engines/a", ".fulcrumaxe/runner-sandbox.json", "x/.fulcrumaxe/engine/a"]) {
+      expect(summarizeInstall([f(path)]).categories.map((c) => c.id), path).toEqual(["other"]);
+    }
+  });
+
   it("counts files added and files changed apart, by GitHub's change type: ADDED is added, everything else (modified, renamed, copied) is changed", () => {
     const s = summarizeInstall([f("a.txt"), f("b.txt", 1, 1, "MODIFIED"), f("c.txt", 0, 0, "RENAMED"), f("d.txt", 1, 0, "CHANGED")]);
     expect(s.totals).toMatchObject({ files: 4, added_files: 1, changed_files: 3 });
@@ -51,7 +72,7 @@ describe("summarizeInstall", () => {
     const s = summarizeInstall([f("scripts/z.sh"), f(".claude/agents/<script>.md"), f("a b.md")]);
     expect(s.paths).toEqual([".claude/agents/<script>.md", "a b.md", "scripts/z.sh"]);
     expect(JSON.stringify(s.categories)).not.toContain("<script>");
-    expect(INSTALL_SUMMARY_CATEGORIES.map((c) => c.id)).toEqual(["plan", "team", "scripts", "agents", "hook", "other"]);
+    expect(INSTALL_SUMMARY_CATEGORIES.map((c) => c.id)).toEqual(["plan", "team", "scripts", "agents", "hook", "engine", "other"]);
     expect(INSTALL_SUMMARY_CATEGORIES.at(-1)!.fits("anything")).toBe(true);
   });
 });

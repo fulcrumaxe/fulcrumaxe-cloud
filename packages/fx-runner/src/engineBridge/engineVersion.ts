@@ -1,14 +1,15 @@
 /**
- * The engine's version, from one of two places below the configured repository root. The engine's own source repo has `engine/manifest.json`; a project with the engine
+ * The engine's version, from one of three places below the configured repository root. The engine's own source repo has `engine/manifest.json`; a project with the engine
  * installed has no `engine/` directory and records the version in `.autonomous-team/engine-install.json` instead. The manifest is read first. Only when it is absent
  * (no `engine/` directory, or no manifest in it) is the install record read; an `engine/` that is unsafe, or a manifest that is unsafe or has no usable version, is refused
- * with no fallback. Either file is read with no link followed (its directory is judged by `lstat`, the file by the handle it was opened with) and refused when it is
- * another user's, open to others, or over 64 KiB. The version must be a dotted number (`ENGINE_VERSION_PATTERN`): anything else is no version, and the repo's bridge does
- * not start.
+ * with no fallback. A layout 2 install also keeps its version in `.fulcrumaxe/engine/VERSION`, plain text: that is the third source, read only when neither of the two above is
+ * there (the same rule: an unsafe or unusable record is refused, not skipped). Every file is read with no link followed (its directory is judged by `lstat`, the file by the handle it
+ * was opened with) and refused when it is another user's, open to others, or over 64 KiB. The version must be a dotted number (`ENGINE_VERSION_PATTERN`): anything else is no version,
+ * and the repo's bridge does not start.
  */
 import { closeSync, lstatSync, readSync } from "node:fs";
 import path from "node:path";
-import { ENGINE_VERSION_PATTERN } from "@fulcrumaxe/runner-protocol";
+import { ENGINE_VERSION_PATTERN, layoutOf, type EngineLayout } from "@fulcrumaxe/runner-protocol";
 import { openPlain } from "./cursor.js";
 
 const MANIFEST_MAX_BYTES = 64 * 1024;
@@ -20,42 +21,91 @@ type VersionAnswer = { ok: true; version: string } | { ok: false; why: VersionRe
 /** The version, or the closed word for why there is none. Nothing the file holds is returned or put in a message except a version that passed the pattern. */
 export function readEngineVersion(repoRoot: string, uid: number | undefined): VersionAnswer {
   if (!path.isAbsolute(repoRoot)) return { ok: false, why: "unsafe_manifest" };
-  const manifest = readVersionFile(repoRoot, "engine", "manifest.json", uid);
-  if (manifest.ok || manifest.why !== "no_manifest") return manifest;
-  return readVersionFile(repoRoot, ".autonomous-team", "engine-install.json", uid);
+  const sources: Array<[readonly string[], string, (text: string) => unknown]> = [
+    [["engine"], "manifest.json", jsonVersion],
+    [[".autonomous-team"], "engine-install.json", jsonVersion],
+    [[".fulcrumaxe", "engine"], "VERSION", plainVersion],
+  ];
+  let answer: VersionAnswer = { ok: false, why: "no_manifest" };
+  for (const [dirNames, fileName, parse] of sources) {
+    answer = readVersionFile(repoRoot, dirNames, fileName, uid, parse);
+    if (answer.ok || answer.why !== "no_manifest") return answer;
+  }
+  return answer;
 }
 
-/** One candidate file `<root>/<dirName>/<fileName>`: `no_manifest` when the directory or the file is not there, a closed refusal for anything unsafe or unusable. */
-function readVersionFile(repoRoot: string, dirName: string, fileName: string, uid: number | undefined): VersionAnswer {
-  let dir: ReturnType<typeof lstatSync>;
+/**
+ * How the install is laid out, read with the same safety rules as the version: the install record's `layout` first, then whether `.fulcrumaxe/engine/VERSION` is there.
+ * Null when there is no install, when a file is unsafe, or when the record names a layout that is neither 1 nor 2: never layout 1 by default for a file that could not be read.
+ */
+export function readEngineLayout(repoRoot: string, uid: number | undefined): EngineLayout | null {
+  if (!path.isAbsolute(repoRoot)) return null;
+  const record = readSmallFile(repoRoot, [".autonomous-team"], "engine-install.json", uid);
+  const marker = readSmallFile(repoRoot, [".fulcrumaxe", "engine"], "VERSION", uid);
+  if (record.kind === "unsafe" || marker.kind === "unsafe") return null;
+  const paths = marker.kind === "text" ? [".fulcrumaxe/engine/VERSION"] : [];
+  if (record.kind === "absent") return layoutOf({ paths });
   try {
-    dir = lstatSync(path.join(repoRoot, dirName), { throwIfNoEntry: false });
+    return layoutOf({ record: JSON.parse(record.text), paths });
   } catch {
-    // fx-swallow-ok: a repo root that is a file (ENOTDIR) or cannot be searched (EACCES) is one closed refusal for this repo, never a throw into the others' pass; the error names a path
-    return { ok: false, why: "unsafe_manifest" };
+    // fx-swallow-ok: a record that is not JSON says nothing about the layout; the parser's words could quote the file
+    return null;
   }
-  if (dir === undefined) return { ok: false, why: "no_manifest" };
-  if (dir.isSymbolicLink() || !dir.isDirectory() || (uid !== undefined && dir.uid !== uid)) return { ok: false, why: "unsafe_manifest" };
+}
+
+type SmallFile = { kind: "absent" } | { kind: "unsafe" } | { kind: "text"; text: string };
+
+/** One candidate file `<root>/<dirNames...>/<fileName>`: absent when a directory or the file is not there, unsafe for a link, a foreign or writable-by-others file, or one over 64 KiB. */
+function readSmallFile(repoRoot: string, dirNames: readonly string[], fileName: string, uid: number | undefined): SmallFile {
+  let dirPath = repoRoot;
+  for (const name of dirNames) {
+    dirPath = path.join(dirPath, name);
+    let dir: ReturnType<typeof lstatSync>;
+    try {
+      dir = lstatSync(dirPath, { throwIfNoEntry: false });
+    } catch {
+      // fx-swallow-ok: a repo root that is a file (ENOTDIR) or cannot be searched (EACCES) is one closed refusal for this repo, never a throw into the others' pass; the error names a path
+      return { kind: "unsafe" };
+    }
+    if (dir === undefined) return { kind: "absent" };
+    if (dir.isSymbolicLink() || !dir.isDirectory() || (uid !== undefined && dir.uid !== uid)) return { kind: "unsafe" };
+  }
   let opened: ReturnType<typeof openPlain>;
   try {
-    opened = openPlain(path.join(repoRoot, dirName, fileName), 0o022, undefined, uid);
+    opened = openPlain(path.join(dirPath, fileName), 0o022, undefined, uid);
   } catch {
     // fx-swallow-ok: a link, a foreign or writable-by-others file is one closed refusal; the error names a path
-    return { ok: false, why: "unsafe_manifest" };
+    return { kind: "unsafe" };
   }
-  if (opened === null) return { ok: false, why: "no_manifest" };
+  if (opened === null) return { kind: "absent" };
   try {
-    if (opened.stat.size > MANIFEST_MAX_BYTES) return { ok: false, why: "unsafe_manifest" };
+    if (opened.stat.size > MANIFEST_MAX_BYTES) return { kind: "unsafe" };
     const buf = Buffer.alloc(opened.stat.size);
     readSync(opened.fd, buf, 0, buf.length, 0);
-    const parsed = JSON.parse(buf.toString("utf8")) as { engine_version?: unknown; version?: unknown } | null;
-    // The engine's generators write `engine_version`; `version` is the name the plan used for it.
-    const version = parsed !== null && typeof parsed === "object" ? (parsed.engine_version ?? parsed.version) : undefined;
-    return typeof version === "string" && ENGINE_VERSION_PATTERN.test(version) ? { ok: true, version } : { ok: false, why: "bad_version" };
-  } catch {
-    // fx-swallow-ok: a file that is not JSON is "no usable version"; the parser's words could quote the file
-    return { ok: false, why: "bad_version" };
+    return { kind: "text", text: buf.toString("utf8") };
   } finally {
     closeSync(opened.fd);
   }
+}
+
+/** The version in a JSON file. The engine's generators write `engine_version`; `version` is the name the plan used for it. */
+function jsonVersion(text: string): unknown {
+  try {
+    const parsed = JSON.parse(text) as { engine_version?: unknown; version?: unknown } | null;
+    return parsed !== null && typeof parsed === "object" ? (parsed.engine_version ?? parsed.version) : undefined;
+  } catch {
+    // fx-swallow-ok: a file that is not JSON is "no usable version"; the parser's words could quote the file
+    return undefined;
+  }
+}
+
+/** The version in a plain text file: the whole text, with one trailing line end allowed. */
+const plainVersion = (text: string): unknown => text.replace(/\r?\n$/, "");
+
+function readVersionFile(repoRoot: string, dirNames: readonly string[], fileName: string, uid: number | undefined, parse: (text: string) => unknown): VersionAnswer {
+  const file = readSmallFile(repoRoot, dirNames, fileName, uid);
+  if (file.kind === "absent") return { ok: false, why: "no_manifest" };
+  if (file.kind === "unsafe") return { ok: false, why: "unsafe_manifest" };
+  const version = parse(file.text);
+  return typeof version === "string" && ENGINE_VERSION_PATTERN.test(version) ? { ok: true, version } : { ok: false, why: "bad_version" };
 }
