@@ -5,6 +5,12 @@ import { completeEnv } from "../../../test/support/envFixtures";
 import { healthResponse } from "./handler";
 import { GET } from "./route";
 
+// PH-3.4: the route's dependency checks reach outside (a database, Stripe, GitHub, the gateway) once the live environment names a deployed kind. These cases are about
+// the settings verdict and the identity, so the dependency layer answers a fixed healthy list here; app/api/health/dependencies.test.ts and lib/dependencyHealth.test.ts
+// cover the layer itself.
+const HEALTHY_DEPENDENCIES = vi.hoisted(() => [{ name: "database", ok: true, reason: "ok" }]);
+vi.mock("../../../lib/dependencyHealth", async (importOriginal) => ({ ...(await importOriginal<typeof import("../../../lib/dependencyHealth")>()), readDependencyHealth: async () => HEALTHY_DEPENDENCIES }));
+
 const OPERATOR_SECRET = "operator-secret-0123456789-abcdefghij";
 const bearer = (secret: string) => `Bearer ${secret}`;
 type Env = Record<string, string | undefined>;
@@ -341,7 +347,7 @@ describe("GET /api/health", () => {
 
       it("the route reads it from the live environment", async () => {
         for (const [key, value] of Object.entries({ ...staging, FX_DEPLOY_COMMIT: stamp })) vi.stubEnv(key, value);
-        expect(await GET(new NextRequest("https://example.test/api/health")).json()).toMatchObject({ deploy_env: "staging", commit: stamp });
+        expect(await (await GET(new NextRequest("https://example.test/api/health"))).json()).toMatchObject({ deploy_env: "staging", commit: stamp });
       });
     });
 
@@ -372,18 +378,18 @@ describe("GET /api/health", () => {
 
     it("the route reads the three variables from the live environment", async () => {
       for (const [key, value] of Object.entries({ ...completeEnv("staging"), FX_DEPLOY_ENV: "staging", ...ids })) vi.stubEnv(key, value);
-      expect(await GET(new NextRequest("https://example.test/api/health")).json()).toMatchObject({ deploy_env: "staging", project_id: ids.VERCEL_PROJECT_ID, commit: ids.VERCEL_GIT_COMMIT_SHA });
+      expect(await (await GET(new NextRequest("https://example.test/api/health"))).json()).toMatchObject({ deploy_env: "staging", project_id: ids.VERCEL_PROJECT_ID, commit: ids.VERCEL_GIT_COMMIT_SHA });
       vi.stubEnv("FX_DEPLOY_ENV", "production");
-      expect(Object.keys((await GET(new NextRequest("https://example.test/api/health")).json()) as Record<string, unknown>).sort()).toEqual(["config", "deploy_env", "ok", "outside_meter", "partners", "planData"]);
+      expect(Object.keys((await (await GET(new NextRequest("https://example.test/api/health"))).json()) as Record<string, unknown>).sort()).toEqual(["config", "dependencies", "deploy_env", "ok", "outside_meter", "partners", "planData"]);
     });
   });
 
   it("the route reads the live environment and the Authorization header", async () => {
     for (const [key, value] of Object.entries({ ...completeEnv("staging"), CRON_SECRET: OPERATOR_SECRET })) vi.stubEnv(key, value);
     vi.stubEnv("FX_CURSOR_KEY_V1", "");
-    const anonymous = GET(new NextRequest("https://example.test/api/health"));
+    const anonymous = await GET(new NextRequest("https://example.test/api/health"));
     expect(anonymous.status).toBe(503);
-    expect(await anonymous.json()).toEqual({ ok: false, config: "incomplete", planData: "ok", outside_meter: "off", partners: "off", deploy_env: null });
+    expect(await anonymous.json()).toEqual({ ok: false, config: "incomplete", dependencies: HEALTHY_DEPENDENCIES, planData: "ok", outside_meter: "off", partners: "off", deploy_env: null });
     const operator = await GET(new NextRequest("https://example.test/api/health", { headers: { authorization: bearer(OPERATOR_SECRET) } }));
     expect(await operator.json()).toMatchObject({ missing: ["FX_CURSOR_KEY_V1"] });
   });

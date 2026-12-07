@@ -10,6 +10,7 @@ import { ENV_MANIFEST } from "../../../env-manifest";
 import { HUMAN_MERGE_ONLY_ENV, HUMAN_MERGE_ONLY_INVALID_CODE } from "@fx/db/src/humanMergeOnly";
 import { deployKindOf, evaluateEnv, type EnvLike, type EnvReport } from "../../../lib/env/check";
 import type { CronLiveness } from "../../../lib/cronLiveness";
+import type { DependencyStatus } from "../../../lib/dependencyHealth";
 import { productionVercelEnvSource, VERCEL_ENV_SOURCE_UNCONFIGURED } from "../../../lib/setupRequestEnvSource";
 
 /**
@@ -27,6 +28,9 @@ import { productionVercelEnvSource, VERCEL_ENV_SOURCE_UNCONFIGURED } from "../..
  * which required settings are missing or invalid, by name and a fixed reason
  * code, and which optional features are off. Never a value. With CRON_SECRET
  * unset nobody gets the detail (fail closed).
+ *
+ * Every caller also gets `dependencies` (PH-3.4, apps/web/lib/dependencyHealth.ts): one `{name, ok, reason}` per outside dependency, both strings from a
+ * closed list, never a value or a raw error. A red dependency makes the answer 503 and is named there. The verdicts are cached for 30 s for the whole process.
  *
  * Every caller also gets `outside_meter`: "on" only when FX_OUTSIDE_METER is exactly "on" (any other value, or unset, is "off";
  * the same test the sweep and the tag minting use). It names no key and no connection.
@@ -169,10 +173,12 @@ function withHumanMergeOnlyProblem(report: EnvReport): EnvReport {
  * CRON-OBS-1: `cron` (per-sweep cache tick age and last-connected age, see lib/cronLiveness.ts) is part of the OPERATOR branch only. The caller
  * reads it (it may open one database connection) only for an operator who asked for it, and the public body is unchanged.
  */
-export function healthResponse(env: EnvLike, authHeader: string | null, nowMs: number = Date.now(), cron?: CronLiveness, engineReleaseUnset = false, priceMismatch: readonly string[] = [], priceUnverified: readonly string[] = [], paymentLinks: readonly string[] = [], paymentLinksUnverified = false, surfaces?: Readonly<Record<SurfaceKey, boolean>>): NextResponse {
+export function healthResponse(env: EnvLike, authHeader: string | null, nowMs: number = Date.now(), cron?: CronLiveness, engineReleaseUnset = false, priceMismatch: readonly string[] = [], priceUnverified: readonly string[] = [], paymentLinks: readonly string[] = [], paymentLinksUnverified = false, surfaces?: Readonly<Record<SurfaceKey, boolean>>, dependencies?: readonly DependencyStatus[]): NextResponse {
   const report = withHumanMergeOnlyProblem(withSessionSecretProblems(evaluateEnv(ENV_MANIFEST, env, deployKindOf(env)), env, nowMs));
-  const body = { ok: report.ok, config: report.ok ? "ok" : "incomplete", planData: planDataStatus(), outside_meter: outsideMeterOn(env.FX_OUTSIDE_METER) ? "on" : "off", partners: partnerLayerOn(env) ? "on" : "off", ...identity(env) };
-  const init = { status: report.ok ? 200 : 503, headers: { "Cache-Control": "no-store" } };
+  // PH-3.4: a dependency that is red makes the answer 503 and is named in `dependencies`; the verdict on the settings (`config`) stays its own.
+  const ok = report.ok && (dependencies ?? []).every((d) => d.ok);
+  const body = { ok, config: report.ok ? "ok" : "incomplete", ...(dependencies ? { dependencies: dependencies.map((d) => ({ name: d.name, ok: d.ok, reason: d.reason })) } : {}), planData: planDataStatus(), outside_meter: outsideMeterOn(env.FX_OUTSIDE_METER) ? "on" : "off", partners: partnerLayerOn(env) ? "on" : "off", ...identity(env) };
+  const init = { status: ok ? 200 : 503, headers: { "Cache-Control": "no-store" } };
   if (isOperator(authHeader, env.CRON_SECRET)) return NextResponse.json({ ...body, ...detail(report, env, engineReleaseUnset, priceMismatch, priceUnverified, paymentLinks, paymentLinksUnverified), ...(cron ? { cron } : {}), ...(surfaces ? { surfaces: { ...surfaces } } : {}) }, init);
   return NextResponse.json(body, init);
 }
