@@ -1,6 +1,6 @@
 import { generateKeyPairSync, randomUUID, verify } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { APP_BACKEND_CEILINGS, AppBackendJob, MACHINE_JOB_KINDS, RUNNER_CAPABILITIES, appBackendJobOffered, canonicalJson, isAppBackendHost, isAppBackendPath, isAppBackendSecretName, signAppBackendJob } from "../src/index.js";
+import { APP_BACKEND_CEILINGS, AppBackendJob, MACHINE_JOB_KINDS, RUNNER_CAPABILITIES, appBackendJobOffered, canonicalJson, isAppBackendHost, isAppBackendPath, AppBackendSecretsReply, isAppBackendSecretName, HOST_TOOL_SECRET_NAME, signAppBackendJob } from "../src/index.js";
 
 /** Forge FA-11a: the closed schema of an app backend job (C3, C4) and the offer rule (C1). */
 const sha = "a".repeat(64);
@@ -62,6 +62,20 @@ describe("AppBackendJob (C3, C4)", () => {
     expect(isAppBackendPath("server-dist/a/b.js")).toBe(true);
     expect(isAppBackendPath("server-dist//b.js")).toBe(false);
     expect(APP_BACKEND_CEILINGS).toEqual({ memory_mb: 256, tasks: 128, cpu_percent: 50, disk_mb: 1024 });
+  });
+
+  it("refuses the host-tool names the runner refuses, by prefix and by exact name, in a job's secret lists", () => {
+    const prefixed = ["SYSTEMD_LOG_LEVEL", "DBUS_SESSION_BUS_ADDRESS", "XDG_DATA_DIRS", "LC_ALL", "MALLOC_PERTURB_", "LD_LIBRARY_PATH"];
+    const exact = ["GLIBC_TUNABLES", "GCONV_PATH", "LOCPATH", "LANG", "LANGUAGE", "TZDIR", "HOSTALIASES", "RESOLV_HOST_CONF", "BASH_ENV", "ENV"];
+    for (const bad of [...prefixed, ...exact]) {
+      expect(isAppBackendSecretName(bad), bad).toBe(false);
+      expect(HOST_TOOL_SECRET_NAME.test(bad), bad).toBe(true);
+      const parsed = AppBackendSecretsReply.safeParse({ secrets: [{ name: bad, value: "v" }] });
+      expect(parsed.success, bad).toBe(false);
+      expect(JSON.stringify(parsed.error?.issues), bad).toContain("not an allowed secret name");
+    }
+    // near misses stay allowed: a prefix must be at the start, an exact name must match whole
+    for (const good of ["MY_LANG", "LANGUAGES", "LANG2", "LOCPATHS", "XDGX", "SYSTEMD", "DATABASE_URL"]) expect(isAppBackendSecretName(good), good).toBe(true);
   });
 
   it("signs with the cloud's key over the canonical bytes, and is not a machine job kind", () => {

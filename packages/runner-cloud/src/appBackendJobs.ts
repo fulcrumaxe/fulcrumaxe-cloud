@@ -33,6 +33,8 @@ const REFUSALS: Record<string, [number, string, string]> = {
 };
 const refuse = (status: number, code: string, message: string): RunnerHttpError => new RunnerHttpError(status, code, message);
 const tooLarge = (): RunnerHttpError => refuse(...REFUSALS["job_too_large"]!);
+/** The schema message for a secret name the runner would refuse (a host-tool name the database rule does not know). Mapped to the named refusal, not a fault. */
+const APP_BACKEND_SECRET_NAME_REFUSED = "not an allowed secret name";
 /** Signs a job. The schema holds a job to 8 KiB, and what the app declares decides its size: a job over it is a named refusal, not a fault. Any other schema failure stays one. */
 function signJob(sign: (job: AppBackendJob) => SignedAppBackendJob, job: AppBackendJob): SignedAppBackendJob {
   try {
@@ -40,6 +42,7 @@ function signJob(sign: (job: AppBackendJob) => SignedAppBackendJob, job: AppBack
   } catch (error) {
     const issues = (error as { issues?: { message?: string }[] }).issues;
     if (error instanceof Error && error.name === "ZodError" && issues?.some((i) => i.message === APP_BACKEND_JOB_TOO_LARGE)) throw tooLarge();
+    if (error instanceof Error && error.name === "ZodError" && issues?.some((i) => i.message === APP_BACKEND_SECRET_NAME_REFUSED)) throw refuse(...REFUSALS["secret_name_refused"]!);
     throw error;
   }
 }

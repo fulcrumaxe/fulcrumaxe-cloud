@@ -35,7 +35,11 @@ function isGroupSignalUse(node: ts.Identifier): boolean {
   return ts.isPropertyAccessExpression(access) && access.expression === node && !access.questionDotToken && (access.name.text === "kill" || access.name.text === "platform");
 }
 
-const ENGINE_FILES = ["src/engines/claude/capture.ts", "src/engines/claude/engine.ts"];
+/**
+ * The files that may call `spawn`. The second is the one non-engine file: the app backend's service process needs the runner-owned listening socket and the seccomp filter as descriptors 3 and 4, which none of the capture
+ * helpers can pass. There the same call rules hold (an object with an `env` identifier, `shell: false`, an unaliased named import), and every other file still starts programs only through the injected capture.
+ */
+const ENGINE_FILES = ["src/engines/claude/capture.ts", "src/engines/claude/engine.ts", "src/daemon/appBackendSpawn.ts"];
 
 /**
  * Built-in modules each file may name, keyed by path relative to the package, without the `node:` prefix. Everything
@@ -133,6 +137,16 @@ export const ALLOWED_BUILTINS: Readonly<Record<string, readonly string[]>> = {
   "src/sandbox/checkSeccomp.ts": ["os"], // D#6 R-CHK-2: os.arch() picks the system call numbers of the seccomp filter the check runs under; nothing else
   "src/sandbox/serviceSeccomp.ts": ["os"], // Forge FA-12a: os.arch() picks the system call numbers of the service filter; nothing else
   "src/sandbox/serviceSandbox.ts": ["path"], // Forge FA-12a: path joins and absolute-path checks for the service launch; it builds the program and arguments and starts nothing
+  // Forge FA-12b1/FA-12b3b: the app backend host. Each entry is read off the file's imports; none reads the environment (the caller hands in every value) and none starts a program except appBackendSpawn.ts (see ENGINE_FILES).
+  "src/daemon/appBackendFiles.ts": ["crypto", "fs", "fs/promises", "path"], // the install's data and bundle directories: no-follow opens judged by the handle, lstat, random temp-file names, rename, readdir; no program is started
+  "src/daemon/appBackendHost.ts": ["fs", "path"], // reads the install's own bundle layout: existsSync, lstat, readlink and realpath of paths below its directories; nothing is written and no program is started
+  "src/daemon/appBackendMonitors.ts": ["fs/promises", "path", "v8", "vm"], // Forge FA-12b1: the output ring, the CPU watch and the disk accounting: a no-follow directory walk by lstat and opendir; v8 and vm only to obtain the collector (a constant name, no input); the vm import and its one constant `vm.runInNewContext("gc")` call are the only use, pinned by test/prompt.test.ts (this guard has no rule specific to vm); no process is started and no environment is read
+  "src/daemon/appBackendRun.ts": ["crypto"], // a random tag for unit names
+  "src/daemon/appBackendService.ts": ["fs"], // existsSync of the install's bundle entry
+  "src/daemon/appBackendSocket.ts": ["fs", "net", "path"], // the only daemon module that may import net (test/helpers/listenGuard.ts): a listener on, or a connection to, a validated UNIX socket path inside the state directory; lstat of that directory
+  "src/daemon/appBackendSpawn.ts": ["child_process", "fs", "os", "path"], // the service process (descriptor 3 the runner-owned socket, descriptor 4 the filter) and its listening socket's directory; see ENGINE_FILES
+  "src/daemon/appBackendSupervisor.ts": ["path"], // path joins of the install's directories; time, process, socket and scope are injected ports
+  "src/sandbox/serviceScope.ts": ["fs", "path"], // Forge FA-12a: reads and writes the scope's own cgroup files (cgroup.procs, cpu.stat, memory.events, cgroup.kill); the user id arrives from the caller; systemctl runs through the injected capture
   "src/sandbox/serviceProbe.ts": ["path"], // Forge FA-12a: the search path of the service tools; every program (systemd-run, node, the probe service) runs through the injected capture
   "src/job/lockfileCheck.ts": ["path"], // D#6 C44-4: normalising a repo-relative link target
   "src/daemon/conflictAttest.ts": ["fs", "path"], // D#519 MQ4-e2-c1: the same throwaway object store as the conflict facts, in a directory the caller supplies; every program runs through the shared reader

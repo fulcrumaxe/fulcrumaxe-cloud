@@ -1,9 +1,9 @@
 import { EventEmitter } from "node:events";
-import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import type { ClaimResult } from "../../src/daemon/client.js";
 import { BACKOFF_MAX_SECONDS, abortOnSignals, pollLoop, type PollEvent } from "../../src/daemon/pollLoop.js";
+import { listenViolations } from "../helpers/listenGuard.js";
 import { filesUnder, PACKAGE_DIR } from "../helpers/srcFiles.js";
 import { instantClock, manualClock } from "../helpers/manualClock.js";
 import { signedJob } from "../helpers/signedJob.js";
@@ -181,12 +181,8 @@ describe("between jobs (D#6 R6-2b: the one place self-update may act)", () => {
 describe("the daemon only calls out", () => {
   const files = filesUnder(path.join(PACKAGE_DIR, "src", "daemon"));
 
-  it("no daemon file imports a module that can listen, or calls listen", () => {
+  it("no daemon file imports a module that can listen, or calls listen (the exact top-level appBackendSocket.ts may use net only)", () => {
     expect(files.length).toBeGreaterThanOrEqual(6);
-    for (const file of files) {
-      const text = readFileSync(file, "utf8");
-      expect(text, file).not.toMatch(/from\s+["'](?:node:)?(?:net|http|https|http2|tls|dgram)["']/);
-      expect(text, file).not.toMatch(/\.listen\s*\(/);
-    }
+    expect(listenViolations(path.join(PACKAGE_DIR, "src", "daemon"))).toEqual([]);
   });
 });

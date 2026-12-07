@@ -14,8 +14,15 @@ export interface AppBackendGenerations {
   stale(job: AppBackendJob): boolean;
   /** Remembers that a job was applied. The caller does this only once the job's effect is done; a refused or unsupported job is never recorded. */
   record(job: AppBackendJob): void;
-  /** Takes the latest desired list (already verified by `parseAppBackendDesired`) and returns the installs this runner started that the list no longer names: those are to be stopped without waiting for a job. */
+  /**
+   * Takes the latest desired list (already verified by `parseAppBackendDesired`) and returns the installs this runner started (and has not stopped) that the list no longer names, or names at a different generation
+   * than the one started: the runner runs exactly what the list names, so those are to be stopped without waiting for a job.
+   */
   setDesired(list: AppBackendDesiredReply): string[];
+  /** The installs the latest list names (lower case), or undefined when none has been read. */
+  desiredIds(): ReadonlySet<string> | undefined;
+  /** Notes that an install's service was stopped outside a job (a desired-list stop), so the next list does not name it again. */
+  markStopped(installId: string): void;
 }
 
 /** Memory of the highest generation applied per install, and of the latest desired list. Held in the process: a restart forgets it, and a start is then admitted only against a desired list read after the restart. */
@@ -37,16 +44,21 @@ export function createAppBackendGenerations(): AppBackendGenerations {
     },
     setDesired(list) {
       desired = new Map(list.installs.map((i) => [i.install_id.toLowerCase(), i.generation]));
-      return [...applied].filter(([id, a]) => a.started && !desired?.has(id)).map(([id]) => id);
+      return [...applied].filter(([id, a]) => a.started && desired?.get(id) !== a.generation).map(([id]) => id);
+    },
+    desiredIds: () => (desired === undefined ? undefined : new Set(desired.keys())),
+    markStopped(installId) {
+      const entry = applied.get(installId.toLowerCase());
+      if (entry !== undefined) entry.started = false;
     },
   };
 }
 
 /**
- * C5, runner half: a start whose app came from the marketplace (anything but `authored` counts, so an unknown value fails closed) runs here only if this machine's live engine is a microVM or it holds no engine session or project.
- * `engineBusy` is read fresh for each job by the caller; a caller that cannot tell passes `true`.
+ * C5, runner half, as tightened by the FA-12 design (9.3): a marketplace start (anything but `authored` counts, so an unknown value fails closed) runs here only if this machine holds no engine session or project. Whatever the sandbox
+ * engine: a service runs under host bubblewrap beside the runner's own state, so a microVM host gets no exemption until a microVM service runtime exists. `engineBusy` is read fresh for each job by the caller; a caller that cannot tell passes `true`.
  */
 export function appBackendLocalRefusal(job: AppBackendJob, state: { engine: SandboxEngine; engineBusy: boolean }): "marketplace_needs_microvm" | undefined {
   if (job.kind !== "app_backend_start" || job.origin === "authored") return undefined;
-  return state.engine === "microvm" || !state.engineBusy ? undefined : "marketplace_needs_microvm";
+  return state.engineBusy ? "marketplace_needs_microvm" : undefined;
 }

@@ -63,27 +63,27 @@ describe("an app backend job on the dispatcher", () => {
     expect(r.states).toEqual([]);
   });
 
-  it("C5: built the way run.ts builds it (no appBackend dependency, so the engine state is unknown), a marketplace start is refused on an OS-sandbox machine and allowed on a microVM", async () => {
-    const refused = rig([signedAppJob({ origin: "marketplace" })], { engine: "os_sandbox", omitBusy: true });
-    await refused.dispatcher.run();
-    expect(refused.events).toEqual([{ event: "app_backend", kind: "app_backend_start", outcome: "refused" }]);
-    expect(refused.states[0]?.report).toEqual({ state: "failed", code: "start_failed" });
-    const microvm = rig([signedAppJob({ origin: "marketplace" })], { engine: "microvm", omitBusy: true });
-    await microvm.dispatcher.run();
-    expect(microvm.events[0]).toMatchObject({ outcome: "unsupported" });
+  it("C5: built the way run.ts builds it (no appBackend dependency, so the engine state is unknown), a marketplace start is refused on an OS-sandbox machine and refused on a microVM too (9.3: no exemption until a microVM service runtime exists)", async () => {
+    for (const engine of ["os_sandbox", "microvm"] as const) {
+      const refused = rig([signedAppJob({ origin: "marketplace" })], { engine, omitBusy: true });
+      await refused.dispatcher.run();
+      expect(refused.events).toEqual([{ event: "app_backend", kind: "app_backend_start", outcome: "refused" }]);
+      expect(refused.states[0]?.report).toEqual({ state: "failed", code: "start_failed" });
+    }
   });
 
-  it("C5: a marketplace start on an OS-sandbox machine that holds an engine is refused; on a microVM or an idle machine it is not", async () => {
+  it("C5: a marketplace start on an OS-sandbox machine that holds an engine is refused, on a microVM that holds one too (9.3), and only an idle machine is not", async () => {
     const market = { origin: "marketplace" };
     const refused = rig([signedAppJob(market)], { engine: "os_sandbox", busy: true });
     await refused.dispatcher.run();
     expect(refused.events).toEqual([{ event: "app_backend", kind: "app_backend_start", outcome: "refused" }]);
     expect(refused.states[0]?.report).toEqual({ state: "failed", code: "start_failed" });
-    for (const over of [{ engine: "microvm", busy: true }, { engine: "os_sandbox", busy: false }] as const) {
-      const r = rig([signedAppJob(market)], over);
-      await r.dispatcher.run();
-      expect(r.events[0]).toMatchObject({ outcome: "unsupported" });
-    }
+    const microvm = rig([signedAppJob(market)], { engine: "microvm", busy: true });
+    await microvm.dispatcher.run();
+    expect(microvm.events[0]).toMatchObject({ outcome: "refused" });
+    const idle = rig([signedAppJob(market)], { engine: "os_sandbox", busy: false });
+    await idle.dispatcher.run();
+    expect(idle.events[0]).toMatchObject({ outcome: "unsupported" });
   });
 });
 
@@ -111,6 +111,15 @@ describe("the gate", () => {
     expect(g.setDesired(list([]))).toEqual(["9c1d2e3f-4a5b-4c6d-8e7f-0a1b2c3d4e5f"]);
     g.record(job("app_backend_stop", 4));
     expect(g.setDesired(list([]))).toEqual([]);
+  });
+
+  it("FA-12.5: a list that names a started install at another generation names it to stop; a stopped one is not named again", () => {
+    const g = createAppBackendGenerations();
+    g.record(job("app_backend_start", 3));
+    expect(g.setDesired(list([{ install_id: "9c1d2e3f-4a5b-4c6d-8e7f-0a1b2c3d4e5f", generation: 3 }]))).toEqual([]);
+    expect(g.setDesired(list([{ install_id: "9c1d2e3f-4a5b-4c6d-8e7f-0a1b2c3d4e5f", generation: 4 }]))).toEqual(["9c1d2e3f-4a5b-4c6d-8e7f-0a1b2c3d4e5f"]);
+    g.markStopped("9C1D2E3F-4A5B-4C6D-8E7F-0A1B2C3D4E5F");
+    expect(g.setDesired(list([{ install_id: "9c1d2e3f-4a5b-4c6d-8e7f-0a1b2c3d4e5f", generation: 4 }]))).toEqual([]);
   });
 
   it("C5: an unknown origin counts as marketplace", () => {
