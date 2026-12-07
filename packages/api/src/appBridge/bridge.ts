@@ -13,6 +13,8 @@ import { PgRateLimitStore, type RateLimitStore } from "../ratelimit/store.js";
 import { NO_CONTENT, RawBody, ROLE_RANK, type RouteContext, type RouteEntry } from "../registry.js";
 import { ROUTES } from "../routes/index.js";
 import { opRow, type OpRow } from "./ops.js";
+import { MODEL_CALL_OP, MODEL_CALLS_PER_DAY, MODEL_CALLS_PER_MINUTE } from "./modelCaps.js";
+import { modelRefusal, parseModelArgs, requireGatewayKey, runModelCall } from "./model.js";
 
 /**
  * Forge workspace apps (FA-05a): one apps-bridge call, from the person's own session to an inner route.
@@ -123,6 +125,7 @@ export async function callBridge(ctx: RouteContext, call: BridgeCall): Promise<u
   let install: BridgeInstall | null = null;
   let target: string | null = null;
   let wrote = false;
+  let finalDone = false;
 
   // The final row follows every call. Before a write ran, a failure to record it refuses the call; after, the effect stands and the failure is reported.
   const final = async (outcome: "ok" | "refused" | "error", code: string | null): Promise<void> => {
@@ -155,10 +158,36 @@ export async function callBridge(ctx: RouteContext, call: BridgeCall): Promise<u
     if (install.callsToday >= bridgeDeps.dailyCap) throw new RateLimitedError(3600);
     // 6. The window's own bundle hash against the approved one: a stale window gets nothing until it reloads.
     if (call.bundleSha256 !== install.bundleSha256) throw refuse("version_not_approved");
-    // 7. The op, and only a dispatch op: a `confirm` op is the shell's to run, never the server's.
-    if (row === undefined || row.cls !== "dispatch" || row.operationId === undefined) throw refuse("op_not_allowed");
+    // 7. The op, and only a dispatch or model op: a `confirm` op is the shell's to run, never the server's.
+    if (row === undefined || (row.cls === "confirm") || (row.cls === "dispatch" && row.operationId === undefined)) throw refuse("op_not_allowed");
     // 8. The permission the owner approved, then 9. the role of the person using the app.
     if (!install.approvedScopes.includes(row.scope)) throw scopeRefusal(row.scope);
+    if (row.cls === "model") {
+      if (ROLE_RANK[principal.role] < ROLE_RANK.member) throw refuse("forbidden_role");
+      // 10m. The model call. Arguments first (nothing is charged for a malformed one), then the per-minute bucket, then the key kind, then the atomic daily reservation; only then the one request.
+      const margs = parseModelArgs(call.args);
+      const minute = await withTenant(pool, principal.accountId, (c) => store.checkAndIncrement(`session:${principal.accountId}:app-model-${call.installId.toLowerCase()}:w60`, MODEL_CALLS_PER_MINUTE, c, 60));
+      if (!minute.allowed) throw modelRefusal("model_minute_limit");
+      await requireGatewayKey(pool, principal.accountId, principal.userId);
+      // The slot is reserved BEFORE the request, atomically with the count (one advisory-locked function, committed before the call), so concurrent calls cannot pass the cap together.
+      // If the reservation cannot be written nothing is sent; at the cap the answer is the named limit and nothing is sent.
+      let reserved: string | null;
+      try {
+        reserved = await withTenant(pool, principal.accountId, principal.userId, (c) => new AppBridgeStore(c).reserveModelCall(principal.userId, call.installId, call.bundleSha256, MODEL_CALL_OP, MODEL_CALLS_PER_DAY));
+      } catch (err) {
+        reportError(err, { stage: "app_bridge.audit" });
+        throw refuse("audit_unavailable");
+      }
+      if (reserved === null) throw modelRefusal("model_daily_limit");
+      const out = await runModelCall(pool, principal.accountId, principal.userId, margs);
+      // Token counts only: never the prompt, the reply or the key.
+      if (out.ok && out.usage) target = `in:${out.usage.inputTokens} out:${out.usage.outputTokens}`;
+      if (out.ok || out.sent) wrote = true; // a request may have gone out: the effect stands, so a failed record is reported, not turned into a refusal
+      finalDone = true;
+      await final(out.ok ? "ok" : out.sent ? "error" : "refused", out.ok ? null : out.error.code);
+      if (!out.ok) throw out.error;
+      return { text: out.text, usage: out.usage === null ? null : { input_tokens: out.usage.inputTokens, output_tokens: out.usage.outputTokens } };
+    }
     const entry = bridgeDeps.routes().find((r) => r.operationId === row.operationId);
     if (entry === undefined) throw refuse("op_not_allowed");
     if (ROLE_RANK[principal.role] < ROLE_RANK[entry.minRole]) throw refuse("forbidden_role");
@@ -193,6 +222,7 @@ export async function callBridge(ctx: RouteContext, call: BridgeCall): Promise<u
       throw err;
     }
     if (err instanceof ApiError && err.code === "audit_unavailable") throw err;
+    if (finalDone) throw err;
     const { status, body } = mapError(err, "-");
     await final(status >= 500 ? "error" : "refused", body.error.code);
     throw err;

@@ -1,4 +1,5 @@
 import type { Target } from "@fx/features/src/surfaceClassification.js";
+import { MODEL_CALL_OP } from "./modelCaps.js";
 import { effectivePrincipals, type RouteEntry, type Scope } from "../registry.js";
 
 /**
@@ -6,17 +7,19 @@ import { effectivePrincipals, type RouteEntry, type Scope } from "../registry.js
  * answers it. It is a module of its own, not `routeSurfaces.ts`, because that map classes the runs and repos reads as `always` while an app's call to them needs
  * the pipeline surface.
  *
- * Two classes:
+ * Three classes:
  *   - `dispatch`: the server runs the named inner route (see bridge.ts for how and as whom).
  *   - `confirm`: the server never calls a route. The shell draws its own confirmation and, once the person agrees, makes the person's own call from shell code. The
  *     endpoint answers a `confirm` op with `op_not_allowed`, and the table may never give one an `operationId`.
+ *   - `model` (AR-04): the one gateway model call, run by the bridge itself on the account's own key (see model.ts). It names no inner route and is held to the fixed
+ *     limits in modelCaps.ts.
  *
  * What is NOT here, on purpose: `listRunEvents` (it returns raw run payload, which no app may read, and it streams), `getUsage` and `getStats` (their answers carry
  * spend and price figures), so `usage:read` maps to no op and is never offered. `identity.token` arrives with tier A and the other `engine.*` ops with FA-06.
  */
 export interface OpRow {
   op: string;
-  cls: "dispatch" | "confirm";
+  cls: "dispatch" | "confirm" | "model";
   /** The app scope the owner approved at install time. */
   scope: string;
   /** The inner route (dispatch only). */
@@ -50,6 +53,8 @@ export const OP_TABLE: readonly OpRow[] = [
   { op: "work_items.setPriority", cls: "dispatch", scope: "work_items:write", operationId: "setWorkItemPriority", surface: "pipeline", writes: true, params: ["id"], input: "body", inputKeys: ["priority", "move"] },
   { op: "runs.cancel", cls: "dispatch", scope: "runs:cancel", operationId: "cancelRun", surface: "pipeline", writes: true, params: ["id"], input: "none", inputKeys: [] },
   { op: "discussions.postComment", cls: "dispatch", scope: "comments:write", operationId: "postComment", surface: "pipeline", writes: true, params: ["id"], input: "body", inputKeys: ["body", "reply_to_id"] },
+  // AR-04: no inner route. The arguments are checked by model.ts, not by a route schema.
+  { op: MODEL_CALL_OP, cls: "model", scope: "model:call", surface: "always", writes: false, params: [], input: "none", inputKeys: ["prompt", "system", "max_tokens"] },
   // FA-06 owns what the shell does with this one. The server only refuses it.
   { op: "engine.command", cls: "confirm", scope: "engine:commands:send", surface: "engine", writes: true, params: [], input: "none", inputKeys: [] },
 ];
@@ -86,8 +91,9 @@ export function validateOpTable(rows: readonly OpRow[], routes: readonly Pick<Ro
     seen.add(r.op);
     if (!OP_NAME_RE.test(r.op)) bad.push(`${r.op}: not a valid op name`);
     if (r.scope === "usage:read") bad.push(`${r.op}: usage:read maps to no op`);
-    if (r.cls === "confirm") {
-      if (r.operationId !== undefined) bad.push(`${r.op}: a confirm op names a route`);
+    if (r.cls === "confirm" || r.cls === "model") {
+      if (r.operationId !== undefined) bad.push(`${r.op}: a ${r.cls} op names a route`);
+      if (r.cls === "model" && r.writes) bad.push(`${r.op}: a model op is not a write`);
       continue;
     }
     const entry = routes.find((x) => x.operationId === r.operationId);

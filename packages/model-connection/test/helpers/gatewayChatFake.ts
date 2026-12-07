@@ -16,6 +16,8 @@ import type http from 'node:http';
 export type ChatChunk = unknown | '[DONE]';
 export type ChatReply =
   | { kind: 'stream'; chunks: ChatChunk[]; /** Destroy the connection after this many whole chunks. */ cutAfter?: number; /** Destroy halfway through the next chunk's bytes. */ cutMidEvent?: boolean; /** After the chunks, keep sending SSE comment keep-alives until the client hangs up (an endless stream; no finish and no [DONE]). */ endless?: boolean }
+  /** A non-streaming 200: the one JSON body a `stream`-less request gets (artifactTurn and the apps bridge's model call use it). */
+  | { kind: 'json'; body: unknown }
   | { kind: 'status'; status: number; errorType: string; message?: string; headers?: Record<string, string> };
 
 export interface ChatCall {
@@ -25,6 +27,8 @@ export interface ChatCall {
 }
 export interface ChatFake {
   enabled: boolean;
+  /** Refuse (400, as the real gateway does for a malformed body) any request whose `providerOptions.gateway.disallowPromptTraining` is not exactly true. Off by default: the assistant's own calls do not carry it. */
+  requireNoTraining: boolean;
   replies: ChatReply[];
   calls: ChatCall[];
   unscripted: number;
@@ -33,14 +37,14 @@ export interface ChatFake {
   /** Endless streams the client hung up on (the provider request was aborted). */
   hangups: number;
 }
-export const newChatFake = (): ChatFake => ({ enabled: false, replies: [], calls: [], unscripted: 0, chunkBytes: 0, hangups: 0 });
+export const newChatFake = (): ChatFake => ({ enabled: false, requireNoTraining: false, replies: [], calls: [], unscripted: 0, chunkBytes: 0, hangups: 0 });
 
 type Refusal = { status: number; type: string; message: string };
 const bad = (message: string): Refusal => ({ status: 400, type: 'invalid_request_error', message });
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const NAME = /^[a-zA-Z0-9_-]{1,64}$/;
 
-export function validateChatRequest(headers: Record<string, string>, bodyText: string, knownKeys: Set<string>): Refusal | null {
+export function validateChatRequest(headers: Record<string, string>, bodyText: string, knownKeys: Set<string>, requireNoTraining = false): Refusal | null {
   const auth = headers['authorization'] ?? '';
   const key = auth.startsWith('Bearer ') ? auth.slice('Bearer '.length) : '';
   if (!key || !knownKeys.has(key)) return { status: 401, type: 'authentication_error', message: 'Invalid API key' };
@@ -56,6 +60,11 @@ export function validateChatRequest(headers: Record<string, string>, bodyText: s
   if (typeof b.model !== 'string' || b.model === '') return bad('model: Field required');
   if (!Array.isArray(b.messages) || b.messages.length === 0) return bad('messages: Field required (a non-empty array)');
   if (!Number.isInteger(b.max_tokens) || (b.max_tokens as number) < 1) return bad('max_tokens: must be an integer greater than or equal to 1');
+  if (requireNoTraining) {
+    const po = b.providerOptions;
+    const gw = isObj(po) ? po.gateway : undefined;
+    if (!isObj(gw) || gw.disallowPromptTraining !== true) return bad('providerOptions.gateway.disallowPromptTraining: must be true (fake rule for this suite)');
+  }
   if (b.stream !== undefined && typeof b.stream !== 'boolean') return bad('stream: must be a boolean');
   if (b.stream_options !== undefined && (b.stream !== true || !isObj(b.stream_options))) return bad('stream_options: only allowed when stream is true');
   if (b.tools !== undefined) {
@@ -100,7 +109,7 @@ const pause = () => new Promise<void>((r) => setTimeout(r, 2));
 
 /** Answers one POST /v1/chat/completions. */
 export async function answerChat(fake: ChatFake, knownKeys: Set<string>, headers: Record<string, string>, bodyText: string, res: http.ServerResponse): Promise<void> {
-  const refusal = validateChatRequest(headers, bodyText, knownKeys);
+  const refusal = validateChatRequest(headers, bodyText, knownKeys, fake.requireNoTraining);
   fake.calls.push({ headers, bodyText, refusal });
   const fail = (r: Refusal, extra: Record<string, string> = {}) => {
     res.writeHead(r.status, { 'content-type': 'application/json', ...extra });
@@ -113,6 +122,10 @@ export async function answerChat(fake: ChatFake, knownKeys: Set<string>, headers
     return fail({ status: 500, type: 'api_error', message: 'fake: nothing scripted' });
   }
   if (reply.kind === 'status') return fail({ status: reply.status, type: reply.errorType, message: reply.message ?? reply.errorType }, reply.headers ?? (reply.status === 429 ? { 'retry-after': '7' } : {}));
+  if (reply.kind === 'json') {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    return void res.end(JSON.stringify(reply.body));
+  }
   res.socket?.setNoDelay(true);
   res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache' });
   const chunks = reply.cutAfter === undefined ? reply.chunks : reply.chunks.slice(0, reply.cutAfter);

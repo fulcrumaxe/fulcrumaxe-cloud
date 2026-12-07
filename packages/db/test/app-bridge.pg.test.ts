@@ -11,7 +11,7 @@ import { PG_ERROR } from './helpers/pgErrors.js';
 /** Forge workspace apps FA-05a (migration 1171): the per-call record, the install resolver, the aggregate row and the 90-day prune. */
 
 const sha = (s: string): string => createHash('sha256').update(s).digest('hex');
-const FUNCTIONS = ['app_bridge_resolve', 'app_bridge_audit', 'app_bridge_audit_list', 'app_bridge_calls_prune'];
+const FUNCTIONS = ['app_bridge_resolve', 'app_bridge_audit', 'app_bridge_audit_list', 'app_bridge_calls_prune', 'app_bridge_reserve_model_call'];
 
 describe('apps bridge record [pg]', () => {
   let pool: Pool;
@@ -105,6 +105,42 @@ describe('apps bridge record [pg]', () => {
     expect((await store.resolve(mine.installId, 5))?.callsToday).toBe(5);
     expect((await store.resolve(mine.installId, BRIDGE_CALLS_PER_DAY))?.callsToday).toBe(BRIDGE_CALLS_PER_DAY);
     expect((await store.resolve(mine.installId, BRIDGE_CALLS_PER_DAY * 2))?.callsToday).toBe(30005);
+  });
+
+  it('app_bridge_reserve_model_call reserves up to the cap per app, counts every reservation, survives a reinstall and answers null for another account (1182)', async () => {
+    const a = await newAccount();
+    const b = await newAccount();
+    await acting(b);
+    const theirs = await install(['runs:read']);
+    await acting(a);
+    const mine = await install(['runs:read']);
+    const store = new AppBridgeStore(db);
+    const reserve = (i: { installId: string; hash: string }, cap = 3, op = 'model.call') => store.reserveModelCall(U, i.installId, i.hash, op, cap);
+    const first = await reserve(mine);
+    expect(first).not.toBeNull();
+    expect((await db.query(`SELECT phase, outcome, op, app_id, install_id, app_name FROM app_bridge_calls WHERE id = $1`, [first])).rows[0]).toMatchObject({ phase: 'dispatched', outcome: 'started', op: 'model.call', app_id: mine.appId, install_id: mine.installId });
+    await db.query(`INSERT INTO app_bridge_calls (account_id, user_id, install_id, app_id, bundle_sha256, op, phase, outcome) VALUES ($1, $2, $3, $4, $5, 'model.call', 'final', 'ok')`, [a, U, mine.installId, mine.appId, mine.hash]);
+    await db.query(`INSERT INTO app_bridge_calls (account_id, user_id, install_id, app_id, bundle_sha256, op, phase, outcome, at) VALUES ($1, $2, $3, $4, $5, 'model.call', 'dispatched', 'started', now() - interval '25 hours')`, [a, U, mine.installId, mine.appId, mine.hash]);
+    expect(await reserve(mine)).not.toBeNull(); // 2 of 3: final rows and a 25 hour old reservation do not count
+    expect(await reserve(mine)).not.toBeNull(); // 3 of 3
+    expect(await reserve(mine)).toBeNull(); // at the cap: nothing written
+    expect(await n(`SELECT count(*) AS n FROM app_bridge_calls WHERE account_id = $1 AND phase = 'dispatched' AND at > now() - interval '24 hours'`, [a])).toBe(3);
+    expect(await reserve(mine, 1, 'runs.list')).not.toBeNull(); // another op has its own count
+    // A reinstall (a new install id of the same app) does not reset the count.
+    const cat = new AppCatalog(db);
+    await cat.uninstall(mine.appId, U);
+    const again = await cat.install(mine.appId, U, mine.hash, ['runs:read']);
+    expect(again).not.toBe(mine.installId);
+    expect(await reserve({ installId: again, hash: mine.hash }, 3)).toBeNull();
+    // Another account's install and a made-up one are the same answer, and nothing is written.
+    const before = await n(`SELECT count(*) AS n FROM app_bridge_calls`);
+    expect(await reserve(theirs)).toBeNull();
+    expect(await reserve({ installId: randomUUID(), hash: mine.hash })).toBeNull();
+    expect(await n(`SELECT count(*) AS n FROM app_bridge_calls`)).toBe(before);
+    await expect(store.reserveModelCall(U, mine.installId, mine.hash, 'DROP TABLE x', 5)).rejects.toMatchObject({ code: PG_ERROR.INVALID_PARAMETER_VALUE });
+    await expect(store.reserveModelCall(U, mine.installId, mine.hash, 'model.call', 0)).rejects.toMatchObject({ code: PG_ERROR.INVALID_PARAMETER_VALUE });
+    await db.query(`SELECT set_config('app.account_id', '', false)`);
+    await expect(reserve(mine)).rejects.toMatchObject({ code: PG_ERROR.INVALID_PARAMETER_VALUE });
   });
 
   it('refuses a malformed row: a bad op, an unknown phase, a hash that is not a hash', async () => {
@@ -208,7 +244,7 @@ describe('apps bridge record [pg]', () => {
       `SELECT pg_get_userbyid(proowner) AS owner, prosecdef, proconfig FROM pg_proc WHERE proname = ANY($1)`,
       [FUNCTIONS],
     );
-    expect(rows).toHaveLength(4);
+    expect(rows).toHaveLength(5);
     for (const r of rows) expect([r.owner, r.prosecdef, r.proconfig]).toEqual(['app_bridge_definer', true, ['search_path=pg_catalog, public, pg_temp']]);
     const pol = await db.query<{ roles: string[] }>(`SELECT polroles::regrole[]::text[] AS roles FROM pg_policy WHERE polrelid = 'app_bridge_calls'::regclass`);
     expect(pol.rows.length).toBeGreaterThan(0);

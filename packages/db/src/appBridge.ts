@@ -57,6 +57,16 @@ export class AppBridgeStore {
     return r === undefined ? null : { appId: r.app_id, appName: r.app_name, bundleSha256: r.bundle_sha256, approvedScopes: r.scopes, callsToday: r.calls_today };
   }
 
+  /**
+   * Reserves one call of `op` for the install's app (migration 1182): under an advisory lock keyed on the account and the app, counts the app's reservations in the last 24 hours
+   * and writes a `dispatched` row only when the count is under `cap`. Returns the row's id, or null at the cap (nothing written). Commit the transaction before the request goes out.
+   */
+  async reserveModelCall(userId: string, installId: string, bundleSha256: string, op: string, cap: number): Promise<string | null> {
+    const { rows } = await this.db.query(`SELECT app_bridge_reserve_model_call($1::uuid, $2::uuid, $3, $4, $5::integer) AS id`, [userId, installId, bundleSha256, op, cap]);
+    const id = rows[0]?.id;
+    return id === null || id === undefined ? null : String(id);
+  }
+
   async audit(a: BridgeAudit): Promise<void> {
     await this.db.query(`SELECT app_bridge_audit($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8, $9)`, [
       a.userId, a.installId, a.bundleSha256, a.op, a.phase, a.outcome, a.errorCode ?? null, a.targetId ?? null, a.count ?? 1,
