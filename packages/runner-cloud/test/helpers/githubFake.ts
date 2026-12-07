@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { GITHUB_GRAPHQL_DOCUMENTS, SETUP_FINISH_DOCUMENTS, SETUP_INSTALL_DOCUMENTS, type GithubClient, type GithubRequest, type GithubResponse } from "../../src/localOnlyGithub.js";
+import { ENGINE_UPDATE_DOCUMENTS, GITHUB_GRAPHQL_DOCUMENTS, SETUP_FINISH_DOCUMENTS, SETUP_INSTALL_DOCUMENTS, type GithubClient, type GithubRequest, type GithubResponse } from "../../src/localOnlyGithub.js";
 
 /**
  * A fake of the part of GitHub the `done` port touches, as strict as the real service about what our code depends on, and written
@@ -77,6 +77,8 @@ export interface FakeRepo {
   links: string[];
   /** The text of a file by path, for its object id (a file with no text here gets an id made from its path). */
   contents: Map<string, string>;
+  /** D#893 NS-C-B3 (A38): GitHub cuts a blob's text when it is large; set, the engine install record's `isTruncated` is true. */
+  recordTruncated?: boolean;
   /**
    * D#845 ON-27d3 (A32): the files of a commit's compare against its one parent, by commit id, in the shape GitHub's compare answer gives them (`filename`, `status` and, for a rename or copy, `previous_filename`; `patch` and the
    * url fields are there too, because the real answer carries them). A commit with no entry here compares as an empty change.
@@ -223,6 +225,10 @@ export class FakeGithub implements GithubClient {
     }
     if (method === "PATCH" && (m = /^\/repos\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/pulls\/(\d+)$/.exec(path))) {
       noQuery([]);
+      // D#893 NS-C-B3 (A39): a body of exactly title and body (both strings) sets the pull request's text; A5's is exactly { state: "closed" }
+      if (keysAre(req.body, ["title", "body"]) && typeof (req.body as { title: unknown }).title === "string" && typeof (req.body as { body: unknown }).body === "string") {
+        return { label: "A39", handler: () => this.retitlePull(m![1]!, m![2]!, Number(m![3]), req.body as { title: string; body: string }) };
+      }
       if (!keysAre(req.body, ["state"]) || (req.body as { state: unknown }).state !== "closed") this.deny("A5 body");
       return { label: "A5", handler: () => this.closePull(m![1]!, m![2]!, Number(m![3])) };
     }
@@ -402,6 +408,28 @@ export class FakeGithub implements GithubClient {
     return ok(pr.labels.map((n) => ({ name: n })));
   }
 
+  private retitlePull(owner: string, name: string, number: number, text: { title: string; body: string }): GithubResponse {
+    const repo = this.repoOf(owner, name);
+    const pr = repo?.pulls.find((p) => p.number === number);
+    if (!repo || !pr) return notFound();
+    if (text.title.length < 1 || text.title.length > 256) throw new StrictFakeError("A39: a title is 1 to 256 characters");
+    pr.title = text.title;
+    pr.body = text.body;
+    return ok(this.pullJson(repo, pr));
+  }
+
+  /** `EngineInstallRecord` (A38): the blob at `.autonomous-team/engine-install.json` on the default branch, with its size, whether GitHub cut it, and its text; null where there is none. A repository with no branch is empty (no default branch ref). */
+  private gqlEngineInstallRecord(v: Record<string, unknown>): GithubResponse {
+    const repo = this.repoOf(String(v.owner), String(v.name));
+    if (!repo) return ok({ data: { repository: null }, errors: [{ type: "NOT_FOUND", path: ["repository"], message: "Could not resolve to a Repository." }] });
+    if (repo.branches.size === 0) return ok({ data: { repository: { defaultBranchRef: null, record: null } } });
+    const path = ".autonomous-team/engine-install.json";
+    const text = repo.contents.get(path);
+    if (!repo.files.includes(path) || text === undefined) return ok({ data: { repository: { defaultBranchRef: { name: repo.defaultBranch }, record: null } } });
+    const byteSize = Buffer.byteLength(text, "utf8");
+    return ok({ data: { repository: { defaultBranchRef: { name: repo.defaultBranch }, record: { byteSize, isTruncated: repo.recordTruncated === true, text: repo.recordTruncated === true ? text.slice(0, 1000) : text } } } });
+  }
+
   private closePull(owner: string, name: string, number: number): GithubResponse {
     const repo = this.repoOf(owner, name);
     const pr = repo?.pulls.find((p) => p.number === number);
@@ -413,8 +441,8 @@ export class FakeGithub implements GithubClient {
   private graphql(body: unknown): { label: string; handler: (token: FakeToken) => GithubResponse } {
     if (!keysAre(body, ["query", "variables"])) this.deny("graphql body keys");
     const { query, variables } = body as { query: string; variables: unknown };
-    const docs = { ...GITHUB_GRAPHQL_DOCUMENTS, ...SETUP_INSTALL_DOCUMENTS, ...SETUP_FINISH_DOCUMENTS } as Record<string, string>;
-    const op = Object.keys(docs).find((k) => docs[k] === query) as keyof typeof GITHUB_GRAPHQL_DOCUMENTS | keyof typeof SETUP_INSTALL_DOCUMENTS | keyof typeof SETUP_FINISH_DOCUMENTS | undefined;
+    const docs = { ...GITHUB_GRAPHQL_DOCUMENTS, ...SETUP_INSTALL_DOCUMENTS, ...SETUP_FINISH_DOCUMENTS, ...ENGINE_UPDATE_DOCUMENTS } as Record<string, string>;
+    const op = Object.keys(docs).find((k) => docs[k] === query) as keyof typeof GITHUB_GRAPHQL_DOCUMENTS | keyof typeof SETUP_INSTALL_DOCUMENTS | keyof typeof SETUP_FINISH_DOCUMENTS | keyof typeof ENGINE_UPDATE_DOCUMENTS | undefined;
     if (!op) return this.deny("graphql query text is not one of the fixed documents");
     // The review path's document (A9) is not part of the `done` path this fake models.
     if (op === "CommitChecks") return this.deny("CommitChecks is the review path's, not the done path's");

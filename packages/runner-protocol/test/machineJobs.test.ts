@@ -6,7 +6,7 @@ import { HelloMessage, MACHINE_ONBOARDING_MIN_PROTOCOL, MIN_SUPPORTED_PROTOCOL_V
 import { COLDSTART_STEPS } from "../src/coldstartStatus.js";
 import { PLANE_REFUSAL_CODES } from "../src/planePush/planePushRoute.js";
 import { MACHINE_JOB_CAPABILITY, MACHINE_JOB_KINDS, MACHINE_JOB_MAX_LIFE_S, ENGINE_TARBALL_HOSTS, MachineJob, MachineJobClaimMessage, MachineJobClaimReply, MACHINE_JOB_FINAL_STEP, SETUP_FAILURE_CODES, SETUP_RUNNER_STEPS, SETUP_SUB_STEPS, SetupProgressBody, ENGINE_STOP_REASONS, SESSION_FAILURE_CODES, SESSION_JOB_KINDS, SESSION_JOB_STEPS, SESSION_JOB_STEP_ORDER, SESSION_START_MODES, SessionJobProgressBody, machineJobProgressPath, deviceFlowOffered, isEngineTarballUrl, loginCommandOffered, machineJobOffered, signMachineJob, taskKindOffered, verifyMachineJob, type MachineJob as Job, type RunnerOffer } from "../src/machineJobs.js";
-import { DEVICE_REGISTER_CAPABILITY, ENGINE_SESSION_CAPABILITY, MACHINE_LOGIN_CAPABILITY, PROJECT_SETUP_CAPABILITY, REPO_TOKEN_REFRESH_CAPABILITY, RUNNER_CAPABILITIES, SURVEY_CAPABILITY, TASK_KINDS, TASK_KIND_CAPABILITY } from "../src/job.js";
+import { DEVICE_REGISTER_CAPABILITY, ENGINE_MIGRATE_LAYOUT_CAPABILITY, ENGINE_SESSION_CAPABILITY, MACHINE_LOGIN_CAPABILITY, PROJECT_SETUP_CAPABILITY, REPO_TOKEN_REFRESH_CAPABILITY, RUNNER_CAPABILITIES, SURVEY_CAPABILITY, TASK_KINDS, TASK_KIND_CAPABILITY } from "../src/job.js";
 
 const { publicKey, privateKey } = generateKeyPairSync("ed25519");
 const other = generateKeyPairSync("ed25519");
@@ -147,6 +147,19 @@ describe("machine job schema", () => {
     expect(ok(jobOf("project_setup", { args: { ...setup, engine: { ...ENGINE, extra: 1 } } }))).toBe(false);
     expect(ok(jobOf("project_setup", { args: { ...setup, plan_ref: { draft_id: ID, version: 2, sha256: HEX, extra: 1 } } }))).toBe(false);
     expect(ok(jobOf("engine_update", { args: { engine: { ...ENGINE, extra: 1 }, branch: "fx/engine-update-1.2.4" } }))).toBe(false);
+  });
+  it("takes an optional signed `migrate_layout: true` on engine_update, and nothing else of that name or on another kind (D#893 NS-C-B3)", () => {
+    const args = ARGS["engine_update"] as Record<string, unknown>;
+    expect(ok(jobOf("engine_update", { args: { ...args, migrate_layout: true } }))).toBe(true);
+    expect(ok(jobOf("engine_update", { args }))).toBe(true);
+    for (const bad of [false, "true", 1, null]) expect(ok(jobOf("engine_update", { args: { ...args, migrate_layout: bad } })), String(bad)).toBe(false);
+    for (const kind of MACHINE_JOB_KINDS.filter((k) => k !== "engine_update")) expect(ok(jobOf(kind, { args: { ...(ARGS[kind] as object), migrate_layout: true } })), kind).toBe(false);
+  });
+  it("lists engine_migrate_layout_v1 only with project_setup_v1 and a machine onboarding protocol", () => {
+    const hello = (protocol_version: number, capabilities: string[]) => HelloMessage.safeParse({ protocol_version, binary_version: "0.5.0", model_auth_present: true, isolation: "host_sandbox", capabilities }).success;
+    expect(hello(MACHINE_ONBOARDING_MIN_PROTOCOL, [PROJECT_SETUP_CAPABILITY, ENGINE_MIGRATE_LAYOUT_CAPABILITY])).toBe(true);
+    expect(hello(MACHINE_ONBOARDING_MIN_PROTOCOL, [ENGINE_MIGRATE_LAYOUT_CAPABILITY])).toBe(false);
+    expect(hello(MACHINE_ONBOARDING_MIN_PROTOCOL - 1, [PROJECT_SETUP_CAPABILITY, ENGINE_MIGRATE_LAYOUT_CAPABILITY])).toBe(false);
   });
   it("holds the install and update branches to their patterns", () => {
     const setup = ARGS["project_setup"] as Record<string, unknown>;

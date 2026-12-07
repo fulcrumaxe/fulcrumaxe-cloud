@@ -334,8 +334,30 @@ export const SETUP_FINISH_DOCUMENTS = Object.freeze({
 export const SEED_MARKER = /<!-- fx-seed:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:[A-Z][A-Z0-9-]{0,15} -->$/;
 export const TEAM_LOG_MARKER = /<!-- fx-team-log:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12} -->$/;
 export const TEAM_LOG_LABEL = "team-log";
-const ALL_DOCUMENTS: Readonly<Record<string, string>> = Object.freeze({ ...GITHUB_GRAPHQL_DOCUMENTS, ...SETUP_FINISH_DOCUMENTS, ...MERGE_QUEUE_READ_DOCUMENTS, ...GATE1_ATTEST_DOCUMENTS, ...GATE1_STATUS_DOCUMENTS, ...GATE1_QUEUE_DOCUMENTS, ...SETUP_INSTALL_DOCUMENTS });
-export type GithubGraphqlOperation = keyof typeof GITHUB_GRAPHQL_DOCUMENTS | keyof typeof MERGE_QUEUE_READ_DOCUMENTS | keyof typeof GATE1_ATTEST_DOCUMENTS | keyof typeof GATE1_STATUS_DOCUMENTS | keyof typeof GATE1_QUEUE_DOCUMENTS | keyof typeof SETUP_INSTALL_DOCUMENTS | keyof typeof SETUP_FINISH_DOCUMENTS;
+/**
+ * D#893 NS-C-B3 (A38, A39): the engine update's layout read and its pull request retitle, on a client built with `engineUpdate` ONLY, which holds these two entries and nothing else.
+ * A38 is the one read of a file's text this fence lets through for a customer repository, and its path is fixed in the document: `.autonomous-team/engine-install.json` at the default branch's head, the engine's own
+ * install record. It selects the record's size, whether the text was cut and the text, and no other file, ref or field. A39 sets the title and body of the update's own pull request, and only to the fixed texts below.
+ */
+export const ENGINE_INSTALL_RECORD_PATH = ".autonomous-team/engine-install.json";
+/** The largest record the layout read accepts, in bytes: the real record is a few hundred. A larger one, or a cut one, reads as unknown. */
+export const ENGINE_INSTALL_RECORD_MAX_BYTES = 65_536;
+export const ENGINE_UPDATE_DOCUMENTS = Object.freeze({
+  EngineInstallRecord: `query EngineInstallRecord($owner: String!, $name: String!) {
+  repository(owner: $owner, name: $name) {
+    defaultBranchRef { name }
+    record: object(expression: "HEAD:${ENGINE_INSTALL_RECORD_PATH}") { ... on Blob { byteSize isTruncated text } }
+  }
+}`,
+});
+/** The two pull request bodies A39 takes, and the shape of the titles (`engineUpdatePullRequestText` writes them): fixed words and two versions. */
+export const ENGINE_UPDATE_PR_BODIES: Readonly<{ update: string; migrate: string }> = Object.freeze({
+  update: "Updates this project's engine files, as prepared on your machine. Review the files and merge to finish the update; the engine restarts on the new version after the merge.",
+  migrate: "Moves this project's engine files to the new layout under .fulcrumaxe/engine/, as prepared on your machine. The migration report in that folder lists what moved and what was left where it was. Review the files and merge to finish the move; the engine restarts after the merge.",
+});
+const ENGINE_UPDATE_PR_TITLE = /^(?:Update the engine|Move the engine to the new layout)(?: \(v\d{1,6}\.\d{1,6}\.\d{1,6} to v\d{1,6}\.\d{1,6}\.\d{1,6}\))?$/;
+const ALL_DOCUMENTS: Readonly<Record<string, string>> = Object.freeze({ ...ENGINE_UPDATE_DOCUMENTS, ...GITHUB_GRAPHQL_DOCUMENTS, ...SETUP_FINISH_DOCUMENTS, ...MERGE_QUEUE_READ_DOCUMENTS, ...GATE1_ATTEST_DOCUMENTS, ...GATE1_STATUS_DOCUMENTS, ...GATE1_QUEUE_DOCUMENTS, ...SETUP_INSTALL_DOCUMENTS });
+export type GithubGraphqlOperation = keyof typeof GITHUB_GRAPHQL_DOCUMENTS | keyof typeof MERGE_QUEUE_READ_DOCUMENTS | keyof typeof GATE1_ATTEST_DOCUMENTS | keyof typeof GATE1_STATUS_DOCUMENTS | keyof typeof GATE1_QUEUE_DOCUMENTS | keyof typeof SETUP_INSTALL_DOCUMENTS | keyof typeof SETUP_FINISH_DOCUMENTS | keyof typeof ENGINE_UPDATE_DOCUMENTS;
 
 /** D#6 CLOUD-POSTS-FX-GATE1 PR 0: the one label A14 may add, the one extra status context A7 takes on the attester's client, and its only descriptions. */
 export const FX_GATE1_LABEL = "ci:full";
@@ -357,7 +379,7 @@ export interface LocalOnlyAllowlistEntry {
   query: readonly string[];
   body: string;
   /** Present on an opt-in entry: it holds only on a client built with that option, and every other client refuses it. */
-  only?: "gate1Attest" | "engineRemove" | "setupInstall" | "setupFinish";
+  only?: "gate1Attest" | "engineRemove" | "setupInstall" | "setupFinish" | "engineUpdate";
   /** An opt-in entry that ALSO holds on a client built with this read-only option (A17 alone). */
   alsoOn?: "gate1Status";
 }
@@ -411,6 +433,9 @@ export const LOCAL_ONLY_ALLOWLIST: readonly LocalOnlyAllowlistEntry[] = Object.f
     { id: "A36", method: "POST", paths: ["/graphql"], query: [], body: "{ query: RepoLayout, variables: exactly owner, name }", only: "setupInstall" },
     // D#845 C-A2: the one read of a file's text, on the removal client: the blob of CLAUDE.md or .gitignore, to take the engine's marked section out. Which blob is the builder's code (the fence cannot tie a sha to a path).
     { id: "A37", method: "GET", paths: ["/repos/{owner}/{repo}/git/blobs/{sha}"], query: [], body: "none", only: "engineRemove" },
+    // D#893 NS-C-B3: the engine update's layout read and retitle, on a client built with `engineUpdate` only (it holds these two and nothing else).
+    { id: "A38", method: "POST", paths: ["/graphql"], query: [], body: "{ query: EngineInstallRecord, variables: exactly owner, name }", only: "engineUpdate" },
+    { id: "A39", method: "PATCH", paths: ["/repos/{owner}/{repo}/pulls/{n}"], query: [], body: "{ title, body }: a fixed engine update title shape and one of ENGINE_UPDATE_PR_BODIES", only: "engineUpdate" },
   ].map((entry) => Object.freeze(entry) as LocalOnlyAllowlistEntry),
 );
 
@@ -531,6 +556,9 @@ const SETUP_INSTALL_VARIABLES: Readonly<Record<keyof typeof SETUP_INSTALL_DOCUME
   RepoLayout: (v) => hasExactKeys(v, ["owner", "name"]) && ownerOrName(v.owner) && ownerOrName(v.name),
   InstallPullRequest: (v) => hasExactKeys(v, ["owner", "name", "number"], ["cursor"]) && ownerOrName(v.owner) && ownerOrName(v.name) && positiveInt(v.number) && optionalCursor(v),
 };
+const ENGINE_UPDATE_VARIABLES: Readonly<Record<keyof typeof ENGINE_UPDATE_DOCUMENTS, (v: Record<string, unknown>) => boolean>> = {
+  EngineInstallRecord: (v) => hasExactKeys(v, ["owner", "name"]) && ownerOrName(v.owner) && ownerOrName(v.name),
+};
 const SETUP_FINISH_VARIABLES: Readonly<Record<keyof typeof SETUP_FINISH_DOCUMENTS, (v: Record<string, unknown>) => boolean>> = {
   SeedTarget: (v) => hasExactKeys(v, ["owner", "name"]) && ownerOrName(v.owner) && ownerOrName(v.name),
   SeedDiscussions: (v) => hasExactKeys(v, ["owner", "name"], ["cursor"]) && ownerOrName(v.owner) && ownerOrName(v.name) && optionalCursor(v),
@@ -596,6 +624,10 @@ function bodyFits(entry: LocalOnlyAllowlistEntry, body: unknown, gate1Attest: bo
       return documentBodyFits(body, SETUP_INSTALL_DOCUMENTS, SETUP_INSTALL_VARIABLES, "CommitParents");
     case "A36":
       return documentBodyFits(body, SETUP_INSTALL_DOCUMENTS, SETUP_INSTALL_VARIABLES, "RepoLayout");
+    case "A38":
+      return documentBodyFits(body, ENGINE_UPDATE_DOCUMENTS, ENGINE_UPDATE_VARIABLES, "EngineInstallRecord");
+    case "A39":
+      return isPlainObject(body) && hasExactKeys(body, ["title", "body"]) && typeof body.title === "string" && ENGINE_UPDATE_PR_TITLE.test(body.title) && (body.body === ENGINE_UPDATE_PR_BODIES.update || body.body === ENGINE_UPDATE_PR_BODIES.migrate);
     case "A27":
       return documentBodyFits(body, SETUP_FINISH_DOCUMENTS, SETUP_FINISH_VARIABLES);
     case "A29":
@@ -669,9 +701,10 @@ export interface InstallMergePin {
 }
 
 /** The rule a call breaks, or null when it is on the allowlist. `not_allowlisted` for anything the list does not hold; `accept` for a media type other than JSON. */
-export function localOnlyViolation(req: Pick<GithubRequest, "method" | "path" | "query" | "headers" | "body">, exclude: readonly string[] = [], options: { gate1Attest?: boolean; gate1Status?: boolean; engineRemove?: boolean; setupInstall?: boolean; setupFinish?: boolean; markReadyOnly?: boolean; installMerge?: InstallMergePin } = {}): string | null {
+export function localOnlyViolation(req: Pick<GithubRequest, "method" | "path" | "query" | "headers" | "body">, exclude: readonly string[] = [], options: { gate1Attest?: boolean; gate1Status?: boolean; engineRemove?: boolean; engineUpdate?: boolean; setupInstall?: boolean; setupFinish?: boolean; markReadyOnly?: boolean; installMerge?: InstallMergePin } = {}): string | null {
   const pin = options.installMerge;
   const engineRemove = options.engineRemove === true;
+  const engineUpdate = options.engineUpdate === true;
   const gate1Attest = options.gate1Attest === true;
   const gate1Status = options.gate1Status === true;
   const setupInstall = options.setupInstall === true;
@@ -680,7 +713,7 @@ export function localOnlyViolation(req: Pick<GithubRequest, "method" | "path" | 
   if (typeof req.method !== "string" || typeof req.path !== "string") return NOT_ALLOWLISTED;
   const where = canonical(foldContinuationBranchPath(req.path));
   if (where === null) return NOT_ALLOWLISTED;
-  const entry = LOCAL_ONLY_ALLOWLIST.find((e) => !exclude.includes(e.id) && (!markReadyOnly || (e.id === "A1" && documentBodyFits(req.body, GITHUB_GRAPHQL_DOCUMENTS, VARIABLES, "MarkReady"))) && (pin !== undefined ? e.id === "A10" : !(setupInstall && e.id === "A10")) && (engineRemove ? e.only === "engineRemove" || ENGINE_REMOVE_BASE_IDS.includes(e.id) : e.only !== "engineRemove" && (e.only === undefined || (e.only === "setupInstall" ? setupInstall : e.only === "setupFinish" ? setupFinish : gate1Attest || (gate1Status && e.alsoOn === "gate1Status")))) && e.method === req.method && e.paths.some((template) => templateMatches(template, where.segments)) && bodyFits(e, req.body, gate1Attest, engineRemove) && (pin === undefined || e.id !== "A10" || (where.segments[1] === pin.owner.toLowerCase() && where.segments[2] === pin.name.toLowerCase() && where.segments[4] === String(pin.number) && isPlainObject(req.body) && req.body.sha === pin.sha)));
+  const entry = LOCAL_ONLY_ALLOWLIST.find((e) => !exclude.includes(e.id) && (!markReadyOnly || (e.id === "A1" && documentBodyFits(req.body, GITHUB_GRAPHQL_DOCUMENTS, VARIABLES, "MarkReady"))) && (pin !== undefined ? e.id === "A10" : !(setupInstall && e.id === "A10")) && (engineUpdate ? e.only === "engineUpdate" : e.only === "engineUpdate" ? false : engineRemove ? e.only === "engineRemove" || ENGINE_REMOVE_BASE_IDS.includes(e.id) : e.only !== "engineRemove" && (e.only === undefined || (e.only === "setupInstall" ? setupInstall : e.only === "setupFinish" ? setupFinish : gate1Attest || (gate1Status && e.alsoOn === "gate1Status")))) && e.method === req.method && e.paths.some((template) => templateMatches(template, where.segments)) && bodyFits(e, req.body, gate1Attest, engineRemove) && (pin === undefined || e.id !== "A10" || (where.segments[1] === pin.owner.toLowerCase() && where.segments[2] === pin.name.toLowerCase() && where.segments[4] === String(pin.number) && isPlainObject(req.body) && req.body.sha === pin.sha)));
   if (!entry) return NOT_ALLOWLISTED;
 
   const given = Object.entries(req.query ?? {});
@@ -723,18 +756,19 @@ export interface LocalOnlyGithub extends GithubClient {
  * The `setup_ready` client, which holds contents write, is built with it.
  * `gate1Status` turns on A17 alone (a read), and nothing that writes.
  */
-export function localOnlyGithub(inner: GithubClient, options: { exclude?: readonly string[]; gate1Attest?: boolean; gate1Status?: boolean; engineRemove?: boolean; setupInstall?: boolean; setupFinish?: boolean; markReadyOnly?: boolean; installMerge?: InstallMergePin } = {}): LocalOnlyGithub {
+export function localOnlyGithub(inner: GithubClient, options: { exclude?: readonly string[]; gate1Attest?: boolean; gate1Status?: boolean; engineRemove?: boolean; engineUpdate?: boolean; setupInstall?: boolean; setupFinish?: boolean; markReadyOnly?: boolean; installMerge?: InstallMergePin } = {}): LocalOnlyGithub {
   const installMerge = options.installMerge;
   if (installMerge !== undefined && !(ownerOrName(installMerge.owner) && ownerOrName(installMerge.name) && Number.isSafeInteger(installMerge.number) && installMerge.number >= 1 && SHA.test(installMerge.sha))) throw new TypeError("localOnlyGithub: installMerge needs a repository, a pull request number and a commit id");
   const exclude = options.exclude ?? [];
   const gate1Attest = options.gate1Attest === true;
   const gate1Status = options.gate1Status === true;
   const engineRemove = options.engineRemove === true;
+  const engineUpdate = options.engineUpdate === true;
   const setupInstall = options.setupInstall === true;
   const setupFinish = options.setupFinish === true;
   const markReadyOnly = options.markReadyOnly === true;
   const send = (req: GithubRequest): Promise<GithubResponse> => {
-    const rule = localOnlyViolation(req, exclude, { gate1Attest, gate1Status, engineRemove, setupInstall, setupFinish, markReadyOnly, ...(installMerge === undefined ? {} : { installMerge }) });
+    const rule = localOnlyViolation(req, exclude, { gate1Attest, gate1Status, engineRemove, engineUpdate, setupInstall, setupFinish, markReadyOnly, ...(installMerge === undefined ? {} : { installMerge }) });
     if (rule !== null) return Promise.reject(new LocalOnlyGithubError(rule));
     const hasAccept = Object.keys(req.headers ?? {}).some((name) => name.toLowerCase() === "accept");
     return inner.request(hasAccept ? req : { ...req, headers: { ...req.headers, accept: JSON_ACCEPT } });

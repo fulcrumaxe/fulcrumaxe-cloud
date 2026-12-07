@@ -1,5 +1,5 @@
 import type { Pool } from "pg";
-import { LocalOnlyGithubError } from "./localOnlyGithub.js";
+import { ENGINE_UPDATE_PR_BODIES, LocalOnlyGithubError } from "./localOnlyGithub.js";
 import { RunPullRequestError, type PullRequestRepo, type SetupInstallPort } from "./runPullRequest.js";
 import { defaultSetupPrLog, installPathRefused, logSetupPrFailure } from "./setupInstallPr.js";
 
@@ -46,13 +46,18 @@ export async function claimEngineUpdate(pool: Pick<Pool, "query">): Promise<Engi
   return { accountId: r.o_account, updateId: r.o_update, repoId: r.o_repo, attempt: r.o_attempt, headSha: r.o_head, from: r.o_from, to: r.o_to, owner: r.o_owner, name: r.o_name };
 }
 
-/** The pull request's title and body: fixed words and the two versions (digits and dots from our own row), nothing a runner or a guest wrote. */
-export function engineUpdatePullRequestText(from: string, to: string): { title: string; body: string } {
+/** D#893 NS-C-B3: the report the engine writes into the project when it moves the files to the new layout. A pull request whose changed set holds it is a layout move. */
+export const ENGINE_MIGRATION_REPORT_PATH = ".fulcrumaxe/engine/migration-report.md";
+
+/**
+ * The pull request's title and body: fixed words and the two versions (digits and dots from our own row), nothing a runner or a guest wrote. `changed` is the pull request's changed paths when they are known; the engine's migration
+ * report among them makes it "Move the engine to the new layout" (the report is the engine's own marker of a move, so the cloud holds no second record of which job it was). Without the paths it is the plain update.
+ */
+export function engineUpdatePullRequestText(from: string, to: string, changed: readonly string[] = []): { title: string; body: string } {
   const ok = VERSION.test(from) && VERSION.test(to);
-  return {
-    title: ok ? `Update the engine (v${from} to v${to})` : "Update the engine",
-    body: "Updates this project's engine files, as prepared on your machine. Review the files and merge to finish the update; the engine restarts on the new version after the merge.",
-  };
+  const move = changed.includes(ENGINE_MIGRATION_REPORT_PATH);
+  const head = move ? "Move the engine to the new layout" : "Update the engine";
+  return { title: ok ? `${head} (v${from} to v${to})` : head, body: move ? ENGINE_UPDATE_PR_BODIES.migrate : ENGINE_UPDATE_PR_BODIES.update };
 }
 
 export interface EngineUpdatePrDeps {
@@ -89,6 +94,9 @@ export async function completeEngineUpdatePr(deps: EngineUpdatePrDeps, claim: En
       await deps.port.close({ repo, number: ref.number });
       return await fail("pr_scope_refused");
     }
+    // A layout move is known only from what it changed, so the draft was opened with the plain update's text; now it is named for what it is. A failure here is a retry like any GitHub call, and the number is not yet recorded.
+    const text = engineUpdatePullRequestText(claim.from, claim.to, files.files.filter((f) => f.changeType !== "DELETED").map((f) => f.path));
+    if (text.title !== engineUpdatePullRequestText(claim.from, claim.to).title) await deps.port.retitleEngineUpdate({ repo, number: ref.number, text });
     await deps.port.markReady({ repo, pullRequest: ref, setup: true });
     const { rows } = await deps.pool.query<{ ok: boolean }>("SELECT engine_update_pr_record($1::uuid, $2::int, $3, $4::int) AS ok", [claim.updateId, claim.attempt, claim.headSha, ref.number]);
     return rows[0]?.ok === true ? "opened" : "skipped";

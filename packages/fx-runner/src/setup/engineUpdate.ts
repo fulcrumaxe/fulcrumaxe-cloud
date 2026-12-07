@@ -15,7 +15,7 @@ import { runVmJob, StepRefusal, type VmJobOutcome } from "../vm/jobLifecycle.js"
 import { pullBundle } from "../vm/workspace/bundleOut.js";
 import { DEFAULT_GUEST_PATHS, GuestWorkspaceError, sendWorkspace } from "../vm/workspace/guestWorkspace.js";
 import { EngineArchiveRefused, fetchEngineArchive, type FetchedEngine } from "./engineArchive.js";
-import { BOOTSTRAP, runSetupCommand, sendSetupInputs, SetupGuestError, UPDATE_COMMIT } from "./guestScripts.js";
+import { BOOTSTRAP, BOOTSTRAP_MIGRATE, runSetupCommand, sendSetupInputs, SetupGuestError, UPDATE_COMMIT } from "./guestScripts.js";
 import { handleOf, openLog, reasonOf, type ProjectSetupDeps, type RunnerStep, type SetupRepoCopy } from "./projectSetup.js";
 import { bundleReasonOf, projectSetupPolicy } from "./setupPolicy.js";
 import { pushSetup } from "./setupPush.js";
@@ -100,7 +100,7 @@ export function createEngineUpdateHandler(deps: EngineUpdateDeps): MachineJobHan
           async runAgent(name) {
             const guest = await guestOf(name);
             await step("bootstrap", "started");
-            const boot = await runSetupCommand(guest, { script: BOOTSTRAP, args: [job.args.branch, `${(who as { owner: string }).owner}/${(who as { name: string }).name}`], limitMs: limits.bootstrap, onText: sink, signal }, paths);
+            const boot = await runSetupCommand(guest, { script: job.args.migrate_layout === true ? BOOTSTRAP_MIGRATE : BOOTSTRAP, args: [job.args.branch, `${(who as { owner: string }).owner}/${(who as { name: string }).name}`], limitMs: limits.bootstrap, onText: sink, signal }, paths);
             if (boot.exitCode !== 0) await fail("bootstrap", "bootstrap_failed", boot.timedOut ? "timeout" : "exit");
             await step("bootstrap", "ok");
             await step("finalize", "started");

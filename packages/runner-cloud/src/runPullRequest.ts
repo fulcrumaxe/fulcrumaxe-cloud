@@ -1,8 +1,8 @@
-import { COPY } from "@fulcrumaxe/runner-protocol";
+import { COPY, layoutOf, type EngineLayout } from "@fulcrumaxe/runner-protocol";
 import { safeChildTitle } from "@fx/core/src/work-items/childTitle.js";
 import { cleanWorkItemTitle } from "@fx/core/src/work-items/title.js";
 import type { TenantQueryable } from "./acceptanceScope.js";
-import { FROM_PUBLIC_LABEL, LocalOnlyGithubError, SETUP_INSTALL_LABELS, TEAM_LOG_LABEL, TWIN_SYNC_LABEL, localOnlyGithub, type GithubClient, type GithubGraphqlOperation, type GithubResponse, type InstallMergePin, type LocalOnlyGithub } from "./localOnlyGithub.js";
+import { ENGINE_INSTALL_RECORD_MAX_BYTES, FROM_PUBLIC_LABEL, LocalOnlyGithubError, SETUP_INSTALL_LABELS, TEAM_LOG_LABEL, TWIN_SYNC_LABEL, localOnlyGithub, type GithubClient, type GithubGraphqlOperation, type GithubResponse, type InstallMergePin, type LocalOnlyGithub } from "./localOnlyGithub.js";
 
 /**
  * D#6 R2b-3e (C21 section 5, C22 section 6): the GitHub port the `done` route will use for a `runner_local` repo. There is no
@@ -172,6 +172,14 @@ export interface SetupInstallPort extends RunPullRequestPort {
   ensureLabels(input: { repo: PullRequestRepo }): Promise<void>;
   /** D#845 ON-20a (A30): the install pull request as GitHub shows it now (state, head commit, per-file line counts), or null when there is none of that number. The install merge route is its only caller. */
   installPullRequest(input: { repo: PullRequestRepo; number: number }): Promise<InstallPullRequest | null>;
+  /**
+   * D#893 NS-C-B3 (A38): the layout of the project's engine install, read from `.autonomous-team/engine-install.json` at the default branch's head and parsed by `layoutOf`. `null` is UNKNOWN, and the move to the new layout is never
+   * offered on it: a repository with no record, a record that cannot be read, is cut, is over `ENGINE_INSTALL_RECORD_MAX_BYTES`, is not JSON, or names a layout this build does not know, and a GitHub that could not be asked. It reads no root name and guesses nothing.
+   * A call the fence refuses is a bug of the caller and throws, as everywhere else.
+   */
+  engineLayout(input: { repo: PullRequestRepo }): Promise<EngineLayout | null>;
+  /** D#893 NS-C-B3 (A39): sets the title and body of the engine update's own pull request `number` to the given fixed text (the fence holds both to the engine update's texts). */
+  retitleEngineUpdate(input: { repo: PullRequestRepo; number: number; text: PullRequestText }): Promise<void>;
   /** D#845 ON-27d3 (A32): the changes of commit `head` against `base` (REST compare, `base...head`; both 40 hex), with a renamed file's old path. The twin sync's scope check is its caller. */
   commitChanges(input: { repo: PullRequestRepo; base: string; head: string }): Promise<CommitChanges>;
   /** D#845 ON-27d3 (A26, A31): makes the twin sync label in the repository (one that exists counts as made) and puts it on pull request `number`, through the `setup_labels` client. */
@@ -439,7 +447,7 @@ export function createRunPullRequestPort(deps: {
    */
   appLogin(repo: PullRequestRepo): Promise<string>;
 }): SetupFinishPort {
-  const client = async (repo: PullRequestRepo, options: { setupInstall?: boolean; setupFinish?: boolean; markReadyOnly?: boolean; purpose?: InstallPurpose; installMerge?: InstallMergePin } = {}): Promise<LocalOnlyGithub> => {
+  const client = async (repo: PullRequestRepo, options: { engineUpdate?: boolean; setupInstall?: boolean; setupFinish?: boolean; markReadyOnly?: boolean; purpose?: InstallPurpose; installMerge?: InstallMergePin } = {}): Promise<LocalOnlyGithub> => {
     let inner: GithubClient;
     try {
       inner = await (options.purpose === undefined ? deps.open(repo) : deps.open(repo, options.purpose));
@@ -594,6 +602,35 @@ export function createRunPullRequestPort(deps: {
         return Object.keys(value).length === 0 ? "file" : entries(value, withOid);
       };
       return { empty: false, root: entries(repository.root), docs: folder(repository.docs, true), epics: folder(repository.epics), team: folder(repository.team), commands: folder(repository.commands) };
+    },
+
+    async engineLayout({ repo }) {
+      let data: Record<string, unknown>;
+      try {
+        const gh = await client(repo, { engineUpdate: true });
+        data = await query(gh, "EngineInstallRecord", { owner: repo.owner, name: repo.name });
+      } catch (error) {
+        // fx-swallow-ok: a GitHub that cannot be asked, or an answer that is not the shape, is "unknown" and offers nothing; a refusal by our own fence (a LocalOnlyGithubError) is a bug and still throws
+        if (error instanceof RunPullRequestError) return null;
+        throw error;
+      }
+      const record = isObject(data.repository) ? data.repository.record : null;
+      if (!isObject(record) || record.isTruncated !== false || typeof record.text !== "string" || !isCount(record.byteSize)) return null;
+      if (record.byteSize > ENGINE_INSTALL_RECORD_MAX_BYTES || Buffer.byteLength(record.text, "utf8") > ENGINE_INSTALL_RECORD_MAX_BYTES) return null;
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(record.text);
+      } catch {
+        // fx-swallow-ok: a record that is not JSON is unknown, not an error
+        return null;
+      }
+      return layoutOf({ record: parsed });
+    },
+
+    async retitleEngineUpdate({ repo, number, text }) {
+      if (!isCount(number) || number < 1) return malformed();
+      const gh = await client(repo, { engineUpdate: true });
+      checkStatus(await guarded(() => gh.request({ method: "PATCH", path: `${repoPath(repo)}/pulls/${number}`, body: { title: text.title, body: text.body } })), [200]);
     },
 
     async commitParents({ repo, sha }) {

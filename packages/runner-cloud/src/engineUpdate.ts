@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
-import { MACHINE_JOB_MAX_LIFE_S, type MachineJob } from "@fulcrumaxe/runner-protocol";
+import { ENGINE_MIGRATE_LAYOUT_CAPABILITY, MACHINE_JOB_MAX_LIFE_S, type MachineJob } from "@fulcrumaxe/runner-protocol";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { RunnerHttpError, pgCode, type RunnerCloudDeps, type RunnerHttpResponse, type SessionPrincipal } from "./http.js";
 import { requireMemberRole } from "./memberRole.js";
@@ -14,6 +14,10 @@ import { engineTarballUrl } from "./setupJobs.js";
  * The signed job is built from that read; the definer `engine_update_issue` (migration 1093) re-reads it under the repo's lock, so a release published or withdrawn in between is 409 `setup_changed`, and writes
  * the update and the job together. 200 `{update_id, job_id, attempt, from_version, to_version, branch}`.
  * Refusals: 403 `forbidden`, 404 `not_found` (no installed project of this repo, any foreign id included), 409 `setup_not_placed` | `not_behind` | `update_live` | `setup_changed`, 503 `not_configured`.
+ *
+ * D#893 NS-C-B3 (a): `updateEngine(..., { migrateLayout: true })` asks for the move to the new layout, the same update with the engine's `--migrate-layout`: the signed args carry `migrate_layout: true`. It is only ever a refusal or that job, never a
+ * plain update: 409 `capability_missing` (the placed machine's latest hello does not list `engine_migrate_layout_v1`), 409 `layout_unknown` (the install record could not be read as a layout: nothing is guessed from root names),
+ * 409 `layout_current` (already on the new layout), and the refusals above (`not_behind` too: layout 2 ships only in newer releases, so an install already on the newest release is not offered the move). Not wired to a route yet (part b).
  */
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const VERSION = String.raw`^\d{1,6}\.\d{1,6}\.\d{1,6}$`;
@@ -86,10 +90,12 @@ export async function readEngineUpdateCard(client: PoolClient, accountId: string
 
 export interface IssuedEngineUpdate { update_id: string; job_id: string; attempt: number; from_version: string; to_version: string; branch: string }
 
-export async function updateEngine(deps: RunnerCloudDeps, principal: SessionPrincipal, repoId: string): Promise<RunnerHttpResponse> {
+export async function updateEngine(deps: RunnerCloudDeps, principal: SessionPrincipal, repoId: string, options: { migrateLayout?: boolean } = {}): Promise<RunnerHttpResponse> {
+  const migrate = options.migrateLayout === true;
   if (!UUID.test(repoId)) throw refuse(404, "not_found", "no such repository");
   const signer = (await deps.engineCommandSigner?.()) ?? null;
   if (signer?.signMachineJob === undefined) throw refuse(503, "not_configured", "the cloud cannot issue an engine update now");
+  if (migrate && (deps.setupInstall ?? null) === null) throw refuse(503, "not_configured", "the cloud cannot read the project's layout now");
   const repo = repoId.toLowerCase();
   const tenant = <T>(fn: (client: PoolClient) => Promise<T>) => withTenant(deps.appUserPool, principal.accountId, principal.userId, fn);
   const read = await tenant(async (client) => {
@@ -101,15 +107,28 @@ export async function updateEngine(deps: RunnerCloudDeps, principal: SessionPrin
     const live = await client.query("SELECT 1 FROM engine_updates WHERE account_id = $1 AND repo_id = $2 AND phase NOT IN ('done', 'failed')", [principal.accountId, repo]);
     if (live.rows.length > 0) throw refuse(409, "update_live", "an update of this project is already under way");
     if (!seen.behind || seen.release === null || seen.from === null) throw refuse(409, "not_behind", "the engine is up to date");
-    return { ...seen, runnerId: seen.runnerId, release: seen.release, from: seen.from };
+    let who: { owner: string; name: string } | null = null;
+    if (migrate) {
+      const can = await client.query("SELECT 1 FROM runner_capabilities WHERE account_id = $1 AND runner_id = $2 AND $3::text = ANY (capabilities)", [principal.accountId, seen.runnerId, ENGINE_MIGRATE_LAYOUT_CAPABILITY]);
+      if (can.rows.length === 0) throw refuse(409, "capability_missing", "the project's machine cannot move the engine to the new layout");
+      const row = (await client.query<{ gh_owner: string | null; gh_name: string | null }>("SELECT gh_owner, gh_name FROM repos WHERE account_id = $1 AND id = $2", [principal.accountId, repo])).rows[0];
+      who = row?.gh_owner != null && row.gh_name != null ? { owner: row.gh_owner, name: row.gh_name } : null;
+    }
+    return { ...seen, runnerId: seen.runnerId, release: seen.release, from: seen.from, who };
   });
+  if (migrate) {
+    // Outside the transaction: a GitHub call. Anything but a read layout 1 is a refusal, and nothing is signed.
+    const layout = read.who === null ? null : await deps.setupInstall!.engineLayout({ repo: { id: repo, owner: read.who.owner, name: read.who.name } });
+    if (layout === null) throw refuse(409, "layout_unknown", "the project's engine layout could not be read");
+    if (layout !== 1) throw refuse(409, "layout_current", "the engine is already on the new layout");
+  }
   const issued = (deps.now ?? (() => new Date()))();
   const expires = new Date(issued.getTime() + MACHINE_JOB_MAX_LIFE_S * 1000);
   const [updateId, jobId] = [randomUUID(), randomUUID()];
   const branch = `fx/engine-update-${read.release.version}`;
   const signed = signer.signMachineJob({
     v: 1, job_id: jobId, runner_id: read.runnerId, repo_gh_id: read.repo.ghRepoId, setup_id: read.setupId, requires_engine: "any", issued_at: issued.toISOString(), expires_at: expires.toISOString(), kind: "engine_update",
-    args: { engine: { version: read.release.version, commit_sha: read.release.commit_sha, tarball_url: engineTarballUrl(read.release.commit_sha), tarball_sha256: read.release.tarball_sha256 }, branch },
+    args: { engine: { version: read.release.version, commit_sha: read.release.commit_sha, tarball_url: engineTarballUrl(read.release.commit_sha), tarball_sha256: read.release.tarball_sha256 }, branch, ...(migrate ? { migrate_layout: true as const } : {}) },
   } as MachineJob);
   let result: { o_result: string; o_attempt: number | null };
   try {

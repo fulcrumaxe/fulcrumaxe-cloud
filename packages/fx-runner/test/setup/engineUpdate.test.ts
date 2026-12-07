@@ -8,7 +8,7 @@ import { createStepReporter } from "../../src/daemon/machineJobs.js";
 import { applyBundle } from "../../src/daemon/vmBundle.js";
 import { buildWorkspaceArchive } from "../../src/daemon/vmArchive.js";
 import { createEngineUpdateHandler } from "../../src/setup/engineUpdate.js";
-import { BOOTSTRAP, COLDSTART, FINALIZE, UPDATE_COMMIT } from "../../src/setup/guestScripts.js";
+import { BOOTSTRAP, BOOTSTRAP_MIGRATE, COLDSTART, FINALIZE, UPDATE_COMMIT } from "../../src/setup/guestScripts.js";
 import type { SetupRepos } from "../../src/setup/projectSetup.js";
 import { workflowPolicy } from "../../src/setup/setupPolicy.js";
 import { VmRegistry, type VmPort } from "../../src/vm/jobLifecycle.js";
@@ -30,7 +30,7 @@ afterEach(async () => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-async function run(options: { engine?: FixtureEngineOptions; branch?: string; knownRepo?: boolean; token?: (n: number) => string | undefined } = {}) {
+async function run(options: { engine?: FixtureEngineOptions; branch?: string; migrate?: boolean; knownRepo?: boolean; token?: (n: number) => string | undefined } = {}) {
   const fx = fixtureRepo();
   const engine = fixtureEngineTgz(options.engine);
   const job = MachineJob.parse({
@@ -39,6 +39,7 @@ async function run(options: { engine?: FixtureEngineOptions; branch?: string; kn
   }) as MachineJobOf<"engine_update">;
   // a job that names another branch is not schema-valid; the handler must refuse it anyway (the cloud cannot limit the credential to one branch)
   if (options.branch !== undefined) (job.args as { branch: string }).branch = options.branch;
+  if (options.migrate === true) (job.args as { migrate_layout?: true }).migrate_layout = true;
   const progress: SetupProgressBody[] = [];
   // the cloud ends an update job on `push` ok with a head: a report that arrives after it is refused there, so it is counted here (and the stand-in refuses it as the cloud does)
   const late: SetupProgressBody[] = [];
@@ -125,6 +126,19 @@ describe("engine_update", () => {
     expect(files).toContain(".autonomous-team/project.json");
     for (const absent of [".autonomous-team/wired.json", ".autonomous-team/config.json", "docs/PRD.md", "epics/01-A1.md"]) expect(files).not.toContain(absent);
     expect(r.guest.sent.files.map((f) => path.basename(f.path)).filter((n) => n.startsWith("plan-"))).toEqual([]);
+  }, 60_000);
+
+  it("a job that says migrate_layout: true runs the same line with the engine's --migrate-layout, and one that does not never does (D#893 NS-C-B3)", async () => {
+    const moved = await run({ migrate: true });
+    const all = [BOOTSTRAP, BOOTSTRAP_MIGRATE, COLDSTART, FINALIZE, UPDATE_COMMIT];
+    const scripts = moved.guest.sent.commands.filter((c) => c.cmd === "sh" && all.includes(c.args[1] ?? ""));
+    expect(scripts.map((c) => all.indexOf(c.args[1] as string))).toEqual([1, 4]);
+    expect(scripts[0]?.args.slice(3)).toEqual([moved.guest.paths.workspace, moved.guest.paths.stage, "fx/engine-update-1.2.4", "acme/Widgets.Service"]);
+    expect(BOOTSTRAP_MIGRATE).toContain('bash "$E/loop-bootstrap/bootstrap.sh" --repo "$REPO" --branch "$BRANCH" --migrate-layout "$W"');
+    expect(BOOTSTRAP).not.toContain("--migrate-layout");
+    expect(BOOTSTRAP_MIGRATE.replace(" --migrate-layout", "")).toBe(BOOTSTRAP);
+    const plain = await run();
+    expect(plain.guest.sent.commands.some((c) => c.cmd === "sh" && c.args[1] === BOOTSTRAP_MIGRATE)).toBe(false);
   }, 60_000);
 
   it("a push the cloud will not give a credential for ends push_failed with its reason, and nothing reaches the remote", async () => {
