@@ -3,7 +3,7 @@ import type { Pool, PoolClient } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { AppManifest } from '@fx/app-manifest';
 import { AppCatalog, appCatalogCode } from '../src/appCatalog.js';
-import { PgBundleStore } from '../src/appBlobs.js';
+import { InvalidFilesError, PgBundleStore } from '../src/appBlobs.js';
 import { createPool } from '../src/pool.js';
 import { PG_ERROR } from './helpers/pgErrors.js';
 
@@ -79,6 +79,20 @@ describe('app catalogue [pg]', () => {
     await cat.remove(first, U);
     await cat.create('Three', U, 2);
     await acting(A);
+  });
+
+  it('FU-629 a duplicate or malformed path in a version is invalid_files before the SQL, and no version or listing row is written', async () => {
+    const app = await cat.create('Dup path', U, 99);
+    const v = await bundle(randomUUID());
+    const [first, second] = v.files;
+    for (const files of [[first!, { ...second!, path: first!.path }], [first!, { ...second!, path: '../escape.js' }]]) {
+      const err = await cat.createVersion(app, U, { ...v, files }).then(() => null, (e: unknown) => e);
+      expect(err, files[1]!.path).toBeInstanceOf(InvalidFilesError);
+      expect(appCatalogCode(err)).toBe('invalid_files');
+    }
+    expect(await n(`SELECT count(*) AS n FROM app_versions WHERE app_id = $1`, [app])).toBe(0);
+    expect(await n(`SELECT count(*) AS n FROM app_blob_refs`)).toBe(0);
+    await cat.remove(app, U);
   });
 
   it('FA-03.1 install names the exact hash and only scopes the manifest asks for', async () => {

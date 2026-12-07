@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { PgBundleStore, storeBundle } from '../src/appBlobs.js';
+import { appCatalogCode } from '../src/appCatalog.js';
+import { InvalidFilesError, PgBundleStore, assertValidFilePaths, storeBundle } from '../src/appBlobs.js';
 import { createPool } from '../src/pool.js';
 import { PG_ERROR } from './helpers/pgErrors.js';
 
@@ -102,6 +103,55 @@ describe('app blobs [pg]', () => {
     await store.deleteUnreferenced([sha(js)]);
   });
 
+  describe('FU-629: a duplicate or malformed path is the named invalid_files, never a constraint violation', () => {
+    const listed = (holder: string) => count(`SELECT count(*) AS n FROM app_blob_refs WHERE holder = $1`, [holder]);
+    const put = async () => {
+      const text = `fu629 ${randomUUID()}`;
+      await store.put(enc(text), 'text/plain; charset=utf-8');
+      return sha(text);
+    };
+
+    it('a duplicate path is refused before the SQL and writes no rows', async () => {
+      const holder = randomUUID();
+      const h = await put();
+      const files = [
+        { path: 'a.txt', sha256: h, contentType: 'text/plain; charset=utf-8' },
+        { path: 'a.txt', sha256: h, contentType: 'text/plain; charset=utf-8' },
+      ];
+      const err = await store.link(holder, files).then(() => null, (e: unknown) => e);
+      expect(err).toBeInstanceOf(InvalidFilesError);
+      expect(appCatalogCode(err)).toBe('invalid_files');
+      expect(await listed(holder)).toBe(0);
+    });
+
+    it.each(['../x', '/abs', 'a//b', 'a/', 'a/./b', '.', '..', 'sp ace', 'ü.txt', '', 'a'.repeat(201)])('the malformed path %j is refused before the SQL and writes no rows', async (path) => {
+      const holder = randomUUID();
+      const h = await put();
+      const err = await store.link(holder, [{ path: 'ok.txt', sha256: h, contentType: 'text/plain; charset=utf-8' }, { path, sha256: h, contentType: 'text/plain; charset=utf-8' }]).then(() => null, (e: unknown) => e);
+      expect(err).toBeInstanceOf(InvalidFilesError);
+      expect(appCatalogCode(err)).toBe('invalid_files');
+      expect(await listed(holder)).toBe(0);
+    });
+
+    it('the pre-check accepts every path the database accepts', () => {
+      expect(() => assertValidFilePaths(['a', 'dist/app.js', 'a/b/c.d-e_f@1+2~3', '.hidden', 'a/..b', 'a'.repeat(200)].map((path) => ({ path })))).not.toThrow();
+    });
+
+    it('backstop: the same refusals raised by the database itself are named too', async () => {
+      const holder = randomUUID();
+      const h = await put();
+      const raw = (files: unknown) => admin.query(`SELECT app_blob_link($1::uuid, $2::jsonb)`, [holder, JSON.stringify(files)]).then(() => null, (e: unknown) => e);
+      const f = { path: 'a.txt', sha256: h, content_type: 'text/plain; charset=utf-8' };
+      expect(appCatalogCode(await raw([f, f]))).toBe('invalid_files');
+      expect(appCatalogCode(await raw([{ ...f, path: '../x' }]))).toBe('invalid_files');
+      expect(await listed(holder)).toBe(0);
+      // A listed holder stays the unique violation it is, not a file-list refusal.
+      expect(await raw([f])).toBeNull();
+      expect(appCatalogCode(await raw([f]))).toBeNull();
+      await store.unlink(holder);
+    });
+  });
+
   it('the database checks the hash and the size itself', async () => {
     await expect(admin.query(`SELECT app_blob_put($1, 'text/plain', $2)`, [sha('other'), Buffer.from('bytes')])).rejects.toMatchObject({ message: expect.stringContaining('do not match') });
     const big = Buffer.alloc(2 * 1024 * 1024 + 1, 1);
@@ -180,7 +230,8 @@ describe('app blobs [pg]', () => {
   it('the listing rows refuse an unsafe path or a header-injecting type', async () => {
     const f = await store.put(enc(`rows ${randomUUID()}`), 'text/plain; charset=utf-8');
     for (const path of ['../x', '/x', 'a\\b', 'a/./b', 'a//b', 'a\u0001b', 'a/', 'é'])
-      await expect(store.link(randomUUID(), [{ path, sha256: f.sha256, contentType: 'text/plain' }]), path).rejects.toMatchObject({ code: PG_ERROR.CHECK_VIOLATION });
+      // Straight to the database function: the constraint itself, which the helper's own pre-check (FU-629) would otherwise answer first.
+      await expect(admin.query(`SELECT app_blob_link($1::uuid, $2::jsonb)`, [randomUUID(), JSON.stringify([{ path, sha256: f.sha256, content_type: 'text/plain' }])]), path).rejects.toMatchObject({ code: PG_ERROR.CHECK_VIOLATION });
     for (const contentType of ['text/plain\r\nX: y', 'text/plain\n', 'nope', 'text/html; charset=utf-8; x=1'])
       await expect(store.link(randomUUID(), [{ path: 'a.txt', sha256: f.sha256, contentType }]), contentType).rejects.toMatchObject({ code: PG_ERROR.CHECK_VIOLATION });
     await store.deleteUnreferenced([f.sha256]);

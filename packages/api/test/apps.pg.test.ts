@@ -166,6 +166,11 @@ describe('owner app routes (FA-03c-1 and -2)', () => {
       expect(APP_REFUSALS[code], `the table has no entry for ${code}`).toBeDefined();
       expect(mapAppError(new Error(code))).toMatchObject({ status: APP_REFUSALS[code]!.status, code });
     }
+    // FU-629 backstop: the file list's own constraints answer 422 invalid_files, other constraint violations stay unmapped.
+    const pgError = (code: string, constraint: string) => Object.assign(new Error('duplicate key value violates unique constraint'), { code, constraint });
+    for (const e of [pgError('23505', 'app_blob_refs_pkey'), pgError('23514', 'app_blob_refs_path_check')]) expect(mapAppError(e)).toMatchObject({ status: 422, code: 'invalid_files' });
+    const other = pgError('23505', 'apps_pkey');
+    expect(mapAppError(other)).toBe(other);
     const secret = new Error('relation "app_secret_table" does not exist');
     expect(mapAppError(secret)).toBe(secret);
     expect(mapAppError(new Error('constructor'))).toMatchObject({ message: 'constructor' });
