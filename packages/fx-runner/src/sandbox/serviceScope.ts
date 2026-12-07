@@ -42,7 +42,7 @@ export function createScopeControl(deps: ScopeDeps): ScopeControl {
   const ctl = (...args: string[]) => deps.capture(deps.systemctl, ["--user", ...args], bus, CALL_MS);
   const dirOf = async (unit: string): Promise<string | undefined> => {
     const shown = await ctl("show", `${unit}.scope`, "-p", "ControlGroup");
-    const group = /^ControlGroup=(\/\S+)/m.exec(shown.stdout)?.[1];
+    const group = shown.stdout.match(/^ControlGroup=(\/\S+)/m)?.[1];
     const dir = group === undefined ? undefined : path.join(root, group);
     return dir !== undefined && existsSync(dir) ? dir : undefined;
   };
@@ -56,7 +56,7 @@ export function createScopeControl(deps: ScopeDeps): ScopeControl {
     }
   };
   const field = (text: string | undefined, key: string): number | undefined => {
-    const hit = text === undefined ? undefined : new RegExp(`^${key} (\\d+)$`, "m").exec(text)?.[1];
+    const hit = text === undefined ? undefined : text.match(new RegExp(`^${key} (\\d+)$`, "m"))?.[1];
     return hit === undefined ? undefined : Number(hit);
   };
   return {
@@ -78,7 +78,8 @@ export function createScopeControl(deps: ScopeDeps): ScopeControl {
     },
     cpuUsec: async (unit) => field(await read(unit, "cpu.stat"), "usage_usec"),
     async userOomKills() {
-      const uid = deps.uid ?? process.getuid?.();
+      const uid = deps.uid;
+      if (uid === undefined) return undefined; // the caller gives the user id (the daemon's own); nothing here reads it from the process
       try {
         return field(readFileSync(path.join(root, "user.slice", `user-${uid}.slice`, `user@${uid}.service`, "memory.events"), "utf8"), "oom_kill");
       } catch {
@@ -88,7 +89,7 @@ export function createScopeControl(deps: ScopeDeps): ScopeControl {
     },
     oomKills: async (unit) => field(await read(unit, "memory.events"), "oom_kill"),
     async result(unit) {
-      return /^Result=(\S+)/m.exec((await ctl("show", `${unit}.scope`, "-p", "Result")).stdout)?.[1];
+      return (await ctl("show", `${unit}.scope`, "-p", "Result")).stdout.match(/^Result=(\S+)/m)?.[1];
     },
     async resetFailed(unit) {
       await ctl("reset-failed", `${unit}.scope`);

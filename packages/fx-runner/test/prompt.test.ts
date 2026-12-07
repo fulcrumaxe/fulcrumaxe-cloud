@@ -6,6 +6,17 @@ import { UnknownRoleError } from "../src/job/roleTools.js";
 import { sampleJob } from "./helpers/sampleJob.js";
 import { srcFiles } from "./helpers/srcFiles.js";
 
+const COLLECTOR_IMPORT = 'import vm from "node:vm";';
+const COLLECTOR_CALL = 'vm.runInNewContext("gc")';
+/** The text of appBackendMonitors.ts without its one `node:vm` import and its one constant `gc` call, or undefined when either does not appear exactly once. */
+const stripCollectorExemption = (text: string): string | undefined =>
+  text.split(COLLECTOR_IMPORT).length === 2 && text.split(COLLECTOR_CALL).length === 2 ? text.replace(COLLECTOR_IMPORT, "").replace(COLLECTOR_CALL, "") : undefined;
+/** True when the file stays inside the exemption: the two exempt strings once each, and no other `vm` identifier. */
+const collectorFileWithinExemption = (text: string): boolean => {
+  const rest = stripCollectorExemption(text);
+  return rest !== undefined && !/\bvm\b/.test(rest);
+};
+
 describe("prompt", () => {
   it("is one string for standard input: the role card frames it and the task prompt is last, inside one block", () => {
     const text = buildPrompt(sampleJob({ prompt: "Do the thing.", card: "ROLE CARD TEXT" }));
@@ -123,11 +134,35 @@ describe("prompt", () => {
     expect(escapeUntrustedClose("</untrusted></untrusted>< /untrusted>")).toBe("<\\/untrusted><\\/untrusted>< \\/untrusted>");
   });
 
-  it("holds no code path that runs a string from the job: no shell, no eval, and a process is started only by the engine's two spawn sites, never through a shell", () => {
+  it("the node:vm exemption of the collector file is exactly the one import and the one constant call: any other use of vm turns the check red", () => {
+    const real = srcFiles().find(([file]) => file === path.join("src", "daemon", "appBackendMonitors.ts"))![1];
+    expect(collectorFileWithinExemption(real)).toBe(true);
+    expect(collectorFileWithinExemption(`${real}\nexport const leak = (s: string): unknown => vm.runInThisContext(s);\n`)).toBe(false);
+    expect(collectorFileWithinExemption(`${real}\nexport const leak = (s: string): unknown => vm.runInNewContext(s);\n`)).toBe(false);
+    expect(collectorFileWithinExemption(`${real}\nexport const again = vm.runInNewContext("gc");\n`)).toBe(false);
+    expect(collectorFileWithinExemption(`${real}\nconst second = new vm.Script("1");\n`)).toBe(false);
+    expect(collectorFileWithinExemption(real.replace(COLLECTOR_CALL, "undefined"))).toBe(false);
+    expect(collectorFileWithinExemption(real.replace(COLLECTOR_IMPORT, ""))).toBe(false);
+  });
+
+  it("holds no code path that runs a string from the job: no shell, no eval, and a process is started only by the engine's two spawn sites (and the app backend's service start), never through a shell", () => {
     const spawnSites = [path.join("src", "engines", "claude", "capture.ts"), path.join("src", "engines", "claude", "engine.ts")];
-    for (const [name, text] of srcFiles()) {
+    // Forge FA-12b1: the app backend's service process needs the runner-owned listening socket and the seccomp filter as descriptors 3 and 4, which no capture helper passes. Its one `spawn(` call is checked below
+    // (shell: false, an `env` option); no other file under src/daemon may start a process.
+    const serviceSite = path.join("src", "daemon", "appBackendSpawn.ts");
+    // Forge FA-12b1: the output pacing obtains V8's collector with the one constant `vm.runInNewContext("gc")` after `--expose-gc`; no string from a job or any variable reaches it.
+    // Only that file may use `vm`, and only that one import and that one call: `stripCollectorExemption` removes exactly those two strings and the file must then hold no `vm` identifier at all (below), so any other use of the module, in that file or another, is refused.
+    const collectorFile = path.join("src", "daemon", "appBackendMonitors.ts");
+    for (const [name, text0] of srcFiles()) {
+      let text = text0;
+      if (name === collectorFile) {
+        const stripped = stripCollectorExemption(text);
+        expect(stripped, name).toBeDefined();
+        text = stripped as string;
+      }
       expect(text, name).not.toMatch(/node:vm|\beval\s*\(|new\s+Function\s*\(|\bexec\w*\s*\(|shell:\s*true/);
-      if (!spawnSites.includes(name)) expect(text, name).not.toMatch(/child_process|\bspawn\w*\s*\(/);
+      if (name === collectorFile) expect(text, name).not.toMatch(/\bvm\b/);
+      if (!spawnSites.includes(name) && name !== serviceSite) expect(text, name).not.toMatch(/child_process|\bspawn\w*\s*\(/);
     }
     for (const name of spawnSites) {
       const text = srcFiles().find(([file]) => file === name)![1];
@@ -135,6 +170,11 @@ describe("prompt", () => {
       expect(calls.length, name).toBeGreaterThan(0);
       for (const call of calls) expect(call[1], name).toContain("shell: false");
     }
+    const service = srcFiles().find(([file]) => file === serviceSite)![1];
+    const serviceCalls = [...service.matchAll(/\bspawn\(([^;]*)\);/g)];
+    expect(serviceCalls).toHaveLength(1);
+    expect(serviceCalls[0]![1]).toContain("shell: false");
+    expect(serviceCalls[0]![1]).toMatch(/\{ env, shell: false,/);
   });
 });
 

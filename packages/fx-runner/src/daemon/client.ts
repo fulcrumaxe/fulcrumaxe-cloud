@@ -226,6 +226,8 @@ export interface RunnerClientConfig {
    * reply without one changes nothing and a runner on such a cloud never waits for a lease.
    */
   engineLease?: { receive(lease: EngineLease): void };
+  /** Forge FA-12b3b: told of every valid claim or heartbeat reply, with the desired-list digest it carried (only a runner that listed `app_backend_v1` is sent one). The offline lease and the reconcile hang on it. */
+  appBackendReply?: (digest: string | undefined) => void;
   protocolVersion?: number;
 }
 
@@ -333,6 +335,7 @@ export function createRunnerClient(config: RunnerClientConfig): RunnerClient {
         if (parsed.data.engine_lease !== undefined) config.engineLease?.receive(parsed.data.engine_lease);
         // A status poll takes no job: a reply with one is refused here, so no code path past this point can run it.
         if (sandboxUnavailable !== undefined && "signed_job" in parsed.data) return fail(reply, "invalid_reply");
+        config.appBackendReply?.(parsed.data.app_backend_digest);
         // The reply schema also refuses a claim whose `run_id` differs from the signed job's own.
         const wake = { ...(parsed.data.wake === undefined ? {} : { wake: parsed.data.wake }), ...(parsed.data.merge_order === true ? { mergeOrder: true as const } : {}), ...(parsed.data.deploy_order === true ? { deployOrder: true as const } : {}), ...(parsed.data.machine_job === true ? { machineJob: true as const } : {}) };
         return "signed_job" in parsed.data
@@ -353,6 +356,7 @@ export function createRunnerClient(config: RunnerClientConfig): RunnerClient {
         const parsed = HeartbeatReply.safeParse(reply.body);
         if (parsed.success && parsed.data.sandboxes_recorded === true) inventory?.commit();
         if (parsed.success && parsed.data.engine_lease !== undefined) config.engineLease?.receive(parsed.data.engine_lease);
+        if (parsed.success) config.appBackendReply?.(parsed.data.app_backend_digest);
         return parsed.success ? { kind: "ok", leaseExpiresAt: parsed.data.lease_expires_at, ...(parsed.data.handoff === undefined ? {} : { handoff: { deadline: parsed.data.handoff.deadline } }) } : fail(reply, "invalid_reply");
       }
       if (reply?.status === 409) {

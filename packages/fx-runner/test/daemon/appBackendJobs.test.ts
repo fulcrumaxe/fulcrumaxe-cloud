@@ -72,7 +72,7 @@ describe("an app backend job on the dispatcher", () => {
     }
   });
 
-  it("C5: a marketplace start on an OS-sandbox machine that holds an engine is refused; on a microVM or an idle machine it is not", async () => {
+  it("C5: a marketplace start on an OS-sandbox machine that holds an engine is refused, on a microVM that holds one too (9.3), and only an idle machine is not", async () => {
     const market = { origin: "marketplace" };
     const refused = rig([signedAppJob(market)], { engine: "os_sandbox", busy: true });
     await refused.dispatcher.run();

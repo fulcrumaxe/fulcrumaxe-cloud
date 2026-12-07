@@ -17,7 +17,7 @@ const MAX_REPLY_BYTES = 64 * 1024;
  * (`MAX_CLAIM_REPLY_BYTES`), so a job the cloud was allowed to sign is never cut short. It is still a hard cap, never unbounded.
  */
 export const replyCapFor = (path: string): number => (path === CLAIM_PATH ? MAX_CLAIM_REPLY_BYTES : PLAN_PATH.test(path) ? MAX_PLAN_BYTES + 1 : APP_BACKEND_BODY_PATH.test(path) ? APP_BACKEND_BODY_MAX_BYTES : MAX_REPLY_BYTES);
-/** Forge FA-12b3: the desired list (up to 1000 installs) and one start's secrets (20 values of up to 16384 characters) are the app backend replies that outgrow 64 KiB; each is still a hard cap. */
+/** Forge FA-12b3: the desired list (up to 1000 installs) and one start's secrets (20 values of up to 16384 bytes) are the app backend replies that outgrow 64 KiB; each is still a hard cap. */
 export const APP_BACKEND_BODY_MAX_BYTES = 512 * 1024;
 const APP_BACKEND_BODY_PATH = /^\/api\/runner\/app-backend\/(?:desired|jobs\/[0-9a-f-]{36}\/secrets)$/i;
 /** D#845 ON-8c: the plan route's reply is the one other reply that may be big (up to `MAX_PLAN_BYTES`); one byte more is read so a body over the limit is told from one at it. */

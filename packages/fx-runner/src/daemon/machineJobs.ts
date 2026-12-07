@@ -71,7 +71,7 @@ export type MachineJobEvent = { event: "dropped"; code: string } | { event: "app
 
 export interface MachineJobDeps {
   client: Pick<RunnerClient, "machineJobClaim" | "setupProgress" | "machineJobProgress"> & Partial<Pick<RunnerClient, "appBackendState">>;
-  /** Forge FA-11c. The generation memory (one per runner process) and whether this machine holds an engine session or project now; a caller that cannot tell leaves `engineBusy` out and a marketplace start is refused unless the engine is a microVM. */
+  /** Forge FA-11c. The generation memory (one per runner process) and whether this machine holds an engine session or project now; a caller that cannot tell leaves `engineBusy` out and a marketplace start is refused whatever the sandbox engine (a microVM host gets no exemption until a microVM service runtime exists). */
   appBackend?: {
     generations?: AppBackendGenerations;
     engineBusy?: () => boolean;

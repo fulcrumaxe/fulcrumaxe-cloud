@@ -1,12 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
-import { chmodSync, existsSync, lstatSync, mkdirSync, renameSync, mkdtempSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, renameSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createRunnerClient } from "../src/daemon/client.js";
-import { BundleRefusal, createSweeper, deleteInstall, installBundle, installDir, readRunnerRecord, writeRunnerRecord, removeOldBundles, removeTree } from "../src/daemon/appBackendFiles.js";
+import { BundleRefusal, createSweeper, deleteInstall, installBundle, installDir, readRunnerRecord, readRunnerRecordState, verifyBundleOnDisk, writeRunnerRecord, removeOldBundles, removeTree } from "../src/daemon/appBackendFiles.js";
 import { generateRunnerKey } from "../src/keys.js";
 import { jobFor } from "./helpers/serviceLauncher.js";
 
@@ -305,5 +305,94 @@ describe("delete and the 30-day sweep", () => {
     expect(existsSync(path.join(outside, "canary"))).toBe(true);
     expect(said).toHaveLength(2);
     expect(said.join("")).not.toContain("not-an-install");
+  });
+});
+
+describe("FA-12b3b: the sweep and the record", () => {
+  it("an install directory that vanishes between the listing and the look is skipped, and the pass goes on", async () => {
+    const state = fresh();
+    const ids = [randomUUID(), randomUUID(), randomUUID()];
+    for (const id of ids) writeRunnerRecord(state, id, { generation: 1, uninstalled_at: new Date(1_800_000_000_000 - 40 * DAY).toISOString() });
+    // The first removal takes the others away behind the sweep's back.
+    const sweep = createSweeper(
+      () => undefined,
+      async (target) => {
+        for (const id of ids) if (!target.endsWith(id)) await removeTree(installDir(state, id));
+        await removeTree(target);
+      },
+    );
+    const removed = await sweep({ stateDir: state, desired: new Set(), busy: new Set(), nowMs: 1_800_000_000_000 });
+    expect(removed).toHaveLength(1);
+    expect(readdirSync(path.join(state, "app-backends"))).toEqual([]);
+  });
+
+  it("an install that is in the desired list again loses its stamp, so the 30 days start over when it leaves", async () => {
+    const state = fresh();
+    const id = randomUUID();
+    const t0 = 1_800_000_000_000;
+    writeRunnerRecord(state, id, { generation: 3, uninstalled_at: new Date(t0 - 29 * DAY).toISOString() });
+    const sweep = createSweeper(() => undefined);
+    await sweep({ stateDir: state, desired: new Set([id]), busy: new Set(), nowMs: t0 });
+    expect(readRunnerRecord(state, id)).toEqual({ generation: 3 });
+    // It leaves again two days later: the stamp is new, so what the OLD stamp would have removed at day 31 stays.
+    await sweep({ stateDir: state, desired: new Set(), busy: new Set(), nowMs: t0 + 2 * DAY });
+    expect(await sweep({ stateDir: state, desired: new Set(), busy: new Set(), nowMs: t0 + 3 * DAY })).toEqual([]);
+    expect(existsSync(installDir(state, id))).toBe(true);
+  });
+
+  it("a damaged record is reported unreadable (not absent), and the sweep neither stamps nor removes it", async () => {
+    const state = fresh();
+    const id = randomUUID();
+    mkdirSync(installDir(state, id), { recursive: true });
+    expect(readRunnerRecordState(state, id)).toEqual({ kind: "absent" });
+    writeFileSync(path.join(installDir(state, id), "runner.json"), '{"generation":-1}');
+    expect(readRunnerRecordState(state, id)).toEqual({ kind: "unreadable" });
+    const sweep = createSweeper(() => undefined);
+    expect(await sweep({ stateDir: state, desired: new Set(), busy: new Set(), nowMs: 1_800_000_000_000 + 99 * DAY })).toEqual([]);
+    expect(readFileSync(path.join(installDir(state, id), "runner.json"), "utf8")).toBe('{"generation":-1}');
+  });
+});
+
+describe("FA-12b3b: the bundle is hashed again before a restart", () => {
+  const files = { "server-dist/index.cjs": Buffer.from("console.log(1)"), "server-dist/lib/a.cjs": Buffer.alloc(3 * 1024 * 1024 + 5, 7) };
+  async function installed() {
+    const state = fresh();
+    const id = randomUUID();
+    const job = entryJob(id, files);
+    await installBundle(state, job, async (p) => ({ kind: "file", bytes: files[p as keyof typeof files] as Buffer }));
+    return { state, job, dir: path.join(installDir(state, id), "bundle-1") };
+  }
+  const never = { aborted: false };
+
+  it("an unchanged bundle is ok; a changed, missing, resized or linked file is changed", async () => {
+    const { state, job, dir } = await installed();
+    expect(await verifyBundleOnDisk(state, job, never)).toBe("ok");
+    const big = path.join(dir, "server-dist", "lib", "a.cjs");
+    chmodSync(big, 0o600);
+    const same = Buffer.alloc(files["server-dist/lib/a.cjs"].length, 7);
+    same[same.length - 1] = 8;
+    writeFileSync(big, same);
+    expect(await verifyBundleOnDisk(state, job, never)).toBe("changed");
+    writeFileSync(big, "short");
+    expect(await verifyBundleOnDisk(state, job, never)).toBe("changed");
+    renameSync(big, `${big}.moved`);
+    symlinkSync(`${big}.moved`, big);
+    expect(await verifyBundleOnDisk(state, job, never)).toBe("changed");
+    rmSync(big);
+    expect(await verifyBundleOnDisk(state, job, never)).toBe("changed");
+  });
+
+  it("the stop signal is looked at before each file and between 1 MiB chunks, so a stop does not wait for the whole bundle", async () => {
+    const { state, job } = await installed();
+    expect(await verifyBundleOnDisk(state, job, { aborted: true })).toBe("aborted");
+    // Clear at the first file's look and the first chunk's, aborted at the second chunk's: the large file (4 chunks) is not read to its end.
+    let looks = 0;
+    const counting = {
+      get aborted() {
+        return ++looks > 3;
+      },
+    };
+    expect(await verifyBundleOnDisk(state, job, counting)).toBe("aborted");
+    expect(looks).toBe(4);
   });
 });

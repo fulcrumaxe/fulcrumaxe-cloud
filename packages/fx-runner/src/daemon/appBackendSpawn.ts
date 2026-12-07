@@ -9,9 +9,9 @@ import path from "node:path";
 import { connectToSocketPath, listenOnSocketPath } from "./appBackendSocket.js";
 import { serviceFilter } from "../sandbox/serviceSeccomp.js";
 import { createScopeControl, type ScopeDeps } from "../sandbox/serviceScope.js";
-import type { ServiceListener, SpawnedService, SupervisorPorts } from "./appBackendSupervisor.js";
+import type { ServiceListener, StartedService, SupervisorPorts } from "./appBackendSupervisor.js";
 
-const waitFor = (ms: number, signal: AbortSignal): Promise<void> =>
+export const waitFor = (ms: number, signal: AbortSignal): Promise<void> =>
   new Promise((resolve) => {
     if (signal.aborted) return resolve();
     const done = (): void => (clearTimeout(timer), signal.removeEventListener("abort", done), resolve());
@@ -31,7 +31,7 @@ async function listen(stateDir: string, runDir: string): Promise<ServiceListener
   return { fd, connectPath, close: () => void server.close() };
 }
 
-function spawnService(launch: { command: string; args: string[]; env: Record<string, string> }, listenFd: number): SpawnedService {
+function startService(launch: { command: string; args: string[]; env: Record<string, string> }, listenFd: number): StartedService {
   const filter = serviceFilter(os.arch());
   if (filter === undefined) throw new Error("no seccomp filter for this architecture");
   const scratch = mkdtempSync(path.join(os.tmpdir(), "fxsvc-filter-"));
@@ -41,12 +41,13 @@ function spawnService(launch: { command: string; args: string[]; env: Record<str
   unlinkSync(file);
   rmSync(scratch, { recursive: true, force: true });
   try {
-    const child = spawn(launch.command, launch.args, { env: launch.env, shell: false, stdio: ["ignore", "pipe", "pipe", listenFd, filterFd] });
+    const { env } = launch;
+    const child = spawn(launch.command, launch.args, { env, shell: false, stdio: ["ignore", "pipe", "pipe", listenFd, filterFd] });
     const exited = new Promise<{ code: number | null; signal: string | null }>((resolve) => {
       child.once("exit", (code, signal) => resolve({ code, signal }));
       child.once("error", () => resolve({ code: null, signal: null }));
     });
-    return { exited, stdout: child.stdout, stderr: child.stderr };
+    return { exited, stdout: child.stdout, stderr: child.stderr, kill: () => void child.kill("SIGKILL") };
   } finally {
     closeSync(filterFd);
   }
@@ -57,7 +58,7 @@ export function realSupervisorPorts(scope: ScopeDeps, say: (line: string) => voi
     scope: createScopeControl(scope),
     now: Date.now,
     wait: waitFor,
-    spawn: spawnService,
+    start: startService,
     bind: (runDir) => listen(stateDir, runDir),
     connect: (socketPath) => connectToSocketPath(socketPath, stateDir),
     say,

@@ -50,6 +50,17 @@ describe("the supervisor under a virtual clock", () => {
     await sim.settle();
     expect(sim.reports.at(-1)).toEqual({ state: "crashed", code: "disk_full" });
   });
+  it("classes a nonzero exit with the data directory exactly at its limit as disk_full and does not restart (EFBIG at the cap)", async () => {
+    const mb = 1024 * 1024;
+    const at = simulate([{ afterMs: 100, code: 1 }], [], {}, { disk_mb: 8 }, async () => ({ bytes: 8 * mb, entries: 1, capped: false }));
+    await at.settle();
+    expect(at.reports.at(-1)).toEqual({ state: "resource_abuse", code: "disk_full" });
+    expect(at.spawns).toHaveLength(1);
+    const under = simulate([{ afterMs: 100, code: 1 }], [], {}, { disk_mb: 8 }, async () => ({ bytes: 8 * mb - 512, entries: 1, capped: false }));
+    await under.settle();
+    expect(under.reports.at(-1)).toEqual({ state: "crashed", code: "exit_nonzero" });
+    expect(under.spawns.length).toBeGreaterThan(1);
+  });
   it("reports running after 5 seconds with a connect, and a service that stays up is never counted", async () => {
     const sim = simulate([{}]);
     await sim.advance(4_000);

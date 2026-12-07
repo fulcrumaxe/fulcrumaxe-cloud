@@ -101,3 +101,39 @@ describe("a stop right after a spawn, before the scope exists", () => {
     expect(sim.signals).toContain("KILL");
   });
 });
+
+describe("FU-639: a stop kills until the process has exited", () => {
+  it("a scope that registers after the kill window is passed (20 s, TERM ignored) does not leave stop() unsettled: the launched process is killed directly", async () => {
+    const sim = simulate([{ registerMs: 20_000, obeysTerm: false }]);
+    await sim.advance(100);
+    const done = sim.supervisor.stop();
+    await sim.advance(30_000);
+    expect(await done).toEqual({ empty: true });
+    expect(sim.alive()).toBe(false);
+    expect(sim.signals).toContain("CHILDKILL");
+  });
+  it("with no direct kill available the stop still ends once the scope exists (the loop keeps signalling while the process lives)", async () => {
+    const late = simulate([{ registerMs: 20_000, obeysTerm: false, directKill: false }]);
+    await late.advance(100);
+    const first = late.supervisor.stop();
+    await late.advance(120_000);
+    expect(await first).toEqual({ empty: true });
+    expect(late.signals).not.toContain("CHILDKILL");
+  });
+});
+
+describe("the check before a restart is given the stop signal", () => {
+  it("it is aborted when stop() lands during it", async () => {
+    let seen: AbortSignal | undefined;
+    const hold = gate();
+    const sim = simulate([{ afterMs: 100, code: 1 }, {}], [], { beforeRestart: async (signal) => ((seen = signal), await hold.wait, undefined) });
+    await sim.advance(2_000);
+    expect(seen?.aborted).toBe(false);
+    void sim.supervisor.stop();
+    await sim.advance(10);
+    expect(seen?.aborted).toBe(true);
+    hold.open();
+    await sim.advance(60_000);
+    expect(sim.spawns).toHaveLength(1);
+  });
+});

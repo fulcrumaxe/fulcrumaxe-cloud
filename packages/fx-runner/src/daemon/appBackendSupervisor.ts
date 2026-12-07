@@ -22,15 +22,19 @@ export const HEALTH_AFTER_MS = 5_000;
 export const HEALTH_WINDOW_MS = 30_000;
 export const TERM_GRACE_MS = 10_000;
 const KILL_CONFIRM_MS = 5_000;
+/** The most the kill loop keeps trying while the child still has not exited (a scope whose registration is slow): after this the stop reports the scope not empty. */
+const KILL_HARD_MS = 60_000;
 const TICK_MS = 1_000;
 /** What bubblewrap's init returns for a child that died of SIGXFSZ (128 + 25), and for SIGKILL (128 + 9). */
 const SIGXFSZ_EXIT = 153;
 const SIGKILL_EXIT = 137;
 
-export interface SpawnedService {
+export interface StartedService {
   exited: Promise<{ code: number | null; signal: string | null }>;
   stdout: NodeJS.ReadableStream | null;
   stderr: NodeJS.ReadableStream | null;
+  /** SIGKILL to the launched process itself. It needs no scope, so it works while the scope is not registered yet; the namespace dies with its init. */
+  kill?(): void;
 }
 export interface ServiceListener {
   fd: number;
@@ -45,7 +49,7 @@ export interface SupervisorPorts {
   now(): number;
   /** Resolves after `ms`, or at once when the signal aborts. */
   wait(ms: number, signal: AbortSignal): Promise<void>;
-  spawn(launch: { command: string; args: string[]; env: Record<string, string> }, listenFd: number): SpawnedService;
+  start(launch: { command: string; args: string[]; env: Record<string, string> }, listenFd: number): StartedService;
   bind(runDir: string): Promise<ServiceListener>;
   connect(socketPath: string): Promise<boolean>;
   disk?(dir: string): Promise<DiskUsage>;
@@ -67,7 +71,7 @@ export interface SupervisorInput {
   /** The sampling periods; only a test sets them (the real ones are the defaults). */
   timing?: { cpuSampleMs?: number; cpuAbuseMs?: number; diskPollMs?: number };
   /** Checked again before every restart; a report back ends the service with it (a changed bundle, a refusal that now holds, limits no longer enforced). */
-  beforeRestart?(): Promise<AppBackendStateReport | undefined>;
+  beforeRestart?(signal: AbortSignal): Promise<AppBackendStateReport | undefined>;
 }
 
 export interface ServiceSupervisor {
@@ -99,6 +103,7 @@ export function createServiceSupervisor(input: SupervisorInput, ports: Superviso
   let empty = true;
   /** Whether the current run's child has exited: "the scope holds no process" only counts once it has, because just after a spawn the scope is not registered yet and also holds none. */
   let childExited = false;
+  let current: StartedService | undefined;
   const say = (event: string, detail = ""): void => ports.say(`fx-runner: app backend ${job.install_id} generation ${job.generation}: ${event}${detail}`);
   const report = (next: AppBackendStateReport): void => {
     const key = `${next.state}/${next.code}`;
@@ -123,8 +128,10 @@ export function createServiceSupervisor(input: SupervisorInput, ports: Superviso
       if (waited % 1000 === 0) await ports.scope.term(name);
       await ports.wait(200, never);
     }
-    for (let waited = 0; waited < KILL_CONFIRM_MS && !(await gone()); waited += 100) {
+    // Kill until the process has exited: a scope that registers late cannot be signalled, so the launched process is killed directly as well.
+    for (let waited = 0; (waited < KILL_CONFIRM_MS || (!childExited && waited < KILL_HARD_MS)) && !(await gone()); waited += 100) {
       await ports.scope.kill(name);
+      if (!childExited) current?.kill?.();
       await ports.wait(100, never);
     }
     const ok = await gone();
@@ -161,12 +168,13 @@ export function createServiceSupervisor(input: SupervisorInput, ports: Superviso
     unit = name;
     const launch = serviceLaunch({ tools: input.tools, runtime: input.runtime, stateDir: input.stateDir, job, unit: name, runtimeDir: input.runtimeDir, secrets, seccompFd: 4, disableUserns: input.disableUserns });
     childExited = false;
-    let child: SpawnedService;
+    let child: StartedService;
     try {
-      child = ports.spawn(launch, listener.fd);
+      child = ports.start(launch, listener.fd);
     } finally {
       listener.close();
     }
+    current = child;
     // A stop that landed while nothing was running yet finds the new process here and ends it at once.
     if (stopping.signal.aborted) void terminate(name);
     report({ state: "starting", code: "none" });
@@ -230,6 +238,12 @@ export function createServiceSupervisor(input: SupervisorInput, ports: Superviso
     if (!oom && (exit.signal === "SIGKILL" || exit.code === SIGKILL_EXIT) && oomBefore !== undefined) oom = ((await ports.scope.userOomKills()) ?? oomBefore) > oomBefore;
     await ports.scope.resetFailed(name);
     unit = undefined;
+    if (verdict === undefined && !startFailed && !oom && !stopping.signal.aborted && (exit.code !== 0 || exit.signal !== null)) {
+      // A write that hits a file size limit exactly at the cap fails with EFBIG (Node ignores SIGXFSZ), so the app exits 1 with the directory at, not over, the limit. Where the filesystem allocates exactly the written size, the
+      // start check and the poll (both "over") never see it. A nonzero exit with the data directory at or past its limit is the disk limit, not a crash: stop without a restart.
+      const after = await disk(dataDir);
+      if (after.capped || after.bytes >= limits.disk_mb * 1024 * 1024) return { end: { state: "resource_abuse", code: "disk_full" } };
+    }
     return verdict === undefined ? { exit, ranMs, startFailed, oom } : { end: verdict };
   }
 
@@ -245,7 +259,7 @@ export function createServiceSupervisor(input: SupervisorInput, ports: Superviso
         if (!decision.restart) return void report(outcome.startFailed ? { state: "failed", code: "start_failed" } : { state: "crashed", code: exitCode });
         await ports.wait(decision.delayMs, stopping.signal);
         if (stopping.signal.aborted) return;
-        const refused = await input.beforeRestart?.();
+        const refused = await input.beforeRestart?.(stopping.signal);
         if (stopping.signal.aborted) return;
         if (refused !== undefined) return void report(refused);
       }

@@ -48,7 +48,7 @@ export function superviseInstall(options: Options): Running {
   chmodSync(path.join(bundleDir, entry), 0o444);
   const reports: AppBackendStateReport[] = [];
   const said: string[] = [];
-  const ports = realSupervisorPorts({ systemctl: options.tools.systemctl, runtimeDir: options.runtimeDir, capture }, (line) => void said.push(line), options.stateDir);
+  const ports = realSupervisorPorts({ systemctl: options.tools.systemctl, runtimeDir: options.runtimeDir, capture, uid: process.getuid?.() }, (line) => void said.push(line), options.stateDir);
   const scale = options.scale ?? 1;
   const wait = ports.wait;
   ports.wait = (ms, signal) => wait(ms >= 2000 ? ms / scale : ms, signal);

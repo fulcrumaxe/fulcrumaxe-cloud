@@ -8,8 +8,8 @@
  */
 import { AppBackendRefusal, appBackendDataDir, checkAppBackendFile, checkAppBackendFiles, type AppBackendJob } from "@fulcrumaxe/runner-protocol";
 import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readSync, readdirSync, renameSync, unlinkSync, writeSync } from "node:fs";
-import { chmod, lstat, mkdir, opendir, rename, rmdir, unlink } from "node:fs/promises";
-import { randomBytes } from "node:crypto";
+import { chmod, lstat, mkdir, open, opendir, rename, rmdir, unlink } from "node:fs/promises";
+import { createHash, randomBytes } from "node:crypto";
 import path from "node:path";
 import { serviceDirs } from "../sandbox/serviceSandbox.js";
 import type { RunnerClient } from "./client.js";
@@ -42,26 +42,37 @@ export interface RunnerRecord {
   uninstalled_at?: string;
 }
 
-/** `runner.json`, or undefined when it is absent, a link, too large or not the closed shape (a damaged record is as good as none; the caller writes a fresh one). Opened with no-follow. */
-export function readRunnerRecord(stateDir: string, installId: string): RunnerRecord | undefined {
+export type RecordState = { kind: "absent" } | { kind: "ok"; record: RunnerRecord } | { kind: "unreadable" };
+
+/**
+ * `runner.json` as the runner finds it: absent (no such file), ok, or unreadable (a link, too large, not the closed shape, or any read failure). Opened with no-follow. The difference matters: a damaged record is not "generation 0",
+ * because that would reopen the window the persisted generation closes (a delete for an older generation), so a caller that acts on the generation must refuse on `unreadable`.
+ */
+export function readRunnerRecordState(stateDir: string, installId: string): RecordState {
   let fd: number | undefined;
   try {
     fd = openSync(path.join(installDir(stateDir, installId), "runner.json"), constants.O_RDONLY | constants.O_NOFOLLOW);
     const info = fstatSync(fd);
-    if (!info.isFile() || info.size > RECORD_MAX_BYTES) return undefined;
+    if (!info.isFile() || info.size > RECORD_MAX_BYTES) return { kind: "unreadable" };
     const buffer = Buffer.alloc(info.size);
     readSync(fd, buffer, 0, info.size, 0);
     const parsed = JSON.parse(buffer.toString("utf8")) as Record<string, unknown>;
     const keys = Object.keys(parsed);
     const at = parsed["uninstalled_at"];
     const ok = Number.isSafeInteger(parsed["generation"]) && (parsed["generation"] as number) >= 0 && keys.every((k) => k === "generation" || k === "uninstalled_at") && (at === undefined || (typeof at === "string" && Number.isFinite(Date.parse(at))));
-    return ok ? (parsed as unknown as RunnerRecord) : undefined;
-  } catch {
-    // fx-swallow-ok: no readable record means none; callers treat that as generation 0 and not uninstalled
-    return undefined;
+    return ok ? { kind: "ok", record: parsed as unknown as RunnerRecord } : { kind: "unreadable" };
+  } catch (error) {
+    // fx-swallow-ok: "no such file" is `absent` and every other failure is `unreadable`; callers refuse to act on the generation of an unreadable record
+    return isNodeError(error, "ENOENT") ? { kind: "absent" } : { kind: "unreadable" };
   } finally {
     if (fd !== undefined) closeSync(fd);
   }
+}
+
+/** The record when it is readable, else undefined (absent and unreadable alike): for callers that only want a hint. Anything that acts on the generation uses `readRunnerRecordState`. */
+export function readRunnerRecord(stateDir: string, installId: string): RunnerRecord | undefined {
+  const state = readRunnerRecordState(stateDir, installId);
+  return state.kind === "ok" ? state.record : undefined;
 }
 
 /**
@@ -100,9 +111,52 @@ export function writeRunnerRecord(stateDir: string, installId: string, record: R
 
 /** Notes that an install left the desired list at `nowMs` (only the first time; the 30 days run from then). */
 export function markUninstalled(stateDir: string, installId: string, nowMs: number): void {
-  const current = readRunnerRecord(stateDir, installId);
-  if (current?.uninstalled_at !== undefined) return;
-  writeRunnerRecord(stateDir, installId, { generation: current?.generation ?? 0, uninstalled_at: new Date(nowMs).toISOString() });
+  const state = readRunnerRecordState(stateDir, installId);
+  // An unreadable record is left as it is: writing over it would put generation 0 in its place.
+  if (state.kind === "unreadable" || (state.kind === "ok" && state.record.uninstalled_at !== undefined)) return;
+  writeRunnerRecord(stateDir, installId, { generation: state.kind === "ok" ? state.record.generation : 0, uninstalled_at: new Date(nowMs).toISOString() });
+}
+
+/** An install that is in the desired list again is not leaving: its stamp is cleared, so the 30 days start over if it leaves later. */
+export function clearUninstalled(stateDir: string, installId: string): void {
+  const state = readRunnerRecordState(stateDir, installId);
+  if (state.kind === "ok" && state.record.uninstalled_at !== undefined) writeRunnerRecord(stateDir, installId, { generation: state.record.generation });
+}
+
+export type BundleCheck = "ok" | "changed" | "aborted";
+const REHASH_CHUNK = 1024 * 1024;
+
+/**
+ * Hashes the files of a bundle on disk against the signed list, before a restart. Read in 1 MiB chunks with the stop signal looked at before every file and every chunk, so a stop never waits for a whole bundle: `aborted`
+ * says the answer is not wanted. A missing, linked, resized or changed file is `changed`.
+ */
+export async function verifyBundleOnDisk(stateDir: string, job: StartJob, signal: Pick<AbortSignal, "aborted">): Promise<BundleCheck> {
+  const { bundleDir } = serviceDirs(stateDir, job);
+  const chunk = Buffer.allocUnsafe(REHASH_CHUNK);
+  for (const listed of job.files) {
+    if (signal.aborted) return "aborted";
+    const hash = createHash("sha256");
+    let handle: Awaited<ReturnType<typeof open>> | undefined;
+    try {
+      handle = await open(path.join(bundleDir, ...listed.path.split("/")), constants.O_RDONLY | constants.O_NOFOLLOW);
+      const info = await handle.stat();
+      if (!info.isFile() || info.size !== listed.size) return "changed";
+      for (let at = 0; ; ) {
+        if (signal.aborted) return "aborted";
+        const { bytesRead } = await handle.read(chunk, 0, REHASH_CHUNK, at);
+        if (bytesRead === 0) break;
+        hash.update(chunk.subarray(0, bytesRead));
+        at += bytesRead;
+      }
+    } catch {
+      // fx-swallow-ok: a file that cannot be read is a changed bundle
+      return "changed";
+    } finally {
+      await handle?.close().catch(() => undefined);
+    }
+    if (hash.digest("hex") !== listed.sha256) return "changed";
+  }
+  return "ok";
 }
 
 export type BundleCode = "bundle_mismatch" | "start_failed";
@@ -270,12 +324,28 @@ export function createSweeper(say: (line: string) => void, remove: (target: stri
     const inUse = new Set([...busy].map((id) => id.toLowerCase()));
     for (const name of names) {
       const full = path.join(root, name);
-      if (!UUID.test(name) || !lstatSync(full).isDirectory()) {
+      let isDir: boolean;
+      try {
+        isDir = lstatSync(full).isDirectory();
+      } catch (error) {
+        // fx-swallow-ok: the entry went away between the listing and the look (ENOENT); anything else is logged by closed code and the pass goes on
+        if (!isNodeError(error, "ENOENT")) say(`fx-runner: app backend sweep: could not look at an entry (${(error as NodeJS.ErrnoException).code ?? "error"})`);
+        continue;
+      }
+      if (!UUID.test(name) || !isDir) {
         if (!warned.has(name)) say("fx-runner: app backend sweep: left alone an entry that is not an install directory");
         warned.add(name);
         continue;
       }
-      if (wanted.has(name) || inUse.has(name)) continue;
+      if (wanted.has(name) || inUse.has(name)) {
+        try {
+          if (wanted.has(name)) clearUninstalled(stateDir, name);
+        } catch (error) {
+          // fx-swallow-ok: the stamp is cleared again next pass; the closed code only is logged
+          say(`fx-runner: app backend sweep: could not clear a stamp (${(error as NodeJS.ErrnoException).code ?? "error"})`);
+        }
+        continue;
+      }
       try {
         markUninstalled(stateDir, name, nowMs);
         const stamp = readRunnerRecord(stateDir, name)?.uninstalled_at;

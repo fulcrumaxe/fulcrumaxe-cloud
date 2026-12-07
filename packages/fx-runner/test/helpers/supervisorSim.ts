@@ -23,6 +23,8 @@ export interface Life {
   healthy?: boolean;
   /** Virtual milliseconds after the spawn before the scope exists: until then it holds no process and a signal reaches nothing. */
   registerMs?: number;
+  /** Whether `StartedService.kill` exists (default true): a launched process killed directly, which needs no scope. */
+  directKill?: boolean;
 }
 
 export interface Sim {
@@ -70,14 +72,14 @@ export function simulate(lives: Life[], secrets: Array<{ name: string; value: st
         signal.addEventListener("abort", done, { once: true });
         at(ms, done);
       }),
-    spawn(launch) {
+    start(launch) {
       sim.spawns.push(launch);
       sim.spawnTimes.push(sim.now);
       life = lives[Math.min(started++, lives.length - 1)] ?? {};
       alive = true;
       registeredAt = sim.now + (life.registerMs ?? 0);
       if (life.afterMs !== undefined) at(life.afterMs, () => end(life.code ?? 0, life.signal ?? null));
-      return { exited: new Promise((resolve) => (finish = resolve)), stdout: null, stderr: null };
+      return { exited: new Promise((resolve) => (finish = resolve)), stdout: null, stderr: null, ...(life.directKill === false ? {} : { kill: () => (sim.signals.push("CHILDKILL"), end(137, "SIGKILL")) }) };
     },
     bind: async () => (await gates.listen, { fd: 3, connectPath: "/run/app.conn", close: () => undefined }),
     connect: async () => life.healthy !== false,

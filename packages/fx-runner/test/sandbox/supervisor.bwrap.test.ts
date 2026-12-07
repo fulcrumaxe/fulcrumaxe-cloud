@@ -109,7 +109,7 @@ describe.skipIf(!usable)("the supervisor on the real launch path", () => {
   it("S-10: one file past the limit stops growing at the limit and the service ends with disk_full, not restarted", async () => {
     const run = start("disk-big", { DISK_MB: "8" }, { limits: { ...LIMITS, disk_mb: 8 } });
     await until("the crash", async () => (await Promise.race([run.supervisor.done.then(() => true), sleep(100).then(() => false)])), 120_000);
-    // The file stops growing at its limit (the write fails with EFBIG; Node ignores SIGXFSZ), the app exits, and the disk check before the next start finds the directory full: stopped, not restarted.
+    // The file stops growing at its limit (the write fails with EFBIG; Node ignores SIGXFSZ), the app exits nonzero, and the disk check on that exit finds the directory at its limit (a file written exactly to its size limit is at the cap, not over it, on a filesystem that allocates no more than the size): stopped, not restarted.
     expect(last(run)).toEqual({ state: "resource_abuse", code: "disk_full" });
     expect(starts(run)).toBe(1);
     expect(lstatSync(path.join(run.dataDir, "big")).size).toBe(8 * 1024 * 1024);

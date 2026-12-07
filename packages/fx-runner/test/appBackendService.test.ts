@@ -1,11 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdtempSync, readdirSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { appBackendDesiredDigest, type AppBackendJob, type AppBackendStateReport } from "@fulcrumaxe/runner-protocol";
 import { createAppBackendGenerations } from "../src/daemon/appBackendGate.js";
-import { createSweeper, installDir, readRunnerRecord, removeTree, writeRunnerRecord } from "../src/daemon/appBackendFiles.js";
+import { createSweeper, installDir, markUninstalled, readRunnerRecord, readRunnerRecordState, removeTree, writeRunnerRecord } from "../src/daemon/appBackendFiles.js";
 import { MAX_BACKENDS, createAppBackendHost, type SuperviseInput } from "../src/daemon/appBackendService.js";
 import type { ServiceSupervisor } from "../src/daemon/appBackendSupervisor.js";
 import { jobFor } from "./helpers/serviceLauncher.js";
@@ -40,7 +40,7 @@ const flush = async (): Promise<void> => {
   for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
 };
 
-function rig(over: { engine?: "os_sandbox" | "microvm"; busy?: () => boolean; totalMb?: number; limits?: boolean; fileDelayMs?: number; secrets?: Record<string, string>; bring?: "running" | "fail" } = {}) {
+function rig(over: { engine?: "os_sandbox" | "microvm"; busy?: () => boolean; totalMb?: number; limits?: boolean; fileDelayMs?: number; now?: () => number; secrets?: Record<string, string>; bring?: "running" | "fail" } = {}) {
   const stateDir = mkdtempSync(path.join(root, "s-"));
   const states: Array<{ id: string; report: AppBackendStateReport }> = [];
   const said: string[] = [];
@@ -48,7 +48,7 @@ function rig(over: { engine?: "os_sandbox" | "microvm"; busy?: () => boolean; to
   let inFlight = 0;
   let peak = 0;
   let list: Array<{ install_id: string; generation: number }> = [];
-  const state = { stopGate: undefined as Deferred | undefined, emptyOnStop: true, busy: over.busy ?? (() => false), supervised: [] as SuperviseInput[] };
+  const state = { desiredBody: undefined as unknown, stopGate: undefined as Deferred | undefined, emptyOnStop: true, busy: over.busy ?? (() => false), supervised: [] as SuperviseInput[] };
   const generations = createAppBackendGenerations();
   const host = createAppBackendHost({
     stateDir,
@@ -57,7 +57,7 @@ function rig(over: { engine?: "os_sandbox" | "microvm"; busy?: () => boolean; to
     engineBusy: () => state.busy(),
     limitsEnforced: () => over.limits ?? true,
     totalMemoryMb: () => over.totalMb ?? 4096,
-    now: () => Date.now(),
+    now: over.now ?? (() => Date.now()),
     say: (line) => void said.push(line),
     client: {
       appBackendState: async (id, report) => (states.push({ id, report }), { kind: "recorded" as const }),
@@ -68,7 +68,7 @@ function rig(over: { engine?: "os_sandbox" | "microvm"; busy?: () => boolean; to
         inFlight--;
         return { kind: "file" as const, bytes: BUNDLE };
       },
-      appBackendDesired: async () => (calls.desired++, { kind: "body" as const, body: { digest: appBackendDesiredDigest(list), installs: list } }),
+      appBackendDesired: async () => (calls.desired++, { kind: "body" as const, body: state.desiredBody ?? { digest: appBackendDesiredDigest(list), installs: list } }),
       appBackendSecrets: async () => (calls.secrets++, { kind: "body" as const, body: { secrets: Object.entries(over.secrets ?? {}).map(([name, value]) => ({ name, value })) } }),
     },
     supervise: (input) => {
@@ -236,9 +236,9 @@ describe("start", () => {
     await r.host.handle(startJob(id, 1));
     expect(reportsOf(r, id)).toEqual(["running/none"]);
     busy = true;
-    expect(await r.state.supervised[0]?.beforeRestart()).toEqual({ state: "failed", code: "start_failed" });
+    expect(await r.state.supervised[0]?.beforeRestart(new AbortController().signal)).toEqual({ state: "failed", code: "start_failed" });
     busy = false;
-    expect(await r.state.supervised[0]?.beforeRestart()).toBeUndefined();
+    expect(await r.state.supervised[0]?.beforeRestart(new AbortController().signal)).toBeUndefined();
   });
 
   it("R12: a repeated start answers with the state the runner has and starts nothing", async () => {
@@ -266,6 +266,25 @@ describe("start", () => {
     expect(r.calls.supervise).toBe(2);
     expect(readRunnerRecord(r.stateDir, id)?.generation).toBe(2);
     expect(readdirSync(installDir(r.stateDir, id)).filter((n) => n.startsWith("bundle-"))).toEqual(["bundle-2"]);
+  });
+
+  it("a start issued in the same millisecond the list was read re-reads the list (injected clock)", async () => {
+    const T = Date.parse("2026-12-07T12:00:00.000Z");
+    const r = rig({ now: () => T });
+    const id = randomUUID();
+    r.desire({ install_id: id, generation: 1 });
+    await r.host.handle(startJob(id, 1, { issued_at: new Date(T - 1000).toISOString() }));
+    expect(r.calls.desired).toBe(1);
+    r.desire({ install_id: id, generation: 2 });
+    await r.host.handle(startJob(id, 2, { issued_at: new Date(T).toISOString() }));
+    await flush();
+    expect(r.calls.desired).toBe(2);
+    expect(r.calls.supervise).toBe(2);
+    expect(readRunnerRecord(r.stateDir, id)?.generation).toBe(2);
+    // A job issued before the list was read is covered by it: no second read.
+    r.desire({ install_id: id, generation: 3 });
+    await r.host.handle(startJob(id, 3, { issued_at: new Date(T - 1).toISOString() }));
+    expect(r.calls.desired).toBe(2);
   });
 });
 
@@ -358,28 +377,22 @@ describe("the desired list", () => {
   });
 
   it("a list whose digest is not its own is refused and changes nothing", async () => {
+    // One host, served a list that omits the running install and whose digest is another's: the install keeps running, nothing is stopped or reported, and the refusal is logged by closed code.
     const r = rig();
     const id = randomUUID();
     r.desire({ install_id: id, generation: 1 });
     await r.host.handle(startJob(id, 1));
-    const bad = createAppBackendHostWithBadList();
-    await bad.reconcile("x");
+    r.state.desiredBody = { digest: "0".repeat(64), installs: [] };
+    const reports = r.states.length;
+    const fetches = r.calls.desired;
+    await r.host.reconcile("another-digest");
+    expect(r.calls.desired).toBe(fetches + 1);
+    expect(r.said.join("\n")).toContain("desired list refused (digest_mismatch)");
+    expect(r.calls.stops).toBe(0);
     expect(r.host.busyIds().has(id)).toBe(true);
+    expect(r.states.length).toBe(reports);
   });
 });
-
-function createAppBackendHostWithBadList() {
-  const generations = createAppBackendGenerations();
-  const said: string[] = [];
-  const host = createAppBackendHost({
-    stateDir: mkdtempSync(path.join(root, "bad-")), generations, engine: () => "os_sandbox", engineBusy: () => false, limitsEnforced: () => true, totalMemoryMb: () => 4096, now: Date.now, say: (l) => void said.push(l),
-    client: { appBackendState: async () => ({ kind: "recorded" as const }), appBackendFile: async () => ({ kind: "missing" as const }), appBackendSecrets: async () => ({ kind: "body" as const, body: {} }), appBackendDesired: async () => ({ kind: "body" as const, body: { digest: "0".repeat(64), installs: [] } }) },
-    supervise: () => {
-      throw new Error("never");
-    },
-  });
-  return { reconcile: async (d: string): Promise<void> => (await host.reconcile(d), expect(said.join("\n")).toContain("digest_mismatch")) };
-}
 
 describe("the sweep and the host's busy set", () => {
   it("the sweep skips an install with a service running, even past 30 days, and removes it once it is stopped", async () => {
@@ -405,5 +418,212 @@ describe("the cloud calls", () => {
     expect(replyCapFor(`/api/runner/app-backend/jobs/${id}/secrets`)).toBe(APP_BACKEND_BODY_MAX_BYTES);
     expect(replyCapFor(`/api/runner/app-backend/jobs/${id}/state`)).toBe(64 * 1024);
     expect(APP_BACKEND_BODY_MAX_BYTES).toBeGreaterThan(20 * 16_384);
+  });
+});
+
+describe("FA-12b3b: admission is taken before anything is awaited", () => {
+  it("nine starts at once leave eight running: the ninth is refused, though none has a service yet when it is checked", async () => {
+    const r = rig({ fileDelayMs: 5 });
+    const ids = Array.from({ length: MAX_BACKENDS + 1 }, () => randomUUID());
+    r.desire(...ids.map((install_id) => ({ install_id, generation: 1 })));
+    await Promise.all(ids.map((id) => r.host.handle(startJob(id, 1))));
+    expect(r.calls.supervise).toBe(MAX_BACKENDS);
+    expect(ids.filter((id) => reportsOf(r, id).includes("failed/start_failed"))).toHaveLength(1);
+    expect(r.host.busyIds().size).toBe(MAX_BACKENDS);
+  });
+
+  it("concurrent starts cannot pass half the RAM together, and what a start has taken is in reservedMemoryMb at once", async () => {
+    const r = rig({ fileDelayMs: 5, totalMb: 200 });
+    const ids = Array.from({ length: 5 }, () => randomUUID());
+    r.desire(...ids.map((install_id) => ({ install_id, generation: 1 })));
+    const all = Promise.all(ids.map((id) => r.host.handle(startJob(id, 1))));
+    await flush();
+    expect(r.host.reservedMemoryMb()).toBe(3 * LIMITS.memory_mb);
+    await all;
+    expect(r.calls.supervise).toBe(3);
+    expect(r.host.reservedMemoryMb()).toBe(3 * LIMITS.memory_mb);
+  });
+
+  it("a start that fails gives its slot back", async () => {
+    const r = rig({ bring: "fail" });
+    const id = randomUUID();
+    r.desire({ install_id: id, generation: 1 });
+    await r.host.handle(startJob(id, 1));
+    expect(r.host.reservedMemoryMb()).toBe(0);
+  });
+
+  it("two starts whose list reads each stop the other's install finish (no lock is waited for while another is held)", async () => {
+    const r = rig();
+    const [x, y] = [randomUUID(), randomUUID()];
+    r.desire({ install_id: x, generation: 1 }, { install_id: y, generation: 1 });
+    await Promise.all([r.host.handle(startJob(x, 1)), r.host.handle(startJob(y, 1))]);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    r.desire({ install_id: x, generation: 2 }, { install_id: y, generation: 2 });
+    await Promise.all([r.host.handle(startJob(x, 2)), r.host.handle(startJob(y, 2))]);
+    expect(reportsOf(r, x).at(-1)).toBe("running/none");
+    expect(reportsOf(r, y).at(-1)).toBe("running/none");
+  });
+});
+
+describe("FA-12b3b: a record that cannot be read is not generation 0", () => {
+  it("a delete is refused, the directory stays, and nothing is recorded as applied", async () => {
+    const r = rig();
+    const id = randomUUID();
+    r.desire({ install_id: id, generation: 5 });
+    await r.host.handle(startJob(id, 5));
+    await r.host.handle(otherJob("app_backend_stop", id, 6, "person"));
+    writeFileSync(path.join(installDir(r.stateDir, id), "runner.json"), "{ not json");
+    r.states.length = 0;
+    // A delete older than the generation that was lost would pass if the damaged record read as 0.
+    const del = otherJob("app_backend_delete", id, 7);
+    await r.host.handle(del);
+    expect(existsSync(installDir(r.stateDir, id))).toBe(true);
+    expect(reportsOf(r, id)).toEqual(["failed/start_failed"]);
+    expect(r.said.join("\n")).toContain("(local: record_unreadable)");
+    expect(r.generations.stale(del)).toBe(false);
+  });
+
+  it("an install with no record at all (the directory exists, runner.json does not) is still deleted", async () => {
+    const r = rig();
+    const id = randomUUID();
+    writeRunnerRecord(r.stateDir, id, { generation: 0 });
+    rmSync(path.join(installDir(r.stateDir, id), "runner.json"));
+    await r.host.handle(otherJob("app_backend_delete", id, 1));
+    expect(existsSync(installDir(r.stateDir, id))).toBe(false);
+  });
+
+  it("a stamp is not written over a damaged record either", async () => {
+    const r = rig();
+    const id = randomUUID();
+    r.desire({ install_id: id, generation: 1 });
+    await r.host.handle(startJob(id, 1));
+    await r.host.handle(otherJob("app_backend_stop", id, 2, "uninstall"));
+    writeFileSync(path.join(installDir(r.stateDir, id), "runner.json"), "garbage");
+    markUninstalled(r.stateDir, id, Date.now());
+    expect(readRunnerRecordState(r.stateDir, id)).toEqual({ kind: "unreadable" });
+  });
+});
+
+describe("FA-12b3b: a stop that cannot confirm the scope empty has its own local reason", () => {
+  it("stop and delete each say what was stuck, keep the install's files, and report start_failed", async () => {
+    const r = rig();
+    const id = randomUUID();
+    r.desire({ install_id: id, generation: 1 });
+    await r.host.handle(startJob(id, 1));
+    r.state.emptyOnStop = false;
+    r.states.length = 0;
+    await r.host.handle(otherJob("app_backend_stop", id, 2, "person"));
+    await r.host.handle(otherJob("app_backend_delete", id, 3));
+    expect(r.said.join("\n")).toContain("(local: stop_stuck)");
+    expect(r.said.join("\n")).toContain("(local: delete_stuck)");
+    expect(existsSync(installDir(r.stateDir, id))).toBe(true);
+    expect(reportsOf(r, id).filter((s) => s !== "stopped/none")).toEqual(["failed/start_failed", "failed/start_failed"]);
+    expect(r.host.busyIds().has(id)).toBe(true);
+  });
+
+  it("a start that cannot replace a stuck service removes the bundle it wrote and keeps the old one", async () => {
+    const r = rig();
+    const id = randomUUID();
+    r.desire({ install_id: id, generation: 1 });
+    await r.host.handle(startJob(id, 1));
+    r.state.emptyOnStop = false;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    r.desire({ install_id: id, generation: 2 });
+    await r.host.handle(startJob(id, 2));
+    expect(r.said.join("\n")).toContain("(local: replace_stuck)");
+    expect(readdirSync(installDir(r.stateDir, id)).filter((n) => n.startsWith("bundle-"))).toEqual(["bundle-1"]);
+  });
+});
+
+describe("FA-12b3b: other fixes", () => {
+  it("a secret value is capped in bytes: 10000 two-byte characters are refused although they are under 16384 characters", async () => {
+    const r = rig({ secrets: { TOKEN: "é".repeat(10_000) } });
+    const id = randomUUID();
+    r.desire({ install_id: id, generation: 1 });
+    await r.host.handle(startJob(id, 1, {}, ["TOKEN"]));
+    expect(reportsOf(r, id)).toEqual(["failed/secret_unavailable"]);
+    const ok = rig({ secrets: { TOKEN: "é".repeat(8_192) } });
+    ok.desire({ install_id: id, generation: 1 });
+    await ok.host.handle(startJob(id, 1, {}, ["TOKEN"]));
+    expect(reportsOf(ok, id)).toEqual(["running/none"]);
+  });
+
+  it("the check before a restart hashes the bundle on disk again: a changed file ends the service with bundle_mismatch, and a stop signal ends the hashing", async () => {
+    const r = rig();
+    const id = randomUUID();
+    r.desire({ install_id: id, generation: 1 });
+    await r.host.handle(startJob(id, 1));
+    const before = r.state.supervised[0]?.beforeRestart;
+    expect(await before?.(new AbortController().signal)).toBeUndefined();
+    const file = path.join(installDir(r.stateDir, id), "bundle-1", "server-dist", "index.cjs");
+    chmodSync(file, 0o600);
+    writeFileSync(file, "console.log('swapped')");
+    expect(await before?.(new AbortController().signal)).toEqual({ state: "failed", code: "bundle_mismatch" });
+    const stopped = new AbortController();
+    stopped.abort();
+    expect(await before?.(stopped.signal)).toBeUndefined();
+  });
+
+  it("supervisors() and flushReports() cover what the runner stops at shutdown", async () => {
+    const r = rig();
+    const id = randomUUID();
+    r.desire({ install_id: id, generation: 1 });
+    await r.host.handle(startJob(id, 1));
+    expect(r.host.supervisors()).toHaveLength(1);
+    await r.host.flushReports();
+  });
+});
+
+describe("FA-12b3b: a list that moves while a start is in flight", () => {
+  it("a start in flight when a new list drops its install is stopped, not left running and recorded", async () => {
+    const r = rig({ fileDelayMs: 40 });
+    const id = randomUUID();
+    r.desire({ install_id: id, generation: 1 });
+    const job = startJob(id, 1);
+    const start = r.host.handle(job);
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    r.desire();
+    await r.host.reconcile("dropped");
+    await start;
+    expect(r.calls.stops).toBe(1);
+    expect(r.host.busyIds().size).toBe(0);
+    expect(r.host.supervisors()).toHaveLength(0);
+  });
+
+  it("when the service that start brought up cannot be confirmed stopped, the re-check logs stop_stuck and the install stays busy", async () => {
+    const r = rig({ fileDelayMs: 40 });
+    const id = randomUUID();
+    r.desire({ install_id: id, generation: 1 });
+    r.state.emptyOnStop = false;
+    const start = r.host.handle(startJob(id, 1));
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    r.desire();
+    await r.host.reconcile("dropped");
+    await start;
+    expect(r.said.join("\n")).toContain("(local: stop_stuck)");
+    expect(r.host.busyIds().has(id)).toBe(true);
+    expect(existsSync(path.join(installDir(r.stateDir, id), "bundle-1"))).toBe(false);
+  });
+
+  it("a superseding start that is dropped as not desired still stops the lower generation the list no longer names", async () => {
+    const r = rig();
+    const id = randomUUID();
+    r.desire({ install_id: id, generation: 1 });
+    await r.host.handle(startJob(id, 1));
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    r.desire({ install_id: id, generation: 3 });
+    await r.host.handle(startJob(id, 2));
+    expect(r.calls.stops).toBe(1);
+    expect(r.host.busyIds().size).toBe(0);
+  });
+
+  it("a service the list names at its own generation is not stopped by the walk over running installs", async () => {
+    const r = rig();
+    const id = randomUUID();
+    r.desire({ install_id: id, generation: 1 });
+    await r.host.handle(startJob(id, 1));
+    await r.host.reconcile("same list, new digest");
+    expect(r.calls.stops).toBe(0);
+    expect(r.host.busyIds().has(id)).toBe(true);
   });
 });

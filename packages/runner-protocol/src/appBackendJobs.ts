@@ -117,11 +117,12 @@ export const APP_BACKEND_DESIRED_PATH = "/api/runner/app-backend/desired";
 export const APP_BACKEND_STATE_PATH = (installId: string): string => `/api/runner/app-backend/installs/${installId}/state`;
 export const APP_BACKEND_STATES = ["starting", "running", "crashed", "resource_abuse", "stopped", "failed"] as const;
 export const APP_BACKEND_STATE_CODES = ["none", "start_failed", "bundle_mismatch", "secret_unavailable", "exit_nonzero", "out_of_memory", "disk_full", "resource_limit", "egress_abuse", "unsupported"] as const;
-export const APP_BACKEND_SECRET_VALUE_MAX_CHARS = 16_384;
+/** A secret value is capped in UTF-8 bytes, not characters, so a multi-byte value cannot be larger than its limit says. The reply is still bounded by the runner's 512 KiB transport cap, which JSON escaping of control characters in values can exceed: such a reply is refused closed. */
+export const APP_BACKEND_SECRET_VALUE_MAX_BYTES = 16_384;
 
 /** The secrets route takes an empty body: the job id in the path is the whole question. */
 export const AppBackendSecretsRequest = strict({});
-export const AppBackendSecretsReply = strict({ secrets: z.array(strict({ name: secretName, value: z.string().max(APP_BACKEND_SECRET_VALUE_MAX_CHARS) })).max(20) });
+export const AppBackendSecretsReply = strict({ secrets: z.array(strict({ name: secretName, value: z.string().max(APP_BACKEND_SECRET_VALUE_MAX_BYTES).refine((v) => new TextEncoder().encode(v).byteLength <= APP_BACKEND_SECRET_VALUE_MAX_BYTES, "over the byte cap") })).max(20) });
 /** What a runner says about an install: a state and a code, both closed. The install is in the path. */
 export const AppBackendStateReport = strict({ state: z.enum(APP_BACKEND_STATES), code: z.enum(APP_BACKEND_STATE_CODES) });
 export const AppBackendStateReply = strict({ recorded: z.literal(true) });
