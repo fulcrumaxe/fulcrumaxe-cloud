@@ -6,6 +6,7 @@
 import { h } from "../_lib/dom.js";
 import { on, onRefresh } from "../../core/cloud-live.js";
 import { WORDS, createTeam, describe } from "./team-model.js";
+import { LINK_WORDS, parseLink, returnHash, stashLink } from "./team-link.js";
 import { DIAL_CLASSES, HALT_WORDS, OP_WORDS, ROLES, STOP_WORDS, TTL, nextNodes, stopFailNodes, updateNodes } from "./team-operate.js";
 
 const FULC = window.FULC;
@@ -22,7 +23,7 @@ function onVisible(fn) {
   return () => document.removeEventListener("visibilitychange", f);
 }
 
-function mountApp(contentEl) {
+function mountApp(contentEl, launchArg) {
   const ac = new AbortController();
   const team = createTeam({ signal: ac.signal, liveView: true, onChange: () => paint() });
   const root = h("div", { class: "tm-app", "data-testid": "tm-app" });
@@ -78,9 +79,27 @@ function mountApp(contentEl) {
   consoleBox.hidden = true;
   const cmdBox = h("div", { class: "tm-cmdbar", id: "tm-cmdbar", "data-testid": "tm-cmdbar" }); // the Console's command bar: its own lazy module, never a boot file
   cmdBox.hidden = true;
+  // An engine email's link (team-link.js): applied once the repo list has been read, on open and again each time the shell launches the app with a link.
+  // The repo and the item are the person's own (a link names ids only); one that is not theirs, or not found, says "not available" and nothing else changes.
+  const linkNote = h("p", { class: "tm-link-note", role: "status", "data-testid": "tm-link-missing" });
+  linkNote.hidden = true;
+  let route = null, linked = null, pendingOpen = null; // the link waiting to be applied; the item of the link being shown (the sign-in again returns to it); the item to open once the Console is mounted
+  const takeRoute = (arg) => { const r = arg && typeof arg === "object" ? parseLink(arg.link) : null; if (r) { route = r; paint(); } };
+  function openPending() { if (pendingOpen && consoleCtl) { const p = pendingOpen; pendingOpen = null; if (p.item) consoleCtl.open(p.repoId, p.item); } }
+  function applyRoute(r, kind) {
+    const repo = r.valid && kind === "ready" ? team.state.repos.find((x) => x.id === r.repo) : null;
+    linkNote.hidden = !!repo;
+    setText(linkNote, repo ? "" : LINK_WORDS.missing);
+    if (!repo) return;
+    linked = { repo: r.repo, item: r.item };
+    team.select(r.repo);
+    selectTab("console");
+    pendingOpen = { repoId: r.repo, item: r.item };
+    openPending();
+  }
   function selectTab(id) {
     tab = id;
-    if (id === "console") consoleLoad = consoleLoad || import("./team-console.js").then((m) => { if (ac.signal.aborted) return; consoleCtl = m.mountConsole(consoleBox, { signal: ac.signal, subscribe: onRefresh, listen: on, hidden: () => document.hidden, visibility: onVisible }); paint(); }).catch(() => { consoleLoad = null; if (!ac.signal.aborted) consoleBox.replaceChildren(h("p", { class: "tm-error", role: "alert", "data-testid": "tm-console-unavailable" }, "The Console could not be loaded. Choose the tab to try again.")); });
+    if (id === "console") consoleLoad = consoleLoad || import("./team-console.js").then((m) => { if (ac.signal.aborted) return; consoleCtl = m.mountConsole(consoleBox, { signal: ac.signal, subscribe: onRefresh, listen: on, hidden: () => document.hidden, visibility: onVisible }); paint();  openPending(); }).catch(() => { consoleLoad = null; if (!ac.signal.aborted) consoleBox.replaceChildren(h("p", { class: "tm-error", role: "alert", "data-testid": "tm-console-unavailable" }, "The Console could not be loaded. Choose the tab to try again.")); });
     if (id === "console") barLoad = barLoad || import("./team-command-bar.js").then((m) => { if (ac.signal.aborted) return; barCtl = m.mountCommandBar(cmdBox, { signal: ac.signal, subscribe: onRefresh, listen: on, hidden: () => document.hidden, getState: () => team.state }); paint(); }).catch(() => { barLoad = null; if (!ac.signal.aborted) cmdBox.replaceChildren(h("p", { class: "tm-error", role: "alert", "data-testid": "tm-cmdbar-unavailable" }, "The command bar could not be loaded. Choose the tab to try again.")); });
     paint();
   }
@@ -125,7 +144,7 @@ function mountApp(contentEl) {
   updateBox.hidden = true;
   const nextBox = h("div", { class: "tm-panel tm-next", role: "group", "aria-label": "Next step", "data-testid": "tm-next" });
   nextBox.hidden = true;
-  root.replaceChildren(h("div", { class: "tm-page" }, heading, bar, tabs, nextBox, stopBox, updateBox, watchBar, live, banner, notices, note, haltBox, sheet, body, cmdBox, consoleBox, opWrap));
+  root.replaceChildren(h("div", { class: "tm-page" }, heading, bar, linkNote, tabs, nextBox, stopBox, updateBox, watchBar, live, banner, notices, note, haltBox, sheet, body, cmdBox, consoleBox, opWrap));
 
   // A control that cannot be used right now keeps its place in the Tab order (aria-disabled, not disabled): focus stays on it through a save, and a member who tabs to it hears why.
   const box = (attrs, checked, enabled, why, set) => h("input", { type: "checkbox", checked, "aria-disabled": enabled ? null : "true", "aria-describedby": enabled ? null : why, onClick: (e) => { if (!enabled) e.preventDefault(); }, onChange: (e) => set(e.target.checked), ...attrs });
@@ -388,6 +407,11 @@ function mountApp(contentEl) {
     h("h4", { class: "tm-sub", id: "tm-halt-q" }, c.title), h("p", { "data-testid": "tm-halt-confirm-text" }, c.parts.map((p) => (typeof p === "string" ? p : h("bdi", null, p.bdi)))), c.texts.map((t) => h("p", null, t)),
     h("button", { type: "button", class: "tm-btn", "data-testid": "tm-halt-yes", "data-focus": "halt-yes", onClick: () => { want = "halt-primary"; if (c.kind === "halt") ops.halt(); else ops.clearHalt(); } }, c.yes),
     h("button", { type: "button", class: "tm-btn", "data-testid": "tm-halt-cancel", "data-focus": "halt-cancel", onClick: closeHalt }, HALT_WORDS.cancel));
+  // Sign in again: the link back to this repo's Console (and the item being shown) is kept across the redirect, and the shell opens the Team app on it afterwards. Nothing is retried.
+  function signInAgain() {
+    stashLink(returnHash(team.state.selectedId, linked), window.sessionStorage);
+    window.location.assign("/api/auth/github");
+  }
   function paintHalt(hl) {
     const shown = !!hl && (hl.state !== "none" || hl.canHalt);
     haltBox.hidden = !shown;
@@ -400,6 +424,7 @@ function mountApp(contentEl) {
       h("p", { class: hl.state === "none" ? "tm-muted" : "tm-halt-state", "data-testid": "tm-halt-text", "data-state": hl.state }, hl.text),
       hl.by ? h("p", { class: "tm-halt-by", "data-testid": "tm-halt-by" }, hl.by.parts.map((p) => (typeof p === "string" ? p : h("bdi", null, p.bdi)))) : null,
       hl.note ? h("p", { class: "tm-halt-note", role: "note", "data-testid": "tm-halt-note" }, hl.note) : null,
+      hl.note === HALT_WORDS.reauth ? h("button", { type: "button", class: "tm-btn", "data-testid": "tm-reauth", "data-focus": "halt-reauth", onClick: signInAgain }, HALT_WORDS.signInAgain) : null,
       hl.why ? h("p", { class: "tm-muted", id: "tm-halt-why", "data-testid": "tm-halt-why" }, hl.why) : null,
       hl.confirm ? confirmNode(hl.confirm) : hl.canHalt ? haltBtn(HALT_WORDS.halt, "tm-halt-btn", hl, "halt") : hl.canClear ? haltBtn(HALT_WORDS.clear, "tm-clear-btn", hl, "clear") : null,
     ] : null));
@@ -522,6 +547,7 @@ function mountApp(contentEl) {
     paintStop(d.stopFail || null);
     paintUpdate(d.updateCard || null);
     paintNext(d.next || null);
+    if (route && d.kind !== "loading") { const r = route; route = null; queueMicrotask(() => applyRoute(r, d.kind)); } // outside this paint: selecting a repo paints again
     // The tabs: shown with the panels. The Console shows in place of the panels and the operate half; its module is told which repo to follow, or "" when it is not shown.
     const inConsole = hasRepos && tab === "console";
     tabs.hidden = !hasRepos;
@@ -619,10 +645,12 @@ function mountApp(contentEl) {
   }
 
   for (const ev of ["pointerdown", "keydown", "wheel"]) root.addEventListener(ev, () => team.watch.touch(), { passive: true, signal: ac.signal }); // real input keeps the live view's idle clock running
+  takeRoute(launchArg);
   paint();
   team.load();
   team.start({ subscribe: onRefresh, listen: on, hidden: () => document.hidden, visibility: onVisible });
   return {
+    launch: takeRoute,
     destroy() {
       if (consoleCtl) consoleCtl.destroy();
       if (barCtl) barCtl.destroy();
@@ -640,9 +668,12 @@ FULC.register({
   title: "Team",
   icon: "▤",
   defaultSize: { w: 760, h: 560 },
-  onOpen({ contentEl }) {
+  onOpen({ contentEl, launchArg }) {
     if (current) current.destroy();
-    current = mountApp(contentEl);
+    current = mountApp(contentEl, launchArg);
+  },
+  onLaunch({ launchArg }) {
+    if (current) current.launch(launchArg);
   },
   onClose() {
     if (current) current.destroy();
