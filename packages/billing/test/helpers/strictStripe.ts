@@ -243,6 +243,8 @@ export async function startStrictStripe(options: StrictStripeOptions, world: Str
     const item = /^\/v1\/subscription_items\/(si_[A-Za-z0-9_]+)$/.exec(req.path);
     if (req.method === 'POST' && item) return writeItem(req, item[1]!);
     if (req.path === '/v1/checkout/sessions') return req.method === 'GET' ? { status: 200, body: { object: 'list', url: req.path, data: [], has_more: false } } : req.method === 'POST' ? createCheckoutSession(req) : err(405, 'invalid_request_error', 'Method not allowed.');
+    // PH-3.4: the account read the health check makes. A restricted key never gets here: it is refused above, as a key with no account permission is.
+    if (req.method === 'GET' && req.path === '/v1/account') return { status: 200, body: { id: 'acct_fake', object: 'account', charges_enabled: true } };
     if (kind === 'restricted') return err(403, 'invalid_request_error', 'The provided key does not have the required permissions for this endpoint.');
     const price = /^\/v1\/prices\/([A-Za-z0-9_]+)$/.exec(req.path);
     if (req.method === 'GET' && price) {
