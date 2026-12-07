@@ -15,6 +15,7 @@ import type { RunnerClient, SetupProgressResult } from "./client.js";
 import { engineRefusal } from "../vm/engineGate.js";
 import type { SandboxEngine } from "../vm/limits.js";
 import { appBackendLocalRefusal, createAppBackendGenerations, type AppBackendGenerations } from "./appBackendGate.js";
+import type { AppBackendHost } from "./appBackendService.js";
 
 export const LAST_RUNNER_STEP = SETUP_RUNNER_STEPS[SETUP_RUNNER_STEPS.length - 1];
 /** Tries for one report that got no answer (the cloud treats the second try at one `seq` as already recorded). */
@@ -66,12 +67,17 @@ export interface MachineJobContext<K extends MachineJobKind> {
 export type MachineJobHandler<K extends MachineJobKind> = (context: MachineJobContext<K>) => Promise<void>;
 export type MachineJobHandlers = { [K in MachineJobKind]?: MachineJobHandler<K> };
 
-export type MachineJobEvent = { event: "dropped"; code: string } | { event: "app_backend"; kind: AppBackendJob["kind"]; outcome: "stale" | "refused" | "unsupported" } | { event: "unsupported"; kind: MachineJobKind } | { event: "ended"; kind: MachineJobKind } | { event: "handler_error"; kind: MachineJobKind } | { event: "engine_mismatch"; kind: MachineJobKind };
+export type MachineJobEvent = { event: "dropped"; code: string } | { event: "app_backend"; kind: AppBackendJob["kind"]; outcome: "stale" | "refused" | "unsupported" | "handled" } | { event: "unsupported"; kind: MachineJobKind } | { event: "ended"; kind: MachineJobKind } | { event: "handler_error"; kind: MachineJobKind } | { event: "engine_mismatch"; kind: MachineJobKind };
 
 export interface MachineJobDeps {
   client: Pick<RunnerClient, "machineJobClaim" | "setupProgress" | "machineJobProgress"> & Partial<Pick<RunnerClient, "appBackendState">>;
-  /** Forge FA-11c. The generation memory (one per runner process) and whether this machine holds an engine session or project now; a caller that cannot tell leaves `engineBusy` out and a marketplace start is refused unless the engine is a microVM. */
-  appBackend?: { generations?: AppBackendGenerations; engineBusy?: () => boolean };
+  /** Forge FA-11c. The generation memory (one per runner process) and whether this machine holds an engine session or project now; a caller that cannot tell leaves `engineBusy` out and a marketplace start is refused whatever the sandbox engine (a microVM host gets no exemption until a microVM service runtime exists). */
+  appBackend?: {
+    generations?: AppBackendGenerations;
+    engineBusy?: () => boolean;
+    /** Forge FA-12b3: the host that starts, stops and deletes services. Without one (the runner as built today) a job is answered `unsupported`. It must be built over the same `generations`. */
+    host?: AppBackendHost;
+  };
   keyring: JobKeyring;
   runnerId: string;
   now: () => Date;
@@ -196,12 +202,19 @@ export function createMachineJobDispatcher(deps: MachineJobDeps): MachineJobDisp
       log({ event: "dropped", code: error instanceof JobSignatureError ? error.code : "malformed" });
       return;
     }
+    const host = deps.appBackend?.host;
     if (generations.stale(job)) {
+      // R12: a repeated start is answered with the state the runner already has, and starts nothing.
+      await host?.repeat(job).catch(() => false);
       log({ event: "app_backend", kind: job.kind, outcome: "stale" });
       return;
     }
-    // TODO(FA-12, from the FA-11c review): when the start handler is added here, (1) refuse a secret value that holds a NUL byte, (2) refuse a delete whose generation is older than the install's own (not only at or below the applied one),
-    // and (3) read the engine state again at spawn time, not only here: `engineBusy` can change between this check and the process starting.
+    if (host !== undefined) {
+      // The three FA-11c review TODOs are closed in the host: a NUL in a secret, a delete older than the install's own generation, and the engine state read again at spawn.
+      await host.handle(job);
+      log({ event: "app_backend", kind: job.kind, outcome: "handled" });
+      return;
+    }
     const refused = appBackendLocalRefusal(job, { engine: deps.sandboxEngine(), engineBusy: deps.appBackend?.engineBusy?.() ?? true }) !== undefined;
     log({ event: "app_backend", kind: job.kind, outcome: refused ? "refused" : "unsupported" });
     try {

@@ -34,6 +34,18 @@ export interface ResourceProbe {
   read(): ResourceReading;
 }
 
+/**
+ * A probe that reads `base` and takes `heldBytes()` off the memory a new program could use: what the app backends were promised (their limits) and have not yet grown into, which the machine's own reading cannot show.
+ * It errs on the careful side (a service that has grown is counted twice), as the admission ramp does.
+ */
+export const withReservedMemory = (base: ResourceProbe, heldBytes: () => number): ResourceProbe => ({
+  read() {
+    const reading = base.read();
+    const held = heldBytes();
+    return held > 0 ? { ...reading, availMemBytes: Math.max(0, reading.availMemBytes - held) } : reading;
+  },
+});
+
 /** Free + inactive + speculative pages of `vm_stat`, in bytes (the macOS equivalent of MemAvailable); undefined when the text has no page size. */
 export function parseVmStat(vmStat: string): number | undefined {
   const pageSize = Number(vmStat.match(/page size of (\d+) bytes/)?.[1]);

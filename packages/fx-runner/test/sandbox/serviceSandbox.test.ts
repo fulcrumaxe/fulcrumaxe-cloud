@@ -3,7 +3,7 @@ import { expectedCgroupLimits, prefixRefusal, scopeProperties, serviceBwrapArgs,
 
 /** Forge FA-12a, S-1 (static) and the shape of the launch: what reaches argv, the paths and the environment. The kernel's view of it is service.bwrap.test.ts. */
 const tools: ServiceTools = { systemdRun: "/t/systemd-run", systemctl: "/t/systemctl", env: "/t/env", prlimit: "/t/prlimit", bwrap: "/t/bwrap", node: "/nix/store/aaa-nodejs-22.1.0/bin/node" };
-const runtime = { binds: ["/nix/store"], links: [] };
+const runtime = { binds: ["/nix/store"], links: [], masks: [] };
 const INSTALL = "0a1b2c3d-1111-4222-8333-444455556666";
 const job = (over: Partial<ServiceStartJob> = {}): ServiceStartJob => ({
   v: 1, job_id: "9f9f9f9f-aaaa-4bbb-8ccc-ddddeeeeffff", runner_id: "7e7e7e7e-aaaa-4bbb-8ccc-ddddeeeeffff", install_id: INSTALL, generation: 3, origin: "marketplace", requires_engine: "any",
@@ -81,7 +81,7 @@ describe("S-1: what a job can reach", () => {
 });
 
 describe("the sandbox arguments", () => {
-  const args = serviceBwrapArgs({ runtime: { binds: ["/nix/store"], links: [{ target: "usr/lib64", at: "/lib64" }] }, bundleDir: "/s/bundle-1", dataDir: "/s/data", seccompFd: 4, disableUserns: true, node: tools.node, argv: ["node", "--", "server-dist/main.js"] });
+  const args = serviceBwrapArgs({ runtime: { binds: ["/nix/store"], links: [{ target: "usr/lib64", at: "/lib64" }], masks: [] }, bundleDir: "/s/bundle-1", dataDir: "/s/data", seccompFd: 4, disableUserns: true, node: tools.node, argv: ["node", "--", "server-dist/main.js"] });
   it("unshares every namespace, drops every capability and dies with the parent, none of it optional", () => {
     for (const flag of ["--unshare-user", "--unshare-pid", "--unshare-net", "--unshare-ipc", "--unshare-uts", "--unshare-cgroup", "--die-with-parent", "--new-session", "--disable-userns"]) expect(args, flag).toContain(flag);
     expect(args.slice(args.indexOf("--cap-drop"), args.indexOf("--cap-drop") + 2)).toEqual(["--cap-drop", "ALL"]);
@@ -111,12 +111,12 @@ describe("the sandbox arguments", () => {
 describe("the runtime closure and the limits", () => {
   const view = (dirs: string[], links: Record<string, string> = {}) => ({ isDir: (d: string) => dirs.includes(d), readLink: (d: string) => links[d] });
   it("binds only the store on NixOS", () => {
-    expect(serviceRuntime("/nix/store/x-nodejs/bin/node", view([]))).toEqual({ binds: ["/nix/store"], links: [] });
+    expect(serviceRuntime("/nix/store/x-nodejs/bin/node", view([]), [])).toEqual({ binds: ["/nix/store"], links: [], masks: [] });
   });
   it("binds /usr and the host's own layout elsewhere, and a Node prefix outside /usr as that prefix only", () => {
-    expect(serviceRuntime("/usr/bin/node", view(["/lib", "/bin"], { "/lib64": "usr/lib64", "/sbin": "usr/sbin" }))).toEqual({ binds: ["/usr", "/lib", "/bin"], links: [{ target: "usr/lib64", at: "/lib64" }, { target: "usr/sbin", at: "/sbin" }] });
-    expect(serviceRuntime("/opt/node-v22/bin/node", view([])).binds).toEqual(["/usr", "/opt/node-v22"]);
-    expect(() => serviceRuntime("node", view([]))).toThrow();
+    expect(serviceRuntime("/usr/bin/node", view(["/lib", "/bin"], { "/lib64": "usr/lib64", "/sbin": "usr/sbin" }), [])).toEqual({ binds: ["/usr", "/lib", "/bin"], links: [{ target: "usr/lib64", at: "/lib64" }, { target: "usr/sbin", at: "/sbin" }], masks: [] });
+    expect(serviceRuntime("/opt/node-v22/bin/node", view([]), ["/opt/runner/state"]).binds).toEqual(["/usr", "/opt/node-v22"]);
+    expect(() => serviceRuntime("node", view([]), [])).toThrow();
   });
   it("refuses a Node prefix that is, holds or sits directly in the home directory or the runner's state", () => {
     const at = (node: string, guarded: string[]) => () => serviceRuntime(node, view([]), guarded);
@@ -131,6 +131,24 @@ describe("the runtime closure and the limits", () => {
     // a version manager's own directory deeper in the home is a prefix that holds only a runtime
     expect(serviceRuntime("/export/home/u/.nvm/versions/node/v22/bin/node", view([]), ["/export/home/u"]).binds).toContain("/export/home/u/.nvm/versions/node/v22");
     expect(prefixRefusal("/opt/node-v22", ["/export/home/u", "/var/state"])).toBeUndefined();
+  });
+  it("refuses a prefix shaped like a home directory even when the runner was told to protect nothing", () => {
+    const at = (node: string) => () => serviceRuntime(node, view([]), []);
+    expect(at("/home/someone/bin/node")).toThrow(/home directory/);
+    expect(at("/root/bin/node")).toThrow(/home directory/);
+    expect(at("/root/.nvm/versions/node/v22/bin/node")).toThrow(/home directory/);
+    expect(at("/opt/node-v22/bin/node")).not.toThrow();
+  });
+  it("masks the etc directory of a bound version-manager prefix with an empty read-only tmpfs, and only that", () => {
+    const prefix = "/export/home/u/.nvm/versions/node/v22";
+    const runtime = serviceRuntime(`${prefix}/bin/node`, view([`${prefix}/etc`]), ["/export/home/u"]);
+    expect(runtime.masks).toEqual([`${prefix}/etc`]);
+    const args = serviceBwrapArgs({ runtime, bundleDir: "/s/b", dataDir: "/s/d", seccompFd: 4, disableUserns: false, node: `${prefix}/bin/node`, argv: ["node", "--", "server-dist/i.cjs"] });
+    const at = args.indexOf(`${prefix}/etc`) - 1;
+    expect(args.slice(at, at + 4)).toEqual(["--tmpfs", `${prefix}/etc`, "--remount-ro", `${prefix}/etc`]);
+    expect(at).toBeGreaterThan(args.indexOf(prefix));
+    expect(serviceRuntime(`${prefix}/bin/node`, view([]), ["/export/home/u"]).masks).toEqual([]);
+    expect(serviceRuntime("/nix/store/x-nodejs/bin/node", view(["/nix/store/etc"]), []).masks).toEqual([]);
   });
   it("states the scope properties and the limits the kernel must read back", () => {
     const limits = { memory_mb: 128, tasks: 32, cpu_percent: 25 };

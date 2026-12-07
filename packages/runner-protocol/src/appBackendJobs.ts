@@ -23,7 +23,9 @@ export const APP_BACKEND_BUNDLE_DIR = "server-dist/";
 
 /** Names the author may not give a secret: they would change how the process or the platform's own tools run. The database applies the same rule at issue. */
 const RESERVED_SECRET_NAME = /^(?:PATH|HOME|USER|SHELL|TMPDIR|HTTP_PROXY|HTTPS_PROXY|NO_PROXY|ALL_PROXY)$|^(?:NODE_|LD_|DYLD_|FX_|SSL_|NPM_)/i;
-export const isAppBackendSecretName = (value: string): boolean => /^[A-Z][A-Z0-9_]{0,63}$/.test(value) && !RESERVED_SECRET_NAME.test(value);
+/** Names that would change how the host-side tools (systemd-run, env, prlimit, bwrap) or the loader behave. The runner refuses the same names when it builds the spawn environment; it imports this one definition so the two cannot drift. */
+export const HOST_TOOL_SECRET_NAME = /^(?:SYSTEMD_|DBUS_|XDG_|LC_|MALLOC_|LD_)|^(?:GLIBC_TUNABLES|GCONV_PATH|LOCPATH|LANG|LANGUAGE|TZDIR|HOSTALIASES|RESOLV_HOST_CONF|BASH_ENV|ENV)$/;
+export const isAppBackendSecretName = (value: string): boolean => /^[A-Z][A-Z0-9_]{0,63}$/.test(value) && !RESERVED_SECRET_NAME.test(value) && !HOST_TOOL_SECRET_NAME.test(value);
 /** A path inside server-dist: relative, no `.` or `..` segment, no leading dash in any segment, no control character, no backslash. */
 export const isAppBackendPath = (value: string): boolean =>
   value.startsWith(APP_BACKEND_BUNDLE_DIR) && value.length <= 200 && !/[\u0000-\u001f\u007f\\]/.test(value) && value.split("/").every((s) => s !== "" && s !== "." && s !== ".." && !s.startsWith("-"));
@@ -117,11 +119,12 @@ export const APP_BACKEND_DESIRED_PATH = "/api/runner/app-backend/desired";
 export const APP_BACKEND_STATE_PATH = (installId: string): string => `/api/runner/app-backend/installs/${installId}/state`;
 export const APP_BACKEND_STATES = ["starting", "running", "crashed", "resource_abuse", "stopped", "failed"] as const;
 export const APP_BACKEND_STATE_CODES = ["none", "start_failed", "bundle_mismatch", "secret_unavailable", "exit_nonzero", "out_of_memory", "disk_full", "resource_limit", "egress_abuse", "unsupported"] as const;
-export const APP_BACKEND_SECRET_VALUE_MAX_CHARS = 16_384;
+/** A secret value is capped in UTF-8 bytes, not characters, so a multi-byte value cannot be larger than its limit says. The reply is still bounded by the runner's 512 KiB transport cap, which JSON escaping of control characters in values can exceed: such a reply is refused closed. */
+export const APP_BACKEND_SECRET_VALUE_MAX_BYTES = 16_384;
 
 /** The secrets route takes an empty body: the job id in the path is the whole question. */
 export const AppBackendSecretsRequest = strict({});
-export const AppBackendSecretsReply = strict({ secrets: z.array(strict({ name: secretName, value: z.string().max(APP_BACKEND_SECRET_VALUE_MAX_CHARS) })).max(20) });
+export const AppBackendSecretsReply = strict({ secrets: z.array(strict({ name: secretName, value: z.string().max(APP_BACKEND_SECRET_VALUE_MAX_BYTES).refine((v) => new TextEncoder().encode(v).byteLength <= APP_BACKEND_SECRET_VALUE_MAX_BYTES, "over the byte cap") })).max(20) });
 /** What a runner says about an install: a state and a code, both closed. The install is in the path. */
 export const AppBackendStateReport = strict({ state: z.enum(APP_BACKEND_STATES), code: z.enum(APP_BACKEND_STATE_CODES) });
 export const AppBackendStateReply = strict({ recorded: z.literal(true) });

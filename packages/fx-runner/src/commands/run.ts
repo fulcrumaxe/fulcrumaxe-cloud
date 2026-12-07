@@ -29,7 +29,10 @@ import { readVmToken } from "../credentials/vmToken.js";
 import { createAdmission } from "../daemon/admission.js";
 import { createUsageGate } from "../daemon/usageGate.js";
 import { createFootprintStore } from "../daemon/footprints.js";
-import { machineMemoryBytes, realResourceProbe, type ResourceProbe } from "../daemon/resources.js";
+import { machineMemoryBytes, realResourceProbe, withReservedMemory, type ResourceProbe } from "../daemon/resources.js";
+import { createAppBackendRuntime, engineBusyForApps, realSupervise, type AppBackendRuntime } from "../daemon/appBackendRun.js";
+import { realServiceProbeDeps } from "../daemon/appBackendHost.js";
+import { probeServiceLimits } from "../sandbox/serviceProbe.js";
 import { CANARY_BLOCK_HINT, claimBlockReason, ensureInstructionCanary } from "../instructionCanaryState.js";
 import { isDraining, isPaused, loadSettings, omitsDevToken, setDraining } from "../runnerSettings.js";
 import { completeCaps, engineLineOf, engineMismatchClaimBlock, limitsClaimBlock, type ClaimBlock, type SandboxEngine, type VmHostFacts } from "../vm/limits.js";
@@ -540,10 +543,12 @@ export async function runCommand(ctx: CommandContext, host: RunHost, hooks: RunH
       },
       log: (line) => ctx.out(line),
     });
-    const client = createRunnerClient({ engineLease: leaseGuard, machineCommands: createMachineCommandReceiver({ keyring, runnerId: registration.runner_id, now: ctx.now, login: claudeLogin, gh: ghLogin, log: (line) => ctx.out(line), statePath: path.join(ctx.stateDir, "machine-commands-state.json"), uid: ctx.uid }), origin: registration.cloud_origin, key, now: ctx.now, fetchFn: ctx.fetchFn, bypass: requireUsable(ctx.bypass), protocolVersion: RUNNER_PROTOCOL_VERSION, sandboxCommands: createSandboxCommandReceiver({ keyring, runnerId: registration.runner_id, now: ctx.now, log: (line) => ctx.out(line), statePath: path.join(ctx.stateDir, "sandbox-commands-state.json"), uid: ctx.uid, ...(vm === undefined ? {} : { lifecycle: daemonSandboxLifecycle(vm.sdk) }) }), ...(inventoryReporter === undefined ? {} : { sandboxInventory: inventoryReporter, heartbeatInventory: () => cloudHeartbeatInventory }),
+    // Forge FA-12b3b: the app backend host's runtime; built once the dispatcher is (below), so the client and the probes reach it through this.
+    let appBackends: AppBackendRuntime | undefined;
+    const client = createRunnerClient({ engineLease: leaseGuard, appBackendReply: (digest) => appBackends?.onReply(digest), machineCommands: createMachineCommandReceiver({ keyring, runnerId: registration.runner_id, now: ctx.now, login: claudeLogin, gh: ghLogin, log: (line) => ctx.out(line), statePath: path.join(ctx.stateDir, "machine-commands-state.json"), uid: ctx.uid }), origin: registration.cloud_origin, key, now: ctx.now, fetchFn: ctx.fetchFn, bypass: requireUsable(ctx.bypass), protocolVersion: RUNNER_PROTOCOL_VERSION, sandboxCommands: createSandboxCommandReceiver({ keyring, runnerId: registration.runner_id, now: ctx.now, log: (line) => ctx.out(line), statePath: path.join(ctx.stateDir, "sandbox-commands-state.json"), uid: ctx.uid, ...(vm === undefined ? {} : { lifecycle: daemonSandboxLifecycle(vm.sdk) }) }), ...(inventoryReporter === undefined ? {} : { sandboxInventory: inventoryReporter, heartbeatInventory: () => cloudHeartbeatInventory }),
       // D#845 ON-1b: the machine's load rides the claim (protocol 22 and later; the client checks that). Every build reports it: placement refuses a machine whose load it never heard, and a build that
       // waited for `project_setup_v1` never sent one (that capability is not advertised yet), so no machine could take a project. The reporter sends at most once a minute.
-      hostLoad: createHostLoadReporter({ probe: hooks.probe ?? realResourceProbe({ platform: host.platform, diskPaths: [workspaceRoot, path.dirname(mirrorsRoot)], vmStatText: () => vmStat }), setupsRunning: () => machineJobDispatcher?.setupsRunning() ?? 0, now: ctx.now }), verifySignIn: () => readSignInState({ settings: () => loadSettings(stateDir).verify, home, now: () => ctx.now().getTime() }) });
+      hostLoad: createHostLoadReporter({ probe: withReservedMemory(hooks.probe ?? realResourceProbe({ platform: host.platform, diskPaths: [workspaceRoot, path.dirname(mirrorsRoot)], vmStatText: () => vmStat }), () => appBackends?.reservedBytes() ?? 0), setupsRunning: () => machineJobDispatcher?.setupsRunning() ?? 0, now: ctx.now }), verifySignIn: () => readSignInState({ settings: () => loadSettings(stateDir).verify, home, now: () => ctx.now().getTime() }) });
     // macOS: a resumed workspace's ignored build output is purged in a child under sandbox-exec that can write below the workspace only (D#6 RESUME-CLEAN-MAC).
     const sandboxedPurge = host.platform === "darwin" && host.selfCommand !== undefined ? createSandboxedPurge({ capture: host.engine.capture, selfCommand: host.selfCommand, stateDir, isFile: host.sandbox.isFile }) : undefined;
     const git = createGitPath({ platform: host.platform, pushLog, ...(sandboxedPurge === undefined ? {} : { sandboxedPurge }), capture: host.engine.capture, ...(host.engine.captureLarge === undefined ? {} : { captureLarge: host.engine.captureLarge }), envOptions, mirrorsRoot, stateDir, keepClear, signal: stopped.signal, log: (line) => ctx.out(line), ...(hooks.remoteUrl === undefined ? {} : { remoteUrl: hooks.remoteUrl }) });
@@ -965,7 +970,21 @@ export async function runCommand(ctx: CommandContext, host: RunHost, hooks: RunH
       leaseGuard.bind(leaseOn ? sessionStopperOf(sessionHandlers.engine_session_stop, sessionLock) : undefined);
       if (leaseOn) repoTokenStop.stop = sessionStopperOf(sessionHandlers.engine_session_stop, sessionLock, "token_refresh_failed");
       engineLeaseArmed = leaseOn;
-      const machineJobs = (machineJobDispatcher = createMachineJobDispatcher({ client, keyring, runnerId: registration.runner_id, now: ctx.now, handlers: { ...(setupHandler === undefined ? {} : { project_setup: setupHandler }), ...(updateHandler === undefined ? {} : { engine_update: updateHandler }), twin_seed: twinSeedHandler, twin_publish: twinPublishHandler, twin_sync: twinSyncHandler, ...(sessionHandlers === undefined ? {} : lockSessionHandlers(sessionHandlers, sessionLock)) },sandboxEngine: () => effectiveEngine(engine, loadSettings(stateDir).sandboxEngine), signal: stopped.signal, log: (event) => ctx.out(`fx-runner: machine job ${event.event}`) }));
+      // Forge FA-12b3b: a marketplace app starts only on a machine with no engine session or project, so any session, job in hand or held lease counts as busy.
+      const appBackendBusy = (ownJobs: number): boolean => engineBusyForApps({ sessions: sessionRegistry.list().length, jobsInHand: jobCount(), ownJobs, leaseHolding: leaseGuard.holding() });
+      const appBackendRuntime = (appBackends = createAppBackendRuntime({
+        stateDir,
+        client,
+        engine: () => effectiveEngine(engine, loadSettings(stateDir).sandboxEngine),
+        engineBusy: appBackendBusy,
+        totalMemoryMb: () => Math.floor((hooks.probe?.read().totalMemBytes ?? machineMemoryBytes()) / (1024 * 1024)),
+        now: () => ctx.now().getTime(),
+        say: (line) => ctx.out(line),
+        stopped: stopped.signal,
+        probeLimits: () => probeServiceLimits(realServiceProbeDeps({ homedir: home, env: host.env ?? {}, platform: host.platform, uid: host.uid, capture: host.engine.capture })),
+        supervise: realSupervise({ stateDir, uid: host.uid, capture: host.engine.capture, say: (line) => ctx.out(line) }),
+      }));
+      const machineJobs = (machineJobDispatcher = createMachineJobDispatcher({ appBackend: { generations: appBackendRuntime.generations, engineBusy: appBackendRuntime.engineBusy, host: appBackendRuntime.host }, client, keyring, runnerId: registration.runner_id, now: ctx.now, handlers: { ...(setupHandler === undefined ? {} : { project_setup: setupHandler }), ...(updateHandler === undefined ? {} : { engine_update: updateHandler }), twin_seed: twinSeedHandler, twin_publish: twinPublishHandler, twin_sync: twinSyncHandler, ...(sessionHandlers === undefined ? {} : lockSessionHandlers(sessionHandlers, sessionLock)) },sandboxEngine: () => effectiveEngine(engine, loadSettings(stateDir).sandboxEngine), signal: stopped.signal, log: (event) => ctx.out(`fx-runner: machine job ${event.event}`) }));
       // D#842 EB-3c: the engine bridge runs beside the claim loop, never under it: it is started here, nothing below awaits it, and it ends only when `finally` stops it.
       if (host.engineBridge !== undefined) {
         const cloud = { origin: registration.cloud_origin, key, now: ctx.now, fetchFn: ctx.fetchFn, bypass: requireUsable(ctx.bypass) };
@@ -1000,7 +1019,8 @@ export async function runCommand(ctx: CommandContext, host: RunHost, hooks: RunH
         signal: stopped.signal,
         // Several runs at once while the machine has room (D#6 C43-4). Settings and the pause are read again before every claim.
         admission: createAdmission({
-          probe: hooks.probe ?? realResourceProbe({ platform: host.platform, diskPaths: [workspaceRoot, path.dirname(mirrorsRoot)], vmStatText: () => vmStat }),
+          // Memory the app backends hold (their limits, and starts admitted but not yet running) is taken off what a claim may count on.
+          probe: withReservedMemory(hooks.probe ?? realResourceProbe({ platform: host.platform, diskPaths: [workspaceRoot, path.dirname(mirrorsRoot)], vmStatText: () => vmStat }), () => appBackends?.reservedBytes() ?? 0),
           footprints,
           ...(limits?.peak === undefined ? {} : { scopePeak: (runId: string) => limits.peak?.(runId), releaseScope: (runId: string) => limits.release?.(runId) }),
           settings: () => capUnenforced(loadSettings(stateDir), enforced),
@@ -1068,6 +1088,9 @@ export async function runCommand(ctx: CommandContext, host: RunHost, hooks: RunH
       if (end === "protected") throw new CliError(`Vercel Deployment Protection refused the request before it reached the runner API, so the runner's key was not judged and must not be revoked: ${ctx.bypass?.kind === "ok" ? `the secret in the file ${BYPASS_ENV_NAME} names was not accepted` : `${BYPASS_ENV_NAME} is not set`}. Set it to a file holding the project's Protection Bypass for Automation secret, then start fx-runner again (run: fx-runner doctor)`);
       return 0;
     } finally {
+      // Forge FA-12b3b: SIGTERM already started the shutdown (the runtime listens to the stop signal); this waits for it and ends the lease and sweep timers.
+      await appBackends?.shutdown();
+      appBackends?.close();
       await bridge?.stop();
       leaseEnd.abort();
       await leaseLook;

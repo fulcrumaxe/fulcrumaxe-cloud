@@ -145,6 +145,31 @@ describe("app backend jobs [pg]", () => {
     });
   });
 
+  describe("C3, C4: a host-tool secret name is a named refusal, not a fault", () => {
+    it("answers secret_name_refused (no job row) for names the database rule passes but the runner refuses", async () => {
+      for (const name of ["LANG", "LC_ALL", "GLIBC_TUNABLES", "SYSTEMD_X", "BASH_ENV"]) {
+        const r = await rig({ manifest: { ...MANIFEST, backend: { ...MANIFEST.backend, secrets: [{ name, label: name }] } } });
+        await h.admin.query("INSERT INTO app_install_secrets (install_id, account_id, name, sealed) VALUES ($1, $2, $3, 'x')", [r.installId, r.who.accountId, name]);
+        const res = await call(r, "start");
+        expect(res.status, name).toBe(409);
+        expect(code(res), name).toBe("secret_name_refused");
+        expect(await jobs(r)).toEqual([]);
+      }
+    });
+  });
+
+  describe("a schema failure that is not a refused secret name stays a fault", () => {
+    it("does not turn another ZodError from the signer into secret_name_refused", async () => {
+      const r = await rig();
+      const other = Object.assign(new Error("schema"), { name: "ZodError", issues: [{ message: "Expected string, received number", path: ["host"] }] });
+      const badSigner = async () => ({ keyId: "job-key-test", signEngineCommand: () => { throw new Error("unused"); }, signAppBackendJob: () => { throw other; } }) as never;
+      const res = await respond(() => issueAppBackendJob(h.deps({ engineCommandSigner: badSigner, appBackendLimit: () => r.limit.v }), { accountId: r.who.accountId, userId: r.who.userId }, r.appId, "start", { runner_id: r.runnerId }));
+      expect(res.status).toBe(500);
+      expect(code(res)).not.toBe("secret_name_refused");
+      expect(await jobs(r)).toEqual([]);
+    });
+  });
+
   describe("a declared secret needs a stored value", () => {
     it("refuses with secret_not_set while the store has no value, and issues once it has one", async () => {
       const r = await rig({ manifest: { ...MANIFEST, backend: { ...MANIFEST.backend, secrets: [{ name: "DATABASE_URL", label: "Database" }] } } });
