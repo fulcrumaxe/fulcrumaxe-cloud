@@ -30,7 +30,10 @@ const callItemSchema = z.object({
   phase: z.enum(["dispatched", "final", "aggregate"]),
   outcome: z.enum(["started", "ok", "refused", "error", "rate_limited"]),
   error_code: z.string().nullable(),
-  target_id: z.string().nullable(),
+  target_id: z
+    .string()
+    .nullable()
+    .describe("For a write op, the inner route's id. For `model.call` it is not an id: it holds the call's token counts as `in:N out:M`, and is empty when none were reported. Never an argument, a prompt or a reply."),
   count: z.number().int(),
   at: z.string(),
 });
@@ -44,7 +47,9 @@ export const appBridgeRoutes: RouteEntry[] = [
     summary: "Make one workspace call on behalf of an installed app",
     description:
       "Session only. Runs the named operation as the calling person, after checking the install, its approved version and permissions, the workspace status, the person's role and the call limits. " +
-      "Errors come from a closed set: `app_not_installed`, `version_not_approved`, `op_not_allowed`, `scope_not_approved:<scope>`, `forbidden_role`, `workspace_paused`, `rate_limited`, `audit_unavailable`, `surface_off`, `invalid_request`.",
+      "Errors come from a closed set: `app_not_installed`, `version_not_approved`, `op_not_allowed`, `scope_not_approved:<scope>`, `forbidden_role`, `workspace_paused`, `rate_limited`, `audit_unavailable`, `surface_off`, `invalid_request`. " +
+      "The `model.call` op (scope `model:call`) answers with the model's text and token counts, and adds `model_minute_limit` and `model_daily_limit` (429, no call made), `input_too_large` (413), " +
+      "`no_model_key`, `wrong_key_kind`, `unpriced_model` and `key_rejected` (409), `credits_exhausted` (402), `no_training_provider` (422) and `provider_error` (502).",
     extraResponses: {
       "403": "Errors `op_not_allowed`, `scope_not_approved:<scope>`, `forbidden_role` or `workspace_paused`.",
       "404": "Error `app_not_installed`.",
@@ -77,7 +82,7 @@ export const appBridgeRoutes: RouteEntry[] = [
     path: "/api/v1/app-bridge-calls",
     operationId: "listAppBridgeCalls",
     summary: "The newest apps-bridge call records of the account",
-    description: "Owner and admin only, session only. Rows hold the operation, the outcome and a closed error code; never an argument, a result or a body.",
+    description: "Owner and admin only, session only. Rows hold the operation, the outcome and a closed error code; never an argument, a result or a body. `target_id` is an id for a write op and the token counts (`in:N out:M`) for `model.call`.",
     principals: ["session"],
     minRole: "admin",
     idempotency: "never",

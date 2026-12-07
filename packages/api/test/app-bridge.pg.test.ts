@@ -322,15 +322,15 @@ describe('apps bridge [pg]', () => {
       expect(validateOpTable([{ ...OP_TABLE[0]!, op: 'runs.other', scope: 'runs:cancel' }], ROUTES).join()).toContain('scope');
     });
 
-    it('the op set is exact: no run events, no usage ops, no scope maps usage:read, and a confirm op never names a route', () => {
+    it('the op set is exact: no run events, no usage ops, no scope maps usage:read, and a confirm op never names a route (and nor does the model op)', () => {
       expect(OP_TABLE.map((r) => r.op).sort()).toEqual(
         ['runs.list', 'runs.get', 'runs.cancel', 'work_items.list', 'work_items.get', 'work_items.timeline', 'work_items.setPriority', 'repos.list', 'repos.get', 'discussions.list',
-          'discussions.get', 'discussions.comments', 'discussions.postComment', 'engine.command'].sort(),
+          'discussions.get', 'discussions.comments', 'discussions.postComment', 'engine.command', 'model.call'].sort(),
       );
       const names = OP_TABLE.flatMap((r) => [r.op, r.operationId ?? '']);
       for (const gone of ['listRunEvents', 'getUsage', 'getStats']) expect(names).not.toContain(gone);
       expect(OP_TABLE.some((r) => r.scope === 'usage:read')).toBe(false);
-      expect(OP_TABLE.filter((r) => r.cls === 'confirm').every((r) => r.operationId === undefined)).toBe(true);
+      expect(OP_TABLE.filter((r) => r.cls !== 'dispatch').every((r) => r.operationId === undefined)).toBe(true);
       for (const r of OP_TABLE) expect(APP_SCOPES as readonly string[], r.op).toContain(r.scope);
     });
   });

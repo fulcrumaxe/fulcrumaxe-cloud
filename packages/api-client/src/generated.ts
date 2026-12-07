@@ -2103,7 +2103,7 @@ export interface Operations {
     query: undefined;
     body: {
       bundleSha256: string;
-      scopes: Array<"engine:timeline:read" | "engine:repos:read" | "engine:commands:send" | "backend:call" | "identity:token" | "runs:read" | "work_items:read" | "repos:read" | "usage:read" | "discussions:read" | "work_items:write" | "runs:cancel" | "comments:write">;
+      scopes: Array<"engine:timeline:read" | "engine:repos:read" | "engine:commands:send" | "backend:call" | "identity:token" | "runs:read" | "work_items:read" | "repos:read" | "usage:read" | "discussions:read" | "work_items:write" | "runs:cancel" | "comments:write" | "model:call">;
     };
     response: {
       installId: string;
@@ -2116,7 +2116,7 @@ export interface Operations {
     query: undefined;
     body: {
       bundleSha256: string;
-      scopes: Array<"engine:timeline:read" | "engine:repos:read" | "engine:commands:send" | "backend:call" | "identity:token" | "runs:read" | "work_items:read" | "repos:read" | "usage:read" | "discussions:read" | "work_items:write" | "runs:cancel" | "comments:write">;
+      scopes: Array<"engine:timeline:read" | "engine:repos:read" | "engine:commands:send" | "backend:call" | "identity:token" | "runs:read" | "work_items:read" | "repos:read" | "usage:read" | "discussions:read" | "work_items:write" | "runs:cancel" | "comments:write" | "model:call">;
     };
     response: {
       ok: true;
@@ -2138,7 +2138,7 @@ export interface Operations {
     };
     query: undefined;
     body: {
-      scope: "engine:timeline:read" | "engine:repos:read" | "engine:commands:send" | "backend:call" | "identity:token" | "runs:read" | "work_items:read" | "repos:read" | "usage:read" | "discussions:read" | "work_items:write" | "runs:cancel" | "comments:write";
+      scope: "engine:timeline:read" | "engine:repos:read" | "engine:commands:send" | "backend:call" | "identity:token" | "runs:read" | "work_items:read" | "repos:read" | "usage:read" | "discussions:read" | "work_items:write" | "runs:cancel" | "comments:write" | "model:call";
     };
     response: {
       ok: true;

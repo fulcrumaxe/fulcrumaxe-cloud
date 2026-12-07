@@ -28,7 +28,7 @@
       "pattern": "^(?:(?!\\.\\.?\\/)[A-Za-z0-9._@+~-]+\\/)*(?!\\.\\.?$)[A-Za-z0-9._@+~-]+$"
     },
     "scopes": {
-      "maxItems": 13,
+      "maxItems": 14,
       "type": "array",
       "items": {
         "type": "string",
@@ -45,7 +45,8 @@
           "discussions:read",
           "work_items:write",
           "runs:cancel",
-          "comments:write"
+          "comments:write",
+          "model:call"
         ]
       },
       "uniqueItems": true

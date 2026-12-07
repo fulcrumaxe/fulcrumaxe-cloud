@@ -21,6 +21,7 @@ export const APP_SCOPES = [
   "work_items:write",
   "runs:cancel",
   "comments:write",
+  "model:call",
 ] as const;
 export type AppScope = (typeof APP_SCOPES)[number];
 
