@@ -15,7 +15,26 @@ export const ENGINE_SECTION_MARKERS: Readonly<Record<string, { start: string; en
   ".gitignore": { start: "# >>> AUTONOMOUS_TEAM_BOOTSTRAP_GITIGNORE_START >>>", end: "# <<< AUTONOMOUS_TEAM_BOOTSTRAP_GITIGNORE_END <<<" },
 });
 
-const LINE = /[^\n\r\v\f\x1c-\x1e\x85\u2028\u2029]*(?:\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029])|[^\n\r\v\f\x1c-\x1e\x85\u2028\u2029]+/g;
+/**
+ * The marker pairs a layout 2 install writes, by file, in addition to the one above (an install of either layout leaves exactly one pair in the file). The CLAUDE.md pair is
+ * `<!-- FULCRUMAXE:BEGIN v2 -->` and `<!-- FULCRUMAXE:END -->`; layout 2's `.gitignore` block keeps the legacy pair.
+ */
+export const ENGINE_SECTION_MARKERS_V2: Readonly<Record<string, { start: string; end: string }>> = Object.freeze({
+  "CLAUDE.md": { start: "<!-- FULCRUMAXE:BEGIN v2 -->", end: "<!-- FULCRUMAXE:END -->" },
+});
+
+/**
+ * `stripMarkedSection` for a root file of the engine, whichever layout's pair it holds. Both pairs in one file (an install that was moved and left the old block) is `unclear`: the
+ * caller leaves the file alone, as it does for a doubled marker.
+ */
+export function stripEngineSection(path: string, text: string, installedText?: string | null): SectionResult {
+  const pairs = [ENGINE_SECTION_MARKERS[path], ENGINE_SECTION_MARKERS_V2[path]].filter((p): p is { start: string; end: string } => p !== undefined);
+  const found = pairs.map((p) => stripMarkedSection(text, p.start, p.end, installedText)).filter((r) => r.kind !== "absent");
+  if (found.length > 1) return { kind: "unclear" };
+  return found[0] ?? { kind: "absent" };
+}
+
+const LINE =/[^\n\r\v\f\x1c-\x1e\x85\u2028\u2029]*(?:\r\n|[\n\r\v\f\x1c-\x1e\x85\u2028\u2029])|[^\n\r\v\f\x1c-\x1e\x85\u2028\u2029]+/g;
 /** `str.splitlines(keepends=True)`. */
 const splitLines = (text: string): string[] => text.match(LINE) ?? [];
 /** Python's `str.isspace` set (it does not hold U+FEFF, and does hold \x1c-\x1f and \x85). */
