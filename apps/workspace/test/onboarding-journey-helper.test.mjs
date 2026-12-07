@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { MockIdentity, MockPublic, PERSON, BOT, SENTINELS, leaks } from "../e2e/helpers/onboarding-b.ts";
+import { FAMILIES, MockFailures } from "../e2e/helpers/onboarding-failures.ts";
 import { LINK_CODE, MockOnboarding, contractError, gate, liveSettings, machineNumber } from "../e2e/helpers/onboarding-journey.ts";
 
 const STAGING = "https://cloud-staging.vercel.app";
@@ -133,5 +134,39 @@ describe("the ON-17b mocks (J1b, J12) answer in published shapes", () => {
     expect(m.handle("GET", "/api/runners/repos/picker").json.repos[0].visibility).toBe("public");
     expect(m.handle("GET", "/api/v1/engine/settings").json.operate_enabled).toBe(false);
     expect(m.failures).toEqual([]);
+  });
+});
+
+describe("J3: MockFailures", () => {
+  it("each family's broken and repaired onboarding answers fit the published schema, and the repair changes what the page reads", () => {
+    const m = new MockFailures();
+    const read = () => m.handle("GET", "/api/v1/onboarding").json.tracks[1].steps;
+    const step = (name) => read().find((s) => s.step === name);
+    expect(FAMILIES).toHaveLength(7);
+    for (const f of FAMILIES) {
+      m.begin(f);
+      const before = JSON.stringify(read());
+      m.handle("GET", "/api/runners");
+      m.handle("GET", "/api/machines");
+      m.repair();
+      expect(JSON.stringify(read()), f).not.toBe(before);
+    }
+    m.begin("bundle_refused");
+    expect(step("install").failure).toMatchObject({ code: "bundle_refused", reason: "workflow" });
+    m.begin("engine_checksum");
+    expect(step("install")).toMatchObject({ state: "failed", failure: { code: "engine_checksum" } });
+    m.begin("pr_closed");
+    expect(step("install")).toMatchObject({ state: "active", pr_state: "closed" });
+    m.begin("microvm_helper_missing");
+    expect(step("machine")).toMatchObject({ tier: "standard", kvm: "present", helper_missing: true });
+    expect(m.handle("GET", "/api/machines").json.machines[0]).toMatchObject({ tier: "standard", running: null });
+    m.begin("vm_memory_low");
+    expect(step("machine").preflight[0].code).toBe("vm_memory_low");
+    m.begin("machine_offline");
+    expect(m.handle("GET", "/api/runners").json.runners[0]).toMatchObject({ state: "offline" });
+    m.repair();
+    expect(m.handle("GET", "/api/runners").json.runners[0].state).toBe("online_idle");
+    expect(m.failures).toEqual([]);
+    expect(m.validated).toContain("GET /api/v1/onboarding");
   });
 });

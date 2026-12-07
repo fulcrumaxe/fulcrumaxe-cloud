@@ -1,7 +1,7 @@
 # Onboarding journeys (J1 here; J1b, J2, J3, J4, J5, J11, J12 and J-TW stack on it)
 
 Spec: `apps/workspace/e2e/journey-onboarding-j1.spec.ts`. Shared code, the mock and the gate: `apps/workspace/e2e/helpers/onboarding-journey.ts` (the staging
-origin rules are `helpers/journey.ts`'s). Config: `apps/workspace/playwright.onboarding-journeys.config.ts`, one project per journey family (`j1`, `j4`, `j5`, `j1b`, `j2`, `j11`, `j12`; J1b, J2, J11 and J12 also run as `<id>-phone` and `<id>-tablet`). Every journey
+origin rules are `helpers/journey.ts`'s). Config: `apps/workspace/playwright.onboarding-journeys.config.ts`, one project per journey family (`j1`, `j4`, `j5`, `j1b`, `j2`, `j3`, `j11`, `j12`; J1b, J2, J3, J11 and J12 also run as `<id>-phone` and `<id>-tablet`). Every journey
 acts through the app's own controls, reloads and reads the result back. Ledger rows (`test-results/onboarding-ledger.jsonl`, or `JOURNEY_LEDGER`) carry
 `mode` (`dry` or `live`), `label` (`mock` in a dry run; `nested`, `real-hetzner` or `dev install` live), journey, name, value and source (`ui`, `api`, `machine`, `fixture`).
 
@@ -85,6 +85,32 @@ Spec `journey-onboarding-j2.spec.ts` (project `j2`). Dry run against `MockNew`: 
 
 Live variables: `JOURNEY_NEW_REPO_NAME` (the repo's name in the Create form; the owner is the one the app offers). The Create step stops on GitHub's own page and prints `MANUAL STEP`: the owner approves with the test account. The interview needs the template bundle (`FX_INTERVIEW_MANIFESTS_FILE`, on the deploy); without it the door says "The project interview is not set up here yet." and the journey stops there. Delete the repo on GitHub after Remove (Remove keeps it).
 
+## J3, the seven failure families
+
+Spec `journey-onboarding-j3.spec.ts` (project `j3`, and `j3-phone`, `j3-tablet`). Dry run against `MockFailures` (`helpers/onboarding-failures.ts`). Each family is one test: the project is put in the broken state, a reload shows the family's §4 sentence on its step
+**exactly once** (the page's own `fixFor`, read from the page, so a reworded sentence fails here) and never the closed code; the cause is repaired and the **open** window must clear the sentence with no reload (a marker on the page must survive); a reload shows it still gone.
+`copy_matches` is 7 of 7 (J3.8). A failure names its family. Live: the spec prints `MANUAL STEP: <cause>`, waits for the sentence, prints `MANUAL STEP: <repair>`, waits for it to clear. Live variables beyond J1's: `J3.machine_name` (as the page shows it) and `J3.helper_missing_claims` in the machine file.
+The Team Lead runs the seven in this order on the J1 VM and project, with the VM put back between each (check with `fx-runner doctor` and the Machines tab).
+
+| # | Family | Where it shows | Cause (live) | Put it back |
+|---|---|---|---|---|
+| 1 | `claude_signed_out` | the **Claude** step: "Run claude on <machine> and sign in" (a microVM machine also shows the token lines under it) | the machine's Claude credential. The runner's own file is `~/.fx-runner/credentials/claude-vm-token` (microVM tier; `credentials/vmToken.ts`); the CLI's login is checked with `claude auth status` (`engines/claude/authStatus.ts`; the runner reads no file of its own for it). Move whichever `fx-runner doctor` says the machine uses aside, wait for the chip | move it back (mode 0600, same owner); no owner click |
+| 2 | `microvm_helper_missing` | **Connect a machine** step line, and the Machines card (hint with `fx-runner vm install`) | `sudo fx-runner vm uninstall` | `sudo fx-runner vm install` |
+| 3 | `vm_memory_low` | **Connect a machine** step: "<machine> is low on memory; an engine needs 4 GB…" | hold memory on the VM until `MemAvailable` is under 4 GB (`MEMORY_FREE_MIN_BYTES`, `packages/fx-runner/src/daemon/preflight.ts`); not a guest RAM setting, which trips other checks | release it |
+| 4 | `machine_offline` | the **Claude** step: "<machine> is offline (last seen N min ago)"; Machines shows Offline | stop the `fx-runner` service until the heartbeat lapses | start the service |
+| 5 | install PR closed | the **Install** step: "The install PR was closed. Reopen it, or Start install again" | `gh pr close` on the install PR in the throwaway repo | `gh pr reopen` |
+| 6 | `engine_checksum` | the **Install** step, Needs attention, with Try again | see below | withdraw the row, press **Try again** |
+| 7 | `bundle_refused: workflow` | the **Install** step: "The install produced changes we couldn't accept (workflow). Nothing was pushed" | see below | withdraw the row, press **Try again** |
+
+Family 2 also reads, from the same VM, that the project claims nothing while the helper is missing (`J3.helper_missing_claims` is 0: the runner's claim answer) and that the Machines card does not list the project as running on the Standard tier. The page has no fallback to Standard: the card keeps the helper hint and the project is not shown running.
+
+**Rows 6 and 7 (staging only).** The Team Lead publishes a dev `engine_releases` row through `platform_ops` with `published_by` `dev-install`, as for 0.0.1, and withdraws it afterwards by setting `withdrawn_at` (rows are never deleted). Row 6: a version above the current one with a deliberately wrong `tarball_sha256`.
+Row 7: a version above the current one whose `commit_sha` is a commit on a fork of the engine repo under the test org whose bootstrap writes `.github/workflows/<x>.yml`; delete the fork with the other test repos. **The selection rule** (`packages/runner-cloud/src/setupJobs.ts`, the same in `engineUpdate.ts`): the setup takes
+`WHERE withdrawn_at IS NULL AND min_runner_protocol <= <the placed machine's protocol> AND version ~ '^\d{1,6}\.\d{1,6}\.\d{1,6}$' ORDER BY published_at DESC, id DESC LIMIT 1`. So the bad row is chosen if it is the newest published, its version is plain `N.N.N`, and its `min_runner_protocol` is at most the machine's. Publish it last, with a `published_at` after the
+current release, and keep `min_runner_protocol` at or below the runner's. A withdrawn row is skipped, so after withdrawing, **Try again** installs the good release. The rule picks the bad row as needed, so no product change is wanted.
+
+Put-back checks: the sandbox helper (`systemctl status fx-vmhelper`), the credential file back with its old mode, `free -m` above 4 GB, `fx-runner service status` running, the install PR open, and both dev rows showing `withdrawn_at`.
+
 ## J11, the Team app on push
 
 Spec `journey-onboarding-j11.spec.ts` (project `j11`). A pair of Team tabs held open for the window below, with the GETs on the Team routes (the engine's routes and the dials) counted.
@@ -166,4 +192,4 @@ Treat `test-results/` (traces and the saved sign-in file) as secret: it holds se
 - **Live run:** the same page numbers on real machinery, plus the VM's own numbers (`source: machine`): preflight counts, install sub-steps, the sandbox's name.
 - **Neither:** nothing is left out. The numbers only GitHub or a machine can give (J1b's PR author and sentinel count, J2's first commit, J11's function-log count, J12's writes) are the mock's in a dry run (`fixture`) and the machine file's live.
 
-Dry run, one project at a time: `--project=j1`, `--project=j4`, `--project=j5`, `--project=j1b`, `--project=j2`, `--project=j11`, `--project=j12` (and the `-phone` and `-tablet` forms of the last four).
+Dry run, one project at a time: `--project=j1`, `--project=j4`, `--project=j5`, `--project=j1b`, `--project=j2`, `--project=j3`, `--project=j11`, `--project=j12` (and the `-phone` and `-tablet` forms of the last five).
