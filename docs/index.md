@@ -35,7 +35,7 @@ Sources:
 - [`@fx/model-connection`](packages/model-connection.md) — customer bring-your-own-key model connections, the sealed Hetzner token, the sealed GitHub and Claude sign-in codes and the sealed chunks of an engine's state carried on a move.
 - [`@fx/roles`](packages/roles.md) — the ported role cards and the manifest that binds them.
 - [`@fx/gh-policy`](packages/gh-policy.md) — pure decision engine for the GitHub proxy.
-- [`@fx/app-manifest`](packages/app-manifest.md) — workspace app manifest, bundle checks and the content store's interface.
+- [`@fx/app-manifest`](packages/app-manifest.md) — workspace app manifest, bundle checks and the content store's interface (the store and the catalogue behind it are in `@fx/db`).
 - [`@fx/trust`](packages/trust.md) — untrusted-text provenance gate.
 - [`@fx/test-guard`](packages/test-guard.md) — vitest setup that fails any test reaching a model API.
 - [`@fx/sitekit-claims`](packages/sitekit-claims.md) — claim schema and the render-refuses-unverified gate.
@@ -46,13 +46,13 @@ Sources:
 
 ## Apps
 
-- [`apps/web`](apps/web.md) — the Next.js App Router console, including the `/link` page where a person approves a machine, the Machines routes (including a machine's switch to another project), the install pull request, plan draft, survey, engine update, engine stop retry and private twin routes (including approving a changed rule file), the session rate limits, the product surfaces an account has (which the shell, the runner routes, the assistant, handoff and plan-import routes, the GitHub proxy's sandbox path and the scheduled sweeps follow), the one strict session-cookie parser, the route a rented server's boot script reports its setup step to, and the `/install.sh` route for the runner.
-- [`apps/workspace`](apps/workspace.md) — the imported fulcrumaxe workspace UI, filtered to a cloud build profile; its first-party apps (onboarding, with its engine track and the retry of a failed install, Machines with its SSH keys and a rented server's setup step, Model Key with its labs probe, pipeline, needs-you, team, with its failed-stop row, engine update card and next-step card, runs and others) are under `apps/workspace/apps/`.
+- [`apps/web`](apps/web.md) — the Next.js App Router console, including the `/link` page where a person approves a machine, the Machines routes (including a machine's switch to another project), the install pull request, plan draft, survey, engine update, engine stop retry and private twin routes (including approving a changed rule file), the session rate limits, the product surfaces an account has (which the shell, the runner routes, the assistant, handoff and plan-import routes, the GitHub proxy's sandbox path and the scheduled sweeps follow), the one strict session-cookie parser, the route a rented server's boot script reports its setup step to, the apps routes (publish from a runner, the file host for an install, an app's backend jobs and the runner's reads), the account data export and deletion routes, and the `/install.sh` route for the runner.
+- [`apps/workspace`](apps/workspace.md) — the imported fulcrumaxe workspace UI, filtered to a cloud build profile; its first-party apps (onboarding, with its engine track and the retry of a failed install, Machines with its SSH keys, a rented server's setup step and one project per machine, Model Key with its labs probe, pipeline, with its Inbox account notices, needs-you, team, with its failed-stop row, engine update card, next-step card, Engine Console (asks, command bar, Why table) and the deep link an engine email carries, runs and others) are under `apps/workspace/apps/`; the shell's apps bridge, the account deletion banner and the build's dynamic-import following are on the same page.
 - [`apps/live-e2e`](apps/live-e2e.md) — live end-to-end packs: manifest, selection, targets and the `plan` command.
 
 ## Cross-cutting
 
-- [Data model](data-model.md) — the tenant schema across all migrations.
+- [Data model](data-model.md) — the tenant schema across all migrations, up to `1181`.
 - [Security](security.md) — the tenancy, auth and RLS model, the engine bridge's trust rules (including checkout discovery and the recent sign-in a halt clear needs), the device-code link flow, the Engine plan's billing and coverage rules, the live-view lease, the `/install.sh` route, and the VM helper, microVM policy and egress, the job token's handling inside a microVM, signed sandbox commands, the OS-sandbox guest for a project setup, the claim-time binding of a job to its runner, the host's record of which engine-session disks started under the sudo drop, the model credential that stays on the host in an engine session, billing's Checkout and price rules, the twin publish rules and the account fences in the database, and the staging fake's gate.
 - [Operations](operations.md) — running and operating this repo, including the CI jobs and the dormant merge-queue rollup switch.
 - Operator runbooks (hosted Postgres, billing, staging) are not part of this public tree.
