@@ -407,7 +407,12 @@ describe('engine commands: issue, cancel, list [pg]', () => {
       expect((await rows(f.owner.accountId)).map((r) => r.state)).toEqual(['cancelled', 'cancelled']);
       const log = await audits(f.owner.accountId, 'engine_command.cancelled');
       expect(log).toHaveLength(2);
-      expect(log[0]).toMatchObject({ actor: f.admin.userId, payload: { repo_id: f.repo, command_id: a, kind: 'pause_loop' } });
+      // audits() has no ORDER BY, so find each row by its command rather than by position.
+      const byCommand = (id: string) => log.filter((r) => (r.payload as { command_id: string }).command_id === id);
+      expect(byCommand(a)).toHaveLength(1);
+      expect(byCommand(b)).toHaveLength(1);
+      expect(byCommand(a)[0]).toMatchObject({ actor: f.admin.userId, payload: { repo_id: f.repo, command_id: a, kind: 'pause_loop' } });
+      expect(byCommand(b)[0]).toMatchObject({ actor: f.owner.userId, payload: { repo_id: f.repo, command_id: b, kind: 'pause_loop' } });
     });
 
     it('a delivered command is 409 already_delivered and stays as it is; so is an applied one', async () => {
