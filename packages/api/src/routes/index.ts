@@ -74,6 +74,7 @@ import { accountNoticeRoutes } from "./account-notices.js";
 import { notificationPreferenceRoutes } from "./notification-preferences.js";
 import { enginePlanRoutes } from "./enginePlan.js";
 import { repoGithubIdentityRoutes } from "./repo-github-identity.js";
+import { repoPreflightRoutes } from "./repoPreflight.js";
 import { interviewSessionRoutes } from "./interview-sessions.js";
 import { newProjectInterviewRoutes } from "./new-project-interview.js";
 import { interviewGapRoutes } from "./interview-gap.js";
@@ -178,6 +179,7 @@ export const ROUTES: RouteEntry[] = [
   ...accountNoticeRoutes,
   ...enginePlanRoutes,
   ...repoGithubIdentityRoutes,
+  ...repoPreflightRoutes,
   ...interviewSessionRoutes,
   ...newProjectInterviewRoutes,
   ...interviewSignalsRoutes,

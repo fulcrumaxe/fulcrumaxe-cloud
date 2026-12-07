@@ -112,6 +112,7 @@ export const API_MODULES: Readonly<Record<string, ApiModuleClass>> = {
   "engine-watch": eng,
   "notification-preferences": eng,
   enginePlan: eng,
+  repoPreflight: eng,
   repoTwins: eng,
   "machine-credential": eng,
   "machine-servers": eng,
