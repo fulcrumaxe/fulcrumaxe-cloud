@@ -12,13 +12,19 @@ export interface InstallFile {
   deletions: number;
 }
 
+const ENGINE_DIR = ".fulcrumaxe/engine";
+/** The sandbox hook's two files, where each layout puts them. */
+const SANDBOX_HOOK_PATHS: readonly string[] = ["hooks/sandbox.py", "hooks/sandbox_rules.py", `${ENGINE_DIR}/hooks/sandbox.py`, `${ENGINE_DIR}/hooks/sandbox_rules.py`];
+
 /** The categories, in the order they are shown. The first one a path fits is its own; "other" takes the rest, so every file is in exactly one. `label` takes the count of its own files where the copy has an N. */
 export const INSTALL_SUMMARY_CATEGORIES = [
   { id: "plan", label: (_n: number, epics: number) => `Your project plan (\`docs/PRD.md\`, roadmap, ${epics} epics)`, fits: (p: string) => p === "docs/PRD.md" || p === ".autonomous-team/roadmap.json" || p.startsWith("epics/") },
   { id: "team", label: () => "The team's settings (`.autonomous-team/`)", fits: (p: string) => p.startsWith(".autonomous-team/") },
   { id: "scripts", label: (n: number) => `${n} helper scripts (\`scripts/\`)`, fits: (p: string) => p.startsWith("scripts/") },
   { id: "agents", label: () => "The agents' instructions (`CLAUDE.md`, `.claude/`)", fits: (p: string) => p === "CLAUDE.md" || p.startsWith(".claude/") },
-  { id: "hook", label: () => "The sandbox hook", fits: (p: string) => p === "hooks/sandbox.py" || p === "hooks/sandbox_rules.py" },
+  { id: "hook", label: () => "The sandbox hook", fits: (p: string) => SANDBOX_HOOK_PATHS.includes(p) },
+  // Layout 2 puts everything the engine owns under one folder; its two hook files stay in "hook" above, and a layout 1 install has no such folder.
+  { id: "engine", label: (n: number) => `${n} engine files (\`${ENGINE_DIR}/\`)`, fits: (p: string) => p.startsWith(`${ENGINE_DIR}/`) },
   { id: "other", label: (n: number) => `${n} other files`, fits: () => true },
 ] as const;
 

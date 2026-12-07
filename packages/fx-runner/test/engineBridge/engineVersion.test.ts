@@ -2,7 +2,7 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync }
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { readEngineVersion } from "../../src/engineBridge/engineVersion.js";
+import { readEngineLayout, readEngineVersion } from "../../src/engineBridge/engineVersion.js";
 
 const uid = process.getuid?.();
 let root: string;
@@ -152,5 +152,102 @@ describe("the engine manifest version", () => {
       put(JSON.stringify({ engine_version: "SECRET-TOKEN-123" }));
       expect(JSON.stringify(readEngineVersion(root, uid))).not.toContain("SECRET");
     });
+  });
+});
+
+/** D#893 NS-C-B1: a layout 2 install keeps the engine under .fulcrumaxe/engine/ and writes `layout: 2` in the install record. */
+describe("a layout 2 install (.fulcrumaxe/engine/)", () => {
+  const record = (body: object, mode = 0o644) => {
+    mkdirSync(path.join(root, ".autonomous-team"), { recursive: true });
+    writeFileSync(path.join(root, ".autonomous-team", "engine-install.json"), JSON.stringify(body), { mode });
+    chmodSync(path.join(root, ".autonomous-team", "engine-install.json"), mode);
+  };
+  const marker = (text: string, mode = 0o644) => {
+    mkdirSync(path.join(root, ".fulcrumaxe", "engine"), { recursive: true });
+    writeFileSync(path.join(root, ".fulcrumaxe", "engine", "VERSION"), text, { mode });
+    chmodSync(path.join(root, ".fulcrumaxe", "engine", "VERSION"), mode);
+  };
+
+  it("gives the same version and the right layout for a layout 1 record and a layout 2 record", () => {
+    record({ engine_version: "0.3.0" });
+    expect(readEngineVersion(root, uid)).toEqual({ ok: true, version: "0.3.0" });
+    expect(readEngineLayout(root, uid)).toBe(1);
+    record({ engine_version: "0.5.0", layout: 2 });
+    marker("0.5.0\n");
+    expect(readEngineVersion(root, uid)).toEqual({ ok: true, version: "0.5.0" });
+    expect(readEngineLayout(root, uid)).toBe(2);
+  });
+
+  it("reads .fulcrumaxe/engine/VERSION as the third source, with or without its line end", () => {
+    marker("0.5.0\n");
+    expect(readEngineVersion(root, uid)).toEqual({ ok: true, version: "0.5.0" });
+    marker("0.5.1");
+    expect(readEngineVersion(root, uid)).toEqual({ ok: true, version: "0.5.1" });
+    marker("0.5.2\r\n");
+    expect(readEngineVersion(root, uid)).toEqual({ ok: true, version: "0.5.2" });
+    expect(readEngineLayout(root, uid)).toBe(2); // no record, the folder says layout 2
+  });
+
+  it("prefers the manifest, then the install record, over VERSION", () => {
+    marker("9.9.9\n");
+    record({ engine_version: "0.5.0", layout: 2 });
+    expect(readEngineVersion(root, uid)).toEqual({ ok: true, version: "0.5.0" });
+    mkdirSync(path.join(root, "engine"));
+    writeFileSync(path.join(root, "engine", "manifest.json"), JSON.stringify({ engine_version: "1.2.3" }), { mode: 0o644 });
+    expect(readEngineVersion(root, uid)).toEqual({ ok: true, version: "1.2.3" });
+  });
+
+  it("does not fall through to VERSION past an unusable install record", () => {
+    marker("0.5.0\n");
+    record({ layout: 2 });
+    expect(readEngineVersion(root, uid)).toEqual({ ok: false, why: "bad_version" });
+    record({ engine_version: "0.5.0" }, 0o664);
+    expect(readEngineVersion(root, uid)).toEqual({ ok: false, why: "unsafe_manifest" });
+  });
+
+  it("refuses an unsafe, unusable or oversized VERSION, and never echoes its text", () => {
+    marker("latest; rm -rf\n");
+    expect(readEngineVersion(root, uid)).toEqual({ ok: false, why: "bad_version" });
+    marker("0.5.0\n", 0o664);
+    expect(readEngineVersion(root, uid)).toEqual({ ok: false, why: "unsafe_manifest" });
+    marker("SECRET-TOKEN-123\n");
+    expect(JSON.stringify(readEngineVersion(root, uid))).not.toContain("SECRET");
+    marker("1.2.3\n" + "x".repeat(64 * 1024));
+    expect(readEngineVersion(root, uid)).toEqual({ ok: false, why: "unsafe_manifest" });
+    expect(readEngineLayout(root, uid)).toBeNull();
+  });
+
+  it("refuses when .fulcrumaxe or .fulcrumaxe/engine is a link, a file or another user's", () => {
+    mkdirSync(path.join(root, "elsewhere", "engine"), { recursive: true });
+    writeFileSync(path.join(root, "elsewhere", "engine", "VERSION"), "0.5.0\n", { mode: 0o644 });
+    symlinkSync(path.join(root, "elsewhere"), path.join(root, ".fulcrumaxe"));
+    expect(readEngineVersion(root, uid)).toEqual({ ok: false, why: "unsafe_manifest" });
+    rmSync(path.join(root, ".fulcrumaxe"));
+    mkdirSync(path.join(root, ".fulcrumaxe"));
+    writeFileSync(path.join(root, ".fulcrumaxe", "engine"), "x");
+    expect(readEngineVersion(root, uid)).toEqual({ ok: false, why: "unsafe_manifest" });
+    rmSync(path.join(root, ".fulcrumaxe", "engine"));
+    mkdirSync(path.join(root, ".fulcrumaxe", "engine"));
+    writeFileSync(path.join(root, ".fulcrumaxe", "engine", "VERSION"), "0.5.0\n", { mode: 0o644 });
+    expect(readEngineVersion(root, (uid ?? 0) + 1)).toEqual({ ok: false, why: "unsafe_manifest" });
+    expect(readEngineLayout(root, (uid ?? 0) + 1)).toBeNull();
+  });
+
+  it("is no manifest, and no layout, when .fulcrumaxe holds only the user's own config", () => {
+    mkdirSync(path.join(root, ".fulcrumaxe"));
+    writeFileSync(path.join(root, ".fulcrumaxe", "env.yaml"), "a: 1\n", { mode: 0o644 });
+    expect(readEngineVersion(root, uid)).toEqual({ ok: false, why: "no_manifest" });
+    expect(readEngineLayout(root, uid)).toBeNull();
+    expect(readEngineLayout(path.join(root, "missing"), uid)).toBeNull();
+  });
+
+  it("reads a record's layout over the folder, and never reads an unknown layout as 1 or a missing one as 2", () => {
+    marker("0.5.0\n");
+    record({ engine_version: "0.5.0", layout: 1 });
+    expect(readEngineLayout(root, uid)).toBe(1);
+    record({ engine_version: "0.5.0", layout: 7 });
+    expect(readEngineLayout(root, uid)).toBeNull();
+    writeFileSync(path.join(root, ".autonomous-team", "engine-install.json"), "not json", { mode: 0o644 });
+    expect(readEngineLayout(root, uid)).toBeNull();
   });
 });

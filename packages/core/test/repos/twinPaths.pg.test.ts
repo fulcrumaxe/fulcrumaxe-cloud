@@ -51,7 +51,7 @@ describe('twin paths, install paths and adopted draft (core) [pg]', () => {
 
   it('the private set is the fixed roots and secret defaults, then the overlay globs and the install paths', () => {
     expect(twinPrivateGlobs({ overlayGlobs: ['a/**'], installPaths: ['tools/x.sh'] })).toEqual([...TWIN_FIXED_PRIVATE, 'a/**', 'tools/x.sh']);
-    expect(TWIN_FIXED_PRIVATE).toEqual(expect.arrayContaining(['.autonomous-team/**', '**/.claude/**', '**/CLAUDE.md', '**/CLAUDE.project.md', 'docs/PRD.md', 'epics/**', '**/.env', '**/.env.*', '**/*.pem', '**/*.key']));
+    expect(TWIN_FIXED_PRIVATE).toEqual(expect.arrayContaining(['.autonomous-team/**', '.fulcrumaxe/engine/**', '**/.claude/**', '**/CLAUDE.md', '**/CLAUDE.project.md', 'docs/PRD.md', 'epics/**', '**/.env', '**/.env.*', '**/*.pem', '**/*.key']));
   });
 
   it('a rule file under a fixed root needs no glob of its own; one outside the private set is refused, and the refusal is the app check (nothing is written)', async () => {

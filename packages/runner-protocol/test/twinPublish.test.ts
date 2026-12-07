@@ -47,7 +47,7 @@ describe("twin publish text", () => {
 
   it("keeps one list of the paths that are private on every twin", () => {
     expect(TWIN_FIXED_PRIVATE).toEqual([
-      ".autonomous-team/**", "**/.claude/**", "**/CLAUDE.md", "**/CLAUDE.project.md", "docs/PRD.md", "epics/**", "**/.env", "**/.env.*", "**/CLAUDE.local.md", "**/.mcp.json", "**/*.pem", "**/*.key",
+      ".autonomous-team/**", ".fulcrumaxe/engine/**", "**/.claude/**", "**/CLAUDE.md", "**/CLAUDE.project.md", "docs/PRD.md", "epics/**", "**/.env", "**/.env.*", "**/CLAUDE.local.md", "**/.mcp.json", "**/*.pem", "**/*.key",
       "**/.npmrc", "**/*.tfstate*", "**/*.tfvars", "**/id_rsa*", "**/id_ed25519*", "**/*.p12", "**/*.pfx", "**/credentials.json", "**/.envrc",
       "**/AGENTS.md", "**/.cursorrules", "**/.cursor/**", ".github/copilot-instructions.md",
     ]);
@@ -60,12 +60,12 @@ describe("twin publish text", () => {
       ".env", ".env.local", "site/web/.env", "site/web/.env.local", "a/b/c/.env.production",
       "CLAUDE.md", "pkgs/x/CLAUDE.md", "CLAUDE.project.md", "sub/CLAUDE.project.md", "CLAUDE.local.md", "pkgs/x/CLAUDE.local.md",
       ".claude/settings.json", "sub/.claude/settings.json", "a/b/.claude/x/y.json",
-      ".mcp.json", "tools/.mcp.json", "certs/a.pem", "x/y/z.key", ".autonomous-team/notes.md", "docs/PRD.md",
+      ".mcp.json", "tools/.mcp.json", "certs/a.pem", "x/y/z.key", ".autonomous-team/notes.md", ".fulcrumaxe/engine/VERSION", ".fulcrumaxe/engine/fx_engine/a/b.py", ".fulcrumaxe/engine/.venv/x", "docs/PRD.md",
       ".npmrc", "web/.npmrc", "infra/terraform.tfstate", "infra/x.tfstate.backup", "infra/prod.tfvars", "keys/id_rsa", "keys/id_rsa.pub", "a/id_ed25519", "a/b/c.p12", "a/b/c.pfx", "app/credentials.json", ".envrc", "web/.envrc",
       "AGENTS.md", "pkgs/x/AGENTS.md", ".cursor/rules/a.mdc", "sub/.cursor/rules/a.mdc", ".cursorrules", ".github/copilot-instructions.md",
     ];
     for (const p of mustBePrivate) expect(fixed.match(p), p).toBe(true);
-    for (const p of ["src/index.ts", "README.md", "docs/CLAUDE-notes.txt", "site/web/environment.ts", "claude.md.txt", "docs/agents.md.txt", "src/credentials.ts", "docs/id_rsa_guide.txt".replace("id_rsa_guide", "guide")]) expect(fixed.match(p), p).toBe(false);
+    for (const p of [".fulcrumaxe/runner-sandbox.json", ".fulcrumaxe/env.yaml", ".fulcrumaxe/roadmap.json", ".fulcrumaxe/engines/a", "x/.fulcrumaxe/engine/a", "src/index.ts", "README.md", "docs/CLAUDE-notes.txt", "site/web/environment.ts", "claude.md.txt", "docs/agents.md.txt", "src/credentials.ts", "docs/id_rsa_guide.txt".replace("id_rsa_guide", "guide")]) expect(fixed.match(p), p).toBe(false);
   });
 
   it("builds the base rules from the private repository: owner-qualified forms, the bare name when it is long enough and not inside the public names, and the public forms to mask", () => {
