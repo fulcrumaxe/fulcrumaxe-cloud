@@ -1,10 +1,9 @@
-import dns from "node:dns";
 import { chmodSync, lstatSync, unlinkSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import path from "node:path";
-import { assertPlainHost } from "../../sandbox/sandboxSettings.js";
-import { hostAddresses, isBlockedDestination } from "./address.js";
+import { hostAddresses } from "./address.js";
+import { decideConnect, defaultLookup, parseAuthority, plainHost, reachValidated, resolvePublic, withTimeout, type Lookup, type Refusal } from "./connectCore.js";
 import { parseEgressPolicy, type EgressPolicy } from "./policy.js";
 
 /**
@@ -20,17 +19,15 @@ import { parseEgressPolicy, type EgressPolicy } from "./policy.js";
  * connect cannot re-resolve, so there is no window between the check and the use (DNS rebinding).
  */
 export const EGRESS_VSOCK_PORT = 5253;
-const CONNECT_TIMEOUT_MS = 10_000;
-const LOOKUP_TIMEOUT_MS = 5_000;
 const MAX_CONNECTIONS = 256;
 
-export type Refusal = "bad_authority" | "port_refused" | "address_literal" | "bad_host" | "not_allowed" | "interception_required" | "dns_failed" | "blocked_address" | "connect_failed";
+// The decision core lives in `connectCore.ts` (shared with the service proxy); these names stay exported from here for their other users.
+export { plainHost, resolvePublic, withTimeout, type Lookup, type Refusal };
 export interface Decision {
   outcome: "allow" | Refusal;
   /** The requested host when it is a plain DNS name; "-" otherwise (the guest's text is not echoed). */
   host: string;
 }
-export type Lookup = (host: string, options: { all: true; verbatim: true }) => Promise<Array<{ address: string; family: number }>>;
 
 export interface EgressProxyOptions {
   /** The vsock directory the helper reported for this sandbox (`<jail_root>/vsock/<id>`), and the sandbox's id. */
@@ -73,44 +70,6 @@ export function assertVsockDir(dir: string, id: string, uid: number, sandboxGid?
   }
 }
 
-function parseAuthority(url: string | undefined): { host: string; port: number } | undefined {
-  const m = (url ?? "").match(/^([^:/@\s[\]]{1,253}):(\d{1,5})$/);
-  return m ? { host: m[1]!.toLowerCase(), port: Number(m[2]) } : undefined;
-}
-
-export function plainHost(host: string): boolean {
-  try {
-    assertPlainHost(host);
-    return true;
-  } catch {
-    // fx-swallow-ok: a name that is not a plain DNS name is answered with a fixed refusal
-    return false;
-  }
-}
-
-
-export const withTimeout = <T>(work: Promise<T>, ms: number): Promise<T> =>
-  new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error("timeout")), ms);
-    work.then(resolve, reject).finally(() => clearTimeout(timer));
-  });
-
-/** One lookup through the proxy, every resolved address public and none this host's own. Shared by the tunnel and the reverse endpoint, so both refuse the same addresses. */
-export async function resolvePublic(host: string, lookup: Lookup, own: () => Set<string>): Promise<{ refusal: Refusal } | { addresses: string[] }> {
-  let found: Array<{ address: string; family: number }>;
-  try {
-    found = await withTimeout(lookup(host, { all: true, verbatim: true }), LOOKUP_TIMEOUT_MS);
-  } catch {
-    // fx-swallow-ok: a failed lookup is answered with a fixed refusal; the resolver's text is not passed on
-    return { refusal: "dns_failed" };
-  }
-  if (!Array.isArray(found) || found.length === 0) return { refusal: "dns_failed" };
-  const mine = own();
-  const addresses = found.map((f) => String(f.address).toLowerCase());
-  if (addresses.some((a) => isBlockedDestination(a) || mine.has(a))) return { refusal: "blocked_address" };
-  return { addresses };
-}
-
 /**
  * Only a stale socket the runner itself owns is replaced (an lstat, which never follows a link); anything else at the name refuses the start. Then listen. Shared by the tunnel and the reverse endpoint.
  *
@@ -150,36 +109,11 @@ export async function listenOnSocket(server: http.Server, socketPath: string, ui
 export async function startEgressProxy(o: EgressProxyOptions): Promise<EgressProxy> {
   const policy: EgressPolicy = parseEgressPolicy(o.policy);
   assertVsockDir(o.vsockDir, o.sandboxId, o.uid, o.sandboxGid);
-  const lookup: Lookup = o.lookup ?? ((host, options) => dns.promises.lookup(host, options));
+  const lookup: Lookup = o.lookup ?? defaultLookup;
   const open = o.connect ?? ((address, port) => net.connect({ host: address, port }));
   const own = o.ownAddresses ?? hostAddresses;
   const socketPath = egressSocketPath(o.vsockDir);
   const tunnels = new Set<net.Socket>();
-
-  const decide = async (authority: { host: string; port: number } | undefined): Promise<{ refusal: Refusal } | { addresses: string[] }> => {
-    if (!authority) return { refusal: "bad_authority" };
-    if (authority.port !== 443) return { refusal: "port_refused" };
-    if (net.isIP(authority.host) !== 0) return { refusal: "address_literal" };
-    if (!plainHost(authority.host)) return { refusal: "bad_host" };
-    const mode = policy.hosts.get(authority.host);
-    if (mode === undefined) return { refusal: "not_allowed" };
-    if (mode !== "direct") return { refusal: "interception_required" };
-    return resolvePublic(authority.host, lookup, own);
-  };
-
-  const reach = async (addresses: string[]): Promise<net.Socket | undefined> => {
-    for (const address of addresses) {
-      const upstream = open(address, 443);
-      try {
-        await withTimeout(new Promise<void>((resolve, reject) => void upstream.once("connect", resolve).once("error", reject)), CONNECT_TIMEOUT_MS);
-        return upstream;
-      } catch {
-        // fx-swallow-ok: try the next validated address; all failing is a fixed refusal
-        upstream.destroy();
-      }
-    }
-    return undefined;
-  };
 
   const server = http.createServer({ maxHeaderSize: 8 * 1024 }, (_req, res) => {
     res.writeHead(405, { connection: "close" });
@@ -199,9 +133,9 @@ export async function startEgressProxy(o: EgressProxyOptions): Promise<EgressPro
       client.end(`HTTP/1.1 ${reason === "dns_failed" || reason === "connect_failed" ? 502 : 403} ${reason}\r\n${hint}connection: close\r\n\r\n`);
     };
     void (async () => {
-      const verdict = await decide(authority);
+      const verdict = await decideConnect(authority, policy.hosts, lookup, own);
       if ("refusal" in verdict) return refuse(verdict.refusal);
-      const upstream = await reach(verdict.addresses);
+      const upstream = await reachValidated(verdict.addresses, open);
       if (!upstream) return refuse("connect_failed");
       if (client.destroyed) return void upstream.destroy();
       tunnels.add(upstream);
