@@ -18,19 +18,19 @@
 //   prepare-metadata <dir> <trusted root>   an empty metadata directory (the first release) gets the trusted root as 1.root.json; a
 //                                           non-empty one must already hold it
 import { execFileSync, spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { ARTIFACT_NAMES, packageVersion } from "./release-manifest.mjs";
 import { SIDECAR_ARCHIVE, SIDECAR_DIR, listTree, treeDigest } from "./sidecar.mjs";
+import { sha256File } from "./file-digest.mjs";
 
 class Refusal extends Error {}
 const fail = (message) => {
   throw new Refusal(message);
 };
-const sha256 = (file) => createHash("sha256").update(readFileSync(file)).digest("hex");
+const sha256 = sha256File;
 
 export function freshDir(dir) {
   if (existsSync(dir) && readdirSync(dir).length > 0) fail(`${dir} is not empty: build into a fresh directory`);

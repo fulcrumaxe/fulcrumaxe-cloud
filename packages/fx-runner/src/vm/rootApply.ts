@@ -8,7 +8,7 @@
  * (groupadd, usermod, systemctl, getent) and the socket probe come in through `RootOps`, so nothing here starts a process.
  */
 import { createHash, randomBytes } from "node:crypto";
-import { closeSync, constants, fchmodSync, fchownSync, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmdirSync, unlinkSync, writeSync, type Stats } from "node:fs";
+import { closeSync, constants, fchmodSync, fchownSync, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmdirSync, unlinkSync, writeSync, type Stats } from "node:fs";
 import path from "node:path";
 import { CliError } from "../cliError.js";
 import type { RootAction, RootRequest } from "./rootActions.js";
@@ -39,6 +39,8 @@ const fail = (why: string): never => {
   throw new CliError(why);
 };
 const sha256Of = (b: Buffer): string => createHash("sha256").update(b).digest("hex");
+/** How much of a staged file is read, hashed and written at a time. */
+const PIECE = 1024 * 1024;
 
 /** Refuses a path that is not clean and absolute, or whose own name or any directory above it is a symlink or not a directory. Returns the target's stat, or undefined if it does not exist. */
 export function checkedLstat(target: string): Stats | undefined {
@@ -95,41 +97,100 @@ function openNoFollow(file: string, flags: number, mode?: number): number {
 }
 
 /** The bytes a step installs. A staged file must be a regular file owned by the invoking user; its hash and length must be the signed ones. */
-function contentOf(a: Extract<RootAction, { op: "install" }>, runnerUid: number): Buffer {
-  let bytes: Buffer;
-  if (a.text !== undefined) bytes = Buffer.from(a.text);
-  else {
+type InstallAction = Extract<RootAction, { op: "install" }>;
+
+/** The staged bytes of a step, read in pieces from the start: a root disk is over 2 GiB, which a whole-file read refuses. */
+interface Source {
+  read(into: Buffer, position: number): number;
+  close(): void;
+}
+
+/** Hashes a source from its start and returns the digest and length. */
+function digestOf(source: Source): { sha256: string; length: number } {
+  const hash = createHash("sha256");
+  const piece = Buffer.allocUnsafe(PIECE);
+  let at = 0;
+  for (;;) {
+    const n = source.read(piece, at);
+    if (n === 0) break;
+    hash.update(piece.subarray(0, n));
+    at += n;
+  }
+  return { sha256: hash.digest("hex"), length: at };
+}
+
+/**
+ * The bytes a step installs, opened and judged. A staged file must be a regular file owned by the invoking user; its hash and length must
+ * be the signed ones. The caller closes the source.
+ */
+function sourceOf(a: InstallAction, runnerUid: number): Source {
+  let source: Source;
+  if (a.text !== undefined) {
+    const bytes = Buffer.from(a.text);
+    source = { read: (into, position) => bytes.copy(into, 0, position, Math.min(bytes.length, position + into.length)), close: () => undefined };
+  } else {
     // O_NONBLOCK and O_NOCTTY: a swapped-in FIFO or terminal device must not hang or take over the root process before it is judged
     const fd = openNoFollow(a.source!, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOCTTY);
     try {
       const st = fstatSync(fd);
       if (!st.isFile() || st.nlink !== 1) fail(`refused: the staged file for ${a.path} is not a plain file with one link`);
       if (st.uid !== runnerUid) fail(`refused: the staged file for ${a.path} is not owned by the invoking user`);
-      bytes = readFileSync(fd);
-    } finally {
+    } catch (e) {
       closeSync(fd);
+      throw e;
     }
+    source = { read: (into, position) => readSync(fd, into, 0, into.length, position), close: () => closeSync(fd) };
   }
-  if (bytes.length !== a.length || sha256Of(bytes) !== a.sha256) fail(`refused: the content for ${a.path} does not match its hash`);
-  return bytes;
+  try {
+    const got = digestOf(source);
+    if (got.length !== a.length || got.sha256 !== a.sha256) fail(`refused: the content for ${a.path} does not match its hash`);
+  } catch (e) {
+    source.close();
+    throw e;
+  }
+  return source;
 }
 
-async function installFile(a: Extract<RootAction, { op: "install" }>, req: RootRequest, ops: RootOps): Promise<Undo | undefined> {
-  const bytes = contentOf(a, req.runnerUid);
+/** Judges a step's staged bytes without keeping them open. */
+function checkContent(a: InstallAction, runnerUid: number): void {
+  sourceOf(a, runnerUid).close();
+}
+
+async function installFile(a: InstallAction, req: RootRequest, ops: RootOps): Promise<Undo | undefined> {
+  const source = sourceOf(a, req.runnerUid);
+  try {
+    return await installFrom(a, source, req, ops);
+  } finally {
+    source.close();
+  }
+}
+
+async function installFrom(a: InstallAction, source: Source, req: RootRequest, ops: RootOps): Promise<Undo | undefined> {
   const { uid, gid } = await ids(ops, a.owner);
   const mode = parseInt(a.mode, 8);
   const before = checkedLstat(a.path);
   if (before !== undefined) {
     if (!before.isFile()) fail(`refused: ${a.path} exists and is not a regular file`);
-    if (sameMeta(before, uid, gid, mode) && sha256Of(readNoFollowFile(a.path)) === a.sha256) return undefined;
+    if (sameMeta(before, uid, gid, mode) && sha256OfFile(a.path) === a.sha256) return undefined;
   }
   const dir = path.posix.dirname(a.path);
   const tmp = path.posix.join(dir, `.fx-tmp-${randomBytes(8).toString("hex")}`);
   const backup = path.posix.join(dir, `.fx-old-${randomBytes(8).toString("hex")}`);
   const fd = openNoFollow(tmp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600);
   try {
+    // Written in pieces and hashed as it is written: what lands on disk is checked, not what was checked a moment ago.
+    const hash = createHash("sha256");
+    const piece = Buffer.allocUnsafe(PIECE);
     let at = 0;
-    while (at < bytes.length) at += writeSync(fd, bytes, at);
+    for (;;) {
+      const n = source.read(piece, at);
+      if (n === 0) break;
+      hash.update(piece.subarray(0, n));
+      let written = 0;
+      while (written < n) written += writeSync(fd, piece, written, n - written);
+      at += n;
+    }
+    if (at !== a.length || hash.digest("hex") !== a.sha256) fail(`refused: the content for ${a.path} does not match its hash`);
     fchownSync(fd, uid, gid);
     fchmodSync(fd, mode);
     fsyncSync(fd);
@@ -161,7 +222,7 @@ async function installFile(a: Extract<RootAction, { op: "install" }>, req: RootR
     syncDir(dir);
     const after = checkedLstat(a.path);
     if (after === undefined || !after.isFile() || !sameMeta(after, uid, gid, mode)) fail(`${a.path} was installed but its owner or mode is not as stated`);
-    if (sha256Of(readNoFollowFile(a.path)) !== a.sha256) fail(`${a.path} was installed but its content is not as stated`);
+    if (sha256OfFile(a.path) !== a.sha256) fail(`${a.path} was installed but its content is not as stated`);
   } catch (e) {
     await undo();
     throw e;
@@ -187,10 +248,11 @@ export async function readTrustedRecord(ops: RootOps, file: string): Promise<Ins
   }
 }
 
-export function readNoFollowFile(file: string): Buffer {
+/** The SHA-256 of a file (a final symlink is refused), read in pieces so a file over 2 GiB is fine. */
+export function sha256OfFile(file: string): string {
   const fd = openNoFollow(file, constants.O_RDONLY);
   try {
-    return readFileSync(fd);
+    return digestOf({ read: (into, position) => readSync(fd, into, 0, into.length, position), close: () => undefined }).sha256;
   } finally {
     closeSync(fd);
   }
@@ -344,7 +406,7 @@ export async function applyRootActions(req: RootRequest, ops: RootOps): Promise<
   for (const a of req.actions) {
     if (a.op !== "install" || a.source === undefined) continue;
     try {
-      contentOf(a, req.runnerUid);
+      checkContent(a, req.runnerUid);
     } catch (e) {
       // fx-swallow-ok: the refusal is reported in the returned report, by step name
       return { ok: false, done: [], unchanged: [], undone: [], undoFailed: [], failed: `${describeAction(a)}: ${e instanceof CliError ? e.message : ((e as NodeJS.ErrnoException).code ?? "unexpected error")}` };

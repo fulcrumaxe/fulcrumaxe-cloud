@@ -42,7 +42,7 @@ export class BootFactsRefused extends Error {
 export type BootFactsResult = { readonly ok: true; readonly release: string; readonly arch: Arch; readonly digests: BootDigests } | { readonly ok: false; readonly code: BootFactsCode };
 
 const SHA256 = /^[0-9a-f]{64}$/;
-const ENTRY = new RegExp(`^(${VM_KINDS.join("|")})-([a-z0-9]+)-([0-9a-f]{64})$`);
+const ENTRY = new RegExp(`^(${VM_KINDS.join("|")})-([a-z0-9]+)-([0-9a-f]{64})(?:\\.gz)?$`);
 
 /** Pure: the one release of `template` whose kernel and root disk are the installed ones, with the digests of all three from it. */
 export function selectRelease(paths: readonly string[], template: string, arch: Arch, installed: { readonly kernel: string; readonly rootfs: string }): { release: string; digests: BootDigests } {
@@ -51,7 +51,7 @@ export function selectRelease(paths: readonly string[], template: string, arch: 
     const target = parseVmTarget(listed);
     if (target === undefined || target.template !== template) continue;
     const entry = target.name.match(ENTRY);
-    if (entry === null || entry[2] !== arch) continue;
+    if (entry === null || entry[2] !== arch || (target.name.endsWith(".gz") && entry[1] !== "rootfs")) continue;
     const key = `vm-${target.template}-${target.id}`;
     const kinds = releases.get(key) ?? { kernel: [], rootfs: [], agent: [] };
     kinds[entry[1] as VmKind].push(entry[3]!);

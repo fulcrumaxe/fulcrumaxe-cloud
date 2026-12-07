@@ -23,6 +23,9 @@ const SHA256 = /^[0-9a-f]{64}$/;
 /** The part of the target path after the release tag: `rootfs-amd64-<sha256>`. */
 export const vmAssetName = (kind: VmKind, arch: Arch, sha256: string): string => `${kind}-${arch}-${sha256}`;
 
+/** The suffix of a root disk released compressed: `rootfs-<arch>-<sha256 of the raw disk>.gz`. The signed length and hash are the compressed file's. */
+export const COMPRESSED_SUFFIX = ".gz";
+
 /** A listed `vm-<template>-<id12>/<name>` path, split. The one definition of that shape: the gate and the boot facts both read it here. */
 export function parseVmTarget(listedPath: string): { readonly template: string; readonly id: string; readonly name: string } | undefined {
   const named = listedPath.match(/^vm-([a-z][a-z0-9-]*)-([0-9a-f]{12})\/([^/]+)$/);
@@ -36,7 +39,12 @@ export function unlistedKinds(listedPaths: readonly string[], template: string, 
     const named = parseVmTarget(listedPath);
     if (named !== undefined && named.template === template) listed.add(named.name);
   }
-  return VM_KINDS.filter((kind) => !SHA256.test(digests[kind]) || !listed.has(vmAssetName(kind, arch, digests[kind])));
+  // The root disk is released gzip-compressed, under its raw digest and a .gz suffix (a release asset must be under 2 GiB).
+  return VM_KINDS.filter((kind) => {
+    if (!SHA256.test(digests[kind])) return true;
+    const name = vmAssetName(kind, arch, digests[kind]);
+    return !(listed.has(name) || (kind === "rootfs" && listed.has(`${name}${COMPRESSED_SUFFIX}`)));
+  });
 }
 
 /**
