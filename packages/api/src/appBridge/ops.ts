@@ -12,7 +12,10 @@ import { effectivePrincipals, type RouteEntry, type Scope } from "../registry.js
  *     endpoint answers a `confirm` op with `op_not_allowed`, and the table may never give one an `operationId`.
  *
  * What is NOT here, on purpose: `listRunEvents` (it returns raw run payload, which no app may read, and it streams), `getUsage` and `getStats` (their answers carry
- * spend and price figures), so `usage:read` maps to no op and is never offered. `identity.token` arrives with tier A and the other `engine.*` ops with FA-06.
+ * spend and price figures), so `usage:read` maps to no op and is never offered. `identity.token` arrives with tier A.
+ *
+ * The Forge engine ops (FA-06) are the engine surface's own read routes under their own scopes: `engine.timeline` (the Console timeline), `engine.listRepos` and
+ * `engine.getRepo` (the ticked repos with status and last heartbeat). They are not aliases of `repos.*`, which read the plain repo list.
  */
 export interface OpRow {
   op: string;
@@ -50,6 +53,9 @@ export const OP_TABLE: readonly OpRow[] = [
   { op: "work_items.setPriority", cls: "dispatch", scope: "work_items:write", operationId: "setWorkItemPriority", surface: "pipeline", writes: true, params: ["id"], input: "body", inputKeys: ["priority", "move"] },
   { op: "runs.cancel", cls: "dispatch", scope: "runs:cancel", operationId: "cancelRun", surface: "pipeline", writes: true, params: ["id"], input: "none", inputKeys: [] },
   { op: "discussions.postComment", cls: "dispatch", scope: "comments:write", operationId: "postComment", surface: "pipeline", writes: true, params: ["id"], input: "body", inputKeys: ["body", "reply_to_id"] },
+  read("engine.timeline", "engine:timeline:read", "listEngineTimeline", "engine", ["id"], [...LIST]),
+  read("engine.listRepos", "engine:repos:read", "listEngineRepos", "engine"),
+  read("engine.getRepo", "engine:repos:read", "getEngineRepo", "engine", ["id"]),
   // FA-06 owns what the shell does with this one. The server only refuses it.
   { op: "engine.command", cls: "confirm", scope: "engine:commands:send", surface: "engine", writes: true, params: [], input: "none", inputKeys: [] },
 ];
@@ -65,6 +71,8 @@ export const TOKEN_SCOPE_OF: Readonly<Record<string, Scope>> = {
   "runs:read": "read",
   "work_items:read": "read",
   "repos:read": "read",
+  "engine:timeline:read": "read",
+  "engine:repos:read": "read",
   "discussions:read": "read",
   "work_items:write": "work_items:write",
   "runs:cancel": "runs:cancel",

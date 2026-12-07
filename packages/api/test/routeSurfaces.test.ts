@@ -27,6 +27,7 @@ const ADDED_APP_OPERATIONS = [
   "deleteApp",
   "disconnectAllAccount",
   "exportAccountData",
+  "getEngineRepo",
   "installApp",
   "listAppAudit",
   "listAppBridgeCalls",

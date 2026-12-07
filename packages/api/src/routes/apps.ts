@@ -6,6 +6,7 @@ import { withTenant } from "@fx/db/src/withTenant.js";
 import { ApiError } from "../errors.js";
 import type { RouteContext, RouteEntry } from "../registry.js";
 import { SESSION_LIMITS } from "../ratelimit/session.js";
+import { hiddenAppScopes } from "../appBridge/scopeSurfaces.js";
 
 /**
  * D#473 FA-03c-1 and -2: the owner's HTTP layer over the app catalogue (migration 1164). Session only, owner or admin, and the account comes from the principal alone. The database does the
@@ -110,6 +111,13 @@ async function requireActive(client: PoolClient, accountId: string): Promise<voi
   if (row?.status === "paused" || row?.status === "cancelled") throw new AccountNotActiveError(`account ${accountId} is not active`);
 }
 
+/** A scope whose feature is off is not offered (FA-06.4 b), so a call that names one is refused as a scope the app never asked for, with nothing written. */
+async function refuseHiddenScopes(ctx: RouteContext, scopes: readonly string[]): Promise<void> {
+  if (scopes.length === 0) return;
+  const hidden = await hiddenAppScopes(ctx.pool, ctx.principal.accountId);
+  if (scopes.some((s) => hidden.has(s))) throw mapAppError(new Error("scope_not_requested"));
+}
+
 const inTenant = <T>(ctx: RouteContext, f: (cat: AppCatalog, client: PoolClient) => Promise<T>): Promise<T> =>
   withTenant(ctx.pool, ctx.principal.accountId, ctx.principal.userId, async (client) => {
     try {
@@ -137,7 +145,7 @@ export const appRoutes: RouteEntry[] = [
     path: "/api/v1/apps",
     operationId: "listApps",
     summary: "List the account's apps, one row per app and version",
-    description: `${OWNER_NOTE} Each row has the app name, the version, its status (\`pending\` or \`approved\`), the scopes it asks for, the scopes approved, whether that version is the installed one, and who uploaded it ("Unknown" when no one is recorded). \`displayName\` is the name with the version, for pickers. Each row carries its version's \`bundleSha256\`. The installed row also carries the install record the app window is built from: \`installId\`, the manifest \`entry\` path and \`usercontentOrigin\` (null while apps are not set up on the deployment); those three are null on every other row. Every row also carries \`uploadedAt\` and a \`backend\` summary (whether the version's manifest declares a backend, the hosts it may reach, and the names of the secrets whose own host is also allowed).`,
+    description: `${OWNER_NOTE} Each row has the app name, the version, its status (\`pending\` or \`approved\`), the scopes it asks for, the scopes approved, whether that version is the installed one, and who uploaded it ("Unknown" when no one is recorded). \`displayName\` is the name with the version, for pickers. Each row carries its version's \`bundleSha256\`. The installed row also carries the install record the app window is built from: \`installId\`, the manifest \`entry\` path and \`usercontentOrigin\` (null while apps are not set up on the deployment); those three are null on every other row. A scope whose ops all sit on a feature that is off for the account (the pipeline scopes with the pipeline off) is left out of \`requestedScopes\` and \`approvedScopes\`; nothing already approved is removed, it only stops being offered. Every row also carries \`uploadedAt\` and a \`backend\` summary (whether the version's manifest declares a backend, the hosts it may reach, and the names of the secrets whose own host is also allowed).`,
     minRole: "admin",
     idempotency: "never",
     responseSchema: listResponse,
@@ -147,6 +155,7 @@ export const appRoutes: RouteEntry[] = [
         const names = await userNames(client, rows.map((r) => r.createdBy));
         const installs = await installRecords(client);
         const backends = await versionBackends(client);
+        const hidden = await hiddenAppScopes(ctx.pool, ctx.principal.accountId);
         return {
           items: rows.map((r) => {
             const rec = r.installed ? installs.get(r.appId) : undefined;
@@ -156,8 +165,8 @@ export const appRoutes: RouteEntry[] = [
             version: r.version,
             displayName: `${r.name} ${r.version}`,
             status: r.status,
-            requestedScopes: r.requestedScopes,
-            approvedScopes: r.approvedScopes,
+            requestedScopes: r.requestedScopes.filter((s) => !hidden.has(s)),
+            approvedScopes: r.approvedScopes.filter((s) => !hidden.has(s)),
             installed: r.installed,
             uploaderName: (r.createdBy && names.get(r.createdBy)) || UNKNOWN,
             bundleSha256: r.bundleSha256,
@@ -209,7 +218,7 @@ export const appRoutes: RouteEntry[] = [
     operationId: "installApp",
     summary: "Install an app's pending version with the scopes the owner allows",
     description:
-      `${OWNER_NOTE} The hash is compared with the stored version's on the server. A subset of the requested scopes may be sent; the rest are not granted. Refused with nothing written: 409 \`already_installed\`, \`version_mismatch\`, \`app_taken_down\`, 422 \`scope_not_requested\`, ` +
+      `${OWNER_NOTE} The hash is compared with the stored version's on the server. A subset of the requested scopes may be sent; the rest are not granted. Refused with nothing written: 409 \`already_installed\`, \`version_mismatch\`, \`app_taken_down\`, 422 \`scope_not_requested\` (also for a scope whose feature is off), ` +
       "and the account's normal not-active answer for a paused or cancelled account.",
     bodySchema: installBody,
     responseSchema: installResponse,
@@ -221,6 +230,7 @@ export const appRoutes: RouteEntry[] = [
       return inTenant(ctx, async (cat, client) => {
         await requireActive(client, ctx.principal.accountId);
         if (await appRouteDeps.isTakenDown(client, id)) throw new ApiError(409, "app_taken_down", "staff have taken this app down");
+        await refuseHiddenScopes(ctx, body.scopes);
         return { installId: await cat.install(id, ctx.principal.userId, body.bundleSha256, body.scopes) };
       });
     },
@@ -245,7 +255,12 @@ export const appRoutes: RouteEntry[] = [
         if (await appRouteDeps.isTakenDown(client, id)) throw new ApiError(409, "app_taken_down", "staff have taken this app down");
         const mine = (await cat.list()).filter((r) => r.appId === id);
         if (mine.some((r) => r.installed) && !mine.some((r) => r.status === "pending")) throw new ApiError(409, "no_pending_version", APP_REFUSALS["no_pending_version"]!.message);
-        await cat.approve(id, ctx.principal.userId, body.bundleSha256, body.scopes);
+        await refuseHiddenScopes(ctx, body.scopes);
+        // A scope hidden only because its feature is off stays approved: the list sent never carries it, and turning the feature back on must not have lost the owner's yes.
+        const hidden = await hiddenAppScopes(ctx.pool, ctx.principal.accountId);
+        const asked = new Set(mine.filter((r) => r.status === "pending").flatMap((r) => r.requestedScopes));
+        const keep = mine.filter((r) => r.installed).flatMap((r) => r.approvedScopes).filter((s) => hidden.has(s) && asked.has(s));
+        await cat.approve(id, ctx.principal.userId, body.bundleSha256, [...body.scopes, ...keep]);
         return { ok: true as const };
       });
     },

@@ -6724,6 +6724,87 @@ export interface Operations {
       oldest_seq: (number) | (null);
     };
   };
+  getEngineRepo: {
+    path: {
+      id: string;
+    };
+    query: undefined;
+    body: undefined;
+    response: {
+      repo_id: string;
+      full_name: string;
+      runner_id: string | null;
+      runner_name: string | null;
+      session_id: string | null;
+      last_event_at: string | null;
+      last_heard_at: string | null;
+      liveness: "live" | "stale" | "runner_removed" | "never";
+      watch_enabled: boolean;
+      operate_enabled: boolean;
+      halted: boolean;
+      halt_pending: boolean;
+      halted_at: string | null;
+      halted_by: ({
+        id: string;
+        display_name: string;
+      }) | (null);
+      halt_epoch: number;
+      github_identity: "app" | "personal";
+      restart_pending: boolean;
+      stop_failed: ({
+        reason: ("person" | "halt" | "move" | "remove" | "operate_off" | "plan" | "token_refresh_failed") | (null);
+        code: string | null;
+        at: string;
+      }) | (null);
+      machine_name: string | null;
+      machine: "online" | "offline" | "none";
+      carry: ({
+        state: "waiting_machine" | "exporting" | "starting" | "failed";
+        failure_code: string | null;
+        from_name: string;
+        to_name: string;
+        parts_done: (number) | (null);
+        parts_total: (number) | (null);
+      }) | (null);
+      setup: {
+        status: "none" | "open" | "done";
+        phase: string | null;
+        sub_step: string | null;
+        state: ("started" | "ok" | "failed") | (null);
+        failure_code: string | null;
+      };
+      session: {
+        state: "never" | "starting" | "running" | "stale" | "stopped" | "halted" | "runner_removed";
+        last_start_mode: ("created" | "resumed" | "fresh") | (null);
+        last_start_at: string | null;
+        stopped_reason: ("person" | "halt" | "move" | "remove" | "operate_off" | "plan") | (null);
+        state_at: string | null;
+      };
+      quota: {
+        state: "ok" | "session_full" | "repo_full";
+        session_used: number;
+        session_limit: number;
+        repo_used: number;
+        repo_limit: number;
+        resets_at: string;
+      };
+      engine_update: ({
+        behind: ({
+          from: string;
+          to: string;
+        }) | (null);
+        update: ({
+          from_version: string;
+          to_version: string;
+          phase: "push" | "pr" | "await_merge" | "restart" | "done" | "failed";
+          sub_step: string | null;
+          state: "started" | "ok" | "failed" | "skipped";
+          failure_code: string | null;
+          pr: number | null;
+        }) | (null);
+      }) | (null);
+    };
+  };
   listEngineAgents: {
     path: {
       id: string;
@@ -10926,6 +11007,17 @@ export const operations = {
     tokenSelfOnly: false,
     idempotency: "never",
     pathParams: [],
+    queryParams: [],
+    hasBody: false,
+  },
+  getEngineRepo: {
+    method: "GET",
+    path: "/api/v1/engine/repos/{id}",
+    tokenAccess: true,
+    scope: "read",
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: ["id"],
     queryParams: [],
     hasBody: false,
   },

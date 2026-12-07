@@ -26,6 +26,7 @@ export const ERROR_KEYS = Object.freeze(["v", "id", "ok", "error"]);
 export const OPS = Object.freeze([
   "runs.list", "runs.get", "work_items.list", "work_items.get", "work_items.timeline", "repos.list", "repos.get",
   "discussions.list", "discussions.get", "discussions.comments", "work_items.setPriority", "runs.cancel", "discussions.postComment",
+  "engine.timeline", "engine.listRepos", "engine.getRepo",
 ]);
 
 // The closed set of errors an app can see, each with a fixed message. Nothing from a response body other than the matched code is relayed.

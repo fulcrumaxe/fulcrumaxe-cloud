@@ -86,7 +86,7 @@ describe('owner app routes (FA-03c-1 and -2)', () => {
     return who;
   };
   /** An app with one pending version made through the real catalogue (the publish API is FA-10). */
-  async function seedApp(who: Who, name = 'Board', createdBy: string | null = who.userId): Promise<{ appId: string; hash: string }> {
+  async function seedApp(who: Who, name = 'Board', createdBy: string | null = who.userId, scopes: string[] = SCOPES): Promise<{ appId: string; hash: string }> {
     await acting(who.accountId);
     const cat = new AppCatalog(admin);
     const store = new PgBundleStore(admin);
@@ -95,7 +95,7 @@ describe('owner app routes (FA-03c-1 and -2)', () => {
     await store.put(new TextEncoder().encode(text), 'text/html; charset=utf-8');
     const appId = await cat.create(name, who.userId, 99);
     const hash = sha(`bundle ${tag}`);
-    await cat.createVersion(appId, createdBy as string, { version: '1.0.0', manifest, bundleSha256: hash, files: [{ path: 'index.html', sha256: sha(text), contentType: 'text/html; charset=utf-8' }] });
+    await cat.createVersion(appId, createdBy as string, { version: '1.0.0', manifest: { ...manifest, scopes } as unknown as typeof manifest, bundleSha256: hash, files: [{ path: 'index.html', sha256: sha(text), contentType: 'text/html; charset=utf-8' }] });
     return { appId, hash };
   }
   const installRow = (appId: string) => n('SELECT count(*) AS n FROM app_installs WHERE app_id = $1', [appId]);
@@ -232,6 +232,40 @@ describe('owner app routes (FA-03c-1 and -2)', () => {
     appRouteDeps.isTakenDown = async () => true;
     expect((await call(o, 'POST', `/${appId}/uninstall`)).status).toBe(200);
     expect((await call(o, 'DELETE', `/${appId}`)).status).toBe(200);
+  });
+
+  it('with the pipeline off the pipeline scopes are not offered, not granted and not lost; the engine scopes stay (FA-06.4 b)', async () => {
+    const o = await owner();
+    const ASKED = ['runs:read', 'runs:cancel', 'work_items:read', 'work_items:write', 'discussions:read', 'comments:write', 'repos:read', 'engine:repos:read'];
+    const PIPELINE = ASKED.slice(0, 6);
+    const ENGINE = ['repos:read', 'engine:repos:read'];
+    const stub = (pipeline: boolean) => {
+      const snap = { surfaces: resolveSurfaces({ deployEnv: 'dev' }).map((x) => (x.key === 'pipeline' ? { ...x, on: pipeline } : x)), fallback: false } as Awaited<ReturnType<typeof surfaceGateDeps.read>>;
+      surfaceGateDeps.read = async () => snap;
+    };
+    const row = async (version: string) => ((await (await call(o, 'GET', '')).json()) as { items: Array<{ version: string; requestedScopes: string[]; approvedScopes: string[] }> }).items.find((r) => r.version === version)!;
+    const { appId, hash: v1 } = await seedApp(o, 'Board', o.userId, ASKED);
+    // pipeline off: the listing leaves the six out, and a stale screen that sends one gets nothing granted and nothing written
+    stub(false);
+    expect([...(await row('1.0.0')).requestedScopes].sort()).toEqual([...ENGINE].sort());
+    const audits = await auditCount(o.accountId);
+    for (const scope of PIPELINE) expect(await errOf(await install(o, appId, v1, [scope, 'repos:read'])), scope).toMatchObject({ status: 422, code: 'scope_not_requested' });
+    expect(await installRow(appId)).toBe(0);
+    expect(await auditCount(o.accountId)).toBe(audits);
+    // pipeline on: all eight are offered, and an install takes all of them
+    stub(true);
+    expect([...(await row('1.0.0')).requestedScopes].sort()).toEqual([...ASKED].sort());
+    expect((await install(o, appId, v1, ASKED)).status).toBe(201);
+    // an update approved while the pipeline is off: the owner never saw the six, and what they had approved is neither shown as dropped nor removed
+    const v2 = await addUpdate(o, appId, ASKED);
+    stub(false);
+    const inst = await row('1.0.0');
+    expect([...inst.approvedScopes].sort()).toEqual([...ENGINE].sort());
+    expect(await errOf(await approve(o, appId, v2, ['runs:read']))).toMatchObject({ status: 422, code: 'scope_not_requested' });
+    expect((await approve(o, appId, v2, ENGINE)).status).toBe(200);
+    stub(true);
+    expect((await bridgeView(appId)).scopes).toEqual([...ASKED].sort());
+    expect([...(await row('2.0.0')).approvedScopes].sort()).toEqual([...ASKED].sort());
   });
 
   it('with apps off every route is a 404 surface_off before the body, the database or a rate bucket is touched', async () => {

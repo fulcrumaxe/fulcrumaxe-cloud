@@ -9,6 +9,7 @@ const page = (items) => ({ items, next_cursor: null });
 const run = { id: ID, status: "succeeded", role: "builder", created_at: AT };
 const item = { id: ID, title: "Sample work item", stage: "building", priority: 2, created_at: AT };
 const repo = { id: ID, name: "sample-repo", default_branch: "main" };
+const engineRepo = { repo_id: ID, full_name: "sample/engine-repo", liveness: "live", last_heard_at: AT };
 const discussion = { id: ID, title: "Sample discussion", created_at: AT };
 
 export const FIXTURES = Object.freeze({
@@ -22,6 +23,9 @@ export const FIXTURES = Object.freeze({
   "discussions.list": page([discussion]),
   "discussions.get": discussion,
   "discussions.comments": page([{ id: ID, body: "Sample comment", created_at: AT }]),
+  "engine.timeline": page([{ session_id: ID, seq: 1, ts: AT, kind: "agent_started", detail: { role: "executor" } }]),
+  "engine.listRepos": page([engineRepo]),
+  "engine.getRepo": engineRepo,
   "work_items.setPriority": { ...item, priority: 1 },
   "runs.cancel": { ...run, status: "cancelled" },
   "discussions.postComment": { id: ID, body: "Sample comment", created_at: AT },

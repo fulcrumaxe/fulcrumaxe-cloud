@@ -481,7 +481,7 @@ describe('engine read routes and settings [pg]', () => {
     await q(`INSERT INTO engine_events (session_id, seq, account_id, ts, kind, body) VALUES ($1, 91, $2, now(), 'agent_stopped', $3)`, [engineSession, A.accountId, JSON.stringify({ agent_id: 'walk-agent', role: 'executor', verdict: 'pass', credential_mode: 'subscription', usage: { input: 1, output: 2, cache_read: 3, cache_write: 4 } })]);
     engineSettingsDeps.getVisibility = () => async () => 'private';
     const routes = ROUTES.filter((r) => r.method === 'GET' && r.path.startsWith('/api/v1/engine') && engineReadRoutes.includes(r));
-    expect(routes.map((r) => r.operationId).sort()).toEqual(['getEngineSettings', 'getEngineStats', 'getEngineUsage', 'listEngineAgents', 'listEngineAsks', 'listEngineGates', 'listEngineLanes', 'listEngineLog', 'listEngineRepos', 'listEngineTimeline']);
+    expect(routes.map((r) => r.operationId).sort()).toEqual(['getEngineRepo', 'getEngineSettings', 'getEngineStats', 'getEngineUsage', 'listEngineAgents', 'listEngineAsks', 'listEngineGates', 'listEngineLanes', 'listEngineLog', 'listEngineRepos', 'listEngineTimeline']);
     for (const r of routes) {
       const query = r.path.endsWith('/asks') ? '?state=all' : r.path.endsWith('/agents') ? '?state=running' : '';
       const res = await call(owner(), 'GET', r.path.replace('/api/v1', '').replace('{id}', A.repoId) + query);

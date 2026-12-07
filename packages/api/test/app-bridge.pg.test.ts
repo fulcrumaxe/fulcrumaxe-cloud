@@ -325,7 +325,7 @@ describe('apps bridge [pg]', () => {
     it('the op set is exact: no run events, no usage ops, no scope maps usage:read, and a confirm op never names a route', () => {
       expect(OP_TABLE.map((r) => r.op).sort()).toEqual(
         ['runs.list', 'runs.get', 'runs.cancel', 'work_items.list', 'work_items.get', 'work_items.timeline', 'work_items.setPriority', 'repos.list', 'repos.get', 'discussions.list',
-          'discussions.get', 'discussions.comments', 'discussions.postComment', 'engine.command'].sort(),
+          'discussions.get', 'discussions.comments', 'discussions.postComment', 'engine.command', 'engine.timeline', 'engine.listRepos', 'engine.getRepo'].sort(),
       );
       const names = OP_TABLE.flatMap((r) => [r.op, r.operationId ?? '']);
       for (const gone of ['listRunEvents', 'getUsage', 'getStats']) expect(names).not.toContain(gone);
@@ -366,6 +366,99 @@ describe('apps bridge [pg]', () => {
       expect(resolve).not.toHaveBeenCalled();
       expect((await call(o, i, 'repos.list')).status).toBe(200);
       expect(resolve).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('FA-06 the engine ops', () => {
+    const ENGINE_READS = ['engine:timeline:read', 'engine:repos:read'];
+    /** A ticked engine repo of the account, with one session and one event. (The table's own check keeps any other key out of an event body, so a forbidden key cannot be planted; the closed item keys are asserted instead.) */
+    async function engineRepo(accountId: string, userId: string): Promise<string> {
+      const repo = randomUUID();
+      await admin.query(`INSERT INTO repos (id, account_id, gh_repo_id, product) VALUES ($1, $2, $3, 'team')`, [repo, accountId, Math.floor(Math.random() * 1e9)]);
+      await admin.query(`INSERT INTO engine_bridge_repos (account_id, repo_id) VALUES ($1, $2)`, [accountId, repo]);
+      const runner = randomUUID();
+      await admin.query(
+        `INSERT INTO runners (id, account_id, registered_by, public_key_jwk, jkt, credential_mode) VALUES ($1, $2, $3, '{"kty":"OKP","crv":"Ed25519","x":"AAAA"}', $4, 'subscription')`,
+        [runner, accountId, userId, randomUUID().replace(/-/g, '').padEnd(43, 'k')],
+      );
+      const session = randomUUID();
+      await admin.query(
+        `INSERT INTO engine_sessions (id, account_id, runner_id, repo_id, engine_instance_id, engine_version, first_event_at, last_event_at, last_heard_at, last_heartbeat_at, session_kind)
+         VALUES ($1, $2, $3, $4, $5, '1.0.0', now() - interval '1 hour', now(), now(), now(), 'engine')`,
+        [session, accountId, runner, repo, randomUUID()],
+      );
+      await admin.query(`INSERT INTO engine_events (session_id, seq, account_id, ts, kind, body) VALUES ($1, 1, $2, now(), 'agent_started', $3)`, [
+        session, accountId, JSON.stringify({ spawn_id: 'toolu_abc', role: 'executor', discussion: 473, background: false, isolation: 'worktree', model: 'sonnet-5' }),
+      ]);
+      return repo;
+    }
+    const OPS_BY_SCOPE: Array<[string, string, (repo: string) => Record<string, unknown>]> = [
+      ['engine.timeline', 'engine:timeline:read', (repo) => ({ id: repo })],
+      ['engine.listRepos', 'engine:repos:read', () => ({})],
+      ['engine.getRepo', 'engine:repos:read', (repo) => ({ id: repo })],
+    ];
+
+    it('each read op answers scope_not_approved without its scope, even with the other engine scope and every pipeline read, and works with it', async () => {
+      const o = await account();
+      const repo = await engineRepo(o.accountId, o.userId);
+      for (const [op, scope, args] of OPS_BY_SCOPE) {
+        const other = ENGINE_READS.filter((s) => s !== scope);
+        const without = await install(o, [...READS, ...other]);
+        const res = await call(o, without, op, args(repo));
+        expect([op, res.status, await code(res)]).toEqual([op, 403, `scope_not_approved:${scope}`]);
+        const withScope = await install(o, [scope]);
+        expect([op, (await call(o, withScope, op, args(repo))).status]).toEqual([op, 200]);
+      }
+      expect(await rows(o.accountId, `op = 'engine.timeline' AND outcome = 'ok'`)).toHaveLength(1);
+    });
+
+    it('engine.timeline is what the Console route returns to a member, with no key the route does not allow; the repo ops return the list and item shapes', async () => {
+      const o = await account();
+      const m = await member(o.accountId, 'member');
+      const repo = await engineRepo(o.accountId, o.userId);
+      const i = await install(o, ENGINE_READS);
+      const viaApp = (await (await call(m, i, 'engine.timeline', { id: repo })).json()) as { result: { items: Array<Record<string, unknown>> } };
+      const direct = (await (await get(m, `/engine/repos/${repo}/timeline`)).json()) as { items: Array<Record<string, unknown>> };
+      expect(viaApp.result.items.length).toBeGreaterThan(0);
+      expect(viaApp.result.items).toEqual(direct.items);
+      for (const it of viaApp.result.items) expect(Object.keys(it).sort()).toEqual(['detail', 'kind', 'seq', 'session_id', 'ts']);
+      const list = (await (await call(m, i, 'engine.listRepos')).json()) as { result: { items: Array<{ repo_id: string }> } };
+      expect(list.result.items.map((r) => r.repo_id)).toEqual([repo]);
+      const one = (await (await call(m, i, 'engine.getRepo', { id: repo })).json()) as { result: Record<string, unknown> };
+      expect(one.result).toEqual(list.result.items[0]);
+      expect(one.result).toMatchObject({ repo_id: repo, liveness: 'live' });
+    });
+
+    it("another account's repo is a 404 on both ops that name one, and the list never shows it", async () => {
+      const a = await account();
+      const b = await account();
+      const mine = await engineRepo(a.accountId, a.userId);
+      const theirs = await engineRepo(b.accountId, b.userId);
+      const i = await install(a, ENGINE_READS);
+      for (const op of ['engine.timeline', 'engine.getRepo']) {
+        const res = await call(a, i, op, { id: theirs });
+        expect([op, res.status, await code(res)]).toEqual([op, 404, 'not_found']);
+        expect((await call(a, i, op, { id: randomUUID() })).status).toBe(404);
+      }
+      const list = (await (await call(a, i, 'engine.listRepos')).json()) as { result: { items: Array<{ repo_id: string }> } };
+      expect(list.result.items.map((r) => r.repo_id)).toEqual([mine]);
+    });
+
+    it('engine.command stays op_not_allowed with its scope approved, and nothing runs', async () => {
+      const o = await account();
+      const repo = await engineRepo(o.accountId, o.userId);
+      const i = await install(o, [...ENGINE_READS, 'engine:commands:send']);
+      const res = await call(o, i, 'engine.command', { repo_id: repo, text: 'pause' });
+      expect([res.status, await code(res)]).toEqual([403, 'op_not_allowed']);
+      expect((await admin.query(`SELECT count(*)::int AS n FROM engine_commands WHERE account_id = $1`, [o.accountId])).rows[0].n).toBe(0);
+    });
+
+    it('the engine rows pass the registry walk, name the engine surface, and map to the read token scope', () => {
+      expect(validateOpTable(OP_TABLE, ROUTES)).toEqual([]);
+      for (const [op, scope] of OPS_BY_SCOPE) {
+        const row = opRow(op)!;
+        expect([row.cls, row.scope, row.surface, row.writes, TOKEN_SCOPE_OF[scope]]).toEqual(['dispatch', scope, 'engine', false, 'read']);
+      }
     });
   });
 

@@ -387,7 +387,7 @@ describe("the message format FE-01 builds against", () => {
     expect([...ERROR_KEYS]).toEqual(["v", "id", "ok", "error"]);
     expect(HELLO_TYPE).toBe("hello");
     expect([...OPS].sort()).toEqual([
-      "discussions.comments", "discussions.get", "discussions.list", "discussions.postComment", "repos.get", "repos.list", "runs.cancel", "runs.get",
+      "discussions.comments", "discussions.get", "discussions.list", "discussions.postComment", "engine.getRepo", "engine.listRepos", "engine.timeline", "repos.get", "repos.list", "runs.cancel", "runs.get",
       "runs.list", "work_items.get", "work_items.list", "work_items.setPriority", "work_items.timeline",
     ]);
     expect(Object.keys(ERROR_MESSAGES).sort()).toEqual([

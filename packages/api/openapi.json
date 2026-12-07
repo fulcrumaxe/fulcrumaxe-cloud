@@ -18206,7 +18206,7 @@
       "get": {
         "operationId": "listApps",
         "summary": "List the account's apps, one row per app and version",
-        "description": "Session only, owner or admin; the account is the caller's own. App names are user text: show them escaped. 404 `surface_off` when apps are off for the account; 404 `app_not_found` for an app that is not this account's. Each row has the app name, the version, its status (`pending` or `approved`), the scopes it asks for, the scopes approved, whether that version is the installed one, and who uploaded it (\"Unknown\" when no one is recorded). `displayName` is the name with the version, for pickers. Each row carries its version's `bundleSha256`. The installed row also carries the install record the app window is built from: `installId`, the manifest `entry` path and `usercontentOrigin` (null while apps are not set up on the deployment); those three are null on every other row. Every row also carries `uploadedAt` and a `backend` summary (whether the version's manifest declares a backend, the hosts it may reach, and the names of the secrets whose own host is also allowed).",
+        "description": "Session only, owner or admin; the account is the caller's own. App names are user text: show them escaped. 404 `surface_off` when apps are off for the account; 404 `app_not_found` for an app that is not this account's. Each row has the app name, the version, its status (`pending` or `approved`), the scopes it asks for, the scopes approved, whether that version is the installed one, and who uploaded it (\"Unknown\" when no one is recorded). `displayName` is the name with the version, for pickers. Each row carries its version's `bundleSha256`. The installed row also carries the install record the app window is built from: `installId`, the manifest `entry` path and `usercontentOrigin` (null while apps are not set up on the deployment); those three are null on every other row. A scope whose ops all sit on a feature that is off for the account (the pipeline scopes with the pipeline off) is left out of `requestedScopes` and `approvedScopes`; nothing already approved is removed, it only stops being offered. Every row also carries `uploadedAt` and a `backend` summary (whether the version's manifest declares a backend, the hosts it may reach, and the names of the secrets whose own host is also allowed).",
         "security": [
           {
             "session": []
@@ -18540,7 +18540,7 @@
       "post": {
         "operationId": "installApp",
         "summary": "Install an app's pending version with the scopes the owner allows",
-        "description": "Session only, owner or admin; the account is the caller's own. App names are user text: show them escaped. 404 `surface_off` when apps are off for the account; 404 `app_not_found` for an app that is not this account's. The hash is compared with the stored version's on the server. A subset of the requested scopes may be sent; the rest are not granted. Refused with nothing written: 409 `already_installed`, `version_mismatch`, `app_taken_down`, 422 `scope_not_requested`, and the account's normal not-active answer for a paused or cancelled account.",
+        "description": "Session only, owner or admin; the account is the caller's own. App names are user text: show them escaped. 404 `surface_off` when apps are off for the account; 404 `app_not_found` for an app that is not this account's. The hash is compared with the stored version's on the server. A subset of the requested scopes may be sent; the rest are not granted. Refused with nothing written: 409 `already_installed`, `version_mismatch`, `app_taken_down`, 422 `scope_not_requested` (also for a scope whose feature is off), and the account's normal not-active answer for a paused or cancelled account.",
         "security": [
           {
             "session": []
@@ -60060,6 +60060,647 @@
                     "missing_events",
                     "held_events",
                     "oldest_seq"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Error `rate_limited`. Carries an integer `Retry-After` in seconds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before trying again.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/engine/repos/{id}": {
+      "get": {
+        "operationId": "getEngineRepo",
+        "summary": "One ticked repo, as the list gives it: the runner that serves it and whether it is live, stale, removed or never connected",
+        "description": "The same item the list returns for this repo. A repo that is not ticked, or is another account's, is a 404.",
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "token": [
+              "read"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One ticked repo, as the list gives it: the runner that serves it and whether it is live, stale, removed or never connected",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "type": "object",
+                  "properties": {
+                    "repo_id": {
+                      "type": "string"
+                    },
+                    "full_name": {
+                      "type": "string"
+                    },
+                    "runner_id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "runner_name": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "session_id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "last_event_at": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "last_heard_at": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "liveness": {
+                      "type": "string",
+                      "enum": [
+                        "live",
+                        "stale",
+                        "runner_removed",
+                        "never"
+                      ]
+                    },
+                    "watch_enabled": {
+                      "type": "boolean"
+                    },
+                    "operate_enabled": {
+                      "type": "boolean"
+                    },
+                    "halted": {
+                      "type": "boolean"
+                    },
+                    "halt_pending": {
+                      "type": "boolean"
+                    },
+                    "halted_at": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "halted_by": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": "string"
+                            },
+                            "display_name": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "display_name"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "halt_epoch": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    "github_identity": {
+                      "type": "string",
+                      "enum": [
+                        "app",
+                        "personal"
+                      ]
+                    },
+                    "restart_pending": {
+                      "type": "boolean"
+                    },
+                    "stop_failed": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "reason": {
+                              "anyOf": [
+                                {
+                                  "type": "string",
+                                  "enum": [
+                                    "person",
+                                    "halt",
+                                    "move",
+                                    "remove",
+                                    "operate_off",
+                                    "plan",
+                                    "token_refresh_failed"
+                                  ]
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "code": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "at": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "reason",
+                            "code",
+                            "at"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "machine_name": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "machine": {
+                      "type": "string",
+                      "enum": [
+                        "online",
+                        "offline",
+                        "none"
+                      ]
+                    },
+                    "carry": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "state": {
+                              "type": "string",
+                              "enum": [
+                                "waiting_machine",
+                                "exporting",
+                                "starting",
+                                "failed"
+                              ]
+                            },
+                            "failure_code": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "from_name": {
+                              "type": "string"
+                            },
+                            "to_name": {
+                              "type": "string"
+                            },
+                            "parts_done": {
+                              "anyOf": [
+                                {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "parts_total": {
+                              "anyOf": [
+                                {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            }
+                          },
+                          "required": [
+                            "state",
+                            "failure_code",
+                            "from_name",
+                            "to_name",
+                            "parts_done",
+                            "parts_total"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "setup": {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "none",
+                            "open",
+                            "done"
+                          ]
+                        },
+                        "phase": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "sub_step": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "state": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "enum": [
+                                "started",
+                                "ok",
+                                "failed"
+                              ]
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "failure_code": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "status",
+                        "phase",
+                        "sub_step",
+                        "state",
+                        "failure_code"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "session": {
+                      "type": "object",
+                      "properties": {
+                        "state": {
+                          "type": "string",
+                          "enum": [
+                            "never",
+                            "starting",
+                            "running",
+                            "stale",
+                            "stopped",
+                            "halted",
+                            "runner_removed"
+                          ]
+                        },
+                        "last_start_mode": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "enum": [
+                                "created",
+                                "resumed",
+                                "fresh"
+                              ]
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "last_start_at": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "stopped_reason": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "enum": [
+                                "person",
+                                "halt",
+                                "move",
+                                "remove",
+                                "operate_off",
+                                "plan"
+                              ]
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "state_at": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "state",
+                        "last_start_mode",
+                        "last_start_at",
+                        "stopped_reason",
+                        "state_at"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "quota": {
+                      "type": "object",
+                      "properties": {
+                        "state": {
+                          "type": "string",
+                          "enum": [
+                            "ok",
+                            "session_full",
+                            "repo_full"
+                          ]
+                        },
+                        "session_used": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
+                        "session_limit": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
+                        "repo_used": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
+                        "repo_limit": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
+                        "resets_at": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "state",
+                        "session_used",
+                        "session_limit",
+                        "repo_used",
+                        "repo_limit",
+                        "resets_at"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "engine_update": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "behind": {
+                              "anyOf": [
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "from": {
+                                      "type": "string"
+                                    },
+                                    "to": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "from",
+                                    "to"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "update": {
+                              "anyOf": [
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "from_version": {
+                                      "type": "string"
+                                    },
+                                    "to_version": {
+                                      "type": "string"
+                                    },
+                                    "phase": {
+                                      "type": "string",
+                                      "enum": [
+                                        "push",
+                                        "pr",
+                                        "await_merge",
+                                        "restart",
+                                        "done",
+                                        "failed"
+                                      ]
+                                    },
+                                    "sub_step": {
+                                      "type": [
+                                        "string",
+                                        "null"
+                                      ]
+                                    },
+                                    "state": {
+                                      "type": "string",
+                                      "enum": [
+                                        "started",
+                                        "ok",
+                                        "failed",
+                                        "skipped"
+                                      ]
+                                    },
+                                    "failure_code": {
+                                      "type": [
+                                        "string",
+                                        "null"
+                                      ]
+                                    },
+                                    "pr": {
+                                      "type": [
+                                        "number",
+                                        "null"
+                                      ]
+                                    }
+                                  },
+                                  "required": [
+                                    "from_version",
+                                    "to_version",
+                                    "phase",
+                                    "sub_step",
+                                    "state",
+                                    "failure_code",
+                                    "pr"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            }
+                          },
+                          "required": [
+                            "behind",
+                            "update"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "repo_id",
+                    "full_name",
+                    "runner_id",
+                    "runner_name",
+                    "session_id",
+                    "last_event_at",
+                    "last_heard_at",
+                    "liveness",
+                    "watch_enabled",
+                    "operate_enabled",
+                    "halted",
+                    "halt_pending",
+                    "halted_at",
+                    "halted_by",
+                    "halt_epoch",
+                    "github_identity",
+                    "restart_pending",
+                    "stop_failed",
+                    "machine_name",
+                    "machine",
+                    "carry",
+                    "setup",
+                    "session",
+                    "quota",
+                    "engine_update"
                   ],
                   "additionalProperties": false
                 }
