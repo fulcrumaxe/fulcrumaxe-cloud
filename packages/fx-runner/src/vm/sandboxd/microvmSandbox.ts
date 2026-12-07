@@ -132,7 +132,8 @@ export function policyOf(rules: readonly NetworkRule[]): unknown {
   return rules.length === 0 ? "deny-all" : { allow: [...new Set(rules.map((rule) => rule.host))] };
 }
 
-function assertRules(rules: readonly NetworkRule[]): void {
+/** Throws `network_rule_forbidden` for a rule this engine never applies (a header to inject, the GitHub proxy). Every policy write goes through it. */
+export function assertRules(rules: readonly NetworkRule[]): void {
   for (const rule of rules) {
     if (rule.authHeader !== undefined || rule.authValue !== undefined || rule.purpose === "github_proxy") throw new MicrovmSandboxRefused("network_rule_forbidden");
   }

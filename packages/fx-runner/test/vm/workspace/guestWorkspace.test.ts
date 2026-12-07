@@ -37,6 +37,37 @@ describe("building the archive on the host", () => {
     expect(archive.commitText.includes(Buffer.from(fx.repo))).toBe(false);
   });
 
+  it("refuses an archive whose bytes differ from the tree git lists, and leaves no scratch behind (the host's own check of what git wrote)", async () => {
+    const fx = fixtureRepo();
+    const real = hostGit();
+    const realCapture = async (command: string, args: readonly string[], env: Record<string, string>, _t: number) => {
+      try {
+        return { code: 0, stdout: execFileSync(command, [...args], { env: { ...GIT_ENV(), ...env }, encoding: "utf8", maxBuffer: 1 << 26, stdio: ["ignore", "pipe", "pipe"] }), timedOut: false };
+      } catch (error) {
+        return { code: (error as { status?: number }).status ?? 1, stdout: "", timedOut: false };
+      }
+    };
+    // git writes the archive; then one file's bytes are changed in place, same length, so the tar itself still reads cleanly
+    const capture = async (command: string, args: readonly string[], env: Record<string, string>, timeoutMs: number) => {
+      const done = await realCapture(command, args, env, timeoutMs);
+      const at = args.indexOf("-o");
+      if (args.includes("archive") && at !== -1) {
+        const file = args[at + 1] as string;
+        const tar = readFileSync(file);
+        const hit = tar.indexOf(Buffer.from("hello\n"));
+        expect(hit).toBeGreaterThan(0);
+        tar.write("jello\n", hit);
+        writeFileSync(file, tar);
+      }
+      return done;
+    };
+    const tampered = { git: createGit({ capture }), gitLarge: createGit({ capture }), scratchDir: real.scratchDir };
+    await expect(buildWorkspaceArchive(tampered, fx.mirror, fx.commit)).rejects.toMatchObject({ code: "archive_mismatch" });
+    expect(execFileSync("ls", ["-A", real.scratchDir], { encoding: "utf8" })).toBe("");
+    // the untouched flow over the same repository is accepted
+    await expect(buildWorkspaceArchive(real, fx.mirror, fx.commit)).resolves.toMatchObject({ tree: fx.tree });
+  });
+
   it("removes its scratch file whether the archive is good or refused", async () => {
     const fx = fixtureRepo((dir) => {
       mkdirSync(path.join(dir, "vendor", "lib"), { recursive: true });
