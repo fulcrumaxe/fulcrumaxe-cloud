@@ -238,7 +238,17 @@ export function enableRepo(
   let stateDir: string;
   if (fromProject !== undefined) {
     stateDir = fromProject.dir;
-    const problem = stateDirProblem(stateDir, ctx.uid);
+    let problem = stateDirProblem(stateDir, ctx.uid);
+    // FU-641: a `state_dir` naming a directory this machine does not have (an install committed before the cloud stopped writing its own sandbox paths) falls back to the engine's default `~/.<project_name>-state`,
+    // but only when that directory already exists: the runner never creates it, and with neither there the refusal stands.
+    if (problem === "state_dir_missing" && picked.project?.projectName !== undefined && options.home !== undefined && path.isAbsolute(options.home)) {
+      const derived = path.join(options.home, `.${picked.project.projectName}-state`);
+      if (derived !== stateDir && stateDirProblem(derived, ctx.uid) === null) {
+        ctx.out(`The project file's state_dir ${stateDir} does not exist on this machine; using the engine's default ${derived}, which does.`);
+        stateDir = derived;
+        problem = null;
+      }
+    }
     if (problem !== null) throw refusal(`${problem}: ${stateDir} ${problem === "state_dir_missing" ? "does not exist; the runner never creates the engine's state directory. Start the engine once, or give --state-dir <dir>" : "is not a directory this user can read; fix its owner or mode, or give --state-dir <dir>"}; nothing was changed`, problem);
   } else {
     stateDir = engineStateDirFor(stateFlag, options.engineStateDirOverride, options.home);
