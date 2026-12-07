@@ -103,7 +103,7 @@ The runner now takes one such job at a time and acts on `project_setup`, `engine
 engine and the approved plan, runs the engine's coldstart in a microVM or, on a machine
 without one, in the OS sandbox, and reports each step (`packages/fx-runner/src/setup/`,
 `packages/fx-runner/src/daemon/machineJobs.ts`) and then pushes the install commit itself with a
-one-use credential (`packages/fx-runner/src/setup/setupPush.ts`). The cloud
+one-use credential (`packages/fx-runner/src/setup/setupPush.ts`). Before the install commit, the guest's own `repo_path` and `state_dir` in `.autonomous-team/project.json` are rewritten to `.` and `~/.<project_name>-state`, so the committed file names no directory that disappears with the guest (`packages/fx-runner/src/setup/guestScripts.ts`, #1634). The cloud
 issues the job, serves the plan, opens and watches the install pull request or finishes a direct install,
 and can retry a failed install (`packages/runner-cloud/src/setupJobs.ts`,
 `packages/runner-cloud/src/setupInstallPr.ts`). Before it issues a job it reads the names of the files at the repository's root and in the docs, epics, team-state and command folders, and refuses the install (409 `layout_collision`, naming up to 50 paths; 503 `repo_tree_unknown` when the files could not be read) if it would overwrite one of the repository's own files; an engine update is not refused for the engine's own folders (`packages/runner-cloud/src/setupLayout.ts`). The runner's finalize step refuses the same overwrite as a backstop (failure reason `plan_path_exists`). A person's click merges the install pull request
