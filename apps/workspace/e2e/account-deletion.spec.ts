@@ -118,6 +118,32 @@ test.describe("PH-3.13 H6c-2: account deletion", () => {
     expect(server.cancels).toBe(2);
   });
 
+  test("a late Cancel failure after the banner was cleared does not bring it back, also after a reload", async ({ page }) => {
+    await boot(page);
+    server.due = DUE;
+    await page.reload();
+    await waitForDesktop(page);
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    server.cancelAnswer = async (route) => {
+      await held;
+      await json(route, 502, err("internal_error"));
+    };
+    const answered = page.waitForResponse((r) => r.url().endsWith("/api/v1/account/delete/cancel"));
+    await bar(page, "deletion-banner-cancel").click();
+    await expect.poll(() => server.cancels).toBe(1);
+    server.due = null;
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent("fulc:account-deletion-changed")));
+    await expect(bar(page)).toHaveCount(0);
+    release();
+    await answered;
+    await page.evaluate(() => new Promise((r) => setTimeout(r, 100)));
+    await expect(bar(page)).toHaveCount(0);
+    await page.reload();
+    await waitForDesktop(page);
+    await expect(bar(page)).toHaveCount(0);
+  });
+
   test("re-auth needed: the request asks to sign in again, in the window, and nothing is pending", async ({ page }) => {
     await boot(page);
     await openAccount(page);

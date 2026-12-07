@@ -116,6 +116,24 @@ describe("deletion banner: every state", () => {
     expect(text(t.body.children[0], "deletion-banner-cancel")).toBeTruthy();
   });
 
+  it("a late Cancel answer after the bar was cleared never brings it back (error, 409 or success)", async () => {
+    for (const answer of [err(502, "internal_error"), err(409, "no_deletion_pending"), { ok: true, json: async () => ({}) }]) {
+      const t = world({ deletion_due_at: DUE, your_role: "owner" });
+      t.banner.start();
+      await flush();
+      let release;
+      t.w.cancelAnswer = new Promise((r) => { release = r; });
+      text(t.body.children[0], "deletion-banner-cancel").handlers.click();
+      t.w.account.deletion_due_at = null;
+      t.win.dispatchEvent(new t.win.CustomEvent(CHANGED_EVENT));
+      await flush();
+      expect(t.body.children).toHaveLength(0);
+      release(answer);
+      await flush();
+      expect(t.body.children).toHaveLength(0);
+    }
+  });
+
   it("a network failure on cancel keeps the bar and says so; a failing read keeps what is on screen", async () => {
     const t = world({ deletion_due_at: DUE, your_role: "owner" });
     await t.banner.refresh();
