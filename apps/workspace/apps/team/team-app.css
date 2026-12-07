@@ -169,6 +169,16 @@
 
 /* The Console's pinned asks: the Needs you app's answer controls (the same markup, the ny- classes) drawn inside the Team app, so they carry their own rules here. */
 .tc-asks { margin-bottom: 12px; }
+.tc-pre { margin-bottom: 12px; }
+.tc-pre-btn { min-height: 44px; margin: 4px 0 8px; padding: 4px 12px; background: var(--bg-surface, #0a0a0a); border: 1px solid var(--border, rgba(26, 255, 128, 0.3)); border-radius: var(--border-radius-sm, 0); color: inherit; font: inherit; cursor: pointer; }
+.tc-pre-btn:disabled { opacity: 0.55; cursor: not-allowed; border-style: dashed; }
+.tc-pre-summary { margin: 4px 0; font-weight: 600; overflow-wrap: anywhere; }
+.tc-pre-row { overflow-wrap: anywhere; }
+.tc-pre-row[data-status="fix"] .tm-state { font-weight: 700; text-decoration: underline; }
+.tc-pre-row[data-status="unknown"] .tm-state { font-style: italic; }
+.tc-pre-link { margin: 4px 0 0; }
+.tc-pre :is(.tc-pre-btn, .tc-pre-a):focus-visible { outline: 3px solid var(--text-primary, #1aff80); outline-offset: 2px; }
+.tc-pre-link .tc-pre-a { display: inline-block; min-height: 24px; color: inherit; text-decoration: underline; }
 .tc-sr { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; border: 0; }
 .tc-ask .ny-sentence { margin: 0; overflow-wrap: anywhere; font-weight: 600; }
 .tc-ask .ny-refs { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 4px 0; }

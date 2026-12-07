@@ -202,11 +202,20 @@ export function mountConsole(host, deps) {
     if (id === "") return;
     asksLoad = asksLoad || import("./team-console-asks.js").then((m) => { asks = m.mountAsks(asksHost, deps); asks.show(asksFor); }).catch(() => { asksLoad = null; asksHost.replaceChildren(h("p", { class: "tm-muted", role: "status", "data-testid": "tc-asks-unavailable" }, "The open asks could not be loaded.")); });
   };
+  // The repository settings check (team-console-preflight.js): its own lazy module, fetched when the tab first shows a repo. It reads nothing until its button is pressed.
+  const preHost = h("div", { "data-testid": "tc-pre-host" });
+  let pre = null, preLoad = null, preFor = "";
+  const showPre = (id) => {
+    preFor = id;
+    if (pre) { pre.show(id); return; }
+    if (id === "") return;
+    preLoad = preLoad || import("./team-console-preflight.js").then((m) => { pre = m.mountPreflight(preHost, deps); pre.show(preFor); }).catch(() => { preLoad = null; preHost.replaceChildren(h("p", { class: "tm-muted", role: "status", "data-testid": "tc-pre-unavailable" }, "The settings check could not be loaded.")); });
+  };
   // The item an email link names (team-console-item.js): its own lazy module, fetched only when a link asks for it.
   const itemHost = h("div", { "data-testid": "tc-item-host" });
   let itemCtl = null, itemLoad = null, itemRepo = "";
   const clearItem = () => { itemRepo = ""; if (itemCtl) itemCtl.clear(); };
-  host.replaceChildren(itemHost, asksHost, status, gap, failed, h("div", { class: "tm-panels" }, lanes.el, events.el));
+  host.replaceChildren(itemHost, asksHost, preHost, status, gap, failed, h("div", { class: "tm-panels" }, lanes.el, events.el));
   const setText = (el, v) => { if (el.textContent !== v) el.textContent = v; };
   const bar = (l) => { // layout only: the bar's place in the window; the words beside it carry the facts
     const el = h("div", { class: "tc-bar", "data-state": l.state });
@@ -237,13 +246,13 @@ export function mountConsole(host, deps) {
   }
   paint();
   return {
-    show: (id) => { if (id !== itemRepo) clearItem(); ctl.show(id); showAsks(id); paint(); },
+    show: (id) => { if (id !== itemRepo) clearItem(); ctl.show(id); showAsks(id); showPre(id); paint(); },
     /** Opens the item a link names, for the repo the Console is showing. */
     open: (repoId, item) => {
       itemRepo = repoId;
       itemLoad = itemLoad || import("./team-console-item.js").then((m) => { itemCtl = m.mountItem(itemHost, { signal: deps.signal, call: deps.call, root: host }); });
       itemLoad.then(() => { if (itemRepo === repoId) itemCtl.show(repoId, item); }).catch(() => { itemLoad = null; itemHost.replaceChildren(h("p", { class: "tm-muted", role: "status", "data-testid": "tc-item-unavailable" }, "The linked item could not be loaded.")); });
     },
-    destroy: () => { ctl.stop(); if (asks) asks.destroy(); if (itemCtl) itemCtl.destroy(); asks = null; asksLoad = null; itemCtl = null; itemLoad = null; host.replaceChildren(); },
+    destroy: () => { ctl.stop(); if (asks) asks.destroy(); if (pre) pre.destroy(); if (itemCtl) itemCtl.destroy(); asks = null; asksLoad = null; pre = null; preLoad = null; itemCtl = null; itemLoad = null; host.replaceChildren(); },
   };
 }
