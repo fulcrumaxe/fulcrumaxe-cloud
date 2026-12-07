@@ -119,6 +119,17 @@ export class AppCatalog {
   }
 }
 
+/**
+ * The installed version's install id and entry file, by app id: the window host needs both. Read through the account-scoped export functions of 1179
+ * (the account is the session's own, set by withTenant), so no migration is needed and app_user gains no table privilege.
+ */
+export async function installRecords(db: Queryable): Promise<Map<string, { installId: string; entry: string }>> {
+  const { rows } = await db.query(
+    `SELECT i.id AS install_id, i.app_id, v.manifest ->> 'entry' AS entry FROM app_export_installs() i JOIN app_export_versions() v ON v.id = i.version_id`,
+  );
+  return new Map(rows.filter((r) => typeof r.entry === "string").map((r) => [r.app_id as string, { installId: r.install_id as string, entry: r.entry as string }]));
+}
+
 /** The scope names an app may ask for; the route layer checks names against this and leaves "was it requested" to the database. */
 export { APP_SCOPES } from "@fx/app-manifest";
 

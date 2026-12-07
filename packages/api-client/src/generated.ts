@@ -2072,6 +2072,10 @@ export interface Operations {
         approvedScopes: Array<string>;
         installed: boolean;
         uploaderName: string;
+        bundleSha256: string;
+        installId: string | null;
+        entry: string | null;
+        usercontentOrigin: string | null;
       }>;
     };
   };

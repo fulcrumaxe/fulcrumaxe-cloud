@@ -153,10 +153,26 @@ describe('owner app routes (FA-03c-1 and -2)', () => {
     expect(await installRow(appId)).toBe(0);
     const ok = await install(o, appId, hash, ['repos:read']);
     expect(ok.status).toBe(201);
-    expect(((await ok.json()) as { installId: string }).installId).toMatch(/^[0-9a-f-]{36}$/);
+    const installId = ((await ok.json()) as { installId: string }).installId;
+    expect(installId).toMatch(/^[0-9a-f-]{36}$/);
     expect(await errOf(await install(o, appId, hash, []))).toMatchObject({ status: 409, code: 'already_installed' });
-    const list = (await (await call(o, 'GET', '')).json()) as { items: Array<Record<string, unknown>> };
-    expect(list.items).toEqual([{ appId, appName: 'Board', version: '1.0.0', displayName: 'Board 1.0.0', status: 'approved', requestedScopes: SCOPES, approvedScopes: ['repos:read'], installed: true, uploaderName: 'Olive Owner' }]);
+    const listed = async () => ((await (await call(o, 'GET', '')).json()) as { items: Array<Record<string, unknown>> }).items;
+    const base = { appId, appName: 'Board', version: '1.0.0', displayName: 'Board 1.0.0', status: 'approved', requestedScopes: SCOPES, approvedScopes: ['repos:read'], installed: true, uploaderName: 'Olive Owner', bundleSha256: hash };
+    // the install record the app window is built from: the real install id and the manifest's entry, and no origin while the setting is unset
+    expect(await listed()).toEqual([{ ...base, installId, entry: 'index.html', usercontentOrigin: null }]);
+    const before = process.env.FX_USERCONTENT_DOMAIN;
+    process.env.FX_USERCONTENT_DOMAIN = 'Apps.Usercontent-Fake.test';
+    try {
+      expect((await listed())[0]!.usercontentOrigin).toBe(`https://${installId}.apps.usercontent-fake.test`);
+      process.env.FX_USERCONTENT_DOMAIN = 'not a domain';
+      expect((await listed())[0]!.usercontentOrigin).toBeNull();
+    } finally {
+      if (before === undefined) delete process.env.FX_USERCONTENT_DOMAIN;
+      else process.env.FX_USERCONTENT_DOMAIN = before;
+    }
+    // uninstalled: the same row loses the install record, never shows a stale one
+    expect((await call(o, 'POST', `/${appId}/uninstall`)).status).toBe(200);
+    expect(await listed()).toEqual([{ ...base, approvedScopes: [], installed: false, installId: null, entry: null, usercontentOrigin: null }]);
   });
 
   it('every refusal the migration can raise has its status and code; an unknown error is a 500 with no database text', async () => {

@@ -134,6 +134,7 @@
     "core/apps-bridge.js",
     "core/apps-bridge-schema.js",
     "core/apps-bridge-fixtures.js",
-    "core/apps-window-host.js"
+    "core/apps-window-host.js",
+    "core/apps-window-source.js"
   ]
 }
