@@ -24,18 +24,19 @@
  */
 import os from "node:os";
 
-const LD_W_ABS = 0x20;
-const AND_K = 0x54;
-const JEQ_K = 0x15;
-const JGE_K = 0x35;
-const JSET_K = 0x45;
-const RET_K = 0x06;
-const ALLOW = 0x7fff0000;
+// The instruction codes, answers and the assembler are shared with the service filter (serviceSeccomp.ts), which is built with the same generator.
+export const LD_W_ABS = 0x20;
+export const AND_K = 0x54;
+export const JEQ_K = 0x15;
+export const JGE_K = 0x35;
+export const JSET_K = 0x45;
+export const RET_K = 0x06;
+export const ALLOW = 0x7fff0000;
 const EPERM = 1;
 const ENOSYS = 38;
-const DENY = 0x00050000 | EPERM;
-const NO_SUCH_CALL = 0x00050000 | ENOSYS;
-const AF_UNIX = 1;
+export const DENY = 0x00050000 | EPERM;
+export const NO_SUCH_CALL = 0x00050000 | ENOSYS;
+export const AF_UNIX = 1;
 const AF_INET = 2;
 const AF_INET6 = 10;
 const SOCK_TYPE_MASK = 0xf;
@@ -43,20 +44,20 @@ const SOCK_STREAM = 1;
 const SOCK_SEQPACKET = 5;
 // CLONE_NEWTIME | CLONE_NEWNS | CLONE_NEWCGROUP | CLONE_NEWUTS | CLONE_NEWIPC | CLONE_NEWUSER | CLONE_NEWPID | CLONE_NEWNET. In `clone` the low byte is the exit signal
 // (at most 64), so 0x80 is never set by a valid call there and refusing it costs nothing.
-const NEW_NAMESPACE_FLAGS = 0x00000080 | 0x00020000 | 0x02000000 | 0x04000000 | 0x08000000 | 0x10000000 | 0x20000000 | 0x40000000;
-const X32_BIT = 0x40000000;
+export const NEW_NAMESPACE_FLAGS = 0x00000080 | 0x00020000 | 0x02000000 | 0x04000000 | 0x08000000 | 0x10000000 | 0x20000000 | 0x40000000;
+export const X32_BIT = 0x40000000;
 const IO_URING_FIRST = 425;
 const IO_URING_LAST = 427;
-const CLONE3 = 435;
+export const CLONE3 = 435;
 const ARCHES: Readonly<Record<string, { audit: number; socket: number; socketpair: number; clone: number; unshare: number; x32: boolean }>> = Object.freeze({
   x64: { audit: 0xc000003e, socket: 41, socketpair: 53, clone: 56, unshare: 272, x32: true },
   arm64: { audit: 0xc00000b7, socket: 198, socketpair: 199, clone: 220, unshare: 97, x32: false },
 });
 
-type Step = { label?: string; code: number; k: number; jt?: string; jf?: string };
+export type Step = { label?: string; code: number; k: number; jt?: string; jf?: string };
 
 /** Assembles steps whose jumps name labels; a jump is always forward, as the kernel requires. */
-function assemble(steps: readonly Step[]): Buffer {
+export function assemble(steps: readonly Step[]): Buffer {
   const at = new Map<string, number>();
   steps.forEach((step, index) => {
     if (step.label !== undefined) at.set(step.label, index);
