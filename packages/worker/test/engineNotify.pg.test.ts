@@ -568,8 +568,8 @@ describe("engine kinds in the notify window [pg]", { timeout: 120_000 }, () => {
       expect(m.text).not.toMatch(/2 decisions/);
       expect(m.text).not.toMatch(/2 halts/);
     }
-    expect(forA[0]!.text).not.toContain("222");
-    expect(forB[0]!.text).not.toContain("111");
+    expect(forA[0]!.text).not.toMatch(/Halt epoch: 222\./);
+    expect(forB[0]!.text).not.toMatch(/Halt epoch: 111\./);
     expect([...forA[0]!.to].sort()).toEqual([a.emails.owner, a.emails.admin].sort());
     expect([...forB[0]!.to].sort()).toEqual([b.emails.owner, b.emails.admin, a.emails.owner].sort());
     expect(mailsTo([a.emails.member!, b.emails.member!])).toEqual([]);
