@@ -39,6 +39,7 @@ core/command-registry.js
 core/context-menu.js
 core/crdt-sync-client.js
 core/cursor-overlay.js
+core/deep-link.js
 core/deletion-banner.js
 core/desktop.js
 core/dom-util.js
