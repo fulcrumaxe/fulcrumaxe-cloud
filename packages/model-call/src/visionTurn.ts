@@ -40,7 +40,7 @@ export interface VisionTurnResult {
  * What the gateway is asked on EVERY call: the provider must not train on the prompt. Never `zeroDataRetention` (the only endpoint for this model
  * does not offer it, so every call would be refused); the product says "not used for training", never "not retained".
  */
-export const VISION_PROVIDER_OPTIONS = Object.freeze({ gateway: Object.freeze({ disallowPromptTraining: true as const }) });
+export const NO_TRAINING_PROVIDER_OPTIONS = Object.freeze({ gateway: Object.freeze({ disallowPromptTraining: true as const }) });
 
 /** Tokens one image can cost (the long side is capped at 1568 px before it gets here). The worst-case hold counts this per image instead of the base64 bytes. */
 export const VISION_IMAGE_TOKENS = 2000;
@@ -81,7 +81,7 @@ export function visionRequestBody(p: Pick<VisionTurnParams, 'system' | 'messages
     model: VISION_MODEL,
     max_tokens: p.maxOutputTokens,
     messages: chatMessages(p.system, p.messages),
-    providerOptions: VISION_PROVIDER_OPTIONS,
+    providerOptions: NO_TRAINING_PROVIDER_OPTIONS,
     ...(p.tools.length > 0 ? { tools: p.tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.input_schema } })) } : {}),
   };
   assertDisallowsTraining(body);
@@ -99,7 +99,7 @@ export function assertDisallowsTraining(body: unknown): void {
  * The gateway refusing because no provider can serve the request without training on it. The documented answer is 400 `invalid_request_error` with the message
  * "No providers that disallow prompt training available for model: ...". Matched on that message, on a 400 only.
  */
-function isNoTrainingAnswer(status: number, text: string): boolean {
+export function isNoTrainingAnswer(status: number, text: string): boolean {
   // Only the documented answer: HTTP 400 with that message. Any other 4xx (a 404, a 422, a different 400 that merely mentions privacy) stays a plain http_error.
   if (status !== 400) return false;
   let message = text;

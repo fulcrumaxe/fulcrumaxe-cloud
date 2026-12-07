@@ -5,7 +5,7 @@ import { createPool } from '@fx/db/src/pool.js';
 import { buildAad, connect, seal } from '@fx/model-connection';
 import { fakeKekSource } from '../../model-connection/test/helpers/fakeKek.js';
 import { seedAccountWithMember } from '../../model-connection/test/helpers/seed.js';
-import { ModelCallError, assertDisallowsTraining, pricedModelOf, visionRequestBody, visionTurn, VISION_PROVIDER_OPTIONS, visionWorstCaseUsage, VISION_IMAGE_TOKENS, VISION_MODEL, type ModelCallCtx, type VisionTurnParams } from '../src/index.js';
+import { ModelCallError, assertDisallowsTraining, pricedModelOf, visionRequestBody, visionTurn, NO_TRAINING_PROVIDER_OPTIONS, visionWorstCaseUsage, VISION_IMAGE_TOKENS, VISION_MODEL, type ModelCallCtx, type VisionTurnParams } from '../src/index.js';
 import { NO_TRAINING_PROVIDER_400, startVisionGateway, visionReply, type VisionGateway } from './helpers/visionGateway.js';
 
 const KEY = ['vck', 'sentinel', '0'.repeat(16)].join('_');
@@ -125,8 +125,8 @@ describe('visionTurn (strict local TLS gateway only; no real network)', () => {
 
   it('the options object cannot be changed at run time, so no call path can switch the flag off', async () => {
     const t = await tenant();
-    const original = VISION_PROVIDER_OPTIONS.gateway as { disallowPromptTraining: boolean };
-    expect(Object.isFrozen(VISION_PROVIDER_OPTIONS)).toBe(true);
+    const original = NO_TRAINING_PROVIDER_OPTIONS.gateway as { disallowPromptTraining: boolean };
+    expect(Object.isFrozen(NO_TRAINING_PROVIDER_OPTIONS)).toBe(true);
     expect(Object.isFrozen(original)).toBe(true);
     expect(() => {
       original.disallowPromptTraining = false;
