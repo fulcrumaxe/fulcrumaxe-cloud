@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { CHECK_HEADER_END, CHECK_SUMMARY_MAX_BYTES } from "@fulcrumaxe/runner-protocol";
 import { createCheckInVm, createFreshVmCheck, pinnedNames, runGuestCheck, type FreshCheckPort } from "../../../src/vm/workspace/guestCheck.js";
 import { runInGuest } from "../../../src/vm/workspace/guestWorkspace.js";
@@ -11,7 +11,10 @@ import { createGit } from "../../../src/daemon/git.js";
 import { findOnPath } from "../../helpers/findOnPath.js";
 import { fixtureRepo, GIT_ENV, localGuest, scratchDir } from "./helpers.js";
 import { MICROVM_PINNED_ENV } from "../../../src/vm/sandboxd/guestEnv.js";
-import { MicrovmSandboxRefused } from "../../../src/vm/sandboxd/microvmSandbox.js";
+import { createMicrovmSandbox, MicrovmSandboxRefused } from "../../../src/vm/sandboxd/microvmSandbox.js";
+import { createDaemonSdk } from "../../../src/vm/sandboxd/sdkAdapter.js";
+import { scriptedRuntime } from "../../sandboxPortContract.js";
+import { makeRig, runCleanups } from "../sandboxd/helpers.js";
 
 const NOW = (): Date => new Date();
 /** The guest's `PATH` is its own (`/usr/bin` and the like), which a Nix host does not have: the few programs a test script needs are named by absolute path. */
@@ -460,5 +463,51 @@ describe("the check in a fresh VM", () => {
     r.deleted.length = 0;
     expect(await make(new MicrovmSandboxRefused("sandbox_exists"))(r.base)).toMatchObject({ passed: false, body: { reason: "sandbox_unavailable" } });
     expect(r.deleted).toEqual([]);
+  });
+
+  it("a stop that arrives while the workspace is being sent ends the check at once as stopped (not as a send failure), and the VM is deleted", async () => {
+    const r = freshRig("exit 0\n");
+    const stop = new AbortController();
+    const port: FreshCheckPort = {
+      createSandbox: (o) => r.port.createSandbox(o),
+      deleteSandbox: (h) => r.port.deleteSandbox(h),
+      // a transfer that stays in flight until the stop reaches it
+      guestOf: async (h) => {
+        const g = await r.port.guestOf(h);
+        return new Proxy(g, { get: (t, k, rcv) => (k === "writeFiles" ? (_files: unknown, opts?: { signal?: AbortSignal }) => new Promise<void>((_ok, no) => (setTimeout(() => stop.abort(), 20), opts?.signal?.addEventListener("abort", () => no(new Error("aborted")), { once: true }))) : Reflect.get(t, k, rcv)) });
+      },
+    };
+    const step = createFreshVmCheck({ port, archive: r.archive, now: NOW, maxTimeoutMs: 24 * 3600_000, paths: r.paths });
+    const out = await step({ ...r.base, signal: stop.signal });
+    expect(out).toMatchObject({ passed: false, body: { reason: "start_failed", exit_code: null } });
+    expect(out.body.summary).toContain("stopped");
+    expect(r.deleted).toEqual(["rc-run-1"]);
+    expect(r.made[0]?.guest.sent.commands.some((c) => c.args.includes("fx-unpack"))).toBe(false);
+  });
+});
+
+describe("the check against the real microVM port (the daemon's real-contract fakes)", () => {
+  afterEach(runCleanups);
+
+  it("a name another sandbox already holds is refused by the port (`sandbox_exists`): the check ends closed, deletes nothing, and the other sandbox is untouched", async () => {
+    const rig = makeRig();
+    const sdk = createDaemonSdk({ daemon: rig.daemon, policy: { apply: async () => undefined, release: async () => undefined }, template: "fx-agent", memMb: 256 });
+    const port = createMicrovmSandbox({ sdk, makeRuntime: () => scriptedRuntime() });
+    // the run's check VM name is `rc-<runId>`; another holder has it already
+    const other = await port.createSandbox({ sandboxName: "rc-run-1", retention: { persistent: false }, timeoutMs: 60_000 });
+    await expect(port.createSandbox({ sandboxName: "rc-run-1", retention: { persistent: false }, timeoutMs: 60_000 })).rejects.toBeInstanceOf(MicrovmSandboxRefused);
+    const deletes: string[] = [];
+    const watched: FreshCheckPort = {
+      createSandbox: (o) => port.createSandbox(o),
+      deleteSandbox: (h) => (deletes.push(h.sandboxName), port.deleteSandbox(h)),
+      guestOf: (h) => port.guestOf(h),
+    };
+    const step = createFreshVmCheck({ port: watched, archive: async () => ({ gz: Buffer.alloc(0), commit: "c".repeat(40), commitText: Buffer.alloc(0), tree: "t".repeat(40), items: [] }), now: NOW, maxTimeoutMs: 24 * 3600_000 });
+    const out = await step({ runId: "run-1", check: { argv: ["sh", "scripts/check.sh"], dev_shell: false, timeout_s: 30 }, repoDir: "/unused", tip: "c".repeat(40), baseFile: async () => null, networkPolicy: [] as never });
+    expect(out).toMatchObject({ passed: false, body: { reason: "sandbox_unavailable", exit_code: null } });
+    // a refusal means no VM of ours was made, so the name's holder is not ours to delete
+    expect(deletes).toEqual([]);
+    expect(await port.sandboxExists(other)).toBe(true);
+    expect(rig.daemon.list()).toHaveLength(1);
   });
 });

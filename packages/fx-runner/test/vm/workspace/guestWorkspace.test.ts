@@ -258,3 +258,69 @@ describe("the repository in the guest", () => {
     expect(existsSync(path.join(g.paths.workspace, "leftover.txt"))).toBe(false);
   });
 });
+
+describe("a stop during the transfer", () => {
+  it("one that came before the call sends nothing", async () => {
+    const fx = fixtureRepo();
+    const archive = await buildWorkspaceArchive(hostGit(), fx.mirror, fx.commit);
+    const g = localGuest();
+    const stop = new AbortController();
+    stop.abort();
+    await expect(sendWorkspace(g.guest, archive, g.paths, stop.signal)).rejects.toMatchObject({ code: "aborted" });
+    expect(g.sent.commands).toEqual([]);
+    expect(g.sent.files).toEqual([]);
+  });
+
+  it("one that arrives while the files are in flight ends the call with `aborted`, the unpack never runs, and the staging directory is removed", async () => {
+    const fx = fixtureRepo();
+    const archive = await buildWorkspaceArchive(hostGit(), fx.mirror, fx.commit);
+    const g = localGuest();
+    const stop = new AbortController();
+    let reached = (): void => undefined;
+    const inFlight = new Promise<void>((resolve) => void (reached = resolve));
+    // a transfer that never ends by itself and gives up only when told to, as the SDK's does; the first file has landed, the rest never will
+    const guest = {
+      ...g.guest,
+      writeFiles: (files: Array<{ path: string; content: string }>, opts?: { signal?: AbortSignal }) =>
+        new Promise<void>((_resolve, reject) => {
+          const first = files[0]?.path ?? path.join(g.paths.stage, "archive.b64");
+          mkdirSync(path.dirname(first), { recursive: true });
+          writeFileSync(first, "half");
+          reached();
+          opts?.signal?.addEventListener("abort", () => reject(new Error("aborted by the caller")), { once: true });
+        }),
+    } as unknown as typeof g.guest;
+    const sending = sendWorkspace(guest, archive, g.paths, stop.signal);
+    sending.catch(() => undefined);
+    await inFlight;
+    expect(existsSync(path.join(g.paths.stage, "archive.b64"))).toBe(true);
+    stop.abort();
+    await expect(sending).rejects.toMatchObject({ code: "aborted" });
+    expect(g.sent.commands.some((c) => c.args.includes("fx-unpack"))).toBe(false);
+    expect(existsSync(g.paths.stage)).toBe(false);
+    expect(existsSync(g.paths.workspace)).toBe(false);
+  });
+
+  it("one that arrives during the unpack kills it and removes the half-made workspace and the staging files", async () => {
+    const fx = fixtureRepo();
+    const archive = await buildWorkspaceArchive(hostGit(), fx.mirror, fx.commit);
+    const g = localGuest();
+    const stop = new AbortController();
+    const slowUnpack = (params: Parameters<typeof g.guest.runCommand>[0]) => {
+      if (params.args?.includes("fx-unpack") !== true) return g.guest.runCommand(params);
+      // the unpack gets as far as a workspace with one file in it, then stalls; the stop comes once that is on disk
+      return g.guest.runCommand({ ...params, args: ["-c", 'mkdir -p "$1" && echo half >"$1/half.txt" && sleep 30', "fx-unpack", g.paths.workspace] });
+    };
+    const guest = { ...g.guest, runCommand: slowUnpack } as unknown as typeof g.guest;
+    const sending = sendWorkspace(guest, archive, g.paths, stop.signal);
+    sending.catch(() => undefined);
+    for (let i = 0; i < 200 && !existsSync(path.join(g.paths.workspace, "half.txt")); i++) await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(existsSync(path.join(g.paths.workspace, "half.txt"))).toBe(true);
+    const begun = Date.now();
+    stop.abort();
+    await expect(sending).rejects.toMatchObject({ code: "aborted" });
+    expect(Date.now() - begun).toBeLessThan(10_000);
+    expect(existsSync(g.paths.workspace)).toBe(false);
+    expect(existsSync(g.paths.stage)).toBe(false);
+  }, 30_000);
+});
