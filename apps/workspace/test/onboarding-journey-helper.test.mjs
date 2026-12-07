@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { MockIdentity, MockPublic, PERSON, BOT, SENTINELS, leaks } from "../e2e/helpers/onboarding-b.ts";
 import { FAMILIES, MockFailures } from "../e2e/helpers/onboarding-failures.ts";
+import { MockTwin, PRIVATE, PUBLIC, PUBLISH_PR, SYNC_PR, TWIN_ID } from "../e2e/helpers/onboarding-twin.ts";
 import { LINK_CODE, MockOnboarding, contractError, gate, liveSettings, machineNumber } from "../e2e/helpers/onboarding-journey.ts";
 
 const STAGING = "https://cloud-staging.vercel.app";
@@ -169,5 +170,66 @@ describe("J3: MockFailures", () => {
     expect(m.handle("GET", "/api/runners").json.runners[0].state).toBe("online_idle");
     expect(m.failures).toEqual([]);
     expect(m.validated).toContain("GET /api/v1/onboarding");
+  });
+});
+
+describe("J-TW: MockTwin", () => {
+  const twin = (m) => m.handle("GET", `/api/v1/repos/${PRIVATE.id}/twin`).json.twin;
+  it("create, seed, publish, sync and the two refusals: every answer fits its schema and the counts follow the checks", () => {
+    const m = new MockTwin(true);
+    const get = (p) => m.handle("GET", p);
+    const post = (p, body = {}) => m.handle("POST", p, "", body);
+    expect(get(`/api/v1/repos/${PUBLIC.id}/twin`).json.twin).toBeNull();
+    expect(post(`/api/v1/repos/${PUBLIC.id}/twin`, { name: "nope" }).status).toBe(422);
+    expect(post(`/api/v1/repos/${PRIVATE.id}/twin`, { name: "site-private" }).status).toBe(404);
+    expect(post(`/api/v1/repos/${PUBLIC.id}/twin`, { name: "site-private" }).json.authorize_url).toMatch(/^https:\/\/github\.com\//);
+    expect(post(`/api/v1/repos/${PUBLIC.id}/twin`, { name: "site-private" }).status).toBe(409);
+    expect(get(`/api/v1/repos/${PUBLIC.id}/twin`).json.twin.state).toBe("creating");
+    m.flush();
+    expect(twin(m).state).toBe("ready");
+    expect(get("/api/runners/repos/picker").json.repos.map((r) => r.name)).toEqual([PUBLIC.name, PRIVATE.name]);
+    expect(get("/api/v1/repos").json.data.map((r) => r.full_name)).toEqual([PUBLIC.name, PRIVATE.name]);
+    expect(get(`/api/v1/twins/${TWIN_ID}/paths`).status).toBe(200);
+    expect(get(`/api/v1/twins/${TWIN_ID}/issues`).status).toBe(200);
+    // Counts are null until a check has run; merged work then opens a publish PR a job later, and Merge closes it.
+    expect([twin(m).merged_count, twin(m).new_changes_count]).toEqual([null, null]);
+    m.engineMergesPr();
+    expect(post(`/api/v1/twins/${TWIN_ID}/merge`, { pr: "publish" }).status).toBe(409);
+    expect(post(`/api/v1/twins/${TWIN_ID}/check`).json.merged_count).toBe(1);
+    m.flush();
+    expect(twin(m).publish_pr).toBe(PUBLISH_PR);
+    expect(post(`/api/v1/twins/${TWIN_ID}/merge`, { pr: "publish" }).json).toEqual({ merged: true, already: false, pr: PUBLISH_PR });
+    expect([twin(m).publish_pr, twin(m).merged_count]).toEqual([null, 0]);
+    m.publicEdit();
+    post(`/api/v1/twins/${TWIN_ID}/check`);
+    m.flush();
+    expect([twin(m).new_changes_count, twin(m).sync_pr]).toEqual([1, SYNC_PR]);
+    m.engineMergesSync();
+    post(`/api/v1/twins/${TWIN_ID}/check`);
+    expect([twin(m).new_changes_count, twin(m).sync_pr, twin(m).merged_count]).toEqual([0, null, 0]);
+    expect(m.jobs).toEqual(["twin_seed", "twin_publish", "twin_sync"]);
+    // A private twin that turns public is refused; Pause then Resume only helps once it is private again.
+    m.privateTurnsPublic();
+    expect(twin(m)).toMatchObject({ state: "refused", failure_code: "twin_not_private" });
+    expect(post(`/api/v1/twins/${TWIN_ID}/check`).status).toBe(409);
+    expect(post(`/api/v1/twins/${TWIN_ID}/pause`).json.state).toBe("paused");
+    expect(post(`/api/v1/twins/${TWIN_ID}/resume`).json.state).toBe("refused");
+    post(`/api/v1/twins/${TWIN_ID}/pause`);
+    m.privateTurnsPrivate();
+    expect(post(`/api/v1/twins/${TWIN_ID}/resume`).json).toMatchObject({ state: "ready", failure_code: null });
+    m.publicTurnsPrivate();
+    expect(twin(m)).toMatchObject({ state: "ready", note: "public_repo_private" });
+    m.publicTurnsPublic();
+    expect(twin(m).note).toBeNull();
+    expect(m.failures).toEqual([]);
+    expect(m.validated).toContain("POST /api/v1/twins/{id}/merge");
+  });
+  it("a runner that does not list twin_v1 is never offered a twin job", () => {
+    const m = new MockTwin(true);
+    m.capabilities = [];
+    m.handle("POST", `/api/v1/repos/${PUBLIC.id}/twin`, "", { name: "site-private" });
+    m.flush();
+    expect(m.jobs).toEqual([]);
+    expect(m.withheld).toBe(1);
   });
 });
