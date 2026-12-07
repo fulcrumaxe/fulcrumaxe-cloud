@@ -157,7 +157,7 @@ describe('owner app routes (FA-03c-1 and -2)', () => {
     expect(installId).toMatch(/^[0-9a-f-]{36}$/);
     expect(await errOf(await install(o, appId, hash, []))).toMatchObject({ status: 409, code: 'already_installed' });
     const listed = async () => ((await (await call(o, 'GET', '')).json()) as { items: Array<Record<string, unknown>> }).items;
-    const base = { appId, appName: 'Board', version: '1.0.0', displayName: 'Board 1.0.0', status: 'approved', requestedScopes: SCOPES, approvedScopes: ['repos:read'], installed: true, uploaderName: 'Olive Owner', bundleSha256: hash };
+    const base = { appId, appName: 'Board', version: '1.0.0', displayName: 'Board 1.0.0', status: 'approved', requestedScopes: SCOPES, approvedScopes: ['repos:read'], installed: true, uploaderName: 'Olive Owner', bundleSha256: hash, uploadedAt: expect.stringMatching(/^\d{4}-\d\d-\d\dT/), backend: { declared: false, egress: [], egressFromSecret: [] } };
     // the install record the app window is built from: the real install id and the manifest's entry, and no origin while the setting is unset
     expect(await listed()).toEqual([{ ...base, installId, entry: 'index.html', usercontentOrigin: null }]);
     const before = process.env.FX_USERCONTENT_DOMAIN;
@@ -173,6 +173,26 @@ describe('owner app routes (FA-03c-1 and -2)', () => {
     // uninstalled: the same row loses the install record, never shows a stale one
     expect((await call(o, 'POST', `/${appId}/uninstall`)).status).toBe(200);
     expect(await listed()).toEqual([{ ...base, approvedScopes: [], installed: false, installId: null, entry: null, usercontentOrigin: null }]);
+  });
+
+  it('list carries each version\'s upload time and what its manifest says about a backend, so the consent can show every host', async () => {
+    const o = await owner();
+    await acting(o.accountId);
+    const cat = new AppCatalog(admin);
+    const text = `<html>${randomUUID()}</html>`;
+    await new PgBundleStore(admin).put(new TextEncoder().encode(text), 'text/html; charset=utf-8');
+    const backend = { runtime: 'node22', entry: 'server.js', secrets: [{ name: 'DB_URL', label: 'Database' }], egress: ['api.example.com', 'hooks.example.org'], egress_from_secret: ['DB_URL'], data_mb: 10 };
+    const m = { ...manifest, name: 'Hosted', backend } as unknown as Parameters<AppCatalog['createVersion']>[2]['manifest'];
+    const appId = await cat.create('Hosted', o.userId, 99);
+    const hash = sha(`hosted ${text}`);
+    await cat.createVersion(appId, o.userId, { version: '1.0.0', manifest: m, bundleSha256: hash, files: [{ path: 'index.html', sha256: sha(text), contentType: 'text/html; charset=utf-8' }] });
+    const plain = await seedApp(o, 'Plain');
+    const items = ((await (await call(o, 'GET', '')).json()) as { items: Array<{ appId: string; uploadedAt: string; backend: unknown }> }).items;
+    const row = (id: string) => items.find((i) => i.appId === id)!;
+    expect(row(appId).backend).toEqual({ declared: true, egress: ['api.example.com', 'hooks.example.org'], egressFromSecret: ['DB_URL'] });
+    expect(row(plain.appId).backend).toEqual({ declared: false, egress: [], egressFromSecret: [] });
+    const at = (await admin.query<{ at: Date }>('SELECT created_at AS at FROM app_versions WHERE app_id = $1', [appId])).rows[0]!.at;
+    expect(row(appId).uploadedAt).toBe(at.toISOString());
   });
 
   it('every refusal the migration can raise has its status and code; an unknown error is a 500 with no database text', async () => {
