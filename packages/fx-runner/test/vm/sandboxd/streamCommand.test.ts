@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { unixSocketsRefused } from "../../helpers/needsHostSockets.js";
 import { socketTmpRoot } from "../../helpers/tmpRoot.js";
 import { AgentError, createGuestAgent, type GuestAgent } from "../../../src/vm/sandboxd/guestAgent.js";
@@ -451,30 +451,47 @@ describe.skipIf(skip)("kill: the guest's own `kill` op, on a connection of its o
 });
 
 describe.skipIf(skip)("streamInGuest: bytes after the exit frame, however late within the look (the guest keeps its side open)", () => {
-  /** A guest that sends the exit frame, does not close when the host ends its side, and sends `late` after `ms`. */
-  function lateGuest(ms: number, late: Buffer): FakeGuest {
+  /**
+   * A guest that sends the exit frame, does not close when the host ends its side, and sends `late` after `ms`.
+   * The late bytes are timed on a fake clock (setTimeout, clearTimeout and performance only; the sockets stay real), because on real timers the
+   * guest's `ms` and the host's 100 ms look run in the same event loop: a stalled loop expires both in one timers phase, the look's first, before
+   * the socket read that carries the late bytes, and the end is clean. `lookStarted` settles when the host's FIN reaches the guest, which the host
+   * sends right as it opens the look, so advancing the clock by `ms` then puts the late bytes inside the look by construction.
+   */
+  function lateGuest(ms: number, late: Buffer): { g: FakeGuest; lookStarted: Promise<void>; deliver: () => void } {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
     const g = fakeGuest();
+    let started!: () => void;
+    const lookStarted = new Promise<void>((resolve) => void (started = resolve));
     g.setStream((sock) => {
       sock.allowHalfOpen = true; // the real agent closes only after the host's FIN; this one keeps listening to show what the host does meanwhile
+      sock.once("end", started);
       sock.write(exit(0));
       setTimeout(() => {
         sock.write(late, () => sock.end());
       }, ms);
     });
-    return g;
+    return { g, lookStarted, deliver: () => void vi.advanceTimersByTime(ms) };
   }
+  afterEach(() => void vi.useRealTimers());
   it.each([1, 10, 30, 60, 90])("a second exit frame %d ms after the first ends the stream as `lost`, never as a clean end", async (ms) => {
-    const g = lateGuest(ms, exit(1));
+    const { g, lookStarted, deliver } = lateGuest(ms, exit(1));
     const stream = await g.agent.streamInGuest(REQ);
-    const err = await drain(stream).then(() => undefined, (e: unknown) => e);
+    const drained = drain(stream).then(() => undefined, (e: unknown) => e);
+    await lookStarted;
+    deliver();
+    const err = await drained;
     expect(err).toBeInstanceOf(AgentError);
     expect((err as AgentError).code).toBe("lost");
     expect(await code(stream.done)).toBe("lost");
   });
   it.each([1, 10, 30, 60, 90])("a stray byte %d ms after the exit frame ends the stream as `lost`", async (ms) => {
-    const g = lateGuest(ms, Buffer.from("x"));
+    const { g, lookStarted, deliver } = lateGuest(ms, Buffer.from("x"));
     const stream = await g.agent.streamInGuest(REQ);
-    await expect(drain(stream)).rejects.toMatchObject({ code: "lost" });
+    const drained = drain(stream).then(() => undefined, (e: unknown) => e);
+    await lookStarted;
+    deliver();
+    expect(await drained).toMatchObject({ code: "lost" });
     expect(await code(stream.done)).toBe("lost");
   });
   it("a guest that stays silent after the exit frame is waited on for the whole 100 ms look, then the end is clean", async () => {
