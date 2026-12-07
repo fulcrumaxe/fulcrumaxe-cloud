@@ -106,7 +106,7 @@ const head = (s: string, start: number, end: number): string => s.slice(start, M
  *  - no <base>, <meta http-equiv>, <iframe>, <object>, <embed> or <form action> that could leave the page;
  *  - the manifest is built here and asks for NO scopes.
  */
-export function validateArtifact(rawHtml: string, name: string, opts: { declaredHosts?: readonly string[]; description?: string } = {}): ArtifactCheck {
+export function validateArtifact(rawHtml: string, name: string, opts: { declaredHosts?: readonly string[]; description?: string; version?: string } = {}): ArtifactCheck {
   const declared = opts.declaredHosts ?? [];
   for (const h of declared) if (!HOST_RE.test(h)) return refuse("bad_declared_host", "a declared host is not a plain host name");
   const html = rawHtml.trim();
@@ -121,7 +121,7 @@ export function validateArtifact(rawHtml: string, name: string, opts: { declared
     const bad = perTagRefusal(html, declared, quoteAware);
     if (bad !== null) return bad;
   }
-  return buildBundle(html, bytes, name, opts.description);
+  return buildBundle(html, bytes, name, opts.description, opts.version ?? "1.0.0");
 }
 
 /** Checks that ignore tag structure: linear scans over the lowercased page. They may refuse harmless text (the word in a paragraph); that is the intended trade. */
@@ -207,8 +207,8 @@ function perTagRefusal(html: string, declared: readonly string[], quoteAware: bo
   return null;
 }
 
-function buildBundle(html: string, bytes: Uint8Array, name: string, description: string | undefined): ArtifactCheck {
-  const manifest = { manifest_version: 1 as const, name, version: "1.0.0", ...(description ? { description } : {}), entry: ARTIFACT_ENTRY, scopes: [] as never[] };
+function buildBundle(html: string, bytes: Uint8Array, name: string, description: string | undefined, version: string): ArtifactCheck {
+  const manifest = { manifest_version: 1 as const, name, version, ...(description ? { description } : {}), entry: ARTIFACT_ENTRY, scopes: [] as never[] };
   const bundle = validateBundle(manifest, [{ path: ARTIFACT_ENTRY, bytes }]);
   if (!bundle.ok) return refuse("bundle_invalid", "the name or the page was not accepted as an app bundle");
   return { ok: true, html, manifest: bundle.manifest, bytes, versionHash: bundle.versionHash, files: bundle.files.map((f) => ({ path: f.path, sha256: f.sha256, contentType: f.contentType })) };
