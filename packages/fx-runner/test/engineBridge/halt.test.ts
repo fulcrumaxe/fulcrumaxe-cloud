@@ -707,6 +707,10 @@ describe("fx-runner engine-host stop", () => {
     expect(await runCli(io(out, [], ["engine-host", "stop"]))).toBe(0);
     expect(out.join("")).toMatch(/No engine host is recorded/);
     expect(readHaltFile(dir, uid)).toMatchObject({ halted: true });
+    // Bug 50: with no host to report it, the stop reports itself, with a word the wire already has.
+    const lines = readFileSync(path.join(dir, "engine-host-events.jsonl"), "utf8").trim().split("\n");
+    expect(lines).toHaveLength(1);
+    expect(JSON.parse(lines[0]!)).toMatchObject({ kind: "host_stopped", reason: "stopped_by_person" });
   });
 
   it("refuses an unknown subcommand", async () => {

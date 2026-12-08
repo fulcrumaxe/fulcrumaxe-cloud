@@ -499,6 +499,12 @@ describe("EB-12a a halt always stops the host", () => {
     await until(() => !alive(w.pids[0]!), "the host to be gone");
     expect(w.specs).toHaveLength(1);
   });
+  it("reports a stop made on this machine as stopped_by_person, not halted, so the workspace can say it was stopped there", async () => {
+    w.afterSpawn = () => writeHaltFile(w.state, { halted: true, halt_epoch: 9, at: "2026-11-16T10:00:00.000Z", local_stop: true }, uid);
+    expect(await w.make(["serve"]).start()).toEqual({ ok: true });
+    expect(await w.sup.stopped).toBe("stopped_by_person");
+    expect(w.events).toEqual([{ kind: "host_stopped", reason: "stopped_by_person", survivors: 0 }]);
+  });
   it("does the same when operate is turned off between the spawn and the handle write, and when the files become unreadable", async () => {
     w.afterSpawn = () => w.setState({ operate_enabled: false });
     await w.make(["serve"]).start();

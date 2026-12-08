@@ -16,6 +16,7 @@ import { createAgentFeed, createEventSpool, type EventSpool } from "../engineHos
 import { openAnsweredStore } from "../engineHost/answered.js";
 import { openHostInbox } from "../engineHost/hostInbox.js";
 import { openSessionStore } from "../engineHost/session.js";
+import { createPendingWorkReader, type PendingWorkReader } from "../engineHost/pendingWork.js";
 import { createTicker, type CredentialMode, type TickEvent, type Ticker, type TickSettings } from "../engineHost/ticks.js";
 import { createSupervisor, type HostChild, type HostEvent, type HostSpawnSpec, type RefusalReason, type StopReason } from "../engineHost/supervisor.js";
 
@@ -58,6 +59,8 @@ export interface EngineHostRuntime {
   credentialMode?: (() => CredentialMode) | undefined;
   /** Where `tick_started` and `tick_ended` go; left out (the real run), the event spool. Tests set it. */
   emitTick?: ((event: TickEvent) => void) | undefined;
+  /** HOST-CONTINUOUS-TURNS: whether the engine has work pending; left out (the real run), read from the engine's state files (`pendingWork.ts`). Tests set it. */
+  pendingWork?: PendingWorkReader | undefined;
 }
 
 export interface EngineHostOptions {
@@ -111,6 +114,8 @@ export async function engineHostCommand(positionals: readonly string[], ctx: Com
       return result === "cloud_halt" ? 1 : 0;
     }
     const { applied, noHostRecorded, haltFileError } = await stopEngineHostLocally(dir, options.deps);
+    // A stop with no host to end reports itself: a running host's supervisor sees the local stop and says it (`stopped_by_person`), but with none the cloud would only ever see a silent engine.
+    if (noHostRecorded && haltFileError === undefined) reportLocalStop(dir, options.deps.uid, options.runtime?.now ?? Date.now);
     if (haltFileError !== undefined) ctx.err(`The halt file could not be written (${haltFileError}). The kill path ran anyway; the engine's hooks may not refuse until that is fixed.`);
     for (const line of noHostRecorded ? [] : (applied.refused ?? [])) ctx.err(`Not checked: ${line}.`);
     if (noHostRecorded && applied.method === "none") {
@@ -126,6 +131,19 @@ export async function engineHostCommand(positionals: readonly string[], ctx: Com
   } catch (error) {
     if (error instanceof EngineStateError) throw new CliError(error.message);
     throw error;
+  }
+}
+
+/** One `host_stopped` (`stopped_by_person`) into the host event spool; a spool that cannot be written loses the event, never the stop. */
+function reportLocalStop(dir: string, uid: number, now: () => number): void {
+  let spool: EventSpool | undefined;
+  try {
+    spool = createEventSpool({ dir, uid, now });
+    spool.write({ kind: "host_stopped", reason: "stopped_by_person" });
+  } catch {
+    // fx-swallow-ok: events that cannot be spooled are lost (the cloud shows the gap); the local stop itself is already done
+  } finally {
+    spool?.close();
   }
 }
 
@@ -218,6 +236,7 @@ async function startHost(dir: string, ctx: CommandContext, deps: HaltDeps, rt: E
   const bridge = readBridgeState(dir, deps.uid);
   const repoGhId = Number(bridge?.repo_gh_id);
   const feed = createAgentFeed({ dir, uid: deps.uid });
+  const pendingWork = rt.pendingWork ?? createPendingWorkReader({ stateDir: dir, checkout: bridge?.repo_checkout ?? "", uid: deps.uid, now: rt.now });
   const ticker = createTicker({
     send: (text) => supervisor.send(text),
     touch: () => supervisor.touch(),
@@ -233,6 +252,7 @@ async function startHost(dir: string, ctx: CommandContext, deps: HaltDeps, rt: E
     answered: openAnsweredStore(dir, deps.uid, (line) => void log.write(`engine host ticker: ${line}\n`)),
     log: (line) => log.write(`${line}\n`),
     agentEvents: feed.poll,
+    pendingWork,
   });
   live.ticker = ticker;
   ticker.start();
