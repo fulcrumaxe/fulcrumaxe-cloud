@@ -1,6 +1,6 @@
 /**
  * D#845 ON-13a3: an engine session on the standard tier (a machine with no microVM). The lifecycle handlers (`lifecycle.ts`) are the same; this file is the "VM" under them: a persistent root on this machine, the
- * egress proxy and forwarder, and ONE held program in a systemd user scope named in EB-12a's pattern (`fx-engine-host-<repo id>`), started through the runner's own `sandboxLaunch` (the host guest, ON-8e). The policy is
+ * egress proxy and forwarder, and ONE held program in a systemd user scope named `fx-engine-session-<repo id>` (never the host mode's `fx-engine-host-<repo id>`, which the lease guard's stop would kill), started through the runner's own `sandboxLaunch` (the host guest, ON-8e). The policy is
  * `ENGINE_SESSION_NETWORK` (the one constant, via `engineSessionPolicy`). The held program is the engine session's supervisor (`__engine-supervise`, ON-13b1) when `supervise` is given, else an idle `sleep infinity`; the unit, stop and sentinel are the same for both.
  *
  * THREAT MODEL. As the host guest's: the adversary is the repository and what the engine runs; at risk are the person's home directory, the runner's state directory (its keys and cloud credential) and the network.
@@ -38,6 +38,8 @@ export class StandardSessionRefused extends Error {
 
 const TMPFS_MAGIC = 0x01021994;
 const TOKEN_DIR = "fx-engine-session";
+/** The scope of an engine session. Distinct from the host mode's `fx-engine-host-<id>` (`engineHostUnit`): ending a session must never signal a host. */
+export const engineSessionUnit = (repoGhId: number | string): string => `fx-engine-session-${String(repoGhId)}`;
 const TOKEN_FILE = "repo-token";
 const READY = SESSION_READY_LINE;
 const BOOT_MS = 30_000;
@@ -77,6 +79,13 @@ export interface StandardSessionDeps {
   supervise?: { claudePath: string } | undefined;
   /** The clock of the lease inventory's times. Left out, the wall clock. */
   now?: () => Date;
+  /**
+   * Upgrade path: whether a host-mode host may be using this scope name (`fx-engine-host-<id>.scope`): true when `engine-host.json` names it, or names no unit, with a live pid, or cannot be read.
+   * Left out, a legacy scope is never ended (nothing can say it is not a host).
+   */
+  hostMayUse?: (unit: string) => boolean;
+  /** Upgrade path: the argument vectors of the processes in a cgroup (`ControlGroup` of `systemctl show`), or undefined when they cannot be read. The entry point reads them (src names neither the cgroup mount nor the process table); left out, a legacy scope is never ended. */
+  scopeArgvs?: ((controlGroup: string) => string[][] | undefined) | undefined;
 }
 
 export type StandardSessionParts = {
@@ -114,7 +123,7 @@ export function createStandardSessionParts(deps: StandardSessionDeps): StandardS
   const unitOf = (name: string): string => {
     const id = name.startsWith(SESSION_PREFIX) ? name.slice(SESSION_PREFIX.length).match(/^\d{1,15}$/) : null;
     if (id === null) throw new StandardSessionRefused("session_name");
-    return engineHostUnit(id[0]);
+    return engineSessionUnit(id[0]);
   };
   const rootOf = (name: string): string => path.join(deps.guest.jobsRoot, rootNameOf(name));
   const tokenDirOf = (name: string): string => {
@@ -122,20 +131,43 @@ export function createStandardSessionParts(deps: StandardSessionDeps): StandardS
     return path.join(deps.xdgRuntimeDir, TOKEN_DIR, name);
   };
   const ctl = (...args: string[]) => deps.capture(scope.tools.systemctl, ["--user", ...args], { XDG_RUNTIME_DIR: scope.runtimeDir }, 5_000);
-  const scopeActive = async (name: string): Promise<boolean> => {
-    const shown = await ctl("show", `${unitOf(name)}.scope`, "-p", "ActiveState");
+  const unitActive = async (unit: string): Promise<boolean> => {
+    const shown = await ctl("show", unit, "-p", "ActiveState");
     if (shown.code !== 0) throw new StandardSessionRefused("scope_state_unknown");
     return ["active", "activating", "deactivating"].includes(shown.stdout.match(/^ActiveState=(\S*)/m)?.[1] ?? "");
   };
-  /** Ends the scope and everything in it, and returns only when the manager says it is gone (its cgroup, and so its `cgroup.procs`, with it). */
-  async function endScope(name: string): Promise<void> {
-    const unit = `${unitOf(name)}.scope`;
-    for (let i = 0; i < SCOPE_POLLS && (await scopeActive(name)); i++) {
+  const scopeActive = (name: string): Promise<boolean> => unitActive(`${unitOf(name)}.scope`);
+  /** Kills a scope and everything in it until the manager says it is gone. */
+  async function endUnit(unit: string): Promise<void> {
+    for (let i = 0; i < SCOPE_POLLS && (await unitActive(unit)); i++) {
       if (i % 10 === 0) await ctl("kill", "--signal=SIGKILL", unit);
       await sleep(SCOPE_POLL_MS);
     }
-    if (await scopeActive(name)) throw new StandardSessionRefused("scope_not_ended");
+    if (await unitActive(unit)) throw new StandardSessionRefused("scope_not_ended");
     await ctl("reset-failed", unit).catch(() => undefined); // fx-swallow-ok: a scope that is gone has nothing to clear
+  }
+  /**
+   * Upgrade path: an earlier build ran a session's holder in the scope the host mode uses (`fx-engine-host-<id>.scope`), and a runner restart does not end it. That scope is ended here only when it is shown to
+   * be this session's holder: it is active, no host-mode host may be using the name (`hostMayUse`), and a process in it has this session's token directory as one whole argument (the holder's `--ro-bind <dir> <dir>`,
+   * which a host's claude never has). Anything else, including a cgroup that cannot be read, leaves it alone: a live host must never be signalled.
+   */
+  async function endLegacyScope(name: string): Promise<void> {
+    if (deps.hostMayUse === undefined || deps.scopeArgvs === undefined || deps.xdgRuntimeDir === undefined || !path.isAbsolute(deps.xdgRuntimeDir)) return;
+    const unit = `${engineHostUnit(unitOf(name).slice(engineSessionUnit("").length))}.scope`;
+    const shown = await ctl("show", unit, "-p", "ActiveState", "-p", "ControlGroup");
+    if (shown.code !== 0 || !["active", "activating", "deactivating"].includes(shown.stdout.match(/^ActiveState=(\S*)/m)?.[1] ?? "")) return;
+    if (deps.hostMayUse(unit)) return;
+    const group = shown.stdout.match(/^ControlGroup=(\S+)/m)?.[1];
+    const argvs = group === undefined ? undefined : deps.scopeArgvs(group);
+    const dir = tokenDirOf(name);
+    if (argvs === undefined || !argvs.some((argv) => argv.includes(dir))) return;
+    if (deps.hostMayUse(unit)) return; // asked again right before the kill
+    await endUnit(unit);
+  }
+  /** Ends the scope and everything in it, and returns only when the manager says it is gone (its cgroup, and so its `cgroup.procs`, with it). A legacy holder of the same session goes first. */
+  async function endScope(name: string): Promise<void> {
+    await endLegacyScope(name);
+    await endUnit(`${unitOf(name)}.scope`);
   }
   /**
    * The token never reaches a disk and never lands in a directory somebody else chose: the runtime directory must be a normalized absolute tmpfs path, and it must be this user's own

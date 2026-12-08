@@ -37,7 +37,7 @@ export const BACKOFF_MS: readonly number[] = [60_000, 120_000, 300_000];
 export const CRASH_LIMIT = 6;
 export const CRASH_WINDOW_MS = 3_600_000;
 export const HEARTBEAT_MS = 60_000;
-/** The systemd scope (EB-12a's pattern) of the engine host of one repository; an engine session on the standard tier is named the same way. */
+/** The systemd scope (EB-12a's pattern) of the engine host of one repository. An engine session on the standard tier has its own name (`engineSessionUnit`), so stopping one never signals the other. */
 export const engineHostUnit = (repoGhId: number | string): string => `fx-engine-host-${String(repoGhId)}`;
 /** How often `engine-host.json` gets a fresh `heartbeat_at`. The engine's reader trusts a host for 60 s, so this stays well inside it. */
 export const FILE_BEAT_MS = 15_000;
@@ -53,10 +53,47 @@ export const STOP_GRACE_MS = 10_000;
 export const RESUME_FAIL_WITHIN_MS = 30_000;
 const SESSION_LINE_MAX = 1 << 20;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const INIT_PREFIX = '{"type":"system","subtype":"init"';
-const RESULT_PREFIX = '{"type":"result"';
-const SYSTEM_PREFIX = '{"type":"system"';
+const INIT_MARK = '"init"';
+const RESULT_MARK = '"result"';
 const COMPACT_MARK = '"compact_boundary"';
+
+type LineKind = "init" | "result" | "compact" | undefined;
+/**
+ * What one complete stream-json line is, by its parsed `type` and `subtype`, never by where those keys sit in the line (the CLI does not keep `type` first).
+ * A cheap substring test keeps ordinary lines from being parsed; a line that does not parse, or is not an object, is nothing.
+ */
+export function classifyLine(line: string): LineKind {
+  if (!line.includes(INIT_MARK) && !line.includes(RESULT_MARK) && !line.includes(COMPACT_MARK)) return undefined;
+  let o: unknown;
+  try {
+    o = JSON.parse(line);
+  } catch {
+    return undefined; // fx-swallow-ok: a line that is not JSON is not one of the lines read here
+  }
+  if (typeof o !== "object" || o === null) return undefined;
+  const { type, subtype } = o as { type?: unknown; subtype?: unknown };
+  if (type === "result") return "result";
+  if (type === "system" && subtype === "init") return "init";
+  if (type === "system" && subtype === "compact_boundary") return "compact";
+  return undefined;
+}
+
+/**
+ * The model that did most of a turn's work: the key of `modelUsage` with the largest input + output + cache tokens, ties broken by the smaller name.
+ * A turn that used a subagent model lists several; a key that is not a model id, or whose counts are unreadable, is not picked.
+ */
+export function dominantModel(modelUsage: unknown): string | undefined {
+  if (typeof modelUsage !== "object" || modelUsage === null || Array.isArray(modelUsage)) return undefined;
+  const count = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0);
+  let best: { name: string; total: number } | undefined;
+  for (const [name, u] of Object.entries(modelUsage)) {
+    if (!MODEL_ID_PATTERN.test(name)) continue;
+    const m = (typeof u === "object" && u !== null ? u : {}) as Record<string, unknown>;
+    const total = count(m.inputTokens) + count(m.outputTokens) + count(m.cacheReadInputTokens) + count(m.cacheCreationInputTokens);
+    if (best === undefined || total > best.total || (total === best.total && name < best.name)) best = { name, total };
+  }
+  return best?.name;
+}
 
 /** The host's argument vector after the program. Fixed: no model, tool or permission flag is added, so the repo's and the user's own settings apply. */
 export const HOST_ARGS: readonly string[] = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"];
@@ -362,8 +399,8 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
       const n = (v: unknown): number | undefined => (typeof v === "number" && Number.isSafeInteger(v) && v >= 0 && v <= USAGE_TOKENS_MAX ? v : undefined);
       const [input, output, cache_read, cache_write] = [n(r.usage?.input_tokens), n(r.usage?.output_tokens), n(r.usage?.cache_read_input_tokens), n(r.usage?.cache_creation_input_tokens)];
       if (input !== undefined && output !== undefined && cache_read !== undefined && cache_write !== undefined) turn.usage = { input, output, cache_read, cache_write };
-      const models = Object.keys(r.modelUsage ?? {});
-      if (models.length === 1 && MODEL_ID_PATTERN.test(models[0]!)) turn.model = models[0]!;
+      const model = dominantModel(r.modelUsage);
+      if (model !== undefined) turn.model = model;
     } catch {
       // fx-swallow-ok: a result line that cannot be read still ends the turn, as a failed one with no usage ("not recorded", never zero)
     }
@@ -441,7 +478,8 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
       while (nl !== -1) {
         const line = tail.slice(0, nl);
         tail = tail.slice(nl + 1);
-        if (!skipping && line.startsWith(INIT_PREFIX)) {
+        const kind = skipping ? undefined : classifyLine(line);
+        if (kind === "init") {
           resumePending = false;
           try {
             const parsed = JSON.parse(line) as { session_id?: unknown; apiKeySource?: unknown };
@@ -452,8 +490,8 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
             // fx-swallow-ok: a line that is not JSON is not an init line; the session id is simply not updated
           }
         }
-        if (!skipping && line.startsWith(RESULT_PREFIX)) turnEnded(line);
-        else if (!skipping && line.startsWith(SYSTEM_PREFIX) && line.includes(COMPACT_MARK)) compacted(line);
+        if (kind === "result") turnEnded(line);
+        else if (kind === "compact") compacted(line);
         skipping = false;
         nl = tail.indexOf("\n");
       }

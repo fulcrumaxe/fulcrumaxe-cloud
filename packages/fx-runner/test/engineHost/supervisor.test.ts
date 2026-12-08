@@ -8,7 +8,7 @@ import { engineHostCommand, type EngineHostRuntime } from "../../src/commands/en
 import { acquireHostLock, TAKEOVER_GUARD_MS, BRIDGE_STATE_FILE, HOST_LOCK_FILE, HOST_LOG_FILE, openHostLog, readBridgeState, isRepoGhId, type BridgeState, type HostLog } from "../../src/engineHost/hostFiles.js";
 import { CLAIMED_DIR, HOST_INBOX_DIR, openHostInbox } from "../../src/engineHost/hostInbox.js";
 import { createTicker, type TickEvent, type Ticker } from "../../src/engineHost/ticks.js";
-import { assertHostArgv, BACKOFF_MS, createSupervisor, CRASH_LIMIT, FILE_BEAT_MS, HEARTBEAT_MS, HOST_ARGS, STOP_GRACE_MS, type HostChild, type HostEvent, type HostSpawnSpec, type StopReason, type Supervisor, type SupervisorDeps } from "../../src/engineHost/supervisor.js";
+import { assertHostArgv, BACKOFF_MS, classifyLine, createSupervisor, CRASH_LIMIT, dominantModel, FILE_BEAT_MS, HEARTBEAT_MS, HOST_ARGS, STOP_GRACE_MS, type HostChild, type HostEvent, type HostSpawnSpec, type StopReason, type Supervisor, type SupervisorDeps } from "../../src/engineHost/supervisor.js";
 
 const uid = process.getuid?.() ?? -1;
 const SID = "e6a767e1-7e3f-44a4-bfb1-3c331803d4ee";
@@ -706,6 +706,168 @@ describe("EB-12a the stop and the stream", () => {
   });
 });
 
+describe("stream lines are classified by their parsed type, not by where the keys sit (CLI 2.1.339 puts other keys first)", () => {
+  const USAGE = { input_tokens: 1, output_tokens: 2, cache_read_input_tokens: 3, cache_creation_input_tokens: 4 };
+  const shuffled = (o: Record<string, unknown>, order: "type_last" | "type_middle" | "reverse"): string => {
+    const keys = Object.keys(o);
+    const rest = keys.filter((k) => k !== "type");
+    const ordered = order === "type_last" ? [...rest, "type"] : order === "reverse" ? [...keys].reverse() : [...rest.slice(0, 1), "type", ...rest.slice(1)];
+    return JSON.stringify(Object.fromEntries(ordered.map((k) => [k, o[k]])));
+  };
+  const resultObj = { type: "result", subtype: "success", is_error: false, duration_api_ms: 5, stop_reason: "end_turn", usage: USAGE, modelUsage: { "claude-haiku-4": {} } };
+  const initObj = { type: "system", subtype: "init", session_id: SID, cwd: "/x" };
+  const compactObj = { type: "system", subtype: "compact_boundary", session_id: SID };
+  const orders = ["type_last", "type_middle", "reverse"] as const;
+  // Valid JSON that passes the substring pre-filter and parses, but whose top-level type and subtype are not result, init or compact_boundary.
+  const lookAlikes = [
+    JSON.stringify({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "ok" }] }, tool_use_result: { result: "init", stdout: "compact_boundary" } }),
+    JSON.stringify({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: JSON.stringify({ type: "result", subtype: "success" }) }, { type: "tool_use", id: "t2", name: "X", input: { type: "result" } }] } }),
+    JSON.stringify({ type: "system", subtype: "task_notification", task_id: "t1", status: "init", summary: "init result compact_boundary" }),
+    JSON.stringify({ type: "system", subtype: "init_progress", data: { type: "result", subtype: "init" } }),
+    JSON.stringify({ message: { type: "result" }, subtype: "init", kind: "compact_boundary" }),
+  ];
+
+  it("classifyLine knows result, init and compact_boundary in every key order, and nothing else", () => {
+    for (const order of orders) {
+      expect(classifyLine(shuffled(resultObj, order))).toBe("result");
+      expect(classifyLine(shuffled(initObj, order))).toBe("init");
+      expect(classifyLine(shuffled(compactObj, order))).toBe("compact");
+    }
+    expect(classifyLine(JSON.stringify(resultObj))).toBe("result");
+    expect(classifyLine('{"duration_api_ms":1,"stop_reason":"end_turn","type":"result","subtype":"success"}')).toBe("result");
+    for (const other of [
+      '{"type":"assistant","message":"result init compact_boundary"}',
+      '{"type":"system","subtype":"init"',
+      '"result"',
+      "null",
+      "not json at all result",
+      ...lookAlikes,
+    ]) expect(classifyLine(other)).toBeUndefined();
+  });
+
+  it("a result line with type last or in the middle ends the turn; init and compact lines in odd order are still read", async () => {
+    const turns: unknown[] = [];
+    let compactions = 0;
+    let emit: ((t: string) => void) | undefined;
+    const fake: HostChild = { pid: undefined, write: () => undefined, closeStdin: () => undefined, onStdout: (cb) => (emit = cb), onStderr: () => undefined, onExit: () => undefined };
+    const sup = createSupervisor({
+      stateDir: w.state,
+      uid,
+      platform: "linux",
+      claudePath: w.claude,
+      readBridgeState: () => readBridgeState(w.state, uid),
+      env: {},
+      log: openHostLog(w.state, uid),
+      emit: () => undefined,
+      now: () => 0,
+      after: () => () => undefined,
+      isAlive: alive,
+      startTimeOf: () => "st",
+      isOurHost: () => false,
+      acquireLock: () => acquireHostLock(w.state, uid, { ownPid: process.pid, isAlive: alive, startOf: () => "T0" }),
+      scopeAvailable: async () => true,
+      killHost: async () => undefined,
+      killScope: async () => undefined,
+      launch: () => fake,
+      observer: { onTurn: (t) => turns.push(t), onExit: () => undefined, onCompaction: () => void compactions++ },
+    });
+    await sup.start();
+    emit?.(`${shuffled(initObj, "type_last")}\n`);
+    expect(sup.sessionId()).toBe(SID);
+    emit?.(`${shuffled(compactObj, "type_last")}\n${shuffled(compactObj, "reverse")}\n`);
+    expect(compactions).toBe(2);
+    emit?.(`${shuffled(resultObj, "type_last")}\n${shuffled(resultObj, "type_middle")}\n${shuffled(resultObj, "reverse")}\n`);
+    expect(turns).toHaveLength(3);
+    expect(turns[0]).toEqual({ ok: true, model: "claude-haiku-4", usage: { input: 1, output: 2, cache_read: 3, cache_write: 4 } });
+    // one line split over two chunks, with the type at the end
+    const line = shuffled(resultObj, "type_last");
+    emit?.(line.slice(0, 20));
+    expect(turns).toHaveLength(3);
+    emit?.(`${line.slice(20)}\n`);
+    expect(turns).toHaveLength(4);
+    sup.cleanup();
+  });
+
+  it("valid JSON that only looks like a result, init or compact line changes nothing: no turn ends, no session is taken, no compaction is seen", async () => {
+    const turns: unknown[] = [];
+    let compactions = 0;
+    let emit: ((t: string) => void) | undefined;
+    const fake: HostChild = { pid: undefined, write: () => undefined, closeStdin: () => undefined, onStdout: (cb) => (emit = cb), onStderr: () => undefined, onExit: () => undefined };
+    const sup = createSupervisor({
+      stateDir: w.state,
+      uid,
+      platform: "linux",
+      claudePath: w.claude,
+      readBridgeState: () => readBridgeState(w.state, uid),
+      env: {},
+      log: openHostLog(w.state, uid),
+      emit: () => undefined,
+      now: () => 0,
+      after: () => () => undefined,
+      isAlive: alive,
+      startTimeOf: () => "st",
+      isOurHost: () => false,
+      acquireLock: () => acquireHostLock(w.state, uid, { ownPid: process.pid, isAlive: alive, startOf: () => "T0" }),
+      scopeAvailable: async () => true,
+      killHost: async () => undefined,
+      killScope: async () => undefined,
+      launch: () => fake,
+      observer: { onTurn: (t) => turns.push(t), onExit: () => undefined, onCompaction: () => void compactions++ },
+    });
+    await sup.start();
+    emit?.(`${lookAlikes.join("\n")}\n`);
+    expect(turns).toEqual([]);
+    expect(compactions).toBe(0);
+    expect(sup.sessionId()).toBeUndefined();
+    emit?.(`${JSON.stringify(resultObj)}\n`);
+    expect(turns).toHaveLength(1); // and a real result line right after still ends the turn
+    sup.cleanup();
+  });
+
+  it("dominantModel picks the model with the most tokens, ties by name, and ignores keys that are not model ids", () => {
+    const u = (n: number) => ({ inputTokens: n });
+    expect(dominantModel({ "claude-haiku-4": u(10), "claude-opus-4": u(5000) })).toBe("claude-opus-4");
+    expect(dominantModel({ "claude-opus-4": u(5000), "claude-haiku-4": u(10) })).toBe("claude-opus-4");
+    expect(dominantModel({ "claude-opus-4": { inputTokens: 1, outputTokens: 2, cacheReadInputTokens: 3, cacheCreationInputTokens: 4 }, "claude-haiku-4": u(11) })).toBe("claude-haiku-4");
+    expect(dominantModel({ "b-model": u(7), "a-model": u(7) })).toBe("a-model");
+    expect(dominantModel({ "claude-haiku-4": {} })).toBe("claude-haiku-4");
+    expect(dominantModel({ "Not A Model": u(99), "claude-haiku-4": u(1) })).toBe("claude-haiku-4");
+    expect(dominantModel({ "claude-haiku-4": { inputTokens: "9", outputTokens: -4 }, "claude-opus-4": u(1) })).toBe("claude-opus-4");
+    for (const none of [undefined, null, [], "x", {}, { "Not A Model": u(1) }]) expect(dominantModel(none)).toBeUndefined();
+  });
+
+  it("a turn that used two models reports the dominant one", async () => {
+    const turns: Array<{ model?: string }> = [];
+    let emit: ((t: string) => void) | undefined;
+    const fake: HostChild = { pid: undefined, write: () => undefined, closeStdin: () => undefined, onStdout: (cb) => (emit = cb), onStderr: () => undefined, onExit: () => undefined };
+    const sup = createSupervisor({
+      stateDir: w.state,
+      uid,
+      platform: "linux",
+      claudePath: w.claude,
+      readBridgeState: () => readBridgeState(w.state, uid),
+      env: {},
+      log: openHostLog(w.state, uid),
+      emit: () => undefined,
+      now: () => 0,
+      after: () => () => undefined,
+      isAlive: alive,
+      startTimeOf: () => "st",
+      isOurHost: () => false,
+      acquireLock: () => acquireHostLock(w.state, uid, { ownPid: process.pid, isAlive: alive, startOf: () => "T0" }),
+      scopeAvailable: async () => true,
+      killHost: async () => undefined,
+      killScope: async () => undefined,
+      launch: () => fake,
+      observer: { onTurn: (t) => turns.push(t), onExit: () => undefined },
+    });
+    await sup.start();
+    emit?.(`${JSON.stringify({ ...resultObj, modelUsage: { "claude-haiku-4": { inputTokens: 5, outputTokens: 5 }, "claude-opus-4": { inputTokens: 100, outputTokens: 50 } } })}\n`);
+    expect(turns[0]?.model).toBe("claude-opus-4");
+    sup.cleanup();
+  });
+});
+
 describe("EB-12a fx-runner engine-host start: claude and exit paths", () => {
   const baseRuntime = (over: Partial<EngineHostRuntime>): EngineHostRuntime => ({
     platform: "linux",
@@ -938,7 +1100,7 @@ describe("EB-12b what the supervisor gives the ticker", () => {
     await until(() => w.records().some((r) => r.event === "start"), "the host to start");
     w.sup.send("hello");
     await until(() => turns.length >= 1, "a result line");
-    expect(turns[0]).toEqual({ ok: false });
+    expect(turns[0]).toEqual({ ok: false, model: "a" }); // two models with nothing counted: the smaller name
     await w.sup.stop("stopped_by_person");
   });
   it("tells the observer when the host crashes, and a throwing observer changes nothing", async () => {

@@ -521,6 +521,24 @@ runCli({
     xdgRuntimeDir: process.env.XDG_RUNTIME_DIR,
     // D#845 ON-13b1 (Ruling 115): the held supervisor on the standard tier is opt-in until a real bwrap run proves it can start the CLI; the idle holder is the default.
     engineSupervise: process.env.FX_ENGINE_SUPERVISE === "1",
+    // The processes of one cgroup, as argument vectors (the cgroup mount and the process table are named here only, like `readPidCgroup` above).
+    scopeArgvs: (controlGroup) => {
+      try {
+        if (!controlGroup.startsWith("/") || controlGroup.split("/").includes("..")) return undefined;
+        const pids = readFileSync(`/sys/fs/cgroup${controlGroup}/cgroup.procs`, "utf8").split("\n").filter((x) => /^\d+$/.test(x));
+        const argvs = [];
+        for (const pid of pids) {
+          try {
+            argvs.push(readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0"));
+          } catch {
+            // a process that left between the two reads has no argument vector to show
+          }
+        }
+        return argvs;
+      } catch {
+        return undefined;
+      }
+    },
     // D#842 EB-3c: the engine bridge's halt path and dial ceiling keeper, bound to the machine through the same kill-path dependencies `engine-host stop` uses. Without them `run` never starts the bridge.
     engineBridge: createEngineBridgePorts(engineHaltDeps),
     // D#845 MC-8b: the Claude sign-in link's process start (Linux only; `run` refuses it elsewhere).
