@@ -118,11 +118,18 @@ export interface ServiceBwrapInput {
   disableUserns: boolean;
   node: string;
   argv: readonly string[];
+  /** FA-13d: the runner's JWKS snapshot directory, bound read-only at `/run/fx-jwks`. */
+  jwksDir?: string;
 }
+
+/** The one place the JWKS snapshot's file name and the service's view of its directory are declared: the bind and `FX_APP_JWKS_FILE` both come from here. */
+export const JWKS_FILE_NAME = "jwks.json";
+export const JWKS_MOUNT_DIR = "/run/fx-jwks";
+export const JWKS_MOUNT_FILE = `${JWKS_MOUNT_DIR}/${JWKS_FILE_NAME}`;
 
 /** The bubblewrap arguments, the namespace flags first and the command last. Only runner-derived paths go in; no flag here is optional (no `-try` on a namespace). */
 export function serviceBwrapArgs(input: ServiceBwrapInput): string[] {
-  for (const dir of [input.bundleDir, input.dataDir]) if (!path.isAbsolute(dir) || dir.includes("\0")) throw new TypeError("a service directory is not an absolute path");
+  for (const dir of [input.bundleDir, input.dataDir, ...(input.jwksDir === undefined ? [] : [input.jwksDir])]) if (!path.isAbsolute(dir) || dir.includes("\0")) throw new TypeError("a service directory is not an absolute path");
   const args = [
     "--unshare-user", "--unshare-pid", "--unshare-net", "--unshare-ipc", "--unshare-uts", "--unshare-cgroup",
     "--uid", String(SERVICE_UID), "--gid", String(SERVICE_UID),
@@ -136,6 +143,7 @@ export function serviceBwrapArgs(input: ServiceBwrapInput): string[] {
   for (const mask of input.runtime.masks) args.push("--tmpfs", mask, "--remount-ro", mask);
   args.push("--ro-bind-try", "/etc/ld.so.cache", "/etc/ld.so.cache", "--ro-bind-try", "/etc/localtime", "/etc/localtime");
   args.push("--ro-bind", input.bundleDir, "/app", "--bind", input.dataDir, "/data");
+  if (input.jwksDir !== undefined) args.push("--ro-bind", input.jwksDir, JWKS_MOUNT_DIR);
   args.push(...["--size", String(SERVICE_TMP_BYTES), "--tmpfs", "/tmp", "--proc", "/proc", "--dev", "/dev", "--remount-ro", "/", "--chdir", "/app", "--", input.node, ...input.argv.slice(1)]);
   return args;
 }
@@ -152,9 +160,11 @@ const FIXED = { HOME: "/data", TMPDIR: "/tmp", LANG: "C.UTF-8", TZ: "UTC", NODE_
  * The environment of the spawn, built from an empty object (never from the runner's own): the fixed names, the declared secrets and `XDG_RUNTIME_DIR` (which `systemd-run` needs to reach the user manager;
  * `env -u` takes it out again before bubblewrap). A name the schema would refuse, a repeated name, one of the fixed names and a value with a NUL byte are refused; the message never holds a value.
  */
-export function serviceEnv(secrets: readonly ServiceSecret[], runtimeDir: string): Record<string, string> {
+export function serviceEnv(secrets: readonly ServiceSecret[], runtimeDir: string, jwks?: { installId: string; issuer: string }): Record<string, string> {
   if (!path.isAbsolute(runtimeDir)) throw new TypeError("the runtime directory is not an absolute path");
   const out: Record<string, string> = { ...FIXED };
+  // FA-13d: the file the service checks tokens against, and the audience and issuer it must see in them, all given by the runner so the template never guesses them.
+  if (jwks !== undefined) Object.assign(out, { FX_APP_JWKS_FILE: JWKS_MOUNT_FILE, FX_APP_TOKEN_AUDIENCE: `fx-app-backend:${jwks.installId.toLowerCase()}`, FX_APP_TOKEN_ISSUER: jwks.issuer });
   for (const secret of secrets) {
     if (!isAppBackendSecretName(secret.name) || secret.name in out || HOST_TOOL_SECRET_NAME.test(secret.name)) throw new TypeError("a secret name is not allowed");
     if (secret.value.includes("\0")) throw new TypeError("a secret value is not usable");
@@ -176,6 +186,8 @@ export interface ServiceLaunchInput {
   secrets: readonly ServiceSecret[];
   seccompFd: number;
   disableUserns: boolean;
+  /** FA-13d: the snapshot directory on the host and the issuer (the cloud web origin) the service expects in tokens. Absent in a probe or a test that does not need them. */
+  jwks?: { dir: string; issuer: string };
 }
 
 const UNIT = /^fxa-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}-[a-z0-9]{1,16}$/;
@@ -204,8 +216,8 @@ export function serviceLaunch(input: ServiceLaunchInput): { command: string; arg
       ...scopeProperties(limits).flatMap((property) => ["-p", property]),
       "--", tools.env, "-u", "XDG_RUNTIME_DIR", "-u", "DBUS_SESSION_BUS_ADDRESS", "-u", "INVOCATION_ID",
       tools.prlimit, "--core=0", `--fsize=${limits.disk_mb * MIB}`, `--nofile=${SERVICE_NOFILE}`, "--",
-      tools.bwrap, ...serviceBwrapArgs({ runtime: input.runtime, bundleDir, dataDir, seccompFd: input.seccompFd, disableUserns: input.disableUserns, node: tools.node, argv }),
+      tools.bwrap, ...serviceBwrapArgs({ runtime: input.runtime, bundleDir, dataDir, seccompFd: input.seccompFd, disableUserns: input.disableUserns, node: tools.node, argv, ...(input.jwks === undefined ? {} : { jwksDir: input.jwks.dir }) }),
     ],
-    env: serviceEnv(input.secrets, input.runtimeDir),
+    env: serviceEnv(input.secrets, input.runtimeDir, input.jwks === undefined ? undefined : { installId: input.job.install_id, issuer: input.jwks.issuer }),
   };
 }

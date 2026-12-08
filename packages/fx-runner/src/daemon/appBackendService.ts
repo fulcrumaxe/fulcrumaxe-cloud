@@ -24,7 +24,7 @@ export const MAX_BACKENDS = 8;
  * Why a job could not be finished here, as a closed local reason (it goes in the runner's log line, never the cloud's text). The cloud's own code enum has no word for these, so each is reported as `failed` / `start_failed`;
  * the local reason is what tells an operator apart a stuck stop from a stuck delete or a damaged record.
  */
-export type LocalReason = "stop_stuck" | "delete_stuck" | "replace_stuck" | "record_unreadable";
+export type LocalReason = "stop_stuck" | "delete_stuck" | "replace_stuck" | "record_unreadable" | "jwks_unavailable";
 type StartJob = Extract<AppBackendJob, { kind: "app_backend_start" }>;
 const FETCH_KEY = "app-backend:bundle-fetch";
 const installKey = (id: string): string => `app-backend:${id}`;
@@ -50,6 +50,8 @@ export interface AppBackendHostDeps {
   say(line: string): void;
   /** Builds the supervisor and starts it; the real one wraps `createServiceSupervisor`. */
   supervise(input: SuperviseInput): ServiceSupervisor;
+  /** FA-13d: true when a valid JWKS snapshot exists (refreshed first when it is over an hour old). The runtime always passes it; a start with no snapshot is refused. Absent only in a test of something else. */
+  ensureJwks?(): Promise<boolean>;
 }
 
 export interface AppBackendHost {
@@ -230,6 +232,11 @@ export function createAppBackendHost(deps: AppBackendHostDeps): AppBackendHost {
   async function run(job: StartJob, id: string, fail: (code: AppBackendStateReport["code"]) => Promise<void>): Promise<void> {
     const l = job.limits;
     let secrets: ServiceSecret[];
+    // No snapshot has ever been obtained: nothing is fetched or written for a service that could not check a token.
+    if (deps.ensureJwks !== undefined && !(await deps.ensureJwks().catch(() => false))) {
+      closed("failed", id, " (local: jwks_unavailable)");
+      return fail("start_failed");
+    }
     try {
       await withKeyLock(FETCH_KEY, () => installBundle(deps.stateDir, job, (path, max) => deps.client.appBackendFile(job.job_id, path, max)));
       secrets = await pullSecrets(job);

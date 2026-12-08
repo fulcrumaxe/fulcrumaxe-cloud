@@ -140,7 +140,8 @@ export const ALLOWED_BUILTINS: Readonly<Record<string, readonly string[]>> = {
   // Forge FA-12b1/FA-12b3b: the app backend host. Each entry is read off the file's imports; none reads the environment (the caller hands in every value) and none starts a program except appBackendSpawn.ts (see ENGINE_FILES).
   "src/daemon/appBackendFiles.ts": ["crypto", "fs", "fs/promises", "path"], // the install's data and bundle directories: no-follow opens judged by the handle, lstat, random temp-file names, rename, readdir; no program is started
   "src/daemon/appBackendHost.ts": ["fs", "path"], // reads the install's own bundle layout: existsSync, lstat, readlink and realpath of paths below its directories; nothing is written and no program is started
-  "src/daemon/appBackendMonitors.ts": ["fs/promises", "path", "v8", "vm"], // Forge FA-12b1: the output ring, the CPU watch and the disk accounting: a no-follow directory walk by lstat and opendir; v8 and vm only to obtain the collector (a constant name, no input); the vm import and its one constant `vm.runInNewContext("gc")` call are the only use, pinned by test/prompt.test.ts (this guard has no rule specific to vm); no process is started and no environment is read
+  "src/daemon/appBackendJwks.ts": ["crypto", "fs", "path"], // FA-13d: the runner's copy of the cloud's signing keys: a no-follow, exclusive, fsynced write of one file renamed into a 0700 runner-owned directory (`fs`), a key checked as a public key and a random temporary name (`crypto`), the file's path (`path`). No process is started and no environment is read
+  "src/daemon/appBackendMonitors.ts": ["fs", "fs/promises", "path", "v8", "vm"], // Forge FA-12b1/FA-13e: the output ring, the CPU watch and the disk accounting: a no-follow directory walk by lstat and opendir, and a read of the scope's own descriptor tables and maps (the process table's names, no environment); v8 and vm only to obtain the collector (a constant name, no input); the vm import and its one constant `vm.runInNewContext("gc")` call are the only use, pinned by test/prompt.test.ts (this guard has no rule specific to vm); no process is started and no environment is read
   "src/daemon/appBackendRun.ts": ["crypto"], // a random tag for unit names
   "src/daemon/appBackendService.ts": ["fs"], // existsSync of the install's bundle entry
   "src/daemon/appBackendSocket.ts": ["fs", "net", "path"], // the only daemon module that may import net (test/helpers/listenGuard.ts): a listener on, or a connection to, a validated UNIX socket path inside the state directory; lstat of that directory
@@ -290,6 +291,13 @@ export const SKIP_LIST_FILE = "src/engineBridge/discover.ts";
  * checked, so a parent swapped for a link cannot redirect a removal. Every other `/proc` path, the environment files included, stays banned there.
  */
 export const PROC_FD_FILES: readonly string[] = ["src/daemon/workspaceStubs.ts"];
+
+/**
+ * Forge FA-13e (FU-637, FU-638): the one file that may hold the exact token `/proc` as the value of a variable named `PROC_ROOT`. The app backend's disk accounting joins it with `self` and a descriptor number
+ * (to read a directory it has opened, so a swap cannot redirect the walk) and with a service process's id and `fd` (to count the files that process holds open but has unlinked). It names no path itself and
+ * no other segment of the process table is ever built there: the environment files, `cmdline` and the rest stay banned.
+ */
+export const PROC_ROOT_FILES: readonly string[] = ["src/daemon/appBackendMonitors.ts"];
 const PROC_FD_NAME = /\/proc\/self\/fd(?![\w/.-])/g;
 
 /**
@@ -522,7 +530,9 @@ export function envAccessViolations(source0: string, file: string = ENV_READER_F
         })();
       const inSkipList =
         node.text === "/proc" && file === SKIP_LIST_FILE && ts.isArrayLiteralExpression(parent) && ts.isVariableDeclaration(parent.parent) && parent.parent.name.getText(source) === "SKIPPED_PATHS";
-      if (/environ(?!ment)/i.test(node.text) || (!exactProc && !inSkipList && node.text.split(/[\\/]/).includes("proc"))) found.add("proc path segment or environ file");
+      const inProcRoot =
+        node.text === "/proc" && PROC_ROOT_FILES.includes(file) && ts.isVariableDeclaration(parent) && parent.name.getText(source) === "PROC_ROOT" && parent.initializer === node;
+      if (/environ(?!ment)/i.test(node.text) || (!exactProc && !inSkipList && !inProcRoot && node.text.split(/[\\/]/).includes("proc"))) found.add("proc path segment or environ file");
     }
     const load = loadedSpecifier(node);
     if (load) {

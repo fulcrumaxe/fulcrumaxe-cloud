@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import net from "node:net";
 import os from "node:os";
@@ -6,8 +6,10 @@ import path from "node:path";
 import { randomBytes, randomUUID } from "node:crypto";
 import { buildSync } from "esbuild";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { DISK_POLL_MS, diskUsage } from "../../src/daemon/appBackendMonitors.js";
 import { createScopeControl } from "../../src/sandbox/serviceScope.js";
-import { LIMITS, capture, limitsProbe, removeRig, tools, usable } from "../helpers/serviceRig.js";
+import { HOLD_MIB } from "../helpers/diskHolders.js";
+import { LIMITS, PYTHON, capture, limitsProbe, removeRig, tools, usable } from "../helpers/serviceRig.js";
 import type { Options, Running } from "../helpers/supervisorLauncher.js";
 
 /**
@@ -22,12 +24,42 @@ let stateDir: string;
 let launcher: { superviseInstall(options: Options): Running };
 let hostile: string;
 const running: Running[] = [];
+/**
+ * The security review's evasions run on the temp directory's file system and, where `FX_BTRFS_DATA_ROOT` names a directory on a btrfs mount the runner's user may write (the burst box mounts a loop file), on btrfs too: a btrfs
+ * subvolume has its own `st_dev`, and `maps` prints the superblock's device where `stat` prints the subvolume's.
+ */
+const BTRFS_ROOT = process.env["FX_BTRFS_DATA_ROOT"];
+const btrfsStates: string[] = [];
+const onBtrfs = (): Partial<Options> => {
+  const state = mkdtempSync(path.join(BTRFS_ROOT as string, "s-"));
+  chmodSync(state, 0o700);
+  btrfsStates.push(state);
+  return { stateDir: state };
+};
+const filesystems: Array<[string, () => Partial<Options>]> = [["the temp directory", () => ({})], ...(BTRFS_ROOT === undefined ? [] : [["btrfs", onBtrfs] as [string, () => Partial<Options>]])];
+/** Makes every directory under `root` readable again (an app chmods its own), so the test's cleanup can remove it. */
+const unlock = (root: string): void => {
+  try {
+    chmodSync(root, 0o700);
+    for (const name of readdirSync(root)) {
+      const full = path.join(root, name);
+      if (lstatSync(full).isDirectory()) unlock(full);
+    }
+  } catch {
+    // best effort: a directory that is already gone needs no unlocking
+  }
+};
+/** What the newest service printed and the runner said, appended to a timeout so a failed wait explains itself. */
+const lastWords = (): string => {
+  const run = running.at(-1);
+  return run === undefined ? "" : ` (stderr: ${run.supervisor.tails().stderr.slice(-600)} | stdout: ${run.supervisor.tails().stdout.slice(-300)} | runner: ${run.said.slice(-4).join(" / ")})`;
+};
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function until(what: string, ok: () => boolean | Promise<boolean>, ms = 60_000): Promise<void> {
   const end = Date.now() + ms;
   while (!(await ok())) {
-    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
+    if (Date.now() > end) throw new Error(`timed out waiting for ${what}${lastWords()}`);
     await sleep(100);
   }
 }
@@ -36,7 +68,7 @@ function start(scenario: string, env: Record<string, string> = {}, over: Partial
   const probe = limitsProbe as Extract<NonNullable<typeof limitsProbe>, { ok: true }>;
   const run = launcher.superviseInstall({
     stateDir, tools: probe.tools, runtime: probe.runtime, runtimeDir: probe.runtimeDir, disableUserns: probe.disableUserns, installId: randomUUID(), limits: LIMITS, entryFile: hostile,
-    secrets: Object.entries({ SCENARIO: scenario, ...env }).map(([name, value]) => ({ name, value })), tag: "s", scale: SCALE, ...over,
+    secrets: Object.entries({ SCENARIO: scenario, PYTHON: PYTHON as string, ...env }).map(([name, value]) => ({ name, value })), tag: "s", scale: SCALE, ...over,
   });
   running.push(run);
   return run;
@@ -46,6 +78,13 @@ const starts = (run: Running): number => run.reports.filter((r) => r.state === "
 const socketOf = (run: Running): string => path.join(path.dirname(run.dataDir), "run", "app.conn");
 const connects = (socketPath: string): Promise<boolean> => new Promise((resolve) => { const s = net.connect(socketPath); s.once("connect", () => (s.destroy(), resolve(true))); s.once("error", () => resolve(false)); });
 const scope = () => createScopeControl({ systemctl: (tools as NonNullable<typeof tools>).systemctl, runtimeDir: (limitsProbe as { runtimeDir: string }).runtimeDir, capture });
+/** The scope's `cgroup.events`, or undefined once the scope is gone. */
+async function eventsOf(unit: string): Promise<string | undefined> {
+  const shown = await capture((tools as NonNullable<typeof tools>).systemctl, ["--user", "show", `${unit}.scope`, "-p", "ControlGroup"], { XDG_RUNTIME_DIR: (limitsProbe as { runtimeDir: string }).runtimeDir }, 5_000);
+  const group = /^ControlGroup=(\S+)/m.exec(shown.stdout)?.[1];
+  return group === undefined ? undefined : readFileSync(path.join("/sys/fs/cgroup", group, "cgroup.events"), "utf8");
+}
+const said = (run: Running, marker: string): string | undefined => run.supervisor.tails().stdout.split("\n").find((l) => l.startsWith(marker));
 const filesUnder = (root: string, out: string[] = []): string[] => {
   for (const name of readdirSync(root)) {
     const full = path.join(root, name);
@@ -70,6 +109,8 @@ describe.skipIf(!usable)("the supervisor on the real launch path", () => {
   });
   afterAll(async () => {
     await Promise.all(running.map((r) => r.supervisor.stop().catch(() => undefined)));
+    for (const run of running) unlock(path.dirname(run.dataDir));
+    for (const state of btrfsStates) rmSync(state, { recursive: true, force: true });
     removeRig({ dir } as never);
   });
 
@@ -105,6 +146,179 @@ describe.skipIf(!usable)("the supervisor on the real launch path", () => {
     expect(starts(abuse)).toBe(1);
     expect(await scope().procs(abuse.supervisor.unit() ?? "none")).toEqual([]);
   }, 180_000);
+
+  it("FU-637: files the app deleted but still holds open count: 9 MiB of them against an 8 MiB limit end in disk_full within one 10 s poll", async () => {
+    // No single file is over the 8 MiB size limit (3 MiB each), the data directory lists nothing, and only the open descriptors show the 9 MiB.
+    const run = start("disk-unlinked", { FILES: "3", EACH_MB: "3" }, { limits: { ...LIMITS, disk_mb: 8 } });
+    await until("the service to run", () => last(run)?.state === "running");
+    const began = Date.now();
+    await until("the poll stop", () => last(run)?.state === "resource_abuse", 30_000);
+    expect(Date.now() - began).toBeLessThanOrEqual(DISK_POLL_MS + 3_000);
+    expect(last(run)).toEqual({ state: "resource_abuse", code: "disk_full" });
+    expect(readdirSync(run.dataDir)).toEqual([]);
+    await run.supervisor.done;
+    await sleep(3_000);
+    expect(starts(run)).toBe(1);
+    expect(await scope().procs(run.supervisor.unit() ?? "none")).toEqual([]);
+  }, 120_000);
+
+  it("FU-637: the same app under the limit keeps running (an uncounted pass would stop it too, and a counted one must not)", async () => {
+    const run = start("disk-unlinked", { FILES: "2", EACH_MB: "2" }, { limits: { ...LIMITS, disk_mb: 8 } });
+    await until("the service to run", () => last(run)?.state === "running");
+    await sleep(DISK_POLL_MS + 3_000);
+    expect(last(run)).toEqual({ state: "running", code: "none" });
+    await run.supervisor.stop();
+  }, 90_000);
+
+  // FU-637 evasions (the security review of FA-13e): each holds 8 MiB in a file that is unlinked and invisible to the main thread's descriptor table, against an 8 MiB limit. Every one must end in disk_full
+  // within one poll. `fd` is the control (a plain open descriptor).
+  const holdModes = ["fd", "mmap", "thread"].flatMap((mode) => filesystems.map(([fsName, over]) => [mode, fsName, over] as const));
+  it.each(holdModes)("FU-637: 8 MiB held by %s on %s ends in disk_full within one poll, and the data directory lists nothing", async (mode, _fs, over) => {
+    const run = start("hold", { HOLD: mode }, { limits: { ...LIMITS, disk_mb: HOLD_MIB }, ...over() });
+    await until("the service to run", () => last(run)?.state === "running");
+    await until("the holder to be ready", () => said(run, "H:") !== undefined);
+    expect(JSON.parse((said(run, "H:") as string).slice(2))).toEqual({});
+    const began = Date.now();
+    await until("the poll stop", () => last(run)?.state === "resource_abuse", 40_000);
+    expect(Date.now() - began).toBeLessThanOrEqual(DISK_POLL_MS + 3_000);
+    expect(last(run)).toEqual({ state: "resource_abuse", code: "disk_full" });
+    expect(readdirSync(run.dataDir)).toEqual([]);
+    await run.supervisor.done;
+    expect(await scope().procs(run.supervisor.unit() ?? "none")).toEqual([]);
+  }, 120_000);
+
+  // The security recheck's evasions of the walk and the tables (FA-13e): each must end in disk_full within one poll, on every file system the suite has.
+  const chmods = [["000"], ["400"], ["100"]].flatMap(([mode]) => filesystems.map(([fsName, over]) => [mode as string, fsName, over] as const));
+  it.each(chmods)("FU-637: 9 MiB in three files under a directory the app chmods to %s on %s ends in disk_full within one poll (the walk cannot read it, so it counts it as over)", async (mode, _fs, over) => {
+    const run = start("chmod", { MODE: mode }, { limits: { ...LIMITS, disk_mb: 8 }, ...over() });
+    try {
+      await until("the service to run", () => last(run)?.state === "running");
+      await until("the app to lock its directory", () => said(run, "H:") !== undefined);
+      expect(JSON.parse((said(run, "H:") as string).slice(2))).toEqual({ chmod: mode });
+      const began = Date.now();
+      await until("the poll stop", () => last(run)?.state === "resource_abuse", 40_000);
+      expect(Date.now() - began).toBeLessThanOrEqual(DISK_POLL_MS + 3_000);
+      expect(last(run)).toEqual({ state: "resource_abuse", code: "disk_full" });
+      await run.supervisor.done;
+      expect(await scope().procs(run.supervisor.unit() ?? "none")).toEqual([]);
+    } finally {
+      unlock(path.dirname(run.dataDir));
+    }
+  }, 120_000);
+
+  it("FU-637: the app chmods its whole data directory to 000 and still ends in disk_full within one poll", async () => {
+    const run = start("chmod", { MODE: "000", ROOT: "1" }, { limits: { ...LIMITS, disk_mb: 8 } });
+    try {
+      await until("the service to run", () => last(run)?.state === "running");
+      await until("the app to lock its directory", () => said(run, "H:") !== undefined);
+      await until("the poll stop", () => last(run)?.state === "resource_abuse", 40_000);
+      expect(last(run)).toEqual({ state: "resource_abuse", code: "disk_full" });
+    } finally {
+      unlock(path.dirname(run.dataDir));
+    }
+  }, 120_000);
+
+  const exes = filesystems.map(([fsName, over]) => [fsName, over] as const);
+  it.skipIf(os.arch() !== "x64").each(exes)("FU-637: a file that is only a process's executable (it unmapped its own image, then was unlinked) counts: 8 MiB of it on %s ends in disk_full within one poll", async (_fs, over) => {
+    const run = start("exe", { EXE_MB: String(HOLD_MIB) }, { limits: { ...LIMITS, disk_mb: HOLD_MIB }, ...over() });
+    await until("the service to run", () => last(run)?.state === "running");
+    await until("the executable to be held", () => said(run, "H:") !== undefined);
+    expect(JSON.parse((said(run, "H:") as string).slice(2))).toEqual({ exe: "held" });
+    const began = Date.now();
+    await until("the poll stop", () => last(run)?.state === "resource_abuse", 40_000);
+    expect(Date.now() - began).toBeLessThanOrEqual(DISK_POLL_MS + 3_000);
+    expect(last(run)).toEqual({ state: "resource_abuse", code: "disk_full" });
+    expect(readdirSync(run.dataDir)).toEqual([]);
+    await run.supervisor.done;
+    expect(await scope().procs(run.supervisor.unit() ?? "none")).toEqual([]);
+  }, 120_000);
+
+  // btrfs only: an unprivileged BTRFS_IOC_SUBVOL_CREATE makes a directory with its own st_dev.
+  it.skipIf(BTRFS_ROOT === undefined).each([["subvol", "9 MiB of plain files inside a subvolume"], ["subvolfd", "8 MiB in an unlinked file held open inside a subvolume"]])("FU-637: %s (%s) under the data directory ends in disk_full within one poll", async (mode) => {
+    const run = start("hold", { HOLD: mode }, { limits: { ...LIMITS, disk_mb: HOLD_MIB }, ...onBtrfs() });
+    await until("the service to run", () => last(run)?.state === "running");
+    await until("the holder to be ready", () => said(run, "H:") !== undefined);
+    expect(JSON.parse((said(run, "H:") as string).slice(2))).toEqual({});
+    await until("the poll stop", () => last(run)?.state === "resource_abuse", 40_000);
+    expect(last(run)).toEqual({ state: "resource_abuse", code: "disk_full" });
+    await run.supervisor.done;
+  }, 120_000);
+
+  // The sendmsg and sendmmsg deny has two costs for app authors, pinned here so the documented limits stay true (docs/packages/runner.md).
+  it("FU-637: Python multiprocessing works with fork and spawn, and not with forkserver (the default from Python 3.14), which passes sockets with SCM_RIGHTS", async () => {
+    const run = start("multiprocessing");
+    await until("the service to run", () => last(run)?.state === "running");
+    await until("the start methods to report", () => said(run, "H:") !== undefined, 90_000);
+    const out = JSON.parse((said(run, "H:") as string).slice(2)) as Record<string, string>;
+    expect(out["fork"]).toBe("ok");
+    expect(out["spawn"]).toBe("ok");
+    expect(out["forkserver"]).not.toBe("ok");
+    await run.supervisor.stop();
+  }, 150_000);
+
+  it("FU-637: Node child-process IPC delivers plain messages, and a message that carries a handle never arrives although the send callback reports success", async () => {
+    const run = start("ipc");
+    await until("the service to run", () => last(run)?.state === "running");
+    await until("the IPC to report", () => said(run, "R:") !== undefined, 60_000);
+    // `callback: "ok"` is Node's behaviour: the send callback of an async channel write is called with no error whatever the write's own status was.
+    expect(JSON.parse((said(run, "R:") as string).slice(2))).toEqual({ said: ["pong"], callback: "ok" });
+    await run.supervisor.stop();
+  }, 90_000);
+
+  it("FU-637: a descriptor cannot be sent over a socket: sendmsg with SCM_RIGHTS answers EPERM under the service filter, so none is ever in flight", async () => {
+    const run = start("hold", { HOLD: "scm" }, { limits: { ...LIMITS, disk_mb: HOLD_MIB } });
+    await until("the holder to report", () => said(run, "H:") !== undefined);
+    expect(JSON.parse((said(run, "H:") as string).slice(2))).toEqual({ sent: false, errno: 1 });
+    await run.supervisor.stop();
+  }, 90_000);
+
+  it.each([["http-node"], ["http-python"]])("FU-637: the %s app still serves and answers the health probe, and makes an egress-style CONNECT over a Unix socket, with sendmsg denied", async (scenario) => {
+    const run = start(scenario);
+    await until("the health probe to pass", () => last(run)?.state === "running", 60_000);
+    await until("the CONNECT to answer", () => said(run, "R:") !== undefined);
+    expect(JSON.parse((said(run, "R:") as string).slice(2))).toEqual({ connect: 200 });
+    expect(last(run)).toEqual({ state: "running", code: "none" });
+    expect(await connects(socketOf(run))).toBe(true);
+    await run.supervisor.stop();
+  }, 120_000);
+
+  it("FU-637: a directory renamed through 1,000 names as fast as it can is never missed by a scan of the frozen scope (0 of 50), and the scope is thawed after", async () => {
+    // The supervisor's own poll is turned off so it cannot freeze or thaw under this test's scans.
+    const run = start("churn", {}, { timing: { diskPollMs: 3_600_000 } });
+    await until("the churn to start", () => said(run, "H:") !== undefined);
+    const unit = run.supervisor.unit() as string;
+    let missed = 0;
+    for (let i = 0; i < 50; i++) {
+      const out = await scope().scanFrozen(unit, 2_000, () => diskUsage(run.dataDir));
+      if (out.blind || out.value.bytes < 8 * 1024 * 1024) missed++;
+    }
+    expect(missed).toBe(0);
+    expect(await eventsOf(unit)).toMatch(/^frozen 0$/m);
+    expect(last(run)).toEqual({ state: "running", code: "none" });
+    await run.supervisor.stop();
+  }, 120_000);
+
+  it("FU-637: the scope is thawed after a scan whose walk throws, and the scan reports blind", async () => {
+    const run = start("idle");
+    await until("the service to run", () => last(run)?.state === "running");
+    const unit = run.supervisor.unit() as string;
+    expect(await scope().scanFrozen(unit, 2_000, async () => Promise.reject(new Error("walk")))).toEqual({ blind: true });
+    expect(await eventsOf(unit)).toMatch(/^frozen 0$/m);
+    expect(await connects(socketOf(run))).toBe(true);
+    await run.supervisor.stop();
+  }, 90_000);
+
+  it("FU-638: an app that listens but never answers the health path never reads as running, and the failed start is counted as an exit", async () => {
+    const run = start("mute");
+    // A restart reports `starting` again with the same code, which is not a new report, so the second launch is seen by its new unit name.
+    await until("the first launch", () => run.supervisor.unit() !== undefined);
+    const first = run.supervisor.unit();
+    await until("the window to close and a second launch", () => run.supervisor.unit() !== undefined && run.supervisor.unit() !== first, 90_000);
+    expect(await connects(socketOf(run))).toBe(true);
+    expect(run.reports.some((r) => r.state === "running")).toBe(false);
+    await run.supervisor.stop();
+    expect(run.reports.some((r) => r.state === "running")).toBe(false);
+  }, 120_000);
 
   it("S-10: one file past the limit stops growing at the limit and the service ends with disk_full, not restarted", async () => {
     const run = start("disk-big", { DISK_MB: "8" }, { limits: { ...LIMITS, disk_mb: 8 } });

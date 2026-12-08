@@ -29,6 +29,8 @@ export interface StartInput {
   /** The socket families the filter allows; default AF_UNIX only (the mutation tests widen it). */
   families?: readonly number[];
   tag: string;
+  /** FA-13d: the snapshot directory to bind read-only, and the issuer the service is told. */
+  jwks?: { dir: string; issuer: string };
 }
 
 export interface Started {
@@ -77,7 +79,7 @@ export async function startInstall(input: StartInput): Promise<Started> {
   unlinkSync(filterFile);
   rmSync(scratch, { recursive: true, force: true });
   const unit = serviceUnit(input.installId, input.tag, ++counter);
-  const launch = serviceLaunch({ tools: input.tools, runtime: input.runtime, stateDir: input.stateDir, job, unit, runtimeDir: input.runtimeDir, secrets: input.secrets, seccompFd: 4, disableUserns: input.disableUserns });
+  const launch = serviceLaunch({ tools: input.tools, runtime: input.runtime, stateDir: input.stateDir, job, unit, runtimeDir: input.runtimeDir, secrets: input.secrets, seccompFd: 4, disableUserns: input.disableUserns, ...(input.jwks === undefined ? {} : { jwks: input.jwks }) });
   const child = spawn(launch.command, launch.args, { env: launch.env, shell: false, stdio: ["ignore", "pipe", "pipe", listenFd, filterFd] });
   closeSync(filterFd);
   let out = "";

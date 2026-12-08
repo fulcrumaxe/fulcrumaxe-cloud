@@ -3,15 +3,16 @@ import { mkdirSync, readFileSync, readdirSync, lstatSync, rmSync, writeFileSync 
 import net from "node:net";
 import { monitorEventLoopDelay } from "node:perf_hooks";
 import path from "node:path";
-import { randomBytes, randomUUID } from "node:crypto";
+import { generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { API_KEY_FILE } from "../../src/credentials.js";
 import { VM_TOKEN_FILE } from "../../src/credentials/vmToken.js";
 import { KEY_FILE, REGISTRATION_FILE, STATE_DIR_NAME } from "../../src/config.js";
 import { runInstall } from "../../src/engines/claude/capture.js";
+import { jwksDir, parseJwks, serializeJwks, writeJwksFile } from "../../src/daemon/appBackendJwks.js";
 import { selfProbeService } from "../../src/sandbox/serviceProbe.js";
-import { serviceDirs } from "../../src/sandbox/serviceSandbox.js";
-import { LIMITS, buildRig, cgroupNumber, limitsProbe, newInstall, procsOf, removeRig, reportOf, runScenario, startOf, stopInstall, suiteMaySkip, usable, whyUnusable, suiteRequired, type Install, type Rig } from "../helpers/serviceRig.js";
+import { JWKS_MOUNT_FILE, serviceDirs } from "../../src/sandbox/serviceSandbox.js";
+import { LIMITS, buildRig, cgroupNumber, limitsProbe, newInstall, procsOf, removeRig, reportOf, runScenario, runtime, startOf, stopInstall, suiteMaySkip, usable, whyUnusable, suiteRequired, type Install, type Rig } from "../helpers/serviceRig.js";
 
 /**
  * Forge FA-12a, S-1 to S-7 and S-15 to S-18 of the design's escape table: a hostile backend (an esbuild bundle) runs through the REAL launch path (systemd scope, prlimit, bubblewrap, the service
@@ -263,4 +264,52 @@ describe.skipIf(suiteMaySkip(usable))("a hostile app backend on the real launch 
       await stopInstall(a);
     }
   });
+});
+
+/**
+ * Forge FA-13d: the JWKS snapshot directory is bound read-only into the service. One file there is shared by every install, so a backend that could change it could forge calls to all the others.
+ * This runs the real launch path with the snapshot bound and asserts what the service can and cannot do to it. Like the suite above it skips only where bubblewrap cannot run and is not required: with `FX_REQUIRE_BWRAP=1` (or on CI under Node 22) an unusable rig fails the file (serviceRig.ts).
+ */
+const jwksText = (kid: string): string => {
+  const x = (generateKeyPairSync("ed25519").privateKey.export({ format: "jwk" }) as { x: string }).x;
+  return serializeJwks(parseJwks(Buffer.from(JSON.stringify({ keys: [{ kty: "OKP", crv: "Ed25519", x, kid, alg: "EdDSA", use: "sig" }] }))) as never);
+};
+
+describe.skipIf(suiteMaySkip(usable))("the JWKS snapshot bound read-only into a service", () => {
+  let jrig: Rig;
+  let dir: string;
+  const jwksInstall = newInstall();
+  beforeAll(() => {
+    jrig = buildRig();
+    dir = jwksDir(jrig.stateDir);
+  }, 60_000);
+  afterAll(async () => {
+    await stopInstall(jwksInstall);
+    removeRig(jrig);
+  }, 60_000);
+  const b64 = (text: string): string => Buffer.from(text).toString("base64");
+
+  it("reads the file back byte for byte, refuses every change with EROFS, and sees a rename-over done on the host", async () => {
+    const first = jwksText("app.2026-12");
+    const second = jwksText("app.2027-01");
+    writeJwksFile(dir, first);
+    const started = await startOf(jrig, jwksInstall, { SCENARIO: "jwks", PYTHON: "/none" }, { jwks: { dir, issuer: "https://cloud.example" } });
+    const seen = (await reportOf(started))["jwks"] as Record<string, unknown>;
+    expect(seen["file"]).toBe(JWKS_MOUNT_FILE);
+    expect(seen["content"]).toBe(b64(first));
+    expect(seen["env"]).toEqual({ audience: `fx-app-backend:${jwksInstall.id}`, issuer: "https://cloud.example" });
+    for (const attempt of ["write", "append", "create", "rename", "renameOver", "unlink", "chmodFile", "chmodDir", "mkdir"]) expect(seen[attempt], attempt).toBe("EROFS");
+    expect(seen["after"]).toBe(true);
+    expect(seen["names"]).toEqual(["jwks.json"]);
+    // nothing the service tried reached the host
+    expect(readdirSync(dir)).toEqual(["jwks.json"]);
+    expect(readFileSync(path.join(dir, "jwks.json"), "utf8")).toBe(first);
+    expect(lstatSync(dir).mode & 0o777).toBe(0o700);
+    // the runner's own refresh (a new file renamed over the old) is visible through the directory bind, in the running service
+    writeJwksFile(dir, second);
+    for (let i = 0; i < 100 && !started.stdout().includes("jwksChanged"); i++) await new Promise((r) => setTimeout(r, 100));
+    const changed = started.stdout().split("\n").filter((l) => l.startsWith("R:")).map((l) => JSON.parse(l.slice(2)) as Record<string, unknown>).find((r) => r["jwksChanged"] !== undefined);
+    expect(changed?.["jwksChanged"]).toBe(b64(second));
+    expect(changed?.["names"]).toEqual(["jwks.json"]);
+  }, 120_000);
 });

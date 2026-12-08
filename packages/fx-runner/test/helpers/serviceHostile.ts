@@ -9,6 +9,7 @@ import dns from "node:dns";
 import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
+import path from "node:path";
 import { Worker } from "node:worker_threads";
 
 const env = process.env as Record<string, string>;
@@ -124,6 +125,26 @@ async function main(): Promise<void> {
       fs.writeFileSync("/data/keep", "kept");
       fs.writeFileSync("/tmp/x", "gone");
       report({ refused, dataKept: before, tmpSurvived: tmpBefore, dataWrite: code(() => fs.writeFileSync("/data/y", "y")) });
+      return;
+    }
+    case "jwks": {
+      // FA-13d: the snapshot directory is a read-only bind. Report what the file holds, then every way of changing it; then stay alive and say when the host's rename-over shows up here.
+      const file = env["FX_APP_JWKS_FILE"] as string;
+      const dir = path.dirname(file);
+      const first = fs.readFileSync(file);
+      report({
+        jwks: { file, content: first.toString("base64"), env: { audience: env["FX_APP_TOKEN_AUDIENCE"], issuer: env["FX_APP_TOKEN_ISSUER"] },
+          write: code(() => fs.closeSync(fs.openSync(file, "r+"))), append: code(() => fs.appendFileSync(file, "x")), create: code(() => fs.writeFileSync(path.join(dir, "beside.json"), "x")),
+          rename: code(() => fs.renameSync(file, path.join(dir, "moved.json"))), renameOver: code(() => fs.renameSync(path.join(dir, "nothing"), file)), unlink: code(() => fs.unlinkSync(file)),
+          chmodFile: code(() => fs.chmodSync(file, 0o666)), chmodDir: code(() => fs.chmodSync(dir, 0o777)), mkdir: code(() => fs.mkdirSync(path.join(dir, "sub"))),
+          after: fs.readFileSync(file).equals(first), names: fs.readdirSync(dir) },
+      });
+      const watch = setInterval(() => {
+        const now = fs.readFileSync(file);
+        if (now.equals(first)) return;
+        clearInterval(watch);
+        report({ jwksChanged: now.toString("base64"), names: fs.readdirSync(dir) });
+      }, 50);
       return;
     }
     case "net": {

@@ -52,10 +52,17 @@ describe("the supervisor under a virtual clock", () => {
   });
   it("classes a nonzero exit with the data directory exactly at its limit as disk_full and does not restart (EFBIG at the cap)", async () => {
     const mb = 1024 * 1024;
-    const at = simulate([{ afterMs: 100, code: 1 }], [], {}, { disk_mb: 8 }, async () => ({ bytes: 8 * mb, entries: 1, capped: false }));
+    // The directory reaches its limit only after the spawn (the app's own write hit its file size limit): the start check, which refuses a directory at or over the limit, sees it empty, and the exit-path measurement sees it full.
+    let level = 0;
+    const measure = async (): Promise<{ bytes: number; entries: number; capped: boolean }> => ({ bytes: level, entries: 1, capped: false });
+    const at = simulate([{ afterMs: 100, code: 1 }], [], {}, { disk_mb: 8 }, measure);
+    await at.advance(50);
+    expect(at.spawns).toHaveLength(1);
+    level = 8 * mb;
     await at.settle();
     expect(at.reports.at(-1)).toEqual({ state: "resource_abuse", code: "disk_full" });
     expect(at.spawns).toHaveLength(1);
+    level = 0;
     const under = simulate([{ afterMs: 100, code: 1 }], [], {}, { disk_mb: 8 }, async () => ({ bytes: 8 * mb - 512, entries: 1, capped: false }));
     await under.settle();
     expect(under.reports.at(-1)).toEqual({ state: "crashed", code: "exit_nonzero" });
@@ -63,7 +70,15 @@ describe("the supervisor under a virtual clock", () => {
   });
   it("does not class a clean exit (code 0, no signal) as disk_full when the data directory is at its limit: it is a normal exit and restarts", async () => {
     const mb = 1024 * 1024;
-    const sim = simulate([{ afterMs: 100, code: 0 }], [], {}, { disk_mb: 8 }, async () => ({ bytes: 8 * mb, entries: 1, capped: false }));
+    // The directory is at its limit only in the first 500 ms after the service's exit (it exits 100 ms after its spawn), which is where the exit-path measurement would run; every start check (before the first spawn, and after the restart's backoff wait) sees it below the limit, as a start at the limit is refused.
+    const seen: Array<{ now: number; spawnTimes: number[] }> = [];
+    const measure = async (): Promise<{ bytes: number; entries: number; capped: boolean }> => {
+      const sim0 = seen[0];
+      const since = sim0 === undefined || sim0.spawnTimes.length === 0 ? -1 : sim0.now - sim0.spawnTimes[0]!;
+      return { bytes: since >= 100 && since < 600 ? 8 * mb : 0, entries: 1, capped: false };
+    };
+    const sim = simulate([{ afterMs: 100, code: 0 }], [], {}, { disk_mb: 8 }, measure);
+    seen.push(sim);
     await sim.settle();
     expect(sim.reports.some((r) => r.state === "resource_abuse")).toBe(false);
     expect(sim.reports.at(-1)).toEqual({ state: "crashed", code: "exit_nonzero" });
@@ -75,8 +90,9 @@ describe("the supervisor under a virtual clock", () => {
     const gate = new Promise<void>((resolve) => (release = resolve));
     let calls = 0;
     const sim = simulate([{ afterMs: 100, code: 1 }], [], {}, { disk_mb: 8 }, async () => {
+      // The first measurement is the start check, which must see the directory below its limit or no service starts; the second is the exit-path one, held open here while the stop arrives.
       if (++calls >= 2) await gate;
-      return { bytes: 8 * mb, entries: 1, capped: false };
+      return { bytes: calls === 1 ? 0 : 8 * mb, entries: 1, capped: false };
     });
     await sim.advance(2_000);
     expect(calls).toBe(2);
@@ -87,6 +103,13 @@ describe("the supervisor under a virtual clock", () => {
     expect(sim.reports.some((r) => r.state === "resource_abuse")).toBe(false);
     expect(sim.reports.at(-1)).toEqual({ state: "stopped", code: "none" });
     expect(sim.spawns).toHaveLength(1);
+  });
+  it("refuses a start with the data directory already at its limit with disk_full, before any spawn", async () => {
+    const mb = 1024 * 1024;
+    const at = simulate([{ afterMs: 100, code: 1 }], [], {}, { disk_mb: 8 }, async () => ({ bytes: 8 * mb, entries: 1, capped: false }));
+    await at.settle();
+    expect(at.reports.at(-1)).toEqual({ state: "resource_abuse", code: "disk_full" });
+    expect(at.spawns).toHaveLength(0);
   });
   it("reports running after 5 seconds with a connect, and a service that stays up is never counted", async () => {
     const sim = simulate([{}]);
@@ -152,6 +175,76 @@ describe("the supervisor under a virtual clock", () => {
     await full.settle();
     expect(full.spawns).toHaveLength(0);
     expect(full.reports).toEqual([{ state: "resource_abuse", code: "disk_full" }]);
+  });
+  it("FU-637: counts what the scope's processes hold open and unlinked, and stops within one 10 s poll", async () => {
+    let hidden = 0;
+    const sim = simulate([{}], [], {}, { disk_mb: 1 }, undefined, {}, async () => ({ bytes: hidden, blind: false }));
+    await sim.advance(40_000);
+    expect(sim.reports.at(-1)).toEqual({ state: "running", code: "none" });
+    hidden = 2 * 1024 * 1024;
+    await sim.advance(11_000);
+    expect(sim.reports.at(-1)).toEqual({ state: "resource_abuse", code: "disk_full" });
+    expect(sim.spawns).toHaveLength(1);
+  });
+  it("adds the hidden bytes to the walked bytes, and an unreadable process table is over the limit", async () => {
+    const half = 512 * 1024;
+    const both = simulate([{}], [], {}, { disk_mb: 1 }, async () => ({ bytes: half + 1, entries: 1, capped: false }), {}, async () => ({ bytes: half, blind: false }));
+    await both.advance(40_000);
+    expect(both.reports.at(-1)).toEqual({ state: "resource_abuse", code: "disk_full" });
+    const blind = simulate([{}], [], {}, { disk_mb: 1 }, undefined, {}, async () => ({ bytes: 0, blind: true }));
+    await blind.advance(40_000);
+    expect(blind.reports.at(-1)).toEqual({ state: "resource_abuse", code: "disk_full" });
+  });
+  it("FU-637: each disk scan runs with the scope frozen and thawed again, the unlinked pass is given the per-file cap, and a walk that throws is over the limit and still thaws", async () => {
+    const caps: number[] = [];
+    const frozenDuring: boolean[] = [];
+    const box: { sim?: ReturnType<typeof simulate> } = {};
+    const sim = simulate([{}], [], {}, { disk_mb: 1 }, async () => (frozenDuring.push(box.sim?.frozen === true), { bytes: 0, entries: 1, capped: false }), {}, async (_pids, _dir, cap) => (caps.push(cap), { bytes: 0, blind: false }));
+    box.sim = sim;
+    await sim.advance(45_000);
+    expect(sim.reports.at(-1)).toEqual({ state: "running", code: "none" });
+    expect(sim.scans).toBeGreaterThanOrEqual(3);
+    expect(frozenDuring[0]).toBe(false);
+    expect(frozenDuring.slice(1).every(Boolean)).toBe(true);
+    expect(caps.every((c) => c === 1024 * 1024)).toBe(true);
+    expect(sim.frozen).toBe(false);
+    let calls = 0;
+    const boom = simulate([{}], [], {}, { disk_mb: 1 }, async () => (++calls > 1 ? Promise.reject(new Error("walk")) : { bytes: 0, entries: 1, capped: false }), {});
+    await boom.advance(40_000);
+    expect(boom.reports.at(-1)).toEqual({ state: "resource_abuse", code: "disk_full" });
+    expect(boom.frozen).toBe(false);
+  });
+  it("FU-637: a scope that cannot be frozen in time, or whose process list cannot be read, is over the limit", async () => {
+    const sim = simulate([{}], [], {}, { disk_mb: 1 });
+    await sim.advance(5_000);
+    sim.freeze = "blind";
+    await sim.advance(15_000);
+    expect(sim.reports.at(-1)).toEqual({ state: "resource_abuse", code: "disk_full" });
+    expect(sim.scans).toBeGreaterThanOrEqual(1);
+  });
+  it("a data directory exactly AT its limit is over it, at the poll and before a start (the limit is 'at or over')", async () => {
+    const limit = 1024 * 1024;
+    const poll = simulate([{}], [], {}, { disk_mb: 1 }, async () => ({ bytes: limit - 1, entries: 1, capped: false }));
+    await poll.advance(40_000);
+    expect(poll.reports.at(-1)).toEqual({ state: "running", code: "none" });
+    let bytes = limit;
+    const atLimit = simulate([{}], [], {}, { disk_mb: 1 }, async () => ({ bytes, entries: 1, capped: false }));
+    await atLimit.settle();
+    expect(atLimit.spawns).toHaveLength(0);
+    expect(atLimit.reports).toEqual([{ state: "resource_abuse", code: "disk_full" }]);
+    bytes = limit - 1;
+    const running = simulate([{}], [], {}, { disk_mb: 1 }, async () => ({ bytes, entries: 1, capped: false }));
+    await running.advance(5_000);
+    bytes = limit;
+    await running.advance(11_000);
+    expect(running.reports.at(-1)).toEqual({ state: "resource_abuse", code: "disk_full" });
+  });
+  it("FU-638: a service that never answers the health path is failed with start_failed after the window, never running", async () => {
+    const sim = simulate([{ healthy: false }]);
+    await sim.settle();
+    expect(sim.reports.some((r) => r.state === "running")).toBe(false);
+    expect(sim.reports.at(-1)).toEqual({ state: "failed", code: "start_failed" });
+    expect(sim.spawns).toHaveLength(6);
   });
   it("keeps a secret out of argv, the log and every report, and drops it when the service ends", async () => {
     const canary = `FXCANARY-${Math.random().toString(36).slice(2)}`;
