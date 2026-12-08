@@ -45,6 +45,7 @@
     "workflow": "^4.8.9"
   },
   "devDependencies": {
+    "@fx/app-manifest": "workspace:*",
     "@fx/test-guard": "workspace:*",
     "@types/node": "^24.19.0",
     "@types/pg": "^8.11.10",

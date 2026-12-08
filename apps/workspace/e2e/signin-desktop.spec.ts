@@ -145,7 +145,9 @@ test.describe("cloud profile: storage namespacing (D#37 WS-C2 criterion 11)", ()
     // 3. screen-saver.js, via the real "Hot Corners..." desktop
     // context-menu entry (core/desktop.js) and its real idle-timeout
     // <select>, unrelated to any specific app_module.
-    await page.locator("#desktop-surface").click({ button: "right", position: { x: 400, y: 400 } });
+    // The bottom right of the surface: the desktop icons fill it from the top left, and each app adds an icon, so a fixed point in the middle can land on one (400,400 did once custom-apps joined).
+    const surface = (await page.locator("#desktop-surface").boundingBox())!;
+    await page.locator("#desktop-surface").click({ button: "right", position: { x: surface.width - 60, y: surface.height - 60 } });
     await page.locator(".fulc-ctx-item", { hasText: "Hot Corners..." }).click();
     await page.locator(".hc-ss-select").selectOption("10");
 

@@ -1,0 +1,8 @@
+{
+  "manifest_version": 1,
+  "name": "Repo board",
+  "version": "1.0.0",
+  "description": "A sample app: lists the repos your workspace works on.",
+  "entry": "index.html",
+  "scopes": ["repos:read"]
+}

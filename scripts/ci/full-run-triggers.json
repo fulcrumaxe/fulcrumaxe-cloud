@@ -115,6 +115,7 @@
     {"from":"apps/workspace","to":"packages/receipts","kind":"test","reason":"test/pipeline-reversal-pr-state.test.mjs reads packages/receipts/src/compensate.ts by path"},
     {"from":"apps/workspace","to":"packages/roles","kind":"test","reason":"test/roles-modes.test.mjs reads packages/roles/src/manifest.ts by path"},
     {"from":"apps/workspace","to":"packages/runner","kind":"test","reason":"test/repos-allowances.test.mjs reads packages/runner/src/runnerModes.ts by path"},
+    {"from":"apps/workspace","to":"packages/app-manifest","kind":"test","reason":"test/custom-apps-app.test.mjs and test/custom-apps-sample.test.mjs import packages/app-manifest/src by relative path"},
     {"from":"packages/api","to":"apps/web","kind":"test","reason":"test/assistantMessages.importGraph.test.ts reads apps/web by path"},
     {"from":"packages/api","to":"packages/worker","kind":"test","reason":"test/run-actions-approve.test.ts reads packages/worker/src/advance.ts by path"},
     {"from":"packages/core","to":"apps/gh-proxy","kind":"test","reason":"test/unit/correction-driver-only.test.ts reads apps/gh-proxy by path"},

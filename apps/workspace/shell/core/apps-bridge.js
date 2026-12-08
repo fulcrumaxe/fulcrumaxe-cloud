@@ -102,6 +102,7 @@ function buildBridge({ win = window, transport = fetchTransport, now = () => Dat
     if (!rec.awaiting) return drop(rec, "extra_hello");
     if (!isHello(event.data)) return drop(rec, "bad_hello");
     rec.awaiting = false;
+    if (rec.onHello) rec.onHello(); // the window host's "did it start" clock (FA-07)
     const channel = new Channel();
     rec.port = channel.port1;
     const port = channel.port1;
@@ -112,15 +113,15 @@ function buildBridge({ win = window, transport = fetchTransport, now = () => Dat
 
   /**
    * Binds a window. `installId` and `bundleSha256` come from the shell's own record of the window. `origins` lists the origins a message may carry
-   * (default: only the sandboxed frame's "null"). `onRefusal(code)` lets the shell draw its "reload" / "removed" / "paused" states.
+   * (default: only the sandboxed frame's "null"). `onRefusal(code)` lets the shell draw its "reload" / "removed" / "paused" states; `onHello()` fires when the page's one hello is accepted.
    */
-  function attach({ iframe, installId, bundleSha256, origins = ["null"], onRefusal = null }) {
+  function attach({ iframe, installId, bundleSha256, origins = ["null"], onRefusal = null, onHello = null }) {
     if (preview) { installId = null; bundleSha256 = null; } // a preview window has neither, and never gets one from anywhere
     else {
       if (typeof installId !== "string" || !UUID.test(installId)) throw new Error("apps bridge: a window needs an install id");
       if (typeof bundleSha256 !== "string" || !HASH.test(bundleSha256)) throw new Error("apps bridge: a window needs a bundle hash");
     }
-    const rec = { iframe, installId, bundleSha256, origins, onRefusal, port: null, awaiting: true, loaded: false, recent: [], dropped: {} };
+    const rec = { iframe, installId, bundleSha256, origins, onRefusal, onHello, port: null, awaiting: true, loaded: false, recent: [], dropped: {} };
     // Call attach() before the frame is given its src, so the first `load` is the first page's.
     const onLoad = () => {
       if (!rec.loaded) { rec.loaded = true; return; }

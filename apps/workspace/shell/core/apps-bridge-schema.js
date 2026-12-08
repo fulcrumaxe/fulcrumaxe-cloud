@@ -61,6 +61,7 @@ export function checkBackendFetchArgs(args) {
 // The closed set of errors an app can see, each with a fixed message. Nothing from a response body other than the matched code is relayed.
 export const ERROR_MESSAGES = Object.freeze({
   app_not_installed: "This app is no longer installed.",
+  app_taken_down: "This app was taken down.",
   version_not_approved: "This app was updated. Reload it to continue.",
   op_not_allowed: "This app may not make that request.",
   scope_not_approved: "This app has not been given that permission.",

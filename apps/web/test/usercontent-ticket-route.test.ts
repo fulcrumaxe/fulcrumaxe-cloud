@@ -45,14 +45,30 @@ describe("FA-04: POST /api/shell/app-ticket", () => {
 
   it("answers one 404 for another account's install, an unknown or uninstalled one, a bad id and a bad body, and an empty 401 with no session", async () => {
     const refused = [await run(JSON.stringify({ install_id: INSTALL }), OTHER), await run(JSON.stringify({ install_id: INSTALL }), null), await run(JSON.stringify({ install_id: "nope" }), ME), await run("not json", ME), await run("{}", ME), await run("x".repeat(500), ME)];
-    for (const r of refused) expect([r.status, await r.text()]).toEqual([404, ""]);
+    for (const r of refused) expect([r.status, await r.json()]).toEqual([404, { error: { code: "app_not_installed", message: "This app is not installed." } }]);
     resolveActiveSession.mockResolvedValue(null);
     const none = await appTicketHandler(post("{}"), { platformOpsPool: {} as never, appUserPool: {} as never, env: ENV, surface: "apps", readSurfaces: snapshotWith(["apps"]) });
     expect([none.status, await none.text()]).toEqual([401, ""]);
   });
 
-  it("is off, with the same 404, when the apps domain or the secret is not set", async () => {
-    for (const env of [{ ...ENV, FX_USERCONTENT_DOMAIN: "" }, { ...ENV, FX_SESSION_SECRET: "" }] as NodeJS.ProcessEnv[]) expect((await run(JSON.stringify({ install_id: INSTALL }), ME, env)).status).toBe(404);
+  it("is off, as 409 app_not_configured, when the apps domain or the secret is not set", async () => {
+    for (const env of [{ ...ENV, FX_USERCONTENT_DOMAIN: "" }, { ...ENV, FX_SESSION_SECRET: "" }] as NodeJS.ProcessEnv[]) {
+      const res = await run(JSON.stringify({ install_id: INSTALL }), ME, env);
+      expect([res.status, ((await res.json()) as { error: { code: string } }).error.code]).toEqual([409, "app_not_configured"]);
+    }
+  });
+
+  it("a taken-down install answers 410 app_taken_down and signs nothing; with the flag clear it mints (the path is tested by injection until FA-18 sets the flag)", async () => {
+    mintSpy.mockClear();
+    const call = (down: boolean) => {
+      resolveActiveSession.mockResolvedValue({ session: { accountId: ME }, refreshedToken: null });
+      const query = vi.fn(async () => ({ rows: [{ account_id: ME, bundle_sha256: HASH }] }));
+      return appTicketHandler(post(JSON.stringify({ install_id: INSTALL })), { platformOpsPool: {} as never, appUserPool: { query } as never, env: ENV, now: () => NOW, surface: "apps", readSurfaces: snapshotWith(["apps"]), isTakenDown: async (id, acct) => down && id === INSTALL && acct === ME });
+    };
+    const res = await call(true);
+    expect([res.status, await res.json()]).toEqual([410, { error: { code: "app_taken_down", message: "This app was taken down." } }]);
+    expect(mintSpy).not.toHaveBeenCalled();
+    expect((await call(false)).status).toBe(200);
   });
 
   it("with the apps surface off the answer is 404 surface_off and nothing is signed; with it on the route mints as before", async () => {
