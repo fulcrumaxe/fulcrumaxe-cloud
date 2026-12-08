@@ -206,12 +206,17 @@ export const UPDATE_WORDS = {
     engine_unsupported: "this machine can't run that version", kind_unsupported: "this machine can't run updates yet", pr_open_failed: "GitHub didn't open the pull request",
     pr_scope_refused: "the update touched files it shouldn't have", update_head_changed: "the update branch changed after it was pushed", pr_closed: "the pull request was closed without merging",
     pr_not_opened: "the pull request was never opened",
+    engine_migrate_unsupported: "this version of the engine can't move a project to the new layout yet",
   },
   started: (to) => (to ? "Started the update to v" + to + "." : "Started the update."),
+  // D#893 NS-C-B3 (b): the move of the engine to the new layout. The button is only drawn for a layout read of 1 on a machine that can run it; it opens one pull request, which a person merges.
+  move: "Move to the new layout", moveStarting: "Starting the move…", moveLive: "An update is already under way.",
+  moveStarted: (to) => (to ? "Started moving the engine to the new layout (v" + to + "). A pull request will open for you to review and merge." : "Started moving the engine to the new layout. A pull request will open for you to review and merge."),
   errors: {
     forbidden: "Only an owner or admin can update the engine.", notFound: "That project isn't installed any more.", signedOut: "Your session has ended. Sign in again.", other: "That didn't send. Try again.",
     not_behind: "The engine is already up to date.", update_live: "An update is already under way.", setup_not_placed: "This project isn't on a machine.", setup_changed: "A new version came out while we got ready. Try again.",
     not_configured: "Updating isn't available right now. Try again later.",
+    capability_missing: "This machine can't move the engine to the new layout yet. Update fx-runner on it first.", layout_unknown: "We couldn't tell which layout this project uses, so the move isn't available.", layout_current: "This project is already on the new layout.",
   },
 };
 const VERSION = /^\d{1,6}\.\d{1,6}\.\d{1,6}$/, WORD = /^[a-z][a-z0-9_]{0,63}$/, PHASES = ["push", "pr", "await_merge", "restart", "done", "failed"], STATES = ["started", "ok", "failed", "skipped"];
@@ -229,11 +234,23 @@ export function readEngineUpdate(raw) {
   return behind || update ? { behind, update } : null;
 }
 
+/** The closed shape of the layout read: 1, 2 or unknown (null), and whether the machine can run the move. Anything else is unknown and not capable (fail closed). */
+export function readLayoutOffer(raw) {
+  if (!isObj(raw)) return { layout: null, capable: false };
+  return { layout: raw.layout === 1 || raw.layout === 2 ? raw.layout : null, capable: raw.capable === true };
+}
+/** What one layout read was made for: the repo and the release on offer or under way. A different release is a new question. */
+export const layoutKey = (repo) => {
+  const eu = repo && repo.engineUpdate;
+  const to = eu && eu.behind ? eu.behind.to : eu && eu.update ? eu.update.to : "";
+  return to ? repo.id + "|" + to : "";
+};
+
 /** The card for the open repo, or null. `repo.operate` says whether a merged update restarts at once. The flag is the one Halt reads (`canEdit`: an owner or admin). */
 export function describeEngineUpdate(st, repo) {
   const eu = repo && repo.engineUpdate;
   if (!st.settings || !eu) return null;
-  const { behind, update: u } = eu, can = st.settings.canEdit === true, busy = st.op.updateBusy === true;
+  const { behind, update: u } = eu, can = st.settings.canEdit === true, busy = st.op.updateBusy === true || st.op.moveBusy === true;
   const link = u && u.pr && OWNER_NAME.test(repo.name) ? { href: "https://github.com/" + repo.name + "/pull/" + u.pr, text: UPDATE_WORDS.pr(u.pr) } : null;
   let title, detail = "", step = null;
   if (u && !u.failed) {
@@ -248,9 +265,22 @@ export function describeEngineUpdate(st, repo) {
   }
   const note = st.op.updateRepo === repo.id ? st.op.updateNote : "";
   return {
-    id: repo.id, title, detail, step, link, button: behind !== null, label: busy ? UPDATE_WORDS.starting : u ? UPDATE_WORDS.retry : UPDATE_WORDS.update,
-    canStart: can, busy, forbidden: behind && !can ? UPDATE_WORDS.forbidden : "", note, said: u ? detail : "",
+    id: repo.id, title, detail, step, link, button: behind !== null, label: st.op.updateBusy === true ? UPDATE_WORDS.starting : u ? UPDATE_WORDS.retry : UPDATE_WORDS.update,
+    canStart: can, busy, forbidden: behind && !can ? UPDATE_WORDS.forbidden : "", note, said: u ? detail : "", move: describeMove(st, repo, behind, u, can),
   };
+}
+
+/**
+ * The move-to-the-new-layout button, or null. Drawn only for an owner or admin, only when this repo's layout read (for this release) says layout 1 and the machine can run it: layout 2 and unknown show nothing.
+ * While an update is under way it stays but is disabled and says why; it never merges anything, the pull request it leads to is merged by a person.
+ */
+function describeMove(st, repo, behind, u, can) {
+  const lay = st.op.layout, key = layoutKey(repo);
+  if (!can || !lay || key === "" || lay.key !== key || lay.layout !== 1 || lay.capable !== true) return null;
+  const live = !!u && !u.failed;
+  if (!behind && !live) return null; // nothing newer to move to
+  const busy = st.op.updateBusy === true || st.op.moveBusy === true;
+  return { label: st.op.moveBusy === true ? UPDATE_WORDS.moveStarting : UPDATE_WORDS.move, disabled: live || busy, why: live ? UPDATE_WORDS.moveLive : "" };
 }
 
 /** Every refusal of the update route in words, chosen by the status and the closed 409 or 503 code. */
@@ -264,13 +294,16 @@ export function updateFailure(e) {
 }
 
 /** The card's nodes. The button is aria-disabled (not disabled) for a member and while a start is in flight, so it keeps its place in the Tab order; the click calls `start()` with no argument. */
-export function updateNodes(v, start) {
+export function updateNodes(v, start, move = () => {}) {
   const btn = v.button ? h("button", { type: "button", class: "tm-btn", "data-testid": "tm-update-start", "data-focus": "update-start", "aria-disabled": !v.canStart || v.busy ? "true" : "false", "aria-describedby": v.forbidden ? "tm-update-why" : null, onClick: () => { if (btn.getAttribute("aria-disabled") !== "true") start(); } }, v.label) : null;
+  const mv = v.move ? h("button", { type: "button", class: "tm-btn", "data-testid": "tm-move-layout", "data-focus": "update-move", "aria-disabled": v.move.disabled ? "true" : "false", "aria-describedby": v.move.why ? "tm-move-why" : null, onClick: () => { if (mv.getAttribute("aria-disabled") !== "true") move(); } }, v.move.label) : null;
   return [
     h("p", { class: "tm-update-title", tabindex: "-1", "data-focus": "update-title", "data-testid": "tm-update-title" }, v.title),
     v.detail ? h("p", { class: "tm-update-text", "data-testid": "tm-update-text", ...(v.step ? { "data-step": String(v.step.n) } : {}) }, v.detail) : null,
     v.link ? h("p", null, h("a", { class: "tm-update-link", href: v.link.href, target: "_blank", rel: "noopener noreferrer", "data-testid": "tm-update-pr" }, v.link.text, h("span", { class: "tm-vh" }, UPDATE_WORDS.newTab))) : null,
     btn,
+    mv,
+    mv && v.move.why ? h("p", { class: "tm-muted", id: "tm-move-why", "data-testid": "tm-move-why" }, v.move.why) : null,
     v.forbidden ? h("p", { class: "tm-muted", id: "tm-update-why", "data-testid": "tm-update-why" }, v.forbidden) : null,
     v.note ? h("p", { class: "tm-halt-note", role: "note", "data-testid": "tm-update-note" }, v.note) : null,
   ];
@@ -435,7 +468,7 @@ export function nextNodes(v, go, mv) {
   ];
 }
 
-export const NO_OP = { commands: null, commandsAt: "", commandsFailed: false, dials: null, dialsAt: "", dialsFailed: false, saving: false, notice: "", confirmStop: null, confirmHalt: null, haltNote: "", stopBusy: false, stopNote: "", updateBusy: false, updateNote: "", updateRepo: "", nextBusy: false, nextNote: "", nextRepo: "", move: null, awaitStartAt: 0 };
+export const NO_OP = { commands: null, commandsAt: "", commandsFailed: false, dials: null, dialsAt: "", dialsFailed: false, saving: false, notice: "", confirmStop: null, confirmHalt: null, haltNote: "", stopBusy: false, stopNote: "", updateBusy: false, moveBusy: false, layout: null, updateNote: "", updateRepo: "", nextBusy: false, nextNote: "", nextRepo: "", move: null, awaitStartAt: 0 };
 
 const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const stamp = (v) => (typeof v === "string" && Number.isFinite(Date.parse(v)) ? Date.parse(v) : null);
@@ -658,8 +691,12 @@ export function createOperate({ client, signal, get, set, refresh, aborted, assi
   const send = (kind, args) => run((id) => client.issue(id, kind, args, signal), OP_WORDS.sent, sendFailure);
   const api = {
     async read(repoId, stale) {
-      const [c, d] = await Promise.allSettled([client.commands(repoId, signal), client.dials(repoId, signal)]);
+      const st0 = get(), repo0 = st0.repos.find((r) => r.id === repoId), key = repo0 ? layoutKey(repo0) : "";
+      // The layout is a read of the repository, so it is asked once per release on offer (and again after a refusal cleared it), and never for a member.
+      const askLayout = key !== "" && st0.settings && st0.settings.canEdit === true && !(st0.op.layout && st0.op.layout.key === key);
+      const [c, d, l] = await Promise.allSettled([client.commands(repoId, signal), client.dials(repoId, signal), askLayout ? client.layoutOffer(repoId, signal) : Promise.resolve(null)]);
       if (stale()) return;
+      if (askLayout) patch({ layout: l.status === "fulfilled" ? { key, ...readLayoutOffer(l.value) } : null });
       const commands = c.status === "fulfilled" ? readCommands(c.value) : null;
       const dials = d.status === "fulfilled" ? readDials(d.value) : null;
       const now = new Date().toISOString();
@@ -777,6 +814,24 @@ export function createOperate({ client, signal, get, set, refresh, aborted, assi
         return false;
       }
       patch({ updateBusy: false, updateNote: UPDATE_WORDS.started(r && VERSION.test(r.to_version) ? r.to_version : "") });
+      await refresh();
+      return true;
+    },
+    // D#893 NS-C-B3 (b): the move to the new layout. One click is one signed job on the server; a second one while it runs is the server's `update_live`. Nothing here merges anything.
+    async startMove() {
+      const st = get();
+      const repo = st.repos.find((r) => r.id === st.selectedId), lay = st.op.layout;
+      if (!st.settings || st.settings.canEdit !== true || !repo || !repo.engineUpdate || !repo.engineUpdate.behind || st.op.updateBusy || st.op.moveBusy) return false;
+      if (!lay || lay.key !== layoutKey(repo) || lay.layout !== 1 || lay.capable !== true) return false;
+      patch({ moveBusy: true, updateNote: "", updateRepo: repo.id });
+      let r;
+      try { r = await client.moveLayout(repo.id, signal); } catch (e) {
+        if (aborted(e)) return false;
+        patch({ moveBusy: false, updateNote: updateFailure(e), ...(e && e.status === 409 && ["capability_missing", "layout_unknown", "layout_current"].includes(e.code) ? { layout: null } : {}) });
+        if (e && (e.status === 404 || e.status === 409)) await refresh(); // what was shown is out of date: show what is true now
+        return false;
+      }
+      patch({ moveBusy: false, updateNote: UPDATE_WORDS.moveStarted(r && VERSION.test(r.to_version) ? r.to_version : "") });
       await refresh();
       return true;
     },

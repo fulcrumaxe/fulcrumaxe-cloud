@@ -17,7 +17,7 @@ import { engineTarballUrl } from "./setupJobs.js";
  *
  * D#893 NS-C-B3 (a): `updateEngine(..., { migrateLayout: true })` asks for the move to the new layout, the same update with the engine's `--migrate-layout`: the signed args carry `migrate_layout: true`. It is only ever a refusal or that job, never a
  * plain update: 409 `capability_missing` (the placed machine's latest hello does not list `engine_migrate_layout_v1`), 409 `layout_unknown` (the install record could not be read as a layout: nothing is guessed from root names),
- * 409 `layout_current` (already on the new layout), and the refusals above (`not_behind` too: layout 2 ships only in newer releases, so an install already on the newest release is not offered the move). Not wired to a route yet (part b).
+ * 409 `layout_current` (already on the new layout), and the refusals above (`not_behind` too: layout 2 ships only in newer releases, so an install already on the newest release is not offered the move). Part (b): POST /api/v1/engine/repos/:id/migrate-layout is this call, and GET /api/v1/engine/repos/:id/layout (`readEngineLayoutOffer`) is what the Team app reads to decide whether to show its button.
  */
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const VERSION = String.raw`^\d{1,6}\.\d{1,6}\.\d{1,6}$`;
@@ -86,6 +86,34 @@ export async function readEngineUpdateCard(client: PoolClient, accountId: string
   const live = newest !== undefined && newest.phase !== "done" && newest.phase !== "failed";
   const shown = newest !== undefined && (live || (newest.phase === "failed" && seen.behind)) ? newest : null;
   return { behind: !live && seen.behind && seen.from !== null && seen.release !== null && seen.runnerId !== null ? { from: seen.from, to: seen.release.version } : null, update: shown };
+}
+
+/** What the Team app needs to decide on the move button: the layout read (null when unknown, or not read) and whether the placed machine can run the move. Closed fields only. */
+export interface EngineLayoutOffer { layout: 1 | 2 | null; capable: boolean }
+
+/**
+ * D#893 NS-C-B3 (b): GET /api/v1/engine/repos/:id/layout. An owner or admin on a session reads whether the installed project could be offered the move to the new layout. The machine's capability is read first; a machine
+ * without `engine_migrate_layout_v1` is answered `{layout: null, capable: false}` with no read of the repository. Otherwise the layout comes from the same fenced read the move itself uses (`engineLayout`), and null is
+ * "unknown": the button is never shown for it. Refusals: 403 `forbidden`, 404 `not_found`, 503 `not_configured`. This only reads; the click is `updateEngine(..., { migrateLayout: true })`, which checks everything again.
+ */
+export async function readEngineLayoutOffer(deps: RunnerCloudDeps, principal: SessionPrincipal, repoId: string): Promise<RunnerHttpResponse> {
+  if (!UUID.test(repoId)) throw refuse(404, "not_found", "no such repository");
+  if ((deps.setupInstall ?? null) === null) throw refuse(503, "not_configured", "the cloud cannot read the project's layout now");
+  const repo = repoId.toLowerCase();
+  const read = await withTenant(deps.appUserPool, principal.accountId, principal.userId, async (client) => {
+    const role = await requireMemberRole(client);
+    if (role !== "owner" && role !== "admin") throw refuse(403, "forbidden", "only an owner or admin can read the engine layout");
+    const seen = await readEngineBehind(client, principal.accountId, repo);
+    if (seen === null) throw refuse(404, "not_found", "no such installed project");
+    if (seen.runnerId === null) return { capable: false, who: null };
+    const can = await client.query("SELECT 1 FROM runner_capabilities WHERE account_id = $1 AND runner_id = $2 AND $3::text = ANY (capabilities)", [principal.accountId, seen.runnerId, ENGINE_MIGRATE_LAYOUT_CAPABILITY]);
+    if (can.rows.length === 0) return { capable: false, who: null };
+    const row = (await client.query<{ gh_owner: string | null; gh_name: string | null }>("SELECT gh_owner, gh_name FROM repos WHERE account_id = $1 AND id = $2", [principal.accountId, repo])).rows[0];
+    return { capable: true, who: row?.gh_owner != null && row.gh_name != null ? { owner: row.gh_owner, name: row.gh_name } : null };
+  });
+  const layout = read.who === null ? null : await deps.setupInstall!.engineLayout({ repo: { id: repo, owner: read.who.owner, name: read.who.name } });
+  const body: EngineLayoutOffer = { layout: layout === 1 || layout === 2 ? layout : null, capable: read.capable };
+  return { status: 200, body, headers: { "cache-control": "no-store" } };
 }
 
 export interface IssuedEngineUpdate { update_id: string; job_id: string; attempt: number; from_version: string; to_version: string; branch: string }

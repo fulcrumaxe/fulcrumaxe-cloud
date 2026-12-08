@@ -15,6 +15,8 @@ export interface FixtureEngineOptions {
   /** Exit with this code after the normal status lines but without the final `done` line. */
   exitWithoutDone?: number;
   bootstrapExit?: number;
+  /** Reject a flag the fixture does not know as the real bootstrap does (`Unknown flag: <flag>` on stderr, exit 1) instead of skipping it; `--repo` and `--branch` are known. */
+  strictFlags?: boolean;
   /** The real bootstrap installs hooks in the repository; this one installs a pre-commit that always fails and a post-commit that leaves a marker file, neither of which the install commit may run. */
   failingHook?: boolean;
   /** The real bootstrap may commit. After a first engine commit, `second` makes another, `link_removed` adds a link out of the tree in a second commit and removes it in a third, `link_kept` adds it and leaves it. */
@@ -35,7 +37,7 @@ export function fixtureEngineFiles(options: FixtureEngineOptions = {}): TarSpec[
     "#!/usr/bin/env bash",
     "set -eu",
     'repo=""; branch=""',
-    'while [ "$#" -gt 1 ]; do case "$1" in --repo) repo=$2; shift 2;; --branch) branch=$2; shift 2;; *) shift;; esac; done',
+    `while [ "$#" -gt 1 ]; do case "$1" in --repo) repo=$2; shift 2;; --branch) branch=$2; shift 2;; ${options.strictFlags === true ? '-*) echo "Unknown flag: $1" >&2; exit 1;; *) shift;;' : "*) shift;;"} esac; done`,
     "W=$1",
     '[ "$(git -C "$W" rev-parse --abbrev-ref HEAD)" = "$branch" ]',
     'mkdir -p "$W/.autonomous-team"',

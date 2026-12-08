@@ -73,6 +73,13 @@ interface Mock {
   updates: string[];
   updateStatus: number;
   updateCode: string;
+  /** D#893 NS-C-B3 (b): what GET .../layout answers (`layoutRead`: 200 with this body, or an error status when `layoutStatus` is not 200), every GET of it (the repo id), and every POST to .../migrate-layout (the repo id) with its answer: 200 (the repo then reports its update as under way) or an error status with `layoutMoveCode`. */
+  layoutRead: Obj;
+  layoutStatus: number;
+  layoutReads: string[];
+  layoutMoves: string[];
+  layoutMoveStatus: number;
+  layoutMoveCode: string;
   /** Every POST to a repo's start route (the repo id), and its answer: 200 (the repo then reports its session as starting), or an error status with `startCode`. */
   starts: string[];
   /** D#845 MC-9b2e: every POST to a repo's carry routes, as `kind repo` with its body; the repo then reports no carry (Try again: a fresh one that is exporting). */
@@ -109,7 +116,7 @@ function fresh(over: Partial<Mock> = {}): Mock {
     log: F.envelope([F.logLine({ line_id: "aaaa000000000001", pr: 7 }), F.logLine({ line_id: "aaaa000000000002", actor_role: "executor", category: "spawned", pr: null }), F.logLine({ line_id: "aaaa000000000003", discussion: null, pr: 9, category: "gate_passed" })]),
     plan: F.plan(), stats: F.stats(), usage: F.usage(), logPage: null,
     puts: [], reads: [], fail: [], putStatus: 200, putCode: "", streaming: false, streamFrame: null,
-    commands: { commands: [] }, dials: F.dials(), posts: [], deletes: [], postStatus: 201, postCode: "", dialStatus: 200, dialCode: "", halts: [], haltStatus: 200, haltCode: "", haltPends: true, updates: [], updateStatus: 200, updateCode: "", retries: [], retryStatus: 200, retryCode: "", retryAnswer: { job_id: "j0000000-0000-4000-8000-000000000001", kind: "engine_session_stop", operate_epoch: 1, already_issued: false }, starts: [], carries: [], startStatus: 200, startCode: "", moves: [], moveStatus: 200, moveCode: "", checkouts: [], checkoutAnswer: { already_held: true }, runners: F.fleet([F.runner(), F.runner({ id: "9d2c7b1e-5f3a-4e8b-8a6d-1c2b3a4d5e77", name: "Garage box" })]),
+    commands: { commands: [] }, dials: F.dials(), posts: [], deletes: [], postStatus: 201, postCode: "", dialStatus: 200, dialCode: "", halts: [], haltStatus: 200, haltCode: "", haltPends: true, updates: [], updateStatus: 200, updateCode: "", layoutRead: { layout: 1, capable: true }, layoutStatus: 200, layoutReads: [], layoutMoves: [], layoutMoveStatus: 200, layoutMoveCode: "", retries: [], retryStatus: 200, retryCode: "", retryAnswer: { job_id: "j0000000-0000-4000-8000-000000000001", kind: "engine_session_stop", operate_epoch: 1, already_issued: false }, starts: [], carries: [], startStatus: 200, startCode: "", moves: [], moveStatus: 200, moveCode: "", checkouts: [], checkoutAnswer: { already_held: true }, runners: F.fleet([F.runner(), F.runner({ id: "9d2c7b1e-5f3a-4e8b-8a6d-1c2b3a4d5e77", name: "Garage box" })]),
     bridgePosts: [], bridgeDeletes: 0, bridgeStatus: 201, bridgeCode: "", watch: { posts: [], deletes: [], status: 200, code: "", answer: { lease_id: LEASE, expires_at: new Date(Date.now() + 90_000).toISOString(), session_ends_at: new Date(Date.now() + 4 * 3600_000).toISOString(), limits: { per_repo: 2, per_account: 4 }, command: "held", machine: "online", last_seen: new Date().toISOString(), detail_as_of: null }, streams: [], failStream: false }, ...over, bridge: { phase: "idle", plan: "send", runners: [{ id: BRIDGE_RUNNER, name: "Workshop laptop", has_name: true, online: true, protocol_ok: true, last_seen_at: F.iso(120) }], connected: null, command: null, ...(over.bridge ?? {}) },
   };
 }
@@ -268,6 +275,20 @@ async function setup(page: Page, mock: Mock, opts: { clock?: boolean; stream?: b
       expect(req.postData()).toBeNull(); // no body
       if (mock.updateStatus !== 200) return json(route, mock.updateStatus, { error: { code: mock.updateCode, message: SERVER_TEXT, request_id: "r" } });
       mock.repos = mock.repos.map((r) => (r.repo_id === decodeURIComponent(um[1]) ? { ...r, engine_update: { behind: null, update: updateRow() } } : r));
+      return json(route, 200, { update_id: "u1", job_id: "j1", attempt: 1, from_version: "1.4.0", to_version: "1.5.0", branch: "fx/engine-update-1.5.0" });
+    }
+    const lm = req.method() === "GET" ? url.pathname.match(new RegExp(`^${BASE}/repos/([^/]+)/layout$`)) : null;
+    if (lm) {
+      mock.layoutReads.push(decodeURIComponent(lm[1]));
+      if (mock.layoutStatus !== 200) return json(route, mock.layoutStatus, { error: { code: "not_configured", message: SERVER_TEXT, request_id: "r" } });
+      return json(route, 200, mock.layoutRead);
+    }
+    const mm = req.method() === "POST" ? url.pathname.match(new RegExp(`^${BASE}/repos/([^/]+)/migrate-layout$`)) : null;
+    if (mm) {
+      mock.layoutMoves.push(decodeURIComponent(mm[1]));
+      expect(req.postData()).toBeNull(); // no body
+      if (mock.layoutMoveStatus !== 200) return json(route, mock.layoutMoveStatus, { error: { code: mock.layoutMoveCode, message: SERVER_TEXT, request_id: "r" } });
+      mock.repos = mock.repos.map((r) => (r.repo_id === decodeURIComponent(mm[1]) ? { ...r, engine_update: { behind: null, update: updateRow() } } : r));
       return json(route, 200, { update_id: "u1", job_id: "j1", attempt: 1, from_version: "1.4.0", to_version: "1.5.0", branch: "fx/engine-update-1.5.0" });
     }
     const hm = req.method() === "POST" ? url.pathname.match(new RegExp(`^${BASE}/repos/([^/]+)/halt(/clear)?$`)) : null;
@@ -3073,6 +3094,92 @@ test.describe("Team app", () => {
     await btn.dispatchEvent("click");
     expect(mock.updates).toEqual([]);
     await clean(page, errors);
+  });
+
+  // ── Move to the new layout (D#893 NS-C-B3 b): the button at the three sizes of layout read ─────────────────────────────
+  test.describe("move to the new layout", () => {
+    test("layout 1 on a machine that can run it: one click is one POST to the migrate route, the card turns to progress, and nothing offers to merge", async ({ page }) => {
+      const { mock, errors } = await setup(page, updatable({ behind: BEHIND, update: null }));
+      await open(page);
+      const btn = t(page, "tm-move-layout");
+      await expect(btn).toHaveText("Move to the new layout");
+      await expect(btn).toHaveAttribute("aria-disabled", "false");
+      await expect.poll(() => mock.layoutReads).toEqual([REPO_A]);
+      await press(btn);
+      await expect.poll(() => mock.layoutMoves).toEqual([REPO_A]); // exactly one
+      expect(mock.updates).toEqual([]); // not the plain update
+      await expect(t(page, "tm-update-title")).toHaveText("Updating the engine (v1.4.0 → v1.5.0)");
+      await expect(t(page, "tm-move-layout")).toHaveAttribute("aria-disabled", "true"); // an update is under way: the button stays, disabled
+      await expect(t(page, "tm-move-why")).toHaveText("An update is already under way.");
+      await expect(t(page, "tm-update-note")).toContainText("Started moving the engine to the new layout (v1.5.0). A pull request will open for you to review and merge.");
+      await expect(page.locator(`${WIN} button`, { hasText: /merge now|auto-?merge/i })).toHaveCount(0);
+      await noSideways(page);
+      await clean(page, errors);
+    });
+
+    test("once the move has opened its pull request the card links to it (new tab) and the button is disabled with its reason", async ({ page }) => {
+      const { mock, errors } = await setup(page, updatable({ behind: null, update: updateRow({ phase: "await_merge", sub_step: "pr_open", state: "ok", pr: 41 }) }));
+      await open(page);
+      await expect(t(page, "tm-update-pr")).toHaveAttribute("href", UPDATE_PR);
+      await expect(t(page, "tm-update-pr")).toHaveAttribute("target", "_blank");
+      await expect(t(page, "tm-move-layout")).toHaveAttribute("aria-disabled", "true");
+      await t(page, "tm-move-layout").dispatchEvent("click");
+      expect(mock.layoutMoves).toEqual([]);
+      await clean(page, errors);
+    });
+
+    test("layout 2: no button, and the plain Update is unchanged", async ({ page }) => {
+      const mock = updatable({ behind: BEHIND, update: null });
+      mock.layoutRead = { layout: 2, capable: true };
+      const { errors } = await setup(page, mock);
+      await open(page);
+      await expect(t(page, "tm-update-start")).toBeVisible();
+      await expect.poll(() => mock.layoutReads).toEqual([REPO_A]);
+      await expect(t(page, "tm-move-layout")).toHaveCount(0);
+      await clean(page, errors);
+    });
+
+    for (const [name, read, status] of [["unknown layout", { layout: null, capable: true }, 200], ["a machine that cannot run the move", { layout: 1, capable: false }, 200], ["a layout read that fails", {}, 503]] as const) {
+      test(`${name}: no button`, async ({ page }) => {
+        const mock = updatable({ behind: BEHIND, update: null });
+        mock.layoutRead = read;
+        mock.layoutStatus = status;
+        const { errors } = await setup(page, mock);
+        await open(page);
+        await expect(t(page, "tm-update-start")).toBeVisible();
+        await expect.poll(() => mock.layoutReads.length).toBeGreaterThan(0);
+        await expect(t(page, "tm-move-layout")).toHaveCount(0);
+        await clean(page, errors);
+      });
+    }
+
+    test("a member sees no button and the layout is never read", async ({ page }) => {
+      const { mock, errors } = await setup(page, updatable({ behind: BEHIND, update: null }, { can_edit: false }));
+      await open(page);
+      await expect(t(page, "tm-update-start")).toBeVisible();
+      await expect(t(page, "tm-move-layout")).toHaveCount(0);
+      expect(mock.layoutReads).toEqual([]);
+      await clean(page, errors);
+    });
+
+    test("a refusal is said in fixed words, never the server's, and the card stays", async ({ page }) => {
+      const mock = updatable({ behind: BEHIND, update: null });
+      mock.layoutMoveStatus = 409;
+      mock.layoutMoveCode = "capability_missing";
+      const { errors } = await setup(page, mock);
+      await open(page);
+      await press(t(page, "tm-move-layout"));
+      await expect(t(page, "tm-update-note")).toHaveText("This machine can't move the engine to the new layout yet. Update fx-runner on it first.");
+      await expect(t(page, "tm-update-title")).toHaveText("Update available (v1.4.0 → v1.5.0)");
+      await clean(page, errors);
+    });
+
+    test("the move that failed because the engine does not know the flag says so by name", async ({ page }) => {
+      const { errors } = await setup(page, updatable({ behind: BEHIND, update: updateRow({ phase: "failed", state: "failed", failure_code: "engine_migrate_unsupported" }) }));
+      await open(page);
+      await expect(t(page, "tm-update-text")).toHaveText("The update to v1.5.0 didn't finish (this version of the engine can't move a project to the new layout yet).");
+      await clean(page, errors);
+    });
   });
 
   test("the card adds no landmark, and long copy does not scroll sideways (the phone project is the narrow one)", async ({ page }) => {

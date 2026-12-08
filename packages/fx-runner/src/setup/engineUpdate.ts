@@ -30,6 +30,8 @@ export interface EngineUpdateDeps extends Omit<ProjectSetupDeps, "client" | "lim
 
 const DEFAULT_LIMITS = { bootstrap: 10 * 60_000, finalize: 5 * 60_000 };
 const VM_LIMIT_MS = 60 * 60_000;
+/** The engine bootstrap's own refusal of a flag it does not know, on stderr, whole line. */
+const MIGRATE_FLAG_REJECTED = /^Unknown flag: --migrate-layout\s*$/m;
 
 export function createEngineUpdateHandler(deps: EngineUpdateDeps): MachineJobHandler<"engine_update"> {
   return async ({ job, reporter, signal }) => {
@@ -101,6 +103,8 @@ export function createEngineUpdateHandler(deps: EngineUpdateDeps): MachineJobHan
             const guest = await guestOf(name);
             await step("bootstrap", "started");
             const boot = await runSetupCommand(guest, { script: job.args.migrate_layout === true ? BOOTSTRAP_MIGRATE : BOOTSTRAP, args: [job.args.branch, `${(who as { owner: string }).owner}/${(who as { name: string }).name}`], limitMs: limits.bootstrap, onText: sink, signal }, paths);
+            // An engine release older than the flag rejects it while it reads its arguments (`Unknown flag: --migrate-layout`, exit 1). That is a named failure, not a bootstrap that broke; nothing was changed, so nothing is pushed.
+            if (boot.exitCode !== 0 && job.args.migrate_layout === true && !boot.timedOut && MIGRATE_FLAG_REJECTED.test(boot.stderr)) await fail("bootstrap", "engine_migrate_unsupported", "flag");
             if (boot.exitCode !== 0) await fail("bootstrap", "bootstrap_failed", boot.timedOut ? "timeout" : "exit");
             await step("bootstrap", "ok");
             await step("finalize", "started");

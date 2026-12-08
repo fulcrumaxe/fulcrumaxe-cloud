@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { MACHINE_JOB_CLAIM_PATH, setupProgressPath, setupPushTokenPath, signMachineJob, verifyMachineJob, type MachineJob } from "@fulcrumaxe/runner-protocol";
 import { seedAccount, type SeedRefs } from "@fx/db/test/helpers/seed.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
-import { HELLO_PATH, machineJobClaimRun, readEngineBehind, readEngineUpdateCard, removeProjectRoute, runnerHello, setupProgressRun, setupPushTokenRun, toResponse, updateEngine, type RunnerCloudDeps } from "../src/index.js";
+import { HELLO_PATH, claimEngineUpdate, completeEngineUpdatePr, machineJobClaimRun, readEngineBehind, readEngineLayoutOffer, readEngineUpdateCard, removeProjectRoute, runnerHello, setupProgressRun, setupPushTokenRun, toResponse, updateEngine, type RunnerCloudDeps } from "../src/index.js";
 import { createRunPullRequestPort } from "../src/runPullRequest.js";
 import { harness, newKey, registerKey, respond, signed, type Harness, type TestKey } from "./helpers.js";
 import { FAKE_APP_LOGIN, FakeGithub, openInstallationKinds } from "./helpers/githubFake.js";
@@ -388,7 +388,7 @@ describe("engine update [pg]", () => {
         repo.contents.set(RECORD, record);
       }
       const port = createRunPullRequestPort({ open: openInstallationKinds(fake), appLogin: async () => FAKE_APP_LOGIN, sleep: async () => undefined });
-      return { fake, port };
+      return { fake, port, repo };
     }
     const layoutRecord = (layout?: unknown) => JSON.stringify({ engine_version: "1.0.0", ...(layout === undefined ? {} : { layout }) });
     const migrate = (r: Rig, port: unknown, repo = r.who.repoId) => updateEngine(depsFor({ setupInstall: port as never }), as(r), repo, { migrateLayout: true });
@@ -489,6 +489,122 @@ describe("engine update [pg]", () => {
       // the route's own look is not the only guard: a second live row written around it is refused by the index itself
       await expect(h.admin.query("INSERT INTO engine_updates (account_id, repo_id, setup_id, from_version, to_version, attempt, created_by) VALUES ($1, $2, $3, '1.0.0', '1.3.0', 2, $4)", [r.who.accountId, r.who.repoId, r.setupId, r.who.userId])).rejects.toMatchObject({ code: "23505", constraint: "engine_updates_one_live" });
       expect((await h.admin.query("SELECT column_name FROM information_schema.columns WHERE table_name = 'engine_updates' AND column_name ~ 'migrat|layout'")).rows).toEqual([]);
+    });
+
+    describe("what the button reads (part b): GET .../layout", () => {
+      const offer = (r: Rig, port: unknown, principal = as(r), repo = r.who.repoId) => readEngineLayoutOffer(depsFor({ setupInstall: port as never }), principal, repo);
+      const offered = async (r: Rig, port: unknown) => (await offer(r, port)).body;
+
+      it("says layout 1, layout 2 or unknown for a machine that can run the move, from the one fenced read", async () => {
+        await reset(["1.2.0"]);
+        const r = await rig({ caps: CAPS });
+        const one = github(layoutRecord(1));
+        expect(await offered(r, one.port)).toEqual({ layout: 1, capable: true });
+        expect(one.fake.calls.map((c) => c.label)).toEqual(["A1 EngineInstallRecord"]);
+        expect(one.fake.denied).toBe(0);
+        expect(await offered(r, github(layoutRecord(2)).port)).toEqual({ layout: 2, capable: true });
+        for (const record of [null, "{", "[]", layoutRecord(3), layoutRecord("2"), JSON.stringify({ pad: "x".repeat(70_000) })]) expect(await offered(r, github(record).port), String(record).slice(0, 12)).toEqual({ layout: null, capable: true });
+        expect(await offered(r, { engineLayout: async () => null })).toEqual({ layout: null, capable: true });
+        // a reader that throws is not turned into an answer
+        await expect(offer(r, { engineLayout: async () => { throw new Error("boom"); } })).rejects.toThrow("boom");
+        await noJobs(r); // it only reads
+      });
+
+      it("a machine without the capability is answered not capable with no read of the repository, and a repository whose name the cloud lacks is unknown", async () => {
+        await reset(["1.2.0"]);
+        const r = await rig({ caps: ["project_setup_v1"] });
+        const { fake, port } = github(layoutRecord(1));
+        expect(await offered(r, port)).toEqual({ layout: null, capable: false });
+        expect(fake.calls).toEqual([]);
+        const unnamed = await rig({ caps: CAPS });
+        await h.admin.query("UPDATE repos SET gh_owner = NULL WHERE id = $1", [unnamed.who.repoId]);
+        const asked = github(layoutRecord(1));
+        expect(await offered(unnamed, asked.port)).toEqual({ layout: null, capable: true });
+        expect(asked.fake.calls).toEqual([]);
+      });
+
+      it("is for an owner or admin: a member is 403, a foreign account's repo and a repo with no installed setup are 404, an unconfigured reader is 503, and a bad id is 404", async () => {
+        await reset(["1.2.0"]);
+        const r = await rig({ caps: CAPS });
+        const { fake, port } = github(layoutRecord(1));
+        const member = await addMember(r.who.accountId, "member");
+        const admin = await addMember(r.who.accountId, "admin");
+        expect(await refusal(offer(r, port, as(r, member)))).toEqual({ status: 403, code: "forbidden" });
+        expect(fake.calls).toEqual([]);
+        expect((await offer(r, port, as(r, admin))).status).toBe(200);
+        const other = await rig({ caps: CAPS });
+        expect(await refusal(offer(r, port, as(other), r.who.repoId))).toEqual({ status: 404, code: "not_found" });
+        await h.admin.query("UPDATE project_setups SET phase = 'plan' WHERE id = $1", [r.setup2]);
+        expect(await refusal(offer(r, port, as(r), r.repo2))).toEqual({ status: 404, code: "not_found" });
+        expect(await refusal(readEngineLayoutOffer(depsFor({ setupInstall: null }), as(r), r.who.repoId))).toEqual({ status: 503, code: "not_configured" });
+        expect(await refusal(offer(r, port, as(r), "not-an-id"))).toEqual({ status: 404, code: "not_found" });
+      });
+    });
+
+    describe("the button's whole path at the three sizes (part b): one click, one pull request, and nothing merged", () => {
+      const BRANCH = "fx/engine-update-1.2.0";
+      const BASE = "a".repeat(40);
+      const MIGRATION_FILES = [".fulcrumaxe/engine/migration-report.md", ".fulcrumaxe/engine/backend/a.py", "scripts/start.sh"];
+      let seq = 1000;
+      /** The runner's side of one issued job: claimed, the push reported started and then ok at PUSHED. */
+      async function pushed(r: Rig, jobId: string) {
+        const taken = await respond(() => machineJobClaimRun(h.deps(), signed(r.key, MACHINE_JOB_CLAIM_PATH, {})));
+        expect((taken.body as { signed_job?: { job: { job_id: string } } }).signed_job?.job.job_id).toBe(jobId);
+        const progress = (body: Record<string, unknown>) => respond(() => setupProgressRun(depsFor(), signed(r.key, setupProgressPath(r.setupId), { job_id: jobId, seq: seq++, ...body }), r.setupId));
+        expect((await progress({ sub_step: "push", state: "started" })).status).toBe(200);
+        expect((await progress({ sub_step: "push", state: "ok", head_sha: PUSHED })).status).toBe(200);
+      }
+      const parkOthers = (keep: string) => h.admin.query("UPDATE engine_updates SET phase = 'failed', state = 'failed', failure_code = 'parked', failure_at = now() WHERE phase = 'push' AND sub_step = 'push' AND state = 'ok' AND head_sha IS NOT NULL AND pr IS NULL AND id <> $1", [keep]);
+
+      it("layout 1: one click issues one job, a second is update_live, and the pushed branch becomes exactly one open pull request with the move's title, which stays open for a person", async () => {
+        await reset(["1.2.0"]);
+        const r = await rig({ caps: CAPS });
+        const gh = github(layoutRecord(1));
+        gh.fake.pushBranch(gh.repo, BRANCH, { oid: PUSHED, files: MIGRATION_FILES.map((path) => ({ path, changeType: "MODIFIED" })) });
+        gh.repo.commits.set(PUSHED, [BASE]);
+        const first = await migrate(r, gh.port);
+        expect(first.status).toBe(200);
+        expect(await refusal(migrate(r, gh.port))).toEqual({ status: 409, code: "update_live" });
+        expect(await updates(r.who.accountId)).toHaveLength(1);
+        await pushed(r, (first.body as { job_id: string }).job_id);
+        const updateId = (await h.admin.query<{ id: string }>("SELECT id FROM engine_updates WHERE account_id = $1", [r.who.accountId])).rows[0]!.id;
+        await parkOthers(updateId);
+        const claim = await claimEngineUpdate(h.opsPool);
+        if (claim === null || claim === "malformed") throw new Error("no claim");
+        expect(claim.updateId).toBe(updateId);
+        expect(await completeEngineUpdatePr({ pool: h.opsPool, port: gh.port }, claim)).toBe("opened");
+        expect(gh.repo.pulls).toHaveLength(1);
+        expect(gh.repo.pulls[0]).toMatchObject({ head: BRANCH, base: "main", state: "open", draft: false, title: "Move the engine to the new layout (v1.0.0 to v1.2.0)" });
+        expect(gh.fake.denied).toBe(0);
+        // the update waits for a person: a pull request number is recorded, the install has not moved, and nothing in the fake merged or closed it
+        expect(await updates(r.who.accountId)).toMatchObject([{ phase: "await_merge", failure_code: null }]);
+        expect((await h.admin.query<{ engine_version: string }>("SELECT engine_version FROM project_setups WHERE id = $1", [r.setupId])).rows[0]!.engine_version).toBe("1.0.0");
+        expect(gh.repo.pulls.filter((pr) => pr.state !== "open")).toEqual([]);
+        expect(await claimEngineUpdate(h.opsPool)).toBeNull(); // no second pull request is due
+        expect(await refusal(migrate(r, gh.port))).toEqual({ status: 409, code: "update_live" }); // still under way until it is merged or closed
+      });
+
+      it("layout 2: no job, no update, no pull request, and the offer says layout 2", async () => {
+        await reset(["1.2.0"]);
+        const r = await rig({ caps: CAPS });
+        const gh = github(layoutRecord(2));
+        expect(await refusal(migrate(r, gh.port))).toEqual({ status: 409, code: "layout_current" });
+        expect(await readEngineLayoutOffer(depsFor({ setupInstall: gh.port as never }), as(r), r.who.repoId).then((x) => x.body)).toEqual({ layout: 2, capable: true });
+        await noJobs(r);
+        expect((await h.admin.query("SELECT 1 FROM machine_jobs WHERE setup_id = $1", [r.setupId])).rows).toEqual([]);
+        expect(gh.repo.pulls).toEqual([]);
+      });
+
+      it("unknown: no job, no update, no pull request, and the offer says unknown", async () => {
+        await reset(["1.2.0"]);
+        const r = await rig({ caps: CAPS });
+        const gh = github(null);
+        expect(await refusal(migrate(r, gh.port))).toEqual({ status: 409, code: "layout_unknown" });
+        expect(await readEngineLayoutOffer(depsFor({ setupInstall: gh.port as never }), as(r), r.who.repoId).then((x) => x.body)).toEqual({ layout: null, capable: true });
+        await noJobs(r);
+        expect((await h.admin.query("SELECT 1 FROM machine_jobs WHERE setup_id = $1", [r.setupId])).rows).toEqual([]);
+        expect(gh.repo.pulls).toEqual([]);
+      });
     });
   });
 });
