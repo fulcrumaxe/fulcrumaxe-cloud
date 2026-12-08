@@ -25,7 +25,7 @@ const T = "2026-11-20T10:00:00.000Z";
 /** The engine track with each named step in the given state (the rest pending; the first not-done step the caller names active). */
 const track = (states, extra = {}) => IDS.map((id) => {
   const state = states[id] || "pending";
-  return { step: id, state, completed_at: state === "done" ? T : null, tier: id === "machine" ? extra.tier ?? null : null, failure: state === "failed" ? { code: extra.code || "survey_failed", at: T } : null };
+  return { step: id, state, completed_at: state === "done" ? T : null, tier: id === "machine" ? extra.tier ?? null : null, failure: state === "failed" ? { code: extra.code || "survey_failed", at: T, ...(extra.reason === undefined ? {} : { reason: extra.reason }), ...(extra.path === undefined ? {} : { path: extra.path }) } : null };
 });
 const ORIGIN = "https://cloud.example.test";
 const at = (steps, id, ctx = {}) => describeStep(steps, IDS.indexOf(id), { name: "box-1", origin: ORIGIN, ...ctx });
@@ -1075,15 +1075,46 @@ describe("twinDetail (D#845 ON-27a)", () => {
 });
 
 // D#845 FU-313 / FU-307: a failed install step is retried in place, and the install has its own words for a public repo.
+describe("the failed install step names its code and cause (12-08 live install)", () => {
+  const failed = (code, extra = {}) => track({ machine: "done", claude: "done", github_app: "done", project: "done", plan: "done", install: "failed" }, { code, ...extra });
+  const lines = (code, reason) => at(failed(code, reason ? { reason } : {}), "install", {}).lines;
+  it("vm_boot_failed says AppArmor when the runner recorded apparmor_userns_restricted, and stays plain otherwise", () => {
+    expect(lines("vm_boot_failed", "apparmor_userns_restricted")[0]).toContain("(vm_boot_failed: apparmor_userns_restricted)");
+    expect(lines("vm_boot_failed", "apparmor_userns_restricted")[0]).toContain("AppArmor on this server blocks the user namespaces");
+    expect(lines("vm_boot_failed")[0]).toBe("The install's sandbox didn't start on box-1 (vm_boot_failed). Try again");
+  });
+  it("deps_failed, bootstrap_failed and finalize_failed say their code and the reason in plain words", () => {
+    expect(lines("deps_failed")[0]).toBe("The engine's Python packages couldn't be installed on box-1 (deps_failed). Try again");
+    expect(lines("bootstrap_failed", "missing_venv")[0]).toContain("python3-venv and python3-pip");
+    expect(lines("bootstrap_failed", "missing_venv")[0]).toContain("(bootstrap_failed: missing_venv)");
+    expect(lines("bootstrap_failed", "missing_ensurepip")[0]).toContain("python3-pip");
+    expect(lines("bootstrap_failed", "timeout")[0]).toContain("too long");
+    expect(lines("bootstrap_failed")[0]).toBe("The engine's setup stopped on box-1 (bootstrap_failed). Try again");
+    expect(lines("finalize_failed")[0]).toBe("Writing the install commit stopped on box-1 (finalize_failed). Try again");
+  });
+  it("finalize_failed names the path when the answer carries one, as text and only in a plain repo-path shape", () => {
+    const withPath = (p) => at(failed("finalize_failed", { reason: "plan_path_exists", path: p }), "install", {}).lines[0];
+    expect(withPath("docs/PRD.md")).toBe("The install would overwrite docs/PRD.md, which the repo already has (finalize_failed: plan_path_exists). Move or rename it, then try again");
+    expect(withPath("../etc/passwd")).toContain("overwrite a file,");
+    expect(withPath("<b>x</b>\\y")).toContain("overwrite a file,");
+  });
+  it("mirror_failed says its code and what to check for a private repository; layout_collision lists the paths it was given", () => {
+    expect(fixFor("mirror_failed", "box-1", { repo: "acme/app" }).text).toBe("Couldn't fetch acme/app to box-1 (mirror_failed). If the repository is private, sign box-1 in to GitHub first. Try again");
+    expect(fixFor("layout_collision", "box-1", { paths: ["docs/PRD.md", "scripts"] }).text).toContain("docs/PRD.md, scripts");
+    expect(fixFor("layout_collision", "box-1", { path: "docs/PRD.md" }).text).toContain("docs/PRD.md");
+  });
+});
+
 describe("the failed install step (FU-313, FU-307)", () => {
   const failed = (code) => track({ machine: "done", claude: "done", github_app: "done", project: "done", plan: "done", install: "failed" }, { code });
   const installSetup = { id: "3c1c0b7e-5f0a-4c1e-9b1f-0a1b2c3d4e5f", phase: "install", state: "failed" };
   it("names the cause for every install code, and an owner or admin gets a Try again action", () => {
-    const codes = { deps_failed: "Engine install stopped", bootstrap_failed: "Engine install stopped", job_silent: "box-1 stopped answering", job_expired: "box-1 stopped answering", engine_fetch_failed: "couldn't be fetched on box-1", push_failed: "Couldn't push", direct_raced: "The repo changed", pr_open_failed: "Couldn't open the install PR", install_head_changed: "pull request was closed" };
+    const codes = { deps_failed: "Python packages couldn't be installed", bootstrap_failed: "engine's setup stopped", job_silent: "box-1 stopped answering", job_expired: "box-1 stopped answering", engine_fetch_failed: "couldn't be fetched on box-1", push_failed: "Couldn't push", direct_raced: "The repo changed", pr_open_failed: "Couldn't open the install PR", install_head_changed: "pull request was closed" };
     for (const [code, words] of Object.entries(codes)) {
       const v = at(failed(code), "install", { setup: installSetup });
       expect(text(v), code).toContain(words);
-      expect(text(v), code).not.toContain(code);
+      // the install codes that say their own code (12-08) are named below; the rest never print it
+      if (!["deps_failed", "bootstrap_failed"].includes(code)) expect(text(v), code).not.toContain(code);
       expect(v.actions, code).toEqual([{ id: "retry_install", label: "Try again", run: true }]);
     }
   });

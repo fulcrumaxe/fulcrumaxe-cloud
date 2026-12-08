@@ -4705,7 +4705,8 @@ export interface Operations {
           failure: ({
             code: string;
             at: string;
-            reason?: "size" | "symlink" | "path" | "workflow";
+            reason?: "size" | "symlink" | "path" | "workflow" | "apparmor_userns_restricted" | "missing_venv" | "missing_ensurepip" | "timeout" | "plan_path_exists" | "no_commit";
+            path?: string;
           }) | (null);
         }>;
         chosen_at: string | null;

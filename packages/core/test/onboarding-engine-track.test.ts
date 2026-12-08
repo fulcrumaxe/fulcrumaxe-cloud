@@ -148,6 +148,16 @@ describe('D#845 ON-17a2s failure reason and free memory', () => {
     expect(failureView('bundle_refused', T(1), null)).toEqual({ code: 'bundle_refused', at: T(1) });
     expect(failureView('push_failed', T(1), 'size')).toEqual({ code: 'push_failed', at: T(1) });
   });
+
+  it('failureView keeps the install codes\' own closed reasons and nothing else', () => {
+    expect(failureView('vm_boot_failed', T(1), 'apparmor_userns_restricted')).toEqual({ code: 'vm_boot_failed', at: T(1), reason: 'apparmor_userns_restricted' });
+    expect(failureView('bootstrap_failed', T(1), 'missing_venv')).toEqual({ code: 'bootstrap_failed', at: T(1), reason: 'missing_venv' });
+    expect(failureView('finalize_failed', T(1), 'plan_path_exists')).toEqual({ code: 'finalize_failed', at: T(1), reason: 'plan_path_exists' });
+    // a reason from another code's set, an unknown word and a prototype name are left out
+    expect(failureView('vm_boot_failed', T(1), 'missing_venv')).toEqual({ code: 'vm_boot_failed', at: T(1) });
+    expect(failureView('bootstrap_failed', T(1), 'rm -rf')).toEqual({ code: 'bootstrap_failed', at: T(1) });
+    expect(failureView('toString', T(1), 'timeout')).toEqual({ code: 'toString', at: T(1) });
+  });
   it('mem_free_gb is on the machine step only, rounded to one decimal, and absent when unknown', () => {
     const step = (memAvailMb: number | null | undefined) => buildEngineSteps(src({ machine: T(1) }, { memAvailMb }));
     expect(step(3481)[0]).toMatchObject({ mem_free_gb: 3.4 });

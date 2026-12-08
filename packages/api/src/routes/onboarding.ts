@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { SANDBOX_PINNED_VCPUS, PINNED_MEMORY_MB, computeComputeUsd } from "@fx/spend";
 import { ONBOARDING_STEPS, getOnboarding } from "@fx/core/src/onboarding/progress.js";
-import { BUNDLE_REFUSED_REASONS, ENGINE_STEPS, SETUP_PHASES, SETUP_STATES, TRACKS, chooseTrack } from "@fx/core/src/onboarding/engineTrack.js";
+import { ENGINE_STEPS, FAILURE_REASONS, SETUP_PHASES, SETUP_STATES, TRACKS, chooseTrack } from "@fx/core/src/onboarding/engineTrack.js";
 import { PREFLIGHT_CODES } from "@fulcrumaxe/runner-protocol";
 import { readMachineFacts } from "@fx/runner-cloud";
 import { enginePlanOffered } from "@fx/billing";
@@ -69,7 +69,7 @@ const engineStepsSchema = z.array(
     // D#845 ON-17a2s: machine step only, whole GB to one decimal, left out when the machine never reported its load.
     mem_free_gb: z.number().nonnegative().optional(),
     // `reason` only on a `bundle_refused` failure, one closed word.
-    failure: z.object({ code: z.string(), at: z.string(), reason: z.enum(BUNDLE_REFUSED_REASONS).optional() }).nullable(),
+    failure: z.object({ code: z.string(), at: z.string(), reason: z.enum(FAILURE_REASONS).optional(), path: z.string().min(1).max(200).optional() }).nullable(),
   }),
 );
 const engineSetupSchema = z.object({ id: z.string().uuid(), phase: z.enum(SETUP_PHASES), state: z.enum(SETUP_STATES), survey_run_id: z.string().uuid().nullable(), repo_id: z.string().uuid(), kind: z.enum(["existing", "new"]) }).nullable();

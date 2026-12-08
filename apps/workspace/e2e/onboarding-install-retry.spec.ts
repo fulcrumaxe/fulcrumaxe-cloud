@@ -15,7 +15,7 @@ const fx = (...p: string[]) => JSON.parse(readFileSync(join(DIR, "..", "..", "..
 const PLANS = JSON.parse(readFileSync(join(DIR, "plans-fixture.json"), "utf8"));
 const PLACEHOLDER = /\b(null|undefined|nan)\b/i;
 const SETUP = "3c1c0b7e-5f0a-4c1e-9b1f-0a1b2c3d4e5f";
-const REASON = "Engine install stopped. Try again (it picks up where it stopped)";
+const REASON = "The engine's Python packages couldn't be installed on your machine (deps_failed). Try again";
 
 interface Mock { admin: boolean; failed: boolean; code: string; retry: { status: number; json: unknown }; retries: number }
 const mock = (o: Partial<Mock> = {}): Mock => ({ admin: true, failed: true, code: "deps_failed", retry: { status: 200, json: { job_id: "j2", attempt: 2 } }, retries: 0, ...o });
