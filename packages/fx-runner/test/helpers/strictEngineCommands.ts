@@ -2,6 +2,7 @@ import { generateKeyPairSync, randomUUID, type KeyObject } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import {
+  AppPublishMessage,
   ENGINE_COMMAND_PURPOSE,
   EngineCommand,
   EngineCommandAck,
@@ -23,6 +24,16 @@ import {
  * an ack for a delivered command is stored once (a second is 409, an unknown id 404); decide answers what a test sets. Signing uses a key pair made here,
  * whose public half is `keyring`. What it cannot do: the database, row security and the real wake route.
  */
+/**
+ * A refusal body exactly as the real cloud sends one: runner-cloud's `errorResponse` (packages/runner-cloud/src/http.ts) answers
+ * `{ error: { code, message }, ...extra }`. This package may not import runner-cloud, so the shape is written out here; the app-publish and decide routes' own
+ * refusals in the fake below, and the tests' refusal answers, all come through this one function.
+ */
+export const cloudRefusal = (status: number, code: string, message: string = code, extra: Record<string, unknown> = {}): { status: number; body: unknown } => ({
+  status,
+  body: { error: { code, message }, ...extra },
+});
+
 export interface FakeCommands {
   origin: string;
   keyring: JobKeyring;
@@ -38,6 +49,10 @@ export interface FakeCommands {
   pulls: Array<{ repo_gh_ids: number[]; after_seq: Record<string, number>; bridged?: Array<{ repo_gh_id: number; root?: string | undefined }> | undefined; bridge_commands?: true | undefined }>;
   decides: EngineDecideRequest[];
   decideAnswer: { status: number; body: unknown };
+  /** FE-07a: app-publish requests that passed the signature and the strict schema, the answer to give, and every path a signed request reached (so a test can show nothing else was called). */
+  publishes: AppPublishMessage[];
+  publishAnswer: { status: number; body: unknown };
+  signedPaths: string[];
   /** Consumed one per request, before the contract's own answer. */
   faults: Array<{ status: number; body?: unknown } | "drop">;
   /** Replaces what a pull's `commands` holds (to send garbage). */
@@ -74,6 +89,9 @@ export async function startFakeCommands(): Promise<FakeCommands> {
     acks: [],
     pulls: [],
     decides: [],
+    publishes: [],
+    publishAnswer: { status: 200, body: {} },
+    signedPaths: [],
     decideAnswer: { status: 200, body: { disposition: "act", receipt_id: null, ask_id: null, answered: null, halted: false } },
     faults: [],
     pullOverride: undefined,
@@ -117,11 +135,13 @@ export async function startFakeCommands(): Promise<FakeCommands> {
     const pull = url === "/api/runner/engine/commands/pull";
     const ack = /^\/api\/runner\/engine\/commands\/([0-9a-f-]{36})\/ack$/.exec(url);
     const decide = url === "/api/runner/engine/decide";
-    if (req.method !== "POST" || !(pull || ack !== null || decide)) return reply(res, 404, { error: "not_found" });
+    const publish = url === "/api/runner/app-publish";
+    if (req.method !== "POST" || !(pull || ack !== null || decide || publish)) return reply(res, 404, { error: "not_found" });
     try {
       const verified = await verifyRunnerRequest({ method: "POST", url: `${fake.origin}${url}`, headers: req.headers as Record<string, string | undefined>, body: text }, (keyid) => keys.get(keyid), fake.now());
       if (verified.nonce === undefined || nonces.has(verified.nonce)) return reply(res, 401, { error: "nonce_reused" });
       nonces.add(verified.nonce);
+      fake.signedPaths.push(url);
     } catch {
       return reply(res, 401, { error: "unauthorized" });
     }
@@ -160,8 +180,14 @@ export async function startFakeCommands(): Promise<FakeCommands> {
       fake.acks.push({ id, ack: body.data });
       return reply(res, 200, { command_id: id, state: body.data.outcome });
     }
+    if (publish) {
+      const asked = AppPublishMessage.safeParse(json);
+      if (!asked.success) return reply(res, 400, cloudRefusal(400, "invalid_message").body);
+      fake.publishes.push(asked.data);
+      return reply(res, fake.publishAnswer.status, fake.publishAnswer.body);
+    }
     const body = EngineDecideRequest.safeParse(json);
-    if (!body.success) return reply(res, 400, { error: "invalid_message" });
+    if (!body.success) return reply(res, 400, cloudRefusal(400, "invalid_message").body);
     fake.decides.push(body.data);
     reply(res, fake.decideAnswer.status, fake.decideAnswer.status === 200 ? EngineDecideReply.parse(fake.decideAnswer.body) : fake.decideAnswer.body);
   }

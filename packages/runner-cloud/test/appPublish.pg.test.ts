@@ -5,8 +5,8 @@ import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { APP_PUBLISH_CAPABILITY, APP_PUBLISH_PATH, AppPublishReply } from "@fulcrumaxe/runner-protocol";
 import { seedAccount, type SeedRefs } from "@fx/db/test/helpers/seed.js";
-import { APP_PUBLISHES_PER_HOUR, appPublishRun, toResponse, type RunnerCloudDeps, type RunnerHttpRequest, type RunnerLeaseOps } from "../src/index.js";
-import { harness, newKey, registerKey, signed, type Harness, type TestKey } from "./helpers.js";
+import { APP_PUBLISHES_PER_HOUR, appPublishRun, pendingUrlFor, toResponse, type RunnerCloudDeps, type RunnerHttpRequest, type RunnerLeaseOps } from "../src/index.js";
+import { ORIGIN, harness, newKey, registerKey, signed, type Harness, type TestKey } from "./helpers.js";
 
 /**
  * [pg] D#473 FA-10b2: POST /api/runner/app-publish, with a recording stand-in for the worker (the real lease is in packages/worker/test/runnerAppPublish.pg.test.ts). Pinned here are the route's own
@@ -65,6 +65,8 @@ describe("app-publish route [pg]", () => {
     expect(res.status).toBe(200);
     expect(AppPublishReply.safeParse(res.body).success).toBe(true);
     expect(res.body).toMatchObject({ status: "pending", created: true, marketplace_submitted: false });
+    // FE-07a: the link is built from the configured origin and the two ids the worker answered with, nothing the request said.
+    expect((res.body as { pending_url: string }).pending_url).toBe(pendingUrlFor(ORIGIN, (found as { appId: string }).appId, (found as { versionId: string }).versionId));
     expect(res.headers).toMatchObject({ "cache-control": "no-store" });
     expect(calls).toEqual([{ accountId: A.accountId, runnerId, repoId: REPO, commitSha: COMMIT, appPath: "apps/demo" }]);
   });

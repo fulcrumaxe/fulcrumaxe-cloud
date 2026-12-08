@@ -110,6 +110,8 @@ describe("scenario: a runner's hello predates a cloud deploy that added a capabi
     cloud.force.hello.push({ status: 400, body: { error: { code: "invalid_message", message: "invalid_message" } } });
     // D#893 NS-C-B3: engine_migrate_layout_v1 is newer still, so it is refused before platform_fact_v1: one more refusal.
     cloud.force.hello.push({ status: 400, body: { error: { code: "invalid_message", message: "invalid_message" } } });
+    // FE-07a: app_publish_v1 is the newest capability a build advertises, so it goes before engine_migrate_layout_v1: one more refusal.
+    cloud.force.hello.push({ status: 400, body: { error: { code: "invalid_message", message: "invalid_message" } } });
     // D#587 B-7c: platform_fact_v1 is the newest of all, so it is the very first refused: one more refusal.
     cloud.force.hello.push({ status: 400, body: { error: { code: "invalid_message", message: "invalid_message" } } });
     // D#845 ON-19c: gh_login_v1 is next, so it is refused second: one more refusal.
@@ -125,34 +127,38 @@ describe("scenario: a runner's hello predates a cloud deploy that added a capabi
     const run = start({ clock, onOverlapFactsAccepted: (a: boolean) => void overlap.push(a) });
     await until(() => claims() >= 1, UNTIL_MS);
     // The first hello listed every capability and was refused; the second dropped only the newest (sandbox_commands_v1) and was refused; the third also dropped survey_v1 (D#845 ON-10c, the newest, so first after sandbox_commands_v1) and was refused; the fourth also dropped machine_login_v1 and was refused; the fifth also dropped watch_mode_v1 and was refused; the sixth also dropped engine_bridge_v1 and was refused; the seventh went without overlap_facts_v1 and was answered.
-    expect(hellos()).toHaveLength(13);
+    expect(hellos()).toHaveLength(14);
+    // FE-07a: app_publish_v1 is refused first (hello 1 lacks only it); every later hello is one place later.
+    expect(listed(hellos()[0]!.body)).toContain("app_publish_v1");
+    expect(listed(hellos()[1]!.body)).not.toContain("app_publish_v1");
+    expect(listed(hellos()[1]!.body)).toContain("engine_migrate_layout_v1");
     expect(listed(hellos()[0]!.body)).toContain("engine_migrate_layout_v1");
-    expect(listed(hellos()[1]!.body)).not.toContain("engine_migrate_layout_v1");
-    expect(listed(hellos()[1]!.body)).toContain("platform_fact_v1");
-    expect(listed(hellos()[1]!.body)).toContain("gh_login_v1");
-    expect(listed(hellos()[1]!.body)).toContain("twin_v1");
-    expect(listed(hellos()[2]!.body)).not.toContain("platform_fact_v1");
+    expect(listed(hellos()[2]!.body)).not.toContain("engine_migrate_layout_v1");
+    expect(listed(hellos()[2]!.body)).toContain("platform_fact_v1");
     expect(listed(hellos()[2]!.body)).toContain("gh_login_v1");
-    expect(listed(hellos()[3]!.body)).not.toContain("gh_login_v1");
-    expect(listed(hellos()[3]!.body)).toContain("twin_v1");
-    expect(listed(hellos()[4]!.body)).not.toContain("twin_v1");
-    expect(listed(hellos()[4]!.body)).toContain("project_setup_v1");
-    expect(listed(hellos()[5]!.body)).not.toContain("project_setup_v1");
-    expect(listed(hellos()[5]!.body)).toContain("survey_public_v1");
-    expect(listed(hellos()[6]!.body)).not.toContain("survey_public_v1");
-    expect(listed(hellos()[6]!.body)).toContain("sandbox_commands_v1");
-    expect(listed(hellos()[7]!.body)).not.toContain("sandbox_commands_v1");
-    expect(listed(hellos()[7]!.body)).toContain("survey_v1");
-    expect(listed(hellos()[8]!.body)).not.toContain("survey_v1");
-    expect(listed(hellos()[8]!.body)).toContain("machine_login_v1");
-    expect(listed(hellos()[9]!.body)).not.toContain("machine_login_v1");
-    expect(listed(hellos()[9]!.body)).toContain("watch_mode_v1");
-    expect(listed(hellos()[10]!.body)).not.toContain("watch_mode_v1");
-    expect(listed(hellos()[10]!.body)).toContain("engine_bridge_v1");
-    expect(listed(hellos()[11]!.body)).toContain(OVERLAP_FACTS_CAPABILITY);
-    expect(listed(hellos()[11]!.body)).not.toContain("engine_bridge_v1");
-    expect(listed(hellos()[12]!.body)).not.toContain(OVERLAP_FACTS_CAPABILITY);
+    expect(listed(hellos()[2]!.body)).toContain("twin_v1");
+    expect(listed(hellos()[3]!.body)).not.toContain("platform_fact_v1");
+    expect(listed(hellos()[3]!.body)).toContain("gh_login_v1");
+    expect(listed(hellos()[4]!.body)).not.toContain("gh_login_v1");
+    expect(listed(hellos()[4]!.body)).toContain("twin_v1");
+    expect(listed(hellos()[5]!.body)).not.toContain("twin_v1");
+    expect(listed(hellos()[5]!.body)).toContain("project_setup_v1");
+    expect(listed(hellos()[6]!.body)).not.toContain("project_setup_v1");
+    expect(listed(hellos()[6]!.body)).toContain("survey_public_v1");
+    expect(listed(hellos()[7]!.body)).not.toContain("survey_public_v1");
+    expect(listed(hellos()[7]!.body)).toContain("sandbox_commands_v1");
+    expect(listed(hellos()[8]!.body)).not.toContain("sandbox_commands_v1");
+    expect(listed(hellos()[8]!.body)).toContain("survey_v1");
+    expect(listed(hellos()[9]!.body)).not.toContain("survey_v1");
+    expect(listed(hellos()[9]!.body)).toContain("machine_login_v1");
+    expect(listed(hellos()[10]!.body)).not.toContain("machine_login_v1");
+    expect(listed(hellos()[10]!.body)).toContain("watch_mode_v1");
+    expect(listed(hellos()[11]!.body)).not.toContain("watch_mode_v1");
+    expect(listed(hellos()[11]!.body)).toContain("engine_bridge_v1");
+    expect(listed(hellos()[12]!.body)).toContain(OVERLAP_FACTS_CAPABILITY);
     expect(listed(hellos()[12]!.body)).not.toContain("engine_bridge_v1");
+    expect(listed(hellos()[13]!.body)).not.toContain(OVERLAP_FACTS_CAPABILITY);
+    expect(listed(hellos()[13]!.body)).not.toContain("engine_bridge_v1");
     expect(overlap).toEqual([false]);
 
     // The cloud is deployed with the capability (nothing is forced any more: every hello would now be answered in full). The runner keeps polling for a long while.
@@ -160,15 +166,15 @@ describe("scenario: a runner's hello predates a cloud deploy that added a capabi
     while (claims() < before + 30) await clock.advance(5000);
     await clock.advance(10 * 60_000);
     // Today: no new hello is said, so the overlap verdict is still held back. (RUNNER-REHELLO-ON-CLOUD-CHANGE is the todo below.)
-    expect(hellos()).toHaveLength(13);
+    expect(hellos()).toHaveLength(14);
     expect(overlap).toEqual([false]);
     expect(await stop(run)).toMatchObject({ code: 0 });
 
     // A restart is a fresh hello to the deployed cloud, which keeps the capability.
     const restarted = start({ clock: manualClock(), onOverlapFactsAccepted: (a: boolean) => void overlap.push(a) });
-    await until(() => hellos().length >= 14 && overlap.length >= 2, UNTIL_MS);
-    expect(listed(hellos()[13]!.body)).toContain(OVERLAP_FACTS_CAPABILITY);
-    expect(listed(hellos()[13]!.body)).toContain("sandbox_commands_v1");
+    await until(() => hellos().length >= 15 && overlap.length >= 2, UNTIL_MS);
+    expect(listed(hellos()[14]!.body)).toContain(OVERLAP_FACTS_CAPABILITY);
+    expect(listed(hellos()[14]!.body)).toContain("sandbox_commands_v1");
     expect(overlap).toEqual([false, true]);
     expect(await stop(restarted)).toMatchObject({ code: 0 });
   }, 150_000);
