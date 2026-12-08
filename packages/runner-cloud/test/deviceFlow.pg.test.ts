@@ -238,6 +238,18 @@ describe("device flow, cloud side [pg]", () => {
       expect(runner).toMatchObject({ allowed_repo_ids: [], registered_by: f.a1, jkt: key.jkt });
     });
 
+    it("a machine approved with no typed name is named after the hostname it reported; a typed name wins", async () => {
+      const f = await fresh();
+      const first = await start();
+      const ok = await approve(f, f.a1, { user_code: first.body.user_code, confirm: true });
+      expect(ok.status).toBe(200);
+      const named = (id: string) => h.admin.query("SELECT name FROM runner_settings WHERE runner_id = $1", [id]).then((r) => r.rows[0]?.name);
+      expect(await named((ok.body as { runner_id: string }).runner_id)).toBe(FACTS.hostname);
+      const second = await start();
+      const typed = await approve(f, f.a1, { user_code: second.body.user_code, confirm: true, name: "Build box" });
+      expect(await named((typed.body as { runner_id: string }).runner_id)).toBe("Build box");
+    });
+
     it("takes the code as typed (spaces and case), and refuses a shape that is not a code with 400 without counting an attempt", async () => {
       const f = await fresh();
       const { body } = await start();
@@ -250,6 +262,14 @@ describe("device flow, cloud side [pg]", () => {
       expect((await approve(f, f.o1, { user_code: body.user_code, confirm: false })).status).toBe(400);
       expect((await h.admin.query("SELECT count(*)::int AS n FROM runner_device_attempts WHERE account_id = $1", [f.accountId])).rows[0].n).toBe(0);
       expect((await rowOf(body.user_code)).status).toBe("pending");
+    });
+
+    it("a wrong code approved without a typed name counts as one try, not two", async () => {
+      const f = await fresh();
+      const { body } = await start();
+      const wrong = body.user_code.replace(/^./, body.user_code[0] === "B" ? "C" : "B");
+      expect((await approve(f, f.o1, { user_code: wrong, confirm: true })).status).toBe(404);
+      expect((await h.admin.query("SELECT count(*)::int AS n FROM runner_device_attempts WHERE account_id = $1", [f.accountId])).rows[0].n).toBe(1);
     });
 
     it("refuses a member with 403, and a person who is not in the account; nothing is approved", async () => {

@@ -111,7 +111,7 @@ export const FULCScreenSaver = {};
 
     var clockInterval = setInterval(function () {
       if (!active) { clearInterval(clockInterval); return; }
-      var tz = (window.userPreferences && window.userPreferences.timezone) || 'UTC';
+      var tz = (window.userPreferences && window.userPreferences.timezone) || undefined;
       try {
         clockEl.textContent = new Date().toLocaleTimeString('en-US', {
           timeZone: tz, hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false

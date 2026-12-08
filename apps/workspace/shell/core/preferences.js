@@ -5,6 +5,10 @@ import { FULCTheme } from "./theme-manager.js";
 import { FULCEffects } from "./theme-effects.js";
 import { readStoredPreferences, storePreference } from "./preferences-store.js";
 
+function browserZone() {
+  try { return Intl.DateTimeFormat().resolvedOptions().timeZone || undefined; } catch (e) { return undefined; }
+}
+
 (function () {
   'use strict';
 
@@ -14,7 +18,10 @@ import { readStoredPreferences, storePreference } from "./preferences-store.js";
     crt_enabled: 'true',
     prompt: '> ',
     avatar: '0',
-    timezone: 'UTC'
+    // The browser's own zone, so the taskbar clock agrees with every panel's
+    // "as of" time (those use the browser zone too). A zone the user picked
+    // with `set timezone` is stored locally and wins below.
+    timezone: browserZone()
   };
 
   window.AVATARS = [
@@ -33,6 +40,10 @@ import { readStoredPreferences, storePreference } from "./preferences-store.js";
       const res = await fetch('/api/preferences');
       if (!res.ok) return;
       const data = await res.json();
+      // The server's preferences are hardcoded defaults today (timezone 'UTC'),
+      // not something the user chose: never let them override the browser zone.
+      // A zone the user set is in the local store, which still wins below.
+      if (data && typeof data === 'object') delete data.timezone;
       // Locally-stored values win over the server's response: POST
       // /api/preferences is stub_success today, so the server can only ever
       // echo the hardcoded defaults back and would otherwise clobber every

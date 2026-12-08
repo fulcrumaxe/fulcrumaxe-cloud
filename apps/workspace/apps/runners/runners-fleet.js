@@ -532,7 +532,7 @@ export function readMachine(m) {
   if (!m || typeof m !== "object" || typeof m.id !== "string" || m.id === "") return null;
   return {
     id: m.id,
-    name: typeof m.name === "string" && m.name.trim() !== "" ? m.name : "Unnamed machine",
+    name: typeof m.name === "string" && m.name.trim() !== "" ? m.name : "Unnamed machine (" + m.id.slice(0, 8) + ")", // a short id tells two nameless machines apart
     kind: "Computer",
     tier: m.tier === "microvm" || m.tier === "standard" ? m.tier : null,
     kvm: m.kvm === "present" || m.kvm === "absent" ? m.kvm : null,

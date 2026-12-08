@@ -118,6 +118,18 @@ describe('engine track (pg)', () => {
     expect((await engine(a))[0]).toMatchObject({ kvm: 'present', helper_missing: true });
   });
 
+  it('machine: once the project is placed, the step describes the placed machine, not a newer one (no KVM on the placed machine means no "run vm install" hint)', async () => {
+    const a = await account();
+    const placed = await runner(a, { engine: 'os_sandbox', kvm: 'absent' });
+    await new Promise((r) => setTimeout(r, 15));
+    await runner(a, { engine: 'os_sandbox', kvm: 'present' }); // heard more recently, can run microVMs, lacks the helper
+    expect((await engine(a))[0]).toMatchObject({ kvm: 'present', helper_missing: true }); // no placement: the newest machine stands in
+    await admin.query(`INSERT INTO project_placements (repo_id, account_id, runner_id, placed_by) VALUES ($1, $2, $3, 'person')`, [a.repoId, a.accountId, placed]);
+    const machine = (await engine(a))[0]!;
+    expect(machine).toMatchObject({ kvm: 'absent', tier: 'standard' });
+    expect(machine).not.toHaveProperty('helper_missing');
+  });
+
   // D#845 ON-21b: the machine step carries the preflight codes of the most recently heard machine, read for this account only.
   it('machine: preflight follows the most recently heard machine, with the fixed lines; a machine that never said carries none, and an empty list is kept', async () => {
     const a = await account();

@@ -134,6 +134,24 @@ export function shownTracks(parsed) {
   return list.sort((a, b) => (chosen[a] === null ? 0 : Date.parse(chosen[a])) - (chosen[b] === null ? 0 : Date.parse(chosen[b])));
 }
 
+/**
+ * The track the person is working through. A track they chose is theirs; the pipeline track also shows for earlier progress without having been chosen, and then the engine
+ * track is the path. With both chosen, the one chosen last. Before any choice (the first visit) it is the pipeline track, as it always was.
+ */
+export function primaryTrack(parsed) {
+  if (parsed.offered && !parsed.offered.pipeline) return "engine";
+  if (!parsed.engine) return "pipeline"; // an engine list that could not be read cannot be the path
+  const { engine, pipeline } = parsed.chosen;
+  if (engine === null) return "pipeline";
+  if (pipeline === null) return "engine";
+  return Date.parse(engine) >= Date.parse(pipeline) ? "engine" : "pipeline"; // chosen together (or not told apart): the engine path
+}
+/** How many steps are still open on the person's own path: the strip says this number, and the one step "Up next" is the first of them. A failed engine step is open. */
+export function openStepCount(parsed) {
+  if (primaryTrack(parsed) === "engine" && parsed.engine) return parsed.engine.filter((s) => s.state !== "done").length;
+  return parsed.pipeline.filter(isOpenStep).length;
+}
+
 /** The pipeline track's six steps (`tracks[0]`), or null when they do not fit. The gate and the strip read only this, so an engine track they do not use can never close the desktop. */
 export function parseSteps(body) {
   if (!body || typeof body !== "object" || !Array.isArray(body.tracks) || !body.tracks[0] || body.tracks[0].track !== "pipeline") return null;
@@ -155,6 +173,7 @@ export function parseEngineOnlySteps(body) {
 
 // The steps resolveAccess last parsed, so the setup strip (below) does not read a second time.
 let bootSteps = null;
+let bootLeft = null; // the open steps on the person's own path, read with the same body
 
 /** @returns {Promise<"desktop" | "onboarding" | "gate">} */
 export async function resolveAccess(session, doFetch = (...a) => fetch(...a)) {
@@ -175,6 +194,7 @@ export async function resolveAccess(session, doFetch = (...a) => fetch(...a)) {
     }
     const steps = parseSteps(body);
     bootSteps = steps;
+    bootLeft = leftOf(body);
     return steps && steps.some(isOpenStep) ? "onboarding" : "gate";
   } catch (_) {
     return "gate";
@@ -207,13 +227,15 @@ export function openOnboardingWhenReady() {
 // boot (none when resolveAccess already made it), then only what the Onboarding app reports; no timer.
 const DISMISS_KEY = "fulc.setup-strip.dismissed";
 const REOPENABLE = ["model_key", "readonly_app"]; // the two steps that follow live state and can open again
-const strip = { active: false, steps: null, el: null, dismissed: null, ro: null };
+const strip = { active: false, steps: null, left: null, el: null, dismissed: null, ro: null };
+/** The open steps on the person's own path for a GET /api/v1/onboarding body, or null when the body does not fit. */
+function leftOf(body) { const parsed = parseTracks(body); return parsed ? openStepCount(parsed) : null; }
 
 /** "01"-style record of which reopenable steps are open, taken when the strip is dismissed. */
 export const stripSnapshot = (steps) => REOPENABLE.map((id) => (steps.find((s) => s.step === id).completed_at === null ? "1" : "0")).join("");
 /** The strip shows while a step is open and it was not dismissed. Dismissal ends when a reopenable step opens that was closed at the time. */
-export function stripState(steps, dismissed) {
-  if (!steps || !steps.some(isOpenStep)) return { show: false, dismissed: null };
+export function stripState(steps, dismissed, left = null) {
+  if (!steps || (left === null ? !steps.some(isOpenStep) : left === 0)) return { show: false, dismissed: null };
   if (dismissed !== null) {
     const now = stripSnapshot(steps);
     if (![...now].some((c, i) => c === "1" && dismissed[i] === "0")) return { show: false, dismissed };
@@ -229,7 +251,7 @@ function writeDismissed(v) {
   try { if (v === null) window.sessionStorage.removeItem(DISMISS_KEY); else window.sessionStorage.setItem(DISMISS_KEY, v); } catch (_) { /* memory only */ }
 }
 function renderStrip() {
-  const st = strip.steps ? stripState(strip.steps, readDismissed()) : { show: false, dismissed: null };
+  const st = strip.steps ? stripState(strip.steps, readDismissed(), strip.left) : { show: false, dismissed: null };
   if (strip.steps && st.dismissed === null && readDismissed() !== null) writeDismissed(null);
   if (!st.show) {
     if (strip.ro) { strip.ro.disconnect(); strip.ro = null; }
@@ -238,7 +260,7 @@ function renderStrip() {
     reserveStripBand(null);
     return;
   }
-  const left = strip.steps.filter(isOpenStep).length;
+  const left = strip.left !== null ? strip.left : strip.steps.filter(isOpenStep).length;
   const text = "Finish setup: " + left + (left === 1 ? " step left" : " steps left");
   if (strip.el) { strip.el.querySelector(".setup-strip-text").textContent = text; return; }
   const el = document.createElement("section");
@@ -282,9 +304,10 @@ function reserveStripBand(el) {
   host.classList.add("has-setup-strip");
 }
 /** What the Onboarding app calls after each read of the steps. Ignored unless this session is showing the strip. */
-export function reportSteps(steps) {
+export function reportSteps(steps, left = null) {
   if (!strip.active || !Array.isArray(steps) || steps.length !== STEP_IDS.length) return;
   strip.steps = steps;
+  strip.left = Number.isInteger(left) && left >= 0 ? left : null;
   renderStrip();
 }
 /** Owners and admins only. Never throws and never blocks the desktop: any failure leaves no strip. */
@@ -294,9 +317,9 @@ export async function startSetupStrip(session, doFetch = (...a) => fetch(...a)) 
   try {
     if (!bootSteps) {
       const res = await doFetch("/api/v1/onboarding", { credentials: "include", headers: { Accept: "application/json" } });
-      if (res.ok) bootSteps = parseSteps(await res.json());
+      if (res.ok) { const body = await res.json(); bootSteps = parseSteps(body); bootLeft = leftOf(body); }
     }
-    if (bootSteps && !strip.steps) strip.steps = bootSteps;
+    if (bootSteps && !strip.steps) { strip.steps = bootSteps; strip.left = bootLeft; }
     renderStrip();
   } catch (_) { /* no strip */ }
   return true;

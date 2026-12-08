@@ -121,7 +121,7 @@ const openDeepLinkWhenReady = () => {
     if (!datetimeDisplay) return;
     const now = new Date();
     try {
-      const tz = window.userPreferences ? window.userPreferences.timezone : 'UTC';
+      const tz = window.userPreferences ? window.userPreferences.timezone : undefined;
       datetimeDisplay.innerText = now.toLocaleString(undefined, { timeZone: tz });
     } catch (e) {
       datetimeDisplay.innerText = now.toLocaleString();

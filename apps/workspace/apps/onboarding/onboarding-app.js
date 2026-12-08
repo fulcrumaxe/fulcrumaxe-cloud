@@ -16,7 +16,7 @@
 //   * Every node comes from h(); the server's text is never parsed as markup.
 import { h, timeNode, confirmAction } from "../_lib/dom.js";
 import { api, ApiFailure, isBillingRedirect } from "../_lib/api.js";
-import { engineLiveEnded, isOpenStep, parseTracks, shownTracks } from "../../core/onboarding-mode.js";
+import { engineLiveEnded, isOpenStep, openStepCount, parseTracks, primaryTrack, shownTracks } from "../../core/onboarding-mode.js";
 import { on, onRefresh } from "../../core/cloud-live.js";
 import { mountPreview } from "./onboarding-preview.js";
 
@@ -212,7 +212,11 @@ function mountOnboarding(host, launchArg) {
       body.replaceChildren(...parts([]));
       return;
     }
-    const current = st.steps.findIndex(isOpenStep);
+    // Exactly one step is "Up next", and it is on the person's own path. When both tracks show, the pipeline list on the engine path (or the reverse) keeps its states but marks
+    // nothing and offers no action: its model key, plan and preview steps are not what this person is doing. The GitHub App (write) step is shown once, in the engine list.
+    const open = st.steps.findIndex(isOpenStep);
+    const secondary = shown.length > 1 && primaryTrack(st.parsed) !== "pipeline";
+    const current = secondary ? -1 : open;
     const payOpen = st.steps.find((s) => s.step === "pay").completed_at === null;
     if (!payOpen && payShown) {
       payShown = false; // paid: the picker has done its job
@@ -231,6 +235,7 @@ function mountOnboarding(host, launchArg) {
     }
     if (preview) preview.rerender(); // the "Choose a plan" button follows whether pay is still open
     const items = st.steps.map((s, i) => {
+      if (secondary && s.step === "write_app" && shown.includes("engine")) return null; // the engine list's GitHub App step is the same fact
       const done = s.completed_at !== null;
       const li = h("li", { class: "ob-step" + (done ? " ob-done" : "") + (i === current ? " ob-current" : ""), "data-testid": "ob-step-" + s.step, "aria-current": i === current ? "step" : null },
         h("div", { class: "ob-step-head" }, h("strong", null, LABELS[s.step]),
@@ -244,10 +249,10 @@ function mountOnboarding(host, launchArg) {
       if (s.step === "preview" && i === current && payOpen && !payShown) li.append(planButton(TEXT.skipPreview, "ob-skip-preview"));
       if (s.step === "pay" && payShown && payOpen) li.append(payHost); // under step 4 whether or not it is current
       return li;
-    });
-    const skipAhead = payOpen && !payShown ? planButton(TEXT.skipAhead, "ob-skip-ahead") : "";
+    }).filter(Boolean);
+    const skipAhead = payOpen && !payShown && !secondary ? planButton(TEXT.skipAhead, "ob-skip-ahead") : "";
     // dom-insert-ok: parts() builds every entry with h() and drops the empty ones with filter(Boolean)
-    body.replaceChildren(...parts([current === -1 ? h("p", { "data-testid": "ob-complete" }, "Setup is complete.") : "", skipAhead, h("ol", { class: "ob-steps", "aria-label": "Setup steps" }, items)]));
+    body.replaceChildren(...parts([open === -1 ? h("p", { "data-testid": "ob-complete" }, "Setup is complete.") : "", skipAhead, h("ol", { class: "ob-steps", "aria-label": "Setup steps" }, items)]));
   }
 
   function choiceScreen() {
@@ -266,7 +271,7 @@ function mountOnboarding(host, launchArg) {
   };
   // D#845 ON-20b: the install step's pull request (number and state) from the engine track, into the view-model's `install.pr`.
   const installCtx = () => { const pr = st.parsed && st.parsed.engine && st.eng ? st.eng.installPr(st.parsed.engine) : null; return pr ? { ...(st.ctx.install || {}), pr } : st.ctx.install; };
-  const engineEnv = () => ({ projectHost, installHost, planHost, surveyHost, interviewHost, twinHost, publicTwinHost, ctx: { ...st.ctx, publicTwin: !!publicTwin && !!st.parsed && !!st.parsed.setup && st.parsed.setup.id === publicTwin, install: installCtx(), setup: st.parsed ? st.parsed.setup : null, machine: machineFacts(), origin: window.location.origin, isAdmin: window.currentIsAdmin !== false, price: st.price, planBusy: st.planBusy, installNote: st.installNote, finishStill: st.finishStill === true, planNote: st.planNote, planNoDraft: st.planNoDraft === true, detail: st.repoName ? { repo: st.repoName } : undefined, planAdded: st.planAdded === true, planLink: st.planLink }, price: st.price, announce: (t) => (live.textContent = t), canOpen, openApp, runAction: runPlanAction });
+  const engineEnv = () => ({ projectHost, installHost, planHost, surveyHost, interviewHost, twinHost, publicTwinHost, ctx: { ...st.ctx, secondary: !!st.parsed && shownTracks(st.parsed).length > 1 && primaryTrack(st.parsed) !== "engine", publicTwin: !!publicTwin && !!st.parsed && !!st.parsed.setup && st.parsed.setup.id === publicTwin, install: installCtx(), setup: st.parsed ? st.parsed.setup : null, machine: machineFacts(), origin: window.location.origin, isAdmin: window.currentIsAdmin !== false, price: st.price, planBusy: st.planBusy, installNote: st.installNote, finishStill: st.finishStill === true, planNote: st.planNote, planNoDraft: st.planNoDraft === true, detail: st.repoName ? { repo: st.repoName } : undefined, planAdded: st.planAdded === true, planLink: st.planLink }, price: st.price, announce: (t) => (live.textContent = t), canOpen, openApp, runAction: runPlanAction });
   // D#845 ON-22: the project step's purchase buttons. Checkout is the existing one (the server never sells a second subscription: an account that already pays gets the item added, and the answer is its own success path).
   // Returning from Stripe reloads the app, which reads the step again. "Add an engine" changes the quantity on the subscription and reads now; the account follows the provider's confirmation, so the step says so and refreshes when the app is shown again (no timer here).
 const HELD_NOTE = "You already have the Engine plan.";
@@ -465,7 +470,7 @@ const ADDED_NOTE = "Engine added. This step updates when the provider confirms t
       if (liveEnded()) st.finishStill = false; // FU-394: the live step turned failed or done, so the "still finishing" note goes
       st.error = "";
       // WS-F9b: the shell's finish-setup strip follows what this app has just read (owners/admins only; no-op otherwise).
-      if (parsed.offered.pipeline && window.FULCOnboardingMode && window.FULCOnboardingMode.reportSteps) window.FULCOnboardingMode.reportSteps(parsed.pipeline);
+      if (parsed.offered.pipeline && window.FULCOnboardingMode && window.FULCOnboardingMode.reportSteps) window.FULCOnboardingMode.reportSteps(parsed.pipeline, openStepCount(parsed));
     } catch (e) {
       if (e && e.name === "AbortError") return;
       st.error = e instanceof ApiFailure && e.status === 403 ? FORBIDDEN : LOAD_FAILED;

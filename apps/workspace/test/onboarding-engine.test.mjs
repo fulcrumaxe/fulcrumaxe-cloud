@@ -697,7 +697,7 @@ describe("the project picker's reads and words (ON-7b)", () => {
     ] };
     const machines = { machines: [{ id: C, tier: "standard", live: true, running: { repo_id: A, name: "acme/a" } }] };
     const out = machineChoices(runners, machines);
-    expect(out.map((m) => [m.name, m.ok, m.note])).toEqual([["box-1", true, ""], ["Unnamed machine", false, "Offline"], ["std", false, "One project per machine: this machine is running acme/a."]]);
+    expect(out.map((m) => [m.name, m.ok, m.note])).toEqual([["box-1", true, ""], ["Unnamed machine (" + B.slice(0, 8) + ")", false, "Offline"], ["std", false, "One project per machine: this machine is running acme/a."]]);
     // A microVM-capable machine that already runs a project is full as well, and the sentence does not mention Standard isolation.
     const mv = machineChoices({ runners: [{ id: A, name: "box-1", state: "online_idle", facts: { engine: "microvm" } }] }, { machines: [{ id: A, tier: "microvm", live: true, running: { repo_id: C, name: "acme/b" } }] });
     expect(mv[0]).toMatchObject({ tier: "microvm", ok: false, note: "One project per machine: this machine is running acme/b." });

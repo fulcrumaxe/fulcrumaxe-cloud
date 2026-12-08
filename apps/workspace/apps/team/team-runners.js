@@ -344,7 +344,7 @@ export const WATCH_WORDS = {
   live: "Live",
   polling: "Updating every minute",
   offline: "The machine is offline. Details appear when it reconnects.",
-  engineQuiet: (at) => "The engine on this machine has not reported since " + at + ". Details appear when it reports again; if it stays quiet, restart the runner there. Commands sent now are carried out only when the engine reports again, and can expire first.",
+  engineQuiet: (at) => "The engine on this machine has not reported since " + at + ", though the machine itself is online. Details appear when it reports again. The cloud cannot tell whether the engine host was stopped on the machine or has stopped reporting; on the machine, run fx-runner engine-host status, and fx-runner engine-host resume if it says a person stopped it. Commands sent now are carried out only when the engine reports again, and can expire first.",
   cap: (inUse, limit, cap) => (cap === "account" ? "Your account has " + inUse + " live views open" : "Live view is in use by " + inUse + " people on this repo") + " (your plan allows " + limit + "). You're seeing the summary; it refreshes every 2 minutes.",
   tryAgain: "Try again",
   ended: "The live view has ended. You're seeing the summary.",
@@ -352,6 +352,8 @@ export const WATCH_WORDS = {
   noData: "Not updated yet",
   held: (n) => n + (n === 1 ? " older line is on the machine and was" : " older lines are on the machine and were") + " not uploaded",
   loadOlder: "Load older",
+  // Nothing from this repo has been uploaded as detail yet, so there is no line to ask "before": the machine can be asked only after it has sent its recent lines (the cloud refuses a cursor it does not hold).
+  heldWait: "They can be requested once the machine has uploaded its recent lines, which it does while a live view is connected to a running engine.",
   asking: "Asking the machine for older lines…",
   soon: "The machine was asked a moment ago. Try again shortly.",
   nothing: "There is nothing older to load.",

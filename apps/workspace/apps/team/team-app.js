@@ -382,8 +382,8 @@ function mountApp(contentEl, launchArg) {
   }
   function paintLog(p) {
     // Lines the runner holds back: counted by the cloud, and "Load older" asks the machine for the ones before the oldest it has uploaded.
-    swap("p:log-held", logHeld, p.held, () => (p.held ? [h("p", { class: "tm-muted", "data-testid": "tm-log-held" }, p.held.text, " ",
-      h("button", { type: "button", class: "tm-btn", "data-testid": "tm-log-held-older", "data-focus": "log-held-older", onClick: () => team.watch.older(p.held.oldest) }, p.held.button)),
+    swap("p:log-held", logHeld, p.held, () => (p.held ? [h("p", { class: "tm-muted", "data-testid": "tm-log-held" }, p.held.text, ". ",
+      p.held.canLoad ? h("button", { type: "button", class: "tm-btn", "data-testid": "tm-log-held-older", "data-focus": "log-held-older", onClick: () => team.watch.older(p.held.oldest) }, p.held.button) : h("span", { "data-testid": "tm-log-held-wait" }, p.held.wait)),
       p.held.note ? h("span", { class: "tm-muted", role: "status", "data-testid": "tm-log-held-note" }, p.held.note) : null] : null));
     swap("p:log-top", logTop, [p.failed, p.rows.length, p.empty, p.note], () => [h("p", { class: "tm-muted", "data-testid": "tm-log-note" }, p.note), p.failed ? failedP("log") : p.rows.length === 0 ? h("p", { class: "tm-muted", "data-testid": "tm-log-empty" }, p.empty) : null]);
     logList.hidden = p.failed || p.rows.length === 0;

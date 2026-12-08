@@ -11,6 +11,7 @@
 import { isRateLimited, retryWords, waitSeconds } from "../_lib/api.js";
 import { h } from "../_lib/dom.js";
 import { readFleet } from "../runners/runners-fleet.js";
+import { STALE_HEARD_S } from "./team-model.js";
 
 export const COMMAND_LIFE_MIN = 10;
 export const ENGINE_DIALS = ["engine_spawn", "engine_merge", "engine_spec_ready"];
@@ -58,6 +59,7 @@ export const HALT_WORDS = {
   halt: "Halt", clear: "Clear halt", yesHalt: "Yes, halt", yesClear: "Yes, clear it", cancel: "Cancel", head: "Halt", chipPending: "Halting…", chipHalted: "Halted",
   none: "The engine is not halted. A halt stops it now and refuses every command until a person clears it.",
   noneOwner: "The engine is not halted. A halt stops it now and refuses every command until a person clears it. If the engine was stopped on the machine itself, halting here and then clearing is how to end that stop from the cloud.",
+  noneSilent: " The engine is not reporting. If it was stopped on the machine itself, the cloud cannot see that and shows no halt here; on the machine, fx-runner engine-host status says whether a person stopped it.",
   pending: "Halting. The machine has not yet confirmed that the engine and its agents are stopped. Every command is refused until a person clears the halt.",
   halted: "The engine is halted. It is stopped on the machine and every command is refused until a person clears the halt.",
   askHaltTitle: "Halt the engine?", askClearTitle: "Clear the halt?", haltTail: " now and kills its agents.", haltLead: "This stops the engine on ", yourMachine: "your machine",
@@ -249,7 +251,7 @@ export const NEXT_WORDS = {
   operateOff: (at) => (at ? "Stopped at " + at + " because operate was turned off" : "Stopped because operate was turned off"),
   idleOperateOff: ["Operate is off, so the engine isn't running on ", ""], idle: ["The engine isn't running on ", ""], starting: ["Starting the engine on ", "…"], runner: ["Start the runner on ", ""],
   // The machine is up but its engine has gone quiet: a fact about the engine, apart from the machine's own liveness (the Machines list).
-  engineQuiet: (m, at) => ["The engine on ", { bdi: m || "this machine" }, at ? " has not reported since " + at + ". If it stays quiet, restart the runner there." : " has not reported yet."],
+  engineQuiet: (m, at) => ["The engine on ", { bdi: m || "this machine" }, at ? " has not reported since " + at + ", though the machine is online. The cloud cannot tell whether the engine was stopped there or has stopped reporting. On the machine, run fx-runner engine-host status, and fx-runner engine-host resume if a person stopped it." : " has not reported yet."],
   fresh: (at) => "Started fresh at " + at, quota: (inw) => "Today's event limit is reached. Updates resume at 00:00 UTC (" + inw + ")",
   ask: { carry: ASK("start without the memory"), turnOn: ASK("turn on operate"), start: ASK("start the engine"), setup: ASK("set up the engine"), renew: "Ask an owner to renew the plan", move: ASK("move it") },
   phases: { survey: "surveying the project", plan: "writing the plan", install: "installing the engine", await_merge: "waiting for the install pull request", finish: "finishing the install" },
@@ -528,6 +530,8 @@ function haltedBy(repo, nowMs) {
     ? { parts: [HALT_WORDS.byLead, { bdi: repo.haltedBy }, " " + HALT_WORDS.atWord + " " + at], text: HALT_WORDS.byLead + repo.haltedBy + " " + HALT_WORDS.atWord + " " + at }
     : { parts: [HALT_WORDS.haltedAt + " " + at], text: HALT_WORDS.haltedAt + " " + at };
 }
+/** The engine has not reported for longer than the staleness figure (450 s, team-model's STALE_HEARD_S) while its machine is online: a stop done on the machine itself would look exactly like this. */
+const engineSilent = (repo, nowMs) => { const at = stamp(repo.lastHeard); return repo.machine === "online" && (repo.liveness === "stale" || (repo.liveness === "live" && at !== null && Number.isFinite(nowMs) && nowMs - at > STALE_HEARD_S * 1000)); };
 export function describeHalt(st, repo, nowMs) {
   const s = st.settings;
   if (!s || !repo) return null;
@@ -542,7 +546,7 @@ export function describeHalt(st, repo, nowMs) {
     : { kind, title: HALT_WORDS.askClearTitle, parts: [HALT_WORDS.clearText], texts: [HALT_WORDS.clearLocal], yes: HALT_WORDS.yesClear }) : null;
   return {
     id: repo.id, by: haltedBy(repo, nowMs), state, chip: state === "pending" ? HALT_WORDS.chipPending : state === "halted" ? HALT_WORDS.chipHalted : "",
-    text: state === "pending" ? HALT_WORDS.pending : state === "halted" ? HALT_WORDS.halted : can ? HALT_WORDS.noneOwner : HALT_WORDS.none,
+    text: state === "pending" ? HALT_WORDS.pending : state === "halted" ? HALT_WORDS.halted : (can ? HALT_WORDS.noneOwner : HALT_WORDS.none) + (engineSilent(repo, nowMs) ? HALT_WORDS.noneSilent : ""),
     canHalt: can && state === "none", canClear: can && state !== "none", locked: busy, why: busy ? HALT_WORDS.busy : "", note: can ? st.op.haltNote : "", confirm, stale: !!kind && !confirm,
   };
 }

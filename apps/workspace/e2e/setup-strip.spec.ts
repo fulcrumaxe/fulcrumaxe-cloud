@@ -90,7 +90,8 @@ test.describe("who sees the strip and what it costs", () => {
 // D#845 ON-6: the strip and the gate read the pipeline track (tracks[0]); the engine track does not change what they show.
 test.describe("the strip follows the pipeline track only", () => {
   test("it counts tracks[0], whatever the engine track says", async ({ page }) => {
-    const m = mock({ onboarding: withEngine(doneUpTo(4), engineTrack({ machine: "done", claude: "done", github_app: "done", project: "done", plan: "done", install: "done", live: "done" }, { tier: "microvm" })) });
+    // The pipeline list is the path (it was chosen after the engine's), so its two open steps are the count, whatever the engine track says.
+    const m = mock({ onboarding: withChosen(withEngine(doneUpTo(4), engineTrack({ machine: "done", claude: "done", github_app: "done", project: "done", plan: "done", install: "done", live: "done" }, { tier: "microvm" }), "2026-09-20T08:00:00.000Z"), { pipeline: "2026-09-20T09:00:00.000Z" }) });
     await setup(page, m);
     await bootToDesktop(page);
     await expect(strip(page)).toContainText("Finish setup: 2 steps left");
@@ -110,11 +111,11 @@ test.describe("the strip follows the pipeline track only", () => {
     await expect(strip(page)).toHaveCount(0);
   });
 
-  test("an account on the engine track alone still sees the pipeline count, and the track choice does not hide the strip", async ({ page }) => {
+  test("an account on the engine track alone sees the engine path's count, and the strip still shows", async ({ page }) => {
     const m = mock({ onboarding: withChosen(withEngine(ONB.new, engineTrack({ machine: "active" })), { pipeline: null }) });
     await setup(page, m);
     await bootToDesktop(page);
-    await expect(strip(page)).toContainText("Finish setup: 6 steps left");
+    await expect(strip(page)).toContainText("Finish setup: 7 steps left"); // the seven engine steps, not the six pipeline ones: the count follows the path
     await expect(win(page, "onboarding")).toHaveCount(0); // nothing opens by itself on an open session
   });
 });

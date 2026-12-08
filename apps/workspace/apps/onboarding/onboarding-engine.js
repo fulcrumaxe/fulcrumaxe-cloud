@@ -465,9 +465,14 @@ function lineNodes(text, name) {
 
 /** The engine track's section. `env`: { ctx (view-model), price, announce, canOpen(id), openApp(id) }. */
 export function engineSection(steps, env) {
-  const first = steps.findIndex((s) => s.state !== "done");
+  const first = env.ctx.secondary === true ? -1 : steps.findIndex((s) => s.state !== "done");
+  const firstOpen = steps.findIndex((s) => s.state !== "done");
   const items = steps.map((s, i) => {
+    // The GitHub App (write) step is the pipeline list's too; on the pipeline path that list shows it and this one does not repeat it.
+    if (env.ctx.secondary === true && s.step === "github_app") return null;
     const v = describeStep(steps, i, env.ctx);
+    // One step is "Up next": the first that is not done, on the person's own path. Any other step the server calls active reads Waiting.
+    if (s.state === "active" && i !== first) v.word = STATE_WORDS.pending;
     const buttons = v.actions.filter((a) => a.run || env.canOpen(a.app)).map((a) => h("button", { type: "button", class: "ob-btn ob-btn-primary", "data-testid": "ob-engine-" + a.id, disabled: a.run && env.ctx.planBusy === true, onClick: () => (a.run ? env.runAction(a.id) : env.openApp(a.app)) }, a.label));
     return h("li", { class: "ob-step ob-engine-step" + (s.state === "done" ? " ob-done" : "") + (i === first ? " ob-current" : "") + (v.failed ? " ob-failed" : ""), "data-testid": "ob-engine-" + s.step, "data-state": s.state, "aria-current": i === first ? "step" : null, tabindex: -1 },
       h("div", { class: "ob-step-head" }, h("strong", null, v.label),
@@ -491,9 +496,9 @@ export function engineSection(steps, env) {
       s.step === "plan" && s.state !== "done" && env.ctx.setup && env.ctx.setup.phase === "survey" && env.ctx.setup.state === "started" && env.ctx.setup.survey_run_id === null && env.ctx.setup.repo_id ? env.twinHost || null : null);
   });
   return h("section", { class: "ob-track", "data-testid": "ob-track-engine", "aria-label": "Engine setup" },
-    first === 0 ? h("div", { class: "ob-prereq", "data-testid": "ob-prereq" }, h("h3", { class: "ob-sub" }, "Before you start"),
+    firstOpen === 0 && first === 0 ? h("div", { class: "ob-prereq", "data-testid": "ob-prereq" }, h("h3", { class: "ob-sub" }, "Before you start"),
       h("ul", { class: "ob-issues" }, prerequisites(env.price).map((t) => h("li", { "data-testid": "ob-prereq-line" }, t)))) : null,
-    h("ol", { class: "ob-steps", "aria-label": "Engine setup steps" }, items));
+    h("ol", { class: "ob-steps", "aria-label": "Engine setup steps" }, items.filter(Boolean)));
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------
@@ -555,7 +560,7 @@ export function machineChoices(runners, machines) {
     const tier = m.tier === "microvm" || m.tier === "standard" ? m.tier : engine === "microvm" ? "microvm" : engine === "os_sandbox" ? "standard" : null;
     const live = m.live === true || (m.live === undefined && (r.state === "online_idle" || r.state === "busy"));
     const full = machineChoiceLine({ tier, hasProject: !!m.running, repo: m.running && m.running.name });
-    return { id: r.id, name: typeof r.name === "string" && r.name.trim() !== "" ? r.name.trim() : "Unnamed machine", tier, linked: linkedLine(r.linked_at, r.linked_from_ip), ok: live && !full, note: !live ? "Offline" : full };
+    return { id: r.id, name: typeof r.name === "string" && r.name.trim() !== "" ? r.name.trim() : "Unnamed machine (" + r.id.slice(0, 8) + ")", tier, linked: linkedLine(r.linked_at, r.linked_from_ip), ok: live && !full, note: !live ? "Offline" : full };
   });
 }
 
