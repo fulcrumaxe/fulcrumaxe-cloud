@@ -2,6 +2,7 @@
 export { readRepoMachines, type RepoMachine } from "./repoMachine.js";
 export * from "./http.js";
 export { appBackendSecretsRun, appBackendStateRun } from "./appBackendPull.js";
+export { APP_RELAY_ANSWER_BODY_BYTES, appRelayAnswerRun, appRelayClaimRun } from "./appRelayRunner.js";
 export { appBackendDesiredFor, appBackendDesiredRun, appBackendDigestFor, appBackendFileRun } from "./appBackendReconcile.js";
 export {
   isUsableEd25519Key,

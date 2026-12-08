@@ -298,6 +298,7 @@ export const WEB_ROUTE_RULES: readonly WebRouteRule[] = [
   { match: "v1/apps/[id]/backend/", surface: "apps", gate: "content", note: "Tier A and D app backend jobs; only a start asks the surface in the handler, a stop and a delete are always allowed." },
   { match: "branding/partner/", surface: "partners" },
   // shared, gated by content (run kind, webhook event, operationId), never by route
+  { match: "runner/app-relay/", surface: "always", gate: "content", note: "A claim and an answer for a relayed backend call, both bound to the calling machine's own rows; the claim asks the apps surface itself, and an answer is always accepted for a call that is still open." },
   { match: "runner/claim/", surface: "always", gate: "content", note: "Gated by run kind at the start: survey and setup are engine, a pipeline stage is pipeline." },
   { match: "runner/runs/[id]/", surface: "always", gate: "content", note: "Finish path; never gated." },
   { match: "github/webhook/", surface: "always", gate: "content", note: "Split per event: issue intake and merge-queue wake are pipeline." },

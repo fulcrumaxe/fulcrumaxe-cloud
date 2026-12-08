@@ -15,6 +15,8 @@ import { createServiceSupervisor, type ServiceSupervisor } from "./appBackendSup
 import { realSupervisorPorts, waitFor } from "./appBackendSpawn.js";
 import { JWKS_REFRESH_EVERY_MS, jwksDir, type JwksSnapshot, type KidRefresh } from "./appBackendJwks.js";
 import type { GitCapture } from "./git.js";
+import type { UnixRequester } from "../appRelay/unixHttp.js";
+import { createRelayForwarder, type RelayForwarderDeps } from "./appRelayForwarder.js";
 
 /**
  * Whether this machine holds an engine session or project, as a marketplace app's start must see it. The start is itself a tracked job, so the jobs in hand are counted without the app jobs being handled right now
@@ -46,6 +48,8 @@ export interface AppBackendRuntimeDeps {
   jwks?: JwksSnapshot;
   /** Whether the refresh loop (at start, then every 6 hours) runs now. The build passes the same switch that advertises the capability, so a runner that does not host backends never fetches the keys; a start still refreshes when it needs to. Default true. */
   jwksLoop?: boolean;
+  /** Forge FA-15: the relay forwarder. Absent, none runs. It claims nothing until an install it started is running, so a runner that starts no backend never calls the relay routes. */
+  relay?: { client: RelayForwarderDeps["client"]; request: UnixRequester; wakeCheck: RelayForwarderDeps["wakeCheck"]; routeCaps?: RelayForwarderDeps["routeCaps"]; timing?: RelayForwarderDeps["timing"] };
   /** Only a test sets these; the real ones are the defaults. */
   timing?: { sweepEveryMs?: number; leaseMs?: number; leaseCheckMs?: number; budgetMs?: number; reportMs?: number; reprobeMs?: number; jwksEveryMs?: number };
 }
@@ -162,6 +166,10 @@ export function createAppBackendRuntime(deps: AppBackendRuntimeDeps): AppBackend
         await wait(timing.jwksEveryMs ?? JWKS_REFRESH_EVERY_MS, ending.signal);
       }
     })();
+  }
+
+  if (deps.relay !== undefined) {
+    void createRelayForwarder({ stateDir: deps.stateDir, client: deps.relay.client, servable: () => inner.servable(), request: deps.relay.request, now: deps.now, wait, say: deps.say, signal: ending.signal, wakeCheck: deps.relay.wakeCheck, ...(deps.relay.routeCaps === undefined ? {} : { routeCaps: deps.relay.routeCaps }), ...(deps.relay.timing === undefined ? {} : { timing: deps.relay.timing }) }).run();
   }
 
   // One reconcile at a time; a digest that arrives meanwhile is applied right after (the host skips one it already has).

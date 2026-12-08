@@ -18,6 +18,8 @@ export const WEB_ROUTE_SURFACES: Readonly<Record<string, Target>> = {
   "runner/app-backend/installs/[id]/state/route.ts": "always", // finish path: never gated
   "runner/app-backend/jobs/[job_id]/file/route.ts": "always", // bound to a delivered job; the route asks the apps surface itself
   "runner/app-backend/jobs/[job_id]/secrets/route.ts": "always", // bound to a delivered job; the route asks the apps surface itself
+  "runner/app-relay/calls/[id]/answer/route.ts": "always", // finish path: an answer is always accepted for a call that is still open
+  "runner/app-relay/claim/route.ts": "always", // the route asks the apps surface itself, after the signature
   "runner/claim/route.ts": "always", // gated by run kind inside the claim, never by route
   "runner/deploy-order-claim/route.ts": "pipeline",
   "runner/deploy-order-report/route.ts": "always", // finish path: never gated
