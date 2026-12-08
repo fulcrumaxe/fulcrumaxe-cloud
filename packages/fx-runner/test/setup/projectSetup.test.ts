@@ -55,10 +55,10 @@ interface Run {
   push: PushWorld;
 }
 
-async function run(options: { engine?: FixtureEngineOptions; fx?: ReturnType<typeof fixtureRepo>; failCreate?: boolean; failPolicy?: boolean; limits?: Partial<typeof DEFAULT_PACK_LIMITS>; logDir?: string; stateHome?: string; usernsBlocked?: boolean; kind?: "existing" | "new"; pushWorld?: { token?: (n: number) => string | undefined } } = {}): Promise<Run> {
+async function run(options: { engine?: FixtureEngineOptions; fx?: ReturnType<typeof fixtureRepo>; failCreate?: boolean; failPolicy?: boolean; limits?: Partial<typeof DEFAULT_PACK_LIMITS>; logDir?: string; stateHome?: string; usernsBlocked?: boolean; kind?: "existing" | "new"; bot?: { bot_account: string; bot_account_id: string }; pushWorld?: { token?: (n: number) => string | undefined } } = {}): Promise<Run> {
   const fx = options.fx ?? fixtureRepo();
   const engine = fixtureEngineTgz(options.engine);
-  const world = fakeCloud({ engine, baseSha: fx.commit, issuedAt: "2026-11-21T12:00:00.000Z", ...(options.kind === undefined ? {} : { kind: options.kind }) });
+  const world = fakeCloud({ engine, baseSha: fx.commit, issuedAt: "2026-11-21T12:00:00.000Z", ...(options.kind === undefined ? {} : { kind: options.kind }), ...(options.bot === undefined ? {} : { bot: options.bot }) });
   const guest = localGuest();
   const events: string[] = [];
   const realWrite = guest.guest.writeFiles.bind(guest.guest);
@@ -167,6 +167,15 @@ describe("a whole setup, on the three fixed guest commands", () => {
     // no host path of this machine is in anything sent to the guest
     const sent = JSON.stringify([r.guest.sent.commands, r.guest.sent.files.map((f) => f.path)]);
     for (const hostPath of [r.fx.repo, r.fx.mirror, r.hostWs, r.logDir]) expect(sent.includes(hostPath), hostPath).toBe(false);
+  }, 60_000);
+
+  it("hands the App bot's login and node id from the plan to finalize as two more separate arguments, and nothing when the plan has none", async () => {
+    const bot = { bot_account: "fulcrumaxe-app", bot_account_id: "BOT_kgDOFBOAhQ" };
+    const withBot = await run({ bot });
+    const finalizeArgs = (r: Run) => r.guest.sent.commands.find((c) => c.cmd === "sh" && c.args[1] === FINALIZE)?.args.slice(3);
+    expect(finalizeArgs(withBot)).toEqual([withBot.guest.paths.workspace, withBot.guest.paths.stage, "1.2.3", "1795262400 +0000", withBot.fx.commit, bot.bot_account, bot.bot_account_id]);
+    const without = await run();
+    expect(finalizeArgs(without)).toHaveLength(5);
   }, 60_000);
 
   it("puts the closed project_setup egress in force before anything is sent in, and it is the three package hosts and nothing else", async () => {

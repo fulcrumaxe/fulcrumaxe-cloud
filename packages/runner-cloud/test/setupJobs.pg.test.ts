@@ -1,6 +1,6 @@
 import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { EMPTY_BASE_COMMIT, MACHINE_JOB_CLAIM_PATH, PlanFile, setupPlanPath, signMachineJob, verifyMachineJob, type MachineJob } from "@fulcrumaxe/runner-protocol";
+import { EMPTY_BASE_COMMIT, MACHINE_JOB_CLAIM_PATH, PlanFile, SETUP_BOT_PIN_PROTOCOL, canonicalJson, setupPlanPath, signMachineJob, verifyMachineJob, type MachineJob } from "@fulcrumaxe/runner-protocol";
 import { seedAccount, type SeedRefs } from "@fx/db/test/helpers/seed.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { ENGINE_SOURCE_REPO, issueProjectSetup, machineJobClaimRun, retryInstall, setupPlanRun, type RunnerCloudDeps, type RunPullRequestPort, type SetupInstallPort } from "../src/index.js";
@@ -53,14 +53,14 @@ describe("issuing project_setup and the plan route [pg]", () => {
     ]);
   }
   /** A fresh account: a repo with a name, a machine (hello at protocol 22) holding the placement, a setup, and an approved draft whose approver has a login. */
-  async function rig(o: { login?: string | null; draft?: boolean; place?: boolean; roadmap?: unknown; phase?: string; source?: "survey" | "interview"; kind?: "new" | "existing"; prd?: string } = {}): Promise<Rig> {
+  async function rig(o: { login?: string | null; draft?: boolean; place?: boolean; roadmap?: unknown; phase?: string; source?: "survey" | "interview"; kind?: "new" | "existing"; prd?: string; protocol?: number } = {}): Promise<Rig> {
     const who = await seedAccount(h.admin, randomUUID());
     await h.admin.query("UPDATE repos SET gh_owner = 'acme', gh_name = 'widgets' WHERE id = $1", [who.repoId]);
     await h.admin.query("UPDATE users SET github_login = $2 WHERE id = $1", [who.userId, o.login === undefined ? "boss-login" : o.login]);
     const key = newKey();
     const runnerId = await registerKey(h.admin, who.accountId, who.userId, key);
     const hello = await respond(() => runnerHello(h.deps(), signed(key, HELLO_PATH, {
-      protocol_version: 22, binary_version: "0.5.0", model_auth_present: true, isolation: "host_sandbox", capabilities: ["project_setup_v1"], facts: { os: "linux", arch: "x64", mem_gb_bucket: 16, cpus: 8, sandbox_engine: "os_sandbox" },
+      protocol_version: o.protocol ?? 22, binary_version: "0.5.0", model_auth_present: true, isolation: "host_sandbox", capabilities: ["project_setup_v1"], facts: { os: "linux", arch: "x64", mem_gb_bucket: 16, cpus: 8, sandbox_engine: "os_sandbox" },
     })));
     expect(hello.status).toBe(200);
     if (o.place !== false) await h.admin.query("INSERT INTO project_placements (repo_id, account_id, runner_id, placed_by) VALUES ($1, $2, $3, 'auto')", [who.repoId, who.accountId, runnerId]);
@@ -235,6 +235,50 @@ describe("issuing project_setup and the plan route [pg]", () => {
     const plan = PlanFile.parse(res.body);
     expect(plan.prd_md).toBe(prd);
     expect(plan.setup).toMatchObject({ kind: "new", default_branch: "main" });
+  });
+
+  it("carries the App bot's login and node id from the repo's own App into the plan, stored on the setup and served by the plan route; a plan without a resolver carries none", async () => {
+    await h.admin.query("DELETE FROM engine_releases");
+    await release("2.3.0");
+    const asked: string[] = [];
+    const r = await rig({ protocol: SETUP_BOT_PIN_PROTOCOL });
+    await issue(r, { appBotIdentity: async (repo) => (asked.push(repo.id + " " + repo.owner + "/" + repo.name), { login: "fulcrumaxe-app", node_id: "BOT_kgDOFBOAhQ" }) });
+    expect(asked).toEqual([r.who.repoId + " acme/widgets"]);
+    const stored = (await h.admin.query<{ plan_setup: Record<string, string> }>("SELECT plan_setup FROM project_setups WHERE id = $1", [r.setupId])).rows[0]!.plan_setup;
+    expect(stored).toMatchObject({ bot_account: "fulcrumaxe-app", bot_account_id: "BOT_kgDOFBOAhQ" });
+    const served = PlanFile.parse((await fetchPlan(r, 1)).body);
+    expect(served.setup).toMatchObject({ bot_account: "fulcrumaxe-app", bot_account_id: "BOT_kgDOFBOAhQ" });
+    // the job's plan hash is of those exact bytes
+    const job = verifyMachineJob((await lastJob(r.setupId)).job, keyring, r.runnerId);
+    if (job.kind !== "project_setup") throw new Error("kind");
+    expect(job.args.plan_ref.sha256).toBe(createHash("sha256").update(canonicalJson(served), "utf8").digest("hex"));
+    const bare = await rig({ protocol: SETUP_BOT_PIN_PROTOCOL });
+    await issue(bare, { appBotIdentity: null });
+    expect(PlanFile.parse((await fetchPlan(bare, 1)).body).setup).not.toHaveProperty("bot_account");
+  });
+
+  it("a failure to learn the App's bot is a 503 and no job: an install is never issued with no pin", async () => {
+    await h.admin.query("DELETE FROM engine_releases");
+    await release("2.4.0");
+    const r = await rig({ protocol: SETUP_BOT_PIN_PROTOCOL });
+    const code = await refusal(issue(r, { appBotIdentity: async () => { throw new Error("boom: secret-key"); } }));
+    expect(code).toEqual({ status: 503, code: "github_unavailable" });
+    expect((await h.admin.query("SELECT count(*)::int AS n FROM machine_jobs WHERE setup_id = $1", [r.setupId])).rows[0]!.n).toBe(0);
+  });
+
+  it("a runner below the bot-pin protocol is refused with 409 runner_update_required before any job is written or the identity is asked; the same runner at the gate is issued", async () => {
+    await h.admin.query("DELETE FROM engine_releases");
+    await release("2.5.0");
+    const old = await rig({ protocol: SETUP_BOT_PIN_PROTOCOL - 1 });
+    let asked = 0;
+    const identity = async () => (asked++, { login: "fulcrumaxe-app", node_id: "BOT_kgDOFBOAhQ" });
+    expect(await refusal(issue(old, { appBotIdentity: identity }))).toEqual({ status: 409, code: "runner_update_required" });
+    expect(asked).toBe(0);
+    expect((await h.admin.query("SELECT count(*)::int AS n FROM machine_jobs WHERE setup_id = $1", [old.setupId])).rows[0]!.n).toBe(0);
+    expect((await h.admin.query("SELECT phase, plan_setup FROM project_setups WHERE id = $1", [old.setupId])).rows[0]).toEqual({ phase: "plan", plan_setup: null });
+    const current = await rig({ protocol: SETUP_BOT_PIN_PROTOCOL });
+    expect((await issue(current, { appBotIdentity: identity })).attempt).toBe(1);
+    expect(asked).toBe(1);
   });
 
   it("writes nothing when the plan changes while the job is made", async () => {

@@ -1,6 +1,7 @@
 import { generateKeyPairSync } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { clearAppBotLoginCache, readAppBotLogin } from "@fx/github";
+import { readFileSync } from "node:fs";
+import { clearAppBotIdentityCache, clearAppBotLoginCache, readAppBotIdentity, readAppBotLogin } from "@fx/github";
 import { createPinnedAppFetch } from "./installationHttp";
 
 /**
@@ -57,6 +58,29 @@ describe("createPinnedAppFetch", () => {
     const none = setup(undefined, []);
     await expect(none.fetchImpl("https://api.github.com/app", { headers: {} })).rejects.toThrow(/no address/);
     expect(none.sent).toEqual([]);
+  });
+
+  it("reads the App bot's node id from the bot user's page, pinned the same way, and refuses another user path", async () => {
+    clearAppBotLoginCache();
+    clearAppBotIdentityCache();
+    // the full body GitHub returned for an App's bot user (recorded, not hand-written)
+    const recorded = readFileSync(new URL("../../../../packages/github/test/fixtures/github-bot-user.recorded.json", import.meta.url), "utf8");
+    const slug = (JSON.parse(recorded) as { login: string }).login.replace(/\[bot\]$/, "");
+    const sent: Array<Record<string, unknown>> = [];
+    const fetchImpl = createPinnedAppFetch({
+      resolveUpstream: async () => ["140.82.112.5"],
+      forwardPinned: async (params) => {
+        sent.push({ ...params });
+        return { status: 200, headers: {}, bodyStream: stream(params.path === "/app" ? JSON.stringify({ id: 42, slug }) : recorded) };
+      },
+    });
+    const identity = await readAppBotIdentity({ appId: "42", privateKeyPem: pem, fetchImpl, userToken: async () => "ghs_installation_token" });
+    expect((sent[1]!.headers as Record<string, string>).authorization).toBe("Bearer ghs_installation_token");
+    expect(identity.login).toBe(slug);
+    expect(identity.node_id).toMatch(/^BOT_/);
+    expect(sent.map((s) => s.path)).toEqual(["/app", `/users/${slug}%5Bbot%5D`]);
+    await expect(fetchImpl("https://api.github.com/users/someone", { headers: {} })).rejects.toThrow();
+    await expect(fetchImpl("https://api.github.com/users/a%5Bbot%5D/repos", { headers: {} })).rejects.toThrow();
   });
 
   it("a non-200 answer or a transport error is the read's fixed failure", async () => {

@@ -1005,11 +1005,12 @@ describe("the plan review (ON-11b)", () => {
     expect(approveWords({ install: null, gate: { code: "engine_plan_unavailable" }, install_error: null }).lines[1]).toBe("The Engine plan isn't available right now");
     expect(approveWords({ install: null, gate: { code: "never_heard_of_it" }, install_error: null }).lines[1]).toBe("The Engine plan isn't available right now");
     expect(approveWords({ install: null, gate: null, install_error: { code: "github_unavailable", message: "SERVER" } }).lines).toEqual(["Approved. GitHub couldn't be reached. Start the install again in a minute. Choose Start the install to try again."]);
-    for (const code of ["public_repo", "repo_visibility_unknown", "setup_not_placed", "engine_release_unset", "boss_login_missing", "github_refused", "not_configured", "setup_phase", "forbidden"]) {
+    for (const code of ["public_repo", "repo_visibility_unknown", "setup_not_placed", "engine_release_unset", "boss_login_missing", "github_refused", "not_configured", "setup_phase", "forbidden", "runner_update_required"]) {
       const v = approveWords({ install: null, gate: null, install_error: { code, message: "SERVER <b>" } });
       expect(v.lines[0], code).not.toContain("SERVER");
       expect(v.lines[0], code).toMatch(/^Approved\. .+ Choose Start the install to try again\.$/);
     }
+    expect(approveWords({ install: null, gate: null, install_error: { code: "runner_update_required", message: "SERVER" } }).lines).toEqual(["Approved. The runner on this machine is out of date. Update it, then start the install again. Choose Start the install to try again."]);
     expect(approveWords({ install: null, gate: null, install_error: { code: "install_error", message: "x" } }).lines[0]).toBe("Approved. The install couldn't be started now. Choose Start the install to try again.");
   });
 

@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
-import { EMPTY_BASE_COMMIT, MAX_PLAN_BYTES, MACHINE_JOB_MAX_LIFE_S, PlanFile, canonicalJson, setupPlanPath, type MachineJob } from "@fulcrumaxe/runner-protocol";
+import { EMPTY_BASE_COMMIT, MAX_PLAN_BYTES, MACHINE_JOB_MAX_LIFE_S, PlanFile, SETUP_BOT_PIN_PROTOCOL, canonicalJson, setupPlanPath, type MachineJob } from "@fulcrumaxe/runner-protocol";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { RunnerHttpError, asRunner, pgCode, type RunnerCloudDeps, type RunnerHttpRequest, type RunnerHttpResponse, type SessionPrincipal } from "./http.js";
 import { requireCleanLayout } from "./setupLayout.js";
@@ -34,11 +34,13 @@ interface Inputs {
   setup: { id: string; repoId: string; phase: string; state: string; kind: "existing" | "new"; retryable: boolean };
   repo: { ghRepoId: number; owner: string | null; name: string | null };
   runnerId: string;
+  /** The placed runner's stored protocol version (0 when it never said). */
+  runnerProtocol: number;
   draft: Draft;
   login: string | null;
   release: { version: string; commit_sha: string; tarball_sha256: string };
 }
-type CloudFacts = { default_branch: string; visibility: "private" };
+type CloudFacts = { default_branch: string; visibility: "private"; bot?: { login: string; node_id: string } };
 
 /**
  * Reads what a job is built from. Every query names the account itself on top of row security. Refuses with the codes above. `lock` (the second look) takes the setup's row lock in a statement of its own and only then
@@ -86,6 +88,7 @@ async function loadInputs(client: PoolClient, accountId: string, setupId: string
     setup: { id: s.id, repoId: s.repo_id, phase: s.phase, state: s.state, kind: s.kind, retryable: s.retryable },
     repo: { ghRepoId: Number(placed.gh_repo_id), owner: placed.gh_owner, name: placed.gh_name },
     runnerId: placed.runner_id,
+    runnerProtocol: placed.protocol_version ?? 0,
     draft: { id: draft.id, version: draft.version, prd_md: draft.prd_md, roadmap: draft.roadmap },
     login: draft.approver,
     release,
@@ -98,7 +101,7 @@ export function buildPlanFile(input: { kind: "existing" | "new"; owner: string |
   const parsed = PlanFile.safeParse({
     v: 1, draft_id: input.draft.id, version: input.draft.version, prd_md: input.draft.prd_md,
     roadmap: rows.map((r) => ({ row_key: r["row_key"], title: r["title"], summary: r["summary"], size: r["size"], depends_on: r["depends_on"] })),
-    setup: { kind: input.kind, repo_owner: input.owner, repo_name: input.name, default_branch: input.facts.default_branch, visibility: input.facts.visibility, boss_github_username: input.login },
+    setup: { kind: input.kind, repo_owner: input.owner, repo_name: input.name, default_branch: input.facts.default_branch, visibility: input.facts.visibility, boss_github_username: input.login, ...(input.facts.bot === undefined ? {} : { bot_account: input.facts.bot.login, bot_account_id: input.facts.bot.node_id }) },
   });
   if (!parsed.success || parsed.data.roadmap.length === 0 || (input.owner !== null && !LOGIN.test(input.owner))) throw refuse(409, "plan_invalid", "the approved plan cannot be sent");
   const text = canonicalJson(parsed.data);
@@ -152,6 +155,18 @@ export async function issueProjectSetup(deps: RunnerCloudDeps, principal: Sessio
   } catch (error) {
     if (error instanceof RunnerHttpError) throw error;
     return githubFailure(error);
+  }
+  // The App's bot as the engine must trust it (the engine's intake gate trusts an App author by this node id alone). Asked when the cloud is wired to answer it. A runner that parses plans strictly and
+  // is older than `SETUP_BOT_PIN_PROTOCOL` would refuse a plan that carries the pair, and an engine installed without the pin treats every Discussion the App files as external and blocks every spawn:
+  // so such a runner gets the fixed refusal below, before any job is written. A failure to learn the identity is a failed install, never one that writes no pin.
+  if (deps.appBotIdentity != null) {
+    if (first.runnerProtocol < SETUP_BOT_PIN_PROTOCOL) throw refuse(409, "runner_update_required", "the machine's runner needs an update before the engine can be installed");
+    try {
+      facts = { ...facts, bot: await deps.appBotIdentity(repo) };
+    } catch {
+      // fx-swallow-ok: the cause can carry a response or a key; only the fixed refusal survives
+      throw refuse(503, "github_unavailable", "GitHub could not be read now");
+    }
   }
   const built = buildPlanFile({ kind: first.setup.kind, owner: first.repo.owner, name: first.repo.name, login: first.login, draft: first.draft, facts });
   // D#845 C-A1: before a job exists (and so before any runner work), the repository's files are listed and held against what the install writes.

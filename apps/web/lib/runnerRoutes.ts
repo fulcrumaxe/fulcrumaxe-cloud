@@ -16,7 +16,7 @@ import { createInstallationAccountReader } from "./github/installationAccount";
 import { getWorker } from "./worker";
 import { finishNow, installPrNow } from "./onboardingHandoff";
 import { createAppRunPullRequestPort } from "./github/runnerPullRequest";
-import { openInstallationHttp } from "./github/installationHttp";
+import { openInstallationHttp, readRepoAppIdentity } from "./github/installationHttp";
 import { openForEngineRemoval } from "./github/localOnlyHttp";
 import { readPlanePushIdentity } from "@fx/core/src/repos/planePushIdentity.js";
 import { createLivePlanePushPort } from "./github/planePushHosted";
@@ -164,6 +164,7 @@ export function runnerDeps(): RunnerCloudDeps {
     repoIsNew: (accountId, repoId) => liveNewness().isNew({ accountId, repoId }),
     installationAccount: (installationAccount ??= createInstallationAccountReader()),
     pullRequests: (pullRequests ??= createAppRunPullRequestPort()),
+    appBotIdentity: readRepoAppIdentity,
     setupInstall: (pullRequests ??= createAppRunPullRequestPort()),
     // D#845 Ruling 122: a `push ok` report opens the install pull request right after it is answered; the reconcile tick is the backstop.
     afterSetupPush: () => installPrNow(),

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { MAX_PLAN_BYTES, MAX_PLAN_ROWS, PlanFile, setupPlanPath } from "../src/planFile.js";
+import { CURRENT_PROTOCOL_VERSION, SETUP_BOT_PIN_PROTOCOL } from "../src/messages.js";
 
 /** D#845 ON-8c: the plan file is strict at every depth, and its rows hang together. */
 const ID = "5d0c6f0e-2a54-4f3b-8d1e-7a9c2b3d4e5f";
@@ -37,6 +38,23 @@ describe("PlanFile", () => {
     expect(ok(plan({ roadmap: [row("A1", ["A1"])] }))).toBe(false);
     expect(ok(plan({ roadmap: Array.from({ length: MAX_PLAN_ROWS + 1 }, (_, i) => row(`R${i}`)) }))).toBe(false);
     expect(ok(plan({ roadmap: Array.from({ length: MAX_PLAN_ROWS }, (_, i) => row(`R${i}`)) }))).toBe(true);
+  });
+
+  it("gates the bot pair on protocol 30, the current version, and keeps the gate out of the *_MIN_PROTOCOL family", () => {
+    expect(SETUP_BOT_PIN_PROTOCOL).toBe(30);
+    expect(CURRENT_PROTOCOL_VERSION).toBeGreaterThanOrEqual(SETUP_BOT_PIN_PROTOCOL);
+    expect("SETUP_BOT_PIN_PROTOCOL").not.toMatch(/_MIN_PROTOCOL$/);
+  });
+
+  it("carries the App bot's login and node id together, or neither", () => {
+    const bot = { bot_account: "fulcrumaxe-app", bot_account_id: "BOT_kgDOFBOAhQ" };
+    expect(ok(plan({ setup: { ...plan().setup, ...bot } }))).toBe(true);
+    expect(ok(plan())).toBe(true);
+    expect(ok(plan({ setup: { ...plan().setup, bot_account: bot.bot_account } }))).toBe(false);
+    expect(ok(plan({ setup: { ...plan().setup, bot_account_id: bot.bot_account_id } }))).toBe(false);
+    for (const bad of [{ bot_account_id: "MDQ6VXNlcjE=" }, { bot_account_id: "U_kgDOabc" }, { bot_account_id: "BOT_" }, { bot_account: "a/b" }, { bot_account: "x[bot]" }, { bot_account: "" }]) {
+      expect(ok(plan({ setup: { ...plan().setup, ...bot, ...bad } })), JSON.stringify(bad)).toBe(false);
+    }
   });
 
   it("refuses a setup with an odd owner, repo, visibility or kind", () => {

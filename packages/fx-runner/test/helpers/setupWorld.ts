@@ -9,8 +9,8 @@ import { DRAFT_ID, jobOf, planBytes, samplePlan } from "./machineJobFixture.js";
 export const serveBytes = (bytes: Buffer): EngineTransport => async () => ({ status: 200, contentLength: bytes.length, body: (async function* () { yield bytes; })(), close() {} }) satisfies EngineResponse;
 
 /** What the cloud shows a runner for one setup: the signed job's own fields, the plan route and the progress route, strict on every body. */
-export function fakeCloud(options: { engine: Buffer; baseSha: string; issuedAt?: string; kind?: "existing" | "new" }): { job: MachineJobOf<"project_setup">; plan: PlanFile; client: Pick<RunnerClient, "machineJobClaim" | "setupPlan" | "setupProgress">; progress: SetupProgressBody[]; reporter: StepReporter; signal: AbortSignal } {
-  const plan = samplePlan({ setup: { ...samplePlan().setup, kind: options.kind ?? "existing" } });
+export function fakeCloud(options: { engine: Buffer; baseSha: string; issuedAt?: string; kind?: "existing" | "new"; bot?: { bot_account: string; bot_account_id: string } }): { job: MachineJobOf<"project_setup">; plan: PlanFile; client: Pick<RunnerClient, "machineJobClaim" | "setupPlan" | "setupProgress">; progress: SetupProgressBody[]; reporter: StepReporter; signal: AbortSignal } {
+  const plan = samplePlan({ setup: { ...samplePlan().setup, kind: options.kind ?? "existing", ...(options.bot ?? {}) } });
   const sum = planBytes(plan);
   const job = jobOf({ ...(options.issuedAt === undefined ? {} : { issued_at: options.issuedAt, expires_at: new Date(Date.parse(options.issuedAt) + 10 * 60_000).toISOString() }) }, {
     base_sha: options.baseSha,
