@@ -131,9 +131,9 @@ describe('migration 0639 backfills inserted_at on an existing outbox', () => {
     const pool = createPool(url.toString());
     try {
       const all = readdirSync(DEFAULT_MIGRATIONS_DIR).filter((f) => f.endsWith('.sql')).sort();
-      // 1185 (PH-3.13 H6d) grants and polices stream_leases among every account_id table, so it is applied after 0639 too. 1191 (D#934 AR-05) and 1192 (D#934 AR-06) restate 1185's account_purge_tables(), so they follow.
-      const pre = all.filter((f) => f !== MIGRATION && f !== '1185_account_purge.sql' && f !== '1191_app_model_limits.sql' && f !== '1192_vercel_connections_oauth.sql');
-      expect(pre.length).toBe(all.length - 4);
+      // 1185 (PH-3.13 H6d) grants and polices stream_leases among every account_id table, so it is applied after 0639 too. 1191 (D#934 AR-05), 1192 (D#934 AR-06) and 1193 (D#845 TR-10) restate 1185's account_purge_tables(), so they follow.
+      const pre = all.filter((f) => f !== MIGRATION && f !== '1185_account_purge.sql' && f !== '1191_app_model_limits.sql' && f !== '1192_vercel_connections_oauth.sql' && f !== '1193_twin_leak_detector.sql');
+      expect(pre.length).toBe(all.length - 5);
       tmpDir = mkdtempSync(path.join(tmpdir(), 'fx-db-0639-upgrade-'));
       for (const f of pre) copyFileSync(path.join(DEFAULT_MIGRATIONS_DIR, f), path.join(tmpDir, f));
       await runMigrations(pool, tmpDir);
@@ -147,7 +147,7 @@ describe('migration 0639 backfills inserted_at on an existing outbox', () => {
       );
 
       const res = await runMigrations(pool);
-      expect(res.applied).toEqual([MIGRATION, '1185_account_purge.sql', '1191_app_model_limits.sql', '1192_vercel_connections_oauth.sql']);
+      expect(res.applied).toEqual([MIGRATION, '1185_account_purge.sql', '1191_app_model_limits.sql', '1192_vercel_connections_oauth.sql', '1193_twin_leak_detector.sql']);
 
       const { rows } = await pool.query<{ ok: boolean }>(`SELECT inserted_at = created_at AS ok FROM domain_events WHERE account_id = $1`, [accountId]);
       expect(rows).toHaveLength(2);

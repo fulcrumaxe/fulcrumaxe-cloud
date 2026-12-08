@@ -1,6 +1,6 @@
 import { generateKeyPairSync } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { clearAppBotLoginCache, readAppBotLogin } from "@fx/github";
+import { clearAppBotIdCache, clearAppBotLoginCache, readAppBotLogin, readAppBotUserId } from "@fx/github";
 import { createPinnedAppFetch } from "./installationHttp";
 
 /**
@@ -36,6 +36,27 @@ describe("createPinnedAppFetch", () => {
     expect(headers["user-agent"]).toBeTruthy();
     expect(headers.accept).toBe("application/vnd.github+json");
     expect(headers.authorization).toMatch(/^Bearer [\w-]+\.[\w-]+\.[\w-]+$/);
+  });
+
+  it("D#845 TR-10: also reads the bot's numeric id, the one other path it sends: GET /users/<slug>[bot] with the brackets encoded, pinned the same way", async () => {
+    clearAppBotLoginCache();
+    clearAppBotIdCache();
+    const sent: Array<Record<string, unknown>> = [];
+    const fetchImpl = createPinnedAppFetch({
+      resolveUpstream: async () => ["140.82.112.5"],
+      forwardPinned: async (params) => {
+        sent.push({ ...params });
+        const body = params.path === "/app" ? { id: 42, slug: "fulcrumaxe-team" } : { id: 777, login: "fulcrumaxe-team[bot]", type: "Bot" };
+        return { status: 200, headers: {}, bodyStream: stream(JSON.stringify(body)) };
+      },
+    });
+    expect(await readAppBotUserId({ appId: "42", privateKeyPem: pem, fetchImpl })).toBe(777);
+    expect(sent.map((p) => [p.method, p.path, p.address])).toEqual([["GET", "/app", "140.82.112.5"], ["GET", "/users/fulcrumaxe-team%5Bbot%5D", "140.82.112.5"]]);
+    // any other user, and a /users path with a query or an extra segment, stay refused
+    for (const url of ["https://api.github.com/users/octocat", "https://api.github.com/users/x%5Bbot%5D/repos", "https://api.github.com/users/x%5Bbot%5D?a=b", "https://api.github.com/users/../app"]) {
+      await expect(fetchImpl(url, { headers: {} })).rejects.toThrow();
+    }
+    expect(sent).toHaveLength(2);
   });
 
   it("an address the net guard refuses (a throw from the resolver) fails the read and sends nothing", async () => {

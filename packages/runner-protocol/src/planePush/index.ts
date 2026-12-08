@@ -10,3 +10,4 @@ export * from "./changeSet.js";
 export { git as planePushGit } from "./planePushGit.js";
 export * from "./mergeQueueGraphql.js";
 export * from "./coveredCommits.js";
+export { secretShaped } from "./planePushSecretShaped.js";

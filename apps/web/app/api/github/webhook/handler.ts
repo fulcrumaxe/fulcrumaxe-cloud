@@ -26,6 +26,7 @@ import { intakeAllowlist } from "../../../../lib/github/intakeTrust";
 import { issueAuthorPermission } from "../../../../lib/github/issueAuthorPermission";
 import { platformBotLogins } from "../../../../lib/github/authorTrust";
 import { deleteTwinPublishBranch } from "../../../../lib/github/twinPublishBranch";
+import { buildLeakDetectorDeps } from "../../../../lib/github/leakDetectorDeps";
 import { repoHasEngineLoop } from "../../../../lib/github/repoHasEngineLoop";
 import { issueHasLabel, senderPermission } from "../../../../lib/github/senderPermission";
 import { emitDomainEvent } from "@fx/core/src/domain-events/emit.js";
@@ -144,6 +145,8 @@ export function defaultGithubWebhookDeps(): GithubWebhookHandlerDeps {
     allowlist: intakeAllowlist() ?? undefined,
     issueAuthorPermission,
     deleteTwinPublishBranch,
+    // D#845 TR-10: the leak detector on a two-repo twin's public repository; always wired in production.
+    leakDetector: buildLeakDetectorDeps(),
     botLogins: () => platformBotLogins(),
     senderPermission,
     issueHasLabel,

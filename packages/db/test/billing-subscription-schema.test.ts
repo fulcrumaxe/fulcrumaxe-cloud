@@ -38,6 +38,8 @@ AFTER_MIGRATION.push('1185_account_purge.sql');
 AFTER_MIGRATION.push('1191_app_model_limits.sql');
 // 1192 (D#934 AR-06) restates 1185's account_purge_tables() and grants account_purger on its new table, so it runs after 1185 here too.
 AFTER_MIGRATION.push('1192_vercel_connections_oauth.sql');
+// 1193 (D#845 TR-10) restates 1185's account_purge_tables() and grants account_purger on its new table, so it runs after 1185 here too.
+AFTER_MIGRATION.push('1193_twin_leak_detector.sql');
 
 describe('accounts subscription schema (D#69 migration 0660)', () => {
   let adminPool: Pool;

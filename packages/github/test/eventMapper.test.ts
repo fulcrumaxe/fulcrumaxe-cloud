@@ -37,6 +37,7 @@ describe('mapEvent (D#2 H13a body criterion 2)', () => {
         'discussion_comment',
         'pull_request',
         'pull_request_review',
+        'pull_request_review_comment',
         'push',
         'check_run',
         'check_suite',

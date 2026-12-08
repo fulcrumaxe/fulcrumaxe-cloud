@@ -35,22 +35,26 @@ export function openInstallationHttp(kind: InstallationHttpKind, target: Install
  * the repository's stored installation belongs to (the same resolution `openInstallationHttp` makes); GitHub is asked for its slug with the
  * App's own JWT. A repository with no usable installation, or an App that is not configured here, is an error.
  */
+/** D#845 TR-10: the one other URL it may fetch, `GET /users/<slug>[bot]` (the leak detector's read of the bot's numeric id). The brackets are percent-encoded, as `encodeURIComponent` sends them. */
+const BOT_USER_URL = /^https:\/\/api\.github\.com\/users\/[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})%5Bbot%5D$/;
+
 /**
  * A `fetch` for `GET https://api.github.com/app` that goes out the way the token mint does: the host is resolved and checked by the net guard,
  * and the socket is connected to that one validated address (the pinned requester, with its headers and idle timeouts), not to whatever
- * the global `fetch` resolves. Any other URL, any method but GET, and a redirect are refused. Used only by `readAppBotLogin`.
+ * the global `fetch` resolves. Any other URL, any method but GET, and a redirect are refused. Used only by `readAppBotLogin` and `readAppBotUserId`.
  */
 export function createPinnedAppFetch(deps: { resolveUpstream?: (host: string) => Promise<string[]>; forwardPinned?: PinnedRequester } = {}): typeof fetch {
   const resolveUpstream = deps.resolveUpstream ?? ((host: string) => resolveChecked(host));
   const forwardPinned = deps.forwardPinned ?? nodeHttpsPinnedRequester;
   return (async (input: unknown, init?: RequestInit) => {
-    if (input !== "https://api.github.com/app" || (init?.method ?? "GET") !== "GET") throw new Error("pinned app fetch: only GET https://api.github.com/app");
+    if (typeof input !== "string" || !(input === "https://api.github.com/app" || BOT_USER_URL.test(input)) || (init?.method ?? "GET") !== "GET") throw new Error("pinned app fetch: only GET https://api.github.com/app or a bot's /users/<slug>[bot]");
+    const path = input.slice("https://api.github.com".length);
     const headers: Record<string, string> = {};
     for (const [k, v] of Object.entries((init?.headers ?? {}) as Record<string, string>)) headers[k.toLowerCase()] = v;
     const addresses = await resolveUpstream("api.github.com");
     const address = addresses[0];
     if (address === undefined) throw new Error("pinned app fetch: no address");
-    const res = await forwardPinned({ host: "api.github.com", address, method: "GET", path: "/app", headers, body: null });
+    const res = await forwardPinned({ host: "api.github.com", address, method: "GET", path, headers, body: null });
     // A redirect is never followed: `readAppBotLogin` asked for `redirect: "error"`.
     if (res.status >= 300 && res.status < 400) throw new Error("pinned app fetch: redirect refused");
     const text = await new Response(res.bodyStream).text();

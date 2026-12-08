@@ -37,6 +37,8 @@ AFTER_0606.push('1185_account_purge.sql');
 AFTER_0606.push('1191_app_model_limits.sql');
 // 1192 (D#934 AR-06) restates 1185's account_purge_tables() and grants account_purger on its new table, so it runs after 1185 here too.
 AFTER_0606.push('1192_vercel_connections_oauth.sql');
+// 1193 (D#845 TR-10) restates 1185's account_purge_tables() and grants account_purger on its new table, so it runs after 1185 here too.
+AFTER_0606.push('1193_twin_leak_detector.sql');
 const UPGRADE_APPLIED = ['0606_derived_account_status.sql', ...AFTER_0606];
 
 describe('migrate: the 0606 upgrade path (D#69 fail-closed backfill)', () => {

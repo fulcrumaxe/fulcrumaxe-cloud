@@ -10,7 +10,7 @@
  * here no longer exists, so a new table cannot ship unclassified and this list cannot rot.
  */
 export const EXCLUDED_TABLES: readonly string[] = [
-  "twin_two_repo_checks", "aap_instances", "aap_provisioner_tokens", "account_features", "account_interview_settings", "account_notices",
+  "twin_two_repo_checks", "twin_leak_findings", "aap_instances", "aap_provisioner_tokens", "account_features", "account_interview_settings", "account_notices",
   "account_runner_concurrency", "account_surfaces", "action_approvals", "agent_run_idempotency_keys",
   "api_tokens", "app_audit", "app_backends", "app_bridge_calls", "app_install_secrets", "app_model_limits", "app_relay_calls", "billing_tax_notice_episodes", "app_blob_refs", "approval_envelopes",
   "ask_routes", "assistant_conversation_holds", "assistant_conversations", "assistant_link_codes", "attestations",

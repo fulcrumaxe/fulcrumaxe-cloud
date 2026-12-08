@@ -16,6 +16,7 @@ import { removeIntentRecent } from '@fx/core/src/work-items/queueIntent.js';
 import { reportError } from '@fx/telemetry';
 import { IllegalStageTransitionError } from '@fx/core/src/work-items/stages.js';
 import { withTenant } from '@fx/db/src/withTenant.js';
+import { isLeakEvent, runLeakDetector, type LeakDetectorDeps } from './leakDetector.js';
 import { recordMergeReceiptOn } from '@fx/db/src/mergeReceipt.js';
 import { queueDiscoveries, type QueuedDiscovery } from '@fx/db/src/discoveryRuns.js';
 import { reversalHoldsClose } from '@fx/db/src/reversalCompensation.js';
@@ -360,6 +361,13 @@ export interface GithubPullRequestReviewPayload {
   action: string;
   review: { user: Actor; author_association: string | null };
 }
+/** `pull_request_review_comment`: read by the leak detector only (D#845 TR-10). */
+export interface GithubReviewCommentPayload {
+  action: string;
+  comment: { id?: unknown; node_id?: unknown; body?: unknown; user?: { id?: unknown } | null };
+  pull_request?: unknown;
+  sender?: { id?: unknown } | null;
+}
 /** `check_run` / `check_suite` / `status`: read by the merge queue's trigger only (`onRepoEvent`), never by `mapEvent`. */
 export interface GithubCiPayload {
   action?: string;
@@ -406,7 +414,8 @@ export type GithubWebhookPayload =
   | GithubInstallationRepositoriesPayload
   | GithubPushPayload
   | GithubRepositoryPayload
-  | GithubCiPayload;
+  | GithubCiPayload
+  | GithubReviewCommentPayload;
 
 function trustOf(
   author: WebhookAuthor,
@@ -621,6 +630,9 @@ export function mapEvent(
     case 'check_suite':
     case 'status':
       return { kind: 'ignored', reason: `${eventName}: a CI result, a wake-up signal for the merge queue only` };
+
+    case 'pull_request_review_comment':
+      return { kind: 'ignored', reason: 'pull_request_review_comment: read by the leak detector only (D#845 TR-10), never by the mapper' };
   }
 }
 
@@ -1250,6 +1262,8 @@ export async function applyMappedEvent(client: PoolClient, ctx: ApplyEventCtx, m
 // ---------------------------------------------------------------------
 
 export interface GithubWebhookDbDeps {
+  /** D#845 TR-10: the leak detector's bot id and host-side actions. Absent (tests only): the detector does not run. The production wiring always sets it. */
+  leakDetector?: LeakDetectorDeps;
   /** app_user pool -- every tenant-scoped read/write goes through withTenant on this. */
   appUserPool: Pool;
   /** platform_ops pool -- resolves gh_installation_id/gh_repo_id to
@@ -1441,6 +1455,12 @@ export async function handleGithubWebhookEvent(
   }
 
   const [repoOwner, repoName] = (envelope.repoFullName ?? '').split('/');
+
+  // D#845 TR-10: the leak detector reads what our bot wrote on a two-repo twin's public repo, before anything else decides whether the delivery matters (a surface that is off does not
+  // switch it off). It does nothing for any other repository. A database fault in it fails the delivery; a host action that fails is recorded on the finding instead.
+  if (deps.leakDetector && tenant.repoId && isLeakEvent(eventName)) {
+    await runLeakDetector(deps.leakDetector, deps.appUserPool, { accountId: tenant.accountId, repoId: tenant.repoId, ghRepoId: tenant.repo.ghRepoId, owner: repoOwner, name: repoName }, eventName, payload);
+  }
 
   // D#893: one read of the account's surfaces per delivery (30 s memo; a failed read answers the catalogue defaults, engine only in production). A delivery the
   // pipeline alone uses is acknowledged and skipped before it costs a GitHub call or a write; a shared one still runs, minus its pipeline parts.
