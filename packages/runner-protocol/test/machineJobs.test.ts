@@ -117,6 +117,9 @@ describe("machine job schema", () => {
     expect(ok(jobOf("twin_sync", { repo_gh_id: 78 }))).toBe(false);
     expect(ok(jobOf("twin_sync", { repo_gh_id: 99 }))).toBe(false);
     expect(ok(jobOf("twin_sync", { args: { ...args, public: { ...args.public, gh_id: 77 } } }))).toBe(false);
+    // D#845 TR-8: the public repository's default branch may ride in the job (a plain branch name only)
+    for (const ref of ["trunk", "release/2026"]) expect(ok(jobOf("twin_sync", { args: { ...args, public: { ...args.public, ref } } })), ref).toBe(true);
+    for (const ref of ["", "a b", "a:b", "-x".repeat(200), 5]) expect(ok(jobOf("twin_sync", { args: { ...args, public: { ...args.public, ref } } })), String(ref)).toBe(false);
     expect(ok(jobOf("twin_sync", { setup_id: undefined }))).toBe(false);
     expect(ok(jobOf("twin_sync", { requires_engine: "microvm" }))).toBe(false);
     for (const branch of ["main", "fx/twin-sync-" + "d".repeat(12), "fx/twin-sync-" + SHA.slice(0, 11), "fx/publish-" + SHA.slice(0, 12), "../fx/twin-sync-" + SHA.slice(0, 12)]) expect(ok(jobOf("twin_sync", { args: { ...args, branch } })), branch).toBe(false);

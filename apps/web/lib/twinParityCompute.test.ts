@@ -22,7 +22,7 @@ describe("computeTwinParityForJob", () => {
     setInstallationHttpForTests(async (kind, target) => {
       opened.push({ kind, target });
       return {
-        request: vi.fn(async (r: { path: string }) => (requests.push(`${(target as { repoId: string }).repoId} ${r.path}`), { status: 200, body: { default_branch: "other" } })),
+        request: vi.fn(async (r: { path: string }) => (requests.push(`${(target as { repoId: string }).repoId} ${r.path}`), { status: 200, body: { default_branch: "not..plain" } })),
         close: async () => void closed.push((target as { repoId: string }).repoId),
       } as never;
     });

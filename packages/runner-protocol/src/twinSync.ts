@@ -20,3 +20,11 @@ export function isTwinSyncPath(path: unknown): path is string {
 
 /** The branch a sync pushes to on the twin, named from the public tip it brings in. */
 export const twinSyncBranch = (publicTip: string): string => `${TWIN_SYNC_BRANCH_PREFIX}${publicTip.slice(0, 12)}`;
+
+/**
+ * D#845 TR-8: a direct sync (two-repo mode) names the twin's default branch in the signed job. Any plain branch name is one; the pattern is the database's own (migration 1189).
+ */
+/** Its length is counted in characters (code points), as the database counts them: `.length` counts UTF-16 units, so a name of 200 astral characters is 400 units and 200 characters. */
+export const isTwinDefaultBranch = (name: unknown): name is string => typeof name === "string" && name.length >= 1 && [...name].length <= 255 && !/[\u0000- \u007f~^:?*[\\]/.test(name);
+/** The one non-fatal word a direct sync can report with its push: the public repository has a file where the twin keeps a private one, and the file was left out. */
+export const TWIN_SYNC_WARNING = "public_file_at_private_path";

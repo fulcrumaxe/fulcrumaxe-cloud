@@ -20,7 +20,7 @@ import type { PoolClient } from "pg";
 import { emitSetupChanged } from "@fx/core/src/onboarding/engineTrack.js";
 import { markWorkPending } from "@fx/core/src/pendingWork.js";
 import { RunnerHttpError, asRunner, parseJsonBody, parseMessage, pgCode, type RunnerCloudDeps, type RunnerHttpRequest, type RunnerHttpResponse } from "./http.js";
-import { TWIN_PUBLISH_DEFINERS, definersForJob } from "./engineUpdateDefiners.js";
+import { TWIN_PUBLISH_DEFINERS, TWIN_SYNC_DEFINERS, definersForJob } from "./engineUpdateDefiners.js";
 import { reissueRacedSetup } from "./setupReissue.js";
 import { verifyRunnerRequest, withRunnerSession } from "./verifyRunnerRequest.js";
 
@@ -107,6 +107,12 @@ export async function setupProgressRun(deps: RunnerCloudDeps, req: RunnerHttpReq
           if (definers !== TWIN_PUBLISH_DEFINERS) throw new RunnerHttpError(400, "invalid_message", "the message does not match the protocol");
           const recorded = (await client.query<{ r: string }>("SELECT twin_publish_rule_change_record($1::uuid, $2::uuid, $3::jsonb) AS r", [setupId.toLowerCase(), body.job_id, JSON.stringify(body.rule_change)])).rows[0]?.r;
           if (recorded === "invalid") throw new RunnerHttpError(400, "invalid_message", "the message does not match the protocol");
+        }
+        // D#845 TR-8: a direct twin sync's warning is recorded the same way, in this report's transaction and before the push ends the job.
+        if (body.warning !== undefined) {
+          if (definers !== TWIN_SYNC_DEFINERS) throw new RunnerHttpError(400, "invalid_message", "the message does not match the protocol");
+          const warned = (await client.query<{ r: string }>("SELECT twin_sync_warning_record($1::uuid, $2::uuid, $3) AS r", [setupId.toLowerCase(), body.job_id, body.warning])).rows[0]?.r;
+          if (warned === "invalid") throw new RunnerHttpError(400, "invalid_message", "the message does not match the protocol");
         }
         const { rows } = await client.query<{ o_result: string; o_repo_id: string | null }>(definers.progress, [
           setupId.toLowerCase(), body.job_id, body.seq, body.sub_step, body.state, body.failure_code ?? null, body.failure_reason ?? null,
