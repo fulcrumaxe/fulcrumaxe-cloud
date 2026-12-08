@@ -70,7 +70,15 @@ function buildBridge({ win = window, transport = fetchTransport, now = () => Dat
     if (rec.recent.length >= WINDOW_CAP_PER_MINUTE) return drop(rec, "rate");
     rec.recent.push(t);
     const checked = checkCall(event.data);
-    if (!checked.ok) return drop(rec, checked.reason);
+    if (!checked.ok) {
+      drop(rec, checked.reason);
+      // A refused backend.fetch is answered, so the app's own await does not hang. Nothing has gone to the server. Without a usable id there is nothing to answer.
+      const id = event.data && event.data.id;
+      if (checked.reason.startsWith("backend_") && rec.port === port && typeof id === "string" && id.length >= 1 && id.length <= 64) {
+        port.postMessage({ v: PROTOCOL_VERSION, id, ok: false, error: mapError(400, null) });
+      }
+      return;
+    }
     const { id, op, args } = checked.call;
     let reply;
     try {

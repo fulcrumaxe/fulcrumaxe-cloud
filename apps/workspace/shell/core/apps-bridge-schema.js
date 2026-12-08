@@ -26,7 +26,37 @@ export const ERROR_KEYS = Object.freeze(["v", "id", "ok", "error"]);
 export const OPS = Object.freeze([
   "runs.list", "runs.get", "work_items.list", "work_items.get", "work_items.timeline", "repos.list", "repos.get",
   "discussions.list", "discussions.get", "discussions.comments", "work_items.setPriority", "runs.cancel", "discussions.postComment",
+  "backend.fetch",
 ]);
+
+// `backend.fetch` (FA-14b): the call the server relays to the app's backend on the installer's machine. The shell checks its arguments before anything
+// leaves the window, with the figures of the relay (packages/api/src/appBridge/relay.ts; test/apps-bridge.test.mjs reads that file and fails on drift).
+// A path is never decoded here, so `%2F` stays three characters and means whatever the backend makes of it.
+export const BACKEND_FETCH_OP = "backend.fetch";
+export const BACKEND_METHODS = Object.freeze(["GET", "POST", "PUT", "PATCH", "DELETE"]);
+export const BACKEND_BODY_MAX_BYTES = 1024 * 1024;
+export const BACKEND_PATH_MAX_CHARS = 2048;
+// One slash first, then URL characters only (no backslash, NUL, space or authority), then an optional query.
+const BACKEND_PATH = /^\/[A-Za-z0-9._~!$&'()*+,;=:@%/-]*(?:\?[A-Za-z0-9._~!$&'()*+,;=:@%/?-]*)?$/;
+const STRAY_PERCENT = /%(?![0-9A-Fa-f]{2})/;
+const hasDotSegment = (p) => p.split("/").some((seg) => /^(?:\.|%2e){1,2}$/i.test(seg));
+
+/**
+ * Checks the arguments of one `backend.fetch`. Returns null when they are in the relay's accepted shape, else the named code of the first rule broken:
+ * `backend_args` (keys, types, a body on a GET), `backend_method`, `backend_path`, `backend_body_size`.
+ */
+export function checkBackendFetchArgs(args) {
+  if (args === null || typeof args !== "object" || Array.isArray(args)) return "backend_args";
+  if (Object.keys(args).some((k) => k !== "method" && k !== "path" && k !== "body")) return "backend_args";
+  const { method, path, body } = args;
+  if (typeof method !== "string" || !BACKEND_METHODS.includes(method)) return "backend_method";
+  if (typeof path !== "string" || path.length > BACKEND_PATH_MAX_CHARS || !BACKEND_PATH.test(path) || STRAY_PERCENT.test(path)) return "backend_path";
+  const pathOnly = path.split("?")[0];
+  if (pathOnly.includes("//") || hasDotSegment(pathOnly)) return "backend_path";
+  if (body !== undefined && (typeof body !== "string" || method === "GET")) return "backend_args";
+  if (body !== undefined && new TextEncoder().encode(body).byteLength > BACKEND_BODY_MAX_BYTES) return "backend_body_size";
+  return null;
+}
 
 // The closed set of errors an app can see, each with a fixed message. Nothing from a response body other than the matched code is relayed.
 export const ERROR_MESSAGES = Object.freeze({
@@ -98,6 +128,11 @@ export function checkCall(data) {
   if (data === null || typeof data !== "object" || Array.isArray(data)) return { ok: false, reason: "shape" };
   if (!sameKeys(data, CALL_KEYS)) return { ok: false, reason: "shape" };
   if (!isPlainJson(data)) return { ok: false, reason: "not_plain" };
+  // The op's own arguments next, so a refusal names what was wrong instead of the generic size: the message cap below is the smaller of the two for a body.
+  if (data.op === BACKEND_FETCH_OP) {
+    const code = checkBackendFetchArgs(data.args);
+    if (code !== null) return { ok: false, reason: code };
+  }
   let chars = Infinity;
   try { chars = JSON.stringify(data).length; } catch { return { ok: false, reason: "not_plain" }; }
   if (chars > MAX_MESSAGE_CHARS) return { ok: false, reason: "size" };

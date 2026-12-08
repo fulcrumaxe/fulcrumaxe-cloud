@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { createBridge } from "../shell/core/apps-bridge.js";
-import { CALL_KEYS, ERROR_KEYS, ERROR_MESSAGES, HELLO_TYPE, MAX_MESSAGE_CHARS, OK_KEYS, OPS, REPLY_KEYS, WINDOW_CAP_PER_MINUTE, checkCall, isHello, isPlainJson, mapError } from "../shell/core/apps-bridge-schema.js";
+import { BACKEND_BODY_MAX_BYTES, BACKEND_METHODS, BACKEND_PATH_MAX_CHARS, CALL_KEYS, ERROR_KEYS, ERROR_MESSAGES, HELLO_TYPE, MAX_MESSAGE_CHARS, OK_KEYS, OPS, REPLY_KEYS, WINDOW_CAP_PER_MINUTE, checkCall, isHello, isPlainJson, mapError } from "../shell/core/apps-bridge-schema.js";
 
 const INSTALL_A = "11111111-1111-4111-8111-111111111111";
 const INSTALL_B = "22222222-2222-4222-8222-222222222222";
@@ -387,7 +387,7 @@ describe("the message format FE-01 builds against", () => {
     expect([...ERROR_KEYS]).toEqual(["v", "id", "ok", "error"]);
     expect(HELLO_TYPE).toBe("hello");
     expect([...OPS].sort()).toEqual([
-      "discussions.comments", "discussions.get", "discussions.list", "discussions.postComment", "repos.get", "repos.list", "runs.cancel", "runs.get",
+      "backend.fetch", "discussions.comments", "discussions.get", "discussions.list", "discussions.postComment", "repos.get", "repos.list", "runs.cancel", "runs.get",
       "runs.list", "work_items.get", "work_items.list", "work_items.setPriority", "work_items.timeline",
     ]);
     expect(Object.keys(ERROR_MESSAGES).sort()).toEqual([
@@ -399,11 +399,78 @@ describe("the message format FE-01 builds against", () => {
   it("matches the server's dispatch ops (read from the server's table source)", () => {
     const src = readFileSync(OPS_TS, "utf8");
     const serverOps = [...src.matchAll(/(?:read\(|\{ op: )"([a-z_]+\.[A-Za-z_]+)"/g)].map((m) => m[1]).filter((o) => o !== "engine.command");
-    // Server ops the shell does not expose yet. Named and closed: any other difference in either direction still fails.
-    // `backend.fetch` (FA-14, the relay to the installer's machine) is server-only until the shell gets its call path; no roadmap row names that
-    // work yet (FA-16, the tier D install flow in the Apps window, is the nearest, and FA-15 is the runner side), so the row must be added there.
-    const SERVER_ONLY_OPS = ["backend.fetch"];
-    expect(serverOps.filter((o) => !SERVER_ONLY_OPS.includes(o)).sort()).toEqual([...OPS].sort());
-    expect(serverOps).toEqual(expect.arrayContaining(SERVER_ONLY_OPS));
+    // No allow-list: every server op but the confirm op is in the shell's table, and the other way round.
+    expect([...serverOps].sort()).toEqual([...OPS].sort());
+  });
+});
+
+const RELAY_TS = fileURLToPath(new URL("../../../packages/api/src/appBridge/relay.ts", import.meta.url));
+
+describe("FA-14b: backend.fetch is checked in the shell before it leaves", () => {
+  const fetchCall = (args, id = "f1") => ({ v: 1, id, op: "backend.fetch", args });
+  const good = { method: "POST", path: "/items/1?x=a%2Fb", body: "{}" };
+
+  it("uses the relay's figures (read from the relay's source)", () => {
+    const src = readFileSync(RELAY_TS, "utf8");
+    const [, k, m] = /RELAY_BODY_MAX_BYTES = (\d+) \* (\d+);/.exec(src);
+    expect(BACKEND_BODY_MAX_BYTES).toBe(Number(k) * Number(m));
+    expect([...BACKEND_METHODS]).toEqual([...src.match(/const METHODS = \[([^\]]+)\]/)[1].matchAll(/"([A-Z]+)"/g)].map((x) => x[1]));
+    expect(BACKEND_PATH_MAX_CHARS).toBe(Number(/path\.length > (\d+)/.exec(src)[1]));
+  });
+
+  const refused = [
+    ["a method outside the set", { ...good, method: "TRACE" }, "backend_method"],
+    ["a lowercase method", { ...good, method: "get" }, "backend_method"],
+    ["no method", { path: "/a" }, "backend_method"],
+    ["a dot-dot segment", { ...good, path: "/a/../b" }, "backend_path"],
+    ["an encoded dot-dot segment", { ...good, path: "/a/%2E%2e/b" }, "backend_path"],
+    ["a mixed encoded dot-dot segment", { ...good, path: "/a/.%2e/b" }, "backend_path"],
+    ["a mixed encoded dot-dot segment, other order", { ...good, path: "/a/%2e./b" }, "backend_path"],
+    ["a mixed encoded dot-dot segment, upper case", { ...good, path: "/a/.%2E" }, "backend_path"],
+    ["a double slash", { ...good, path: "/a//b" }, "backend_path"],
+    ["a leading double slash", { ...good, path: "//host/a" }, "backend_path"],
+    ["a backslash", { ...good, path: "/a\\b" }, "backend_path"],
+    ["a NUL", { ...good, path: "/a\u0000b" }, "backend_path"],
+    ["a leftover percent", { ...good, path: "/a%zz" }, "backend_path"],
+    ["a trailing percent", { ...good, path: "/a%" }, "backend_path"],
+    ["an absolute URL", { ...good, path: "https://evil.example/a" }, "backend_path"],
+    ["a path without a leading slash", { ...good, path: "a/b" }, "backend_path"],
+    ["a path over 2048 characters", { ...good, path: "/" + "a".repeat(2048) }, "backend_path"],
+    ["a body over the cap", { ...good, body: "x".repeat(1024 * 1024 + 1) }, "backend_body_size"],
+    ["a body over the cap in bytes, not characters", { ...good, body: "é".repeat(600 * 1024) }, "backend_body_size"],
+    ["a body on a GET", { method: "GET", path: "/a", body: "x" }, "backend_args"],
+    ["a body that is not text", { ...good, body: { a: 1 } }, "backend_args"],
+    ["an extra key", { ...good, headers: {} }, "backend_args"],
+  ];
+  for (const [name, args, reason] of refused) {
+    it(`refuses ${name} with ${reason}`, () => {
+      expect(checkCall(fetchCall(args))).toEqual({ ok: false, reason });
+    });
+  }
+
+  it("accepts the relay's shape and leaves an encoded slash alone", () => {
+    for (const args of [good, { method: "GET", path: "/" }, { method: "DELETE", path: "/a/b%2Fc" }, { method: "PUT", path: "/a", body: "x".repeat(1024 * 1024 - 1) }]) {
+      const r = checkCall(fetchCall(args));
+      // The message cap (256 KiB) is the smaller limit for a big body; the body rule itself passes.
+      expect(r.ok || r.reason === "size").toBe(true);
+    }
+    expect(checkCall(fetchCall(good))).toEqual({ ok: true, call: { id: "f1", op: "backend.fetch", args: good } });
+    expect(checkCall(fetchCall({ method: "DELETE", path: "/a/b%2Fc" })).ok).toBe(true);
+  });
+
+  it("sends a valid call on unchanged, and an invalid one never reaches the transport (answered invalid_request, counted)", async () => {
+    const w = fakeWorld();
+    const frame = w.makeFrame("a");
+    const handle = attach(w, frame);
+    const a = await hello(w, frame);
+    a.port.postMessage(fetchCall(good, "ok"));
+    a.port.postMessage(fetchCall({ ...good, path: "/a/../b" }, "bad"));
+    a.port.postMessage(fetchCall({ ...good, body: "x".repeat(2 * 1024 * 1024) }, "big"));
+    await tick();
+    expect(w.calls.map((c) => c.body)).toEqual([{ op: "backend.fetch", args: good, bundle_sha256: HASH_A }]);
+    expect(a.inbox.find((m) => m.id === "ok").ok).toBe(true);
+    expect(a.inbox.find((m) => m.id === "bad")).toEqual({ v: 1, id: "bad", ok: false, error: { code: "invalid_request", message: ERROR_MESSAGES.invalid_request } });
+    expect(a.inbox.find((m) => m.id === "big").error.code).toBe("invalid_request");
+    expect(handle.stats()).toMatchObject({ backend_path: 1, backend_body_size: 1 });
   });
 });
