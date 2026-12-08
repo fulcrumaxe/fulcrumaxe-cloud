@@ -32,6 +32,12 @@ export async function listTwinParityDue(pool: Pick<Pool, 'query'>, limit = 50): 
   return rows.map((r) => ({ accountId: r.account_id, twinId: r.twin_id, dueAtMs: Number(r.due_ms), dueNow: r.due_now }));
 }
 
+/** Ready or conflicting twins with no due mark and no lease whose parity was last checked more than `ageS` seconds ago, or never (`twin_parity_list_stale`, migration 1190): the account and the twin, nothing else. */
+export async function listStaleTwinParity(pool: Pick<Pool, 'query'>, limit: number, ageS: number): Promise<Array<{ accountId: string; twinId: string }>> {
+  const { rows } = await pool.query<{ account_id: string; twin_id: string }>('SELECT account_id, twin_id FROM twin_parity_list_stale($1::integer, $2::integer)', [limit, ageS]);
+  return rows.map((r) => ({ accountId: r.account_id, twinId: r.twin_id }));
+}
+
 /** Every twin whose next step is a job, not under a lease (`twin_work_list`). */
 export async function listTwinWork(pool: Pick<Pool, 'query'>, limit = 50): Promise<TwinWorkItem[]> {
   const { rows } = await pool.query<{ account_id: string; twin_id: string; o_kind: TwinWorkKind }>('SELECT account_id, twin_id, o_kind FROM twin_work_list($1::integer)', [limit]);

@@ -174,7 +174,7 @@ describe("computePlaneParity", () => {
       expect((await makeFake(w).run()).result, JSON.stringify(body)).toBe("unavailable");
     }
     // A default branch that is not `main` is a lasting condition, not an outage: its own result, naming the side (public here).
-    const odd = await makeFake(chainWorld(3, BASE, { defaultBranch: "master" })).run();
+    const odd = await makeFake(chainWorld(3, BASE, { defaultBranch: "not..plain" })).run();
     expect([odd.result, odd.limitSide, odd.privateSha, odd.paths]).toEqual(["unsupported_branch", "public", null, []]);
     expect((await makeFake(chainWorld(3, BASE)).run({ deadline: Date.now() - 1 })).result).toBe("unavailable");
   });

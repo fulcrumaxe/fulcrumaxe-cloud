@@ -47,6 +47,7 @@ import { createTwinSeedHandler } from "../setup/twinSeed.js";
 import { createTwinPublishHandler } from "../setup/twinPublish.js";
 import { createTwinSyncHandler } from "../setup/twinSync.js";
 import { appArmorBlocksUserns } from "../setup/usernsDetect.js";
+import { createTwinSyncDirectHandler } from "../setup/twinSyncDirect.js";
 import { createProjectSetupHandler, setupHandlerFor } from "../setup/projectSetup.js";
 import { createHostSetupVm, type HostGuestDeps } from "../setup/hostGuest.js";
 import { carryCapabilityArmed, createStateCarryClient } from "../engineSession/carryClient.js";
@@ -972,7 +973,10 @@ export async function runCommand(ctx: CommandContext, host: RunHost, hooks: RunH
       // D#845 ON-27c2: `twin_publish` runs on the host too (no guest, no model): it cuts the twin's change from this machine's own mirror and sends it to the public repository with the job's own one-use credential. Same offer rule as the seed.
       const twinPublishHandler = createTwinPublishHandler({ mirrors, client, github: setupRevoker, transport: createGitTransport(), workRoot: path.join(stateDir, "twin-publish") });
       // D#845 ON-27d2: `twin_sync` runs on the host too (no guest, no model): it reads the public repository anonymously, builds one commit on the twin's tip from this machine's own mirror and pushes it to a branch of the twin with the job's own one-use credential. Same offer rule.
-      const twinSyncHandler = createTwinSyncHandler({ git: setupParts.git, mirrors, client, revoke: (token) => setupRevoker.revokeToken(token), scratchRoot: path.join(stateDir, "twin-sync") });
+      const twinSyncDeps = { git: setupParts.git, mirrors, client, revoke: (token: string) => setupRevoker.revokeToken(token), scratchRoot: path.join(stateDir, "twin-sync") };
+      // D#845 TR-8b: a twin in two-repo mode takes the direct variant (one commit on its default branch); every other twin keeps the sync branch.
+      const [twinSyncBranchHandler, twinSyncDirectHandler] = [createTwinSyncHandler(twinSyncDeps), createTwinSyncDirectHandler(twinSyncDeps)];
+      const twinSyncHandler: typeof twinSyncBranchHandler = (ctx) => (ctx.job.args.mode === "direct" ? twinSyncDirectHandler(ctx) : twinSyncBranchHandler(ctx));
       const sessionLock = createSessionLock();
       const leaseOn = sessionHandlers !== undefined && inventoryListed();
       leaseGuard.bind(leaseOn ? sessionStopperOf(sessionHandlers.engine_session_stop, sessionLock) : undefined);

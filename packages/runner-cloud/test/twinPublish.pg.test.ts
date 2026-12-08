@@ -127,7 +127,7 @@ describe("twin publish [pg]", () => {
     return id;
   }
   /** A fresh account with a public repo, a READY private twin (published up to BASE), the twin's setup, a machine that lists twin_v1 and the twin placed on it. */
-  async function rig(o: { caps?: string[]; placed?: boolean; setup?: boolean; state?: string; published?: string | null; pr?: number } = {}): Promise<Rig> {
+  async function rig(o: { caps?: string[]; placed?: boolean; setup?: boolean; state?: string; published?: string | null; pr?: number; mode?: string } = {}): Promise<Rig> {
     const who = await seedAccount(h.admin, randomUUID());
     await h.admin.query("UPDATE repos SET gh_owner = 'acme', gh_name = 'widgets' WHERE id = $1", [who.repoId]);
     const publicGh = Number((await h.admin.query<{ gh_repo_id: string }>("SELECT gh_repo_id FROM repos WHERE id = $1", [who.repoId])).rows[0]!.gh_repo_id);
@@ -150,6 +150,7 @@ describe("twin publish [pg]", () => {
        VALUES ($1, $2, $3, $4, 'widgets-private', $5, $6, $7, CASE WHEN $7 = 'removed' THEN now() END, $8, $8, $9, ARRAY['docs/plan/**'], ARRAY['.github/workflows/engine.yml'])`,
       [twinId, who.accountId, who.repoId, privateId, privateGh, who.userId, o.state ?? "ready", published, o.pr ?? null],
     );
+    if (o.mode !== undefined) await h.admin.query("UPDATE repo_twins SET mode = $2 WHERE id = $1", [twinId, o.mode]);
     return { who, key, runnerId, publicId: who.repoId, privateId, publicGh, privateGh, twinId, setupId, adminUser: await addUser(who.accountId, "admin"), memberUser: await addUser(who.accountId, "member") };
   }
   const principal = (r: Rig, userId: string | null = r.adminUser) => ({ accountId: r.who.accountId, userId });
@@ -396,6 +397,14 @@ describe("twin publish [pg]", () => {
       expect(await failureOf(() => issue(empty, { deps: depsFor({ pullRequests: github({}) }) }))).toEqual({ status: 503, code: "github_unavailable" });
       expect(await failureOf(() => issue(empty, { deps: depsFor({ engineCommandSigner: async () => null }) }))).toEqual({ status: 503, code: "not_configured" });
       for (const x of [noSetup, unplaced, revoked, empty]) expect(await jobRows(x.setupId)).toEqual([]);
+    });
+
+    it("issues nothing for a twin in two-repo mode: it is not published, and GitHub is not asked", async () => {
+      const r = await rig({ mode: "two_repo" });
+      const mintsBefore = calls.mints.length;
+      expect(await failureOf(() => issue(r))).toEqual({ status: 409, code: "publish_off" });
+      expect(await jobRows(r.setupId)).toEqual([]);
+      expect(calls.mints.length).toBe(mintsBefore);
     });
 
     it("publishes only to a public repository whose default branch is main, and issues and mints nothing otherwise", async () => {

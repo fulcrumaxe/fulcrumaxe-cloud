@@ -1,7 +1,7 @@
 import type { Pool, PoolClient } from 'pg';
 import { withTenant } from '../tenancy/withTenant.js';
 import { PARITY_CHECK_MS, PARITY_CONCURRENCY, PARITY_LEASE_SECONDS, PARITY_MAX_PER_TICK, PARITY_START_BUDGET_MS, PARITY_WRITE_MARGIN_MS } from './planeParityChecks.js';
-import { claimTwinWork, listTwinParityDue, listTwinWork, recordTwinParity, type DueTwinParity, type TwinParityRecord, type TwinWorkItem } from './twinWork.js';
+import { claimTwinWork, listStaleTwinParity, listTwinParityDue, listTwinWork, recordTwinParity, type DueTwinParity, type TwinParityRecord, type TwinWorkItem } from './twinWork.js';
 
 /**
  * D#845 ON-27d4b: the twin sweep, beside `sweepPlaneParity` in the setup-request-check tick (twin parity mirrors plane parity: the same two-installation compute, the same due list). It runs two passes, each over a cross-tenant list
@@ -90,6 +90,10 @@ const dueMs = async (client: PoolClient, accountId: string, twinId: string): Pro
   return v === null || v === undefined ? null : Number(v);
 };
 
+/** D#845 TR-8d (FU-553 item 3): a twin whose parity was not checked for this long is marked due again, so a push notification that was dropped costs a delay and not the twin's sync. */
+export const TWIN_BACKSTOP_AGE_S = 6 * 3600;
+const TWIN_BACKSTOP_MAX_PER_TICK = 20;
+
 export async function sweepTwins(deps: TwinSweepDeps): Promise<TwinSweepCounts> {
   const now = deps.now ?? Date.now;
   const log = deps.log ?? ((line: string) => console.info(line));
@@ -110,6 +114,24 @@ export async function sweepTwins(deps: TwinSweepDeps): Promise<TwinSweepCounts> 
     await Promise.all(Array.from({ length: Math.min(PARITY_CONCURRENCY, items.length) }, worker));
     if (next < items.length) later.push(startedAt + 1000);
   };
+
+  // ---- backstop: twins nobody has marked for a long while are marked, the same mark a push makes (the due list below then finds them) ----
+  try {
+    for (const stale of await listStaleTwinParity(deps.pool, TWIN_BACKSTOP_MAX_PER_TICK, TWIN_BACKSTOP_AGE_S)) {
+      try {
+        await withTenant(deps.pool, stale.accountId, async (client) => {
+          const repo = (await client.query<{ private_repo_id: string | null }>('SELECT private_repo_id FROM repo_twins WHERE account_id = $1::uuid AND id = $2::uuid', [stale.accountId, stale.twinId])).rows[0]?.private_repo_id ?? null;
+          if (repo !== null) await client.query('SELECT o_result FROM twin_parity_mark_due($1::uuid, $2::uuid, NULL)', [stale.twinId, repo]);
+        });
+      } catch (error) {
+        // fx-swallow-ok: counted and logged by id and a fixed code; the next tick lists again
+        fail('twin_sweep.backstop_mark_failed', stale.twinId, error);
+      }
+    }
+  } catch (error) {
+    // fx-swallow-ok: counted and logged by a fixed code; the next tick lists again
+    fail('twin_sweep.backstop_list_failed', 'backstop', error);
+  }
 
   // ---- parity ----
   let due: DueTwinParity[] = [];
@@ -208,6 +230,13 @@ export async function sweepTwins(deps: TwinSweepDeps): Promise<TwinSweepCounts> 
       const { ports } = deps;
       if (item.kind === 'seed') await ports.seed.check(principal, item.twinId);
       else if (item.kind === 'publish') {
+        // D#845 TR-8: a twin in two-repo mode is not published (its sync is direct), so the tick never issues one for it.
+        const mode = await withTenant(deps.pool, item.accountId, async (client) => (await client.query<{ mode: string }>('SELECT mode FROM repo_twins WHERE account_id = $1::uuid AND id = $2::uuid', [item.accountId, item.twinId])).rows[0]?.mode ?? null);
+        if (mode === 'two_repo') {
+          counts.skipped += 1;
+          log(JSON.stringify({ event: 'twin_sweep.work_skip', twin_id: item.twinId, code: 'publish_off' }));
+          return;
+        }
         if ((await ports.publish.check(principal, item.twinId)) === 'not_ready') await ports.publish.issue(principal, item.twinId);
       } else {
         const checked = await ports.sync.check(principal, item.twinId);

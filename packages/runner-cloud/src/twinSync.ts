@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
-import { MACHINE_JOB_MAX_LIFE_S, TWIN_SYNC_MAX_PATHS, isTwinSyncPath, twinSyncBranch, type MachineJob } from "@fulcrumaxe/runner-protocol";
+import { MACHINE_JOB_MAX_LIFE_S, TWIN_SYNC_MAX_PATHS, isTwinDefaultBranch, isTwinSyncPath, twinSyncBranch, type MachineJob } from "@fulcrumaxe/runner-protocol";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { RunnerHttpError, pgCode, type RunnerCloudDeps } from "./http.js";
 import { requireMemberRole } from "./memberRole.js";
@@ -24,6 +24,8 @@ const refuse = (status: number, code: string, message: string): RunnerHttpError 
 
 interface TwinFacts {
   state: string;
+  /** `two_repo`: the twin syncs straight onto its default branch (D#845 TR-8); `private_twin`: through a branch and a pull request. */
+  mode: string;
   synced: string | null;
   syncPr: number | null;
   public: { id: string; ghId: number; owner: string | null; name: string | null };
@@ -35,8 +37,8 @@ interface TwinFacts {
 
 async function readFacts(client: PoolClient, accountId: string, twinId: string): Promise<TwinFacts | null> {
   const t = (
-    await client.query<{ public_repo_id: string; private_repo_id: string | null; state: string; synced_public_sha: string | null; sync_pr: number | null; binary_globs: string[] } & Omit<TwinFacts["set"], "blob_globs">>(
-      `SELECT public_repo_id, private_repo_id, state, synced_public_sha, sync_pr, overlay_globs, install_paths, binary_globs, identifier_rules_path, plan_data_rules_path
+    await client.query<{ public_repo_id: string; private_repo_id: string | null; state: string; mode: string; synced_public_sha: string | null; sync_pr: number | null; binary_globs: string[] } & Omit<TwinFacts["set"], "blob_globs">>(
+      `SELECT public_repo_id, private_repo_id, state, mode, synced_public_sha, sync_pr, overlay_globs, install_paths, binary_globs, identifier_rules_path, plan_data_rules_path
          FROM repo_twins WHERE account_id = $1 AND id = $2 AND state <> 'removed'`,
       [accountId, twinId],
     )
@@ -51,7 +53,7 @@ async function readFacts(client: PoolClient, accountId: string, twinId: string):
   const placed = (await client.query<{ runner_id: string }>("SELECT pl.runner_id FROM project_placements pl JOIN runners r ON r.account_id = pl.account_id AND r.id = pl.runner_id AND r.revoked_at IS NULL WHERE pl.account_id = $1 AND pl.repo_id = $2", [accountId, t.private_repo_id])).rows[0];
   const setup = (await client.query<{ id: string }>("SELECT id FROM project_setups WHERE account_id = $1 AND repo_id = $2 ORDER BY created_at DESC, id LIMIT 1", [accountId, t.private_repo_id])).rows[0];
   return {
-    state: t.state, synced: t.synced_public_sha, syncPr: t.sync_pr, public: pub, private: prv, runnerId: placed?.runner_id ?? null, setupId: setup?.id ?? null,
+    state: t.state, mode: t.mode, synced: t.synced_public_sha, syncPr: t.sync_pr, public: pub, private: prv, runnerId: placed?.runner_id ?? null, setupId: setup?.id ?? null,
     set: { overlay_globs: t.overlay_globs, install_paths: t.install_paths, blob_globs: t.binary_globs, identifier_rules_path: t.identifier_rules_path, plan_data_rules_path: t.plan_data_rules_path },
   };
 }
@@ -66,7 +68,7 @@ export type IssuedTwinSync = { outcome: "issued"; job_id: string; attempt: numbe
 
 /** `userId` is null for the tick's own session (no person); a person must be an owner or admin (the definer re-checks). `paths` are the ones the parity found pending, at most 200, each a plain repository path. */
 export async function issueTwinSync(deps: RunnerCloudDeps, principal: { accountId: string; userId: string | null }, twinId: string, paths: readonly string[]): Promise<IssuedTwinSync> {
-  if (paths.length < 1 || paths.length > TWIN_SYNC_MAX_PATHS || new Set(paths).size !== paths.length || !paths.every(isTwinSyncPath)) throw refuse(400, "bad_paths", "the paths to bring in are not a list of 1 to 200 distinct repository paths");
+  if (paths.length > TWIN_SYNC_MAX_PATHS || new Set(paths).size !== paths.length || !paths.every(isTwinSyncPath)) throw refuse(400, "bad_paths", "the paths to bring in are not a list of 1 to 200 distinct repository paths");
   const signer = (await deps.engineCommandSigner?.()) ?? null;
   const port = deps.pullRequests ?? null;
   if (signer?.signMachineJob === undefined || port === null) throw refuse(503, "not_configured", "the cloud cannot issue a twin sync now");
@@ -81,6 +83,9 @@ export async function issueTwinSync(deps: RunnerCloudDeps, principal: { accountI
   });
   if (facts === null) throw refuse(404, "not_found", "no such private twin");
   if (facts.state !== "ready") throw refuse(409, "twin_state", "the private twin is not ready to sync");
+  // A two-repo twin syncs directly and names no paths (the whole public tree is read); a branch sync must name some.
+  const direct = facts.mode === "two_repo";
+  if (!direct && paths.length < 1) throw refuse(400, "bad_paths", "the paths to bring in are not a list of 1 to 200 distinct repository paths");
   if (facts.syncPr !== null) throw refuse(409, "sync_open", "a sync pull request is open; merge or close it first");
   if (facts.public.owner === null || facts.public.name === null || facts.private.owner === null || facts.private.name === null) throw refuse(409, "repo_unnamed", "a repository has no name on record");
   if (facts.setupId === null) throw refuse(409, "setup_not_found", "the private twin has no setup");
@@ -92,18 +97,21 @@ export async function issueTwinSync(deps: RunnerCloudDeps, principal: { accountI
   let base: string | null;
   let tip: string | null;
   let publicBranch: string;
+  let privateBranch: string;
   try {
-    base = await tipOf(port, prv, await port.defaultBranch(prv));
+    privateBranch = await port.defaultBranch(prv);
+    base = await tipOf(port, prv, privateBranch);
     publicBranch = await port.defaultBranch(pub);
-    tip = publicBranch === "main" ? await tipOf(port, pub, "main") : null;
+    tip = await tipOf(port, pub, publicBranch);
   } catch (error) {
     if (error instanceof RunPullRequestError) throw refuse(503, "github_unavailable", "GitHub could not be asked");
     throw error;
   }
-  // The sync reads the public repo's main, as the publish writes to it: any other default would never be in step with what the twin publishes.
-  if (publicBranch !== "main") throw refuse(409, "public_default_branch_not_main", "only a public repository whose default branch is main can be synced");
+  if (!isTwinDefaultBranch(publicBranch)) throw refuse(409, "public_default_branch_name", "the public repository's default branch has a name the sync cannot use");
+  // A direct job signs the twin's default branch, and the database refuses a name it cannot use: refuse it here as the public side is, with a word of its own, not as a 403 "forbidden".
+  if (direct && !isTwinDefaultBranch(privateBranch)) throw refuse(409, "private_default_branch_name", "the private repository's default branch has a name the sync cannot use");
   if (base === null) throw refuse(409, "default_branch_empty", "the private repository has no commit on its default branch");
-  if (tip === null) throw refuse(409, "default_branch_empty", "the public repository has no commit on main");
+  if (tip === null) throw refuse(409, "default_branch_empty", "the public repository has no commit on its default branch");
   if (tip === facts.synced) return { outcome: "in_sync" };
   if (Buffer.byteLength(JSON.stringify(facts.set), "utf8") > MAX_SET_BYTES) throw refuse(409, "private_set_too_large", "the private paths are too many to sync");
   const jobId = randomUUID();
@@ -113,10 +121,9 @@ export async function issueTwinSync(deps: RunnerCloudDeps, principal: { accountI
     v: 1, job_id: jobId, runner_id: facts.runnerId, repo_gh_id: facts.private.ghId, setup_id: facts.setupId, requires_engine: "any", issued_at: issued.toISOString(), expires_at: expires.toISOString(), kind: "twin_sync",
     args: {
       twin_id: id,
-      public: { owner: pub.owner, name: pub.name, gh_id: facts.public.ghId, tip },
+      public: { owner: pub.owner, name: pub.name, gh_id: facts.public.ghId, tip, ...(publicBranch === "main" ? {} : { ref: publicBranch }) },
       private: { owner: prv.owner, name: prv.name, gh_id: facts.private.ghId, base },
-      branch: twinSyncBranch(tip),
-      paths: [...paths],
+      ...(direct ? { mode: "direct", branch: privateBranch, synced: facts.synced } : { branch: twinSyncBranch(tip), paths: [...paths] }),
       private_set: facts.set,
     },
   } as MachineJob);
@@ -136,6 +143,7 @@ export async function issueTwinSync(deps: RunnerCloudDeps, principal: { accountI
     no_setup: [409, "setup_not_found", "the private twin has no setup"],
     not_placed: [409, "setup_not_placed", "the private twin is not placed on a machine"],
     job_live: [409, "sync_live", "a job of this twin is already under way, or a sync is waiting to be checked"],
+    backoff: [409, "sync_backoff", "the last sync met a change on the private repository's own files; the tick tries again six hours after it"],
   };
   if (row.o_result !== "ok" || row.o_attempt === null) {
     const [status, code, message] = refusals[row.o_result] ?? [409, "twin_state", "the private twin cannot be synced now"];

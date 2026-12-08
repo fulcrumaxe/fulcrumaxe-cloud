@@ -45,11 +45,11 @@ export interface TwinSyncDeps {
 
 /** The platform's identity on the sync commit. A fixed one: nothing of the public side (an author, a committer, an address) is ever copied. */
 export const TWIN_SYNC_IDENTITY = { name: "fulcrumaxe syncer", email: "syncer@noreply.invalid" } as const;
-const FULL = /^[0-9a-f]{40}$/;
-const PUBLIC_REF = "refs/fx-sync/public";
-type Code = "bad_input" | "private_path_change" | "no_changes" | "sync_unsafe_path" | "public_unavailable" | "public_tip_moved" | "private_tip_moved" | "pairing_changed" | "twin_fetch_failed" | "twin_too_large" | "branch_exists" | "push_failed";
+export const FULL = /^[0-9a-f]{40}$/;
+export const PUBLIC_REF = "refs/fx-sync/public";
+export type Code = "conflict" | "bad_input" | "private_path_change" | "no_changes" | "sync_unsafe_path" | "public_unavailable" | "public_tip_moved" | "private_tip_moved" | "pairing_changed" | "twin_fetch_failed" | "twin_too_large" | "branch_exists" | "push_failed";
 
-class Stop extends Error {
+export class Stop extends Error {
   constructor(readonly sub: "twin_fetch" | "push", readonly code: Code, readonly reason: string) {
     super(code);
   }
@@ -62,7 +62,7 @@ export function privatePatternsOf(job: MachineJobOf<"twin_sync">): string[] {
 }
 
 /** The scratch root, made 0700 or checked to be: a real directory (never a link). */
-function ensureRoot(root: string): void {
+export function ensureRoot(root: string): void {
   if (!path.isAbsolute(root)) throw new TypeError("the scratch root must be absolute");
   mkdirSync(root, { recursive: true, mode: 0o700 });
   const stat = lstatSync(root);
@@ -70,7 +70,7 @@ function ensureRoot(root: string): void {
 }
 
 /** The bytes of every object this scratch repository holds itself (loose and packed), as `count-objects -v` counts them in KiB; the mirror's objects are not counted. */
-async function storedBytes(git: Git, repo: string): Promise<number> {
+export async function storedBytes(git: Git, repo: string): Promise<number> {
   const out = await git.run("mirror_failed", ["-C", repo, "count-objects", "-v"]);
   const kib = (key: string): number => Number(out.match(new RegExp(`^${key}: (\\d+)$`, "m"))?.[1] ?? Number.NaN);
   const total = (kib("size") + kib("size-pack") + kib("size-garbage")) * 1024;
@@ -78,7 +78,7 @@ async function storedBytes(git: Git, repo: string): Promise<number> {
   return total;
 }
 
-function targetOf(deps: TwinSyncDeps, repo: { id: string; owner: string; name: string }): { url: string; target: URL } {
+export function targetOf(deps: TwinSyncDeps, repo: { id: string; owner: string; name: string }): { url: string; target: URL } {
   const url = (deps.remoteUrl ?? githubUrl)(repo);
   const target = new URL(url);
   const loopback = target.hostname === "127.0.0.1" || target.hostname === "localhost";
@@ -88,13 +88,14 @@ function targetOf(deps: TwinSyncDeps, repo: { id: string; owner: string; name: s
 
 export function createTwinSyncHandler(deps: TwinSyncDeps): MachineJobHandler<"twin_sync"> {
   return async ({ job, reporter, signal }) => {
-    const { public: from, private: to, paths } = job.args;
+    const { public: from, private: to } = job.args;
+    const paths = job.args.paths ?? [];
     let token: string | undefined;
     let scratch: string | undefined;
     let at: "twin_fetch" | "push" = "twin_fetch";
     try {
       // The schema already refuses a job that is not homed on the twin; this is the same fence at the point of use.
-      if (job.setup_id === undefined || to.gh_id !== job.repo_gh_id || from.gh_id === job.repo_gh_id || !FULL.test(from.tip) || !FULL.test(to.base) || job.args.branch !== twinSyncBranch(from.tip) || paths.length < 1 || new Set(paths).size !== paths.length || !paths.every(isTwinSyncPath)) {
+      if (job.setup_id === undefined || to.gh_id !== job.repo_gh_id || from.gh_id === job.repo_gh_id || !FULL.test(from.tip) || !FULL.test(to.base) || job.args.mode !== undefined || job.args.branch !== twinSyncBranch(from.tip) || paths.length < 1 || new Set(paths).size !== paths.length || !paths.every(isTwinSyncPath)) {
         throw new Stop("twin_fetch", "bad_input", "target");
       }
       const overlay = compileOverlay(privatePatternsOf(job));
@@ -124,7 +125,7 @@ export function createTwinSyncHandler(deps: TwinSyncDeps): MachineJobHandler<"tw
       const source = targetOf(deps, { id: String(from.gh_id), owner: from.owner, name: from.name });
       const anonymous = withCredential(deps.git, undefined, source.target);
       try {
-        await anonymous.run("mirror_failed", ["-C", scratch, "fetch", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--no-auto-gc", "--", source.url, `+refs/heads/main:${PUBLIC_REF}`], [["transfer.unpackLimit", "1"]], deps.fetchTimeoutMs);
+        await anonymous.run("mirror_failed", ["-C", scratch, "fetch", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--no-auto-gc", "--", source.url, `+refs/heads/${from.ref ?? "main"}:${PUBLIC_REF}`], [["transfer.unpackLimit", "1"]], deps.fetchTimeoutMs);
       } catch {
         // fx-swallow-ok: replaced by one closed code; git's own text can hold the address
         throw new Stop("twin_fetch", "public_unavailable", "fetch");

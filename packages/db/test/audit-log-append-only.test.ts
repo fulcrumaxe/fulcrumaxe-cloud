@@ -587,6 +587,8 @@ describe('audit_write / audit_write_system: append-only, unforgeable audit_log (
         '1185_account_purge.sql',
         // 1188 (Forge FA-15) adds functions over 1183's app_relay_calls and restates three of 1183's, so it goes with them.
         '1188_app_relay_runner.sql',
+        // 1189 (D#845 TR-8a) restates 1111's twin sync issue, head and progress functions and adds one over 1053's machine_jobs, so it goes with them.
+        '1189_twin_sync_direct.sql',
       ];
       const AUDIT_WRITE_MIGRATIONS = allFiles.filter(
         (f) => BUILDS_ON_HELD_BACK.includes(f) || isAuditWriteMigration(readFileSync(path.join(DEFAULT_MIGRATIONS_DIR, f), 'utf8')),
