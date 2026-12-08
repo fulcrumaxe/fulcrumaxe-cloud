@@ -59,6 +59,8 @@ const PRELUDE = [
 
 /** args: branch, owner/name. */
 export const BOOTSTRAP = [...PRELUDE, "BRANCH=$1; REPO=$2", 'cd "$W"', 'git checkout -q -b "$BRANCH"', 'bash "$E/loop-bootstrap/bootstrap.sh" --repo "$REPO" --branch "$BRANCH" "$W"'].join("\n");
+/** D#893 NS-C-B3: the same command with the engine's `--migrate-layout` (the move to the new layout), run only for a signed job that says `migrate_layout: true`. */
+export const BOOTSTRAP_MIGRATE = [...PRELUDE, "BRANCH=$1; REPO=$2", 'cd "$W"', 'git checkout -q -b "$BRANCH"', 'bash "$E/loop-bootstrap/bootstrap.sh" --repo "$REPO" --branch "$BRANCH" --migrate-layout "$W"'].join("\n");
 
 /** The host's answers plus the engine's scan of the repo, as the answers file the engine reads. Prints the `--language` it settled on. */
 const MERGE = [

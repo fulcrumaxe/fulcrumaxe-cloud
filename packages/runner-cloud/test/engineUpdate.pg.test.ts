@@ -4,7 +4,9 @@ import { MACHINE_JOB_CLAIM_PATH, setupProgressPath, setupPushTokenPath, signMach
 import { seedAccount, type SeedRefs } from "@fx/db/test/helpers/seed.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { HELLO_PATH, machineJobClaimRun, readEngineBehind, readEngineUpdateCard, removeProjectRoute, runnerHello, setupProgressRun, setupPushTokenRun, toResponse, updateEngine, type RunnerCloudDeps } from "../src/index.js";
+import { createRunPullRequestPort } from "../src/runPullRequest.js";
 import { harness, newKey, registerKey, respond, signed, type Harness, type TestKey } from "./helpers.js";
+import { FAKE_APP_LOGIN, FakeGithub, openInstallationKinds } from "./helpers/githubFake.js";
 
 const SHA = "c".repeat(40);
 const TAR = "e".repeat(64);
@@ -47,7 +49,7 @@ describe("engine update [pg]", () => {
 
   interface Rig { who: SeedRefs; key: TestKey; runnerId: string; setupId: string; repo2: string; setup2: string }
   /** A fresh account with TWO installed repos (engine 1.0.0), both placed on one machine (hello at protocol 22). */
-  async function rig(o: { version?: string | null; phase?: string } = {}): Promise<Rig> {
+  async function rig(o: { version?: string | null; phase?: string; caps?: string[] } = {}): Promise<Rig> {
     const who = await seedAccount(h.admin, randomUUID());
     await h.admin.query("UPDATE repos SET gh_owner = 'acme', gh_name = 'widgets' WHERE id = $1", [who.repoId]);
     const repo2 = randomUUID();
@@ -55,7 +57,7 @@ describe("engine update [pg]", () => {
     const machine = async () => {
       const key = newKey();
       const runnerId = await registerKey(h.admin, who.accountId, who.userId, key);
-      const hello = await respond(() => runnerHello(h.deps(), signed(key, HELLO_PATH, { protocol_version: 22, binary_version: "0.5.0", model_auth_present: true, isolation: "host_sandbox", capabilities: ["project_setup_v1"], facts: { os: "linux", arch: "x64", mem_gb_bucket: 16, cpus: 8, sandbox_engine: "os_sandbox" } })));
+      const hello = await respond(() => runnerHello(h.deps(), signed(key, HELLO_PATH, { protocol_version: 22, binary_version: "0.5.0", model_auth_present: true, isolation: "host_sandbox", capabilities: o.caps ?? ["project_setup_v1"], facts: { os: "linux", arch: "x64", mem_gb_bucket: 16, cpus: 8, sandbox_engine: "os_sandbox" } })));
       expect(hello.status).toBe(200);
       return { key, runnerId };
     };
@@ -371,6 +373,122 @@ describe("engine update [pg]", () => {
       expect((await jobRow(r.setupId)).state).toBe("expired");
       expect(await setupRow(r.setupId)).toMatchObject({ phase: "done", state: "started", failure_code: null });
       expect((await update(r)).status).toBe(200);
+    });
+  });
+
+  describe("the move to the new layout (D#893 NS-C-B3 a)", () => {
+    const CAPS = ["project_setup_v1", "engine_migrate_layout_v1"];
+    const RECORD = ".autonomous-team/engine-install.json";
+    /** acme/widgets on a strict fake GitHub, holding the given install record (none: no record), read through the real port and the fence. */
+    function github(record: string | null) {
+      const fake = new FakeGithub();
+      const repo = fake.addRepo("acme", "widgets");
+      if (record !== null) {
+        repo.files.push(RECORD);
+        repo.contents.set(RECORD, record);
+      }
+      const port = createRunPullRequestPort({ open: openInstallationKinds(fake), appLogin: async () => FAKE_APP_LOGIN, sleep: async () => undefined });
+      return { fake, port };
+    }
+    const layoutRecord = (layout?: unknown) => JSON.stringify({ engine_version: "1.0.0", ...(layout === undefined ? {} : { layout }) });
+    const migrate = (r: Rig, port: unknown, repo = r.who.repoId) => updateEngine(depsFor({ setupInstall: port as never }), as(r), repo, { migrateLayout: true });
+    const noJobs = async (r: Rig) => expect(await updates(r.who.accountId)).toEqual([]);
+
+    it("issues a signed engine_update job with migrate_layout: true to a machine that lists engine_migrate_layout_v1, for an install the record names layout 1", async () => {
+      await reset(["1.2.0", { commit: "9".repeat(40) }]);
+      const r = await rig({ caps: CAPS });
+      const { fake, port } = github(layoutRecord(1));
+      const res = await migrate(r, port);
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject({ from_version: "1.0.0", to_version: "1.2.0", branch: "fx/engine-update-1.2.0" });
+      expect(verifyMachineJob((await jobRow(r.setupId)).job, keyring, r.runnerId)).toMatchObject({ kind: "engine_update", args: { branch: "fx/engine-update-1.2.0", migrate_layout: true, engine: { version: "1.2.0", commit_sha: "9".repeat(40) } } });
+      expect(fake.calls.map((c) => c.label)).toEqual(["A1 EngineInstallRecord"]);
+      expect(fake.denied).toBe(0);
+      expect(await updates(r.who.accountId)).toHaveLength(1);
+    });
+
+    it("a plain update never carries the argument, and a legacy record without a layout key is layout 1", async () => {
+      await reset(["1.2.0"]);
+      const r = await rig({ caps: CAPS });
+      expect((await update(r)).status).toBe(200);
+      expect((verifyMachineJob((await jobRow(r.setupId)).job, keyring, r.runnerId).args as Record<string, unknown>)["migrate_layout"]).toBeUndefined();
+      const legacy = await rig({ caps: CAPS });
+      expect((await migrate(legacy, github(layoutRecord()).port)).status).toBe(200);
+    });
+
+    it("refuses a runner without the capability by name, reads nothing from GitHub, signs nothing, and does not fall back to a plain update", async () => {
+      await reset(["1.2.0"]);
+      for (const caps of [["project_setup_v1"], undefined]) {
+        const r = await rig(caps === undefined ? {} : { caps });
+        const { fake, port } = github(layoutRecord(1));
+        expect(await refusal(migrate(r, port))).toEqual({ status: 409, code: "capability_missing" });
+        expect(fake.calls).toEqual([]);
+        await noJobs(r);
+        expect((await h.admin.query("SELECT 1 FROM machine_jobs WHERE setup_id = $1", [r.setupId])).rows).toEqual([]);
+        // the same machine still takes the plain update the person asks for
+        expect((await update(r)).status).toBe(200);
+      }
+    });
+
+    it("UNKNOWN is never offered: every way the layout cannot be read, and a repository whose name the cloud does not have, is layout_unknown with nothing signed", async () => {
+      await reset(["1.2.0"]);
+      const unknowns: Array<[string, string | null]> = [["no record", null], ["not JSON", "{"], ["an array", "[]"], ["layout 3", layoutRecord(3)], ["layout as text", layoutRecord("2")], ["oversize", JSON.stringify({ pad: "x".repeat(70_000) })]];
+      for (const [name, record] of unknowns) {
+        const r = await rig({ caps: CAPS });
+        expect(await refusal(migrate(r, github(record).port)), name).toEqual({ status: 409, code: "layout_unknown" });
+        await noJobs(r);
+      }
+      const asked = await rig({ caps: CAPS });
+      const dead = github(layoutRecord(1));
+      dead.fake.inject = { label: /A1 EngineInstallRecord/, reply: { status: 502, body: {} } };
+      expect(await refusal(migrate(asked, dead.port)), "GitHub down").toEqual({ status: 409, code: "layout_unknown" });
+      const unnamed = await rig({ caps: CAPS });
+      await h.admin.query("UPDATE repos SET gh_owner = NULL WHERE id = $1", [unnamed.who.repoId]);
+      expect(await refusal(migrate(unnamed, github(layoutRecord(1)).port)), "no owner").toEqual({ status: 409, code: "layout_unknown" });
+      await noJobs(asked);
+      await noJobs(unnamed);
+    });
+
+    it("MUTATION CHECK: a reader that answers anything but a read layout 1 offers no job, whether it says unknown, layout 2 or throws", async () => {
+      await reset(["1.2.0"]);
+      for (const [answer, code] of [[null, "layout_unknown"], [2, "layout_current"]] as const) {
+        const r = await rig({ caps: CAPS });
+        expect(await refusal(migrate(r, { engineLayout: async () => answer })), String(answer)).toEqual({ status: 409, code });
+        await noJobs(r);
+      }
+      const r = await rig({ caps: CAPS });
+      await expect(migrate(r, { engineLayout: async () => { throw new Error("boom"); } })).rejects.toThrow("boom");
+      await noJobs(r);
+      // and with the reader answering layout 1 the same call issues: the refusals above are the reader's answer, nothing else
+      expect((await migrate(r, { engineLayout: async () => 1 })).status).toBe(200);
+    });
+
+    it("layout 2 is refused as current, an install already on the newest release is not_behind (layout 2 ships only in newer releases), and an unconfigured reader is 503", async () => {
+      await reset(["1.2.0"]);
+      const current = await rig({ caps: CAPS });
+      expect(await refusal(migrate(current, github(layoutRecord(2)).port))).toEqual({ status: 409, code: "layout_current" });
+      await reset(["1.0.0"]);
+      const newest = await rig({ caps: CAPS });
+      const { fake, port } = github(layoutRecord(1));
+      expect(await refusal(migrate(newest, port))).toEqual({ status: 409, code: "not_behind" });
+      expect(fake.calls).toEqual([]);
+      await reset(["1.2.0"]);
+      const bare = await rig({ caps: CAPS });
+      expect(await refusal(updateEngine(depsFor({ setupInstall: null }), as(bare), bare.who.repoId, { migrateLayout: true }))).toEqual({ status: 503, code: "not_configured" });
+      await noJobs(bare);
+    });
+
+    it("a second click is the existing update_live 409 with no new marker: two at once issue one job, and the one-live index refuses a writer that skips the check", async () => {
+      await reset(["1.2.0"]);
+      const r = await rig({ caps: CAPS });
+      const { port } = github(layoutRecord(1));
+      const both = await Promise.all([refusal(migrate(r, port)), refusal(migrate(r, port))]);
+      expect(both.map((x) => x.code).sort()).toEqual(["none", "update_live"]);
+      expect(await updates(r.who.accountId)).toHaveLength(1);
+      expect(await refusal(migrate(r, port))).toEqual({ status: 409, code: "update_live" });
+      // the route's own look is not the only guard: a second live row written around it is refused by the index itself
+      await expect(h.admin.query("INSERT INTO engine_updates (account_id, repo_id, setup_id, from_version, to_version, attempt, created_by) VALUES ($1, $2, $3, '1.0.0', '1.3.0', 2, $4)", [r.who.accountId, r.who.repoId, r.setupId, r.who.userId])).rejects.toMatchObject({ code: "23505", constraint: "engine_updates_one_live" });
+      expect((await h.admin.query("SELECT column_name FROM information_schema.columns WHERE table_name = 'engine_updates' AND column_name ~ 'migrat|layout'")).rows).toEqual([]);
     });
   });
 });

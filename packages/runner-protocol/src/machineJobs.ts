@@ -87,7 +87,7 @@ const TwinPrivateSet = strict({
 export const MachineJob = z
   .discriminatedUnion("kind", [
     job("project_setup", strict({ mode: z.enum(SETUP_MODES), base_sha: z.string().regex(SHA40_PATTERN), engine: EngineReleaseRef, plan_ref: PlanRef, branch: z.string().regex(ENGINE_INSTALL_BRANCH) })),
-    job("engine_update", strict({ engine: EngineReleaseRef, branch: z.string().regex(ENGINE_UPDATE_BRANCH) })),
+    job("engine_update", strict({ engine: EngineReleaseRef, branch: z.string().regex(ENGINE_UPDATE_BRANCH), migrate_layout: z.literal(true).optional() })),
     // Every session kind carries the operate epoch the cloud read when it issued the job (a start is never signed at 0: the first on-switch makes 1).
     // `engine_version` is the version the repository's install recorded; the runner reads no engine file on the host, so the bridge takes it from here (D#845 ON-14a). Absent: the cloud had none on record, and the bridge does not start for the session.
     job("engine_session_start", strict({ at_sha: z.string().regex(SHA40_PATTERN), resume: z.boolean(), operate_epoch: safeInt.min(1), engine_version: z.string().regex(ENGINE_VERSION_PATTERN).optional(), carry: StartCarryArgs.optional() })),

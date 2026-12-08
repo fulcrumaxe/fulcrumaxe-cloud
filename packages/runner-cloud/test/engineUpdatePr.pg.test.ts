@@ -5,6 +5,7 @@ import { seedAccount, type SeedRefs } from "@fx/db/test/helpers/seed.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { claimEngineUpdate, completeEngineUpdatePr, engineUpdatePullRequestText, issueSystemStarts, type EngineUpdateClaim, type SystemStartDeps } from "../src/index.js";
 import { createRunPullRequestPort } from "../src/runPullRequest.js";
+import { ENGINE_UPDATE_PR_BODIES } from "../src/localOnlyGithub.js";
 import { harness, newKey, registerKey, type Harness } from "./helpers.js";
 import { FAKE_APP_LOGIN, FakeGithub, openInstallationKinds, type FakeRepo } from "./helpers/githubFake.js";
 
@@ -111,6 +112,57 @@ describe("the engine update's pull request, watch and restart [pg]", () => {
       expect(engineUpdatePullRequestText("1.0.0", "1.2.0").title).toBe("Update the engine (v1.0.0 to v1.2.0)");
       expect(engineUpdatePullRequestText("1.0.0; DROP", "1.2.0").title).toBe("Update the engine");
       expect(engineUpdatePullRequestText("1.0.0", "1.2.0").body).not.toMatch(/\{|\$/);
+    });
+
+    it("a pull request whose changed set holds the engine's migration report is titled as the move to the new layout, once, before it is made ready (D#893 NS-C-B3)", async () => {
+      const r = await rig();
+      const { fake, repo, port } = github({ files: [".fulcrumaxe/engine/migration-report.md", ".fulcrumaxe/engine/backend/a.py", "scripts/start.sh"] });
+      expect(await completeEngineUpdatePr({ pool: h.opsPool, port }, await claimOf(r))).toBe("opened");
+      expect(repo.pulls[0]).toMatchObject({ draft: false, state: "open", title: "Move the engine to the new layout (v1.0.0 to v1.2.0)", body: ENGINE_UPDATE_PR_BODIES.migrate });
+      expect(fake.calls.map((c) => c.label)).toEqual(["A2", "A1 RunBranchState", "A1 CommitParents", "A3", "A4", "A1 PullRequestFiles", "A39", "A1 MarkReady"]);
+      expect(fake.denied).toBe(0);
+      expect(await update(r.updateId)).toMatchObject({ phase: "await_merge", pr: repo.pulls[0]!.number });
+    });
+
+    it("the text is the plain update's unless the report, by its exact path, is in the set", () => {
+      const report = ".fulcrumaxe/engine/migration-report.md";
+      expect(engineUpdatePullRequestText("1.0.0", "1.2.0", [report, "a.sh"])).toEqual({ title: "Move the engine to the new layout (v1.0.0 to v1.2.0)", body: ENGINE_UPDATE_PR_BODIES.migrate });
+      expect(engineUpdatePullRequestText("1.0.0", "1.2.0", ["a.sh", "docs/migration-report.md", `x/${report}`])).toEqual(engineUpdatePullRequestText("1.0.0", "1.2.0"));
+      expect(engineUpdatePullRequestText("1.0.0; DROP", "1.2.0", [report]).title).toBe("Move the engine to the new layout");
+      expect(engineUpdatePullRequestText("1.0.0", "1.2.0").body).toBe(ENGINE_UPDATE_PR_BODIES.update);
+    });
+
+    it("a 1,200-file move is read page by page, every page, and opens: the paged read is complete and the report is found at the end of it", async () => {
+      const r = await rig();
+      const files = [...Array.from({ length: 1199 }, (_, i) => `.fulcrumaxe/engine/backend/m${String(i)}.py`), ".fulcrumaxe/engine/migration-report.md"];
+      const { fake, repo, port } = github({ files });
+      expect(await completeEngineUpdatePr({ pool: h.opsPool, port }, await claimOf(r))).toBe("opened");
+      expect(fake.calls.filter((c) => c.label === "A1 PullRequestFiles")).toHaveLength(12);
+      expect(repo.pulls[0]).toMatchObject({ state: "open", draft: false, title: "Move the engine to the new layout (v1.0.0 to v1.2.0)" });
+      expect(await update(r.updateId)).toMatchObject({ phase: "await_merge", failure_code: null });
+    });
+
+    it("a retitle that GitHub cannot take leaves the pull request a draft with no number recorded, and the next pass reuses it, retitles it and opens it", async () => {
+      const r = await rig();
+      const { fake, repo, port } = github({ files: [".fulcrumaxe/engine/migration-report.md", "scripts/start.sh"] });
+      fake.inject = { label: /^A39$/, reply: { status: 502, body: { message: "Bad Gateway" } } };
+      expect(await completeEngineUpdatePr({ pool: h.opsPool, port }, await claimOf(r))).toBe("retry");
+      expect(repo.pulls[0]).toMatchObject({ draft: true, state: "open", title: "Update the engine (v1.0.0 to v1.2.0)" });
+      expect(await update(r.updateId)).toMatchObject({ phase: "push", pr: null });
+      await h.admin.query("UPDATE engine_updates SET pr_claim_at = now() - interval '11 minutes' WHERE id = $1", [r.updateId]);
+      expect(await completeEngineUpdatePr({ pool: h.opsPool, port }, await claimOf(r))).toBe("opened");
+      expect(repo.pulls).toHaveLength(1);
+      expect(repo.pulls[0]).toMatchObject({ draft: false, title: "Move the engine to the new layout (v1.0.0 to v1.2.0)" });
+    });
+
+    it("a file list that is not complete (more pages than GitHub lists for one pull request) is closed, never made ready, and fails pr_scope_refused", async () => {
+      const r = await rig();
+      const files = Array.from({ length: 3100 }, (_, i) => `.fulcrumaxe/engine/backend/m${String(i)}.py`);
+      const { fake, repo, port } = github({ files });
+      expect(await completeEngineUpdatePr({ pool: h.opsPool, port }, await claimOf(r))).toBe("failed");
+      expect(repo.pulls[0]).toMatchObject({ state: "closed", draft: true });
+      expect(fake.calls.some((c) => c.label === "A1 MarkReady" || c.label === "A39")).toBe(false);
+      expect(await update(r.updateId)).toMatchObject({ phase: "failed", failure_code: "pr_scope_refused", pr: null });
     });
 
     it("a branch that is not at the recorded commit, or a commit with two parents, opens nothing and fails the update update_head_changed, freeing the repo", async () => {
