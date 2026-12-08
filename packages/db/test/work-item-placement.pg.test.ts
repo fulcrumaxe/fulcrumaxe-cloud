@@ -478,7 +478,7 @@ describe('migration 0781 gives platform_ops nothing', () => {
            -- 1176 (PH-3.13 H6c) adds the three deletion stamps on accounts, written by platform_ops through its table-wide privilege (app_user cannot write them: pinned in accounts-privileges.test.ts).
            -- 1048 (D#845 ON-22a) adds accounts.engine_quantity, which platform_ops writes through its table-wide privilege on accounts: the billing sync mirrors the engine item's quantity into it. The column's
            -- grants (app_user cannot write it, platform_ops can) are pinned in accounts-privileges.test.ts, and 1048 grants platform_ops nothing else on these tables (its one-column SELECT on project_placements is outside them and pinned in accounts-privileges.test.ts).
-           AND NOT (c.relname = 'accounts' AND a.attname IN ('engine_quantity', 'hosted_plan_paid', 'engine_quantity_below_live_at', 'deletion_requested_at', 'deletion_due_at', 'deletion_sub_cancel_set'))
+           AND NOT (c.relname = 'accounts' AND a.attname IN ('engine_quantity', 'hosted_plan_paid', 'engine_quantity_below_live_at', 'deletion_requested_at', 'deletion_due_at', 'deletion_sub_cancel_set', 'purged_at')) -- 1185 (PH-3.13 H6d) adds accounts.purged_at; platform_ops holds the table-wide privileges on accounts, as for the columns above
          ORDER BY 1`),
       policies: await q(`
         SELECT tablename || ' ' || policyname || ' ' || cmd || ' ' || coalesce(qual, '') || ' ' || coalesce(with_check, '') AS x FROM pg_policies

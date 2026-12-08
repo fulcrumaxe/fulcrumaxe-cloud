@@ -1200,6 +1200,58 @@ check_invoker_member_role_shape() {
   fi
 }
 
+# PH-3.13 H6d (1185): role shape of account_purger, the NOLOGIN owner of account_purge(uuid). Its privileges are too many to list one by one (a DELETE and
+# an account_id read on each of the ~212 tables account_purge_tables() names), so the expected set is derived from that function plus a fixed list of the
+# few columns it reads or rewrites elsewhere. Exactly: DELETE (table level) on the listed tables and users; SELECT (account_id) on the listed tables and the
+# three claim tables it only checks; the named columns of accounts, users, account_members, partner_members and audit_log (audit_log: no DELETE, UPDATE of two
+# columns, INSERT of four); USAGE on public. Nothing else, no live membership, no CREATE on public, and it owns only account_purge.
+# Called as check_account_purger_shape <db>.
+check_account_purger_shape() {
+  local dbname="$1" out rc=0 problems
+  out="$("${PSQL[@]}" -U fx_migrator -d "$dbname" -tA -c "
+    WITH r AS (SELECT * FROM pg_roles WHERE rolname = 'account_purger'),
+    held AS (
+      SELECT 'table ' || c.relname || ' ' || a.privilege_type AS x FROM pg_class c, aclexplode(c.relacl) a, r WHERE a.grantee = r.oid
+      UNION ALL SELECT 'column ' || c.relname || '.' || t.attname || ' ' || a.privilege_type
+        FROM pg_class c JOIN pg_attribute t ON t.attrelid = c.oid, aclexplode(t.attacl) a, r WHERE a.grantee = r.oid
+      UNION ALL SELECT 'schema ' || n.nspname || ' ' || a.privilege_type FROM pg_namespace n, aclexplode(n.nspacl) a, r WHERE a.grantee = r.oid AND n.nspname = 'public'),
+    expected AS (
+      SELECT 'table ' || t || ' DELETE' AS x FROM unnest(account_purge_tables() || ARRAY['users']) t
+      UNION ALL SELECT 'column ' || t || '.account_id SELECT' FROM unnest(account_purge_tables() || ARRAY['task_claims', 'claim_fundings', 'claim_attestations']) t
+      UNION ALL SELECT unnest(ARRAY[
+        'schema public USAGE',
+        'column accounts.id SELECT', 'column accounts.deletion_requested_at SELECT', 'column accounts.deletion_due_at SELECT', 'column accounts.purged_at SELECT', 'column accounts.deleted_at SELECT',
+        'column accounts.deleted_at UPDATE', 'column accounts.purged_at UPDATE', 'column accounts.updated_at UPDATE',
+        'column users.id SELECT', 'column account_members.user_id SELECT', 'column partner_members.user_id SELECT',
+        'column audit_log.account_id SELECT', 'column audit_log.actor SELECT', 'column audit_log.action SELECT', 'column audit_log.payload SELECT',
+        'column audit_log.actor UPDATE', 'column audit_log.payload UPDATE',
+        'column audit_log.account_id INSERT', 'column audit_log.actor INSERT', 'column audit_log.action INSERT', 'column audit_log.payload INSERT'])),
+    missing AS (SELECT x FROM expected EXCEPT SELECT x FROM held),
+    extra AS (SELECT x FROM held EXCEPT SELECT x FROM expected)
+    SELECT concat_ws('; ',
+      CASE WHEN r.rolcanlogin OR r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls THEN 'privileged attribute' END,
+      CASE WHEN EXISTS (SELECT 1 FROM pg_auth_members WHERE roleid = r.oid AND member <> 'fx_migrator'::regrole) THEN 'has a member besides the migration role' END,
+      CASE WHEN coalesce((SELECT bool_or(inherit_option) FROM pg_auth_members WHERE roleid = r.oid AND member = 'fx_migrator'::regrole), false)
+                OR pg_has_role('fx_migrator', 'account_purger', 'USAGE') THEN 'fx_migrator inherits the role' END, -- SET stays, as 0618 leaves it for discussion_eraser: the migration needs it for ALTER FUNCTION ... OWNER TO
+      CASE WHEN EXISTS (SELECT 1 FROM pg_auth_members WHERE member = r.oid) THEN 'is a member of another role' END,
+      CASE WHEN EXISTS (SELECT 1 FROM missing) THEN 'missing privilege(s): ' || (SELECT string_agg(x, ', ') FROM (SELECT x FROM missing LIMIT 5) m) END,
+      CASE WHEN EXISTS (SELECT 1 FROM extra) THEN 'unexpected privilege(s): ' || (SELECT string_agg(x, ', ') FROM (SELECT x FROM extra LIMIT 5) m) END,
+      CASE WHEN EXISTS (SELECT 1 FROM pg_proc p WHERE p.proowner = r.oid AND NOT (p.pronamespace = 'public'::regnamespace AND p.proname = 'account_purge'))
+              OR EXISTS (SELECT 1 FROM pg_class c WHERE c.relowner = r.oid) OR EXISTS (SELECT 1 FROM pg_namespace n WHERE n.nspowner = r.oid)
+              OR EXISTS (SELECT 1 FROM pg_type t WHERE t.typowner = r.oid) THEN 'owns an object beyond account_purge' END,
+      CASE WHEN has_schema_privilege('account_purger', 'public', 'CREATE') THEN 'still has CREATE on public' END)
+    FROM r;" 2>&1)" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "neon-shape ($dbname): psql failed for check 'account_purger-shape' (exit $rc): $out" >&2
+    exit 1
+  fi
+  problems="$out"
+  if [ -n "$problems" ]; then
+    echo "neon-shape ($dbname): account_purger role shape wrong: $problems" >&2
+    exit 1
+  fi
+}
+
 # D#7 AAP-d1 (0837): the SECURITY DEFINER functions owned by one role, each executable by one named invoker role and nobody else.
 # Called as check_invoker_exception_shape <db> <role> <invoker[,invoker...]> <quoted, comma-separated exact function names>. Prints the oids, comma
 # separated, when every definer the role owns is one of the named functions, pinned to search_path=pg_catalog, public, pg_temp (the one other
@@ -2622,18 +2674,21 @@ check_work_item_supersedes_shape() {
   local dbname="$1" out rc=0 problems
   out="$("${PSQL[@]}" -U fx_migrator -d "$dbname" -tA -c "
     WITH t AS (SELECT c.oid, c.relrowsecurity, c.relforcerowsecurity, c.relowner, c.relacl FROM pg_class c WHERE c.oid = 'public.work_item_supersedes'::regclass),
-    grants AS (SELECT pg_get_userbyid(a.grantee) AS grantee, a.privilege_type FROM t, aclexplode(t.relacl) a WHERE a.grantee <> t.relowner),
+    grants AS (SELECT pg_get_userbyid(a.grantee) AS grantee, a.privilege_type FROM t, aclexplode(t.relacl) a WHERE a.grantee <> t.relowner
+                  AND NOT (pg_get_userbyid(a.grantee) = 'account_purger' AND a.privilege_type = 'DELETE')), -- 1185: the purge role deletes an account's rows, bound to one account by the two policies below
     pol AS (SELECT p.polname::text AS polname, p.polcmd::text AS polcmd, (SELECT array_agg(pg_get_userbyid(o)::text) FROM unnest(p.polroles) o) AS roles FROM pg_policy p, t WHERE p.polrelid = t.oid)
     SELECT concat_ws('; ',
       CASE WHEN NOT (SELECT relrowsecurity AND relforcerowsecurity FROM t) THEN 'row security is not enabled and forced' END,
       CASE WHEN (SELECT count(*) FROM grants) <> 1 OR NOT EXISTS (SELECT 1 FROM grants WHERE grantee = 'app_user' AND privilege_type = 'SELECT') THEN 'table-level grants are not exactly SELECT to app_user' END,
-      CASE WHEN (SELECT count(*) FROM pol) <> 4
+      CASE WHEN (SELECT count(*) FROM pol) <> 6
               OR (SELECT count(*) FROM pol WHERE (polname, polcmd, roles) IN (
                     ('tenant_isolation_select', 'r', ARRAY['app_user']::text[]),
                     ('work_item_retirer_select', 'r', ARRAY['work_item_retirer']::text[]),
                     ('work_item_retirer_insert', 'a', ARRAY['work_item_retirer']::text[]),
-                    ('proposal_follower_select', 'r', ARRAY['proposal_follower']::text[]))) <> 4
-           THEN 'policies are not exactly the four of 0851' END);" 2>&1)" || rc=$?
+                    ('proposal_follower_select', 'r', ARRAY['proposal_follower']::text[]),
+                    ('account_purge_select', 'r', ARRAY['account_purger']::text[]),
+                    ('account_purge_delete', 'd', ARRAY['account_purger']::text[]))) <> 6
+           THEN 'policies are not exactly the four of 0851 and the two of 1185' END);" 2>&1)" || rc=$?
   if [ "$rc" -ne 0 ]; then
     echo "neon-shape ($dbname): psql failed for check 'work_item_supersedes-shape' (exit $rc): $out" >&2
     exit 1

@@ -304,10 +304,16 @@ describe("migration 0941: grants and CHECKs [pg]", () => {
                 has_column_privilege($1, 'public.capacity_queue', 'enqueued_at', 'UPDATE') AS u`,
         [rolname],
       );
-      expect(rows[0], rolname).toEqual({ d: false, t: false, u: false });
+      // 1185 (account purge) gives account_purger DELETE (never TRUNCATE or UPDATE) on every table of account_purge_tables(), this one among them, behind its account_purge_delete policy (scoped below).
+      expect(rows[0], rolname).toEqual({ d: rolname === "account_purger", t: false, u: false });
     }
     const a = await account();
     await enqueue(a, a.items[0]!);
+    const b = await account();
+    await enqueue(b, b.items[0]!);
+    const purged = await asRole("account_purger", (q) => q(`DELETE FROM capacity_queue RETURNING account_id`), { "app.purge_account_id": a.accountId });
+    expect(purged.rows.map((r) => r.account_id)).toEqual([a.accountId]);
+    expect((await rows(`account_id = '${b.accountId}'`)).length).toBe(1);
     for (const role of ["app_user", "platform_ops", "capacity_queue_definer", "ops_owner"]) {
       expect(await refused(asRole(role, (q) => q(`DELETE FROM capacity_queue`))), role).toMatch(/permission denied/);
       expect(await refused(asRole(role, (q) => q(`UPDATE capacity_queue SET enqueued_at = now()`))), role).toMatch(/permission denied/);

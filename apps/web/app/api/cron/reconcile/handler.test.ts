@@ -6,7 +6,7 @@ import { effectiveSandboxReapMode, RECONCILE_JOBS, type JobContext, type OpsAler
 import { reportError } from "@fx/telemetry";
 import { setPendingHooks } from "@fx/core/src/pendingWork";
 import { makeRegion, storeOf } from "../../../../test/support/runtimeCacheFake";
-import { defaultReconcileDeps, modelCreditsRevalidateJobFromEnv, modelKeyHealthJobFromEnv, readSandboxReapDbMode, reconcileHandler, stripeSubscriptionsJobFromEnv, type ReconcileHandlerDeps } from "./handler";
+import { accountPurgeJobFromEnv, defaultReconcileDeps, modelCreditsRevalidateJobFromEnv, modelKeyHealthJobFromEnv, readSandboxReapDbMode, reconcileHandler, stripeSubscriptionsJobFromEnv, type ReconcileHandlerDeps } from "./handler";
 import { maxDuration } from "./route";
 import { getWorker } from "../../../../lib/worker";
 
@@ -86,6 +86,7 @@ describe("GET /api/cron/reconcile: the tick", () => {
       "stripe_subscriptions",
       "model_key_health",
       "model_credits_revalidate",
+      "account_purge",
     ]);
   });
 
@@ -308,6 +309,27 @@ describe("the model-credits re-validation job's environment (D#483 S5-k2)", () =
     const names = jobs.map((j) => j.name);
     expect(names.indexOf("model_credits_revalidate")).toBeGreaterThan(names.indexOf("model_key_health"));
     expect(names.indexOf("model_key_health")).toBeGreaterThanOrEqual(0);
+  });
+});
+
+describe("the account purge job's Stripe client", () => {
+  it("is the secret-key client, built only when STRIPE_SECRET_KEY is set (an account with no subscription is purged without it)", async () => {
+    const saved = process.env.STRIPE_SECRET_KEY;
+    try {
+      delete process.env.STRIPE_SECRET_KEY;
+      const query = vi.fn(async () => ({ rows: [{ id: "a", stripe_customer_id: "cus_1", stripe_subscription_id: "sub_1", requested_ms: "1", blocked: false }] }));
+      const reported: unknown[] = [];
+      const job = accountPurgeJobFromEnv((err) => reported.push(err));
+      expect(job.name).toBe("account_purge");
+      const ctx = { pool: { query } as never, cursor: null, signal: new AbortController().signal, calls: { limit: 50, used: 0, take: () => true }, msLeft: () => 60_000, checkpoint: () => undefined } as JobContext;
+      // The pass moves past the account it could not handle and completes; it is reported, and the next daily pass tries again.
+      expect(await job.run(ctx)).toEqual({ cursor: null, wrapped: true });
+      // The account with a subscription was left alone: only the candidate read ran, no purge call.
+      expect(query).toHaveBeenCalledTimes(1);
+      expect(reported).toHaveLength(1);
+    } finally {
+      if (saved === undefined) delete process.env.STRIPE_SECRET_KEY; else process.env.STRIPE_SECRET_KEY = saved;
+    }
   });
 });
 

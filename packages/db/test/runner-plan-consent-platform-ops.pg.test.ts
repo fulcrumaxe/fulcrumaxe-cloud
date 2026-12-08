@@ -47,7 +47,9 @@ describe('migration 0767 gives platform_ops nothing', () => {
         `SELECT c.relname || '.' || a.attname || ' ' || p.privilege_type AS x FROM pg_class c
            JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
            CROSS JOIN (VALUES ('SELECT'), ('INSERT'), ('UPDATE'), ('REFERENCES')) AS p(privilege_type)
-          WHERE c.relnamespace = 'public'::regnamespace AND c.relname = ANY($1) AND has_column_privilege('platform_ops', c.oid, a.attnum, p.privilege_type) ORDER BY 1`,
+          WHERE c.relnamespace = 'public'::regnamespace AND c.relname = ANY($1) AND has_column_privilege('platform_ops', c.oid, a.attnum, p.privilege_type)
+            AND NOT (c.relname = 'accounts' AND a.attname = 'purged_at') -- 1185 (PH-3.13 H6d) adds accounts.purged_at; platform_ops holds the table-wide privileges on accounts
+          ORDER BY 1`,
         [TABLES],
       ),
       policies: await q(
@@ -65,7 +67,7 @@ describe('migration 0767 gives platform_ops nothing', () => {
     pool = createPool(pg.url);
     guard = guardPoolTeardown(pool, 'platformOpsDiff0767Pool');
     beforeDir = mkdtempSync(path.join(tmpdir(), 'fx-0767-diff-migrations-'));
-    for (const file of readdirSync(DEFAULT_MIGRATIONS_DIR).filter((name) => name.endsWith('.sql') && name !== MIGRATION && name !== '0774_runner_verified_approvals.sql' /* replaces 0767's auto-approve definer and its row policy */ && name !== '0987_runner_plan_declined.sql' /* replaces it again, and needs 0767's role */)) {
+    for (const file of readdirSync(DEFAULT_MIGRATIONS_DIR).filter((name) => name.endsWith('.sql') && name !== MIGRATION && name !== '0774_runner_verified_approvals.sql' /* replaces 0767's auto-approve definer and its row policy */ && name !== '0987_runner_plan_declined.sql' /* replaces it again, and needs 0767's role */ && name !== '1185_account_purge.sql' /* PH-3.13 H6d grants and polices runner_plan_consents among every account_id table */)) {
       copyFileSync(path.join(DEFAULT_MIGRATIONS_DIR, file), path.join(beforeDir, file));
     }
     await runMigrations(pool, beforeDir);

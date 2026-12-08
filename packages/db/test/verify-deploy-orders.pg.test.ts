@@ -362,7 +362,7 @@ describe('verify_deploy_orders (migration 1004)', () => {
   describe('the catalog', () => {
     it('forces row security, has the one tenant policy, no DELETE, and a pinned, closed guard function', async () => {
       expect((await admin.query(`SELECT relrowsecurity, relforcerowsecurity FROM pg_class WHERE relname = 'verify_deploy_orders'`)).rows[0]).toEqual({ relrowsecurity: true, relforcerowsecurity: true });
-      expect((await admin.query(`SELECT polname, polroles::regrole[]::text AS roles FROM pg_policy WHERE polrelid = 'verify_deploy_orders'::regclass`)).rows).toEqual([{ polname: 'tenant_isolation', roles: '{app_user}' }]);
+      expect((await admin.query(`SELECT polname, polroles::regrole[]::text AS roles FROM pg_policy WHERE polrelid = 'verify_deploy_orders'::regclass AND polname NOT LIKE 'account\\_purge\\_%'`)).rows).toEqual([{ polname: 'tenant_isolation', roles: '{app_user}' }]);
       for (const privilege of ['SELECT', 'INSERT', 'UPDATE']) expect((await admin.query(`SELECT has_table_privilege('app_user', 'verify_deploy_orders', $1) AS ok`, [privilege])).rows[0].ok, privilege).toBe(true);
       for (const privilege of ['DELETE', 'TRUNCATE']) expect((await admin.query(`SELECT has_table_privilege('app_user', 'verify_deploy_orders', $1) AS ok`, [privilege])).rows[0].ok, privilege).toBe(false);
       for (const who of ['platform_ops', 'partner_user', 'agent_run_writer']) {

@@ -19,6 +19,8 @@ import { generateSelfSignedCert } from '../../../webhooks/test/helpers/selfSigne
  *    exist (404 `resource_missing`, "No such customer").
  *  - `POST /v1/subscriptions/{id}`: secret key only, and `Idempotency-Key` semantics (same key and parameters replays the
  *    stored answer with `Idempotent-Replayed: true`; same key with other parameters is an `idempotency_error`).
+ *  - `DELETE /v1/subscriptions/{id}` (cancel now), secret key only, with the same `Idempotency-Key` rules: only `prorate` and `invoice_now` (booleans) are known
+ *    (400 `parameter_unknown` otherwise), 404 `resource_missing` for an unknown id, 400 for one already canceled; a cancel ends the subscription now (`status: canceled`, `ended_at` set).
  *  - `GET /v1/subscriptions/{id}`: retrieve; 404 `resource_missing` for an unknown id.
  *  - Subscription items (D#845 ON-22a), secret key only, with the same `Idempotency-Key` rules:
  *      `POST /v1/subscription_items/{id}` takes only `quantity` (a whole number, 0 or more; `parameter_invalid_integer` otherwise) and
@@ -118,7 +120,7 @@ export interface StripeWorld {
   priceProducts: Map<string, string>;
   portalConfigurations: FakePortalConfiguration[];
   portalSessions: FakePortalSession[];
-  /** The next N write (POST) requests are applied and then the connection is destroyed before any answer is sent: the caller sees a connection error for a change that did happen. */
+  /** The next N write (POST or DELETE) requests are applied and then the connection is destroyed before any answer is sent: the caller sees a connection error for a change that did happen. */
   dropWriteReplies: number;
   /** G2: Stripe Tax has no head office (the sandbox today): any request that turns automatic tax on is a 400 with Stripe's wording and no code. */
   taxUnavailable: boolean;
@@ -240,6 +242,7 @@ export async function startStrictStripe(options: StrictStripeOptions, world: Str
       return sub ? { status: 200, body: subscriptionObject(sub) } : err(404, 'invalid_request_error', `No such subscription: '${one[1]}'`, { code: 'resource_missing', param: 'subscription' });
     }
     if (req.method === 'POST' && one) return writeSubscription(req, one[1]!);
+    if (req.method === 'DELETE' && one) return cancelSubscription(req, one[1]!);
     const item = /^\/v1\/subscription_items\/(si_[A-Za-z0-9_]+)$/.exec(req.path);
     if (req.method === 'POST' && item) return writeItem(req, item[1]!);
     if (req.path === '/v1/checkout/sessions') return req.method === 'GET' ? { status: 200, body: { object: 'list', url: req.path, data: [], has_more: false } } : req.method === 'POST' ? createCheckoutSession(req) : err(405, 'invalid_request_error', 'Method not allowed.');
@@ -414,6 +417,27 @@ export async function startStrictStripe(options: StrictStripeOptions, world: Str
       if (!PENDING_UPDATE_PARAMS.has(name)) return err(400, 'invalid_request_error', `The parameter ${name} is not supported with payment_behavior=pending_if_incomplete.`, { code: 'parameter_invalid_empty', param: name });
     }
     return null;
+  }
+
+  /** `DELETE /v1/subscriptions/{id}`: the parameters travel in the query string or the body (the SDK sends a body-less DELETE), so both are read. */
+  function cancelSubscription(req: SeenRequest, id: string) {
+    const params = new URLSearchParams([...req.query, ...new URLSearchParams(req.body)]);
+    const seenKey = replay(req, params);
+    if ('answer' in seenKey) return seenKey.answer;
+    for (const [key, value] of params) {
+      if (key !== 'prorate' && key !== 'invoice_now') return err(400, 'invalid_request_error', `Received unknown parameter: ${key}`, { code: 'parameter_unknown', param: key });
+      if (value !== 'true' && value !== 'false') return err(400, 'invalid_request_error', `Invalid boolean: ${value}`, { code: 'parameter_invalid_boolean', param: key });
+    }
+    const sub = world.subscriptions.find((x) => x.id === id);
+    if (!sub) return err(404, 'invalid_request_error', `No such subscription: '${id}'`, { code: 'resource_missing', param: 'subscription' });
+    if (sub.status === 'canceled' || sub.status === 'incomplete_expired') return err(400, 'invalid_request_error', 'A canceled subscription cannot be canceled again.');
+    if (!world.ignoreWrites) {
+      sub.status = 'canceled';
+      sub.ended_at = Math.floor(Date.now() / 1000);
+    }
+    const reply = { status: 200, body: subscriptionObject(sub) };
+    seenKey.remember(reply);
+    return reply;
   }
 
   function writeSubscription(req: SeenRequest, id: string) {
@@ -591,7 +615,7 @@ export async function startStrictStripe(options: StrictStripeOptions, world: Str
       seen.push(seenReq);
       answer(seenReq).then(
         (r) => {
-          if (seenReq.method === 'POST' && world.dropWriteReplies > 0) {
+          if ((seenReq.method === 'POST' || seenReq.method === 'DELETE') && world.dropWriteReplies > 0) {
             world.dropWriteReplies -= 1;
             req.socket.destroy();
             return;

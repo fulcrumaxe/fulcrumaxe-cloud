@@ -15,6 +15,7 @@ import {
   checkStalls,
   createModelCreditsRevalidateJob,
   createModelKeyHealthJob,
+  createAccountPurge,
   createStripeSubscriptionsJob,
   effectiveSandboxReapMode,
   CREDITS_BACKED_OFF_CADENCE_SECONDS,
@@ -225,6 +226,15 @@ export function stripeSubscriptionsJobFromEnv(pool: TickDeps["pool"], report: Re
   });
 }
 
+/**
+ * The account purge (D#454 H6d). It cancels every Stripe subscription of the customer of an account whose deletion window has ended, so it needs the secret key (the restricted
+ * reconcile key cannot write). With no STRIPE_SECRET_KEY the job still runs: an account with no Stripe customer or subscription on file is purged, one with either is left
+ * and reported on each pass.
+ */
+export function accountPurgeJobFromEnv(report: ReportError): ReconcileJob {
+  return createAccountPurge({ stripe: process.env.STRIPE_SECRET_KEY ? reconcileStripeClient(process.env.STRIPE_SECRET_KEY) : null, reportError: report });
+}
+
 let cachedAppUserPool: ReturnType<typeof createPool> | undefined;
 
 /**
@@ -428,6 +438,7 @@ export async function reconcileHandler(
         stripeSubscriptions: stripeSubscriptionsJobFromEnv(deps.platformOpsPool, deps.reportError),
         modelKeyHealth: modelKeyHealthJobFromEnv(deps.platformOpsPool, deps.reportError),
         modelCreditsRevalidate: modelCreditsRevalidateJobFromEnv(deps.platformOpsPool, deps.reportError),
+        accountPurge: accountPurgeJobFromEnv(deps.reportError),
         machine: [createMachineServerSweep(deps.startMachineSweep ?? null), createEngineSessionStops(deps.engineSystemStops ?? null)],
         setupInstall: createSetupInstallPrJob(setupInstallStep(deps)),
         setupFinish: createSetupFinishJob(setupFinishStep(deps)),
