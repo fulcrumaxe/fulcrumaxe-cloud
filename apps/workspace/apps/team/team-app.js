@@ -465,7 +465,8 @@ function mountApp(contentEl, launchArg) {
     else if (id === "carry-abandon") ops.abandonCarry();
     else if (id === "move") { want = "next-move-pick"; ops.askMove(); }
     else if (id === "machines") openApp("runners");
-    else openApp("onboarding", id === "setup" ? { step: "project", repo_id: team.state.selectedId } : undefined);
+    else if (id === "setup") openApp("runners", { place: team.state.selectedId }); // D#845 ON-28a: Machines takes the project (the first machine that can, or the list to choose from)
+    else openApp("onboarding");
   };
   const mv = { pick: (id) => ops.pickMove(id), go: () => { want = "next-move"; ops.moveNow(); }, cancel: () => { want = "next-move"; ops.cancelMove(); } };
   function paintNext(nx) {

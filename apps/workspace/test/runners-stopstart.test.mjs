@@ -150,7 +150,7 @@ describe("every refusal is a fixed sentence", () => {
     no_unpark: "There's no start to cancel. Refresh the list",
     park_not_failed: "That stop hasn't failed. Refresh the list",
     unpark_not_failed: "That start hasn't failed. Refresh the list",
-    plan_required: "The engine needs the Engine plan. Choose it in Onboarding",
+    plan_required: "The engine needs the Engine plan. Choose it in Budget & billing",
     account_held: "Your account is on hold, so the engine can't start. Resolve the hold first",
     credential_changed: "The Hetzner token that made this server isn't the connected one. Connect that token, then try again",
     not_configured: "Hetzner Cloud servers aren't available right now",

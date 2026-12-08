@@ -257,7 +257,7 @@ export const NEXT_WORDS = {
   alias: { project_not_placed: "not_placed" },
   errors: {
     signedOut: "Your session has ended. Sign in again.", other: "That didn't go through. Try again.", forbidden: "Only an owner or admin can do that.", notFound: "That repository or machine no longer exists.",
-    plan_required: "The engine needs the Engine plan. Choose it in Onboarding.", engine_quantity: "Every engine on your plan is in use. Add an engine in Onboarding.", plan_ended: "The Engine plan ended. Renew it first.",
+    plan_required: "The engine needs the Engine plan. Choose it in Budget & billing.", engine_quantity: "Every engine on your plan is in use. Add an engine in Budget & billing.", plan_ended: "The Engine plan ended. Renew it first.",
     account_held: "This account is on hold.", operate_off: "Operate is off. Turn it on first.", start_pending: "A start is already waiting for the machine.", not_placed: "This project isn't on a machine.",
     machine_not_eligible: "That machine can't take the project right now. Pick another.", machine_single_project: "One project per machine: that machine is already running a project. Pick another.",
     carry_pending: "The team's memory is still being moved. Wait for it, or start without it.", no_carry: "That was already settled. Reload the page.", carry_not_failed: "The team's memory is still on its way.",

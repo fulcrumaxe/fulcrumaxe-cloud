@@ -29,6 +29,7 @@ const REPO_DOCS = "99999999-9999-4999-8999-999999999993";
 const TOKEN = ["fxrp", "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8S9t0"].join("_"); // gitleaks:allow
 const ok = { allowed: true, reason: null };
 const OWN = { pause: ok, drain: ok, resume: { allowed: false, reason: "Not paused." }, rename: ok, remove: ok };
+const ONLY_ADMINS_ACT = "Only owners and admins can do this.";
 const NOT_MINE = "Only the person who registered this runner, or an owner or admin, can do this.";
 const THEMES = ["classic-crt", "retro-amber", "nord", "corporate", "modern-flat", "crystal", "orchard", "cyberpunk"];
 
@@ -1985,7 +1986,7 @@ test.describe("D#845 FU-427: use this machine for another project", () => {
   const sw = (page: Page) => t(page, "runners-machine-switch");
   const running = { repo_id: REPO_WEB, name: "acme/web" };
 
-  test("the button shows for an admin on a machine that runs a project, never on a free machine and never for a member", async ({ page }) => {
+  test("the button shows for an admin on a machine that runs a project, never on a free machine, and for a member it is off with the owners-and-admins reason (D#845 ON-28a)", async ({ page }) => {
     const { errors } = await setup(page, { machines: [machine({ running }), machine({ id: R2, name: "Spare" })] });
     await openMachines(page);
     await expect(t(page, "runners-machine")).toHaveCount(2);
@@ -1997,7 +1998,9 @@ test.describe("D#845 FU-427: use this machine for another project", () => {
     const second = await setup(member, { role: "member", isAdmin: false, machines: [machine({ running })] });
     await openMachines(member);
     await expect(t(member, "runners-machine")).toHaveCount(1);
-    await expect(t(member, "runners-machine-switch")).toHaveCount(0);
+    await expect(t(member, "runners-machine-switch")).toHaveAttribute("aria-disabled", "true");
+    await expect(t(member, "runners-machine-remove")).toHaveAttribute("aria-disabled", "true");
+    await expect(t(member, "runners-machine").locator('[data-testid="runners-reason"]')).toHaveText([ONLY_ADMINS_ACT, ONLY_ADMINS_ACT]);
     await clean(member, second.errors);
   });
 
@@ -2033,7 +2036,7 @@ test.describe("D#845 FU-427: use this machine for another project", () => {
     const { mock, errors } = await setup(page, { machines: [machine({ running })], pickerRepos: [{ id: REPO_WEB, name: "acme/web" }] });
     await openMachines(page);
     await press(sw(page));
-    await expect(dlgOf(page).locator('[data-testid="runners-switch-none"]')).toHaveText("You have no other repository to use it for. Add one in Onboarding first.");
+    await expect(dlgOf(page).locator('[data-testid="runners-switch-none"]')).toHaveText("You have no other repository to use it for. Add one in Repos first.");
     await expect(yes(page)).toHaveAttribute("aria-disabled", "true");
     await yes(page).dispatchEvent("click");
     await press(page.locator('[data-testid="runners-confirm-cancel"]'));

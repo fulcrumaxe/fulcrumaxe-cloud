@@ -293,7 +293,7 @@ describe("the buttons", () => {
   });
   it("every refusal is said in fixed words, never the server's", async () => {
     const cases = [
-      [e(402, "plan_required"), "The engine needs the Engine plan. Choose it in Onboarding."], [e(402, "engine_quantity"), "Every engine on your plan is in use. Add an engine in Onboarding."],
+      [e(402, "plan_required"), "The engine needs the Engine plan. Choose it in Budget & billing."], [e(402, "engine_quantity"), "Every engine on your plan is in use. Add an engine in Budget & billing."],
       [e(402, "plan_ended"), "The Engine plan ended. Renew it first."], [e(402, "account_held"), "This account is on hold."],
       [e(409, "operate_off"), "Operate is off. Turn it on first."], [e(409, "start_pending"), "A start is already waiting for the machine."], [e(409, "not_placed"), "This project isn't on a machine."],
       [e(409, "machine_single_project"), "One project per machine: that machine is already running a project. Pick another."], [e(409, "project_not_placed"), "This project isn't on a machine."], [e(409, "placement_busy"), "That didn't go through. Try again."],

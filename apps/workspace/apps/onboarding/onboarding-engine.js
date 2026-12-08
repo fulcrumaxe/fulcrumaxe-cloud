@@ -517,6 +517,10 @@ export function readPicker(body) {
   return { repos, owners, ownersUnknown: body.owners_unknown === true, newCheck };
 }
 
+/** D#845 ON-28a: which machine each placed repo runs on, from GET /api/machines: a Map of repo id to { id, name }. */
+export const placedWhere = (machines) => new Map((machines && Array.isArray(machines.machines) ? machines.machines : []).filter((m) => m && typeof m.id === "string" && m.running && typeof m.running.repo_id === "string")
+  .map((m) => [m.running.repo_id.toLowerCase(), { id: m.id, name: typeof m.name === "string" && m.name.trim() !== "" ? m.name.trim() : "another machine" }]));
+
 /** "Linked 2026-11-20 from 203.0.113.9". No country: nothing here looks an address up. "" when the machine has no link facts (a member's read, an older machine). */
 export function linkedLine(at, ip) {
   const d = typeof at === "string" ? new Date(at) : null;
@@ -565,6 +569,9 @@ const PLACE_BY_CODE = {
   placement_busy: ["The machine was busy with another change. Try again."],
   // The confirm route's 402: the plan has no free engine. The step's own gate says the same sentence and offers the same "add_engine" action.
   engine_quantity: ["Every engine on your plan is in use. Add an engine to place another project.", "engine"],
+  // D#845 ON-28a: the Machines sheet shows the plan gate's own words (planGate, below) when a place or a move is refused for the plan.
+  plan_required: ["Pick the Engine plan to run the engine.", "plan"],
+  plan_ended: ["Plan ended: the engine is stopped.", "renew"],
 };
 // A 409 machine_not_eligible names why, beside its code, as a word from the server's closed list. Each has its own sentence; a word this build does not know falls back to the plain one above.
 // The thresholds are the placement rule's (4 GB of free memory, 10 GB of free disk).
@@ -579,6 +586,7 @@ const NOT_ELIGIBLE_BY_REASON = {
   server_deleting: "That server is being deleted. Pick another machine.",
 };
 export const CHECKING_MACHINE = "Checking the machine…";
+export const MOVE_NO_ENGINE = "Moving it here doesn't need another engine.";
 /** An idle machine reports its load when the cloud wakes it, a few seconds after a refusal; so a refusal for an unknown load is asked again, this many times, this far apart. */
 export const CHECK_TRIES = 4;
 export const CHECK_WAIT_MS = 8000;
@@ -599,7 +607,7 @@ export function placeRefusal(e, name) {
 const CREATE_BY_CODE = { install_first: NO_OWNERS, account_not_active: "This account isn't active, so a repo can't be created right now.", rate_limited: "You've created a lot of repos lately. Try again later.", github_app_not_configured: "Creating a repo isn't available right now.", validation_failed: "That name isn't a valid repo name. Use letters, numbers, dots, dashes and underscores." };
 export const createRefusal = (e) => (e && Object.hasOwn(CREATE_BY_CODE, e.code) ? CREATE_BY_CODE[e.code] : e && e.status === 403 ? "Only an owner or admin can create a repo." : "The repo couldn't be created. Try again.");
 // The words for where GitHub's authorization sent the browser back (`?create=<outcome>`). Only `ok` carries a repo id.
-const CREATE_OUTCOMES = {
+export const CREATE_OUTCOMES = {
   created_not_connected: "The repo was created, but the GitHub App can't see it yet. Add it to the App's repos on GitHub, then reload.",
   name_taken: "A repo with that name already exists there. Pick another name.", visibility_not_allowed: "That owner doesn't allow that visibility. Pick the other one.",
   refused: "GitHub refused to create the repo.", github_busy: "GitHub was busy. Try again in a minute.", rate_limited: CREATE_BY_CODE.rate_limited, install_first: NO_OWNERS, failed: "The repo couldn't be created. Try again.",
@@ -618,7 +626,10 @@ export function parseReturn(search) {
  * Nothing is sent until Confirm (or "Continue to GitHub"), and every stage has a way back.
  */
 export function mountProjectPicker(host, env) {
-  const S = { stage: "loading", err: null, note: "", data: null, machines: [], settings: null, repo: null, isNew: false, runner: "", operate: false, owner: 0, name: "", vis: "private", busy: false, checking: false, loadFailed: false };
+  // D#845 ON-28a: the Machines app passes `env.machine` ({ id, name }): the sheet is for that one machine, so there is no machine list, `runner_id` is fixed, and a repo that runs on another machine is
+  // moved here (`env.moveHere(repoId, carry)` resolves { said, code }: said is "" when it was done). The extra callbacks: openTeam(repoId), machineRefused(text). Onboarding passes none of these.
+  const fixed = env.machine && typeof env.machine.id === "string" ? env.machine : null;
+  const S = { stage: "loading", err: null, note: "", data: null, machines: [], where: new Map(), carry: false, moved: false, settings: null, repo: null, isNew: false, runner: fixed ? fixed.id : "", operate: false, owner: 0, name: "", vis: "private", busy: false, checking: false, loadFailed: false };
   let dead = false, offer = null, shownStage = ""; // shownStage: the stage last drawn, so a move between stages (not the first draw, not the loading flicker) can move focus
   const twinHost = h("div", { class: "ob-twin-host", "data-testid": "ob-twin-host" }); // D#845 ON-27e: the private twin's card; it keeps its own state across the picker's redraws
   const bdi = (t) => h("bdi", null, t);
@@ -634,7 +645,7 @@ export function mountProjectPicker(host, env) {
       held = act.getAttribute("data-stage-heading") !== null ? "[data-stage-heading]" : fk ? '[data-focus="' + fk + '"]' : tk ? '[data-testid="' + tk + '"]' : "";
     }
     if (dead) return;
-    host.replaceChildren(h("div", { class: "ob-picker", "data-testid": "ob-picker", "data-stage": S.stage }, S.err ? h("p", { class: "ob-error", role: "alert", "data-testid": "ob-pick-error" }, S.err.text) : "", S.err && S.err.also === "setup" ? btn("see-setup", "See that setup", () => (typeof env.openSetup === "function" ? env.openSetup(S.err.setupId || "") : env.onPlaced())) : "", S.err && S.err.also === "machine" && env.canOpen("runners") ? btn("add-machine", "Add a machine", () => env.openApp("runners")) : "", S.err && S.err.also === "engine" && typeof env.runAction === "function" ? btn("add-engine", "Add an engine", () => env.runAction("add_engine")) : "", S.note ? p(S.note, "ob-pick-note") : "", view()));
+    host.replaceChildren(h("div", { class: "ob-picker", "data-testid": "ob-picker", "data-stage": S.stage }, S.err ? h("p", { class: "ob-error", role: "alert", "data-testid": "ob-pick-error" }, S.err.text) : "", S.err && S.err.also === "setup" ? btn("see-setup", "See that setup", () => (typeof env.openSetup === "function" ? env.openSetup(S.err.setupId || "", S.repo && S.repo.id) : env.onPlaced())) : "", S.err && S.err.also === "machine" && !fixed && env.canOpen("runners") ? btn("add-machine", "Add a machine", () => env.openApp("runners")) : "", S.err && S.err.also === "engine" && typeof env.runAction === "function" ? btn("add-engine", "Add an engine", () => env.runAction("add_engine")) : "", S.err && S.err.also === "engine" && fixed && S.repo && S.where.has(S.repo.id) ? p(MOVE_NO_ENGINE, "ob-pick-move-free") : "", S.err && S.err.also === "plan" && typeof env.runAction === "function" ? btn("choose-plan", "Choose plan", () => env.runAction("choose_plan")) : "", S.err && S.err.also === "renew" && typeof env.runAction === "function" ? btn("renew", "Renew", () => env.runAction("renew")) : "", S.note ? p(S.note, "ob-pick-note") : "", view()));
     const f = focus && host.querySelector('[data-focus="' + focus + '"]');
     // WCAG 2.4.3: when the picker moves to another stage, focus follows to that stage's heading (it takes focus by script only: tabindex -1).
     const moved = shownStage !== "" && shownStage !== S.stage && shownStage !== "loading" && S.stage !== "loading";
@@ -650,6 +661,7 @@ export function mountProjectPicker(host, env) {
       S.data = readPicker(picker);
       if (!S.data) throw new Error("shape");
       S.machines = machineChoices(runners, machines);
+      S.where = placedWhere(machines);
       S.settings = settings;
     } catch (e) {
       if (e && e.name === "AbortError") throw e;
@@ -684,19 +696,21 @@ export function mountProjectPicker(host, env) {
     try {
       const [runners, machines] = await Promise.all([api("GET", "/api/runners", undefined, env.signal).catch(soft), api("GET", "/api/machines", undefined, env.signal).catch(soft)]);
       if (runners) S.machines = machineChoices(runners, machines);
+      if (machines) S.where = placedWhere(machines);
       return !!runners;
     } catch { return false; } // fx-swallow-ok: an aborted read means the picker was closed, and a failed one keeps the list already shown
   }
   function choose(repo, isNew) {
-    S.repo = repo; S.isNew = isNew; S.operate = false; S.err = null; S.note = "";
+    S.repo = repo; S.isNew = isNew; S.operate = false; S.err = null; S.note = ""; S.carry = false;
     const first = S.machines.find((m) => m.ok);
-    S.runner = first ? first.id : "";
+    S.runner = fixed ? fixed.id : first ? first.id : "";
     if (offer) offer.destroy();
     offer = mountTwinOffer(twinHost, { repo, signal: env.signal, announce: say, redraw: () => draw(), pick: (id) => { const r = S.data.repos.find((x) => x.id === id); if (r) choose(r, false); }, install });
     S.stage = "confirm"; draw();
     say("Confirm " + repo.name);
     refreshMachines().then((fresh) => {
       if (!fresh || dead || S.repo !== repo || S.stage !== "confirm" || S.busy) return;
+      if (fixed) return draw(); // the repo may have been placed (or moved) elsewhere since the list was read
       if (!S.machines.some((m) => m.id === S.runner && m.ok)) S.runner = (S.machines.find((m) => m.ok) || {}).id || "";
       draw();
     });
@@ -760,9 +774,10 @@ export function mountProjectPicker(host, env) {
       S.err = placeRefusal(e, S.repo.name);
       if (S.err.code === "repo_not_new") S.isNew = false; // the server's verdict replaces the label: the repo is shown, and confirmed, as an existing project
       S.busy = false;
+      if (fixed && ["machine_single_project", "machine_not_eligible"].includes(S.err.code) && typeof env.machineRefused === "function") return env.machineRefused(S.err.text); // the card says it; the sheet closes
       if (["operate_consent_stale", "machine_single_project", "machine_not_eligible", "no_eligible_machine"].includes(S.err.code)) { S.operate = false; try { await read(); } catch { return; } } // fx-swallow-ok: an aborted read means the picker was closed
       if (S.loadFailed) S.stage = "failed";
-      else if (S.runner && !(S.machines.find((m) => m.id === S.runner) || {}).ok) S.runner = (S.machines.find((m) => m.ok) || {}).id || "";
+      else if (!fixed && S.runner && !(S.machines.find((m) => m.id === S.runner) || {}).ok) S.runner = (S.machines.find((m) => m.ok) || {}).id || "";
       draw();
       say(S.err.text);
       return;
@@ -773,6 +788,16 @@ export function mountProjectPicker(host, env) {
     env.onPlaced();
   }
 
+  /** ON-28a: "Move here": the repo runs on another machine, so it is moved to this one (never placed a second time). */
+  async function moveHere() {
+    S.busy = true; S.err = null; draw();
+    const r = await env.moveHere(S.repo.id, S.carry);
+    if (dead) return;
+    S.busy = false;
+    if (r.said === "") { S.moved = true; S.stage = "placed"; draw(); say("Moved " + S.repo.name + " here"); env.onPlaced(); return; }
+    S.err = { code: r.code, text: r.said, also: Object.hasOwn(PLACE_BY_CODE, r.code) ? PLACE_BY_CODE[r.code][1] || "" : "" };
+    draw(); say(r.said);
+  }
   function createView() {
     const { owners, ownersUnknown } = S.data;
     const back = btn("back", "Back", () => go("pick"));
@@ -795,13 +820,22 @@ export function mountProjectPicker(host, env) {
     const box = operateBox(S.settings, r.id, r.visibility);
     const choices = S.machines;
     const eligible = choices.some((m) => m.ok);
+    const there = fixed ? S.where.get(r.id) : null;
+    if (there && there.id !== fixed.id) {
+      return [
+        h("h3", { class: "ob-sub", tabindex: -1, "data-stage-heading": "", "data-testid": "ob-pick-heading" }, ["Move ", bdi(r.name)]),
+        p([bdi(r.name), " runs on ", bdi(there.name), ". Move it here?"], "ob-pick-elsewhere"),
+        h("label", { class: "ob-preset" }, h("input", { type: "checkbox", checked: S.carry, disabled: S.busy, "data-testid": "ob-pick-carry", onChange: (ev) => { S.carry = ev.target.checked; } }), h("span", { class: "ob-preset-text" }, "Bring the team's memory along")),
+        btn("move", S.busy ? "Moving…" : "Move here", moveHere, { primary: true }), btn("change", "Change repo", () => go("pick")),
+      ];
+    }
     return [
       h("h3", { class: "ob-sub", tabindex: -1, "data-stage-heading": "", "data-testid": "ob-pick-heading" }, ["Set up ", bdi(r.name)]),
       p(pickVisibility(r.visibility) + (S.isNew ? " · new repo" : ""), "ob-pick-vis-line"),
       r.visibility === "public" ? p(PUBLIC_COPY, "ob-pick-public") : "",
       twinHost, // dom-insert-ok: an element built above with h(); the offer fills it
       p(dialsLine(r, S.isNew), "ob-pick-dials"),
-      h("fieldset", { class: "ob-fieldset" }, h("legend", null, "Machine"),
+      fixed ? "" : h("fieldset", { class: "ob-fieldset" }, h("legend", null, "Machine"),
         choices.length ? choices.map((m) => h("label", { class: "ob-preset", "data-testid": "ob-pick-machine" },
           h("input", { type: "radio", name: "ob-machine", value: m.id, checked: S.runner === m.id, disabled: !m.ok || S.busy, onChange: () => { S.runner = m.id; draw("machine-" + m.id); }, "data-focus": "machine-" + m.id }),
           h("span", { class: "ob-preset-text" }, h("strong", null, bdi(m.name)), m.linked ? h("span", { class: "ob-preset-role", "data-testid": "ob-pick-linked" }, m.linked) : "", m.note ? h("span", { class: "ob-preset-role" }, m.note) : "")))
@@ -810,7 +844,7 @@ export function mountProjectPicker(host, env) {
       box ? h("div", { class: "ob-operate", "data-testid": "ob-pick-operate" },
         box.on ? p(box.text, "ob-pick-operate-on")
           : h("label", { class: "ob-preset" }, h("input", { type: "checkbox", checked: S.operate && !box.blocked, disabled: !!box.blocked || S.busy, "data-focus": "operate", onChange: (ev) => { S.operate = ev.target.checked; draw("operate"); } }), h("span", { class: "ob-preset-text" }, box.text, box.blocked ? h("span", { class: "ob-preset-role" }, box.blocked) : ""))) : "",
-      btn("confirm", S.checking ? CHECKING_MACHINE : S.busy ? "Placing…" : "Confirm", () => place(), { primary: true, disabled: !S.runner || !choices.some((m) => m.id === S.runner && m.ok) || !!(offer && offer.holdsPlace()) }),
+      btn("confirm", S.checking ? CHECKING_MACHINE : S.busy ? "Placing…" : "Confirm", () => place(), { primary: true, disabled: !S.runner || (!fixed && !choices.some((m) => m.id === S.runner && m.ok)) || !!(offer && offer.holdsPlace()) }),
       btn("change", "Change repo", () => go("pick")),
     ];
   }
@@ -819,10 +853,10 @@ export function mountProjectPicker(host, env) {
     if (S.stage === "failed") return [h("h3", { class: "ob-sub", tabindex: -1, "data-stage-heading": "", "data-testid": "ob-pick-load-failed" }, "Your repos couldn't be loaded."), btn("retry", "Try again", reload, { primary: true })];
     if (S.stage === "create") return createView();
     if (S.stage === "confirm") return confirmView();
-    if (S.stage === "placed") return [h("h3", { class: "ob-sub", tabindex: -1, "data-stage-heading": "", "data-testid": "ob-pick-placed" }, ["Placed ", bdi(S.repo.name), "."]), twinHost]; // dom-insert-ok: an element built above with h()
+    if (S.stage === "placed") return [h("h3", { class: "ob-sub", tabindex: -1, "data-stage-heading": "", "data-testid": "ob-pick-placed" }, [S.moved ? "Moved " : "Placed ", bdi(S.repo.name), S.moved ? " here." : "."]), fixed ? p("Its setup continues in Team.", "ob-pick-continues") : "", fixed && typeof env.openTeam === "function" ? btn("open-team", "Open Team", () => env.openTeam(S.repo.id), { primary: true }) : "", twinHost]; // dom-insert-ok: an element built above with h()
     return [
       h("h3", { class: "ob-sub", tabindex: -1, "data-stage-heading": "", "data-testid": "ob-pick-heading" }, "Choose a project"),
-      S.data.repos.length ? h("ul", { class: "ob-issues", "aria-label": "Your repos" }, S.data.repos.map((r) => h("li", null, h("button", { type: "button", class: "ob-btn ob-repo", "data-testid": "ob-pick-repo", "data-repo": r.id, onClick: () => choose(r, false) }, bdi(r.name), " · ", pickVisibility(r.visibility)))))
+      S.data.repos.length ? h("ul", { class: "ob-issues", "aria-label": "Your repos" }, S.data.repos.map((r) => h("li", null, h("button", { type: "button", class: "ob-btn ob-repo", "data-testid": "ob-pick-repo", "data-repo": r.id, onClick: () => choose(r, false) }, bdi(r.name), " · ", pickVisibility(r.visibility), fixed && S.where.has(r.id) ? [" · runs on ", bdi(S.where.get(r.id).name)] : ""))))
         : p("You have no repos yet. Create a new project.", "ob-pick-empty"),
       btn("create", "Create a new project", () => go("create")), btn("reload", "Reload the list", reload),
     ];
