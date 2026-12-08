@@ -2174,6 +2174,49 @@ export interface Operations {
       ok: true;
     };
   };
+  getAppModelLimits: {
+    path: {
+      id: string;
+    };
+    query: undefined;
+    body: undefined;
+    response: {
+      limits: {
+        dailyCalls: number;
+        perMinute: number;
+        maxOutputTokens: number;
+        maxInputBytes: number;
+      };
+      isDefault: boolean;
+      defaults: {
+        dailyCalls: number;
+        perMinute: number;
+        maxOutputTokens: number;
+        maxInputBytes: number;
+      };
+      ceilings: {
+        dailyCalls: number;
+        perMinute: number;
+        maxOutputTokens: number;
+        maxInputBytes: number;
+      };
+    };
+  };
+  setAppModelLimits: {
+    path: {
+      id: string;
+    };
+    query: undefined;
+    body: {
+      dailyCalls: number;
+      perMinute: number;
+      maxOutputTokens: number;
+      maxInputBytes: number;
+    };
+    response: {
+      ok: true;
+    };
+  };
   parkHetznerServer: {
     path: {
       id: string;
@@ -9004,6 +9047,28 @@ export const operations = {
     pathParams: ["id"],
     queryParams: [],
     hasBody: false,
+  },
+  getAppModelLimits: {
+    method: "GET",
+    path: "/api/v1/apps/{id}/model-limits",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: ["id"],
+    queryParams: [],
+    hasBody: false,
+  },
+  setAppModelLimits: {
+    method: "PUT",
+    path: "/api/v1/apps/{id}/model-limits",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: ["id"],
+    queryParams: [],
+    hasBody: true,
   },
   parkHetznerServer: {
     method: "POST",

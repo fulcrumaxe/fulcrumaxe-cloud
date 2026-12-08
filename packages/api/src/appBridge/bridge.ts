@@ -13,7 +13,7 @@ import { PgRateLimitStore, type RateLimitStore } from "../ratelimit/store.js";
 import { NO_CONTENT, RawBody, ROLE_RANK, type RouteContext, type RouteEntry } from "../registry.js";
 import { ROUTES } from "../routes/index.js";
 import { APP_COMMAND_KINDS, opRow, type OpRow } from "./ops.js";
-import { MODEL_CALL_OP, MODEL_CALLS_PER_DAY, MODEL_CALLS_PER_MINUTE } from "./modelCaps.js";
+import { DEFAULT_MODEL_LIMITS, MODEL_CALL_OP } from "./modelCaps.js";
 import { modelRefusal, parseModelArgs, requireGatewayKey, runModelCall } from "./model.js";
 import { relayFetch } from "./relay.js";
 
@@ -185,16 +185,19 @@ export async function callBridge(ctx: RouteContext, call: BridgeCall): Promise<u
     if (!install.approvedScopes.includes(row.scope)) throw scopeRefusal(row.scope);
     if (row.cls === "model") {
       if (ROLE_RANK[principal.role] < ROLE_RANK.member) throw refuse("forbidden_role");
-      // 10m. The model call. Arguments first (nothing is charged for a malformed one), then the per-minute bucket, then the key kind, then the atomic daily reservation; only then the one request.
-      const margs = parseModelArgs(call.args);
-      const minute = await withTenant(pool, principal.accountId, (c) => store.checkAndIncrement(`session:${principal.accountId}:app-model-${call.installId.toLowerCase()}:w60`, MODEL_CALLS_PER_MINUTE, c, 60));
+      // 10m. The model call. The app's limits first (the owner's, or the built-in defaults), then the arguments (nothing is charged for a malformed one), then the per-minute bucket,
+      // then the key kind, then the atomic daily reservation; only then the one request. Both counts are keyed on the APP, so a reinstall (a new install id) does not reset them.
+      const appId = install.appId;
+      const limits = (await withTenant(pool, principal.accountId, (c) => new AppBridgeStore(c).getModelLimits(appId))) ?? DEFAULT_MODEL_LIMITS;
+      const margs = parseModelArgs(call.args, limits);
+      const minute = await withTenant(pool, principal.accountId, (c) => store.checkAndIncrement(`session:${principal.accountId}:app-model-${appId.toLowerCase()}:w60`, limits.perMinute, c, 60));
       if (!minute.allowed) throw modelRefusal("model_minute_limit");
       await requireGatewayKey(pool, principal.accountId, principal.userId);
       // The slot is reserved BEFORE the request, atomically with the count (one advisory-locked function, committed before the call), so concurrent calls cannot pass the cap together.
       // If the reservation cannot be written nothing is sent; at the cap the answer is the named limit and nothing is sent.
       let reserved: string | null;
       try {
-        reserved = await withTenant(pool, principal.accountId, principal.userId, (c) => new AppBridgeStore(c).reserveModelCall(principal.userId, call.installId, call.bundleSha256, MODEL_CALL_OP, MODEL_CALLS_PER_DAY));
+        reserved = await withTenant(pool, principal.accountId, principal.userId, (c) => new AppBridgeStore(c).reserveModelCall(principal.userId, call.installId, call.bundleSha256, MODEL_CALL_OP, limits.dailyCalls));
       } catch (err) {
         reportError(err, { stage: "app_bridge.audit" });
         throw refuse("audit_unavailable");

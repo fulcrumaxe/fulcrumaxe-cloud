@@ -28,6 +28,7 @@ const ADDED_APP_OPERATIONS = [
   "deleteApp",
   "disconnectAllAccount",
   "exportAccountData",
+  "getAppModelLimits",
   "getEngineRepo",
   "installApp",
   "listAppAudit",
@@ -36,6 +37,7 @@ const ADDED_APP_OPERATIONS = [
   "rejectAppVersion",
   "requestAccountDeletion",
   "revokeAppScope",
+  "setAppModelLimits",
   "uninstallApp",
 ];
 const TOTAL_OPERATION_COUNT = EXPECTED_OPERATION_COUNT + ADDED_APP_OPERATIONS.length;

@@ -564,6 +564,7 @@ export const OWN_ERROR_CODES: readonly string[] = [
   "public_unavailable",
   "public_tip_moved",
   "app_not_installed",
+  "app_not_found",
   "app_taken_down",
   "app_not_configured",
   "no_pending_version",

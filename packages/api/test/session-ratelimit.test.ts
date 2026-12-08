@@ -372,6 +372,8 @@ describe('session rate limits', () => {
         approveAppVersion: 'app-owner',
         rejectAppVersion: 'app-owner',
         revokeAppScope: 'app-owner',
+        getAppModelLimits: 'app-owner',
+        setAppModelLimits: 'app-owner',
         deleteApp: 'app-owner',
         parkHetznerServer: 'machine-server-park',
         cancelHetznerServerPark: 'machine-server-park',

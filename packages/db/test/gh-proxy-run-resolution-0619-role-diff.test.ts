@@ -90,6 +90,7 @@ describe('migration 0619: app_user and partner_user column privileges are unchan
     NEEDS_0619_COLUMNS.push('1153_twin_rule_pin.sql');
     NEEDS_0619_COLUMNS.push('1167_twin_two_repo_mode.sql');
     NEEDS_0619_COLUMNS.push('1189_twin_sync_direct.sql');
+    NEEDS_0619_COLUMNS.push('1191_app_model_limits.sql');
     NEEDS_0619_COLUMNS.push('1150_column_scoped_writes.sql');
     NEEDS_0619_COLUMNS.push('1151_setup_install_fence.sql');
     // 1185 (PH-3.13 H6d) grants and polices every table with an account_id column, among them ones created by files held back above, so it runs after the partial database too.

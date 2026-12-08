@@ -34,6 +34,8 @@ AFTER_MIGRATION.push('1150_column_scoped_writes.sql');
 AFTER_MIGRATION.push('1151_setup_install_fence.sql');
 // 1185 (PH-3.13 H6d) grants and polices every table with an account_id column, among them ones created by files held back above, so it also runs after the partial database.
 AFTER_MIGRATION.push('1185_account_purge.sql');
+// 1191 (D#934 AR-05) restates 1185's account_purge_tables() and grants account_purger on its new table, so it runs after 1185 here too.
+AFTER_MIGRATION.push('1191_app_model_limits.sql');
 
 describe('accounts subscription schema (D#69 migration 0660)', () => {
   let adminPool: Pool;

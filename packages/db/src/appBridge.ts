@@ -16,6 +16,12 @@ export interface BridgeInstall {
   /** Final rows in the last 24 hours, counted up to the cap passed to resolve. */
   callsToday: number;
 }
+export interface AppModelLimits {
+  dailyCalls: number;
+  perMinute: number;
+  maxOutputTokens: number;
+  maxInputBytes: number;
+}
 export type BridgePhase = "dispatched" | "final" | "aggregate";
 export type BridgeOutcome = "started" | "ok" | "refused" | "error" | "rate_limited";
 export interface BridgeAudit {
@@ -65,6 +71,26 @@ export class AppBridgeStore {
     const { rows } = await this.db.query(`SELECT app_bridge_reserve_model_call($1::uuid, $2::uuid, $3, $4, $5::integer) AS id`, [userId, installId, bundleSha256, op, cap]);
     const id = rows[0]?.id;
     return id === null || id === undefined ? null : String(id);
+  }
+
+  /** The owner's limits for the app, or null when none are set (the caller then uses the built-in defaults). The session's own account only. */
+  async getModelLimits(appId: string): Promise<AppModelLimits | null> {
+    const { rows } = await this.db.query(`SELECT daily_calls, per_minute, max_output_tokens, max_input_bytes FROM app_model_limits WHERE app_id = $1::uuid`, [appId]);
+    const r = rows[0];
+    return r === undefined ? null : { dailyCalls: r.daily_calls, perMinute: r.per_minute, maxOutputTokens: r.max_output_tokens, maxInputBytes: r.max_input_bytes };
+  }
+
+  /**
+   * Stores the owner's limits for an app of the session's account (the caller checks the app is the account's own). The row policy lets only an owner's session write (any other role
+   * gets a 42501), and the table's CHECKs refuse a figure above the hard ceilings (23514).
+   */
+  async setModelLimits(accountId: string, appId: string, userId: string, l: AppModelLimits): Promise<void> {
+    await this.db.query(
+      `INSERT INTO app_model_limits (account_id, app_id, daily_calls, per_minute, max_output_tokens, max_input_bytes, updated_by) VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7::uuid)
+       ON CONFLICT (account_id, app_id) DO UPDATE SET daily_calls = EXCLUDED.daily_calls, per_minute = EXCLUDED.per_minute, max_output_tokens = EXCLUDED.max_output_tokens,
+         max_input_bytes = EXCLUDED.max_input_bytes, updated_by = EXCLUDED.updated_by, updated_at = now()`,
+      [accountId, appId, l.dailyCalls, l.perMinute, l.maxOutputTokens, l.maxInputBytes, userId],
+    );
   }
 
   async audit(a: BridgeAudit): Promise<void> {

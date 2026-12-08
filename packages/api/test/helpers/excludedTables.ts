@@ -12,7 +12,7 @@
 export const EXCLUDED_TABLES: readonly string[] = [
   "twin_two_repo_checks", "aap_instances", "aap_provisioner_tokens", "account_features", "account_interview_settings", "account_notices",
   "account_runner_concurrency", "account_surfaces", "action_approvals", "agent_run_idempotency_keys",
-  "api_tokens", "app_audit", "app_backends", "app_bridge_calls", "app_install_secrets", "app_relay_calls", "billing_tax_notice_episodes", "app_blob_refs", "approval_envelopes",
+  "api_tokens", "app_audit", "app_backends", "app_bridge_calls", "app_install_secrets", "app_model_limits", "app_relay_calls", "billing_tax_notice_episodes", "app_blob_refs", "approval_envelopes",
   "ask_routes", "assistant_conversation_holds", "assistant_conversations", "assistant_link_codes", "attestations",
   "board_listings", "board_repo_settings", "branch_cleanups", "build_concurrency_settings", "capacity_queue",
   "claim_attestations", "claim_fundings", "claims", "context_budget_overrides", "context_rules",
@@ -63,5 +63,6 @@ export const APP_EXCLUDED_REASONS: Readonly<Record<string, string>> = {
   app_bridge_calls: "per-call outcome rows of the app bridge, kept 90 days (machinery, nothing a person typed)",
   app_backends: "runner-side desired state and generation of an app's backend: machine state rebuilt from the install",
   app_audit: "owner-action log of the catalogue (detail jsonb not vetted for export); the app records themselves are in the export, this log is not",
+  app_model_limits: "the owner's model-call figures for an app (four numbers, bounded by ceilings): set again after a restore, like the engine bridge switches",
   app_blob_refs: "file listing duplicated in app_versions.files; bytes live in shared app_blobs",
 };
