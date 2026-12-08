@@ -150,7 +150,7 @@ describe("a cron call records its tick", () => {
 
 describe("the schedule table is the one in vercel.json", () => {
   it("matches, sweep by sweep (the smallest gap between the minutes a cron fires in)", () => {
-    const cfg = JSON.parse(readFileSync(join(__dirname, "..", "vercel.json"), "utf8")) as { crons: Array<{ path: string; schedule: string }> };
+    const cfg = JSON.parse(readFileSync(join(__dirname, "..", "vercel.json"), "utf8")) as { schedules: Record<string, { path: string; schedule: string }> };
     const gap = (minuteField: string): number => {
       if (minuteField === "*") return 1;
       const step = /^\*\/(\d+)$/.exec(minuteField);
@@ -158,7 +158,7 @@ describe("the schedule table is the one in vercel.json", () => {
       const list = minuteField.split(",").map(Number).sort((a, b) => a - b);
       return Math.min(...list.map((m, i) => (i === 0 ? list[0]! + 60 - list[list.length - 1]! : m - list[i - 1]!)));
     };
-    const fromJson = Object.fromEntries(cfg.crons.map((c) => [c.path.replace("/api/cron/", ""), gap(c.schedule.split(" ")[0]!) * MIN]));
+    const fromJson = Object.fromEntries(Object.values(cfg.schedules).map((c) => [c.path.replace("/api/cron/", ""), gap(c.schedule.split(" ")[0]!) * MIN]));
     expect(fromJson).toEqual(SWEEP_SCHEDULE_MS);
   });
 });

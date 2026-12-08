@@ -151,7 +151,7 @@ describe("apps/web route files", () => {
   it("every cron route file has a cron entry, and the schedule in vercel.json matches", () => {
     const fromRoutes = entries.filter((e) => e.startsWith("cron/")).map((e) => e.split("/")[1]).sort();
     expect(fromRoutes).toEqual(Object.keys(CRONS).sort());
-    const scheduled = (JSON.parse(read("apps/web/vercel.json")) as { crons: { path: string }[] }).crons.map((c) => c.path.replace("/api/cron/", "")).sort();
+    const scheduled = Object.values((JSON.parse(read("apps/web/vercel.json")) as { schedules: Record<string, { path: string }> }).schedules).map((c) => c.path.replace("/api/cron/", "")).sort();
     expect(scheduled).toEqual(Object.keys(CRONS).sort());
   });
 

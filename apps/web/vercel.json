@@ -4,54 +4,66 @@
       "maxDuration": 800
     }
   },
-  "crons": [
-    {
+  "schedules": {
+    "api-sweep": {
+      "schedule": "*/5 * * * *",
       "path": "/api/cron/api-sweep",
-      "schedule": "*/5 * * * *"
+      "requestMethod": "GET"
     },
-    {
+    "run-action-sweep": {
+      "schedule": "*/5 * * * *",
       "path": "/api/cron/run-action-sweep",
-      "schedule": "*/5 * * * *"
+      "requestMethod": "GET"
     },
-    {
+    "compute-settle-sweep": {
+      "schedule": "*/10 * * * *",
       "path": "/api/cron/compute-settle-sweep",
-      "schedule": "*/10 * * * *"
+      "requestMethod": "GET"
     },
-    {
+    "runner-sweeper": {
+      "schedule": "*/5 * * * *",
       "path": "/api/cron/runner-sweeper",
-      "schedule": "*/5 * * * *"
+      "requestMethod": "GET"
     },
-    {
+    "invariant-sweep": {
+      "schedule": "* * * * *",
       "path": "/api/cron/invariant-sweep",
-      "schedule": "* * * * *"
+      "requestMethod": "GET"
     },
-    {
+    "handoff-sweep": {
+      "schedule": "* * * * *",
       "path": "/api/cron/handoff-sweep",
-      "schedule": "* * * * *"
+      "requestMethod": "GET"
     },
-    {
+    "reconcile": {
+      "schedule": "7,22,37,52 * * * *",
       "path": "/api/cron/reconcile",
-      "schedule": "7,22,37,52 * * * *"
+      "requestMethod": "GET"
     },
-    {
+    "stage-resume-sweep": {
+      "schedule": "*/15 * * * *",
       "path": "/api/cron/stage-resume-sweep",
-      "schedule": "*/15 * * * *"
+      "requestMethod": "GET"
     },
-    {
+    "setup-request-check": {
+      "schedule": "* * * * *",
       "path": "/api/cron/setup-request-check",
-      "schedule": "* * * * *"
+      "requestMethod": "GET"
     },
-    {
+    "branch-cleanup": {
+      "schedule": "*/5 * * * *",
       "path": "/api/cron/branch-cleanup",
-      "schedule": "*/5 * * * *"
+      "requestMethod": "GET"
     },
-    {
+    "proposal-verify-sweep": {
+      "schedule": "*/15 * * * *",
       "path": "/api/cron/proposal-verify-sweep",
-      "schedule": "*/15 * * * *"
+      "requestMethod": "GET"
     },
-    {
+    "merge-queue-sweep": {
+      "schedule": "* * * * *",
       "path": "/api/cron/merge-queue-sweep",
-      "schedule": "* * * * *"
+      "requestMethod": "GET"
     }
-  ]
+  }
 }
