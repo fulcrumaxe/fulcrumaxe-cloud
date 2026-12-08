@@ -55,6 +55,15 @@ describe("every state of the request", () => {
     expect(readGhLogin(req("failed", { failure_code: "busy", expires_at: "2026-01-01T00:00:00.000Z" }), "2026-06-01T00:00:00.000Z").status).toBe("idle");
     expect(readGhLogin(req("surprise"), "").status).toBe("idle");
   });
+  it("lets the newest outcome win: an old failure is not shown, a fresh or watched one is, and a later success clears it", () => {
+    const failed = (expires_at) => req("failed", { failure_code: "no_link", expires_at });
+    const now = Date.parse("2026-12-08T12:00:00.000Z");
+    expect(readGhLogin(failed("2026-12-08T09:10:00.000Z"), "2026-12-08T08:00:00.000Z", false, now).status).toBe("idle");
+    expect(readGhLogin(failed("2026-12-08T09:10:00.000Z"), "2026-12-08T08:00:00.000Z", false, now).words).toBe("");
+    expect(readGhLogin(failed("2026-12-08T12:05:00.000Z"), "2026-12-08T08:00:00.000Z", false, now).words).toBe(GH_FAILURE_WORDS.no_link);
+    expect(readGhLogin(failed("2026-12-08T09:10:00.000Z"), "2026-12-08T08:00:00.000Z", true, now).words).toBe(GH_FAILURE_WORDS.no_link);
+    expect(readGhLogin(req("done", { expires_at: "2026-12-08T09:10:00.000Z" }), "2026-12-08T08:00:00.000Z", false, now).words).toBe("");
+  });
 });
 
 describe("the sign-in keyed by the runner id", () => {

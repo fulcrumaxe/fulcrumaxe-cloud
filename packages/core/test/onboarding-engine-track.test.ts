@@ -128,6 +128,11 @@ describe('claudeDoneAt (Ruling 18: done while a live machine\'s latest hello say
     expect(await claudeDoneAt(runners, 'a', 'u', facts({ r1: false, r2: null }))).toBeNull();
     expect(await claudeDoneAt([], 'a', 'u', facts({ r1: true }))).toBeNull();
   });
+  it('the done time is the first sign-in kept for the machine, else its first connect, never the time it was last heard', async () => {
+    const only = (r: { id: string; heardAt: string; firstAt?: string; signedInAt?: string }) => claudeDoneAt([r], 'a', 'u', facts({ r1: true }));
+    expect(await only({ id: 'r1', heardAt: T(9), firstAt: T(1), signedInAt: T(3) })).toBe(T(3));
+    expect(await only({ id: 'r1', heardAt: T(9), firstAt: T(1) })).toBe(T(1));
+  });
   it('no facts reader injected: open', async () => {
     expect(await claudeDoneAt(runners, 'a', 'u', undefined)).toBeNull();
   });
