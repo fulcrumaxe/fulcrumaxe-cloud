@@ -53,6 +53,7 @@ import { carryCapabilityArmed, createStateCarryClient } from "../engineSession/c
 import { createEngineLeaseGuard, createEngineSessionHandlers, createSessionLock, lockSessionHandlers, sessionStopperOf, type SessionStopper } from "../engineSession/lifecycle.js";
 import { createRepoTokenRefresher } from "../engineSession/repoToken.js";
 import { createStandardSessionParts, sessionHandlersFor } from "../engineSession/standardTier.js";
+import { hostMayUseUnit } from "../engineSession/legacyScope.js";
 import { createOperateMark } from "../engineSession/operateMark.js";
 import { createSudoDropMarks } from "../engineSession/sudoDropMarks.js";
 import { createSessionRegistry } from "../engineSession/registry.js";
@@ -173,6 +174,8 @@ export interface RunHost {
   xdgRuntimeDir?: string | undefined;
   /** D#845 ON-13b1 (Ruling 115): hold the engine session's supervisor in the standard tier's unit (`FX_ENGINE_SUPERVISE=1`). Off by default: the idle holder stays until a real bwrap run proves the supervisor can start the CLI inside the host guest's sandbox (`dirname(binaryPath)` is no-access there). */
   engineSupervise?: boolean | undefined;
+  /** The argument vectors of the processes in one cgroup, read by the entry point. The standard tier uses it to tell a session holder an earlier build left in the host mode's scope name from a host; absent, such a scope is left alone. */
+  scopeArgvs?: ((controlGroup: string) => string[][] | undefined) | undefined;
   /** D#749 V2b: the user name the machine's Chrome bridge directory is named for, and the daemon's environment, of which a deploy command gets a short allowlist (deployOrder.ts). Absent: no browser job and no deploy order is served. */
   username?: string | undefined;
   env?: Readonly<Record<string, string | undefined>> | undefined;
@@ -956,7 +959,7 @@ export async function runCommand(ctx: CommandContext, host: RunHost, hooks: RunH
         guestDeps === undefined || sessionCommon === undefined || scopes?.ok !== true
           ? undefined
           : (() => {
-              const parts = createStandardSessionParts({ guest: { ...guestDeps, jobsRoot: path.join(path.dirname(mirrorsRoot), "engine-sessions", "roots"), cacheDir: path.dirname(mirrorsRoot), scope: { tools: scopes.tools, runtimeDir: scopes.runtimeDir, budget: budgets().heavy } }, xdgRuntimeDir: host.xdgRuntimeDir, capture: host.engine.capture, now: () => ctx.now(), supervise: host.engineSupervise === true ? { claudePath: binaryPath } : undefined });
+              const parts = createStandardSessionParts({ guest: { ...guestDeps, jobsRoot: path.join(path.dirname(mirrorsRoot), "engine-sessions", "roots"), cacheDir: path.dirname(mirrorsRoot), scope: { tools: scopes.tools, runtimeDir: scopes.runtimeDir, budget: budgets().heavy } }, xdgRuntimeDir: host.xdgRuntimeDir, capture: host.engine.capture, now: () => ctx.now(), hostMayUse: (unit) => hostMayUseUnit({ uid: host.uid, kill: host.kill, home: host.engineBridgeOptions?.home, stateDirOverride: host.engineBridgeOptions?.engineStateDirOverride }, unit), scopeArgvs: host.scopeArgvs, supervise: host.engineSupervise === true ? { claudePath: binaryPath } : undefined });
               standardInventory.source = { list: parts.inventory };
               return createEngineSessionHandlers({ vm: parts.vm, port: () => parts.port, state: parts.state, wipeToken: parts.wipeToken, repoToken, putRepoToken: parts.putToken, tier: "unit", minGuestMb: 1, get paths() { return parts.paths(); }, get engineDir() { return path.join(path.dirname(parts.paths().workspace), ".fx-engine"); }, ...sessionCommon });
             })();

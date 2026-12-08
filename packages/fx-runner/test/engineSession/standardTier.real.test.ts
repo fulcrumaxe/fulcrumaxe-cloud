@@ -9,12 +9,11 @@ import type { InstallCapture } from "../../src/daemon/engineKit.js";
 import type { GitCapture } from "../../src/daemon/git.js";
 import { createMachineJobDispatcher } from "../../src/daemon/machineJobs.js";
 import { buildWorkspaceArchive } from "../../src/daemon/vmArchive.js";
-import { engineHostUnit } from "../../src/engineHost/supervisor.js";
 import { runInstall } from "../../src/engines/claude/capture.js";
 import { createEngineSessionHandlers } from "../../src/engineSession/lifecycle.js";
 import type { RepoTokenRefresher } from "../../src/engineSession/repoToken.js";
 import { createOperateMark } from "../../src/engineSession/operateMark.js";
-import { createStandardSessionParts, onTmpfs, sessionHandlersFor } from "../../src/engineSession/standardTier.js";
+import { createStandardSessionParts, engineSessionUnit, onTmpfs, sessionHandlersFor } from "../../src/engineSession/standardTier.js";
 import { detectScopeSupport } from "../../src/sandbox/jobLimits.js";
 import { createSandboxHost } from "../../src/sandbox/probeHost.js";
 import type { HostGuestDeps } from "../../src/setup/hostGuest.js";
@@ -126,7 +125,7 @@ describe.skipIf(!usable)("an engine session on the standard tier (real bubblewra
 
   it("start: one sandboxed idle holder in the session's scope; stop leaves cgroup.procs empty; resume reuses the root, a start with no resume re-seeds it, delete leaves nothing", async () => {
     const w = world();
-    const unit = engineHostUnit(77);
+    const unit = engineSessionUnit(77);
     await w.go(start(w.repo.commit, false));
     expect(w.last()).toEqual(["admission:started", "admission:ok", "session_create:started", "session_create:ok", "seed:started", "seed:ok", "session_boot:started", "session_boot:ok", "done:ok@created"]);
     expect(await w.parts.state(NAME)).toBe("running");
@@ -152,7 +151,7 @@ describe.skipIf(!usable)("an engine session on the standard tier (real bubblewra
     const probe = await ((await w.parts.vm.guestOf({ runId: "", sandboxName: NAME, sessionId: "" })) as unknown as { hold(p: unknown): Promise<Held> }).hold({
       cmd: "sh",
       args: ["-c", `cat '${path.join(stateDir, "key.pem")}' >/dev/null 2>&1 && echo KEY_READ || echo KEY_DENIED; ls '${stateDir}' 2>/dev/null | grep -q key.pem && echo KEY_LISTED || echo KEY_HIDDEN; grep -q TOKEN-CONTENT "$FX_ENGINE_REPO_TOKEN_FILE" && echo TOKEN_READABLE; { echo x >> "$FX_ENGINE_REPO_TOKEN_FILE"; } 2>/dev/null && echo TOKEN_WRITABLE || echo TOKEN_READ_ONLY; echo x > '${root}/work/marker' && echo ROOT_WRITABLE`],
-      unit: engineHostUnit(4242),
+      unit: engineSessionUnit(4242),
       env: { FX_ENGINE_REPO_TOKEN_FILE: tokenFile },
       readPaths: [path.dirname(tokenFile)],
       limitMs: 30_000,
@@ -199,7 +198,7 @@ describe.skipIf(!usable)("an engine session on the standard tier (real bubblewra
       const w = world({ xdg });
       await w.go(start(w.repo.commit, false));
       expect(w.last().at(-1)).toBe("session_create:failed:vm_boot_failed");
-      expect(await procsOf(engineHostUnit(77))).toEqual([]);
+      expect(await procsOf(engineSessionUnit(77))).toEqual([]);
       expect(await w.parts.state(NAME)).toBe("gone");
     }
   }, 60_000);
@@ -212,7 +211,7 @@ describe.skipIf(!usable)("an engine session on the standard tier (real bubblewra
       const w = world(one);
       await w.go(start(w.repo.commit, false));
       expect(w.last().at(-1), one.xdg).toBe("session_create:failed:vm_boot_failed");
-      expect(await procsOf(engineHostUnit(77))).toEqual([]);
+      expect(await procsOf(engineSessionUnit(77))).toEqual([]);
       expect(await w.parts.state(NAME)).toBe("gone");
     }
     // control: this user's own runtime directory, or a directory below it on the tmpfs, is accepted
@@ -224,7 +223,7 @@ describe.skipIf(!usable)("an engine session on the standard tier (real bubblewra
 
   it("a stop that finds the scope already gone (it ended on its own) still wipes the token file, and says the stop was skipped", async () => {
     const w = world();
-    const unit = engineHostUnit(77);
+    const unit = engineSessionUnit(77);
     await w.go(start(w.repo.commit, false));
     w.last();
     const tokenFile = path.join(XDG as string, "fx-engine-session", NAME, "repo-token");
@@ -269,7 +268,7 @@ describe.skipIf(!usable)("an engine session on the standard tier (real bubblewra
     const probe = await ((await w.parts.vm.guestOf({ runId: "", sandboxName: NAME, sessionId: "" })) as unknown as { hold(p: unknown): Promise<Held> }).hold({
       cmd: "sh",
       args: ["-c", 'cat "$FX_ENGINE_REPO_TOKEN_FILE"; echo; { echo x >> "$FX_ENGINE_REPO_TOKEN_FILE"; } 2>/dev/null && echo WRITABLE || echo READ_ONLY'],
-      unit: engineHostUnit(4243),
+      unit: engineSessionUnit(4243),
       env: { FX_ENGINE_REPO_TOKEN_FILE: tokenFile },
       readPaths: [path.dirname(tokenFile)],
       limitMs: 30_000,
