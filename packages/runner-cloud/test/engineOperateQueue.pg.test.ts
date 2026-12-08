@@ -2,7 +2,7 @@ import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { signMachineJob, type MachineJob } from "@fulcrumaxe/runner-protocol";
 import { seedAccount, type SeedRefs } from "@fx/db/test/helpers/seed.js";
-import { drainOperateQueue, RunPullRequestError, type OperateQueueDeps } from "../src/index.js";
+import { drainOperateQueue, issueSystemStarts, RunPullRequestError, type OperateQueueDeps } from "../src/index.js";
 import { startOutcome, stopOutcome } from "../src/engineOperateQueue.js";
 import { harness, newKey, registerKey, type Harness } from "./helpers.js";
 
@@ -474,6 +474,66 @@ describe("operate queue [pg]", () => {
       const [x, y] = await Promise.all([drainOperateQueue(deps(gh), { accountId: r.who.accountId }), drainOperateQueue(deps(gh), { accountId: r.who.accountId })]);
       expect(x.issued + y.issued).toBe(1);
       expect(await jobs(r.who.accountId)).toHaveLength(1);
+    });
+  });
+
+  describe("the immediate start passes racing the reconcile tick", () => {
+    const fakeGithub = () => {
+      const calls = { head: 0 };
+      const port = {
+        defaultBranch: async () => "main",
+        branchState: async () => { calls.head += 1; return { exists: true, headOid: HEAD, aheadBy: 0, defaultBranch: "main" }; },
+      };
+      return { calls, port: port as unknown as ReturnType<OperateQueueDeps["pullRequests"]> };
+    };
+    const deps = (gh: ReturnType<typeof fakeGithub>, over: Partial<OperateQueueDeps> = {}): OperateQueueDeps =>
+      ({ pool: h.opsPool, engineCommandSigner: async () => signer, pullRequests: () => gh.port, reportError: () => undefined, ...over });
+    /** The pass the app runs, in the order it runs it (apps/web reconcile handler's `engineSystemStarts`): the operate queue, then the first starts, then the other causes. */
+    async function startPass(d: OperateQueueDeps, accountId: string) {
+      const queued = await drainOperateQueue(d, { accountId });
+      const first = await issueSystemStarts(d, { accountId });
+      const rest = [await issueSystemStarts(d, { accountId, cause: "engine_update" }), await issueSystemStarts(d, { accountId, cause: "identity_switched" })];
+      return { issued: queued.issued + first.issued + rest.reduce((n, p) => n + p.issued, 0), results: [...queued.results, ...first.results, ...rest.flatMap((p) => p.results)] };
+    }
+
+    it("issues one start when two operate-on requests and a reconcile tick run at once (the tick is held to the account only so a shared test database is not touched)", async () => {
+      const r = await rig({ setup: false });
+      // the install also finished and holds `start_pending`, so both causes are due for the same repo
+      await addSetup(r.who, r.who.repoId, true);
+      const gh = fakeGithub();
+      const passes = await Promise.all([startPass(deps(gh), r.who.accountId), startPass(deps(gh), r.who.accountId), startPass(deps(gh), r.who.accountId)]);
+      expect(passes.reduce((n, p) => n + p.issued, 0)).toBe(1);
+      expect(await jobs(r.who.accountId)).toHaveLength(1);
+      expect(await audits(r.who.accountId)).toHaveLength(1);
+      expect(await queue(r.who.accountId, "state <> 'done'")).toEqual([]);
+      expect(await pendingOf(r.who.repoId)).toBe(false);
+      // a tick that runs afterwards finds the cause gone and writes nothing
+      const later = await startPass(deps(gh), r.who.accountId);
+      expect(later.issued).toBe(0);
+      expect(await jobs(r.who.accountId)).toHaveLength(1);
+    });
+    it("issues nothing, throws nothing and keeps the row for the tick when GitHub cannot be asked", async () => {
+      const r = await rig();
+      const down = fakeGithub();
+      const bad = { ...down.port, defaultBranch: async () => { throw new RunPullRequestError("unavailable"); } };
+      const pass = await startPass(deps(down, { pullRequests: () => bad as never }), r.who.accountId);
+      expect(pass.issued).toBe(0);
+      expect(pass.results.map((x) => x.result)).toContain("github_unavailable");
+      expect(await jobs(r.who.accountId)).toEqual([]);
+      expect((await queue(r.who.accountId))[0]).toMatchObject({ action: "start", state: "pending" });
+      // the next pass (the tick), GitHub back, issues the start once (the retried row waits its 30 s, so age it)
+      await h.admin.query("UPDATE engine_operate_queue SET claimed_at = now() - interval '10 minutes' WHERE account_id = $1 AND state = 'pending'", [r.who.accountId]);
+      expect((await startPass(deps(fakeGithub()), r.who.accountId)).issued).toBe(1);
+      expect(await jobs(r.who.accountId)).toHaveLength(1);
+    });
+    it("runs the spend guard before it signs anything", async () => {
+      const r = await rig();
+      const gh = fakeGithub();
+      const pass = await startPass(deps(gh, { hostedFor: () => 1_000_000 }), r.who.accountId);
+      expect(pass.issued).toBe(0);
+      expect(pass.results.map((x) => x.result)).toContain("hosted_engine_unavailable");
+      expect(gh.calls.head).toBe(0);
+      expect(await jobs(r.who.accountId)).toEqual([]);
     });
   });
 

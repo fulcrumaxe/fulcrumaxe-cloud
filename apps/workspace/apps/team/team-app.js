@@ -131,10 +131,12 @@ function mountApp(contentEl, launchArg) {
         gated({ "data-testid": "tm-op-setdial", "data-focus": "op-setdial" }, () => ops.setDialLevel(classSel.value, levelSel.value, ttlSel.value), OP_WORDS.send)),
       h("p", { class: "tm-muted" }, OP_WORDS.levelHint)));
   const opTop = h("div", { class: "tm-op-top" });
+  const opEngine = h("p", { class: "tm-muted", role: "status", id: "tm-op-engine", "data-testid": "tm-op-engine" });
+  opEngine.hidden = true;
   const opConfirm = h("div", { class: "tm-op-confirm" });
   const opCmds = h("div", { class: "tm-op-cmds", "data-testid": "tm-op-cmds" });
   const opDials = h("div", { class: "tm-op-dials", "data-testid": "tm-op-dials" });
-  const opWrap = h("section", { class: "tm-panel tm-op", "data-testid": "tm-operate" }, h("h3", { class: "tm-sub" }, OP_WORDS.operate), opTop, opCtl, opConfirm, opCmds, opDials);
+  const opWrap = h("section", { class: "tm-panel tm-op", "data-testid": "tm-operate" }, h("h3", { class: "tm-sub" }, OP_WORDS.operate), opTop, opEngine, opCtl, opConfirm, opCmds, opDials);
   opWrap.hidden = true;
   const haltBox = h("section", { class: "tm-panel tm-halt", "aria-labelledby": "tm-halt-h", "data-testid": "tm-halt" });
   haltBox.hidden = true;
@@ -606,6 +608,10 @@ function mountApp(contentEl, launchArg) {
         h("span", null, OP_WORDS.operateSwitch)),
       o.sw.why ? h("span", { class: "tm-reason", id: "tm-op-sw-why", "data-testid": "tm-op-sw-why" }, o.sw.why) : null,
     ]);
+    // The engine's start in words (D#845 bug 14): "Sent. Waiting for the engine." then "Engine starting on <machine>." The text is set in place, so a refresh does not rebuild it.
+    opEngine.hidden = !o.start.line.text;
+    opEngine.setAttribute("data-kind", o.start.line.kind);
+    setText(opEngine, o.start.line.text);
     opCtl.hidden = !!o.removed;
     const confirmHadFocus = opConfirm.contains(document.activeElement);
     swap("op-confirm", opConfirm, o.confirm, () => (o.confirm ? h("div", { class: "tm-confirm", role: "group", "aria-labelledby": "tm-stop-h", "data-testid": "tm-stop-confirm", onKeydown: (e) => { if (e.key === "Escape") { e.stopPropagation(); closeStop(o.confirm.id); } } },
@@ -640,6 +646,11 @@ function mountApp(contentEl, launchArg) {
       const cancel = el.hasAttribute("data-cancel");
       el.setAttribute("aria-disabled", (cancel ? o.saving : lock) ? "true" : "false");
       if (o.reason && !cancel) el.setAttribute("aria-describedby", "tm-op-why"); else el.removeAttribute("aria-describedby");
+      // Start day holds while one is still on its way (its own answer, not the lock's): one press sends one command.
+      if (el.getAttribute("data-testid") === "tm-op-start" && o.start.pending) {
+        el.setAttribute("aria-disabled", "true");
+        if (!o.reason) el.setAttribute("aria-describedby", "tm-op-engine");
+      }
     }
     for (const el of opWrap.querySelectorAll("[data-sw]")) el.setAttribute("aria-disabled", o.sw.why || o.saving ? "true" : "false");
   }

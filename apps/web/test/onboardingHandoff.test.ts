@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { RunPullRequestError, type SetupFinishPort, type SetupInstallPort } from "@fx/runner-cloud";
 import { setupFinishStep, setupInstallStep, type ReconcileHandlerDeps } from "../app/api/cron/reconcile/handler";
-import { drainInstallPr, drainSetupFinish, finishNow, installPrNow, HANDOFF_MAX_SETUPS, type HandoffDeps } from "../lib/onboardingHandoff";
+import { drainInstallPr, drainOperateOn, drainSetupFinish, finishNow, installPrNow, operateOnNow, HANDOFF_MAX_SETUPS, type HandoffDeps } from "../lib/onboardingHandoff";
 
 /**
  * D#845 Ruling 122: the hand-offs a person waits on act right after the request or webhook, with the tick as the backstop. This is the app side: the same steps the tick runs, over a fake pool (the claim rows) and a fake GitHub
@@ -249,5 +249,29 @@ describe("the finish, right after the install pull request merged", () => {
       { event: "onboarding.finish_pass", finished: 1, stopped: "none" },
       { event: "onboarding.finish_pass", finished: 0, stopped: "none" },
     ]);
+  });
+});
+
+describe("the engine start, right after operate is switched on", () => {
+  it("operateOnNow hands one pass to the keep-alive and returns at once; the pass is the tick's own, held to the account", async () => {
+    const starts = vi.fn(async () => ({ not_configured: false, issued: 1, results: [{ result: "issued" }] }));
+    const { deps, kept } = rig({ query: vi.fn() }, { engineSystemStarts: starts });
+    operateOnNow(deps, "acct-1");
+    expect(kept).toHaveLength(1);
+    expect(starts).not.toHaveBeenCalled();
+    await Promise.all(kept);
+    expect(starts).toHaveBeenCalledTimes(1);
+    const scope = (starts.mock.calls[0] as unknown as [{ accountId: string; msLeft: () => number }])[0];
+    expect(scope.accountId).toBe("acct-1");
+    expect(scope.msLeft()).toBeGreaterThan(0);
+  });
+
+  it("does nothing when there is no start pass to run, and never throws into the request", async () => {
+    const none = rig({ query: vi.fn() });
+    await drainOperateOn(none.deps, "acct-1");
+    expect(none.errors).toEqual([]);
+    const boom = rig({ query: vi.fn() }, { engineSystemStarts: async () => { throw new Error("db down"); } });
+    await expect(drainOperateOn(boom.deps, "acct-1")).resolves.toBeUndefined();
+    expect(boom.errors.map((e) => e.stage)).toEqual(["onboarding.handoff_operate_on"]);
   });
 });

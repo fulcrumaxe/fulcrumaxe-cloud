@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { isStagingPaused, MARKER_HORIZON_MS, runGatedTick } from "@fx/core/src/pendingWork";
+import { isStagingPaused, MARKER_HORIZON_MS, markRunnerWork, runGatedTick } from "@fx/core/src/pendingWork";
 import { drainOperateQueue, issueSystemStarts, issueSystemStops } from "@fx/runner-cloud";
 import { createPool } from "@fx/db/src/pool";
 import { queueActivationDiscovery } from "../../../../lib/discoveryWake";
@@ -146,7 +146,7 @@ export interface ReconcileHandlerDeps {
    */
   engineSystemStops?: ((scope: { msLeft: () => number }) => Promise<EngineSessionStopsPass>) | undefined;
   /** D#845 ON-13c1: one pass of the system first start (an installed project whose engine is due its first session). Absent (a test double): the job reports not_configured. defaultReconcileDeps supplies it. */
-  engineSystemStarts?: ((scope: { msLeft: () => number }) => Promise<EngineSessionStartsPass>) | undefined;
+  engineSystemStarts?: ((scope: { msLeft: () => number; accountId?: string }) => Promise<EngineSessionStartsPass>) | undefined;
   /** D#845 ON-13a4: the GitHub port of the finish step, built when a setup is due. Absent: the app port. */
   setupFinishPort?: (() => SetupFinishPort) | undefined;
   /** The raw FX_SANDBOX_REAP_MODE: unset is dry_run, off | dry_run | on are themselves, anything else is off (and reported). */
@@ -314,10 +314,13 @@ export function defaultReconcileDeps(): ReconcileHandlerDeps {
       const carried = await issueSystemStarts(deps, { ...scope, cause: "state_carry" });
       // D#845 FU-365: the restart of a session the engine stopped because the project's identity on the code host went back to the app.
       const switched = await issueSystemStarts(deps, { ...scope, cause: "identity_switched" });
+      const results = [...queued.results, ...first.results, ...restarted.results, ...carried.results, ...switched.results];
+      // Push, not poll: the runner learns of a start it was just given at once. The wake is written after the commit that holds the job (a hint; the next claim finds the job whatever happens to it).
+      for (const accountId of new Set(results.filter((r) => r.result === "issued").map((r) => r.account_id))) void markRunnerWork(accountId);
       return {
         not_configured: queued.not_configured && first.not_configured && restarted.not_configured && carried.not_configured && switched.not_configured,
         issued: queued.issued + first.issued + restarted.issued + carried.issued + switched.issued,
-        results: [...queued.results, ...first.results, ...restarted.results, ...carried.results, ...switched.results],
+        results,
       };
     },
     getWorker,

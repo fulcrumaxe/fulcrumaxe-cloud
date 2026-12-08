@@ -1,7 +1,8 @@
 import { generateKeyPairSync, randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { MACHINE_JOB_CLAIM_PATH, signMachineJob, verifyMachineJob, type MachineJob } from "@fulcrumaxe/runner-protocol";
+import { runnerWorkKeyFor, setPendingHooks } from "@fx/core/src/pendingWork.js";
 import { seedAccount, type SeedRefs } from "@fx/db/test/helpers/seed.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import {
@@ -94,6 +95,21 @@ describe("engine session issuers and gates [pg]", () => {
   const start = (r: Rig, who: "owner" | "admin" | "member" = "owner", over: Partial<RunnerCloudDeps> = {}) => issueEngineSessionStart(depsFor(over), as(r, who), r.who.repoId);
 
   describe("start", () => {
+    it("wakes the runner once, after the job row exists, for a start issued now, and not for one that was already waiting", async () => {
+      const r = await rig();
+      const wakes: Array<{ key: string; jobs: number }> = [];
+      setPendingHooks({ store: { get: async () => null, set: async (key: string) => void wakes.push({ key, jobs: (await jobsOf(r.who.accountId, "engine_session_start")).length }), delete: async () => undefined } });
+      try {
+        const first = await start(r);
+        expect(first.already_issued).toBe(false);
+        await vi.waitFor(() => expect(wakes).toEqual([{ key: runnerWorkKeyFor(r.who.accountId), jobs: 1 }]));
+        expect((await start(r).catch((e: { code?: string }) => e.code))).toBe("start_pending");
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        expect(wakes).toHaveLength(1);
+      } finally {
+        setPendingHooks(null);
+      }
+    });
     it("a project on a personal GitHub identity starts only while its placed machine shows the person who agreed (ON-19b1); the app needs nothing", async () => {
       const r = await rig();
       const agree = (uid: number | null, runner: string) => h.admin.query("INSERT INTO repo_github_identity (account_id, repo_id, identity, consent_github_user_id, consent_runner_id) VALUES ($1, $2, 'personal', $3, $4) ON CONFLICT (account_id, repo_id) DO UPDATE SET identity = 'personal', consent_github_user_id = $3, consent_runner_id = $4", [r.who.accountId, r.who.repoId, uid, uid === null ? null : runner]);

@@ -44,7 +44,9 @@ export const engineSettingsDeps: {
   getVisibility: (() => (accountId: string, repoId: string) => Promise<"private" | "public" | "unknown">) | null;
   /** PH-4.9-F3: whether a repo is brand new (no commit), asked of GitHub on every call. The new-project interview's confirm needs it for `kind: "new"`. Production registers it; absent is "unknown", which refuses. */
   getIsNew: (() => (accountId: string, repoId: string) => Promise<"new" | "existing" | "unknown">) | null;
-} = { getVisibility: null, getIsNew: null };
+  /** D#845 (push, not poll): called once, after the write has committed, when operate is on and the write switched it on or ticked a repo; production starts that account's queued `operate_on` starts at once (the tick stays the backstop). Never awaited, never throws into the request. */
+  afterOperateOn: ((accountId: string) => void) | null;
+} = { getVisibility: null, getIsNew: null, afterOperateOn: null };
 
 const READ = { principals: ["session", "token"] as ("session" | "token")[], scope: "read" as const, minRole: "member" as const, idempotency: "never" as const, rateClass: "read" };
 const idParams = z.object({ id: z.string() });
@@ -361,6 +363,16 @@ export const engineRoutes: RouteEntry[] = [
       // marking the reconcile tick makes the pass list it on the next tick.
       const untickedRepo = body.repo_ids !== undefined && [...ticked].some((id) => !wanted.has(id));
       if ((before.operate_enabled && !operate) || (before.watch_enabled && !watch) || untickedRepo) void markWorkPending("reconcile");
+      // The start side: operate is on and this write switched it on or ticked a repo. The queued rows exist as of the commit above, so the start goes out in this request's keep-alive instead of at the next 15-minute tick.
+      if (operate && (!before.operate_enabled || fresh.size > 0)) {
+        // The backstop: the queue rows this write left are the tick's work, and an unmarked tick skips (`not_due`; 12 hours apart while the deployment is paused). Staging 12-08: operate went on at 06:10 and no tick connected by 06:29.
+        void markWorkPending("reconcile");
+        try {
+          engineSettingsDeps.afterOperateOn?.(accountId);
+        } catch {
+          // fx-swallow-ok: the immediate start is an optimisation; the reconcile tick issues it from the queue, and the request must still succeed
+        }
+      }
       return settingsView(ctx, true);
     },
   },
