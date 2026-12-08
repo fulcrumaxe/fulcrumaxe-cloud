@@ -51,7 +51,7 @@ export const PARITY_WINDOW = 30;
 export const PARITY_HISTORY_PER_PAGE = 100;
 export const PARITY_HISTORY_PAGES = 2;
 const PATHS_CAP = 200;
-const BRANCH = "main";
+const BRANCH_RE = /^(?!.*\.\.)(?!.*\.lock(?:\/|$))[A-Za-z0-9][A-Za-z0-9._-]{0,60}(?:\/[A-Za-z0-9][A-Za-z0-9._-]{0,60}){0,3}$/;
 const SHA40 = /^[0-9a-f]{40}$/;
 
 type Json = Record<string, unknown>;
@@ -69,7 +69,7 @@ export class Stop extends Error {
 
 /**
  * The bounded reads both parity checks share: one counted, timed GET (`get`), a default branch's tip (`tipOf`) and a recursive tree (`readTree`). The call count, the per-call timeout and the deadline are the check's
- * own; every failure to get an answer is `Stop("unavailable")`, a tree that is not plainly untruncated is `Stop("too_large")` and a default branch other than `main` is `Stop("unsupported_branch")`.
+ * own; every failure to get an answer is `Stop("unavailable")`, a tree that is not plainly untruncated is `Stop("too_large")` and a default branch whose name is not a plain one is `Stop("unsupported_branch")`.
  */
 export function parityReads(input: Pick<PlaneParityInput, "deadline" | "now" | "limits">) {
   const now = input.now ?? Date.now;
@@ -98,9 +98,9 @@ export function parityReads(input: Pick<PlaneParityInput, "deadline" | "now" | "
   const tipOf = async (http: GitHubHttp, repo: PlaneParityRepo, side: "private" | "public"): Promise<string> => {
     const r = await get(http, repo, "");
     if (r.status !== 200 || !isObj(r.body) || typeof r.body.default_branch !== "string") throw new Stop("unavailable");
-    // A lasting condition, not an outage: the check only knows `main` (the client's list allows no other ref), so a person is told.
-    if (r.body.default_branch !== BRANCH) throw new Stop("unsupported_branch", side);
-    const ref = await get(http, repo, `/git/ref/heads/${BRANCH}`);
+    // The repository's own default branch (D#845 TR-8). A name the client's list would refuse is a lasting condition, not an outage, so a person is told.
+    if (!BRANCH_RE.test(r.body.default_branch)) throw new Stop("unsupported_branch", side);
+    const ref = await get(http, repo, `/git/ref/heads/${r.body.default_branch}`);
     const sha = ref.status === 200 && isObj(ref.body) && isObj(ref.body.object) ? ref.body.object.sha : undefined;
     if (typeof sha !== "string" || !SHA40.test(sha)) throw new Stop("unavailable");
     return sha;

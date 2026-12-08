@@ -40,7 +40,7 @@ function makeFake(w: World) {
     const m = /^\/repos\/o\/(priv|pub)(\/.*)?$/.exec(req.path);
     if (req.method !== "GET" || !m || m[1] !== side) throw new Error("refused by the read-only client");
     const rest = m[2] ?? "";
-    const kind = rest === "" ? "repo" : rest === "/git/ref/heads/main" ? "ref" : rest.startsWith("/git/trees/") ? "tree" : "other";
+    const kind = rest === "" ? "repo" : rest === `/git/ref/heads/${w.defaultBranch?.[side] ?? "main"}` ? "ref" : rest.startsWith("/git/trees/") ? "tree" : "other";
     log.push({ side, kind, path: rest });
     if (kind === "other") throw new Error("refused by the read-only client");
     const forced = w.fail?.(kind, side);
@@ -49,7 +49,7 @@ function makeFake(w: World) {
     const json = (status: number, body: unknown) => ({ status, body });
     const s = side === "pub" ? w.pub : w.priv;
     if (kind === "repo") return json(200, { full_name: `o/${side}`, default_branch: w.defaultBranch?.[side] ?? "main" });
-    if (kind === "ref") return json(200, { ref: "refs/heads/main", object: { type: "commit", sha: commitId(`${side}:${s.tip}`) } });
+    if (kind === "ref") return json(200, { ref: `refs/heads/${w.defaultBranch?.[side] ?? "main"}`, object: { type: "commit", sha: commitId(`${side}:${s.tip}`) } });
     if (kind === "tree") {
       expect(req.query).toEqual({ recursive: "1" });
       const id = rest.slice("/git/trees/".length);
@@ -208,9 +208,18 @@ describe("computeTwinParity: the cap, the bounds and the failures", () => {
     }
   });
 
-  it("a default branch other than main is unsupported_branch, for the side it is on", async () => {
+  it("a default branch other than main is read by its own name, on either side or both (D#845 TR-8)", async () => {
+    for (const defaultBranch of [{ priv: "trunk" }, { pub: "trunk" }, { priv: "trunk", pub: "release/2026" }]) {
+      const f = makeFake(world({ pub: { "src/a.ts": "a2" } }, { defaultBranch }));
+      expect(await f.run()).toMatchObject({ result: "sync_pending", paths: ["src/a.ts"] });
+      const want = [`/git/ref/heads/${defaultBranch.pub ?? "main"}`, `/git/ref/heads/${defaultBranch.priv ?? "main"}`];
+      expect(f.log.filter((l) => l.kind === "ref").map((l) => l.path).sort()).toEqual(want.sort());
+    }
+  });
+
+  it("a default branch whose name the read-only client would refuse is unsupported_branch, for the side it is on", async () => {
     for (const side of ["priv", "pub"] as const) {
-      const r = await makeFake(world({}, { defaultBranch: { [side]: "trunk" } })).run();
+      const r = await makeFake(world({}, { defaultBranch: { [side]: "not..plain" } })).run();
       expect(r).toMatchObject({ result: "unsupported_branch", limitSide: side === "priv" ? "private" : "public" });
     }
   });

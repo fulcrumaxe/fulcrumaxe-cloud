@@ -67,7 +67,7 @@ export function createTwinSyncDirectHandler(deps: TwinSyncDeps): MachineJobHandl
       if (signal.aborted) return;
       const source = targetOf(deps, { id: String(from.gh_id), owner: from.owner, name: from.name });
       try {
-        await withCredential(deps.git, undefined, source.target).run("mirror_failed", ["-C", scratch, "fetch", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--no-auto-gc", "--", source.url, `+refs/heads/main:${PUBLIC_REF}`], [["transfer.unpackLimit", "1"]], deps.fetchTimeoutMs);
+        await withCredential(deps.git, undefined, source.target).run("mirror_failed", ["-C", scratch, "fetch", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--no-auto-gc", "--", source.url, `+refs/heads/${from.ref ?? "main"}:${PUBLIC_REF}`], [["transfer.unpackLimit", "1"]], deps.fetchTimeoutMs);
       } catch {
         // fx-swallow-ok: replaced by one closed code; git's own text can hold the address
         throw new Stop("twin_fetch", "public_unavailable", "fetch");

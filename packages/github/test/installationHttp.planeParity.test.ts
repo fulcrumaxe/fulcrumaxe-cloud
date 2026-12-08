@@ -70,6 +70,8 @@ describe("plane_parity installation HTTP kind", () => {
     const reads: Array<[string, Record<string, string | number> | undefined]> = [
       [BASE, undefined],
       [`${BASE}/git/ref/heads/main`, undefined],
+      [`${BASE}/git/ref/heads/trunk`, undefined],
+      [`${BASE}/git/ref/heads/release/2026.1`, undefined],
       [`${BASE}/git/trees/${A}`, { recursive: "1" }],
       [`${BASE}/commits`, { sha: A, per_page: 30 }],
       [`${BASE}/commits`, { sha: A, per_page: 1 }],
@@ -101,8 +103,7 @@ describe("plane_parity installation HTTP kind", () => {
     ["a compare of one id", "GET", `${BASE}/compare/${A}`, { per_page: 1 }],
     ["a compare with percent-encoded dots", "GET", `${BASE}/compare/${A}%2E%2E%2E${B}`, { per_page: 1 }],
     ["a compare with a trailing slash", "GET", `${BASE}/compare/${A}...${B}/`, { per_page: 1 }],
-    ["a ref other than main", "GET", `${BASE}/git/ref/heads/develop`, undefined],
-    ["a ref of a branch with a slash", "GET", `${BASE}/git/ref/heads/fx/issue-1`, undefined],
+    ["a ref whose name has a space", "GET", `${BASE}/git/ref/heads/a%20b`, undefined],
     ["a ref named two dots", "GET", `${BASE}/git/ref/heads/..`, undefined],
     ["a ref named one dot", "GET", `${BASE}/git/ref/heads/.`, undefined],
     ["a ref named main with a trailing slash", "GET", `${BASE}/git/ref/heads/main/`, undefined],
@@ -206,7 +207,9 @@ describe("planeParityAllowed (the exact list, alone)", () => {
   it("allows exactly the five reads", () => {
     expect(ok("/repos/acme/widgets")).toBe(true);
     expect(ok(P + "git/ref/heads/main")).toBe(true);
-    expect(ok(P + "git/ref/heads/dev")).toBe(false);
+    expect(ok(P + "git/ref/heads/trunk")).toBe(true);
+    for (const bad of ["git/ref/heads/", "git/ref/heads/a..b", "git/ref/heads/x.lock", "git/ref/heads/-x", "git/ref/heads/a b", "git/ref/heads/a/", "git/ref/tags/main", "git/refs/heads/main"]) expect(ok(P + bad), bad).toBe(false);
+    expect(ok(P + "git/ref/heads/dev")).toBe(true);
     expect(ok(P + `git/trees/${A}`, { recursive: "1" })).toBe(true);
     expect(ok(P + `git/trees/${A}`)).toBe(false);
     expect(ok(P + "commits", { sha: A, per_page: "30" })).toBe(true);

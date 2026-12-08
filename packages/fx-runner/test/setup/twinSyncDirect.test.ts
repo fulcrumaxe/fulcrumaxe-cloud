@@ -38,6 +38,8 @@ const commit = (dir: string, message: string): string => (git(dir, "add", "-A"),
 interface Opts {
   pub?: (dir: string) => void;
   twin?: (dir: string) => void;
+  /** The public repository's default branch (default `main`). */
+  pubBranch?: string;
   token?: "ok" | "refused";
 }
 
@@ -78,7 +80,7 @@ async function world(o: Opts = {}) {
   git(pub, "rm", "-q", "gone.txt");
   o.pub?.(pub);
   const tip = commit(pub, "a stranger's commit");
-  git(pub, "push", "-q", pubRepo, "HEAD:refs/heads/main");
+  git(pub, "push", "-q", pubRepo, `HEAD:refs/heads/${o.pubBranch ?? "main"}`);
   const server = await startGitHttpServer(root, new Map([[TOKEN, ["acme/widgets-private"]]]));
   servers.push(server);
   const scratchRoot = path.join(scratchDir("fxw-tdirect-work-"), "twin-sync");
@@ -102,7 +104,7 @@ async function world(o: Opts = {}) {
   const job = (args: Record<string, unknown> = {}): MachineJob =>
     ({
       ...jobOf({ kind: "twin_sync", repo_gh_id: 2 }),
-      args: { twin_id: TWIN_ID, mode: "direct", synced, branch: "trunk", public: { owner: "acme", name: "widgets", gh_id: 1, tip }, private: { owner: "acme", name: "widgets-private", gh_id: 2, base }, private_set: SET, ...args },
+      args: { twin_id: TWIN_ID, mode: "direct", synced, branch: "trunk", public: { owner: "acme", name: "widgets", gh_id: 1, tip, ...(o.pubBranch === undefined ? {} : { ref: o.pubBranch }) }, private: { owner: "acme", name: "widgets-private", gh_id: 2, base }, private_set: SET, ...args },
     }) as unknown as MachineJob;
   return { priv, pub, twinRepo, server, scratchRoot, argv, asked, revoked, mirrorBase, handler, base, tip, synced, job };
 }
@@ -162,6 +164,14 @@ describe("the direct sync", () => {
     for (const r of w.server.seen.filter((x) => x.path.includes("git-receive-pack"))) expect(r.path.startsWith("/acme/widgets-private.git/")).toBe(true);
     expect(leftovers(w)).toEqual([]);
   }, 60_000);
+
+  it("reads the public repository's own default branch, named in the job, when it is not main", async () => {
+    const w = await world({ pubBranch: "develop" });
+    const steps = await run(w);
+    expect(steps.at(-1)).toMatchObject({ sub_step: "push", state: "ok" });
+    expect(w.argv.some((a) => a.at(-1) === "+refs/heads/develop:refs/fx-sync/public")).toBe(true);
+    expect(git(w.twinRepo, "show", "trunk:src/a.ts")).toContain("the public change");
+  });
 
   it("a public file at a private path is left out and reported as a warning with the push; the twin's file stays and the commit still lands", async () => {
     const w = await world({ pub: (d) => (put(d, "docs/plan/roadmap.md", "a public file where the twin keeps its roadmap\n"), put(d, ".github/workflows/engine.yml", "name: public\n")) });

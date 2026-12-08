@@ -226,6 +226,8 @@ function repoMapAllowed(method: string, path: string, prefix: string): boolean {
 const HEX40 = "[0-9a-f]{40}";
 const PARITY_TREE_RE = new RegExp(`^git/trees/${HEX40}$`);
 const PARITY_SHA_RE = new RegExp(`^${HEX40}$`);
+/** A plain branch name (D#845 TR-8: a twin's public repository may have any default branch, not only main). Slash-separated segments of letters, digits, `.`, `_`, `-`; no `..`, no `.lock` ending. */
+const PARITY_BRANCH_RE = /^(?!.*\.\.)(?!.*\.lock(?:\/|$))[A-Za-z0-9][A-Za-z0-9._-]{0,60}(?:\/[A-Za-z0-9][A-Za-z0-9._-]{0,60}){0,3}$/;
 export function planeParityAllowed(method: string, path: string, query: Readonly<Record<string, string>> | undefined, prefix: string): boolean {
   if (method !== "GET") return false;
   // The repository path has no trailing slash; everything below it must name something.
@@ -233,7 +235,7 @@ export function planeParityAllowed(method: string, path: string, query: Readonly
   if (rest === null) return false;
   const keys = query === undefined ? [] : Object.keys(query).sort();
   const val = (k: string): string => query![k]!;
-  if (rest === "" || rest === "git/ref/heads/main") return keys.length === 0;
+  if (rest === "" || (rest.startsWith("git/ref/heads/") && PARITY_BRANCH_RE.test(rest.slice(14)))) return keys.length === 0;
   if (PARITY_TREE_RE.test(rest)) return keys.join() === "recursive" && val("recursive") === "1";
   if (rest === "commits") {
     if (!(keys.includes("sha") && PARITY_SHA_RE.test(val("sha")))) return false;

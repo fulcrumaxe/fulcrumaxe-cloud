@@ -208,6 +208,13 @@ export async function sweepTwins(deps: TwinSweepDeps): Promise<TwinSweepCounts> 
       const { ports } = deps;
       if (item.kind === 'seed') await ports.seed.check(principal, item.twinId);
       else if (item.kind === 'publish') {
+        // D#845 TR-8: a twin in two-repo mode is not published (its sync is direct), so the tick never issues one for it.
+        const mode = await withTenant(deps.pool, item.accountId, async (client) => (await client.query<{ mode: string }>('SELECT mode FROM repo_twins WHERE account_id = $1::uuid AND id = $2::uuid', [item.accountId, item.twinId])).rows[0]?.mode ?? null);
+        if (mode === 'two_repo') {
+          counts.skipped += 1;
+          log(JSON.stringify({ event: 'twin_sweep.work_skip', twin_id: item.twinId, code: 'publish_off' }));
+          return;
+        }
         if ((await ports.publish.check(principal, item.twinId)) === 'not_ready') await ports.publish.issue(principal, item.twinId);
       } else {
         const checked = await ports.sync.check(principal, item.twinId);

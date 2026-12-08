@@ -27,6 +27,8 @@ const refuse = (status: number, code: string, message: string): RunnerHttpError 
 
 interface TwinFacts {
   state: string;
+  /** `two_repo` twins are never published (D#845 TR-8: the twin's own default branch is the product side; only the sync goes between the repositories). */
+  mode: string;
   base: string | null;
   publishPr: number | null;
   publishHead: string | null;
@@ -47,8 +49,8 @@ function pinFor<S extends "identifier" | "plan_data">(pin: { path?: unknown; sha
 
 async function readFacts(client: PoolClient, accountId: string, twinId: string): Promise<TwinFacts | null> {
   const t = (
-    await client.query<{ public_repo_id: string; private_repo_id: string | null; state: string; published_private_sha: string | null; publish_pr: number | null; publish_head: string | null; binary_globs: string[]; approved_rule_files: Record<string, { path?: unknown; sha?: unknown }> | null } & Omit<TwinFacts["set"], "blob_globs">>(
-      `SELECT public_repo_id, private_repo_id, state, published_private_sha, publish_pr, publish_head, overlay_globs, install_paths, binary_globs, identifier_rules_path, plan_data_rules_path, approved_rule_files
+    await client.query<{ public_repo_id: string; private_repo_id: string | null; state: string; mode: string; published_private_sha: string | null; publish_pr: number | null; publish_head: string | null; binary_globs: string[]; approved_rule_files: Record<string, { path?: unknown; sha?: unknown }> | null } & Omit<TwinFacts["set"], "blob_globs">>(
+      `SELECT public_repo_id, private_repo_id, state, mode, published_private_sha, publish_pr, publish_head, overlay_globs, install_paths, binary_globs, identifier_rules_path, plan_data_rules_path, approved_rule_files
          FROM repo_twins WHERE account_id = $1 AND id = $2 AND state <> 'removed'`,
       [accountId, twinId],
     )
@@ -63,7 +65,7 @@ async function readFacts(client: PoolClient, accountId: string, twinId: string):
   const placed = (await client.query<{ runner_id: string }>("SELECT pl.runner_id FROM project_placements pl JOIN runners r ON r.account_id = pl.account_id AND r.id = pl.runner_id AND r.revoked_at IS NULL WHERE pl.account_id = $1 AND pl.repo_id = $2", [accountId, t.private_repo_id])).rows[0];
   const setup = (await client.query<{ id: string }>("SELECT id FROM project_setups WHERE account_id = $1 AND repo_id = $2 ORDER BY created_at DESC, id LIMIT 1", [accountId, t.private_repo_id])).rows[0];
   return {
-    state: t.state, base: t.published_private_sha, publishPr: t.publish_pr, publishHead: t.publish_head, public: pub, private: prv, runnerId: placed?.runner_id ?? null, setupId: setup?.id ?? null,
+    state: t.state, mode: t.mode, base: t.published_private_sha, publishPr: t.publish_pr, publishHead: t.publish_head, public: pub, private: prv, runnerId: placed?.runner_id ?? null, setupId: setup?.id ?? null,
     set: { overlay_globs: t.overlay_globs, install_paths: t.install_paths, blob_globs: t.binary_globs, identifier_rules_path: t.identifier_rules_path, plan_data_rules_path: t.plan_data_rules_path },
     rulePins: {
       ...pinFor(t.approved_rule_files?.identifier, t.identifier_rules_path, "identifier"),
@@ -95,6 +97,7 @@ export async function issueTwinPublish(deps: RunnerCloudDeps, principal: { accou
     return readFacts(client, principal.accountId, id);
   });
   if (facts === null) throw refuse(404, "not_found", "no such private twin");
+  if (facts.mode === "two_repo") throw refuse(409, "publish_off", "a twin in two-repo mode is not published; its changes stay on its own repository");
   if (facts.state !== "ready" || facts.base === null) throw refuse(409, "twin_state", "the private twin is not ready to publish");
   // An open publish pull request is updated in place (the job names its branch and the head recorded for it); with no head on record it cannot be, and it blocks as it always did.
   const update = facts.publishPr !== null;
@@ -174,6 +177,7 @@ export async function issueTwinPublish(deps: RunnerCloudDeps, principal: { accou
     no_setup: [409, "setup_not_found", "the private twin has no setup"],
     not_placed: [409, "setup_not_placed", "the private twin is not placed on a machine"],
     job_live: [409, "publish_live", "a publish of this twin is already under way or waiting to be checked"],
+    wrong_mode: [409, "publish_off", "a twin in two-repo mode is not published; its changes stay on its own repository"],
     no_open_pr: [409, "publish_open", "a publish pull request is open; merge or close it first"],
   };
   if (row.o_result === "up_to_date") return { outcome: "in_sync" };

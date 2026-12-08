@@ -24,7 +24,7 @@ describe('twin sweep [pg]', () => {
   let A: SeedRefs;
   let B: SeedRefs;
 
-  const twinFor = async (refs: SeedRefs, state: string, result: string | null, due: string | null, extra: { paths?: string[]; syncPr?: boolean } = {}) => {
+  const twinFor = async (refs: SeedRefs, state: string, result: string | null, due: string | null, extra: { paths?: string[]; syncPr?: boolean; mode?: string } = {}) => {
     const tag = randomUUID().slice(0, 8);
     const repo = async (name: string): Promise<string> => {
       const id = randomUUID();
@@ -35,6 +35,7 @@ describe('twin sweep [pg]', () => {
     const priv = await repo(`priv-${tag}`);
     const r = await withTenant(appPool, refs.accountId, refs.userId, async (c) => (await c.query<{ o_id: string }>('SELECT o_id FROM twin_record($1, $2, 777, $3)', [pub, priv, `priv-${tag}`])).rows[0]!);
     await admin.query('UPDATE repo_twins SET state = $2, published_private_sha = $3, synced_public_sha = $4 WHERE id = $1', [r.o_id, state, state === 'seeding' ? null : SHA('c'), state === 'seeding' ? null : SHA('d')]);
+    if (extra.mode !== undefined) await admin.query('UPDATE repo_twins SET mode = $2 WHERE id = $1', [r.o_id, extra.mode]);
     if (extra.syncPr) await admin.query("UPDATE repo_twins SET sync_pr = 5, sync_head = $2 WHERE id = $1", [r.o_id, SHA('9')]).catch(() => undefined);
     if (result !== null || due !== null) {
       await admin.query(`INSERT INTO twin_parity_checks (twin_id, account_id, last_result, due_at, paths, path_count, sync_count) VALUES ($1, $2, $3, ${due ?? 'NULL'}, $4, $5, $6)`, [r.o_id, refs.accountId, result, extra.paths ?? [], (extra.paths ?? []).length, (extra.paths ?? []).length]);
@@ -243,6 +244,16 @@ describe('twin sweep [pg]', () => {
     const second = ports();
     await run(never, second.p);
     expect(second.calls.filter((c) => c.includes(publish) || c.includes(sync) || c.includes(seeding))).toEqual([]);
+  });
+
+  it('a two-repo twin is never published, whatever its parity says, and its sync is still issued (the issuer chooses the direct variant)', async () => {
+    const two = await twinFor(A, 'ready', 'publish_pending', null, { mode: 'two_repo' });
+    const sync = await twinFor(A, 'ready', 'sync_pending', null, { paths: ['docs/a.md'], mode: 'two_repo' });
+    const { p, calls } = ports();
+    const counts = await run(never, p);
+    expect(calls.some((c) => c.includes(two) && c.startsWith('publish.'))).toBe(false);
+    expect(calls).toContain(`sync.issue ${sync} docs/a.md`);
+    expect(counts.skipped).toBeGreaterThanOrEqual(1);
   });
 
   it('a finished publish is checked and not issued again; a verified sync gets its pull request and no new job', async () => {

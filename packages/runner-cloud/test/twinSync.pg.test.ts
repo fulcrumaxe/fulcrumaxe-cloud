@@ -88,7 +88,7 @@ describe("twin sync [pg]", () => {
   const hello = (key: TestKey, caps: string[]) =>
     respond(() => runnerHello(h.deps(), signed(key, HELLO_PATH, { protocol_version: 22, binary_version: "0.5.0", model_auth_present: true, isolation: "host_sandbox", capabilities: caps, facts: { os: "linux", arch: "x64", mem_gb_bucket: 16, cpus: 8, sandbox_engine: "os_sandbox" } })));
   /** A fresh account with a public repo, a READY private twin (synced up to SYNCED), the twin's setup, a machine that lists twin_v1 and the twin placed on it. */
-  async function rig(o: { caps?: string[]; placed?: boolean; setup?: boolean; state?: string; synced?: string | null; pr?: number } = {}): Promise<Rig> {
+  async function rig(o: { caps?: string[]; placed?: boolean; setup?: boolean; state?: string; synced?: string | null; pr?: number; mode?: string } = {}): Promise<Rig> {
     const who = await seedAccount(h.admin, randomUUID());
     await h.admin.query("UPDATE repos SET gh_owner = 'acme', gh_name = 'widgets' WHERE id = $1", [who.repoId]);
     const publicGh = Number((await h.admin.query<{ gh_repo_id: string }>("SELECT gh_repo_id FROM repos WHERE id = $1", [who.repoId])).rows[0]!.gh_repo_id);
@@ -108,6 +108,7 @@ describe("twin sync [pg]", () => {
        VALUES ($1, $2, $3, $4, 'widgets-private', $5, $6, $7, CASE WHEN $7 = 'removed' THEN now() END, $8, $9, $10, ARRAY['docs/plan/**'], ARRAY['.github/workflows/engine.yml'])`,
       [twinId, who.accountId, who.repoId, privateId, privateGh, who.userId, o.state ?? "ready", PRIV_TIP, synced, o.pr ?? null],
     );
+    if (o.mode !== undefined) await h.admin.query("UPDATE repo_twins SET mode = $2 WHERE id = $1", [twinId, o.mode]);
     return { who, key, runnerId, publicId: who.repoId, privateId, publicGh, privateGh, twinId, setupId, adminUser: await addUser(who.accountId, "admin"), memberUser: await addUser(who.accountId, "member") };
   }
   const principal = (r: Rig, userId: string | null = r.adminUser) => ({ accountId: r.who.accountId, userId });
@@ -340,7 +341,7 @@ describe("twin sync [pg]", () => {
       expect(await failureOf(() => issue(open))).toEqual({ status: 409, code: "sync_open" });
     });
 
-    it("needs the twin's setup, its placement on a live machine and both tips on GitHub, and only a public main", async () => {
+    it("needs the twin's setup, its placement on a live machine and both tips on GitHub", async () => {
       const noSetup = await rig({ setup: false });
       expect(await failureOf(() => issue(noSetup))).toEqual({ status: 409, code: "setup_not_found" });
       const unplaced = await rig({ placed: false });
@@ -349,9 +350,51 @@ describe("twin sync [pg]", () => {
       expect(await failureOf(() => issue(r, { deps: depsFor({ pullRequests: github({ "acme/widgets-private": PRIV_TIP }) }) }))).toEqual({ status: 503, code: "github_unavailable" });
       expect(await failureOf(() => issue(r, { deps: depsFor({ pullRequests: github({ "acme/widgets-private": null, "acme/widgets": PUB_TIP }) }) }))).toEqual({ status: 409, code: "default_branch_empty" });
       expect(await failureOf(() => issue(r, { deps: depsFor({ pullRequests: github({ "acme/widgets-private": PRIV_TIP, "acme/widgets": null }) }) }))).toEqual({ status: 409, code: "default_branch_empty" });
-      expect(await failureOf(() => issue(r, { deps: depsFor({ pullRequests: github(TIPS, [], { "acme/widgets": "develop" }) }) }))).toEqual({ status: 409, code: "public_default_branch_not_main" });
+      // D#845 TR-8: a public default branch other than main is read like any other (its name rides in the job); only a name the sync cannot use is refused.
+      expect(await failureOf(() => issue(r, { deps: depsFor({ pullRequests: github(TIPS, [], { "acme/widgets": "bad branch" }) }) }))).toEqual({ status: 409, code: "public_default_branch_name" });
       expect(await failureOf(() => issue(r, { deps: depsFor({ pullRequests: null }) }))).toEqual({ status: 503, code: "not_configured" });
       expect(await jobRows(r.setupId)).toEqual([]);
+    });
+
+    it("a public default branch other than main is read and named in the job; a branch sync still needs paths", async () => {
+      const r = await rig();
+      const asked: string[] = [];
+      expect(await issue(r, { deps: depsFor({ pullRequests: github(TIPS, asked, { "acme/widgets": "develop" }) }) })).toMatchObject({ outcome: "issued" });
+      expect(asked).toContain("acme/widgets@develop");
+      expect((await jobRows(r.setupId))[0]!.job.job.args).toMatchObject({ public: { tip: PUB_TIP, ref: "develop" }, paths: PATHS });
+      const none = await rig();
+      expect(await failureOf(() => issue(none, { paths: [] }))).toEqual({ status: 400, code: "bad_paths" });
+    });
+
+    it("a two-repo twin gets a direct job: the twin's default branch, the last-synced sha, no paths, and nothing issued over a live one", async () => {
+      const r = await rig({ mode: "two_repo" });
+      expect(await issue(r, { paths: [] })).toMatchObject({ outcome: "issued" });
+      const args = (await jobRows(r.setupId))[0]!.job.job.args as Record<string, unknown>;
+      expect(args).toMatchObject({ mode: "direct", branch: "trunk", synced: SYNCED, public: { tip: PUB_TIP }, private: { base: PRIV_TIP } });
+      expect(args).not.toHaveProperty("paths");
+      expect((args.public as Record<string, unknown>).ref).toBeUndefined();
+      expect(await failureOf(() => issue(r, { paths: [] }))).toEqual({ status: 409, code: "sync_live" });
+    });
+
+    it("a private default branch the database would refuse is a clean refusal of its own, not a 403; the branch is counted in characters", async () => {
+      const r = await rig({ mode: "two_repo" });
+      for (const name of ["bad branch", "a:b", "x".repeat(256), "\u{1f600}".repeat(256)]) {
+        expect(await failureOf(() => issue(r, { paths: [], deps: depsFor({ pullRequests: github(TIPS, [], { "acme/widgets-private": name }) }) })), name.slice(0, 12)).toEqual({ status: 409, code: "private_default_branch_name" });
+      }
+      // 200 astral characters are 400 UTF-16 units and 200 characters: the same name for the cloud and the database
+      expect(await issue(r, { paths: [], deps: depsFor({ pullRequests: github(TIPS, [], { "acme/widgets-private": "\u{1f600}".repeat(200) }) }) })).toMatchObject({ outcome: "issued" });
+      // a branch sync does not sign the private branch, so its name is not held to the rule
+      const viaPr = await rig();
+      expect(await issue(viaPr, { deps: depsFor({ pullRequests: github(TIPS, [], { "acme/widgets-private": "bad branch" }) }) })).toMatchObject({ outcome: "issued" });
+      expect(await jobRows(r.setupId)).toHaveLength(1);
+    });
+
+    it("after a conflict the tick is told to wait (sync_backoff, no GitHub job issued); a person is not held back", async () => {
+      const r = await rig({ mode: "two_repo" });
+      await h.admin.query("UPDATE repo_twins SET failure_code = 'conflict', failure_reason = 'twin_edit', failure_at = now() WHERE id = $1", [r.twinId]);
+      expect(await failureOf(() => issue(r, { paths: [], as: null }))).toEqual({ status: 409, code: "sync_backoff" });
+      expect(await jobRows(r.setupId)).toEqual([]);
+      expect(await issue(r, { paths: [] })).toMatchObject({ outcome: "issued" });
     });
 
     it("is tenant-scoped: another account's person, and the app login with a foreign account, find no such twin", async () => {

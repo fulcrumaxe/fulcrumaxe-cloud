@@ -124,7 +124,8 @@ export const MachineJob = z
     // `paths` set to the public tip's blobs, on the twin's tip `private.base`) to a branch of the TWIN, so the only token ever minted is the twin's. The private set rides in the signed bytes so the runner can refuse a path of it.
     job("twin_sync", strict({
       twin_id: z.string().uuid(),
-      public: strict({ owner: GH_OWNER, name: GH_NAME, gh_id: safeInt.min(1), tip: z.string().regex(SHA40_PATTERN) }),
+      // `ref` is the public repository's default branch the tip was read from (absent: `main`, as before).
+      public: strict({ owner: GH_OWNER, name: GH_NAME, gh_id: safeInt.min(1), tip: z.string().regex(SHA40_PATTERN), ref: z.string().refine(isTwinDefaultBranch, "not a branch name").optional() }),
       private: strict({ owner: GH_OWNER, name: GH_NAME, gh_id: safeInt.min(1), base: z.string().regex(SHA40_PATTERN) }),
       // A branch sync has `fx/twin-sync-<tip12>` and `paths`; a direct one (D#845 TR-8, two-repo mode) has `mode`, the twin's default branch, `synced` and NO paths. The check below holds each to its shape.
       branch: z.string().min(1).max(510), // UTF-16 units; the length rule proper (255 characters) is isTwinDefaultBranch, below
