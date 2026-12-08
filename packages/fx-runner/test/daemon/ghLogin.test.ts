@@ -106,8 +106,18 @@ describe("ghRelayOf: the real CLI's lines", () => {
     "Open this URL to continue in your web browser: https://evil.test/login/device",
     "Open this URL to continue in your web browser: https://user@github.com/login/device",
     "Open this URL to continue in your web browser: https://github.com/login/oauth/authorize",
+  ])("never relays a link that is not the one address, and drops the line instead of ending the sign-in: %s", (line) => expect(ghRelayOf(line)).toBeUndefined());
+  it.each([
     "Open this URL to continue in your web browser: https://github.com/login/device https://evil.test",
-  ])("refuses a link that is not the one address: %s", (line) => expect(ghRelayOf(line)).toEqual({ kind: "bad" }));
+    "Open this URL to continue in your web browser: https://evil.test https://github.com/login/device",
+    `Open this URL: ${GH_DEVICE_URL} and ${GH_DEVICE_URL}/x`,
+  ])("still ends the sign-in for a line that mixes the address with another link: %s", (line) => expect(ghRelayOf(line)).toEqual({ kind: "bad" }));
+  it("drops the current CLI's own notice (a gh.io link before the code) and the clipboard warning, and relays only the code and the address", () => {
+    const notice = "! Did you know that expiring tokens can be requested with --expiring? Read more at https://gh.io/gh-expiring-tokens\r\n";
+    expect(ghRelayOf(notice.trim())).toBeUndefined();
+    const found = (notice + SPIKE).split("\n").map((l) => ghRelayOf(l)).filter((r) => r !== undefined);
+    expect(found).toEqual([{ kind: "code", code: CODE }, { kind: "url" }]);
+  });
   it.each(["ab12-cd34", "AB12CD34", "AB12-CD345", "AB1-CD34", "AB12-CD3!", "AB12-CD34 extra", "AB12-CD34\u0000", "gho_" + "x".repeat(36), "AB12-"])("refuses a code that is not 8 letters or digits in two groups of four: %s", (c) => {
     expect(ghRelayOf(`First copy your one-time code: ${c}`)?.kind).not.toBe("code");
   });
@@ -120,7 +130,7 @@ describe("gh_login_start", () => {
     await tick();
     expect(spawned).toHaveLength(1);
     expect(spawned[0]).toMatchObject({ file: "script", args: [...GH_LOGIN_ARGS], cwd: path.join(dir, GH_LOGIN_CWD_DIR) });
-    expect(spawned[0]!.args).toEqual(["-q", "-e", "-c", "gh auth login --hostname github.com --web --skip-ssh-key", "/dev/null"]);
+    expect(spawned[0]!.args).toEqual(["-q", "-e", "-c", "gh auth login --hostname github.com --web --git-protocol https --skip-ssh-key", "/dev/null"]);
     const env = spawned[0]!.env;
     expect(env).toMatchObject({ GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1", NO_COLOR: "1" });
     expect(env["PATH"]!.startsWith("/opt/fake/bin:")).toBe(true);
@@ -153,11 +163,9 @@ describe("gh_login_start", () => {
   });
 
   it.each([
-    ["a lookalike address", `\x1b[0;33m!\x1b[0m First copy your one-time code: ${CODE}\r\nOpen this URL: https://github.com/login/device/x\r\n`],
-    ["another host", `First copy your one-time code: ${CODE}\r\nOpen this URL: https://evil.test/login/device\r\n`],
+    ["the address mixed with another link", `First copy your one-time code: ${CODE}\r\nOpen this URL: ${GH_DEVICE_URL} https://evil.test/\r\n`],
     ["a code of the wrong shape", `First copy your one-time code: ab12-cd34\r\nOpen this URL: ${GH_DEVICE_URL}\r\n`],
     ["a token where the code goes", `First copy your one-time code: ${TOKEN}\r\nOpen this URL: ${GH_DEVICE_URL}\r\n`],
-    ["a bad link before the code", `Open this URL: https://evil.test/\r\nFirst copy your one-time code: ${CODE}\r\nOpen this URL: ${GH_DEVICE_URL}\r\n`],
   ])("%s ends the sign-in as failed (bad_link) and relays nothing", async (_name, out) => {
     const r = make();
     const started = r.start(REQ);
@@ -169,6 +177,31 @@ describe("gh_login_start", () => {
     expect(everything()).not.toContain(TOKEN);
     expect(everything()).not.toContain("evil.test");
     expect(child.killed).toBe(1);
+  });
+
+  it("a notice link before the code (the current CLI's expiring-tokens line) is dropped, and the sign-in still relays the code and the address once", async () => {
+    const r = make();
+    const started = r.start(REQ);
+    await tick();
+    child.out("! Did you know that expiring tokens can be requested with --expiring? Read more at https://gh.io/gh-expiring-tokens\r\n" + SPIKE);
+    expect(await started).toEqual({ ok: true });
+    expect(reports).toEqual([{ state: "awaiting_code", device_url: GH_DEVICE_URL, user_code: CODE }]);
+    expect(everything()).not.toContain("gh.io");
+  });
+
+  it.each([
+    ["a lookalike address", `First copy your one-time code: ${CODE}\r\nOpen this URL: https://github.com/login/device/x\r\n`],
+    ["another host", `First copy your one-time code: ${CODE}\r\nOpen this URL: https://evil.test/login/device\r\n`],
+  ])("%s is never relayed: with no real address the link limit ends it as no_link", async (_name, out) => {
+    const r = make();
+    const started = r.start(REQ);
+    await tick();
+    child.out(out);
+    fire(GH_LINK_LIMIT_MS);
+    expect(await started).toEqual({ ok: false, refusal: "failed" });
+    await r.idle();
+    expect(reports).toEqual([{ state: "failed", failure_code: "no_link" }]);
+    expect(everything()).not.toContain("evil.test");
   });
 
   it("an address with no code (or a code with no address) is never relayed; the link limit ends it as no_link", async () => {

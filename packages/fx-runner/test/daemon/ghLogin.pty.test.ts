@@ -33,8 +33,9 @@ if [ "$*" = "auth token --hostname github.com" ]; then
   exit 1
 fi
 [ "$1 $2" = "auth status" ] && exit 1
-[ "$*" = "auth login --hostname github.com --web --skip-ssh-key" ] || { echo "bad argv" >&2; exit 64; }
+[ "$*" = "auth login --hostname github.com --web --git-protocol https --skip-ssh-key" ] || { echo "bad argv" >&2; exit 64; }
 [ -z "\${BROWSER+x}\${DISPLAY+x}\${GH_TOKEN+x}\${GITHUB_TOKEN+x}" ] && [ "$GH_PROMPT_DISABLED" = 1 ] || { echo "bad env" >&2; exit 64; }
+printf '! Did you know that expiring tokens can be requested with --expiring? Read more at https://gh.io/gh-expiring-tokens\\r\\n'
 printf '\\r\\n\\033[0;31m!\\033[0m Failed to copy one-time code to clipboard\\r\\n'
 printf '\\033[0;33m!\\033[0m First copy your one-time code: \\033[0;1;39m${CODE}\\033[0m\\r\\n'
 printf '\\033[0;1;39mOpen this URL\\033[0m to continue in your web browser: ${GH_DEVICE_URL}\\r\\n'

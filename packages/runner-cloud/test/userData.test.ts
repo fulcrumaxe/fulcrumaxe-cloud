@@ -4,6 +4,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, sy
 import { tmpdir } from "node:os";
 import pathMod from "node:path";
 import { describe, expect, it } from "vitest";
+import { GH_KEY_FINGERPRINT, SERVER_PACKAGES } from "../src/userData.js";
 import { BYPASS_ENV_NAME, NODESOURCE_KEY_FINGERPRINT, STAGE_DIR, USER_DATA_MAX_BYTES, boundSourceIp, renderUserData, type UserDataInput } from "../src/index.js";
 
 const SECRET = "fxrp_" + "AbCdEfGhIj".repeat(4);
@@ -41,8 +42,9 @@ describe("renderUserData (D#845 MC-5)", () => {
     expect(text.match(/fxrp_/g)).toHaveLength(1);
     expect(text.match(/fxrp_[A-Za-z0-9]+/g)).toEqual([SECRET]);
     // The one other long hex string is the pinned public key fingerprint (not a secret); it must be exactly that constant.
-    const rest = text.replace(SECRET, "").replace(NODESOURCE_KEY_FINGERPRINT, "");
+    const rest = text.replace(SECRET, "").replace(NODESOURCE_KEY_FINGERPRINT, "").replace(GH_KEY_FINGERPRINT, "");
     expect(text.split(NODESOURCE_KEY_FINGERPRINT)).toHaveLength(2);
+    expect(text.split(GH_KEY_FINGERPRINT)).toHaveLength(2);
     // Nothing the shape of a key: a 32-plus run of letters and digits, a hex run, a known vendor prefix, a private key block, a bearer or basic credential, a credentialed URL.
     expect(rest).not.toMatch(/[A-Za-z0-9]{32,}/);
     expect(rest).not.toMatch(/\b(?:sk-|ghp_|ghs_|gho_|github_pat_|xox[abp]-|AKIA|fxrr_|fxrp_)[A-Za-z0-9_-]*/);
@@ -80,7 +82,7 @@ describe("renderUserData (D#845 MC-5)", () => {
     expect(script).toContain("useradd --create-home --shell /bin/bash fx");
     expect(script).not.toMatch(/useradd[^\n]*(-G|--groups|-p |--password)/);
     expect(script).not.toMatch(/sudo|NOPASSWD/);
-    expect(script).toContain("apt-get install -y git python3 bubblewrap socat build-essential nodejs");
+    expect(script).toContain("apt-get install -y git python3 bubblewrap socat build-essential gh nodejs");
     expect(script).toContain("node_22.x");
     expect(script).toContain("apt-get install -y unattended-upgrades");
     expect(file(renderUserData(input()), "/etc/apt/apt.conf.d/20auto-upgrades").content).toContain('Unattended-Upgrade "1"');
@@ -155,6 +157,135 @@ describe("renderUserData (D#845 MC-5)", () => {
     expect(line).toContain("--proto =https --tlsv1.2");
   });
 
+  it("takes gh from GitHub's signed apt repository only, after checking its key against the pinned fingerprint", () => {
+    const script = file(renderUserData(input()), "/usr/local/sbin/fx-bootstrap").content;
+    expect(GH_KEY_FINGERPRINT).toMatch(/^[0-9A-F]{40}$/);
+    expect(GH_KEY_FINGERPRINT).toBe("7F38BBB59D064DBCB3D84D725612B36462313325"); // the current signing key; 2C61...6059 (also in the served keyring) expired 2026-09-05
+    expect(script).toContain(`GH_FPR=${GH_KEY_FINGERPRINT}`);
+    expect(SERVER_PACKAGES).not.toContain("gh"); // not the distribution's gh: 2.46 has no --skip-ssh-key
+    const line = script.split("\n").find((l) => l.startsWith("s_ghrepo()"))!;
+    expect(line).not.toMatch(/curl[^&]*\|/);
+    expect(line).toContain("--proto =https --tlsv1.2");
+    expect(line).toContain("https://cli.github.com/packages/githubcli-archive-keyring.gpg");
+    // The served file is imported into a throwaway home; only an export of the pinned key is installed, after that export is checked to hold exactly that one primary key.
+    expect(line).toContain('--homedir "$d/h" --batch --export "$GH_FPR"');
+    expect(line).toContain("grep -c '^pub:')\" = 1");
+    expect(line).toContain('= "$GH_FPR"');
+    expect(line.indexOf('--export "$GH_FPR"')).toBeLessThan(line.indexOf('install -m u=rw,go=r "$d/out"'));
+    expect(line).not.toContain('install -m u=rw,go=r "$d/in"');
+    expect(line).toContain("signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main");
+    // No key is fetched with apt-key, no trusted=yes, no key-less source.
+    expect(script).not.toMatch(/apt-key|trusted=yes/);
+    // It runs first in the packages stage, so one `apt-get update` sees both repositories and the install line holds gh.
+    const packages = script.split("\n").find((l) => l.startsWith("s_packages()"))!;
+    expect(packages.startsWith("s_packages() { s_ghrepo && ")).toBe(true);
+    expect(packages.indexOf("apt-get update")).toBeGreaterThan(packages.indexOf("s_ghrepo"));
+  });
+
+  describe("s_ghrepo run for real against GitHub's published keyring (captured 2026-12-08, sha256 6084d5d7...)", () => {
+    const REAL = Buffer.from(readFileSync(pathMod.join(import.meta.dirname, "fixtures", "gh-cli-keyring.b64"), "utf8"), "base64");
+    const EXPIRED = "2C6106201985B60E6C7AC87323F3D4EA75716059"; // gitleaks:allow (public key fingerprint)
+    const HAS_GPG = spawnSync("gpg", ["--version"]).status === 0;
+    const gpg = (home: string, args: string[], input?: Buffer): Buffer => {
+      const r = spawnSync("gpg", ["--homedir", home, "--batch", "--quiet", ...args], { input });
+      if (r.status !== 0) throw new Error(`gpg ${args.join(" ")}: ${r.stderr.toString()}`);
+      return r.stdout;
+    };
+    const keys = (data: Buffer, dir: string): { pubs: number; fprs: string[]; validity: Record<string, string> } => {
+      const f = pathMod.join(dir, "show.gpg");
+      writeFileSync(f, data);
+      const out = spawnSync("gpg", ["--homedir", dir, "--show-keys", "--with-colons", f], { encoding: "utf8" }).stdout.split("\n").map((l) => l.split(":"));
+      const validity: Record<string, string> = {};
+      let last = "";
+      for (const c of out) { if (c[0] === "pub") last = c[1]!; if (c[0] === "fpr" && last) { validity[c[9]!] = last; last = ""; } }
+      return { pubs: out.filter((c) => c[0] === "pub").length, fprs: out.filter((c) => c[0] === "fpr").map((c) => c[9]!), validity };
+    };
+    /** Runs the stage's own s_ghrepo line with a curl that serves `served` and the apt paths moved into `dir`; real gpg, mktemp, install and awk. */
+    const run = (served: Buffer, dir: string, fpr = GH_KEY_FINGERPRINT): { status: number | null; out: string; keyring: Buffer | undefined; list: string | undefined } => {
+      const script = file(renderUserData(input()), "/usr/local/sbin/fx-bootstrap").content;
+      const line = script.split("\n").find((l) => l.startsWith("s_ghrepo()"))!.replaceAll("/etc/apt/keyrings", pathMod.join(dir, "keyrings")).replaceAll("/etc/apt/sources.list.d", pathMod.join(dir, "sources"));
+      mkdirSync(pathMod.join(dir, "sources"), { recursive: true });
+      const bin = pathMod.join(dir, "bin");
+      mkdirSync(bin, { recursive: true });
+      writeFileSync(pathMod.join(dir, "served.gpg"), served);
+      const bash = spawnSync("sh", ["-c", "command -v bash"], { encoding: "utf8" }).stdout.trim();
+      writeFileSync(pathMod.join(bin, "curl"), `#!${bash}\nwhile [ $# -gt 0 ]; do [ "$1" = -o ] && { cp "${pathMod.join(dir, "served.gpg")}" "$2"; exit 0; }; shift; done; exit 22\n`, { mode: 0o755 });
+      writeFileSync(pathMod.join(bin, "dpkg"), `#!${bash}\necho amd64\n`, { mode: 0o755 });
+      const r = spawnSync(bash, ["-c", `GH_FPR=${fpr}\n${line}\ns_ghrepo`], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, TMPDIR: dir }, encoding: "utf8" });
+      const kr = pathMod.join(dir, "keyrings", "githubcli-archive-keyring.gpg");
+      const ls = pathMod.join(dir, "sources", "github-cli.list");
+      return { status: r.status, out: r.stdout + r.stderr, keyring: existsSync(kr) ? readFileSync(kr) : undefined, list: existsSync(ls) ? readFileSync(ls, "utf8") : undefined };
+    };
+    const withDir = (fn: (dir: string, home: string) => void): void => {
+      const dir = mkdtempSync(pathMod.join(tmpdir(), "ghk-"));
+      const home = mkdtempSync(pathMod.join(tmpdir(), "ghh-"));
+      try { fn(dir, home); } finally {
+        spawnSync("gpgconf", ["--homedir", home, "--kill", "all"]);
+        rmSync(dir, { recursive: true, force: true });
+        rmSync(home, { recursive: true, force: true });
+      }
+    };
+    const generate = (home: string): string => {
+      gpg(home, ["--passphrase", "", "--pinentry-mode", "loopback", "--quick-generate-key", "Other <other@example.test>", "ed25519", "sign", "never"]);
+      return gpg(home, ["--with-colons", "--list-keys", "other@example.test"]).toString().split("\n").find((l) => l.startsWith("fpr:"))!.split(":")[9]!;
+    };
+
+    it.skipIf(!HAS_GPG)("the captured file is what the review saw: two primary keys, the pinned one current and the old one expired", () => withDir((_dir, home) => {
+      const k = keys(REAL, home);
+      expect(createHash("sha256").update(REAL).digest("hex")).toBe("6084d5d7bd8e288441e0e94fc6275570895da18e6751f70f057485dc2d1a811b");
+      expect(k.pubs).toBe(2);
+      expect(k.validity[GH_KEY_FINGERPRINT]).not.toBe("e");
+      expect(k.validity[EXPIRED]).toBe("e");
+    }));
+
+    it.skipIf(!HAS_GPG)("passes on the real two-key keyring and installs ONLY the pinned key (the expired one is not in the apt keyring)", () => withDir((dir, home) => {
+      const r = run(REAL, dir);
+      expect(r.status, r.out).toBe(0);
+      const k = keys(r.keyring!, home);
+      expect(k.pubs).toBe(1);
+      expect(k.fprs[0]).toBe(GH_KEY_FINGERPRINT);
+      expect(k.fprs).not.toContain(EXPIRED);
+      expect(r.list).toBe("deb [arch=amd64 signed-by=" + pathMod.join(dir, "keyrings", "githubcli-archive-keyring.gpg") + "] https://cli.github.com/packages stable main\n");
+    }));
+
+    it.skipIf(!HAS_GPG)("an unpinned extra primary key in the served file is dropped, not trusted", () => withDir((dir, home) => {
+      gpg(home, ["--import"], REAL);
+      const extra = generate(home);
+      const r = run(gpg(home, ["--export"]), dir);
+      expect(r.status, r.out).toBe(0);
+      const k = keys(r.keyring!, home);
+      expect(k.pubs).toBe(1);
+      expect(k.fprs).not.toContain(extra);
+      expect(k.fprs[0]).toBe(GH_KEY_FINGERPRINT);
+    }));
+
+    it.skipIf(!HAS_GPG)("fails closed and installs nothing when the pinned key is replaced by another primary key", () => withDir((dir, home) => {
+      generate(home);
+      const r = run(gpg(home, ["--export"]), dir);
+      expect(r.status).not.toBe(0);
+      expect(r.keyring).toBeUndefined();
+      expect(r.list).toBeUndefined();
+    }));
+
+    it.skipIf(!HAS_GPG)("fails closed and installs nothing when only the expired key is served", () => withDir((dir, home) => {
+      gpg(home, ["--import"], REAL);
+      const r = run(gpg(home, ["--export", EXPIRED]), dir, EXPIRED);
+      expect(r.status).not.toBe(0);
+      expect(r.keyring).toBeUndefined();
+      expect(r.list).toBeUndefined();
+      const pinned = run(gpg(home, ["--export", EXPIRED]), dir);
+      expect(pinned.status).not.toBe(0);
+      expect(pinned.keyring).toBeUndefined();
+    }));
+
+    it.skipIf(!HAS_GPG)("leaves no temporary files behind, on success or on failure", () => withDir((dir) => {
+      run(REAL, dir);
+      run(Buffer.from("not a keyring"), dir);
+      const left = spawnSync("sh", ["-c", `ls -A ${dir}`], { encoding: "utf8" }).stdout.split("\n").filter((n) => n && !["bin", "keyrings", "sources", "served.gpg"].includes(n));
+      expect(left).toEqual([]);
+    }));
+  });
+
   it("sets up the user service with linger", () => {
     const script = file(renderUserData(input()), "/usr/local/sbin/fx-bootstrap").content;
     expect(script).toContain("loginctl enable-linger fx");
@@ -210,9 +341,9 @@ describe("renderUserData: protection bypass (staging only)", () => {
 
   it("absent: the user_data is byte-for-byte what it was before the option existed", () => {
     const text = renderUserData(input());
-    // The digest was taken from the unchanged function (the version before this option) on this exact input; re-taken when socat and the AppArmor step were added to the bootstrap (D#587), with the option absent.
-    expect(createHash("sha256").update(text).digest("hex")).toBe("9ab7d0811009fb0de184d29abebbc5060d129b70f3cf22d8476f846eb734b78a");
-    expect(Buffer.byteLength(text)).toBe(6708);
+    // The digest was taken from the unchanged function (the version before this option) on this exact input; re-taken when socat and the AppArmor step were added to the bootstrap, and again when gh (from GitHub's signed apt repository) and its verify check were added (D#587), with the option absent.
+    expect(createHash("sha256").update(text).digest("hex")).toBe("1f85aa812016c7b7722b98c2e5b79ad7be5ff977c713e4b33466b61379b4a9f0");
+    expect(Buffer.byteLength(text)).toBe(8041);
     expect(renderUserData(input({ protectionBypass: undefined }))).toBe(text);
     expect(text).not.toMatch(/bypass|protection/i);
   });
