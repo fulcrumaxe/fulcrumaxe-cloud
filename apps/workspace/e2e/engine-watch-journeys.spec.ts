@@ -182,10 +182,10 @@ test.describe("engine watch journeys", () => {
     const { engine, errors, op } = await start(page);
     const sinceStop = await armClock(page);
     await op.do("stop the runner", () => { engine.heardAt = Date.now() - 300_000; });
-    await expect(t(page, "tm-chip")).toHaveText(/^Engine connection: Stale since \d\d:\d\d$/, { timeout: WAIT });
+    await expect(t(page, "tm-chip")).toHaveText(/^Engine connection: (Stale|Engine silent) since \d\d:\d\d$/, { timeout: WAIT });
     const stale = await sinceStop();
     await reload(page);
-    await expect(t(page, "tm-chip")).toHaveText(/Stale since/);
+    await expect(t(page, "tm-chip")).toHaveText(/(Stale|Engine silent) since/);
     const sinceStart = await armClock(page);
     await op.do("start the runner", () => { engine.heardAt = Date.now(); });
     await expect(t(page, "tm-chip")).toHaveText("Engine connection: Live", { timeout: WAIT });

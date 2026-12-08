@@ -135,7 +135,7 @@ describe("watchView: the Live rule, one condition at a time", () => {
     const hm = (ms) => { const d = new Date(ms); return String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0"); };
     const v = view({ machine: "online" }, repo(ENGINE_QUIET_S + 60));
     expect(v).toMatchObject({ state: "engine_quiet", pill: "Updated 8 min ago" });
-    expect(v.banner).toBe("The engine on this machine has not reported since " + hm(T0 - (ENGINE_QUIET_S + 60) * 1000) + ". Details appear when it reports again; if it stays quiet, restart the runner there." + " Commands sent now are carried out only when the engine reports again, and can expire first.");
+    expect(v.banner).toBe("The engine on this machine has not reported since " + hm(T0 - (ENGINE_QUIET_S + 60) * 1000) + ", though the machine itself is online. Details appear when it reports again. The cloud cannot tell whether the engine host was stopped on the machine or has stopped reporting; on the machine, run fx-runner engine-host status, and fx-runner engine-host resume if it says a person stopped it." + " Commands sent now are carried out only when the engine reports again, and can expire first.");
     expect(v.banner).not.toMatch(/offline/);
     expect(view({ machine: "online" }, repo(ENGINE_QUIET_S)).state).not.toBe("engine_quiet"); // at the limit it is still fresh enough
     expect(view({ machine: "online", startedAt: T0 - 10_000 }, repo(ENGINE_QUIET_S + 60)).state).not.toBe("engine_quiet"); // a view opened seconds ago waits for the engine first

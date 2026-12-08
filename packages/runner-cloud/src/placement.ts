@@ -120,7 +120,7 @@ export async function readMachineCapacity(client: PoolClient, accountId: string,
     const f = facts.get(r.runner_id);
     return assessMachine({
       runner_id: r.runner_id,
-      name: r.name ?? "Unnamed machine",
+      name: r.name ?? `Unnamed machine (${r.runner_id.slice(0, 8)})`,
       tier: r.sandbox_engine === "microvm" ? "microvm" : r.sandbox_engine === "os_sandbox" ? "standard" : null,
       kvm: r.kvm === "present" || r.kvm === "absent" ? r.kvm : null,
       live: r.live,

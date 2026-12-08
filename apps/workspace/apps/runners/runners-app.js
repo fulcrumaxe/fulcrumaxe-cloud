@@ -950,7 +950,9 @@ function mountApp(contentEl, launchArg) {
 
   // ── the list ──
   function line(label, ...value) {
-    return [h("dt", null, label), h("dd", null, ...value)];
+    // A fact with nothing to say reads "Not reported", never an empty value.
+    const empty = value.every((v) => v === null || v === undefined || v === false || v === "");
+    return [h("dt", null, label), h("dd", null, ...(empty ? ["Not reported"] : value))];
   }
   function row(r, isAdmin) {
     const parts = stateParts(r);

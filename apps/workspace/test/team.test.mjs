@@ -178,7 +178,8 @@ describe("data age and liveness (L2)", () => {
   it("the liveness chip for each state", () => {
     const r = (o) => readRepos(F.list([F.repo(o)]))[0];
     expect(chipOf(r({ liveness: "live" }))).toBe("Live");
-    expect(chipOf(r({ liveness: "stale", last_heard_at: F.iso(900) }))).toBe("Stale since " + hm(F.iso(900)));
+    expect(chipOf(r({ liveness: "stale", last_heard_at: F.iso(900) }))).toBe("Engine silent since " + hm(F.iso(900))); // machine online by default
+    expect(chipOf(r({ liveness: "stale", machine: "offline", last_heard_at: F.iso(900) }))).toBe("Stale since " + hm(F.iso(900)));
     expect(chipOf(r({ liveness: "runner_removed" }))).toBe("Runner removed");
     expect(chipOf(r({ liveness: "never" }))).toBe("Never connected");
     expect(chipOf(r({ liveness: "something else" }))).toBe("Unknown");

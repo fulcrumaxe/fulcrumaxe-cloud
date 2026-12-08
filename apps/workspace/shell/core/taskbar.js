@@ -532,7 +532,7 @@ import { workspaceMenuItems, syncElsewhereMarker, bindMenuKeys } from "./workspa
 
   function updateClock() {
     if (!clockEl) return;
-    const tz = (window.userPreferences && window.userPreferences.timezone) || 'UTC';
+    const tz = (window.userPreferences && window.userPreferences.timezone) || undefined;
     try {
       const now = new Date();
       clockEl.textContent = now.toLocaleTimeString('en-US', {

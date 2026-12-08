@@ -249,7 +249,17 @@ export async function approveDeviceCode(deps: SessionDeps, principal: SessionPri
     const planRow = (await client.query<{ plan: string; hosted_plan_paid: boolean }>("SELECT plan, hosted_plan_paid FROM accounts WHERE id = $1", [principal.accountId])).rows[0];
     // D#845 ON-22a (ruling 42): the runner tier's machine limit unless the account carries a paid hosted plan item.
     const max = maxRunnersOf(deps, planRow === undefined ? undefined : effectivePlan(planRow, "runner"));
-    const approved = (await client.query<{ outcome: string; runner_id: string | null }>("SELECT outcome, runner_id FROM runner_device_approve($1, $2, $3)", [hash, parsed.name ?? null, max])).rows[0];
+    // A machine linked without a typed name takes the hostname it reported, so the Machines list never has to show it as nameless; the person can rename it later.
+    let name = parsed.name ?? null;
+    if (name === null) {
+      // The lookup writes a wrong-code attempt when the code is not found, and the approve below counts that same wrong code again: undo the lookup's write so one wrong code is one try.
+      await client.query("SAVEPOINT device_name_lookup");
+      const found = (await client.query<{ outcome: string; facts: { hostname?: unknown } | null }>("SELECT outcome, facts FROM runner_device_lookup($1)", [hash])).rows[0];
+      await client.query("ROLLBACK TO SAVEPOINT device_name_lookup");
+      const host = found?.outcome === "ok" ? found.facts?.hostname : undefined;
+      if (typeof host === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/.test(host)) name = host;
+    }
+    const approved = (await client.query<{ outcome: string; runner_id: string | null }>("SELECT outcome, runner_id FROM runner_device_approve($1, $2, $3)", [hash, name, max])).rows[0];
     // The link facts and the owners' notice are part of the approval: if they cannot be written, the machine is not linked.
     if (approved?.outcome === "ok") await client.query("SELECT machine_link_record($1::uuid)", [approved.runner_id]);
     return approved;

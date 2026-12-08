@@ -213,14 +213,25 @@ export async function readEngineSources(
     subject && subject.install_pr !== null && ['await_merge', 'finish', 'done'].includes(subject.phase)
       ? { setup_id: subject.id, pr_number: subject.install_pr, pr_state: subject.phase !== 'await_merge' ? 'merged' : subject.failure_code === 'pr_closed' ? 'closed' : 'open' }
       : null;
-  const tier = rn[0]?.sandbox_engine === 'microvm' ? 'microvm' : rn[0]?.sandbox_engine === 'os_sandbox' ? 'standard' : null;
+  // The machine step describes the machine the project is placed on (the subject's own placement, else the newest placement), not whichever runner was seen last: another
+  // machine on the account must never speak for it (its KVM, isolation, memory and preflight). With no placement the newest runner stands in, as before.
+  const placedRunner = (
+    await client.query<{ runner_id: string }>(
+      subject
+        ? `SELECT runner_id FROM project_placements WHERE account_id = $1 AND repo_id = $2 LIMIT 1`
+        : `SELECT runner_id FROM project_placements WHERE account_id = $1 ORDER BY placed_at DESC, repo_id LIMIT 1`,
+      subject ? [accountId, subject.repo_id] : [accountId],
+    )
+  ).rows[0]?.runner_id;
+  const host = rn.find((r) => r.id === placedRunner) ?? rn[0];
+  const tier = host?.sandbox_engine === 'microvm' ? 'microvm' : host?.sandbox_engine === 'os_sandbox' ? 'standard' : null;
   const runners = rn.map((r) => ({ id: r.id, heardAt: r.last_seen_at.toISOString() }));
   const read: { sources: EngineSources; runners: { id: string; heardAt: string }[] } = {
-    sources: { setup, ...(enginePlanOffered === undefined ? {} : { coverage: await readEngineCoverage(client, accountId, enginePlanOffered) }), done: { machine: iso(rn[0]?.last_seen_at), claude: null, github_app: githubAppAt, project, plan, install, live }, tier, memAvailMb: rn[0] && (rn[0].protocol_version ?? 0) >= MACHINE_ONBOARDING_MIN_PROTOCOL ? rn[0].host_mem_avail_mb : null, kvm: rn[0]?.kvm === 'present' || rn[0]?.kvm === 'absent' ? rn[0].kvm : null, failures, installPr },
+    sources: { setup, ...(enginePlanOffered === undefined ? {} : { coverage: await readEngineCoverage(client, accountId, enginePlanOffered) }), done: { machine: iso(host?.last_seen_at), claude: null, github_app: githubAppAt, project, plan, install, live }, tier, memAvailMb: host && (host.protocol_version ?? 0) >= MACHINE_ONBOARDING_MIN_PROTOCOL ? host.host_mem_avail_mb : null, kvm: host?.kvm === 'present' || host?.kvm === 'absent' ? host.kvm : null, failures, installPr },
     runners,
   };
   // A server the cloud made is a Hetzner Cloud server, which cannot do nested virtualization: the BIOS / provider / KVM-group hints would send the person after something that cannot be done. Its isolation is Standard.
-  read.sources.preflight = rn[0]?.preflight == null ? null : rn[0].managed ? rn[0].preflight.filter((c) => !MANAGED_SERVER_HIDDEN_PREFLIGHT.includes(c)) : rn[0].preflight;
+  read.sources.preflight = host?.preflight == null ? null : host.managed ? host.preflight.filter((c) => !MANAGED_SERVER_HIDDEN_PREFLIGHT.includes(c)) : host.preflight;
   return read;
 }
 

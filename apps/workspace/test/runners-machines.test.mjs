@@ -51,8 +51,8 @@ describe("a machine row", () => {
     expect(readMachine(wire()).running).toBeNull();
     expect(readMachine(wire({ running: { repo_id: "x", name: "acme/web" } })).running).toBe("acme/web");
     expect(readMachine(wire({ running: { repo_id: "x" } })).running).toBe("a project");
-    expect(readMachine(wire({ name: null })).name).toBe("Unnamed machine");
-    expect(readMachine(wire({ name: "   " })).name).toBe("Unnamed machine");
+    expect(readMachine(wire({ name: null })).name).toBe("Unnamed machine (" + R1.slice(0, 8) + ")");
+    expect(readMachine(wire({ name: "   " })).name).toBe("Unnamed machine (" + R1.slice(0, 8) + ")");
     const bare = readMachine({ id: R1 }); // a fact never sent reads as no, never undefined
     expect(bare).toMatchObject({ live: false, claude: false, running: null });
     expect(JSON.stringify(bare)).not.toMatch(/undefined|NaN/);

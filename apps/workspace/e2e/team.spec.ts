@@ -472,7 +472,7 @@ test.describe("Team app", () => {
       agents: F.envelope([F.agent()], { heard_age_s: 600 }), lanes: F.envelope([F.lane()], { heard_age_s: 600 }), gates: F.envelope([F.gate()], { heard_age_s: 600 }),
     }));
     await open(page);
-    await expect(t(page, "tm-chip")).toHaveText(/^Engine connection: Stale since \d\d:\d\d$/);
+    await expect(t(page, "tm-chip")).toHaveText(/^Engine connection: Engine silent since \d\d:\d\d$/);
     await expect(t(page, "tm-agents-warn")).toHaveText("last seen 10 min ago");
     await expect(t(page, "tm-lanes-warn")).toHaveText("last seen 10 min ago");
     await expect(t(page, "tm-agent")).toHaveCount(1);
@@ -3123,11 +3123,11 @@ test.describe("Team app", () => {
       const { errors } = await setup(page, mock, { clock: true });
       await open(page);
       await page.clock.runFor(40_000); // the view has had its 20 s to hear from the engine
-      const quiet = `The engine on this machine has not reported since ${clockOf(heard)}. Details appear when it reports again; if it stays quiet, restart the runner there. Commands sent now are carried out only when the engine reports again, and can expire first.`;
+      const quiet = `The engine on this machine has not reported since ${clockOf(heard)}, though the machine itself is online. Details appear when it reports again. The cloud cannot tell whether the engine host was stopped on the machine or has stopped reporting; on the machine, run fx-runner engine-host status, and fx-runner engine-host resume if it says a person stopped it. Commands sent now are carried out only when the engine reports again, and can expire first.`;
       await expect(t(page, "tm-watch-engine-quiet")).toHaveText(quiet);
       await expect(pill(page)).toHaveAttribute("data-state", "engine_quiet");
-      await expect(t(page, "tm-chip")).toHaveText(`Engine connection: Stale since ${clockOf(heard)}`);
-      await expect(t(page, "tm-next-text")).toHaveText(`The engine on Studio laptop has not reported since ${clockOf(heard)}. If it stays quiet, restart the runner there.`);
+      await expect(t(page, "tm-chip")).toHaveText(`Engine connection: Engine silent since ${clockOf(heard)}`);
+      await expect(t(page, "tm-next-text")).toHaveText(`The engine on Studio laptop has not reported since ${clockOf(heard)}, though the machine is online. The cloud cannot tell whether the engine was stopped there or has stopped reporting. On the machine, run fx-runner engine-host status, and fx-runner engine-host resume if a person stopped it.`);
       await expect(t(page, "tm-op-offline")).toHaveCount(0); // commands wait for a machine that is there: no expiry warning
       await expect(t(page, "tm-watch-offline")).toHaveCount(0);
       for (const gone of [/machine is offline/i, /Machine offline/, /Start the runner on/, /DETAILS APPEAR WHEN IT RECONNECTS/i]) await expect(page.locator(WIN)).not.toContainText(gone);
@@ -3231,5 +3231,76 @@ test.describe("Team app", () => {
       await expect(pill(page)).toHaveAttribute("data-state", "polling");
       expect(mock.watch.streams.length).toBeGreaterThanOrEqual(10);
     });
+  });
+});
+
+// Faults found by reading the Team window during a real engine run: the header said Live for a silent engine, the remedy blamed the runner, the log panel
+// offered a loader that could not load, and the taskbar clock was in UTC while the panels were in the person's own zone. Each state is drawn here;
+// the rules are in test/workspace-ui-fixes.test.mjs.
+test.describe("Team app: an engine that has gone quiet, held-back log lines, one time zone", () => {
+  const F = makeFixtures(Date.now());
+  const SIX_H = 6 * 3600;
+  const session = (state: string, over: Obj = {}) => ({ state, last_start_mode: "created", last_start_at: F.iso(SIX_H + 600), stopped_reason: null, state_at: F.iso(SIX_H + 600), ...over });
+  const quiet = (over: Obj = {}) => fresh({
+    settings: F.settings({ operate_enabled: true }),
+    repos: [F.repo({ operate_enabled: true, liveness: "live", machine: "online", last_heard_at: F.iso(SIX_H), session: session("running"), ...over })],
+    agents: F.envelope([F.agent()], { heard_age_s: SIX_H }), lanes: F.envelope([F.lane()], { heard_age_s: SIX_H }), gates: F.envelope([F.gate()], { heard_age_s: SIX_H }),
+  });
+
+  test("silent: the header does not say Live, and no sentence tells the person to restart the runner", async ({ page }) => {
+    const { errors } = await setup(page, quiet());
+    await open(page);
+    await expect(t(page, "tm-chip")).toHaveText(/^Engine connection: Engine silent since \d\d:\d\d$/);
+    await expect(t(page, "tm-chip")).not.toContainText("Live");
+    await expect(page.locator(WIN)).not.toContainText(/restart the runner/i);
+    await expect(t(page, "tm-halt-text")).toContainText("fx-runner engine-host status");
+    expect(errors).toEqual([]);
+  });
+  test("a machine that is itself offline reads Stale and makes no claim about the engine host", async ({ page }) => {
+    await setup(page, quiet({ liveness: "stale", machine: "offline", session: session("stale") }));
+    await open(page);
+    await expect(t(page, "tm-chip")).toHaveText(/^Engine connection: Stale since \d\d:\d\d$/);
+    await expect(t(page, "tm-halt-text")).not.toContainText("engine-host");
+  });
+  test("live: heard seconds ago", async ({ page }) => {
+    await setup(page, fresh({ settings: F.settings({ operate_enabled: true }), repos: [F.repo({ operate_enabled: true, liveness: "live", machine: "online", last_heard_at: F.iso(20) })] }));
+    await open(page);
+    await expect(t(page, "tm-chip")).toHaveText("Engine connection: Live");
+    await expect(t(page, "tm-halt-text")).not.toContainText("engine-host");
+  });
+  test("halted: the header says Halted", async ({ page }) => {
+    await setup(page, fresh({ settings: F.settings({ operate_enabled: true }), repos: [F.repo({ operate_enabled: true, liveness: "live", machine: "online", last_heard_at: F.iso(20), halted: true, halted_at: F.iso(60), halt_epoch: 1, session: session("halted", { state_at: F.iso(60) }) })] }));
+    await open(page);
+    await expect(t(page, "tm-chip")).toHaveText("Engine connection: Halted");
+  });
+
+  test("log: 198 lines held on the machine and none uploaded: one story, and no loader that cannot load", async ({ page }) => {
+    await setup(page, fresh({ log: F.envelope([], { held_events: 198, oldest_seq: null }) }));
+    await open(page);
+    await expect(t(page, "tm-log-empty")).toBeVisible();
+    await expect(t(page, "tm-log-held")).toContainText("198 older lines are on the machine and were not uploaded");
+    await expect(t(page, "tm-log-held-older")).toHaveCount(0);
+    await expect(t(page, "tm-log-held-wait")).toContainText("once the machine has uploaded its recent lines");
+    await expect(t(page, "tm-log-older")).toHaveText("No older uploaded lines");
+  });
+  test("log: with an uploaded line the Load older button is there", async ({ page }) => {
+    await setup(page, fresh({ log: F.envelope([F.logLine({ line_id: "aaaa000000000001" })], { held_events: 12, oldest_seq: 340 }) }));
+    await open(page);
+    await expect(t(page, "tm-log-held-older")).toHaveText("Load older");
+    await expect(t(page, "tm-log-held-wait")).toHaveCount(0);
+  });
+});
+
+test.describe("one time zone on the desktop", () => {
+  test.use({ timezoneId: "America/New_York" });
+  test("the taskbar clock is in the browser's zone, the same one the panels use", async ({ page }) => {
+    await setup(page, fresh(), { clock: true });
+    await open(page);
+    const clock = await page.locator("#taskbar-clock").textContent();
+    const local = await page.evaluate(() => new Date().toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", hour12: false }));
+    expect(await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone)).toBe("America/New_York");
+    // The clock ticks once a second, so allow the minute to have turned between the two reads.
+    const mins = (s: string) => { const [h, m] = s.trim().split(":").map(Number); return h * 60 + m; };
+    expect(Math.abs(mins(clock || "") - mins(local))).toBeLessThanOrEqual(1);
   });
 });

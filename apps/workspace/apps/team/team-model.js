@@ -146,7 +146,7 @@ export const WORDS = {
   refusals: { repo_not_runner_local: "Not on one of your runners", repo_visibility_unknown: "Visibility not known yet" },
   refusalOther: "Not available",
   noLog: "No log lines yet", logNote: "Log text stays on your machine; the cloud receives only what kind of line it was.", logLabel: "Log lines",
-  older: "Load older", olderLoading: "Loading older lines…", olderNone: "No older lines", olderFailed: "Older lines couldn't be loaded.", newest: "Back to newest",
+  older: "Load older", olderLoading: "Loading older lines…", olderNone: "No older lines", olderNoneUploaded: "No older uploaded lines", olderFailed: "Older lines couldn't be loaded.", newest: "Back to newest",
   noPlan: "Plan not synced yet", noPlanItems: "No items in this plan", noKey: "(no key)", roadmap: "Roadmap", prev: "Previous rows", next: "Next rows", noFigures: "no figures yet",
   mergedWindow: "merged in the last 30 days",
   noFigure: "no figure", noUsage: "No usage reported yet", usageMore: "More rows exist than are shown.", usageWindow: "Window: ",
@@ -291,10 +291,22 @@ export function readSettings(raw) {
 }
 
 // ── what the page draws ─────────────────────────────────────────────────────────────────────────────────────────────────────
-export function chipOf(repo) {
+/**
+ * The header word for the engine's own connection. The list's `liveness` is the word at the moment the status was read, so a repo that has been quiet since
+ * (`nowMs` given) is aged here, with the same 450 s figure every panel uses: the header never says Live for an engine that has not reported. With the machine online and
+ * the engine silent it says so plainly ("Engine silent"), apart from a machine that is itself offline ("Stale"). The cloud is not told when a person stops the engine
+ * host on the machine (`fx-runner engine-host stop`), so that case reads as silent and no cause is claimed.
+ */
+export function chipOf(repo, nowMs) {
   const own = sessionChip(repo); // a stopped or starting session is never "Live" or "Stale"
   if (own) return own;
-  if (repo.liveness === "stale") return repo.lastHeard && hm(repo.lastHeard) ? "Stale since " + hm(repo.lastHeard) : "Stale";
+  if (repo.halted && repo.liveness !== "runner_removed") return repo.haltPending ? "Halting" : "Halted";
+  const quietFor = Number.isFinite(nowMs) ? unheardS(repo, nowMs) : null;
+  const silent = repo.liveness === "stale" || (repo.liveness === "live" && quietFor !== null && quietFor > STALE_HEARD_S);
+  if (silent) {
+    const at = repo.lastHeard && hm(repo.lastHeard) ? " since " + hm(repo.lastHeard) : "";
+    return repo.machine === "online" ? "Engine silent" + at : "Stale" + at;
+  }
   return CHIP[repo.liveness] || "Unknown";
 }
 /** "As of HH:MM (N min ago)" from the envelope's own time: the panel's own, the newest event it reads. */
@@ -492,7 +504,7 @@ export function describe(st, nowMs) {
   return {
     kind: "ready", ...base, operate: describeOperate(shown, nowMs, repo, asOf, rows), halt: describeHalt(st, repo, nowMs), stopFail: describeStopFailed(st, repo), updateCard: describeEngineUpdate(st, repo), next: describeNext(st, repo, nowMs),
     repos: st.repos.map((r) => ({ id: r.id, name: r.name, selected: r.id === repo.id })),
-    chip: chipOf(repo), identityChip: repo.identity === "personal" ? IDENTITY_CHIP : "", runner: repo.runner, banner: gapBanner(envs), notices: sourceNotices(envs, lanes),
+    chip: chipOf(repo, nowMs), identityChip: repo.identity === "personal" ? IDENTITY_CHIP : "", runner: repo.runner, banner: gapBanner(envs), notices: sourceNotices(envs, lanes),
     watch: st.watchMod ? st.watchMod.watchView(st.watch, repo, nowMs) : null,
     agents: { ...head(agents), failed: !agents, rows, empty: WORDS.noAgents },
     lanes: { ...head(lanes), failed: !lanes, open: lane ? lane.open : [], merged: lane ? lane.merged : [], empty: WORDS.noLanes },
@@ -501,10 +513,12 @@ export function describe(st, nowMs) {
     usage: { ...head(usage), failed: !usage, view: isObj(usage) ? usageView(usage) : null },
     log: {
       ...head(log), failed: !log, rows: lg.rows.map((l, i) => logRow(l, i, repo.name, nowMs)), empty: WORDS.noLog, note: WORDS.logNote, label: WORDS.logLabel,
-      older: lg.loading ? WORDS.olderLoading : lg.cursor ? WORDS.older : WORDS.olderNone, canOlder: !!lg.cursor && !lg.loading, olderFailed: lg.failed ? WORDS.olderFailed : "",
+      // Lines held on the machine are not "no older lines": only the uploaded ones are out.
+      older: lg.loading ? WORDS.olderLoading : lg.cursor ? WORDS.older : st.watchMod && isObj(log) && log.held > 0 ? WORDS.olderNoneUploaded : WORDS.olderNone, canOlder: !!lg.cursor && !lg.loading, olderFailed: lg.failed ? WORDS.olderFailed : "",
       newest: lg.released > 0 ? WORDS.newest + " (" + lg.released + " newer lines not shown)" : "", said: lg.said,
       // Lines the runner holds back on its machine: said in the cloud's own count, with the cursor "Load older" asks before.
-      held: st.watchMod && isObj(log) && log.held > 0 ? { text: st.watchMod.WATCH_WORDS.held(log.held), button: st.watchMod.WATCH_WORDS.loadOlder, note: st.watch ? st.watch.older : "", oldest: log.oldest } : null,
+      // With nothing uploaded yet (`oldest` null) there is no seq to ask "before", and the cloud refuses any cursor: the button is withheld and the sentence says what must happen first.
+      held: st.watchMod && isObj(log) && log.held > 0 ? { text: st.watchMod.WATCH_WORDS.held(log.held), button: st.watchMod.WATCH_WORDS.loadOlder, note: st.watch ? st.watch.older : "", oldest: log.oldest, canLoad: Number.isInteger(log.oldest), wait: st.watchMod.WATCH_WORDS.heldWait } : null,
     },
   };
 }
