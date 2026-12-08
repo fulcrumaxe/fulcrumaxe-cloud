@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, lstatSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -55,7 +55,7 @@ interface Run {
   push: PushWorld;
 }
 
-async function run(options: { engine?: FixtureEngineOptions; fx?: ReturnType<typeof fixtureRepo>; failCreate?: boolean; failPolicy?: boolean; limits?: Partial<typeof DEFAULT_PACK_LIMITS>; logDir?: string; kind?: "existing" | "new"; pushWorld?: { token?: (n: number) => string | undefined } } = {}): Promise<Run> {
+async function run(options: { engine?: FixtureEngineOptions; fx?: ReturnType<typeof fixtureRepo>; failCreate?: boolean; failPolicy?: boolean; limits?: Partial<typeof DEFAULT_PACK_LIMITS>; logDir?: string; stateHome?: string; usernsBlocked?: boolean; kind?: "existing" | "new"; pushWorld?: { token?: (n: number) => string | undefined } } = {}): Promise<Run> {
   const fx = options.fx ?? fixtureRepo();
   const engine = fixtureEngineTgz(options.engine);
   const world = fakeCloud({ engine, baseSha: fx.commit, issuedAt: "2026-11-21T12:00:00.000Z", ...(options.kind === undefined ? {} : { kind: options.kind }) });
@@ -114,6 +114,8 @@ async function run(options: { engine?: FixtureEngineOptions; fx?: ReturnType<typ
     repos,
     apply: (input) => applyBundle({ git: deps.git, gitLarge: deps.gitLarge, scratchDir: deps.scratchDir, ...(options.limits === undefined ? {} : { limits: options.limits }), policy: workflowPolicy(deps.gitLarge) }, input),
     logDir,
+    ...(options.usernsBlocked === undefined ? {} : { usernsBlocked: async () => options.usernsBlocked as boolean }),
+    ...(options.stateHome === undefined ? {} : { engineStateHome: options.stateHome }),
     push: push.deps,
     transport: serveBytes(engine),
     paths: guest.paths,
@@ -270,9 +272,35 @@ describe("each way a setup fails ends it with one closed code, and nothing is pu
     expect(last(await run({ engine: { exitWithoutDone: 1 } }))).toMatch(/:failed:interrupted$/);
   }, 120_000);
 
+  it("a finished install makes the project's engine state directory (0700) in the runner user's home, once, before the push", async () => {
+    const home = mkdtempSync(path.join(tmpdir(), "fx-setup-home-"));
+    logDirs.push(home);
+    const r = await run({ stateHome: home });
+    expect(last(r)).toBe("push:ok");
+    const made = readdirSync(home).filter((n) => /^\.[a-z0-9-]+-state$/.test(n));
+    expect(made).toHaveLength(1);
+    expect(statSync(path.join(home, made[0]!)).mode & 0o777).toBe(0o700);
+    // a second install over the same directory leaves it as it is
+    const again = await run({ stateHome: home });
+    expect(last(again)).toBe("push:ok");
+    expect(readdirSync(home).filter((n) => /-state$/.test(n))).toEqual(made);
+  }, 120_000);
+
+  it("a python3 with no ensurepip fails the bootstrap as missing_ensurepip", async () => {
+    const r = await run({ engine: { bootstrapExit: 75 } });
+    expect(compact(r.progress)).toEqual([...BEFORE.slice(0, -2), "bootstrap:started", "bootstrap:failed:bootstrap_failed/missing_ensurepip"]);
+  }, 60_000);
+
   it("a bootstrap that fails is bootstrap_failed and coldstart never starts", async () => {
     const r = await run({ engine: { bootstrapExit: 1 } });
     expect(compact(r.progress)).toEqual([...BEFORE.slice(0, -2), "bootstrap:started", "bootstrap:failed:bootstrap_failed/exit"]);
+  }, 60_000);
+
+  it("a VM that cannot be made on a machine where AppArmor blocks user namespaces is vm_boot_failed with the reason apparmor_userns_restricted; when it does not, the plain reason stays", async () => {
+    const blocked = await run({ failCreate: true, usernsBlocked: true });
+    expect(compact(blocked.progress).at(-1)).toBe("sandbox_boot:failed:vm_boot_failed/apparmor_userns_restricted");
+    const other = await run({ failCreate: true, usernsBlocked: false });
+    expect(compact(other.progress).at(-1)).toBe("sandbox_boot:failed:vm_boot_failed/create");
   }, 60_000);
 
   it("a VM that cannot be made ends vm_boot_failed on sandbox_boot, with no policy and nothing sent", async () => {

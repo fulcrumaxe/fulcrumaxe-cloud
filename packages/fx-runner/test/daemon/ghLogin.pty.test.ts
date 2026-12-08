@@ -25,6 +25,13 @@ const TOKEN = ["gho", "16C7e42F292c6912E7710c838347Ae178B4a"].join("_");
 const FAKE = `#!/bin/sh
 if [ "$1 $2 $3 $4" = "auth logout --hostname github.com" ] && [ "$#" = 4 ]; then
   [ "$GH_PROMPT_DISABLED" = 1 ] || exit 64
+  : >"$HOME/logout-ran"
+  exit 0
+fi
+if [ "$*" = "auth setup-git --hostname github.com" ]; then
+  [ "$GH_PROMPT_DISABLED" = 1 ] || exit 64
+  [ -f "$HOME/setup-git-fails" ] && exit 1
+  : >"$HOME/setup-git-ran"
   exit 0
 fi
 if [ "$*" = "auth token --hostname github.com" ]; then
@@ -158,6 +165,24 @@ describe.skipIf(script === undefined || sleepBin === undefined || noPty)("gh_log
     const end = Date.now() + 10_000;
     while (reports.length < 2 && Date.now() < end) await new Promise((res) => setTimeout(res, 25));
     expect(reports).toEqual([{ state: "awaiting_code", device_url: GH_DEVICE_URL, user_code: CODE }, { state: "done" }]);
+    expect(JSON.stringify({ reports, logs })).not.toContain(TOKEN);
+    // git was wired to the CLI after the sign-in, and nothing was signed out
+    expect(existsSync(path.join(dir, "setup-git-ran"))).toBe(true);
+    expect(existsSync(path.join(dir, "logout-ran"))).toBe(false);
+  });
+
+  it("a gh auth setup-git that exits non-zero after a good sign-in is reported setup_git_failed and the sign-in is undone with gh auth logout (real process path)", async () => {
+    writeFileSync(path.join(dir, "setup-git-fails"), "");
+    const r = runner();
+    expect(await r.start(REQ)).toEqual({ ok: true });
+    await r.idle();
+    const end = Date.now() + 10_000;
+    while (reports.length < 2 && Date.now() < end) await new Promise((res) => setTimeout(res, 25));
+    await r.idle();
+    expect(reports).toEqual([{ state: "awaiting_code", device_url: GH_DEVICE_URL, user_code: CODE }, { state: "failed", failure_code: "setup_git_failed" }]);
+    expect(existsSync(path.join(dir, "setup-git-ran"))).toBe(false);
+    expect(existsSync(path.join(dir, "logout-ran"))).toBe(true);
+    expect(specs.map((c) => c.args.join(" ")).slice(-2)).toEqual(["auth setup-git --hostname github.com", "auth logout --hostname github.com"]);
     expect(JSON.stringify({ reports, logs })).not.toContain(TOKEN);
   });
 

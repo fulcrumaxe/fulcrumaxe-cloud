@@ -13,6 +13,9 @@ import { prepareWorkDir, type ClaudeLoginHost, type LoginChild, type Outcome, ty
 export const GH_LOGIN_ARGS: readonly string[] = Object.freeze(["-q", "-e", "-c", "gh auth login --hostname github.com --web --git-protocol https --skip-ssh-key", "/dev/null"]);
 export const GH_LOGOUT_ARGS: readonly string[] = Object.freeze(["auth", "logout", "--hostname", "github.com"]);
 export const GH_TOKEN_ARGS: readonly string[] = Object.freeze(["auth", "token", "--hostname", "github.com"]);
+/** After a sign-in: wires git's credential helper to the CLI for github.com, so the runner's own `git clone` of a private repository is authenticated. */
+export const GH_SETUP_GIT_ARGS: readonly string[] = Object.freeze(["auth", "setup-git", "--hostname", "github.com"]);
+export const GH_SETUP_GIT_LIMIT_MS = 60 * 1000;
 export const GH_STATUS_LIMIT_MS = 30 * 1000;
 export const GH_LOGIN_LIMIT_MS = 10 * 60 * 1000;
 export const GH_LINK_LIMIT_MS = 60 * 1000;
@@ -131,6 +134,29 @@ export function createGhLoginRunner(config: {
       });
     });
   };
+  /** `gh auth setup-git` for github.com, fixed arguments, run as the runner's own user right after a successful sign-in. True only on exit 0; a start that fails, a timeout and any other status are false (the caller names it `setup_git_failed`, nothing the CLI printed is read). */
+  const setupGit = async (gh: string): Promise<boolean> => {
+    const host = config.host;
+    if (host === undefined) return false;
+    let child: LoginChild;
+    try {
+      child = host.launch({ file: gh, args: [...GH_SETUP_GIT_ARGS], cwd: prepareWorkDir(workDir, config.uid), env: envFor(gh), ignoreStdio: true });
+    } catch {
+      // fx-swallow-ok: a start that throws is reported as the named failure setup_git_failed, not swallowed
+      return false;
+    }
+    child.onOutput(() => undefined);
+    return await new Promise<boolean>((resolve) => {
+      const cancel = config.after(GH_SETUP_GIT_LIMIT_MS, () => {
+        child.kill();
+        resolve(false);
+      });
+      child.onExit((status) => {
+        cancel();
+        resolve(status === 0);
+      });
+    });
+  };
   /** The fail-safe and the cancel's sign-out say so when it did not work, in fixed words, so the person is told instead of left with an account nobody meant to add. */
   const undo = async (requestId: string): Promise<void> => {
     const out = await signOut();
@@ -212,7 +238,21 @@ export function createGhLoginRunner(config: {
             }
           }
         });
-        child.onExit((status) => finish(relayed && status === 0 ? { state: "done" } : { state: "failed", failure_code: relayed ? "login_failed" : "no_link" }));
+        child.onExit((status) => {
+          if (!(relayed && status === 0)) return finish({ state: "failed", failure_code: relayed ? "login_failed" : "no_link" });
+          // Signed in: the sign-in's own time limits end here, so a limit that falls during the wiring below cannot report `timeout` for a machine that is signed in (the wiring has its own limit).
+          for (const cancel of cancels.splice(0)) cancel();
+          // Git is wired to the CLI's token before the sign-in counts as done: without it a private repository's clone fails later as `mirror_failed`.
+          // A wiring that fails is named, and the account is signed out again so the person can start over (one account per machine would otherwise refuse the retry).
+          const wiring = setupGit(gh).then(async (ok) => {
+            if (finished) return;
+            if (ok) return finish({ state: "done" });
+            config.log("fx-runner: gh auth setup-git did not succeed");
+            const out = await signOut();
+            finish({ state: "failed", failure_code: out.ok ? "setup_git_failed" : "signout_failed" });
+          });
+          ending = ending.then(() => wiring);
+        });
       });
     },
 

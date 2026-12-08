@@ -15,10 +15,12 @@ import type { MachineJobHandler, StepReporter } from "../daemon/machineJobs.js";
 import type { AppliedBundle } from "../daemon/vmBundle.js";
 import type { SandboxHandle } from "../sandbox/port.js";
 import { runVmJob, StepRefusal, type VmJobOutcome } from "../vm/jobLifecycle.js";
+import { USERNS_RESTRICTED_REASON } from "./usernsDetect.js";
+import { ensureEngineStateDir } from "./engineStateDir.js";
 import { pullBundle } from "../vm/workspace/bundleOut.js";
 import { DEFAULT_GUEST_PATHS, GuestWorkspaceError, sendWorkspace, type GuestPaths, type WorkspaceArchive } from "../vm/workspace/guestWorkspace.js";
 import type { EngineTransport } from "./engineArchive.js";
-import { BOOTSTRAP, COLDSTART, FINALIZE, FINALIZE_PLAN_PATH_EXISTS_EXIT, MERGE_PROGRAM, runSetupCommand, sendSetupInputs, SetupGuestError } from "./guestScripts.js";
+import { BOOTSTRAP, COLDSTART, FINALIZE, BOOTSTRAP_MISSING_ENSUREPIP_EXIT, FINALIZE_PLAN_PATH_EXISTS_EXIT, MERGE_PROGRAM, runSetupCommand, sendSetupInputs, SetupGuestError } from "./guestScripts.js";
 import { prepareProjectSetup, type Prepared } from "./prepare.js";
 import { bundleReasonOf, projectSetupPolicy } from "./setupPolicy.js";
 import { pushSetup, type SetupPushDeps } from "./setupPush.js";
@@ -47,6 +49,10 @@ export interface ProjectSetupDeps {
   transport?: EngineTransport;
   paths?: GuestPaths;
   stepTimeoutMs?: number;
+  /** The runner user's home: a finished install makes the project's engine state directory (`~/.<project_name>-state`) there, so `engine-bridge enable` finds it. Not given: none is made. */
+  engineStateHome?: string;
+  /** Whether AppArmor's unprivileged-userns restriction is what stops a nested bubblewrap here (`appArmorBlocksUserns`). Asked only when the VM could not be made or reached; true makes that failure `vm_boot_failed` with the reason `apparmor_userns_restricted`. Not given: never asked. */
+  usernsBlocked?: () => Promise<boolean>;
   limitsMs?: { bootstrap: number; coldstart: number; finalize: number };
 }
 
@@ -166,7 +172,7 @@ async function setUp(deps: ProjectSetupDeps, job: MachineJobOf<"project_setup">,
           const guest = await guestOf(name);
           await step("bootstrap", "started");
           const boot = await runSetupCommand(guest, { script: BOOTSTRAP, args: [job.args.branch, `${setup.repo_owner}/${setup.repo_name}`], limitMs: limits.bootstrap, onText: sink, signal }, paths);
-          if (boot.exitCode !== 0) await fail("bootstrap", "bootstrap_failed", boot.timedOut ? "timeout" : "exit");
+          if (boot.exitCode !== 0) await fail("bootstrap", "bootstrap_failed", boot.timedOut ? "timeout" : boot.exitCode === BOOTSTRAP_MISSING_ENSUREPIP_EXIT ? "missing_ensurepip" : "exit");
           await step("bootstrap", "ok");
 
           // Each accepted status line is one report, in order: the reports are chained so a slow answer never reorders them.
@@ -206,11 +212,19 @@ async function setUp(deps: ProjectSetupDeps, job: MachineJobOf<"project_setup">,
     });
     if (outcome.ok) {
       await reporter.report({ sub_step: "bundle_out", state: "ok", bundle_bytes: bundleBytes });
-      if (!reporter.closed && !signal.aborted) await pushStep(outcome.applied.tip);
+      if (!reporter.closed && !signal.aborted) {
+        // The install's work is in hand: the engine's state directory is made on this machine before the push, so a finished install is one `engine-bridge enable` away from running. A directory that cannot be made does not fail the install.
+        const made = deps.engineStateHome === undefined ? undefined : ensureEngineStateDir(deps.engineStateHome, prepared.host.name, { mkdirSync, lstatSync });
+        if (made === "unusable") log.write("fx-setup: the engine's state directory could not be made on this machine\n");
+        await pushStep(outcome.applied.tip);
+      }
     } else if (!reporter.closed && !signal.aborted) {
       // a failure no step reported itself: the VM could not be made, reached or ended
       const code = (SETUP_FAILURE_CODES as readonly string[]).includes(outcome.code) ? outcome.code : "vm_workspace_failed";
-      await reporter.report({ sub_step: current, state: "failed", failure_code: code, ...(reasonOf(outcome.step) === undefined ? {} : { failure_reason: reasonOf(outcome.step) as string }) });
+      // The cause, when it is one the machine can be asked: a fixed, machine-readable reason a later flow can key off (the person is asked before the restriction is lifted).
+      const apparmor = code === "vm_boot_failed" && deps.usernsBlocked !== undefined ? await deps.usernsBlocked().catch(() => false) : false; // fx-swallow-ok: a detection that fails is "not known", the plain step reason stays
+      const reason = apparmor ? USERNS_RESTRICTED_REASON : reasonOf(outcome.step);
+      await reporter.report({ sub_step: current, state: "failed", failure_code: code, ...(reason === undefined ? {} : { failure_reason: reason }) });
     }
   } finally {
     await copy?.release().catch(() => undefined); // fx-swallow-ok: a host copy that cannot be removed now is swept with the runner's other workspaces

@@ -1391,6 +1391,7 @@ const GH_LINK_LOST = "GitHub's sign-in link didn't come through. Start again.";
 const GH_UNFINISHED = "The GitHub sign-in didn't finish. Start again.";
 export const GH_FAILURE_WORDS = {
   already_signed_in: "This machine is already signed in to GitHub. Sign out first, then try again.",
+  setup_git_failed: "GitHub sign-in worked, but connecting git to it did not, so private repositories could not be fetched. The sign-in was undone. Try again.",
   signout_failed: "Signing out of GitHub didn't work. Try again, or sign out in this machine's own terminal.",
   start_failed: "GitHub sign-in couldn't start on this server. Try again.",
   busy: "This server is already working on a sign-in. Try again in a minute.",

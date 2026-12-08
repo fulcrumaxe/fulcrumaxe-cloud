@@ -19,6 +19,7 @@ import { errorCodeOf, signedPost, type CloudReply } from "../cloud.js";
 import type { CommandContext, Flags } from "../context.js";
 import { BYPASS_ENV_NAME, requireUsable } from "../protectionBypass.js";
 import { loadRunnerKey } from "../keys.js";
+import { projectNameOf } from "../setup/render.js";
 import { PULL_PATH } from "../engineBridge/commands.js";
 import type { BridgeApply } from "../engineBridge/bridgeCommands.js";
 import { PROBE_REPO_ID, parseAllowedRepos, readDaemonStatus } from "../engineBridge/daemon.js";
@@ -51,9 +52,13 @@ export class BridgeRefusal extends CliError {
 }
 const refusal = (reason: string, code?: BridgeRefusalCode, candidates?: readonly string[], incomplete?: boolean): CliError => (code === undefined ? new CliError(`engine-bridge: ${reason}`, 2) : new BridgeRefusal(`engine-bridge: ${reason}`, code, candidates, incomplete));
 
-/** The engine's state directory: `--state-dir`, else `$AUTONOMOUS_TEAM_STATE_DIR`, else `~/.autonomous-forever-state`: the engine's own rule. Always absolute and normalised. */
-export function engineStateDirFor(flag: string | undefined, override: string | undefined, home: string | undefined): string {
-  const chosen = flag ?? (override !== undefined && override !== "" ? override : home === undefined ? undefined : path.join(home, ".autonomous-forever-state"));
+/**
+ * The engine's state directory: `--state-dir`, else `$AUTONOMOUS_TEAM_STATE_DIR`, else the project's own `~/.<name>-state` (the name is the repository's, as the install named the project and its directory), else
+ * `~/.autonomous-forever-state`, the engine's shared default, when no repository name is given. Always absolute and normalised.
+ */
+export function engineStateDirFor(flag: string | undefined, override: string | undefined, home: string | undefined, repoName?: string): string {
+  const fallback = home === undefined ? undefined : path.join(home, repoName === undefined ? ".autonomous-forever-state" : `.${projectNameOf(repoName)}-state`);
+  const chosen = flag ?? (override !== undefined && override !== "" ? override : fallback);
   if (chosen === undefined || !isPlainAbsolute(chosen)) throw refusal("the engine's state directory must be an absolute path (give --state-dir)");
   return chosen;
 }
@@ -63,7 +68,7 @@ export function engineStateDirFor(flag: string | undefined, override: string | u
  * variable it is the engine's shared default, which is not where an engine run with its own AUTONOMOUS_TEAM_STATE_DIR writes.
  */
 export function stateDirNote(stateDir: string, source: "flag" | "project" | "env" | "default", uid: number | undefined): string {
-  const from = source === "flag" ? "from --state-dir" : source === "project" ? "from the checkout's .autonomous-team/project.json, the engine's own convention" : source === "env" ? "from AUTONOMOUS_TEAM_STATE_DIR" : "the engine's default: neither --state-dir nor AUTONOMOUS_TEAM_STATE_DIR was given, and --repo-root does not choose it";
+  const from = source === "flag" ? "from --state-dir" : source === "project" ? "from the checkout's .autonomous-team/project.json, the engine's own convention" : source === "env" ? "from AUTONOMOUS_TEAM_STATE_DIR" : "the project's default (~/.<repository name>-state): neither --state-dir nor AUTONOMOUS_TEAM_STATE_DIR was given, and --repo-root does not choose it";
   const events = plainFileExists(path.join(stateDir, "engine-events.jsonl"), uid);
   return `The bridge will read the engine's events from ${stateDir} (${from}).${events ? "" : " There is no engine-events.jsonl there yet: if your engine writes its events to another directory, run enable again with --state-dir <that directory>; nothing will upload until they match."}`;
 }
@@ -251,7 +256,7 @@ export function enableRepo(
     }
     if (problem !== null) throw refusal(`${problem}: ${stateDir} ${problem === "state_dir_missing" ? "does not exist; the runner never creates the engine's state directory. Start the engine once, or give --state-dir <dir>" : "is not a directory this user can read; fix its owner or mode, or give --state-dir <dir>"}; nothing was changed`, problem);
   } else {
-    stateDir = engineStateDirFor(stateFlag, options.engineStateDirOverride, options.home);
+    stateDir = engineStateDirFor(stateFlag, options.engineStateDirOverride, options.home, repo.split("/")[1]);
   }
   const version = readEngineVersion(root, ctx.uid);
   if (!version.ok) throw refusal(`the engine repository has no usable engine version in engine/manifest.json or .autonomous-team/engine-install.json (${version.why}); nothing was changed`, "engine_version_unusable");

@@ -57,10 +57,20 @@ const PRELUDE = [
   'PATH="$S/shim:$PATH"; export PATH',
 ];
 
+/**
+ * The exit status `BOOTSTRAP` ends with when the guest's python3 has no `ensurepip` (what puts pip into the virtual environment the engine's deps step builds); reported as the reason `missing_ensurepip`.
+ * Only this module is checked: on Ubuntu and Debian `import venv` works without python3-venv (it ships in the standard library package), and it is `ensurepip`, shipped in python3.X-venv, that goes missing.
+ */
+export const BOOTSTRAP_MISSING_ENSUREPIP_EXIT = 75;
+/** Named before anything runs, so a server without `python3-venv` fails with the package to install instead of an anonymous `exit` from deep inside the engine's deps step. */
+const PYTHON_MODULE_CHECK = [
+  `python3 -I -c "import ensurepip" 2>/dev/null || { echo "fx-setup: python3 cannot create a virtual environment with pip (the ensurepip module is missing; install python3-venv)" >&2; exit ${String(BOOTSTRAP_MISSING_ENSUREPIP_EXIT)}; }`,
+];
+
 /** args: branch, owner/name. */
-export const BOOTSTRAP = [...PRELUDE, "BRANCH=$1; REPO=$2", 'cd "$W"', 'git checkout -q -b "$BRANCH"', 'bash "$E/loop-bootstrap/bootstrap.sh" --repo "$REPO" --branch "$BRANCH" "$W"'].join("\n");
+export const BOOTSTRAP = [...PRELUDE, "BRANCH=$1; REPO=$2", ...PYTHON_MODULE_CHECK, 'cd "$W"', 'git checkout -q -b "$BRANCH"', 'bash "$E/loop-bootstrap/bootstrap.sh" --repo "$REPO" --branch "$BRANCH" "$W"'].join("\n");
 /** D#893 NS-C-B3: the same command with the engine's `--migrate-layout` (the move to the new layout), run only for a signed job that says `migrate_layout: true`. */
-export const BOOTSTRAP_MIGRATE = [...PRELUDE, "BRANCH=$1; REPO=$2", 'cd "$W"', 'git checkout -q -b "$BRANCH"', 'bash "$E/loop-bootstrap/bootstrap.sh" --repo "$REPO" --branch "$BRANCH" --migrate-layout "$W"'].join("\n");
+export const BOOTSTRAP_MIGRATE = [...PRELUDE, "BRANCH=$1; REPO=$2", ...PYTHON_MODULE_CHECK, 'cd "$W"', 'git checkout -q -b "$BRANCH"', 'bash "$E/loop-bootstrap/bootstrap.sh" --repo "$REPO" --branch "$BRANCH" --migrate-layout "$W"'].join("\n");
 
 /** The host's answers plus the engine's scan of the repo, as the answers file the engine reads. Prints the `--language` it settled on. */
 const MERGE = [
@@ -102,10 +112,13 @@ export const FINALIZE = [
   'ANS=$(find "$S/state" -type f -name answers.json -path "*/coldstart/*")',
   '[ -n "$ANS" ] && [ "$(printf \'%s\\n\' "$ANS" | wc -l)" -eq 1 ]',
   "# D#845 C-A1: a plan file path that already holds different content (or is not a plain file) in the BASE commit is never overwritten: the backstop of the cloud's own layout check. Identical content is left as it is.",
+  "# The engine's own folder `.autonomous-team/` is exempt from the CONTENT comparison only, as it is in the cloud's check (`setupLayout.ts`); it and its plan files must still be a folder and plain files, never a link `cp` would write through. The engine owns it, a repository that already has an install (the update the cloud accepts) holds its roadmap there, and the approved plan's roadmap replaces it in the one install commit.",
+  "# The first clash is named on stderr as `fx-setup: plan_path_exists: <path>` (the host reads it for the failure detail; it is a repo path, never file content).",
   "CLASH=0",
-  // a `docs` or `epics` that is not a folder in the base (a file, or a link that would send `cp` somewhere else) is a clash
-  `for d in docs epics; do m=$(git -C "$W" ls-tree "$BASE" -- "$d" | cut -c1-6); if [ -n "$m" ] && [ "$m" != 040000 ]; then CLASH=1; fi; done`,
-  `while IFS="$(printf '\\t')" read -r i p; do if git -C "$W" cat-file -e "$BASE:$p" 2>/dev/null; then if [ "$(git -C "$W" ls-tree "$BASE" -- "$p" | cut -c1-6)" != 100644 ] && [ "$(git -C "$W" ls-tree "$BASE" -- "$p" | cut -c1-6)" != 100755 ]; then CLASH=1; elif ! git -C "$W" show "$BASE:$p" | cmp -s - "$S/plan-$i"; then CLASH=1; fi; fi; done <"$S/plan.lst"`,
+  'clash() { if [ "$CLASH" -eq 0 ]; then printf "fx-setup: plan_path_exists: %s\\n" "$1" >&2; fi; CLASH=1; }',
+  // an `.autonomous-team`, `docs` or `epics` that is not a folder in the base (a file, or a link that would send `cp` somewhere else) is a clash
+  `for d in .autonomous-team docs epics; do m=$(git -C "$W" ls-tree "$BASE" -- "$d" | cut -c1-6); if [ -n "$m" ] && [ "$m" != 040000 ]; then clash "$d"; fi; done`,
+  `while IFS="$(printf '\\t')" read -r i p; do if git -C "$W" cat-file -e "$BASE:$p" 2>/dev/null; then if [ "$(git -C "$W" ls-tree "$BASE" -- "$p" | cut -c1-6)" != 100644 ] && [ "$(git -C "$W" ls-tree "$BASE" -- "$p" | cut -c1-6)" != 100755 ]; then clash "$p"; elif case "$p" in .autonomous-team/*) false ;; *) ! git -C "$W" show "$BASE:$p" | cmp -s - "$S/plan-$i" ;; esac; then clash "$p"; fi; fi; done <"$S/plan.lst"`,
   `[ "$CLASH" -eq 0 ] || exit ${String(FINALIZE_PLAN_PATH_EXISTS_EXIT)}`,
   'python3 -I "$E/scripts/coldstart-interview/generate.py" --answers "$ANS" --out "$W/.autonomous-team"',
   `while IFS="$(printf '\\t')" read -r i p; do mkdir -p "$W/$(dirname -- "$p")"; cp -- "$S/plan-$i" "$W/$p"; done <"$S/plan.lst"`,
