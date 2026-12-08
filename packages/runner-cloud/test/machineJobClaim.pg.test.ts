@@ -1,10 +1,12 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { MACHINE_JOB_CLAIM_PATH, MACHINE_JOB_KINDS, MachineJobClaimReply, SETUP_FAILURE_CODES, SETUP_SUB_STEPS, setupProgressPath, verifyMachineJob } from "@fulcrumaxe/runner-protocol";
 import { seedAccount, type SeedRefs } from "@fx/db/test/helpers/seed.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { readEngineSources } from "@fx/core/src/onboarding/engineTrack.js";
+import { START_PENDING_RETRY_AFTER_SECONDS, startPendingRetryAfter } from "../src/claim.js";
 import { CLAIM_PATH, HELLO_PATH, claimRun, machineJobClaimRun, runnerHello, setupProgressRun, type RunnerLeaseOps } from "../src/index.js";
+import { wakeSafetyRetryAfterSeconds } from "../src/wakeToken.js";
 import { harness, newKey, registerKey, respond, signed, type Harness, type TestKey } from "./helpers.js";
 import { JOB_KEYRING, issueTestJob } from "./helpers/machineJobIssuer.js";
 
@@ -408,5 +410,35 @@ describe("machine job claim and setup progress [pg]", () => {
     await progress(r, step(job.id, 1, { sub_step: "gh_labels", state: "skipped", failure_code: "cloud_owned" }));
     expect(await read()).toEqual({ phase: "install", sub_step: "gh_labels", state: "skipped" });
     for (const name of ["deps", "gh_labels"]) expect(SETUP_SUB_STEPS).toContain(name);
+  });
+  it("a pending engine start caps the claim's retry_after below the start's life even with no wake; once delivered the slot answer returns", async () => {
+    const r = await rig({ caps: [...SIX, "wake_v1"], protocol: 22 });
+    const wakeKey = randomBytes(32);
+    // The signature check reads the same clock, so the claim runs at the real time; the slot answer is whatever the time of day makes it (up to 2100 s) and the cap is the smaller of it and 900.
+    const now = new Date();
+    const claim = async () => {
+      await unthrottle(r.runnerId);
+      const res = await respond(() => claimRun(h.deps({ wakeKey: () => wakeKey, leases: idle, now: () => now }), signed(r.key, CLAIM_PATH, {})));
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      return res.body as { retry_after: number };
+    };
+    const slot = wakeSafetyRetryAfterSeconds(r.runnerId, now);
+    expect((await claim()).retry_after).toBe(slot);
+    const start = await issue(r, { kind: "engine_session_start", setupId: null, lifeS: 1800 });
+    const pending = await claim();
+    expect(pending.retry_after).toBe(Math.min(slot, START_PENDING_RETRY_AFTER_SECONDS));
+    expect(pending.retry_after).toBeLessThanOrEqual(START_PENDING_RETRY_AFTER_SECONDS);
+    // a runner that asks again within the cap picks the start up inside its life, with no wake at all
+    expect(handedOver((await pickup(r)).body)).toBe(true);
+    expect(await jobState(start.id)).toBe("delivered");
+    // delivered is no longer pending: the slot answer returns
+    expect((await claim()).retry_after).toBe(slot);
+  });
+
+  it("the cap changes only a pending start's answer", () => {
+    expect(startPendingRetryAfter(2100, true)).toBe(START_PENDING_RETRY_AFTER_SECONDS);
+    expect(startPendingRetryAfter(2100, false)).toBe(2100);
+    expect(startPendingRetryAfter(60, true)).toBe(60);
+    expect(startPendingRetryAfter(START_PENDING_RETRY_AFTER_SECONDS, true)).toBe(START_PENDING_RETRY_AFTER_SECONDS);
   });
 });

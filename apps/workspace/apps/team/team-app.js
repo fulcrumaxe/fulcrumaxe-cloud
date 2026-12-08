@@ -7,7 +7,7 @@ import { h } from "../_lib/dom.js";
 import { on, onRefresh } from "../../core/cloud-live.js";
 import { WORDS, createTeam, describe } from "./team-model.js";
 import { LINK_WORDS, parseLink, returnHash, stashLink } from "./team-link.js";
-import { DIAL_CLASSES, HALT_WORDS, OP_WORDS, ROLES, STOP_WORDS, TTL, nextNodes, stopFailNodes, updateNodes } from "./team-operate.js";
+import { DIAL_CLASSES, HALT_WORDS, OP_WORDS, ROLES, STOP_WORDS, TTL, nextNodes, startFailNodes, stopFailNodes, updateNodes } from "./team-operate.js";
 
 const FULC = window.FULC;
 if (!FULC || typeof FULC.register !== "function") {
@@ -142,11 +142,13 @@ function mountApp(contentEl, launchArg) {
   haltBox.hidden = true;
   const stopBox = h("div", { class: "tm-panel tm-stopfail", "data-testid": "tm-stopfail" });
   stopBox.hidden = true;
+  const startBox = h("div", { class: "tm-panel tm-stopfail", "data-testid": "tm-startfail" });
+  startBox.hidden = true;
   const updateBox = h("div", { class: "tm-panel tm-update", "data-testid": "tm-update" });
   updateBox.hidden = true;
   const nextBox = h("div", { class: "tm-panel tm-next", role: "group", "aria-label": "Next step", "data-testid": "tm-next" });
   nextBox.hidden = true;
-  root.replaceChildren(h("div", { class: "tm-page" }, heading, bar, linkNote, tabs, nextBox, stopBox, updateBox, watchBar, live, banner, notices, note, haltBox, sheet, body, cmdBox, consoleBox, opWrap));
+  root.replaceChildren(h("div", { class: "tm-page" }, heading, bar, linkNote, tabs, nextBox, stopBox, startBox, updateBox, watchBar, live, banner, notices, note, haltBox, sheet, body, cmdBox, consoleBox, opWrap));
 
   // A control that cannot be used right now keeps its place in the Tab order (aria-disabled, not disabled): focus stays on it through a save, and a member who tabs to it hears why.
   const box = (attrs, checked, enabled, why, set) => h("input", { type: "checkbox", checked, "aria-disabled": enabled ? null : "true", "aria-describedby": enabled ? null : why, onClick: (e) => { if (!enabled) e.preventDefault(); }, onChange: (e) => set(e.target.checked), ...attrs });
@@ -448,6 +450,11 @@ function mountApp(contentEl, launchArg) {
     if (!sf && want === "stop-retry") want = null; // the row is gone (the stop was asked again): nothing to put focus back on
     swap("stopfail", stopBox, sf, () => (sf ? stopFailNodes(sf, () => retry()) : null));
   }
+  // A start that did not come up: one row, the sentence and when. Nothing to press.
+  function paintStart(sf) {
+    startBox.hidden = !sf;
+    swap("startfail", startBox, sf, () => (sf ? startFailNodes(sf) : null));
+  }
   // The engine update card: the title, the progress step or the failure, the pull request link and Update / Try again. The click is `() => start()`; when the button goes (the update is under way) focus moves to the title.
   const start = () => { want = "update-start"; ops.startUpdate(); };
   function paintUpdate(uc) {
@@ -548,6 +555,7 @@ function mountApp(contentEl, launchArg) {
     paintOperate(o);
     paintHalt(d.halt || null);
     paintStop(d.stopFail || null);
+    paintStart(d.startFail || null);
     paintUpdate(d.updateCard || null);
     paintNext(d.next || null);
     if (route && d.kind !== "loading") { const r = route; route = null; queueMicrotask(() => applyRoute(r, d.kind)); } // outside this paint: selecting a repo paints again

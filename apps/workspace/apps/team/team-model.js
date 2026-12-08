@@ -15,7 +15,7 @@
 import { api, isRateLimited, retryWords, waitSeconds } from "../_lib/api.js";
 import { usd as dollars } from "../_lib/dom.js";
 import { readFleet } from "../runners/runners-fleet.js";
-import { NO_OP, agentWords, createOperate, describeEngineUpdate, describeHalt, describeNext, describeOperate, describeStopFailed, isAgentId, readCarry, readEngineUpdate, readFacts, readStopFailed, sessionChip, stopOf } from "./team-operate.js";
+import { NO_OP, agentWords, createOperate, describeEngineUpdate, describeHalt, describeNext, describeOperate, describeStartFailed, describeStopFailed, isAgentId, readCarry, readEngineUpdate, readFacts, readStartFailed, readStopFailed, sessionChip, stopOf } from "./team-operate.js";
 
 // The Team app's one door to the cloud, below: every URL and every request the app makes, written against the engine routes' documented shapes (the per-repo list envelope, the
 // settings read, the settings write, the command channel and the decision dials). The model and the page never build a path of their own. It lives in this file so the app stays
@@ -279,7 +279,7 @@ export function readRepos(raw) {
     id: idKey(r.repo_id), name: r.full_name, runner: typeof r.runner_name === "string" ? r.runner_name : "", liveness: typeof r.liveness === "string" ? r.liveness : "never", machine: r.machine === "online" || r.machine === "offline" ? r.machine : "none",
     lastHeard: typeof r.last_heard_at === "string" ? r.last_heard_at : "", operate: r.operate_enabled === true, halted: r.halted === true, haltPending: r.halt_pending === true,
     haltedAt: typeof r.halted_at === "string" ? r.halted_at : "", haltedBy: isObj(r.halted_by) && typeof r.halted_by.display_name === "string" && r.halted_by.display_name !== "" ? r.halted_by.display_name : "",
-    identity: r.github_identity === "personal" ? "personal" : "app", restartPending: r.restart_pending === true, stopFailed: readStopFailed(r.stop_failed), engineUpdate: readEngineUpdate(r.engine_update), facts: readFacts(r), carry: readCarry(r.carry),
+    identity: r.github_identity === "personal" ? "personal" : "app", restartPending: r.restart_pending === true, stopFailed: readStopFailed(r.stop_failed), startFailed: readStartFailed(r.start_failed), engineUpdate: readEngineUpdate(r.engine_update), facts: readFacts(r), carry: readCarry(r.carry),
   }));
 }
 export function readSettings(raw) {
@@ -490,7 +490,7 @@ export function describe(st, nowMs) {
   const lane = lanes ? laneRows(lanes, gates, nowMs, repo.name) : null;
   const rows = agents ? agents.items.map((a) => agentRow(a, live, nowMs, repo.name)).filter((r) => r.state !== "stopped").map((r) => ({ ...r, stop: r.state === "running" ? stopOf(st, r.stopId) : null, who: agentWords(r) })) : [];
   return {
-    kind: "ready", ...base, operate: describeOperate(shown, nowMs, repo, asOf, rows), halt: describeHalt(st, repo, nowMs), stopFail: describeStopFailed(st, repo), updateCard: describeEngineUpdate(st, repo), next: describeNext(st, repo, nowMs),
+    kind: "ready", ...base, operate: describeOperate(shown, nowMs, repo, asOf, rows), halt: describeHalt(st, repo, nowMs), stopFail: describeStopFailed(st, repo), startFail: describeStartFailed(st, repo), updateCard: describeEngineUpdate(st, repo), next: describeNext(st, repo, nowMs),
     repos: st.repos.map((r) => ({ id: r.id, name: r.name, selected: r.id === repo.id })),
     chip: chipOf(repo), identityChip: repo.identity === "personal" ? IDENTITY_CHIP : "", runner: repo.runner, banner: gapBanner(envs), notices: sourceNotices(envs, lanes),
     watch: st.watchMod ? st.watchMod.watchView(st.watch, repo, nowMs) : null,

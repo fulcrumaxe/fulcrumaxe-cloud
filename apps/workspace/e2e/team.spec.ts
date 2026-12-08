@@ -2597,6 +2597,38 @@ test.describe("Team app", () => {
     await clean(page, errors);
   });
 
+  // ── A start that expired or failed (item 4) ──────────────────────────────────────────────────────────────────────────
+  const failedStart = (startFailed: Obj | null) => {
+    const F = makeFixtures(Date.now());
+    return operateOn({ settings: F.settings({ operate_enabled: true }), repos: [F.repo({ operate_enabled: true, start_failed: startFailed })] });
+  };
+
+  test("an expired start: the row says so in words with a time, as text, and there is no button", async ({ page }) => {
+    const F = makeFixtures(Date.now());
+    const { errors } = await setup(page, failedStart({ code: "job_expired", reason: null, at: F.iso(60) }));
+    await open(page);
+    await expect(t(page, "tm-startfail")).toBeVisible();
+    await expect(t(page, "tm-startfail-text")).toHaveText("The engine didn't start (the machine didn't pick up the start in time).");
+    await expect(t(page, "tm-startfail-time")).toHaveText(/^Time: \d\d:\d\d$/);
+    await expect(t(page, "tm-startfail").locator("button")).toHaveCount(0);
+    await noSideways(page);
+    await clean(page, errors);
+  });
+
+  test("a start with no time reads no figure", async ({ page }) => {
+    const { errors } = await setup(page, failedStart({ code: "job_expired", reason: null, at: "" }));
+    await open(page);
+    await expect(t(page, "tm-startfail-time")).toHaveText("Time: no figure");
+    await clean(page, errors);
+  });
+
+  test("a repo whose newest start did not fail shows no start row", async ({ page }) => {
+    const { errors } = await setup(page, failedStart(null));
+    await open(page);
+    await expect(t(page, "tm-startfail")).toBeHidden();
+    await clean(page, errors);
+  });
+
   test("a system cause says the cloud tries again and the answer is queued; the row stays", async ({ page }) => {
     const mock = failedStop("operate_off", "snapshot_failed");
     mock.retryAnswer = { queued: true };

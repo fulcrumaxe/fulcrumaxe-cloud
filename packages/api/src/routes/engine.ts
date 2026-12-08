@@ -73,6 +73,8 @@ const repoItem = z.object({
   liveness: z.enum(["live", "stale", "runner_removed", "never"]), watch_enabled: z.boolean(), operate_enabled: z.boolean(), halted: z.boolean(), halt_pending: z.boolean(),
   halted_at: nstr, halted_by: z.object({ id: z.string(), display_name: z.string() }).nullable(), halt_epoch: z.number().int(), github_identity: z.enum(["app", "personal"]), restart_pending: z.boolean(),
   stop_failed: z.object({ reason: z.enum(["person", "halt", "move", "remove", "operate_off", "plan", "token_refresh_failed"]).nullable(), code: nstr, at: z.string() }).nullable(),
+  /** Item 4: the newest session job is a start that expired or failed (`job_expired`, with the closed word that refines it); null otherwise. */
+  start_failed: z.object({ code: nstr, reason: nstr, at: z.string() }).nullable(),
   machine_name: nstr,
   /** The machine's own liveness (the Machines list's rule), apart from `liveness`, which is the engine's: a machine can be online while its engine is stale. */
   machine: z.enum(["online", "offline", "none"]),

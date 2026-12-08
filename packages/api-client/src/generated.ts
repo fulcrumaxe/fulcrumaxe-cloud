@@ -6680,6 +6680,11 @@ export interface Operations {
           code: string | null;
           at: string;
         }) | (null);
+        start_failed: ({
+          code: string | null;
+          reason: string | null;
+          at: string;
+        }) | (null);
         machine_name: string | null;
         machine: "online" | "offline" | "none";
         carry: ({
@@ -6774,6 +6779,11 @@ export interface Operations {
       stop_failed: ({
         reason: ("person" | "halt" | "move" | "remove" | "operate_off" | "plan" | "token_refresh_failed") | (null);
         code: string | null;
+        at: string;
+      }) | (null);
+      start_failed: ({
+        code: string | null;
+        reason: string | null;
         at: string;
       }) | (null);
       machine_name: string | null;

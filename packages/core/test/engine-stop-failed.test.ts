@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ENGINE_STOP_REASONS } from '@fulcrumaxe/runner-protocol';
-import { failedStopOf, isSystemStopReason, jobFactOf, needsPlanRead, stopFailedOf, type SessionJobFact, type StopFacts } from '../src/engine/stopFailed.js';
+import { failedStopOf, isSystemStopReason, jobFactOf, needsPlanRead, startFailedOf, stopFailedOf, type SessionJobFact, type StopFacts } from '../src/engine/stopFailed.js';
 
 /** D#845 ON-13c4a: the one rule behind `stop_failed` on the repos list and behind the retry route. Pure: every row of the table is a repo's newest session job, its sandbox and its switches. */
 const AT = '2026-11-26T12:00:00.000Z';
@@ -78,5 +78,26 @@ describe('the helpers around it', () => {
   it('jobFactOf is null for a repo with no job', () => {
     expect(jobFactOf({ job_kind: null, job_state: null, job_stop_reason: null, job_failure_code: null, job_at: null })).toBeNull();
     expect(jobFactOf({ job_kind: 'engine_session_stop', job_state: 'failed', job_stop_reason: 'halt', job_failure_code: null, job_at: AT })).toEqual({ kind: 'engine_session_stop', state: 'failed', stopReason: 'halt', failureCode: null, at: AT });
+  });
+});
+
+describe('startFailedOf (item 4)', () => {
+  const start = (over: Partial<SessionJobFact> = {}): SessionJobFact => ({ kind: 'engine_session_start', state: 'expired', stopReason: null, failureCode: 'job_expired', failureReason: null, at: AT, ...over });
+  it('reads an expired or failed start as its code and reason', () => {
+    expect(startFailedOf(start())).toEqual({ code: 'job_expired', reason: null, at: AT });
+    expect(startFailedOf(start({ state: 'failed', failureCode: 'engine_start_failed', failureReason: 'no_capacity' }))).toEqual({ code: 'engine_start_failed', reason: 'no_capacity', at: AT });
+  });
+  it('names an expired start job_expired even when no code was stored', () => {
+    expect(startFailedOf(start({ failureCode: null }))?.code).toBe('job_expired');
+    expect(startFailedOf(start({ state: 'failed', failureCode: null }))?.code).toBeNull();
+  });
+  it('is null with no job, for a start that is issued, delivered or done, and for a newest job of another kind (a later stop or delete clears it)', () => {
+    expect(startFailedOf(null)).toBeNull();
+    for (const state of ['issued', 'delivered', 'done']) expect(startFailedOf(start({ state })), state).toBeNull();
+    for (const kind of ['engine_session_stop', 'engine_session_delete']) expect(startFailedOf(start({ kind })), kind).toBeNull();
+  });
+  it('carries the reason through jobFactOf', () => {
+    expect(jobFactOf({ job_kind: 'engine_session_start', job_state: 'failed', job_stop_reason: null, job_failure_code: 'x_code', job_failure_reason: 'why_word', job_at: AT })?.failureReason).toBe('why_word');
+    expect(jobFactOf({ job_kind: 'engine_session_start', job_state: 'failed', job_stop_reason: null, job_failure_code: 'x_code', job_at: AT })?.failureReason).toBeUndefined();
   });
 });

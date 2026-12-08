@@ -4,7 +4,7 @@ import type { EngineRepoFreshness } from '@fx/db/src/engineBridge.js';
 import { haltPending } from '@fx/db/src/engineHalt.js';
 import { readEngineAgentStats, type EngineAgentStats } from './read.js';
 import { readRepoSessionFacts, type RepoSessionFacts } from './sessionFacts.js';
-import { SANDBOX_UP_SQL, SESSION_JOB_LATERAL, jobFactOf, needsPlanRead, planHasEnded, stopFailedOf, type StopFacts, type StopFailed } from './stopFailed.js';
+import { SANDBOX_UP_SQL, SESSION_JOB_LATERAL, jobFactOf, needsPlanRead, planHasEnded, startFailedOf, stopFailedOf, type StartFailed, type StopFacts, type StopFailed } from './stopFailed.js';
 
 /**
  * Engine bridge EB-5: the per-repo panel reads behind `GET /api/v1/engine/repos/:id/*`. Every function runs on the caller's tenant client, so row security
@@ -171,6 +171,8 @@ export interface RepoRow {
   restart_pending: boolean;
   /** A stop that did not finish while the engine's sandbox is still up (ON-13c4a), derived from the repo's newest session job; null otherwise. Never stored. */
   stop_failed: StopFailed | null;
+  /** A start that expired or failed, as the newest session job of the repo (item 4); null otherwise. Never stored. */
+  start_failed: StartFailed | null;
   /** The placed machine's name (or the newest session's runner when the repo is not placed), the setup, the session and the day's event quota (ON-14b). Derived on read, never stored. */
   machine_name: RepoSessionFacts['machine_name'];
   setup: RepoSessionFacts['setup'];
@@ -187,7 +189,7 @@ export async function readEngineRepos(client: PoolClient, accountId?: string): P
             COALESCE(NULLIF(ru.name, ''), NULLIF(ru.github_login, ''), $1) AS registrant, EXTRACT(EPOCH FROM (now() - a.heard_at))::float8 AS heard,
             (c.halted_at IS NOT NULL) AS halted, c.halted_at, COALESCE(c.halt_epoch, 0) AS halt_epoch, ap.applied_epoch,
             hm.user_id AS halted_by_id, COALESCE(NULLIF(hu.name, ''), NULLIF(hu.github_login, ''), $1) AS halted_by_name,
-            COALESCE(gi.identity, 'app') AS github_identity, (gi.restart_pending_at IS NOT NULL) AS restart_pending, b.account_id, sj.job_kind, sj.job_state, sj.job_stop_reason, sj.job_failure_code, sj.job_at, ${SANDBOX_UP_SQL} AS sandbox_up
+            COALESCE(gi.identity, 'app') AS github_identity, (gi.restart_pending_at IS NOT NULL) AS restart_pending, b.account_id, sj.job_kind, sj.job_state, sj.job_stop_reason, sj.job_failure_code, sj.job_failure_reason, sj.job_at, ${SANDBOX_UP_SQL} AS sandbox_up
        FROM engine_bridge_repos b
        JOIN repos r ON r.id = b.repo_id
        LEFT JOIN engine_bridge_settings st ON st.account_id = b.account_id
@@ -247,6 +249,7 @@ export async function readEngineRepos(client: PoolClient, accountId?: string): P
     github_identity: r.github_identity === 'personal' ? 'personal' : 'app',
     restart_pending: r.restart_pending === true,
     stop_failed: stopFailedOf(facts[i]!, planEnded),
+    start_failed: startFailedOf(facts[i]!.job),
     machine_name: sessionFacts[i]!.machine_name,
     setup: sessionFacts[i]!.setup,
     session: sessionFacts[i]!.session,

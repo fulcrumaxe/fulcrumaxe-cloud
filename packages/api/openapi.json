@@ -59800,6 +59800,39 @@
                               }
                             ]
                           },
+                          "start_failed": {
+                            "anyOf": [
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "code": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "reason": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
+                                  "at": {
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "code",
+                                  "reason",
+                                  "at"
+                                ],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
                           "machine_name": {
                             "type": [
                               "string",
@@ -60175,6 +60208,7 @@
                           "github_identity",
                           "restart_pending",
                           "stop_failed",
+                          "start_failed",
                           "machine_name",
                           "machine",
                           "carry",
@@ -60517,6 +60551,39 @@
                           "required": [
                             "reason",
                             "code",
+                            "at"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "start_failed": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "code": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "reason": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "at": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "code",
+                            "reason",
                             "at"
                           ],
                           "additionalProperties": false
@@ -60901,6 +60968,7 @@
                     "github_identity",
                     "restart_pending",
                     "stop_failed",
+                    "start_failed",
                     "machine_name",
                     "machine",
                     "carry",
