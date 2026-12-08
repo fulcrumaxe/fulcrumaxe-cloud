@@ -2,15 +2,15 @@
  * D#845 ON-19c: the GitHub sign-in on a managed server, run for the cloud's `gh_login_start` and `gh_logout` machine commands.
  *
  * `gh auth login --web` is started inside util-linux `script` (a pty, MC-8b's way) with a fixed argument vector and prompts off. It prints GitHub's one-time code and the one device address, then waits while the person
- * enters the code on GitHub's own page, so nothing is ever written to it. The runner relays exactly those two values, once, and each only when it matches its exact shape (the protocol's patterns); a link-shaped word that is
- * not the device address ends the sign-in. Everything else the CLI prints, before and after, is dropped as it arrives: no log file, no report, no journal line. The token the CLI saves stays on this machine and is never
+ * enters the code on GitHub's own page, so nothing is ever written to it. The runner relays exactly those two values, once, and each only when it matches its exact shape (the protocol's patterns); a line that mixes the address with another link
+ * ends the sign-in, while a line whose links are all some other address (the CLI's own notices) is dropped. Everything else the CLI prints, before and after, is dropped as it arrives: no log file, no report, no journal line. The token the CLI saves stays on this machine and is never
  * read here. The sign-in is done when the CLI exits 0. A failure is reported as a short fixed word, never as text the CLI printed. Linux only, managed servers only, one at a time.
  */
 import path from "node:path";
 import { GH_DEVICE_URL, GH_DEVICE_URL_PATTERN, GH_USER_CODE_PATTERN, type GhLoginReport } from "@fulcrumaxe/runner-protocol";
 import { prepareWorkDir, type ClaudeLoginHost, type LoginChild, type Outcome, type ReportResult } from "./claudeLogin.js";
 
-export const GH_LOGIN_ARGS: readonly string[] = Object.freeze(["-q", "-e", "-c", "gh auth login --hostname github.com --web --skip-ssh-key", "/dev/null"]);
+export const GH_LOGIN_ARGS: readonly string[] = Object.freeze(["-q", "-e", "-c", "gh auth login --hostname github.com --web --git-protocol https --skip-ssh-key", "/dev/null"]);
 export const GH_LOGOUT_ARGS: readonly string[] = Object.freeze(["auth", "logout", "--hostname", "github.com"]);
 export const GH_TOKEN_ARGS: readonly string[] = Object.freeze(["auth", "token", "--hostname", "github.com"]);
 export const GH_STATUS_LIMIT_MS = 30 * 1000;
@@ -28,11 +28,17 @@ export function ghEnvFor(host: Pick<ClaudeLoginHost, "env">, gh: string): Record
 const UUID_LOWER = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const CONTROL = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]|\r/g;
 
-/** What one complete line of the CLI's output relays: the code, the address, `bad` (a link-shaped word that is not the address, or a code that is not an 8-character one), or nothing. */
+/** What one complete line of the CLI's output relays: the code, the address, `bad` (the address mixed with another link, or a code that is not an 8-character one), or nothing (a line whose links are all not the address is dropped). */
 export function ghRelayOf(line: string): { kind: "code"; code: string } | { kind: "url" } | { kind: "bad" } | undefined {
   const text = line.replace(CONTROL, "").trim();
   const links = text.match(/https?:\/\/\S*/g);
-  if (links !== null) return links.every((l) => GH_DEVICE_URL_PATTERN.test(l)) ? { kind: "url" } : { kind: "bad" };
+  if (links !== null) {
+    // Only the one fixed device address is ever relayed. A line whose links are all something else (the CLI's own notices point at gh.io pages) is dropped, not fatal: it relays nothing, so the
+    // sign-in still needs the exact address and an exact-shape code. A line that carries the device address together with any other link is ended as bad.
+    const device = links.filter((l) => GH_DEVICE_URL_PATTERN.test(l)).length;
+    if (device === 0) return undefined;
+    return device === links.length ? { kind: "url" } : { kind: "bad" };
+  }
   const code = text.match(/one-time code:\s*(\S+)$/);
   if (code === null) return undefined;
   return GH_USER_CODE_PATTERN.test(code[1]!) ? { kind: "code", code: code[1]! } : { kind: "bad" };

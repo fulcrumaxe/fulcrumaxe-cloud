@@ -26,7 +26,7 @@ const render = (): { script: string; files: WriteFile[] } => {
 describe("server bootstrap: sandbox prerequisites (D#587 PH-2.26)", () => {
   it("installs socat with the other packages", () => {
     expect(SERVER_PACKAGES).toContain("socat");
-    expect(render().script).toContain("apt-get install -y git python3 bubblewrap socat build-essential nodejs");
+    expect(render().script).toContain("apt-get install -y git python3 bubblewrap socat build-essential gh nodejs");
   });
 
   it("keeps the AppArmor profile equal to the runner's own preferred one, at the same path", async () => {
@@ -160,6 +160,32 @@ describe("server bootstrap: sandbox prerequisites (D#587 PH-2.26)", () => {
       from = at;
     }
     expect(verify).toContain(`XDG_RUNTIME_DIR=/run/user/$(id -u fx) systemctl --user is-active --quiet ${RUNNER_UNIT}`);
+  });
+
+  it("s_verify fails with a named reason when gh is missing for the fx user", () => {
+    const dir = mkdtempSync(pathMod.join(tmpdir(), "fx-ghv-"));
+    try {
+      const bin = pathMod.join(dir, "bin");
+      mkdirSync(bin);
+      const stub = (name: string, body: string): void => {
+        writeFileSync(pathMod.join(bin, name), `#!/bin/sh\n${body}\n`);
+        chmodSync(pathMod.join(bin, name), 0o755);
+      };
+      stub("passwd", 'echo "root L 2026-01-01 0 99999 7 -1"');
+      stub("runuser", 'case "$*" in *"command -v gh"*) exit 1;; esac; [ "$1" = -l ] && exit 0; exit 1');
+      stub("id", "echo 1000");
+      const fn = render().script.split("\n").find((l) => l.startsWith("s_verify()"))!;
+      const r = spawnSync(BASH, ["--norc", "--noprofile", "-c", `set -u -o pipefail\n${fn}\ns_verify`], { env: { PATH: [bin, ...TOOL_DIRS].join(":") }, encoding: "utf8" });
+      expect(r.status).not.toBe(0);
+      expect(r.stdout).toContain("verify failed: gh");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("s_verify checks gh as the fx user", () => {
+    const verify = render().script.split("\n").find((l) => l.startsWith("s_verify()"))!;
+    expect(verify).toContain("runuser -l fx -c 'command -v gh >/dev/null'");
   });
 
   it("s_ssh and s_verify pass under set -o pipefail even when sshd prints a lot after the match (no SIGPIPE from an early-exiting grep)", () => {

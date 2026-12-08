@@ -58,6 +58,16 @@ export const BOOT_ERROR_CLASS = "stage_failed";
  * not state the fingerprint anywhere I could find, so this pins what the host serves today (it stops a later swap of the key there); it is not a second source.
  */
 export const NODESOURCE_KEY_FINGERPRINT = "6F71F525282841EEDAF851B42F59B5F99B1BE0B4"; // gitleaks:allow (public apt signing-key fingerprint, not a secret)
+/**
+ * The primary-key fingerprint of the key GitHub signs its apt repository for the GitHub CLI with today: 7F38BBB5..., no expiry. The keyring served at
+ * cli.github.com/packages holds TWO primary keys, this one and the older 2C6106201985B60E6C7AC87323F3D4EA75716059, which expired on 2026-09-05. GitHub's install
+ * guide (cli/cli docs/install_linux.md) lists both. The stage imports the served file into a throwaway gpg home, requires this fingerprint to be present and not
+ * expired or revoked, and installs ONLY an export of this key as the apt keyring, so apt trusts exactly this key whatever else the served file carries.
+ * Pinned the way the NodeSource key is. The distribution's own gh (2.46 on Ubuntu 26.04) is too old: it has no `--skip-ssh-key`, which the runner's GitHub sign-in passes.
+ */
+export const GH_KEY_FINGERPRINT = "7F38BBB59D064DBCB3D84D725612B36462313325"; // gitleaks:allow (public apt signing-key fingerprint, not a secret)
+/** The GitHub CLI comes from GitHub's own signed apt repository, not the distribution (see GH_KEY_FINGERPRINT). */
+export const GH_PACKAGE = "gh";
 /** Packages the stage installs from the distribution (node 22 comes from its own apt repository, below). */
 export const SERVER_PACKAGES = ["git", "python3", "bubblewrap", "socat", "build-essential"] as const;
 /** The stages in order; each is a marker file `<STAGE_DIR>/<name>`, and `done` is written last. */
@@ -161,6 +171,7 @@ function bootstrapScript(origin: string, credentialMode: string, bypass: boolean
     `TOKEN_FILE=${TOKEN_FILE}`,
     `ORIGIN=${origin}`,
     `NODESOURCE_FPR=${NODESOURCE_KEY_FINGERPRINT}`,
+    `GH_FPR=${GH_KEY_FINGERPRINT}`,
     ...(bypass ? [`BYPASS_SRC=${BYPASS_STAGING_FILE}`] : []),
     ...(report ? [`REPORT_FILE=${BOOT_REPORT_FILE}`] : []),
     'mkdir -p "$STAGE"',
@@ -200,8 +211,10 @@ function bootstrapScript(origin: string, credentialMode: string, bypass: boolean
     "}",
     `s_apparmor() { s_apparmor_run; rc=$?; rm -f ${BWRAP_APPARMOR_STAGING_FILE}; return $rc; }`,
     // The NodeSource key is fetched to a file and checked BEFORE it is trusted: exactly one primary key, and its fingerprint is the pinned one. Only then does it become apt's keyring.
-    's_packages() { k=$(mktemp) && curl --proto =https --tlsv1.2 -fsSL -o "$k" https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key && [ "$(gpg --show-keys --with-colons "$k" | grep -c \'^pub:\')" = 1 ] && [ "$(gpg --show-keys --with-colons "$k" | awk -F: \'$1=="fpr" && !s{print $(NF-1); s=1}\')" = "$NODESOURCE_FPR" ] && install -d -m u=rwx,go=rx /etc/apt/keyrings && gpg --batch --yes --dearmor -o /etc/apt/keyrings/nodesource.gpg "$k" && rm -f "$k" && echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_22.x nodistro main" >/etc/apt/sources.list.d/nodesource.list && apt-get update -y && apt-get install -y ' +
-      [...SERVER_PACKAGES, "nodejs"].join(" ") +
+    // The GitHub CLI's key is checked exactly like NodeSource's, before it is trusted. It is served as a binary keyring (what apt reads as is), so once checked it is installed as it is; the sources entry is signed-by that file only.
+    's_ghrepo() { d=$(mktemp -d) && { mkdir -m 700 "$d/h" && curl --proto =https --tlsv1.2 -fsSL -o "$d/in" https://cli.github.com/packages/githubcli-archive-keyring.gpg && gpg --homedir "$d/h" --batch --quiet --import "$d/in" && [ "$(gpg --homedir "$d/h" --with-colons --list-keys "$GH_FPR" | awk -F: -v want="$GH_FPR" \'$1=="pub"{v=$2} $1=="fpr"&&!s{s=1;f=$(NF-1)} END{if(f==want&&v!=""&&v!~/^[edri]$/)print "ok";else print "no"}\')" = ok ] && gpg --homedir "$d/h" --batch --export "$GH_FPR" >"$d/out" && [ "$(gpg --homedir "$d/h" --show-keys --with-colons "$d/out" | grep -c \'^pub:\')" = 1 ] && [ "$(gpg --homedir "$d/h" --show-keys --with-colons "$d/out" | awk -F: \'$1=="fpr"&&!s{print $(NF-1); s=1}\')" = "$GH_FPR" ] && install -d -m u=rwx,go=rx /etc/apt/keyrings && install -m u=rw,go=r "$d/out" /etc/apt/keyrings/githubcli-archive-keyring.gpg && echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" >/etc/apt/sources.list.d/github-cli.list; }; r=$?; rm -rf "$d"; return $r; }',
+    's_packages() { s_ghrepo && k=$(mktemp) && curl --proto =https --tlsv1.2 -fsSL -o "$k" https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key && [ "$(gpg --show-keys --with-colons "$k" | grep -c \'^pub:\')" = 1 ] && [ "$(gpg --show-keys --with-colons "$k" | awk -F: \'$1=="fpr" && !s{print $(NF-1); s=1}\')" = "$NODESOURCE_FPR" ] && install -d -m u=rwx,go=rx /etc/apt/keyrings && gpg --batch --yes --dearmor -o /etc/apt/keyrings/nodesource.gpg "$k" && rm -f "$k" && echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_22.x nodistro main" >/etc/apt/sources.list.d/nodesource.list && apt-get update -y && apt-get install -y ' +
+      [...SERVER_PACKAGES, GH_PACKAGE, "nodejs"].join(" ") +
       " && s_apparmor; }",
     "s_claude() { runuser -l fx -c 'set -o pipefail; curl -fsSL https://claude.ai/install.sh | bash'; }",
     // Download to a file, then run it: a refusing install script answers 200 and exits 1, and a pipe would hide that exit. Any non-zero exit fails the stage.
@@ -213,7 +226,7 @@ function bootstrapScript(origin: string, credentialMode: string, bypass: boolean
     `s_service() { loginctl enable-linger fx && systemctl start "user@$(id -u fx).service" && runuser -l fx -c "XDG_RUNTIME_DIR=/run/user/$(id -u fx) ${env}${fx} service install" && runuser -l fx -c "XDG_RUNTIME_DIR=/run/user/$(id -u fx) systemctl --user daemon-reload" && runuser -l fx -c "XDG_RUNTIME_DIR=/run/user/$(id -u fx) systemctl --user enable --now ${RUNNER_UNIT}"; }`,
     // `service install` only writes the unit and prints the start commands (the same two userServiceStartArgv gives), so they are run here. `ssh-keygen -A` creates only the missing SSH host keys (harmless when they exist, and it covers a first boot where cloud-init has not made them yet). The sshd and passwd output is captured and then grepped, never piped into `grep -q`: under `set -o pipefail`, grep exits on the first match, sshd dies of SIGPIPE (141) and the stage would fail.
     "s_ssh() { passwd -l root && ssh-keygen -A && systemctl try-reload-or-restart ssh.service && install -d -m u=rwx,go=rx /run/sshd && cfg=\"$(sshd -T)\" && grep -qi '^passwordauthentication no' <<<\"$cfg\"; }",
-    `s_verify() { ! runuser -u fx -- curl -s -m 3 -o /dev/null http://${METADATA_ADDRESS}/ && st="$(passwd -S root)" && grep -q ' L ' <<<"$st" && runuser -l fx -c "XDG_RUNTIME_DIR=/run/user/$(id -u fx) systemctl --user is-active --quiet ${RUNNER_UNIT}"; }`,
+    `s_verify() { ! runuser -u fx -- curl -s -m 3 -o /dev/null http://${METADATA_ADDRESS}/ && st="$(passwd -S root)" && grep -q ' L ' <<<"$st" && { runuser -l fx -c 'command -v gh >/dev/null' || { echo "verify failed: gh (the GitHub CLI) is not installed for the fx user"; false; }; } && runuser -l fx -c "XDG_RUNTIME_DIR=/run/user/$(id -u fx) systemctl --user is-active --quiet ${RUNNER_UNIT}"; }`,
     "",
     "stage 01-metadata-drop s_metadata_drop",
     "stage 02-user s_user",
