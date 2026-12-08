@@ -34,7 +34,8 @@ describe("no cloud response schema has a download-URL field", () => {
     expect(all.length).toBeGreaterThan(8);
     // D#845 ON-8a: a signed machine job names the engine's source tarball (`args.engine.tarball_url`), and nothing else may look like a download address. It is an engine archive, never a runner update:
     // the host is held to ENGINE_TARBALL_HOSTS by the job schema and the bytes to the signed sha256 by the runner before they go anywhere. The exemption is this one path of this one reply.
-    const allowed: Record<string, string[]> = { machine_job_claim: ["signed_job.job.args.engine.tarball_url"] };
+    // FE-07a: app_publish's `pending_url` is the page where the OWNER reviews a pending app version, built by the cloud from its own origin. No runner fetches it or any program from it; the runner hands it to the engine as text.
+    const allowed: Record<string, string[]> = { machine_job_claim: ["signed_job.job.args.engine.tarball_url"], app_publish: ["pending_url"] };
     for (const [name, schema] of all) expect(violations(schema).filter((path) => !(allowed[name] ?? []).includes(path)), name).toEqual([]);
   });
 

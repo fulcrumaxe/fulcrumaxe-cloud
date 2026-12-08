@@ -287,7 +287,7 @@ export type MemoryProposalsReply = z.infer<typeof MemoryProposalsReply>;
  * accepted when the marketplace is on and recorded nowhere (FA-17 owns submission). Nothing in it approves or installs anything.
  */
 export const AppPublishReply = z
-  .object({ status: z.literal("pending"), app_id: z.string().uuid(), version_id: z.string().uuid(), version_hash: z.string().regex(/^[0-9a-f]{64}$/), created: z.boolean(), marketplace_submitted: z.literal(false) })
+  .object({ status: z.literal("pending"), app_id: z.string().uuid(), version_id: z.string().uuid(), version_hash: z.string().regex(/^[0-9a-f]{64}$/), created: z.boolean(), marketplace_submitted: z.literal(false), pending_url: z.string().url().max(600) })
   .strict();
 export type AppPublishReply = z.infer<typeof AppPublishReply>;
 

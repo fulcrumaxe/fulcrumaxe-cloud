@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createCloudPost } from "../../src/engineBridge/commands.js";
 import { DECIDE_BODY_MAX_BYTES, serveDecideSocket, socketPathFor, type DecideSocket, type DecideSocketDeps } from "../../src/engineBridge/decideSocket.js";
 import { generateRunnerKey } from "../../src/keys.js";
-import { startFakeCommands, type FakeCommands } from "../helpers/strictEngineCommands.js";
+import { cloudRefusal, startFakeCommands, type FakeCommands } from "../helpers/strictEngineCommands.js";
 
 const REPO = 77;
 const uid = process.getuid?.();
@@ -158,6 +158,13 @@ describe("POST /api/runner/engine/decide", () => {
 
   it("passes the cloud's refusal as one fixed word, and an unreachable or malformed cloud as 502", async () => {
     await start();
+    for (const [status, code] of [[404, "not_found"], [403, "forbidden"], [429, "rate_limited"], [409, "conflict"]] as const) {
+      cloud.decideAnswer = cloudRefusal(status, code, "secret text", { detail: "secret text" });
+      expect(await decide(), code).toEqual({ status, body: { error: code } });
+    }
+    cloud.decideAnswer = cloudRefusal(409, "Not A Word: sk-test-secret", "sk-test-secret");
+    expect(await decide()).toEqual({ status: 409, body: { error: "cloud_error" } });
+    // a bare string word is still read
     cloud.decideAnswer = { status: 403, body: { error: "operate_off", detail: "secret text" } };
     expect(await decide()).toEqual({ status: 403, body: { error: "operate_off" } });
     cloud.decideAnswer = { status: 409, body: { error: "Not A Word: sk-test-secret" } };

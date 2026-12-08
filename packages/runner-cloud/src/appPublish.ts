@@ -1,7 +1,7 @@
 import { APP_PUBLISH_CAPABILITY, APP_PUBLISH_PATH, AppPublishMessage, AppPublishReply } from "@fulcrumaxe/runner-protocol";
 import { RunnerHttpError, asRunner, parseJsonBody, parseMessage, requireLeases, type RunnerCloudDeps, type RunnerHttpRequest, type RunnerHttpResponse } from "./http.js";
 import { takeBudget } from "./rateBudget.js";
-import { runnerSurfaceOn, surfaceOffError, verifyRunnerRequest, withRunnerSession } from "./verifyRunnerRequest.js";
+import { runnerSurfaceOn, signedUrl, surfaceOffError, verifyRunnerRequest, withRunnerSession } from "./verifyRunnerRequest.js";
 
 /**
  * D#473 FA-10b2: POST /api/runner/app-publish. A runner publishes an app folder of a repository the account has connected, at an exact commit, as a PENDING version. The owner approves it, and its
@@ -17,6 +17,17 @@ import { runnerSurfaceOn, surfaceOffError, verifyRunnerRequest, withRunnerSessio
  */
 const NO_STORE = { "cache-control": "no-store" } as const;
 export const APP_PUBLISHES_PER_HOUR = 10;
+
+/**
+ * Where an owner reviews a pending version: the Apps window (`custom-apps`) of the web desktop, which the open Apps PR (#1647, `apps/workspace/apps/custom-apps/`) adds. The shell has no hash handler for it yet, so until that
+ * review surface and a deep link land (#1647 or FA-16) the link opens the desktop; the query names the app and the version for the window to read. The origin is the cloud's own (FX_APP_ORIGIN).
+ */
+export const APP_PENDING_REVIEW_PATH = "/#/custom-apps";
+
+/** The review link of a version: the configured origin, the review path, and the two ids as a query. Throws 503 `not_configured` when the origin is not configured. */
+export function pendingUrlFor(origin: string | undefined, appId: string, versionId: string): string {
+  return `${new URL(signedUrl(origin, "/")).origin}${APP_PENDING_REVIEW_PATH}?app=${encodeURIComponent(appId)}&version=${encodeURIComponent(versionId)}`;
+}
 
 /** What the worker's refusals mean on the wire. Anything else it names is a bundle problem (422) whose code is the reader's or the validator's own. */
 const REFUSALS: Readonly<Record<string, [number, string]>> = {
@@ -51,7 +62,7 @@ export async function appPublishRun(deps: RunnerCloudDeps, req: RunnerHttpReques
   }
   return {
     status: 200,
-    body: AppPublishReply.parse({ status: "pending", app_id: found.appId, version_id: found.versionId, version_hash: found.versionHash, created: found.created, marketplace_submitted: false }),
+    body: AppPublishReply.parse({ status: "pending", app_id: found.appId, version_id: found.versionId, version_hash: found.versionHash, created: found.created, marketplace_submitted: false, pending_url: pendingUrlFor(deps.origin, found.appId, found.versionId) }),
     headers: NO_STORE,
   };
 }
