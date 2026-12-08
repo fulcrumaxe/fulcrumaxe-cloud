@@ -505,12 +505,18 @@ describe("operate queue [pg]", () => {
       expect(passes.reduce((n, p) => n + p.issued, 0)).toBe(1);
       expect(await jobs(r.who.accountId)).toHaveLength(1);
       expect(await audits(r.who.accountId)).toHaveLength(1);
-      expect(await queue(r.who.accountId, "state <> 'done'")).toEqual([]);
       expect(await pendingOf(r.who.repoId)).toBe(false);
+      // Whether the row is `done` yet depends on who got the repo's session lock first: a pass whose first-start issued the job while another pass held the claimed row meets `busy` (a start is waiting), and a `busy` row is retried, not lost.
+      // So right after the race the row is either done or waiting for its retry (pending, never left running), and once the runner has taken the job a later pass ends it without a second start.
+      for (const row of await queue(r.who.accountId, "state <> 'done'")) expect(row).toMatchObject({ action: "start", state: "pending" });
+      await h.admin.query("UPDATE machine_jobs SET state = 'delivered', delivered_at = now() WHERE account_id = $1 AND kind = 'engine_session_start'", [r.who.accountId]);
+      await h.admin.query("UPDATE engine_operate_queue SET claimed_at = now() - interval '10 minutes' WHERE account_id = $1 AND state = 'pending'", [r.who.accountId]);
       // a tick that runs afterwards finds the cause gone and writes nothing
       const later = await startPass(deps(gh), r.who.accountId);
       expect(later.issued).toBe(0);
       expect(await jobs(r.who.accountId)).toHaveLength(1);
+      expect(await audits(r.who.accountId)).toHaveLength(1);
+      expect(await queue(r.who.accountId, "state <> 'done'")).toEqual([]);
     });
     it("issues nothing, throws nothing and keeps the row for the tick when GitHub cannot be asked", async () => {
       const r = await rig();
