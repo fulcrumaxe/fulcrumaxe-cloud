@@ -33,6 +33,8 @@ import { machineMemoryBytes, realResourceProbe, withReservedMemory, type Resourc
 import { createJwksSnapshot, realJwksFetch } from "../daemon/appBackendJwks.js";
 import { APP_BACKEND_RUNNER_COMPLETE } from "../daemon/appBackendAdvertise.js";
 import { createAppBackendRuntime, engineBusyForApps, realSupervise, type AppBackendRuntime } from "../daemon/appBackendRun.js";
+import { unixRequest } from "../appRelay/unixHttp.js";
+import { RELAY_ROUTE_CAPS, relayWakeCheck } from "../daemon/appRelayForwarder.js";
 import { realServiceProbeDeps } from "../daemon/appBackendHost.js";
 import { probeServiceLimits } from "../sandbox/serviceProbe.js";
 import { CANARY_BLOCK_HINT, claimBlockReason, ensureInstructionCanary } from "../instructionCanaryState.js";
@@ -987,6 +989,7 @@ export async function runCommand(ctx: CommandContext, host: RunHost, hooks: RunH
         supervise: realSupervise({ stateDir, uid: host.uid, capture: host.engine.capture, say: (line) => ctx.out(line), issuer: registration.cloud_origin }),
         jwks: createJwksSnapshot({ stateDir, fetchJwks: realJwksFetch({ origin: registration.cloud_origin, fetchFn: ctx.fetchFn, bypass: requireUsable(ctx.bypass) }), now: () => ctx.now().getTime(), say: (line) => ctx.out(line), uid: host.uid }),
         jwksLoop: APP_BACKEND_RUNNER_COMPLETE,
+        relay: { client, request: unixRequest, wakeCheck: relayWakeCheck(client, () => wake.mode()), routeCaps: RELAY_ROUTE_CAPS },
       }));
       const machineJobs = (machineJobDispatcher = createMachineJobDispatcher({ appBackend: { generations: appBackendRuntime.generations, engineBusy: appBackendRuntime.engineBusy, host: appBackendRuntime.host }, client, keyring, runnerId: registration.runner_id, now: ctx.now, handlers: { ...(setupHandler === undefined ? {} : { project_setup: setupHandler }), ...(updateHandler === undefined ? {} : { engine_update: updateHandler }), twin_seed: twinSeedHandler, twin_publish: twinPublishHandler, twin_sync: twinSyncHandler, ...(sessionHandlers === undefined ? {} : lockSessionHandlers(sessionHandlers, sessionLock)) },sandboxEngine: () => effectiveEngine(engine, loadSettings(stateDir).sandboxEngine), signal: stopped.signal, log: (event) => ctx.out(`fx-runner: machine job ${event.event}`) }));
       // D#842 EB-3c: the engine bridge runs beside the claim loop, never under it: it is started here, nothing below awaits it, and it ends only when `finally` stops it.

@@ -63,6 +63,8 @@ export interface AppBackendHost {
   reconcile(digest: string): Promise<void>;
   /** The installs with a service running or starting (the sweeper's `busy` set). */
   busyIds(): ReadonlySet<string>;
+  /** Forge FA-15: the installs this runner started and has running now (last report `running`), with the generation each runs at: the only ones the relay forwarder serves. */
+  servable(): ReadonlyMap<string, number>;
   /** The memory limits of those services and of starts admitted but not yet running, summed: what admission must see as already taken. */
   reservedMemoryMb(): number;
   /** The supervisors of the services running or starting now (for the runner's shutdown and the offline lease). */
@@ -354,6 +356,7 @@ export function createAppBackendHost(deps: AppBackendHostDeps): AppBackendHost {
       const list = await readList();
       if (list !== undefined) await applyList(list);
     },
+    servable: () => new Map([...entries].filter(([, e]) => !e.ended && !e.stuck && e.last?.state === "running").map(([id, e]) => [id, e.generation] as const)),
     busyIds: () => new Set([...entries].filter(([, e]) => !e.ended || e.stuck).map(([id]) => id)),
     reservedMemoryMb: () => live().reduce((sum, e) => sum + e.memoryMb, 0) + [...reserved.values()].reduce((sum, m) => sum + m, 0),
     supervisors: () => live().map((e) => e.supervisor),

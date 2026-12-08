@@ -7,7 +7,7 @@ import { APP_ENV } from "../../../../packages/features/src/appEnv.ts";
  * The signer for app tokens. Its key is its own: it is never the git ticket key or the runner job key (T12), and a deployment whose
  * settings make it the same as either is refused here, so the apps' tokens stay off and the env report names the setting. Only the web tier holds the private half.
  *
- * Every token this signer makes is a JWS compact token, `alg` EdDSA, with these claims and no others: `iss` (the app's origin), `sub` (user id), `acct`, `app`,
+ * Every token this signer makes is a JWS compact token, `alg` EdDSA, with these claims and no others: `iss` (the cloud web origin, the one that serves the key set), `sub` (user id), `acct`, `app`,
  * `inst`, `scopes`, `aud`, `iat`, `exp` and `jti` (new for each token). `exp` is at most 300 s after `iat`; each token is minted per call and there is no refresh.
  */
 /** The runner job settings: named, and read only to compare them with the app's own. The git ticket key is read through the shared key module (gitTicketPublicKeyFor). */

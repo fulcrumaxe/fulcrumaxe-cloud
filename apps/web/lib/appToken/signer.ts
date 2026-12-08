@@ -11,7 +11,7 @@ export const APP_TOKEN_MAX_LIFETIME_SECONDS = 300;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 export interface AppTokenInput {
-  /** The app's own origin. */
+  /** The cloud web origin (the one that serves the key set). */
   issuer: string;
   userId: string;
   accountId: string;

@@ -12,6 +12,7 @@ import {
   PLANE_PUSH_PAIRING_PATH, PLANE_PUSH_REPORT_PATH, PLANE_PUSH_TOKEN_PATH, PlanePushPairingMessage, PlanePushPairingReply, PlanePushReportMessage, PlanePushReportReply, PlanePushTokenMessage, PlanePushTokenReply, type ClaimCapacity, type ContextLedgerWire, type DoneCheck, type LocalOnlyEvent, type SandboxUnavailableReason, type SignedJob, type StopReason,
   APP_BACKEND_DESIRED_PATH, APP_BACKEND_FILE_PATH, APP_BACKEND_SECRETS_PATH, APP_BACKEND_STATE_PATH, AppBackendClaimReply, AppBackendFileRequest, AppBackendStateReply, AppBackendStateReport, type SignedAppBackendJob, MACHINE_JOB_CLAIM_PATH, MachineJobClaimMessage, MachineJobClaimReply, MAX_PLAN_BYTES, SessionJobProgressBody, SetupProgressBody, SetupProgressReply, SetupPushTokenMessage, SetupPushTokenReply, REPO_TOKEN_PATH, REPO_TOKEN_STOP_PATH, RepoTokenMessage, RepoTokenReply, RepoTokenStopReply, machineJobProgressPath, setupPlanPath, setupProgressPath, setupPushTokenPath, type SignedMachineJob,
   GITHUB_IDENTITY_PATH, GithubIdentityMessage, GithubIdentityReply,
+  APP_RELAY_ANSWER_PATH, APP_RELAY_CLAIM_PATH, AppRelayAnswerReply, AppRelayAnswerRequest, AppRelayClaimReply, type AppRelayClaimedCall,
 } from "@fulcrumaxe/runner-protocol";
 import { errorCodeOf, signedGet, signedPost, signedPostBytes, type CloudReply } from "../cloud.js";
 import { WAKE_PATH, parseWakeReply } from "./wake.js";
@@ -167,6 +168,9 @@ export interface RunnerClient {
   /** Forge FA-12b3: the desired list and one start's secrets, as the cloud's unparsed JSON (the caller checks it with `parseAppBackendDesired` / `parseAppBackendSecrets`). The secrets body is never logged. */
   appBackendDesired(): Promise<{ kind: "body"; body: unknown } | CallError>;
   appBackendSecrets(jobId: string): Promise<{ kind: "body"; body: unknown } | CallError>;
+  /** Forge FA-15: the relay calls queued for this runner's backends (each handed over once, with its token), and the answer to one. `recorded` also for the cloud's 404 (the call ended or is not ours): nothing to retry. */
+  appRelayClaim(): Promise<{ kind: "calls"; calls: AppRelayClaimedCall[] } | CallError>;
+  appRelayAnswer(callId: string, answer: AppRelayAnswerRequest): Promise<{ kind: "recorded" } | CallError>;
   setupProgress(setupId: string, body: SetupProgressBody): Promise<SetupProgressResult>;
   /** D#845 ON-13a1: a session job's report, keyed by its own job id (the cloud's machine-job route); the replies are `setupProgress`'s. */
   machineJobProgress(jobId: string, body: SessionJobProgressBody): Promise<MachineJobProgressResult>;
@@ -520,6 +524,21 @@ export function createRunnerClient(config: RunnerClientConfig): RunnerClient {
       if (!parsed.success || !UUID_TEXT.test(installId)) return fail(undefined, "invalid_message");
       const reply = await send(APP_BACKEND_STATE_PATH(installId.toLowerCase()), parsed.data);
       if (reply?.status === 200) return AppBackendStateReply.safeParse(reply.body).success ? { kind: "recorded" } : fail(reply, "invalid_reply");
+      return reply?.status === 404 ? { kind: "recorded" } : fail(reply);
+    },
+
+    async appRelayClaim() {
+      const reply = await send(APP_RELAY_CLAIM_PATH, {});
+      if (reply?.status !== 200) return fail(reply);
+      const parsed = AppRelayClaimReply.safeParse(reply.body);
+      return parsed.success ? { kind: "calls", calls: parsed.data.calls } : fail(reply, "invalid_reply");
+    },
+
+    async appRelayAnswer(callId, answer) {
+      const parsed = AppRelayAnswerRequest.safeParse(answer);
+      if (!parsed.success || !UUID_TEXT.test(callId)) return fail(undefined, "invalid_message");
+      const reply = await send(APP_RELAY_ANSWER_PATH(callId.toLowerCase()), parsed.data);
+      if (reply?.status === 200) return AppRelayAnswerReply.safeParse(reply.body).success ? { kind: "recorded" } : fail(reply, "invalid_reply");
       return reply?.status === 404 ? { kind: "recorded" } : fail(reply);
     },
 
