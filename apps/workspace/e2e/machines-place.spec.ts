@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import AxeBuilder from "@axe-core/playwright";
-import { expect, test, type Page, type Route } from "@playwright/test";
+import { expect, test, type BrowserContext, type Page, type Route } from "@playwright/test";
 import { waitForDesktop } from "./helpers/boot";
 import { engineTrack, withEngine } from "./helpers/onboarding-body";
 
@@ -112,6 +112,19 @@ async function setup(page: Page, m: Mock, url = "/") {
   return errors;
 }
 
+/**
+ * A second page for the same test that does NOT share the first page's browser context. The desktop saves which windows are open in localStorage, which a
+ * context shares between its pages: a page opened beside one that already has Machines open restores that window at boot, and the dock click that follows
+ * then toggles it away (minimized) when the restore wins the race, so the tab bar the test goes for is not visible. Its own context starts from an empty layout.
+ */
+const extraContexts: BrowserContext[] = [];
+const anotherPage = async (page: Page) => {
+  const ctx = await page.context().browser()!.newContext(test.info().project.use);
+  extraContexts.push(ctx);
+  return ctx.newPage();
+};
+test.afterEach(async () => { await Promise.all(extraContexts.splice(0).map((c) => c.close())); });
+
 const WIN = `#windows-container .fulc-window[data-app-id="runners"]`;
 const t = (page: Page, id: string) => page.locator(`${WIN} [data-testid="${id}"]`);
 const press = async (loc: ReturnType<Page["locator"]>) => (test.info().project.name === "phone" ? loc.tap() : loc.click());
@@ -191,7 +204,7 @@ test.describe("D#845 ON-28a: Machines places, moves and removes a project", () =
     await expect(dlg(page)).toHaveCount(0);
     // An admin: the online machine's control is on, the offline one is off and says so.
     const m2 = mock({ machines: [{ id: M1, name: "Desktop", live: true, running: null }, { id: M2, name: "Sleepy", live: false, running: null }] });
-    const page2 = await page.context().newPage();
+    const page2 = await anotherPage(page);
     const errors2 = await setup(page2, m2);
     await openMachines(page2);
     await expect(t(page2, "runners-machine-place").nth(0)).toHaveAttribute("aria-disabled", "false");
@@ -283,7 +296,7 @@ test.describe("D#845 ON-28a: Machines places, moves and removes a project", () =
     expect(m.places).toEqual([{ repo: R3, kind: "new", runner_id: M1 }]);
     // Two free machines: the list says which to pick, and each Place keeps the repo.
     const two = mock({ machines: [{ id: M1, name: "Desktop", live: true, running: null }, { id: M2, name: "Studio", live: true, running: null }] });
-    const page2 = await page.context().newPage();
+    const page2 = await anotherPage(page);
     const errors2 = await setup(page2, two, `/?create=ok&repo=${R3}`);
     await openMachines(page2);
     await expect(t(page2, "runners-pick-note")).toHaveText("Pick the machine for acme/new.");
@@ -294,7 +307,7 @@ test.describe("D#845 ON-28a: Machines places, moves and removes a project", () =
     expect(two.places).toEqual([{ repo: R3, kind: "new", runner_id: M2 }]);
     // A create that did not succeed.
     const bad = mock();
-    const page3 = await page.context().newPage();
+    const page3 = await anotherPage(page);
     const errors3 = await setup(page3, bad, "/?create=name_taken");
     await openMachines(page3);
     await expect(t(page3, "runners-create-note")).toHaveText("A repo with that name already exists there. Pick another name.");
@@ -330,7 +343,7 @@ test.describe("D#845 ON-28a: Machines places, moves and removes a project", () =
     await expect.poll(() => m.removes).toEqual([{ repo: R1, delete_sandbox: true, removal_pr: false }]);
     // Offline: the control is off and names the server.
     const off = mock({ machines: [{ id: SRV_RUNNER, name: "fx-7a2c9e10", live: false, running: null }], servers: [free] });
-    const page2 = await page.context().newPage();
+    const page2 = await anotherPage(page);
     const errors2 = await setup(page2, off);
     await openMachines(page2);
     await press(t(page2, "runners-tab-servers"));
@@ -338,7 +351,7 @@ test.describe("D#845 ON-28a: Machines places, moves and removes a project", () =
     await expect(page2.locator(`${WIN} [data-testid="runners-server"] [data-testid="runners-reason"]`).first()).toHaveText("fx-7a2c9e10 is offline");
     // A member: off, with the owners-and-admins reason.
     const member = mock({ admin: false, machines: [{ id: SRV_RUNNER, name: "fx-7a2c9e10", live: true, running: null }], servers: [free] });
-    const page3 = await page.context().newPage();
+    const page3 = await anotherPage(page);
     const errors3 = await setup(page3, member);
     await openMachines(page3);
     await press(t(page3, "runners-tab-servers"));
