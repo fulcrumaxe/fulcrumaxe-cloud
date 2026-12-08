@@ -15,7 +15,7 @@ Sources:
 
 - [README](../README.md) — the pipeline from proposal to browser check in one page, repo layout, getting set up, commands, the database migration scheme, and CI.
 - [Architecture](architecture.md) — the two repository planes, workspace project dependency graph, how a request moves from browser to Postgres, the pipeline (merge gate, merge queue, post-merge verify, the cloud's own `fx-gate1`, where an agent runs, the engine bridge, verdict envelopes) and the assistant.
-- [Status](status.md) — what the pipeline does today (including the post-merge browser check, the Engine plan, the live view of an engine and each person's engine email switches), what is built but off until configured, which parts of the machine and microVM work are built but off until configured, and every workspace project with its test evidence.
+- [Status](status.md) — what the pipeline does today (including the post-merge browser check, the Engine plan, the live view of an engine, each person's engine email switches, the workspace apps' Apps window, model call and relay, the account purge and the health check's named dependencies), what is built but off until configured, which parts of the machine and microVM work are built but off until configured, and every workspace project with its test evidence.
 - [Testing](testing.md) — what `scripts/check.sh` runs, how CI scopes a pull request (including the test edges and repository-wide scans that select extra packages), the repository-wide guard tests, e2e projects, and how test fakes stay as strict as the real services.
 - [Decisions](decisions.md) — a log of specific technical decisions, why they were made, and where they still hold at HEAD.
 - [Builder guide](agents/builder-guide.md) — the working checklist for anyone, human or agent, changing this repo: the check, the guard tests, migrations, database tests, fakes, UI work and the pull request. The root `AGENTS.md` points to it.
@@ -52,7 +52,7 @@ Sources:
 
 ## Cross-cutting
 
-- [Data model](data-model.md) — the tenant schema across all migrations, up to `1181`.
+- [Data model](data-model.md) — the tenant schema across all migrations, up to `1185`.
 - [Security](security.md) — the tenancy, auth and RLS model, the engine bridge's trust rules (including checkout discovery and the recent sign-in a halt clear needs), the device-code link flow, the Engine plan's billing and coverage rules, the live-view lease, the `/install.sh` route, and the VM helper, microVM policy and egress, the job token's handling inside a microVM, signed sandbox commands, the OS-sandbox guest for a project setup, the claim-time binding of a job to its runner, the host's record of which engine-session disks started under the sudo drop, the model credential that stays on the host in an engine session, billing's Checkout and price rules, the twin publish rules and the account fences in the database, the allow-list sandbox a persistent app backend would run in, and the staging fake's gate.
 - [Operations](operations.md) — running and operating this repo, including the CI jobs and the dormant merge-queue rollup switch.
 - Operator runbooks (hosted Postgres, billing, staging) are not part of this public tree.
