@@ -416,3 +416,66 @@ describe("the engine-busy answer through the real job set, dispatcher and host",
     shared.runtime.close();
   });
 });
+
+describe("FA-13d: the signing keys in the runtime", () => {
+  const snapshot = (over: Partial<{ ensure: boolean; refreshes: number[]; kids: string[] }> = {}) => {
+    const log = { ensure: 0, refresh: 0, kid: [] as string[] };
+    return {
+      log,
+      jwks: {
+        refresh: async () => (log.refresh++, true),
+        ensureFresh: async () => (log.ensure++, over.ensure ?? true),
+        refreshIfUnknownKid: async (kid: string) => (log.kid.push(kid), "refreshed" as const),
+      },
+    };
+  };
+
+  it("a start with no valid snapshot is refused as start_failed with the local reason, before anything is fetched or spawned", async () => {
+    const s = snapshot({ ensure: false });
+    const r = rig({ jwks: s.jwks, jwksLoop: false });
+    const id = randomUUID();
+    r.desire({ install_id: id, generation: 1 });
+    await r.runtime.host.handle(startJob(id));
+    expect(r.seen.states.map((x) => `${x.report.state}/${x.report.code}`)).toEqual(["failed/start_failed"]);
+    expect(r.seen.said.join("\n")).toContain("(local: jwks_unavailable)");
+    expect(r.seen.built).toBe(0);
+    expect(existsSync(installDir(r.stateDir, id)) ? readFileSync(path.join(installDir(r.stateDir, id), "runner.json"), "utf8") : "").not.toContain("bundle");
+    r.runtime.close();
+  });
+
+  it("a start with a snapshot asks for a fresh one first and then spawns", async () => {
+    const s = snapshot();
+    const r = rig({ jwks: s.jwks, jwksLoop: false });
+    const id = randomUUID();
+    r.desire({ install_id: id, generation: 1 });
+    await r.runtime.host.handle(startJob(id));
+    expect(s.log.ensure).toBe(1);
+    expect(r.seen.built).toBe(1);
+    r.runtime.close();
+  });
+
+  it("refreshes when the runtime starts and every period after, and stops when closed; the loop can be switched off", async () => {
+    const s = snapshot();
+    const r = rig({ jwks: s.jwks, timing: { jwksEveryMs: 20 } });
+    await sleep(110);
+    expect(s.log.refresh).toBeGreaterThanOrEqual(3);
+    r.runtime.close();
+    await sleep(30);
+    const after = s.log.refresh;
+    await sleep(60);
+    expect(s.log.refresh).toBe(after);
+    const off = snapshot();
+    const quiet = rig({ jwks: off.jwks, jwksLoop: false, timing: { jwksEveryMs: 10 } });
+    await sleep(50);
+    expect(off.log.refresh).toBe(0);
+    quiet.runtime.close();
+  });
+
+  it("refreshIfUnknownKid is the snapshot's own", async () => {
+    const s = snapshot();
+    const r = rig({ jwks: s.jwks, jwksLoop: false });
+    expect(await r.runtime.refreshIfUnknownKid("k-2")).toBe("refreshed");
+    expect(s.log.kid).toEqual(["k-2"]);
+    r.runtime.close();
+  });
+});

@@ -176,6 +176,11 @@ export async function signedPostBytes(input: SignedPost, maxBytes: number): Prom
     }
     return { status: response.status, bytes: undefined, tooLarge: false, body };
   }
+  return readBoundedBytes(response, maxBytes);
+}
+
+/** A 200 reply's bytes, never more than `maxBytes` held (a declared length over it or a stream past it answers `tooLarge`). */
+async function readBoundedBytes(response: Response, maxBytes: number): Promise<BytesReply> {
   const declared = Number(response.headers.get("content-length"));
   if (Number.isFinite(declared) && declared > maxBytes) {
     await response.body?.cancel().catch(() => undefined);
@@ -198,6 +203,18 @@ export async function signedPostBytes(input: SignedPost, maxBytes: number): Prom
     await reader?.cancel().catch(() => undefined);
   }
   return total > maxBytes ? { status: 200, bytes: undefined, tooLarge: true, body: undefined } : { status: 200, bytes: Buffer.concat(chunks), tooLarge: false, body: undefined };
+}
+
+/**
+ * Forge FA-13d: one unsigned GET of a public route (the JWKS), through the same path as every other call: no redirect, a timeout, the bypass secret sent only to `origin`, a bounded read. A non-200 reply carries no body.
+ */
+export async function publicGetBytes(input: { origin: string; path: string; fetchFn: typeof fetch; bypass?: string | undefined }, maxBytes: number): Promise<BytesReply> {
+  const response = await sendSigned("GET", "", { accept: "application/json" }, input);
+  if (response.status !== 200) {
+    await response.body?.cancel().catch(() => undefined);
+    return { status: response.status, bytes: undefined, tooLarge: false, body: undefined };
+  }
+  return readBoundedBytes(response, maxBytes);
 }
 
 async function signedRequest(method: "GET" | "POST", text: string, extra: Record<string, string>, input: RequestInput): Promise<CloudReply> {

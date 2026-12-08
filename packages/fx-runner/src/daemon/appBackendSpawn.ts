@@ -1,12 +1,13 @@
 /**
  * Forge FA-12b1: the real ports of the app backend supervisor: the process (stdio `[ignore, pipe, pipe, listening socket, seccomp filter]`, so descriptor 3 is the runner-owned socket and
- * descriptor 4 is the filter bubblewrap reads), the listening socket in the install's runner-only `run/` directory, the connect probe and the clock.
+ * descriptor 4 is the filter bubblewrap reads), the listening socket in the install's runner-only `run/` directory, the health probe and the clock.
  */
 import { spawn } from "node:child_process";
 import { chmodSync, closeSync, linkSync, mkdirSync, mkdtempSync, openSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { connectToSocketPath, listenOnSocketPath } from "./appBackendSocket.js";
+import { APP_HEALTH_PATH } from "@fulcrumaxe/runner-protocol";
+import { askSocketPath, listenOnSocketPath } from "./appBackendSocket.js";
 import { serviceFilter } from "../sandbox/serviceSeccomp.js";
 import { createScopeControl, type ScopeDeps } from "../sandbox/serviceScope.js";
 import type { ServiceListener, StartedService, SupervisorPorts } from "./appBackendSupervisor.js";
@@ -53,6 +54,15 @@ function startService(launch: { command: string; args: string[]; env: Record<str
   }
 }
 
+const HEALTH_READ_BYTES = 4096;
+const HEALTH_TIMEOUT_MS = 5_000;
+const HEALTH_REQUEST = `GET ${APP_HEALTH_PATH} HTTP/1.1\r\nHost: app\r\nConnection: close\r\n\r\n`;
+/** Whether the bytes read so far open with a complete HTTP status line in the 2xx range. Only the status line is looked at; the rest of the reply is never kept. */
+export const isHealthyReply = (head: string): boolean => /^HTTP\/1\.[01] 2\d\d(?: [^\r\n]*)?\r\n/.test(head);
+
+/** FU-638: sends the health request over the socket and reads at most 4 KiB for at most 5 seconds. No token is sent, nothing of the reply is logged or kept. */
+export const probeHealth = async (socketPath: string, stateDir: string, timeoutMs = HEALTH_TIMEOUT_MS): Promise<boolean> => isHealthyReply(await askSocketPath(socketPath, stateDir, HEALTH_REQUEST, timeoutMs, HEALTH_READ_BYTES));
+
 export function realSupervisorPorts(scope: ScopeDeps, say: (line: string) => void, stateDir: string): SupervisorPorts {
   return {
     scope: createScopeControl(scope),
@@ -60,7 +70,7 @@ export function realSupervisorPorts(scope: ScopeDeps, say: (line: string) => voi
     wait: waitFor,
     start: startService,
     bind: (runDir) => listen(stateDir, runDir),
-    connect: (socketPath) => connectToSocketPath(socketPath, stateDir),
+    health: (socketPath) => probeHealth(socketPath, stateDir),
     say,
   };
 }

@@ -13,6 +13,7 @@ import { SHUTDOWN_BUDGET_MS, startOfflineLease, shutdownServices, type OfflineLe
 import { createAppBackendHost, type AppBackendHost, type AppBackendHostDeps, type SuperviseInput } from "./appBackendService.js";
 import { createServiceSupervisor, type ServiceSupervisor } from "./appBackendSupervisor.js";
 import { realSupervisorPorts, waitFor } from "./appBackendSpawn.js";
+import { JWKS_REFRESH_EVERY_MS, jwksDir, type JwksSnapshot, type KidRefresh } from "./appBackendJwks.js";
 import type { GitCapture } from "./git.js";
 
 /**
@@ -41,8 +42,12 @@ export interface AppBackendRuntimeDeps {
   /** Builds and starts one supervisor over the probe's answer. */
   supervise(input: SuperviseInput, limits: LimitsOk): ServiceSupervisor;
   wait?: (ms: number, signal: AbortSignal) => Promise<void>;
+  /** FA-13d: the runner's copy of the cloud's signing keys. Without it no start is possible. */
+  jwks?: JwksSnapshot;
+  /** Whether the refresh loop (at start, then every 6 hours) runs now. The build passes the same switch that advertises the capability, so a runner that does not host backends never fetches the keys; a start still refreshes when it needs to. Default true. */
+  jwksLoop?: boolean;
   /** Only a test sets these; the real ones are the defaults. */
-  timing?: { sweepEveryMs?: number; leaseMs?: number; leaseCheckMs?: number; budgetMs?: number; reportMs?: number; reprobeMs?: number };
+  timing?: { sweepEveryMs?: number; leaseMs?: number; leaseCheckMs?: number; budgetMs?: number; reportMs?: number; reprobeMs?: number; jwksEveryMs?: number };
 }
 
 export interface AppBackendRuntime {
@@ -54,17 +59,19 @@ export interface AppBackendRuntime {
   reservedBytes(): number;
   /** Told of every verified claim or heartbeat reply, with its desired-list digest when it carried one. */
   onReply(digest: string | undefined): void;
+  /** FA-13d: for a relay call whose token names a key id the snapshot lacks; at most one fetch a minute. */
+  refreshIfUnknownKid(kid: string): Promise<KidRefresh>;
   /** Ends every service within the shutdown budget, then reports. Once only: later calls answer the first. */
   shutdown(): Promise<{ empty: boolean }>;
   close(): void;
 }
 
 /** The real supervisor over the machine's tools: what `run.ts` passes as `supervise`. */
-export function realSupervise(ctx: { stateDir: string; uid: number | undefined; capture: GitCapture; say(line: string): void }): AppBackendRuntimeDeps["supervise"] {
+export function realSupervise(ctx: { stateDir: string; uid: number | undefined; capture: GitCapture; say(line: string): void; /** The cloud web origin: the `iss` the service expects. */ issuer?: string }): AppBackendRuntimeDeps["supervise"] {
   const tag = `r${randomBytes(3).toString("hex")}`;
   return (input, limits) =>
     createServiceSupervisor(
-      { job: input.job, stateDir: ctx.stateDir, tools: limits.tools, runtime: limits.runtime, runtimeDir: limits.runtimeDir, disableUserns: limits.disableUserns, secrets: input.secrets, tag, report: input.report, beforeRestart: input.beforeRestart },
+      { job: input.job, stateDir: ctx.stateDir, tools: limits.tools, runtime: limits.runtime, runtimeDir: limits.runtimeDir, disableUserns: limits.disableUserns, secrets: input.secrets, tag, report: input.report, beforeRestart: input.beforeRestart, ...(ctx.issuer === undefined ? {} : { jwks: { dir: jwksDir(ctx.stateDir), issuer: ctx.issuer } }) },
       realSupervisorPorts({ systemctl: limits.tools.systemctl, runtimeDir: limits.runtimeDir, capture: ctx.capture, ...(ctx.uid === undefined ? {} : { uid: ctx.uid }) }, ctx.say, ctx.stateDir),
     );
 }
@@ -97,6 +104,7 @@ export function createAppBackendRuntime(deps: AppBackendRuntimeDeps): AppBackend
     engine: deps.engine,
     engineBusy: () => deps.engineBusy(inflight.size),
     limitsEnforced: () => limits !== undefined,
+    ...(deps.jwks === undefined ? {} : { ensureJwks: () => (deps.jwks as JwksSnapshot).ensureFresh() }),
     totalMemoryMb: deps.totalMemoryMb,
     now: deps.now,
     say: deps.say,
@@ -143,6 +151,18 @@ export function createAppBackendRuntime(deps: AppBackendRuntimeDeps): AppBackend
       await wait(timing.sweepEveryMs ?? SWEEP_EVERY_MS, ending.signal);
     }
   })();
+
+  // FA-13d: the keys are fetched when the runner starts and again every 6 hours (a failure keeps the last good file and is tried again at the next period or the next start).
+  if (deps.jwks !== undefined && deps.jwksLoop !== false) {
+    const jwks = deps.jwks;
+    void (async () => {
+      while (!ending.signal.aborted) {
+        // fx-swallow-ok: a refresh that fails is logged by the snapshot itself; the last good file stays
+        await jwks.refresh().catch(() => undefined);
+        await wait(timing.jwksEveryMs ?? JWKS_REFRESH_EVERY_MS, ending.signal);
+      }
+    })();
+  }
 
   // One reconcile at a time; a digest that arrives meanwhile is applied right after (the host skips one it already has).
   let reconciling = false;
@@ -192,6 +212,7 @@ export function createAppBackendRuntime(deps: AppBackendRuntimeDeps): AppBackend
       lease.verified();
       if (digest !== undefined) reconcile(digest);
     },
+    refreshIfUnknownKid: async (kid) => (deps.jwks === undefined ? "unknown" : deps.jwks.refreshIfUnknownKid(kid)),
     shutdown,
     close() {
       ending.abort();

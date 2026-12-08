@@ -8,7 +8,7 @@ import { buildSync } from "esbuild";
 import type { GitCapture } from "../../src/daemon/git.js";
 import { probeServiceLimits, type ServiceLimitProbe } from "../../src/sandbox/serviceProbe.js";
 import { type ServiceLimits, type ServiceRuntime } from "../../src/sandbox/serviceSandbox.js";
-import { bwrapCanCreateNamespaces } from "./bwrapProbe.js";
+import { bwrapCanCreateNamespaces, insideRunnerJob, unusableBwrap } from "./bwrapProbe.js";
 import type { StartInput, Started } from "./serviceLauncher.js";
 
 /**
@@ -66,6 +66,8 @@ function visiblePython(): string | undefined {
 }
 export const PYTHON = visiblePython();
 export const usable = limitsProbe?.ok === true && bwrapCanCreateNamespaces(BWRAP) && PYTHON !== undefined;
+// With FX_REQUIRE_BWRAP=1 a rig that is not usable (no systemd user scope with limits, no python3) fails the file here instead of skipping it.
+if (!usable && !insideRunnerJob()) unusableBwrap(limitsProbe?.ok === false ? limitsProbe.reason : "the limits probe, bubblewrap or python3 is missing");
 
 /** Whether this run is a CI run: `CI` set to anything but empty, `false` or `0`. */
 export const inCi = (env: NodeJS.ProcessEnv = process.env): boolean => (env["CI"] ?? "") !== "" && env["CI"] !== "false" && env["CI"] !== "0";

@@ -2,6 +2,7 @@ import { mkdtempSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { GlobalSetupContext } from "vitest/node";
+import { assertBwrapWhenRequired } from "./helpers/bwrapProbe.js";
 import { removeTree } from "./helpers/removeTree.js";
 
 declare module "vitest" {
@@ -29,6 +30,7 @@ declare module "vitest" {
 const IGNORED = new Set(["node-compile-cache"]);
 
 export default function setup({ provide }: GlobalSetupContext): () => void {
+  assertBwrapWhenRequired();
   const mode = process.env["FX_TMP_LEAK_GUARD"] ?? "fail";
   if (mode === "off") return () => undefined;
   // a short name: Unix-socket fixtures built under the temp root must stay under the socket path limit

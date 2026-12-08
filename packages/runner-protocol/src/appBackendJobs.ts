@@ -20,6 +20,8 @@ export const APP_BACKEND_MAX_JOB_BYTES = 8192;
 /** The message of the schema issue raised for a job over `APP_BACKEND_MAX_JOB_BYTES`, so the issuing route can answer it by name instead of as a fault. */
 export const APP_BACKEND_JOB_TOO_LARGE = "the job is over 8 KiB";
 export const APP_BACKEND_BUNDLE_DIR = "server-dist/";
+/** The path the runner asks every service for before it reads as `running` (FU-638): a `GET` over the service socket answered with a 2xx status. The app template answers it; no credential is sent. */
+export const APP_HEALTH_PATH = "/.well-known/fx-health";
 
 /** Names the author may not give a secret: they would change how the process or the platform's own tools run. The database applies the same rule at issue. */
 const RESERVED_SECRET_NAME = /^(?:PATH|HOME|USER|SHELL|TMPDIR|HTTP_PROXY|HTTPS_PROXY|NO_PROXY|ALL_PROXY)$|^(?:NODE_|LD_|DYLD_|FX_|SSL_|NPM_)/i;

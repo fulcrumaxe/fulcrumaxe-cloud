@@ -19,7 +19,7 @@ export interface Life {
   oom?: boolean;
   /** CPU microseconds per virtual second the scope reports. */
   cpuUsecPerSec?: number;
-  /** Whether the connect probe succeeds (default true). */
+  /** Whether the app-level health probe succeeds (default true). */
   healthy?: boolean;
   /** Virtual milliseconds after the spawn before the scope exists: until then it holds no process and a signal reaches nothing. */
   registerMs?: number;
@@ -37,6 +37,11 @@ export interface Sim {
   signals: string[];
   /** Whether the scripted service process is still alive. */
   alive(): boolean;
+  /** How the fake scope answers a frozen scan: it runs it (default), or reports `blind` (a scope that cannot be frozen, a list that cannot be read, a deadline that passed). */
+  freeze: "scan" | "blind";
+  /** The scope's frozen state: true between the freeze and the thaw of a scan, and how many scans ran. */
+  frozen: boolean;
+  scans: number;
   supervisor: ServiceSupervisor;
   /** Runs timers until the supervisor is done (or the budget of virtual time is spent). */
   settle(budgetMs?: number): Promise<void>;
@@ -46,7 +51,7 @@ export interface Sim {
 
 const flush = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
 
-export function simulate(lives: Life[], secrets: Array<{ name: string; value: string }> = [], extra: Partial<SupervisorInput> = {}, limits?: Partial<ServiceStartJob["limits"]>, disk?: SupervisorPorts["disk"], gates: { listen?: Promise<void>; oomRead?: Promise<void> } = {}): Sim {
+export function simulate(lives: Life[], secrets: Array<{ name: string; value: string }> = [], extra: Partial<SupervisorInput> = {}, limits?: Partial<ServiceStartJob["limits"]>, disk?: SupervisorPorts["disk"], gates: { listen?: Promise<void>; oomRead?: Promise<void> } = {}, unlinked?: SupervisorPorts["unlinked"]): Sim {
   const installId = randomUUID();
   const job = jobFor({ installId, generation: 1, limits: { memory_mb: 256, tasks: 64, cpu_percent: 50, disk_mb: 64, ...limits }, secrets }, "server-dist/index.cjs");
   const timers: Array<{ at: number; fire: () => void }> = [];
@@ -82,7 +87,8 @@ export function simulate(lives: Life[], secrets: Array<{ name: string; value: st
       return { exited: new Promise((resolve) => (finish = resolve)), stdout: null, stderr: null, ...(life.directKill === false ? {} : { kill: () => (sim.signals.push("CHILDKILL"), end(137, "SIGKILL")) }) };
     },
     bind: async () => (await gates.listen, { fd: 3, connectPath: "/run/app.conn", close: () => undefined }),
-    connect: async () => life.healthy !== false,
+    health: async () => life.healthy !== false,
+    unlinked: unlinked ?? (async () => ({ bytes: 0, blind: false })),
     disk: disk ?? (async () => ({ bytes: 0, entries: 0, capped: false })),
     say: (line) => void sim.said.push(line),
     scope: {
@@ -95,6 +101,18 @@ export function simulate(lives: Life[], secrets: Array<{ name: string; value: st
         if (sim.now >= registeredAt) end(137, "SIGKILL");
       },
       procs: async () => (alive && sim.now >= registeredAt ? [1] : []),
+      scanFrozen: async (_unit, _deadlineMs, scan) => {
+        sim.scans++;
+        if (sim.freeze === "blind") return { blind: true };
+        sim.frozen = true;
+        try {
+          return { blind: false, value: await scan(alive && sim.now >= registeredAt ? [1] : []) };
+        } catch {
+          return { blind: true };
+        } finally {
+          sim.frozen = false;
+        }
+      },
       cpuUsec: async () => (life.cpuUsecPerSec === undefined ? 0 : Math.floor(((sim.now - 1_000_000) / 1000) * life.cpuUsecPerSec)),
       userOomKills: async () => (await gates.oomRead, life.oom === true && !alive ? 1 : 0),
       oomKills: async () => (life.oom === true ? 1 : 0),
@@ -103,6 +121,9 @@ export function simulate(lives: Life[], secrets: Array<{ name: string; value: st
     },
   };
   sim.alive = () => alive;
+  sim.freeze = "scan";
+  sim.frozen = false;
+  sim.scans = 0;
   sim.supervisor = createServiceSupervisor(
     { job, stateDir: "/state", tools: { systemdRun: "/t/systemd-run", systemctl: "/t/systemctl", env: "/t/env", prlimit: "/t/prlimit", bwrap: "/t/bwrap", node: "/nix/store/x-nodejs-22.1.0/bin/node" }, runtime: { binds: ["/nix/store"], links: [], masks: [] }, runtimeDir: "/run/user/1000", disableUserns: false, secrets, tag: "t", report: (r) => void sim.reports.push(r), ...extra },
     ports,

@@ -34,6 +34,12 @@ describe.each(SERVICE_FILTER_ARCHES)("the service filter on %s", (arch) => {
       expect(ask(nr, FILES)).toBe("allow");
     }
   });
+  it("refuses sendmsg and sendmmsg (the only way to send a descriptor, FU-637) and still allows write, writev, send and sendto", () => {
+    expect(ask(n.sendmsg)).toBe("eperm");
+    expect(ask(n.sendmmsg)).toBe("eperm");
+    for (const nr of [n.sendmsg, n.sendmmsg]) expect(ask(nr, AF.UNIX), `call ${nr}`).toBe("eperm");
+    for (const nr of [n.write, n.writev, n.sendto]) expect(ask(nr), `call ${nr}`).toBe("allow");
+  });
   it("refuses personality but for the query values", () => {
     expect(ask(n.personality, 0)).toBe("allow");
     expect(ask(n.personality, 0xffffffff)).toBe("allow");
