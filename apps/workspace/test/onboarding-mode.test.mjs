@@ -285,6 +285,19 @@ describe("parseTracks: the engine track's setup", () => {
     expect(own.engine.every((s) => !("setup" in s))).toBe(true);
   });
 
+  it("keeps a failure's several paths, only plain repo paths and at most fifty", () => {
+    const body = fixture("200-setup.json");
+    const at = "2026-12-01T00:00:00.000Z";
+    const withPaths = (paths) => {
+      const steps = body.tracks[1].steps.map((s) => (s.step === "install" ? { ...s, state: "failed", completed_at: null, failure: { code: "layout_collision", at, paths } } : s));
+      return parseTracks({ ...body, tracks: [body.tracks[0], { ...body.tracks[1], steps }] }).engine.find((s) => s.step === "install").failure;
+    };
+    expect(withPaths(["docs/PRD.md", "scripts"]).paths).toEqual(["docs/PRD.md", "scripts"]);
+    expect(withPaths(["docs/PRD.md", "/abs", "a/../b", "x\\y", 7, "", "ok/file"]).paths).toEqual(["docs/PRD.md", "ok/file"]);
+    expect(withPaths(Array.from({ length: 80 }, (_, i) => "d/f" + i)).paths).toHaveLength(50);
+    for (const none of [undefined, "docs/PRD.md", [], ["/abs", 3]]) expect("paths" in withPaths(none), JSON.stringify(none)).toBe(false);
+  });
+
   // A coldstart step the engine left to the cloud is stored as `skipped`; a live setup in that state must still read.
   it("keeps a setup whose state is skipped", () => {
     const body = fixture("200-setup.json");

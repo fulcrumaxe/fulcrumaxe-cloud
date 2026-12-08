@@ -1151,7 +1151,7 @@ test.describe("the engine track and the track choice (D#845 ON-6)", () => {
   /** The lines of one step, as an assertion that waits for the render instead of reading it once. */
   const expectLines = (page: Page, id: string, expected: string[]) => expect(eng(page, id).locator('[data-testid="ob-engine-line"]')).toHaveText(expected);
   /** The answer for an account that chose the engine track, with the engine's steps in these states. */
-  const states = (o: Record<string, string>, opts: { tier?: string | null; code?: string; kvm?: "present" | "absent"; helper_missing?: true } = {}) => withEngine(ONB.new, engineTrack(o, opts));
+  const states = (o: Record<string, string>, opts: { tier?: string | null; code?: string; reason?: string; path?: string; kvm?: "present" | "absent"; helper_missing?: true } = {}) => withEngine(ONB.new, engineTrack(o, opts));
   const ALL_DONE = { machine: "done", claude: "done", github_app: "done", project: "done", plan: "done", install: "done", live: "done" };
   const noOverflow = async (page: Page) => {
     await ob(page).evaluate((el) => Promise.all(el.getAnimations({ subtree: true }).map((a) => a.finished)));
@@ -1503,12 +1503,31 @@ test.describe("the engine track and the track choice (D#845 ON-6)", () => {
     await expectLines(page, "install", ["This step stopped. Try again."]);
   });
 
+  test("the install step says the code and the cause of its stop, in plain words (12-08 live install)", async ({ page }) => {
+    const body = states({ ...ALL_DONE, install: "failed", live: "pending" }, { tier: "microvm", code: "vm_boot_failed", reason: "apparmor_userns_restricted" });
+    await engineSetup(page, mock({ onboarding: [json(body)] }), extra());
+    await bootToDesktop(page);
+    await expect(eng(page, "install")).toHaveClass(/ob-failed/);
+    const words = (await eng(page, "install").textContent()) ?? "";
+    expect(words).toContain("vm_boot_failed: apparmor_userns_restricted");
+    expect(words).toContain("AppArmor on this server blocks the user namespaces");
+    expect(words).not.toContain("This step stopped. Try again.");
+    expect(words).not.toMatch(/\b(null|undefined)\b/);
+  });
+
+  test("a finalize stop names the file the install would have overwritten", async ({ page }) => {
+    const body = states({ ...ALL_DONE, install: "failed", live: "pending" }, { tier: "microvm", code: "finalize_failed", reason: "plan_path_exists", path: "docs/PRD.md" });
+    await engineSetup(page, mock({ onboarding: [json(body)] }), extra());
+    await bootToDesktop(page);
+    await expectLines(page, "install", ["The install would overwrite docs/PRD.md, which the repo already has (finalize_failed: plan_path_exists). Move or rename it, then try again"]);
+  });
+
   test("every state of the list has its word: done, needs attention and waiting", async ({ page }) => {
     const body = states({ machine: "done", claude: "done", github_app: "done", project: "failed", plan: "pending" }, { tier: "microvm", code: "mirror_failed" });
     await engineSetup(page, mock({ onboarding: [json(body)] }), extra());
     await bootToDesktop(page);
     await expect(ob(page).locator('[data-testid="ob-engine-state"]')).toContainText(["Done", "Done", "Done", "Needs attention", "Waiting", "Waiting", "Waiting"]);
-    await expectLines(page, "project", [`Couldn't fetch the repository to ${BOX}. Try again`]);
+    await expectLines(page, "project", [`Couldn't fetch the repository to ${BOX} (mirror_failed). If the repository is private, sign ${BOX} in to GitHub first. Try again`]);
     await expectLines(page, "plan", ["Finish Choose a project first"]);
   });
 

@@ -42,16 +42,32 @@ export interface EngineStep {
   /** D#845 ON-17a2s, machine step only: the free memory the machine last reported, in GB to one decimal, for the "has N GB free" line. Left out when the machine never reported its load (or reports an older protocol): unknown, never a guess. A claim by a semi-trusted machine, for display only. */
   mem_free_gb?: number;
   /** The stored failure for this step; null unless `state` is `failed`. `reason` is on a `bundle_refused` failure only: one of `BUNDLE_REFUSED_REASONS`. */
-  failure: { code: string; at: string; reason?: BundleRefusedReason } | null;
+  failure: { code: string; at: string; reason?: FailureReason; path?: string } | null;
 }
 
 /** D#845 ON-17a2s: the closed reasons a refused install bundle carries (the runner's `BUNDLE_REASONS` in fx-runner setupPolicy.ts; a test keeps the two lists equal). */
 export const BUNDLE_REFUSED_REASONS = ['size', 'symlink', 'path', 'workflow'] as const;
 export type BundleRefusedReason = (typeof BUNDLE_REFUSED_REASONS)[number];
 
-/** The failure the answer carries: `reason` only for a `bundle_refused` code and only when it is a member of the closed set; anything else (free-form words, other codes) is left out. */
-export function failureView(code: string, at: string, reason: string | null | undefined): { code: string; at: string; reason?: BundleRefusedReason } {
-  return code === 'bundle_refused' && (BUNDLE_REFUSED_REASONS as readonly string[]).includes(reason ?? '') ? { code, at, reason: reason as BundleRefusedReason } : { code, at };
+/**
+ * D#587 (12-08 live install): the closed reasons the runner records beside the install codes it names, so the install step can say what stopped and not only that it did. `vm_boot_failed` with
+ * `apparmor_userns_restricted` is the stable, machine-readable cause a later consent flow keys off; `missing_venv` / `missing_ensurepip` are the python modules the engine's deps step needs; `plan_path_exists` is a
+ * plan file the repository already holds. A test keeps these equal to the runner's own words.
+ */
+export const INSTALL_FAILURE_REASONS = {
+  vm_boot_failed: ['apparmor_userns_restricted'],
+  bootstrap_failed: ['missing_venv', 'missing_ensurepip', 'timeout'],
+  finalize_failed: ['plan_path_exists', 'timeout', 'no_commit'],
+} as const;
+const ALL_INSTALL_REASONS = [...INSTALL_FAILURE_REASONS.vm_boot_failed, ...INSTALL_FAILURE_REASONS.bootstrap_failed, ...INSTALL_FAILURE_REASONS.finalize_failed] as const;
+/** Every reason the answer may carry, for the route's schema. */
+export const FAILURE_REASONS = [...new Set<string>([...BUNDLE_REFUSED_REASONS, ...ALL_INSTALL_REASONS])] as [string, ...string[]];
+export type FailureReason = string;
+
+/** The failure the answer carries: `reason` only for a code that has a closed set (`bundle_refused` and the install codes above) and only when it is a member of that code's set; anything else (free-form words, other codes) is left out. */
+export function failureView(code: string, at: string, reason: string | null | undefined): { code: string; at: string; reason?: FailureReason } {
+  const allowed: readonly string[] = code === 'bundle_refused' ? BUNDLE_REFUSED_REASONS : Object.hasOwn(INSTALL_FAILURE_REASONS, code) ? INSTALL_FAILURE_REASONS[code as keyof typeof INSTALL_FAILURE_REASONS] : [];
+  return allowed.includes(reason ?? '') ? { code, at, reason: reason as string } : { code, at };
 }
 
 /** The install pull request as the setup's own rows say: `merged` once the setup is past the merge, `closed` when it was closed without one, else `open`. */
@@ -86,7 +102,7 @@ export interface EngineSources {
   preflight?: string[] | null;
   /** The latest-heard machine's reported free memory in MB; null when it never reported (or on an older protocol). */
   memAvailMb?: number | null;
-  failures: Partial<Record<EngineStepKey, { code: string; at: string; reason?: BundleRefusedReason }>>;
+  failures: Partial<Record<EngineStepKey, { code: string; at: string; reason?: FailureReason }>>;
   /** D#845 ON-20b: the account's active setup that holds an install pull request; null or absent when none does. */
   installPr?: { setup_id: string; pr_number: number; pr_state: InstallPrState } | null;
 }

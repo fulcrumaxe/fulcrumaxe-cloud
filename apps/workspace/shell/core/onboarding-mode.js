@@ -47,6 +47,14 @@ function parsePipeline(list) {
   }
   return steps;
 }
+/** A repo path the failure names (the file an install would overwrite): a plain relative path of at most 200 characters, no control character or backslash, no empty, `.` or `..` segment. Shown as text only. */
+const plainRepoPath = (v) => typeof v === "string" && v.length >= 1 && v.length <= 200 && !v.startsWith("/") && !v.endsWith("/") && !/[\u0000-\u001f\u007f\\]/.test(v) && !v.split("/").some((x) => x === "" || x === "." || x === "..");
+/** A failure's `paths` list (a layout_collision names several): plain repo paths only, at most 50, kept as `{ paths }`; none left means "not said". */
+function pathsOf(v) {
+  const kept = Array.isArray(v) ? v.filter(plainRepoPath).slice(0, 50) : [];
+  return kept.length > 0 ? { paths: kept } : {};
+}
+
 /** The engine track's seven steps. A state agrees with the time (only `done` has one) and with the failure (only `failed` carries one). */
 function parseEngine(list) {
   if (!Array.isArray(list) || list.length !== ENGINE_STEP_IDS.length) return null;
@@ -62,7 +70,7 @@ function parseEngine(list) {
     const f = s.failure === undefined ? null : s.failure;
     if (f !== null && !(f && typeof f.code === "string" && f.code !== "" && validTime(f.at))) return null;
     if ((s.state === "failed") !== (f !== null)) return null;
-    const entry = { step: s.step, state: s.state, completed_at: t, tier, failure: f === null ? null : { code: f.code, at: f.at, ...(typeof f.reason === "string" && /^[a-z][a-z0-9_]{0,31}$/.test(f.reason) ? { reason: f.reason } : {}) } };
+    const entry = { step: s.step, state: s.state, completed_at: t, tier, failure: f === null ? null : { code: f.code, at: f.at, ...(typeof f.reason === "string" && /^[a-z][a-z0-9_]{0,31}$/.test(f.reason) ? { reason: f.reason } : {}), ...(plainRepoPath(f.path) ? { path: f.path } : {}), ...pathsOf(f.paths) } };
     // D#845 ON-6c: the machine step's KVM fact and helper_missing, both optional. Anything but the closed values is "the machine has not said", never a failure of the whole track.
     if (s.step === "machine") {
       if (s.kvm === "present" || s.kvm === "absent") entry.kvm = s.kvm;

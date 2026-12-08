@@ -41989,8 +41989,19 @@
                                               "size",
                                               "symlink",
                                               "path",
-                                              "workflow"
+                                              "workflow",
+                                              "apparmor_userns_restricted",
+                                              "missing_venv",
+                                              "missing_ensurepip",
+                                              "timeout",
+                                              "plan_path_exists",
+                                              "no_commit"
                                             ]
+                                          },
+                                          "path": {
+                                            "type": "string",
+                                            "minLength": 1,
+                                            "maxLength": 200
                                           }
                                         },
                                         "required": [

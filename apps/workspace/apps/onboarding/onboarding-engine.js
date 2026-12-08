@@ -34,7 +34,8 @@ export const FINISH_STILL = "Still finishing. If it cannot finish, this step wil
 const FINISHING ="Finishing: creating your project's Discussions and team log";
 const FINISH_OUT = "Or remove the project in Repos.";
 const ENGINE_MEMORY_GB = 4; // the runner's own floor (its preflight line says "an engine needs 4 GB")
-const FAILURE_REASON = /^(?:size|symlink|path|workflow)$/; // the four words a refused bundle can name (the Spec's §4 `bundle_refused` row); any other word is left out
+// The closed words a failure can carry beside its code: the four a refused bundle names (the Spec's §4 `bundle_refused` row) and the install codes' own (the server's `INSTALL_FAILURE_REASONS`). Any other word is left out.
+const FAILURE_REASON = /^(?:size|symlink|path|workflow|apparmor_userns_restricted|missing_venv|missing_ensurepip|plan_path_exists|timeout|no_commit)$/;
 const GENERIC_FAIL = "This step stopped. Try again.";
 const CLAUDE_INSTALL = "curl -fsSL https://claude.ai/install.sh | bash";
 const SUB_STEPS = {
@@ -95,16 +96,28 @@ const FIXES = {
   image_missing: (nm) => ["The sandbox image isn't on " + nm + " yet. It downloads on first use; check the network"],
   disk_low: (nm, d) => [nm + (Number.isFinite(d.free_gb) ? " has " + gb(d.free_gb) + " free" : " is low on disk") + "; a project needs 10 GB"],
   mirror_denied: (nm, d) => ["The GitHub App can't read " + (d.repo || "the repository") + ". Open Repos"],
-  mirror_failed: (nm, d) => ["Couldn't fetch " + (d.repo || "the repository") + " to " + nm + ". Try again"],
+  mirror_failed: (nm, d) => ["Couldn't fetch " + (d.repo || "the repository") + " to " + nm + " (mirror_failed). If the repository is private, sign " + nm + " in to GitHub first. Try again"],
+  // 12-08 live install: the install's own stops, each with its code and, when the runner recorded one, the reason in plain words.
+  vm_boot_failed: (nm, d) => [d.reason === "apparmor_userns_restricted"
+    ? "The install's sandbox couldn't start on " + nm + " (vm_boot_failed: apparmor_userns_restricted). AppArmor on this server blocks the user namespaces it needs. Nothing was changed"
+    : "The install's sandbox didn't start on " + nm + " (vm_boot_failed). Try again"],
   engine_release_unset: () => ["Setup isn't available right now."],
   engine_checksum: () => ["The engine download didn't match its checksum. Nothing was installed"],
   populate_failed: (nm, d) => ["Engine install stopped" + (d.sub_step ? " at " + d.sub_step : "") + ". Try again (it picks up where it stopped)"],
   provision_failed: (nm, d) => FIXES.populate_failed(nm, d),
-  deps_failed: (nm, d) => FIXES.populate_failed(nm, d),
-  bootstrap_failed: (nm, d) => FIXES.populate_failed(nm, d),
-  finalize_failed: (nm, d) => FIXES.populate_failed(nm, d),
+  deps_failed: (nm) => ["The engine's Python packages couldn't be installed on " + nm + " (deps_failed). Try again"],
+  bootstrap_failed: (nm, d) => [d.reason === "missing_venv" ? nm + " has no Python venv module, which the engine's setup needs (bootstrap_failed: missing_venv). Install python3-venv and python3-pip on it, then try again"
+    : d.reason === "missing_ensurepip" ? nm + " has no pip for Python, which the engine's setup needs (bootstrap_failed: missing_ensurepip). Install python3-pip on it, then try again"
+    : d.reason === "timeout" ? "The engine's setup took too long on " + nm + " (bootstrap_failed: timeout). Try again"
+    : "The engine's setup stopped on " + nm + " (bootstrap_failed). Try again"],
+  finalize_failed: (nm, d) => {
+    const path = layoutPaths([d.path])[0];
+    return [d.reason === "plan_path_exists" ? "The install would overwrite " + (path ? path : "a file") + ", which the repo already has (finalize_failed: plan_path_exists). Move or rename it, then try again"
+      : d.reason === "timeout" ? "Writing the install commit took too long on " + nm + " (finalize_failed: timeout). Try again"
+      : "Writing the install commit stopped on " + nm + " (finalize_failed). Try again"];
+  },
   // D#845 C-A1: the cloud's own refusals before an install starts (the answers of Approve and Retry say it with the paths; this is the line for a stored one).
-  layout_collision: () => [layoutWords([])],
+  layout_collision: (nm, d) => [layoutWords(d.paths !== undefined ? d.paths : d.path !== undefined ? [d.path] : [])],
   repo_tree_unknown: () => [INSTALL_BY_ERROR.repo_tree_unknown],
   engine_fetch_failed: (nm) => ["The engine files couldn't be fetched on " + nm + ". Try again"],
   plan_fetch_failed: (nm) => FIXES.engine_fetch_failed(nm),
@@ -313,7 +326,9 @@ export function describeStep(steps, i, ctx = {}) {
   if (step.state === "failed") {
     // A closed one-word reason the runner recorded beside the code (`bundle_refused` with `size`, `symlink`, `path`) is said in the copy; anything else is left out.
     const why = typeof step.failure.reason === "string" && FAILURE_REASON.test(step.failure.reason) ? { reason: step.failure.reason } : {};
-    fix(step.failure.code, { ...ctx.detail, ...why });
+    // A repo path the failure names (a clash the install would overwrite) is shown as text only, and only in a shape layoutPaths accepts.
+    const where = typeof step.failure.path === "string" ? { path: step.failure.path } : Array.isArray(step.failure.paths) ? { paths: step.failure.paths } : {};
+    fix(step.failure.code, { ...ctx.detail, ...why, ...where });
     // FU-313: a failed install is retried in place (the cloud takes the retry only while the setup sits at the install step; a member reads the reason and is told who can retry).
     if (step.step === "install" && ctx.setup && ctx.setup.phase === "install") {
       if (ctx.isAdmin === false) v.lines.push(ASK_RETRY); else v.actions.push(run("retry_install", "Try again"));
