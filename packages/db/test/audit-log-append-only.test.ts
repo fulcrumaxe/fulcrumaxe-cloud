@@ -583,6 +583,8 @@ describe('audit_write / audit_write_system: append-only, unforgeable audit_log (
         '1180_backend_remove_expiry_progress.sql',
         // 1183 (Forge FA-14) adds a table and functions over 1164's app_installs and 1170's app_backends, so it goes with them.
         '1183_app_relay_calls.sql',
+        // 1189 (D#845 TR-8a) restates 1111's twin sync issue, head and progress functions and adds one over 1053's machine_jobs, so it goes with them.
+        '1189_twin_sync_direct.sql',
       ];
       const AUDIT_WRITE_MIGRATIONS = allFiles.filter(
         (f) => BUILDS_ON_HELD_BACK.includes(f) || isAuditWriteMigration(readFileSync(path.join(DEFAULT_MIGRATIONS_DIR, f), 'utf8')),
