@@ -312,22 +312,10 @@ describe("the model-credits re-validation job's environment (D#483 S5-k2)", () =
 });
 
 describe("the schedule", () => {
-  it("vercel.json has the reconcile cron every 15 minutes (7,22,37,52) next to the sweeps at their gated cadence (see vercel-crons.test.ts)", () => {
-    const config = JSON.parse(readFileSync(path.join(__dirname, "../../../../vercel.json"), "utf8")) as { crons: { path: string; schedule: string }[] };
-    expect(config.crons).toEqual([
-      { path: "/api/cron/api-sweep", schedule: "*/5 * * * *" },
-      { path: "/api/cron/run-action-sweep", schedule: "*/5 * * * *" },
-      { path: "/api/cron/compute-settle-sweep", schedule: "*/10 * * * *" },
-      { path: "/api/cron/runner-sweeper", schedule: "*/5 * * * *" },
-      { path: "/api/cron/invariant-sweep", schedule: "* * * * *" },
-      { path: "/api/cron/handoff-sweep", schedule: "* * * * *" },
-      { path: "/api/cron/reconcile", schedule: "7,22,37,52 * * * *" },
-      { path: "/api/cron/stage-resume-sweep", schedule: "*/15 * * * *" },
-      { path: "/api/cron/setup-request-check", schedule: "* * * * *" },
-      { path: "/api/cron/branch-cleanup", schedule: "*/5 * * * *" },
-      { path: "/api/cron/proposal-verify-sweep", schedule: "*/15 * * * *" },
-      { path: "/api/cron/merge-queue-sweep", schedule: "* * * * *" },
-    ]);
+  it("vercel.json has the reconcile cron every 15 minutes (7,22,37,52) next to the sweeps at their gated cadence (see vercel-schedules.test.ts)", () => {
+    const config = JSON.parse(readFileSync(path.join(__dirname, "../../../../vercel.json"), "utf8")) as { schedules: Record<string, { path: string; schedule: string; requestMethod: string }> };
+    expect(config.schedules.reconcile).toEqual({ schedule: "7,22,37,52 * * * *", path: "/api/cron/reconcile", requestMethod: "GET" });
+    expect(Object.keys(config.schedules)).toHaveLength(12); // the full list is pinned in test/vercel-schedules.test.ts
   });
 
   it("the route allows 300 s, above the tick's 240 s budget", () => {

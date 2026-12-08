@@ -97,8 +97,8 @@ describe("the lists and numbers the workflow and the worker repeat", () => {
   });
 
   it("D#483 S5-k1b: the sweep runs every 15 minutes, a pause counts for three passes (45 minutes), and a fact two asks old has no live workflow behind it", () => {
-    const cfg = JSON.parse(read("../../../apps/web/vercel.json")) as { crons: Array<{ path: string; schedule: string }> };
-    expect(cfg.crons.filter((c) => c.path === "/api/cron/stage-resume-sweep")).toEqual([{ path: "/api/cron/stage-resume-sweep", schedule: "*/15 * * * *" }]);
+    const cfg = JSON.parse(read("../../../apps/web/vercel.json")) as { schedules: Record<string, { path: string; schedule: string }> };
+    expect(Object.values(cfg.schedules).filter((c) => c.path === "/api/cron/stage-resume-sweep")).toEqual([{ path: "/api/cron/stage-resume-sweep", schedule: "*/15 * * * *", requestMethod: "GET" }]);
     expect(RESERVATION_SWEEP_SECONDS).toBe(15 * 60);
     expect(RESERVATION_PAUSE_WINDOW_SECONDS).toBe(45 * 60);
     expect(RESERVATION_ORPHAN_AFTER_SECONDS).toBe(2 * RESERVATION_POLL_SECONDS);

@@ -85,9 +85,9 @@ describe("the declared probes", () => {
   const declared = new Set(platform.probes.map((p) => `${p.method} ${p.path}`));
 
   it("cover every cron the app schedules", () => {
-    const vercel = JSON.parse(readFileSync(join(PACKAGE_ROOT, "..", "web", "vercel.json"), "utf8")) as { crons: { path: string }[] };
-    expect(vercel.crons.length).toBeGreaterThan(0);
-    for (const cron of vercel.crons) expect(declared.has(`GET ${cron.path}`), cron.path).toBe(true);
+    const vercel = JSON.parse(readFileSync(join(PACKAGE_ROOT, "..", "web", "vercel.json"), "utf8")) as { schedules: Record<string, { path: string }> };
+    expect(Object.keys(vercel.schedules).length).toBeGreaterThan(0);
+    for (const cron of Object.values(vercel.schedules)) expect(declared.has(`GET ${cron.path}`), cron.path).toBe(true);
   });
 
   it("include the kick routes and the gh-proxy route", () => {

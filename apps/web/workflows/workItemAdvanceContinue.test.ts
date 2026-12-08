@@ -321,8 +321,8 @@ describe("guards on the file", () => {
   });
 
   it("no new trigger: the cron list and the sweep names are the frozen lists (R1, push not poll)", () => {
-    const vercel = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../vercel.json"), "utf8")) as { crons?: Array<{ path: string }> };
-    expect((vercel.crons ?? []).map((c) => c.path).sort()).toEqual(FROZEN_CRON_PATHS);
+    const vercel = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../vercel.json"), "utf8")) as { schedules?: Record<string, { path: string }> };
+    expect(Object.values(vercel.schedules ?? {}).map((c) => c.path).sort()).toEqual(FROZEN_CRON_PATHS);
     expect([...SWEEP_NAMES]).toEqual(FROZEN_SWEEP_NAMES);
   });
 

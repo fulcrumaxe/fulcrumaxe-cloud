@@ -137,8 +137,8 @@ describe("GET /api/cron/invariant-sweep", () => {
   });
 
   it("is scheduled every minute in vercel.json, so two passes make a 30 second cadence", () => {
-    const config = JSON.parse(readFileSync(new URL("../../../../vercel.json", import.meta.url), "utf8")) as { crons: Array<{ path: string; schedule: string }> };
-    expect(config.crons.filter((c) => c.path === "/api/cron/invariant-sweep")).toEqual([{ path: "/api/cron/invariant-sweep", schedule: "* * * * *" }]);
+    const config = JSON.parse(readFileSync(new URL("../../../../vercel.json", import.meta.url), "utf8")) as { schedules: Record<string, { path: string; schedule: string }> };
+    expect(Object.values(config.schedules).filter((c) => c.path === "/api/cron/invariant-sweep")).toEqual([{ path: "/api/cron/invariant-sweep", schedule: "* * * * *", requestMethod: "GET" }]);
   });
 });
 
