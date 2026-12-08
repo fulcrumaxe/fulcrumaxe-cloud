@@ -62,7 +62,7 @@ describe('engine operate queue [pg]', () => {
       for (const role of ['app_user', 'platform_ops']) {
         expect((await admin.query(`SELECT has_table_privilege($1, 'engine_operate_queue', 'SELECT,INSERT,UPDATE,DELETE') AS a, has_any_column_privilege($1, 'engine_operate_queue', 'SELECT,INSERT,UPDATE') AS b`, [role])).rows[0]).toEqual({ a: false, b: false });
       }
-      expect((await admin.query(`SELECT DISTINCT unnest(roles)::text AS r FROM pg_policies WHERE tablename = 'engine_operate_queue'`)).rows.map((r) => r.r)).toEqual(['engine_start_definer']);
+      expect((await admin.query(`SELECT DISTINCT unnest(roles)::text AS r FROM pg_policies WHERE tablename = 'engine_operate_queue' AND policyname NOT LIKE 'account\\_purge\\_%'`)).rows.map((r) => r.r)).toEqual(['engine_start_definer']);
       await expect(appPool.query('SELECT 1 FROM engine_operate_queue')).rejects.toMatchObject({ code: '42501' });
       await expect(opsPool.query('SELECT 1 FROM engine_operate_queue')).rejects.toMatchObject({ code: '42501' });
       await expect(appPool.query(`INSERT INTO engine_operate_queue (account_id, repo_id, operate_epoch, action) VALUES ($1, $1, 1, 'start')`, [randomUUID()])).rejects.toMatchObject({ code: '42501' });

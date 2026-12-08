@@ -88,7 +88,7 @@ describe('migrations 0763 and 1044: runner_sandbox_status and runner_sandbox_sta
 
   it('the table is row-secured and forced, with a policy per command for the definer and a tenant read for app_user', async () => {
     expect((await admin.query(`SELECT relrowsecurity, relforcerowsecurity FROM pg_class WHERE oid = $1::regclass`, [TABLE])).rows[0]).toEqual({ relrowsecurity: true, relforcerowsecurity: true });
-    const { rows } = await admin.query<{ roles: string[]; cmd: string }>(`SELECT roles::text[] AS roles, cmd FROM pg_policies WHERE schemaname = 'public' AND tablename = $1 ORDER BY cmd, 1`, [TABLE]);
+    const { rows } = await admin.query<{ roles: string[]; cmd: string }>(`SELECT roles::text[] AS roles, cmd FROM pg_policies WHERE schemaname = 'public' AND policyname NOT LIKE 'account\\_purge\\_%' AND tablename = $1 ORDER BY cmd, 1`, [TABLE]);
     expect(rows.map((r) => `${r.cmd} ${r.roles.join(',')}`).sort()).toEqual(['DELETE ' + ROLE, 'INSERT ' + ROLE, 'SELECT ' + ROLE, 'SELECT app_user', 'UPDATE ' + ROLE].sort());
     const own = await admin.query<{ roles: string[] }>(`SELECT roles::text[] AS roles FROM pg_policies WHERE schemaname = 'public' AND policyname LIKE 'runner_sandbox_status_definer%'`);
     expect(own.rowCount).toBe(6);

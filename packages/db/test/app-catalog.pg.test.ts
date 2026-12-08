@@ -386,7 +386,7 @@ describe('app catalogue [pg]', () => {
       const backend = pol.rows.filter((p) => p.roles.includes('app_backend_definer'));
       expect(backend.map((p) => p.roles)).toEqual(Array(backend.length).fill(['app_backend_definer']));
       expect(backend.map((p) => p.tbl).sort()).toHaveLength(4);
-      const catalogue = pol.rows.filter((p) => !p.roles.includes('app_bridge_definer') && !p.roles.includes('app_backend_definer'));
+      const catalogue = pol.rows.filter((p) => !p.roles.includes('app_bridge_definer') && !p.roles.includes('app_backend_definer') && !p.roles.includes('account_purger')); // 1185's purge policies are pinned in account-purge-inventory.pg.test.ts
       expect(catalogue.map((p) => p.roles)).toEqual(Array(5).fill(['app_catalog_definer']));
       expect(catalogue.map((p) => p.tbl).sort()).toEqual(['app_audit', 'app_install_scopes', 'app_installs', 'app_versions', 'apps']);
     });

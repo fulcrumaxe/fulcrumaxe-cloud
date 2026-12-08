@@ -263,7 +263,7 @@ describe('memory_entry_opens, memory_mark_opened and memory_decide_batch (D#601 
     });
     it('is row-secured and forced, with a read policy for app_user and three for the definer', async () => {
       expect((await admin.query(`SELECT relrowsecurity, relforcerowsecurity FROM pg_class WHERE oid = 'public.memory_entry_opens'::regclass`)).rows[0]).toEqual({ relrowsecurity: true, relforcerowsecurity: true });
-      const { rows } = await admin.query<{ roles: string[]; cmd: string }>(`SELECT roles::text[] AS roles, cmd FROM pg_policies WHERE schemaname = 'public' AND tablename = 'memory_entry_opens'`);
+      const { rows } = await admin.query<{ roles: string[]; cmd: string }>(`SELECT roles::text[] AS roles, cmd FROM pg_policies WHERE schemaname = 'public' AND tablename = 'memory_entry_opens' AND policyname NOT LIKE 'account\\_purge\\_%'`);
       expect(rows.map((r) => `${r.cmd} ${r.roles.join(',')}`).sort()).toEqual(['INSERT memory_definer', 'SELECT app_user', 'SELECT memory_definer', 'UPDATE memory_definer']);
     });
   });

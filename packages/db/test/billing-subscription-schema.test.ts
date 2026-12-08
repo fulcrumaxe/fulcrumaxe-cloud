@@ -32,6 +32,8 @@ AFTER_MIGRATION.push('1142_unpark_token_binds_itself.sql');
 AFTER_MIGRATION.push('1150_column_scoped_writes.sql');
 // 1151 (D#893 PH-4.4) restates 1137's identity setter over 1121's role and table, so it also runs after the partial database.
 AFTER_MIGRATION.push('1151_setup_install_fence.sql');
+// 1185 (PH-3.13 H6d) grants and polices every table with an account_id column, among them ones created by files held back above, so it also runs after the partial database.
+AFTER_MIGRATION.push('1185_account_purge.sql');
 
 describe('accounts subscription schema (D#69 migration 0660)', () => {
   let adminPool: Pool;

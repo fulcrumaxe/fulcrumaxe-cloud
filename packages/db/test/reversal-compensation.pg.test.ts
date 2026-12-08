@@ -78,7 +78,7 @@ describe('reversal_compensations (0933) [pg]', () => {
     it('the table: RLS enabled and forced, one SELECT policy for app_user, no write grant for app_user', async () => {
       const t = (await admin.query(`SELECT relrowsecurity AS rls, relforcerowsecurity AS forced, pg_get_userbyid(relowner) AS owner FROM pg_class WHERE oid = 'public.reversal_compensations'::regclass`)).rows[0];
       expect(t).toMatchObject({ rls: true, forced: true });
-      const pol = (await admin.query(`SELECT policyname, cmd, roles::text AS roles FROM pg_policies WHERE tablename = 'reversal_compensations' ORDER BY policyname`)).rows;
+      const pol = (await admin.query(`SELECT policyname, cmd, roles::text AS roles FROM pg_policies WHERE tablename = 'reversal_compensations' AND policyname NOT LIKE 'account\\_purge\\_%' ORDER BY policyname`)).rows;
       expect(pol).toEqual([
         { policyname: 'platform_ops_compensation_insert', cmd: 'INSERT', roles: '{platform_ops}' },
         { policyname: 'platform_ops_compensation_select', cmd: 'SELECT', roles: '{platform_ops}' },

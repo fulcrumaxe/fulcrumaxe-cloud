@@ -33,6 +33,7 @@ describe('decision_asks grants (0666)', () => {
           AND a.privilege_type = $1
           AND a.grantee <> c.relowner
           AND NOT r.rolsuper
+          AND r.rolname <> 'account_purger' -- 1185 (PH-3.13 H6d): DELETE of an account's own rows, pinned in account-purge-inventory.pg.test.ts
         ORDER BY 1`,
       [privilege],
     );

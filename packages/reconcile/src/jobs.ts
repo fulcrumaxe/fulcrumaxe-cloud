@@ -33,6 +33,8 @@ export function buildReconcileJobs(extra: {
   setupFinish?: ReconcileJob;
   /** D#845 ON-13c1: the system first start. It follows the finish phase, so a setup that finishes on a tick is started on the same tick. */
   engineStarts?: ReconcileJob;
+  /** D#454 H6d: the account purge (it needs the Stripe secret key to cancel a subscription first, so the route builds it). */
+  accountPurge?: ReconcileJob;
 }): readonly ReconcileJob[] {
-  return [...RECONCILE_JOBS, ...(extra.sandbox ?? []), ...(extra.machine ?? []), ...(extra.setupInstall ? [extra.setupInstall] : []), ...(extra.setupFinish ? [extra.setupFinish] : []), ...(extra.engineStarts ? [extra.engineStarts] : []), extra.githubInstallations, extra.githubRepos, extra.stripeSubscriptions, extra.modelKeyHealth, extra.modelCreditsRevalidate];
+  return [...RECONCILE_JOBS, ...(extra.sandbox ?? []), ...(extra.machine ?? []), ...(extra.setupInstall ? [extra.setupInstall] : []), ...(extra.setupFinish ? [extra.setupFinish] : []), ...(extra.engineStarts ? [extra.engineStarts] : []), extra.githubInstallations, extra.githubRepos, extra.stripeSubscriptions, extra.modelKeyHealth, extra.modelCreditsRevalidate, ...(extra.accountPurge ? [extra.accountPurge] : [])];
 }

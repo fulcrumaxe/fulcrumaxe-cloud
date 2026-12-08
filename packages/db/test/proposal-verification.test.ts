@@ -189,7 +189,7 @@ describe('proposal evidence, claims and verification (0839)', () => {
       for (const t of ['proposal_evidence', 'proposal_claims']) {
         const { rows } = await admin.query(`SELECT relrowsecurity, relforcerowsecurity FROM pg_class WHERE oid = $1::regclass`, [t]);
         expect(rows[0], t).toEqual({ relrowsecurity: true, relforcerowsecurity: true });
-        const pol = await admin.query(`SELECT policyname, cmd, roles::text[] AS roles, qual FROM pg_policies WHERE schemaname = 'public' AND tablename = $1 ORDER BY policyname`, [t]);
+        const pol = await admin.query(`SELECT policyname, cmd, roles::text[] AS roles, qual FROM pg_policies WHERE schemaname = 'public' AND tablename = $1 AND policyname NOT LIKE 'account\\_purge\\_%' ORDER BY policyname`, [t]);
         expect(pol.rows.map((p) => p.policyname), t).toEqual(['proposal_verification_definer_rw', 'tenant_isolation']);
         expect(pol.rows.find((p) => p.policyname === 'tenant_isolation')).toMatchObject({ cmd: 'SELECT', roles: ['app_user'] });
         const own = pol.rows.find((p) => p.policyname === 'proposal_verification_definer_rw');

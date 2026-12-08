@@ -281,7 +281,7 @@ describe('plane_merge_orders (migration 0910)', () => {
     it('has forced row-level security with the tenant policy, and only SELECT, INSERT and UPDATE for the app role', async () => {
       const t = (await admin.query(`SELECT relrowsecurity, relforcerowsecurity FROM pg_class WHERE relname = 'plane_merge_orders'`)).rows[0];
       expect(t).toEqual({ relrowsecurity: true, relforcerowsecurity: true });
-      const pol = (await admin.query(`SELECT polname, polroles::regrole[]::text AS roles FROM pg_policy WHERE polrelid = 'plane_merge_orders'::regclass`)).rows;
+      const pol = (await admin.query(`SELECT polname, polroles::regrole[]::text AS roles FROM pg_policy WHERE polrelid = 'plane_merge_orders'::regclass AND polname NOT LIKE 'account\\_purge\\_%'`)).rows;
       expect(pol).toEqual([{ polname: 'tenant_isolation', roles: '{app_user}' }]);
       const priv = async (p: string) => (await admin.query(`SELECT has_table_privilege('app_user', 'plane_merge_orders', $1) AS ok`, [p])).rows[0].ok as boolean;
       expect([await priv('SELECT'), await priv('INSERT'), await priv('UPDATE')]).toEqual([true, true, true]);

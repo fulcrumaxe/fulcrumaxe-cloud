@@ -58,8 +58,9 @@ describe('migrate: the 0005 upgrade path (D#64 criterion 13)', () => {
       const allFiles = readdirSync(DEFAULT_MIGRATIONS_DIR)
         .filter((f) => f.endsWith('.sql'))
         .sort();
-      const preFiles = allFiles.filter((f) => f !== '0005_account_members_role_gate.sql');
-      expect(preFiles.length).toBe(allFiles.length - 1);
+      // 1185 (PH-3.13 H6d) restates 0005's owner guard (CREATE OR REPLACE), so it is applied after 0005 too.
+      const preFiles = allFiles.filter((f) => f !== '0005_account_members_role_gate.sql' && f !== '1185_account_purge.sql');
+      expect(preFiles.length).toBe(allFiles.length - 2);
 
       tmpMigrationsDir = mkdtempSync(path.join(tmpdir(), 'fx-db-0005-upgrade-'));
       for (const f of preFiles) {
@@ -119,7 +120,7 @@ describe('migrate: the 0005 upgrade path (D#64 criterion 13)', () => {
 
       // (4) Run the REAL migrations dir -- picks up exactly 0005.
       const realResult = await runMigrations(pool);
-      expect(realResult.applied).toEqual(['0005_account_members_role_gate.sql']);
+      expect(realResult.applied).toEqual(['0005_account_members_role_gate.sql', '1185_account_purge.sql']);
 
       // (5) A second run is a no-op.
       const secondResult = await runMigrations(pool);

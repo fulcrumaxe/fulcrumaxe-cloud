@@ -186,7 +186,8 @@ describe("S4e5-3: the record and the retire call are closed to every role but th
       }
     }
     // The runner login is a member of app_user and agent_run_writer; neither of those holds a write, so it inherits none.
-    expect(writers.sort()).toEqual(["work_item_retirer:INSERT"]);
+    // 1185 (account purge) gives account_purger DELETE on every table of account_purge_tables(), this one among them, behind its account_purge_delete policy (scoped in the next test). It holds no other write here.
+    expect(writers.sort()).toEqual(["account_purger:DELETE", "work_item_retirer:INSERT"]);
 
     const members = (await h.admin.query<{ rolname: string }>(`SELECT rolname FROM pg_roles WHERE pg_has_role(oid, 'agent_run_writer', 'MEMBER') AND rolname <> 'agent_run_writer' AND NOT rolsuper`)).rows.map((r) => r.rolname);
     expect(members).toEqual(["fx_run_writer_test"]);
@@ -198,6 +199,26 @@ describe("S4e5-3: the record and the retire call are closed to every role but th
     expect(holders.filter((r) => !members.includes(r)).sort()).toEqual(["agent_run_writer", "work_item_retirer"]);
     expect((await h.admin.query(`SELECT 1 FROM pg_proc p, aclexplode(p.proacl) a WHERE p.oid = 'retire_superseded_work_item(uuid,uuid)'::regprocedure AND a.grantee = 0`)).rowCount).toBe(0);
     expect((await h.admin.query(`SELECT pg_has_role('app_user', 'agent_run_writer', 'USAGE') AS m`)).rows[0].m).toBe(false);
+  });
+
+  it("account_purger (1185) deletes only the rows of the one account the purge names", async () => {
+    const s1 = await setup();
+    const s2 = await setup();
+    expect(await retire(s1.a.accountId, s1.old, s1.root)).toBe("retired");
+    expect(await retire(s2.a.accountId, s2.old, s2.root)).toBe("retired");
+    const c = await h.adminPool.connect();
+    try {
+      await c.query("BEGIN");
+      await c.query("SET LOCAL ROLE account_purger");
+      await c.query(`SELECT set_config('app.purge_account_id', $1, true)`, [s1.a.accountId]);
+      const gone = await c.query<{ account_id: string }>(`DELETE FROM work_item_supersedes RETURNING account_id`);
+      expect(gone.rows.map((r) => r.account_id)).toEqual([s1.a.accountId]);
+    } finally {
+      await c.query("ROLLBACK");
+      c.release();
+    }
+    expect((await records(s2.a.accountId)).length).toBe(1);
+    expect((await records(s1.a.accountId)).length).toBe(1);
   });
 
   it("the record has row security forced; the definer is SECURITY DEFINER with a fixed search_path", async () => {

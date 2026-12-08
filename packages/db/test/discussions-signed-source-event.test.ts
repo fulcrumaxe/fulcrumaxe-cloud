@@ -146,7 +146,7 @@ describe('discussions signed comments and source event key (D#71 DS-2d)', () => 
 
     const { rows: policies } = await admin.query<{ tablename: string; policyname: string }>(
       `SELECT tablename, policyname FROM pg_policies
-        WHERE schemaname = 'public' AND tablename IN ('discussions', 'discussion_comments')
+        WHERE schemaname = 'public' AND tablename IN ('discussions', 'discussion_comments') AND policyname NOT LIKE 'account\\_purge\\_%'
         ORDER BY tablename, policyname`,
     );
     expect(policies).toEqual([

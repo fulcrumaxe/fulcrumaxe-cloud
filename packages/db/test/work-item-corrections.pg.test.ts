@@ -362,7 +362,7 @@ describe('work_item_corrections (D#597 CC-1)', () => {
     });
     it('the table is row-secured and forced, with a tenant read for app_user and one policy per write command for the definer', async () => {
       expect((await admin.query(`SELECT relrowsecurity, relforcerowsecurity FROM pg_class WHERE oid = 'public.work_item_corrections'::regclass`)).rows[0]).toEqual({ relrowsecurity: true, relforcerowsecurity: true });
-      const { rows } = await admin.query<{ roles: string[]; cmd: string }>(`SELECT roles::text[] AS roles, cmd FROM pg_policies WHERE schemaname = 'public' AND tablename = 'work_item_corrections'`);
+      const { rows } = await admin.query<{ roles: string[]; cmd: string }>(`SELECT roles::text[] AS roles, cmd FROM pg_policies WHERE schemaname = 'public' AND tablename = 'work_item_corrections' AND policyname NOT LIKE 'account\\_purge\\_%'`);
       expect(rows.map((r) => `${r.cmd} ${r.roles.join(',')}`).sort()).toEqual(['INSERT ' + ROLE, 'SELECT ' + ROLE, 'SELECT app_user', 'UPDATE ' + ROLE].sort());
     });
     it('the role may write audit_log only for the five correction actions', async () => {

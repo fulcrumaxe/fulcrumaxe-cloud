@@ -165,7 +165,7 @@ describe('migration 0767: runner plan consent [pg]', () => {
       expect(await grants('app_user')).toEqual(['SELECT']);
       expect(await grants('platform_ops')).toEqual([]);
       expect(await grants('agent_run_writer')).toEqual([]);
-      const pol = await admin.query<{ roles: string[] }>(`SELECT roles::text[] AS roles FROM pg_policies WHERE tablename = 'runner_plan_consents'`);
+      const pol = await admin.query<{ roles: string[] }>(`SELECT roles::text[] AS roles FROM pg_policies WHERE tablename = 'runner_plan_consents' AND policyname NOT LIKE 'account\\_purge\\_%'`);
       expect(pol.rows.flatMap((r) => r.roles).sort()).toEqual(['app_user', 'runner_auto_approve_definer', 'runner_consent_definer', 'runner_consent_definer']);
     });
   });

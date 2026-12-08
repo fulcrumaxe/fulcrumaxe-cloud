@@ -569,3 +569,44 @@ describe('audit-log-guard: no production code reads or raw-writes audit_log (D#7
     });
   });
 });
+
+// PH-3.13 H6d (D#454 SE8): audit_log is append-only for every application path. The one exception is a SECURITY DEFINER function that
+// pseudonymises an account's own rows when the account is purged, written in a migration (the scan above covers application source, not migrations). It is
+// named here, so a second UPDATE or DELETE of audit_log in any other migration fails this test until it is read and added. PR 2 of the purge adds the
+// retention definer (the only DELETE) to this list.
+const MIGRATIONS_DIR = path.join(REPO_ROOT, 'packages', 'db', 'migrations');
+const NAMED_AUDIT_REWRITERS: readonly string[] = ['1185_account_purge.sql'];
+const AUDIT_LOG_REWRITE_RE = /\b(?:update|delete\s+from)\s+(?:"?public"?\s*\.\s*)?"?audit_log"?(?![A-Za-z0-9_$])/i;
+
+/** Migration files, under `dir`, that UPDATE or DELETE FROM audit_log outside a line-leading comment. */
+export function migrationsRewritingAuditLog(dir: string): string[] {
+  return readdirSync(dir)
+    .filter((f) => f.endsWith('.sql'))
+    .filter((f) => AUDIT_LOG_REWRITE_RE.test(stripSqlComments(readFileSync(path.join(dir, f), 'utf8'))))
+    .sort();
+}
+
+describe('audit-log-guard: the named migrations that may UPDATE or DELETE audit_log', () => {
+  it('are exactly the named list', () => {
+    expect(migrationsRewritingAuditLog(MIGRATIONS_DIR)).toEqual([...NAMED_AUDIT_REWRITERS]);
+  });
+
+  it('the purge definer is the only function in its migration that rewrites audit_log, and it never deletes', () => {
+    const sql = stripSqlComments(readFileSync(path.join(MIGRATIONS_DIR, '1185_account_purge.sql'), 'utf8'));
+    expect(sql).not.toMatch(/delete\s+from\s+(?:public\.)?"?audit_log/i);
+    const bodies = sql.split(/\nCREATE (?:OR REPLACE )?FUNCTION /).slice(1);
+    const rewriting = bodies.filter((b) => /update\s+audit_log/i.test(b)).map((b) => b.slice(0, b.indexOf('(')));
+    expect(rewriting).toEqual(['account_purge']);
+  });
+
+  it('deliberate-failure fixture: flags a planted migration, in a throwaway tmp tree', () => {
+    const tmpRoot = mkdtempSync(path.join(tmpdir(), 'fx-audit-guard-'));
+    try {
+      writeFileSync(path.join(tmpRoot, '9999_planted.sql'), 'DELETE FROM audit_log WHERE account_id = $1;\n');
+      writeFileSync(path.join(tmpRoot, '9998_comment.sql'), '-- UPDATE audit_log would be wrong\nSELECT 1;\n');
+      expect(migrationsRewritingAuditLog(tmpRoot)).toEqual(['9999_planted.sql']);
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+});

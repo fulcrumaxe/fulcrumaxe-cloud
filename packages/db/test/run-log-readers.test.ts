@@ -44,7 +44,7 @@ describe('run_log_readers (0697) and run_events.source_line (0698)', () => {
 
   describe('grants: the runner login only (RL3)', () => {
     it('no login role, and not PUBLIC, holds any privilege on the table or its columns unless it is a member of agent_run_writer', async () => {
-      const roles = (await admin.query(`SELECT rolname FROM pg_roles WHERE NOT rolsuper AND rolname NOT LIKE 'pg\\_%'`)).rows.map((r: { rolname: string }) => r.rolname);
+      const roles = (await admin.query(`SELECT rolname FROM pg_roles WHERE NOT rolsuper AND rolname NOT LIKE 'pg\\_%' AND rolname <> 'account_purger'`) /* 1185 (PH-3.13 H6d): DELETE of one account's rows, pinned in account-purge-inventory.pg.test.ts */).rows.map((r: { rolname: string }) => r.rolname);
       expect(roles).toEqual(expect.arrayContaining(['app_user', 'platform_ops', 'partner_user', 'agent_run_writer', 'fx_run_writer_test']));
       for (const role of roles) {
         const runner = (await admin.query(`SELECT pg_has_role($1, 'agent_run_writer', 'USAGE') AS m`, [role])).rows[0].m as boolean;
@@ -116,7 +116,7 @@ describe('run_log_readers (0697) and run_events.source_line (0698)', () => {
     it('RLS is enabled and forced, with one policy, for the runner role only', async () => {
       const { rows } = await admin.query(`SELECT relrowsecurity, relforcerowsecurity FROM pg_class WHERE oid = 'run_log_readers'::regclass`);
       expect(rows[0]).toEqual({ relrowsecurity: true, relforcerowsecurity: true });
-      const pol = await admin.query(`SELECT polname, polroles::regrole[]::text AS roles FROM pg_policy WHERE polrelid = 'run_log_readers'::regclass`);
+      const pol = await admin.query(`SELECT polname, polroles::regrole[]::text AS roles FROM pg_policy WHERE polrelid = 'run_log_readers'::regclass AND polname NOT LIKE 'account\\_purge\\_%'`);
       expect(pol.rows).toEqual([{ polname: 'runner_tenant', roles: '{agent_run_writer}' }]);
     });
 

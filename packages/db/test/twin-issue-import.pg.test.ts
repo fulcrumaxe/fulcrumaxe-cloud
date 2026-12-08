@@ -272,7 +272,7 @@ describe('twin_issue_record [pg]', () => {
   });
 
   it("pins the table's policies: app_user reads by account (SELECT only), repo_twins_owner uses its own account's rows, and no other role has one", async () => {
-    const pols = (await admin.query<{ policyname: string; cmd: string; roles: string[] }>("SELECT policyname, cmd, roles::text[] AS roles FROM pg_policies WHERE tablename = 'twin_issue_imports' ORDER BY policyname")).rows;
+    const pols = (await admin.query<{ policyname: string; cmd: string; roles: string[] }>("SELECT policyname, cmd, roles::text[] AS roles FROM pg_policies WHERE tablename = 'twin_issue_imports' AND policyname NOT LIKE 'account\\_purge\\_%' ORDER BY policyname")).rows;
     expect(pols).toEqual([
       { policyname: 'repo_twins_owner_use', cmd: 'ALL', roles: ['repo_twins_owner'] },
       { policyname: 'tenant_isolation_select', cmd: 'SELECT', roles: ['app_user'] },

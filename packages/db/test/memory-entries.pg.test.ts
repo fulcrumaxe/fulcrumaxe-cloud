@@ -407,7 +407,7 @@ describe('memory_entries (D#601 MEM-1)', () => {
     });
     it('the table is row-secured and forced, with a tenant read for app_user and one policy per command for the definer', async () => {
       expect((await admin.query(`SELECT relrowsecurity, relforcerowsecurity FROM pg_class WHERE oid = 'public.memory_entries'::regclass`)).rows[0]).toEqual({ relrowsecurity: true, relforcerowsecurity: true });
-      const { rows } = await admin.query<{ roles: string[]; cmd: string }>(`SELECT roles::text[] AS roles, cmd FROM pg_policies WHERE schemaname = 'public' AND tablename = 'memory_entries'`);
+      const { rows } = await admin.query<{ roles: string[]; cmd: string }>(`SELECT roles::text[] AS roles, cmd FROM pg_policies WHERE schemaname = 'public' AND tablename = 'memory_entries' AND policyname NOT LIKE 'account\\_purge\\_%'`);
       // 0900 (D#601 MEM-4b1) adds the sweep role's three, pinned in memory-sweeps.pg.test.ts.
       expect(rows.map((r) => `${r.cmd} ${r.roles.join(',')}`).sort()).toEqual(
         [`INSERT ${ROLE}`, `SELECT ${ROLE}`, 'SELECT app_user', `UPDATE ${ROLE}`, 'SELECT memory_recall_definer', 'UPDATE memory_recall_definer',
@@ -466,7 +466,7 @@ describe('migration 0793 gives platform_ops nothing', () => {
            AND NOT (c.relname = 'work_items' AND a.attname = 'halt_epoch' AND p.privilege_type = 'SELECT')
            -- 1048 (D#845 ON-22a) adds accounts.engine_quantity, which platform_ops writes through its table-wide privilege on accounts: the billing sync mirrors the engine item's quantity into it. The column's
            -- grants (app_user cannot write it, platform_ops can) are pinned in accounts-privileges.test.ts, and 1048 grants platform_ops nothing else on these tables (its one-column SELECT on project_placements is outside them and pinned in accounts-privileges.test.ts).
-           AND NOT (c.relname = 'accounts' AND a.attname IN ('engine_quantity', 'hosted_plan_paid', 'engine_quantity_below_live_at', 'deletion_requested_at', 'deletion_due_at', 'deletion_sub_cancel_set'))
+           AND NOT (c.relname = 'accounts' AND a.attname IN ('engine_quantity', 'hosted_plan_paid', 'engine_quantity_below_live_at', 'deletion_requested_at', 'deletion_due_at', 'deletion_sub_cancel_set', 'purged_at')) -- 1185 (PH-3.13 H6d) adds accounts.purged_at; platform_ops holds the table-wide privileges on accounts, as for the columns above
          ORDER BY 1`),
       policies: await q(`
         SELECT tablename || ' ' || policyname || ' ' || cmd || ' ' || coalesce(qual, '') || ' ' || coalesce(with_check, '') AS x FROM pg_policies
