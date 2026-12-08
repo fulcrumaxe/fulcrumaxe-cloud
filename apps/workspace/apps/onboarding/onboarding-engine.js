@@ -311,7 +311,7 @@ export { twinDetail };
  *   name, origin, isAdmin, offline, last_seen_min, price (the Engine plan's monthly price), planNote (a refused purchase's sentence, or the "Engine added" notice), planBusy
  *   machine { linked_silent, helper_missing, kvm: "present"|"absent", preflight: [{ code, fix }], doctor_reason, doctor: [{ code, ...detail }] }
  *   project { no_eligible_machine }   plan { stage: "surveying"|"not_started"|"draft", run_id }
- *   install { sub_steps: [{ id, state }], pr: { number, state: "open"|"closed" } }   live { operate: "on"|"off", silent_min, starting }
+ *   install { sub_steps: [{ id, state }], pr: { number, state: "open"|"closed" } }   live { operate: "on"|"off", silent_min, starting, startFailed: { text, time } }
  * Returns { label, state, word, failed, lines, list, commands, actions }; an action with `app` is a hand-off to that app.
  */
 export function describeStep(steps, i, ctx = {}) {
@@ -433,11 +433,38 @@ export function describeStep(steps, i, ctx = {}) {
         if (ctx.isAdmin === false) v.lines.push(ASK_OWNER); else v.actions.push(act("operate", "Turn on operate and start the engine", "team"));
       } else if (Number.isFinite(l.silent_min) && l.silent_min > 5) v.lines.push("No heartbeat from the engine on " + nm + ". Open Machines → " + nm + " → sandboxes");
       else if (l.starting) v.lines.push("Starting the engine on " + nm + "…");
+      // A start that expired or failed is said whatever else the step shows: it is the newest news about the engine on this project.
+      if (l.startFailed && step.state !== "done") v.lines.push(l.startFailed.text, l.startFailed.time);
       break;
     }
   }
   v.lines = v.lines.filter((x) => x !== "");
   return v;
+}
+
+/**
+ * A start that did not come up, from GET /api/v1/engine/repos (the repo's `start_failed`: {code, reason, at} or null). Closed words only: the sentence is chosen here, an unknown code reads as the
+ * plain sentence, and a missing time reads "no figure". Returns { text, time } or null when the repo's newest start did not fail (or the list has no such repo).
+ */
+export const START_FAILED_WORDS = {
+  head: "The engine didn't start", time: "Time: ", noFigure: "no figure",
+  why: {
+    job_expired: "the machine didn't pick up the start in time", job_silent: "the machine went quiet", job_overran: "the start took too long",
+    snapshot_failed: "the engine's state couldn't be restored", vm_admission_refused: "the machine had no room for a sandbox", vm_boot_failed: "the sandbox didn't start",
+    vm_egress_unavailable: "the sandbox couldn't reach the network", vm_token_delivery_failed: "the sandbox couldn't be given access", vm_workspace_failed: "the project couldn't be copied into the sandbox",
+  },
+};
+export function startFailedFor(body, repoId) {
+  const items = body && Array.isArray(body.items) ? body.items : [];
+  const repo = items.find((r) => r && typeof r === "object" && r.repo_id === repoId);
+  const sf = repo ? repo.start_failed : null;
+  if (!sf || typeof sf !== "object" || Array.isArray(sf)) return null;
+  const word = (v) => (typeof v === "string" && /^[a-z][a-z0-9_]{0,63}$/.test(v) ? v : "");
+  const code = word(sf.code), reason = word(sf.reason);
+  const key = Object.hasOwn(START_FAILED_WORDS.why, code) ? code : Object.hasOwn(START_FAILED_WORDS.why, reason) ? reason : "";
+  const t = typeof sf.at === "string" ? Date.parse(sf.at) : NaN;
+  const d = new Date(t), p = (n) => String(n).padStart(2, "0");
+  return { text: START_FAILED_WORDS.head + (key ? " (" + START_FAILED_WORDS.why[key] + ")" : "") + ".", time: START_FAILED_WORDS.time + (Number.isFinite(t) ? p(d.getHours()) + ":" + p(d.getMinutes()) : START_FAILED_WORDS.noFigure) };
 }
 
 /** Copies exactly `text`. Says so in the live region, or says it could not. */

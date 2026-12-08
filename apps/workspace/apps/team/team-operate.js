@@ -148,6 +148,40 @@ export function stopFailNodes(v, retry) {
   ];
 }
 
+// ── a start that did not come up (the `start_failed` fact on the repo list) ───────────────────────────────────────────────────
+// The cloud sends {code, reason, at} or null, derived from the repo's newest session job (a later start, stop or delete clears it). Every sentence is chosen here by the closed
+// code and reason, never taken from the server's text; an unknown one reads as the plain sentence. A missing time reads "no figure", never a blank or a guess.
+export const START_WORDS = {
+  chip: "Start failed", head: "The engine didn't start", time: "Time: ", noFigure: "no figure",
+  why: {
+    job_expired: "the machine didn't pick up the start in time", job_silent: "the machine went quiet", job_overran: "the start took too long",
+    snapshot_failed: "the engine's state couldn't be restored", vm_admission_refused: "the machine had no room for a sandbox", vm_boot_failed: "the sandbox didn't start",
+    vm_egress_unavailable: "the sandbox couldn't reach the network", vm_token_delivery_failed: "the sandbox couldn't be given access", vm_workspace_failed: "the project couldn't be copied into the sandbox",
+  },
+};
+const START_WORD = /^[a-z][a-z0-9_]{0,63}$/;
+/** The closed shape of the list's `start_failed`; anything else reads as no failed start (fail closed). */
+export function readStartFailed(raw) {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const word = (v) => (typeof v === "string" && START_WORD.test(v) ? v : "");
+  return { code: word(raw.code), reason: word(raw.reason), at: typeof raw.at === "string" ? raw.at : "" };
+}
+/** The sentence for a start that did not come up: by the code when it has a sentence, else by the reason, else the plain head. */
+export function startFailedText(sf) {
+  const key = Object.hasOwn(START_WORDS.why, sf.code) ? sf.code : Object.hasOwn(START_WORDS.why, sf.reason) ? sf.reason : "";
+  return START_WORDS.head + (key ? " (" + START_WORDS.why[key] + ")" : "") + ".";
+}
+/** The row for the open repo, or null when its newest start did not fail. Text nodes only; `time` is the clock of the failure or "no figure". */
+export function describeStartFailed(st, repo) {
+  const sf = repo && repo.startFailed;
+  if (!st.settings || !sf) return null;
+  return { id: repo.id, chip: START_WORDS.chip, text: startFailedText(sf), time: START_WORDS.time + (clock(sf.at) || START_WORDS.noFigure) };
+}
+/** The row's nodes: the sentence and when it happened. */
+export function startFailNodes(v) {
+  return [h("p", { class: "tm-stop-text", "data-testid": "tm-startfail-text" }, v.text), h("p", { class: "tm-muted", "data-testid": "tm-startfail-time" }, v.time)];
+}
+
 // ── the engine update card (D#845 ON-15d) ──────────────────────────────────────────────────────────────────────────────────────
 // The cloud sends one fact per repo, `engine_update: {behind, update} | null`; every sentence, the progress step, the PR link and who gets the button are chosen here by those
 // closed values, never taken from the server's text. `behind` is the version pair on offer (nothing under way, project on a machine); `update` is the repo's update under

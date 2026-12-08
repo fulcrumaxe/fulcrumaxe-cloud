@@ -434,9 +434,14 @@ const ADDED_NOTE = "Engine added. This step updates when the provider confirms t
     else render();
   }
   /** The details the engine track's copy joins in: the machine's name (from the runners list) and the Engine plan's price. Either may be missing. */
-  async function readExtras() {
-    const [runners, plans] = await Promise.all([soft(api("GET", "/api/runners", undefined, abort.signal)), soft(api("GET", "/api/plans", undefined, abort.signal))]);
+  async function readExtras(parsed) {
+    const setup = parsed && parsed.setup;
+    // The engine list is read only for a setup whose live step is not done, to say a start that expired or failed.
+    const liveOpen = !!setup && typeof setup.repo_id === "string" && parsed.engine.some((x) => x.step === "live" && x.state !== "done");
+    const [runners, plans, repos] = await Promise.all([soft(api("GET", "/api/runners", undefined, abort.signal)), soft(api("GET", "/api/plans", undefined, abort.signal)), liveOpen ? soft(api("GET", "/api/v1/engine/repos", undefined, abort.signal)) : null]);
     st.ctx = st.eng.machineContext(runners, Date.now());
+    const startFailed = liveOpen ? st.eng.startFailedFor(repos, setup.repo_id) : null;
+    if (startFailed) st.ctx.live = { startFailed };
     st.price = st.eng.enginePrice(plans);
   }
   /** D#845 FU-485: the failure words name the setup's repository. Its full name is read once per repository, and only while an engine step is failed (no read on a healthy page). */
@@ -462,7 +467,7 @@ const ADDED_NOTE = "Engine added. This step updates when the provider confirms t
       if (!parsed) throw new Error("shape");
       if (parsed.engine && shownTracks(parsed).includes("engine")) {
         st.eng = await loadEngine();
-        await readExtras();
+        await readExtras(parsed);
         await readRepoName(parsed);
       }
       st.parsed = parsed;

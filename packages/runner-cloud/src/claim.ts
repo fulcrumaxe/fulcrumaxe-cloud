@@ -15,6 +15,10 @@ import { configuredWakeKey, wakeGrantFor, wakeSafetyRetryAfterSeconds } from "./
 export const CLAIM_PATH = "/api/runner/claim";
 /** The longest `retry_after` an idle claim answer may carry (the protocol's own bound). */
 const CLAIM_PAUSED_RETRY_AFTER_MAX_SECONDS = 3600;
+/** While an engine start is issued and undelivered for the runner, its claim answer asks for the next claim within this many seconds (the job lives 1800). */
+export const START_PENDING_RETRY_AFTER_SECONDS = 900;
+/** The idle answer's seconds, capped at `START_PENDING_RETRY_AFTER_SECONDS` while a start waits for this runner; unchanged otherwise. */
+export const startPendingRetryAfter = (seconds: number, startPending: boolean): number => (startPending ? Math.min(seconds, START_PENDING_RETRY_AFTER_SECONDS) : seconds);
 
 /** The definer answers 22023 for an inventory it refuses (a runner below protocol 21, or a list the schema should have stopped, such as a date that is out of range: 22007 and 22008): the same 400 as any bad message. */
 export async function refuseBadInventory<T>(run: () => Promise<T>): Promise<T> {
@@ -127,17 +131,21 @@ export async function claimRun(deps: RunnerCloudDeps, req: RunnerHttpRequest): P
       if (waited <= 0 && message.sandbox_unavailable === undefined && !heldByPerson && pipelineOn) deployOrder = await deployOrderWaiting(client, runner);
       // D#845 ON-8a: whether a machine job waits for THIS runner and it may be offered it (not held, its latest hello's capability, protocol 22, its sandbox engine for a microVM job): `machineJobOffered`, the same rule the pickup applies.
       let machineJob = false;
+      let startPending = false;
       if (waited <= 0 && message.sandbox_unavailable === undefined && !heldByPerson) {
         // D#845 ON-16a1: a project removal's stop and delete are issued here, by the machine's own claim, so an offline machine gets them on its first claim back. Only for a runner that may be offered a
         // session stop; in savepoints, and it never fails the claim (machineCleanups.ts).
         if (machineJobOffered("engine_session_stop", "any", await offerOf(client, runner))) await issueDueCleanups(client, deps, runner);
-        machineJob = (await offeredMachineJobs(client, runner)).length > 0;
+        const offeredIds = await offeredMachineJobs(client, runner);
+        machineJob = offeredIds.length > 0;
+        // A start job lives 1800 s and the wake safety claim can fall 1800 + 300 s away, so while a start is issued and not yet delivered the answer is capped (see START_PENDING_RETRY_AFTER_SECONDS).
+        if (machineJob) startPending = (await client.query("SELECT 1 FROM machine_jobs WHERE id = ANY($1::uuid[]) AND kind = 'engine_session_start' AND state = 'issued' LIMIT 1", [offeredIds])).rows.length > 0;
       }
       // D#845 ON-13c3: the engine session lease, renewed from this claim's inventory and read back (only for a runner that listed `engine_lease_v1`, and only on a database that has it).
       const engineLease = waited <= 0 ? await engineLeaseFor(client, runner.runnerId, message.sandboxes) : null;
       // Forge FA-11b: the digest of the app backends this runner is to run, on every answer, only for a runner that listed `app_backend_v1` (an older runner's replies stay what they were).
       const appBackendDigest = waited <= 0 ? await appBackendDigestFor(client, deps, runner) : null;
-      return { waited, pausedFor, heldByPerson, capabilities, mergeOrder, deployOrder, machineJob, sandboxCommands, machineCommands, engineLease, appBackendDigest };
+      return { waited, pausedFor, heldByPerson, capabilities, mergeOrder, deployOrder, machineJob, startPending, sandboxCommands, machineCommands, engineLease, appBackendDigest };
     }),
   ));
   const wait = gate.waited;
@@ -187,6 +195,8 @@ export async function claimRun(deps: RunnerCloudDeps, req: RunnerHttpRequest): P
   // slot boundary instead of 60 s. Work that is queued but cannot be taken yet (a shorter answer) keeps its short answer, and a runner without
   // a grant (an older one, or no key configured) keeps 60 s.
   // D#845 ON-13c3: while a lease is held the runner is asked back within the lease's reach, whatever the wake grant or the queue said.
-  const retryAfter = clampRetryAfter(wakeGrant && result.retryAfter >= CLAIM_IDLE_RETRY_AFTER_SECONDS ? wakeSafetyRetryAfterSeconds(runner.runnerId, deps.now?.() ?? new Date()) : result.retryAfter, gate.engineLease);
+  // A pending start must not wait for a wake that may never come: its job lives 1800 s, the safety claim can be 2100 s away, so the answer is capped at 900 s.
+  const base = wakeGrant && result.retryAfter >= CLAIM_IDLE_RETRY_AFTER_SECONDS ? wakeSafetyRetryAfterSeconds(runner.runnerId, deps.now?.() ?? new Date()) : result.retryAfter;
+  const retryAfter = clampRetryAfter(startPendingRetryAfter(base, gate.startPending), gate.engineLease);
   return { status: 200, body: ClaimReply.parse({ retry_after: retryAfter, ...wake }), headers: { "retry-after": String(retryAfter) } };
 }

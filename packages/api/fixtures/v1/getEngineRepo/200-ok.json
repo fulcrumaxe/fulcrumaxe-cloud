@@ -21,6 +21,7 @@
     "code": "snapshot_failed",
     "at": "2026-11-16T10:00:10.000Z"
   },
+  "start_failed": null,
   "machine_name": "Studio laptop",
   "machine": "online",
   "carry": null,

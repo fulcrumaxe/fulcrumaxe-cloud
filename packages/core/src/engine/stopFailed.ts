@@ -20,6 +20,8 @@ export interface SessionJobFact {
   state: string;
   stopReason: string | null;
   failureCode: string | null;
+  /** The closed word that refines the failure code (machine_jobs.failure_reason); absent or null when there is none. */
+  failureReason?: string | null;
   at: Date | string;
 }
 
@@ -28,7 +30,7 @@ export interface SessionJobFact {
  * The account is named on the join as well as the repo, on top of row security.
  */
 export const SESSION_JOB_LATERAL = `LEFT JOIN LATERAL (
-         SELECT j.kind AS job_kind, j.state AS job_state, j.stop_reason AS job_stop_reason, j.failure_code AS job_failure_code, COALESCE(j.ended_at, j.issued_at) AS job_at
+         SELECT j.kind AS job_kind, j.state AS job_state, j.stop_reason AS job_stop_reason, j.failure_code AS job_failure_code, j.failure_reason AS job_failure_reason, COALESCE(j.ended_at, j.issued_at) AS job_at
            FROM machine_jobs j
           WHERE j.account_id = b.account_id AND j.repo_id = b.repo_id AND j.kind IN ('engine_session_start', 'engine_session_stop', 'engine_session_delete')
             AND j.state IN ('issued', 'delivered', 'done', 'failed', 'expired')
@@ -70,8 +72,22 @@ export function stopFailedOf(f: StopFacts, planEnded: boolean): StopFailed | nul
 }
 
 /** The newest job row of the join, as the fact. */
-export const jobFactOf = (r: { job_kind: string | null; job_state: string | null; job_stop_reason: string | null; job_failure_code: string | null; job_at: Date | string | null }): SessionJobFact | null =>
-  r.job_kind === null || r.job_state === null || r.job_at === null ? null : { kind: r.job_kind, state: r.job_state, stopReason: r.job_stop_reason, failureCode: r.job_failure_code, at: r.job_at };
+export const jobFactOf = (r: { job_kind: string | null; job_state: string | null; job_stop_reason: string | null; job_failure_code: string | null; job_failure_reason?: string | null; job_at: Date | string | null }): SessionJobFact | null =>
+  r.job_kind === null || r.job_state === null || r.job_at === null ? null : { kind: r.job_kind, state: r.job_state, stopReason: r.job_stop_reason, failureCode: r.job_failure_code, ...(r.job_failure_reason === undefined ? {} : { failureReason: r.job_failure_reason }), at: r.job_at };
+
+/**
+ * Item 4: a start that did not come up, derived on every read like `stop_failed`: the repo's newest session job is an `engine_session_start` in `failed` or `expired`. A later start, stop or delete is a newer job and clears it; nothing is stamped.
+ * `code` is the closed failure code (`job_expired` when the machine never took it in its life) and `reason` the closed word that refines it; no text the engine wrote.
+ */
+export interface StartFailed {
+  code: string | null;
+  reason: string | null;
+  at: string;
+}
+export function startFailedOf(job: SessionJobFact | null): StartFailed | null {
+  if (job === null || job.kind !== 'engine_session_start' || (job.state !== 'failed' && job.state !== 'expired')) return null;
+  return { code: job.failureCode ?? (job.state === 'expired' ? 'job_expired' : null), reason: job.failureReason ?? null, at: new Date(job.at).toISOString() };
+}
 
 /** One repo's facts, for the retry route. The repo need not be ticked (the list hides an unticked one; the route still answers for it). */
 export async function readStopFacts(client: PoolClient, accountId: string, repoId: string): Promise<StopFacts> {
