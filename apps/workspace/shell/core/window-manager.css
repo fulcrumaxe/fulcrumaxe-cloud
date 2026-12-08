@@ -976,6 +976,11 @@ html.fulc-phone-mode #taskbar-switcher-btn {
 /* ── Forge app window host (D#473 FA-07): the shell's chrome sits above the frame, never over it ─────────── */
 .app-host { display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0; }
 .app-host-chrome { position: relative; z-index: 2; flex: 0 0 auto; display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-bottom: 1px solid currentColor; }
+.app-host-confirm:empty { display: none; }
+.app-host-confirm { position: relative; z-index: 3; flex: 0 0 auto; padding: 8px 10px; border-bottom: 1px solid currentColor; }
+.app-confirm > * { margin: 4px 0; }
+.app-confirm-buttons { display: flex; flex-direction: row-reverse; justify-content: flex-end; gap: 8px; }
+.app-confirm button[disabled] { opacity: 0.55; cursor: not-allowed; }
 .app-host-badge { font-size: 12px; font-weight: 700; padding: 2px 8px; border: 1px solid currentColor; border-radius: 4px; white-space: nowrap; }
 .app-host-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .app-host-body { position: relative; z-index: 1; flex: 1 1 auto; min-height: 0; overflow: hidden; }

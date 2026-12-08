@@ -38,6 +38,7 @@ export const OPERATION_SURFACES: Readonly<Record<string, Target>> = {
   listEngineLanes: "engine",
   listEngineLog: "engine",
   listEngineRepos: "engine",
+  getEngineRepo: "engine",
   listEngineTimeline: "engine",
   setEngineSettings: "engine",
   // engine-bridge-connect (engine)
@@ -159,6 +160,7 @@ export const OPERATION_SURFACES: Readonly<Record<string, Target>> = {
   updateAccountSettings: "always",
   // app-bridge (apps)
   callAppBridge: "apps",
+  confirmAppEngineCommand: "apps",
   listAppBridgeCalls: "apps",
   // audit-log (always)
   listAuditLog: "always",

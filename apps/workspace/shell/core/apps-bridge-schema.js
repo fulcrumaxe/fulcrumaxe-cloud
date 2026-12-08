@@ -21,12 +21,12 @@ export const CALL_KEYS = Object.freeze(["v", "id", "op", "args"]);
 export const OK_KEYS = Object.freeze(["v", "id", "ok", "result"]);
 export const ERROR_KEYS = Object.freeze(["v", "id", "ok", "error"]);
 
-// The closed op table: the dispatch ops of the server's table (packages/api/src/appBridge/ops.ts). `engine.command` is a confirm op that the shell
-// handles itself (FA-06), so an app message naming it is not accepted here.
+// The closed op table: the dispatch ops of the server's table (packages/api/src/appBridge/ops.ts).
 export const OPS = Object.freeze([
   "runs.list", "runs.get", "work_items.list", "work_items.get", "work_items.timeline", "repos.list", "repos.get",
   "discussions.list", "discussions.get", "discussions.comments", "work_items.setPriority", "runs.cancel", "discussions.postComment",
   "backend.fetch",
+  "engine.timeline", "engine.listRepos", "engine.getRepo",
 ]);
 
 // `backend.fetch` (FA-14b): the call the server relays to the app's backend on the installer's machine. The shell checks its arguments before anything
@@ -58,6 +58,9 @@ export function checkBackendFetchArgs(args) {
   return null;
 }
 
+// The confirm ops: the server never runs them (it answers `op_not_allowed`). The shell draws its own confirmation and the person's click makes the call (FA-06).
+export const CONFIRM_OPS = Object.freeze(["engine.command"]);
+
 // The closed set of errors an app can see, each with a fixed message. Nothing from a response body other than the matched code is relayed.
 export const ERROR_MESSAGES = Object.freeze({
   app_not_installed: "This app is no longer installed.",
@@ -70,6 +73,7 @@ export const ERROR_MESSAGES = Object.freeze({
   rate_limited: "Too many requests. Try again shortly.",
   audit_unavailable: "The request could not be recorded, so it was not made.",
   surface_off: "This feature is not part of your workspace yet.",
+  declined: "The person did not confirm it.",
   invalid_request: "The request was not valid.",
   not_found: "That item was not found.",
   signed_out: "You are signed out.",
@@ -139,7 +143,7 @@ export function checkCall(data) {
   if (chars > MAX_MESSAGE_CHARS) return { ok: false, reason: "size" };
   if (data.v !== PROTOCOL_VERSION) return { ok: false, reason: "version" };
   if (typeof data.id !== "string" || data.id.length < 1 || data.id.length > 64) return { ok: false, reason: "id" };
-  if (typeof data.op !== "string" || !OPS.includes(data.op)) return { ok: false, reason: "op" };
+  if (typeof data.op !== "string" || !(OPS.includes(data.op) || CONFIRM_OPS.includes(data.op))) return { ok: false, reason: "op" };
   if (data.args === null || typeof data.args !== "object" || Array.isArray(data.args)) return { ok: false, reason: "args" };
   return { ok: true, call: { id: data.id, op: data.op, args: data.args } };
 }

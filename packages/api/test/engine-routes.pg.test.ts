@@ -172,6 +172,41 @@ describe('engine read routes and settings [pg]', () => {
     expect(none.as_of).toMatch(ISO);
   });
 
+  it('repo: with two ticked repos, each id answers its own item; an unticked repo and another account\'s repo are 404', async () => {
+    const mkRepo = async (accountId: string, installationId: string, ghRepoId: number, tick: boolean) => {
+      const id = randomUUID();
+      await q(`INSERT INTO repos (id, account_id, installation_id, gh_repo_id, product, execution_mode) VALUES ($1, $2, $3, $4, 'team', 'runner_local')`, [id, accountId, installationId, ghRepoId]);
+      if (tick) await q(`INSERT INTO engine_bridge_repos (account_id, repo_id) VALUES ($1, $2)`, [accountId, id]);
+      return id;
+    };
+    const repoB = await mkRepo(A.accountId, A.installationId, 9101, true);
+    const unticked = await mkRepo(A.accountId, A.installationId, 9102, false);
+    const foreign = await seedAccount(admin, randomUUID());
+    const foreignRepo = await mkRepo(foreign.accountId, foreign.installationId, 9103, true);
+    try {
+      // the list carries both, so a lookup that ignored the id could return either
+      expect((await call(owner(), 'GET', '/engine/repos')).body.items.map((i: Json) => i.repo_id).sort()).toEqual([A.repoId, repoB].sort());
+      const a = await call(owner(), 'GET', `/engine/repos/${A.repoId}`);
+      const b = await call(owner(), 'GET', `/engine/repos/${repoB}`);
+      expect([a.status, b.status]).toEqual([200, 200]);
+      expect(a.body.repo_id).toBe(A.repoId);
+      expect(b.body.repo_id).toBe(repoB);
+      expect(b.body.liveness).toBe('never'); // repo B has no session: it is not repo A's item
+      expect(a.body.liveness).toBe('live');
+      for (const id of [unticked, foreignRepo, randomUUID(), 'not-a-uuid']) {
+        const r = await call(owner(), 'GET', `/engine/repos/${id}`);
+        expect([id, r.status]).toEqual([id, 404]);
+      }
+      // a member reads it as the owner does
+      expect((await call(member, 'GET', `/engine/repos/${repoB}`)).body.repo_id).toBe(repoB);
+      // the other account cannot read this account's repo either
+      expect((await call(other, 'GET', `/engine/repos/${A.repoId}`)).status).toBe(404);
+    } finally {
+      await q(`DELETE FROM engine_bridge_repos WHERE repo_id = ANY($1)`, [[repoB, foreignRepo]]);
+      await q(`DELETE FROM repos WHERE id = ANY($1)`, [[repoB, unticked, foreignRepo]]);
+    }
+  });
+
   it('repos: a named runner shows its stored name; an unnamed one shows its registrant the way the fleet page does, and two unnamed runners differ', async () => {
     await q(`UPDATE users SET name = $2 WHERE id = $1`, [A.userId, 'Ada Owner']);
     await q(`UPDATE users SET name = $2 WHERE id = $1`, [member.userId, 'Ben Member']);
@@ -481,7 +516,7 @@ describe('engine read routes and settings [pg]', () => {
     await q(`INSERT INTO engine_events (session_id, seq, account_id, ts, kind, body) VALUES ($1, 91, $2, now(), 'agent_stopped', $3)`, [engineSession, A.accountId, JSON.stringify({ agent_id: 'walk-agent', role: 'executor', verdict: 'pass', credential_mode: 'subscription', usage: { input: 1, output: 2, cache_read: 3, cache_write: 4 } })]);
     engineSettingsDeps.getVisibility = () => async () => 'private';
     const routes = ROUTES.filter((r) => r.method === 'GET' && r.path.startsWith('/api/v1/engine') && engineReadRoutes.includes(r));
-    expect(routes.map((r) => r.operationId).sort()).toEqual(['getEngineSettings', 'getEngineStats', 'getEngineUsage', 'listEngineAgents', 'listEngineAsks', 'listEngineGates', 'listEngineLanes', 'listEngineLog', 'listEngineRepos', 'listEngineTimeline']);
+    expect(routes.map((r) => r.operationId).sort()).toEqual(['getEngineRepo', 'getEngineSettings', 'getEngineStats', 'getEngineUsage', 'listEngineAgents', 'listEngineAsks', 'listEngineGates', 'listEngineLanes', 'listEngineLog', 'listEngineRepos', 'listEngineTimeline']);
     for (const r of routes) {
       const query = r.path.endsWith('/asks') ? '?state=all' : r.path.endsWith('/agents') ? '?state=running' : '';
       const res = await call(owner(), 'GET', r.path.replace('/api/v1', '').replace('{id}', A.repoId) + query);

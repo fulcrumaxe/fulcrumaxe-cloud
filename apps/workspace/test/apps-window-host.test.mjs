@@ -67,10 +67,18 @@ describe("FA-07.1 the frame and the chrome", () => {
     w.bridge().onHello();
     expect(w.log.cleared).toBeGreaterThan(0);
   });
+  it("the window's bridge gets an engine command handler, and the confirmation region is a sibling of the frame's region, never inside it", async () => {
+    const w = world();
+    await w.host.ready;
+    expect(typeof w.bridge().engineCommand).toBe("function");
+    const region = w.host.el.children.find((n) => "data-app-confirm-region" in n.attrs);
+    expect(region).toBeDefined();
+    expect(region.find((n) => n.tag === "iframe")).toBeUndefined();
+  });
   it("the badge and the app's name are in chrome that is a sibling above the frame's region, never inside it", async () => {
     const w = world();
     await w.host.ready;
-    const [chrome, body] = w.host.el.children;
+    const [chrome, , body] = w.host.el.children;
     expect(chrome.attrs["data-app-chrome"]).toBe("");
     expect(chrome.find((n) => "data-app-badge" in n.attrs).textContent).toBe(BADGE_TEXT);
     expect(chrome.walk().some((n) => n.tag === "iframe")).toBe(false);

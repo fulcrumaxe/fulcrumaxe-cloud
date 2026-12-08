@@ -192,6 +192,16 @@ async function visibilityOf(accountId: string, repoId: string): Promise<"private
   }
 }
 
+/** Every ticked repo with its machine, carry and update card (ON-15d), read on the caller's tenant client and named by account as well as repo. */
+async function repoItemsOf(client: PoolClient, accountId: string) {
+  const items: Array<Awaited<ReturnType<typeof readEngineRepos>>[number] & { machine: RepoMachine; carry: Awaited<ReturnType<typeof readRepoCarries>> extends Map<string, infer C> ? C | null : never; engine_update: Awaited<ReturnType<typeof readEngineUpdateCard>> }> = [];
+  const rows = await readEngineRepos(client, accountId);
+  const carries = await readRepoCarries(client, accountId, rows.map((r) => r.repo_id));
+  const machines = await readRepoMachines(client, accountId, rows.map((r) => r.repo_id));
+  for (const row of rows) items.push({ ...row, machine: machines.get(row.repo_id) ?? "none", carry: carries.get(row.repo_id) ?? null, engine_update: await readEngineUpdateCard(client, accountId, row.repo_id) });
+  return items;
+}
+
 export const engineRoutes: RouteEntry[] = [
   {
     method: "GET", path: "/api/v1/engine/repos", operationId: "listEngineRepos", ...READ,
@@ -200,17 +210,24 @@ export const engineRoutes: RouteEntry[] = [
     async handler(ctx) {
       const { accountId, userId } = ctx.principal;
       return withTenant(ctx.pool, accountId, userId, async (client) => {
-        // The update card of each installed repo (ON-15d), read on the same tenant client and named by account as well as repo.
-        const items: Array<Awaited<ReturnType<typeof readEngineRepos>>[number] & { machine: RepoMachine; carry: Awaited<ReturnType<typeof readRepoCarries>> extends Map<string, infer C> ? C | null : never; engine_update: Awaited<ReturnType<typeof readEngineUpdateCard>> }> = [];
-        const rows = await readEngineRepos(client, accountId);
-        const carries = await readRepoCarries(client, accountId, rows.map((r) => r.repo_id));
-        const machines = await readRepoMachines(client, accountId, rows.map((r) => r.repo_id));
-        for (const row of rows) items.push({ ...row, machine: machines.get(row.repo_id) ?? "none", carry: carries.get(row.repo_id) ?? null, engine_update: await readEngineUpdateCard(client, accountId, row.repo_id) });
+        const items = await repoItemsOf(client, accountId);
         const newest = items.map((i) => i.last_heard_at).filter((x): x is string => x !== null).sort().pop() ?? null;
         const heard = newest === null ? null : Math.max(0, Math.round((Date.now() - Date.parse(newest)) / 1000));
         return { items, next_cursor: null, as_of: newest ?? new Date().toISOString(), heard_age_s: heard, source_ages_s: {}, gaps: [], missing_events: 0, held_events: 0, oldest_seq: null };
       });
     },
+  },
+  {
+    method: "GET", path: "/api/v1/engine/repos/{id}", operationId: "getEngineRepo", ...READ,
+    summary: "One ticked repo, as the list gives it: the runner that serves it and whether it is live, stale, removed or never connected",
+    description: "The same item the list returns for this repo. A repo that is not ticked, or is another account's, is a 404.",
+    paramsSchema: idParams, responseSchema: repoItem,
+    handler: (ctx, input) =>
+      onRepo(ctx, input.params.id!, async (client) => {
+        const item = (await repoItemsOf(client, ctx.principal.accountId)).find((i) => i.repo_id === input.params.id);
+        if (item === undefined) throw new NotFoundError(`repo ${input.params.id!} not found`);
+        return item;
+      }),
   },
   {
     method: "GET", path: "/api/v1/engine/repos/{id}/agents", operationId: "listEngineAgents", ...READ,

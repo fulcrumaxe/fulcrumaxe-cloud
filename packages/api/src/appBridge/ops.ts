@@ -16,7 +16,10 @@ import { effectivePrincipals, type RouteEntry, type Scope } from "../registry.js
  *     limits in modelCaps.ts.
  *
  * What is NOT here, on purpose: `listRunEvents` (it returns raw run payload, which no app may read, and it streams), `getUsage` and `getStats` (their answers carry
- * spend and price figures), so `usage:read` maps to no op and is never offered. `identity.token` arrives with tier A and the other `engine.*` ops with FA-06.
+ * spend and price figures), so `usage:read` maps to no op and is never offered. `identity.token` arrives with tier A.
+ *
+ * The Forge engine ops (FA-06) are the engine surface's own read routes under their own scopes: `engine.timeline` (the Console timeline), `engine.listRepos` and
+ * `engine.getRepo` (the ticked repos with status and last heartbeat). They are not aliases of `repos.*`, which read the plain repo list.
  */
 export interface OpRow {
   op: string;
@@ -25,6 +28,11 @@ export interface OpRow {
   scope: string;
   /** The inner route (dispatch only). */
   operationId?: string;
+  /**
+   * The route a confirmed call runs (confirm only). The relay endpoint never reaches it (`op_not_allowed`); only the confirm endpoint does, with a session, after the
+   * person's click. It must be session-only: a route that lists `token` is refused by the registry walk.
+   */
+  route?: string;
   surface: Target;
   writes: boolean;
   /** Path parameters the app names in `args`. */
@@ -58,8 +66,11 @@ export const OP_TABLE: readonly OpRow[] = [
   { op: MODEL_CALL_OP, cls: "model", scope: "model:call", surface: "always", writes: false, params: [], input: "none", inputKeys: ["prompt", "system", "max_tokens"] },
   // Tier D only: scope `backend:call`, which the owner approves with the manifest's backend block. Audited like a write (the backend may change something).
   { op: "backend.fetch", cls: "relay", scope: "backend:call", surface: "apps", writes: true, params: [], input: "none", inputKeys: ["method", "path", "body"] },
-  // FA-06 owns what the shell does with this one. The server only refuses it.
-  { op: "engine.command", cls: "confirm", scope: "engine:commands:send", surface: "engine", writes: true, params: [], input: "none", inputKeys: [] },
+  read("engine.timeline", "engine:timeline:read", "listEngineTimeline", "engine", ["id"], [...LIST]),
+  read("engine.listRepos", "engine:repos:read", "listEngineRepos", "engine"),
+  read("engine.getRepo", "engine:repos:read", "getEngineRepo", "engine", ["id"]),
+  // The relay endpoint refuses this one. The shell draws the card and, on the person's click, calls the confirm endpoint (bridge.ts `callEngineCommand`), which runs `route`.
+  { op: "engine.command", cls: "confirm", scope: "engine:commands:send", route: "issueEngineCommand", surface: "engine", writes: true, params: [], input: "none", inputKeys: [] },
 ];
 
 const BY_OP = new Map(OP_TABLE.map((r) => [r.op, r]));
@@ -73,11 +84,16 @@ export const TOKEN_SCOPE_OF: Readonly<Record<string, Scope>> = {
   "runs:read": "read",
   "work_items:read": "read",
   "repos:read": "read",
+  "engine:timeline:read": "read",
+  "engine:repos:read": "read",
   "discussions:read": "read",
   "work_items:write": "work_items:write",
   "runs:cancel": "runs:cancel",
   "comments:write": "discussions:write",
 };
+
+/** The command kinds an app may ask for. An approval sentence (`answer_ask`) is not one: the person must see what an ask is before answering it, which a card cannot show. */
+export const APP_COMMAND_KINDS: readonly string[] = ["start_day", "pause_loop", "resume_loop", "set_dial", "request_spawn", "stop_agent"];
 
 /** The op name format the audit table also checks. */
 export const OP_NAME_RE = /^[a-z][a-z_]*(\.[A-Za-z][A-Za-z_]*)+$/;
@@ -97,6 +113,11 @@ export function validateOpTable(rows: readonly OpRow[], routes: readonly Pick<Ro
     if (r.cls === "confirm" || r.cls === "model" || r.cls === "relay") {
       if (r.operationId !== undefined) bad.push(`${r.op}: a ${r.cls} op names a route`);
       if (r.cls === "model" && r.writes) bad.push(`${r.op}: a model op is not a write`);
+      if (r.cls === "confirm" && r.route !== undefined) {
+        const target = routes.find((x) => x.operationId === r.route);
+        if (target === undefined) bad.push(`${r.op}: no route ${r.route}`);
+        else if (effectivePrincipals(target).includes("token")) bad.push(`${r.op}: ${r.route} lists token (a confirmed call must be session only)`);
+      }
       continue;
     }
     const entry = routes.find((x) => x.operationId === r.operationId);

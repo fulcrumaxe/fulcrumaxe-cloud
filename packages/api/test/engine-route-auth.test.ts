@@ -34,6 +34,7 @@ const principalsOf = (r: RouteEntry): readonly string[] => r.principals ?? ['ses
  */
 const EXPECTED_ROLES: Record<string, 'member' | 'admin' | 'owner'> = {
   listEngineRepos: 'member',
+  getEngineRepo: 'member',
   listEngineAgents: 'member',
   listEngineLanes: 'member',
   listEngineGates: 'member',

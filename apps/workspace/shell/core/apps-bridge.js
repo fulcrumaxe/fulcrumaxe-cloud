@@ -17,7 +17,7 @@
 //   - Which bridge a window gets is fixed by its type when the shell creates it (D#473 FA-05c). createBridge() makes the live one, which refuses a window
 //     without an install id and a hash. createPreviewBridge() makes the fixture one: its transport is bundled fixtures and the shell's own fetch is not
 //     reachable from it. Nothing an app says can change which one a window has, so a preview window's forged "live" hello reaches no server.
-import { checkCall, isHello, mapError, PROTOCOL_VERSION, WINDOW_CAP_PER_MINUTE } from "./apps-bridge-schema.js";
+import { checkCall, ERROR_MESSAGES, isHello, mapError, PROTOCOL_VERSION, WINDOW_CAP_PER_MINUTE } from "./apps-bridge-schema.js";
 import { fixtureTransport } from "./apps-bridge-fixtures.js";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -81,6 +81,15 @@ function buildBridge({ win = window, transport = fetchTransport, now = () => Dat
     }
     const { id, op, args } = checked.call;
     let reply;
+    if (op === "engine.command") {
+      // A confirm op never goes to the server. The window's own handler (shell chrome, the person's click) answers it; a window without one is refused.
+      let out = { ok: false, code: "op_not_allowed" };
+      try { if (rec.engineCommand) out = await rec.engineCommand(args); } catch { out = { ok: false, code: "internal" }; } // fx-swallow-ok: the app sees the closed "internal" answer
+      const code = out && out.ok === false && Object.hasOwn(ERROR_MESSAGES, out.code) ? out.code : "internal";
+      reply = out && out.ok === true ? { v: PROTOCOL_VERSION, id, ok: true, result: out.result } : { v: PROTOCOL_VERSION, id, ok: false, error: { code, message: ERROR_MESSAGES[code] } };
+      if (rec.port === port) port.postMessage(reply);
+      return;
+    }
     try {
       const res = await transport({ installId: rec.installId, body: { op, args, bundle_sha256: rec.bundleSha256 } });
       if (res.status >= 200 && res.status < 300 && res.body && typeof res.body === "object" && "result" in res.body) reply = { v: PROTOCOL_VERSION, id, ok: true, result: res.body.result };
@@ -113,15 +122,15 @@ function buildBridge({ win = window, transport = fetchTransport, now = () => Dat
 
   /**
    * Binds a window. `installId` and `bundleSha256` come from the shell's own record of the window. `origins` lists the origins a message may carry
-   * (default: only the sandboxed frame's "null"). `onRefusal(code)` lets the shell draw its "reload" / "removed" / "paused" states; `onHello()` fires when the page's one hello is accepted.
+   * (default: only the sandboxed frame's "null"). `onRefusal(code)` lets the shell draw its "reload" / "removed" / "paused" states; `onHello()` fires when the page's one hello is accepted. `engineCommand(args)` answers the confirm op `engine.command` (apps-engine-command.js); without it the op is refused.
    */
-  function attach({ iframe, installId, bundleSha256, origins = ["null"], onRefusal = null, onHello = null }) {
-    if (preview) { installId = null; bundleSha256 = null; } // a preview window has neither, and never gets one from anywhere
+  function attach({ iframe, installId, bundleSha256, origins = ["null"], onRefusal = null, onHello = null, engineCommand = null }) {
+    if (preview) { installId = null; bundleSha256 = null; engineCommand = null; } // a preview window has neither, and never gets one from anywhere
     else {
       if (typeof installId !== "string" || !UUID.test(installId)) throw new Error("apps bridge: a window needs an install id");
       if (typeof bundleSha256 !== "string" || !HASH.test(bundleSha256)) throw new Error("apps bridge: a window needs a bundle hash");
     }
-    const rec = { iframe, installId, bundleSha256, origins, onRefusal, onHello, port: null, awaiting: true, loaded: false, recent: [], dropped: {} };
+    const rec = { iframe, installId, bundleSha256, origins, onRefusal, onHello, engineCommand, port: null, awaiting: true, loaded: false, recent: [], dropped: {} };
     // Call attach() before the frame is given its src, so the first `load` is the first page's.
     const onLoad = () => {
       if (!rec.loaded) { rec.loaded = true; return; }

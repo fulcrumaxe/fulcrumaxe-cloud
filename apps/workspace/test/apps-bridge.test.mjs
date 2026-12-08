@@ -92,6 +92,50 @@ describe("C2: the shell decides which install a window belongs to", () => {
   });
 });
 
+describe("FA-06.2: engine.command is answered by the window's own handler, never sent to the server", () => {
+  const send = async (w, frame, args = { repoId: "r", kind: "pause_loop" }) => {
+    const a = await hello(w, frame);
+    a.port.postMessage(callMsg("7", "engine.command", args));
+    await tick();
+    return a.inbox;
+  };
+
+  it("hands the call's args to the window's handler and relays its answer; nothing goes to the transport", async () => {
+    const w = fakeWorld();
+    const frame = w.makeFrame("a");
+    const seen = [];
+    attach(w, frame, { engineCommand: async (args) => { seen.push(args); return { ok: true, result: { state: "sent" } }; } });
+    const inbox = await send(w, frame);
+    expect(seen).toEqual([{ repoId: "r", kind: "pause_loop" }]);
+    expect(inbox).toEqual([{ v: 1, id: "7", ok: true, result: { state: "sent" } }]);
+    expect(w.calls).toEqual([]);
+  });
+
+  it("answers a handler's refusal with the closed message for its code, and anything odd or thrown as `internal`", async () => {
+    for (const [impl, code] of [
+      [async () => ({ ok: false, code: "declined" }), "declined"],
+      [async () => ({ ok: false, code: "not-a-known-code" }), "internal"],
+      [async () => { throw new Error("secret detail"); }, "internal"],
+    ]) {
+      const w = fakeWorld();
+      const frame = w.makeFrame("a");
+      attach(w, frame, { engineCommand: impl });
+      const inbox = await send(w, frame);
+      expect(inbox).toEqual([{ v: 1, id: "7", ok: false, error: { code, message: ERROR_MESSAGES[code] } }]);
+      expect(w.calls).toEqual([]);
+    }
+  });
+
+  it("a window with no handler is refused `op_not_allowed`, and the call still never reaches the transport", async () => {
+    const w = fakeWorld();
+    const frame = w.makeFrame("a");
+    attach(w, frame);
+    const inbox = await send(w, frame);
+    expect(inbox).toEqual([{ v: 1, id: "7", ok: false, error: { code: "op_not_allowed", message: ERROR_MESSAGES.op_not_allowed } }]);
+    expect(w.calls).toEqual([]);
+  });
+});
+
 describe("C3: the bridge is the shell's only message listener, one hello per page load", () => {
   it("registers one window listener for any number of windows, and removes it with the last one", () => {
     const w = fakeWorld();
@@ -237,9 +281,11 @@ describe("C4: message shape and size, and the per-window cap", () => {
     ["a 65-character id", { ...good, id: "i".repeat(65) }, "id"],
     ["a numeric id", { ...good, id: 7 }, "id"],
     ["an op outside the table", { ...good, op: "runs.delete" }, "op"],
-    ["the confirm op", { ...good, op: "engine.command" }, "op"],
     ["args as an array", { ...good, args: [] }, "args"],
   ];
+  it("accepts the confirm op as a well-formed call (the shell answers it, the server never does)", () => {
+    expect(checkCall({ ...good, op: "engine.command" }).ok).toBe(true);
+  });
   for (const [name, data, reason] of cases) {
     it(`drops ${name}`, () => {
       expect(checkCall(data)).toEqual({ ok: false, reason });
@@ -387,11 +433,11 @@ describe("the message format FE-01 builds against", () => {
     expect([...ERROR_KEYS]).toEqual(["v", "id", "ok", "error"]);
     expect(HELLO_TYPE).toBe("hello");
     expect([...OPS].sort()).toEqual([
-      "backend.fetch", "discussions.comments", "discussions.get", "discussions.list", "discussions.postComment", "repos.get", "repos.list", "runs.cancel", "runs.get",
+      "backend.fetch", "discussions.comments", "discussions.get", "discussions.list", "discussions.postComment", "engine.getRepo", "engine.listRepos", "engine.timeline", "repos.get", "repos.list", "runs.cancel", "runs.get",
       "runs.list", "work_items.get", "work_items.list", "work_items.setPriority", "work_items.timeline",
     ]);
     expect(Object.keys(ERROR_MESSAGES).sort()).toEqual([
-      "app_not_installed", "app_taken_down", "audit_unavailable", "forbidden_role", "internal", "invalid_request", "not_found", "op_not_allowed", "rate_limited",
+      "app_not_installed", "app_taken_down", "audit_unavailable", "declined", "forbidden_role", "internal", "invalid_request", "not_found", "op_not_allowed", "rate_limited",
       "scope_not_approved", "signed_out", "surface_off", "version_not_approved", "workspace_paused",
     ]);
   });

@@ -80,9 +80,9 @@ describe("C11: the fixture bridge answers from bundled fixtures only", () => {
     const w = world((win) => createPreviewBridge({ win }));
     const handle = w.bridge.attach({ iframe: w.frame });
     const call = await connect(w);
-    expect(await call("engine.command")).toBeUndefined();
+    expect(await call("engine.command")).toMatchObject({ ok: false, error: { code: "op_not_allowed" } }); // well-formed, but a preview window has no confirmation: refused, never sent
     expect(await call("nope.nope")).toBeUndefined();
-    expect(handle.stats()).toMatchObject({ op: 2 });
+    expect(handle.stats()).toMatchObject({ op: 1 });
   });
 
   it("refuses an op that has no fixture instead of guessing", async () => {

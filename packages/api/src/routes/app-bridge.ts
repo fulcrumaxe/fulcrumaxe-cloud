@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { AppBridgeStore } from "@fx/db/src/appBridge.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
-import { callBridge } from "../appBridge/bridge.js";
+import { callBridge, callEngineCommand } from "../appBridge/bridge.js";
 import { OP_NAME_RE } from "../appBridge/ops.js";
 import type { RouteEntry } from "../registry.js";
 
@@ -11,6 +11,18 @@ const installParamsSchema = z.object({ id: z.string().uuid() });
 const callBodySchema = z
   .object({
     op: z.string().min(3).max(64).regex(OP_NAME_RE),
+    args: z.record(z.string(), z.unknown()).default({}),
+    bundle_sha256: z.string().regex(/^[0-9a-f]{64}$/),
+    idempotency_key: z.string().min(1).max(64).regex(/^[\x21-\x7e]+$/).optional(),
+  })
+  .strict();
+
+/** The confirm endpoint's body: the person's decision on the shell's card, the repo and the command as the shell parsed them, and the window's bundle hash. */
+const confirmBodySchema = z
+  .object({
+    decision: z.enum(["check", "send", "decline"]),
+    repo_id: z.string().min(1).max(64),
+    kind: z.string().min(1).max(40),
     args: z.record(z.string(), z.unknown()).default({}),
     bundle_sha256: z.string().regex(/^[0-9a-f]{64}$/),
     idempotency_key: z.string().min(1).max(64).regex(/^[\x21-\x7e]+$/).optional(),
@@ -73,6 +85,41 @@ export const appBridgeRoutes: RouteEntry[] = [
         args: body.args,
         bundleSha256: body.bundle_sha256,
         idempotencyKey: body.idempotency_key,
+      });
+      return { result };
+    },
+  },
+  {
+    method: "POST",
+    path: "/api/v1/app-installs/{id}/engine-command",
+    operationId: "confirmAppEngineCommand",
+    summary: "Record and carry out one engine command the person confirmed on an app's card",
+    description:
+      "Session only (a token is 403 `session_required`; an app holds no credential and never calls this). The shell calls it from the click handler of its own confirmation card. " +
+      "`decision` is `check` (before the card: the install, version, scope, role, workspace status and call limits are checked, nothing is recorded on success), `send` (the checks again, a record first, " +
+      "then the command is issued as the person, with the install named in the app's call record) or `decline` (a record that the person said no). Approval sentences (`answer_ask`) are 403 `op_not_allowed`. " +
+      "Errors come from the same closed set as the bridge's call endpoint, plus the command route's own (`operate_off`, `engine_not_connected`, `halted`, `too_many_pending`).",
+    extraResponses: {
+      "403": "Errors `op_not_allowed`, `scope_not_approved:<scope>`, `forbidden_role` or `workspace_paused`.",
+      "404": "Error `app_not_installed`.",
+      "409": "Error `version_not_approved`, or the command route's own refusal.",
+      "503": "Error `audit_unavailable`: the call could not be recorded, so it was not made.",
+    },
+    principals: ["session"],
+    minRole: "member",
+    idempotency: "never",
+    rateClass: "write",
+    sessionLimit: { name: "app-bridge", account: [{ limit: 600, seconds: 60 }] },
+    paramsSchema: installParamsSchema,
+    bodySchema: confirmBodySchema,
+    responseSchema: callResponseSchema,
+    async handler(ctx, input) {
+      const body = input.body as z.infer<typeof confirmBodySchema>;
+      const result = await callEngineCommand(ctx, {
+        installId: input.params.id!,
+        bundleSha256: body.bundle_sha256,
+        idempotencyKey: body.idempotency_key,
+        confirm: { decision: body.decision, repoId: body.repo_id, kind: body.kind, args: body.args },
       });
       return { result };
     },

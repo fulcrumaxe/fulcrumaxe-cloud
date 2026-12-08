@@ -18,6 +18,7 @@ import { generateToken } from '../src/tokens/format.js';
 import { hashToken } from '../src/tokens/resolve.js';
 import { ROUTES } from '../src/routes/index.js';
 import { surfaceGateDeps } from '../src/surfaceGate.js';
+import { insertRunner } from '@fx/db/test/helpers/runnerFixtures.js';
 import { seedAccountWithMember, seedUser, type SeedAccountOptions } from './helpers/seed.js';
 
 interface Who {
@@ -325,7 +326,7 @@ describe('apps bridge [pg]', () => {
     it('the op set is exact: no run events, no usage ops, no scope maps usage:read, and a confirm op never names a route (and nor does the model op)', () => {
       expect(OP_TABLE.map((r) => r.op).sort()).toEqual(
         ['runs.list', 'runs.get', 'runs.cancel', 'work_items.list', 'work_items.get', 'work_items.timeline', 'work_items.setPriority', 'repos.list', 'repos.get', 'discussions.list',
-          'discussions.get', 'discussions.comments', 'discussions.postComment', 'engine.command', 'model.call', 'backend.fetch'].sort(),
+          'discussions.get', 'discussions.comments', 'discussions.postComment', 'engine.command', 'engine.timeline', 'engine.listRepos', 'engine.getRepo', 'model.call', 'backend.fetch'].sort(),
       );
       const names = OP_TABLE.flatMap((r) => [r.op, r.operationId ?? '']);
       for (const gone of ['listRunEvents', 'getUsage', 'getStats']) expect(names).not.toContain(gone);
@@ -366,6 +367,236 @@ describe('apps bridge [pg]', () => {
       expect(resolve).not.toHaveBeenCalled();
       expect((await call(o, i, 'repos.list')).status).toBe(200);
       expect(resolve).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('FA-06 the engine ops', () => {
+    const ENGINE_READS = ['engine:timeline:read', 'engine:repos:read'];
+    /** A ticked engine repo of the account, with one session and one event. (The table's own check keeps any other key out of an event body, so a forbidden key cannot be planted; the closed item keys are asserted instead.) */
+    async function engineRepo(accountId: string, userId: string): Promise<string> {
+      const repo = randomUUID();
+      await admin.query(`INSERT INTO repos (id, account_id, gh_repo_id, product) VALUES ($1, $2, $3, 'team')`, [repo, accountId, Math.floor(Math.random() * 1e9)]);
+      await admin.query(`INSERT INTO engine_bridge_repos (account_id, repo_id) VALUES ($1, $2)`, [accountId, repo]);
+      const runner = randomUUID();
+      await admin.query(
+        `INSERT INTO runners (id, account_id, registered_by, public_key_jwk, jkt, credential_mode) VALUES ($1, $2, $3, '{"kty":"OKP","crv":"Ed25519","x":"AAAA"}', $4, 'subscription')`,
+        [runner, accountId, userId, randomUUID().replace(/-/g, '').padEnd(43, 'k')],
+      );
+      const session = randomUUID();
+      await admin.query(
+        `INSERT INTO engine_sessions (id, account_id, runner_id, repo_id, engine_instance_id, engine_version, first_event_at, last_event_at, last_heard_at, last_heartbeat_at, session_kind)
+         VALUES ($1, $2, $3, $4, $5, '1.0.0', now() - interval '1 hour', now(), now(), now(), 'engine')`,
+        [session, accountId, runner, repo, randomUUID()],
+      );
+      await admin.query(`INSERT INTO engine_events (session_id, seq, account_id, ts, kind, body) VALUES ($1, 1, $2, now(), 'agent_started', $3)`, [
+        session, accountId, JSON.stringify({ spawn_id: 'toolu_abc', role: 'executor', discussion: 473, background: false, isolation: 'worktree', model: 'sonnet-5' }),
+      ]);
+      return repo;
+    }
+    const OPS_BY_SCOPE: Array<[string, string, (repo: string) => Record<string, unknown>]> = [
+      ['engine.timeline', 'engine:timeline:read', (repo) => ({ id: repo })],
+      ['engine.listRepos', 'engine:repos:read', () => ({})],
+      ['engine.getRepo', 'engine:repos:read', (repo) => ({ id: repo })],
+    ];
+
+    it('each read op answers scope_not_approved without its scope, even with the other engine scope and every pipeline read, and works with it', async () => {
+      const o = await account();
+      const repo = await engineRepo(o.accountId, o.userId);
+      for (const [op, scope, args] of OPS_BY_SCOPE) {
+        const other = ENGINE_READS.filter((s) => s !== scope);
+        const without = await install(o, [...READS, ...other]);
+        const res = await call(o, without, op, args(repo));
+        expect([op, res.status, await code(res)]).toEqual([op, 403, `scope_not_approved:${scope}`]);
+        const withScope = await install(o, [scope]);
+        expect([op, (await call(o, withScope, op, args(repo))).status]).toEqual([op, 200]);
+      }
+      expect(await rows(o.accountId, `op = 'engine.timeline' AND outcome = 'ok'`)).toHaveLength(1);
+    });
+
+    it('engine.timeline is what the Console route returns to a member, with no key the route does not allow; the repo ops return the list and item shapes', async () => {
+      const o = await account();
+      const m = await member(o.accountId, 'member');
+      const repo = await engineRepo(o.accountId, o.userId);
+      const i = await install(o, ENGINE_READS);
+      const viaApp = (await (await call(m, i, 'engine.timeline', { id: repo })).json()) as { result: { items: Array<Record<string, unknown>> } };
+      const direct = (await (await get(m, `/engine/repos/${repo}/timeline`)).json()) as { items: Array<Record<string, unknown>> };
+      expect(viaApp.result.items.length).toBeGreaterThan(0);
+      expect(viaApp.result.items).toEqual(direct.items);
+      for (const it of viaApp.result.items) expect(Object.keys(it).sort()).toEqual(['detail', 'kind', 'seq', 'session_id', 'ts']);
+      const list = (await (await call(m, i, 'engine.listRepos')).json()) as { result: { items: Array<{ repo_id: string }> } };
+      expect(list.result.items.map((r) => r.repo_id)).toEqual([repo]);
+      const one = (await (await call(m, i, 'engine.getRepo', { id: repo })).json()) as { result: Record<string, unknown> };
+      expect(one.result).toEqual(list.result.items[0]);
+      expect(one.result).toMatchObject({ repo_id: repo, liveness: 'live' });
+    });
+
+    it("another account's repo is a 404 on both ops that name one, and the list never shows it", async () => {
+      const a = await account();
+      const b = await account();
+      const mine = await engineRepo(a.accountId, a.userId);
+      const theirs = await engineRepo(b.accountId, b.userId);
+      const i = await install(a, ENGINE_READS);
+      for (const op of ['engine.timeline', 'engine.getRepo']) {
+        const res = await call(a, i, op, { id: theirs });
+        expect([op, res.status, await code(res)]).toEqual([op, 404, 'not_found']);
+        expect((await call(a, i, op, { id: randomUUID() })).status).toBe(404);
+      }
+      const list = (await (await call(a, i, 'engine.listRepos')).json()) as { result: { items: Array<{ repo_id: string }> } };
+      expect(list.result.items.map((r) => r.repo_id)).toEqual([mine]);
+    });
+
+    it('engine.command stays op_not_allowed with its scope approved, and nothing runs', async () => {
+      const o = await account();
+      const repo = await engineRepo(o.accountId, o.userId);
+      const i = await install(o, [...ENGINE_READS, 'engine:commands:send']);
+      const res = await call(o, i, 'engine.command', { repo_id: repo, text: 'pause' });
+      expect([res.status, await code(res)]).toEqual([403, 'op_not_allowed']);
+      expect((await admin.query(`SELECT count(*)::int AS n FROM engine_commands WHERE account_id = $1`, [o.accountId])).rows[0].n).toBe(0);
+    });
+
+    it('the engine rows pass the registry walk, name the engine surface, and map to the read token scope', () => {
+      expect(validateOpTable(OP_TABLE, ROUTES)).toEqual([]);
+      for (const [op, scope] of OPS_BY_SCOPE) {
+        const row = opRow(op)!;
+        expect([row.cls, row.scope, row.surface, row.writes, TOKEN_SCOPE_OF[scope]]).toEqual(['dispatch', scope, 'engine', false, 'read']);
+      }
+    });
+  });
+
+  describe('FA-06.2 the confirm endpoint (engine.command)', () => {
+    const SEND = ['engine:commands:send'];
+    /** A repo an engine command can be issued for: operate on, a runner that covers it and a live engine session. */
+    async function commandRepo(o: Who): Promise<string> {
+      const repo = (
+        await admin.query<{ id: string }>(
+          `INSERT INTO repos (account_id, installation_id, gh_repo_id, product, gh_owner, gh_name, execution_mode) VALUES ($1, NULL, $2, 'web', 'acme', 'w', 'runner_local') RETURNING id`,
+          [o.accountId, Math.floor(Math.random() * 1e9) + 1e9],
+        )
+      ).rows[0]!.id;
+      const runner = await insertRunner(admin, o.accountId, o.userId, { keepPlan: true });
+      await admin.query('UPDATE runners SET allowed_repo_ids = $2::uuid[] WHERE id = $1', [runner, [repo]]);
+      await admin.query(
+        `INSERT INTO engine_bridge_settings (account_id, watch_enabled, operate_enabled) VALUES ($1, true, true) ON CONFLICT (account_id) DO UPDATE SET watch_enabled = true, operate_enabled = true`,
+        [o.accountId],
+      );
+      await admin.query(
+        `INSERT INTO engine_sessions (id, account_id, runner_id, repo_id, engine_instance_id, engine_version, first_event_at, last_event_at, last_heard_at, last_heartbeat_at, session_kind)
+         VALUES ($1, $2, $3, $4, $5, '1.0.0', now() - interval '1 hour', now(), now(), now(), 'engine')`,
+        [randomUUID(), o.accountId, runner, repo, randomUUID()],
+      );
+      return repo;
+    }
+    const confirm = (w: Who | string, i: Inst, decision: 'check' | 'send' | 'decline', repo: string, extra: Record<string, unknown> = {}) =>
+      post(w, `/app-installs/${i.installId}/engine-command`, { decision, repo_id: repo, kind: 'pause_loop', args: {}, bundle_sha256: i.hash, ...extra });
+    const commands = async (accountId: string) => (await admin.query(`SELECT kind, issued_by FROM engine_commands WHERE account_id = $1`, [accountId])).rows;
+    const ecRows = (accountId: string, where = 'true') => rows(accountId, `op = 'engine.command' AND ${where}`);
+
+    it('a send writes a dispatched row, issues the command as the person and writes a final row that names the command; app and install are on both', async () => {
+      const o = await account();
+      const repo = await commandRepo(o);
+      const i = await install(o, SEND);
+      const res = await confirm(o, i, 'send', repo, { idempotency_key: randomUUID() });
+      expect([res.status, await res.json()]).toEqual([200, { result: { state: 'sent' } }]);
+      expect(await commands(o.accountId)).toEqual([{ kind: 'pause_loop', issued_by: o.userId }]);
+      const log = await ecRows(o.accountId);
+      expect(log.map((r) => [r.phase, r.outcome, r.error_code])).toEqual([['dispatched', 'started', null], ['final', 'ok', null]]);
+      for (const r of log) expect([r.app_id, r.install_id, r.user_id, r.bundle_sha256]).toEqual([i.appId, i.installId, o.userId, i.hash]);
+      expect(log[0].target_id).toBe(repo);
+      const issued = (await admin.query<{ id: string }>(`SELECT id FROM engine_commands WHERE account_id = $1`, [o.accountId])).rows[0]!.id;
+      expect(log[1].target_id).toBe(issued);
+    });
+
+    it('a decline leaves a final refused row with the code declined, and nothing is issued; a check that passes leaves no row', async () => {
+      const o = await account();
+      const repo = await commandRepo(o);
+      const i = await install(o, SEND);
+      expect((await confirm(o, i, 'check', repo)).status).toBe(200);
+      expect(await ecRows(o.accountId)).toHaveLength(0);
+      const res = await confirm(o, i, 'decline', repo);
+      expect([res.status, await res.json()]).toEqual([200, { result: { state: 'declined' } }]);
+      const log = await ecRows(o.accountId);
+      expect(log.map((r) => [r.phase, r.outcome, r.error_code, r.app_id, r.install_id])).toEqual([['final', 'refused', 'declined', i.appId, i.installId]]);
+      expect(await commands(o.accountId)).toEqual([]);
+    });
+
+    it('a refused call leaves a refused row and issues nothing: no scope, an old version, a member, a paused workspace, an unknown repo', async () => {
+      const o = await account();
+      const m = await member(o.accountId, 'member');
+      const repo = await commandRepo(o);
+      const noScope = await install(o, READS);
+      const i = await install(o, SEND);
+      for (const decision of ['check', 'send', 'decline'] as const) {
+        const res = await confirm(o, noScope, decision, repo);
+        expect([decision, res.status, await code(res)]).toEqual([decision, 403, 'scope_not_approved:engine:commands:send']);
+      }
+      expect(await code(await confirm(o, { ...i, hash: sha('old') }, 'send', repo))).toBe('version_not_approved');
+      expect(await code(await confirm(m, i, 'send', repo))).toBe('forbidden_role');
+      expect(await code(await confirm(o, i, 'send', randomUUID()))).toBe('not_found');
+      expect(await code(await confirm(o, i, 'send', 'not-a-uuid'))).toBe('invalid_request');
+      await admin.query(`UPDATE accounts SET owner_paused_at = now() WHERE id = $1`, [o.accountId]);
+      for (const decision of ['check', 'send', 'decline'] as const) expect([decision, await code(await confirm(o, i, decision, repo))]).toEqual([decision, 'workspace_paused']);
+      expect(await commands(o.accountId)).toEqual([]);
+      const refused = await ecRows(o.accountId, `outcome = 'refused'`);
+      expect(refused.map((r) => r.error_code)).toEqual(expect.arrayContaining(['scope_not_approved:engine:commands:send', 'version_not_approved', 'forbidden_role', 'workspace_paused']));
+      expect(await ecRows(o.accountId, `outcome = 'ok'`)).toHaveLength(0);
+    });
+
+    it('the install and account rate checks apply to a confirmed call', async () => {
+      const o = await account();
+      const repo = await commandRepo(o);
+      const i = await install(o, SEND);
+      bridgeDeps.limits = { install: 2, tenant: 1000 };
+      expect((await confirm(o, i, 'check', repo)).status).toBe(200);
+      expect((await confirm(o, i, 'decline', repo)).status).toBe(200);
+      const res = await confirm(o, i, 'send', repo);
+      expect([res.status, await code(res)]).toEqual([429, 'rate_limited']);
+      expect(await commands(o.accountId)).toEqual([]);
+      expect(await rows(o.accountId, `phase = 'aggregate' AND outcome = 'rate_limited'`)).toHaveLength(1);
+      bridgeDeps.limits = { install: 1000, tenant: 1 };
+      expect([(await confirm(o, i, 'send', repo)).status]).toEqual([429]);
+    });
+
+    it('an app token and an app relay get no way in: a token is session_required, and engine.command on the relay endpoint is op_not_allowed', async () => {
+      const o = await account();
+      const repo = await commandRepo(o);
+      const i = await install(o, [...READS, ...SEND]);
+      const plaintext = generateToken();
+      await insertApiToken(appUserPool, { accountId: o.accountId, createdBy: o.userId, tokenHash: hashToken(plaintext), displayHint: 'fxat_...x', scopes: ['read'], expiresAt: new Date(Date.now() + 86_400_000) });
+      const viaToken = await confirm(plaintext, i, 'send', repo);
+      expect([viaToken.status, await code(viaToken)]).toEqual([403, 'session_required']);
+      const relayed = await call(o, i, 'engine.command', { repo_id: repo, text: 'pause' });
+      expect([relayed.status, await code(relayed)]).toEqual([403, 'op_not_allowed']);
+      expect(await commands(o.accountId)).toEqual([]);
+    });
+
+    it('approval sentences are not an app\'s to ask for: answer_ask is op_not_allowed on every decision, and other unknown kinds too', async () => {
+      const o = await account();
+      const repo = await commandRepo(o);
+      const i = await install(o, SEND);
+      for (const decision of ['check', 'send', 'decline'] as const) {
+        const res = await confirm(o, i, decision, repo, { kind: 'answer_ask', args: { ask_id: '0123456789abcdef', choice: 'approve' } });
+        expect([decision, res.status, await code(res)]).toEqual([decision, 403, 'op_not_allowed']);
+      }
+      for (const kind of ['bridge_enable', 'watch', 'nope']) expect([kind, await code(await confirm(o, i, 'send', repo, { kind, args: {} }))]).toEqual([kind, 'op_not_allowed']);
+      expect(await commands(o.accountId)).toEqual([]);
+      expect((await ecRows(o.accountId, `outcome = 'refused' AND error_code = 'op_not_allowed'`)).length).toBeGreaterThanOrEqual(6);
+    });
+
+    it('the command route\'s own refusals pass through and are recorded: operate off is a refused row, never ok', async () => {
+      const o = await account();
+      const repo = await commandRepo(o);
+      await admin.query(`UPDATE engine_bridge_settings SET operate_enabled = false WHERE account_id = $1`, [o.accountId]);
+      const i = await install(o, SEND);
+      const res = await confirm(o, i, 'send', repo);
+      expect([res.status, await code(res)]).toEqual([409, 'operate_off']);
+      expect((await ecRows(o.accountId)).map((r) => [r.phase, r.outcome, r.error_code])).toEqual([['dispatched', 'started', null], ['final', 'refused', 'operate_off']]);
+    });
+
+    it('the registry walk: engine.command names a session-only route, and one that lists token is refused', () => {
+      expect(validateOpTable(OP_TABLE, ROUTES)).toEqual([]);
+      expect(opRow('engine.command')).toMatchObject({ cls: 'confirm', route: 'issueEngineCommand' });
+      const bad = OP_TABLE.map((r) => (r.op === 'engine.command' ? { ...r, route: 'listRuns' } : r));
+      expect(validateOpTable(bad, ROUTES).join('|')).toContain('lists token');
     });
   });
 

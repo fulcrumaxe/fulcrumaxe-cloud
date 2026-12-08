@@ -613,6 +613,7 @@ function repoRootCovered(pkg) {
 const BARE_ROOT_EXEMPT = new Map([
   ["apps/workspace/test/first-party-build.test.mjs", "walks apps/workspace/apps, the app's own directory"],
   ["apps/workspace/test/lib-helpers.test.mjs", "walks apps/workspace/apps, the app's own directory"],
+  ["apps/workspace/test/no-absolute-module-paths.test.mjs", "walks apps/workspace/shell and apps/workspace/apps, the app's own directories"],
   ["apps/workspace/test/pipeline-needs-you-entry.test.mjs", "reads named files under packages/api/fixtures; its walk is of the app's own directory"],
   ["packages/fx-runner/test/daemon/lockfileSync.test.ts", "builds its own temporary workspace with a packages directory"],
   ["apps/workspace/test/roles-autonomy-limits.test.mjs", "its root is apps/workspace, the app's own directory"],
