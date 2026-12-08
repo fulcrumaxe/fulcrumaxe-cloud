@@ -155,6 +155,21 @@ describe("engine_update", () => {
     expect(r.vmCalls.at(-1)).toBe("delete");
   }, 60_000);
 
+  it("a move whose engine rejects --migrate-layout ends engine_migrate_unsupported, not bootstrap_failed, with no commit, no bundle and no credential asked (D#893 NS-C-B3)", async () => {
+    const r = await run({ migrate: true, engine: { strictFlags: true } });
+    expect(compact(r.progress)).toEqual([...BEFORE.slice(0, 7), "bootstrap:failed:engine_migrate_unsupported/flag"]);
+    expect(r.push.asked).toHaveLength(0);
+    expect(r.push.tip("fx/engine-update-1.2.4")).toBeNull();
+    expect(r.vmCalls.at(-1)).toBe("delete");
+  }, 60_000);
+
+  it("the same strict engine takes a plain update, and any other bootstrap failure of a move stays bootstrap_failed", async () => {
+    const plain = await run({ engine: { strictFlags: true } });
+    expect(compact(plain.progress).at(-1)).toBe("push:ok");
+    const broken = await run({ migrate: true, engine: { bootstrapExit: 5 } });
+    expect(compact(broken.progress).at(-1)).toBe("bootstrap:failed:bootstrap_failed/exit");
+  }, 120_000);
+
   it.each(["main", "fx/engine-install-1.2.4", "fx/engine-update-1.2.4/../main", "fx/engine-update-x"])("a job naming %s is refused before anything starts: no VM, no guest command, no credential, nothing pushed", async (branch) => {
     const r = await run({ branch });
     expect(compact(r.progress)).toEqual(["engine_fetch:failed:push_failed/branch"]);

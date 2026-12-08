@@ -153,7 +153,7 @@ describe("PH-4.9 F1: every GET route behind handleSessionRequest is limited or n
   });
 
   it("the setup and engine POSTs that read GitHub name the setup limit", () => {
-    for (const ident of ["startSurveyHandler", "retrySurveyHandler", "mergeInstallHandler", "retryInstallHandler", "startEngineHandler", "updateEngineHandler"]) {
+    for (const ident of ["startSurveyHandler", "retrySurveyHandler", "mergeInstallHandler", "retryInstallHandler", "startEngineHandler", "updateEngineHandler", "moveEngineLayoutHandler"]) {
       const source = [...sources.values()].find((s) => s.includes(`export const ${ident} =`));
       expect(source, ident).toBeDefined();
       expect(source).toContain("limit: SESSION_LIMITS.setupHostWrite");

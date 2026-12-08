@@ -6,8 +6,8 @@
 // in e2e/team.spec.ts).
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { REPOS_URL, SETTINGS_URL, createTeam, createTeamApi, describe as describeState, readRepos, updateUrl } from "../apps/team/team-model.js";
-import { UPDATE_WORDS, describeEngineUpdate, readEngineUpdate, updateFailure, updateNodes } from "../apps/team/team-operate.js";
+import { REPOS_URL, SETTINGS_URL, createTeam, createTeamApi, describe as describeState, layoutUrl, migrateLayoutUrl, readRepos, updateUrl } from "../apps/team/team-model.js";
+import { UPDATE_WORDS, describeEngineUpdate, readEngineUpdate, readLayoutOffer, updateFailure, updateNodes } from "../apps/team/team-operate.js";
 import { REPO_A, makeFixtures } from "./fixtures/team/fixtures.mjs";
 
 const NOW = Date.parse("2026-11-16T15:00:00.000Z");
@@ -22,12 +22,14 @@ const card = (over = {}) => ({ behind: null, update: upd(), ...over });
 const BEHIND = { from: "1.4.0", to: "1.5.0" };
 
 /** A Team whose repo list carries `engine_update`; `answer` is what the update route says (a function or an Error is used as in the other fakes). */
-async function carded(engineUpdate, { canEdit = true, operate = true, answer = { update_id: "u1", job_id: "j1", attempt: 1, from_version: "1.4.0", to_version: "1.5.0", branch: "fx/engine-update-1.5.0" } } = {}) {
+async function carded(engineUpdate, { canEdit = true, operate = true, layout, moveAnswer, answer = { update_id: "u1", job_id: "j1", attempt: 1, from_version: "1.4.0", to_version: "1.5.0", branch: "fx/engine-update-1.5.0" } } = {}) {
   const log = [];
   const routes = {
     ["GET " + SETTINGS_URL]: F.settings({ can_edit: canEdit, operate_enabled: operate }),
     ["GET " + REPOS_URL]: F.list([F.repo({ operate_enabled: operate, engine_update: engineUpdate })]),
     [POST]: answer,
+    ...(layout === undefined ? {} : { ["GET " + layoutUrl(REPO_A)]: layout }),
+    ...(moveAnswer === undefined ? {} : { ["POST " + migrateLayoutUrl(REPO_A)]: moveAnswer }),
   };
   const call = vi.fn(async (method, path, body) => {
     log.push([method, path, body]);
@@ -129,7 +131,7 @@ describe("failure: every code", () => {
     vm_teardown_incomplete: "the sandbox didn't shut down cleanly", job_expired: "the machine didn't pick up the update in time", job_silent: "the machine went quiet", job_overran: "the update took too long",
     engine_unsupported: "this machine can't run that version", kind_unsupported: "this machine can't run updates yet", pr_open_failed: "GitHub didn't open the pull request",
     pr_scope_refused: "the update touched files it shouldn't have", update_head_changed: "the update branch changed after it was pushed", pr_closed: "the pull request was closed without merging",
-    pr_not_opened: "the pull request was never opened",
+    pr_not_opened: "the pull request was never opened", engine_migrate_unsupported: "this version of the engine can't move a project to the new layout yet",
   };
   const failed = (code, over = {}) => card({ behind: BEHIND, update: upd({ phase: "failed", state: "failed", failure_code: code, ...over }) });
   it("every code has its own sentence, Try again, and no progress step", async () => {
@@ -321,5 +323,157 @@ describe("a click on Update", () => {
     const nodes = updateNodes(r.t.view().updateCard, () => r.t.operate.startUpdate());
     expect(byId(nodes, "tm-update-text")[0].textContent).toBe("The update to v1.5.0 didn't finish (the machine went quiet).");
     expect(byId(nodes, "tm-update-start")[0].textContent).toBe("Try again");
+  });
+});
+
+// ── the move to the new layout (D#893 NS-C-B3 b) ───────────────────────────────────────────────────────────────────────────────
+const MOVED = { update_id: "u1", job_id: "j1", attempt: 1, from_version: "1.4.0", to_version: "1.5.0", branch: "fx/engine-update-1.5.0" };
+const ONE = { layout: 1, capable: true };
+const moveCard = async (layout, eu = { behind: BEHIND, update: null }, o = {}) => {
+  const r = await carded(eu, { layout, moveAnswer: MOVED, ...o });
+  return { ...r, card: () => r.t.view().updateCard };
+};
+
+describe("the layout read", () => {
+  it("is the closed shape: layout 1 or 2 and a capable flag; anything else is unknown and not capable", () => {
+    expect(readLayoutOffer({ layout: 1, capable: true })).toEqual({ layout: 1, capable: true });
+    expect(readLayoutOffer({ layout: 2, capable: true })).toEqual({ layout: 2, capable: true });
+    expect(readLayoutOffer({ layout: null, capable: false })).toEqual({ layout: null, capable: false });
+    for (const bad of [null, undefined, "1", [], { layout: "1", capable: "yes" }, { layout: 3 }, { layout: 0, capable: 1 }]) expect(readLayoutOffer(bad), JSON.stringify(bad)).toEqual({ layout: null, capable: false });
+    expect(updateUrl(REPO_A).replace("/update", "/layout")).toBe(layoutUrl(REPO_A));
+    expect(migrateLayoutUrl(REPO_A)).toBe("/api/v1/engine/repos/" + REPO_A + "/migrate-layout");
+  });
+});
+
+describe("Move to the new layout: who is shown the button", () => {
+  it("layout 1 on a capable machine, behind: the button is drawn beside Update, enabled, with no reason", async () => {
+    const r = await moveCard(ONE);
+    expect(r.card()).toMatchObject({ button: true, move: { label: "Move to the new layout", disabled: false, why: "" } });
+    expect(r.log.length).toBe(0);
+  });
+  it("layout 2, unknown (null), a machine that cannot run it, or a failed read: no button", async () => {
+    for (const layout of [{ layout: 2, capable: true }, { layout: null, capable: true }, { layout: 1, capable: false }, { layout: null, capable: false }, "garbage", e(503, "not_configured")]) {
+      const r = await moveCard(layout);
+      expect(r.card().move, JSON.stringify(layout)).toBeNull();
+      expect(r.card()).toMatchObject({ button: true }); // the plain Update is still there
+    }
+  });
+  it("a member sees no move button and the layout is not even asked for", async () => {
+    const r = await moveCard(ONE, { behind: BEHIND, update: null }, { canEdit: false });
+    expect(r.card().move).toBeNull();
+    expect(r.call.mock.calls.filter(([m, p]) => m === "GET" && p === layoutUrl(REPO_A))).toHaveLength(0);
+  });
+  it("nothing on offer and nothing under way: no card, so no button (an install already on the newest release is not offered the move)", async () => {
+    const r = await moveCard(ONE, null);
+    expect(r.card()).toBeNull();
+  });
+  it("an update under way keeps the button, disabled, with the reason beside it; a failed one still behind is enabled again", async () => {
+    const live = await moveCard(ONE, card());
+    expect(live.card()).toMatchObject({ button: false, move: { disabled: true, why: "An update is already under way." } });
+    const failedStill = await moveCard(ONE, { behind: BEHIND, update: upd({ phase: "failed", state: "failed", failure_code: "engine_migrate_unsupported" }) });
+    expect(failedStill.card()).toMatchObject({ move: { disabled: false, why: "" }, detail: "The update to v1.5.0 didn't finish (this version of the engine can't move a project to the new layout yet)." });
+  });
+  it("the layout is read once per release on offer, not on every refresh", async () => {
+    const r = await moveCard(ONE);
+    await r.t.refresh();
+    await r.t.refresh();
+    expect(r.call.mock.calls.filter(([m, p]) => m === "GET" && p === layoutUrl(REPO_A))).toHaveLength(1);
+  });
+});
+
+describe("Move to the new layout: the request and what is said after it", () => {
+  it("one POST to the repo's migrate-layout route with no body, then the list is read again; the note says a pull request will open and that a person merges it", async () => {
+    const r = await moveCard(ONE);
+    expect(await r.t.operate.startMove()).toBe(true);
+    const posts = r.log.filter(([m]) => m === "POST");
+    expect(posts).toEqual([["POST", "/api/v1/engine/repos/" + REPO_A + "/migrate-layout", undefined]]);
+    expect(r.log.some(([m, p]) => m === "GET" && p === REPOS_URL)).toBe(true);
+    expect(r.card().note).toBe("Started moving the engine to the new layout (v1.5.0). A pull request will open for you to review and merge.");
+  });
+  it("nothing is sent for layout 2, unknown, a machine that cannot, a member, a card with no offer, or an update already under way", async () => {
+    const logs = [];
+    for (const [layout, eu, o] of [[{ layout: 2, capable: true }], [{ layout: null, capable: true }], [{ layout: 1, capable: false }], [ONE, { behind: BEHIND, update: null }, { canEdit: false }], [ONE, null], [ONE, card()]]) {
+      const r = await moveCard(layout, eu === undefined ? { behind: BEHIND, update: null } : eu, o);
+      expect(await r.t.operate.startMove()).toBe(false);
+      logs.push(r.log.filter(([m]) => m === "POST"));
+    }
+    expect(logs).toEqual([[], [], [], [], [], []]);
+  });
+  it("says each refusal in its own words, never the server's, and drops the layout after a refusal that says it is wrong", async () => {
+    const cases = [
+      [e(409, "capability_missing"), "This machine can't move the engine to the new layout yet. Update fx-runner on it first."],
+      [e(409, "layout_unknown"), "We couldn't tell which layout this project uses, so the move isn't available."],
+      [e(409, "layout_current"), "This project is already on the new layout."],
+      [e(409, "update_live"), "An update is already under way."],
+      [e(409, "not_behind"), "The engine is already up to date."],
+      [e(503, "not_configured"), "Updating isn't available right now. Try again later."],
+      [e(403, "forbidden"), "Only an owner or admin can update the engine."],
+      [e(401, "unauthorized"), "Your session has ended. Sign in again."],
+      [e(500, "boom"), "That didn't send. Try again."],
+    ];
+    for (const [err, words] of cases) {
+      const r = await moveCard(ONE, undefined, { moveAnswer: err });
+      expect(await r.t.operate.startMove(), err.code).toBe(false);
+      expect(r.card().note, err.code).toBe(words);
+      expect(strings(r.card()).join(" ")).not.toContain("server text");
+    }
+  });
+  it("shows Starting the move… while the call is out and ignores a second press", async () => {
+    const r = await moveCard(ONE);
+    let release;
+    r.routes["POST " + migrateLayoutUrl(REPO_A)] = new Promise((res) => { release = () => res(MOVED); });
+    const first = r.t.operate.startMove();
+    await flush();
+    expect(r.card().move).toMatchObject({ label: "Starting the move…", disabled: true });
+    expect(r.card().busy).toBe(true); // the plain Update is held too
+    expect(await r.t.operate.startMove()).toBe(false);
+    release();
+    expect(await first).toBe(true);
+    expect(r.log.filter(([m]) => m === "POST")).toHaveLength(1);
+  });
+});
+
+describe("a click on Move to the new layout", () => {
+  beforeEach(() => {
+    vi.stubGlobal("Node", FakeNode);
+    vi.stubGlobal("document", { createElement: (t) => new FakeEl(t), createTextNode: (text) => ({ text }) });
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("calls move() with no argument, and one click is one POST of the migrate route through the real controller", async () => {
+    const r = await moveCard(ONE);
+    const move = vi.fn(() => r.t.operate.startMove());
+    const nodes = updateNodes(r.t.view().updateCard, () => {}, () => move());
+    const [btn] = byId(nodes, "tm-move-layout");
+    expect(btn.textContent).toBe("Move to the new layout");
+    expect(btn.attrs.disabled).toBeUndefined();
+    expect(btn.attrs["aria-disabled"]).toBe("false");
+    btn.on.click({ type: "click", target: btn, isTrusted: true });
+    await flush();
+    expect(move).toHaveBeenCalledTimes(1);
+    expect(move.mock.calls[0]).toEqual([]);
+    expect(r.log.filter(([m]) => m === "POST")).toEqual([["POST", migrateLayoutUrl(REPO_A), undefined]]);
+  });
+  it("while an update is live the button is aria-disabled (never disabled), points at its reason, and a click makes no call", async () => {
+    const r = await moveCard(ONE, card());
+    const move = vi.fn(() => r.t.operate.startMove());
+    const nodes = updateNodes(r.t.view().updateCard, () => {}, () => move());
+    const [btn] = byId(nodes, "tm-move-layout");
+    expect(btn.attrs["aria-disabled"]).toBe("true");
+    expect(btn.attrs.disabled).toBeUndefined();
+    expect(btn.getAttribute("aria-describedby")).toBe("tm-move-why");
+    expect(byId(nodes, "tm-move-why")[0].textContent).toBe("An update is already under way.");
+    btn.on.click({ type: "click" });
+    await flush();
+    expect(move).not.toHaveBeenCalled();
+    expect(r.log.filter(([m]) => m === "POST")).toEqual([]);
+  });
+  it("after the click the opened pull request is linked from the card, new tab, and nothing offers to merge it", async () => {
+    const r = await moveCard(ONE, card({ update: upd({ phase: "await_merge", sub_step: "pr_open", state: "ok", pr: 52 }) }));
+    const nodes = updateNodes(r.t.view().updateCard, () => {}, () => {});
+    const [a] = byId(nodes, "tm-update-pr");
+    expect(a.attrs).toMatchObject({ target: "_blank", rel: "noopener noreferrer", href: "https://github.com/" + F.repo().full_name + "/pull/52" });
+    expect(byId(nodes, "tm-update-text")[0].textContent).toBe("Step 3 of 4: Waiting for someone to merge the pull request.");
+    expect(nodes.filter(Boolean).flatMap((n) => findAll(n, (x) => /merge now|auto-?merge/i.test(x.textContent && x.tag === "button" ? x.textContent : "")))).toEqual([]);
   });
 });

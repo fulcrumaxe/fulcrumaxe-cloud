@@ -457,11 +457,12 @@ function mountApp(contentEl, launchArg) {
   }
   // The engine update card: the title, the progress step or the failure, the pull request link and Update / Try again. The click is `() => start()`; when the button goes (the update is under way) focus moves to the title.
   const start = () => { want = "update-start"; ops.startUpdate(); };
+  const move = () => { want = "update-move"; ops.startMove(); };
   function paintUpdate(uc) {
     updateBox.hidden = !uc;
     const onButton = updateBox.contains(document.activeElement) && document.activeElement.getAttribute("data-focus") === "update-start";
     if ((want === "update-start" || onButton) && !(uc && uc.button)) want = uc ? "update-title" : null; // the button is going: focus goes to the title, not to the page heading
-    swap("update", updateBox, uc, () => (uc ? updateNodes(uc, () => start()) : null));
+    swap("update", updateBox, uc, () => (uc ? updateNodes(uc, () => start(), () => move()) : null));
   }
   // The next-step card: the sentence for the repo's state and its one button. Each button calls one existing route (Start engine, Turn on operate, Renew, Move), or opens the app that owns the step (Onboarding, Machines).
   const openApp = (id, arg) => window.FULCWM && window.FULCWM.open(id, arg);

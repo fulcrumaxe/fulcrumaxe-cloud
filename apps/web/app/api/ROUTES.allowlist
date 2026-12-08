@@ -125,6 +125,8 @@ v1/apps/[id]/backend/stop/route.ts
 v1/assistant/messages/route.ts
 v1/engine/repos/[id]/carry/abandon/route.ts
 v1/engine/repos/[id]/carry/retry/route.ts
+v1/engine/repos/[id]/layout/route.ts
+v1/engine/repos/[id]/migrate-layout/route.ts
 v1/engine/repos/[id]/retry-stop/route.ts
 v1/engine/repos/[id]/start/route.ts
 v1/engine/repos/[id]/update/route.ts

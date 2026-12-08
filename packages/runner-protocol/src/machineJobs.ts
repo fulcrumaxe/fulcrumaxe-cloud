@@ -203,6 +203,8 @@ export const SETUP_FAILURE_CODES = [
   "private_tip_moved", "sync_unsafe_path",
   "engine_fetch_failed", "engine_checksum", "engine_archive_refused", "plan_fetch_failed", "plan_checksum", "plan_invalid", "setup_status_refused", "bootstrap_failed", "finalize_failed",
   "layout_collision", "repo_tree_unknown",
+  // D#893 NS-C-B3 (b): a move to the new layout whose engine release does not know `--migrate-layout` (its bootstrap rejects the flag); the update ends with this name, not `bootstrap_failed`.
+  "engine_migrate_unsupported",
   "bundle_refused", "push_failed", "direct_raced", "pr_open_failed", "install_head_changed", "pr_scope_refused", "labels_failed", "kind_unsupported", "job_expired", "job_silent", "job_overran", "engine_unsupported", ...SETUP_VM_JOB_CODES,
 ] as const;
 /** The runner's own steps. None reuses a coldstart name (`bundle_out` is not `bundle`, `gh_labels` is not `labels`). */

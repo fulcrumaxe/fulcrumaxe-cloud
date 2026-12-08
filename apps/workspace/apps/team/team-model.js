@@ -39,6 +39,8 @@ export const watchUrl = (repoId) => REPOS_URL + "/" + enc(repoId) + "/watch";
 export const haltUrl = (repoId) => REPOS_URL + "/" + enc(repoId) + "/halt";
 export const retryStopUrl = (repoId) => REPOS_URL + "/" + enc(repoId) + "/retry-stop";
 export const updateUrl = (repoId) => REPOS_URL + "/" + enc(repoId) + "/update";
+export const layoutUrl = (repoId) => REPOS_URL + "/" + enc(repoId) + "/layout";
+export const migrateLayoutUrl = (repoId) => REPOS_URL + "/" + enc(repoId) + "/migrate-layout";
 export const startUrl = (repoId) => REPOS_URL + "/" + enc(repoId) + "/start";
 export const carryUrl = (repoId, kind) => REPOS_URL + "/" + enc(repoId) + "/carry/" + kind;
 export const moveUrl = (repoId) => RUNNERS_URL + "/repos/" + enc(repoId) + "/move";
@@ -68,6 +70,8 @@ export function createTeamApi(call = api) {
     unwatch: (repoId, browserId) => call("DELETE", watchUrl(repoId) + "?browser_id=" + enc(browserId)),
     retryStop: (repoId, signal) => call("POST", retryStopUrl(repoId), undefined, signal),
     startUpdate: (repoId, signal) => call("POST", updateUrl(repoId), undefined, signal),
+    layoutOffer: (repoId, signal) => call("GET", layoutUrl(repoId), undefined, signal),
+    moveLayout: (repoId, signal) => call("POST", migrateLayoutUrl(repoId), undefined, signal),
     startEngine: (repoId, signal) => call("POST", startUrl(repoId), undefined, signal),
     retryCarry: (repoId, signal) => call("POST", carryUrl(repoId, "retry"), {}, signal),
     abandonCarry: (repoId, signal) => call("POST", carryUrl(repoId, "abandon"), {}, signal),
