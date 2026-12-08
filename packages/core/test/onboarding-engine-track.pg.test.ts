@@ -87,6 +87,18 @@ describe('engine track (pg)', () => {
     expect((await engine(b))[0]).toMatchObject({ state: 'done', tier: 'microvm' });
   });
 
+  it('machine and claude: the done times are the first connect and the first kept sign-in, and do not move when the machine is heard again', async () => {
+    const a = await account();
+    const r = await runner(a, { engine: 'os_sandbox', auth: true });
+    await admin.query(`UPDATE runners SET created_at = '2026-01-02T03:04:05Z' WHERE id = $1`, [r]);
+    const at = async () => (await engine(a)).slice(0, 2).map((x) => x.completed_at);
+    expect(await at()).toEqual(['2026-01-02T03:04:05.000Z', '2026-01-02T03:04:05.000Z']);
+    await admin.query(`UPDATE runners SET last_seen_at = now() + interval '1 hour' WHERE id = $1`, [r]);
+    expect(await at()).toEqual(['2026-01-02T03:04:05.000Z', '2026-01-02T03:04:05.000Z']);
+    await admin.query(`INSERT INTO machine_login_requests (account_id, runner_id, kind, status, created_at, expires_at, created_by) VALUES ($1, $2, 'claude', 'done', '2026-01-03T00:00:00Z', '2026-01-03T00:05:00Z', $3)`, [a.accountId, r, a.userId]);
+    expect(await at()).toEqual(['2026-01-02T03:04:05.000Z', '2026-01-03T00:00:00.000Z']);
+  });
+
   // D#845 ON-6c: the machine step carries the machine's KVM fact, and helper_missing when KVM is there and the engine is not microvm.
   it('machine: kvm and helper_missing follow the most recently heard machine; a machine that never said kvm carries neither', async () => {
     const a = await account();

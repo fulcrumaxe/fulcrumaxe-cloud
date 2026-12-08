@@ -1405,12 +1405,14 @@ export const GH_FAILURE_WORDS = {
 };
 const GH_LIVE = ["pending", "awaiting_code"];
 const NO_GH = { status: "idle", url: "", code: "", words: "" };
-/** The newest GitHub sign-in request, as the panel shows it. A `done` is shown only when this page watched it; an outcome older than the server's state is history. */
-export function readGhLogin(b, statusAt, watched = false) {
+/** The newest GitHub sign-in request, as the panel shows it. A done is shown only when this page watched it; an outcome older than the server's state, or a failure whose request has lapsed and was not watched, is history. */
+export function readGhLogin(b, statusAt, watched = false, nowMs = Date.now()) {
   const r = b && b.request;
   if (!r || typeof r !== "object" || ![...GH_LIVE, "done", "failed", "expired"].includes(r.status)) return NO_GH;
   if (r.status === "done" && !watched) return NO_GH;
   if (!GH_LIVE.includes(r.status) && Date.parse(r.expires_at) <= Date.parse(statusAt)) return NO_GH;
+  // A failure is the newest outcome only while its own request could still be the live one. Older than that, a later sign-in (made at the machine's own terminal, or through a request this page never saw) may have succeeded without it, and an unwatched failure is history.
+  if (r.status === "failed" && !watched && Date.parse(r.expires_at) <= nowMs) return NO_GH;
   const words = r.status === "expired" ? GH_FAILURE_WORDS.timeout : r.status === "failed" || r.failure_code === "invalid_relay" ? (Object.hasOwn(GH_FAILURE_WORDS, r.failure_code) ? GH_FAILURE_WORDS[r.failure_code] : GH_UNFINISHED) : "";
   const shown = r.status === "awaiting_code" && GH_DEVICE_URL.test(r.device_url) && GH_USER_CODE.test(r.user_code);
   return { status: r.status, url: shown ? r.device_url : "", code: shown ? r.user_code : "", words };

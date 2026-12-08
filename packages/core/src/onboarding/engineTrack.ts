@@ -155,16 +155,19 @@ export type MachineFactsReader = (accountId: string, userId: string) => Promise<
  */
 export const MANAGED_SERVER_HIDDEN_PREFLIGHT: readonly string[] = ['kvm_absent', 'kvm_no_vt', 'kvm_no_access'];
 
+/** A live machine as the engine track hears it. firstAt is when it first connected; signedInAt is when its first Claude sign-in through the cloud was started (one that finished ok), left out when none is kept. */
+export type EngineRunner = { id: string; heardAt: string; firstAt?: string; signedInAt?: string };
+
 export async function readEngineSources(
   client: PoolClient,
   accountId: string,
   githubAppAt: string | null,
   /** D#845 ON-22: whether the Engine plan can be bought. Leave it out and no coverage is read, so no step carries a plan gate. */
   enginePlanOffered?: boolean,
-): Promise<{ sources: EngineSources; runners: { id: string; heardAt: string }[] }> {
+): Promise<{ sources: EngineSources; runners: EngineRunner[] }> {
   const rn = (
-    await client.query<{ id: string; last_seen_at: Date; sandbox_engine: string | null; kvm: string | null; preflight: string[] | null; managed: boolean; protocol_version: number | null; host_mem_avail_mb: number | null }>(
-      `SELECT rn.id, rn.last_seen_at, rn.kvm, rn.preflight, rn.protocol_version, f.host_mem_avail_mb, f.sandbox_engine, EXISTS (SELECT 1 FROM managed_servers s WHERE s.account_id = rn.account_id AND s.runner_id = rn.id AND s.deleted_at IS NULL AND s.status NOT IN ('deleting', 'deleted', 'failed', 'orphaned')) AS managed FROM runners rn LEFT JOIN runner_facts f ON f.account_id = rn.account_id AND f.runner_id = rn.id
+    await client.query<{ id: string; last_seen_at: Date; sandbox_engine: string | null; kvm: string | null; preflight: string[] | null; managed: boolean; protocol_version: number | null; host_mem_avail_mb: number | null; created_at: Date; claude_login_at: Date | null }>(
+      `SELECT rn.id, rn.last_seen_at, rn.created_at, (SELECT min(l.created_at) FROM machine_login_requests l WHERE l.account_id = rn.account_id AND l.runner_id = rn.id AND l.kind = 'claude' AND l.status = 'done') AS claude_login_at, rn.kvm, rn.preflight, rn.protocol_version, f.host_mem_avail_mb, f.sandbox_engine, EXISTS (SELECT 1 FROM managed_servers s WHERE s.account_id = rn.account_id AND s.runner_id = rn.id AND s.deleted_at IS NULL AND s.status NOT IN ('deleting', 'deleted', 'failed', 'orphaned')) AS managed FROM runners rn LEFT JOIN runner_facts f ON f.account_id = rn.account_id AND f.runner_id = rn.id
         WHERE rn.account_id = $1 AND rn.revoked_at IS NULL AND rn.protocol_version IS NOT NULL AND rn.last_seen_at IS NOT NULL ORDER BY rn.last_seen_at DESC, rn.id`,
       [accountId],
     )
@@ -225,9 +228,9 @@ export async function readEngineSources(
   ).rows[0]?.runner_id;
   const host = rn.find((r) => r.id === placedRunner) ?? rn[0];
   const tier = host?.sandbox_engine === 'microvm' ? 'microvm' : host?.sandbox_engine === 'os_sandbox' ? 'standard' : null;
-  const runners = rn.map((r) => ({ id: r.id, heardAt: r.last_seen_at.toISOString() }));
-  const read: { sources: EngineSources; runners: { id: string; heardAt: string }[] } = {
-    sources: { setup, ...(enginePlanOffered === undefined ? {} : { coverage: await readEngineCoverage(client, accountId, enginePlanOffered) }), done: { machine: iso(host?.last_seen_at), claude: null, github_app: githubAppAt, project, plan, install, live }, tier, memAvailMb: host && (host.protocol_version ?? 0) >= MACHINE_ONBOARDING_MIN_PROTOCOL ? host.host_mem_avail_mb : null, kvm: host?.kvm === 'present' || host?.kvm === 'absent' ? host.kvm : null, failures, installPr },
+  const runners = rn.map((r) => ({ id: r.id, heardAt: r.last_seen_at.toISOString(), firstAt: r.created_at.toISOString(), ...(r.claude_login_at ? { signedInAt: r.claude_login_at.toISOString() } : {}) }));
+  const read: { sources: EngineSources; runners: EngineRunner[] } = {
+    sources: { setup, ...(enginePlanOffered === undefined ? {} : { coverage: await readEngineCoverage(client, accountId, enginePlanOffered) }), done: { machine: iso(host?.created_at), claude: null, github_app: githubAppAt, project, plan, install, live }, tier, memAvailMb: host && (host.protocol_version ?? 0) >= MACHINE_ONBOARDING_MIN_PROTOCOL ? host.host_mem_avail_mb : null, kvm: host?.kvm === 'present' || host?.kvm === 'absent' ? host.kvm : null, failures, installPr },
     runners,
   };
   // A server the cloud made is a Hetzner Cloud server, which cannot do nested virtualization: the BIOS / provider / KVM-group hints would send the person after something that cannot be done. Its isolation is Standard.
@@ -237,7 +240,7 @@ export async function readEngineSources(
 
 /** The `claude` step: done while the machine the track names (the newest heard) says in its latest hello that it holds model credentials. A machine that never said (null) does not count: fail closed. */
 export async function claudeDoneAt(
-  runners: { id: string; heardAt: string }[],
+  runners: EngineRunner[],
   accountId: string,
   userId: string,
   readFacts: MachineFactsReader | undefined,
@@ -246,7 +249,7 @@ export async function claudeDoneAt(
   const facts = await readFacts(accountId, userId);
   // Only the machine the machine step names (the newest heard, runners[0]): another machine being signed in must not mark this step done under the newest machine's name.
   const named = runners[0]!;
-  return facts.get(named.id)?.model_auth_present === true ? named.heardAt : null;
+  return facts.get(named.id)?.model_auth_present === true ? (named.signedInAt ?? named.firstAt ?? named.heardAt) : null;
 }
 
 /** Which tracks the account chose, with when. A track never chosen is absent. */
