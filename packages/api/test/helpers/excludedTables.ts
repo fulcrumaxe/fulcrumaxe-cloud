@@ -47,7 +47,7 @@ export const EXCLUDED_TABLES: readonly string[] = [
   "sitekit_checkout_sessions", "sitekit_entitlements", "sitekit_previews", "sites", "spec_corrections",
   "spend_reservations", "staff_audit_log", "start_gate", "state_carries", "state_carry_chunks",
   "stream_leases", "stripe_webhook_events", "support_access_log", "support_grants", "sync_passes", "task_claims",
-  "twin_issue_imports", "twin_parity_checks", "users", "vercel_connections", "verify_batches",
+  "twin_issue_imports", "twin_parity_checks", "users", "vercel_connections", "vercel_oauth_states", "verify_batches",
   "verify_deploy_orders", "verify_rows", "verify_settings", "webhook_deliveries", "webhook_endpoints",
   "work_item_approvals", "work_item_corrections", "work_item_criteria_verifications", "work_item_deps",
   "work_item_driver_event_details", "work_item_driver_events", "work_item_follow_ups", "work_item_supersedes",

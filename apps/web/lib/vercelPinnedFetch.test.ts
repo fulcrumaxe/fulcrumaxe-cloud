@@ -66,6 +66,30 @@ describe("createPinnedVercelFetch refusals", () => {
     expect(t.sent).toHaveLength(1);
   });
 
+  it("sends the sign-in token exchange, POST /login/oauth/token with a short form body, and nothing else is allowed to POST", async () => {
+    const t = recorder({ status: 200, body: '{"access_token":"x"}' });
+    const form = "grant_type=authorization_code&code=abc";
+    const res = await t.fetchImpl("https://api.vercel.com/login/oauth/token", { method: "POST", body: form, headers: { "content-type": "application/x-www-form-urlencoded" } });
+    expect(res.status).toBe(200);
+    expect(t.sent).toHaveLength(1);
+    expect(t.sent[0]).toMatchObject({ host: "api.vercel.com", method: "POST", path: "/login/oauth/token" });
+    expect(new TextDecoder().decode(t.sent[0]!.body as Uint8Array)).toBe(form);
+    expect(t.sent[0]!.headers).toMatchObject({ "content-type": "application/x-www-form-urlencoded" });
+    const refused = recorder();
+    const posts: Array<[string, RequestInit]> = [
+      ["https://api.vercel.com/login/oauth/token", { method: "POST" }],
+      ["https://api.vercel.com/login/oauth/token", { method: "POST", body: "" }],
+      ["https://api.vercel.com/login/oauth/token", { method: "POST", body: "x".repeat(8193) }],
+      ["https://api.vercel.com/login/oauth/token?x=1", { method: "POST", body: "a=b" }],
+      ["https://api.vercel.com/login/oauth/introspect", { method: "POST", body: "a=b" }],
+      ["https://api.vercel.com/v10/projects?limit=1", { method: "POST", body: "a=b" }],
+      ["https://api.vercel.com/login/oauth/token", { method: "PUT", body: "a=b" }],
+      ["https://api.vercel.com/login/oauth/token", { method: "GET" }],
+    ];
+    for (const [url, init] of posts) await expect(refused.fetchImpl(url, init), `${init.method} ${url}`).rejects.toThrow(/pinned vercel fetch/);
+    expect(refused.sent).toEqual([]);
+  });
+
   it("refuses any other host, scheme, port, credentials, fragment, path, method, body or decrypt=true, before resolving or sending anything", async () => {
     const t = recorder();
     const bad: Array<[string, RequestInit?]> = [

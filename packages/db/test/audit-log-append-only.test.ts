@@ -591,6 +591,8 @@ describe('audit_write / audit_write_system: append-only, unforgeable audit_log (
         '1189_twin_sync_direct.sql',
         // 1191 (D#934 AR-05) restates 1185's account_purge_tables() and grants account_purger on its new table, so it goes with 1185.
         '1191_app_model_limits.sql',
+        // 1192 (AR-06) alters 0885's vercel_connections (which replaces audit_write and so is held back), so it goes with it.
+        '1192_vercel_connections_oauth.sql',
       ];
       const AUDIT_WRITE_MIGRATIONS = allFiles.filter(
         (f) => BUILDS_ON_HELD_BACK.includes(f) || isAuditWriteMigration(readFileSync(path.join(DEFAULT_MIGRATIONS_DIR, f), 'utf8')),

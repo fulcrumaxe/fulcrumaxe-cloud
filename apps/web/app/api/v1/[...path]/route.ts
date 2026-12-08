@@ -19,6 +19,7 @@ import { receiptReversalDeps } from "@fx/api/src/routes/receipts.js";
 import { vercelConnectionDeps } from "@fx/api/src/routes/vercel-connection.js";
 import { createVercelTokenValidator } from "@fx/model-connection";
 import { createPinnedVercelFetch } from "../../../../lib/vercelPinnedFetch";
+import { vercelOAuthClientFromEnv } from "../../../../lib/vercelOAuthConfig";
 import { productionVercelEnvSource, productionVercelNames } from "../../../../lib/setupRequestEnvSource";
 import { contextRuleDeps } from "@fx/api/src/routes/context-rules.js";
 import { createRepoTreeSource, liveInstallationTokens, loadAppCredentials, type SyncRepos } from "@fx/github";
@@ -142,6 +143,11 @@ receiptReversalDeps.getService = async () => {
 // D#7 DP7-2h: a revert row's pr_state is one live read-only GET per row at list time, never stored.
 receiptReversalDeps.getPrStateReader = () => createAppPrStateReader();
 vercelConnectionDeps.getNames = () => productionVercelNames;
+// AR-06: the Sign in with Vercel client, or null (the screen says not set up and /api/health names the two settings).
+vercelConnectionDeps.getOAuthClient = () => {
+  const client = vercelOAuthClientFromEnv();
+  return client === null ? null : { clientId: client.clientId, redirectUri: client.redirectUri };
+};
 // D#601 MEM-4a2b: an edited memory is scanned against this process's live installation tokens, the same source the worker's intake uses.
 memoryEditDeps.liveSecrets = () => liveInstallationTokens();
 // D#600 CX-9a: saving a pin measures the repository's files; the tree is read with the one-repository `repo_map` token (read only), the same reader the prompt's map uses.

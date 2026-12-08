@@ -389,6 +389,7 @@ export const OPERATION_SURFACES: Readonly<Record<string, Target>> = {
   getVercelConnection: "vercel",
   getVercelConnectionDetails: "vercel",
   rotateVercelConnection: "vercel",
+  startVercelSignIn: "vercel",
   // verify-settings (pipeline)
   getRepoVerifySettings: "pipeline",
   putRepoVerifySettings: "pipeline",

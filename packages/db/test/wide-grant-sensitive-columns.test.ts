@@ -19,6 +19,7 @@ import { migrationFiles, type MigrationFile } from './support/migrationSql.js';
 const SENSITIVE_NAME = /(_token|_ip|_ipv4|secret|cipher|nonce)|^manual_retry|^from_public$|_by$/;
 
 const WEBHOOK_SECRET_ROTATION = 'the secret-rotation route in packages/api writes the sealed previous-secret copy as the tenant user, so it needs the write; the values are ciphertext under a wrapped DEK';
+const VERCEL_REFRESH_SEAL = 'the sign-in callback seals the Vercel refresh token as the tenant user (same envelope and same wide grant as the access token beside it, token_ciphertext); the values are ciphertext under a wrapped DEK';
 const PARK_JOBS_OPEN = 'OPEN FINDING (PH-4.4-F1): the table-wide INSERT lets a member session write this column that the unpark definers are meant to own; fix by narrowing the INSERT grant to a column list and remove the entry';
 const SETUP_RETRY_OPEN = 'OPEN FINDING (PH-4.4-F3): the DB-enforced retry cap is writable through the old table-wide UPDATE; fix by narrowing the grant and remove the entry';
 
@@ -29,6 +30,8 @@ const ALLOWED_WIDE_COLUMNS: Record<string, string> = {
   'webhook_endpoints.previous_secret_wrapped_dek': WEBHOOK_SECRET_ROTATION,
   'webhook_endpoints.previous_secret_kek_version': WEBHOOK_SECRET_ROTATION,
   'webhook_endpoints.previous_secret_expires_at': WEBHOOK_SECRET_ROTATION,
+  'vercel_connections.refresh_ciphertext': VERCEL_REFRESH_SEAL,
+  'vercel_connections.refresh_nonce': VERCEL_REFRESH_SEAL,
   'managed_servers.kept_by':
     'the table has only a wide INSERT (updates are column-scoped, kept_by is on that list) and a CHECK ties kept_by to kept_at; NOT JUSTIFIED for insert: a member can insert a row already marked kept by any user id',
   'machine_park_jobs.new_server_ipv4': PARK_JOBS_OPEN,

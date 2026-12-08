@@ -28,6 +28,7 @@ internal/errors/digest/route.ts
 internal/reconcile/release/route.ts
 internal/run-actions/kick/route.ts
 machine-boot/report/route.ts
+vercel-connection/callback/route.ts
 machines/route.ts
 mode/route.ts
 rum/route.ts

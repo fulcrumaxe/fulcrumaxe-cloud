@@ -1,8 +1,9 @@
 import { appUserPool } from "@fx/api/src/sse/pools.js";
 import { bindVercelEnvSource, createVercelEnvSource, type VercelCredentialResolver } from "@fx/core/src/setup-requests/vercelEnvSource";
 import { createVercelNamesReader } from "@fx/core/src/setup-requests/vercelNames";
-import { createSealedVercelCredentials, envKekSource } from "@fx/model-connection";
+import { createSealedVercelCredentials, createVercelOAuthExchange, envKekSource, type VercelOAuthExchange } from "@fx/model-connection";
 import { createPinnedVercelFetch } from "./vercelPinnedFetch";
+import { vercelOAuthClientFromEnv } from "./vercelOAuthConfig";
 
 /**
  * D#598 P8d-1: where the setup-request env-var check gets a Vercel project's variable NAMES in production. It is the real HTTP adapter behind
@@ -14,7 +15,12 @@ import { createPinnedVercelFetch } from "./vercelPinnedFetch";
  * `bindVercelEnvSource` marks the check sweep pending when the source is able to answer, so requests already waiting get looked at.
  */
 let sealed: VercelCredentialResolver | undefined;
-const lookup = (): VercelCredentialResolver => (sealed ??= createSealedVercelCredentials({ pool: appUserPool(), kek: envKekSource() }));
+// AR-06: a connection made by signing in with Vercel renews its access token through the platform's sign-in client; without one it cannot, and reads as unavailable.
+const oauthExchange = (): VercelOAuthExchange | null => {
+  const client = vercelOAuthClientFromEnv();
+  return client === null ? null : createVercelOAuthExchange({ fetch: createPinnedVercelFetch(), client });
+};
+const lookup = (): VercelCredentialResolver => (sealed ??= createSealedVercelCredentials({ pool: appUserPool(), kek: envKekSource(), oauth: oauthExchange }));
 const sealedCredentials: VercelCredentialResolver = {
   get configured(): boolean {
     try {

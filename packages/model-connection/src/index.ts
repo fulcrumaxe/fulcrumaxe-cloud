@@ -61,7 +61,7 @@ export {
 export type { NoticeAckCtx, NoticeAckView } from './noticeAck.js';
 export { recordAcknowledgement, hasAcknowledgement, hasAcknowledgementWithClient } from './noticeAck.js';
 
-export type { VercelConnectionCtx, VercelConnectionErrorCode, VercelConnectionState, VercelConnectionView, VercelTokenCheck, VercelTokenValidator } from './vercelConnection.js';
+export type { VercelConnectionCtx, VercelConnectionErrorCode, VercelConnectionMethod, VercelConnectionState, VercelConnectionView, VercelTokenCheck, VercelTokenValidator } from './vercelConnection.js';
 export {
   VercelConnectionError,
   connectVercel,
@@ -71,8 +71,10 @@ export {
   removeVercel,
   rotateVercel,
 } from './vercelConnection.js';
+export type { VercelOAuthClient, VercelOAuthExchange, VercelOAuthTokens, VercelRefreshOutcome } from './vercelOAuth.js';
+export { completeVercelOAuth, createVercelOAuthExchange, startVercelOAuth, VERCEL_OAUTH_STATE_TTL_MS } from './vercelOAuth.js';
 export type { VercelStateCopy } from './vercelCopy.js';
-export { VERCEL_ERROR_COPY, VERCEL_ROTATE_COPY, vercelStateCopy } from './vercelCopy.js';
+export { VERCEL_ERROR_COPY, VERCEL_ROTATE_COPY, VERCEL_SIGN_IN_COPY, vercelStateCopy } from './vercelCopy.js';
 
 // D#845 MC-2: the Hetzner Cloud token and its one reader. Only the machine_ops code path may import these (test/machineOps.static.test.ts).
 export type { ConnectCtx, HetznerCredentialView, HetznerProbeResult, HetznerTokenProbe, AppSecretIds, AppSecretSealer, MachineLoginIds, MachineLoginPurpose, MachineLoginSealer, MachineOpsCtx, SealedStateChunk, StateCarryChunkIds, StateCarrySealer, MachineOpsErrorCode, ManagedServerRef } from './machineOps.js';

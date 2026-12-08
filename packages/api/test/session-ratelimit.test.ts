@@ -358,6 +358,7 @@ describe('session rate limits', () => {
         testModelConnection: 'model-key-test',
         connectVercel: 'vercel-token-put',
         rotateVercelConnection: 'vercel-token-put',
+        startVercelSignIn: 'vercel-token-put',
         connectHetznerCredential: 'machine-credential-put',
         quoteHetznerServer: 'machine-server-quote',
         getHetznerCatalog: 'machine-server-quote',

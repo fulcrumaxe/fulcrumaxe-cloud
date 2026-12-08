@@ -26,11 +26,23 @@ const TOKEN_SENTENCES = {
 const TEAM_SENTENCE = "That doesn't look like a Vercel team id. It starts with team_.";
 const UNREACHABLE = "We couldn't reach Vercel to check that token. Try again in a minute.";
 const ALREADY = "Vercel is already connected. Use Replace token to change it.";
+// AR-06: Sign in with Vercel. The words for a platform without the sign-in client, and for each way the trip to Vercel and back can end.
+const SIGN_IN_LABEL = "Sign in with Vercel";
+const SIGN_IN_NOT_SET_UP = "Sign in with Vercel is not set up yet. You can still paste a token.";
+const SIGN_IN_RETURN = {
+  connected: ["Vercel is connected.", false],
+  denied: ["The sign-in was cancelled. Nothing was connected.", true],
+  failed: ["That sign-in did not complete. Start it again from here.", true],
+  unreachable: ["We couldn't reach Vercel to finish the sign-in. Try again in a minute.", true],
+  not_set_up: [SIGN_IN_NOT_SET_UP, true],
+};
+const VERCEL_AUTHORIZE_PREFIX = "https://vercel.com/oauth/authorize?";
 
 function failureSentence(e) {
   if (!(e instanceof ApiFailure)) return GENERIC;
   if (e.status === 0) return NETWORK;
   if (e.status === 403) return FORBIDDEN;
+  if (e.status === 503 && e.code === "vercel_sign_in_not_configured") return SIGN_IN_NOT_SET_UP;
   if (e.status === 429) return RATE_LIMITED + retryWords(waitSeconds(e));
   return GENERIC;
 }
@@ -177,6 +189,17 @@ export function mountVercel(host) {
     }
   }
 
+  // Sends the browser to Vercel. Only the address the server built for this person, on Vercel's own authorize path, is ever followed.
+  function signIn() {
+    if (state.busy) return;
+    setNotice("");
+    run(async () => {
+      const res = await api("POST", URL_BASE + "/oauth/start", undefined, abort.signal);
+      if (res && typeof res.authorize_url === "string" && res.authorize_url.startsWith(VERCEL_AUTHORIZE_PREFIX)) window.location.assign(res.authorize_url);
+      else setNotice(GENERIC, true);
+    });
+  }
+
   function openForm(kind) {
     state.form = kind;
     state.tokenError = state.teamError = "";
@@ -273,11 +296,27 @@ export function mountVercel(host) {
       ? null
       : h("p", { class: "vc-banner vc-banner-error", "data-testid": "vc-check-failed" }, h("strong", null, "The last environment check failed. "), check.sentence);
 
+  function signInControl(label) {
+    if (!state.isAdmin) return null;
+    const unset = !!state.details && state.details.sign_in === "not_set_up";
+    return h(
+      "div",
+      { class: "vc-signin", "data-testid": "vc-signin" },
+      h(
+        "button",
+        { type: "button", class: "vc-btn vc-btn-primary", "data-testid": "vc-signin-btn", disabled: state.busy || unset, onClick: signIn },
+        unset ? SIGN_IN_LABEL + ": not set up" : label || SIGN_IN_LABEL
+      ),
+      unset ? h("p", { class: "vc-muted", "data-testid": "vc-signin-not-set-up" }, SIGN_IN_NOT_SET_UP) : null
+    );
+  }
+
   function actions() {
     if (!state.isAdmin) return h("p", { class: "vc-muted", "data-testid": "vc-readonly" }, "Ask an owner or admin to change this.");
     return h(
       "div",
       { class: "vc-actions", "data-testid": "vc-actions" },
+      state.details && state.details.method === "oauth" ? signInControl("Sign in with Vercel again") : null,
       h("button", { type: "button", class: "vc-btn vc-btn-primary", "data-testid": "vc-replace", disabled: state.busy || state.form === "rotate", onClick: () => openForm("rotate") }, "Replace token"),
       h("button", { type: "button", class: "vc-btn vc-btn-danger", "data-testid": "vc-disconnect", disabled: state.busy, onClick: disconnect }, "Disconnect")
     );
@@ -297,15 +336,17 @@ export function mountVercel(host) {
       parts.push(
         h("p", { class: "vc-banner", "data-testid": "vc-none" }, "Vercel is not connected."),
         h("p", { class: "vc-muted" }, "Connect Vercel and we can check that your project has the environment variables a step asks for. We read variable names only, never their values."),
-        state.isAdmin ? null : h("p", { class: "vc-muted", "data-testid": "vc-readonly" }, "Ask an owner or admin to connect it.")
+        state.isAdmin ? signInControl() : h("p", { class: "vc-muted", "data-testid": "vc-readonly" }, "Ask an owner or admin to connect it.")
       );
     } else if (d.state === "revoked_or_expired") {
       parts.push(
         h(
           "p",
           { class: "vc-banner vc-banner-error", "data-testid": "vc-revoked" },
-          h("strong", null, "Vercel is not accepting this token. "),
-          "It may have been revoked or have expired. Until it is replaced, we cannot check your environment variables."
+          h("strong", null, d.method === "oauth" ? "Your Vercel sign-in has expired. " : "Vercel is not accepting this token. "),
+          d.method === "oauth"
+            ? "Sign in again to reconnect. Until then, we cannot check your environment variables."
+            : "It may have been revoked or have expired. Until it is replaced, we cannot check your environment variables."
         ),
         d.check ? h("p", { class: "vc-muted", "data-testid": "vc-revoked-check" }, d.check.sentence) : null,
         actions()
@@ -346,6 +387,13 @@ export function mountVercel(host) {
       tokenInput.value = teamInput.value = "";
       formHost.replaceChildren();
     }
+  }
+
+  // Back from Vercel: the callback sends the browser to /?vercel=<outcome>. Only a word from the fixed list above is used, and the address is then cleaned.
+  const returned = new URLSearchParams(window.location.search).get("vercel");
+  if (returned !== null && Object.hasOwn(SIGN_IN_RETURN, returned)) {
+    setNotice(SIGN_IN_RETURN[returned][0], SIGN_IN_RETURN[returned][1]);
+    window.history.replaceState(null, "", window.location.pathname);
   }
 
   render();
