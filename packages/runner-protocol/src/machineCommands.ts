@@ -85,8 +85,8 @@ export const GH_DEVICE_URL = "https://github.com/login/device" as const;
 export const GH_DEVICE_URL_PATTERN = /^https:\/\/github\.com\/login\/device$/;
 export const GH_USER_CODE_PATTERN = /^[A-Z0-9]{4}-[A-Z0-9]{4}$/;
 export const ghLoginReportPath = (requestId: string): string => `/api/runner/machine-login/${requestId}/gh-report`;
-/** The closed words a GitHub sign-in may fail with. `already_signed_in`: github.com already has an account on the machine (one account per machine keeps every sign-out unambiguous), so no second sign-in is started. `signout_failed`: the sign-out that undoes a sign-in the cloud no longer wants did not succeed. */
-export const GH_LOGIN_FAILURE_CODES = ["unsupported_platform", "not_managed", "busy", "gh_missing", "start_failed", "already_signed_in", "bad_link", "no_link", "link_refused", "link_unsent", "login_failed", "timeout", "cancelled", "signout_failed"] as const;
+/** The closed words a GitHub sign-in may fail with. `already_signed_in`: github.com already has an account on the machine (one account per machine keeps every sign-out unambiguous), so no second sign-in is started. `signout_failed`: the sign-out that undoes a sign-in the cloud no longer wants did not succeed. `setup_git_failed`: `gh auth setup-git` (git's credential helper) failed after the sign-in, so the account was signed out again. */
+export const GH_LOGIN_FAILURE_CODES = ["unsupported_platform", "not_managed", "busy", "gh_missing", "start_failed", "already_signed_in", "bad_link", "no_link", "link_refused", "link_unsent", "login_failed", "timeout", "cancelled", "signout_failed", "setup_git_failed"] as const;
 export const GhLoginReport = strict({ state: z.enum(["awaiting_code", "done", "failed"]), device_url: z.string().regex(GH_DEVICE_URL_PATTERN).optional(), user_code: z.string().regex(GH_USER_CODE_PATTERN).optional(), failure_code: z.enum(GH_LOGIN_FAILURE_CODES).optional() }).superRefine((r, ctx) => {
   const both = r.device_url !== undefined && r.user_code !== undefined;
   const none = r.device_url === undefined && r.user_code === undefined;

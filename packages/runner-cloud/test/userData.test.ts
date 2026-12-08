@@ -82,7 +82,7 @@ describe("renderUserData (D#845 MC-5)", () => {
     expect(script).toContain("useradd --create-home --shell /bin/bash fx");
     expect(script).not.toMatch(/useradd[^\n]*(-G|--groups|-p |--password)/);
     expect(script).not.toMatch(/sudo|NOPASSWD/);
-    expect(script).toContain("apt-get install -y git python3 bubblewrap socat build-essential gh nodejs");
+    expect(script).toContain("apt-get install -y git python3 python3-venv python3-pip bubblewrap socat build-essential gh nodejs");
     expect(script).toContain("node_22.x");
     expect(script).toContain("apt-get install -y unattended-upgrades");
     expect(file(renderUserData(input()), "/etc/apt/apt.conf.d/20auto-upgrades").content).toContain('Unattended-Upgrade "1"');
@@ -341,9 +341,9 @@ describe("renderUserData: protection bypass (staging only)", () => {
 
   it("absent: the user_data is byte-for-byte what it was before the option existed", () => {
     const text = renderUserData(input());
-    // The digest was taken from the unchanged function (the version before this option) on this exact input; re-taken when socat and the AppArmor step were added to the bootstrap, and again when gh (from GitHub's signed apt repository) and its verify check were added (D#587), with the option absent.
-    expect(createHash("sha256").update(text).digest("hex")).toBe("1f85aa812016c7b7722b98c2e5b79ad7be5ff977c713e4b33466b61379b4a9f0");
-    expect(Buffer.byteLength(text)).toBe(8041);
+    // The digest was taken from the unchanged function (the version before this option) on this exact input; re-taken when socat and the AppArmor step were added to the bootstrap, when gh (from GitHub's signed apt repository) and its verify check were added, and again when python3-venv and python3-pip joined the package list (D#587), with the option absent.
+    expect(createHash("sha256").update(text).digest("hex")).toBe("74ac0e0cba404c825f7f371a2090634e6003838e265bd0d19fb0e208353ac8f3");
+    expect(Buffer.byteLength(text)).toBe(8066);
     expect(renderUserData(input({ protectionBypass: undefined }))).toBe(text);
     expect(text).not.toMatch(/bypass|protection/i);
   });

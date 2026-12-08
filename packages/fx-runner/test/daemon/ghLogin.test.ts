@@ -4,7 +4,7 @@ import path from "node:path";
 import { GH_DEVICE_URL, type GhLoginReport } from "@fulcrumaxe/runner-protocol";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { ClaudeLoginHost, LoginChild, LoginSpawnSpec } from "../../src/daemon/claudeLogin.js";
-import { GH_LINK_LIMIT_MS, GH_LOGIN_ARGS, GH_TOKEN_ARGS, GH_STATUS_LIMIT_MS, GH_LOGIN_CWD_DIR, GH_LOGIN_LIMIT_MS, GH_LOGOUT_ARGS, createGhLoginRunner, ghRelayOf } from "../../src/daemon/ghLogin.js";
+import { GH_LINK_LIMIT_MS, GH_LOGIN_ARGS, GH_TOKEN_ARGS, GH_STATUS_LIMIT_MS, GH_LOGIN_CWD_DIR, GH_LOGIN_LIMIT_MS, GH_LOGOUT_ARGS, GH_SETUP_GIT_ARGS, createGhLoginRunner, ghRelayOf } from "../../src/daemon/ghLogin.js";
 
 /**
  * D#845 ON-19c: the GitHub sign-in relay, against a stand-in host (no process is started). SPIKE is what the real `gh` 2.101.0 printed in a throwaway container on a pty, byte for byte, with a fresh unusable device code
@@ -23,6 +23,9 @@ let logs: string[];
 let spawned: LoginSpawnSpec[];
 /** The `gh auth token` presence checks (they are not sign-ins, so they are not in `spawned`) and what each exits with: 1 (no account) unless a test says otherwise; `hang` never exits, `null` is a process that did not run. */
 let tokenCalls: LoginSpawnSpec[];
+/** The `gh auth setup-git` runs (after a successful sign-in) and what each exits with: 0 unless a test says otherwise; `throw` is a start that fails. */
+let setupGitCalls: LoginSpawnSpec[];
+let setupGitExit: number | null | "throw";
 let statusExit: number | null | "hang";
 let child: { out: (t: string) => void; exit: (c: number | null) => void; killed: number; wrote: string[] };
 let timers: Array<{ ms: number; fn: () => void; live: boolean }>;
@@ -38,6 +41,11 @@ const host = (over: Partial<ClaudeLoginHost> = {}): ClaudeLoginHost => ({
     if (spec.args.join(" ") === GH_TOKEN_ARGS.join(" ")) {
       tokenCalls.push(spec);
       return { write: () => undefined, onOutput: () => undefined, onExit: (cb) => (statusExit === "hang" ? undefined : cb(statusExit)), kill: () => undefined };
+    }
+    if (spec.args.join(" ") === GH_SETUP_GIT_ARGS.join(" ")) {
+      setupGitCalls.push(spec);
+      if (setupGitExit === "throw") throw new Error("no start");
+      return { write: () => undefined, onOutput: () => undefined, onExit: (cb) => cb(setupGitExit === "throw" ? null : setupGitExit), kill: () => undefined };
     }
     spawned.push(spec);
     const outs: Array<(t: string) => void> = [];
@@ -86,6 +94,8 @@ beforeEach(() => {
   logs = [];
   spawned = [];
   tokenCalls = [];
+  setupGitCalls = [];
+  setupGitExit = 0;
   statusExit = 1;
   timers = [];
   cloudAnswer = "recorded";
@@ -366,6 +376,60 @@ describe("cancel, sign-out during a sign-in, and the fail-safe", () => {
     expect(spawned[1]).toMatchObject({ args: LOGOUT });
     child.exit(0);
     expect(await out).toEqual({ ok: true });
+  });
+
+  it("a successful sign-in runs gh auth setup-git (fixed arguments, the CLI's own directory first on PATH) before it reports done", async () => {
+    const r = make();
+    await relayed(r);
+    child.exit(0);
+    await r.idle();
+    expect(setupGitCalls).toHaveLength(1);
+    expect(setupGitCalls[0]).toMatchObject({ file: "/opt/fake/bin/gh", args: ["auth", "setup-git", "--hostname", "github.com"] });
+    expect(setupGitCalls[0]!.env["PATH"]!.startsWith("/opt/fake/bin:")).toBe(true);
+    expect(setupGitCalls[0]!.env).toMatchObject({ GH_PROMPT_DISABLED: "1" });
+    expect(reports.at(-1)).toEqual({ state: "done" });
+  });
+
+  it("once gh exits 0 the sign-in's own time limits are cancelled: a ten-minute limit that falls during the wiring cannot report timeout for a signed-in machine", async () => {
+    const r = make();
+    await relayed(r);
+    child.exit(0);
+    fire(GH_LOGIN_LIMIT_MS);
+    fire(GH_LINK_LIMIT_MS);
+    await r.idle();
+    expect(reports.at(-1)).toEqual({ state: "done" });
+    expect(reports.some((x) => x.state === "failed")).toBe(false);
+    expect(timers.filter((t) => t.ms === GH_LOGIN_LIMIT_MS || t.ms === GH_LINK_LIMIT_MS).every((t) => !t.live)).toBe(true);
+  });
+
+  it("a gh auth setup-git that fails is reported as the named setup_git_failed (not done), logged without gh text, and the account is signed out again", async () => {
+    setupGitExit = 1;
+    const r = make();
+    await relayed(r);
+    child.exit(0);
+    await tick();
+    await tick();
+    // the sign-out that undoes the account (a fixed-argument gh auth logout) is the second process
+    expect(spawned).toHaveLength(2);
+    expect(spawned[1]).toMatchObject({ file: "/opt/fake/bin/gh", args: LOGOUT });
+    child.exit(0);
+    await r.idle();
+    expect(reports.at(-1)).toEqual({ state: "failed", failure_code: "setup_git_failed" });
+    expect(reports.some((x) => x.state === "done")).toBe(false);
+    expect(logs.join("\n")).toContain("setup-git did not succeed");
+  });
+
+  it("a gh auth setup-git that cannot start is named too; when the sign-out undo also fails, signout_failed is what the person sees", async () => {
+    setupGitExit = "throw";
+    const r = make();
+    await relayed(r);
+    child.exit(0);
+    await tick();
+    await tick();
+    child.exit(1); // the undo fails too
+    await r.idle();
+    expect(reports.at(-1)).toEqual({ state: "failed", failure_code: "signout_failed" });
+    expect(reports.some((x) => x.state === "done")).toBe(false);
   });
 
   it("a process that exits 0 after the person entered the code, when the cloud refuses the done report (cancelled or over), is signed out again with fixed arguments", async () => {

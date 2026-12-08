@@ -87,10 +87,11 @@ describe("engine-bridge enable", () => {
   });
 
   it("refuses a second repo on a state directory another repo has, the engine's shared default included, and takes it once the first is disabled", async () => {
-    // No --state-dir and no AUTONOMOUS_TEAM_STATE_DIR: the engine's default, shared by every project on the machine.
+    // No --state-dir and no AUTONOMOUS_TEAM_STATE_DIR: the project's own directory, named from the repository (the install makes it).
     expect(await cli("engine-bridge", "enable", "--repo", "acme/widgets", "--repo-root", repoRoot)).toBe(0);
-    expect(saved()![0]!.state_dir).toBe(path.join(home, ".autonomous-forever-state"));
-    expect(await cli("engine-bridge", "enable", "--repo", "acme/gadgets", "--repo-root", repoRoot)).toBe(2);
+    expect(saved()![0]!.state_dir).toBe(path.join(home, ".widgets-state"));
+    // A second repo given that same directory is refused; its own default is a different one.
+    expect(await cli("engine-bridge", "enable", "--repo", "acme/gadgets", "--repo-root", repoRoot, "--state-dir", path.join(home, ".widgets-state"))).toBe(2);
     expect(err.join("")).toContain("already belongs to another bridged repo");
     expect(saved()).toHaveLength(1);
     expect(await cli("engine-bridge", "enable", "--repo", "acme/gadgets", "--repo-root", repoRoot, "--state-dir", path.join(root, "s2"))).toBe(0);
@@ -128,10 +129,10 @@ describe("engine-bridge enable", () => {
   });
 
   it("says which state directory it bound and why, and warns when no engine-events.jsonl is there (the repo root does not choose it)", async () => {
-    // Neither --state-dir nor the environment variable: the shared default, which has no events file. The live check of 11-18 enabled like this and uploaded nothing.
+    // Neither --state-dir nor the environment variable: the project's default, named from the repository, which has no events file until the engine runs.
     expect(await cli("engine-bridge", "enable", "--repo", "acme/widgets", "--repo-root", repoRoot)).toBe(0);
     const text = out.join("");
-    expect(text).toContain(path.join(home, ".autonomous-forever-state"));
+    expect(text).toContain(path.join(home, ".widgets-state"));
     expect(text).toContain("neither --state-dir nor AUTONOMOUS_TEAM_STATE_DIR was given, and --repo-root does not choose it");
     expect(text).toContain("no engine-events.jsonl there yet");
     out.length = 0;

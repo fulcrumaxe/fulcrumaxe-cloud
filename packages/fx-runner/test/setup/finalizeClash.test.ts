@@ -16,6 +16,7 @@ const PLAN_FILES = [
   { path: "docs/PRD.md", content: "# Plan\n\nThe plan.\n" },
   { path: "epics/01-A1.md", content: "# Epic 1\n" },
   { path: "epics/02-B2.md", content: "# Epic 2\n" },
+  { path: ".autonomous-team/roadmap.json", content: '{"approved":true}\n' },
 ];
 const dirs: string[] = [];
 afterEach(() => {
@@ -68,6 +69,50 @@ describe("FINALIZE and a plan file that already exists (D#845 C-A1)", () => {
     expect(existsSync(path.join(r.W, "epics"))).toBe(false);
     expect(r.g("rev-parse", "HEAD").stdout.trim()).toBe(r.base);
     expect(r.g("status", "--porcelain").stdout).toBe("");
+  });
+
+  it("the first clash is named on stderr, by its path and nothing else", () => {
+    const r = rig({ "docs/PRD.md": "# My own PRD\n SECRET-BODY\n" });
+    const done = r.finalize();
+    expect(done.status).toBe(FINALIZE_PLAN_PATH_EXISTS_EXIT);
+    expect(done.stderr).toContain("fx-setup: plan_path_exists: docs/PRD.md\n");
+    expect(done.stderr).not.toContain("SECRET-BODY");
+    expect(r.finalize().stderr.match(/plan_path_exists:/g)).toHaveLength(1);
+  });
+
+  it("a folder that is a file names the folder", () => {
+    expect(rig({ docs: "i am a file\n" }).finalize().stderr).toContain("fx-setup: plan_path_exists: docs\n");
+  });
+
+  it(".autonomous-team/roadmap.json already in the base is no clash: the cloud's layout check exempts the engine's folder, and the approved plan's roadmap replaces it", () => {
+    const r = rig({ ".autonomous-team/roadmap.json": '{"mine":true}\n', ".autonomous-team/engine-install.json": "{}\n" });
+    const done = r.finalize();
+    expect(done.status, done.stderr).toBe(0);
+    expect(readFileSync(path.join(r.W, ".autonomous-team/roadmap.json"), "utf8")).toBe('{"approved":true}\n');
+    expect(readFileSync(path.join(r.W, ".autonomous-team/engine-install.json"), "utf8")).toBe("{}\n");
+    expect(r.g("rev-list", "--count", `${r.base}..HEAD`).stdout.trim()).toBe("1");
+  });
+
+  it(".autonomous-team/roadmap.json that is a link in the base is a clash: nothing is written through it, and the path is named", () => {
+    for (const target of ["../README.md", "nowhere"]) {
+      const r = rig({ ".autonomous-team/roadmap.json": { link: target } });
+      const done = r.finalize();
+      expect(done.status, target).toBe(FINALIZE_PLAN_PATH_EXISTS_EXIT);
+      expect(done.stderr).toContain("fx-setup: plan_path_exists: .autonomous-team/roadmap.json\n");
+      expect(readFileSync(path.join(r.W, "README.md"), "utf8")).toBe("hello\n");
+      expect(r.g("rev-parse", "HEAD").stdout.trim()).toBe(r.base);
+    }
+  });
+
+  it("an .autonomous-team that is a link or a file in the base is a clash, like docs and epics", () => {
+    for (const target of [".", "README.md", "nowhere"]) {
+      const r = rig({ ".autonomous-team": { link: target } });
+      const done = r.finalize();
+      expect(done.status, target).toBe(FINALIZE_PLAN_PATH_EXISTS_EXIT);
+      expect(done.stderr).toContain("fx-setup: plan_path_exists: .autonomous-team\n");
+      expect(r.g("rev-parse", "HEAD").stdout.trim()).toBe(r.base);
+    }
+    expect(rig({ ".autonomous-team": "i am a file\n" }).finalize().status).toBe(FINALIZE_PLAN_PATH_EXISTS_EXIT);
   });
 
   it("an existing epics file with different content is kept the same way, and an unrelated file in epics does not matter", () => {
