@@ -30,6 +30,7 @@ import { operatorMode } from "@fx/worker";
 import { httpRunActionSignalFromEnv } from "@fx/api/src/runActions/httpSignal.js";
 import { machineServerDeps } from "@fx/api/src/machines/servers.js";
 import { failRunnerLeases, runnerDeps } from "../../../../lib/runnerRoutes";
+import { operateOnNow } from "../../../../lib/onboardingHandoff";
 import { startPark, startServerDelete, startStatusWorker, startUnpark } from "../../../../lib/machineServers";
 import { getWorker, previewEnabled, workerConfigured } from "../../../../lib/worker";
 import { createStartRetryPush, openPublicPullRequestViaWorker } from "../../../../lib/retryPush";
@@ -94,6 +95,8 @@ engineSettingsDeps.getVisibility = () => (accountId, repoId) => (engineVisibilit
 // PH-4.9-F3: the new-project interview confirms `kind: "new"`, which the server only accepts for a repo GitHub says has no commit.
 let engineIsNew: ReturnType<typeof createAppRepoIsNew> | undefined;
 engineSettingsDeps.getIsNew = () => (accountId, repoId) => (engineIsNew ??= createAppRepoIsNew()).isNew({ accountId, repoId });
+// D#845 (push, not poll): operate switched on, or a repo ticked while it is on, starts that account's queued sessions right after the response; the reconcile tick is the backstop.
+engineSettingsDeps.afterOperateOn = (accountId) => operateOnNow(undefined, accountId);
 // D#893 G8: the repo preflight reads the repo's settings through the App's read-only installation token (Metadata read), one client per call.
 repoPreflightDeps.open = (target) => openInstallationHttp("read", target);
 // The engine panels count the runner's wake check (`seen:<rid>`) as hearing from it, so a quiet runner that uploads every 5 minutes still reads live.

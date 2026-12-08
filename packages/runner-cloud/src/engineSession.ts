@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import { ENGINE_VERSION_PATTERN, MACHINE_JOB_MAX_LIFE_S, type ENGINE_STOP_REASONS, type MachineJob } from "@fulcrumaxe/runner-protocol";
+import { markRunnerWork } from "@fx/core/src/pendingWork.js";
 import { lockEngineQuantity } from "@fx/core/src/onboarding/liveEngines.js";
 import { engineCoverageRefusal, readEngineCoverage } from "@fx/core/src/onboarding/engineCoverage.js";
 import { personalBindingHolds, readRepoGithubIdentity } from "@fx/db/src/repoGithubIdentity.js";
@@ -235,7 +236,7 @@ export async function issueEngineSessionStart(deps: RunnerCloudDeps, principal: 
     if (error instanceof RunPullRequestError) throw error.retryable ? refuse(503, "github_unavailable", "GitHub could not be read now") : refuse(502, "github_refused", "GitHub refused the read");
     throw error;
   }
-  return asPerson(() => tenant(async (client) => {
+  const issued = await asPerson(() => tenant(async (client) => {
     await requireOwnerOrAdmin(client);
     // One issuer per repo at a time, so two clicks issue one start.
     await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`engine_session:${accountId}:${repoId}`]);
@@ -261,6 +262,10 @@ export async function issueEngineSessionStart(deps: RunnerCloudDeps, principal: 
     await client.query("SELECT audit_write('engine_session.started', $1::jsonb)", [JSON.stringify({ repo_id: repoId, job_id: jobId, resume })]);
     return { job_id: jobId, kind: "engine_session_start" as const, operate_epoch: operate.epoch, already_issued: false };
   }));
+  // Push, not poll: the runner learns of the new job at once, from every person start path (the Start button, a cancelled park, an abandoned move). A hint written after the commit and only for a job issued now;
+  // the next claim finds the job whatever happens to the hint.
+  if (!issued.already_issued) void markRunnerWork(accountId);
+  return issued;
 }
 
 /** The body of a stop or delete, inside the caller's tenant transaction, after the owner or admin check and with the repo's advisory lock held. Shared by the issuers and by the retry of a failed stop. */
@@ -325,5 +330,7 @@ export const issueEngineSessionDelete = async (deps: RunnerCloudDeps, principal:
  */
 export async function startEngine(deps: RunnerCloudDeps, principal: SessionPrincipal, repoId: string): Promise<RunnerHttpResponse> {
   if (!UUID.test(repoId)) throw refuse(404, "not_found", "no such repository");
-  return { status: 200, body: await issueEngineSessionStart(deps, principal, repoId.toLowerCase()), headers: NO_STORE };
+  const issued = await issueEngineSessionStart(deps, principal, repoId.toLowerCase());
+  // The wake is written inside issueEngineSessionStart, after its commit.
+  return { status: 200, body: issued, headers: NO_STORE };
 }

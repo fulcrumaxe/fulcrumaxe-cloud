@@ -1054,7 +1054,7 @@ test.describe("Team app", () => {
   };
   const activeId = (page: Page) => page.evaluate(() => document.activeElement?.getAttribute("data-testid") ?? document.activeElement?.getAttribute("data-focus"));
   const CMDS = `${BASE}/repos/${REPO_A}/commands`;
-  const SENT = "Sent. Waiting for the runner to pick it up.";
+  const SENT = "Sent. Waiting for the engine.";
   const watchSaid = (page: Page) => page.evaluate((sel) => {
     const w = window as unknown as { __said: number };
     w.__said = 0;
@@ -1147,7 +1147,12 @@ test.describe("Team app", () => {
     for (const [id, kind] of [["tm-op-start", "start_day"], ["tm-op-pause", "pause_loop"], ["tm-op-resume", "resume_loop"]] as const) {
       await press(t(page, id));
       await expect(live).toHaveText(SENT);
-      await expect(t(page, id)).not.toHaveAttribute("aria-disabled", "true");
+      // Start day holds while its command is on its way (one press, one command); the other two stay usable. The panel says the command is waiting for the engine.
+      if (kind === "start_day") {
+        await expect(t(page, id)).toHaveAttribute("aria-disabled", "true");
+        await expect(t(page, "tm-op-engine")).toHaveText(SENT);
+        await t(page, id).dispatchEvent("click");
+      } else await expect(t(page, id)).not.toHaveAttribute("aria-disabled", "true");
       expect(await activeId(page)).toBe(id);
       expect(mock.posts.at(-1)).toEqual({ path: CMDS, body: { kind, args: {} } });
     }

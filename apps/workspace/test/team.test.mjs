@@ -8,7 +8,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import { DELETE_URL, LOG_LIMIT, REPOS_URL, SETTINGS_URL, clearHaltUrl, commandUrl, commandsUrl, createTeamApi, dialUrl, dialsUrl, haltUrl, lanesUrl, logUrl, panelUrl } from "../apps/team/team-model.js";
-import { DIAL_CLASSES, ENGINE_DIALS, HALT_WORDS, OP_WORDS, REFUSALS, ROLES, TTL, agentWords, cancelFailure, commandRow, dialFailure, haltFailure, lockReason, readCommands, readDials, sendFailure } from "../apps/team/team-operate.js";
+import { DIAL_CLASSES, ENGINE_DIALS, HALT_WORDS, OP_WORDS, REFUSALS, ROLES, TTL, agentWords, cancelFailure, commandRow, dialFailure, haltFailure, engineStartLine, lockReason, readCommands, readDials, sendFailure, startDayPending } from "../apps/team/team-operate.js";
 import { DEBOUNCE_MS, LANE_PAGES, LOG_WINDOW, ROADMAP_PAGE, SAFETY_MS, SOURCE_LIMIT_S, WORDS, agentRow, asOfWords, chipOf, createTeam, describe as describeState, failureSentence, gapBanner, githubLink, hm, isStale, laneRows, logRow, planView, readEnvelope, readPlan, readRepos, readSettings, readStats, readUsage, sourceNotices, statsView, usageView } from "../apps/team/team-model.js";
 import { HOSTILE, REPO_A, REPO_B, makeFixtures } from "./fixtures/team/fixtures.mjs";
 
@@ -1383,6 +1383,42 @@ describe("operate: the three engine dials", () => {
   });
 });
 
+describe("operate: the engine's start in words, and the Start day button while a command is out", () => {
+  const NOW = Date.parse("2026-12-08T12:00:00Z");
+  const cmd = (over = {}) => ({ id: "c1", kind: "start_day", args: {}, state: "pending", expiresAt: new Date(NOW + 600000).toISOString(), ackedAt: "", ...over });
+  it("a Start day that is pending or delivered holds the button; applied, refused, expired and cancelled ones, and other kinds, do not", () => {
+    expect(startDayPending([cmd()], NOW)).toBe(true);
+    expect(startDayPending([cmd({ state: "delivered" })], NOW)).toBe(true);
+    expect(startDayPending([cmd({ state: "applied" })], NOW)).toBe(true); // applied with no report is still delivered
+    expect(startDayPending([cmd({ state: "applied", ackedAt: new Date(NOW).toISOString() })], NOW)).toBe(false);
+    expect(startDayPending([cmd({ state: "refused" }), cmd({ state: "cancelled" })], NOW)).toBe(false);
+    expect(startDayPending([cmd({ expiresAt: new Date(NOW - 1000).toISOString() })], NOW)).toBe(false);
+    expect(startDayPending([cmd({ kind: "pause_loop" })], NOW)).toBe(false);
+    expect(startDayPending(null, NOW)).toBe(false);
+  });
+  it("the line is Sent while a command or a fresh operate-on is waiting, then Engine starting on the machine, then nothing once it runs", () => {
+    const st = (op, settings = { operate: true }) => ({ settings, op: { commands: null, awaitStartAt: 0, ...op } });
+    const repo = (state, machine = "Garage box") => ({ facts: { machine, session: state ? { state } : null } });
+    expect(engineStartLine(st({ commands: [cmd()] }), repo(null), NOW)).toEqual({ kind: "sent", text: "Sent. Waiting for the engine." });
+    expect(engineStartLine(st({ awaitStartAt: NOW - 60000 }), repo("stopped"), NOW)).toMatchObject({ kind: "sent" });
+    expect(engineStartLine(st({ awaitStartAt: NOW - 11 * 60000 }), repo("stopped"), NOW).text).toBe(""); // not sticky: the command's own life
+    expect(engineStartLine(st({ awaitStartAt: NOW - 1000 }, { operate: false }), repo("stopped"), NOW).text).toBe(""); // switched off again
+    expect(engineStartLine(st({ commands: [cmd()] }), repo("starting"), NOW)).toEqual({ kind: "starting", text: "Engine starting on Garage box." });
+    expect(engineStartLine(st({}), repo("starting", ""), NOW).text).toBe("Engine starting.");
+    expect(engineStartLine(st({ awaitStartAt: NOW }), repo("running"), NOW).text).toBe(""); // already up: nothing to wait for
+    expect(engineStartLine(st({ commands: [cmd()] }), repo("running"), NOW).kind).toBe("sent"); // a Start day still on its way is said whatever the session shows
+  });
+  it("a press while a Start day is on its way sends nothing; describe says the button is held", async () => {
+    const { t, f } = await operating({ ["GET " + commandsUrl(REPO_A) + "?limit=50"]: F.commands([F.command({ kind: "start_day", state: "pending", expires_at: new Date(Date.now() + 600000).toISOString() })]) });
+    await t.refresh();
+    f.log.length = 0;
+    expect(t.view().operate.start.pending).toBe(true);
+    expect(await t.operate.startDay()).toBe(false);
+    expect(sends(f)).toEqual([]);
+    expect(t.view().operate.start.line.kind).toBe("sent");
+  });
+});
+
 describe("operate: the switch", () => {
   it("turning operate on writes only operate_enabled and reads the settings again", async () => {
     const { t, f } = team({});
@@ -1391,7 +1427,12 @@ describe("operate: the switch", () => {
     await t.operate.setOperate(true);
     expect(f.log[0]).toEqual(["PUT", SETTINGS_URL, { operate_enabled: true }]);
     expect(f.log[1][1]).toBe(SETTINGS_URL);
+    // the cloud starts the engine in the same request, so the person is told it was sent; switching it off only says saved
+    expect(t.state.op.notice).toBe(OP_WORDS.sent);
+    expect(t.state.op.awaitStartAt).toBeGreaterThan(0);
+    await t.operate.setOperate(false);
     expect(t.state.op.notice).toBe(OP_WORDS.operateSaved);
+    expect(t.state.op.awaitStartAt).toBe(0);
   });
   it("a refusal on the switch says only an owner or admin can do it", async () => {
     const { t } = team({}, { ["PUT " + SETTINGS_URL]: fail(403, "forbidden") });

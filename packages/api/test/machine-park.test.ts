@@ -1,5 +1,5 @@
 import { generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Pool, PoolClient } from 'pg';
 import { signMachineJob, type MachineJob } from '@fulcrumaxe/runner-protocol';
 import { createPool } from '@fx/db/src/pool.js';
@@ -14,6 +14,7 @@ import { ROUTES } from '../src/routes/index.js';
 import { machineServerDeps, type PriceTriple, type ServerCtx } from '../src/machines/servers.js';
 import { PARK_WAITS, advancePark, cancelPark, giveUpPark, parkHooks, requestPark, retryPark } from '../src/machines/park.js';
 import { advanceServer, deleteManagedServer, sweepOrphans } from '../src/machines/lifecycle.js';
+import { runnerWorkKeyFor, setPendingHooks } from '@fx/core/src/pendingWork.js';
 import { issueEngineSessionStart } from '../../runner-cloud/src/engineSession.js';
 import { seedAccountWithMember } from './helpers/seed.js';
 
@@ -706,8 +707,16 @@ describe('machine servers: park', () => {
       await admin.query(`UPDATE managed_servers SET status = 'parking' WHERE id = $1`, [s.id]);
       expect(await startsOf()).toBe(before);
       // Cancel: the row is restored first, so the unwind's own start is accepted
+      // The runner is woken for that start (D#845 push on operate), and only after the job row exists.
+      const wakes: Array<{ key: string; startsThen: number }> = [];
+      setPendingHooks({ store: { get: async () => null, set: async (key: string) => void wakes.push({ key, startsThen: await startsOf() }), delete: async () => undefined } });
       await call(who, 'POST', `/${s.id}/park/cancel`);
-      expect(await drive(who, s.id, deps)).toBe('cancelled');
+      try {
+        expect(await drive(who, s.id, deps)).toBe('cancelled');
+      } finally {
+        setPendingHooks(null);
+      }
+      await vi.waitFor(() => expect(wakes.filter((w) => w.key === runnerWorkKeyFor(who.accountId))).toEqual([{ key: runnerWorkKeyFor(who.accountId), startsThen: before + 1 }]));
       expect(await row(s.id)).toMatchObject({ status: 'ready' });
       expect(await startsOf()).toBe(before + 1);
     });

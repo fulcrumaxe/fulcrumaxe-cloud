@@ -7,6 +7,7 @@ import type { ReconcileHandlerDeps } from "../app/api/cron/reconcile/handler";
  *
  *   `push ok` report  -> the install pull request (the runner's progress route calls `installPrNow` after it has answered)
  *   install PR merged -> the finish phase (Discussions, team-log issue, the twin's files), then the first engine session start (the GitHub webhook calls `finishNow` after it has answered)
+ *   operate switched on, or a repo ticked while it is on -> that account's queued `operate_on` starts (the settings route calls `operateOnNow` once its write has committed)
  *
  * Both run the very steps the tick runs (`setupInstallStep`, `setupFinishStep`, and the same first-start pass), over the same claims: each claim is taken under a database lease, so an immediate pass and a tick that race
  * never both act, and a finish pass that fails gives its claim back so the next pass retries at once (the install pass leaves its claim for the lease to lapse and the tick to redo). Nothing here throws into the request; a failure is reported by code on stdout/error events.
@@ -78,6 +79,23 @@ export async function drainSetupFinish(deps: HandoffDeps = defaultHandoffDeps, s
   }
 }
 
+/**
+ * One immediate pass of the start issuers for one account, after operate went on (or a repo was ticked while it is on). It is the very pass the tick runs, held to that account: it drains the account's operate queue and issues what is due
+ * through `engine_system_start_issue`, so the spend guard and every gate run as they do on the tick, and a tick that races it finds the cause consumed (`cause_gone`). A GitHub that cannot be asked, a refused gate or an error leaves the
+ * start to the tick; nothing here throws into the request.
+ */
+export async function drainOperateOn(deps: HandoffDeps = defaultHandoffDeps, accountId: string): Promise<void> {
+  try {
+    const reconcile = await deps.reconcile();
+    if (!reconcile.engineSystemStarts) return;
+    const deadline = Date.now() + HANDOFF_START_BUDGET_MS;
+    const pass = await reconcile.engineSystemStarts({ accountId, msLeft: () => Math.max(0, deadline - Date.now()) });
+    console.log(JSON.stringify({ event: "onboarding.operate_on_pass", issued: pass.issued, not_configured: pass.not_configured }));
+  } catch (err) {
+    deps.reportError(err, { stage: "onboarding.handoff_operate_on", code: "internal_error" });
+  }
+}
+
 /** Starts the install pull request pass and keeps it alive past the response. Never throws, never waits. */
 export function installPrNow(deps: HandoffDeps = defaultHandoffDeps): void {
   deps.keepAlive(drainInstallPr(deps));
@@ -86,4 +104,9 @@ export function installPrNow(deps: HandoffDeps = defaultHandoffDeps): void {
 /** Starts the finish pass and keeps it alive past the response. Never throws, never waits. With a setup id the pass works on that setup alone (a person's merge); without one it takes the due setups, a handful at most (the webhook's delivery, which names none). */
 export function finishNow(deps: HandoffDeps = defaultHandoffDeps, setupId?: string): void {
   deps.keepAlive(drainSetupFinish(deps, setupId));
+}
+
+/** Starts the account's operate-on start pass and keeps it alive past the response. Never throws, never waits. */
+export function operateOnNow(deps: HandoffDeps = defaultHandoffDeps, accountId: string): void {
+  deps.keepAlive(drainOperateOn(deps, accountId));
 }

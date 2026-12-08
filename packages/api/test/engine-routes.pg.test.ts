@@ -595,6 +595,43 @@ describe('engine read routes and settings [pg]', () => {
     expect((await call(owner(), 'PUT', '/engine/settings', { repo_ids: [randomUUID()] })).status).toBe(404);
   });
 
+  it('settings: switching operate on (or ticking a repo while it is on) calls the immediate-start hook once, after the write; switching it off, a repeat and a failing hook change nothing about the answer', async () => {
+    engineSettingsDeps.getVisibility = () => async () => 'private';
+    const was = (await q(`SELECT watch_enabled FROM engine_bridge_settings WHERE account_id = $1`, [A.accountId])).rows[0].watch_enabled as boolean;
+    await q(`UPDATE engine_bridge_settings SET watch_enabled = true, operate_enabled = false WHERE account_id = $1`, [A.accountId]);
+    const calls: string[] = [];
+    engineSettingsDeps.afterOperateOn = (accountId) => void calls.push(accountId);
+    try {
+      expect((await call(owner(), 'PUT', '/engine/settings', { operate_enabled: true })).body.operate_enabled).toBe(true);
+      expect(calls).toEqual([A.accountId]);
+      // already on, nothing ticked: no second start pass
+      await call(owner(), 'PUT', '/engine/settings', { operate_enabled: true });
+      expect(calls).toHaveLength(1);
+      // a new repo ticked while operate is on
+      const second = randomUUID();
+      await q(`INSERT INTO repos (id, account_id, installation_id, gh_repo_id, product, gh_owner, gh_name, execution_mode) SELECT $1, account_id, installation_id, 9201, 'team', 'acme', 'tick', 'runner_local' FROM repos WHERE id = $2`, [second, A.repoId]);
+      expect((await call(owner(), 'PUT', '/engine/settings', { repo_ids: [A.repoId, second] })).status).toBe(200);
+      expect(calls).toHaveLength(2);
+      // an untick, then off: starts nothing
+      await call(owner(), 'PUT', '/engine/settings', { repo_ids: [A.repoId] });
+      expect((await call(owner(), 'PUT', '/engine/settings', { operate_enabled: false })).status).toBe(200);
+      expect(calls).toHaveLength(2);
+      // a hook that throws never fails the request: the tick issues the start
+      engineSettingsDeps.afterOperateOn = () => { throw new Error('boom'); };
+      const on = await call(owner(), 'PUT', '/engine/settings', { operate_enabled: true });
+      expect(on.status).toBe(200);
+      expect(on.body.operate_enabled).toBe(true);
+      // a member's refused write never reaches the hook
+      engineSettingsDeps.afterOperateOn = (accountId) => void calls.push(accountId);
+      await call(owner(), 'PUT', '/engine/settings', { operate_enabled: false });
+      expect((await call(member, 'PUT', '/engine/settings', { operate_enabled: true })).status).toBe(403);
+      expect(calls).toHaveLength(2);
+    } finally {
+      engineSettingsDeps.afterOperateOn = null;
+      await q(`UPDATE engine_bridge_settings SET operate_enabled = false, watch_enabled = $2 WHERE account_id = $1`, [A.accountId, was]);
+    }
+  });
+
   it('settings: when the GitHub visibility call fails in any way, ticking a new repo is refused with 409 and nothing is written (fail closed)', async () => {
     const fresh = randomUUID();
     await q(`INSERT INTO repos (id, account_id, installation_id, gh_repo_id, product, gh_owner, gh_name, execution_mode) SELECT $1, account_id, installation_id, 9100, 'team', 'acme', 'fresh', 'runner_local' FROM repos WHERE id = $2`, [fresh, A.repoId]);
@@ -630,7 +667,7 @@ describe('engine read routes and settings [pg]', () => {
     }
   });
 
-  it('settings (D#845 ON-13a5): operate or watch going off, or a repo unticked, marks the reconcile tick and writes no job in the request; turning things on, ticking and a no-op do not mark it', async () => {
+  it('settings (D#845 ON-13a5): operate or watch going off, or a repo unticked, marks the reconcile tick and writes no job in the request; operate on and a fresh tick while operate is on mark it too (the start side); watch on, a repeat and a refused write do not', async () => {
     engineSettingsDeps.getVisibility = () => async () => 'private';
     await q(`UPDATE engine_bridge_settings SET watch_enabled = true, operate_enabled = false WHERE account_id = $1`, [A.accountId]);
     await q(`DELETE FROM engine_bridge_repos WHERE account_id = $1 AND repo_id <> $2`, [A.accountId, A.repoId]);
@@ -645,8 +682,10 @@ describe('engine read routes and settings [pg]', () => {
       expect(await jobs(), 'no stop is written inside the request').toBe(before);
       return [...marked];
     };
-    expect(await put({ operate_enabled: true })).toEqual([]);
-    expect(await put({ repo_ids: [A.repoId, second] })).toEqual([]);
+    // Operate on marks the tick (the start side: the queued rows are the tick's work); the same again is a no-op.
+    expect(await put({ operate_enabled: true })).toEqual(['reconcile']);
+    // A fresh tick while operate is on marks it too.
+    expect(await put({ repo_ids: [A.repoId, second] })).toEqual(['reconcile']);
     expect(await put({ operate_enabled: true })).toEqual([]);
     expect(await put({ repo_ids: [A.repoId] })).toEqual(['reconcile']);
     expect(await put({ repo_ids: [A.repoId] })).toEqual([]);

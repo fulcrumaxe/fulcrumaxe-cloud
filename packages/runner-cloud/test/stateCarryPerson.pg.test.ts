@@ -1,6 +1,7 @@
 import { generateKeyPairSync, randomUUID } from "node:crypto";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { signMachineJob, type MachineJob } from "@fulcrumaxe/runner-protocol";
+import { runnerWorkKeyFor, setPendingHooks } from "@fx/core/src/pendingWork.js";
 import { seedAccount, type SeedRefs } from "@fx/db/test/helpers/seed.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { createStateCarrySealer, machineKekSource } from "@fx/model-connection";
@@ -112,6 +113,18 @@ describe("the person's controls over a carry [pg]", () => {
   }
 
   describe("Start without the memory", () => {
+    it("wakes the runner for the start it issues, after the job row exists", async () => {
+      const { r, carryId } = await moved();
+      await failWith(carryId);
+      const wakes: Array<{ key: string; starts: number }> = [];
+      setPendingHooks({ store: { get: async () => null, set: async (key: string) => void wakes.push({ key, starts: (await jobs(r)).filter((j) => j.kind === "engine_session_start").length }), delete: async () => undefined } });
+      try {
+        await abandonCarryRoute(depsFor(), as(r), r.who.repoId, {});
+        await vi.waitFor(() => expect(wakes.filter((w) => w.key === runnerWorkKeyFor(r.who.accountId))).toEqual([{ key: runnerWorkKeyFor(r.who.accountId), starts: 1 }]));
+      } finally {
+        setPendingHooks(null);
+      }
+    });
     it("closes the carry abandoned and signs the plain start for the new machine, once", async () => {
       const { r, to, carryId } = await moved();
       await failWith(carryId);

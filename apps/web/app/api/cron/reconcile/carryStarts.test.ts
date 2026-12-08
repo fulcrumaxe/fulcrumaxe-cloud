@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-const seen = vi.hoisted(() => ({ causes: [] as Array<string | undefined> }));
+const seen = vi.hoisted(() => ({ causes: [] as Array<string | undefined>, woken: [] as string[] }));
+vi.mock("@fx/core/src/pendingWork", async (original) => ({
+  ...(await original<typeof import("@fx/core/src/pendingWork")>()),
+  markRunnerWork: (accountId: string) => { seen.woken.push(accountId); return Promise.resolve(); },
+}));
 vi.mock("@fx/runner-cloud", async (original) => ({
   ...(await original<typeof import("@fx/runner-cloud")>()),
   drainOperateQueue: async () => ({ not_configured: false, issued: 0, results: [] }),
@@ -18,8 +22,11 @@ describe("the reconcile tick's system starts", () => {
 
   it("also runs the state carry pass and the identity-switch restart pass, and counts what it issued", async () => {
     vi.stubEnv("DATABASE_URL_PLATFORM_OPS", "postgres://unused.invalid/none");
+    seen.woken.length = 0;
     const pass = await defaultReconcileDeps().engineSystemStarts!({ msLeft: () => 1000 });
     expect(seen.causes).toEqual([undefined, "engine_update", "state_carry", "identity_switched"]);
+    // push, not poll: the account whose start was just issued has its runner woken
+    expect(seen.woken).toEqual(["a"]);
     expect(pass).toEqual({ not_configured: false, issued: 1, results: [{ account_id: "a", repo_id: "r", result: "issued" }] });
   });
 });
