@@ -14,10 +14,15 @@ import {
 } from "./runners-fleet.js";
 import { LOGOUT_SENTENCE, ONLY_ADMINS_ACT, REBOOT_SENTENCE, SERVER_WORDS, SLOW_WORDS, BOOT_STALLED_WORDS, bootFailedLine, createGhSignIn, GH_LOGOUT_SENTENCE, createSignIn, cancelSentence, deleteSentence, isStuck, nameMatches, moveProject, moveTargets, SWITCH_ACTION, loadSwitchTargets, switchProject, switchSentence, notConnectedYet, orphanSentence, serverAct, serverActions, serverLines, ADD_ENGINE, ENGINE_FULL, ENGINE_NO_PRICE, ENGINE_ONLY_OWNER, START_SENTENCE, STOP_SENTENCE, addEngine, engineSheetLine, readEnginePlan, stopStartAct, stopStartLines, createdNoticeOver } from "./runners-fleet.js";
 import { retryWords } from "../_lib/api.js";
+import { PLACE_ACTION, REMOVE_ACTION, placeState, readLaunch } from "./runners-fleet.js";
 
 // D#587: the SSH keys module is loaded with import(), not a static import, so it is not one of the files every cold boot asks for (the boot budget counts them).
 let keysModule = null;
 const loadKeysModule = () => (keysModule = keysModule || import("./runners-sshkeys.js").catch((e) => { keysModule = null; throw e; }));
+
+// D#845 ON-28a: the place, move-here and remove pieces are loaded with import() the first time one of those controls is used (a new file is a boot request only when it is imported at boot).
+let placeModule = null;
+const loadPlace = () => (placeModule = placeModule || import("./runners-place.js").catch((e) => { placeModule = null; throw e; }));
 
 const FULC = window.FULC;
 if (!FULC || typeof FULC.register !== "function") {
@@ -36,7 +41,7 @@ const copyText = async (value) => {
   }
 };
 
-function mountApp(contentEl) {
+function mountApp(contentEl, launchArg) {
   const ac = new AbortController();
   let returnTo = ADD_ID; // the id of the control that opened the dialog now open
   let dialog = null; // { dlg, close }
@@ -77,6 +82,14 @@ function mountApp(contentEl) {
   let keyMaking = false;
   let createEl = null; // the create dialog's container, repainted as the catalog and the quote arrive
   let syncConnect = null; // brings the open connect dialog in line with the rate-limit wait
+  let placePicker = null; // the open place sheet's picker, destroyed with its dialog
+  let returnSearch = ""; // the "?create=" query of a repo just made on GitHub, held until a place sheet takes it
+  let returnNote = ""; // what a create that did not succeed said
+  let pickNote = ""; // "Pick the machine for <repo>." while the person has to choose one of several machines
+  let wantRepo = ""; // a repo another app asked this one to place ({ place })
+  let wantRunner = ""; // a machine another app asked this one to show ({ runner_id })
+  let pending = ""; // "return" or "place": what to open once the machines and the fleet are read
+  let pendingRepo = ""; // the repo that waits for a machine, for the line that names it
   let created = false; // a create was accepted: the notice shows until the created server is in the list (or the next Refresh)
   let createdBase = null; // the ids the list held when that create was accepted: a server not among them is the one just made
 
@@ -109,6 +122,7 @@ function mountApp(contentEl) {
     syncKeyDialog = null;
     keyNote = "";
     keyMaking = false;
+    if (placePicker) { placePicker.destroy(); placePicker = null; } // a place sheet's wait for the machine stops with it
     keys.dropMade(); // a made key's private file goes with the panel that offered it
     creator.close();
     adder.close(); // the secret goes with the sheet
@@ -350,13 +364,70 @@ function mountApp(contentEl) {
       }, label)));
   const panel = (...kids) => h("div", { id: "runners-panel", role: "tabpanel", "aria-labelledby": "runners-tab-" + tab }, ...kids);
 
+  // ── D#845 ON-28a: Place a project, Move here, Remove project ──
+  const gate = (name, live) => { const f = fleet.state.fleet; return placeState({ name, live, admin: !!(f && f.isAdmin), adminKnown: !!f }); };
+  /** A button with its reason beside it when it is off; `testid` names the control, `idp` its id (the dialog gives focus back to it). */
+  const guarded = (label, idp, testid, st, go) => h("span", { class: "runners-control" }, button(label, { id: idp, "aria-disabled": st.allowed ? "false" : "true", "aria-describedby": st.reason ? idp + "-why" : null, "data-testid": testid }, () => st.allowed && go()),
+    st.reason ? h("span", { id: idp + "-why", class: "runners-reason runners-muted", "data-testid": "runners-reason" }, st.reason) : null);
+  const reread = () => { fleet.load(); machines.load(); if (tab === "servers") loadServers(); };
+  /** The place, switch and remove controls of a machine row: Place on a free machine; the switch and Remove on one that runs a project (an owner or admin; a member sees them off, with the reason). */
+  function machineControls(m) {
+    if (m.running === null) return h("div", { class: "runners-controls" }, guarded(PLACE_ACTION, "runners-place-" + m.id, "runners-machine-place", gate(m.name, m.live), () => placeSheet({ id: m.id, name: m.name }, "runners-place-" + m.id)));
+    if (m.runningId === null) return null;
+    const st = gate(m.name, true);
+    return h("div", { class: "runners-controls" },
+      guarded(SWITCH_ACTION, "runners-switch-" + m.id, "runners-machine-switch", st, () => switchSheet(m, "runners-switch-" + m.id)),
+      guarded(REMOVE_ACTION, "runners-remove-project-" + m.id, "runners-machine-remove", st, () => removeSheet({ id: m.runningId, name: m.running }, "runners-remove-project-" + m.id, m.id)));
+  }
+  /** The place sheet of one machine: the Onboarding picker with the machine fixed, so the person picks (or makes) a repo and confirms; a repo that runs elsewhere is moved here. */
+  async function placeSheet(m, from) {
+    pickNote = ""; // the sheet is the choice
+    const nid = m.noteId || m.id; // the card the notes show on: a server's own id on the Servers tab
+    let P, eng;
+    try { P = await loadPlace(); eng = await P.loadEngine(); } catch { return note({ id: nid }, "The place sheet couldn't be loaded. Try again.", true); }
+    if (ac.signal.aborted) return;
+    const host = h("div", { class: "runners-place", "data-testid": "runners-place-sheet" });
+    const live = h("p", { class: "runners-sr", role: "status", "aria-live": "polite", "data-testid": "runners-place-live" });
+    openDialog({ title: PLACE_ACTION + " on " + m.name, from, labelId: "runners-place-h", body: h("div", null, host, live), actions: [button("Close", { id: "runners-place-close", "data-testid": "runners-place-close" }, closeDialog)] });
+    const open = (id, arg) => window.FULCWM && (arg === undefined ? window.FULCWM.open(id) : window.FULCWM.open(id, arg));
+    placePicker = eng.mountProjectPicker(host, {
+      machine: m, signal: ac.signal, announce: (t) => (live.textContent = t), canOpen: () => true, openApp: open,
+      search: returnSearch, clearReturn: () => { returnSearch = ""; }, wanted: () => wantRepo, wantedDone: () => { wantRepo = ""; },
+      onPlaced: reread, moveHere: (repoId, carry) => P.moveHere(repoId, m.id, carry, { signal: ac.signal }),
+      openTeam: (repoId) => (closeDialog(), open("team", { repo_id: repoId })), openSetup: (_setup, repoId) => (closeDialog(), open("team", repoId ? { repo_id: repoId } : undefined)),
+      machineRefused: (text) => (closeDialog(), note({ id: nid }, text, true), reread()),
+      runAction: async (id) => {
+        if (id === "renew") return (closeDialog(), open("budget-billing"));
+        if (id === "add_engine") return addOneEngine({ id: nid }, from, () => note({ id: nid }, P.ENGINE_ADDED));
+        const r = await P.startCheckout({ signal: ac.signal, origin: window.location.origin });
+        if (r.url) return window.location.assign(r.url);
+        closeDialog();
+        note({ id: nid }, r.said || r.note, !!r.said);
+        reread();
+      },
+    });
+  }
+  /** Remove project: the Repos app's removal words and route. The machine is Free afterwards; Onboarding's project step and Team's next step follow the placements, so they step back too. */
+  async function removeSheet(p, from, machineId) {
+    let P;
+    try { P = await loadPlace(); } catch { return note({ id: machineId }, "The remove sheet couldn't be loaded. Try again.", true); }
+    const ticks = { ...P.DEFAULT_TICKS };
+    const box = (id, label, key) => h("label", { class: "runners-choice", for: id }, h("input", { type: "checkbox", id, checked: ticks[key], "data-testid": id, onChange: (e) => { ticks[key] = e.target.checked; } }), h("span", null, label));
+    confirmSheet({
+      from, title: P.REMOVE_TITLE, label: P.REMOVE_TITLE,
+      body: h("div", null, h("p", null, h("bdi", { "data-testid": "runners-remove-name" }, p.name), P.REMOVE_BODY), h("p", null, P.REMOVE_STOP), box("runners-remove-sandbox", P.DELETE_LABEL, "deleteSandbox"), box("runners-remove-pr", P.PR_LABEL, "removalPr")),
+      run: () => P.removeProject(p.id, ticks, { signal: ac.signal }),
+      done: () => (note({ id: machineId }, P.REMOVED), reread()),
+    });
+  }
   function machineRow(m) {
-    const admin = !!(fleet.state.fleet && fleet.state.fleet.isAdmin);
-    return h("li", { class: "runners-row", "data-testid": "runners-machine", "data-state": m.live ? "live" : "offline" },
+    const n = notes.get(m.id);
+    return h("li", { class: "runners-row", "data-testid": "runners-machine", "data-state": m.live ? "live" : "offline", "data-runner-id": m.id },
       h("h3", { class: "runners-name", "data-testid": "runners-machine-name" }, h("bdi", null, m.name)),
       h("p", { class: "runners-state" }, h("span", { "data-testid": "runners-machine-tier" }, tierText(m.tier, m.kvm)), " · ", h("span", { "data-testid": "runners-machine-live" }, m.live ? "Online" : "Offline")),
       h("dl", { class: "runners-facts" }, ...line("Kind", m.kind), ...line(m.tier === "microvm" ? "Claude token" : "Claude", m.claude ? "yes" : "no"), ...line("Capacity", h("span", { "data-testid": "runners-machine-capacity" }, m.running === null ? "Free" : ["Running ", h("bdi", null, m.running)]))),
-      m.running !== null && m.runningId !== null && admin ? h("div", { class: "runners-controls" }, button(SWITCH_ACTION, { id: "runners-switch-" + m.id, "data-testid": "runners-machine-switch" }, () => switchSheet(m, "runners-switch-" + m.id))) : null,
+      machineControls(m),
+      n ? h("p", { class: n.bad ? "runners-error" : "runners-muted", role: n.bad ? "alert" : "status", "data-testid": "runners-machine-note" }, n.text) : null,
       needsVmInstall(m.tier, m.kvm) ? h("div", { class: "runners-vminstall", "data-testid": "runners-machine-vminstall" }, h("p", null, ...vmInstallNodes(h, m.name)),
         h("pre", { class: "runners-code", tabindex: "0", "aria-label": "Command" }, VM_INSTALL_COMMAND), button("Copy command", { "data-testid": "runners-machine-vminstall-copy" }, () => copyText(VM_INSTALL_COMMAND))) : null,
       needsVmToken(m.tier, m.claude) ? h("div", { class: "runners-vmtoken", "data-testid": "runners-machine-vmtoken" }, h("p", null, VM_TOKEN_LINE), h("p", { class: "runners-muted" }, VM_TOKEN_STAYS),
@@ -374,7 +445,9 @@ function mountApp(contentEl) {
     return panel(h("div", { class: "runners-head" }, h("h2", { class: "runners-title" }, "Machines"),
       h("span", { class: "runners-actions" }, button("Refresh", { id: "runners-machines-refresh" }, () => (machines.load(), fleet.load())),
         button("Add a machine", { id: "runners-addm", "aria-disabled": off ? "true" : "false", "aria-describedby": f && off ? "runners-addm-why" : null, "data-testid": "runners-addm-open" }, () => f && f.isAdmin && openAddMachine("runners-addm"))),
-      f && off ? h("span", { id: "runners-addm-why", class: "runners-reason runners-muted", "data-testid": "runners-reason" }, ONLY_ADMINS_ADD) : null), body);
+      f && off ? h("span", { id: "runners-addm-why", class: "runners-reason runners-muted", "data-testid": "runners-reason" }, ONLY_ADMINS_ADD) : null),
+      returnNote ? h("p", { class: "runners-error", role: "alert", "data-testid": "runners-create-note" }, returnNote) : null,
+      pickNote ? h("p", { class: "runners-note", role: "status", "data-testid": "runners-pick-note" }, pickNote) : null, body);
   }
 
   // ── the Servers tab: the Hetzner credential, the create dialog and the list (D#845 MC-10b1) ──
@@ -680,7 +753,7 @@ function mountApp(contentEl) {
       from, title: SWITCH_ACTION + "?", label: "Switch project", off: !ok,
       body: ok
         ? h("div", null, h("p", { "data-testid": "runners-switch-words" }, switchSentence(m.running)), h("label", { for: "runners-switch-to" }, "Use " + m.name + " for"), pick)
-        : h("p", { "data-testid": "runners-switch-none" }, targets ? "You have no other repository to use it for. Add one in Onboarding first." : "Your repositories couldn't be loaded. Try again in a minute."),
+        : h("p", { "data-testid": "runners-switch-none" }, targets ? "You have no other repository to use it for. Add one in Repos first." : "Your repositories couldn't be loaded. Try again in a minute."),
       run: () => switchProject(m.runningId, m.id, pick.value, m.running, { signal: ac.signal }), done: () => machines.load(),
     });
   }
@@ -761,7 +834,7 @@ function mountApp(contentEl) {
   }
   /** Add an engine is a recurring charge, so it goes through the sheet: the price and the proration first, the POST only from the sheet's button. No readable price: the sheet points to Budget & Billing and cannot post. */
   let engineBusy = false; // the plan read is in flight, so a second press does nothing
-  async function addOneEngine(s, from) {
+  async function addOneEngine(s, from, afterAdded) {
     if (engineBusy) return;
     engineBusy = true;
     try {
@@ -771,7 +844,7 @@ function mountApp(contentEl) {
         from, title: "Add an engine?", label: ADD_ENGINE, off: !plan,
         body: h("p", { "data-testid": "runners-engine-sheet" }, plan ? engineSheetLine(plan.price) : ENGINE_NO_PRICE),
         run: () => addEngine({ signal: ac.signal, shownPrice: plan && plan.price }),
-        done: () => (engineFull.delete(s.id), note(s, "An engine was added. Press Start again."), focusId(sid(s, "start"))),
+        done: afterAdded || (() => (engineFull.delete(s.id), note(s, "An engine was added. Press Start again."), focusId(sid(s, "start")))),
       });
     } finally { engineBusy = false; }
   }
@@ -795,6 +868,15 @@ function mountApp(contentEl) {
     if (s.state === "ready" && s.claudeIn === "yes" && s.runnerId && admin) acts.push(button("Sign out of Claude", { id: sid(s, "signout"), "data-testid": "runners-srv-signout" }, () => signOut(s, sid(s, "signout"))));
     const ghOn = s.ghLogin && s.runnerId && ["ready", "needs_claude_login"].includes(s.state);
     if (ghOn && admin) acts.push(button("Sign out of GitHub", { id: sid(s, "gh-signout"), "data-testid": "runners-srv-gh-signout" }, () => ghSignOut(s, sid(s, "gh-signout"))));
+    // D#845 ON-28a: a ready server (or one waiting for its Claude sign-in) that has a runner takes a project here too; one that runs a project can switch it or remove it.
+    const mine = s.runnerId && ["ready", "needs_claude_login"].includes(s.state) && s.placedKnown;
+    const m = mine ? machineOf(s) : undefined;
+    const st = gate(s.name, !offlineOf(s));
+    if (mine && s.placed.length === 0) acts.push(guarded(PLACE_ACTION, sid(s, "place"), "runners-srv-place", st, () => placeSheet({ id: s.runnerId, name: s.name, noteId: s.id }, sid(s, "place"))));
+    if (mine && s.placed.length > 0) {
+      if (m && m.runningId !== null) acts.push(guarded(SWITCH_ACTION, sid(s, "switch"), "runners-srv-switch", st, () => switchSheet(m, sid(s, "switch"))));
+      for (const p of s.placed) acts.push(guarded(REMOVE_ACTION + ": " + p.name, sid(s, "remove-" + p.id), "runners-srv-remove", st, () => removeSheet(p, sid(s, "remove-" + p.id), s.id)));
+    }
     const hosted = !s.placedKnown || !["ready", "needs_claude_login"].includes(s.state) ? null
       : s.placed.length === 0 ? h("p", { "data-testid": "runners-srv-noprojects" }, "No projects" + (s.cost ? " · " + s.cost : ""))
       : h("ul", { class: "runners-tokens", "data-testid": "runners-srv-projects" }, s.placed.map((p) => h("li", null, h("bdi", null, p.name), h("span", { class: "runners-control" }, button("Move to another machine", { id: sid(s, "move-" + p.id), "aria-label": "Move to another machine: " + p.name, "aria-disabled": admin ? "false" : "true", "aria-describedby": admin ? null : sid(s, "move-" + p.id) + "-why", "data-testid": "runners-srv-move" }, () => admin && moveSheet(s, p, sid(s, "move-" + p.id))),
@@ -923,6 +1005,53 @@ function mountApp(contentEl) {
     if (held) focusId(held);
     if (sheetEl) paintSheet();
     announce();
+    settle();
+  }
+
+  // ── D#845 ON-28a: what another app asked this one to do ({ place }, { runner_id }, { tab }) and a create-repo return (?create=<outcome>&repo=<id>) ──
+  /** With one free online machine (or, for { place }, the first one) the place sheet opens at once for the repo; otherwise the list says which machine to pick and each Place keeps the repo. */
+  function settle() {
+    if (wantRunner) {
+      const el = root.querySelector('[data-runner-id="' + wantRunner + '"]');
+      const hd = el && el.querySelector("h3");
+      if (hd) { wantRunner = ""; hd.tabIndex = -1; hd.focus(); }
+    }
+    if (!pending || machines.state.status === "loading" || fleet.state.status === "loading") return;
+    const kind = pending;
+    pending = "";
+    const f = fleet.state.fleet;
+    if (!f || !f.isAdmin || machines.state.status !== "ready") return;
+    const free = machines.state.list.filter((m) => m.running === null && m.live);
+    const one = kind === "place" ? free[0] : free.length === 1 ? free[0] : undefined;
+    if (one) return void Promise.resolve().then(() => !ac.signal.aborted && placeSheet({ id: one.id, name: one.name }, "runners-place-" + one.id));
+    loadPlace().then((P) => P.repoNameOf(pendingRepo, { signal: ac.signal }).then((name) => { if (!ac.signal.aborted) { pickNote = P.pickLine(name); paint(); } })).catch(() => { pickNote = "Pick the machine for this project."; paint(); });
+  }
+  function takeLaunch(arg) {
+    const L = readLaunch(arg);
+    if (L.tab) tab = L.tab;
+    if (L.runner) wantRunner = L.runner;
+    if (L.place) { tab = "machines"; wantRepo = L.place; pendingRepo = L.place; pending = "place"; pickNote = ""; }
+    if (L.tab === "servers") loadServers();
+    paint();
+  }
+  async function takeReturn() {
+    const q = window.location.search;
+    if (!/[?&]create=/.test(q)) return;
+    window.history.replaceState(null, "", window.location.pathname + window.location.hash); // taken here: the address is cleared at once, so the same return is never read twice
+    try {
+      const P = await loadPlace();
+      const eng = await P.loadEngine();
+      if (ac.signal.aborted) return;
+      const back = eng.parseReturn(q);
+      if (!back) return;
+      if (back.outcome !== "ok") { returnNote = eng.CREATE_OUTCOMES[back.outcome]; return paint(); }
+      returnSearch = q;
+      pendingRepo = back.repo;
+      pending = "return";
+      paint();
+    } catch {
+      // fx-swallow-ok: the return could not be read (the module did not load); the Machines list shows as usual and the repo stays in Repos
+    }
   }
   /** D#845 ON-26: a stop or start changing step is said once, by a node that survives every repaint (the page is rebuilt each time, so a status inside it would never be read out). */
   const live = h("p", { class: "runners-sr", role: "status", "aria-live": "polite", "data-testid": "runners-live" });
@@ -956,7 +1085,8 @@ function mountApp(contentEl) {
     );
   }
 
-  paint();
+  takeLaunch(launchArg);
+  takeReturn();
   fleet.load();
   machines.load();
   const offRefresh = onRefresh(() => (fleet.load(), machines.load(), tab === "servers" && loadServers()));
@@ -971,6 +1101,7 @@ function mountApp(contentEl) {
     if (tab === "servers") loadServers();
   }, FLEET_REFRESH_MS);
   return {
+    launch: takeLaunch,
     destroy() {
       clearInterval(refreshTimer);
       off();
@@ -999,9 +1130,12 @@ FULC.register({
   keywords: ["Runners"],
   icon: "▣",
   defaultSize: { w: 900, h: 620 },
-  onOpen({ contentEl }) {
+  onOpen({ contentEl, launchArg }) {
     if (current) current.destroy();
-    current = mountApp(contentEl);
+    current = mountApp(contentEl, launchArg);
+  },
+  onLaunch({ launchArg }) {
+    if (current) current.launch(launchArg);
   },
   onClose() {
     if (current) current.destroy();

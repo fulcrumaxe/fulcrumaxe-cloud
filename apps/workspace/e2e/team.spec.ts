@@ -2697,13 +2697,13 @@ test.describe("Team app", () => {
     expect(errors.filter((x) => !/onboarding|\/api\//i.test(x))).toEqual([]);
   });
 
-  test("never + no setup: Set up the engine opens Onboarding", async ({ page }) => {
+  test("never + no setup: Set up the engine opens Machines (D#845 ON-28a)", async ({ page }) => {
     await setup(page, stepRepo({ liveness: "never", setup: { status: "none", phase: null, sub_step: null, state: null, failure_code: null }, session: sess("never") }));
     await open(page);
     await expect(nextText(page)).toHaveText("This repo isn't set up on a machine yet");
     await fitsAcross(page);
     await press(t(page, "tm-next-setup"));
-    await expect(page.locator(`#windows-container .fulc-window[data-app-id="onboarding"]`)).toBeVisible();
+    await expect(page.locator(`#windows-container .fulc-window[data-app-id="runners"]`)).toBeVisible();
   });
 
   test("never + setup done, operate off: Turn on operate saves the switch, and the card then offers Start engine", async ({ page }) => {
@@ -2907,7 +2907,7 @@ test.describe("Team app", () => {
     const { errors } = await setup(page, mock);
     await open(page);
     await press(t(page, "tm-next-start"));
-    await expect(t(page, "tm-next-note")).toHaveText("The engine needs the Engine plan. Choose it in Onboarding.");
+    await expect(t(page, "tm-next-note")).toHaveText("The engine needs the Engine plan. Choose it in Budget & billing.");
     await expect(t(page, "tm-next-start")).toBeVisible();
     await clean(page, errors);
   });

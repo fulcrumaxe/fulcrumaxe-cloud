@@ -1001,6 +1001,25 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** Minutes in one step after which it is "Taking longer than usual", counted from `status_at`: creating, booting, installing, registering. */
 export const STUCK_MINS = { creating: 5, booting: 10, installing: 25, registering: 35 };
 export const ONLY_ADMINS_ACT = "Only owners and admins can do this.";
+/** The launch argument of the Machines app: { tab, runner_id, place }. Each part is used only when it has its shape; anything else is ignored. */
+export function readLaunch(arg) {
+  const a = arg && typeof arg === "object" ? arg : {};
+  const id = (v) => (typeof v === "string" && UUID.test(v) ? v.toLowerCase() : "");
+  return { tab: a.tab === "servers" || a.tab === "machines" ? a.tab : "", runner: id(a.runner_id), place: id(a.place) };
+}
+// D#845 ON-28a: the place and remove controls of a machine card (their sheets are in runners-place.js, loaded when one is used).
+export const PLACE_ACTION = "Place a project";
+export const REMOVE_ACTION = "Remove project from this machine";
+/**
+ * Whether "Place a project" can be pressed on a machine, and why not. A member and a machine that is offline each get the words that say it; while who the caller is
+ * is still unknown (`adminKnown` false) the control is off and says nothing. `name` is the machine's own name.
+ */
+export function placeState({ name, live, admin, adminKnown }) {
+  if (!adminKnown) return { allowed: false, reason: "" };
+  if (!admin) return { allowed: false, reason: ONLY_ADMINS_ACT };
+  if (!live) return { allowed: false, reason: name + " is offline" };
+  return { allowed: true, reason: "" };
+}
 export const SLOW_WORDS = "Taking longer than usual";
 // FU-471: the setup step a rented server last reported, in plain words. The cloud sends the closed stage name, `started` or `failed`, and `stalled` (derived there on each read,
 // 20 minutes without a report while the server is still being set up). Only a stage in the table is read; nothing the server wrote is ever shown.
@@ -1186,7 +1205,7 @@ const STOP_START_REFUSALS = {
   park_not_failed: "That stop hasn't failed. Refresh the list",
   unpark_not_failed: "That start hasn't failed. Refresh the list",
   engine_quantity: ENGINE_FULL,
-  plan_required: "The engine needs the Engine plan. Choose it in Onboarding",
+  plan_required: "The engine needs the Engine plan. Choose it in Budget & billing",
   account_held: "Your account is on hold, so the engine can't start. Resolve the hold first",
 };
 const ACTION_BY_CODE = {
