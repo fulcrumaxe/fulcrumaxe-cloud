@@ -66,7 +66,7 @@ describe("C11: the fixture bridge answers from bundled fixtures only", () => {
     const w = world((win) => createPreviewBridge({ win }));
     w.bridge.attach({ iframe: w.frame });
     const call = await connect(w);
-    for (const op of OPS) expect(await call(op), op).toEqual({ v: 1, id: "1", ok: true, result: FIXTURES[op] });
+    for (const op of OPS) expect(await call(op, op === "backend.fetch" ? { method: "GET", path: "/" } : {}), op).toEqual({ v: 1, id: "1", ok: true, result: FIXTURES[op] });
     expect(attempts).toEqual([]);
   });
 

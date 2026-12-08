@@ -77,7 +77,9 @@ export const relayDeps: RelayDeps = {
 const METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"] as const;
 /** A path and optional query in URL characters only, starting with one slash, with no `.` or `..` segment, no fragment and no authority. */
 const PATH = /^\/(?!\/)[A-Za-z0-9._~!$&'()*+,;=:@%/-]*(?:\?[A-Za-z0-9._~!$&'()*+,;=:@%/?-]*)?$/;
-const dotSegment = (path: string): boolean => path.split("?")[0]!.split("/").some((s) => s === "." || s === ".." || /^%2e(%2e)?$/i.test(s));
+const dotSegment = (path: string): boolean => path.split("?")[0]!.split("/").some((s) => /^(?:\.|%2e){1,2}$/i.test(s));
+/** A `%` that does not start a two-digit escape. Paths are never decoded: `%2F` stays as written. */
+const STRAY_PERCENT = /%(?![0-9A-Fa-f]{2})/;
 
 export interface RelayArgs {
   method: (typeof METHODS)[number];
@@ -89,7 +91,7 @@ export function parseRelayArgs(args: Record<string, unknown>): RelayArgs {
   if (Object.keys(args).some((k) => k !== "method" && k !== "path" && k !== "body")) throw relayRefuse("invalid_request");
   const { method, path, body } = args;
   if (typeof method !== "string" || !(METHODS as readonly string[]).includes(method)) throw relayRefuse("invalid_request");
-  if (typeof path !== "string" || path.length > 2048 || !PATH.test(path) || dotSegment(path)) throw relayRefuse("invalid_request");
+  if (typeof path !== "string" || path.length > 2048 || !PATH.test(path) || STRAY_PERCENT.test(path) || path.split("?")[0]!.includes("//") || dotSegment(path)) throw relayRefuse("invalid_request");
   if (body !== undefined && typeof body !== "string") throw relayRefuse("invalid_request");
   if (body !== undefined && method === "GET") throw relayRefuse("invalid_request");
   const bytes = body === undefined ? null : Buffer.from(body, "utf8");

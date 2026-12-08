@@ -25,6 +25,8 @@ export const FIXTURES = Object.freeze({
   "work_items.setPriority": { ...item, priority: 1 },
   "runs.cancel": { ...run, status: "cancelled" },
   "discussions.postComment": { id: ID, body: "Sample comment", created_at: AT },
+  // A preview has no backend: the canned answer has the relay's shape (status, content type, base64 body of `{}`) and nothing is called.
+  "backend.fetch": { status: 200, content_type: "application/json", body_base64: "e30=" },
 });
 
 /** The preview bridge's transport: same `{status, body}` contract as the live one. An op without a fixture answers like a refused op, never a guess. */
