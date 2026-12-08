@@ -9,7 +9,7 @@
 import { createPublicKey, sign, verify, type KeyObject } from "node:crypto";
 import { z } from "zod";
 import { SHA40_PATTERN, ENGINE_VERSION_PATTERN } from "./engineEvents.js";
-import { TWIN_SYNC_MAX_PATHS, isTwinSyncPath, twinSyncBranch } from "./twinSync.js";
+import { TWIN_SYNC_MAX_PATHS, TWIN_SYNC_WARNING, isTwinDefaultBranch, isTwinSyncPath, twinSyncBranch } from "./twinSync.js";
 import { canonicalJson, JobSignatureError, type JobKeyring } from "./jobSignature.js";
 import { DEVICE_REGISTER_CAPABILITY, ENGINE_SESSION_CAPABILITY, MACHINE_LOGIN_CAPABILITY, PROJECT_SETUP_CAPABILITY, TASK_KIND_CAPABILITY, TWIN_CAPABILITY, type RunnerCapability, type TASK_KINDS } from "./job.js";
 import { MACHINE_ONBOARDING_MIN_PROTOCOL } from "./messages.js";
@@ -126,8 +126,11 @@ export const MachineJob = z
       twin_id: z.string().uuid(),
       public: strict({ owner: GH_OWNER, name: GH_NAME, gh_id: safeInt.min(1), tip: z.string().regex(SHA40_PATTERN) }),
       private: strict({ owner: GH_OWNER, name: GH_NAME, gh_id: safeInt.min(1), base: z.string().regex(SHA40_PATTERN) }),
-      branch: z.string().regex(/^fx\/twin-sync-[0-9a-f]{12}$/),
-      paths: z.array(z.string().refine(isTwinSyncPath, "not a path the sync may name")).min(1).max(TWIN_SYNC_MAX_PATHS),
+      // A branch sync has `fx/twin-sync-<tip12>` and `paths`; a direct one (D#845 TR-8, two-repo mode) has `mode`, the twin's default branch, `synced` and NO paths. The check below holds each to its shape.
+      branch: z.string().min(1).max(510), // UTF-16 units; the length rule proper (255 characters) is isTwinDefaultBranch, below
+      paths: z.array(z.string().refine(isTwinSyncPath, "not a path the sync may name")).min(1).max(TWIN_SYNC_MAX_PATHS).optional(),
+      mode: z.literal("direct").optional(),
+      synced: z.string().regex(SHA40_PATTERN).optional(),
       private_set: TwinPrivateSet,
     })),
   ])
@@ -145,9 +148,15 @@ export const MachineJob = z
     if (j.kind === "twin_publish" && (j.args.private.gh_id !== j.repo_gh_id || j.args.public.gh_id === j.repo_gh_id || j.setup_id === undefined || j.requires_engine !== "any" || j.args.private.base === j.args.private.head || (j.args.replaces_head === undefined && j.args.branch !== `fx/publish-${j.args.private.head.slice(0, 12)}`))) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, message: "a twin publish is homed on the private twin, through its setup, and goes from its base to its head", path: ["args"] });
     }
-    // A sync is homed on the twin and its setup, reads the other repository (the public one) and goes to a branch named from the public tip; its paths are listed once each.
-    if (j.kind === "twin_sync" && (j.args.private.gh_id !== j.repo_gh_id || j.args.public.gh_id === j.repo_gh_id || j.setup_id === undefined || j.requires_engine !== "any" || j.args.branch !== twinSyncBranch(j.args.public.tip) || new Set(j.args.paths).size !== j.args.paths.length)) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, message: "a twin sync is homed on the private twin, through its setup, and brings the listed paths of the public tip in", path: ["args"] });
+    // A sync is homed on the twin and its setup and reads the other repository (the public one). A branch sync goes to a branch named from the public tip and lists its paths once each; a direct one names the twin's default branch
+    // and the last-synced public sha, and lists no paths.
+    if (j.kind === "twin_sync") {
+      const a = j.args;
+      const homed = a.private.gh_id === j.repo_gh_id && a.public.gh_id !== j.repo_gh_id && j.setup_id !== undefined && j.requires_engine === "any";
+      const shaped = a.mode === "direct"
+        ? a.paths === undefined && a.synced !== undefined && isTwinDefaultBranch(a.branch)
+        : a.synced === undefined && a.branch === twinSyncBranch(a.public.tip) && a.paths !== undefined && new Set(a.paths).size === a.paths.length;
+      if (!homed || !shaped) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "a twin sync is homed on the private twin, through its setup, and is either the listed paths of the public tip on a sync branch or the whole public tree on the twin's default branch", path: ["args"] });
     }
   });
 export type MachineJob = z.infer<typeof MachineJob>;
@@ -201,6 +210,8 @@ export const SETUP_FAILURE_CODES = [
   "republish_pr_closed", "republish_pr_merged", "republish_pairing_off",
   // D#845 ON-27d2: what a twin sync may fail with besides the codes above (a path of the private set is `private_path_change`; a public tip that moved is `public_tip_moved`).
   "private_tip_moved", "sync_unsafe_path",
+  // D#845 TR-8: a direct sync found a non-private file of the twin that is not what was last synced.
+  "conflict",
   "engine_fetch_failed", "engine_checksum", "engine_archive_refused", "plan_fetch_failed", "plan_checksum", "plan_invalid", "setup_status_refused", "bootstrap_failed", "finalize_failed",
   "layout_collision", "repo_tree_unknown",
   "bundle_refused", "push_failed", "direct_raced", "pr_open_failed", "install_head_changed", "pr_scope_refused", "labels_failed", "kind_unsupported", "job_expired", "job_silent", "job_overran", "engine_unsupported", ...SETUP_VM_JOB_CODES,
@@ -245,7 +256,10 @@ export const SetupProgressBody = strict({
   head_sha: z.string().regex(SHA40_PATTERN).optional(),
   /** FU-413: a twin publish refused for a rule file that is not the approved one. Per slot: the file's path, its object sha at the published base (null: not there) and at the head. Git shas only, never content. */
   rule_change: TwinRuleChange.optional(),
+  /** D#845 TR-8: the one non-fatal word of a direct twin sync, with its push `ok`: the public repository has a file at a path the twin keeps private; the file was left out. */
+  warning: z.literal(TWIN_SYNC_WARNING).optional(),
 }).superRefine((body, ctx) => {
+  if (body.warning !== undefined && !(body.sub_step === "push" && body.state === "ok" && body.head_sha !== undefined)) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "a warning rides with the push step ok and its head, and nowhere else", path: ["warning"] });
   if (body.rule_change !== undefined && !(body.state === "failed" && body.failure_code === "scan_refused" && body.failure_reason === "rule_file_changed")) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "a rule change rides with a scan_refused failure whose reason is rule_file_changed and nowhere else", path: ["rule_change"] });
   if (body.head_sha !== undefined && !(body.sub_step === "push" && body.state === "ok")) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "a head is reported with the push step ok and nowhere else", path: ["head_sha"] });
   // A failed step names its code; a skipped one may (`cloud_owned`); a started or ok one names none. A reason needs a code, and a code that already carries its topic takes none.
