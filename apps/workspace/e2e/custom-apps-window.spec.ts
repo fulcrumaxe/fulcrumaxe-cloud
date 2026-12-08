@@ -23,7 +23,11 @@ const B = "22222222-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 const hash = (c: string) => c.repeat(64);
 
 interface Ver { status?: "pending" | "approved"; appId: string; name: string; version: string; hash: string; scopes: string[]; backend: { declared: boolean; egress: string[]; egressFromSecret: string[] }; uploader: string; at: string }
-interface State { apps: Map<string, { versions: Ver[]; installed: string | null; approved: string[] }>; calls: { method: string; path: string; body: unknown }[]; listStatus?: number; listCode?: string; gate?: Promise<void>; installRefusal?: string }
+interface State { apps: Map<string, { versions: Ver[]; installed: string | null; approved: string[] }>; calls: { method: string; path: string; body: unknown }[]; listStatus?: number; listCode?: string; pipelineOff?: boolean; gate?: Promise<void>; installRefusal?: string }
+
+/** What the real list leaves out while the account's pipeline is off (FA-06.4 b): the scopes whose ops all sit on the pipeline. */
+const PIPELINE_SCOPES = ["runs:read", "runs:cancel", "work_items:read", "work_items:write", "discussions:read", "comments:write"];
+const offered = (s: State, scopes: string[]): string[] => (s.pipelineOff ? scopes.filter((x) => !PIPELINE_SCOPES.includes(x)) : scopes);
 
 function rows(s: State): Record<string, unknown>[] {
   const out: Record<string, unknown>[] = [];
@@ -32,7 +36,7 @@ function rows(s: State): Record<string, unknown>[] {
       const installed = a.installed === v.hash;
       out.push({
         appId, appName: v.name, version: v.version, displayName: `${v.name} ${v.version}`, status: v.status ?? "pending",
-        requestedScopes: v.scopes, approvedScopes: installed ? a.approved : [], installed, uploaderName: v.uploader, bundleSha256: v.hash,
+        requestedScopes: offered(s, v.scopes), approvedScopes: installed ? offered(s, a.approved) : [], installed, uploaderName: v.uploader, bundleSha256: v.hash,
         installId: installed ? `${appId.slice(0, 8)}-0000-4000-8000-000000000001` : null, entry: installed ? "index.html" : null, usercontentOrigin: null, uploadedAt: v.at, backend: v.backend,
       });
     }
@@ -173,6 +177,23 @@ test.describe("D#473 FA-08a: the Apps window", () => {
     expect(s.calls).toEqual([{ method: "POST", path: `/api/v1/apps/${A}/install`, body: { bundleSha256: hash("a"), scopes: ["engine:timeline:read"] } }]);
     await expect(tid(page, "ca-granted-engine:timeline:read")).toBeVisible();
     await expect(tid(page, "ca-granted-repos:read")).toHaveCount(0);
+  });
+
+  test("with the pipeline off the consent offers no pipeline permission, and the install sends none (FA-06.4 b)", async ({ page }) => {
+    const asked = ["runs:read", "work_items:write", "repos:read", "engine:repos:read"];
+    const s = state([[A, { versions: [ver(A, { scopes: asked })], installed: null, approved: [] }]]);
+    s.pipelineOff = true;
+    await setup(page, s);
+    await tid(page, "ca-install").click();
+    const consent = tid(page, "ca-consent");
+    await expect(consent).toContainText("Read your repos");
+    await expect(consent).toContainText("See the repos your engine works on");
+    for (const hidden of ["runs:read", "work_items:write"]) await expect(tid(page, `ca-scope-${hidden}`)).toHaveCount(0);
+    await expect(consent).not.toContainText("pipeline runs");
+    await expect(consent).not.toContainText("Change the priority");
+    await tid(page, "ca-approve").click();
+    await expect(tid(page, "ca-state")).toHaveText("Installed");
+    expect(s.calls).toEqual([{ method: "POST", path: `/api/v1/apps/${A}/install`, body: { bundleSha256: hash("a"), scopes: ["repos:read", "engine:repos:read"] } }]);
   });
 
   test("an app with no backend says so, and the plan sentence shows when the plan has no room", async ({ page }) => {

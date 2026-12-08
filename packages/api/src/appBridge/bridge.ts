@@ -12,7 +12,7 @@ import { enforceBridgeRateLimits } from "../ratelimit/limits.js";
 import { PgRateLimitStore, type RateLimitStore } from "../ratelimit/store.js";
 import { NO_CONTENT, RawBody, ROLE_RANK, type RouteContext, type RouteEntry } from "../registry.js";
 import { ROUTES } from "../routes/index.js";
-import { opRow, type OpRow } from "./ops.js";
+import { APP_COMMAND_KINDS, opRow, type OpRow } from "./ops.js";
 import { MODEL_CALL_OP, MODEL_CALLS_PER_DAY, MODEL_CALLS_PER_MINUTE } from "./modelCaps.js";
 import { modelRefusal, parseModelArgs, requireGatewayKey, runModelCall } from "./model.js";
 import { relayFetch } from "./relay.js";
@@ -42,6 +42,7 @@ export const bridgeDeps: BridgeDeps = { store: (pool) => new PgRateLimitStore(po
 /** `accounts.status` as migration 0606 derives it. The first three may call; the next three may not (a platform hold and a partner suspension both derive to `paused`). */
 const ALLOWED_STATUS: readonly string[] = ["active", "model_key_broken", "unsubscribed"];
 const REFUSED_STATUS: readonly string[] = ["paused", "past_due", "cancelled"];
+const REPO_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** The closed set of refusals the bridge itself makes, each with one fixed message. Nothing from an inner error's text is added to them. */
 const REFUSALS = {
@@ -57,12 +58,26 @@ export const refuse = (code: keyof typeof REFUSALS): ApiError => new ApiError(RE
 /** `scope_not_approved:<scope>` carries the scope name in its code, as the Spec words it. */
 const scopeRefusal = (scope: string): ApiError => new ApiError(403, `scope_not_approved:${scope}`, "this app has not been given that permission");
 
+/**
+ * A confirmed call (FA-06.2): only the confirm endpoint makes one, with the person's session, from the click handler of the shell's own card. `check` runs the per-call
+ * checks before the card is drawn (a success leaves no row: the outcome row follows), `decline` records that the person said no, `send` runs the checks again, writes
+ * the record first and then issues the command as the person with the install named as the requester.
+ */
+export interface ConfirmedCall {
+  decision: "check" | "send" | "decline";
+  repoId: string;
+  kind: string;
+  args: Record<string, unknown>;
+}
+
 export interface BridgeCall {
   installId: string;
   op: string;
   args: Record<string, unknown>;
   bundleSha256: string;
   idempotencyKey?: string;
+  /** Set only by {@link callEngineCommand}. The relay endpoint never sets it, so a relayed `engine.command` (an app's own message) is `op_not_allowed`. */
+  confirm?: ConfirmedCall;
 }
 
 /** The inner route's concrete path (for the idempotency binding), with the query string the call carries. */
@@ -146,7 +161,8 @@ export async function callBridge(ctx: RouteContext, call: BridgeCall): Promise<u
     // 2. The surfaces: the op's own and the inner route's. With one off, no install is read.
     if (row !== undefined) {
       await requireSurface(pool, principal.accountId, row.surface);
-      if (row.operationId !== undefined) await requireOperationSurface(pool, principal.accountId, row.operationId);
+      const innerRoute = row.operationId ?? row.route;
+      if (innerRoute !== undefined) await requireOperationSurface(pool, principal.accountId, innerRoute);
     }
     // 3. Workspace status, read on every call. A status the table does not know is an error, never "allowed".
     const status = await withTenant(pool, principal.accountId, async (c) => (await c.query<{ status: string }>(`SELECT status FROM accounts WHERE id = $1`, [principal.accountId])).rows[0]?.status);
@@ -159,9 +175,12 @@ export async function callBridge(ctx: RouteContext, call: BridgeCall): Promise<u
     if (install.callsToday >= bridgeDeps.dailyCap) throw new RateLimitedError(3600);
     // 6. The window's own bundle hash against the approved one: a stale window gets nothing until it reloads.
     if (call.bundleSha256 !== install.bundleSha256) throw refuse("version_not_approved");
-    // 7. The op, and only a dispatch or model op: a `confirm` op is the shell's to run, never the server's.
-    if (row === undefined || (row.cls === "confirm") || (row.cls === "dispatch" && row.operationId === undefined)) throw refuse("op_not_allowed");
-    // (The relay op, `backend.fetch`, passes this check too: it has no inner route, so below it asks for a member.)
+    // 7. The op, dispatched on its one class. A `confirm` op is refused unless it arrives on the confirm endpoint (the shell's card, the person's click) and names a kind an app may ask for;
+    // a dispatch op needs an inner route; a model or relay op has none and passes (the relay op, `backend.fetch`, asks below for a member).
+    if (row === undefined) throw refuse("op_not_allowed");
+    if (row.cls === "confirm") {
+      if (call.confirm === undefined || row.route === undefined || !APP_COMMAND_KINDS.includes(call.confirm.kind)) throw refuse("op_not_allowed");
+    } else if (row.cls === "dispatch" && row.operationId === undefined) throw refuse("op_not_allowed");
     // 8. The permission the owner approved, then 9. the role of the person using the app.
     if (!install.approvedScopes.includes(row.scope)) throw scopeRefusal(row.scope);
     if (row.cls === "model") {
@@ -190,12 +209,37 @@ export async function callBridge(ctx: RouteContext, call: BridgeCall): Promise<u
       if (!out.ok) throw out.error;
       return { text: out.text, usage: out.usage === null ? null : { input_tokens: out.usage.inputTokens, output_tokens: out.usage.outputTokens } };
     }
-    const entry = row.cls === "relay" ? undefined : bridgeDeps.routes().find((r) => r.operationId === row.operationId);
-    if (row.cls === "dispatch" && entry === undefined) throw refuse("op_not_allowed");
+    const entry = row.cls === "relay" ? undefined : bridgeDeps.routes().find((r) => r.operationId === (row.cls === "confirm" ? row.route : row.operationId));
+    if ((row.cls === "dispatch" || row.cls === "confirm") && entry === undefined) throw refuse("op_not_allowed");
     if (ROLE_RANK[principal.role] < ROLE_RANK[entry?.minRole ?? "member"]) throw refuse("forbidden_role");
     // 10. Dispatch as the person, with no recent-sign-in time, and written to the record first when it writes.
     const inner: Principal = { ...principal, viaApp: { installId: call.installId, appId: install.appId } };
     delete inner.sessionStartMs;
+    if (row.cls === "confirm" && call.confirm !== undefined) {
+      const c = call.confirm;
+      if (entry === undefined) throw refuse("op_not_allowed");
+      // What the route would take, checked here too, so a card is never drawn for a command the route would refuse and a decline names a real repo.
+      const idOk = entry.paramsSchema ? entry.paramsSchema.safeParse({ id: c.repoId }) : { success: true as const, data: { id: c.repoId } };
+      if (!REPO_UUID.test(c.repoId) || !idOk.success || !entry.bodySchema || !entry.bodySchema.safeParse({ kind: c.kind, args: c.args }).success) throw refuse("invalid_request");
+      target = c.repoId.slice(0, 64);
+      if (c.decision === "check") return { state: "allowed" };
+      if (c.decision === "decline") {
+        await final("refused", "declined");
+        return { state: "declined" };
+      }
+      try {
+        await record(pool, principal, { ...base, installId: call.installId, phase: "dispatched", outcome: "started", targetId: target });
+      } catch (err) {
+        reportError(err, { stage: "app_bridge.audit" });
+        throw refuse("audit_unavailable");
+      }
+      wrote = true;
+      const sendRow: OpRow = { ...row, cls: "dispatch", operationId: row.route, params: ["id"], input: "body", inputKeys: ["kind", "args"] };
+      const out = (await dispatch(ctx, entry, sendRow, { ...call, args: { id: c.repoId, kind: c.kind, args: c.args } }, inner)) as { command_id?: unknown } | null;
+      if (out !== null && typeof out === "object" && typeof out.command_id === "string") target = out.command_id.slice(0, 64); // the final row names the command it issued
+      await final("ok", null);
+      return { state: "sent" };
+    }
     if (row.writes) {
       // The record holds an id only once the inner route's own params schema has accepted it; anything else leaves it empty (dispatch refuses the call below).
       const named: Record<string, string> = {};
@@ -235,4 +279,12 @@ export async function callBridge(ctx: RouteContext, call: BridgeCall): Promise<u
     await final(status >= 500 ? "error" : "refused", body.error.code);
     throw err;
   }
+}
+
+/**
+ * The confirm endpoint's call (D#473 FA-06.2): `engine.command`, only for a session, only from the shell's own card. It is `callBridge` with the confirmed decision set, so
+ * every per-call check and the audit record are the bridge's own.
+ */
+export function callEngineCommand(ctx: RouteContext, call: { installId: string; bundleSha256: string; idempotencyKey?: string; confirm: ConfirmedCall }): Promise<unknown> {
+  return callBridge(ctx, { installId: call.installId, op: "engine.command", args: {}, bundleSha256: call.bundleSha256, idempotencyKey: call.idempotencyKey, confirm: call.confirm });
 }

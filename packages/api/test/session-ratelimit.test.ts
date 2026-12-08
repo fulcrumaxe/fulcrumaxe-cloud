@@ -344,6 +344,7 @@ describe('session rate limits', () => {
         requestAccountDeletion: 'account-delete',
         getInstallUrl: 'github-install-url',
         callAppBridge: 'app-bridge',
+        confirmAppEngineCommand: 'app-bridge',
         resyncGithubRepos: 'github-resync',
         runRepoPreflight: 'repo-preflight',
         listRepoTwinIssues: 'twin-issues-read',

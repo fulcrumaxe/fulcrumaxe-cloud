@@ -9,6 +9,9 @@
 // States (each draws a sentence, and a button where the person can do something in the window): broken, paused, updated, removed, taken_down,
 // surface_off (no button: nothing to do in the app), not_set_up. A window is never blank.
 
+import { createEngineCommand } from "./apps-engine-command.js";
+import { mapError } from "./apps-bridge-schema.js";
+
 export const BADGE_TEXT = "Third-party app";
 export const HANDSHAKE_MS = 10_000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -57,7 +60,7 @@ async function defaultTicket(installId) {
  * `bridge` is a createBridge() result, `record` the install record, `app` `{name, version}`. `actions` = `{uninstall, close}` (the Apps window's own uninstall and
  * the window manager's close). `confirm(message)` is the shell's modal. `refreshRecord()` may return `{record, app}` for a newer approved version.
  */
-export function createAppWindowHost({ doc = document, bridge, record, app, actions, confirm = null, getTicket = defaultTicket, refreshRecord = null, handshakeMs = HANDSHAKE_MS, setTimer = setTimeout, clearTimer = clearTimeout }) {
+export function createAppWindowHost({ doc = document, bridge, record, app, actions, confirm = null, getTicket = defaultTicket, refreshRecord = null, engineDeps = {}, handshakeMs = HANDSHAKE_MS, setTimer = setTimeout, clearTimer = clearTimeout }) {
   if (!actions || typeof actions.uninstall !== "function" || typeof actions.close !== "function") throw new Error("apps host: actions.uninstall and actions.close are required");
   const el = (tag, cls, attrs = {}) => { const e = doc.createElement(tag); if (cls) e.className = cls; Object.entries(attrs).forEach(([k, v]) => e.setAttribute(k, v)); return e; };
   const root = el("div", "app-host", { "data-app-host": "" });
@@ -66,8 +69,10 @@ export function createAppWindowHost({ doc = document, bridge, record, app, actio
   badge.textContent = BADGE_TEXT;
   const nameEl = el("span", "app-host-name");
   const body = el("div", "app-host-body");
+  const confirmEl = el("div", "app-host-confirm", { "data-app-confirm-region": "" }); // the engine command card is drawn here: shell chrome, not in the frame
+  const engine = createEngineCommand({ doc, mount: confirmEl, mapError, ...engineDeps });
   chrome.append(badge, nameEl);
-  root.append(chrome, body); // the frame lives in `body`, below the chrome and never over it
+  root.append(chrome, confirmEl, body); // the frame lives in `body`, below the chrome and never over it
   let rec = record, info = app, handle = null, timer = null, run = 0, current = "loading", pending = null;
   const setName = () => { nameEl.textContent = info.name || "Unknown"; };
   setName();
@@ -75,6 +80,7 @@ export function createAppWindowHost({ doc = document, bridge, record, app, actio
   function stop() {
     if (timer !== null) { clearTimer(timer); timer = null; }
     if (handle) { handle.detach(); handle = null; }
+    engine.cancelOpen(); // a confirmation still open when the window changes state is dropped, and sends nothing
   }
   function show(state) {
     stop();
@@ -127,6 +133,7 @@ export function createAppWindowHost({ doc = document, bridge, record, app, actio
     const frame = el("iframe", "", { sandbox: "allow-scripts", title: `${info.name || "App"} (third-party app)`, "data-forge-app": "", "data-app-name": info.name || "App" });
     handle = bridge.attach({
       iframe: frame, installId: rec.installId, bundleSha256: rec.bundleSha256,
+      engineCommand: (args) => engine.run(rec.installId, args, rec.bundleSha256),
       onHello: () => { if (timer !== null) { clearTimer(timer); timer = null; } },
       onRefusal: (c) => { if (Object.hasOwn(REFUSAL_STATE, c)) show(REFUSAL_STATE[c]); },
     });

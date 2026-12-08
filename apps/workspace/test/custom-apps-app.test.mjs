@@ -34,6 +34,16 @@ describe("the consent says everything the owner is agreeing to", () => {
     expect(app.consentModel(row()).residual).toBe("This app can see the data its permissions allow, and could send it elsewhere.");
   });
 
+  it("shows exactly the scopes the server offers: with the pipeline off the listing carries none of the pipeline scopes, so none is listed, ticked or shown as dropped (FA-06.4 b)", () => {
+    // what GET /api/v1/apps sends for an app that asked for both kinds while the pipeline is off: the pipeline scopes are left out of both lists
+    const offered = row({ requestedScopes: ["repos:read", "engine:repos:read"], approvedScopes: ["repos:read"] });
+    const m = app.consentModel(offered, offered.approvedScopes, true);
+    expect(m.scopes.map((s) => s.scope)).toEqual(["repos:read", "engine:repos:read"]);
+    expect(m.dropped).toEqual([]);
+    expect([...app.initialPicked(offered)].sort()).toEqual(["engine:repos:read", "repos:read"]);
+    for (const s of ["runs:read", "runs:cancel", "work_items:read", "work_items:write", "discussions:read", "comments:write"]) expect(JSON.stringify(m)).not.toContain(s);
+  });
+
   it("an update marks the scopes it adds and lists the ones it drops", () => {
     const m = app.consentModel(row({ requestedScopes: ["repos:read", "runs:read"] }), ["repos:read", "work_items:read"], true);
     expect(m.scopes).toEqual([{ scope: "repos:read", words: app.SCOPE_WORDS["repos:read"], isNew: false }, { scope: "runs:read", words: app.SCOPE_WORDS["runs:read"], isNew: true }]);
