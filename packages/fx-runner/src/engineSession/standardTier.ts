@@ -27,6 +27,7 @@ import type { ResumableVmPort } from "../vm/sandboxd/vmPort.js";
 import type { GuestPaths } from "../vm/workspace/guestWorkspace.js";
 import { SESSION_PREFIX, SESSION_VM_LIMIT_MS, type createEngineSessionHandlers } from "./lifecycle.js";
 import { dialChannel } from "./standardChannel.js";
+import { STANDARD_MODEL_URL } from "./standardRelay.js";
 import { writeTokenFile } from "./tokenFile.js";
 
 /** A refusal of the standard tier. Closed set; the lifecycle reports every one as the failed step's own word. */
@@ -85,12 +86,13 @@ export function bindRefused(bound: string, roots: { home: string; stateDir: stri
 
 /**
  * The program a session's unit holds: the supervisor (the runner's own `__engine-supervise`, with the CLI's path in its environment) when `supervise` is given, else the idle holder. The supervisor is held in `supervisor` mode (the outer, unfiltered
- * sandbox level; every host it starts runs in an inner, filtered one, see `setup/hostGuest.ts`) with the CLI file readable.
+ * sandbox level; every host it starts runs in an inner, filtered one, see `setup/hostGuest.ts`) with the CLI file readable. With the model relay (`relay`), the supervisor's own environment carries the one base URL the host's CLI is to use
+ * (`ANTHROPIC_BASE_URL`, a constant of the runner, one of the names the supervisor passes on by name); no channel call can set it.
  */
-export function heldProgram(self: readonly string[], supervise: { claudePath: string } | undefined): { cmd: string; args: string[]; env: Record<string, string>; mode?: "supervisor"; readPaths: string[] } {
+export function heldProgram(self: readonly string[], supervise: { claudePath: string } | undefined, relay = false): { cmd: string; args: string[]; env: Record<string, string>; mode?: "supervisor"; readPaths: string[] } {
   if (supervise === undefined) return { cmd: "sh", args: ["-c", `echo ${READY}; exec sleep infinity`], env: {}, readPaths: [] };
   const claude = cliFile(supervise.claudePath);
-  return { cmd: self[0] ?? "", args: [...self.slice(1), "__engine-supervise"], env: { FX_ENGINE_CLAUDE: claude }, mode: "supervisor", readPaths: [claude] };
+  return { cmd: self[0] ?? "", args: [...self.slice(1), "__engine-supervise"], env: { FX_ENGINE_CLAUDE: claude, ...(relay ? { ANTHROPIC_BASE_URL: STANDARD_MODEL_URL } : {}) }, mode: "supervisor", readPaths: [claude] };
 }
 
 export interface StandardSessionDeps {
@@ -279,7 +281,7 @@ export function createStandardSessionParts(deps: StandardSessionDeps): StandardS
       const held = entry(name);
       if (held.command !== undefined && (await scopeActive(name))) return;
       if (held.command !== undefined) await stop(name); // the program ended on its own: it is started again
-      const program = heldProgram(deps.guest.selfCommand, deps.supervise);
+      const program = heldProgram(deps.guest.selfCommand, deps.supervise, deps.guest.modelRelay !== undefined);
       let command: Awaited<ReturnType<HostGuest["hold"]>>;
       const roots = { home: deps.guest.home, stateDir: deps.guest.stateDir, cacheDir: deps.guest.cacheDir, jobsRoot: deps.guest.jobsRoot, binaryDir: deps.guest.binaryDir };
       // a bind that would undo a denial (the home directory, or a path holding the state, cache or jobs directory) is never made

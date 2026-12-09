@@ -182,8 +182,8 @@ const COMMANDS: Readonly<Record<string, { flags: readonly string[]; switches: re
   // The macOS resumed-workspace purge child (daemon/resumePurgeSandbox.ts); not in --help.
   __purge: { flags: [], switches: [], positionals: 2 },
   // The forwarder inside a standard-tier setup sandbox (setup/hostGuest.ts); not in --help.
-  "__egress-serve": { flags: [], switches: [], positionals: 1 },
-  "__egress-wait": { flags: [], switches: [], positionals: 0 },
+  "__egress-serve": { flags: [], switches: [], positionals: 2 },
+  "__egress-wait": { flags: [], switches: [], positionals: 1 },
   // The engine session's supervisor, held in the session's unit on the standard tier (engineSession/standardTier.ts); not in --help.
   "__engine-supervise": { flags: [], switches: [], positionals: 0 },
   doctor: { flags: [], switches: ["sandbox-only"] },
@@ -306,8 +306,8 @@ export async function runCli(io: CliIo): Promise<number> {
       return await verifyLoginCommand(flags, ctx, io.verifyLoginHost);
     }
     if (command === "__purge") return purgeChildCommand(positionals[0], positionals[1], ctx);
-    if (command === "__egress-serve") return await egressServeCommand(positionals[0], ctx);
-    if (command === "__egress-wait") return await egressWaitCommand();
+    if (command === "__egress-serve") return await egressServeCommand(positionals[0], positionals[1], ctx);
+    if (command === "__egress-wait") return await egressWaitCommand(positionals[0]);
     if (command === "__engine-supervise") {
       if (io.engineSupervise === undefined) throw new CliError("__engine-supervise is only available from the fx-runner program");
       return await io.engineSupervise();

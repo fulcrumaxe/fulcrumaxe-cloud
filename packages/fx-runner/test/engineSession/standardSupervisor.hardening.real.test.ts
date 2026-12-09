@@ -140,7 +140,7 @@ describeReal("the engine session's supervisor on the standard tier: hardening (r
     const host = hostDeps();
     const handlers = createEngineSessionHandlers({
       vm: w.parts.vm, port: () => w.parts.port, state: w.parts.state, wipeToken: w.parts.wipeToken, tier: "unit", minGuestMb: 1, carry,
-      standardCredentials: async () => undefined, // the model relay is a later change; this case needs none
+      standardRelay: { check: () => undefined, placeholder: () => Buffer.from("placeholder-not-a-token") }, // a stand-in relay: this case only needs the credentials step to pass
       get paths() {
         return w.parts.paths();
       },

@@ -14,12 +14,20 @@ import { CliError } from "../cliError.js";
 import type { CommandContext } from "../context.js";
 
 export const EGRESS_FORWARD_PORT = 5253;
+/** D#587 bug 21: the second forwarder of a standard-tier engine session, to the runner's model relay (`engineSession/standardRelay.ts`). The only other port a forwarder may serve. */
+export const MODEL_FORWARD_PORT = 5254;
+const forwardPort = (port: string | undefined): number => {
+  if (port === undefined) return EGRESS_FORWARD_PORT;
+  if (port !== String(EGRESS_FORWARD_PORT) && port !== String(MODEL_FORWARD_PORT)) throw new CliError("the egress forwarder serves only its own two ports", 2);
+  return Number(port);
+};
 /** How long `__egress-wait` keeps asking, in milliseconds. */
 const WAIT_LIMIT_MS = 10_000;
 const WAIT_STEP_MS = 50;
 
-export function egressServeCommand(socket: string | undefined, ctx: Pick<CommandContext, "err">): Promise<number> {
+export function egressServeCommand(socket: string | undefined, port: string | undefined, ctx: Pick<CommandContext, "err">): Promise<number> {
   if (socket === undefined || !path.isAbsolute(socket)) throw new CliError("__egress-serve needs an absolute socket", 2);
+  const listenOn = forwardPort(port);
   return new Promise<number>((resolve) => {
     const server = net.createServer((client) => {
       const upstream = net.connect(socket);
@@ -33,15 +41,16 @@ export function egressServeCommand(socket: string | undefined, ctx: Pick<Command
       ctx.err("fx-runner: the egress forwarder could not listen");
       resolve(1);
     });
-    server.listen(EGRESS_FORWARD_PORT, "127.0.0.1");
+    server.listen(listenOn, "127.0.0.1");
   });
 }
 
-export function egressWaitCommand(): Promise<number> {
+export function egressWaitCommand(port?: string): Promise<number> {
+  const asked = forwardPort(port);
   const deadline = Date.now() + WAIT_LIMIT_MS;
   return new Promise<number>((resolve) => {
     const attempt = (): void => {
-      const probe = net.connect(EGRESS_FORWARD_PORT, "127.0.0.1");
+      const probe = net.connect(asked, "127.0.0.1");
       probe.on("connect", () => {
         probe.destroy();
         resolve(0);

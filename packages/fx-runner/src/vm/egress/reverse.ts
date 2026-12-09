@@ -43,6 +43,13 @@ export interface ReverseOptions {
   policy: unknown;
   /** Host-side headers added on top of the policy's transform for a host (the runner's own credentials). They are applied last and are never visible to the guest. */
   inject?: (host: string, path?: string) => Record<string, string> | undefined;
+  /**
+   * The standard tier's model relay (D#587 bug 21): the listener is bound to ONE host, as the tunnel's is to one policy, and the guest's Host header is not read for the host (the guest's CLI speaks to `127.0.0.1:5254`, a name that
+   * is no host). A request line that names another host is still refused. The host must still have a route in the policy.
+   */
+  fixedHost?: string;
+  /** The socket's own mode is kept (`listenOnSocket`'s `ownerOnly`): the client is the runner's own user, which CAN write the directory. */
+  ownerOnly?: boolean;
   lookup?: Lookup;
   ownAddresses?: () => Set<string>;
   maxRequestBytes?: number;
@@ -74,9 +81,10 @@ const PLAIN_ROUTE: ReverseRoute = Object.freeze({ headers: Object.freeze({}) });
 
 const refusalBody = (reason: ReverseRefusal): string => `egress refused: ${reason}\n`;
 
-function hostOf(req: http.IncomingMessage): { host: string } | { refusal: ReverseRefusal } {
+function hostOf(req: http.IncomingMessage, fixedHost?: string): { host: string } | { refusal: ReverseRefusal } {
   const hosts = req.rawHeaders.filter((_, i) => i % 2 === 0 && req.rawHeaders[i]!.toLowerCase() === "host");
   if (hosts.length !== 1) return { refusal: "bad_host" };
+  if (fixedHost !== undefined) return (req.url ?? "").startsWith("/") ? { host: fixedHost } : { refusal: "host_mismatch" };
   const m = (req.headers.host ?? "").toLowerCase().match(/^([a-z0-9.-]{1,253})(?::80)?$/);
   if (!m || !plainHost(m[1]!)) return { refusal: "bad_host" };
   const target = req.url ?? "";
@@ -169,7 +177,7 @@ export async function startReverseEndpoint(o: ReverseOptions): Promise<ReverseEn
     if (!framingOk(req)) return refuse("bad_framing");
     // A body on HEAD is refused. GET, OPTIONS and DELETE bodies are forwarded, re-framed (upstreamHeaders).
     if (req.method === "HEAD" && (req.headers["transfer-encoding"] !== undefined || (req.headers["content-length"] ?? "0") !== "0")) return refuse("bad_framing");
-    const named = hostOf(req);
+    const named = hostOf(req, o.fixedHost);
     if ("refusal" in named) return refuse(named.refusal);
     const host = (logged = named.host);
     // A host the policy lists with no rules (the shape a job's own policy has: `{ allow: [host, ...] }`) is served as itself, unchanged: the same host
@@ -276,7 +284,7 @@ export async function startReverseEndpoint(o: ReverseOptions): Promise<ReverseEn
   server.on("connect", (_req, socket: net.Socket) => socket.end("HTTP/1.1 405 method_refused\r\nconnection: close\r\n\r\n"));
   server.on("upgrade", (_req, socket: net.Socket) => socket.end("HTTP/1.1 400 bad_framing\r\nconnection: close\r\n\r\n"));
   const socketPath = reverseSocketPath(o.vsockDir);
-  await listenOnSocket(server, socketPath, o.uid);
+  await listenOnSocket(server, socketPath, o.uid, o.ownerOnly === true);
   return {
     socketPath,
     close: () =>
