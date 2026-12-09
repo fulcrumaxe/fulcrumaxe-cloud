@@ -105,10 +105,38 @@ export const COLDSTART = [
 /** D#845 C-A1: the exit status `FINALIZE` ends with when a plan file's path already holds different content; the runner reports it as the reason `plan_path_exists`. */
 export const FINALIZE_PLAN_PATH_EXISTS_EXIT = 73;
 
-/** args: engine version, the commit time (the job's `issued_at`), the base commit the install commit sits on. */
+/**
+ * The cloud App's bot, written into the engine's config next to what the generator wrote: `bot_account` (the bot's login as GraphQL names it) and `bot_account_id` (its immutable node id). The engine's intake gate trusts an App
+ * author by that node id and nothing else, so a project whose Discussions the cloud files has them trusted only once both are there. Arguments: the config path, the login, the node id. Both are held to the shapes
+ * GitHub gives them (the plan's schema checked them on the host; the guest checks again), the config is read and written as a plain file (never through a link), and a clash ends the script nonzero.
+ */
+const BOT_CONFIG = [
+  "import json, os, re, stat, sys",
+  "p, login, node = sys.argv[1:4]",
+  'ok = re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})", login) and re.fullmatch(r"BOT_[A-Za-z0-9_-]{4,64}", node)',
+  "if not ok:",
+  "    sys.exit(74)",
+  "try:",
+  "    fd = os.open(p, os.O_RDWR | os.O_NOFOLLOW)",
+  "except OSError:",
+  "    sys.exit(74)",
+  'f = os.fdopen(fd, "r+")',
+  "if not stat.S_ISREG(os.fstat(fd).st_mode):",
+  "    sys.exit(74)",
+  "c = json.load(f)",
+  'c["bot_account"] = login',
+  'c["bot_account_id"] = node',
+  "f.seek(0)",
+  "f.truncate()",
+  "json.dump(c, f, indent=2, sort_keys=True)",
+  'f.write("\\n")',
+  "f.close()",
+].join("\n");
+
+/** args: engine version, the commit time (the job's `issued_at`), the base commit the install commit sits on, then (both or neither) the App bot's login and node id for the engine's config. */
 export const FINALIZE = [
   ...PRELUDE,
-  "V=$1; WHEN=$2; BASE=$3",
+  "V=$1; WHEN=$2; BASE=$3; BOT_LOGIN=${4:-}; BOT_ID=${5:-}",
   'ANS=$(find "$S/state" -type f -name answers.json -path "*/coldstart/*")',
   '[ -n "$ANS" ] && [ "$(printf \'%s\\n\' "$ANS" | wc -l)" -eq 1 ]',
   "# D#845 C-A1: a plan file path that already holds different content (or is not a plain file) in the BASE commit is never overwritten: the backstop of the cloud's own layout check. Identical content is left as it is.",
@@ -121,6 +149,7 @@ export const FINALIZE = [
   `while IFS="$(printf '\\t')" read -r i p; do if git -C "$W" cat-file -e "$BASE:$p" 2>/dev/null; then if [ "$(git -C "$W" ls-tree "$BASE" -- "$p" | cut -c1-6)" != 100644 ] && [ "$(git -C "$W" ls-tree "$BASE" -- "$p" | cut -c1-6)" != 100755 ]; then clash "$p"; elif case "$p" in .autonomous-team/*) false ;; *) ! git -C "$W" show "$BASE:$p" | cmp -s - "$S/plan-$i" ;; esac; then clash "$p"; fi; fi; done <"$S/plan.lst"`,
   `[ "$CLASH" -eq 0 ] || exit ${String(FINALIZE_PLAN_PATH_EXISTS_EXIT)}`,
   'python3 -I "$E/scripts/coldstart-interview/generate.py" --answers "$ANS" --out "$W/.autonomous-team"',
+  `if [ -n "$BOT_LOGIN$BOT_ID" ]; then python3 -I -c '${BOT_CONFIG}' "$W/.autonomous-team/config.json" "$BOT_LOGIN" "$BOT_ID"; fi`,
   `while IFS="$(printf '\\t')" read -r i p; do mkdir -p "$W/$(dirname -- "$p")"; cp -- "$S/plan-$i" "$W/$p"; done <"$S/plan.lst"`,
   'cd "$W"',
   "# whatever commits the engine or the guest made are folded away: the one install commit sits directly on the base and holds the final tree",

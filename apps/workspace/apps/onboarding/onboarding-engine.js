@@ -1233,6 +1233,7 @@ const INSTALL_BY_ERROR = {
   boss_login_missing: "Your GitHub login couldn't be read, so the install can't be signed. Reconnect GitHub, then start the install again.",
   github_unavailable: "GitHub couldn't be reached. Start the install again in a minute.", github_refused: "GitHub refused the read. Check the GitHub App's access to this repo, then start the install again.",
   not_configured: "The install can't be issued from here right now.",
+  runner_update_required: "The runner on this machine is out of date. Update it, then start the install again.",
 };
 /** FU-313: a refused retry in words (the server's closed code, never its message); `reread` means the setup moved on, so the steps are read again. */
 export const retryRefusal = (e) => {

@@ -132,6 +132,11 @@ export interface RunnerCloudDeps {
    */
   pullRequests?: RunPullRequestPort | null;
   /**
+   * The login (GraphQL's form: the App's slug) and immutable node id of the App bot that authors Discussions for this repository (asked with the repository's own installation token). A project's install writes them into the engine's config so the
+   * engine's intake gate trusts the App's Discussions (by node id only). Absent or null: the install carries no pin. A throw fails the install issue with 503 `github_unavailable`.
+   */
+  appBotIdentity?: ((repo: { id: string; owner: string; name: string }) => Promise<{ login: string; node_id: string }>) | null;
+  /**
    * D#845 Ruling 122: called after a runner's `push ok` report for a setup has been recorded, so the install pull request is opened right after the request is answered instead of on the next reconcile tick (apps/web hands it
    * to the after-response mechanism and runs the same claim and completion the tick runs). It must not wait; one that throws is logged and the report is still answered. The reconcile marker is still set, so the tick stays
    * the backstop. Absent: only the tick acts.

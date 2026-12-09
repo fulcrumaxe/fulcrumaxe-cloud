@@ -190,7 +190,7 @@ async function setUp(deps: ProjectSetupDeps, job: MachineJobOf<"project_setup">,
 
           await step("finalize", "started");
           const when = `${String(Math.floor(Date.parse(job.issued_at) / 1000))} +0000`;
-          const done = await runSetupCommand(guest, { script: FINALIZE, args: [job.args.engine.version, when, (copy as SetupRepoCopy).archive.commit], limitMs: limits.finalize, onText: sink, signal }, paths);
+          const done = await runSetupCommand(guest, { script: FINALIZE, args: [job.args.engine.version, when, (copy as SetupRepoCopy).archive.commit, ...(setup.bot_account === undefined || setup.bot_account_id === undefined ? [] : [setup.bot_account, setup.bot_account_id])], limitMs: limits.finalize, onText: sink, signal }, paths);
           if (done.exitCode !== 0) await fail("finalize", "finalize_failed", done.timedOut ? "timeout" : done.exitCode === FINALIZE_PLAN_PATH_EXISTS_EXIT ? "plan_path_exists" : "exit");
           await step("finalize", "ok");
         },

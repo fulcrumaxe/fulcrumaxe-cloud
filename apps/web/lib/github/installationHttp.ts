@@ -1,6 +1,6 @@
 import { resolveChecked } from "@fx/net-guard";
 import { platformOpsPool } from "@fx/api/src/sse/pools.js";
-import { createInstallationHttp, createRepoInstallationResolver, InstallationTokenCache, loadAppCredentials, readAppBotLogin, type InstallationHttp, type InstallationHttpKind, type InstallationHttpTarget } from "@fx/github";
+import { createInstallationHttp, createRepoInstallationResolver, InstallationTokenCache, getInstallationToken, loadAppCredentials, readAppBotIdentity, readAppBotLogin, type InstallationHttp, type InstallationHttpKind, type InstallationHttpTarget } from "@fx/github";
 import { buildAccessTokenRequester, nodeHttpsPinnedRequester, type PinnedRequester } from "../../app/api/gh-proxy/[...path]/handler";
 
 /**
@@ -38,19 +38,20 @@ export function openInstallationHttp(kind: InstallationHttpKind, target: Install
 /**
  * A `fetch` for `GET https://api.github.com/app` that goes out the way the token mint does: the host is resolved and checked by the net guard,
  * and the socket is connected to that one validated address (the pinned requester, with its headers and idle timeouts), not to whatever
- * the global `fetch` resolves. Any other URL, any method but GET, and a redirect are refused. Used only by `readAppBotLogin`.
+ * the global `fetch` resolves. Also `GET https://api.github.com/users/<slug>%5Bbot%5D`, the bot user `readAppBotIdentity` reads (the caller's headers go out as given, so the repository's installation token rides on it). Any other URL, any method but GET, and a redirect are refused. Used only by `readAppBotLogin` and `readAppBotIdentity`.
  */
 export function createPinnedAppFetch(deps: { resolveUpstream?: (host: string) => Promise<string[]>; forwardPinned?: PinnedRequester } = {}): typeof fetch {
   const resolveUpstream = deps.resolveUpstream ?? ((host: string) => resolveChecked(host));
   const forwardPinned = deps.forwardPinned ?? nodeHttpsPinnedRequester;
   return (async (input: unknown, init?: RequestInit) => {
-    if (input !== "https://api.github.com/app" || (init?.method ?? "GET") !== "GET") throw new Error("pinned app fetch: only GET https://api.github.com/app");
+    const botUser = typeof input === "string" ? /^https:\/\/api\.github\.com(\/users\/[A-Za-z0-9-]{1,39}%5Bbot%5D)$/.exec(input)?.[1] : undefined;
+    if ((input !== "https://api.github.com/app" && botUser === undefined) || (init?.method ?? "GET") !== "GET") throw new Error("pinned app fetch: only GET https://api.github.com/app or a bot user");
     const headers: Record<string, string> = {};
     for (const [k, v] of Object.entries((init?.headers ?? {}) as Record<string, string>)) headers[k.toLowerCase()] = v;
     const addresses = await resolveUpstream("api.github.com");
     const address = addresses[0];
     if (address === undefined) throw new Error("pinned app fetch: no address");
-    const res = await forwardPinned({ host: "api.github.com", address, method: "GET", path: "/app", headers, body: null });
+    const res = await forwardPinned({ host: "api.github.com", address, method: "GET", path: botUser ?? "/app", headers, body: null });
     // A redirect is never followed: `readAppBotLogin` asked for `redirect: "error"`.
     if (res.status >= 300 && res.status < 400) throw new Error("pinned app fetch: redirect refused");
     const text = await new Response(res.bodyStream).text();
@@ -63,6 +64,29 @@ export async function readRepoAppLogin(repoId: string): Promise<string> {
   if (!installation) throw new Error("no installation");
   const credentials = loadAppCredentials(process.env)(installation.appKind);
   return readAppBotLogin({ appId: credentials.appId, privateKeyPem: credentials.privateKeyPem, fetchImpl: createPinnedAppFetch() });
+}
+
+/**
+ * The login and node id of the App bot that authors Discussions on this repository, for the engine's config (same App as `readRepoAppLogin`). The bot-user read goes out with that repository's own installation
+ * token, minimal (`metadata: read`, one repository), so it counts against the authenticated rate limit, not the anonymous one shared by every tenant on the same egress address.
+ */
+export async function readRepoAppIdentity(repo: { id: string; owner: string; name: string }): Promise<{ login: string; node_id: string }> {
+  const installation = await createRepoInstallationResolver(platformOpsPool())(repo.id);
+  if (!installation) throw new Error("no installation");
+  const appCredentials = loadAppCredentials(process.env);
+  const credentials = appCredentials(installation.appKind);
+  const userToken = () =>
+    getInstallationToken({
+      installationId: installation.installationId,
+      appKind: installation.appKind,
+      purpose: "run",
+      role: "bot_identity",
+      scope: { repositories: [repo.name], permissions: { metadata: "read" } },
+      appCredentials,
+      requester: buildAccessTokenRequester({ resolveUpstream: (host, lookupFn) => resolveChecked(host, lookupFn), forwardPinned: nodeHttpsPinnedRequester }),
+      cache,
+    });
+  return readAppBotIdentity({ appId: credentials.appId, privateKeyPem: credentials.privateKeyPem, fetchImpl: createPinnedAppFetch(), userToken });
 }
 
 /** Test seam: swap the opener; call with no argument to restore the production one. */
