@@ -9,6 +9,7 @@
  * no secret: the shell variables arrive as names only, the CLI's answers are cut down to a version, a flag list and a short
  * method label, and the only text from the cloud is its status being "an answer".
  */
+import { CANARY_BLOCK_HINT, nextCanaryRecheckAt, readCanaryState } from "../instructionCanaryState.js";
 import { KEY_MAX_AGE_DAYS, loadRegistration, type Registration } from "../config.js";
 import { CliError } from "../cliError.js";
 import type { CommandContext } from "../context.js";
@@ -470,6 +471,14 @@ export async function doctorCommand(ctx: CommandContext, host: DoctorHost, optio
   // Self-update (D#6 R6-2a, R6-2b): off, and said so, until the build carries a release root; then the pin, the switch and the last check.
   const updates = updatesLine(ctx.stateDir, host.update);
   line(updates.level, "Updates", updates.detail);
+
+  // D#587: why claims are paused by the instruction-file check, and when it looks again. A real finding is a FAIL (no automatic retry); "could not tell" is a WARN that clears itself.
+  const canary = readCanaryState(ctx.stateDir);
+  if (canary?.status === "blocked" && canary.reason !== undefined) {
+    const next = nextCanaryRecheckAt(canary);
+    if (next === undefined) line("FAIL", "Instruction files", `claims are paused (${canary.reason}): ${CANARY_BLOCK_HINT[canary.reason]}`);
+    else line("WARN", "Instruction files", `claims are paused (${canary.reason}): ${CANARY_BLOCK_HINT[canary.reason]}. Next re-check: ${next.toISOString()}`);
+  }
 
   if (host.platform === "darwin") line("INFO", "macOS", MACOS_PREVIEW_NOTICE);
 

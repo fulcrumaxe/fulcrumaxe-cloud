@@ -70,7 +70,7 @@ export async function runCapture(spawnFn: SpawnFn, place: LaunchPlace, command: 
  * Like `runCapture`, with a working directory and a text written to the program's standard input (which is then closed); error output is dropped.
  * The whole process group is ended on the time limit. Used for the one short model turn of the instruction-file canary (D#601 MEM-7).
  */
-export function runCaptureWithInput(spawnFn: SpawnFn, command: string, args: readonly string[], env: Record<string, string>, cwd: string, input: string, timeoutMs: number, maxChars: number): Promise<Captured> {
+export function runCaptureWithInput(spawnFn: SpawnFn, command: string, args: readonly string[], env: Record<string, string>, cwd: string, input: string, timeoutMs: number, maxChars: number, signal?: AbortSignal): Promise<Captured> {
   return new Promise((resolve) => {
     let stdout = "";
     let timedOut = false;
@@ -79,6 +79,7 @@ export function runCaptureWithInput(spawnFn: SpawnFn, command: string, args: rea
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      signal?.removeEventListener("abort", onAbort);
       resolve({ code, stdout, timedOut });
     };
     const child = spawnFn(command, [...args], { cwd, env, shell: false, detached: OWN_PROCESS_GROUP, stdio: ["pipe", "pipe", "ignore"] });
@@ -87,6 +88,10 @@ export function runCaptureWithInput(spawnFn: SpawnFn, command: string, args: rea
       // Settle only once the whole group is gone, so the caller can remove the working directory without racing the CLI's exit.
       void terminateGroup(child, DEFAULT_KILL_GRACE_MS).then(() => finish(null));
     }, timeoutMs);
+    // A stop (the caller's signal) ends the whole group at once, so the CLI never outlives the runner's shutdown.
+    const onAbort = (): void => void terminateGroup(child, DEFAULT_KILL_GRACE_MS).then(() => finish(null));
+    if (signal?.aborted === true) onAbort();
+    else signal?.addEventListener("abort", onAbort, { once: true });
     child.stdout?.on("data", (chunk: Buffer) => {
       if (stdout.length < maxChars) stdout += chunk.toString("utf8");
     });

@@ -16,7 +16,7 @@ import { loadRegistration, saveRegistration } from "../../src/config.js";
 import { writeApiKey } from "../../src/credentials.js";
 import { VM_TOKEN_DIR, VM_TOKEN_FILE, writeVmToken } from "../../src/credentials/vmToken.js";
 import { roleToolsDigest } from "../../src/job/roleTools.js";
-import { SETTINGS_FILE, setSetting } from "../../src/runnerSettings.js";
+import { SETTINGS_FILE, setDraining, setSetting } from "../../src/runnerSettings.js";
 import { setPlaywrightLoader } from "../../src/verifyBrowser/loadPlaywright.js";
 import type { CommandContext } from "../../src/context.js";
 import { claimBlockReason, readCanaryState } from "../../src/instructionCanaryState.js";
@@ -1472,6 +1472,75 @@ describe("6b. the instruction-file canary holds claiming (D#601 MEM-7)", () => {
     await stop(run);
     expect(readCanaryState(stateDir)).toMatchObject({ status: "passed" });
     expect(claimBlockReason(stateDir)).toBeUndefined();
+  }, 30_000);
+
+  const sequence = (answers: Array<{ ok: true } | { ok: false; reason: "instruction_canary_inconclusive" | "instruction_file_loaded" }>, seen: AbortSignal[] = []): Partial<RunHost> => {
+    let n = 0;
+    return {
+      engine: {
+        ...createClaudeKit(spawn, { launch: testLaunch(), bashSandboxUnusable: shellSandboxUsable }),
+        instructionCanary: (async (input: { signal?: AbortSignal }) => {
+          if (input.signal !== undefined) seen.push(input.signal);
+          return answers[Math.min(n++, answers.length - 1)];
+        }) as never,
+        instructionCanaryKey: () => "test-key",
+      },
+    };
+  };
+
+  it("inconclusive at start (not signed in), then a pass: claims resume with no restart", async () => {
+    const clock = manualClock();
+    const run = start({ host: sequence([{ ok: false, reason: "instruction_canary_inconclusive" }, { ok: true }]), hooks: { clock } });
+    await until(() => claims() >= 1);
+    expect(claimBodies()[0]).toMatchObject({ capacity: { light: { limit: 0 }, heavy: { limit: 0 } } });
+    expect(readCanaryState(stateDir)).toMatchObject({ status: "blocked", reason: "instruction_canary_inconclusive" });
+    for (let i = 0; i < 40 && readCanaryState(stateDir)?.status !== "passed"; i++) await clock.advance(5000);
+    expect(readCanaryState(stateDir)?.status).toBe("passed");
+    const before = claims();
+    for (let i = 0; i < 40 && claims() === before; i++) await clock.advance(5000);
+    const last = claimBodies().at(-1) as { capacity?: { light?: { limit?: number } } };
+    expect(last.capacity?.light?.limit ?? 1).toBeGreaterThan(0);
+    expect((await stop(run)).code).toBe(0);
+    expect(run.out.join("\n")).toContain("claiming resumes");
+  }, 30_000);
+
+  it("a real finding is not re-checked by the loop: claims stay paused over many minutes", async () => {
+    const clock = manualClock();
+    const seen: AbortSignal[] = [];
+    const run = start({ host: sequence([{ ok: false, reason: "instruction_file_loaded" }, { ok: true }], seen), hooks: { clock } });
+    await until(() => claims() >= 1);
+    await clock.advance(30 * 60_000, 5000);
+    expect(seen).toEqual([]);
+    expect(claimBlockReason(stateDir)).toBe("instruction_file_loaded");
+    expect((await stop(run)).code).toBe(0);
+  }, 30_000);
+
+  it("the re-check loop ends with the command on a drain, not only on a signal, and its in-flight check is told to stop", async () => {
+    const clock = manualClock();
+    const seen: AbortSignal[] = [];
+    const host = sequence([{ ok: false, reason: "instruction_canary_inconclusive" }], seen);
+    const inner = host.engine!.instructionCanary!;
+    let calls = 0;
+    host.engine = {
+      ...host.engine!,
+      instructionCanary: ((input: { signal?: AbortSignal }) =>
+        calls++ === 0
+          ? inner(input as never)
+          : new Promise((resolve) => {
+              seen.push(input.signal!);
+              input.signal?.addEventListener("abort", () => resolve({ ok: false, reason: "instruction_canary_inconclusive" }));
+            })) as never,
+    };
+    const run = start({ host, hooks: { clock } });
+    await until(() => claims() >= 1);
+    for (let i = 0; i < 40 && calls < 2; i++) await clock.advance(5000);
+    expect(calls).toBe(2);
+    setDraining(stateDir, true);
+    for (let i = 0; i < 40 && !run.out.some((l) => l.includes("drained")); i++) await clock.advance(5000);
+    const result = await run.done;
+    expect(result.code).toBe(0);
+    expect(seen.at(-1)?.aborted).toBe(true);
+    expect(process.listenerCount("SIGTERM")).toBe(0);
   }, 30_000);
 });
 

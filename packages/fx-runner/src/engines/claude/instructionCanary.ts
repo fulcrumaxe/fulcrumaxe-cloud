@@ -27,6 +27,8 @@ export interface InstructionCanaryOptions {
   timeoutMs?: number;
   /** Where the temporary directory is made: the runner's own launch root (D#6 RUNNER-CWD-1). Required, so no caller falls back to the shared temp directory. */
   tempRoot: string;
+  /** A stop: ends the CLI child at once. */
+  signal?: AbortSignal;
 }
 
 const CANARY_MODEL = "haiku";
@@ -57,7 +59,7 @@ export async function runInstructionCanary(opts: InstructionCanaryOptions): Prom
     if (at < 0) return { ok: false, reason: "instruction_canary_inconclusive" };
     // Only a caller that asks for another value (a test) changes the engine's own argument; otherwise the argv is the engine's exact list.
     if (opts.settingSources !== undefined) argv[at + 1] = opts.settingSources;
-    const out = await runCaptureWithInput(opts.spawn, opts.binaryPath, argv, opts.env, work, PROMPT, opts.timeoutMs ?? 90_000, MAX_OUTPUT_CHARS);
+    const out = await runCaptureWithInput(opts.spawn, opts.binaryPath, argv, opts.env, work, PROMPT, opts.timeoutMs ?? 90_000, MAX_OUTPUT_CHARS, opts.signal);
     if (out.stdout.includes(token)) return { ok: false, reason: "instruction_file_loaded" };
     // No token is only a pass when the run really answered: an exit 0 with a result line. A crash, a login problem or a timeout proves nothing.
     const answered = out.code === 0 && !out.timedOut && /"type"\s*:\s*"result"/.test(out.stdout);
