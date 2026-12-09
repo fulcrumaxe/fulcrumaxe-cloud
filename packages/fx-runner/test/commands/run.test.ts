@@ -1496,10 +1496,16 @@ describe("6b. the instruction-file canary holds claiming (D#601 MEM-7)", () => {
     expect(readCanaryState(stateDir)).toMatchObject({ status: "blocked", reason: "instruction_canary_inconclusive" });
     for (let i = 0; i < 40 && readCanaryState(stateDir)?.status !== "passed"; i++) await clock.advance(5000);
     expect(readCanaryState(stateDir)?.status).toBe("passed");
+    // A claim whose body was built before the pass can still be on the wire when the pass lands (a real HTTP request outlasts the clock's settle ticks), so it reaches the cloud after
+    // `before` is read with the old zero room. Wait for the claim that says room, not for any claim.
     const before = claims();
-    for (let i = 0; i < 40 && claims() === before; i++) await clock.advance(5000);
-    const last = claimBodies().at(-1) as { capacity?: { light?: { limit?: number } } };
-    expect(last.capacity?.light?.limit ?? 1).toBeGreaterThan(0);
+    const resumedBody = (): { capacity?: { light?: { limit?: number } } } | undefined =>
+      (claimBodies().slice(before) as Array<{ capacity?: { light?: { limit?: number } } }>).find((b) => (b.capacity?.light?.limit ?? 1) > 0);
+    for (let i = 0; i < 40 && resumedBody() === undefined; i++) {
+      await clock.advance(5000);
+      await until(() => resumedBody() !== undefined, 50).catch(() => undefined);
+    }
+    expect(resumedBody()).toBeDefined();
     expect((await stop(run)).code).toBe(0);
     expect(run.out.join("\n")).toContain("claiming resumes");
   }, 30_000);
