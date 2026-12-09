@@ -182,6 +182,7 @@ export const ALLOWED_BUILTINS: Readonly<Record<string, readonly string[]>> = {
   "src/watch/layout.ts": ["fs", "path"], // the watch's own files under the state directory: the tmux socket directory, one record per running job, the take-over request
   "src/watch/tmux.ts": ["fs", "path"], // finds the tmux binary on the search path; tmux itself is run through the injected capture
   "src/engines/claude/takeover.ts": ["fs", "path"], // reads a taken-over run's transcript, session index and job files to resume its session
+  "src/engines/claude/locateHost.ts": ["fs", "path"], // D#587 bug 22: stat, realpath and a listing of the installer directories under HOME, to find the installed claude; no process is started and no environment is read
   "src/commands/attach.ts": [],
   "src/daemon/browserProbe.ts": ["fs", "path"], // D#749 V2b: lstat and a directory listing of the Chrome bridge directory (a name built from the user name); the process list arrives through an injected port
   "src/commands/watchPane.ts": ["path"], // the transcript's path under the state directory
