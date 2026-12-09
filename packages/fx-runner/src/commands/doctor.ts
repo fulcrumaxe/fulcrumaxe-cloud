@@ -35,6 +35,7 @@ import { chooseEngine } from "../vm/engineGate.js";
 import { vmInstallChecks, type VmInstallFacts } from "../vm/doctorChecks.js";
 import { VM_CHECKS, fixText, preflightChecks, probeNetwork, type NetworkPorts, type PreflightFacts } from "../daemon/preflight.js";
 import { updatesLine } from "./update.js";
+import { lastClaimLines, readLastClaim } from "../daemon/claimJournal.js";
 import { userUnitInstalled } from "./service.js";
 import { cacheRootsFor } from "../daemon/mirror.js";
 import { DEFAULT_RETENTION_DAYS, formatBytes, freeFractionOf, retentionFor, summariseWorkspaces } from "../job/workspacePrune.js";
@@ -468,6 +469,10 @@ export async function doctorCommand(ctx: CommandContext, host: DoctorHost, optio
       else line("INFO", "Workspaces", text);
     }
   }
+  // D#587 live E2E bug 20: when the runner last woke and what its last claim came to (a record the claim loop keeps; ids and codes only).
+  const last = lastClaimLines(readLastClaim(ctx.stateDir, ctx.uid));
+  line("INFO", "Last wake", last.wake);
+  line("INFO", "Last claim", last.claim);
   // Self-update (D#6 R6-2a, R6-2b): off, and said so, until the build carries a release root; then the pin, the switch and the last check.
   const updates = updatesLine(ctx.stateDir, host.update);
   line(updates.level, "Updates", updates.detail);

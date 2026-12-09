@@ -110,6 +110,7 @@ import { createPushLog, PUSH_LOG_FILE, type PushLog } from "../daemon/pushLog.js
 import { cacheRootsFor, createMirrors, mirrorKeepClear, type RepoRef } from "../daemon/mirror.js";
 import { LaunchRefused, prepareDaemonDir } from "../launchDir.js";
 import { abortOnSignals, pollLoop, type PollEvent } from "../daemon/pollLoop.js";
+import { createClaimJournal } from "../daemon/claimJournal.js";
 import { createMachineJobDispatcher, effectiveEngine, type MachineJobDispatcher } from "../daemon/machineJobs.js";
 import { WakeTracker } from "../daemon/wake.js";
 import { removeStaleLedgerTemp } from "../daemon/staleTemp.js";
@@ -1045,6 +1046,7 @@ export async function runCommand(ctx: CommandContext, host: RunHost, hooks: RunH
       // D#587 3c-iii: the VMs an earlier process left are ended before the first claim; a failed pass holds claiming (`vm_reap_pending`) and each claim check tries once more.
       await vmGuard?.start();
       leaseLook = leaseGuard.run(clock, AbortSignal.any([stopped.signal, leaseEnd.signal]));
+      const claimJournal = createClaimJournal({ stateDir, uid: host.uid, now: () => clock.now().getTime(), say: (text) => ctx.out(`fx-runner: ${text}`) });
       const end = await pollLoop({
         client,
         wake,
@@ -1116,6 +1118,7 @@ export async function runCommand(ctx: CommandContext, host: RunHost, hooks: RunH
           lastReason = reason;
           const line = describePoll(event);
           if (line !== undefined) ctx.out(`fx-runner: ${line}`);
+          claimJournal.note(event);
         },
       });
       if (end === "drained") {
