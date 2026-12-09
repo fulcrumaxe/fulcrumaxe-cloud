@@ -98,6 +98,7 @@ export const ALLOWED_BUILTINS: Readonly<Record<string, readonly string[]>> = {
   "src/daemon/managedServer.ts": ["fs"], // D#845 MC-8b: lstat of the install's own marker file and its two directories (a link is never followed, nothing is opened or written)
   "src/daemon/sandboxCommands.ts": ["crypto", "fs"], // D#587 B-7b-i: the signed-command nonce history file (private state, not a secret): lstat check, a no-follow non-blocking open judged by the open handle (plain file, bounded size, one read), a random temp-file name for the exclusive 0600 create, fsync and one rename; crypto only names that temp file
   "src/engineHost/hostConfig.ts": ["fs", "path"], // EB-12c: the host's settings read: lstat, a no-follow open judged by the open handle, one bounded read
+  "src/engineHost/inboxReader.ts": ["fs", "path"], // BUG-26: a lstat and a listing of engine-inbox/ (is a command waiting), and the reader script's existence
   "src/engineHost/pendingWork.ts": ["fs", "path"], // HOST-CONTINUOUS-TURNS: the engine state files read: lstat, no-follow opens judged by the open handle, bounded chunked reads
   "src/engineHost/hostFeeds.ts": ["crypto", "fs", "path"], // EB-12c: the feeds the host reads: lstat, no-follow opens judged by the handle, bounded reads, a random id
   "src/engineHost/hostInbox.ts": ["crypto", "fs", "path"], // EB-12c: the host's inbox writes: lstat, no-follow opens, a random temp-file name, an exclusive create, one rename

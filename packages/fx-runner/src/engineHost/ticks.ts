@@ -34,11 +34,14 @@ import { EngineCommand, ROW_KEY_PATTERN, type EngineCommandAck } from "@fulcruma
 import { EngineStateError } from "../engineBridge/stateFiles.js";
 import type { AnsweredStore } from "./answered.js";
 import type { Claimed, HostInbox } from "./hostInbox.js";
+import type { InboxReader } from "./inboxReader.js";
 import { hasWork, type PendingWork } from "./pendingWork.js";
 import { renderPrompt } from "./prompts.js";
 import type { TurnResult } from "./supervisor.js";
 
 export const POLL_MS = 5_000;
+/** BUG-26: the least time between two runs of the engine's inbox reader, so a reader that fails (or leaves a file it cannot take) is not started every poll. */
+export const READER_RETRY_MS = 30_000;
 export const LOOP_MIN_DEFAULT = 15;
 export const LOOP_MIN_BOUNDS = { min: 5, max: 60 } as const;
 /** How long a requested spawn or stop has to show up as `agent_started` / `agent_stopped` before its command is `not_confirmed`. */
@@ -104,6 +107,11 @@ export interface TickerDeps {
   pendingWork?: (() => PendingWork | undefined) | undefined;
   /** Bug 28's safety net: raises one generic ask through the engine's own script (`askNet.ts`), quoting this bounded, sanitized excerpt. Left out, none is raised. `done` is called once with whether the script succeeded. May throw (counted as a failure). */
   raiseHostAsk?: ((excerpt: string, done: (ok: boolean) => void) => void) | undefined;
+  /**
+   * BUG-26: the engine's own inbox reader, run as a short child process when `engine-inbox/` holds a command and no turn is in flight. Left out, the host never runs it.
+   * The ticker never reads `engine-inbox/` itself: the reader checks each command, applies `set_dial` and `answer_ask`, and hands the other kinds over to the host inbox.
+   */
+  reader?: InboxReader | undefined;
   /** Caps on chained turns; default `CHAIN_MAX_PER_HOUR` and `CHAIN_MAX_CONSECUTIVE`. */
   chain?: { maxPerHour?: number | undefined; maxConsecutive?: number | undefined } | undefined;
 }
@@ -171,6 +179,8 @@ export function createTicker(deps: TickerDeps): Ticker {
   const waiting = new Map<string, { confirm: Confirm; cancel: () => void }>();
   let paused = false;
   let closed = false;
+  let readerRunning = false;
+  let readerNextAt = 0;
   let dropped = 0;
   let writeFailures = 0;
   let lastSeq = 0;
@@ -223,7 +233,7 @@ export function createTicker(deps: TickerDeps): Ticker {
   }
 
   function pump(): void {
-    while (inFlight === undefined && !orphan && queue.length > 0 && !closed) {
+    while (inFlight === undefined && !orphan && !readerRunning && queue.length > 0 && !closed) {
       const tick = queue[0]!;
       const cmd = tick.command;
       if (cmd !== undefined) {
@@ -426,9 +436,39 @@ export function createTicker(deps: TickerDeps): Ticker {
     }
   }
 
+  /**
+   * Runs the engine's inbox reader when a command waits in `engine-inbox/` and nothing else is using the host: no turn in flight (a turn's own tick runs the reader,
+   * so the two never overlap), no abandoned turn, no reader already running. No turn is sent while it runs (`pump`). A failure leaves the files and is retried later.
+   * A turn the host starts by itself (a finished background task) is not in `inFlight`, so the reader can overlap it; the reader's own checks stay the only ones.
+   */
+  function maybeRunReader(): void {
+    const reader = deps.reader;
+    if (reader === undefined || readerRunning || closed || inFlight !== undefined || orphan || deps.now() < readerNextAt) return;
+    if (!reader.pending()) return;
+    readerRunning = true;
+    readerNextAt = deps.now() + READER_RETRY_MS;
+    const done = (): void => {
+      readerRunning = false;
+      if (closed) return;
+      // What the reader handed over is claimed now, not at the next timer.
+      try {
+        api.poll();
+      } catch {
+        // fx-swallow-ok: a poll that throws is tried again by the timer
+      }
+    };
+    try {
+      void reader.run().then(done, done);
+    } catch {
+      // fx-swallow-ok: a reader that throws at once is a reader that failed; its files stay and it is tried again later
+      done();
+    }
+  }
+
   function scanInbox(): void {
     // The heartbeat is written before anything is claimed, and the supervisor's own timer keeps it fresh while a command is being applied.
     if (!deps.touch()) return;
+    maybeRunReader();
     let claimed: Claimed[];
     try {
       claimed = deps.inbox.claimAll();

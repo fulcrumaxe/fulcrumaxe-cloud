@@ -20,6 +20,7 @@ import { openAnsweredStore } from "../engineHost/answered.js";
 import { openHostInbox } from "../engineHost/hostInbox.js";
 import { openSessionStore } from "../engineHost/session.js";
 import { askLine } from "../engineHost/askNet.js";
+import { createInboxReader, type InboxReader, type ProcessSpec } from "../engineHost/inboxReader.js";
 import { createPendingWorkReader, type PendingWorkReader } from "../engineHost/pendingWork.js";
 import { createTicker, type CredentialMode, type TickEvent, type Ticker, type TickSettings } from "../engineHost/ticks.js";
 import { createSupervisor, type HostChild, type HostEvent, type HostSpawnSpec, type RefusalReason, type StopReason, type TurnResult } from "../engineHost/supervisor.js";
@@ -65,6 +66,10 @@ export interface EngineHostRuntime {
   emitTick?: ((event: TickEvent) => void) | undefined;
   /** HOST-CONTINUOUS-TURNS: whether the engine has work pending; left out (the real run), read from the engine's state files (`pendingWork.ts`). Tests set it. */
   pendingWork?: PendingWorkReader | undefined;
+  /** BUG-26: runs the engine's inbox reader when a command waits in `engine-inbox/`; left out (the real run), `python3 <checkout>/scripts/engine-inbox.py run` (`inboxReader.ts`). Tests set it. */
+  inboxReader?: InboxReader | undefined;
+  /** BUG-26: runs one short process to its end, killed at the spec's timeout; true only for exit code 0. Only `bin/fx-runner.mjs` supplies it; without it the host never runs the engine's reader. */
+  runProcess?: ((spec: ProcessSpec) => Promise<boolean>) | undefined;
 }
 
 export interface EngineHostOptions {
@@ -293,6 +298,7 @@ async function startHost(dir: string, ctx: CommandContext, deps: HaltDeps, rt: E
         done(code === 0);
       });
     },
+    reader: rt.inboxReader ?? createInboxReader({ stateDir: dir, checkout: bridge?.repo_checkout ?? "", uid: deps.uid, env: rt.env, runProcess: rt.runProcess, log: (line) => void log.write(`engine host inbox reader: ${line}\n`) }),
   });
   live.ticker = ticker;
   ticker.start();
