@@ -476,7 +476,8 @@ describe("EB-12a fx-runner engine-host start", () => {
     const deps = { platform: "linux", uid } as never;
     const code = await engineHostCommand(["start"], ctx, { engineStateDirOverride: w.state, home: w.dir, deps, runtime: runtimeFor(() => new Promise(() => undefined)) });
     expect(code).toBe(1);
-    expect(out).toEqual(["The engine is halted (a halt file says so), so the engine host will not start. Clear the halt first."]);
+    // a start first re-checks the checkout's git identity and state files (D#845); this fixture's checkout is not a git clone, so that says so before the refusal
+    expect(out.filter((line) => !line.startsWith("engine-bridge: could not set up"))).toEqual(["The engine is halted (a halt file says so), so the engine host will not start. Clear the halt first."]);
     out.length = 0;
     expect(await engineHostCommand(["status"], ctx, { engineStateDirOverride: w.state, home: w.dir, deps })).toBe(0);
     expect(out).toEqual(["Engine host: no host is recorded on this machine.", "Halt: halted (epoch 2)."]);

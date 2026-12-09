@@ -53,6 +53,20 @@ const saved = () => {
 };
 
 describe("engine-bridge enable", () => {
+  it("gives the checkout the engine's own git identity (only when it has none) and makes the engine's state files (D#845 bugs 33, 47)", async () => {
+    mkdirSync(path.join(repoRoot, ".git"), { mode: 0o700 });
+    writeFileSync(path.join(repoRoot, ".git", "config"), "[core]\n\tbare = false\n", { mode: 0o600 });
+    mkdirSync(path.join(repoRoot, ".autonomous-team"));
+    const stateDir = path.join(root, "s1");
+    expect(await cli("engine-bridge", "enable", "--repo", "acme/widgets", "--repo-root", repoRoot, "--state-dir", stateDir)).toBe(0);
+    const config = readFileSync(path.join(repoRoot, ".git", "config"), "utf8");
+    expect(config).toMatch(/name = fulcrumaxe engine \(.+\)\n\temail = engine@.+\.invalid\n/);
+    expect(statSync(path.join(stateDir, "state.db")).size).toBe(0);
+    expect(existsSync(path.join(repoRoot, ".autonomous-team", "state.db"))).toBe(true);
+    // enabling again keeps the identity exactly as it is
+    expect(await cli("engine-bridge", "enable", "--repo", "acme/widgets", "--repo-root", repoRoot, "--state-dir", stateDir)).toBe(0);
+    expect(readFileSync(path.join(repoRoot, ".git", "config"), "utf8")).toBe(config);
+  });
   it("resolves the repo against the cloud's list, binds the engine's state directory and repo root, and writes the settings at 0600", async () => {
     expect(await cli("engine-bridge", "enable", "--repo", "acme/widgets", "--repo-root", repoRoot, "--state-dir", path.join(root, "s1"))).toBe(0);
     expect(saved()).toEqual([{ repo_gh_id: 77, full_name: "acme/widgets", state_dir: path.join(root, "s1"), repo_root: repoRoot }]);

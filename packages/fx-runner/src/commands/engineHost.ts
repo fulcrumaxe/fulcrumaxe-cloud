@@ -9,6 +9,8 @@
 import { CliError } from "../cliError.js";
 import type { CommandContext } from "../context.js";
 import { readHaltFile, readHostHandle, resumeEngineHostLocally, stopEngineHostLocally, type EngineHostHandle, type HaltDeps } from "../engineBridge/halt.js";
+import { prepLine, prepareEngineCheckout } from "../engineBridge/checkoutPrep.js";
+import { readHostname } from "../hostFacts.js";
 import { engineStateDir, EngineStateError } from "../engineBridge/stateFiles.js";
 import { acquireHostLock, openHostLog, readBridgeState } from "../engineHost/hostFiles.js";
 import { credentialModeOf, tickSettingsFor } from "../engineHost/hostConfig.js";
@@ -149,6 +151,14 @@ async function startHost(dir: string, ctx: CommandContext, deps: HaltDeps, rt: E
   }
   if (!(await rt.inspectClaude(claudePath, ctx.stateDir))) throw new CliError(NO_CLAUDE);
   const log = openHostLog(dir, deps.uid);
+  // D#845 bugs 33 and 47: re-checked at every start, so a checkout an engine update or a person left without the engine's git identity or state files is made whole again. Never stops the start.
+  try {
+    const bridged = readBridgeState(dir, deps.uid, rt.now());
+    const line = bridged === undefined ? undefined : prepLine(prepareEngineCheckout({ root: bridged.repo_checkout, stateDir: dir, hostname: readHostname(), uid: deps.uid }));
+    if (line !== undefined) ctx.out(line);
+  } catch {
+    // fx-swallow-ok: a bridge state that cannot be read is refused by the supervisor below with its own reason
+  }
   const live: { ticker?: Ticker; spool?: EventSpool } = {};
   // The spool is opened by the first event, so a start that is refused leaves no file behind. One that cannot be opened loses its events, never the host.
   const spoolWrite = (e: HostEvent | TickEvent): void => {
