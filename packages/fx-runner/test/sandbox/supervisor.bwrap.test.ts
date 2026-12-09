@@ -74,7 +74,8 @@ function start(scenario: string, env: Record<string, string> = {}, over: Partial
   return run;
 }
 const last = (run: Running) => run.reports.at(-1);
-const starts = (run: Running): number => run.reports.filter((r) => r.state === "starting").length;
+/** Launches, counted where they happen: the `starting` reports cannot be counted, because a report equal to the one before it is dropped (a start killed before it read `running` adds none). */
+const starts = (run: Running): number => run.launches.count;
 const socketOf = (run: Running): string => path.join(path.dirname(run.dataDir), "run", "app.conn");
 const connects = (socketPath: string): Promise<boolean> => new Promise((resolve) => { const s = net.connect(socketPath); s.once("connect", () => (s.destroy(), resolve(true))); s.once("error", () => resolve(false)); });
 const scope = () => createScopeControl({ systemctl: (tools as NonNullable<typeof tools>).systemctl, runtimeDir: (limitsProbe as { runtimeDir: string }).runtimeDir, capture });
@@ -84,6 +85,15 @@ async function eventsOf(unit: string): Promise<string | undefined> {
   const group = /^ControlGroup=(\S+)/m.exec(shown.stdout)?.[1];
   return group === undefined ? undefined : readFileSync(path.join("/sys/fs/cgroup", group, "cgroup.events"), "utf8");
 }
+/**
+ * "Within one poll" counted, not timed. The poll runs every DISK_POLL_MS from the launch on a one-second tick that also reads the scope's counters, so on a loaded host the stopwatch
+ * (the old `DISK_POLL_MS + 3 s` bound) measured the host. What the claim is about is that the first poll after the app holds its bytes ends it: at most one scan starts after `since`
+ * (a scan that began a moment before `since` may be the one that caught it), and some scan did run, so the end came from the poll and not from a crash.
+ */
+const expectOnePoll = (run: Running, since: number): void => {
+  expect(run.scans.length).toBeGreaterThan(0);
+  expect(run.scans.filter((scan) => scan.startedAt >= since).length).toBeLessThanOrEqual(1);
+};
 const said = (run: Running, marker: string): string | undefined => run.supervisor.tails().stdout.split("\n").find((l) => l.startsWith(marker));
 const filesUnder = (root: string, out: string[] = []): string[] => {
   for (const name of readdirSync(root)) {
@@ -130,19 +140,23 @@ describe.skipIf(!usable)("the supervisor on the real launch path", () => {
     const calm = start("cpu");
     await until("the service to run", () => last(calm)?.state === "running");
     const unit = calm.supervisor.unit() as string;
-    const u0 = (await scope().cpuUsec(unit)) as number;
-    const t0 = Date.now();
+    // Each CPU reading is stamped at the middle of the call that made it (the call goes through systemctl and can take long on a busy host), so the window is the one the two counters span.
+    const sample = async (): Promise<{ usec: number; at: number }> => {
+      const from = Date.now();
+      const usec = (await scope().cpuUsec(unit)) as number;
+      return { usec, at: (from + Date.now()) / 2 };
+    };
+    const first = await sample();
     await sleep(5_000);
-    const used = ((await scope().cpuUsec(unit)) as number) - u0;
-    const share = used / ((Date.now() - t0) * 1000);
+    const second = await sample();
+    const share = (second.usec - first.usec) / ((second.at - first.at) * 1000);
     expect(share).toBeLessThanOrEqual(0.5 * 1.1);
     expect(share).toBeGreaterThan(0.2);
     await calm.supervisor.stop();
     const abuse = start("cpu", {}, { timing: { cpuSampleMs: 1000, cpuAbuseMs: 6000 } });
     await until("the abuse stop", () => last(abuse)?.state === "resource_abuse", 90_000);
     expect(last(abuse)).toEqual({ state: "resource_abuse", code: "resource_limit" });
-    await abuse.supervisor.done;
-    await sleep(3_000);
+    await abuse.supervisor.done; // the supervisor's whole loop has ended: it cannot restart now
     expect(starts(abuse)).toBe(1);
     expect(await scope().procs(abuse.supervisor.unit() ?? "none")).toEqual([]);
   }, 180_000);
@@ -153,11 +167,10 @@ describe.skipIf(!usable)("the supervisor on the real launch path", () => {
     await until("the service to run", () => last(run)?.state === "running");
     const began = Date.now();
     await until("the poll stop", () => last(run)?.state === "resource_abuse", 30_000);
-    expect(Date.now() - began).toBeLessThanOrEqual(DISK_POLL_MS + 3_000);
+    expectOnePoll(run, began);
     expect(last(run)).toEqual({ state: "resource_abuse", code: "disk_full" });
     expect(readdirSync(run.dataDir)).toEqual([]);
-    await run.supervisor.done;
-    await sleep(3_000);
+    await run.supervisor.done; // the supervisor's whole loop has ended: it cannot restart now
     expect(starts(run)).toBe(1);
     expect(await scope().procs(run.supervisor.unit() ?? "none")).toEqual([]);
   }, 120_000);
@@ -165,7 +178,10 @@ describe.skipIf(!usable)("the supervisor on the real launch path", () => {
   it("FU-637: the same app under the limit keeps running (an uncounted pass would stop it too, and a counted one must not)", async () => {
     const run = start("disk-unlinked", { FILES: "2", EACH_MB: "2" }, { limits: { ...LIMITS, disk_mb: 8 } });
     await until("the service to run", () => last(run)?.state === "running");
-    await sleep(DISK_POLL_MS + 3_000);
+    const began = Date.now();
+    // Two whole polls pass over the app and it is still running: a poll that counted it wrongly would have stopped it by the first. (Waited for by the scans, not by a sleep of one poll's length.)
+    await until("two polls to scan it", () => run.scans.filter((scan) => scan.startedAt >= began && scan.endedAt !== undefined).length >= 2, DISK_POLL_MS * 4);
+    expect(run.scans.filter((scan) => scan.blind === true)).toEqual([]);
     expect(last(run)).toEqual({ state: "running", code: "none" });
     await run.supervisor.stop();
   }, 90_000);
@@ -180,7 +196,7 @@ describe.skipIf(!usable)("the supervisor on the real launch path", () => {
     expect(JSON.parse((said(run, "H:") as string).slice(2))).toEqual({});
     const began = Date.now();
     await until("the poll stop", () => last(run)?.state === "resource_abuse", 40_000);
-    expect(Date.now() - began).toBeLessThanOrEqual(DISK_POLL_MS + 3_000);
+    expectOnePoll(run, began);
     expect(last(run)).toEqual({ state: "resource_abuse", code: "disk_full" });
     expect(readdirSync(run.dataDir)).toEqual([]);
     await run.supervisor.done;
@@ -197,7 +213,7 @@ describe.skipIf(!usable)("the supervisor on the real launch path", () => {
       expect(JSON.parse((said(run, "H:") as string).slice(2))).toEqual({ chmod: mode });
       const began = Date.now();
       await until("the poll stop", () => last(run)?.state === "resource_abuse", 40_000);
-      expect(Date.now() - began).toBeLessThanOrEqual(DISK_POLL_MS + 3_000);
+      expectOnePoll(run, began);
       expect(last(run)).toEqual({ state: "resource_abuse", code: "disk_full" });
       await run.supervisor.done;
       expect(await scope().procs(run.supervisor.unit() ?? "none")).toEqual([]);
@@ -226,7 +242,7 @@ describe.skipIf(!usable)("the supervisor on the real launch path", () => {
     expect(JSON.parse((said(run, "H:") as string).slice(2))).toEqual({ exe: "held" });
     const began = Date.now();
     await until("the poll stop", () => last(run)?.state === "resource_abuse", 40_000);
-    expect(Date.now() - began).toBeLessThanOrEqual(DISK_POLL_MS + 3_000);
+    expectOnePoll(run, began);
     expect(last(run)).toEqual({ state: "resource_abuse", code: "disk_full" });
     expect(readdirSync(run.dataDir)).toEqual([]);
     await run.supervisor.done;
@@ -288,11 +304,19 @@ describe.skipIf(!usable)("the supervisor on the real launch path", () => {
     await until("the churn to start", () => said(run, "H:") !== undefined);
     const unit = run.supervisor.unit() as string;
     let missed = 0;
-    for (let i = 0; i < 50; i++) {
+    let scanned = 0;
+    let blind = 0;
+    // A scan that could not freeze the scope in time is `blind`, which the supervisor counts as over the limit: it did not miss anything, it saw nothing, and how many of those there are depends on the host's load.
+    // So 50 scans that did freeze are taken, and none of them may have missed the directory; a host so loaded that 100 scans are blind fails here with that count.
+    while (scanned < 50 && blind <= 100) {
       const out = await scope().scanFrozen(unit, 2_000, () => diskUsage(run.dataDir));
-      if (out.blind || out.value.bytes < 8 * 1024 * 1024) missed++;
+      if (out.blind) blind++;
+      else {
+        scanned++;
+        if (out.value.bytes < 8 * 1024 * 1024) missed++;
+      }
     }
-    expect(missed).toBe(0);
+    expect({ scanned, missed }).toEqual({ scanned: 50, missed: 0 });
     expect(await eventsOf(unit)).toMatch(/^frozen 0$/m);
     expect(last(run)).toEqual({ state: "running", code: "none" });
     await run.supervisor.stop();
@@ -337,7 +361,7 @@ describe.skipIf(!usable)("the supervisor on the real launch path", () => {
     const many = start("disk-many", {}, { timing: { diskPollMs: 1000 } });
     await until("the entry-cap stop", () => last(many)?.state === "resource_abuse", 120_000);
     expect(last(many)).toEqual({ state: "resource_abuse", code: "disk_full" });
-    await sleep(3_000);
+    await Promise.all([small.supervisor.done, many.supervisor.done]); // both loops have ended, so neither can restart
     expect(starts(small) + starts(many)).toBe(2);
   }, 240_000);
 

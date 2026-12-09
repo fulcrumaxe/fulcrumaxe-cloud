@@ -8,6 +8,7 @@ import path from "node:path";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { createInstallScriptRoute } from "@fulcrumaxe/release-verify/installRoute";
 import { startInstallRelease, stubsDir, stubRunner, targetPath, type InstallReleaseWorld } from "../helpers/installRelease.js";
+import { buildWithBackoff } from "../helpers/dockerNetwork.js";
 import { generateSelfSignedCert } from "../helpers/selfSignedCert.js";
 
 /**
@@ -18,6 +19,9 @@ import { generateSelfSignedCert } from "../helpers/selfSignedCert.js";
  *
  * This needs a Docker daemon and, the first time, the network (to pull the base images and install curl). Where Docker is not usable the suite is
  * skipped with a message that says why, unless FX_REQUIRE_DOCKER=1, which turns that into a failure (use it wherever the suite has to be proof).
+ * The network is treated the same way: an image that is already built is not built again (its tag is a hash of its Dockerfile), a build that
+ * fails for lack of a network is retried with a wait, and one that still cannot reach it skips the suite with a loud message, or fails under
+ * FX_REQUIRE_DOCKER=1. A build that fails for any other reason (a package that is gone, a bad Dockerfile) fails the suite either way.
  * Nothing here runs the real `claude` command: the only `claude` in a container is a stub that prints a version.
  */
 const DOCKER_ENV = { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "", NODE_ENV: "test" as const };
@@ -37,6 +41,28 @@ const IMAGES = [
   { name: "alpine", dockerfile: "FROM alpine:3\nRUN apk add --no-cache curl\n", shell: "busybox ash" },
 ] as const;
 const tagOf = (image: (typeof IMAGES)[number]): string => `fx-on4b-${image.name}:${createHash("sha256").update(image.dockerfile).digest("hex").slice(0, 12)}`;
+
+/** Waits between attempts to build an image when the network is unreachable (three tries, about 25 s of waiting). */
+const BUILD_RETRY_WAITS_MS = [5_000, 20_000];
+const waitSync = (ms: number): void => void Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+/**
+ * Builds each image that is not already on the machine. Done while the file is collected, because only then can an unreachable network skip
+ * the suite (a hook cannot skip). A real build failure is kept, to be thrown by the suite's own hook.
+ */
+function prepareImages(): { unreachable?: string; failed?: string } {
+  for (const image of IMAGES) {
+    if (docker(["image", "inspect", tagOf(image)], { timeout: 30_000 }).status === 0) continue;
+    const outcome = buildWithBackoff(() => docker(["build", "-q", "-t", tagOf(image), "-"], { input: image.dockerfile, timeout: 540_000 }), BUILD_RETRY_WAITS_MS, waitSync);
+    if (outcome.kind === "network") return { unreachable: `could not build the ${image.name} image because the network is unreachable (${outcome.stderr.trim().split("\n").at(-1)?.slice(0, 500)})` };
+    if (outcome.kind === "failed") return { failed: `could not build the ${image.name} image: ${outcome.stderr.slice(-600)}` };
+  }
+  return {};
+}
+const PREPARED = PROBLEM === undefined ? prepareImages() : {};
+if (PREPARED.unreachable !== undefined) {
+  console.warn(`install-containers: SKIPPED, ${PREPARED.unreachable}. The images this suite needs are not on this machine, so the install script was NOT tested here. Set FX_REQUIRE_DOCKER=1 to make this a failure.`);
+}
 
 const UID = "1000";
 const HOME_IN = "/home/fx";
@@ -145,16 +171,14 @@ async function harness(): Promise<Harness> {
   return { world, url: `https://127.0.0.1:${(server.address() as AddressInfo).port}/install.sh`, caFile, stubs, states, stateDir, useRoute: (next) => void (route = next) };
 }
 
-const suite = describe.skipIf(PROBLEM !== undefined && process.env.FX_REQUIRE_DOCKER !== "1");
+const suite = describe.skipIf(process.env.FX_REQUIRE_DOCKER !== "1" && (PROBLEM !== undefined || PREPARED.unreachable !== undefined));
 
 suite("install.sh from the route, in clean containers", () => {
   beforeAll(() => {
     if (PROBLEM !== undefined) throw new Error(`FX_REQUIRE_DOCKER=1 but there is ${PROBLEM}`);
-    for (const image of IMAGES) {
-      const built = docker(["build", "-q", "-t", tagOf(image), "-"], { input: image.dockerfile, timeout: 540_000 });
-      if (built.status !== 0) throw new Error(`could not build the ${image.name} image (needs the network the first time): ${built.stderr.slice(0, 300)}`);
-    }
-  }, 600_000);
+    if (PREPARED.unreachable !== undefined) throw new Error(`FX_REQUIRE_DOCKER=1 but ${PREPARED.unreachable}`);
+    if (PREPARED.failed !== undefined) throw new Error(PREPARED.failed);
+  });
 
   it("the images hold curl and no Node, openssl, jq or sudo", () => {
     for (const image of IMAGES) {
