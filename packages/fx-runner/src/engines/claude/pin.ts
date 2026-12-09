@@ -122,11 +122,11 @@ export interface BinaryReport {
  * answer is cached in `cacheDir`, so a new version is checked afresh). It never throws for what the binary says, and makes no
  * model request. `storedBinarySource` (before each job) and `fx-runner doctor` both read this one answer.
  */
-export async function inspectBinary(opts: { storedPath: string; cacheDir: string; spawn: SpawnFn; launch: LaunchPlace; timeoutMs?: number }, env: Record<string, string>): Promise<BinaryReport> {
+export async function inspectBinary(opts: { storedPath: string; cacheDir: string; spawn: SpawnFn; launch: LaunchPlace; timeoutMs?: number; signal?: AbortSignal }, env: Record<string, string>): Promise<BinaryReport> {
   const timeout = opts.timeoutMs ?? 10_000;
   // D#6 RUNNER-CWD-1: in a fresh empty launch directory, with subprocess scrubbing off (a short question starts no tool), so the CLI's start-up placeholders land nowhere that lasts.
   const quiet = shortQuestionEnv(env);
-  const reported = await runCapture(opts.spawn, opts.launch, opts.storedPath, ["--version"], quiet, timeout);
+  const reported = await runCapture(opts.spawn, opts.launch, opts.storedPath, ["--version"], quiet, timeout, undefined, undefined, opts.signal);
   const version = reported.code === 0 ? parseVersion(reported.stdout) : undefined;
   if (version === undefined || !versionSupported(version)) return { version, missingFlags: undefined, missingHostFlags: undefined };
   const cacheFile = path.join(opts.cacheDir, "claude-flags.json");
@@ -134,7 +134,9 @@ export async function inspectBinary(opts: { storedPath: string; cacheDir: string
   let entry = Object.hasOwn(cache, version) ? cache[version] : undefined;
   // An entry written before the host flags were checked, or against another set of them, is not trusted: `--help` is read again for it.
   if (entry === undefined || !Array.isArray(entry.missing) || !Array.isArray(entry.host) || entry.hostSet !== HOST_SET) {
-    const help = await runCapture(opts.spawn, opts.launch, opts.storedPath, ["--help"], quiet, timeout, 512 * 1024);
+    const help = await runCapture(opts.spawn, opts.launch, opts.storedPath, ["--help"], quiet, timeout, 512 * 1024, undefined, opts.signal);
+    // An aborted reading writes nothing: the caller has already given up on it.
+    if (opts.signal?.aborted === true) return { version, missingFlags: undefined, missingHostFlags: undefined };
     if (help.code !== 0) return { version, missingFlags: undefined, missingHostFlags: undefined };
     entry = { missing: missingFlags(help.stdout), host: missingHostFlags(help.stdout), hostSet: HOST_SET };
     mkdirSync(opts.cacheDir, { recursive: true, mode: 0o700 });

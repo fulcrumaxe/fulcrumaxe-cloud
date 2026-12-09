@@ -57,8 +57,8 @@ export function createClaudeKit(spawnFn: SpawnFn, options: { instructionCanary?:
     locate: resolveClaudePath,
     inspect: async (input) => {
       const env = cleanEnv({ mode: "subscription" }, input.envOptions);
-      const binary = await inspectBinary({ storedPath: input.binaryPath, cacheDir: input.stateDir, spawn: spawnFn, launch }, env);
-      const login = input.loginMode === undefined ? { state: "unknown" as const } : await authState(input.loginMode, { binaryPath: input.binaryPath, env, spawn: spawnFn, launch });
+      const binary = await inspectBinary({ storedPath: input.binaryPath, cacheDir: input.stateDir, spawn: spawnFn, launch, ...(input.signal === undefined ? {} : { signal: input.signal }) }, env);
+      const login = input.loginMode === undefined || input.signal?.aborted === true ? { state: "unknown" as const } : await authState(input.loginMode, { binaryPath: input.binaryPath, env, spawn: spawnFn, launch, ...(input.signal === undefined ? {} : { signal: input.signal }) });
       return {
         version: binary.version,
         minimumVersion: MIN_CLAUDE_VERSION,
