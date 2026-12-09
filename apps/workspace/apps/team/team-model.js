@@ -624,6 +624,13 @@ export function createTeam({ client = createTeamApi(), signal, liveView = false,
         } else {
           repos = readRepos(await client.repos(signal));
           if (!repos) throw new Error("shape");
+          // The repo rows carry the account's operate switch too. When one disagrees with the settings held here, the switch was saved somewhere else
+          // (another screen or tab): read the settings so the panel never says "Operate is off" from a stale copy.
+          if (repos.some((r) => r.operate !== settings.operate)) {
+            const fresh = readSettings(await client.settings(signal));
+            if (!fresh) throw new Error("shape");
+            settings = fresh;
+          }
         }
       } catch (e) {
         if (aborted(e, signal)) return;

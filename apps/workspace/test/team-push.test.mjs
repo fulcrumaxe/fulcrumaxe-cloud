@@ -262,6 +262,21 @@ describe("the Team app on push: requests per notice", () => {
     await r.s.advance(DEBOUNCE_MS);
     expect(r.paths()).toEqual([REPOS_URL]);
   });
+  it("operate switched on from another screen: a status notice carries the new switch into the Team panel, not just the repo row", async () => {
+    let on = false;
+    const r = rig({
+      ["GET " + SETTINGS_URL]: () => F.settings({ operate_enabled: on }),
+      ["GET " + REPOS_URL]: () => F.list([F.repo({ operate_enabled: on })]),
+    });
+    await r.start();
+    await r.s.advance(60_000);
+    expect(describeState(r.t.state, r.s.now()).operate.reason).toBe("Operate is off.");
+    on = true; // the switch is saved elsewhere (Needs you, onboarding, another tab): this window only hears the status notice
+    r.notice(["status"]);
+    await r.s.advance(DEBOUNCE_MS);
+    expect(r.t.state.settings.operate).toBe(true);
+    expect(describeState(r.t.state, r.s.now()).operate.reason).toBe("");
+  });
   it("an asks notice names nothing the Team app reads: no request at all", async () => {
     const r = rig();
     await r.start();
