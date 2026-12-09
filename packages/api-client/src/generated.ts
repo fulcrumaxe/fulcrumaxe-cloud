@@ -8116,6 +8116,57 @@ export interface Operations {
       refusal_message?: string;
     };
   };
+  generateWallpaper: {
+    path: undefined;
+    query: undefined;
+    body: {
+      prompt: string;
+    };
+    response: {
+      id: string;
+      prompt: string;
+      prompt_source: "typed" | "surprise";
+      width: number;
+      height: number;
+      bytes: number;
+      created_at: string;
+    };
+  };
+  listWallpapers: {
+    path: undefined;
+    query: undefined;
+    body: undefined;
+    response: {
+      wallpapers: Array<{
+        id: string;
+        label: string;
+        prompt_source: "typed" | "surprise";
+        width: number;
+        height: number;
+        created_at: string;
+      }>;
+      limit: number;
+    };
+  };
+  getWallpaperImage: {
+    path: {
+      id: string;
+    };
+    query: undefined;
+    body: undefined;
+    response: unknown;
+  };
+  deleteWallpaper: {
+    path: {
+      id: string;
+    };
+    query: undefined;
+    body: undefined;
+    response: {
+      id: string;
+      deleted: true;
+    };
+  };
 }
 
 /** Every operation by operationId. scope is the scope a token needs (null when it needs none or cannot be used). */
@@ -11648,6 +11699,50 @@ export const operations = {
     tokenSelfOnly: false,
     idempotency: "never",
     pathParams: [],
+    queryParams: [],
+    hasBody: false,
+  },
+  generateWallpaper: {
+    method: "POST",
+    path: "/api/v1/account/wallpapers/generate",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: [],
+    queryParams: [],
+    hasBody: true,
+  },
+  listWallpapers: {
+    method: "GET",
+    path: "/api/v1/account/wallpapers",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: [],
+    queryParams: [],
+    hasBody: false,
+  },
+  getWallpaperImage: {
+    method: "GET",
+    path: "/api/v1/account/wallpapers/{id}/image",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: ["id"],
+    queryParams: [],
+    hasBody: false,
+  },
+  deleteWallpaper: {
+    method: "DELETE",
+    path: "/api/v1/account/wallpapers/{id}",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: ["id"],
     queryParams: [],
     hasBody: false,
   },

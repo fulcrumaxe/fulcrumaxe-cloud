@@ -350,6 +350,7 @@ describe('session rate limits', () => {
         listRepoTwinIssues: 'twin-issues-read',
         listWorkItemReceipts: 'work-item-receipts-read',
         runVisualQaProbe: 'visual-qa-probe',
+        generateWallpaper: 'wallpaper-generate',
         getInterviewRepoSignals: 'interview-signals',
         acceptInterviewSignal: 'interview-signals-accept',
         createRepoIntent: 'github-create-intent',

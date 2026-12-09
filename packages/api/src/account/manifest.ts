@@ -99,6 +99,8 @@ export const EXPORT_MANIFEST: readonly ExportEntry[] = [
     orderBy: "id",
   },
   { key: "app_installs", table: "app_installs", from: "app_export_installs()", columns: ["id", "app_id", "version_id", "installed_by", "installed_at"], accountColumn: "account_id", viaFunction: true, orderBy: "id" },
+  // Generated wallpapers (D#955): the prompt and size of each saved image. The bytes (a bytea column) and their digest are never listed; the export file says so in its `notes`.
+  own("account_wallpapers", ["id", "prompt", "prompt_source", "width", "height", "created_at"], "wallpapers"),
   { key: "audit_trail", table: "", from: "", columns: [], accountColumn: "", orderBy: "", audit: true },
 ];
 

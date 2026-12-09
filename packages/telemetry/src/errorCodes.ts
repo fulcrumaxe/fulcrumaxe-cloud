@@ -696,6 +696,18 @@ export const OWN_ERROR_CODES: readonly string[] = [
   // Visual QA live probe (labs): the account has no AI Gateway key connected (or the key is another kind), and the gateway could not be reached.
   "needs_gateway_key",
   "probe_failed",
+  // Desktop wallpapers (D#955 PR1): the generate, list, image and delete routes.
+  "invalid_prompt",
+  "key_rejected",
+  "credits_exhausted",
+  "zdr_unavailable",
+  "wallpaper_busy",
+  "wallpaper_library_full",
+  "wallpaper_timeout",
+  "wallpaper_refused",
+  "wallpaper_image_invalid",
+  "wallpaper_storage_failed",
+  "wallpaper_failed",
   // Proposal inbox refusals (D#483 S3-L2a): thrown through a variable by ProposalRefusedApiError, so the scan cannot see them.
   "not_new",
   "not_rejected",

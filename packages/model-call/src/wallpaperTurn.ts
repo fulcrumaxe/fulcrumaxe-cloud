@@ -1,0 +1,158 @@
+import { hostFor, gatewayPricedModel } from './hosts.js';
+import { callWithKeyBuilt, ModelCallError } from './keyUse.js';
+import { failOnStatus } from './providerStatus.js';
+import { assertDisallowsTraining } from './visionTurn.js';
+import type { ModelCallCtx } from './completeJson.js';
+
+/** The wallpaper image model. The only model `wallpaperTurn` serves: a caller cannot name another. */
+export const WALLPAPER_IMAGE_MODEL = 'google/gemini-nano-banana-3';
+/**
+ * The one provider the call is pinned to. The model's other provider (`google`) does not offer zero data retention, so there is no fallback to it: a call that
+ * the pinned provider cannot serve is refused, never sent elsewhere.
+ */
+export const WALLPAPER_PROVIDER = 'vertex';
+/** What the gateway is asked on EVERY wallpaper call: only the pinned provider, zero data retention required, no training on the prompt. */
+export const WALLPAPER_PROVIDER_OPTIONS = Object.freeze({
+  gateway: Object.freeze({ only: Object.freeze([WALLPAPER_PROVIDER]) as readonly string[], zeroDataRetention: true as const, disallowPromptTraining: true as const }),
+});
+/** The output cap, which is also the worst case the spend guard holds. The recorded fixture's usage may lower it; it never goes above 8000. */
+export const WALLPAPER_MAX_TOKENS = 8000;
+export const WALLPAPER_TIMEOUT_MS = 90_000;
+export const WALLPAPER_SYSTEM_PROMPT =
+  'You make desktop wallpapers. Create one widescreen 16:9 image for the description the user gives. The image must contain no text, no letters, no logos and no watermark.';
+
+export interface WallpaperTurnParams {
+  /** The caller's role; appears in error text only. */
+  role: string;
+  /** The already-validated prompt: the user message, nothing else. */
+  prompt: string;
+  timeoutMs?: number;
+}
+export interface WallpaperTurnResult {
+  /** Every `image_url.url` the reply carried, as sent: NOT yet validated (the caller runs `validateWallpaperDataUrl`; a URL is never fetched). */
+  imageUrls: string[];
+  /** The reply stopped on a content filter or safety finish. */
+  filtered: boolean;
+  /** null when the provider reported no complete count: unknown, never zero. */
+  usage: { inputTokens: number; outputTokens: number } | null;
+  /** The provider the reply says served it, when its routing metadata names one. */
+  servedBy: string | null;
+}
+
+/** `ModelCallError.detail` of the one `zdr_unavailable` that happens AFTER the reply: the call was billed, the image is dropped, and the caller raises an alert. */
+export const WRONG_PROVIDER = 'wrong_provider';
+/** Same shape as WRONG_PROVIDER: a 200 whose gateway metadata does not confirm `enabledZeroDataRetention: true`. Billed, image dropped, alert raised. */
+export const ZDR_NOT_CONFIRMED = 'zdr_not_confirmed';
+/** The exact `error.type` the gateway answers with (HTTP 400) when no provider of the model can serve the request with zero data retention. */
+export const NO_ZDR_ERROR_TYPE = 'no_zdr_providers_available';
+const UA = 'fulcrumaxe-cloud/model-call 0.1';
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+const count = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null);
+
+/**
+ * Fails closed BEFORE any request leaves: the body must carry `providerOptions.gateway.zeroDataRetention === true`, `disallowPromptTraining === true` and
+ * `only` equal to exactly `[allowedProvider]`. A missing field, a string "true", a second provider, an empty list or no options at all is refused.
+ */
+export function assertZeroDataRetention(body: unknown, allowedProvider: string): void {
+  const po = isObj(body) && isObj(body.providerOptions) ? body.providerOptions : null;
+  const gw = po !== null && isObj(po.gateway) ? po.gateway : null;
+  const only = gw !== null && Array.isArray(gw.only) ? gw.only : null;
+  if (gw === null || gw.zeroDataRetention !== true || gw.disallowPromptTraining !== true || only === null || only.length !== 1 || only[0] !== allowedProvider) {
+    throw new ModelCallError('zdr_unavailable', 'model-call: the request does not require zero data retention on the pinned provider, so no call was made');
+  }
+}
+
+/** The ONE place a wallpaper request body is built; the retention, training and provider requirements are checked on it before it can leave. */
+export function wallpaperRequestBody(p: Pick<WallpaperTurnParams, 'prompt'>, providerOptions: unknown = WALLPAPER_PROVIDER_OPTIONS): Record<string, unknown> {
+  const body = {
+    model: WALLPAPER_IMAGE_MODEL,
+    max_tokens: WALLPAPER_MAX_TOKENS,
+    modalities: ['text', 'image'],
+    stream: false,
+    messages: [
+      { role: 'system', content: WALLPAPER_SYSTEM_PROMPT },
+      { role: 'user', content: p.prompt },
+    ],
+    providerOptions,
+  };
+  assertDisallowsTraining(body);
+  assertZeroDataRetention(body, WALLPAPER_PROVIDER);
+  return body;
+}
+
+/**
+ * The gateway refusing because no provider can serve the request with zero data retention: HTTP 400 whose error `type` is exactly `no_zdr_providers_available`
+ * (the documented answer). Matched on that type only, never on wording: anything else, including a 400 that merely mentions ZDR, stays a plain http_error
+ * (a failure, fail closed either way).
+ */
+export function isNoZdrAnswer(status: number, text: string): boolean {
+  if (status !== 400) return false;
+  try {
+    const j: unknown = JSON.parse(text);
+    if (!isObj(j)) return false;
+    const e = j.error;
+    return (isObj(e) && e.type === NO_ZDR_ERROR_TYPE) || j.type === NO_ZDR_ERROR_TYPE;
+  } catch {
+    // fx-swallow-ok: a body that is not JSON is not the documented refusal
+    return false;
+  }
+}
+
+/** True only when the reply's gateway provider metadata carries `enabledZeroDataRetention === true`. Absent, false, a string or any other value is not a confirmation. */
+export function zdrConfirmedBy(json: unknown): boolean {
+  const meta = isObj(json) ? (isObj(json.provider_metadata) ? json.provider_metadata : isObj(json.providerMetadata) ? json.providerMetadata : null) : null;
+  return meta !== null && isObj(meta.gateway) && meta.gateway.enabledZeroDataRetention === true;
+}
+
+/** The provider a reply's routing metadata says served it: `gateway.routing.finalProvider`, else the successful entry of `attempts`; null when it names none. */
+export function servedProviderOf(json: unknown): string | null {
+  const meta = isObj(json) ? (isObj(json.provider_metadata) ? json.provider_metadata : isObj(json.providerMetadata) ? json.providerMetadata : null) : null;
+  const routing = meta !== null && isObj(meta.gateway) && isObj(meta.gateway.routing) ? meta.gateway.routing : null;
+  if (routing === null) return null;
+  if (typeof routing.finalProvider === 'string') return routing.finalProvider;
+  for (const a of Array.isArray(routing.attempts) ? routing.attempts : []) if (isObj(a) && a.success === true && typeof a.provider === 'string') return a.provider;
+  return null;
+}
+
+/**
+ * One image turn over the account's OWN AI Gateway key. Exactly ONE request per call (no retry, no other model, no other provider), with retention, training and
+ * provider requirements checked before it leaves. Key only inside `callWithKeyBuilt`'s closure, constant host, redirect refused, redacted errors, no tools.
+ * The model's text output is discarded. A reply that names a provider other than the pinned one is a ZDR violation: refused, the image dropped.
+ */
+export async function wallpaperTurn(ctx: ModelCallCtx, p: WallpaperTurnParams): Promise<WallpaperTurnResult> {
+  if (process.env.FX_FORBID_MODEL_CALLS === '1' && !ctx.fetchImpl) throw new ModelCallError('forbidden', 'model-call: FX_FORBID_MODEL_CALLS is set');
+  const res = await callWithKeyBuilt(ctx, ctx.fetchImpl ?? globalThis.fetch, Math.min(p.timeoutMs ?? WALLPAPER_TIMEOUT_MS, WALLPAPER_TIMEOUT_MS), (provider, key) => {
+    if (provider !== 'ai_gateway') throw new ModelCallError('unsupported_provider', `model-call (${p.role}): only an AI Gateway key can run this model`);
+    if (gatewayPricedModel(WALLPAPER_IMAGE_MODEL) === null) throw new ModelCallError('unpriced_model', `model-call (${p.role}): the model has no price, so no call was made`);
+    return { url: `https://${hostFor(provider)}/v1/chat/completions`, headers: { Authorization: `Bearer ${key}`, 'content-type': 'application/json', 'user-agent': UA }, body: JSON.stringify(wallpaperRequestBody(p)) };
+  });
+  if (isNoZdrAnswer(res.status, res.text)) throw new ModelCallError('zdr_unavailable', `model-call (${p.role}): no provider can serve this request with zero data retention`, res.status);
+  await failOnStatus(ctx, p.role, res);
+  let json: unknown;
+  try {
+    json = JSON.parse(res.text);
+  } catch {
+    // fx-swallow-ok: an unreadable envelope is a billed call of unknown size, reported just below
+  }
+  if (!isObj(json)) throw new ModelCallError('empty_reply', 'model-call: the provider reply could not be read');
+  const servedBy = servedProviderOf(json);
+  if (servedBy !== null && servedBy !== WALLPAPER_PROVIDER) throw new ModelCallError('zdr_unavailable', `model-call (${p.role}): the reply was served by a provider that is not the pinned one`, undefined, undefined, WRONG_PROVIDER);
+  if (!zdrConfirmedBy(json)) throw new ModelCallError('zdr_unavailable', `model-call (${p.role}): the reply does not confirm zero data retention`, undefined, undefined, ZDR_NOT_CONFIRMED);
+  const first: unknown = Array.isArray(json.choices) ? json.choices[0] : undefined;
+  const choice = isObj(first) ? first : {};
+  const message = isObj(choice.message) ? choice.message : {};
+  const imageUrls: string[] = [];
+  for (const img of Array.isArray(message.images) ? message.images : []) {
+    const u = isObj(img) && isObj(img.image_url) ? img.image_url.url : undefined;
+    if (typeof u === 'string') imageUrls.push(u);
+  }
+  const u = isObj(json.usage) ? json.usage : {};
+  const inTok = count(u.prompt_tokens);
+  const outTok = count(u.completion_tokens);
+  return {
+    imageUrls,
+    filtered: choice.finish_reason === 'content_filter' || choice.finish_reason === 'safety',
+    usage: inTok === null || outTok === null ? null : { inputTokens: inTok, outputTokens: outTok },
+    servedBy,
+  };
+}

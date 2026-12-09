@@ -29,7 +29,7 @@ export class RawBody {
   constructor(
     readonly contentType: string,
     readonly headers: Record<string, string>,
-    readonly chunks: AsyncIterable<string>,
+    readonly chunks: AsyncIterable<string | Uint8Array>,
   ) {}
 }
 

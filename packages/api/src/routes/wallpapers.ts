@@ -1,0 +1,338 @@
+import type { Pool, PoolClient } from "pg";
+import { z } from "zod";
+import { withTenant } from "@fx/db/src/withTenant.js";
+import { priceUsageMicroUsd, worstCaseMicroUsd } from "@fx/core/src/assistant/conversations.js";
+import { isPriced } from "@fx/spend";
+import { reportError } from "@fx/telemetry";
+import { envKekSource, getStatus, NotFoundError as KeyNotFoundError, type KekSource } from "@fx/model-connection";
+import {
+  ModelCallError, WALLPAPER_IMAGE_MODEL, WALLPAPER_MAX_TOKENS, WALLPAPER_PROVIDER, WALLPAPER_SYSTEM_PROMPT, WALLPAPER_TIMEOUT_MS, WRONG_PROVIDER, ZDR_NOT_CONFIRMED, pricedModelOf, validateWallpaperDataUrl, wallpaperTurn,
+  type ModelCallCtx,
+} from "@fx/model-call";
+import { ApiError, RateLimitedError } from "../errors.js";
+import { RawBody, type RouteEntry } from "../registry.js";
+import { SESSION_LIMITS } from "../ratelimit/session.js";
+import { platformOpsPool } from "../sse/pools.js";
+
+/**
+ * Desktop wallpapers (D#955 PR1): one generate call on the account's OWN AI Gateway key, a private per-account library (Postgres bytea behind row security), and the routes
+ * to list, fetch and delete. The key is opened server-side inside `@fx/model-call` and never reaches this file. The prompt is data: a user message after a fixed system
+ * message, never logged, never in an error or an audit row, stored only in the owner's row. Every refusal below is fixed text.
+ *
+ * The attempt row is the audit record of a call (outcome, token counts, estimated micro-USD, model, provider pinned) and carries the guards; migration 1200.
+ */
+export const WALLPAPER_LIBRARY_LIMIT = 10;
+const DAILY_LIMIT = 30;
+/** Estimated spend per account per rolling day, in micro-USD ($2.00). */
+const DAILY_SPEND_CAP_MICRO_USD = 2_000_000;
+/** An attempt with no end that began within this long ago is the one in-flight generation; an older one is a crashed request and frees itself. */
+const IN_FLIGHT_SECONDS = 150;
+const LABEL_CHARS = 60;
+const IMAGE_CHUNK_BYTES = 64 * 1024;
+
+const WORDS = {
+  noKey: "Connect an AI Gateway key in the Model Key app to generate wallpapers.",
+  keyRejected: "The gateway rejected your key or your key cannot use the wallpaper model. Check it in the Model Key app.",
+  credits: "Your AI Gateway key has no credit left.",
+  zdr: "No provider can serve this with zero data retention right now, so nothing was sent. Try again later.",
+  timeout: "That took too long, so it was stopped. Nothing was saved. Try again.",
+  refused: "The image model declined this description. Try a different one.",
+  invalidImage: "The image model returned something that is not a usable picture. Nothing was saved.",
+  storage: "The wallpaper was made but could not be saved. Your gateway key was charged for this attempt. Try again.",
+  busy: "A wallpaper is already being made. Wait for it to finish.",
+  full: "You have 10 saved wallpapers. Delete one to make room.",
+  unpriced: "Wallpaper generation is not available yet.",
+  failed: "The gateway could not make a wallpaper just now. Try again later.",
+  prompt: "Describe the wallpaper in 1 to 500 characters.",
+  notFound: "Wallpaper not found.",
+} as const;
+const limitWords = (seconds: number): string => `You have reached the wallpaper limit for now. Try again in ${Math.max(1, Math.ceil(seconds / 60))} minutes.`;
+
+type Outcome = "ok" | "timeout" | "storage_failed" | "refused" | "invalid_image" | "zdr_unavailable" | "key_rejected" | "credits_exhausted" | "failed";
+type Usage = { inputTokens: number; outputTokens: number };
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Test seam: the key-encryption source, the provider transport and the platform_ops pool. Production leaves all unset. */
+export const wallpaperDeps: { kek?: KekSource; fetchImpl?: typeof fetch; platformOpsPool?: Pool; /** A shorter gateway timeout, for a test of the timeout path. */ timeoutMs?: number } = {};
+
+/** A typed prompt as it is stored and sent: NFC, control characters removed (tabs and line breaks become one space), trimmed, 1 to 500 characters; else null. */
+export function normalizeWallpaperPrompt(raw: string): string | null {
+  const s = raw
+    .normalize("NFC")
+    .replace(/[\t\n\r]+/g, " ")
+    .replace(/[\u0000-\u001f\u007f-\u009f]/g, "")
+    .trim();
+  const n = Array.from(s).length;
+  return n >= 1 && n <= 500 ? s : null;
+}
+/** The prompt cut to 60 characters with an ellipsis (a whole code point is never split). */
+export function wallpaperLabel(prompt: string): string {
+  const chars = Array.from(prompt);
+  return chars.length <= LABEL_CHARS ? prompt : `${chars.slice(0, LABEL_CHARS - 1).join("")}…`;
+}
+
+const generateBody = z.strictObject({ prompt: z.string() });
+const wallpaperSchema = z.object({
+  id: z.string().uuid(),
+  prompt: z.string(),
+  prompt_source: z.enum(["typed", "surprise"]),
+  width: z.number().int(),
+  height: z.number().int(),
+  bytes: z.number().int().describe("The size of the stored image in bytes. The image itself is never in this response: fetch it from the image route."),
+  created_at: z.string(),
+});
+const listSchema = z.object({
+  wallpapers: z.array(z.object({ id: z.string().uuid(), label: z.string(), prompt_source: z.enum(["typed", "surprise"]), width: z.number().int(), height: z.number().int(), created_at: z.string() })),
+  limit: z.number().int(),
+});
+const deleteSchema = z.object({ id: z.string().uuid(), deleted: z.literal(true) });
+const idParams = z.object({ id: z.string() });
+
+const notFound = (): ApiError => new ApiError(404, "not_found", WORDS.notFound);
+
+/** The bytes of one stored image in slices, so the response is a stream and not one buffer handed to the platform. */
+async function* slices(bytes: Buffer): AsyncGenerator<Uint8Array> {
+  for (let off = 0; off < bytes.length; off += IMAGE_CHUNK_BYTES) yield bytes.subarray(off, off + IMAGE_CHUNK_BYTES);
+}
+
+export const wallpaperRoutes: RouteEntry[] = [
+  {
+    method: "POST",
+    path: "/api/v1/account/wallpapers/generate",
+    operationId: "generateWallpaper",
+    summary: "Generate a desktop wallpaper from a description",
+    description:
+      "Session only, member or above. Makes one call to the image model on the AI Gateway with the account's OWN stored Model Key (never a platform key), pinned to one provider with zero data retention and no prompt training required on the request; " +
+      "the call fails closed and never falls back to a provider without them. The prompt is 1 to 500 characters (else 422 `invalid_prompt`). The image is checked (PNG, JPEG or WebP, 256 to 4096 px a side, at most 8 MiB, not animated) and saved to the account's private library of at most 10; " +
+      "the response describes it and never carries image bytes (fetch them from the image route). One generation at a time per account; 10 an hour, 30 a day and about $2 a day of estimated model spend. " +
+      "409: `needs_gateway_key`, `key_rejected`, `credits_exhausted`, `wallpaper_busy`, `wallpaper_library_full`, `unpriced_model`. 422: `invalid_prompt`, `wallpaper_refused`. 429 with `Retry-After`. " +
+      "502: `zdr_unavailable`, `wallpaper_image_invalid`, `wallpaper_failed`. 504: `wallpaper_timeout`. 500: `wallpaper_storage_failed`. Every message is fixed text; no provider text, key or prompt is ever returned or logged. " +
+      "Served by its own route file for a time limit of at least 100 seconds.",
+    minRole: "member",
+    idempotency: "never",
+    rateClass: "write",
+    sessionLimit: SESSION_LIMITS.wallpaperGenerate,
+    bodySchema: generateBody,
+    responseSchema: wallpaperSchema,
+    successStatus: 201,
+    extraResponses: {
+      "409": "`needs_gateway_key`, `key_rejected`, `credits_exhausted`, `wallpaper_busy`, `wallpaper_library_full` or `unpriced_model`.",
+      "422": "`invalid_prompt` or `wallpaper_refused`.",
+      "429": "The hourly, daily or spend limit, with `Retry-After`.",
+      "500": "`wallpaper_storage_failed`.",
+      "502": "`zdr_unavailable`, `wallpaper_image_invalid` or `wallpaper_failed`.",
+      "504": "`wallpaper_timeout`.",
+    },
+    async handler(ctx, input) {
+      const { accountId, userId } = ctx.principal;
+      const prompt = normalizeWallpaperPrompt((input.body as z.infer<typeof generateBody>).prompt);
+      if (prompt === null) throw new ApiError(422, "invalid_prompt", WORDS.prompt);
+
+      const kek = wallpaperDeps.kek ?? envKekSource();
+      const pops = wallpaperDeps.platformOpsPool ?? platformOpsPool();
+      // The provider shape is read first (no key is opened): no connection, or one that is not an AI Gateway key, sends nothing.
+      const conn = await getStatus({ pool: ctx.pool, principal: { accountId, userId }, platformOpsPool: pops, kek, httpClient: { validate: async () => ({ kind: "ok" as const }) } }).catch((err) => {
+        if (err instanceof KeyNotFoundError) return null;
+        throw err;
+      });
+      if (conn === null || conn.provider !== "ai_gateway") throw new ApiError(409, "needs_gateway_key", WORDS.noKey);
+      // No price row, no call: the catalog's image price of 0 is never read as a price.
+      const priced = pricedModelOf(conn.provider, WALLPAPER_IMAGE_MODEL);
+      if (priced === null || !isPriced("claude-code", priced)) throw new ApiError(409, "unpriced_model", WORDS.unpriced);
+      // Worst case of this call: the text bytes as input tokens (a token is never more than a byte) and the full output allowance. Booked when the reply reports no usage.
+      const worst = worstCaseMicroUsd(priced, Buffer.byteLength(WALLPAPER_SYSTEM_PROMPT) + Buffer.byteLength(prompt), WALLPAPER_MAX_TOKENS);
+      if (worst === undefined) throw new ApiError(409, "unpriced_model", WORDS.unpriced);
+
+      // The guards, all before the key is opened, under one lock per account so two calls cannot both pass. The attempt row is written (and committed) before the lock is released.
+      const attemptId = await withTenant(ctx.pool, accountId, userId, async (c: PoolClient) => {
+        await c.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`wallpaper:${accountId}`]);
+        const busy = await c.query("SELECT 1 FROM account_wallpaper_attempts WHERE account_id = $1 AND finished_at IS NULL AND started_at > now() - make_interval(secs => $2) LIMIT 1", [accountId, IN_FLIGHT_SECONDS]);
+        if (busy.rowCount) throw new ApiError(409, "wallpaper_busy", WORDS.busy);
+        const stored = await c.query<{ n: string }>("SELECT count(*) AS n FROM account_wallpapers WHERE account_id = $1", [accountId]);
+        if (Number(stored.rows[0]!.n) >= WALLPAPER_LIBRARY_LIMIT) throw new ApiError(409, "wallpaper_library_full", WORDS.full);
+        // Every attempt of the last 24 hours, oldest first: the count, the spend, and how long until enough of them age out.
+        const day = await c.query<{ cost: string; left: string }>(
+          "SELECT est_cost_micro_usd AS cost, EXTRACT(EPOCH FROM (started_at + interval '24 hours' - now())) AS left FROM account_wallpaper_attempts WHERE account_id = $1 AND started_at > now() - interval '24 hours' ORDER BY started_at",
+          [accountId],
+        );
+        const rows = day.rows.map((r) => ({ cost: Number(r.cost), left: Number(r.left) }));
+        if (rows.length >= DAILY_LIMIT) throw new RateLimitedError(rows[rows.length - DAILY_LIMIT]!.left, limitWords(rows[rows.length - DAILY_LIMIT]!.left));
+        let spent = rows.reduce((a, r) => a + r.cost, 0);
+        if (spent + worst > DAILY_SPEND_CAP_MICRO_USD) {
+          let wait = 60;
+          for (const r of rows) {
+            spent -= r.cost;
+            wait = r.left;
+            if (spent + worst <= DAILY_SPEND_CAP_MICRO_USD) break;
+          }
+          throw new RateLimitedError(wait, limitWords(wait));
+        }
+        const ins = await c.query<{ id: string }>("INSERT INTO account_wallpaper_attempts (account_id, est_cost_micro_usd, model, provider) VALUES ($1, $2, $3, $4) RETURNING id", [accountId, worst, WALLPAPER_IMAGE_MODEL, WALLPAPER_PROVIDER]);
+        return ins.rows[0]!.id;
+      });
+
+      const close = (outcome: Outcome, cost: number, usage: Usage | null, c?: PoolClient): Promise<unknown> => {
+        const run = (client: PoolClient) =>
+          client.query("UPDATE account_wallpaper_attempts SET finished_at = now(), outcome = $2, est_cost_micro_usd = $3, input_tokens = $4, output_tokens = $5 WHERE id = $1 AND account_id = $6", [
+            attemptId, outcome, cost, usage?.inputTokens ?? null, usage?.outputTokens ?? null, accountId,
+          ]);
+        return c ? run(c) : withTenant(ctx.pool, accountId, userId, run);
+      };
+      /** Cost of an attempt whose usage the gateway reported (real) or did not (the worst case: unknown is never zero). */
+      const costOf = (usage: Usage | null): number => (usage === null ? worst : (priceUsageMicroUsd(priced, usage) ?? worst));
+      const refuse = async (outcome: Outcome, cost: number, usage: Usage | null, status: number, code: string, words: string): Promise<never> => {
+        await close(outcome, cost, usage);
+        throw new ApiError(status, code, words);
+      };
+
+      const mc: ModelCallCtx = { pool: ctx.pool, platformOpsPool: pops, principal: { accountId, userId }, kek, ...(wallpaperDeps.fetchImpl ? { fetchImpl: wallpaperDeps.fetchImpl } : {}) };
+      let reply: Awaited<ReturnType<typeof wallpaperTurn>>;
+      try {
+        reply = await wallpaperTurn(mc, { role: "wallpaper", prompt, timeoutMs: wallpaperDeps.timeoutMs ?? WALLPAPER_TIMEOUT_MS });
+      } catch (err) {
+        if (err instanceof KeyNotFoundError) return refuse("failed", 0, null, 409, "needs_gateway_key", WORDS.noKey);
+        if (!(err instanceof ModelCallError)) {
+          await close("failed", worst, null);
+          throw err;
+        }
+        switch (err.code) {
+          case "key_rejected":
+            return refuse("key_rejected", 0, null, 409, "key_rejected", WORDS.keyRejected);
+          case "credits_exhausted":
+            return refuse("credits_exhausted", 0, null, 409, "credits_exhausted", WORDS.credits);
+          case "unsupported_provider":
+            return refuse("failed", 0, null, 409, "needs_gateway_key", WORDS.noKey);
+          case "unpriced_model":
+            return refuse("failed", 0, null, 409, "unpriced_model", WORDS.unpriced);
+          case "zdr_unavailable":
+            // Raised before anything left, or by the gateway's own refusal: nothing was served. Raised after a reply (wrong provider) the call was billed and an alert goes out.
+            if (err.detail === WRONG_PROVIDER || err.detail === ZDR_NOT_CONFIRMED) {
+              reportError(new Error(`wallpaper.zdr_violation: ${err.detail === ZDR_NOT_CONFIRMED ? "a reply did not confirm zero data retention" : "a reply named a provider other than the pinned one"}`), { stage: "wallpaper.zdr_violation" });
+              return refuse("zdr_unavailable", worst, null, 502, "zdr_unavailable", WORDS.zdr);
+            }
+            return refuse("zdr_unavailable", 0, null, 502, "zdr_unavailable", WORDS.zdr);
+          case "timeout":
+            return refuse("timeout", worst, null, 504, "wallpaper_timeout", WORDS.timeout);
+          default:
+            // Not the ModelCallError itself: its text can hold the provider's words, which can hold the prompt.
+            reportError(new Error(`wallpaper.generate: gateway failure ${err.code} ${err.status ?? ""}`.trim()), { stage: "wallpaper.generate" });
+            return refuse("failed", worst, null, 502, "wallpaper_failed", WORDS.failed);
+        }
+      }
+
+      const cost = costOf(reply.usage);
+      if (reply.filtered || reply.imageUrls.length === 0) return refuse("refused", cost, reply.usage, 422, "wallpaper_refused", WORDS.refused);
+      // The first image only, and only a data URL that passes the check: any other URL is never fetched.
+      const checked = validateWallpaperDataUrl(reply.imageUrls[0]);
+      if (!checked.ok) return refuse("invalid_image", cost, reply.usage, 502, "wallpaper_image_invalid", WORDS.invalidImage);
+      const img = checked.image;
+      try {
+        const row = await withTenant(ctx.pool, accountId, userId, async (c: PoolClient) => {
+          const ins = await c.query<{ id: string; created_at: Date }>(
+            `INSERT INTO account_wallpapers (account_id, image, content_type, width, height, byte_length, sha256, prompt, prompt_source, model, input_tokens, output_tokens)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'typed', $9, $10, $11) RETURNING id, created_at`,
+            [accountId, img.bytes, img.contentType, img.width, img.height, img.bytes.length, img.sha256, prompt, WALLPAPER_IMAGE_MODEL, reply.usage?.inputTokens ?? null, reply.usage?.outputTokens ?? null],
+          );
+          await close("ok", cost, reply.usage, c);
+          return ins.rows[0]!;
+        });
+        return { id: row.id, prompt, prompt_source: "typed" as const, width: img.width, height: img.height, bytes: img.bytes.length, created_at: row.created_at.toISOString() };
+      } catch (err) {
+        // The call was made and billed to the user's key; nothing was saved. The database's words never leave (they can name the row).
+        reportError(new Error(`wallpaper.generate: storage failed ${(err as { code?: string }).code ?? ""}`.trim()), { stage: "wallpaper.storage" });
+        await close("storage_failed", cost, reply.usage).catch(() => undefined);
+        throw new ApiError(500, "wallpaper_storage_failed", WORDS.storage);
+      }
+    },
+  },
+  {
+    method: "GET",
+    path: "/api/v1/account/wallpapers",
+    operationId: "listWallpapers",
+    summary: "The account's saved wallpapers, newest first",
+    description: "Session only, member or above. Never carries image bytes. `label` is the prompt cut to 60 characters with an ellipsis. `limit` is the library cap.",
+    minRole: "member",
+    idempotency: "never",
+    rateClass: "read",
+    responseSchema: listSchema,
+    async handler(ctx) {
+      const { accountId, userId } = ctx.principal;
+      const rows = await withTenant(ctx.pool, accountId, userId, async (c) => {
+        const r = await c.query<{ id: string; prompt: string; prompt_source: "typed" | "surprise"; width: number; height: number; created_at: Date }>(
+          "SELECT id, prompt, prompt_source, width, height, created_at FROM account_wallpapers WHERE account_id = $1 ORDER BY created_at DESC, id",
+          [accountId],
+        );
+        return r.rows;
+      });
+      return { wallpapers: rows.map((r) => ({ id: r.id, label: wallpaperLabel(r.prompt), prompt_source: r.prompt_source, width: r.width, height: r.height, created_at: r.created_at.toISOString() })), limit: WALLPAPER_LIBRARY_LIMIT };
+    },
+  },
+  {
+    method: "GET",
+    path: "/api/v1/account/wallpapers/{id}/image",
+    operationId: "getWallpaperImage",
+    summary: "One saved wallpaper's image bytes",
+    description:
+      "Session only, member or above, the account's own wallpaper only: a missing id and another account's id answer the same 404 `not_found`. The body is the validated PNG, JPEG or WebP, streamed, with the stored content type, `X-Content-Type-Options: nosniff`, " +
+      "`Content-Security-Policy: default-src 'none'; sandbox`, `Cache-Control: private, max-age=31536000, immutable` (a wallpaper never changes) and `Vary: Cookie`.",
+    minRole: "member",
+    idempotency: "never",
+    rateClass: "read",
+    paramsSchema: idParams,
+    responseSchema: z.string(),
+    rawResponse: {
+      contentType: "image/*",
+      description: "The image bytes: one of image/png, image/jpeg or image/webp.",
+      headers: {
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "default-src 'none'; sandbox",
+        "Content-Disposition": 'inline; filename="wallpaper"',
+        "Cache-Control": "private, max-age=31536000, immutable",
+        Vary: "Cookie",
+      },
+    },
+    async handler(ctx, input) {
+      const { accountId, userId } = ctx.principal;
+      const id = (input.params as { id: string }).id;
+      if (!UUID.test(id)) throw notFound();
+      const row = await withTenant(ctx.pool, accountId, userId, async (c) => {
+        const r = await c.query<{ image: Buffer; content_type: string }>("SELECT image, content_type FROM account_wallpapers WHERE id = $1 AND account_id = $2", [id, accountId]);
+        return r.rows[0];
+      });
+      if (row === undefined) throw notFound();
+      // The type comes from the stored, allowlisted column; a value outside the list is never served.
+      if (row.content_type !== "image/png" && row.content_type !== "image/jpeg" && row.content_type !== "image/webp") throw notFound();
+      return new RawBody(
+        row.content_type,
+        {
+          "X-Content-Type-Options": "nosniff",
+          "Content-Security-Policy": "default-src 'none'; sandbox",
+          "Content-Disposition": 'inline; filename="wallpaper"',
+          "Cache-Control": "private, max-age=31536000, immutable",
+          Vary: "Cookie",
+        },
+        slices(row.image),
+      );
+    },
+  },
+  {
+    method: "DELETE",
+    path: "/api/v1/account/wallpapers/{id}",
+    operationId: "deleteWallpaper",
+    summary: "Delete one saved wallpaper",
+    description: "Session only, member or above. Removes the row and its bytes at once. A missing id and another account's id answer the same 404 `not_found`.",
+    minRole: "member",
+    idempotency: "never",
+    rateClass: "write",
+    paramsSchema: idParams,
+    responseSchema: deleteSchema,
+    async handler(ctx, input) {
+      const { accountId, userId } = ctx.principal;
+      const id = (input.params as { id: string }).id;
+      if (!UUID.test(id)) throw notFound();
+      const n = await withTenant(ctx.pool, accountId, userId, async (c) => (await c.query("DELETE FROM account_wallpapers WHERE id = $1 AND account_id = $2", [id, accountId])).rowCount);
+      if (!n) throw notFound();
+      return { id, deleted: true as const };
+    },
+  },
+];

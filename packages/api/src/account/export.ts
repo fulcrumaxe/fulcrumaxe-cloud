@@ -4,6 +4,8 @@ import { listAuditLog } from "@fx/core/src/audit/read.js";
 import { ExportTooLargeError, RateLimitedError } from "../errors.js";
 import { EXPORT_MANIFEST, type ExportEntry } from "./manifest.js";
 
+/** Plain statements about what the file leaves out, in the file itself. */
+export const EXPORT_NOTES = { wallpapers: "Generated wallpaper images are not in this file (they are large). Each one's description and size are listed under `wallpapers`; the images themselves can be downloaded from your wallpaper library in the workspace." } as const;
 /** D#454 Q6 (owner-accepted): one JSON file, streamed, at most 25 MB, run events included. */
 export const EXPORT_CAP_BYTES = 25 * 1024 * 1024;
 export const EXPORT_FORMAT_VERSION = 1;
@@ -91,7 +93,7 @@ export async function* exportChunks(pool: Pool, accountId: string, userId: strin
     if (bytes > capBytes) throw new ExportTooLargeError();
     return text;
   };
-  yield emit(`{"format_version":${EXPORT_FORMAT_VERSION},"exported_at":${JSON.stringify(now.toISOString())},"account_id":${JSON.stringify(accountId)},"tables":{`);
+  yield emit(`{"format_version":${EXPORT_FORMAT_VERSION},"exported_at":${JSON.stringify(now.toISOString())},"account_id":${JSON.stringify(accountId)},"notes":${JSON.stringify(EXPORT_NOTES)},"tables":{`);
   for (const [i, e] of EXPORT_MANIFEST.entries()) {
     yield emit(`${i === 0 ? "" : ","}${JSON.stringify(e.key)}:[`);
     if (e.audit) {

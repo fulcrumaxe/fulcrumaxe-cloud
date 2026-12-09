@@ -20,6 +20,8 @@ export interface SessionLimit {
   name: string;
   account: readonly SessionWindow[];
   user?: readonly SessionWindow[];
+  /** The words of the 429 when this rule refuses (fixed text; the argument is the seconds until the budget resets). Absent: the default words. */
+  refusedMessage?: (retryAfterSeconds: number) => string;
 }
 
 /**
@@ -71,7 +73,7 @@ export async function enforceSessionRateLimits(
     return null;
   });
   if (refusedFor !== null) {
-    throw new RateLimitedError(refusedFor);
+    throw rule.refusedMessage ? new RateLimitedError(refusedFor, rule.refusedMessage(refusedFor)) : new RateLimitedError(refusedFor);
   }
 }
 
@@ -89,6 +91,12 @@ export const SESSION_LIMITS = {
   accountDisconnectAll: { name: "account-disconnect-all", account: [{ limit: 3, seconds: 3600 }] },
   /** Visual QA live probe (labs): one real, billed gateway call on the account's own key. Three an hour per account, nothing finer. */
   visualQaProbe: { name: "visual-qa-probe", account: [{ limit: 3, seconds: 3600 }] },
+  /** Desktop wallpapers (D#955): one real, billed gateway call on the account's own key. Ten an hour per account (every request counts, refused or not). */
+  wallpaperGenerate: {
+    name: "wallpaper-generate",
+    account: [{ limit: 10, seconds: 3600 }],
+    refusedMessage: (s: number) => `You have reached the wallpaper limit for now. Try again in ${Math.max(1, Math.ceil(s / 60))} minutes.`,
+  },
   /** Saving or testing a model key calls the provider's key-check endpoint on every call: one per 10 s, 30 an hour, per account. */
   modelKeyPut: { name: "model-key-put", account: [{ limit: 1, seconds: 10 }, { limit: 30, seconds: 3600 }] },
   modelKeyTest: { name: "model-key-test", account: [{ limit: 1, seconds: 10 }, { limit: 30, seconds: 3600 }] },
