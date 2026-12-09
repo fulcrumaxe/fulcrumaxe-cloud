@@ -97,6 +97,8 @@ describe('migration 0619: app_user and partner_user column privileges are unchan
     NEEDS_0619_COLUMNS.push('1151_setup_install_fence.sql');
     // 1185 (PH-3.13 H6d) grants and polices every table with an account_id column, among them ones created by files held back above, so it runs after the partial database too.
     NEEDS_0619_COLUMNS.push('1185_account_purge.sql');
+    // 1195 (D#587 bug 16) adds a function to 1100's role, which is only made after 0619's columns exist, so it also runs after the partial database.
+    NEEDS_0619_COLUMNS.push('1195_machine_runner_lists.sql');
     beforeMigrationsDir = mkdtempSync(path.join(tmpdir(), 'fx-614-diff-migrations-'));
     const files = readdirSync(DEFAULT_MIGRATIONS_DIR).filter((f) => f.endsWith('.sql') && f !== '0619_gh_proxy_run_resolution.sql' && !NEEDS_0619_COLUMNS.includes(f));
     for (const f of files) {

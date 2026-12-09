@@ -9,6 +9,7 @@ import { readRepoVisibility } from "./repoPrivacy.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { RunnerHttpError, pgCode, type RunnerCloudDeps, type RunnerHttpResponse, type SessionPrincipal } from "./http.js";
 import { requireMemberRole } from "./memberRole.js";
+import { engineStartRefusal } from "./machineJob.js";
 import type { EngineCommandSigner } from "./engineCommands.js";
 import { RunPullRequestError } from "./runPullRequest.js";
 import { isParkStartGuardRefusal } from "./parkStartGuard.js";
@@ -27,7 +28,7 @@ import { carryPending, openCarry } from "./stateCarryMove.js";
  *   3. the runner's own admission (one engine per machine, memory) is the runner's, on the signed job.
  * A STOP and a DELETE are never gated (stopping is the safe direction); they sign the epoch as it is now, so an `operate_off` stop signs the post-off epoch. A stop or delete already issued and not yet ended is returned, not issued twice.
  *
- * Refusals: 403 `forbidden`; 404 `not_found`; 409 `not_placed`, `runner_removed`, `operate_off`, `start_pending`, `carry_pending`, `session_changed`, `default_branch_empty`; 402 `plan_required`, `account_held`, `engine_quantity`;
+ * Refusals: 403 `forbidden`; 404 `not_found`; 409 `not_placed`, `runner_removed`, `operate_off`, `start_pending`, `carry_pending`, `session_changed`, `default_branch_empty`, `machine_cannot_start` (the machine's latest hello does not list the session capability, so no job is signed); 402 `plan_required`, `account_held`, `engine_quantity`;
  * 503 `not_configured`, `github_unavailable`; 502 `github_refused`.
  */
 
@@ -214,6 +215,9 @@ export async function issueEngineSessionStart(deps: RunnerCloudDeps, principal: 
     const target = await loadSessionTarget(client, accountId, repoId);
     await requireEngineCoverage(client, accountId, repoId);
     if (!(await readOperate(client, accountId, false)).enabled || !(await repoOperated(client, accountId, repoId))) throw refuse(409, "operate_off", "operate is off, so the engine cannot be started");
+    // Bug 16: a start the machine would never be offered is refused now, by name, not issued to expire unseen.
+    const cannot = await engineStartRefusal(client, target);
+    if (cannot !== null) throw refuse(409, "machine_cannot_start", `this machine can't start the engine: ${cannot}`);
     return { ...target, personal: (await readRepoGithubIdentity(client, accountId, repoId)) === "personal" };
   }));
   // D#845 ON-19b1c (R71.2 item 1): a project on a personal GitHub identity never starts on a public repo. The visibility is read live, once, before the transaction (no GitHub call inside it), and ONLY for a personal project:

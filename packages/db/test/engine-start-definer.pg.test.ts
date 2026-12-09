@@ -84,6 +84,8 @@ describe('engine_start_definer [pg]', () => {
       // 1123: the state carry's start guard (a trigger function on machine_jobs) and its sweep; 1124: the lister and issuer of the start that follows a sealed carry.
       // 1133: the machine park's start guard (a trigger function on machine_jobs).
       { proname: 'machine_park_start_guard', prosecdef: true, proconfig: pinned, app: true, ops: false, pub: false },
+      // 1195: the reader of whether a runner's latest hello lists a capability (platform_ops only).
+      { proname: 'machine_runner_lists', prosecdef: true, proconfig: pinned, app: false, ops: true, pub: false },
       // 1135: the reader the system start issuer asks before it reads GitHub (platform_ops only).
       { proname: 'machine_server_stopped', prosecdef: true, proconfig: pinned, app: false, ops: true, pub: false },
       { proname: 'state_carry_start_guard', prosecdef: true, proconfig: pinned, app: true, ops: false, pub: false },
@@ -197,14 +199,14 @@ describe('engine_start_definer [pg]', () => {
       for (const sql of [
         'SELECT job FROM machine_jobs', 'SELECT last_seq FROM machine_jobs', 'SELECT delivered_at FROM machine_jobs', 'SELECT stripe_customer_id FROM accounts', 'SELECT email FROM users', 'SELECT * FROM account_members',
         'SELECT updated_by FROM engine_bridge_settings', 'SELECT registered_by FROM runners', 'SELECT state FROM project_setups', 'SELECT team_log_issue FROM project_setups', 'SELECT * FROM engine_events', 'SELECT * FROM machine_provider_credentials',
-        'SELECT seen_at FROM runner_sandbox_reports',
+        'SELECT seen_at FROM runner_sandbox_reports', 'SELECT reported_at FROM runner_capabilities',
       ]) {
         expect(await code(c, sql), sql).toBe('42501');
       }
       for (const sql of [
         'SELECT id, deleted_at, engine_quantity, platform_hold_at, partner_suspended_at, subscription_ended_at, past_due_since, stripe_subscription_status FROM accounts',
         'SELECT account_id, watch_enabled, operate_enabled, operate_epoch FROM engine_bridge_settings', 'SELECT account_id, repo_id FROM engine_bridge_repos',
-        'SELECT account_id, repo_id, runner_id, placed_at FROM project_placements', 'SELECT id, account_id, revoked_at FROM runners', 'SELECT id, account_id, gh_repo_id, gh_owner, gh_name FROM repos',
+        'SELECT account_id, repo_id, runner_id, placed_at FROM project_placements', 'SELECT id, account_id, revoked_at FROM runners', 'SELECT protocol_version FROM runners', 'SELECT runner_id, account_id, capabilities FROM runner_capabilities', 'SELECT id, account_id, gh_repo_id, gh_owner, gh_name FROM repos',
         'SELECT account_id, runner_id, name FROM runner_sandboxes', 'SELECT id, account_id, repo_id, runner_id, kind, state, issued_at FROM machine_jobs', 'SELECT id, account_id, repo_id, phase, start_pending, engine_version, created_at FROM project_setups',
       ]) {
         expect(await code(c, sql), sql).toBe('ok');

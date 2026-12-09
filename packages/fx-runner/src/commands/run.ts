@@ -489,6 +489,8 @@ export async function runCommand(ctx: CommandContext, host: RunHost, hooks: RunH
     // D#845 ON-13c3: what the cloud's replies say about the engine session's lease, and the look that stops the session when a lease ran out and was not renewed. Armed (and advertised) once this machine has a stop path.
     const leaseGuard = createEngineLeaseGuard({ now: () => clock.now(), log: (line) => ctx.out(line) });
     let engineLeaseArmed = false;
+    // The "offered but none handed over" line is said once until a job is handed over, not on every claim.
+    let offeredNoneSaid = false;
     // D#845 ON-8c: the machine-job dispatcher is built once the client exists; the host load reads its count of setups in hand through this.
     let machineJobDispatcher: MachineJobDispatcher | undefined;
     // D#749 VERIFY-SIGNIN-EXPIRY: each ordinary claim says whether the saved verify sign-in is still good (dates only; nothing of the sign-in itself is read). Nothing is said while no verify address is set here.
@@ -958,6 +960,8 @@ export async function runCommand(ctx: CommandContext, host: RunHost, hooks: RunH
               ...sessionCommon,
             });
       const scopes = guestDeps === undefined || sessionCommon === undefined ? undefined : await detectScopeSupport({ platform: host.platform, uid: host.uid, runtimeDir: host.xdgRuntimeDir, searchPath, capture: host.engine.capture, isDir: host.sandbox.isDir, readText: host.sandbox.readText });
+      // A standard-tier machine whose user manager cannot hold a scope says why, once, in a fixed sentence. The standard tier never lists the session capability yet (its session is an idle holder with no channel), and the cloud refuses a start for it by name.
+      if (scopes?.ok === false && sessionCommon !== undefined && vm === undefined) ctx.out(`fx-runner: engine sessions are not available on this machine (${scopes.reason})`);
       // D#587 bug 21: the standard tier's model relay (host-side token, placeholder in the sandbox), only where the supervisor is on
       const standardRelay = host.engineSupervise === true ? createStandardRelay({ readToken: () => readVmToken(stateDir, ctx.uid, host.vmEnvToken ?? (() => undefined)) }) : undefined;
       const standardSessions =
@@ -1051,7 +1055,15 @@ export async function runCommand(ctx: CommandContext, host: RunHost, hooks: RunH
         draining: () => isDraining(stateDir),
         onClaimed: (claimed) => jobs.track(() => handle(claimed)),
         onMergeOrder: async () => ((await jobs.track(() => planeMerge())) === "none" ? "none" : "handled"),
-        onMachineJob: async () => ((await jobs.track(() => machineJobs.run())) === "none" ? "none" : "handled"),
+        onMachineJob: async () => {
+          const outcome = await jobs.track(() => machineJobs.run());
+          // The reply said a job waits and the claim handed none over: said once, so a hint that never turns into work is no longer silent and does not repeat on every claim; a job handed over lets it be said again.
+          if (outcome === "none") {
+            if (!offeredNoneSaid) ctx.out("fx-runner: machine job offered but none was handed over");
+            offeredNoneSaid = true;
+          } else offeredNoneSaid = false;
+          return outcome === "none" ? "none" : "handled";
+        },
         ...(deployOrder === undefined ? {} : { onDeployOrder: async () => ((await jobs.track(() => deployOrder())) === "none" ? "none" : "handled") }),
         betweenJobs: async () => {
           await sayHelloAgain();

@@ -2,7 +2,9 @@ import {
   APP_BACKEND_JOB_KINDS,
   AppBackendClaimReply,
   CLAIM_IDLE_RETRY_AFTER_SECONDS,
+  MACHINE_JOB_CAPABILITY,
   MACHINE_JOB_CLAIM_PATH,
+  MACHINE_ONBOARDING_MIN_PROTOCOL,
   MachineJobClaimMessage,
   MachineJobClaimReply,
   SessionJobProgressBody,
@@ -56,6 +58,30 @@ export async function offerOf(client: PoolClient, runner: { accountId: string; r
   const engine = row?.sandbox_engine;
   return { protocol_version: row?.protocol_version ?? 0, capabilities: row?.capabilities ?? [], sandbox_engine: engine === "os_sandbox" || engine === "microvm" ? engine : undefined };
 }
+
+/**
+ * Bug 16 (D#587 runner v2, 12-08 live e2e): why a start signed for this machine would never be offered to it, or null when it would. The pickup (`offeredMachineJobs`) never hands a runner a job whose capability its latest hello did
+ * not list, so such a job sits `issued` until it expires and nobody is told. The same rule (`machineJobOffered`), read at issue time, lets the cloud say so instead. A fixed sentence, never a free-form runner string.
+ */
+export async function engineStartRefusal(client: PoolClient, runner: { accountId: string; runnerId: string }): Promise<string | null> {
+  return startRefusalFor(await offerOf(client, runner));
+}
+
+/** The capability a runner must list for an `engine_session_start`: the one name the system start issuer asks the database about (migration 1195). */
+export const ENGINE_START_CAPABILITY = MACHINE_JOB_CAPABILITY.engine_session_start;
+
+/** `engineStartRefusal`'s answer from what a look at the runner found. From the person's session that is `offerOf`; from the system start issuer (platform_ops, no table grant) it is the two facts `machine_runner_lists` returns. */
+export function startRefusalFor(offer: RunnerOffer): string | null {
+  if (machineJobOffered("engine_session_start", "any", offer)) return null;
+  // A machine that has said no hello at all (no protocol, no capabilities) has said nothing to judge: the pickup's own rule still decides, and this refusal is only about what a machine DID say.
+  if (offer.protocol_version === 0 && offer.capabilities.length === 0) return null;
+  if (offer.protocol_version < MACHINE_ONBOARDING_MIN_PROTOCOL) return "the runner on it is out of date; update it and try again";
+  return "it cannot run the engine in a cloud session yet: only a machine on the microVM engine can hold one, and this machine (the standard tier) cannot";
+}
+
+/** The same refusal from `machine_runner_lists`' row: the runner's stored protocol and whether its latest hello lists `ENGINE_START_CAPABILITY`. */
+export const startRefusalFromLists = (found: { protocol: number; listed: boolean }): string | null =>
+  startRefusalFor({ protocol_version: found.protocol, capabilities: found.listed ? [ENGINE_START_CAPABILITY] : [], sandbox_engine: undefined });
 
 /** The ids of the jobs waiting for this runner that it may be offered, oldest first. None for a runner a person paused or set to drain. Read in the caller's runner session. */
 export async function offeredMachineJobs(client: PoolClient, runner: { accountId: string; runnerId: string }): Promise<string[]> {

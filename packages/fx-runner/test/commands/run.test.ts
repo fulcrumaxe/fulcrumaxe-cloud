@@ -2101,6 +2101,72 @@ describe("D#587 B-5b-3a: the microVM engine in the composed daemon", () => {
     }
   }, 60_000);
 
+  // Bug 16 (D#587 runner v2, 12-08 live e2e): a standard-tier machine (no KVM, systemd user scopes) built its session handlers but never listed `engine_session_v1`, so the cloud's `engine_session_start` was
+  // never offered to it and expired without one log line. The cloud now refuses such a start by name; the runner keeps the capability unlisted on the standard tier (Ruling 116).
+  describe("standard-tier engine sessions", () => {
+    const uid = process.getuid!();
+    const runtimeDir = ["", "run", "user", String(uid)].join("/");
+    const scopeTools = (): string => {
+      const dir = path.join(root, "scopebin");
+      mkdirSync(dir, { recursive: true });
+      for (const name of ["systemd-run", "systemctl", "env"]) {
+        writeFileSync(path.join(dir, name), "#!/bin/sh\nexit 0\n");
+        chmodSync(path.join(dir, name), 0o755);
+      }
+      return dir;
+    };
+    const scopedHost = (controllers: string): Partial<RunHost> => ({
+      uid,
+      xdgRuntimeDir: runtimeDir,
+      sandbox: fakeSandboxHost({ dirs: [runtimeDir], files: { [["", "sys", "fs", "cgroup", "user.slice", `user-${uid}.slice`, `user@${uid}.service`, "cgroup.controllers"].join("/")]: controllers } }),
+    });
+    const hellos = () => cloud.seen.filter((s) => s.path === "/api/runner/hello").map((s) => HelloMessage.parse(s.body));
+
+    it("a standard-tier machine whose session parts exist still never lists engine_session_v1 or repo_token_refresh_v1 (its session is an idle holder with no channel yet); the cloud refuses a start for it by name", async () => {
+      enableMicrovm("os_sandbox");
+      const clock = manualClock();
+      const run = start({ host: scopedHost("cpu memory pids"), hooks: { clock, searchPath: `${toolbin}${path.delimiter}${scopeTools()}` } });
+      await until(() => claims() >= 1);
+      // the parts are built once a later hello lists the inventory source they bring: drive the clock until it does
+      for (let i = 0; i < 200 && !hellos().some((h) => (h.capabilities ?? []).includes("heartbeat_inventory_v1")); i++) {
+        await clock.advance(5000);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(hellos().some((h) => (h.capabilities ?? []).includes("heartbeat_inventory_v1"))).toBe(true);
+      for (const hello of hellos()) {
+        expect(hello.capabilities ?? []).not.toContain("engine_session_v1");
+        expect(hello.capabilities ?? []).not.toContain("repo_token_refresh_v1");
+      }
+      expect((await stop(run)).code).toBe(0);
+    }, 60_000);
+
+    it("a microvm runner WITHOUT snapshot deps but WITH user scopes never lists the pair either: the microVM rule (ON-13b2) is unchanged", async () => {
+      enableMicrovm("microvm");
+      const parts = wiredParts();
+      const deps = { ...parts.deps } as Record<string, unknown>;
+      delete deps["snapshots"];
+      const unsnapshotted = { ...parts, deps: deps as unknown as LiveMicrovmParts["deps"] };
+      const run = start({ host: { ...scopedHost("cpu memory pids"), vmFacts: async () => goodFacts, microvm: unsnapshotted }, hooks: { searchPath: `${toolbin}${path.delimiter}${scopeTools()}` } });
+      await until(() => claims() >= 1);
+      expect(hellos().length).toBeGreaterThan(0);
+      for (const hello of hellos()) {
+        expect(hello.capabilities ?? []).not.toContain("engine_session_v1");
+        expect(hello.capabilities ?? []).not.toContain("repo_token_refresh_v1");
+      }
+      expect((await stop(run)).code).toBe(0);
+    }, 60_000);
+
+    it("a machine whose user manager cannot hold a scope never lists it, and says why in one fixed sentence", async () => {
+      enableMicrovm("os_sandbox");
+      const run = start({ host: scopedHost("cpu"), hooks: { searchPath: `${toolbin}${path.delimiter}${scopeTools()}` } });
+      await until(() => run.out.some((l) => l.includes("engine sessions are not available on this machine")));
+      expect(run.out).toContain("fx-runner: engine sessions are not available on this machine (the memory and pids controllers are not delegated to the user manager)");
+      await until(() => claims() >= 1);
+      for (const hello of hellos()) expect(hello.capabilities ?? []).not.toContain("engine_session_v1");
+      expect((await stop(run)).code).toBe(0);
+    }, 60_000);
+  });
+
   it("an os_sandbox runner with a complete live stack still reports os_sandbox and sends no sandboxes block: its claim is the one it always sent", async () => {
     enableMicrovm("os_sandbox");
     let built = false;

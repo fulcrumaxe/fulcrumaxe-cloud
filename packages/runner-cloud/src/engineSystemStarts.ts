@@ -4,6 +4,7 @@ import { ENGINE_VERSION_PATTERN, MACHINE_JOB_MAX_LIFE_S, type MachineJob } from 
 import type { EngineCommandSigner } from "./engineCommands.js";
 import { engineSessionSpendGuard } from "./engineSpendGuard.js";
 import { isParkStartGuardRefusal } from "./parkStartGuard.js";
+import { ENGINE_START_CAPABILITY, startRefusalFromLists } from "./machineJob.js";
 import { RunPullRequestError, type RunPullRequestPort } from "./runPullRequest.js";
 
 /**
@@ -15,7 +16,7 @@ import { RunPullRequestError, type RunPullRequestPort } from "./runPullRequest.j
 export type SystemStartCause = "first_start" | "operate_on" | "engine_update" | "state_carry" | "identity_switched";
 export type SystemStartResult =
   | "issued" | "cause_gone" | "plan" | "busy" | "epoch_moved" | "not_placed"
-  | "github_unavailable" | "github_refused" | "default_branch_empty" | "hosted_engine_unavailable" | "carry_gone" | "import_failed" | "machine_parking" | "error";
+  | "github_unavailable" | "github_refused" | "default_branch_empty" | "hosted_engine_unavailable" | "carry_gone" | "import_failed" | "machine_parking" | "machine_cannot_start" | "error";
 
 type HeadReader = Pick<RunPullRequestPort, "defaultBranch" | "branchState">;
 
@@ -66,6 +67,17 @@ const listDue = async (pool: Pool, cause: SystemStartCause, accountId: string | 
 /** True when the due row's machine has a managed server that is parking, park_failed, parked or starting (the definer `machine_server_stopped`, 1135). */
 const machineStopped = async (pool: Pool, row: DueRow): Promise<boolean> =>
   (await pool.query<{ stopped: boolean }>("SELECT machine_server_stopped($1::uuid, $2::uuid) AS stopped", [row.o_account, row.o_runner])).rows[0]?.stopped === true;
+
+/**
+ * Bug 16: why a start for this due row's machine would never be offered to it (its latest hello lacks the session capability), or null. The pickup never hands a runner a job whose capability its hello did not list, so a start
+ * signed for such a machine expires unseen. The pool logs in as platform_ops, which holds nothing on `runner_capabilities`, so the look is the definer `machine_runner_lists` (migration 1195), never a table read.
+ * A look that fails THROWS: the caller reports it and does not issue, because "could not tell" must not read as "allowed". Level-triggered: the row stays due, so the start is issued on the first pass after the machine says it can.
+ */
+const cannotStart = async (pool: Pool, row: DueRow): Promise<string | null> => {
+  const { rows } = await pool.query<{ protocol: number; listed: boolean }>("SELECT protocol, listed FROM machine_runner_lists($1::uuid, $2::uuid, $3)", [row.o_account, row.o_runner, ENGINE_START_CAPABILITY]);
+  // No row: the runner is not this account's (or is gone). The issuer's own checks decide that; this look is only about what a machine said.
+  return rows[0] === undefined ? null : startRefusalFromLists(rows[0]);
+};
 
 /** The head of the default branch, or the reason it could not be read. */
 async function readHead(port: HeadReader, row: DueRow): Promise<{ head: string } | { refused: SystemStartResult }> {
@@ -134,8 +146,26 @@ export async function issueSystemStarts(deps: SystemStartDeps, scope: SystemStar
       deps.reportError(error, { stage: "engine_system_starts.machine_stopped", route: ROUTE, code: "engine_system_start_failed" });
       return false;
     });
-    if (stopped) note(row, "machine_parking");
-    else rows.push(row);
+    if (stopped) {
+      note(row, "machine_parking");
+      continue;
+    }
+    let cannot: string | null;
+    try {
+      cannot = await cannotStart(deps.pool, row);
+    } catch (error) {
+      // A failed look is an error in the stream (a permissions regression shows here), never "allowed": the start is not issued this pass and the row stays due.
+      deps.reportError(error, { stage: "engine_system_starts.machine_offer", route: ROUTE, code: "engine_system_start_failed" });
+      note(row, "error");
+      continue;
+    }
+    if (cannot !== null) {
+      // Not silent: a coded report per pass, so a start that waits on a machine that cannot take it shows in the error stream instead of expiring unseen.
+      deps.reportError(new Error("machine_cannot_start"), { stage: "engine_system_starts.machine_cannot_start", route: ROUTE, code: "machine_cannot_start" });
+      note(row, "machine_cannot_start");
+      continue;
+    }
+    rows.push(row);
   }
   const allowed = new Map<string, boolean>();
   let port: HeadReader | undefined;
