@@ -6,7 +6,7 @@
  *  - the host's stdin stays open for the whole life of the session (closing it ends the session and stops the subagents' shells), and is closed only by `stop`;
  *  - a crash restarts it with `--resume <session_id>` after 1, 2, then 5 minutes; a sixth crash within an hour stops it for good (`crash_loop`);
  *  - the stream (stdout and stderr) goes only to a local 0600 log. It is never parsed beyond the session id of an `init` line and, since EB-12b, the outcome,
- *    model and four token totals of a `result` line (what ends a turn); it is never sent anywhere and never written into an event, and the text sent to the host is never logged. A log write that fails stops the host cleanly (`log_failed`);
+ *    model and four token totals of a `result` line (what ends a turn), plus (bug 28) a yes/no for "a Bash call posted a needs-boss comment" and a bounded sanitized excerpt of a reply that holds a needs-boss marker (`askNet.ts`); it is never sent anywhere and never written into an event, and the text sent to the host is never logged. A log write that fails stops the host cleanly (`log_failed`);
  *  - a halt always stops the host: the halt file and the bridge state are read again right before the spawn, right after the handle is written and on every
  *    heartbeat, and a host that is halted (or whose operate switch went off, or whose files can no longer be read) is ended through the kill path with
  *    `host_stopped`, whether or not a kill path ran in between. This closes the window where a halt lands after the first check and before there is a handle
@@ -26,6 +26,7 @@ import { EngineStateError, removeStateFile, writeJsonAtomic } from "../engineBri
 import { ENGINE_HOST_FILE, readHaltFile, readHostHandle, type EngineHostHandle } from "../engineBridge/halt.js";
 import type { BridgeState, HostLock, HostLog } from "./hostFiles.js";
 import type { SessionStore } from "./session.js";
+import { needsBossExcerpt, postsAsk } from "./askNet.js";
 
 export type RefusalReason = "bridge_disabled" | "operate_off" | "halted" | "platform_kill_unverified" | "state_unreadable" | "running_as_root" | "already_running";
 export type StopReason = "stopped_by_person" | "halted" | "crash_loop" | "operate_off" | "machine_shutdown" | "log_failed" | "host_failed";
@@ -56,14 +57,15 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const INIT_MARK = '"init"';
 const RESULT_MARK = '"result"';
 const COMPACT_MARK = '"compact_boundary"';
+const TOOL_USE_MARK = '"tool_use"';
 
-type LineKind = "init" | "result" | "compact" | undefined;
+type LineKind = "init" | "result" | "compact" | "tool" | undefined;
 /**
  * What one complete stream-json line is, by its parsed `type` and `subtype`, never by where those keys sit in the line (the CLI does not keep `type` first).
  * A cheap substring test keeps ordinary lines from being parsed; a line that does not parse, or is not an object, is nothing.
  */
 export function classifyLine(line: string): LineKind {
-  if (!line.includes(INIT_MARK) && !line.includes(RESULT_MARK) && !line.includes(COMPACT_MARK)) return undefined;
+  if (!line.includes(INIT_MARK) && !line.includes(RESULT_MARK) && !line.includes(COMPACT_MARK) && !line.includes(TOOL_USE_MARK)) return undefined;
   let o: unknown;
   try {
     o = JSON.parse(line);
@@ -73,6 +75,7 @@ export function classifyLine(line: string): LineKind {
   if (typeof o !== "object" || o === null) return undefined;
   const { type, subtype } = o as { type?: unknown; subtype?: unknown };
   if (type === "result") return "result";
+  if (type === "assistant" && line.includes(TOOL_USE_MARK)) return "tool";
   if (type === "system" && subtype === "init") return "init";
   if (type === "system" && subtype === "compact_boundary") return "compact";
   return undefined;
@@ -121,6 +124,10 @@ export interface TurnResult {
   ok: boolean;
   model?: string;
   usage?: { input: number; output: number; cache_read: number; cache_write: number };
+  /** Bug 28: a bounded, sanitized excerpt (`askNet.ts`) when the turn's reply text holds a needs-boss marker; never the reply itself. */
+  needsBoss?: string;
+  /** Bug 28: a Bash call of this turn posted a needs-boss team-log comment, so an ask was raised the engine's own way. */
+  askPosted?: boolean;
 }
 
 /** The part of the started host the supervisor uses (a structural type: no child-process import here). */
@@ -134,6 +141,10 @@ export interface HostChild {
   onStderr(cb: (text: string) => void): void;
   /** Called once, after the host has exited AND its output streams have ended (a `close`, not an `exit`): no output follows it, so the redaction tail is flushed there. */
   onExit(cb: () => void): void;
+  /** Optional (bug 28): called once with the exit code (null when killed or never started). Used by the one-shot ask script, not by the host. */
+  onExitCode?(cb: (code: number | null) => void): void;
+  /** Optional (bug 28): ends the process and its group. */
+  kill?(): void;
 }
 
 export interface SupervisorDeps {
@@ -392,12 +403,33 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
     if (logFails === 1) void api.stop("log_failed");
   }
 
-  /** One `result` line: only its outcome, model and token totals are read; nothing of its text is kept. */
+  /** Whether a Bash call since the last `result` posted a needs-boss comment. Only that yes or no is kept, never the command. */
+  let askPosted = false;
+  function toolSeen(line: string): void {
+    if (askPosted) return;
+    try {
+      const o = JSON.parse(line) as { message?: { content?: unknown } };
+      const content = Array.isArray(o.message?.content) ? (o.message!.content as unknown[]) : [];
+      for (const part of content) {
+        const p = part as { type?: unknown; name?: unknown; input?: { command?: unknown } } | null;
+        if (p?.type === "tool_use" && p.name === "Bash" && typeof p.input?.command === "string" && postsAsk(p.input.command)) askPosted = true;
+      }
+    } catch {
+      // fx-swallow-ok: a line that cannot be read is not evidence of an ask; the safety net then raises one, and a duplicate ask is the safe direction
+    }
+  }
+
+  /** One `result` line: its outcome, model and token totals are read, and (bug 28) a bounded sanitized excerpt of its text when it holds a needs-boss marker; the rest of its text is not kept. */
   function turnEnded(line: string): void {
     let turn: TurnResult = { ok: false };
+    const posted = askPosted;
+    askPosted = false;
     try {
-      const r = JSON.parse(line) as { subtype?: unknown; is_error?: unknown; usage?: Record<string, unknown>; modelUsage?: Record<string, unknown> };
+      const r = JSON.parse(line) as { subtype?: unknown; is_error?: unknown; result?: unknown; usage?: Record<string, unknown>; modelUsage?: Record<string, unknown> };
       turn = { ok: r.subtype === "success" && r.is_error !== true };
+      if (posted) turn.askPosted = true;
+      const excerpt = typeof r.result === "string" ? needsBossExcerpt(r.result) : undefined;
+      if (excerpt !== undefined) turn.needsBoss = excerpt;
       const n = (v: unknown): number | undefined => (typeof v === "number" && Number.isSafeInteger(v) && v >= 0 && v <= USAGE_TOKENS_MAX ? v : undefined);
       const [input, output, cache_read, cache_write] = [n(r.usage?.input_tokens), n(r.usage?.output_tokens), n(r.usage?.cache_read_input_tokens), n(r.usage?.cache_creation_input_tokens)];
       if (input !== undefined && output !== undefined && cache_read !== undefined && cache_write !== undefined) turn.usage = { input, output, cache_read, cache_write };
@@ -493,6 +525,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
           }
         }
         if (kind === "result") turnEnded(line);
+        else if (kind === "tool") toolSeen(line);
         else if (kind === "compact") compacted(line);
         skipping = false;
         nl = tail.indexOf("\n");

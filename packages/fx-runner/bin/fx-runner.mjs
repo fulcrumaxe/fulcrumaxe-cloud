@@ -369,6 +369,23 @@ const engineHostRuntime = {
       onStdout: (cb) => child.stdout.on("data", cb),
       onStderr: (cb) => child.stderr.on("data", cb),
       onExit: (cb) => child.on("exit", () => cb()),
+      onExitCode: (cb) => {
+        let done = false;
+        const once = (code) => {
+          if (done) return;
+          done = true;
+          cb(code);
+        };
+        child.on("exit", (code) => once(code));
+        child.on("error", () => once(null));
+      },
+      kill: () => {
+        try {
+          if (child.pid !== undefined) process.kill(-child.pid, "SIGKILL");
+        } catch {
+          // the group is already gone
+        }
+      },
     };
   },
   env: engineHostEnv,

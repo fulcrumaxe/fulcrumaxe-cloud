@@ -46,6 +46,8 @@ export const CONFIRM_MS = 10 * 60_000;
 /** A turn that has sent no `result` this long is given up: its tick ends as an error and the queue moves on. */
 export const TURN_MAX_MS = 30 * 60_000;
 /** Chained turns allowed in any rolling hour, and in a row. `TickerDeps.chain` may change them. */
+/** How long one host-raised ask holds back the next one when no answer comes. */
+export const HOST_ASK_WINDOW_MS = 6 * 60 * 60_000;
 export const CHAIN_MAX_PER_HOUR = 12;
 export const CHAIN_MAX_CONSECUTIVE = 6;
 const HOUR_MS = 60 * 60_000;
@@ -100,6 +102,8 @@ export interface TickerDeps {
   agentEvents?: (() => AgentEvent[]) | undefined;
   /** HOST-CONTINUOUS-TURNS: what the engine's state files say is pending, or undefined when they cannot be read. Left out, turns never chain. */
   pendingWork?: (() => PendingWork | undefined) | undefined;
+  /** Bug 28's safety net: raises one generic ask through the engine's own script (`askNet.ts`), quoting this bounded, sanitized excerpt. Left out, none is raised. `done` is called once with whether the script succeeded. May throw (counted as a failure). */
+  raiseHostAsk?: ((excerpt: string, done: (ok: boolean) => void) => void) | undefined;
   /** Caps on chained turns; default `CHAIN_MAX_PER_HOUR` and `CHAIN_MAX_CONSECUTIVE`. */
   chain?: { maxPerHour?: number | undefined; maxConsecutive?: number | undefined } | undefined;
 }
@@ -178,6 +182,11 @@ export function createTicker(deps: TickerDeps): Ticker {
   let lastChainFingerprint: string | undefined;
   let chained = 0;
   let chainCapped = 0;
+  /** Excerpts the host has already raised an ask for: the same words are never raised twice in one run, so a Team Lead that repeats itself every turn raises one ask, not one per turn. */
+  const raisedExcerpts = new Set<string>();
+  /** At most one host-raised ask per run until an `answer_ask` is sent or `HOST_ASK_WINDOW_MS` has passed, so status words that change turn to turn cannot pile up asks. */
+  let hostAskAt: number | undefined;
+  const hostAskTries = new Map<string, number>();
   const maxPerHour = deps.chain?.maxPerHour ?? CHAIN_MAX_PER_HOUR;
   const maxConsecutive = deps.chain?.maxConsecutive ?? CHAIN_MAX_CONSECUTIVE;
 
@@ -243,7 +252,10 @@ export function createTicker(deps: TickerDeps): Ticker {
       }
       if (!deps.send(tick.prompt)) return;
       // Marked when it is sent, not when the engine records it: if the host dies in between, the ask stays answered and the owner's second answer is refused. That is the safe direction, since a second answer could only record twice.
-      if (cmd?.askId !== undefined) answered.mark(cmd.askId, deps.now());
+      if (cmd?.askId !== undefined) {
+        answered.mark(cmd.askId, deps.now());
+        hostAskAt = undefined; // the boss has answered: the next question may raise an ask again
+      }
       queue.shift();
       if (tick.key === "chain") {
         chainSentAt.push(deps.now());
@@ -341,6 +353,23 @@ export function createTicker(deps: TickerDeps): Ticker {
     const cmd = parsed.data;
     // An outcome already on disk means this command was answered (a restart, or a copy the reader handed over again): it is never sent a second time.
     if (deps.inbox.hasOutcome(c.name)) {
+      // An `answer_ask` the engine's inbox reader already recorded (engine 0.4.2) still has to reach the live Team Lead once: deliver it, never settle it and never write an outcome. The answered record keeps it to once.
+      if (cmd.kind === "answer_ask") {
+        const seen = answered.has(cmd.args.ask_id, deps.now());
+        if (seen === "unknown") {
+          logFixed(ANSWERED_UNREADABLE);
+        } else if (seen === false) {
+          try {
+            const prompt = renderPrompt("answer_recorded", { command_id: cmd.command_id, issued_by: cmd.issued_by, ask_id: cmd.args.ask_id, choice: cmd.args.choice, note: cmd.args.note });
+            answered.mark(cmd.args.ask_id, deps.now());
+            hostAskAt = undefined; // the boss has answered: the next question may raise an ask again
+            enqueue({ key: c.name, kind: "command", prompt });
+          } catch {
+            // fx-swallow-ok: a template that refuses its values delivers nothing; the claimed copy is still dropped below and no outcome or settle is written
+            logFixed("an answer the engine already recorded could not be rendered for the Team Lead");
+          }
+        }
+      }
       // Answered already: its claimed copy has nothing left to guard, so it goes (a copy handed over again would be skipped here the same way).
       try {
         deps.inbox.dropClaimed(c.name);
@@ -502,6 +531,31 @@ export function createTicker(deps: TickerDeps): Ticker {
         cancelOrphan = undefined;
         pump();
         return;
+      }
+      // Bug 28: a reply that holds a needs-boss question, in a turn that posted no needs-boss comment, still becomes an ask, by the engine's own route.
+      if (inFlight !== undefined && turn.needsBoss !== undefined && turn.askPosted !== true && deps.raiseHostAsk !== undefined && !raisedExcerpts.has(turn.needsBoss) && (hostAskAt === undefined || deps.now() - hostAskAt >= HOST_ASK_WINDOW_MS)) {
+        const excerpt = turn.needsBoss;
+        raisedExcerpts.add(excerpt);
+        hostAskAt = deps.now();
+        hostAskTries.set(excerpt, (hostAskTries.get(excerpt) ?? 0) + 1);
+        let finished = false;
+        const done = (ok: boolean): void => {
+          if (finished) return;
+          finished = true;
+          if (ok) return logFixed("the host raised an ask for a needs-boss question the Team Lead left in its reply");
+          logFixed("the script that raises an ask failed");
+          // One retry, on a later turn: the words may be said again, and the window is open again.
+          if ((hostAskTries.get(excerpt) ?? 0) < 2) {
+            raisedExcerpts.delete(excerpt);
+            hostAskAt = undefined;
+          }
+        };
+        try {
+          deps.raiseHostAsk(excerpt, done);
+        } catch {
+          // fx-swallow-ok: an ask that could not be raised is not the turn's failure; counted as a failed script
+          done(false);
+        }
       }
       endTurn(turn.ok ? "ok" : "error", turn);
     },

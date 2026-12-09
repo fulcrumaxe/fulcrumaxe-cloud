@@ -80,7 +80,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 export type SlotType = { t: "enum"; of: readonly string[] } | { t: "int"; min: number; max: number } | { t: "uuid" } | { t: "id"; re: RegExp } | { t: "note" };
 const int = (min: number, max: number): SlotType => ({ t: "int", min, max });
 
-export const PROMPT_KINDS = ["loop", "continue", "checkin", "start_day_scheduled", "start_day", "request_spawn", "stop_agent", "answer_ask", "set_dial", "reorient"] as const;
+export const PROMPT_KINDS = ["loop", "continue", "checkin", "start_day_scheduled", "start_day", "request_spawn", "stop_agent", "answer_ask", "answer_recorded", "set_dial", "reorient"] as const;
 export type PromptKind = (typeof PROMPT_KINDS)[number];
 
 interface Template {
@@ -89,22 +89,32 @@ interface Template {
 }
 
 const STOP = "Then stop and wait for the next message.";
+/**
+ * Bug 28: a question for the boss written only in a turn's reply text reaches nobody. The engine's one way to raise an ask is a team-log line that says `needs-boss`
+ * (`scripts/rotate-team-log.sh comment`); its next loop tick turns that line into the `ask_raised` event the cloud shows in the Inbox. The words here are fixed.
+ */
+export const ASK = 'If anything needs the boss (a decision, a credential, an approval, a blocked merge), raise each question as an ask and never leave it only in your reply: run bash scripts/rotate-team-log.sh comment "[HH:MM] team-lead: needs-boss <one plain sentence naming D# or PR #, what you need and the choices>" with the real time. The cloud Inbox shows it and the answer comes back as a message to you.';
 export const TEMPLATES: Record<PromptKind, Template> = {
-  loop: { text: `Run one loop iteration now: scan for new work and route it. ${STOP}`, slots: {} },
+  loop: { text: `Run one loop iteration now: scan for new work and route it. ${ASK} ${STOP}`, slots: {} },
   // HOST-CONTINUOUS-TURNS: sent right after a turn when the engine's state files show work still pending. It carries nothing from the files.
-  continue: { text: `The engine still has ready work. Act on it now within the usual spawn checks and the dials: start what is ready, advance open merge lanes, and leave only what waits on an owner ask. ${STOP}`, slots: {} },
-  checkin: { text: `Run the check-in named {name} now. ${STOP}`, slots: { name: { t: "id", re: ROW_KEY_PATTERN } } },
+  continue: { text: `The engine still has ready work. Act on it now within the usual spawn checks and the dials: start what is ready, advance open merge lanes, and leave only what waits on an owner ask. ${ASK} ${STOP}`, slots: {} },
+  checkin: { text: `Run the check-in named {name} now. ${ASK} ${STOP}`, slots: { name: { t: "id", re: ROW_KEY_PATTERN } } },
   // EB-12c: sent first after the host's context was compacted. No slots: it carries nothing but its own words.
-  reorient: { text: `Your context was just compacted, so re-orient before anything else: read the PM Brain issue, the last 20 team-log lines, your memory and today's plan. ${STOP}`, slots: {} },
-  start_day_scheduled: { text: `It is the configured start-of-day time. Run the start-of-day routine now. ${STOP}`, slots: {} },
-  start_day: { text: `Owner asked to start the day (cloud command {command_id}). Run the start-of-day routine now. ${STOP}`, slots: { command_id: { t: "uuid" } } },
+  reorient: { text: `Your context was just compacted, so re-orient before anything else: read the PM Brain issue, the last 20 team-log lines, your memory and today's plan. ${ASK} ${STOP}`, slots: {} },
+  start_day_scheduled: { text: `It is the configured start-of-day time. Run the start-of-day routine now. ${ASK} ${STOP}`, slots: {} },
+  start_day: { text: `Owner asked to start the day (cloud command {command_id}). Run the start-of-day routine now. ${ASK} ${STOP}`, slots: { command_id: { t: "uuid" } } },
   request_spawn: {
     text: "Owner requested {role} for D#{discussion} (cloud command {command_id}). Run the normal spawn checks; the spawn decide must carry command_id {command_id}.",
     slots: { role: { t: "enum", of: OWNER_ROLE_CHOICES }, discussion: int(1, 2_147_483_647), command_id: { t: "uuid" } },
   },
   stop_agent: { text: "Owner asked to stop agent {agent_id} (cloud command {command_id}). Stop it with TaskStop.", slots: { agent_id: { t: "id", re: AGENT_ID_PATTERN }, command_id: { t: "uuid" } } },
   answer_ask: {
-    text: "Owner answer via cloud (user {issued_by}): ask {ask_id} answered {choice} (cloud command {command_id}). Record the answer the normal way.{note}",
+    text: "Owner answer via cloud (user {issued_by}): ask {ask_id} answered {choice} (cloud command {command_id}). This is the boss's answer to your ask: act on it now.{note}",
+    slots: { issued_by: { t: "uuid" }, ask_id: { t: "id", re: ASK_ID_PATTERN }, choice: { t: "enum", of: ENGINE_ASK_CHOICES }, command_id: { t: "uuid" }, note: { t: "note" } },
+  },
+  // The engine's inbox reader already recorded this answer (asks/<id>.answer.json): the host only hands it over, so the Team Lead must not record it a second time.
+  answer_recorded: {
+    text: "Owner answer via cloud (user {issued_by}): ask {ask_id} answered {choice} (cloud command {command_id}). This is the boss's answer to your ask: act on it now. The answer is already recorded in asks/{ask_id}.answer.json; do not record it again.{note}",
     slots: { issued_by: { t: "uuid" }, ask_id: { t: "id", re: ASK_ID_PATTERN }, choice: { t: "enum", of: ENGINE_ASK_CHOICES }, command_id: { t: "uuid" }, note: { t: "note" } },
   },
   set_dial: {
