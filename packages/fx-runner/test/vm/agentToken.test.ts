@@ -109,8 +109,15 @@ const alive = (pid: number): boolean => {
     return false;
   }
 };
-const until = async (cond: () => boolean, ms = 5000): Promise<void> => {
-  for (const end = Date.now() + ms; !cond() && Date.now() < end; ) await new Promise((r) => setTimeout(r, 25));
+/** Waits for `cond`, and fails the test at the wait itself when it never holds, so a later assertion never runs against a state that was not reached. */
+const until = async (cond: () => boolean, ms = 20000): Promise<void> => {
+  for (const end = Date.now() + ms; !cond(); await new Promise((r) => setTimeout(r, 25))) if (Date.now() >= end) throw new Error("timed out waiting for the condition");
+};
+/** A program that writes its own pid to `file` and then becomes `argv`: once the file is read, the program is running with its environment. */
+const announcing = (file: string, argv: string[]): string[] => [bin("sh"), "-c", `echo $$ >${file}; exec ${argv.join(" ")}`];
+const pidOf = async (file: string): Promise<number> => {
+  await until(() => existsSync(file) && readFileSync(file, "utf8").endsWith("\n"));
+  return Number(readFileSync(file, "utf8").trim());
 };
 
 /** A token well over the allocator's small-object size: a freed, unzeroed buffer of this size stays readable in the agent's heap. */
@@ -344,14 +351,16 @@ describe.skipIf(!hasPython || unixSocketsRefusedHere || !shmIsTmpfs)("token_put 
     const token = bigToken();
     await a.client.putToken(token);
     // the plain command starts first and the holder last, so the holder has the highest pid and is the last environment a /proc scan reads
-    const other = await ExecStream.open(a.connect, { id: "o1", argv: [bin("sleep"), "60"] });
-    await new Promise((r) => setTimeout(r, 200));
-    const held = await ExecStream.open(a.connect, { id: "h1", argv: [bin("sleep"), "60"], token: true });
-    await new Promise((r) => setTimeout(r, 300));
+    const pidDir = mkdtempSync(path.join(socketTmpRoot(), "fx-pids-"));
+    cleanups.push(() => void rmSync(pidDir, { recursive: true, force: true }));
+    const other = await ExecStream.open(a.connect, { id: "o1", argv: announcing(path.join(pidDir, "other"), [bin("sleep"), "60"]) });
+    const otherPid = await pidOf(path.join(pidDir, "other"));
+    const held = await ExecStream.open(a.connect, { id: "h1", argv: announcing(path.join(pidDir, "held"), [bin("sleep"), "60"]), token: true });
+    await pidOf(path.join(pidDir, "held")); // the holder is running, with the token in its environment
     expect(agentMemoryHas(a.pid, token), "after the launch").toBe(false);
     // the plain command is killed while the holder is alive: the agent looks for its descendants through every process's environment
     expect(await a.client.kill("o1", "SIGKILL")).toMatchObject({ ok: true });
-    await new Promise((r) => setTimeout(r, 300));
+    await until(() => !alive(otherPid));
     expect(agentMemoryHas(a.pid, token), "after a kill with a live holder").toBe(false);
     // and the wipe, which reads every environment, with the holder alive
     expect(await a.client.wipeToken()).toMatchObject({ ok: true });
@@ -381,8 +390,8 @@ describe.skipIf(!hasPython || unixSocketsRefusedHere || !shmIsTmpfs)("token_wipe
     // the program itself and a child that starts its own session (it still carries the environment)
     const held = await ExecStream.open(a.connect, { id: "h1", argv: [bin("sh"), "-c", `echo $$ >${holders[0]}; ${bin("setsid")} ${bin("sh")} -c 'echo $$ >${holders[1]}; exec ${bin("sleep")} 60' & wait`], token: true });
     const free = await ExecStream.open(a.connect, { id: "b1", argv: [bin("sh"), "-c", `echo $$ >${bystander}; exec ${bin("sleep")} 60`] });
-    await until(() => [...holders, bystander].every((f) => existsSync(f) && readFileSync(f, "utf8").trim() !== ""));
-    const pids = [...holders, bystander].map((f) => Number(readFileSync(f, "utf8").trim()));
+    const pids: number[] = [];
+    for (const f of [...holders, bystander]) pids.push(await pidOf(f));
     expect(pids.every(alive)).toBe(true);
     const wiped = await a.client.wipeToken();
     expect(wiped).toMatchObject({ ok: true });
@@ -404,8 +413,7 @@ describe.skipIf(!hasPython || unixSocketsRefusedHere || !shmIsTmpfs)("token_wipe
     const token = sentinel();
     await a.client.putToken(token);
     const held = await ExecStream.open(a.connect, { id: "k1", argv: [bin("sh"), "-c", `${bin("setsid")} ${bin("env")} -u ${TOKEN_VAR} KEPT="$${TOKEN_VAR}" ${bin("sh")} -c 'echo $$ >${kept}; exec ${bin("sleep")} 60' & wait`], token: true });
-    await until(() => existsSync(kept) && readFileSync(kept, "utf8").trim() !== "");
-    const pid = Number(readFileSync(kept, "utf8").trim());
+    const pid = await pidOf(kept);
     expect(alive(pid)).toBe(true);
     expect(readFileSync(`/proc/${pid}/environ`, "utf8"), "the probe really keeps the value, and not under the variable's name").toContain(`KEPT=${token.toString()}`);
     expect(readFileSync(`/proc/${pid}/environ`, "utf8")).not.toContain(`${TOKEN_VAR}=`);
@@ -435,8 +443,10 @@ describe.skipIf(!hasPython || unixSocketsRefusedHere || !shmIsTmpfs)("token_wipe
   it.skipIf(!cgroupOk)("the stream of a holder that the wipe killed still ends with its exit frame (a signal), read after the wipe has answered", async () => {
     const a = await startAgent();
     await a.client.putToken(sentinel());
-    const held = await ExecStream.open(a.connect, { id: "e1", argv: [bin("sleep"), "60"], token: true });
-    await new Promise((r) => setTimeout(r, 300));
+    const pidDir = mkdtempSync(path.join(socketTmpRoot(), "fx-pids-"));
+    cleanups.push(() => void rmSync(pidDir, { recursive: true, force: true }));
+    const held = await ExecStream.open(a.connect, { id: "e1", argv: announcing(path.join(pidDir, "held"), [bin("sleep"), "60"]), token: true });
+    await pidOf(path.join(pidDir, "held")); // running in its cgroup, with the token: the wipe has something to find
     expect(await a.client.wipeToken()).toMatchObject({ ok: true });
     await new Promise((r) => setTimeout(r, 1500)); // the stream is not read while the agent finishes it
     const items = await held.all();
