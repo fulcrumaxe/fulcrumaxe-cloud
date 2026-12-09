@@ -24,3 +24,17 @@ export function cliModelNameFor(id: string): string | undefined {
 export function modelIdForCliName(cliName: string): PriceModelId | undefined {
   return (Object.keys(CLI_MODEL_NAMES) as PriceModelId[]).find((id) => CLI_MODEL_NAMES[id] === cliName);
 }
+
+const CLI_MODEL_ID = /^claude-(haiku|sonnet|opus)-(\d{1,2})(?:-(\d{1,2}))?(?:-\d{8})?(?:\[1m\])?$/;
+
+/**
+ * The plan-data price key for a model id as the Claude Code CLI reports it (`claude-<family>-<major>[-<minor>][-<yyyymmdd>]`, with an optional
+ * `[1m]` suffix): `claude-sonnet-5-5` is `sonnet-5.5`, `claude-opus-5-20261001` is `opus-5`. A string that is not a CLI id (a price key such as
+ * `sonnet-5` included) comes back unchanged. This only spells the key: whether the plan data has a row for it is the caller's lookup, and a key with
+ * no row stays unpriced (no id is ever mapped to a sibling's price).
+ */
+export function priceKeyForCliModel(model: string): string {
+  const m = CLI_MODEL_ID.exec(model);
+  if (m === null) return model;
+  return m[3] === undefined ? `${m[1]}-${m[2]}` : `${m[1]}-${m[2]}.${m[3]}`;
+}
