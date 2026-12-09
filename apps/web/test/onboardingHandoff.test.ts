@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { RunPullRequestError, type SetupFinishPort, type SetupInstallPort } from "@fx/runner-cloud";
 import { setupFinishStep, setupInstallStep, type ReconcileHandlerDeps } from "../app/api/cron/reconcile/handler";
-import { drainInstallPr, drainOperateOn, drainSetupFinish, finishNow, installPrNow, operateOnNow, HANDOFF_MAX_SETUPS, type HandoffDeps } from "../lib/onboardingHandoff";
+import { drainInstallPr, drainEngineUpdateRestart, drainOperateOn, drainSetupFinish, engineUpdateRestartNow, finishNow, installPrNow, operateOnNow, HANDOFF_MAX_SETUPS, type HandoffDeps } from "../lib/onboardingHandoff";
 
 /**
  * D#845 Ruling 122: the hand-offs a person waits on act right after the request or webhook, with the tick as the backstop. This is the app side: the same steps the tick runs, over a fake pool (the claim rows) and a fake GitHub
@@ -273,5 +273,28 @@ describe("the engine start, right after operate is switched on", () => {
     const boom = rig({ query: vi.fn() }, { engineSystemStarts: async () => { throw new Error("db down"); } });
     await expect(drainOperateOn(boom.deps, "acct-1")).resolves.toBeUndefined();
     expect(boom.errors.map((e) => e.stage)).toEqual(["onboarding.handoff_operate_on"]);
+  });
+});
+
+describe("the engine restart, right after an engine update merged", () => {
+  it("engineUpdateRestartNow hands one pass to the keep-alive; the pass is the tick's own cause, held to the account and repo", async () => {
+    const starts = vi.fn(async () => ({ not_configured: false, issued: 1, results: [{ result: "issued" }] }));
+    const { deps, kept } = rig({ query: vi.fn() }, { engineSystemStarts: starts });
+    engineUpdateRestartNow(deps, "acct-1", "repo-1");
+    expect(kept).toHaveLength(1);
+    expect(starts).not.toHaveBeenCalled();
+    await Promise.all(kept);
+    const scope = (starts.mock.calls[0] as unknown as [{ accountId: string; repoId: string; cause: string; msLeft: () => number }])[0];
+    expect([scope.accountId, scope.repoId, scope.cause]).toEqual(["acct-1", "repo-1", "engine_update"]);
+    expect(scope.msLeft()).toBeGreaterThan(0);
+  });
+
+  it("does nothing without a start pass, and a failing pass is reported by stage and never thrown into the request", async () => {
+    const none = rig({ query: vi.fn() });
+    await drainEngineUpdateRestart(none.deps, "a", "r");
+    expect(none.errors).toEqual([]);
+    const boom = rig({ query: vi.fn() }, { engineSystemStarts: async () => { throw new Error("db down"); } });
+    await expect(drainEngineUpdateRestart(boom.deps, "a", "r")).resolves.toBeUndefined();
+    expect(boom.errors.map((e) => e.stage)).toEqual(["onboarding.handoff_engine_update_restart"]);
   });
 });

@@ -7,6 +7,7 @@ import type { ReconcileHandlerDeps } from "../app/api/cron/reconcile/handler";
  *
  *   `push ok` report  -> the install pull request (the runner's progress route calls `installPrNow` after it has answered)
  *   install PR merged -> the finish phase (Discussions, team-log issue, the twin's files), then the first engine session start (the GitHub webhook calls `finishNow` after it has answered)
+ *   engine update PR merged -> that repo's restart (the GitHub webhook calls `engineUpdateRestartNow` after it has answered)
  *   operate switched on, or a repo ticked while it is on -> that account's queued `operate_on` starts (the settings route calls `operateOnNow` once its write has committed)
  *
  * Both run the very steps the tick runs (`setupInstallStep`, `setupFinishStep`, and the same first-start pass), over the same claims: each claim is taken under a database lease, so an immediate pass and a tick that race
@@ -96,6 +97,22 @@ export async function drainOperateOn(deps: HandoffDeps = defaultHandoffDeps, acc
   }
 }
 
+/**
+ * One immediate restart for one repo, after its engine update merged (bug 54): the very pass the tick runs for the cause `engine_update`, held to that account and repo. Its spend guard and every gate are the issuer's; a start
+ * that is refused (busy, plan, not placed, GitHub not reachable) stays due and the tick, which now counts a waiting restart as work, issues it. Nothing here throws into the request.
+ */
+export async function drainEngineUpdateRestart(deps: HandoffDeps = defaultHandoffDeps, accountId: string, repoId: string): Promise<void> {
+  try {
+    const reconcile = await deps.reconcile();
+    if (!reconcile.engineSystemStarts) return;
+    const deadline = Date.now() + HANDOFF_START_BUDGET_MS;
+    const pass = await reconcile.engineSystemStarts({ accountId, repoId, cause: "engine_update", msLeft: () => Math.max(0, deadline - Date.now()) });
+    console.log(JSON.stringify({ event: "onboarding.engine_update_restart_pass", issued: pass.issued, not_configured: pass.not_configured }));
+  } catch (err) {
+    deps.reportError(err, { stage: "onboarding.handoff_engine_update_restart", code: "internal_error" });
+  }
+}
+
 /** Starts the install pull request pass and keeps it alive past the response. Never throws, never waits. */
 export function installPrNow(deps: HandoffDeps = defaultHandoffDeps): void {
   deps.keepAlive(drainInstallPr(deps));
@@ -109,4 +126,9 @@ export function finishNow(deps: HandoffDeps = defaultHandoffDeps, setupId?: stri
 /** Starts the account's operate-on start pass and keeps it alive past the response. Never throws, never waits. */
 export function operateOnNow(deps: HandoffDeps = defaultHandoffDeps, accountId: string): void {
   deps.keepAlive(drainOperateOn(deps, accountId));
+}
+
+/** Starts the repo's engine update restart pass and keeps it alive past the response. Never throws, never waits. */
+export function engineUpdateRestartNow(deps: HandoffDeps = defaultHandoffDeps, accountId: string, repoId: string): void {
+  deps.keepAlive(drainEngineUpdateRestart(deps, accountId, repoId));
 }

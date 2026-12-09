@@ -711,7 +711,7 @@ export type ApplyResult =
   | { applied: 'proposal_changed'; count: number }
   | { applied: 'pr_push_recorded'; workItemId: string; recorded: boolean }
   | { applied: 'setup_install_pr_closed'; outcome: 'finished' | 'failed' | 'recorded' }
-  | { applied: 'engine_update_pr_closed'; outcome: 'finished' | 'failed' | 'recorded' }
+  | { applied: 'engine_update_pr_closed'; outcome: 'finished' | 'failed' | 'recorded'; /** The tenant the update belongs to, so a merge can issue its restart in the same request (bug 54). */ accountId: string; repoId: string }
   | { applied: 'twin_publish_pr_closed'; outcome: 'merged' | 'closed'; /** A close unmerged: the commit the twin had recorded for the publish branch, read before the definer cleared it, so the caller can delete the branch while it still holds that commit. */ publishHead?: string; branch?: string }
   | { applied: 'twin_sync_pr_closed'; outcome: 'merged' | 'closed' }
   | { applied: 'queue_event_recorded'; workItemId: string; recorded: boolean }
@@ -1042,7 +1042,7 @@ export async function applyMappedEvent(client: PoolClient, ctx: ApplyEventCtx, m
       if ((mapped.toStage === 'merged' || mapped.toStage === 'closed_unmerged') && !mapped.isFork && mapped.baseIsDefault === true && typeof mapped.headRef === 'string' && ENGINE_UPDATE_BRANCH.test(mapped.headRef)) {
         const { rows } = await client.query<{ r: string }>('SELECT engine_update_pr_closed($1::uuid, $2::int, $3::boolean, $4) AS r', [ctx.repoId, mapped.prNumber, mapped.toStage === 'merged', mapped.headRef]);
         const outcome = rows[0]?.r;
-        if (outcome === 'finished' || outcome === 'failed' || outcome === 'recorded') return { applied: 'engine_update_pr_closed', outcome };
+        if (outcome === 'finished' || outcome === 'failed' || outcome === 'recorded') return { applied: 'engine_update_pr_closed', outcome, accountId: ctx.accountId, repoId: ctx.repoId };
       }
       // D#845 ON-27c2: the watch on a private twin's publish pull request, on the PUBLIC repository (the twin's public repo is this repository). A close or merge of a pull request from the publish branch (the merged head commit goes with it: the anchor is the job that pushed it), in this repository, from this
       // repository's own branch (never a fork), into the default branch: the definer checks the branch against the twin's own publish job and the number against the one it recorded. A pull request it does not know goes on as any other.

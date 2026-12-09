@@ -44,13 +44,13 @@ describe('the engine update pull request watch', () => {
   it('a merged or closed update pull request goes to its own definer with the repository, the number, merged and the head branch; its answer ends the delivery, and the install definer is not asked', async () => {
     for (const outcome of ['finished', 'failed', 'recorded'] as const) {
       const { c, watch, install, seen } = client(outcome);
-      expect(await deliver(c, pull({ action: 'closed', merged: true, number: 31 }))).toEqual({ applied: 'engine_update_pr_closed', outcome });
+      expect(await deliver(c, pull({ action: 'closed', merged: true, number: 31 }))).toEqual({ applied: 'engine_update_pr_closed', outcome, accountId: ACCOUNT_ID, repoId: REPO_ID });
       expect(watch()[0]!.values).toEqual([REPO_ID, 31, true, BRANCH]);
       expect(install()).toEqual([]);
       expect(seen).toHaveLength(1);
     }
     const { c, watch } = client('failed');
-    expect(await deliver(c, pull({ action: 'closed', merged: false }))).toEqual({ applied: 'engine_update_pr_closed', outcome: 'failed' });
+    expect(await deliver(c, pull({ action: 'closed', merged: false }))).toEqual({ applied: 'engine_update_pr_closed', outcome: 'failed', accountId: ACCOUNT_ID, repoId: REPO_ID });
     expect(watch()[0]!.values).toEqual([REPO_ID, 12, false, BRANCH]);
   });
 

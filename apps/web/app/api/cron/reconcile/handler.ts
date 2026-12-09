@@ -69,7 +69,24 @@ const FAST_JOB_RETRY_MS = 15 * 60_000;
 export async function reconcileNextDueAt(pool: Pick<TickDeps["pool"], "query">, summary: TickSummary, now: number = Date.now()): Promise<number | null> {
   const fast = await fastJobsNextDueAt(pool, summary, now);
   const grace = await engineGraceNextDueAt(pool, now);
-  return fast === null ? grace : grace === null ? fast : Math.min(fast, grace);
+  const restart = await engineRestartNextDueAt(pool, now);
+  const earliest = (a: number | null, b: number | null): number | null => (a === null ? b : b === null ? a : Math.min(a, b));
+  return earliest(earliest(fast, grace), restart);
+}
+
+/**
+ * Bug 54: a merged engine update waits at phase restart until the start pass issues its restart. A pass that answers busy, plan, not_placed or a GitHub that could not be asked leaves it waiting, and the tick reports no work of its own,
+ * so the marker would not be armed again: while any such restart is due the gate connects at the next tick. A failed read counts as no work (the grace read above has the same rule for its own failure).
+ */
+async function engineRestartNextDueAt(pool: Pick<TickDeps["pool"], "query">, now: number): Promise<number | null> {
+  try {
+    const { rows } = await pool.query<{ pending?: boolean }>("SELECT EXISTS (SELECT 1 FROM engine_update_starts_due(NULL::uuid, NULL::uuid, 1)) AS pending");
+    return rows[0]?.pending === true ? now : null;
+  } catch (err) {
+    // fx-swallow-ok: an unreadable probe means "no extra work known"; the backstop slot still connects, and the failure is one stdout line
+    console.log(JSON.stringify({ event: "reconcile.engine_restart_probe_failed", error: err instanceof Error ? err.name : "unknown" }));
+    return null;
+  }
 }
 
 /**
@@ -147,7 +164,7 @@ export interface ReconcileHandlerDeps {
    */
   engineSystemStops?: ((scope: { msLeft: () => number }) => Promise<EngineSessionStopsPass>) | undefined;
   /** D#845 ON-13c1: one pass of the system first start (an installed project whose engine is due its first session). Absent (a test double): the job reports not_configured. defaultReconcileDeps supplies it. */
-  engineSystemStarts?: ((scope: { msLeft: () => number; accountId?: string }) => Promise<EngineSessionStartsPass>) | undefined;
+  engineSystemStarts?: ((scope: { msLeft: () => number; accountId?: string; repoId?: string; cause?: "engine_update" }) => Promise<EngineSessionStartsPass>) | undefined;
   /** D#845 ON-13a4: the GitHub port of the finish step, built when a setup is due. Absent: the app port. */
   setupFinishPort?: (() => SetupFinishPort) | undefined;
   /** The raw FX_SANDBOX_REAP_MODE: unset is dry_run, off | dry_run | on are themselves, anything else is off (and reported). */
@@ -300,6 +317,17 @@ function requireEnv(name: string): string {
   return value;
 }
 
+/**
+ * Bug 54: one coded line for every start the pass did not issue (busy, cause_gone, plan, epoch_moved, not_placed, machine_parking, github_*, ...), so a restart that waits is visible. Only the cause, the result code and the two row ids
+ * are written (no tokens, no repository names, no error text), the same fields the issuer's own results carry.
+ */
+export function logStartResults(cause: string, results: ReadonlyArray<{ account_id: string; repo_id: string; result: string }>): void {
+  for (const r of results) {
+    if (r.result === "issued") continue;
+    console.log(JSON.stringify({ event: "reconcile.engine_start_result", cause, result: String(r.result).slice(0, 40), account_id: r.account_id, repo_id: r.repo_id }));
+  }
+}
+
 export function defaultReconcileDeps(): ReconcileHandlerDeps {
   if (!cachedPlatformOpsPool) {
     cachedPlatformOpsPool = createPool(requireEnv("DATABASE_URL_PLATFORM_OPS"));
@@ -316,6 +344,13 @@ export function defaultReconcileDeps(): ReconcileHandlerDeps {
     // The operate queue (ON-13c2) is drained first, then the first starts of finished installs: one job, one time budget, one signer.
     engineSystemStarts: async (scope) => {
       const deps = { pool: cachedPlatformOpsPool!, engineCommandSigner: async () => (await getWorker())?.engineCommandSigner ?? null, pullRequests: createAppRunPullRequestPort, reportError };
+      // Bug 54: a merged engine update issues its own restart right after the webhook, held to that repo; the wake and the pass log are the same as the tick's.
+      if (scope.cause === "engine_update") {
+        const only = await issueSystemStarts(deps, scope);
+        logStartResults("engine_update", only.results);
+        for (const accountId of new Set(only.results.filter((r) => r.result === "issued").map((r) => r.account_id))) void markRunnerWork(accountId);
+        return only;
+      }
       const queued = await drainOperateQueue(deps, scope);
       const first = await issueSystemStarts(deps, scope);
       // D#845 ON-15c: the restart of a session whose engine update merged.
@@ -324,6 +359,11 @@ export function defaultReconcileDeps(): ReconcileHandlerDeps {
       const carried = await issueSystemStarts(deps, { ...scope, cause: "state_carry" });
       // D#845 FU-365: the restart of a session the engine stopped because the project's identity on the code host went back to the app.
       const switched = await issueSystemStarts(deps, { ...scope, cause: "identity_switched" });
+      logStartResults("operate_on", queued.results);
+      logStartResults("first_start", first.results);
+      logStartResults("engine_update", restarted.results);
+      logStartResults("state_carry", carried.results);
+      logStartResults("identity_switched", switched.results);
       const results = [...queued.results, ...first.results, ...restarted.results, ...carried.results, ...switched.results];
       // Push, not poll: the runner learns of a start it was just given at once. The wake is written after the commit that holds the job (a hint; the next claim finds the job whatever happens to it).
       for (const accountId of new Set(results.filter((r) => r.result === "issued").map((r) => r.account_id))) void markRunnerWork(accountId);
