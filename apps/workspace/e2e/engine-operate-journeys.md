@@ -58,7 +58,7 @@ The halt (O8), the agent stop (O5) and the operate-off switch (OF) also refuse t
 
 Loop ticks, `systemd-cgls` counts, `engine_events` rows and the merge command's output come from the runner's machine. "The engine's state
 directory" below is `$AUTONOMOUS_TEAM_STATE_DIR`, or `~/.autonomous-forever-state` when that is not set. `fx-runner engine-host status`
-prints only two things, whether a host is recorded (its pid and scope) and `Halt: halted` or `Halt: not halted`; it does not show loops
+prints a leading `Engine state:` line (which state directory it read), then two things: whether a host is recorded (its pid and scope) and `Halt: halted` or `Halt: not halted`; it does not show loops
 or agents. The journey asks for each by
 name (`O8.survivors`) in `JOURNEY_MACHINE_FILE`, a JSON object of `"<journey>.<name>": <number>`; a missing number fails the journey at
 the step that asks, so produce them as the journey reaches each point (a journey prints `LEDGER` lines as it goes) and write the
