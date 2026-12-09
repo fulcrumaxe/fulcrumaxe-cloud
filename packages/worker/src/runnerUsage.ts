@@ -1,5 +1,5 @@
 import type { PoolClient } from "pg";
-import type { LocalOnlyEvent } from "@fulcrumaxe/runner-protocol";
+import { priceKeyForCliModel, type LocalOnlyEvent } from "@fulcrumaxe/runner-protocol";
 import { computeUsd, pricingFetchedAt, priceFor } from "@fx/spend";
 
 /**
@@ -39,7 +39,7 @@ export function priceUsageTotals(totals: UsageTotals): { usd: number; version: s
   let usd: number;
   let version: string;
   try {
-    const rate = priceFor(BACKEND, totals.model);
+    const rate = priceFor(BACKEND, priceKeyForCliModel(totals.model));
     if (rate === undefined) return null;
     usd = computeUsd(rate, {
       inputTokens: Number(totals.input_tokens),
