@@ -156,7 +156,7 @@ describe("a whole setup, on the three fixed guest commands", () => {
     const r = await run();
     const scripts = r.guest.sent.commands.filter((c) => c.cmd === "sh" && [BOOTSTRAP, COLDSTART, FINALIZE].includes(c.args[1] ?? ""));
     expect(scripts.map((c) => [BOOTSTRAP, COLDSTART, FINALIZE].indexOf(c.args[1] as string))).toEqual([0, 1, 2]);
-    expect(scripts[0]?.args.slice(3)).toEqual([r.guest.paths.workspace, r.guest.paths.stage, "fx/engine-install-1.2.3", "acme/Widgets.Service"]);
+    expect(scripts[0]?.args.slice(3)).toEqual([r.guest.paths.workspace, r.guest.paths.stage, "fx/engine-install-1.2.3", "acme/Widgets.Service", "a".repeat(40)]);
     expect(scripts[2]?.args.slice(3)).toEqual([r.guest.paths.workspace, r.guest.paths.stage, "1.2.3", "1795262400 +0000", r.fx.commit]);
     // every name is one of the guest's own table (PATH and HOME are not applied to a local guest, see `run`); no credential name is in it
     for (const c of scripts) expect(Object.keys(c.env ?? {}).sort()).toEqual(Object.keys(guestEnvOf({})).filter((k) => k !== "PATH" && k !== "HOME").sort());
