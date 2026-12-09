@@ -1,3 +1,4 @@
+import type { PoolClient } from 'pg';
 import { NotFoundError } from '../tenancy/errors.js';
 import { withTenant } from '../tenancy/withTenant.js';
 import { assertRepoIdShape } from './read.js';
@@ -167,9 +168,20 @@ export class TwoRepoRefusedError extends Error {
 
 const CACHE_MS = 60 * 60 * 1000;
 
-async function loadFacts(ctx: RepoTwinCtx, twinId: string): Promise<TwoRepoFacts> {
-  const { accountId, userId } = ctx.principal;
-  return withTenant(ctx.pool, accountId, userId, async (client) => {
+/**
+ * Who a check runs for. `userId` is a person (an owner or admin, the mode route) or null: the account alone, the hourly backstop and a runner's code-token ask (D#845 TR-3 / FU-560), which have no person. The definers accept a session with no
+ * person, and refuse one that carries a runner id, so this is never run inside a runner session's own transaction.
+ */
+export interface TwoRepoCheckCtx {
+  pool: RepoTwinCtx['pool'];
+  principal: { accountId: string; userId: string | null };
+}
+const tenant = <T>(ctx: TwoRepoCheckCtx, fn: (client: PoolClient) => Promise<T>): Promise<T> =>
+  ctx.principal.userId === null ? withTenant(ctx.pool, ctx.principal.accountId, fn) : withTenant(ctx.pool, ctx.principal.accountId, ctx.principal.userId, fn);
+
+async function loadFacts(ctx: TwoRepoCheckCtx, twinId: string): Promise<TwoRepoFacts> {
+  const { accountId } = ctx.principal;
+  return tenant(ctx, async (client) => {
     const { rows } = await client.query<{ po: string | null; pn: string | null; pi: string | null; pg: string | null; vo: string | null; vn: string | null; vi: string | null; vg: string | null; state: string }>(
       `SELECT pub.gh_owner AS po, pub.gh_name AS pn, pub.installation_id::text AS pi, pub.gh_repo_id::text AS pg, prv.gh_owner AS vo, prv.gh_name AS vn, prv.installation_id::text AS vi, prv.gh_repo_id::text AS vg, t.state
          FROM repo_twins t JOIN repos pub ON pub.account_id = t.account_id AND pub.id = t.public_repo_id LEFT JOIN repos prv ON prv.account_id = t.account_id AND prv.id = t.private_repo_id
@@ -185,18 +197,20 @@ async function loadFacts(ctx: RepoTwinCtx, twinId: string): Promise<TwoRepoFacts
 }
 
 /** Runs the check now (a fresh read of everything, the default branch included), stores the answer (one hour, or until a webhook marks it due) and returns it. */
-export async function runTwoRepoCheck(ctx: RepoTwinCtx, twinId: string, deps: TwoRepoDeps): Promise<TwoRepoResult> {
+export async function runTwoRepoCheck(ctx: TwoRepoCheckCtx, twinId: string, deps: TwoRepoDeps): Promise<TwoRepoResult> {
   assertRepoIdShape(twinId);
   const out = await evaluateTwoRepo(await loadFacts(ctx, twinId), deps);
-  const { accountId, userId } = ctx.principal;
-  await withTenant(ctx.pool, accountId, userId, (client) => client.query('SELECT o_result FROM twin_two_repo_check_record($1::uuid, $2::jsonb, $3)', [twinId, JSON.stringify(out.result), out.defaultBranch]));
+  await tenant(ctx, (client) => client.query('SELECT o_result FROM twin_two_repo_check_record($1::uuid, $2::jsonb, $3)', [twinId, JSON.stringify(out.result), out.defaultBranch]));
   return out.result;
 }
 
-/** The stored answer when it is under an hour old and not marked due; otherwise a fresh check. Nothing but this and `setTwinMode` should be trusted to say the pair is still safe. */
-export async function getTwoRepoCheck(ctx: RepoTwinCtx, twinId: string, deps: TwoRepoDeps): Promise<TwoRepoResult> {
-  const { accountId, userId } = ctx.principal;
-  const cached = await withTenant(ctx.pool, accountId, userId, async (client) =>
+/**
+ * The stored answer when it is under an hour old and not marked due; otherwise a fresh check. Nothing but this and `setTwinMode` should be trusted to say the pair is still safe: EVERY code-token mint (D#845 TR-3, FU-560) asks here.
+ * A stored answer that is missing, unreadable or not a known shape is not an answer, and runs the check.
+ */
+export async function getTwoRepoCheck(ctx: TwoRepoCheckCtx, twinId: string, deps: TwoRepoDeps): Promise<TwoRepoResult> {
+  const { accountId } = ctx.principal;
+  const cached = await tenant(ctx, async (client) =>
     (await client.query<{ result: unknown; fresh: boolean }>('SELECT result, (NOT due AND checked_at > now() - $3::interval) AS fresh FROM twin_two_repo_checks WHERE account_id = $1 AND twin_id = $2', [accountId, twinId, `${CACHE_MS} milliseconds`])).rows[0],
   );
   const r = obj(cached?.result);

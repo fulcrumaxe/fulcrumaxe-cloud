@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { REPO_TOKEN_PATH, REPO_TOKEN_STOP_PATH, RepoTokenMessage, RepoTokenReply, RepoTokenStopMessage, RepoTokenStopReply, SetupPushTokenReply } from "../src/machineJobs.js";
-import { REPO_TOKEN_REFRESH_CAPABILITY, RUNNER_CAPABILITIES } from "../src/job.js";
+import { CODE_PUSH_TOKEN_PATH, CodePushTokenMessage, CodePushTokenReply, REPO_TOKEN_PATH, REPO_TOKEN_STOP_PATH, RepoTokenMessage, RepoTokenReply, RepoTokenStopMessage, RepoTokenStopReply, SetupPushTokenReply } from "../src/machineJobs.js";
+import { ENGINE_TWO_REPO_CAPABILITY, REPO_TOKEN_REFRESH_CAPABILITY, RUNNER_CAPABILITIES } from "../src/job.js";
 
 const ID = "11111111-1111-4111-8111-111111111111";
 
@@ -37,5 +37,32 @@ describe("the repo token stop report messages", () => {
     expect(RepoTokenStopMessage).toBe(RepoTokenMessage);
     for (const result of ["recorded", "already"]) expect(RepoTokenStopReply.safeParse({ result }).success).toBe(true);
     for (const bad of [{ result: "done" }, { result: "recorded", extra: 1 }, {}, { result: null }, "recorded"]) expect(RepoTokenStopReply.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
+  });
+});
+
+/** D#845 TR-3: the optional `code` of the repo-token reply, the code push token route's messages, and the capability that gates both. */
+describe("the two-repo code token messages", () => {
+  const AT = "2026-11-27T20:00:00.000Z";
+  it("`code` is optional and strict: absent reads as the old shape, present is a token and an expiry and nothing else", () => {
+    const old = RepoTokenReply.parse({ token: "ghs_x", expires_at: AT });
+    expect(old).not.toHaveProperty("code");
+    const both = RepoTokenReply.parse({ token: "ghs_x", expires_at: AT, code: { token: "ghs_y", expires_at: AT } });
+    expect(both.code).toEqual({ token: "ghs_y", expires_at: AT });
+    for (const bad of [{ token: "", expires_at: AT }, { token: "t".repeat(513), expires_at: AT }, { token: "t", expires_at: "tomorrow" }, { token: "t", expires_at: AT, permissions: {} }, { token: "t" }, {}]) {
+      expect(RepoTokenReply.safeParse({ token: "ghs_x", expires_at: AT, code: bad }).success, JSON.stringify(bad)).toBe(false);
+    }
+    expect(RepoTokenReply.safeParse({ token: "ghs_x", expires_at: AT, code: null }).success).toBe(false);
+  });
+  it("the capability is a known one, the push token route is its own path, and its message is the repo-token route's (it cannot name a repository)", () => {
+    expect(ENGINE_TWO_REPO_CAPABILITY).toBe("engine_two_repo_v1");
+    expect(RUNNER_CAPABILITIES).toContain(ENGINE_TWO_REPO_CAPABILITY);
+    expect(CODE_PUSH_TOKEN_PATH).toBe("/api/runner/engine/code-push-token");
+    expect(CODE_PUSH_TOKEN_PATH).not.toBe(REPO_TOKEN_PATH);
+    expect(CodePushTokenMessage).toBe(RepoTokenMessage);
+    expect(CodePushTokenMessage.safeParse({ repo_gh_id: 12, session_id: "11111111-1111-4111-8111-111111111111", repo: "evil/other" }).success).toBe(false);
+  });
+  it("the push token reply is a token and an expiry, nothing else", () => {
+    expect(CodePushTokenReply.safeParse({ token: "ghs_x", expires_at: AT }).success).toBe(true);
+    for (const bad of [{ token: "ghs_x", expires_at: AT, identity: "app" }, { token: "ghs_x" }, { token: "", expires_at: AT }, { token: "ghs_x", expires_at: AT, code: {} }]) expect(CodePushTokenReply.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
   });
 });

@@ -25,6 +25,7 @@ export const WEB_ROUTE_SURFACES: Readonly<Record<string, Target>> = {
   "runner/deploy-order-report/route.ts": "always", // finish path: never gated
   "runner/device/poll/route.ts": "engine",
   "runner/device/start/route.ts": "engine",
+  "runner/engine/code-push-token/route.ts": "engine",
   "runner/engine/commands/[id]/ack/route.ts": "engine",
   "runner/engine/commands/pull/route.ts": "engine",
   "runner/engine/decide/route.ts": "engine",

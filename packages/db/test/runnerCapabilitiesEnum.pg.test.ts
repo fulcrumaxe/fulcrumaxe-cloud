@@ -12,7 +12,7 @@ import { seedAccount, type SeedRefs } from './helpers/seed.js';
 
 /**
  * Every capability the protocol lets a runner declare must be stored by the database: the CHECK on runner_capabilities and the closed list inside
- * runner_capabilities_record both name the values, and each migration that widens them rewrites the whole list (1178 and 1184 do). A later merge that drops a value
+ * runner_capabilities_record both name the values, and each migration that widens them rewrites the whole list (1178, 1184 and 1194 do). A later merge that drops a value
  * from either would make a hello that lists it fail, so this fails first.
  */
 describe('RUNNER_CAPABILITIES against the database lists [pg]', () => {
@@ -53,7 +53,7 @@ describe('RUNNER_CAPABILITIES against the database lists [pg]', () => {
     await expect(admin.query('UPDATE runner_capabilities SET capabilities = $2::text[] WHERE runner_id = $1', [runner, [...RUNNER_CAPABILITIES]])).resolves.toBeDefined();
   });
 
-  it('migration 1184 carries every value of 1178 (34), adds engine_migrate_layout_v1 last, and its CHECK and function lists are the same list', () => {
+  it('migration 1184 carries every value of 1178 (34) and adds engine_migrate_layout_v1 last; 1194 carries all 35 of 1184 and adds engine_two_repo_v1 last; each CHECK and function list is the same list', () => {
     const dir = join(dirname(fileURLToPath(import.meta.url)), '../migrations');
     const listsOf = (file: string): string[][] =>
       [...readFileSync(join(dir, file), 'utf8').matchAll(/ARRAY\[('proposal_verifier'[^\]]*)\]/g)].map((m) => [...m[1]!.matchAll(/'([a-z_0-9]+)'/g)].map((x) => x[1]!));
@@ -63,12 +63,16 @@ describe('RUNNER_CAPABILITIES against the database lists [pg]', () => {
     expect(oldRest.every((l) => JSON.stringify(l) === JSON.stringify(old))).toBe(true);
     expect(lists).toHaveLength(2);
     for (const l of lists) expect(l).toEqual([...old!, 'engine_migrate_layout_v1']);
-    expect([...lists[0]!].sort()).toEqual([...RUNNER_CAPABILITIES].sort());
+    const newest = listsOf('1194_engine_two_repo_capability.sql');
+    expect(newest).toHaveLength(2);
+    for (const l of newest) expect(l).toEqual([...lists[0]!, 'engine_two_repo_v1']);
+    expect([...newest[0]!].sort()).toEqual([...RUNNER_CAPABILITIES].sort());
   });
 
-  it('names app_publish_v1 and engine_migrate_layout_v1 (1184), and still refuses a value the protocol does not have', async () => {
+  it('names app_publish_v1, engine_migrate_layout_v1 (1184) and engine_two_repo_v1 (1194), and still refuses a value the protocol does not have', async () => {
     expect(RUNNER_CAPABILITIES).toContain('app_publish_v1');
     expect(RUNNER_CAPABILITIES).toContain('engine_migrate_layout_v1');
+    expect(RUNNER_CAPABILITIES).toContain('engine_two_repo_v1');
     await expect(record(['not_a_capability'])).rejects.toMatchObject({ code: '22023' });
   });
 });

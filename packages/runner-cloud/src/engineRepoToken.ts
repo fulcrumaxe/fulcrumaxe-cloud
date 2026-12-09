@@ -1,12 +1,13 @@
 import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
-import { MACHINE_JOB_MAX_LIFE_S, REPO_TOKEN_PATH, REPO_TOKEN_STOP_PATH, RepoTokenMessage, RepoTokenReply, RepoTokenStopMessage, RepoTokenStopReply, type MachineJob } from "@fulcrumaxe/runner-protocol";
+import { CODE_PUSH_TOKEN_PATH, CodePushTokenMessage, CodePushTokenReply, MACHINE_JOB_MAX_LIFE_S, REPO_TOKEN_PATH, REPO_TOKEN_STOP_PATH, RepoTokenMessage, RepoTokenReply, RepoTokenStopMessage, RepoTokenStopReply, type MachineJob } from "@fulcrumaxe/runner-protocol";
 import { personalBindingHolds, readRepoGithubIdentity } from "@fx/db/src/repoGithubIdentity.js";
 import { readEngineCoverage } from "@fx/core/src/onboarding/engineCoverage.js";
 import { RunnerHttpError, asRunner, parseJsonBody, parseMessage, type RunnerCloudDeps, type RunnerHttpRequest, type RunnerHttpResponse } from "./http.js";
 import { readRepoVisibility } from "./repoPrivacy.js";
 import { pairName, takeBudget } from "./rateBudget.js";
 import { readOperate, repoOperated, signerOf } from "./engineSession.js";
+import { CODE_PR_TOKEN_MINTS_PER_HOUR, CODE_PUSH_TOKEN_MINTS_PER_HOUR, codeTwinUsable, mintCodeToken, readCodeTwin, requireTwoRepoCheck, runnerListsTwoRepo, type CodeTwin } from "./engineCodeToken.js";
 import { verifyRunnerRequest, withRunnerSession } from "./verifyRunnerRequest.js";
 
 /**
@@ -29,7 +30,8 @@ const NO_STORE = { "cache-control": "no-store" } as const;
 export const REPO_TOKEN_MINTS_PER_HOUR = 12;
 
 type Verdict = { ok: true; id: string; owner: string | null; name: string | null } | { ok: false; status: 404 | 409 };
-type TokenVerdict = (Verdict & { identity?: "app" | "personal" }) | { ok: false; status: 409; personal: true };
+/** `twin`: the two-repo twin to hand a public PR token for (D#845 TR-3), only when this runner's hello lists `engine_two_repo_v1` and the twin is two-repo and ready; null otherwise. */
+type TokenVerdict = (Verdict & { identity?: "app" | "personal"; twin?: CodeTwin | null }) | { ok: false; status: 409; personal: true };
 
 /**
  * Whether the session `sessionId` of the repository `ghId` is RUNNING for this runner, by the rules in the header, read from our own rows. Shared by the token route and the stop report.
@@ -71,7 +73,9 @@ export async function engineRepoTokenRun(deps: RunnerCloudDeps, req: RunnerHttpR
       if (!v.ok) return v;
       if (!(await personalBindingHolds(client, runner.accountId, v.id))) return { ok: false, status: 409, personal: true };
       // `personal` only when the row says so AND the binding holds (just checked, in this same transaction); everything else is the app's.
-      return { ...v, identity: (await readRepoGithubIdentity(client, runner.accountId, v.id)) === "personal" ? "personal" : "app" };
+      const twin = await readCodeTwin(client, runner.accountId, v.id);
+      const code = codeTwinUsable(twin) && (await runnerListsTwoRepo(client, runner.accountId, runner.runnerId)) ? twin : null;
+      return { ...v, twin: code, identity: (await readRepoGithubIdentity(client, runner.accountId, v.id)) === "personal" ? "personal" : "app" };
     }),
   );
   if (!verdict.ok && "personal" in verdict) throw new RunnerHttpError(409, "personal_identity_changed", "the personal GitHub identity of this project is no longer backed by the person who agreed to it");
@@ -89,23 +93,63 @@ export async function engineRepoTokenRun(deps: RunnerCloudDeps, req: RunnerHttpR
     const still = await asRunner(() => withRunnerSession(deps.appUserPool, runner, async (client) => (await readRepoGithubIdentity(client, runner.accountId, verdict.id)) === "personal" && (await personalBindingHolds(client, runner.accountId, verdict.id))));
     if (!still) throw new RunnerHttpError(409, "session_changed", "the project's GitHub identity changed while the token was made; ask again");
   }
-  let minted: { token: string; expiresAt: Date };
-  try {
-    minted = await port.mint({ id: verdict.id, owner: verdict.owner, name: verdict.name });
-  } catch (error) {
-    // fx-swallow-ok: mapped to a fixed status below; nothing of the error (it may name an installation) is sent
-    const code = typeof error === "object" && error !== null ? (error as { code?: unknown }).code : undefined;
-    const reason = typeof error === "object" && error !== null ? (error as { reason?: unknown }).reason : undefined;
-    if (code === "app_not_installed") throw new RunnerHttpError(409, "app_not_installed", "the GitHub App is not installed on the repository");
-    if (reason === "token_scope_mismatch") throw new RunnerHttpError(502, "token_scope_mismatch", "GitHub did not narrow the token as asked");
-    throw new RunnerHttpError(503, "github_unavailable", "GitHub could not be asked");
+  // D#845 TR-3: a two-repo twin also gets the public repository's PR token, in its own bucket, and only past the check (FU-560). Both come BEFORE any token is minted, so a refusal here leaves nothing to revoke.
+  const twin = verdict.twin ?? null;
+  const codePort = deps.engineCodeToken;
+  if (twin !== null && codeTwinUsable(twin)) {
+    if (!codePort) throw new RunnerHttpError(503, "not_configured", "the runner API has no code repository credential configured");
+    const codeWait = await asRunner(() => withRunnerSession(deps.appUserPool, runner, (client) => takeBudget(client, runner.accountId, pairName("repo-token-code", runner.runnerId, twin.twinId), CODE_PR_TOKEN_MINTS_PER_HOUR, 3600)));
+    if (codeWait !== null) throw new RunnerHttpError(429, "rate_limited", "too many tokens were asked for this repository; try again later", { retry_after: codeWait });
+    await requireTwoRepoCheck(deps, runner.accountId, twin, { id: verdict.id, owner: verdict.owner, name: verdict.name });
   }
+  const minted = await mintCodeToken(port, { id: verdict.id, owner: verdict.owner, name: verdict.name });
+  let code: { token: string; expiresAt: Date } | null = null;
   try {
-    const { identity, ...old } = RepoTokenReply.parse({ token: minted.token, expires_at: minted.expiresAt.toISOString(), identity: verdict.identity ?? "app" });
-    // `identity` goes out only for `personal`: an app reply keeps the exact old shape, which a runner built before the field parses strictly.
-    return { status: 200, body: identity === "personal" ? { ...old, identity } : old, headers: NO_STORE };
+    if (twin !== null && codeTwinUsable(twin) && codePort) code = await mintCodeToken(codePort.pr, twin.publicRepo);
+    const { identity, code: codeReply, ...old } = RepoTokenReply.parse({ token: minted.token, expires_at: minted.expiresAt.toISOString(), identity: verdict.identity ?? "app", ...(code === null ? {} : { code: { token: code.token, expires_at: code.expiresAt.toISOString() } }) });
+    // `identity` goes out only for `personal`, and `code` only for a two-repo twin of a runner that listed `engine_two_repo_v1`: any other reply keeps the exact old shape, which a runner built before the fields parses strictly.
+    return { status: 200, body: { ...old, ...(identity === "personal" ? { identity } : {}), ...(codeReply === undefined ? {} : { code: codeReply }) }, headers: NO_STORE };
   } catch (error) {
+    // Either token that was made and not handed out is revoked, and the error (which names no token) is the caller's.
     await port.revoke(minted.token);
+    if (code !== null) await codePort!.pr.revoke(code.token);
+    throw error;
+  }
+}
+
+/**
+ * D#845 TR-3: POST /api/runner/engine/code-push-token. The runner PROCESS (never the guest) of a two-repo twin asks for the host-only push token of the twin's public code repository, once per receive-pack, after its relay's ref check and scan
+ * passed. Signed like every runner route; the message is the repo-token route's `{repo_gh_id, session_id}`, and the public repository is the one on the twin's own row (the message cannot name it). The session must be RUNNING (the repo-token
+ * route's own judgement), the runner's latest hello must list `engine_two_repo_v1` (403 `capability_missing`), the twin must be `two_repo` and `ready` (409 `twin_not_two_repo`), and the two-repo check must pass (409 `two_repo_check_failed`,
+ * with the closed `reason`). At most 30 an hour per runner and repository (429 `rate_limited`). The token is `contents: write` and `metadata: read` on that one repository; the runner revokes it right after the push. Statuses: 401, 400, 403,
+ * 404, 409 `session_not_running` | `twin_not_two_repo` | `two_repo_check_failed` | `app_not_installed` | `repo_unnamed`, 429, 502 `token_scope_mismatch`, 503.
+ */
+export async function engineCodePushTokenRun(deps: RunnerCloudDeps, req: RunnerHttpRequest): Promise<RunnerHttpResponse> {
+  const runner = await verifyRunnerRequest(deps, CODE_PUSH_TOKEN_PATH, req, { replay: "once" });
+  const { repo_gh_id: ghId, session_id: sessionId } = parseMessage(CodePushTokenMessage, parseJsonBody(req));
+  const port = deps.engineCodeToken;
+  if (!port) throw new RunnerHttpError(503, "not_configured", "the runner API has no code repository credential configured");
+  const seen = await asRunner(() =>
+    withRunnerSession(deps.appUserPool, runner, async (client) => {
+      const v = await judgeSession(client, runner.accountId, runner.runnerId, ghId, sessionId);
+      if (!v.ok) return { v } as const;
+      return { v, capable: await runnerListsTwoRepo(client, runner.accountId, runner.runnerId), twin: await readCodeTwin(client, runner.accountId, v.id) } as const;
+    }),
+  );
+  if (!seen.v.ok) throw seen.v.status === 404 ? new RunnerHttpError(404, "not_found", "no such repository") : new RunnerHttpError(409, "session_not_running", "the repository has no running engine session");
+  const v = seen.v;
+  if (!seen.capable) throw new RunnerHttpError(403, "capability_missing", "the runner did not say it can hold the code repository's tokens");
+  const twin = seen.twin;
+  if (!codeTwinUsable(twin)) throw new RunnerHttpError(409, "twin_not_two_repo", "the repository has no ready two-repo twin");
+  if (v.owner === null || v.name === null) throw new RunnerHttpError(409, "repo_unnamed", "the repository has no name on record");
+  const wait = await asRunner(() => withRunnerSession(deps.appUserPool, runner, (client) => takeBudget(client, runner.accountId, pairName("code-push-token", runner.runnerId, v.id), CODE_PUSH_TOKEN_MINTS_PER_HOUR, 3600)));
+  if (wait !== null) throw new RunnerHttpError(429, "rate_limited", "too many tokens were asked for this repository; try again later", { retry_after: wait });
+  await requireTwoRepoCheck(deps, runner.accountId, twin, { id: v.id, owner: v.owner, name: v.name });
+  const minted = await mintCodeToken(port.push, twin.publicRepo);
+  try {
+    return { status: 200, body: CodePushTokenReply.parse({ token: minted.token, expires_at: minted.expiresAt.toISOString() }), headers: NO_STORE };
+  } catch (error) {
+    await port.push.revoke(minted.token);
     throw error;
   }
 }

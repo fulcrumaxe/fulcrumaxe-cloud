@@ -74,7 +74,7 @@ export const jobCarriesPinnedCommit = (role: string): boolean => PINNED_COMMIT_J
  * role out for a runner that did not advertise the capability on its latest hello. A role not named here needs none.
  * D#6 RUNNER-WAKE R3a: `wake_v1` gates no role. It tells the cloud the runner can read a `wake` grant on its hello and claim replies (wake.ts).
  */
-export const RUNNER_CAPABILITIES = ["proposal_verifier", "wake_v1", "plane_merge_v1", "memory_limit_v1", "plane_merge_queue_v1", "discovery_analyst", "conflict_facts_v1", "ordered_facts_v1", "tip_publish_v1", "mem_proposal_v1", BROWSER_CHROME_CAPABILITY, DEPLOY_ORDER_CAPABILITY, BROWSER_PLAYWRIGHT_CAPABILITY, "overlap_facts_v1", "engine_bridge_v1", "sandbox_commands_v1", "device_register_v1", "project_setup_v1", "survey_v1", "machine_login_v1", "repo_token_refresh_v1", "watch_mode_v1", "kvm_fact_v1", "preflight_v1", "heartbeat_inventory_v1", "engine_lease_v1", "survey_public_v1", "twin_v1", "platform_fact_v1", "engine_carry_v1", "gh_login_v1", "engine_session_v1", "app_backend_v1", "app_publish_v1", "engine_migrate_layout_v1"] as const;
+export const RUNNER_CAPABILITIES = ["proposal_verifier", "wake_v1", "plane_merge_v1", "memory_limit_v1", "plane_merge_queue_v1", "discovery_analyst", "conflict_facts_v1", "ordered_facts_v1", "tip_publish_v1", "mem_proposal_v1", BROWSER_CHROME_CAPABILITY, DEPLOY_ORDER_CAPABILITY, BROWSER_PLAYWRIGHT_CAPABILITY, "overlap_facts_v1", "engine_bridge_v1", "sandbox_commands_v1", "device_register_v1", "project_setup_v1", "survey_v1", "machine_login_v1", "repo_token_refresh_v1", "watch_mode_v1", "kvm_fact_v1", "preflight_v1", "heartbeat_inventory_v1", "engine_lease_v1", "survey_public_v1", "twin_v1", "platform_fact_v1", "engine_carry_v1", "gh_login_v1", "engine_session_v1", "app_backend_v1", "app_publish_v1", "engine_migrate_layout_v1", "engine_two_repo_v1"] as const;
 /** D#587 B-7b: a runner that lists it can receive signed sandbox commands on its claim reply and ack them on its next claim (sandboxCommands.ts). It gates no role and needs protocol 21. */
 export const SANDBOX_COMMAND_CAPABILITY = "sandbox_commands_v1" as const;
 /**
@@ -192,6 +192,11 @@ export const APP_PUBLISH_CAPABILITY = "app_publish_v1" as const;
  * The cloud signs that argument only for a runner whose latest hello lists it, and refuses by name otherwise; it never turns the request into a plain update. A runner built before it fails the strict job parse, so it never runs one.
  */
 export const ENGINE_MIGRATE_LAYOUT_CAPABILITY = "engine_migrate_layout_v1" as const;
+/**
+ * D#845 TR-3: `engine_two_repo_v1` gates no role. A runner that lists it after its hello understands the optional `code` token of the repo-token reply (the public repository's PR token) and asks the code push token route. The cloud
+ * sends `code` only to a runner whose latest hello lists it (a runner built before parses the reply strictly and would refuse an unknown key) and answers the push token route with 403 `capability_missing` otherwise.
+ */
+export const ENGINE_TWO_REPO_CAPABILITY = "engine_two_repo_v1" as const;
 export type RunnerCapability = (typeof RUNNER_CAPABILITIES)[number];
 export const RUNNER_CAPABILITY_FOR_ROLE: Readonly<Partial<Record<(typeof RUNNER_ELIGIBLE_ROLES)[number], RunnerCapability>>> = Object.freeze({ [PROPOSAL_VERIFIER_ROLE]: "proposal_verifier", [DISCOVERY_ANALYST_ROLE]: "discovery_analyst", [SURVEY_ROLE]: SURVEY_CAPABILITY });
 /**
