@@ -56,6 +56,21 @@ function abortError() {
   return Object.assign(new Error("aborted"), { name: "AbortError" });
 }
 
+// A project placed, moved, switched or removed changes which machine every open app means by "the engine's machine". There is one door for those calls, so it says so here, once:
+// a window event, which an open app listens for (onPlacement) and re-reads on. Nothing polls; a call made on another device is still caught by the app's own notices and safety read.
+export const PLACEMENT_EVENT = "fulc:placement-changed";
+const PLACEMENT_PATH = /^\/api\/runners\/repos\/[^/?#]+\/(place|move|switch|remove)$/;
+function announcePlacement(path) {
+  if (!PLACEMENT_PATH.test(path) || typeof window === "undefined" || typeof window.dispatchEvent !== "function" || typeof CustomEvent !== "function") return;
+  window.dispatchEvent(new CustomEvent(PLACEMENT_EVENT));
+}
+/** Calls `handler` each time a placement call succeeds in this window; returns the function that stops listening. */
+export function onPlacement(handler, win = typeof window === "undefined" ? undefined : window) {
+  if (!win || typeof win.addEventListener !== "function") return () => {};
+  win.addEventListener(PLACEMENT_EVENT, handler);
+  return () => win.removeEventListener(PLACEMENT_EVENT, handler);
+}
+
 export async function api(method, path, body, signal, opts) {
   const init = { method, headers: { Accept: "application/json" } };
   if (opts !== undefined) {
@@ -120,7 +135,10 @@ export async function api(method, path, body, signal, opts) {
         if (ctl.signal.aborted) throw e;
         data = null;
       }
-      if (res.ok) return data;
+      if (res.ok) {
+        if (!read) announcePlacement(path);
+        return data;
+      }
       const retryAfter = parseRetryAfter(res.headers && typeof res.headers.get === "function" ? res.headers.get("Retry-After") : null);
       const err = data && data.error ? data.error : {};
       const appCode = typeof err.code === "string" && err.code !== "";

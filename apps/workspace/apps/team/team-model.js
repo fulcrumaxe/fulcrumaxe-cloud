@@ -281,7 +281,8 @@ export function readRepos(raw) {
   const list = Array.isArray(raw) ? raw : isObj(raw) && Array.isArray(raw.items) ? raw.items : null;
   if (!list) return null;
   return list.filter((r) => isObj(r) && idKey(r.repo_id) !== "" && typeof r.full_name === "string" && r.full_name !== "").map((r) => ({
-    id: idKey(r.repo_id), name: r.full_name, runner: typeof r.runner_name === "string" ? r.runner_name : "", liveness: typeof r.liveness === "string" ? r.liveness : "never", machine: r.machine === "online" || r.machine === "offline" ? r.machine : "none",
+    // The machine the project is placed on (`machine_name`) is the answer; `runner_name` is only the runner of the newest engine session, which stays the old machine until the new one has reported.
+    id: idKey(r.repo_id), name: r.full_name, runner: typeof r.machine_name === "string" && r.machine_name !== "" ? r.machine_name : typeof r.runner_name === "string" ? r.runner_name : "", liveness: typeof r.liveness === "string" ? r.liveness : "never", machine: r.machine === "online" || r.machine === "offline" ? r.machine : "none",
     lastHeard: typeof r.last_heard_at === "string" ? r.last_heard_at : "", operate: r.operate_enabled === true, halted: r.halted === true, haltPending: r.halt_pending === true,
     haltedAt: typeof r.halted_at === "string" ? r.halted_at : "", haltedBy: isObj(r.halted_by) && typeof r.halted_by.display_name === "string" && r.halted_by.display_name !== "" ? r.halted_by.display_name : "",
     identity: r.github_identity === "personal" ? "personal" : "app", restartPending: r.restart_pending === true, stopFailed: readStopFailed(r.stop_failed), startFailed: readStartFailed(r.start_failed), engineUpdate: readEngineUpdate(r.engine_update), facts: readFacts(r), carry: readCarry(r.carry),
@@ -757,11 +758,12 @@ export function createTeam({ client = createTeamApi(), signal, liveView = false,
     if (why === "resync") refresh();
     else if (now() - lastFull >= SAFETY_MS) gate.note(READ_NAMES);
   };
-  function start({ subscribe, listen, hidden = () => false, visibility } = {}) {
+  function start({ subscribe, listen, hidden = () => false, visibility, placement } = {}) {
     stop();
     hiddenFn = hidden;
     const offs = [typeof subscribe === "function" ? subscribe(nudged) : () => {}, typeof listen === "function" ? listen(LIVE_EVENT, onChanged) : () => {},
-      typeof visibility === "function" ? visibility(refreshVisible) : () => {}];
+      typeof visibility === "function" ? visibility(refreshVisible) : () => {},
+      typeof placement === "function" ? placement(refreshVisible) : () => {}]; // a project was placed, moved or removed here: the machine it means has changed, so everything is read once
     started = true;
     armSafety();
     const poll = setRepeat(() => { opPoll(); bridgePoll(); }, OP_POLL_MS); // one repeat for both: the runner's report on a command raises no notice

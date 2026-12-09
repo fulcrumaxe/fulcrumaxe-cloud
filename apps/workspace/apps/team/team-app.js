@@ -4,6 +4,7 @@
 // is a text node, in a <bdi> where it stands inside a sentence, and never markup. Parts that hold a control (the repo list and the settings sheet) are
 // rebuilt only when what they show changes, so a refresh never closes an open list or takes focus from a checkbox.
 import { h } from "../_lib/dom.js";
+import { onPlacement } from "../_lib/api.js";
 import { on, onRefresh } from "../../core/cloud-live.js";
 import { WORDS, createTeam, describe } from "./team-model.js";
 import { LINK_WORDS, parseLink, returnHash, stashLink } from "./team-link.js";
@@ -671,7 +672,7 @@ function mountApp(contentEl, launchArg) {
   takeRoute(launchArg);
   paint();
   team.load();
-  team.start({ subscribe: onRefresh, listen: on, hidden: () => document.hidden, visibility: onVisible });
+  team.start({ subscribe: onRefresh, listen: on, hidden: () => document.hidden, visibility: onVisible, placement: onPlacement });
   return {
     launch: takeRoute,
     destroy() {

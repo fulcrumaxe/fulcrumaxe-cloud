@@ -20,7 +20,7 @@ export function makeFixtures(nowMs) {
     repo_id: REPO_A, full_name: "acme-labs/widgets", runner_id: "9d2c7b1e-5f3a-4e8b-8a6d-1c2b3a4d5e66", runner_name: "Workshop laptop",
     session_id: SESSION, last_event_at: iso(30), last_heard_at: iso(20), liveness: "live", watch_enabled: true, operate_enabled: false, halted: false, halt_pending: false,
     // ON-14b: the setup, the session and the day's event quota, as GET /api/v1/engine/repos serves them.
-    machine_name: "Workshop laptop", machine: "online", setup: { status: "done", phase: "done", sub_step: null, state: "ok", failure_code: null },
+    machine_name: over.runner_name !== undefined ? over.runner_name : "Workshop laptop", machine: "online", setup: { status: "done", phase: "done", sub_step: null, state: "ok", failure_code: null },
     session: { state: "running", last_start_mode: null, last_start_at: null, stopped_reason: null, state_at: null },
     quota: { state: "ok", session_used: 120, session_limit: 5000, repo_used: 340, repo_limit: 20000, resets_at: new Date(Math.floor(nowMs / 86_400_000) * 86_400_000 + 86_400_000).toISOString() }, ...over,
   });
