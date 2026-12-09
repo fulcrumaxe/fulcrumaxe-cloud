@@ -35,7 +35,7 @@ export interface EngineKit {
   /** Setup time: the absolute real path of the installed agent binary, found once along `searchPath`. Throws an `EngineRefusal` if there is none. */
   locate(searchPath: string): string;
   /** `fx-runner doctor`: what the installed agent CLI at `binaryPath` answers about itself. It makes no model request. */
-  inspect(input: { binaryPath: string; envOptions: CleanEnvOptions; stateDir: string; loginMode: "subscription" | "api_key" | undefined }): Promise<EngineReport>;
+  inspect(input: { binaryPath: string; envOptions: CleanEnvOptions; stateDir: string; loginMode: "subscription" | "api_key" | undefined; /** Aborting ends the CLI children the reading started (and starts no further one). */ signal?: AbortSignal }): Promise<EngineReport>;
   /**
    * D#601 MEM-7: runs the agent CLI once in a directory holding a canary instruction file, with the engine's own arguments, and says whether the file was
    * loaded. One short model turn. `argv` keys the stored answer, so a change of arguments checks again. Absent: no such check is wired.

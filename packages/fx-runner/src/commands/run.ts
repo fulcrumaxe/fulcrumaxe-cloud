@@ -815,7 +815,7 @@ export async function runCommand(ctx: CommandContext, host: RunHost, hooks: RunH
         const limit = new AbortController();
         try {
           const outcome = await Promise.race([
-            host.engine.inspect({ binaryPath, envOptions, stateDir, loginMode: "subscription" }),
+            host.engine.inspect({ binaryPath, envOptions, stateDir, loginMode: "subscription", signal: limit.signal }),
             clock.sleep(MODEL_AUTH_LIMIT_MS, limit.signal).then(() => "timed_out" as const),
           ]);
           modelAuthValue = outcome !== "timed_out" && outcome.versionSupported && outcome.login === "yes";

@@ -25,7 +25,8 @@ export interface Captured {
  * directory or the home directory, and that directory is removed afterwards with whatever the program left in it. A launch directory that
  * cannot be made or does not pass its checks starts nothing (fail closed): the answer is then the one for a program that could not start.
  */
-export async function runCapture(spawnFn: SpawnFn, place: LaunchPlace, command: string, args: readonly string[], env: Record<string, string>, timeoutMs: number, maxChars: number = DEFAULT_CAPTURE_CHARS, stderrChars = 0): Promise<Captured> {
+export async function runCapture(spawnFn: SpawnFn, place: LaunchPlace, command: string, args: readonly string[], env: Record<string, string>, timeoutMs: number, maxChars: number = DEFAULT_CAPTURE_CHARS, stderrChars = 0, signal?: AbortSignal): Promise<Captured> {
+  if (signal?.aborted === true) return { code: null, stdout: "", stderr: "", timedOut: false };
   let launch: { dir: string; remove(): void };
   try {
     launch = openLaunchDir(place);
@@ -44,9 +45,25 @@ export async function runCapture(spawnFn: SpawnFn, place: LaunchPlace, command: 
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
         resolve({ code, stdout, stderr, timedOut });
       };
-      const child = spawnFn(command, [...args], { cwd, env, shell: false, stdio: ["ignore", "pipe", stderrChars > 0 ? "pipe" : "ignore"] });
+      // With a caller's signal the program leads its own process group, so an abort ends it and anything it started (D#587: a hung CLI must not outlive the caller's limit).
+      const child = spawnFn(command, [...args], { cwd, env, shell: false, detached: signal !== undefined && OWN_PROCESS_GROUP, stdio: ["ignore", "pipe", stderrChars > 0 ? "pipe" : "ignore"] });
+      // Settle only once the group is gone, so the launch directory is not removed under a live program.
+      // The program's own exit is waited for too (its pid is reaped by then), so nothing of it is left to see once the caller is told.
+      let exited = false;
+      child.on("exit", () => {
+        exited = true;
+      });
+      const onAbort = (): void =>
+        void terminateGroup(child, 500).then(() => {
+          if (exited || child.pid === undefined) return finish(null);
+          child.once("exit", () => finish(null));
+          child.once("error", () => finish(null));
+        });
+      if (signal?.aborted === true) onAbort();
+      else signal?.addEventListener("abort", onAbort, { once: true });
       const timer = setTimeout(() => {
         timedOut = true;
         child.kill("SIGKILL");

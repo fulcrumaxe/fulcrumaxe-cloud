@@ -46,8 +46,8 @@ export interface AuthState {
  * output that is not JSON, a method label that is not a plain word or an exit code other than 0 and 1 is `unknown`. Otherwise
  * it is `yes` (the accepted method of this mode, on exit 0) or `no`. Only the method label is read, as there.
  */
-export async function authState(mode: AuthMode, opts: { binaryPath: string; env: Record<string, string>; spawn: SpawnFn; launch: LaunchPlace; timeoutMs?: number }): Promise<AuthState> {
-  const out = await runCapture(opts.spawn, opts.launch, opts.binaryPath, ["auth", "status"], shortQuestionEnv(opts.env), opts.timeoutMs ?? 10_000);
+export async function authState(mode: AuthMode, opts: { binaryPath: string; env: Record<string, string>; spawn: SpawnFn; launch: LaunchPlace; timeoutMs?: number; signal?: AbortSignal }): Promise<AuthState> {
+  const out = await runCapture(opts.spawn, opts.launch, opts.binaryPath, ["auth", "status"], shortQuestionEnv(opts.env), opts.timeoutMs ?? 10_000, undefined, undefined, opts.signal);
   if (out.timedOut || (out.code !== 0 && out.code !== 1)) return { state: "unknown" };
   let method: unknown;
   try {
