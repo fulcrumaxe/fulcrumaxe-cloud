@@ -2,7 +2,8 @@
 // src/, because src/ never starts a process (test/prompt.test.ts). Two programs call `runEngineSupervise`: the microVM's `infra/microvm-image/guest/engine-supervisor.entry.mjs` (bundled into the image) and the
 // runner's own hidden `__engine-supervise` (bin/fx-runner.mjs), which the standard tier holds in an engine session's unit. Neither has systemd to ask: the VM or the unit is the boundary, and the kill path is the host's process group.
 import { spawn } from "node:child_process";
-import { readdirSync, readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { readdirSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { createGuestSession, CHANNEL_SOCKET, SESSION_READY_LINE } from "../src/engineHost/guestSession.ts";
 
@@ -26,9 +27,65 @@ const signalGroup = (pgid, signal) => {
     // fx-swallow-ok: a group that is already gone is the wanted state
   }
 };
+const signalPid = (pid, signal) => {
+  try {
+    process.kill(pid, signal);
+  } catch {
+    // fx-swallow-ok: a process that is already gone is the wanted state
+  }
+};
+/** Alive and not a zombie (a zombie is dead; only its parent's wait is missing). */
+const isLive = (pid) => {
+  const fields = statFields(pid);
+  return fields !== undefined && fields[0] !== "Z";
+};
+/** Every process below `pid`, read from the parent ids in the process table. */
+const descendantsOf = (pid) => {
+  const parentOf = new Map();
+  for (const name of readdirSync("/proc").filter((n) => /^[0-9]+$/.test(n))) {
+    const fields = statFields(name);
+    if (fields !== undefined) parentOf.set(Number(name), Number(fields[1]));
+  }
+  const found = [];
+  for (let frontier = [pid]; frontier.length > 0; ) {
+    const parents = frontier;
+    frontier = [...parentOf].filter(([, parent]) => parents.includes(parent)).map(([child]) => child);
+    found.push(...frontier);
+  }
+  return found;
+};
+
+/**
+ * D#587 bug 21: where a host is started on the standard tier. The runner sets `FX_ENGINE_LAUNCH_BW` (the bubblewrap program) and `FX_ENGINE_LAUNCH_FILTER` (a read-only file holding the seccomp filter), with the sha256 of each
+ * (`FX_ENGINE_LAUNCH_BW_SHA256`, `FX_ENGINE_LAUNCH_FILTER_SHA256`), when this program runs in the OUTER sandbox level, and then every host goes through a second bubblewrap that loads the filter and gives it a process-id namespace of its own
+ * (this program is not in it). None set: the microVM, where the VM is the boundary, and the launch is direct. Anything short of all four set is a broken setup and refuses: a host is never started in this level.
+ * @returns {{ bw: string, filter: string, bwSha: string, filterSha: string } | undefined}
+ */
+export function innerLaunchOf(environment = process.env) {
+  const values = ["FX_ENGINE_LAUNCH_BW", "FX_ENGINE_LAUNCH_FILTER", "FX_ENGINE_LAUNCH_BW_SHA256", "FX_ENGINE_LAUNCH_FILTER_SHA256"].map((name) => environment[name]);
+  if (values.every((v) => v === undefined)) return undefined;
+  const [bw, filter, bwSha, filterSha] = values;
+  if (values.some((v) => v === undefined || v === "") || !/^[0-9a-f]{64}$/.test(bwSha) || !/^[0-9a-f]{64}$/.test(filterSha)) throw new Error("engine launch: an incomplete inner sandbox setting");
+  return { bw, filter, bwSha, filterSha };
+}
+const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
+/**
+ * The inner launch, resolved ONCE, before any host exists: the filter's bytes are read and checked against the runner's hash, and the bubblewrap program is resolved to its real path and checked the same way. Nothing the engine does to a
+ * directory afterwards can change what a later launch uses: the filter is fed to each launch from these bytes, and the program is the path resolved here (its bytes are checked again at each launch). A mismatch throws, so no supervisor runs.
+ * @returns {{ bw: string, bwSha: string, filter: Buffer } | undefined}
+ */
+export function loadInnerLaunch(desc) {
+  if (desc === undefined) return undefined;
+  const filter = readFileSync(desc.filter);
+  const bw = realpathSync(desc.bw);
+  if (sha256(filter) !== desc.filterSha || sha256(readFileSync(bw)) !== desc.bwSha) throw new Error("engine launch: the inner sandbox files do not match the runner's hashes");
+  return { bw, bwSha: desc.bwSha, filter };
+}
+// `--new-session` gives the sandboxed host (the inner bubblewrap and below) a session of its own, so a terminal's input cannot be aimed at the supervisor's. The OUTER bubblewrap, the process started here, is `detached` like a direct host: it leads its own group, and `killHost` signals that group
+const INNER_ARGS = ["--seccomp", "3", "--die-with-parent", "--new-session", "--unshare-pid", "--dev-bind", "/", "/", "--proc", "/proc", "--"];
 
 /** @returns {import("../src/engineHost/guestSession.ts").GuestRuntime} */
-export function guestRuntime({ claudePath, env, repoTokenFile = undefined }) {
+export function guestRuntime({ claudePath, env, repoTokenFile = undefined, inner = loadInnerLaunch(innerLaunchOf()) }) {
   return {
     repoTokenFile,
     uid: process.getuid?.() ?? -1,
@@ -36,7 +93,16 @@ export function guestRuntime({ claudePath, env, repoTokenFile = undefined }) {
     claudePath,
     env,
     launch: (spec) => {
-      const child = spawn(spec.file, spec.args, { cwd: spec.cwd, env: spec.env, detached: true, stdio: ["pipe", "pipe", "pipe"] });
+      let child;
+      if (inner === undefined) child = spawn(spec.file, spec.args, { cwd: spec.cwd, env: spec.env, detached: true, stdio: ["pipe", "pipe", "pipe"] });
+      else {
+        // the program's bytes are checked again right before it runs; on a mismatch no host is started (the restart ends as a failed host, never as an unfiltered one)
+        if (sha256(readFileSync(inner.bw)) !== inner.bwSha) throw new Error("engine launch: the inner sandbox program changed");
+        child = spawn(inner.bw, [...INNER_ARGS, spec.file, ...spec.args], { cwd: spec.cwd, env: spec.env, detached: true, stdio: ["pipe", "pipe", "pipe", "pipe"] });
+        // a fresh pipe on fd 3 for each launch, carrying the bytes read at start: bubblewrap reads it to its end and loads it as the filter
+        child.stdio[3].on("error", () => undefined);
+        child.stdio[3].end(inner.filter);
+      }
       child.stdout.setEncoding("utf8");
       child.stderr.setEncoding("utf8");
       child.stdin.on("error", () => undefined); // the host may exit before it has read everything
@@ -60,11 +126,15 @@ export function guestRuntime({ claudePath, env, repoTokenFile = undefined }) {
     },
     startOf: (pid) => statFields(pid)?.[19],
     killHost: async (handle) => {
+      // an inner launch's host sits in a session of its own, so its group is not the handle's: the tree below the handle is read first (a killed parent hands its children to init), signalled by pid too, and what is alive in it counts
+      const tree = inner === undefined ? [] : descendantsOf(handle.pid);
       signalGroup(handle.pid, "SIGTERM");
+      for (const pid of tree) signalPid(pid, "SIGTERM");
       await sleep(1000);
       signalGroup(handle.pid, "SIGKILL");
+      for (const pid of tree) signalPid(pid, "SIGKILL");
       await sleep(200);
-      return { survivors: groupMembers(handle.pid) };
+      return { survivors: groupMembers(handle.pid) + tree.filter((pid) => isLive(pid) && Number(statFields(pid)?.[2]) !== handle.pid).length };
     },
     killScope: async () => undefined,
     now: () => Date.now(),
