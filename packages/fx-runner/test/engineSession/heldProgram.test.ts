@@ -1,9 +1,11 @@
-import { readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli.js";
 import { SESSION_READY_LINE } from "../../src/engineHost/guestSession.js";
-import { heldProgram } from "../../src/engineSession/standardTier.js";
+import { innerLaunchOf, loadInnerLaunch } from "../../scripts/engine-supervise-host.mjs";
+import { bindRefused, cliFile, heldProgram } from "../../src/engineSession/standardTier.js";
 import { PACKAGE_DIR } from "../helpers/srcFiles.js";
 
 /** D#845 ON-13b1, the standard tier: the session's unit holds the supervisor (the runner's own hidden command) in place of the idle holder. */
@@ -13,13 +15,62 @@ describe("the program a standard-tier session's unit holds", () => {
       cmd: "/opt/fictional-runner/node",
       args: ["/opt/fictional-runner/fx-runner.mjs", "__engine-supervise"],
       env: { FX_ENGINE_CLAUDE: "/opt/fictional-bin/claude" },
+      mode: "supervisor",
+      readPaths: ["/opt/fictional-bin/claude"],
     });
     expect(heldProgram(["/opt/fictional-runner/fx-runner"], { claudePath: "/c" }).args).toEqual(["__engine-supervise"]);
   });
 
   it("is the idle holder only when no supervisor is asked for, and says the same ready line the supervisor says", () => {
     const idle = heldProgram(["/opt/fictional-runner/fx-runner"], undefined);
-    expect(idle).toEqual({ cmd: "sh", args: ["-c", `echo ${SESSION_READY_LINE}; exec sleep infinity`], env: {} });
+    expect(idle).toEqual({ cmd: "sh", args: ["-c", `echo ${SESSION_READY_LINE}; exec sleep infinity`], env: {}, readPaths: [] });
+    expect(idle.mode).toBeUndefined(); // the idle holder is held as before, in the filtered level
+  });
+
+  it("shows the CLI FILE back, as its real path: a link is followed once and the target is what runs (and what is bound); a path that cannot be resolved is kept as given", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "b21p2-held-"));
+    try {
+      mkdirSync(path.join(dir, "real"));
+      mkdirSync(path.join(dir, "link"));
+      writeFileSync(path.join(dir, "real", "claude"), "");
+      symlinkSync(path.join(dir, "real", "claude"), path.join(dir, "link", "claude"));
+      const real = realpathSync(path.join(dir, "real", "claude"));
+      expect(cliFile(path.join(dir, "link", "claude"))).toBe(real);
+      expect(heldProgram(["/x/node", "/x/fx"], { claudePath: path.join(dir, "link", "claude") })).toMatchObject({ env: { FX_ENGINE_CLAUDE: real }, readPaths: [real] });
+      expect(cliFile(path.join(dir, "gone", "claude"))).toBe(path.join(dir, "gone", "claude"));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses a bind that would undo a denial: the home directory, or any path that is or holds the state, cache, jobs or agent-binary directory; a file inside the agent-binary directory is the one allowed shape", () => {
+    const roots = { home: "/home/u", stateDir: "/home/u/.fx/state", cacheDir: "/home/u/.cache/fx", jobsRoot: "/home/u/.cache/fx/engine-sessions/roots", binaryDir: "/home/u/.local/bin" };
+    for (const bound of ["/home/u", "/home", "/", "/home/u/.fx", "/home/u/.fx/state", "/home/u/.cache", "/home/u/.cache/fx", "/home/u/.cache/fx/engine-sessions", "/home/u/.local/bin", "/home/u/.local", "relative/claude", "/home/u/../u"]) expect(bindRefused(bound, roots), bound).toBe(true);
+    for (const bound of ["/home/u/.local/bin/claude", "/nix/store/abc-claude/bin/claude", "/opt/claude/claude", "/home/u/.localbin/claude", "/home/user/claude"]) expect(bindRefused(bound, roots), bound).toBe(false);
+  });
+
+  it("refuses, and never throws, when a root to check against is missing or empty", () => {
+    const roots = { home: "/home/u", stateDir: "/home/u/.fx/state", cacheDir: "/home/u/.cache/fx", jobsRoot: "/home/u/.cache/fx/roots", binaryDir: "/home/u/.local/bin" };
+    for (const missing of Object.keys(roots)) {
+      expect(bindRefused("/opt/claude/claude", { ...roots, [missing]: undefined } as never), missing).toBe(true);
+      expect(bindRefused("/opt/claude/claude", { ...roots, [missing]: "" }), missing).toBe(true);
+    }
+    expect(bindRefused("/opt/claude/claude", {} as never)).toBe(true);
+    expect(bindRefused(undefined as never, roots)).toBe(true);
+  });
+
+  it("the supervisor's launch setting: none set is the direct launch, anything short of all four (one set, an empty value, a hash that is not 64 hex digits) is refused", () => {
+    const full = { FX_ENGINE_LAUNCH_BW: "/bw", FX_ENGINE_LAUNCH_FILTER: "/f", FX_ENGINE_LAUNCH_BW_SHA256: "a".repeat(64), FX_ENGINE_LAUNCH_FILTER_SHA256: "b".repeat(64) };
+    expect(innerLaunchOf({})).toBeUndefined();
+    expect(innerLaunchOf(full)).toEqual({ bw: "/bw", filter: "/f", bwSha: "a".repeat(64), filterSha: "b".repeat(64) });
+    for (const name of Object.keys(full)) {
+      const lacking: Record<string, string> = { ...full };
+      delete lacking[name];
+      expect(() => innerLaunchOf(lacking), `without ${name}`).toThrow("incomplete");
+      expect(() => innerLaunchOf({ ...full, [name]: "" }), `empty ${name}`).toThrow("incomplete");
+    }
+    expect(() => innerLaunchOf({ ...full, FX_ENGINE_LAUNCH_FILTER_SHA256: "xyz" })).toThrow("incomplete");
+    expect(loadInnerLaunch(undefined)).toBeUndefined();
   });
 
   it("the runner's own run command asks for the supervisor, with the CLI path it already resolved", () => {
