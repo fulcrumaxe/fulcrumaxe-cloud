@@ -223,7 +223,7 @@ describe("the guest never gets the credential", () => {
   it("lifecycle, the live stack and the run command give the guest only the relay's placeholder (no read of the credential source reaches `tokenPut`)", () => {
     const lifecycle = readFileSync(path.join(__dirname, "../../src/engineSession/lifecycle.ts"), "utf8");
     expect(lifecycle).not.toMatch(/deps\.readToken|readToken\(/);
-    expect(lifecycle).toContain("deps.modelRelay.placeholder()");
+    expect(lifecycle).toContain("relay.placeholder()"); // `relay` is `deps.modelRelay` (microVM) or `deps.standardRelay` (unit tier): never a token source
     const run = readFileSync(path.join(__dirname, "../../src/commands/run.ts"), "utf8");
     expect(run).toContain("modelRelay: vm.modelRelay");
     expect(run).not.toMatch(/createEngineSessionHandlers\(\{[^}]*readToken: vm\.readToken/);

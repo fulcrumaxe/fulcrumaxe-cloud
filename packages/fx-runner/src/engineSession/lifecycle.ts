@@ -52,10 +52,6 @@ export const SYNC_MS = 60_000;
 /** How long, and how often, a stop looks for the old supervisor program to be gone after it answered `stop` (it answers first and exits after). */
 export const SUPERVISOR_EXIT_MS = 10_000;
 export const SUPERVISOR_EXIT_POLL_MS = 250;
-/** D#587 bug 21: the unit tier's credentials step until the standard relay lands: it refuses, so a start never gets as far as a tick. */
-const noStandardCredentials = async (): Promise<never> => {
-  throw new Error("standard_relay_missing");
-};
 /** What the guest's shells (dash, bash, busybox) print for a `kill -0` of a pid that is gone (ESRCH). */
 const NO_SUCH_PROCESS = /No such process/;
 /**
@@ -138,10 +134,10 @@ export interface EngineSessionDeps {
   /** Where the guest's supervisor keeps its state (the session config goes here); the image's own by default, a test's own directory in tests. */
   engineDir?: string;
   /**
-   * D#587 bug 21: the unit tier's credentials step, which runs only when the port has a channel. Left out, the start refuses `vm_token_delivery_failed` at that step until the standard relay lands, so a flag turned on
-   * early fails closed; it never hands the real token over.
+   * D#587 bug 21: the unit tier's model credential, which runs only when the port has a channel: `check()` that the runner has a token to attach, then the channel `token_put` of `placeholder()` and nothing else. The real token stays in
+   * the runner (`standardRelay.ts` attaches it host-side). Left out, the start refuses `vm_token_delivery_failed` at the credentials step, so a flag turned on without a relay fails closed.
    */
-  standardCredentials?: (channel: SessionChannel, name: string) => Promise<void>;
+  standardRelay?: Pick<ModelRelay, "check" | "placeholder">;
   /** How a stop ends the session: `vm_stop` (default) or, on the standard tier, `unit`. */
   tier?: "vm_stop" | "unit";
   /** How long a stop waits for the old supervisor program to be gone, and how often it looks (defaults `SUPERVISOR_EXIT_MS`, `SUPERVISOR_EXIT_POLL_MS`; a test's own, short). */
@@ -464,7 +460,7 @@ export function createEngineSessionHandlers(deps: EngineSessionDeps): { engine_s
         await port.waitGuest(name, signal).catch(() => p.fail("session_boot", "vm_boot_failed", "guest"));
         await p.say("session_boot", "ok");
         if (viaChannel(p)) {
-          // the sudo drop and its disk stamp are the microVM's: a unit has no guest sudo. The model credential path of a unit is the standard relay's (`standardCredentials`).
+          // the sudo drop and its disk stamp are the microVM's: a unit has no guest sudo. The model credential path of a unit is the standard relay's (`standardRelay`).
           if (!unitTier) {
             if (!(await dropGuestSudo(guest))) await p.fail("session_boot", "vm_boot_failed", "sudo");
             if (deps.sudoMarks?.stamp(name) !== true) deps.log?.("engine session sudo-drop stamp not written; a later resume of this disk will be refused");
@@ -473,13 +469,11 @@ export function createEngineSessionHandlers(deps: EngineSessionDeps): { engine_s
           await p.say("credentials", "started");
           let token: Buffer | undefined;
           try {
-            if (unitTier) await (deps.standardCredentials ?? noStandardCredentials)(p.channel, name);
-            else {
-              if (deps.modelRelay === undefined) throw new Error("no_relay");
-              deps.modelRelay.check();
-              token = deps.modelRelay.placeholder();
-              await p.channel.tokenPut(token);
-            }
+            const relay = unitTier ? deps.standardRelay : deps.modelRelay;
+            if (relay === undefined) throw new Error("no_relay");
+            relay.check();
+            token = relay.placeholder();
+            await p.channel.tokenPut(token);
           } catch {
             // fx-swallow-ok: replaced by the one closed code; nothing about the token or the cause may travel
             await p.fail("credentials", "vm_token_delivery_failed");

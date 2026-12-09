@@ -31,12 +31,14 @@ import { assertEnabledSandbox, sandboxSettings } from "../sandbox/sandboxSetting
 import { wslDenyPaths } from "../sandbox/wslChecks.js";
 import type { WslMachine } from "../sandbox/platform.js";
 import type { SandboxHandle } from "../sandbox/port.js";
+import { MODEL_HOST, type Inject } from "../engineSession/modelRelay.js";
 import { egressSocketPath, startEgressProxy, type EgressProxy, type EgressProxyOptions } from "../vm/egress/proxy.js";
+import { reverseSocketPath, startReverseEndpoint, TEST_HOOKS, type ReverseEndpoint, type ReverseOptions } from "../vm/egress/reverse.js";
 import { VmRegistry, type VmPort } from "../vm/jobLifecycle.js";
 import { microvmEnvAllowed } from "../vm/sandboxd/guestEnv.js";
 import type { SdkCommand, SdkSandbox } from "../vm/sandboxd/sdkSlice.js";
 import type { GuestPaths } from "../vm/workspace/guestWorkspace.js";
-import { EGRESS_FORWARD_PORT } from "./egressServe.js";
+import { EGRESS_FORWARD_PORT, MODEL_FORWARD_PORT } from "./egressServe.js";
 
 /**
  * What a person sees when this machine is not Linux. The macOS sandbox profile leaves Mach and XPC services open (Keychain, launchd, LaunchServices), so repository
@@ -81,6 +83,11 @@ export interface HostGuestDeps {
   scope?: { tools: ScopeTools; runtimeDir: string; budget: Budget } | undefined;
   /** The seccomp filter an engine session's host runs under (`hold` mode `supervisor`). Left out: `unixSocketFilter()`. A seam so a test can hand in a filter bubblewrap refuses (the closed-failure proof). */
   filter?: (() => Buffer | undefined) | undefined;
+  /**
+   * D#587 bug 21: the model relay of an engine session (`engineSession/standardRelay.ts`). Given, the runner serves the reverse relay for `MODEL_HOST` on a socket in the egress directory once the policy is in force, and a supervisor
+   * held here (`hold` mode `supervisor`) gets a second forwarder, `127.0.0.1:5254`, to it. `inject` is the host-side credential hook; `seams` are the reverse endpoint's test-only options (resolver, upstream target, CA).
+   */
+  modelRelay?: { inject: Inject; seams?: Pick<ReverseOptions, "lookup" | "ownAddresses" | typeof TEST_HOOKS> } | undefined;
   /** Test seams of the egress proxy (the resolver and the upstream connect). */
   egress?: Pick<EgressProxyOptions, "lookup" | "connect" | "ownAddresses" | "onDecision">;
 }
@@ -137,18 +144,29 @@ export const ENGINE_FILTER_FILE = "seccomp.bpf";
  * The hosts it later starts go through bubblewrap under the same filter and pid namespace `wrapper` gives a command. The same inner bubblewrap is run once here first with a trivial command: a machine where it fails ends with 125 and no supervisor,
  * so no host can ever run unfiltered or in the supervisor's own level.
  */
-const supervisorWrapper = (self: readonly string[]): string =>
-  [
+const supervisorWrapper = (self: readonly string[], relay: boolean): string => {
+  const me = self.map(quote).join(" ");
+  const fwds = relay ? '"$FWD" "$FWD2"' : '"$FWD"';
+  return [
     "set -u",
-    "SOCK=$1; BW=$2; FILTER=$3; shift 3",
-    `${self.map(quote).join(" ")} __egress-serve "$SOCK" >/dev/null 2>&1 &`,
+    relay ? "SOCK=$1; BW=$2; FILTER=$3; MODEL=$4; shift 4" : "SOCK=$1; BW=$2; FILTER=$3; shift 3",
+    `${me} __egress-serve "$SOCK" >/dev/null 2>&1 &`,
     "FWD=$!",
-    `if ! ${self.map(quote).join(" ")} __egress-wait >/dev/null 2>&1 || ! kill -0 "$FWD" 2>/dev/null; then echo "fx-runner: the egress forwarder did not start" >&2; kill "$FWD" 2>/dev/null; exit 125; fi`,
-    'if ! "$BW" --seccomp 3 --die-with-parent --new-session --unshare-pid --dev-bind / / --proc /proc -- true 3<"$FILTER" >/dev/null 2>&1; then echo "fx-runner: the inner sandbox did not start" >&2; kill "$FWD" 2>/dev/null; exit 125; fi',
+    `if ! ${me} __egress-wait >/dev/null 2>&1 || ! kill -0 "$FWD" 2>/dev/null; then echo "fx-runner: the egress forwarder did not start" >&2; kill "$FWD" 2>/dev/null; exit 125; fi`,
+    // the model relay's forwarder (bug 21): a second loopback port to the runner's model socket, in this outer level only, so the engine's level cannot see it
+    ...(relay
+      ? [
+          `${me} __egress-serve "$MODEL" ${String(MODEL_FORWARD_PORT)} >/dev/null 2>&1 &`,
+          "FWD2=$!",
+          `if ! ${me} __egress-wait ${String(MODEL_FORWARD_PORT)} >/dev/null 2>&1 || ! kill -0 "$FWD2" 2>/dev/null; then echo "fx-runner: the model forwarder did not start" >&2; kill ${fwds} 2>/dev/null; exit 125; fi`,
+        ]
+      : []),
+    `if ! "$BW" --seccomp 3 --die-with-parent --new-session --unshare-pid --dev-bind / / --proc /proc -- true 3<"$FILTER" >/dev/null 2>&1; then echo "fx-runner: the inner sandbox did not start" >&2; kill ${fwds} 2>/dev/null; exit 125; fi`,
     '"$@"; RC=$?',
-    'kill "$FWD" 2>/dev/null',
+    `kill ${fwds} 2>/dev/null`,
     'exit "$RC"',
   ].join("\n");
+};
 
 const lstatOrUndefined =(target: string): ReturnType<typeof lstatSync> | undefined => {
   try {
@@ -207,10 +225,11 @@ export function createHostGuest(deps: HostGuestDeps, name: string, root: string)
   const input: SandboxProbeInput = { platform: deps.platform, home: deps.home, stateDir: deps.stateDir, binaryDir: deps.binaryDir, searchPath: deps.searchPath };
   const filteredProgram = wrapper(deps.selfCommand, true);
   const plainProgram = wrapper(deps.selfCommand, false);
-  const supervisorProgram = supervisorWrapper(deps.selfCommand);
+  const supervisorProgram = supervisorWrapper(deps.selfCommand, deps.modelRelay !== undefined);
   /** Each running command's abort and the promise that settles once its process group has ended. */
   const running = new Map<AbortController, Promise<unknown>>();
   let proxy: EgressProxy | undefined;
+  let relay: ReverseEndpoint | undefined;
   let closed = false;
 
   /** The rules, built fresh for each command so a WSL2 clearance that went away is seen at once. */
@@ -242,10 +261,14 @@ export function createHostGuest(deps: HostGuestDeps, name: string, root: string)
     async updateNetworkPolicy(policy: unknown): Promise<unknown> {
       if (closed || deps.uid === undefined) throw new HostGuestRefused("closed");
       const old = proxy;
-      proxy = undefined;
+      const oldRelay = relay;
+      proxy = relay = undefined;
       await old?.close();
+      await oldRelay?.close();
       // a policy the proxy cannot read throws here, before any socket exists: the guest keeps no way out
       proxy = await startEgressProxy({ vsockDir: egressDir, sandboxId: path.basename(egressDir), uid: deps.uid, policy, ...(deps.egress ?? {}), ownerOnly: true });
+      // the model relay serves the same policy: a policy that does not list the model host leaves it refusing every request
+      if (deps.modelRelay !== undefined) relay = await startReverseEndpoint({ vsockDir: egressDir, sandboxId: path.basename(egressDir), uid: deps.uid, policy, inject: deps.modelRelay.inject, fixedHost: MODEL_HOST, ownerOnly: true, ...(deps.modelRelay.seams ?? {}) });
       return undefined;
     },
     async writeFiles(files: { path: string; content: string; mode?: number }[]): Promise<void> {
@@ -283,7 +306,7 @@ export function createHostGuest(deps: HostGuestDeps, name: string, root: string)
         const sha = (bytes: Buffer): string => createHash("sha256").update(bytes).digest("hex");
         Object.assign(env, { FX_ENGINE_LAUNCH_BW: program, FX_ENGINE_LAUNCH_FILTER: filterFile, FX_ENGINE_LAUNCH_BW_SHA256: sha(readFileSync(program)), FX_ENGINE_LAUNCH_FILTER_SHA256: sha(filter) });
       }
-      const launch = sandboxLaunch(input, settings, deps.searchPath, ["sh", "-c", supervisor ? supervisorProgram : bubblewrap ? filteredProgram : plainProgram, "fx-egress", socket, ...(bubblewrap ? [probe.tool] : []), ...(filterFile === undefined ? [] : [filterFile]), params.cmd, ...(params.args ?? [])], deps.host, files);
+      const launch = sandboxLaunch(input, settings, deps.searchPath, ["sh", "-c", supervisor ? supervisorProgram : bubblewrap ? filteredProgram : plainProgram, "fx-egress", socket, ...(bubblewrap ? [probe.tool] : []), ...(filterFile === undefined ? [] : [filterFile]), ...(supervisor && deps.modelRelay !== undefined ? [reverseSocketPath(egressDir)] : []), params.cmd, ...(params.args ?? [])], deps.host, files);
       if (!launch.ok) throw new HostGuestRefused("sandbox_unavailable");
       let argv: string[];
       if (launch.kind === "seatbelt") {
@@ -361,8 +384,10 @@ export function createHostGuest(deps: HostGuestDeps, name: string, root: string)
       closed = true;
       for (const abort of running.keys()) abort.abort();
       const old = proxy;
-      proxy = undefined;
+      const oldRelay = relay;
+      proxy = relay = undefined;
       await old?.close();
+      await oldRelay?.close();
       // the root is removed after this returns: nothing of the command may still be writing in it. A command that does not end in time is an error, and the caller leaves the root for the next sweep
       const ended = Promise.allSettled([...running.values()]).then(() => true);
       let timer: NodeJS.Timeout | undefined;

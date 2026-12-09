@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { MODEL_PLACEHOLDER } from "../../src/engineSession/modelRelay.js";
 import { fakeChannel, type FakeChannel } from "../helpers/fakeChannel.js";
 import { NAME, compactSession, sessionRig, start, stop, type Rig } from "./sessionRig.js";
 
@@ -19,7 +20,10 @@ function unit(answer: (h: Record<string, unknown>) => unknown = () => ({ ok: tru
   });
   r.channel = channel;
   const calls: string[] = [];
-  r.standardCredentials = async () => void (calls.push("credentials"), r.log.push("credentials"));
+  r.standardRelay = {
+    check: () => void (calls.push("check"), r.log.push("credentials")),
+    placeholder: () => Buffer.from(MODEL_PLACEHOLDER, "latin1"),
+  };
   return { r, channel, calls };
 }
 
@@ -36,17 +40,39 @@ describe("a unit-tier start with a channel", () => {
     expect(after.some((l) => l.startsWith("guest.writeFiles"))).toBe(true);
     expect(after.at(-1)).toBe("channel tick");
     expect(firstWrite).toBeGreaterThanOrEqual(0);
-    expect(channel.requests.map((q) => q.header["op"])).toEqual(["tick"]);
-    expect(channel.requests[0]?.header["kind"]).toBe("loop");
+    expect(channel.requests.map((q) => q.header["op"])).toEqual(["token_put", "tick"]); // the placeholder, then the first tick
+    expect(channel.requests[1]?.header["kind"]).toBe("loop");
     expect(r.sessions.list().map((e) => e.repo_gh_id)).toEqual([77]);
   });
 
-  it("never drops the guest's sudo, never stamps a disk, and sends no model credential over the channel", async () => {
-    const { r, channel } = unit();
+  it("never drops the guest's sudo and never stamps a disk", async () => {
+    const { r } = unit();
     await r.run(start(r.repo.commit, false));
     expect(r.sudoCalls).toEqual([]);
     expect(r.sudoMarks.has(NAME)).toBe(false);
-    expect(channel.requests.some((q) => q.header["op"] === "token_put")).toBe(false);
+  });
+
+  it("checks the relay, then puts the placeholder over the channel and nothing else (the real token is not in this process's path)", async () => {
+    const { r, channel, calls } = unit();
+    const real = "sk-ant-oat-REAL-TOKEN-NEVER-IN-A-FRAME";
+    const seen: Buffer[] = [];
+    r.standardRelay = { check: () => void calls.push("check"), placeholder: () => (seen.push(Buffer.from(MODEL_PLACEHOLDER, "latin1")), seen[seen.length - 1] as Buffer) };
+    await r.run(start(r.repo.commit, false));
+    expect(calls).toEqual(["check"]);
+    const puts = channel.requests.filter((q) => q.header["op"] === "token_put");
+    expect(puts.map((q) => [q.header["name"] ?? "claude", q.body?.toString("latin1")])).toEqual([["claude", MODEL_PLACEHOLDER]]);
+    expect(JSON.stringify(channel.requests.map((q) => [q.header, q.body?.toString("latin1")]))).not.toContain(real);
+    expect(MODEL_PLACEHOLDER).not.toBe(real);
+    expect(seen[0]?.every((b) => b === 0)).toBe(true); // the buffer is zeroed once it has been sent
+  });
+
+  it("a runner with no usable token (check throws) refuses at the credentials step, puts nothing and starts no host", async () => {
+    const { r, channel } = unit();
+    r.standardRelay = { check: () => { throw new Error("no_credential"); }, placeholder: () => Buffer.from(MODEL_PLACEHOLDER, "latin1") };
+    await r.run(start(r.repo.commit, false));
+    expect(compactSession(r.reports).at(-1)).toBe("credentials:failed:vm_token_delivery_failed");
+    expect(channel.requests).toEqual([]);
+    expect(r.sessions.list()).toEqual([]);
   });
 
   it("keeps the repo token on its file path: the refresh loop puts through putRepoToken, not through the channel", async () => {
@@ -59,22 +85,25 @@ describe("a unit-tier start with a channel", () => {
     expect(begun).toHaveLength(1);
     await begun[0]!(Buffer.from("synthetic-repo-token"));
     expect(files).toEqual([[NAME, "synthetic-repo-token"]]);
-    expect(channel.requests.some((q) => q.header["op"] === "token_put")).toBe(false);
+    expect(channel.requests.some((q) => q.header["op"] === "token_put" && q.header["name"] === "github")).toBe(false);
   });
 
-  it("without a credentials step (until the standard relay lands) the start refuses vm_token_delivery_failed there, starts no host and registers nothing", async () => {
+  it("without a relay the start refuses vm_token_delivery_failed at the credentials step, starts no host and registers nothing", async () => {
     const { r, channel } = unit();
-    r.standardCredentials = undefined;
+    r.standardRelay = undefined;
     await r.run(start(r.repo.commit, false));
     expect(compactSession(r.reports).at(-1)).toBe("credentials:failed:vm_token_delivery_failed");
     expect(channel.requests.some((q) => q.header["op"] === "tick")).toBe(false);
     expect(r.sessions.list()).toEqual([]);
   });
 
-  it("a credentials step that throws is the same one closed word, with nothing of its error in a report", async () => {
+  it("a relay that throws is the same one closed word, with nothing of its error in a report", async () => {
     const { r } = unit();
-    r.standardCredentials = async () => {
-      throw new Error("secret-detail-/home/person/.token");
+    r.standardRelay = {
+      check: () => {
+        throw new Error("secret-detail-/home/person/.token");
+      },
+      placeholder: () => Buffer.alloc(0),
     };
     await r.run(start(r.repo.commit, false));
     expect(compactSession(r.reports).at(-1)).toBe("credentials:failed:vm_token_delivery_failed");
@@ -140,7 +169,7 @@ describe("with the supervise flag off (a unit port with no channel)", () => {
     const r = sessionRig();
     r.tier = "unit";
     let credentials = 0;
-    r.standardCredentials = async () => void credentials++;
+    r.standardRelay = { check: () => void credentials++, placeholder: () => Buffer.from(MODEL_PLACEHOLDER, "latin1") };
     const files: string[] = [];
     r.putRepoToken = async (name) => void files.push(name);
     const begun: Array<(token: Buffer) => Promise<void>> = [];

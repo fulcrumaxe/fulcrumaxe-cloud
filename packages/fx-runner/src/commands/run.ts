@@ -53,6 +53,7 @@ import { createHostSetupVm, type HostGuestDeps } from "../setup/hostGuest.js";
 import { carryCapabilityArmed, createStateCarryClient } from "../engineSession/carryClient.js";
 import { createEngineLeaseGuard, createEngineSessionHandlers, createSessionLock, lockSessionHandlers, sessionStopperOf, type SessionStopper } from "../engineSession/lifecycle.js";
 import { createRepoTokenRefresher } from "../engineSession/repoToken.js";
+import { createStandardRelay } from "../engineSession/standardRelay.js";
 import { createStandardSessionParts, sessionHandlersFor } from "../engineSession/standardTier.js";
 import { hostMayUseUnit } from "../engineSession/legacyScope.js";
 import { createOperateMark } from "../engineSession/operateMark.js";
@@ -787,7 +788,8 @@ export async function runCommand(ctx: CommandContext, host: RunHost, hooks: RunH
         if (credentials.mode === "api_key") return true;
         // D#587 B-6-VMTOKEN: a microVM job never uses the host's login, so "holds model credentials" means a VM-usable token is there (the file, or the dev variable only
         // while the file is missing; an unsafe or malformed file reads as none). Derived from the file on every call, a cheap local read, so it is never stale. The host login is not consulted.
-        if (settingsAtStart.sandboxEngine === "microvm") {
+        // D#587 bug 21: a machine that runs engine sessions on the standard tier (the supervise switch) holds their model credential in the same stored file: its sessions never use the host's login.
+        if (settingsAtStart.sandboxEngine === "microvm" || (host.engineSupervise === true && host.platform === "linux")) {
           const token = readVmToken(stateDir, ctx.uid, host.vmEnvToken ?? (() => undefined));
           try {
             return token.length > 0;
@@ -956,13 +958,15 @@ export async function runCommand(ctx: CommandContext, host: RunHost, hooks: RunH
               ...sessionCommon,
             });
       const scopes = guestDeps === undefined || sessionCommon === undefined ? undefined : await detectScopeSupport({ platform: host.platform, uid: host.uid, runtimeDir: host.xdgRuntimeDir, searchPath, capture: host.engine.capture, isDir: host.sandbox.isDir, readText: host.sandbox.readText });
+      // D#587 bug 21: the standard tier's model relay (host-side token, placeholder in the sandbox), only where the supervisor is on
+      const standardRelay = host.engineSupervise === true ? createStandardRelay({ readToken: () => readVmToken(stateDir, ctx.uid, host.vmEnvToken ?? (() => undefined)) }) : undefined;
       const standardSessions =
         guestDeps === undefined || sessionCommon === undefined || scopes?.ok !== true
           ? undefined
           : (() => {
-              const parts = createStandardSessionParts({ guest: { ...guestDeps, jobsRoot: path.join(path.dirname(mirrorsRoot), "engine-sessions", "roots"), cacheDir: path.dirname(mirrorsRoot), scope: { tools: scopes.tools, runtimeDir: scopes.runtimeDir, budget: budgets().heavy } }, xdgRuntimeDir: host.xdgRuntimeDir, capture: host.engine.capture, now: () => ctx.now(), hostMayUse: (unit) => hostMayUseUnit({ uid: host.uid, kill: host.kill, home: host.engineBridgeOptions?.home, stateDirOverride: host.engineBridgeOptions?.engineStateDirOverride }, unit), scopeArgvs: host.scopeArgvs, supervise: host.engineSupervise === true ? { claudePath: binaryPath } : undefined });
+              const parts = createStandardSessionParts({ guest: { ...guestDeps, jobsRoot: path.join(path.dirname(mirrorsRoot), "engine-sessions", "roots"), cacheDir: path.dirname(mirrorsRoot), scope: { tools: scopes.tools, runtimeDir: scopes.runtimeDir, budget: budgets().heavy }, ...(standardRelay === undefined ? {} : { modelRelay: { inject: standardRelay.inject } }) }, xdgRuntimeDir: host.xdgRuntimeDir, capture: host.engine.capture, now: () => ctx.now(), hostMayUse: (unit) => hostMayUseUnit({ uid: host.uid, kill: host.kill, home: host.engineBridgeOptions?.home, stateDirOverride: host.engineBridgeOptions?.engineStateDirOverride }, unit), scopeArgvs: host.scopeArgvs, supervise: host.engineSupervise === true ? { claudePath: binaryPath } : undefined });
               standardInventory.source = { list: parts.inventory };
-              return createEngineSessionHandlers({ vm: parts.vm, port: () => parts.port, state: parts.state, wipeToken: parts.wipeToken, repoToken, putRepoToken: parts.putToken, tier: "unit", minGuestMb: 1, get paths() { return parts.paths(); }, get engineDir() { return path.join(path.dirname(parts.paths().workspace), ".fx-engine"); }, ...sessionCommon });
+              return createEngineSessionHandlers({ vm: parts.vm, port: () => parts.port, state: parts.state, wipeToken: parts.wipeToken, repoToken, putRepoToken: parts.putToken, ...(standardRelay === undefined ? {} : { standardRelay }), tier: "unit", minGuestMb: 1, get paths() { return parts.paths(); }, get engineDir() { return path.join(path.dirname(parts.paths().workspace), ".fx-engine"); }, ...sessionCommon });
             })();
       const sessionHandlers = sessionHandlersFor({ microvm: microvmSessions, standard: standardSessions }, () => effectiveEngine(engine, loadSettings(stateDir).sandboxEngine));
       // D#845 ON-13c3: the same stop path a signed stop job takes, for the guard's own stop of a session whose lease ran out.
