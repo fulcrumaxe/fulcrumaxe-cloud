@@ -6790,6 +6790,7 @@ export interface Operations {
             failure_code: string | null;
             pr: number | null;
           }) | (null);
+          applies_on_host_start: boolean;
         }) | (null);
       }>;
       next_cursor: string | null;
@@ -6891,6 +6892,7 @@ export interface Operations {
           failure_code: string | null;
           pr: number | null;
         }) | (null);
+        applies_on_host_start: boolean;
       }) | (null);
     };
   };

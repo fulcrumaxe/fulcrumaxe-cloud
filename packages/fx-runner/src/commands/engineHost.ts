@@ -23,6 +23,8 @@ import { askLine } from "../engineHost/askNet.js";
 import { createInboxReader, type InboxReader, type ProcessSpec } from "../engineHost/inboxReader.js";
 import { createPendingWorkReader, type PendingWorkReader } from "../engineHost/pendingWork.js";
 import { createTicker, type CredentialMode, type TickEvent, type Ticker, type TickSettings } from "../engineHost/ticks.js";
+import { createGit, type GitCapture } from "../daemon/git.js";
+import { updateEngineCheckout, updateLine } from "../engineHost/checkoutUpdate.js";
 import type { PermissionsDetail } from "../engineHost/hostPermissions.js";
 import { createSupervisor, type HostChild, type HostEvent, type HostSpawnSpec, type RefusalReason, type StopReason, type TurnResult } from "../engineHost/supervisor.js";
 
@@ -74,6 +76,8 @@ export interface EngineHostRuntime {
   inboxReader?: InboxReader | undefined;
   /** BUG-26: runs one short process to its end, killed at the spec's timeout; true only for exit code 0. Only `bin/fx-runner.mjs` supplies it; without it the host never runs the engine's reader. */
   runProcess?: ((spec: ProcessSpec) => Promise<boolean>) | undefined;
+  /** D#587 bug 58: runs git with exactly the environment given and a time limit (the runner's git capture). Without it the host does not bring the checkout up to date before it starts. */
+  gitCapture?: GitCapture | undefined;
 }
 
 export interface EngineHostOptions {
@@ -257,6 +261,15 @@ async function startHost(dir: string, ctx: CommandContext, deps: HaltDeps, rt: E
     // The pid must be alive and its cgroup must end in the recorded scope: a pid reused by an unrelated process is not our host.
     isOurHost: (handle) => handle.unit !== undefined && (rt.readCgroup(handle.pid) ?? "").split("\n").some((line) => line.endsWith(`/${handle.unit}`)),
     startTimeOf: rt.processStart,
+    beforeLaunch: async () => {
+      // D#587 bug 58: fast-forward the checkout to the remote's default branch, so a merged engine update is what runs. Any skip is said and the host starts anyway.
+      if (rt.gitCapture === undefined) return;
+      const root = readBridgeState(dir, deps.uid, rt.now())?.repo_checkout;
+      if (root === undefined) return;
+      const text = updateLine(await updateEngineCheckout({ git: createGit({ capture: rt.gitCapture }), root, after: rt.after }));
+      void log.write(`${text}\n`);
+      ctx.out(text);
+    },
     claimer: { pid: rt.ownPid, start: rt.processStart(rt.ownPid) },
     acquireLock: () => acquireHostLock(dir, deps.uid, { ownPid: rt.ownPid, isAlive: rt.isAlive, startOf: rt.processStart }),
     scopeAvailable: rt.scopeAvailable,

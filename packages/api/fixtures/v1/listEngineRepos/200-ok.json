@@ -28,7 +28,8 @@
       "quota": { "state": "ok", "session_used": 1200, "session_limit": 5000, "repo_used": 3400, "repo_limit": 20000, "resets_at": "2026-11-17T00:00:00.000Z" },
       "engine_update": {
         "behind": null,
-        "update": { "from_version": "1.4.0", "to_version": "1.5.0", "phase": "await_merge", "sub_step": "pr_open", "state": "ok", "failure_code": null, "pr": 41 }
+        "update": { "from_version": "1.4.0", "to_version": "1.5.0", "phase": "await_merge", "sub_step": "pr_open", "state": "ok", "failure_code": null, "pr": 41 },
+        "applies_on_host_start": false
       }
     },
     {
@@ -57,7 +58,7 @@
       "setup": { "status": "done", "phase": "done", "sub_step": null, "state": "ok", "failure_code": null },
       "session": { "state": "running", "last_start_mode": "fresh", "last_start_at": "2026-11-16T09:50:00.000Z", "stopped_reason": null, "state_at": "2026-11-16T09:50:05.000Z" },
       "quota": { "state": "ok", "session_used": 1200, "session_limit": 4321, "repo_used": 2100, "repo_limit": 17777, "resets_at": "2026-11-17T00:00:00.000Z" },
-      "engine_update": { "behind": null, "update": null }
+      "engine_update": { "behind": null, "update": null, "applies_on_host_start": false }
     }
   ],
   "next_cursor": null,

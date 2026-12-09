@@ -73,6 +73,7 @@ interface MakeOver {
   uid?: number;
   log?: HostLog;
   observer?: SupervisorDeps["observer"];
+  beforeLaunch?: SupervisorDeps["beforeLaunch"];
   env?: Record<string, string>;
   engineStateDir?: string;
   lstat?: SupervisorDeps["lstat"];
@@ -144,6 +145,7 @@ function setup(): World {
       env: over.env ?? { PATH: process.env.PATH ?? "" },
       log: over.log ?? openHostLog(state, uid),
       observer: over.observer,
+      beforeLaunch: over.beforeLaunch,
       emit: (e) => world.events.push(e),
       now: () => world.now.t,
       after: (ms, fn) => {
@@ -313,6 +315,25 @@ describe("EB-12a stdin stays open", () => {
     expect(w.sup.send("hello")).toBe(true);
     await until(() => w.records().some((r) => r.event === "user"), "the user line");
     expect(w.records().some((r) => r.event === "stdin_end")).toBe(false);
+    await w.sup.stop("stopped_by_person");
+  });
+});
+
+describe("D#587 bug 58: the checkout is refreshed before each launch", () => {
+  it("runs the hook before the first launch and again before a crash restart, each before its own launch", async () => {
+    const seen: string[] = [];
+    await w.make(["crash", "serve"], { beforeLaunch: async () => void seen.push(`hook after ${w.specs.length} launches`) }).start();
+    expect(seen).toEqual(["hook after 0 launches"]);
+    await until(() => inBackoff(BACKOFF_MS[0]), "the back-off");
+    w.fire(BACKOFF_MS[0]!);
+    await until(() => started() === 2, "the restart");
+    expect(seen).toEqual(["hook after 0 launches", "hook after 1 launches"]);
+    await w.sup.stop("stopped_by_person");
+  });
+  it("starts the host anyway when the hook throws", async () => {
+    const result = await w.make(["serve"], { beforeLaunch: () => Promise.reject(new Error("boom")) }).start();
+    expect(result).toEqual({ ok: true });
+    expect(w.specs).toHaveLength(1);
     await w.sup.stop("stopped_by_person");
   });
 });
@@ -496,6 +517,14 @@ describe("EB-12a fx-runner engine-host start", () => {
     out.length = 0;
     expect(await engineHostCommand(["status"], ctx, { engineStateDirOverride: w.state, home: w.dir, deps })).toBe(0);
     expect(out).toEqual(["Engine host: no host is recorded on this machine.", "Halt: halted (epoch 2)."]);
+  });
+  it("D#587 bug 58: a start that is refused never touches the checkout", async () => {
+    const calls: string[] = [];
+    const ctx = { out: () => undefined, stateDir: w.dir } as never;
+    writeHaltFile(w.state, { halted: true, halt_epoch: 2, at: "2026-11-16T10:00:00.000Z" }, uid);
+    const rt = { ...runtimeFor(() => new Promise(() => undefined)), gitCapture: async (command: string) => (calls.push(command), { code: 0, stdout: "", timedOut: false }) };
+    expect(await engineHostCommand(["start"], ctx, { engineStateDirOverride: w.state, home: w.dir, deps: { platform: "linux", uid } as never, runtime: rt })).toBe(1);
+    expect(calls).toEqual([]);
   });
 });
 

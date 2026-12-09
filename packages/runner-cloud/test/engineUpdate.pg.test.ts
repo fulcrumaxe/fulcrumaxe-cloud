@@ -172,32 +172,39 @@ describe("engine update [pg]", () => {
     const card = (accountId: string, repo: string, client = h.admin) => readEngineUpdateCard(client, accountId, repo);
     const row = (extra: string) => h.admin.query(`UPDATE engine_updates SET ${extra} WHERE repo_id = $1`, [r.who.repoId]);
     // the offer: behind, nothing under way
-    expect(await card(r.who.accountId, r.who.repoId)).toEqual({ behind: { from: "1.0.0", to: "1.2.0" }, update: null });
+    expect(await card(r.who.accountId, r.who.repoId)).toEqual({ behind: { from: "1.0.0", to: "1.2.0" }, update: null, applies_on_host_start: false });
     // under way: the update, and no offer
     await update(r);
-    expect(await card(r.who.accountId, r.who.repoId)).toEqual({ behind: null, update: { from_version: "1.0.0", to_version: "1.2.0", phase: "push", sub_step: null, state: "started", failure_code: null, pr: null } });
+    expect(await card(r.who.accountId, r.who.repoId)).toEqual({ behind: null, update: { from_version: "1.0.0", to_version: "1.2.0", phase: "push", sub_step: null, state: "started", failure_code: null, pr: null }, applies_on_host_start: true });
     await row("phase = 'await_merge', sub_step = 'pr_open', state = 'ok', pr = 41");
     expect(await card(r.who.accountId, r.who.repoId)).toMatchObject({ behind: null, update: { phase: "await_merge", sub_step: "pr_open", state: "ok", pr: 41 } });
+    // D#587 bug 58: the flag follows the placed runner's stored capabilities on each read, nothing stamped
+    const flag = async () => (await card(r.who.accountId, r.who.repoId))?.applies_on_host_start;
+    expect(await flag()).toBe(true); // this machine advertises no engine_session_v1: a merged update waits for the next engine host start
+    await h.admin.query("UPDATE runner_capabilities SET capabilities = array_append(capabilities, 'engine_session_v1') WHERE runner_id = $1", [r.runnerId]);
+    expect(await flag()).toBe(false);
+    await h.admin.query("UPDATE runner_capabilities SET capabilities = array_remove(capabilities, 'engine_session_v1') WHERE runner_id = $1", [r.runnerId]);
+    expect(await flag()).toBe(true);
     // failed while still behind: the failure and the offer again
     await row("phase = 'failed', state = 'failed', failure_code = 'pr_closed', failure_at = now()");
     await h.admin.query("UPDATE machine_jobs SET state = 'expired', ended_at = now() WHERE setup_id = $1", [r.setupId]); // the job of a failed update is over, so a new one may be issued
-    expect(await card(r.who.accountId, r.who.repoId)).toEqual({ behind: { from: "1.0.0", to: "1.2.0" }, update: { from_version: "1.0.0", to_version: "1.2.0", phase: "failed", sub_step: "pr_open", state: "failed", failure_code: "pr_closed", pr: 41 } });
+    expect(await card(r.who.accountId, r.who.repoId)).toEqual({ behind: { from: "1.0.0", to: "1.2.0" }, update: { from_version: "1.0.0", to_version: "1.2.0", phase: "failed", sub_step: "pr_open", state: "failed", failure_code: "pr_closed", pr: 41 }, applies_on_host_start: true });
     // the newest update wins: a Try again that is under way hides the older failure
     expect((await update(r)).status).toBe(200);
     expect(await card(r.who.accountId, r.who.repoId)).toMatchObject({ behind: null, update: { phase: "push", failure_code: null, pr: null } });
     await row("phase = 'failed', state = 'failed', failure_code = 'job_silent', failure_at = now()");
     // the failure outlived by the engine (the release was withdrawn, so nothing is behind): nothing to show
     await h.admin.query("UPDATE engine_releases SET withdrawn_at = now()");
-    expect(await card(r.who.accountId, r.who.repoId)).toEqual({ behind: null, update: null });
+    expect(await card(r.who.accountId, r.who.repoId)).toEqual({ behind: null, update: null, applies_on_host_start: false });
     await h.admin.query("UPDATE engine_releases SET withdrawn_at = NULL");
     // done: nothing to show, and the engine is not behind once it has the version
     await row("phase = 'done', state = 'ok', failure_code = NULL, failure_at = NULL");
     await h.admin.query("UPDATE project_setups SET engine_version = '1.2.0' WHERE id = $1", [r.setupId]);
-    expect(await card(r.who.accountId, r.who.repoId)).toEqual({ behind: null, update: null });
+    expect(await card(r.who.accountId, r.who.repoId)).toEqual({ behind: null, update: null, applies_on_host_start: false });
     // not on a machine: no offer (the route would answer setup_not_placed)
     await h.admin.query("UPDATE project_setups SET engine_version = '1.0.0' WHERE id = $1", [r.setupId]);
     await h.admin.query("DELETE FROM project_placements WHERE repo_id = $1", [r.who.repoId]);
-    expect(await card(r.who.accountId, r.who.repoId)).toEqual({ behind: null, update: null });
+    expect(await card(r.who.accountId, r.who.repoId)).toEqual({ behind: null, update: null, applies_on_host_start: false });
     // a project that is not installed (its setup is not done) has no card
     await h.admin.query("UPDATE project_setups SET phase = 'finish' WHERE id = $1", [r.setupId]);
     expect(await card(r.who.accountId, r.who.repoId)).toBeNull();
@@ -210,7 +217,7 @@ describe("engine update [pg]", () => {
     await update(a);
     await h.admin.query("UPDATE engine_updates SET phase = 'failed', state = 'failed', failure_code = 'job_silent', failure_at = now() WHERE repo_id = $1", [a.who.repoId]);
     // the second repo of the same account has no update of its own: the first repo's failure must not appear on it
-    expect(await readEngineUpdateCard(h.admin, a.who.accountId, a.repo2)).toEqual({ behind: { from: "1.0.0", to: "1.2.0" }, update: null });
+    expect(await readEngineUpdateCard(h.admin, a.who.accountId, a.repo2)).toEqual({ behind: { from: "1.0.0", to: "1.2.0" }, update: null, applies_on_host_start: false });
     expect(await readEngineUpdateCard(h.admin, a.who.accountId, a.who.repoId)).toMatchObject({ update: { failure_code: "job_silent" } });
     // a foreign account id, or another account's repo, reads nothing
     expect(await readEngineUpdateCard(h.admin, b.who.accountId, a.who.repoId)).toBeNull();
