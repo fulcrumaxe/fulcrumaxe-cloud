@@ -12,13 +12,14 @@ import { readHaltFile, readHostHandle, resumeEngineHostLocally, stopEngineHostLo
 import { engineStateDir, EngineStateError } from "../engineBridge/stateFiles.js";
 import { acquireHostLock, openHostLog, readBridgeState } from "../engineHost/hostFiles.js";
 import { credentialModeOf, tickSettingsFor } from "../engineHost/hostConfig.js";
-import { createAgentFeed, createEventSpool, type EventSpool } from "../engineHost/hostFeeds.js";
+import { ENGINE_DURATION_S_MAX, MODEL_TIER_PATTERN } from "@fulcrumaxe/runner-protocol";
+import { createAgentFeed, createEventSpool, type EventSpool, type UsageTickEvent } from "../engineHost/hostFeeds.js";
 import { openAnsweredStore } from "../engineHost/answered.js";
 import { openHostInbox } from "../engineHost/hostInbox.js";
 import { openSessionStore } from "../engineHost/session.js";
 import { createPendingWorkReader, type PendingWorkReader } from "../engineHost/pendingWork.js";
 import { createTicker, type CredentialMode, type TickEvent, type Ticker, type TickSettings } from "../engineHost/ticks.js";
-import { createSupervisor, type HostChild, type HostEvent, type HostSpawnSpec, type RefusalReason, type StopReason } from "../engineHost/supervisor.js";
+import { createSupervisor, type HostChild, type HostEvent, type HostSpawnSpec, type RefusalReason, type StopReason, type TurnResult } from "../engineHost/supervisor.js";
 
 /** What `engine-host start` needs from the machine. Only `bin/fx-runner.mjs` supplies it. */
 export interface EngineHostRuntime {
@@ -169,7 +170,7 @@ async function startHost(dir: string, ctx: CommandContext, deps: HaltDeps, rt: E
   const log = openHostLog(dir, deps.uid);
   const live: { ticker?: Ticker; spool?: EventSpool } = {};
   // The spool is opened by the first event, so a start that is refused leaves no file behind. One that cannot be opened loses its events, never the host.
-  const spoolWrite = (e: HostEvent | TickEvent): void => {
+  const spoolWrite = (e: HostEvent | TickEvent | UsageTickEvent): void => {
     try {
       live.spool ??= createEventSpool({ dir, uid: deps.uid, now: rt.now });
       live.spool.write(e);
@@ -177,8 +178,18 @@ async function startHost(dir: string, ctx: CommandContext, deps: HaltDeps, rt: E
       // fx-swallow-ok: events that cannot be spooled are lost (the cloud shows the gap in the host's sequence); the host and its ticks go on
     }
   };
+  /** Raw counts of one turn's model use, as the in-guest host sends them (the cloud prices them); the window is the time since the previous `result`. A turn with no usage sends nothing. */
+  let windowStart = rt.now();
+  const usageTick = (turn: TurnResult): void => {
+    const at = rt.now();
+    const seconds = Math.min(ENGINE_DURATION_S_MAX, Math.max(0, Math.round((at - windowStart) / 1000)));
+    windowStart = at;
+    if (turn.usage === undefined) return;
+    const tier = turn.model !== undefined && MODEL_TIER_PATTERN.test(turn.model) ? turn.model : "unknown";
+    spoolWrite({ kind: "usage_tick", model_tier: tier, input_tokens: turn.usage.input, output_tokens: turn.usage.output, cache_read_tokens: turn.usage.cache_read, cache_write_tokens: turn.usage.cache_write, window_s: seconds });
+  };
   const supervisor = createSupervisor({
-    observer: { onTurn: (turn) => live.ticker?.onTurn(turn), onExit: () => live.ticker?.onHostExit(), onCompaction: () => live.ticker?.onCompaction() },
+    observer: { onTurn: (turn) => { usageTick(turn); live.ticker?.onTurn(turn); }, onExit: () => live.ticker?.onHostExit(), onCompaction: () => live.ticker?.onCompaction() },
     sessionStore: openSessionStore(dir, deps.uid),
     stateDir: dir,
     uid: deps.uid,
