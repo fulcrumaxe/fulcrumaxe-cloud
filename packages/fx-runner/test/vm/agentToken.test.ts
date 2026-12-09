@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { unixSocketsRefused } from "../helpers/needsHostSockets.js";
 import { socketTmpRoot } from "../helpers/tmpRoot.js";
-import { AgentClient, ExecStream, viaUnixSocket } from "./helpers/agentClient.js";
+import { waitForUnixSocket, AgentClient, ExecStream, viaUnixSocket } from "./helpers/agentClient.js";
 
 /**
  * D#587 B-6.4, the guest side: the in-guest agent's token ops, run on any machine with python3 over a Unix socket. The secret directory is a
@@ -73,7 +73,7 @@ async function startAgent(opts: { secretDir?: string; mode?: number; shellPrefix
   const sock = path.join(dir, "a.sock");
   const script = `${opts.shellPrefix ?? ""}exec python3 -I "$0" --unix "$1"`;
   const proc = spawn("sh", ["-c", script, path.join(GUEST_DIR, "agent.py"), sock], { stdio: "ignore", env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin", FX_SECRET_DIR: secretDir, FX_CGROUP_DIR: cgDir } });
-  for (let i = 0; i < 200 && !existsSync(sock); i++) await new Promise((r) => setTimeout(r, 25));
+  await waitForUnixSocket(sock);
   cleanups.push(() => {
     proc.kill("SIGKILL");
     // a cgroup is removed with rmdir once empty: kill what is left in each, then remove them and the parent

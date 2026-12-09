@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { unixSocketsRefused } from "../helpers/needsHostSockets.js";
 import { socketTmpRoot } from "../helpers/tmpRoot.js";
-import { AgentClient, ExecStream, viaUnixSocket, type StreamItem } from "./helpers/agentClient.js";
+import { waitForUnixSocket, AgentClient, ExecStream, viaUnixSocket, type StreamItem } from "./helpers/agentClient.js";
 
 /**
  * D#587 B-5a-RT-1, the two guest-side faults the first real-VM run found, checked against the agent's own code on a Unix socket (`--unix`):
@@ -38,7 +38,7 @@ describe.skipIf(skip)("agent.py streaming exec: output after the leader exits, a
     writeFileSync(wrapper, `import sys\nsys.path.insert(0, ${JSON.stringify(path.dirname(AGENT))})\nimport agent\nsys.argv = ["agent.py", "--unix", ${JSON.stringify(sock)}]\nagent.main()\n`);
     // The way init starts the agent: `&` from a non-interactive bash, which leaves SIGINT and SIGQUIT ignored for it.
     proc = spawn("bash", ["-c", `python3 -I ${JSON.stringify(wrapper)} & wait`], { stdio: "ignore", detached: true });
-    for (let i = 0; i < 200 && !existsSync(sock); i++) await sleep(25);
+    await waitForUnixSocket(sock);
     connect = viaUnixSocket(sock);
     client = new AgentClient(connect);
   });
