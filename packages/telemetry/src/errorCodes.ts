@@ -84,6 +84,8 @@ export const OWN_ERROR_CODES: readonly string[] = [
   "server_not_parkable",
   "power_on_timeout",
   "machine_parking",
+  // Bug 16: a start for a machine whose runner never listed the engine session capability.
+  "machine_cannot_start",
   // D#845 MC-6b1: start a parked server.
   "unpark_in_progress",
   "unpark_not_failed",

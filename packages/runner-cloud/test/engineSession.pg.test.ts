@@ -127,6 +127,28 @@ describe("engine session issuers and gates [pg]", () => {
       const app = await rig();
       expect((await start(app)).kind).toBe("engine_session_start");
     });
+    it("bug 16: a machine that never listed engine_session_v1 (a standard-tier runner of an older build, or one with no user manager) is refused by name and no job is signed; its next hello lifts the refusal", async () => {
+      const r = await rig();
+      const hello = (capabilities: string[], protocol = 22) => respond(() => runnerHello(h.deps(), signed(r.key, HELLO_PATH, {
+        protocol_version: protocol, binary_version: "0.5.0", model_auth_present: true, isolation: "host_sandbox", capabilities, facts: { os: "linux", arch: "x64", mem_gb_bucket: 16, cpus: 8, sandbox_engine: "os_sandbox" },
+      })));
+      expect((await hello(["project_setup_v1"])).status).toBe(200);
+      const out = await start(r).then(() => null, (e: { status: number; code: string; message: string }) => e);
+      expect(out).toMatchObject({ status: 409, code: "machine_cannot_start" });
+      expect(out?.message).toContain("this machine can't start the engine");
+      expect(out?.message).toContain("cannot run the engine in a cloud session yet");
+      expect(await jobsOf(r.who.accountId, "engine_session_start")).toEqual([]);
+      // a runner below the protocol that has machine jobs says so in its own words
+      await h.admin.query("UPDATE runners SET protocol_version = 21 WHERE id = $1", [r.runnerId]);
+      expect((await start(r).then(() => null, (e: { message: string }) => e))?.message).toContain("out of date");
+      // the hello that lists the capability (a standard-tier runner whose session parts now exist) lifts it, and the real claim route then hands the job over
+      expect((await hello(SESSION_CAPS)).status).toBe(200);
+      const issued = await start(r);
+      expect(issued).toMatchObject({ kind: "engine_session_start", already_issued: false });
+      const claim = await respond(() => machineJobClaimRun(h.deps(), signed(r.key, MACHINE_JOB_CLAIM_PATH, {})));
+      expect(claim.status).toBe(200);
+      expect((claim.body as { signed_job?: unknown }).signed_job).toBeDefined();
+    });
     it("issues a signed start the runner's keyring verifies, with the operate epoch, the default branch head and no setup, and the real claim route hands over those exact bytes", async () => {
       const r = await rig();
       const out = await start(r);

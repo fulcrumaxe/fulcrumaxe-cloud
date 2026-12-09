@@ -595,6 +595,8 @@ describe('audit_write / audit_write_system: append-only, unforgeable audit_log (
         '1192_vercel_connections_oauth.sql',
         // 1193 (D#845 TR-10) adds an audit_log policy and two functions to 1031's engine_halt_definer over 1097's repo_twins and 1167's mode, so it goes with them.
         '1193_twin_leak_detector.sql',
+        // 1195 (D#587 bug 16) adds a function to 1100's role and a read of 0893's runner_capabilities, so it goes with 1100.
+        '1195_machine_runner_lists.sql',
       ];
       const AUDIT_WRITE_MIGRATIONS = allFiles.filter(
         (f) => BUILDS_ON_HELD_BACK.includes(f) || isAuditWriteMigration(readFileSync(path.join(DEFAULT_MIGRATIONS_DIR, f), 'utf8')),

@@ -455,6 +455,40 @@ describe("system engine first start [pg]", () => {
       await h.admin.query("UPDATE managed_servers SET status = 'ready' WHERE id = $1", [server]);
       expect((await issueSystemStarts(deps(fakeGithub()), { accountId: r.who.accountId })).issued).toBe(1);
     });
+    it("bug 16: a machine whose latest hello does not list engine_session_v1 gets one coded report per pass and no signed start (the look runs as platform_ops, through the definer); a hello that lists it lets the start go", async () => {
+      const r = await rig();
+      await h.admin.query("UPDATE runners SET protocol_version = 22 WHERE id = $1", [r.runnerId]);
+      await h.admin.query("INSERT INTO runner_capabilities (runner_id, account_id, capabilities) VALUES ($1, $2, ARRAY['project_setup_v1'])", [r.runnerId, r.who.accountId]);
+      const before = reports.length;
+      const gh = fakeGithub();
+      const pass = await issueSystemStarts(deps(gh), { accountId: r.who.accountId });
+      expect(pass).toEqual({ not_configured: false, issued: 0, results: [{ account_id: r.who.accountId, repo_id: r.who.repoId, result: "machine_cannot_start" }] });
+      expect(reports.slice(before)).toEqual([{ stage: "engine_system_starts.machine_cannot_start", code: "machine_cannot_start" }]);
+      // nothing read, nothing signed, the start still due
+      expect(gh.calls).toEqual({ defaultBranch: 0, branchState: 0 });
+      await untouched(r);
+      // level-triggered: the same report on the next pass, and no more than that
+      await issueSystemStarts(deps(fakeGithub()), { accountId: r.who.accountId });
+      expect(reports.slice(before).map((x) => x.code)).toEqual(["machine_cannot_start", "machine_cannot_start"]);
+      await h.admin.query("UPDATE runner_capabilities SET capabilities = ARRAY['project_setup_v1', 'engine_session_v1'] WHERE runner_id = $1", [r.runnerId]);
+      expect((await issueSystemStarts(deps(fakeGithub()), { accountId: r.who.accountId })).issued).toBe(1);
+      expect((await jobs(r.who.accountId)).map((j) => j.state)).toEqual(["issued"]);
+    });
+    it("bug 16: a look that fails is reported with its own stage and the start is not issued: an error is never read as allowed", async () => {
+      const r = await rig();
+      const failing = new Proxy(h.opsPool, {
+        get: (target, key) => (key === "query"
+          ? (sql: unknown, ...rest: unknown[]) => (typeof sql === "string" && sql.includes("machine_runner_lists") ? Promise.reject(Object.assign(new Error("permission denied"), { code: "42501" })) : (target.query as (...a: unknown[]) => unknown)(sql, ...rest))
+          : Reflect.get(target, key) as unknown),
+      });
+      const before = reports.length;
+      const gh = fakeGithub();
+      const pass = await issueSystemStarts(deps(gh, { pool: failing }), { accountId: r.who.accountId });
+      expect(pass).toEqual({ not_configured: false, issued: 0, results: [{ account_id: r.who.accountId, repo_id: r.who.repoId, result: "error" }] });
+      expect(reports.slice(before)).toEqual([{ stage: "engine_system_starts.machine_offer", code: "engine_system_start_failed" }]);
+      expect(gh.calls).toEqual({ defaultBranch: 0, branchState: 0 });
+      await untouched(r);
+    });
     it("builds no GitHub client when nothing is due, and says not_configured with no signer", async () => {
       const r = await rig({ pending: false });
       const build = vi.fn(() => fakeGithub().port);
