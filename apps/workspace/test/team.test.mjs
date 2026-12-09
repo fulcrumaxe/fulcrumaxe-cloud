@@ -1682,3 +1682,44 @@ describe("ON-19a: the GitHub identity chip", () => {
     expect(app.t.view().identityChip).toBe("");
   });
 });
+
+describe("the engine-running-but-silent hint on Cost, Stats and Log", () => {
+  const EMPTY_STATS = () => F.stats({ agents_by_role: undefined, duration_s: { n: 0, median: null, p90: null, provenance: { count: 0 } }, merges: { value: 0, provenance: { count: 0 } }, gate_pass_rate: { value: null, numerator: 0, denominator: 0, provenance: { count: 0 } } });
+  const silent = (extra = {}) => ({
+    ["GET " + panelUrl("agents", REPO_A)]: F.envelope([]), ["GET " + panelUrl("log", REPO_A)]: F.envelope([]),
+    ["GET " + panelUrl("stats", REPO_A)]: EMPTY_STATS(), ["GET " + panelUrl("usage", REPO_A)]: F.usage({ items: [], totals: { api_equivalent_usd: 0, tokens: {} } }), ...extra,
+  });
+  const WORDS_HINT = "The engine is running but hasn't reported any activity. Its version may be too old to send events: update the engine.";
+  it("shows on all three panels when the engine is Live and no event has arrived", async () => {
+    const { t } = team({}, silent());
+    await t.load();
+    const v = t.view();
+    expect(v.chip).toBe("Live");
+    for (const k of ["stats", "usage", "log"]) expect(v[k].hint, k).toMatchObject({ text: WORDS_HINT, go: "" });
+  });
+  it("links to the engine update card when one is on the page", async () => {
+    const { t } = team({}, silent({ ["GET " + REPOS_URL]: F.list([F.repo({ engine_update: { behind: { from: "1.4.0", to: "1.5.0" }, update: null } })]) }));
+    await t.load();
+    expect(t.view().usage.hint.go).toBe("Go to the engine update");
+  });
+  it("is hidden when the engine is not running", async () => {
+    const { t } = team({}, silent({ ["GET " + REPOS_URL]: F.list([F.repo({ liveness: "stale" })]) }));
+    await t.load();
+    const v = t.view();
+    expect(v.chip).not.toBe("Live");
+    for (const k of ["stats", "usage", "log"]) expect(v[k].hint, k).toBeNull();
+  });
+  it("is hidden once any engine event exists", async () => {
+    for (const [name, routes] of [
+      ["a log line", silent({ ["GET " + panelUrl("log", REPO_A)]: F.envelope([F.logLine()]) })],
+      ["a cost row", silent({ ["GET " + panelUrl("usage", REPO_A)]: F.usage() })],
+      ["a figure", silent({ ["GET " + panelUrl("stats", REPO_A)]: F.stats() })],
+      ["an agent", silent({ ["GET " + panelUrl("agents", REPO_A)]: F.envelope([F.agent()]) })],
+    ]) {
+      const { t } = team({}, routes);
+      await t.load();
+      const v = t.view();
+      for (const k of ["stats", "usage", "log"]) expect(v[k].hint, name + " " + k).toBeNull();
+    }
+  });
+});

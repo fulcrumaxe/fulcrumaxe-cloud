@@ -144,7 +144,7 @@ function mountApp(contentEl, launchArg) {
   stopBox.hidden = true;
   const startBox = h("div", { class: "tm-panel tm-stopfail", "data-testid": "tm-startfail" });
   startBox.hidden = true;
-  const updateBox = h("div", { class: "tm-panel tm-update", "data-testid": "tm-update" });
+  const updateBox = h("div", { class: "tm-panel tm-update", tabindex: "-1", "data-testid": "tm-update" });
   updateBox.hidden = true;
   const nextBox = h("div", { class: "tm-panel tm-next", role: "group", "aria-label": "Next step", "data-testid": "tm-next" });
   nextBox.hidden = true;
@@ -308,15 +308,17 @@ function mountApp(contentEl, launchArg) {
   }
   // A figure's "(from N events)" is a button that opens what the server knows of those events (kinds, count, event numbers per session); focus stays on it when the list opens.
   const fromBtn = (r) => h("button", { type: "button", class: "tm-btn", "data-testid": "tm-stat-from", "data-focus": "prov-" + r.id, "aria-expanded": r.open ? "true" : "false", "aria-controls": "tm-prov-" + r.id, onClick: () => { want = "prov-" + r.id; team.toggleProv(r.id); } }, r.from.trim());
+  // The "engine is running but sent nothing" hint, with a button to the update card when it is on the page.
+  const hintNodes = (hint, id) => (hint ? [h("p", { class: "tm-muted", role: "status", "data-testid": "tm-noevents-" + id }, hint.text, hint.go ? [" ", h("button", { type: "button", class: "tm-btn", "data-testid": "tm-noevents-go-" + id, onClick: () => { updateBox.scrollIntoView({ block: "center" }); updateBox.focus(); } }, hint.go)] : null)] : []);
   function statsBody(p) {
     if (p.failed) return failedP("stats");
-    return [list(p.view.rows, (r) => h("li", { class: "tm-item", "data-testid": "tm-stat" }, h("strong", { class: "tm-role" }, r.label), ": ", h("bdi", null, r.value), r.prov ? [" ", fromBtn(r), h("ul", { class: "tm-list tm-prov", role: "list", id: "tm-prov-" + r.id, hidden: !r.open, "data-testid": "tm-stat-prov" }, r.prov.map((line) => h("li", null, line)))] : r.from)), p.view.window ? h("p", { class: "tm-muted", "data-testid": "tm-stats-window" }, p.view.window) : null];
+    return [...hintNodes(p.hint, "stats"), list(p.view.rows, (r) => h("li", { class: "tm-item", "data-testid": "tm-stat" }, h("strong", { class: "tm-role" }, r.label), ": ", h("bdi", null, r.value), r.prov ? [" ", fromBtn(r), h("ul", { class: "tm-list tm-prov", role: "list", id: "tm-prov-" + r.id, hidden: !r.open, "data-testid": "tm-stat-prov" }, r.prov.map((line) => h("li", null, line)))] : r.from)), p.view.window ? h("p", { class: "tm-muted", "data-testid": "tm-stats-window" }, p.view.window) : null];
   }
   // The cost panel draws the server's figures as sent (the shared formatter made the strings); a row with no figure says why in words.
   function usageBody(p) {
     if (p.failed) return failedP("usage");
     const v = p.view;
-    return [h("p", { "data-testid": "tm-usage-headrow" }, h("strong", { class: "tm-role" }, v.headlineLabel), ": ", h("span", { "data-testid": "tm-usage-headline" }, v.headline)),
+    return [...hintNodes(p.hint, "usage"), h("p", { "data-testid": "tm-usage-headrow" }, h("strong", { class: "tm-role" }, v.headlineLabel), ": ", h("span", { "data-testid": "tm-usage-headline" }, v.headline)),
       v.window ? h("p", { class: "tm-muted", "data-testid": "tm-usage-window" }, v.window) : null,
       v.rows.length === 0 ? h("p", { class: "tm-muted", "data-testid": "tm-usage-empty" }, v.empty) : list(v.rows, (r) => h("li", { class: "tm-item", "data-testid": "tm-usage-row" }, h("bdi", null, r.label), ": ", h("span", { "data-testid": "tm-usage-value" }, r.value))),
       v.more ? h("p", { class: "tm-muted", "data-testid": "tm-usage-more" }, v.more) : null];
@@ -387,7 +389,7 @@ function mountApp(contentEl, launchArg) {
     swap("p:log-held", logHeld, p.held, () => (p.held ? [h("p", { class: "tm-muted", "data-testid": "tm-log-held" }, p.held.text, ". ",
       p.held.canLoad ? h("button", { type: "button", class: "tm-btn", "data-testid": "tm-log-held-older", "data-focus": "log-held-older", onClick: () => team.watch.older(p.held.oldest) }, p.held.button) : h("span", { "data-testid": "tm-log-held-wait" }, p.held.wait)),
       p.held.note ? h("span", { class: "tm-muted", role: "status", "data-testid": "tm-log-held-note" }, p.held.note) : null] : null));
-    swap("p:log-top", logTop, [p.failed, p.rows.length, p.empty, p.note], () => [h("p", { class: "tm-muted", "data-testid": "tm-log-note" }, p.note), p.failed ? failedP("log") : p.rows.length === 0 ? h("p", { class: "tm-muted", "data-testid": "tm-log-empty" }, p.empty) : null]);
+    swap("p:log-top", logTop, [p.failed, p.rows.length, p.empty, p.note, p.hint], () => [h("p", { class: "tm-muted", "data-testid": "tm-log-note" }, p.note), ...hintNodes(p.hint, "log"), p.failed ? failedP("log") : p.rows.length === 0 ? h("p", { class: "tm-muted", "data-testid": "tm-log-empty" }, p.empty) : null]);
     logList.hidden = p.failed || p.rows.length === 0;
     logList.setAttribute("aria-label", p.label);
     // The rows are swapped in place; the row the person was reading stays where it was, however many rows left the top.
