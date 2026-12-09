@@ -119,7 +119,7 @@ describe('D#598 P8d-2: vercel-connection routes', () => {
     const posted = await call(owner, 'POST', { token });
     expect(posted.status).toBe(201);
     const dto = (await posted.json()) as Dto;
-    expect(Object.keys(dto).sort()).toEqual(['connected_at', 'copy', 'fingerprint', 'rejected_at', 'rotated_at', 'state', 'team_id']);
+    expect(Object.keys(dto).sort()).toEqual(['connected_at', 'copy', 'fingerprint', 'method', 'rejected_at', 'rotated_at', 'sign_in', 'state', 'team_id']);
     expect(dto).toMatchObject({ state: 'connected', team_id: null, rotated_at: null, copy: { headline: 'Vercel is connected', action: 'Replace token', secondary_action: 'Disconnect' } });
     expect(dto.copy.detail).toContain(dto.fingerprint!);
     expect(await (await call(owner, 'GET')).json()).toEqual(dto);

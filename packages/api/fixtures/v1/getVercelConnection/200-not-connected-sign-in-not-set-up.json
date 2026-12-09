@@ -1,0 +1,16 @@
+{
+  "state": "not_connected",
+  "method": null,
+  "sign_in": "not_set_up",
+  "fingerprint": null,
+  "team_id": null,
+  "connected_at": null,
+  "rotated_at": null,
+  "rejected_at": null,
+  "copy": {
+    "headline": "Vercel is not connected",
+    "detail": "Connect Vercel and we can check that your project has the environment variables a step asks for. We read variable names only, never their values.",
+    "action": "Connect Vercel",
+    "secondary_action": null
+  }
+}

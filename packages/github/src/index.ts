@@ -31,6 +31,8 @@ export * from './userInstallations.js';
 export * from './installCallback.js';
 export * from './installationRecheck.js';
 export * from './appBotLogin.js';
+export * from './appBotId.js';
+export * from './leakDetector.js';
 export * from './appBotIdentity.js';
 export * from './installerRecord.js';
 export * from './syncInstallationRepos.js';

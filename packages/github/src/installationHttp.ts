@@ -4,6 +4,7 @@ import { GH_OWNER_LOGIN_RE, GH_REPO_NAME_RE } from "./eventMapper.js";
 import { getInstallationToken, ISSUE_READ_PERMISSIONS, PLANE_PARITY_PERMISSIONS, RECEIPT_BLOCK_PERMISSIONS, RETRACTION_PERMISSIONS, REVERT_PR_PERMISSIONS, SETUP_FINISH_PERMISSIONS, SETUP_LABELS_PERMISSIONS, SETUP_READY_PERMISSIONS, type AccessTokenRequester, type InstallationTokenCache } from "./installationToken.js";
 import { REVERT_PR_DOCUMENT, revertPrVariables } from "./revertPr.js";
 import { pinnedMergeGateBody, pinnedMergeQueueReadBody } from "./mergeGateGraphql.js";
+import { DISABLE_AUTO_MERGE_DOCUMENT, LEAK_DISMISS_MESSAGE } from "./leakDetector.js";
 
 /**
  * D#483 P3: an HTTP client for ONE repository's GitHub API, authenticated as the write App's installation, for the stage
@@ -60,6 +61,10 @@ import { pinnedMergeGateBody, pinnedMergeQueueReadBody } from "./mergeGateGraphq
  *                  the surface it was opened for and allows exactly: a release, `GET` it and `PATCH` it once with a body whose only key is `body`; a comment, `POST /issues/<n>/comments`
  *                  once with a body whose only key is `body`; a Discussion, `POST /graphql` once with exactly the pinned discussion-comment mutation document and the pinned node id.
  *
+ *   - `leak_response` D#845 TR-10: the host-side answer to a bot act on a twin's PUBLIC repository: dismiss ONE review, or disable auto-merge on ONE pull request. Token: the `receipt_block` purpose (`pull_requests: write` and
+ *                  `checks: read`, one repository; the same set, so the same token cache). The client is pinned to the pull request it was opened for and to ONE action, and allows exactly that action once:
+ *                  `PUT /pulls/<n>/reviews/<id>/dismissals` with a body whose only key is the fixed `message`, or `POST /graphql` with exactly the pinned `disablePullRequestAutoMerge` document and the pinned node id.
+ *
  * What it keeps, so a bug in a caller cannot widen it:
  *   - the host is api.github.com and the path must start with `/repos/<owner>/<name>/` for the repository the client was
  *     opened for: any other path throws before a token is used;
@@ -70,7 +75,7 @@ import { pinnedMergeGateBody, pinnedMergeQueueReadBody } from "./mergeGateGraphq
  *     GitHub's own `message` cut short. It never hears a token, a header or a request body.
  */
 
-export type InstallationHttpKind = "read" | "merge_gate" | "runner_pr" | "repo_map" | "branch_delete" | "branch_sync" | "receipt_block" | "retraction" | "revert_pr" | "plane_parity" | "setup_labels" | "twin_issue" | "issue_read" | "setup_finish" | "setup_ready" | "repo_signals";
+export type InstallationHttpKind = "read" | "merge_gate" | "runner_pr" | "repo_map" | "branch_delete" | "branch_sync" | "receipt_block" | "retraction" | "revert_pr" | "plane_parity" | "setup_labels" | "twin_issue" | "issue_read" | "setup_finish" | "setup_ready" | "repo_signals" | "leak_response";
 
 export interface InstallationHttpRequest {
   method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
@@ -122,6 +127,8 @@ export interface InstallationHttpTarget {
   prNumber?: number;
   /** `retraction` only: the one surface the client may write to. Required for that kind, refused for every other. */
   retraction?: RetractionSurface;
+  /** `leak_response` only: the one action the client may take, on `prNumber`. Required for that kind, refused for every other. */
+  leak?: { kind: "dismiss_review"; reviewId: number } | { kind: "disable_auto_merge"; nodeId: string };
 }
 
 /**
@@ -157,7 +164,7 @@ export function repoSignalsAllowed(method: string, path: string, query: Readonly
 const MESSAGE_RE = /[^\x20-\x7e]/g;
 
 /** Kinds whose log line never carries GitHub's own `message` (method, masked path and status only). Per kind, so each new write kind opts in. Shared by `revert_pr` and `retraction`. */
-const QUIET_ERROR_KINDS: ReadonlySet<InstallationHttpKind> = new Set<InstallationHttpKind>(["revert_pr", "retraction", "plane_parity", "repo_signals"]);
+const QUIET_ERROR_KINDS: ReadonlySet<InstallationHttpKind> = new Set<InstallationHttpKind>(["revert_pr", "retraction", "plane_parity", "repo_signals", "leak_response"]);
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
@@ -263,8 +270,9 @@ export function createInstallationHttp(deps: InstallationHttpDeps): (kind: Insta
 
   return async (kind, target) => {
     if (!GH_OWNER_LOGIN_RE.test(target.owner) || !GH_REPO_NAME_RE.test(target.name)) throw new InstallationHttpError("invalid_coordinates");
-    if ((kind === "branch_sync" || kind === "receipt_block" || kind === "revert_pr") !==(target.prNumber !== undefined) || (target.prNumber !== undefined && !(Number.isSafeInteger(target.prNumber) && target.prNumber >= 1))) throw new InstallationHttpError("invalid_coordinates");
+    if ((kind === "branch_sync" || kind === "receipt_block" || kind === "revert_pr" || kind === "leak_response") !==(target.prNumber !== undefined) || (target.prNumber !== undefined && !(Number.isSafeInteger(target.prNumber) && target.prNumber >= 1))) throw new InstallationHttpError("invalid_coordinates");
     if ((kind === "branch_delete" || kind === "branch_sync") !== (target.branch !== undefined) || (target.branch !== undefined && !DELETABLE_BRANCH.test(target.branch))) throw new InstallationHttpError("invalid_coordinates");
+    if ((kind === "leak_response") !== (target.leak !== undefined) || (target.leak !== undefined && !(target.leak.kind === "dismiss_review" ? Number.isSafeInteger(target.leak.reviewId) && target.leak.reviewId >= 1 : target.leak.kind === "disable_auto_merge" && NODE_ID_RE.test(target.leak.nodeId)))) throw new InstallationHttpError("invalid_coordinates");
     if ((kind === "retraction") !== (target.retraction !== undefined) || (target.retraction !== undefined && !validRetractionSurface(target.retraction))) throw new InstallationHttpError("invalid_coordinates");
     const installation = await deps.resolveInstallation(target.repoId);
     if (!installation) throw new InstallationHttpError("no_installation");
@@ -282,6 +290,8 @@ export function createInstallationHttp(deps: InstallationHttpDeps): (kind: Insta
       ...(kind === "branch_delete" || kind === "branch_sync" || kind === "retraction" ? { revoke: revokeInstallationToken } : {}),
       // D#7 DP7-2w: the `revert_pr` purpose, its fixed permission set and its revoke (these override the generic choices above).
       // D#598 P1d-2: the `plane_parity` purpose and its fixed read set, revoked on close.
+      // D#845 TR-10: `leak_response` mints the `receipt_block` purpose's fixed set (pull_requests: write, checks: read), the narrowest existing one that can dismiss a review and disable auto-merge. Cached like that purpose; the client below is what narrows it.
+      ...(kind === "leak_response" ? { purpose: "receipt_block" as const, role: "receipt_block", scope: { repositories: [target.name] as [string], permissions: RECEIPT_BLOCK_PERMISSIONS } } : {}),
       ...(kind === "plane_parity" ? { purpose: "plane_parity" as const, role: "plane_parity", scope: { repositories: [target.name] as [string], permissions: PLANE_PARITY_PERMISSIONS }, revoke: revokeInstallationToken } : {}),
       ...(kind === "revert_pr" ? { purpose: "revert_pr" as const, role: "revert_pr", scope: { repositories: [target.name] as [string], permissions: REVERT_PR_PERMISSIONS }, revoke: revokeInstallationToken } : {}),
       // D#845 ON-8f2b: the `setup_labels` purpose, its fixed permission set and its revoke.
@@ -332,7 +342,7 @@ export function createInstallationHttp(deps: InstallationHttpDeps): (kind: Insta
         // D#694 B7-2: the hosted `read` client may send the one queue read (MERGE_QUEUE_READ_DOCUMENT) and no other document, with the same checks.
         const pinnedBody = (kind === "merge_gate" || kind === "read") && req.method === "POST" && req.path === GRAPHQL_PATH && req.query === undefined ? (kind === "merge_gate" ? pinnedMergeGateBody : pinnedMergeQueueReadBody)(req.body, { owner: target.owner, name: target.name }) : undefined;
         const pinnedGate = pinnedBody !== undefined;
-        const allowed = graphql || pinnedGate || (kind === "revert_pr" && req.method === "POST" && req.path === GRAPHQL_PATH) || (req.method === "GET" && req.path === repoRoot) || (req.path.startsWith(prefix) && PATH_RE.test(req.path));
+        const allowed = graphql || pinnedGate || ((kind === "revert_pr" || kind === "leak_response") && req.method === "POST" && req.path === GRAPHQL_PATH) || (req.method === "GET" && req.path === repoRoot) || (req.path.startsWith(prefix) && PATH_RE.test(req.path));
         if (!allowed || (req.path.includes("..") && !((kind === "merge_gate" && mergeGateCompareAllowed(req.method, req.path, req.query, req.body, prefix)) || (kind === "runner_pr" && runnerPrCompareAllowed(req.method, req.path, req.query, req.body, prefix))))) throw new InstallationHttpError("path_refused");
         // `plane_parity` holds contents:read, so it gets its own EXACT list (no compare, no contents, no other ref).
         if (kind === "plane_parity" && !planeParityAllowed(req.method, req.path, req.query, prefix)) throw new InstallationHttpError("path_refused");
@@ -418,6 +428,20 @@ export function createInstallationHttp(deps: InstallationHttpDeps): (kind: Insta
           if (write && deleted) throw new InstallationHttpError("already_used");
           if (write) deleted = true;
         }
+        // `leak_response` holds pull_requests:write, so it gets the narrowest list there is: its one action, once (see the header).
+        if (kind === "leak_response") {
+          const l = target.leak!;
+          const b = req.body as Record<string, unknown> | undefined;
+          const v = isRecord(b) ? b["variables"] : undefined;
+          const dismiss =
+            l.kind === "dismiss_review" && req.method === "PUT" && req.path === `${prefix}pulls/${target.prNumber}/reviews/${l.reviewId}/dismissals` && req.query === undefined && isRecord(b) && Object.keys(b).join() === "message" && b["message"] === LEAK_DISMISS_MESSAGE;
+          const disable =
+            l.kind === "disable_auto_merge" && req.method === "POST" && req.path === GRAPHQL_PATH && req.query === undefined && isRecord(b) && Object.keys(b).sort().join() === "query,variables" && b["query"] === DISABLE_AUTO_MERGE_DOCUMENT &&
+            isRecord(v) && JSON.stringify(v) === JSON.stringify({ id: l.nodeId });
+          if (!dismiss && !disable) throw new InstallationHttpError("path_refused");
+          if (deleted) throw new InstallationHttpError("already_used");
+          deleted = true;
+        }
         // `revert_pr` holds contents:write and pull_requests:write, so it gets the narrowest list there is: read the one pull request, then send the one pinned mutation, once.
         if (kind === "revert_pr") {
           const b = req.body as Record<string, unknown> | undefined;
@@ -451,7 +475,7 @@ export function createInstallationHttp(deps: InstallationHttpDeps): (kind: Insta
             headers: {
               accept: "application/vnd.github+json",
               authorization: `Bearer ${token}`,
-              ...(kind === "branch_delete" || kind === "receipt_block" || kind === "retraction" || kind === "revert_pr" || kind === "plane_parity" || kind === "setup_labels" || kind === "twin_issue" || kind === "issue_read" || kind === "repo_signals" || kind === "setup_finish" || kind === "setup_ready" ? { "user-agent": "fulcrumaxe-cloud" } : {}),
+              ...(kind === "branch_delete" || kind === "receipt_block" || kind === "retraction" || kind === "revert_pr" || kind === "plane_parity" || kind === "setup_labels" || kind === "twin_issue" || kind === "issue_read" || kind === "repo_signals" || kind === "setup_finish" || kind === "setup_ready" || kind === "leak_response" ? { "user-agent": "fulcrumaxe-cloud" } : {}),
               "x-github-api-version": "2022-11-28",
               ...(sendBody !== undefined ? { "content-type": "application/json" } : {}),
             },

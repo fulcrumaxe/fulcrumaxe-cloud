@@ -8,6 +8,7 @@ export declare const HANDLED_EVENT_NAMES: readonly [
   'discussion_comment',
   'pull_request',
   'pull_request_review',
+  'pull_request_review_comment',
   'push',
   'check_run',
   'check_suite',

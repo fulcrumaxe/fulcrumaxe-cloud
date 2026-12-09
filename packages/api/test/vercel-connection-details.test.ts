@@ -144,7 +144,7 @@ describe('D#598 P8d-3a: GET /api/v1/vercel-connection/details', () => {
   it('not connected: no names, no check', async () => {
     const owner = await seedAccountWithMember(admin, { role: 'owner' });
     const body = await details(owner);
-    expect(body).toEqual({ state: 'not_connected', names: null, check: null });
+    expect(body).toEqual({ state: 'not_connected', method: null, sign_in: 'not_set_up', names: null, check: null });
     pin('not-connected', body);
   });
 
@@ -153,7 +153,7 @@ describe('D#598 P8d-3a: GET /api/v1/vercel-connection/details', () => {
     vercel.team(TEAM, 'Acme Studio').project('web-app', [], { teamId: TEAM }).project('api', [], { teamId: TEAM }).project('not-ours');
     const token = await connect(owner, { teamId: TEAM });
     const body = await details(owner);
-    expect(body).toEqual({ state: 'connected', names: { status: 'ok', team_name: 'Acme Studio', projects: ['api', 'web-app'], truncated: false }, check: null });
+    expect(body).toEqual({ state: 'connected', method: 'token', sign_in: 'not_set_up', names: { status: 'ok', team_name: 'Acme Studio', projects: ['api', 'web-app'], truncated: false }, check: null });
     pin('connected-team', body);
     noLeak(owner, token, body);
   });
@@ -163,7 +163,7 @@ describe('D#598 P8d-3a: GET /api/v1/vercel-connection/details', () => {
     vercel.project('solo');
     await connect(owner);
     const plain = await member(owner.accountId, 'member');
-    expect(await details(plain)).toEqual({ state: 'connected', names: { status: 'ok', team_name: null, projects: ['solo'], truncated: false }, check: null });
+    expect(await details(plain)).toEqual({ state: 'connected', method: 'token', sign_in: 'not_set_up', names: { status: 'ok', team_name: null, projects: ['solo'], truncated: false }, check: null });
   });
 
   it('the latest check is reported with a sentence naming the project: set, not set yet', async () => {
@@ -260,7 +260,7 @@ describe('D#598 P8d-3a: GET /api/v1/vercel-connection/details', () => {
     const token = await connect(owner);
     vercel.failNext('http_429');
     const body = await details(owner);
-    expect(body).toEqual({ state: 'connected', names: { status: 'unavailable' }, check: null });
+    expect(body).toEqual({ state: 'connected', method: 'token', sign_in: 'not_set_up', names: { status: 'unavailable' }, check: null });
     pin('names-unavailable', body);
     noLeak(owner, token, body);
     expect((await request(owner, 'GET', '')).status).toBe(200);
@@ -274,7 +274,7 @@ describe('D#598 P8d-3a: GET /api/v1/vercel-connection/details', () => {
     await connect(owner, { teamId: TEAM });
     expect((await details(owner)).names).toMatchObject({ team_name: 'First Team', projects: ['first'] });
     expect((await request(owner, 'DELETE', '')).status).toBe(204);
-    expect(await details(owner)).toEqual({ state: 'not_connected', names: null, check: null });
+    expect(await details(owner)).toEqual({ state: 'not_connected', method: null, sign_in: 'not_set_up', names: null, check: null });
     vercel.team('team_second1', 'Second Team').project('second', [], { teamId: 'team_second1' });
     await connect(owner, { teamId: 'team_second1' });
     expect((await details(owner)).names).toMatchObject({ team_name: 'Second Team', projects: ['second'] });
@@ -290,6 +290,6 @@ describe('D#598 P8d-3a: GET /api/v1/vercel-connection/details', () => {
     const viaToken = await handleApiRequest(new Request(`${BASE}/details`, { headers: { authorization: `Bearer ${plaintext}` } }), appUserPool, platformOpsPool, ROUTES);
     expect(viaToken.status).toBe(403);
     expect(((await viaToken.json()) as { error: { code: string } }).error.code).toBe('session_required');
-    expect(await details(stranger)).toEqual({ state: 'not_connected', names: null, check: null });
+    expect(await details(stranger)).toEqual({ state: 'not_connected', method: null, sign_in: 'not_set_up', names: null, check: null });
   });
 });

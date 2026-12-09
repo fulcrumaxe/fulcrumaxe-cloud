@@ -14,6 +14,7 @@ import { nodeHttpsPinnedRequester, type PinnedRequester } from "../app/api/gh-pr
 const HOST = "api.vercel.com";
 const PATH_RE = /^\/v10\/projects\/[a-z0-9._-]{1,100}\/env$/;
 const CHECK_PATH = "/v10/projects";
+const OAUTH_TOKEN_PATH = "/login/oauth/token";
 const TEAM_PATH_RE = /^\/v2\/teams\/team_[A-Za-z0-9]{1,64}$/;
 
 function abortable(stream: ReadableStream<Uint8Array>, signal: AbortSignal | undefined): ReadableStream<Uint8Array> {
@@ -48,8 +49,12 @@ export function createPinnedVercelFetch(deps: { resolveUpstream?: (host: string)
     const refuse = (why: string): never => {
       throw new Error(`pinned vercel fetch: ${why}`);
     };
-    if ((init?.method ?? "GET") !== "GET") refuse("only GET");
-    if (init?.body !== undefined && init.body !== null) refuse("no request body");
+    const method = init?.method ?? "GET";
+    // AR-06: the one write is the sign-in token endpoint (code and refresh exchanges), a form body of at most 8 KB. Every other request is a bodiless GET.
+    const tokenPost = method === "POST";
+    if (method !== "GET" && !tokenPost) refuse("only GET");
+    if (!tokenPost && init?.body !== undefined && init.body !== null) refuse("no request body");
+    if (tokenPost && (typeof init?.body !== "string" || init.body.length === 0 || init.body.length > 8192)) refuse("the token request needs a short form body");
     let url: URL;
     try {
       url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : "");
@@ -58,8 +63,10 @@ export function createPinnedVercelFetch(deps: { resolveUpstream?: (host: string)
       return refuse("not a URL");
     }
     if (url.protocol !== "https:" || url.hostname !== HOST || url.port !== "" || url.username !== "" || url.password !== "" || url.hash !== "") refuse("only https://api.vercel.com");
-    // P8d-2: the one other request is the connect-time token check, `GET /v10/projects?limit=&teamId=` (can this token list projects), with no other query key.
-    if (url.pathname === CHECK_PATH) {
+    if (tokenPost) {
+      if (url.pathname !== OAUTH_TOKEN_PATH || url.search !== "") refuse("POST only to /login/oauth/token");
+    } else if (url.pathname === CHECK_PATH) {
+      // P8d-2: the connect-time token check, `GET /v10/projects?limit=&teamId=` (can this token list projects), with no other query key.
       if ([...url.searchParams.keys()].some((k) => k !== "limit" && k !== "teamId")) refuse("only limit and teamId on /v10/projects");
     } else if (TEAM_PATH_RE.test(url.pathname)) {
       if (url.search !== "") refuse("no query on /v2/teams/<team id>");
@@ -75,7 +82,7 @@ export function createPinnedVercelFetch(deps: { resolveUpstream?: (host: string)
     const address = addresses[0];
     if (address === undefined) return refuse("no address");
     const aborted = new Promise<never>((_, reject) => signal?.addEventListener("abort", () => reject(signal.reason), { once: true }));
-    const res = await Promise.race([forwardPinned({ host: HOST, address, method: "GET", path: `${url.pathname}${url.search}`, headers, body: null }), aborted]);
+    const res = await Promise.race([forwardPinned({ host: HOST, address, method, path: `${url.pathname}${url.search}`, headers, body: tokenPost ? new TextEncoder().encode(init!.body as string) : null }), aborted]);
     if (res.status >= 300 && res.status < 400) {
       await res.bodyStream?.cancel().catch(() => undefined);
       return refuse("redirect refused");

@@ -1,5 +1,7 @@
 {
   "state": "connected",
+  "method": "token",
+  "sign_in": "not_set_up",
   "names": {
     "status": "ok",
     "team_name": null,

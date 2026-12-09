@@ -76,7 +76,7 @@ describe('D#598 P8d-2: sealed Vercel connection', () => {
     const t = await seedAccountWithMember(admin, 'owner');
     const token = freshToken();
     const view = await connectVercel(ctxOf(t), { token });
-    expect(Object.keys(view).sort()).toEqual(['connected_at', 'fingerprint', 'rejected_at', 'rotated_at', 'state', 'team_id']);
+    expect(Object.keys(view).sort()).toEqual(['connected_at', 'fingerprint', 'method', 'rejected_at', 'rotated_at', 'state', 'team_id']);
     expect(view.state).toBe('connected');
     expect(view.fingerprint).toMatch(/^[0-9a-f]{4}$/);
     expect(JSON.stringify(view)).not.toContain(token);

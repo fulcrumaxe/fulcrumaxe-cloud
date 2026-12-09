@@ -13,6 +13,8 @@ export const HANDLED_EVENT_NAMES = Object.freeze([
   'discussion_comment',
   'pull_request',
   'pull_request_review',
+  // D#845 TR-10: a review comment is read by the leak detector only; it maps to no work item change.
+  'pull_request_review_comment',
   'push',
   // D#519 MQ3-b: CI results are only a wake-up signal for the merge queue (`onRepoEvent`); they map to no work item change.
   'check_run',

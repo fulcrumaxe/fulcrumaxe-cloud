@@ -1,5 +1,7 @@
 {
   "state": "not_connected",
+  "method": null,
+  "sign_in": "not_set_up",
   "names": null,
   "check": null
 }

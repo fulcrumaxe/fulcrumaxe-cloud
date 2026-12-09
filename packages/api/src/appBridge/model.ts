@@ -4,7 +4,7 @@ import { ARTIFACT_MODEL, ModelCallError, artifactTurn, type ModelCallCtx } from 
 import { reportError } from "@fx/telemetry";
 import { ApiError } from "../errors.js";
 import { platformOpsPool } from "../sse/pools.js";
-import { MODEL_CALL_TIMEOUT_MS, MODEL_MAX_INPUT_BYTES, MODEL_MAX_OUTPUT_TOKENS } from "./modelCaps.js";
+import { DEFAULT_MODEL_LIMITS, MODEL_CALL_TIMEOUT_MS, type ModelLimits } from "./modelCaps.js";
 
 /**
  * Artifact model call (D#934 AR-04): what the `model.call` bridge op does once the bridge has checked the install, scope, role and limits.
@@ -41,16 +41,16 @@ export interface ModelCallArgs {
 }
 
 /** Checks the app's arguments before anything is charged. Nothing else is accepted; sizes are in UTF-8 bytes. */
-export function parseModelArgs(args: Record<string, unknown>): ModelCallArgs {
+export function parseModelArgs(args: Record<string, unknown>, limits: ModelLimits = DEFAULT_MODEL_LIMITS): ModelCallArgs {
   for (const k of Object.keys(args)) if (k !== "prompt" && k !== "system" && k !== "max_tokens") throw new ApiError(400, "invalid_request", "the request is not valid");
   const { prompt, system, max_tokens } = args;
   if (typeof prompt !== "string" || prompt.trim() === "") throw new ApiError(400, "invalid_request", "the request is not valid");
   if (system !== undefined && typeof system !== "string") throw new ApiError(400, "invalid_request", "the request is not valid");
   if (max_tokens !== undefined && (typeof max_tokens !== "number" || !Number.isInteger(max_tokens) || max_tokens < 1)) throw new ApiError(400, "invalid_request", "the request is not valid");
   // The cap is on what the app sent. The gateway refuses an empty message, so an app that sends no system text gets a fixed one-line default (not counted).
-  if (Buffer.byteLength(prompt, "utf8") + Buffer.byteLength(system ?? "", "utf8") > MODEL_MAX_INPUT_BYTES) throw modelRefusal("input_too_large");
+  if (Buffer.byteLength(prompt, "utf8") + Buffer.byteLength(system ?? "", "utf8") > limits.maxInputBytes) throw modelRefusal("input_too_large");
   const sys = system === undefined || system.trim() === "" ? DEFAULT_SYSTEM : system;
-  return { prompt, system: sys, maxTokens: Math.min(max_tokens ?? MODEL_MAX_OUTPUT_TOKENS, MODEL_MAX_OUTPUT_TOKENS) };
+  return { prompt, system: sys, maxTokens: Math.min(max_tokens ?? limits.maxOutputTokens, limits.maxOutputTokens) };
 }
 
 /** Reads the provider shape without opening the key: no connection and a non-gateway key both send nothing. */

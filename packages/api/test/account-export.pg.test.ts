@@ -88,7 +88,7 @@ describe('PH-3.13 H6a: account export', () => {
     expect('bundle_sha256').toMatch(FORBIDDEN_COLUMN);
     expect(isForbiddenColumn('apps', 'bundle_sha256')).toBe(true);
     expect(isForbiddenColumn('app_versions', 'bundle_sha256')).toBe(false);
-    expect(Object.keys(APP_EXCLUDED_REASONS).sort()).toEqual(['app_audit', 'app_backends', 'app_blob_refs', 'app_bridge_calls', 'app_install_secrets']);
+    expect(Object.keys(APP_EXCLUDED_REASONS).sort()).toEqual(['app_audit', 'app_backends', 'app_blob_refs', 'app_bridge_calls', 'app_install_secrets', 'app_model_limits']);
     for (const t of Object.keys(APP_EXCLUDED_REASONS)) expect(excluded.has(t), t).toBe(true);
     // Entries read through a function name a function call, never a bare table.
     for (const e of EXPORT_MANIFEST.filter((x) => x.viaFunction)) expect(e.from, e.key).toMatch(/^app_export_[a-z]+\(\)$/);
