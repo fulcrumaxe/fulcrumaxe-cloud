@@ -80,7 +80,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 export type SlotType = { t: "enum"; of: readonly string[] } | { t: "int"; min: number; max: number } | { t: "uuid" } | { t: "id"; re: RegExp } | { t: "note" };
 const int = (min: number, max: number): SlotType => ({ t: "int", min, max });
 
-export const PROMPT_KINDS = ["loop", "checkin", "start_day_scheduled", "start_day", "request_spawn", "stop_agent", "answer_ask", "set_dial", "reorient"] as const;
+export const PROMPT_KINDS = ["loop", "continue", "checkin", "start_day_scheduled", "start_day", "request_spawn", "stop_agent", "answer_ask", "set_dial", "reorient"] as const;
 export type PromptKind = (typeof PROMPT_KINDS)[number];
 
 interface Template {
@@ -91,6 +91,8 @@ interface Template {
 const STOP = "Then stop and wait for the next message.";
 export const TEMPLATES: Record<PromptKind, Template> = {
   loop: { text: `Run one loop iteration now: scan for new work and route it. ${STOP}`, slots: {} },
+  // HOST-CONTINUOUS-TURNS: sent right after a turn when the engine's state files show work still pending. It carries nothing from the files.
+  continue: { text: `The engine still has ready work. Act on it now within the usual spawn checks and the dials: start what is ready, advance open merge lanes, and leave only what waits on an owner ask. ${STOP}`, slots: {} },
   checkin: { text: `Run the check-in named {name} now. ${STOP}`, slots: { name: { t: "id", re: ROW_KEY_PATTERN } } },
   // EB-12c: sent first after the host's context was compacted. No slots: it carries nothing but its own words.
   reorient: { text: `Your context was just compacted, so re-orient before anything else: read the PM Brain issue, the last 20 team-log lines, your memory and today's plan. ${STOP}`, slots: {} },

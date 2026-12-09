@@ -57,7 +57,7 @@ process.stdin.on("data", (d) => {
     log({ event: "user", text: m.message.content });
     if (after && n === after) out({ type: "system", subtype: "compact_boundary", session_id: sid, compact_metadata: { trigger: "auto", pre_tokens: 1 } });
     if (silent && n === silent) continue;
-    out({ type: "result", subtype: "success", is_error: false, session_id: sid, usage: { input_tokens: 1, output_tokens: 2, cache_read_input_tokens: 3, cache_creation_input_tokens: 4 }, modelUsage: { "claude-haiku-4": {} } });
+    out({ type: "result", subtype: "success", is_error: false, session_id: sid, ...(process.env.FAKE_NO_USAGE ? {} : { usage: { input_tokens: 1, output_tokens: 2, cache_read_input_tokens: 3, cache_creation_input_tokens: 4 }, modelUsage: { "claude-haiku-4": {} } }) });
   }
 });
 process.stdin.on("end", () => process.exit(0));
@@ -954,6 +954,52 @@ describe("EB-12c.6 the tick label follows the init line through the real command
     const ended = readFileSync(path.join(w.state, SPOOL_FILE), "utf8").trim().split("\n").map((l) => EngineEvent.parse(JSON.parse(l))).filter((l) => l.kind === "tick_ended");
     expect(ended.length).toBeGreaterThan(0);
     for (const l of ended) expect(l.credential_mode).toBe("api_key");
+  });
+});
+
+describe("host turn usage reaches the spool as usage_tick events", () => {
+  const run = async (extraEnv: Record<string, string>): Promise<Array<Record<string, unknown>>> => {
+    setSetting(w.runnerState, ENGINE_LOOP_MINUTES_KEY, "5");
+    let stop: ((r: "machine_shutdown") => void) | undefined;
+    const rt: EngineHostRuntime = {
+      platform: "linux",
+      locateClaude: () => w.claude,
+      inspectClaude: async () => true,
+      ownPid: process.pid,
+      processStart: (pid) => (pid === process.pid ? "T0" : `st-${pid}`),
+      readCgroup: () => undefined,
+      onProcessExit: () => undefined,
+      launch: (spec) => launchFake(spec, extraEnv),
+      env: w.fakeEnv,
+      isAlive: alive,
+      scopeAvailable: async () => true,
+      killHost: async (h) => void process.kill(-h.pid, "SIGKILL"),
+      killScope: async () => undefined,
+      now: () => w.now.t,
+      after,
+      shutdown: () => new Promise((resolve) => (stop = resolve)),
+    };
+    const done = engineHostCommand(["start"], { out: () => undefined, stateDir: w.runnerState } as never, { engineStateDirOverride: w.state, home: w.dir, deps: { platform: "linux", uid } as never, runtime: rt });
+    await until(() => w.timers.some((t) => t.live && t.ms === POLL_MS), "the ticker's poll timer");
+    await until(() => w.records().some((r) => r.event === "start"), "the host");
+    await new Promise((r) => setTimeout(r, 100)); // its init line
+    w.now.t += 5 * MIN;
+    [...w.timers].reverse().find((t) => t.live && t.ms === POLL_MS)!.fn();
+    await until(() => w.users().length >= 1, "the loop tick");
+    await new Promise((r) => setTimeout(r, 150)); // its result line
+    stop?.("machine_shutdown");
+    expect(await done).toBe(0);
+    return readFileSync(path.join(w.state, SPOOL_FILE), "utf8").trim().split("\n").map((l) => EngineEvent.parse(JSON.parse(l)) as unknown as Record<string, unknown>);
+  };
+  it("sends one usage_tick for the turn, with the raw counts of its result line, the model and the window since the host came up", async () => {
+    const ticks = (await run({ FAKE_KEY_SOURCE: "none" })).filter((e) => e["kind"] === "usage_tick");
+    expect(ticks).toHaveLength(1);
+    expect(ticks[0]).toMatchObject({ model_tier: "claude-haiku-4", input_tokens: 1, output_tokens: 2, cache_read_tokens: 3, cache_write_tokens: 4, window_s: 300 });
+  });
+  it("sends no usage_tick for a turn whose result carries no usage (not recorded, never zero)", async () => {
+    const events = await run({ FAKE_KEY_SOURCE: "none", FAKE_NO_USAGE: "1" });
+    expect(events.some((e) => e["kind"] === "tick_ended")).toBe(true);
+    expect(events.filter((e) => e["kind"] === "usage_tick")).toEqual([]);
   });
 });
 

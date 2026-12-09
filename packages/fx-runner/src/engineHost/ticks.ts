@@ -19,12 +19,22 @@
  *    next tick early;
  *  - an `agent_started` carries no command id, so a spawn is matched by (role, discussion) alone: one event settles the oldest waiting request for that pair, and an
  *    agent the Team Lead spawned for the same pair on its own can settle an owner's request. A request for a pair that is already running is `not_confirmed`.
+ * HOST-CONTINUOUS-TURNS: when a turn ends `ok` and the engine's state files say work is pending (`pendingWork.ts`: the ready queue and open merge lanes, minus whatever an
+ * open ask holds), the ticker sends the next turn at once as a `loop`-kind tick (key `chain`) instead of waiting for the timer, so the timed tick is only the idle heartbeat. It
+ * stays inside the same rules as any tick (single flight, a halt, a closed operate switch and `pause_loop` stop it) and three more: at most `CHAIN_MAX_PER_HOUR` chained turns in any
+ * hour, at most `CHAIN_MAX_CONSECUTIVE` in a row (any other tick resets the run), and none when the pending work is exactly what it was when the previous chained turn was sent
+ * (that turn changed nothing, so another would only spend the hour's turns; the memory of it lasts across ordinary ticks). Only ready items and open merge lanes count as work: a running
+ * agent alone never chains. Work that waits only on an ask does not count, so it chains again once the ask is answered.
+ * The chain caps (`chainSentAt`, `chainRun`, the last fingerprint) are kept in memory and the hour is measured on the wall clock (`deps.now`), so they are bounded, not absolute:
+ * they start empty each time `engine-host start` runs, and a restarted host does not chain until one ordinary tick has ended, so a restart buys at most one run of `CHAIN_MAX_CONSECUTIVE`
+ * extra turns; a clock that jumps forward empties the hour window (the in-a-row cap still holds), and one that jumps back only keeps entries longer, which is the safe direction.
  * EB-12c adds the `reorient` tick: sent first (before queued ticks, and even while paused) after the host's context was compacted.
  */
 import { EngineCommand, ROW_KEY_PATTERN, type EngineCommandAck } from "@fulcrumaxe/runner-protocol";
 import { EngineStateError } from "../engineBridge/stateFiles.js";
 import type { AnsweredStore } from "./answered.js";
 import type { Claimed, HostInbox } from "./hostInbox.js";
+import { hasWork, type PendingWork } from "./pendingWork.js";
 import { renderPrompt } from "./prompts.js";
 import type { TurnResult } from "./supervisor.js";
 
@@ -35,6 +45,10 @@ export const LOOP_MIN_BOUNDS = { min: 5, max: 60 } as const;
 export const CONFIRM_MS = 10 * 60_000;
 /** A turn that has sent no `result` this long is given up: its tick ends as an error and the queue moves on. */
 export const TURN_MAX_MS = 30 * 60_000;
+/** Chained turns allowed in any rolling hour, and in a row. `TickerDeps.chain` may change them. */
+export const CHAIN_MAX_PER_HOUR = 12;
+export const CHAIN_MAX_CONSECUTIVE = 6;
+const HOUR_MS = 60 * 60_000;
 /** The kinds a halt does not stop: they only answer, pause or stop. */
 const WHILE_HALTED: ReadonlySet<string> = new Set(["answer_ask", "pause_loop", "stop_agent"]);
 
@@ -84,6 +98,10 @@ export interface TickerDeps {
   turnTimeoutMs?: number | undefined;
   /** The agent events seen since the last call (the engine's `agent_started` / `agent_stopped`); read at every poll and handed to `noteAgentEvent`. Never throws. */
   agentEvents?: (() => AgentEvent[]) | undefined;
+  /** HOST-CONTINUOUS-TURNS: what the engine's state files say is pending, or undefined when they cannot be read. Left out, turns never chain. */
+  pendingWork?: (() => PendingWork | undefined) | undefined;
+  /** Caps on chained turns; default `CHAIN_MAX_PER_HOUR` and `CHAIN_MAX_CONSECUTIVE`. */
+  chain?: { maxPerHour?: number | undefined; maxConsecutive?: number | undefined } | undefined;
 }
 
 export interface Ticker {
@@ -101,7 +119,7 @@ export interface Ticker {
   request(kind: "loop" | "start_day" | "checkin", name?: string): boolean;
   /** Ends the ticker: queued commands are refused (`host_not_running`), a command in flight or waiting to be confirmed is `not_confirmed`. */
   close(): void;
-  counts(): { dropped: number; queued: number; paused: boolean; outcomeWriteFailures: number; timedOut: number };
+  counts(): { dropped: number; queued: number; paused: boolean; outcomeWriteFailures: number; timedOut: number; chained: number; chainCapped: number };
 }
 
 interface Confirm {
@@ -155,6 +173,13 @@ export function createTicker(deps: TickerDeps): Ticker {
   let cancelPoll: (() => void) | undefined;
   const due: Array<{ key: string; kind: TickKind; every: number; next: number; make: () => Tick }> = [];
   let startDayDate = "";
+  const chainSentAt: number[] = [];
+  let chainRun = 0;
+  let lastChainFingerprint: string | undefined;
+  let chained = 0;
+  let chainCapped = 0;
+  const maxPerHour = deps.chain?.maxPerHour ?? CHAIN_MAX_PER_HOUR;
+  const maxConsecutive = deps.chain?.maxConsecutive ?? CHAIN_MAX_CONSECUTIVE;
 
   const loopMsOf = (s: TickSettings): number => clamp(Math.floor(s.loopMin ?? LOOP_MIN_DEFAULT) || LOOP_MIN_DEFAULT, LOOP_MIN_BOUNDS.min, LOOP_MIN_BOUNDS.max) * 60_000;
   const loopTick = (): Tick => ({ key: "loop", kind: "loop", prompt: renderPrompt("loop") });
@@ -220,6 +245,14 @@ export function createTicker(deps: TickerDeps): Ticker {
       // Marked when it is sent, not when the engine records it: if the host dies in between, the ask stays answered and the owner's second answer is refused. That is the safe direction, since a second answer could only record twice.
       if (cmd?.askId !== undefined) answered.mark(cmd.askId, deps.now());
       queue.shift();
+      if (tick.key === "chain") {
+        chainSentAt.push(deps.now());
+        chainRun++;
+        chained++;
+      } else {
+        // Only the run in a row ends. The fingerprint is kept across ordinary ticks, so work that nothing has changed since the last chained turn does not chain again after a timed tick either.
+        chainRun = 0;
+      }
       const flight = { tick, at: deps.now() };
       inFlight = flight;
       cancelTurn = deps.after(turnMs, () => {
@@ -273,7 +306,33 @@ export function createTicker(deps: TickerDeps): Ticker {
       if (outcome !== "ok") settle(name, { outcome: "not_confirmed" });
       else if (tick.command?.confirm === undefined) settle(name, { outcome: "applied" });
     }
+    if (outcome === "ok") chainNext();
     pump();
+  }
+
+  /** HOST-CONTINUOUS-TURNS: after a turn that ended `ok`, queues the next turn now when the engine's state files say work is pending and the caps allow it. */
+  function chainNext(): void {
+    if (closed || paused || orphan || queue.length > 0 || deps.pendingWork === undefined) return;
+    if (deps.gate() !== undefined) return;
+    let work: PendingWork | undefined;
+    try {
+      work = deps.pendingWork();
+    } catch {
+      // fx-swallow-ok: a reader that throws is "no pending work": the timed tick is the fallback, said once in the log in fixed words
+      logFixed("the pending-work check failed");
+      return;
+    }
+    if (work === undefined || !hasWork(work)) return;
+    // The work is what it was when the last chained turn was sent: that turn changed nothing, so wait for the timer (or for something to change).
+    if (work.fingerprint === lastChainFingerprint) return;
+    const t = deps.now();
+    while (chainSentAt.length > 0 && t - chainSentAt[0]! >= HOUR_MS) chainSentAt.shift();
+    if (chainRun >= maxConsecutive || chainSentAt.length >= maxPerHour) {
+      chainCapped++;
+      return;
+    }
+    lastChainFingerprint = work.fingerprint;
+    enqueue({ key: "chain", kind: "loop", prompt: renderPrompt("continue") });
   }
 
   function apply(c: Claimed): void {
@@ -504,7 +563,7 @@ export function createTicker(deps: TickerDeps): Ticker {
       for (const name of [...waiting.keys()]) settle(name, { outcome: "not_confirmed" });
       inFlight = undefined;
     },
-    counts: () => ({ dropped, queued: queue.length, paused, outcomeWriteFailures: writeFailures, timedOut }),
+    counts: () => ({ dropped, queued: queue.length, paused, outcomeWriteFailures: writeFailures, timedOut, chained, chainCapped }),
   };
   return api;
 }

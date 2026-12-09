@@ -260,7 +260,9 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
     try {
       const state = deps.readBridgeState();
       if (state === undefined || !state.bridge_enabled || !state.operate_enabled) return "operate_off";
-      if (readHaltFile(deps.stateDir, deps.uid)?.halted === true) return "halted";
+      const halt = readHaltFile(deps.stateDir, deps.uid);
+      // A stop a person made on this machine (`engine-host stop`) is reported as that (`stopped_by_person`, a word the wire already has), so the workspace can say "stopped on the machine" and not "halted".
+      if (halt?.halted === true) return halt.local_stop === true ? "stopped_by_person" : "halted";
       return undefined;
     } catch (error) {
       if (error instanceof EngineStateError) return "halted";
