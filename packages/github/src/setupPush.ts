@@ -1,6 +1,6 @@
 import type { AppCredentialsSource } from "./appCredentials.js";
 import { GH_OWNER_LOGIN_RE, GH_REPO_NAME_RE } from "./eventMapper.js";
-import { ENGINE_SESSION_PERMISSIONS, getInstallationToken, SETUP_PUSH_PERMISSIONS, type AccessTokenRequester, type InstallationTokenCache } from "./installationToken.js";
+import { ENGINE_CODE_PR_PERMISSIONS, ENGINE_CODE_PUSH_PERMISSIONS, ENGINE_SESSION_PERMISSIONS, getInstallationToken, SETUP_PUSH_PERMISSIONS, TWO_REPO_CHECK_READ_PERMISSIONS, type AccessTokenRequester, type InstallationTokenCache } from "./installationToken.js";
 
 /**
  * D#845 ON-8f: the one credential of a project setup's push. `mint` finds the repository's own installation (our `repos` and `installations` rows) and mints a `setup_push` token: this one repository, `contents: write` and
@@ -27,8 +27,14 @@ export interface SetupPushDeps {
   fetchImpl?: typeof fetch;
 }
 
-/** D#845 ON-18: the same port, minting for a running engine session (`engine_session`: the five permissions, one repository) instead of a setup's push. */
-export function createSetupPushPort(deps: SetupPushDeps, purpose: "setup_push" | "engine_session" = "setup_push"): SetupPushPort {
+/**
+ * D#845 ON-18: the same port, minting for a running engine session (`engine_session`: the five permissions, one repository) instead of a setup's push. D#845 TR-3: `engine_code_pr` (the public code repository's PR token) and `engine_code_push`
+ * (its host-only push token) are two more of the same shape; each purpose has its own fixed permission set, and the caller never names one.
+ */
+export type SetupPushPurpose = "setup_push" | "engine_session" | "engine_code_pr" | "engine_code_push" | "two_repo_check_read";
+const PERMISSIONS_OF: Readonly<Record<SetupPushPurpose, Readonly<Record<string, "read" | "write">>>> = { setup_push: SETUP_PUSH_PERMISSIONS, engine_session: ENGINE_SESSION_PERMISSIONS, engine_code_pr: ENGINE_CODE_PR_PERMISSIONS, engine_code_push: ENGINE_CODE_PUSH_PERMISSIONS, two_repo_check_read: TWO_REPO_CHECK_READ_PERMISSIONS };
+
+export function createSetupPushPort(deps: SetupPushDeps, purpose: SetupPushPurpose = "setup_push"): SetupPushPort {
   const fetchImpl = deps.fetchImpl ?? fetch;
   const revoke = async (token: string): Promise<void> => {
     try {
@@ -54,7 +60,7 @@ export function createSetupPushPort(deps: SetupPushDeps, purpose: "setup_push" |
         appKind: installation.appKind,
         purpose,
         role: purpose,
-        scope: { repositories: [repo.name], permissions: purpose === "engine_session" ? ENGINE_SESSION_PERMISSIONS : SETUP_PUSH_PERMISSIONS },
+        scope: { repositories: [repo.name], permissions: PERMISSIONS_OF[purpose] },
         appCredentials: deps.appCredentials,
         requester: deps.requester,
         cache: deps.cache,

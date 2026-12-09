@@ -157,6 +157,16 @@ export interface RunnerCloudDeps {
   setupPush?: { mint(repo: { id: string; owner: string; name: string }): Promise<{ token: string; expiresAt: Date }>; revoke(token: string): Promise<void> } | null;
   /** D#845 ON-18: mints and revokes the repo-scoped token of a running engine session (an `engine_session` installation token for one customer repository). Null while it is not configured; the repo-token route then answers 503 `not_configured`. */
   engineRepoToken?: { mint(repo: { id: string; owner: string; name: string }): Promise<{ token: string; expiresAt: Date }>; revoke(token: string): Promise<void> } | null;
+  /**
+   * D#845 TR-3: the public code repository's credentials of a two-repo twin. `pr` mints (an `engine_code_pr` token: pull requests write, checks and statuses read) and `push` mints (an `engine_code_push` token: contents write, the host only), each
+   * for one repository, never cached, and each with the revoke of a token that was made and not handed out. `openCheck` opens the GitHub reads of the two-repo check for the two repositories (FU-559: an `administration: read` installation
+   * token each, minted on first use) and `close` revokes them. Null while it is not configured; the two routes then answer 503 `not_configured`.
+   */
+  engineCodeToken?: {
+    pr: { mint(repo: { id: string; owner: string; name: string }): Promise<{ token: string; expiresAt: Date }>; revoke(token: string): Promise<void> };
+    push: { mint(repo: { id: string; owner: string; name: string }): Promise<{ token: string; expiresAt: Date }>; revoke(token: string): Promise<void> };
+    openCheck(repos: Array<{ id: string; owner: string; name: string }>): { deps: import("@fx/core/src/repos/twinTwoRepo.js").TwoRepoDeps; close(): Promise<void> };
+  } | null;
   /** D#598 P1f-2: the GitHub access of the public-push routes. Null while it is not configured; those routes then answer 503 `not_configured`. */
   planePush?: PlanePushHostedPort | null;
   /**

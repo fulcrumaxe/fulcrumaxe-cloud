@@ -333,7 +333,12 @@ export const RepoTokenMessage = strict({ repo_gh_id: safeInt.min(1), session_id:
  * `identity` says whose GitHub identity the project runs as (ON-19b1c): `personal` only while the project's personal binding holds, otherwise `app`. The cloud sends the field ONLY for `personal`; an absent field reads as `app`.
  * Runners built before this field parse the reply strictly and refuse an unknown key, so an `app` reply stays byte-identical to the old one and only a personal project, which an old runner cannot serve safely, fails its refresh.
  */
-export const RepoTokenReply = strict({ token: z.string().min(1).max(512), expires_at: z.string().datetime(), identity: z.enum(["app", "personal"]).default("app") });
+/**
+ * D#845 TR-3: the PUBLIC code repository's PR token of a two-repo twin (`pull_requests: write`, `checks` and `statuses` read; no contents), next to the private token. The cloud sends `code` ONLY to a runner whose latest hello lists
+ * `engine_two_repo_v1` and only while the twin is in two-repo mode with a passing check, so every other reply keeps the exact old shape.
+ */
+export const RepoTokenCode = strict({ token: z.string().min(1).max(512), expires_at: z.string().datetime() });
+export const RepoTokenReply = strict({ token: z.string().min(1).max(512), expires_at: z.string().datetime(), identity: z.enum(["app", "personal"]).default("app"), code: RepoTokenCode.optional() });
 export type RepoTokenReply = z.infer<typeof RepoTokenReply>;
 
 /**
@@ -344,6 +349,16 @@ export const REPO_TOKEN_STOP_PATH = "/api/runner/engine/repo-token-stop";
 export const RepoTokenStopMessage = RepoTokenMessage;
 export const RepoTokenStopReply = strict({ result: z.enum(["recorded", "already"]) });
 export type RepoTokenStopReply = z.infer<typeof RepoTokenStopReply>;
+
+/**
+ * D#845 TR-3: where the runner process (never the guest) asks for the host-only push token of the twin's public code repository, once per receive-pack, after its relay's ref check and scan passed (needs `engine_two_repo_v1`).
+ * The message is the token route's; the public repository is the one on the twin's own row, never named by the runner. The token is `contents: write` and `metadata: read` on that one repository, valid for an hour, and the runner revokes it
+ * right after the push. 30 an hour per runner and repository.
+ */
+export const CODE_PUSH_TOKEN_PATH = "/api/runner/engine/code-push-token";
+export const CodePushTokenMessage = RepoTokenMessage;
+export const CodePushTokenReply = RepoTokenCode;
+export type CodePushTokenReply = z.infer<typeof CodePushTokenReply>;
 
 /** D#845 ON-8a: where a runner told `machine_job: true` on a claim reply takes its one job, and where it reports on a setup. */
 export const MACHINE_JOB_CLAIM_PATH = "/api/runner/machine-job/claim";

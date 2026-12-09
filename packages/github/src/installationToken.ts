@@ -224,7 +224,7 @@ export class InstallationTokenCache {
  * permission set no other purpose may ask for (see MERGE_GATE_PERMISSIONS). It exists so the check-run, status and
  * branch-protection reads, and the commit-status write, are NOT in the allowlist of every other purpose.
  */
-export const MINT_PURPOSES = ["run", "preview_read", "sitekit_read", "merge_gate", "plan_read", "runner_git", "plane_push", "plane_merge", "plane_publish_read", "branch_delete", "branch_sync", "pairing_read", "issue_read", "receipt_block", "retraction", "revert_pr", "plane_parity", "setup_push", "setup_labels", "setup_finish", "setup_ready", "engine_session"] as const;
+export const MINT_PURPOSES = ["run", "preview_read", "sitekit_read", "merge_gate", "plan_read", "runner_git", "plane_push", "plane_merge", "plane_publish_read", "branch_delete", "branch_sync", "pairing_read", "issue_read", "receipt_block", "retraction", "revert_pr", "plane_parity", "setup_push", "setup_labels", "setup_finish", "setup_ready", "engine_session", "engine_code_pr", "engine_code_push", "two_repo_check_read"] as const;
 export type MintPurpose = (typeof MINT_PURPOSES)[number];
 
 /**
@@ -350,6 +350,50 @@ export function assertEngineSessionToken(minted: Pick<MintedAccessToken, "permis
   const coversOnly = Array.isArray(repos) && repos.length === 1 && repos[0]!.toLowerCase() === repo.toLowerCase();
   const exact = Object.entries(ENGINE_SESSION_PERMISSIONS).every(([k, level]) => (k === "metadata" ? perms[k] === undefined : false) || perms[k] === level);
   if (!exact || Object.keys(perms).some((k) => !(k in ENGINE_SESSION_PERMISSIONS)) || !coversOnly) throw new InstallationTokenError("token_scope_mismatch");
+}
+
+/**
+ * D#845 TR-3 (two-repo mode, section 3.2 option C): the public PR token a running engine session holds for the PUBLIC code repository, next to its `engine_session` token for the private twin. Exactly `pull_requests: write` (a pull request's
+ * labels and comments, and opening and editing the engine's own pull requests), `checks: read` and `statuses: read`, with `metadata: read` that GitHub adds on its own. No `contents`: it cannot push a ref, write a file or call the merge API
+ * (`PUT /pulls/{n}/merge` needs `contents: write`), and no `issues`, `discussions`, `workflows`, `actions` or `administration`. Valid for an hour, minted fresh on every ask, and in the guest's tmpfs only.
+ */
+export const ENGINE_CODE_PR_PERMISSIONS: Readonly<Record<string, "read" | "write">> = Object.freeze({ metadata: "read", pull_requests: "write", checks: "read", statuses: "read" });
+
+/**
+ * D#845 TR-3: the host-only push token of the public code repository: `contents: write` and `metadata: read`, nothing else. It is minted for one push by the runner process (never the guest), attached by the git relay and revoked right after
+ * the push. No `pull_requests`, `workflows` or `administration`.
+ */
+export const ENGINE_CODE_PUSH_PERMISSIONS: Readonly<Record<string, "read" | "write">> = Object.freeze({ metadata: "read", contents: "write" });
+
+/**
+ * D#845 TR-3 / FU-559 item 1: the reads of the two-repo check (`GET /actions/permissions`, `/actions/permissions/workflow`, `/actions/runners`, the rulesets and the branch protection) are served under `administration: read`. This purpose is
+ * those reads and nothing else: read levels only, one repository, minted for one check and revoked after it.
+ */
+export const TWO_REPO_CHECK_READ_PERMISSIONS: Readonly<Record<string, "read">> = Object.freeze({ metadata: "read", administration: "read" });
+
+/** A response must say EXACTLY the asked-for set (GitHub's own `metadata: read` may be there or not); a missing level, a different level or an extra key is a mismatch, and so is a repository other than the one asked for. A response that does not say is refused. */
+function assertExactToken(minted: Pick<MintedAccessToken, "permissions" | "repositories">, repo: string, asked: Readonly<Record<string, string>>): void {
+  const perms = minted.permissions;
+  if (perms === undefined || perms === null || typeof perms !== "object" || Array.isArray(perms)) throw new InstallationTokenError("token_scope_mismatch");
+  const repos = minted.repositories;
+  const coversOnly = Array.isArray(repos) && repos.length === 1 && repos[0]!.toLowerCase() === repo.toLowerCase();
+  const exact = Object.entries(asked).every(([k, level]) => perms[k] === level || (k === "metadata" && perms[k] === undefined));
+  if (!exact || Object.keys(perms).some((k) => !Object.hasOwn(asked, k)) || !coversOnly) throw new InstallationTokenError("token_scope_mismatch");
+}
+
+/** D#845 TR-3: the public PR token covers exactly `[publicRepo]` and says exactly `ENGINE_CODE_PR_PERMISSIONS`. The route also refuses a public repo that is the session's own (it takes the public repo from the twin row only, never from the message). */
+export function assertEngineCodePrToken(minted: Pick<MintedAccessToken, "permissions" | "repositories">, publicRepo: string): void {
+  assertExactToken(minted, publicRepo, ENGINE_CODE_PR_PERMISSIONS);
+}
+
+/** D#845 TR-3: the host push token covers exactly `[publicRepo]` and says exactly `contents: write` (and `metadata: read` when GitHub adds it). */
+export function assertEngineCodePushToken(minted: Pick<MintedAccessToken, "permissions" | "repositories">, publicRepo: string): void {
+  assertExactToken(minted, publicRepo, ENGINE_CODE_PUSH_PERMISSIONS);
+}
+
+/** D#845 FU-559: the two-repo check's read token says exactly `administration: read` (and `metadata: read`), on the one repository. */
+export function assertTwoRepoCheckReadToken(minted: Pick<MintedAccessToken, "permissions" | "repositories">, repo: string): void {
+  assertExactToken(minted, repo, TWO_REPO_CHECK_READ_PERMISSIONS);
 }
 
 /** D#845 ON-8f2b: a `setup_labels` mint must cover exactly the one repository and say `issues: write` and `metadata: read` and nothing else; a response that does not say is refused. */
@@ -664,6 +708,30 @@ export async function getInstallationToken(params: GetInstallationTokenParams): 
     allowed = Object.keys(ENGINE_SESSION_PERMISSIONS);
     appKind = params.appKind;
     namespace = "engine_session:";
+  } else if (params.purpose === "engine_code_pr") {
+    // D#845 TR-3: the write App, ONE repository (the public code repository) and exactly the fixed set. Fresh every time.
+    assertWriteInstallation(params.appKind);
+    if (isWide(params.scope)) throw new InstallationTokenError("purpose_not_allowed");
+    scope = { repositories: params.scope.repositories, permissions: ENGINE_CODE_PR_PERMISSIONS };
+    allowed = Object.keys(ENGINE_CODE_PR_PERMISSIONS);
+    appKind = params.appKind;
+    namespace = "engine_code_pr:";
+  } else if (params.purpose === "engine_code_push") {
+    // D#845 TR-3: the write App, ONE repository (the public code repository) and `contents: write`, nothing else. Fresh every time, host side only.
+    assertWriteInstallation(params.appKind);
+    if (isWide(params.scope)) throw new InstallationTokenError("purpose_not_allowed");
+    scope = { repositories: params.scope.repositories, permissions: ENGINE_CODE_PUSH_PERMISSIONS };
+    allowed = Object.keys(ENGINE_CODE_PUSH_PERMISSIONS);
+    appKind = params.appKind;
+    namespace = "engine_code_push:";
+  } else if (params.purpose === "two_repo_check_read") {
+    // D#845 FU-559: the write App (the one installed on both repositories), ONE repository and the two read levels. Fresh every time.
+    assertWriteInstallation(params.appKind);
+    if (isWide(params.scope)) throw new InstallationTokenError("purpose_not_allowed");
+    scope = { repositories: params.scope.repositories, permissions: TWO_REPO_CHECK_READ_PERMISSIONS };
+    allowed = Object.keys(TWO_REPO_CHECK_READ_PERMISSIONS);
+    appKind = params.appKind;
+    namespace = "two_repo_check_read:";
   } else if (params.purpose === "setup_labels") {
     // D#845 ON-8f2b: the write App, ONE repository and exactly the fixed set. Fresh every time.
     assertWriteInstallation(params.appKind);
@@ -771,7 +839,7 @@ export async function getInstallationToken(params: GetInstallationTokenParams): 
     throw new InstallationTokenError("permission_not_allowed");
   }
 
-  const neverCached = params.purpose === "issue_read" || params.purpose === "plane_push" || params.purpose === "plane_merge" || params.purpose === "plane_publish_read" || params.purpose === "branch_delete" || params.purpose === "branch_sync" || params.purpose === "pairing_read" || params.purpose === "retraction" || params.purpose === "revert_pr" || params.purpose === "plane_parity" || params.purpose === "setup_push" || params.purpose === "setup_labels" || params.purpose === "setup_finish" || params.purpose === "setup_ready" || params.purpose === "engine_session";
+  const neverCached = params.purpose === "issue_read" || params.purpose === "plane_push" || params.purpose === "plane_merge" || params.purpose === "plane_publish_read" || params.purpose === "branch_delete" || params.purpose === "branch_sync" || params.purpose === "pairing_read" || params.purpose === "retraction" || params.purpose === "revert_pr" || params.purpose === "plane_parity" || params.purpose === "setup_push" || params.purpose === "setup_labels" || params.purpose === "setup_finish" || params.purpose === "setup_ready" || params.purpose === "engine_session" || params.purpose === "engine_code_pr" || params.purpose === "engine_code_push" || params.purpose === "two_repo_check_read";
   if (params.fresh === true && !neverCached) throw new InstallationTokenError("purpose_not_allowed");
   // D#598 C4: a plane_push token is never cached on any path, so it is fresh whatever the caller passes. Nothing is read from or written to the cache for it.
   // The same holds for a plane_publish_read token, which is minted and revoked for one proxied request.
@@ -863,6 +931,18 @@ export async function getInstallationToken(params: GetInstallationTokenParams): 
     try {
       assertEngineSessionToken(minted, (scope as MergeGateScope).repositories[0]);
     } catch (error) {
+      await params.revoke?.(minted.token).catch(() => undefined);
+      throw error;
+    }
+  }
+  if (params.purpose === "engine_code_pr" || params.purpose === "engine_code_push" || params.purpose === "two_repo_check_read") {
+    try {
+      const repo = (scope as MergeGateScope).repositories[0];
+      if (params.purpose === "engine_code_pr") assertEngineCodePrToken(minted, repo);
+      else if (params.purpose === "engine_code_push") assertEngineCodePushToken(minted, repo);
+      else assertTwoRepoCheckReadToken(minted, repo);
+    } catch (error) {
+      // A token wider than asked for is revoked at once rather than left to expire; the original refusal is what the caller sees.
       await params.revoke?.(minted.token).catch(() => undefined);
       throw error;
     }
