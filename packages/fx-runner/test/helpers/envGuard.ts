@@ -53,6 +53,8 @@ export const ALLOWED_BUILTINS: Readonly<Record<string, readonly string[]>> = {
   "src/setup/planCheck.ts": ["crypto"], // the sha256 of the plan route's reply bytes, compared with the job's plan_ref before the reply is parsed
   // D#845 ON-8d: the project setup. The local log (a 0600 no-follow open judged by fstat, at most 1 MiB, never sent), the guest's engine archive (a gzip of the verified tar and its sha256, sent as a file), the host copy's random name; no process is started and no environment is read.
   "src/setup/projectSetup.ts": ["fs", "path"],
+  // D#845 bugs 33 and 47: the checkout prep. A no-follow open of the checkout's git config, plus the engine state directory and its links; no process is started and no environment is read.
+  "src/engineBridge/checkoutPrep.ts": ["fs", "path"],
   "src/setup/guestScripts.ts": ["crypto", "zlib"],
   "src/setup/setupRepos.ts": ["crypto", "fs", "path"],
   // D#845 ON-8e: the standard tier's guest: a fresh 0700 job root (lstat, no-follow opens judged by the handle, removal), a name hash, a utf8 decoder for the command's output; every program starts through the injected process-group capture

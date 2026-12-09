@@ -20,6 +20,8 @@ import type { CommandContext, Flags } from "../context.js";
 import { BYPASS_ENV_NAME, requireUsable } from "../protectionBypass.js";
 import { loadRunnerKey } from "../keys.js";
 import { projectNameOf } from "../setup/render.js";
+import { prepLine, prepareEngineCheckout } from "../engineBridge/checkoutPrep.js";
+import { readHostname } from "../hostFacts.js";
 import { PULL_PATH } from "../engineBridge/commands.js";
 import type { BridgeApply } from "../engineBridge/bridgeCommands.js";
 import { PROBE_REPO_ID, parseAllowedRepos, readDaemonStatus } from "../engineBridge/daemon.js";
@@ -38,6 +40,8 @@ export interface EngineBridgeCommandOptions {
   engineStateDirOverride: string | undefined;
   /** What discovery needs from the machine, taken by `bin/fx-runner.mjs`: the current directory and `FX_RUNNER_SEARCH_ROOTS`. Tests set them; `ops` replaces the directory lister. */
   discovery?: { cwd: string | undefined; searchRoots: string | undefined; ops?: DiscoveryOps | undefined } | undefined;
+  /** The machine's host name for the engine's git identity (`os.hostname()` when left out). Tests set it. */
+  hostname?: string | undefined;
 }
 
 /**
@@ -267,6 +271,11 @@ export function enableRepo(
   if (why === "state_dir_unchecked") throw refusal("that state directory could not be checked against the others; nothing was changed", "state_dir_unchecked");
   if (why === "too_many_repos") throw refusal("too many repos are bridged on this machine; nothing was changed", "too_many_repos");
   saveBridgeSettings(ctx.stateDir, [...input.loaded.filter((r) => r.repo_gh_id !== entry.repo_gh_id), entry]);
+  // D#845 bugs 33 and 47: the checkout gets the engine's own git identity (only if it has none) and the engine's state files; a failure here never undoes the enable
+  if (ctx.uid !== undefined) {
+    const line = prepLine(prepareEngineCheckout({ root, stateDir, hostname: options.hostname ?? readHostname(), uid: ctx.uid }));
+    if (line !== undefined) ctx.out(line);
+  }
   if (picked.discovered || fromProject !== undefined) ctx.out(`Chose ${picked.root} and the engine's state directory ${stateDir}. If that checkout is ever moved or deleted, run: fx-runner engine-bridge disable --repo ${repo}, then enable again.`);
   ctx.out(stateDirNote(stateDir, stateFlag !== undefined ? "flag" : fromProject !== undefined ? "project" : options.engineStateDirOverride !== undefined && options.engineStateDirOverride !== "" ? "env" : "default", ctx.uid));
   return { root, stateDir };
