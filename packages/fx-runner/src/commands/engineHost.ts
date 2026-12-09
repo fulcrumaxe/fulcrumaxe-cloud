@@ -80,6 +80,8 @@ export interface EngineHostRuntime {
 export interface EngineHostOptions {
   /** `AUTONOMOUS_TEAM_STATE_DIR`, looked up by name by the caller. */
   engineStateDirOverride?: string | undefined;
+  /** `--repo owner/name`: which bridged repo's recorded state directory to use. Consulted only when `AUTONOMOUS_TEAM_STATE_DIR` is not set. */
+  repo?: string | undefined;
   home: string | undefined;
   deps: HaltDeps | undefined;
   runtime?: EngineHostRuntime | undefined;
@@ -124,12 +126,12 @@ const SURVIVORS = (n: number): string => `Engine host stop ended, but ${n} proce
 
 export async function engineHostCommand(positionals: readonly string[], ctx: CommandContext, options: EngineHostOptions): Promise<number> {
   const sub = positionals[0];
-  if ((sub !== "stop" && sub !== "resume" && sub !== "start" && sub !== "status") || positionals.length !== 1) throw new CliError("usage: fx-runner engine-host start | stop | status | resume", 2);
+  if ((sub !== "stop" && sub !== "resume" && sub !== "start" && sub !== "status") || positionals.length !== 1) throw new CliError("usage: fx-runner engine-host start | stop | status | resume [--repo <owner/name>]", 2);
   if (options.deps === undefined) throw new CliError("engine-host is only available from the fx-runner program");
   if (options.home === undefined) throw new CliError("cannot find the home directory");
   let dir: string;
   try {
-    const resolved = resolveHostStateDir({ override: options.engineStateDirOverride, home: options.home, runnerStateDir: ctx.stateDir });
+    const resolved = resolveHostStateDir({ override: options.engineStateDirOverride, repo: options.repo, home: options.home, runnerStateDir: ctx.stateDir });
     dir = resolved.dir;
     if (resolved.source.kind === "default" && resolved.source.note !== undefined) ctx.err(resolved.source.note);
     if (sub === "status") return engineHostStatus(dir, resolved.source, ctx, options.deps.uid);

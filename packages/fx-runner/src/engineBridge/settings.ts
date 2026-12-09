@@ -25,7 +25,7 @@ export interface BridgedRepo {
   repo_root: string;
 }
 
-const FULL_NAME = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9._-]{1,100}$/;
+export const FULL_NAME = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9._-]{1,100}$/;
 const PLAIN_PATH = /^[^\p{Cc}\p{Cf}\u2028\u2029]{1,1024}$/u;
 /** An absolute path with no `.`, `..`, doubled or trailing slash, and no control character. */
 export const isPlainAbsolute = (value: unknown): value is string => typeof value === "string" && PLAIN_PATH.test(value) && path.isAbsolute(value) && path.resolve(value) === value;

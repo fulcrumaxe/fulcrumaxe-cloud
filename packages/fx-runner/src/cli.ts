@@ -161,10 +161,10 @@ Commands:
                      Bridge an engine repo to the workspace's team app. With only --repo, enable finds the one clone of it under your home, code, src, projects, work, dev or current directory (and FX_RUNNER_SEARCH_ROOTS)
                      and takes the engine's state directory from its .autonomous-team/project.json; several clones are listed and --repo-root picks one. enable asks the cloud whether this runner is paired with the repo and refuses one that is not; the engine's state
                      directory belongs to that one repo. status shows what the running daemon last said, per repo, with no event content. A running fx-runner picks changes up within seconds.
-  engine-host start | stop | status | resume
+  engine-host start | stop | status | resume [--repo <owner/name>]
                      start: run the engine's Team Lead headless under supervision until stopped. Refuses unless the bridge and operate are on, nothing is halted and a systemd user scope works.
                      status: show what is recorded. stop: end the engine host on this machine now (its process group and, on Linux, its systemd scope) and write a halt file the workspace cannot clear. Makes no cloud call.
-                     resume: lift that local stop (nothing is started).
+                     resume: lift that local stop (nothing is started). The engine's state directory is AUTONOMOUS_TEAM_STATE_DIR when set, else the one bridged repo's; --repo picks one of several bridged repos.
   pause | resume     Stop claiming new jobs (running ones finish), or start again. The runner stays registered and keeps its place.
 `;
 
@@ -194,7 +194,7 @@ const COMMANDS: Readonly<Record<string, { flags: readonly string[]; switches: re
   config: { flags: [], switches: [], positionals: 3 },
   pause: { flags: [], switches: [] },
   drain: { flags: [], switches: ["no-wait"] },
-  "engine-host": { flags: [], switches: [], positionals: 1 },
+  "engine-host": { flags: ["repo"], switches: [], positionals: 1 },
   resume: { flags: [], switches: [] },
   "engine-bridge": { flags: ["repo", "repo-root", "state-dir"], switches: [], positionals: 1 },
   credentials: { flags: [], switches: [] },
@@ -322,7 +322,7 @@ export async function runCli(io: CliIo): Promise<number> {
     }
     if (command === "assistant") return await assistantCommand(positionals, ctx);
     if (command === "engine-bridge") return await engineBridgeCommand(positionals, flags, ctx, { home: io.home, engineStateDirOverride: io.engineStateDirOverride, discovery: io.engineDiscovery });
-    if (command === "engine-host") return await engineHostCommand(positionals, ctx, { engineStateDirOverride: io.engineStateDirOverride, home: io.home, deps: io.engineHaltDeps, runtime: io.engineHostRuntime });
+    if (command === "engine-host") return await engineHostCommand(positionals, ctx, { repo: typeof flags.get("repo") === "string" ? (flags.get("repo") as string) : undefined, engineStateDirOverride: io.engineStateDirOverride, home: io.home, deps: io.engineHaltDeps, runtime: io.engineHostRuntime });
     if (command === "pause" || command === "resume") return claimingCommand(command, ctx);
     if (command === "drain") {
       if (io.host === undefined) throw new CliError("drain is only available from the fx-runner program");

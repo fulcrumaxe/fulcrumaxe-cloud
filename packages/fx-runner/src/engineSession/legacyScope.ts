@@ -1,5 +1,6 @@
 import { readHostHandle } from "../engineBridge/halt.js";
 import { engineStateDir } from "../engineBridge/stateFiles.js";
+import { resolveHostStateDir } from "../engineBridge/stateDir.js";
 
 export interface HostLookup {
   uid: number | undefined;
@@ -7,6 +8,11 @@ export interface HostLookup {
   /** The runner's home and `AUTONOMOUS_TEAM_STATE_DIR`, as the engine bridge takes them. */
   home: string | undefined;
   stateDirOverride: string | undefined;
+  /**
+   * The runner's own state directory. When given, the engine's state directory is found as `engine-host` finds it (the override, else the one bridged repo's record, else the
+   * default); without it, the override or the default as before. Several bridged repos and no override cannot be told apart, which reads as "may use" (nothing is cleared).
+   */
+  runnerStateDir?: string | undefined;
 }
 
 const pidIsAlive = (kill: HostLookup["kill"], pid: number): boolean => {
@@ -26,7 +32,8 @@ const pidIsAlive = (kill: HostLookup["kill"], pid: number): boolean => {
 export function hostMayUseUnit(host: HostLookup, unit: string): boolean {
   if (host.home === undefined || host.uid === undefined) return true;
   try {
-    const handle = readHostHandle(engineStateDir({ AUTONOMOUS_TEAM_STATE_DIR: host.stateDirOverride }, host.home), host.uid);
+    const dir = host.runnerStateDir === undefined ? engineStateDir({ AUTONOMOUS_TEAM_STATE_DIR: host.stateDirOverride }, host.home) : resolveHostStateDir({ override: host.stateDirOverride, home: host.home, runnerStateDir: host.runnerStateDir }).dir;
+    const handle = readHostHandle(dir, host.uid);
     if (handle === undefined) return false;
     return (handle.unit === undefined || handle.unit === unit) && pidIsAlive(host.kill, handle.pid);
   } catch {
