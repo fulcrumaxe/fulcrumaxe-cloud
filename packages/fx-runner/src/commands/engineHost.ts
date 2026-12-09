@@ -22,6 +22,7 @@ import { openSessionStore } from "../engineHost/session.js";
 import { askLine } from "../engineHost/askNet.js";
 import { createPendingWorkReader, type PendingWorkReader } from "../engineHost/pendingWork.js";
 import { createTicker, type CredentialMode, type TickEvent, type Ticker, type TickSettings } from "../engineHost/ticks.js";
+import type { PermissionsDetail } from "../engineHost/hostPermissions.js";
 import { createSupervisor, type HostChild, type HostEvent, type HostSpawnSpec, type RefusalReason, type StopReason, type TurnResult } from "../engineHost/supervisor.js";
 
 /** What `engine-host start` needs from the machine. Only `bin/fx-runner.mjs` supplies it. */
@@ -32,8 +33,11 @@ export interface EngineHostRuntime {
    * PATH); throws when there is none. The runner stores no path at setup: `run` resolves it once at its own start.
    */
   locateClaude: () => string;
-  /** The same version and required-flags check every job gets (`storedBinarySource`'s `inspectBinary`): true only when the build is supported and lists every flag. */
-  inspectClaude: (binaryPath: string, stateDir: string) => Promise<boolean>;
+  /**
+   * The same version and required-flags check every job gets (`storedBinarySource`'s `inspectBinary`): true only when the build is supported and lists every flag. D#587 bug 23: `"host_flags_missing"`
+   * when it does, but its `--help` lacks a flag the host's argument vector uses (or `auto` among the permission modes), which is refused as `permissions_unconfigured`.
+   */
+  inspectClaude: (binaryPath: string, stateDir: string) => Promise<boolean | "host_flags_missing">;
   /** This process's pid, for the lifetime lock. */
   ownPid: number;
   /** When a process started (its stat file's start time on Linux), or undefined when it is gone. */
@@ -83,7 +87,20 @@ export const REFUSALS: Record<RefusalReason, string> = {
   state_unreadable: "The engine bridge's local files could not be read safely, so the engine host will not start.",
   running_as_root: "The engine host does not run as root.",
   already_running: "An engine host is already running on this machine.",
+  permissions_unconfigured: "The engine host was not started because its permission settings could not be applied (permissions_unconfigured).",
 };
+/** The one fixed sub-sentence of a `permissions_unconfigured` refusal or stop. Local only: the cloud gets no sub-reason. */
+export const PERMISSIONS_DETAIL: Record<PermissionsDetail, string> = {
+  cli_too_old: "update Claude Code (claude update)",
+  state_dir: "the engine's state directory is missing or unsafe",
+  path_unusable: "a folder name cannot be written as a permission rule",
+  env: "the environment would turn auto mode off",
+  mode_not_auto: "Claude Code did not start in auto mode; check that auto mode is available on this Claude plan",
+};
+const permissionsRefusal = (detail: PermissionsDetail | undefined): string =>
+  `The engine host was not started because its permission settings could not be applied (permissions_unconfigured)${detail === undefined ? "" : `: ${PERMISSIONS_DETAIL[detail]}`}.`;
+const permissionsStop = (detail: PermissionsDetail | undefined): string =>
+  `Engine host stopped: its permission settings were not in effect (permissions_unconfigured)${detail === undefined ? "" : `: ${PERMISSIONS_DETAIL[detail]}`}. It stays stopped until you start it again.`;
 const STOPS: Record<StopReason, string> = {
   stopped_by_person: "Engine host stopped.",
   machine_shutdown: "Engine host stopped for machine shutdown.",
@@ -92,6 +109,7 @@ const STOPS: Record<StopReason, string> = {
   crash_loop: "Engine host stopped after repeated crashes (crash_loop). It stays stopped until you start it again.",
   log_failed: "Engine host stopped: its log could not be written (log_failed).",
   host_failed: "Engine host stopped: it could not be started or recorded safely (host_failed).",
+  permissions_unconfigured: permissionsStop(undefined),
 };
 /** How long the one-shot ask script may run before it is killed. */
 const ASK_SCRIPT_MAX_MS = 60_000;
@@ -107,7 +125,7 @@ export async function engineHostCommand(positionals: readonly string[], ctx: Com
   try {
     dir = engineStateDir({ AUTONOMOUS_TEAM_STATE_DIR: options.engineStateDirOverride }, options.home);
     if (sub === "status") return engineHostStatus(dir, ctx, options.deps.uid);
-    if (sub === "start") return await startHost(dir, ctx, options.deps, options.runtime);
+    if (sub === "start") return await startHost(dir, ctx, options.deps, options.runtime, options.home);
     if (sub === "resume") {
       const result = resumeEngineHostLocally(dir, options.deps);
       ctx.out(
@@ -162,7 +180,7 @@ function engineHostStatus(dir: string, ctx: CommandContext, uid: number): number
 }
 
 /** Runs the supervisor in the foreground until it ends. */
-async function startHost(dir: string, ctx: CommandContext, deps: HaltDeps, rt: EngineHostRuntime | undefined): Promise<number> {
+async function startHost(dir: string, ctx: CommandContext, deps: HaltDeps, rt: EngineHostRuntime | undefined, home: string): Promise<number> {
   if (rt === undefined) throw new CliError("engine-host start is only available from the fx-runner program");
   let claudePath: string;
   try {
@@ -171,7 +189,13 @@ async function startHost(dir: string, ctx: CommandContext, deps: HaltDeps, rt: E
     // fx-swallow-ok: reported as one fixed sentence; the search path is not echoed
     throw new CliError(NO_CLAUDE);
   }
-  if (!(await rt.inspectClaude(claudePath, ctx.stateDir))) throw new CliError(NO_CLAUDE);
+  const inspected = await rt.inspectClaude(claudePath, ctx.stateDir);
+  if (inspected === "host_flags_missing") {
+    // before any file is opened and before anything is spawned
+    ctx.out(permissionsRefusal("cli_too_old"));
+    return 1;
+  }
+  if (!inspected) throw new CliError(NO_CLAUDE);
   const log = openHostLog(dir, deps.uid);
   // D#845 bugs 33 and 47: re-checked at every start, so a checkout an engine update or a person left without the engine's git identity or state files is made whole again. Never stops the start.
   try {
@@ -205,6 +229,9 @@ async function startHost(dir: string, ctx: CommandContext, deps: HaltDeps, rt: E
     observer: { onTurn: (turn) => { usageTick(turn); live.ticker?.onTurn(turn); }, onExit: () => live.ticker?.onHostExit(), onCompaction: () => live.ticker?.onCompaction() },
     sessionStore: openSessionStore(dir, deps.uid),
     stateDir: dir,
+    engineStateDir: dir,
+    runnerStateDir: ctx.stateDir,
+    home,
     uid: deps.uid,
     platform: rt.platform,
     claudePath,
@@ -217,7 +244,7 @@ async function startHost(dir: string, ctx: CommandContext, deps: HaltDeps, rt: E
       ((e) => {
         spoolWrite(e);
         if (e.kind === "host_started") ctx.out("Engine host started.");
-        else if (e.kind === "host_stopped") ctx.out(e.survivors !== undefined && e.survivors > 0 ? SURVIVORS(e.survivors) : STOPS[e.reason]);
+        else if (e.kind === "host_stopped") ctx.out(e.survivors !== undefined && e.survivors > 0 ? SURVIVORS(e.survivors) : e.reason === "permissions_unconfigured" ? permissionsStop(supervisor.permissionsDetail()) : STOPS[e.reason]);
       }),
     now: rt.now,
     after: rt.after,
@@ -243,7 +270,7 @@ async function startHost(dir: string, ctx: CommandContext, deps: HaltDeps, rt: E
   if (started.ok) rt.onProcessExit(() => supervisor.cleanup());
   if (!started.ok) {
     log.close();
-    ctx.out(REFUSALS[started.reason]);
+    ctx.out(started.reason === "permissions_unconfigured" ? permissionsRefusal(started.detail) : REFUSALS[started.reason]);
     return 1;
   }
   const gate = (): "halted" | "operate_off" | undefined => {

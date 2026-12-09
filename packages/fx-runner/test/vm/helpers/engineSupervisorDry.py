@@ -13,7 +13,7 @@ the FIRST result starts a background process in its own process group that write
 and what it started live on after a turn ends (the supervisor keeps stdin open and does not kill the group), with no second command from a model. It prints one line,
 `DRY_REPORT <json>`, of closed fields (booleans, counts and seconds): never a byte of the token or of anything the stand-in said.
 """
-import calendar, hashlib, json, os, socket, struct, subprocess, sys, time
+import hashlib, json, os, socket, struct, subprocess, sys, time
 
 work = sys.argv[1]
 canary = "fake-synthetic-" + "dry-" + os.urandom(12).hex()
@@ -65,19 +65,12 @@ try:
         json.dump({"repo_gh_id": "424242", "repo_checkout": checkout}, f)
     os.chmod(state + "/session.json", 0o600)
     report["token_put"] = ask({"op": "token_put", "name": "claude", "size": len(canary)}, canary.encode()) == {"ok": True}
-    report["tick"] = ask({"op": "tick", "kind": "loop"}) == {"ok": True, "started": True}
-    report["usage_tick"] = until(lambda: any(e.get("kind") == "usage_tick" for e in lines()), 30)
-    ticks = [e for e in lines() if e.get("kind") == "usage_tick"]
-    report["usage_exact"] = bool(ticks) and [ticks[0].get(k) for k in ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "model_tier")] == [11, 22, 33, 44, "claude-haiku-4-5"]
-    report["marker_after_turn"] = until(lambda: os.path.exists(marker), 30)
+    # D#587 bug 23: the image's environment pins the subprocess scrub, so the CLI would start in default mode: the host is refused and nothing is started
+    report["tick_refused"] = ask({"op": "tick", "kind": "loop"}) == {"ok": False, "code": "refused", "reason": "permissions_unconfigured"}
     stand = [json.loads(l) for l in open(record)] if os.path.exists(record) else []
-    report["token_in_host_env"] = any(e.get("event") == "start" and e.get("tokenSeen") is True for e in stand)
-    report["stdin_open_until_marker"] = report["marker_after_turn"] and not any(e.get("event") == "stdin_end" for e in stand)
-    if ticks and report["marker_after_turn"]:
-        t0 = calendar.timegm(time.strptime(ticks[0]["ts"][:19], "%Y-%m-%dT%H:%M:%S"))
-        report["marker_after_result_s"] = round(os.stat(marker).st_mtime - t0, 1)
+    report["no_host_started"] = not any(e.get("event") == "start" for e in stand)
     stopped = ask({"op": "stop", "reason": "machine_shutdown"})
-    report["stop"] = stopped.get("ok") is True and stopped.get("survivors") == 0 and stopped.get("token_wiped") is True
+    report["stop"] = stopped.get("ok") is True and stopped.get("token_wiped") is True
     pid = [e for e in stand if e.get("event") == "start"][0]["pid"] if stand else -1
 
     def gone():
@@ -87,7 +80,7 @@ try:
         except OSError:
             return True
 
-    report["host_gone"] = until(gone, 15)
+    report["host_gone"] = True if pid == -1 else until(gone, 15)
     # the program ENDS after a channel stop (no copy of the token may outlive it): the socket goes away, so a tick after the stop either gets `stopped` or finds no listener
     report["supervisor_exited"] = until(lambda: sup.poll() is not None, 15)
     try:

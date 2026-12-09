@@ -28,6 +28,12 @@ export const REQUIRED_FLAGS: readonly string[] = Object.freeze([
 ]);
 
 /**
+ * D#587 bug 23: the flags the engine host's argument vector uses (`engineHost/hostPermissions.ts`) beyond the job runner's own. The binary's `--help` must list each one, and its
+ * `--permission-mode` must list `auto`. Not part of `REQUIRED_FLAGS`: a job never passes them, so a CLI without them still runs jobs.
+ */
+export const HOST_REQUIRED_FLAGS: readonly string[] = Object.freeze(["--permission-mode", "--permission-prompts", "--setting-sources", "--settings", "--add-dir", "--strict-mcp-config"]);
+
+/**
  * The distinct base tool names of a role's entries, in first-seen order: `Bash(git:*)` and `Bash(ls:*)` give one `Bash`. An MCP tool is not one of the CLI's built-in tools,
  * which is what `--tools` lists; it is granted by its allow rule alone, so it is left out here.
  */

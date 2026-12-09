@@ -64,6 +64,7 @@ export function createClaudeKit(spawnFn: SpawnFn, options: { instructionCanary?:
         minimumVersion: MIN_CLAUDE_VERSION,
         versionSupported: binary.version !== undefined && versionSupported(binary.version),
         missingFlags: binary.missingFlags,
+        missingHostFlags: binary.missingHostFlags,
         login: login.state,
         ...(login.authMethod === undefined ? {} : { authMethod: login.authMethod }),
       };

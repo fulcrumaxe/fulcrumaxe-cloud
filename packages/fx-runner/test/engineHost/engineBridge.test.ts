@@ -196,14 +196,10 @@ describe.skipIf(skip)("the bundled fx-engine-supervisor", () => {
     child.stdout?.on("data", (d: Buffer) => (said += d.toString()));
     await until(() => said.includes(SESSION_READY_LINE), "the ready line");
     writeFileSync(path.join(dir, "session.json"), JSON.stringify({ repo_gh_id: "424242", repo_checkout: checkout }), { mode: 0o600 });
-    expect(await ask(sock, { op: "tick", kind: "loop" })).toEqual({ ok: true, started: true });
-    let lines: string[] = [];
-    await until(() => {
-      void ask(sock, { op: "events_read", after: 0 }).then((r) => (lines = (r as unknown as { lines: string[] }).lines));
-      return lines.some((l) => l.includes('"usage_tick"'));
-    }, "the usage_tick");
-    expect(JSON.parse(lines.find((l) => l.includes('"usage_tick"')) as string)).toMatchObject({ model_tier: "claude-haiku-4-5", input_tokens: 1, output_tokens: 2, cache_read_tokens: 3, cache_write_tokens: 4 });
-    expect(await ask(sock, { op: "stop" })).toMatchObject({ ok: true, survivors: 0, token_wiped: true });
+    // D#587 bug 23: the image entry hands the supervisor `guestEnvOf({})`, whose pinned names include CLAUDE_CODE_SUBPROCESS_ENV_SCRUB. With it set the CLI starts in `default` whatever it is asked,
+    // so the host is refused (`permissions_unconfigured`) and nothing is spawned. The serving of ticks with a working host is `guestSession.test.ts`'s (a clean environment).
+    expect(await ask(sock, { op: "tick", kind: "loop" })).toEqual({ ok: false, code: "refused", reason: "permissions_unconfigured" });
+    expect(await ask(sock, { op: "stop" })).toMatchObject({ ok: true, token_wiped: true });
     child.kill("SIGTERM");
     await new Promise((resolve) => child.on("exit", resolve));
   }, 30_000);

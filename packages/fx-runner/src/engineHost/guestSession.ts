@@ -211,6 +211,9 @@ export function createGuestSession(options: GuestSessionOptions): GuestSession {
   };
   const supervisor: Supervisor = createSupervisor({
     stateDir: dir,
+    // D#587 bug 23: the host's `--add-dir` and the files it may not edit are the engine's own directory, not the supervisor's `dir` (the engine state is `<dir>/team`).
+    engineStateDir: stateDir,
+    home: rt.env.HOME ?? dir,
     uid: rt.uid,
     platform: "linux",
     claudePath: rt.claudePath,

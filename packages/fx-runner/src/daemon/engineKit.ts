@@ -19,6 +19,8 @@ export interface EngineReport {
   versionSupported: boolean;
   /** Undefined when not checked: the version is unreadable or too old, or `--help` could not be read. */
   missingFlags: readonly string[] | undefined;
+  /** D#587 bug 23: what the engine host's argument vector needs and `--help` does not list (empty when none; undefined when `--help` was not read). */
+  missingHostFlags?: readonly string[] | undefined;
   /** `unknown` when no login mode was given. */
   login: "yes" | "no" | "unknown";
   /** A short plain label such as `claude.ai`; nothing else of the CLI's answer. */

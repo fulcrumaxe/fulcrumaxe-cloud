@@ -1,9 +1,10 @@
 import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { authState, type AuthMode } from "../../../src/engines/claude/authStatus.js";
+import { HOST_REQUIRED_FLAGS } from "../../../src/engines/claude/argv.js";
 import { inspectBinary } from "../../../src/engines/claude/pin.js";
 import { cleanEnv } from "../../../src/job/cleanEnv.js";
 import { FULL_HELP, authText, helpWithout, makeFake } from "./harness.js";
@@ -57,7 +58,7 @@ describe("authState keeps `no` apart from `unknown`", () => {
 describe("inspectBinary answers without a verdict, and never throws for what the binary says", () => {
   it("a good build: its version and no missing flag", async () => {
     const fake = makeFake();
-    expect(await inspectBinary({ launch: testLaunch(), storedPath: fake.binary, cacheDir: cache(), spawn }, env())).toEqual({ version: "2.1.295", missingFlags: [] });
+    expect(await inspectBinary({ launch: testLaunch(), storedPath: fake.binary, cacheDir: cache(), spawn }, env())).toEqual({ version: "2.1.295", missingFlags: [], missingHostFlags: [] });
   });
 
   it("a build below the minimum: the version, and --help is not read", async () => {
@@ -71,12 +72,41 @@ describe("inspectBinary answers without a verdict, and never throws for what the
     expect(await inspectBinary({ launch: testLaunch(), storedPath: fake.binary, cacheDir: cache(), spawn }, env())).toEqual({ version: undefined, missingFlags: undefined });
   });
 
+  it("D#587 bug 23: a flag only the engine host uses (or a --permission-mode without auto) is reported apart, and does not fail a job's flag check", async () => {
+    const fake = makeFake({ help: helpWithout(FULL_HELP, "--add-dir") });
+    const report = await inspectBinary({ launch: testLaunch(), storedPath: fake.binary, cacheDir: cache(), spawn }, env());
+    expect(report.missingFlags).toEqual([]);
+    expect(report.missingHostFlags).toEqual(["--add-dir"]);
+  });
+
+  it("D#587 bug 23: a cache entry written before the host flags were checked is read again from --help, not trusted", async () => {
+    const fake = makeFake({ help: helpWithout(FULL_HELP, "--add-dir") });
+    const dir = cache();
+    writeFileSync(path.join(dir, "claude-flags.json"), JSON.stringify({ "2.1.295": { missing: [], host: [] } }));
+    const report = await inspectBinary({ launch: testLaunch(), storedPath: fake.binary, cacheDir: dir, spawn }, env());
+    expect(report.missingHostFlags).toEqual(["--add-dir"]);
+    expect(fake.calls().filter((c) => c === "--help ")).toHaveLength(1);
+  });
+
+  it("D#587 bug 23: an entry judged against another set of host flags is read again, so a flag added to the host's vector later is not hidden by an old empty list", async () => {
+    const fake = makeFake({ help: helpWithout(FULL_HELP, "--add-dir") });
+    const dir = cache();
+    writeFileSync(path.join(dir, "claude-flags.json"), JSON.stringify({ "2.1.295": { missing: [], host: [], hostSet: "--permission-mode,--settings" } }));
+    const report = await inspectBinary({ launch: testLaunch(), storedPath: fake.binary, cacheDir: dir, spawn }, env());
+    expect(report.missingHostFlags).toEqual(["--add-dir"]);
+    expect(fake.calls().filter((c) => c === "--help ")).toHaveLength(1);
+    // and an entry judged against the current set is trusted: no second read
+    await inspectBinary({ launch: testLaunch(), storedPath: fake.binary, cacheDir: dir, spawn }, env());
+    expect(fake.calls().filter((c) => c === "--help ")).toHaveLength(1);
+    expect(JSON.parse(readFileSync(path.join(dir, "claude-flags.json"), "utf8"))["2.1.295"].hostSet).toBe(HOST_REQUIRED_FLAGS.join(","));
+  });
+
   it("a missing flag is named, and the answer is cached by version", async () => {
     const fake = makeFake({ help: helpWithout(FULL_HELP, "--tools") });
     const dir = cache();
     const first = await inspectBinary({ launch: testLaunch(), storedPath: fake.binary, cacheDir: dir, spawn }, env());
     expect(first.missingFlags).toEqual(["--tools"]);
-    expect(JSON.parse(readFileSync(path.join(dir, "claude-flags.json"), "utf8"))["2.1.295"]).toEqual({ missing: ["--tools"] });
+    expect(JSON.parse(readFileSync(path.join(dir, "claude-flags.json"), "utf8"))["2.1.295"]).toEqual({ missing: ["--tools"], host: [], hostSet: HOST_REQUIRED_FLAGS.join(",") });
     await inspectBinary({ launch: testLaunch(), storedPath: fake.binary, cacheDir: dir, spawn }, env());
     expect(fake.calls().filter((c) => c === "--help ")).toHaveLength(1);
   });

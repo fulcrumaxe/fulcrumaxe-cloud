@@ -121,6 +121,8 @@ function makeSupervisor(): { sup: ReturnType<typeof createSupervisor>; timers: A
   let launched = 0;
   const sup = createSupervisor({
     stateDir,
+    engineStateDir: stateDir,
+    home: stateDir,
     uid,
     platform: "linux",
     claudePath: "/nonexistent/claude",

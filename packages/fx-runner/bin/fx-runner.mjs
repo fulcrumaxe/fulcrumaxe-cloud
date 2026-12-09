@@ -343,7 +343,9 @@ const engineHostRuntime = {
   locateClaude: () => resolveClaudePath(cleanEnv({ mode: "subscription" }).PATH ?? ""),
   inspectClaude: async (binaryPath, stateDir) => {
     const report = await engine.inspect({ binaryPath, envOptions: { omitSubscriptionToken: omitsDevToken(stateDir) }, stateDir, loginMode: undefined });
-    return report.versionSupported && report.missingFlags !== undefined && report.missingFlags.length === 0;
+    if (!(report.versionSupported && report.missingFlags !== undefined && report.missingFlags.length === 0)) return false;
+    // D#587 bug 23: the flags the host's argument vector uses, and `auto` among the permission modes (HOST_REQUIRED_FLAGS), judged from the same cached --help.
+    return report.missingHostFlags !== undefined && report.missingHostFlags.length === 0 ? true : "host_flags_missing";
   },
   ownPid: process.pid,
   // Field 22 of the stat file is the start time; the name (field 2) may hold spaces and brackets, so the fields are counted after its closing bracket.
