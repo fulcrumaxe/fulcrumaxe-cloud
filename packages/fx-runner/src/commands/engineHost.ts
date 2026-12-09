@@ -17,6 +17,7 @@ import { createAgentFeed, createEventSpool, type EventSpool, type UsageTickEvent
 import { openAnsweredStore } from "../engineHost/answered.js";
 import { openHostInbox } from "../engineHost/hostInbox.js";
 import { openSessionStore } from "../engineHost/session.js";
+import { askLine } from "../engineHost/askNet.js";
 import { createPendingWorkReader, type PendingWorkReader } from "../engineHost/pendingWork.js";
 import { createTicker, type CredentialMode, type TickEvent, type Ticker, type TickSettings } from "../engineHost/ticks.js";
 import { createSupervisor, type HostChild, type HostEvent, type HostSpawnSpec, type RefusalReason, type StopReason, type TurnResult } from "../engineHost/supervisor.js";
@@ -90,6 +91,8 @@ const STOPS: Record<StopReason, string> = {
   log_failed: "Engine host stopped: its log could not be written (log_failed).",
   host_failed: "Engine host stopped: it could not be started or recorded safely (host_failed).",
 };
+/** How long the one-shot ask script may run before it is killed. */
+const ASK_SCRIPT_MAX_MS = 60_000;
 const NO_CLAUDE = "no runnable claude CLI was found; run fx-runner doctor";
 const SURVIVORS = (n: number): string => `Engine host stop ended, but ${n} process(es) of its tree are still alive. Run fx-runner engine-host stop.`;
 
@@ -264,6 +267,22 @@ async function startHost(dir: string, ctx: CommandContext, deps: HaltDeps, rt: E
     log: (line) => log.write(`${line}\n`),
     agentEvents: feed.poll,
     pendingWork,
+    raiseHostAsk: (excerpt, done) => {
+      // The engine's own script, run in the checkout with the host's allowlisted environment (no credential): the same team-log line the Team Lead is told to post.
+      const checkout = bridge?.repo_checkout ?? "";
+      if (checkout === "") throw new Error("no checkout");
+      const hhmm = (rt.localClock ?? (() => ({ date: "", hhmm: new Date().toTimeString().slice(0, 5) })))().hhmm;
+      const child = rt.launch({ file: "bash", args: ["scripts/rotate-team-log.sh", "comment", askLine(hhmm, excerpt)], cwd: checkout, env: rt.env });
+      child.onStdout(() => undefined); // read and dropped, so the pipe never fills
+      child.onStderr(() => undefined);
+      child.closeStdin();
+      if (child.onExitCode === undefined) return done(true); // a launcher that cannot report an exit code: nothing better is known
+      const cancel = rt.after(ASK_SCRIPT_MAX_MS, () => child.kill?.());
+      child.onExitCode((code) => {
+        cancel();
+        done(code === 0);
+      });
+    },
   });
   live.ticker = ticker;
   ticker.start();

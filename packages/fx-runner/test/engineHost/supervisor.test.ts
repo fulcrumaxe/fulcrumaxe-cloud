@@ -727,11 +727,15 @@ describe("stream lines are classified by their parsed type, not by where the key
   // Valid JSON that passes the substring pre-filter and parses, but whose top-level type and subtype are not result, init or compact_boundary.
   const lookAlikes = [
     JSON.stringify({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "ok" }] }, tool_use_result: { result: "init", stdout: "compact_boundary" } }),
-    JSON.stringify({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: JSON.stringify({ type: "result", subtype: "success" }) }, { type: "tool_use", id: "t2", name: "X", input: { type: "result" } }] } }),
     JSON.stringify({ type: "system", subtype: "task_notification", task_id: "t1", status: "init", summary: "init result compact_boundary" }),
     JSON.stringify({ type: "system", subtype: "init_progress", data: { type: "result", subtype: "init" } }),
     JSON.stringify({ message: { type: "result" }, subtype: "init", kind: "compact_boundary" }),
   ];
+
+  it("an assistant line with a tool call is a tool line (bug 28), whatever its tool or input holds", () => {
+    expect(classifyLine(JSON.stringify({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: JSON.stringify({ type: "result", subtype: "success" }) }, { type: "tool_use", id: "t2", name: "X", input: { type: "result" } }] } }))).toBe("tool");
+    expect(classifyLine(JSON.stringify({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "plain words" }] } }))).toBeUndefined();
+  });
 
   it("classifyLine knows result, init and compact_boundary in every key order, and nothing else", () => {
     for (const order of orders) {
@@ -791,6 +795,52 @@ describe("stream lines are classified by their parsed type, not by where the key
     expect(turns).toHaveLength(3);
     emit?.(`${line.slice(20)}\n`);
     expect(turns).toHaveLength(4);
+    sup.cleanup();
+  });
+
+  it("bug 28: a result whose text says needs-boss carries a bounded sanitized excerpt, and a Bash call that posts a needs-boss comment marks its turn, once", async () => {
+    const turns: Array<{ needsBoss?: string; askPosted?: boolean }> = [];
+    let emit: ((t: string) => void) | undefined;
+    const fake: HostChild = { pid: undefined, write: () => undefined, closeStdin: () => undefined, onStdout: (cb) => (emit = cb), onStderr: () => undefined, onExit: () => undefined };
+    const sup = createSupervisor({
+      stateDir: w.state,
+      uid,
+      platform: "linux",
+      claudePath: w.claude,
+      readBridgeState: () => readBridgeState(w.state, uid),
+      env: {},
+      log: openHostLog(w.state, uid),
+      emit: () => undefined,
+      now: () => 0,
+      after: () => () => undefined,
+      isAlive: alive,
+      startTimeOf: () => "st",
+      isOurHost: () => false,
+      acquireLock: () => acquireHostLock(w.state, uid, { ownPid: process.pid, isAlive: alive, startOf: () => "T0" }),
+      scopeAvailable: async () => true,
+      killHost: async () => undefined,
+      killScope: async () => undefined,
+      launch: () => fake,
+      observer: { onTurn: (t) => turns.push(t), onExit: () => undefined, onCompaction: () => undefined },
+    });
+    await sup.start();
+    const bash = (command: string): string => JSON.stringify({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "on it" }, { type: "tool_use", id: "t1", name: "Bash", input: { command } }] } });
+    const res = (text: string): string => JSON.stringify({ ...resultObj, result: text });
+    // 1: a reply with the marker and no comment posted
+    emit?.(`${res("Done.\nNeeds-boss: D#5 <script> wants a [decision] on the \u0000 budget `rm -rf`")}\n`);
+    // 2: a comment posted by a Bash call, and the same marker in the reply
+    emit?.(`${bash('bash scripts/rotate-team-log.sh comment "[10:00] team-lead: needs-boss D#5 pick A or B"')}\n${res("needs-boss: asked")}\n`);
+    // 3: a Bash call that only reads (mentions the word, posts nothing) does not count; a reply without the marker carries nothing
+    emit?.(`${bash("grep -n needs-boss notes.md")}\n${res("all quiet")}\n`);
+    // 4: the mark ended with turn 2
+    emit?.(`${res("needs-boss again")}\n`);
+    expect(turns).toHaveLength(4);
+    expect(turns[0]!.needsBoss).toBe("Needs-boss: D#5 script wants a decision on the budget rm -rf");
+    expect(turns[0]!.askPosted).toBeUndefined();
+    expect(turns[1]).toMatchObject({ askPosted: true, needsBoss: "needs-boss: asked" });
+    expect(turns[2]!.needsBoss).toBeUndefined();
+    expect(turns[2]!.askPosted).toBeUndefined();
+    expect(turns[3]!.askPosted).toBeUndefined();
     sup.cleanup();
   });
 
