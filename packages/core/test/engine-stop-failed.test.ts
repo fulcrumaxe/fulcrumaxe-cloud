@@ -96,6 +96,13 @@ describe('startFailedOf (item 4)', () => {
     for (const state of ['issued', 'delivered', 'done']) expect(startFailedOf(start({ state })), state).toBeNull();
     for (const kind of ['engine_session_stop', 'engine_session_delete']) expect(startFailedOf(start({ kind })), kind).toBeNull();
   });
+  it('hides a start that failed before the repo was last heard from, and shows one newer or with no heard time', () => {
+    expect(startFailedOf(start(), { heardAt: '2026-11-26T12:05:00.000Z' })).toBeNull();
+    expect(startFailedOf(start(), { heardAt: new Date('2026-11-26T12:05:00.000Z') })).toBeNull();
+    expect(startFailedOf(start(), { heardAt: '2026-11-26T11:55:00.000Z' })?.code).toBe('job_expired');
+    expect(startFailedOf(start(), { heardAt: null })?.code).toBe('job_expired');
+    expect(startFailedOf(start(), {})?.code).toBe('job_expired');
+  });
   it('carries the reason through jobFactOf', () => {
     expect(jobFactOf({ job_kind: 'engine_session_start', job_state: 'failed', job_stop_reason: null, job_failure_code: 'x_code', job_failure_reason: 'why_word', job_at: AT })?.failureReason).toBe('why_word');
     expect(jobFactOf({ job_kind: 'engine_session_start', job_state: 'failed', job_stop_reason: null, job_failure_code: 'x_code', job_at: AT })?.failureReason).toBeUndefined();
