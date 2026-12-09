@@ -29,7 +29,7 @@ export type PollEvent =
   | { event: "rate_limited"; waitSeconds: number }
   | { event: "error"; status: number; code?: string; waitSeconds: number }
   | { event: "sandbox_unavailable"; reason: SandboxUnavailableReason; waitSeconds: number }
-  | { event: "claimed"; runId: string }
+  | { event: "claimed"; runId: string; /** The closed role and task kind as `role/kind`: never the task text. */ jobKind?: string }
   | { event: "discarded"; runId: string }
   | { event: "refused"; runId: string; reason: "class_full" | "browser_slot_full" }
   | { event: "job_error" }
@@ -298,7 +298,7 @@ export async function pollLoop(deps: PollDeps): Promise<PollEnd> {
           await wait(backoff());
           continue;
         }
-        log({ event: "claimed", runId: reply.runId });
+        log({ event: "claimed", runId: reply.runId, jobKind: `${reply.signedJob.job.role}/${reply.signedJob.job.task.kind}` });
         start(reply);
         if (reply.mergeOrder === true) mergeOrders.start();
         if (reply.deployOrder === true) deployOrders.start();
