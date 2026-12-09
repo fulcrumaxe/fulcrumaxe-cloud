@@ -667,11 +667,17 @@ describe("a local stop is sticky", () => {
       const code = await runCli({ argv, home: dir, stateDirOverride: path.join(dir, "rh"), engineStateDirOverride: dir, uid, stdout: (t) => out.push(t), stderr: () => {}, engineHaltDeps: deps() });
       return { code, out: out.join("") };
     };
+    const sent = () => readFileSync(path.join(dir, "engine-host-events.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l) as { kind: string; reason?: string });
     expect((await run(["engine-host", "stop"])).code).toBe(0);
     expect(await run(["engine-host", "resume"])).toMatchObject({ code: 0, out: expect.stringMatching(/local stop is lifted/) });
+    // Bug 50, resume half: the lifted stop reports itself, after the stop it undoes, and with no field the wire has no word for.
+    expect(sent().map((e) => e.kind)).toEqual(["host_stopped", "host_resumed"]);
+    expect(sent()[1]).not.toHaveProperty("reason");
     expect(await run(["engine-host", "resume"])).toMatchObject({ code: 0, out: expect.stringMatching(/not stopped/) });
     await handleControl(dir, undefined, { halt_epoch: 1, halted: true }, deps());
     expect(await run(["engine-host", "resume"])).toMatchObject({ code: 1, out: expect.stringMatching(/only the workspace can clear/) });
+    // A resume that lifted nothing (not stopped, or a halt only the workspace can clear) reports nothing.
+    expect(sent().map((e) => e.kind)).toEqual(["host_stopped", "host_resumed"]);
   });
 });
 

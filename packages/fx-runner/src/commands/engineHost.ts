@@ -136,6 +136,8 @@ export async function engineHostCommand(positionals: readonly string[], ctx: Com
     if (sub === "start") return await startHost(dir, ctx, options.deps, options.runtime, options.home);
     if (sub === "resume") {
       const result = resumeEngineHostLocally(dir, options.deps);
+      // The cloud shows the engine as stopped from the stop event; without this one it would show that until the host started again.
+      if (result === "resumed") reportLocal({ kind: "host_resumed" }, dir, options.deps.uid, options.runtime?.now ?? Date.now);
       ctx.out(
         result === "resumed"
           ? "The local stop is lifted. Nothing was started; start the engine host again yourself."
@@ -147,7 +149,7 @@ export async function engineHostCommand(positionals: readonly string[], ctx: Com
     }
     const { applied, noHostRecorded, haltFileError } = await stopEngineHostLocally(dir, options.deps);
     // A stop with no host to end reports itself: a running host's supervisor sees the local stop and says it (`stopped_by_person`), but with none the cloud would only ever see a silent engine.
-    if (noHostRecorded && haltFileError === undefined) reportLocalStop(dir, options.deps.uid, options.runtime?.now ?? Date.now);
+    if (noHostRecorded && haltFileError === undefined) reportLocal({ kind: "host_stopped", reason: "stopped_by_person" }, dir, options.deps.uid, options.runtime?.now ?? Date.now);
     if (haltFileError !== undefined) ctx.err(`The halt file could not be written (${haltFileError}). The kill path ran anyway; the engine's hooks may not refuse until that is fixed.`);
     for (const line of noHostRecorded ? [] : (applied.refused ?? [])) ctx.err(`Not checked: ${line}.`);
     if (noHostRecorded && applied.method === "none") {
@@ -166,12 +168,12 @@ export async function engineHostCommand(positionals: readonly string[], ctx: Com
   }
 }
 
-/** One `host_stopped` (`stopped_by_person`) into the host event spool; a spool that cannot be written loses the event, never the stop. */
-function reportLocalStop(dir: string, uid: number, now: () => number): void {
+/** One local stop (`host_stopped`, `stopped_by_person`) or lifted stop (`host_resumed`) into the host event spool; a spool that cannot be written loses the event, never the stop or the resume. */
+function reportLocal(event: HostEvent, dir: string, uid: number, now: () => number): void {
   let spool: EventSpool | undefined;
   try {
     spool = createEventSpool({ dir, uid, now });
-    spool.write({ kind: "host_stopped", reason: "stopped_by_person" });
+    spool.write(event);
   } catch {
     // fx-swallow-ok: events that cannot be spooled are lost (the cloud shows the gap); the local stop itself is already done
   } finally {

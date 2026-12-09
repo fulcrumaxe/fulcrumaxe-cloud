@@ -37,7 +37,7 @@ export type RefusalReason = "bridge_disabled" | "operate_off" | "halted" | "plat
 export type StopReason = "stopped_by_person" | "halted" | "crash_loop" | "operate_off" | "machine_shutdown" | "log_failed" | "host_failed" | "permissions_unconfigured";
 /** `survivors` is present when the kill path ran: processes of the host's tree it found still alive afterwards. */
 /** `compaction_detected` (EB-12c): the stream said the host's context was compacted; the event's own `ts` is the time. */
-export type HostEvent = { kind: "host_started" } | { kind: "host_stopped"; reason: StopReason; survivors?: number } | { kind: "host_heartbeat" } | { kind: "compaction_detected" };
+export type HostEvent = { kind: "host_started" } | { kind: "host_stopped"; reason: StopReason; survivors?: number } | { kind: "host_resumed" } | { kind: "host_heartbeat" } | { kind: "compaction_detected" };
 
 export const BACKOFF_MS: readonly number[] = [60_000, 120_000, 300_000];
 export const CRASH_LIMIT = 6;

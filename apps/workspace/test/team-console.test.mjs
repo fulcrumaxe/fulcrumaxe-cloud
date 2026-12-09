@@ -40,6 +40,11 @@ describe("the events and the words", () => {
   it("draws the other kinds as one sentence each, and leaves agent and tick kinds to the lanes", () => {
     expect(feedRows(F.timelineItems().concat(item(20, 5, "loop_tick", { origin: "x" }))).map((r) => r.text)).toEqual(["PR #7 merged", "Spawn of security-reviewer D#43 blocked: dial_denied"]);
   });
+  it("a person's stop on the machine and the resume that lifts it are each a line, the stop with its Why link and the resume without one", () => {
+    const rows = feedRows([item(2, 5, "host_resumed", {}), item(1, 10, "host_stopped", { reason: "stopped_by_person" })]);
+    expect(rows.map((r) => r.text)).toEqual(["Resumed on the machine", "Engine stopped: stopped_by_person"]);
+    expect(rows.map((r) => r.why)).toEqual([null, { group: "host_stopped", code: "stopped_by_person", gate: "" }]);
+  });
   it("a verdict or kind named like an Object property is shown as sent or left out, never as a function", () => {
     const d = view([item(3, 4, "constructor", {}), item(2, 5, "__proto__", {}), item(1, 10, "agent_stopped", { agent_id: "a", role: "r", verdict: "constructor" })]);
     expect([d.lanes[0].verdictWord, d.feed]).toEqual(["constructor", []]);
