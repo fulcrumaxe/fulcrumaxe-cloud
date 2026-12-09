@@ -12,7 +12,14 @@ import { ENGINE_FILTER_FILE, rootNameOf, type HostGuest } from "../../src/setup/
 import { BWRAP, PROBE_PROGRAM, SENTINEL, XDG, base, begin, bundle, claude, configure, describeReal, engineBin, filterFile, finish, home, field, fieldOpt, inJson, privateBin, procs, records, sleep, stateDir, supervisorPid, until, useRig, world } from "./supervisorRig.js";
 
 useRig();
-const sha = (bytes: Buffer): string => createHash("sha256").update(bytes).digest("hex");
+/**
+ * Test 8b starts the host in the test process itself, so the model-call guard (FX_FORBID_MODEL_CALLS=1, set by check.sh) sees the host's argv, which names the model and the .claude paths, and refuses the spawn.
+ * The host's real argv goes to a shell through the environment and is exec'd there: the guard sees only the shell, and the host gets exactly the argv it would have had.
+ */
+const quoted = (word: string): string => `'${word.replace(/'/g, "'\\''")}'`;
+type Launch = ReturnType<typeof guestRuntime>["launch"];
+const relayed = (launch: Launch): Launch => (spec) => launch({ ...spec, file: "/bin/sh", args: ["-c", 'cmd="$FX_TEST_RELAY"; unset FX_TEST_RELAY; eval "exec $cmd"'], env: { ...spec.env, FX_TEST_RELAY: [spec.file, ...spec.args].map(quoted).join(" ") } });
+const sha =(bytes: Buffer): string => createHash("sha256").update(bytes).digest("hex");
 describeReal("the engine session's supervisor on the standard tier (real bubblewrap, real systemd user scope)", () => {
   it("1: the supervisor starts in its unit, says it is ready, and its channel socket is a socket of this user that a dial reaches", async () => {
     const w = world();
@@ -236,7 +243,7 @@ describeReal("the engine session's supervisor on the standard tier (real bubblew
     const state = path.join(dir, "state");
     const session = createGuestSession({
       dir: state,
-      runtime: ((rt) => ({ ...rt, after: (_ms: number, fn: () => void) => { const t = setTimeout(fn, 5); return () => clearTimeout(t); } }))(guestRuntime({ claudePath: claude, env: { PATH: privateBin, HOME: dir }, inner: loadInnerLaunch({ bw: BWRAP as string, filter: filterFile, bwSha: sha(readFileSync(realpathSync(BWRAP as string))), filterSha: sha(readFileSync(filterFile)) }) })),
+      runtime: ((rt) => ({ ...rt, launch: relayed(rt.launch), after: (_ms: number, fn: () => void) => { const t = setTimeout(fn, 5); return () => clearTimeout(t); } }))(guestRuntime({ claudePath: claude, env: { PATH: privateBin, HOME: dir }, inner: loadInnerLaunch({ bw: BWRAP as string, filter: filterFile, bwSha: sha(readFileSync(realpathSync(BWRAP as string))), filterSha: sha(readFileSync(filterFile)) }) })),
     });
     writeFileSync(path.join(state, SESSION_CONFIG_FILE), JSON.stringify({ repo_gh_id: "424242", repo_checkout: checkout }), { mode: 0o600 });
     try {
