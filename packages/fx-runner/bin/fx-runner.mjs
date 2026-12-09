@@ -389,6 +389,12 @@ const engineHostRuntime = {
     };
   },
   env: engineHostEnv,
+  // BUG-26: the engine's inbox reader is a short script run to its end (output is not read), killed at its timeout.
+  runProcess: (spec) =>
+    new Promise((resolve) => {
+      const child = execFile(spec.file, spec.args, { cwd: spec.cwd, env: spec.env, timeout: spec.timeoutMs, killSignal: "SIGKILL", maxBuffer: 1024 * 1024, windowsHide: true }, (error) => resolve(error === null));
+      child.on("error", () => resolve(false));
+    }),
   isAlive: (pid) => {
     try {
       return process.kill(pid, 0);
