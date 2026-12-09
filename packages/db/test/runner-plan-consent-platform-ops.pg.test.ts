@@ -67,7 +67,7 @@ describe('migration 0767 gives platform_ops nothing', () => {
     pool = createPool(pg.url);
     guard = guardPoolTeardown(pool, 'platformOpsDiff0767Pool');
     beforeDir = mkdtempSync(path.join(tmpdir(), 'fx-0767-diff-migrations-'));
-    for (const file of readdirSync(DEFAULT_MIGRATIONS_DIR).filter((name) => name.endsWith('.sql') && name !== MIGRATION && name !== '0774_runner_verified_approvals.sql' /* replaces 0767's auto-approve definer and its row policy */ && name !== '0987_runner_plan_declined.sql' /* replaces it again, and needs 0767's role */ && name !== '1185_account_purge.sql' /* PH-3.13 H6d grants and polices runner_plan_consents among every account_id table */)) {
+    for (const file of readdirSync(DEFAULT_MIGRATIONS_DIR).filter((name) => name.endsWith('.sql') && name !== MIGRATION && name !== '0774_runner_verified_approvals.sql' /* replaces 0767's auto-approve definer and its row policy */ && name !== '0987_runner_plan_declined.sql' /* replaces it again, and needs 0767's role */ && name !== '1185_account_purge.sql' /* PH-3.13 H6d grants and polices runner_plan_consents among every account_id table */ && name !== '1191_app_model_limits.sql' /* restates 1185's account_purge_tables() */ && name !== '1192_vercel_connections_oauth.sql' /* restates 1185's account_purge_tables() */ && name !== '1193_twin_leak_detector.sql' /* restates 1185's account_purge_tables() */)) {
       copyFileSync(path.join(DEFAULT_MIGRATIONS_DIR, file), path.join(beforeDir, file));
     }
     await runMigrations(pool, beforeDir);

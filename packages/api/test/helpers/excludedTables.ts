@@ -10,9 +10,9 @@
  * here no longer exists, so a new table cannot ship unclassified and this list cannot rot.
  */
 export const EXCLUDED_TABLES: readonly string[] = [
-  "twin_two_repo_checks", "aap_instances", "aap_provisioner_tokens", "account_features", "account_interview_settings", "account_notices",
+  "twin_two_repo_checks", "twin_leak_findings", "aap_instances", "aap_provisioner_tokens", "account_features", "account_interview_settings", "account_notices",
   "account_runner_concurrency", "account_surfaces", "action_approvals", "agent_run_idempotency_keys",
-  "api_tokens", "app_audit", "app_backends", "app_bridge_calls", "app_install_secrets", "app_relay_calls", "billing_tax_notice_episodes", "app_blob_refs", "approval_envelopes",
+  "api_tokens", "app_audit", "app_backends", "app_bridge_calls", "app_install_secrets", "app_model_limits", "app_relay_calls", "billing_tax_notice_episodes", "app_blob_refs", "approval_envelopes",
   "ask_routes", "assistant_conversation_holds", "assistant_conversations", "assistant_link_codes", "attestations",
   "board_listings", "board_repo_settings", "branch_cleanups", "build_concurrency_settings", "capacity_queue",
   "claim_attestations", "claim_fundings", "claims", "context_budget_overrides", "context_rules",
@@ -47,7 +47,7 @@ export const EXCLUDED_TABLES: readonly string[] = [
   "sitekit_checkout_sessions", "sitekit_entitlements", "sitekit_previews", "sites", "spec_corrections",
   "spend_reservations", "staff_audit_log", "start_gate", "state_carries", "state_carry_chunks",
   "stream_leases", "stripe_webhook_events", "support_access_log", "support_grants", "sync_passes", "task_claims",
-  "twin_issue_imports", "twin_parity_checks", "users", "vercel_connections", "verify_batches",
+  "twin_issue_imports", "twin_parity_checks", "users", "vercel_connections", "vercel_oauth_states", "verify_batches",
   "verify_deploy_orders", "verify_rows", "verify_settings", "webhook_deliveries", "webhook_endpoints",
   "work_item_approvals", "work_item_corrections", "work_item_criteria_verifications", "work_item_deps",
   "work_item_driver_event_details", "work_item_driver_events", "work_item_follow_ups", "work_item_supersedes",
@@ -63,5 +63,6 @@ export const APP_EXCLUDED_REASONS: Readonly<Record<string, string>> = {
   app_bridge_calls: "per-call outcome rows of the app bridge, kept 90 days (machinery, nothing a person typed)",
   app_backends: "runner-side desired state and generation of an app's backend: machine state rebuilt from the install",
   app_audit: "owner-action log of the catalogue (detail jsonb not vetted for export); the app records themselves are in the export, this log is not",
+  app_model_limits: "the owner's model-call figures for an app (four numbers, bounded by ceilings): set again after a restore, like the engine bridge switches",
   app_blob_refs: "file listing duplicated in app_versions.files; bytes live in shared app_blobs",
 };

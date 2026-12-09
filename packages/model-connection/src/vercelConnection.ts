@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { Pool } from 'pg';
+import type { Pool, PoolClient } from 'pg';
 import { emitDomainEvent } from '@fx/core/src/domain-events/emit.js';
 import { withTenant } from '@fx/db/src/withTenant.js';
 import { getMemberRole, requireOwnerOrAdmin } from '@fx/core/src/tenancy/authorize.js';
@@ -17,6 +17,7 @@ import { fingerprintOf, open, seal } from './crypto.js';
 import { NotFoundError } from './errors.js';
 import type { KekSource } from './kek.js';
 import { buildAad, type Principal } from './types.js';
+import type { VercelOAuthExchange } from './vercelOAuth.js';
 
 /**
  * D#598 P8d-2: the "connect Vercel" connection kind. One sealed Vercel API token per account, stored with the same envelope as a model key
@@ -29,6 +30,10 @@ import { buildAad, type Principal } from './types.js';
  */
 
 export const VERCEL_TOKEN_PURPOSE = 'vercel_token';
+/** AR-06: the sealed OAuth refresh token's own binding, so it cannot be opened as the access token or the other way round. */
+export const VERCEL_REFRESH_PURPOSE = 'vercel_refresh';
+/** An access token this close to its end counts as expired, so a check never starts with one that dies mid-request. */
+const VERCEL_OAUTH_EXPIRY_SKEW_MS = 60_000;
 
 export type VercelConnectionErrorCode =
   | 'invalid_token_format'
@@ -36,7 +41,9 @@ export type VercelConnectionErrorCode =
   | 'token_rejected'
   | 'provider_unreachable'
   | 'already_connected'
-  | 'not_connected';
+  | 'not_connected'
+  | 'oauth_state_invalid'
+  | 'oauth_exchange_failed';
 
 const MESSAGES: Record<VercelConnectionErrorCode, string> = {
   invalid_token_format: 'the Vercel token is not in a form Vercel issues',
@@ -45,6 +52,8 @@ const MESSAGES: Record<VercelConnectionErrorCode, string> = {
   provider_unreachable: 'Vercel could not be reached to check the token',
   already_connected: 'Vercel is already connected; replace the token instead',
   not_connected: 'Vercel is not connected',
+  oauth_state_invalid: 'the Vercel sign-in was not started here, has expired or was already used',
+  oauth_exchange_failed: 'Vercel did not accept the sign-in',
 };
 
 export class VercelConnectionError extends Error {
@@ -97,6 +106,7 @@ export interface VercelConnectionCtx {
 }
 
 export type VercelConnectionState = 'not_connected' | 'connected' | 'rejected';
+export type VercelConnectionMethod = 'token' | 'oauth';
 /** The only shape a caller ever sees: a display tail, never the token or any sealed column. */
 export interface VercelConnectionView {
   state: VercelConnectionState;
@@ -105,9 +115,11 @@ export interface VercelConnectionView {
   connected_at: Date | null;
   rotated_at: Date | null;
   rejected_at: Date | null;
+  /** How it was connected; null when it is not. */
+  method: VercelConnectionMethod | null;
 }
 
-const NOT_CONNECTED: VercelConnectionView = { state: 'not_connected', fingerprint: null, team_id: null, connected_at: null, rotated_at: null, rejected_at: null };
+const NOT_CONNECTED: VercelConnectionView = { state: 'not_connected', fingerprint: null, team_id: null, connected_at: null, rotated_at: null, rejected_at: null, method: null };
 
 interface ViewRow {
   token_fingerprint: string;
@@ -116,18 +128,30 @@ interface ViewRow {
   created_at: Date;
   rotated_at: Date | null;
   rejected_at: Date | null;
+  method: VercelConnectionMethod;
+  expires_at: Date | null;
+  has_refresh: boolean;
 }
-const VIEW_COLUMNS = 'token_fingerprint, team_id, status, created_at, rotated_at, rejected_at';
+const VIEW_COLUMNS = 'token_fingerprint, team_id, status, created_at, rotated_at, rejected_at, method, expires_at, (refresh_ciphertext IS NOT NULL) AS has_refresh';
 
 function toView(row: ViewRow): VercelConnectionView {
   return {
-    state: row.status === 'ok' ? 'connected' : 'rejected',
+    // Derived, not stamped: a sign-in whose access token has run out and that holds no refresh token cannot work again, so it reads as needing a reconnect
+    // even before anything has tried it. With a refresh token the next use renews it; only a refusal there marks the row rejected.
+    state: row.status === 'ok' && !(row.method === 'oauth' && row.expires_at !== null && row.expires_at.getTime() <= Date.now() && !row.has_refresh) ? 'connected' : 'rejected',
     fingerprint: row.token_fingerprint,
     team_id: row.team_id,
     connected_at: row.created_at,
     rotated_at: row.rotated_at,
     rejected_at: row.rejected_at,
+    method: row.method,
   };
+}
+
+/** The status of the account's connection through a client already inside the tenant's transaction. */
+export async function readView(client: PoolClient, accountId: string): Promise<VercelConnectionView> {
+  const { rows } = await client.query<ViewRow>(`SELECT ${VIEW_COLUMNS} FROM vercel_connections WHERE account_id = $1`, [accountId]);
+  return rows[0] ? toView(rows[0]) : NOT_CONNECTED;
 }
 
 const aadFor = (accountId: string, rowId: string): Buffer => buildAad(accountId, rowId, VERCEL_TOKEN_PURPOSE);
@@ -208,6 +232,7 @@ export async function rotateVercel(ctx: VercelConnectionCtx, input: { token: str
     const { rows } = await client.query<ViewRow>(
       `UPDATE vercel_connections
           SET token_ciphertext = $2, token_nonce = $3, wrapped_dek = $4, kek_version = $5, token_fingerprint = $6,
+              method = 'token', expires_at = NULL, refresh_ciphertext = NULL, refresh_nonce = NULL, refresh_wrapped_dek = NULL,
               status = 'ok', rejected_at = NULL, rotated_at = now()
         WHERE id = $1 RETURNING ${VIEW_COLUMNS}`,
       [locked.rows[0].id, sealed.ciphertext, sealed.nonce, sealed.wrappedDek, kekVersion, fingerprint],
@@ -223,6 +248,8 @@ export async function removeVercel(ctx: Pick<VercelConnectionCtx, 'pool' | 'prin
   requireOwnerOrAdmin(await getMemberRole(ctx.pool, accountId, userId));
   await withTenant(ctx.pool, accountId, userId, async (client) => {
     const { rowCount } = await client.query(`DELETE FROM vercel_connections WHERE account_id = $1`, [accountId]);
+    // A sign-in started before the disconnect must not be able to finish it: clear every pending state of the account (any admin's, by the admin_clear policy).
+    await client.query(`DELETE FROM vercel_oauth_states WHERE account_id = $1`, [accountId]);
     if (!rowCount) throw new NotFoundError('vercel_connections: no connection for this account');
     await client.query(`SELECT audit_write('vercel_connection.remove', $1::jsonb)`, [JSON.stringify({})]);
     // Tell the open windows, in the same transaction (as the model key's removal does).
@@ -238,7 +265,13 @@ interface SealedRow {
   kek_version: number;
   team_id: string | null;
   status: 'ok' | 'rejected';
+  method: VercelConnectionMethod;
+  expires_at: Date | null;
+  refresh_ciphertext: Buffer | null;
+  refresh_nonce: Buffer | null;
+  refresh_wrapped_dek: Buffer | null;
 }
+const SEALED_COLUMNS = 'id, token_ciphertext, token_nonce, wrapped_dek, kek_version, team_id, status, method, expires_at, refresh_ciphertext, refresh_nonce, refresh_wrapped_dek';
 
 /**
  * The credential lookup behind the env-var check ({@link VercelCredentialResolver}). This is the only place a stored token is opened.
@@ -246,12 +279,72 @@ interface SealedRow {
  * wrong version) and any database error all answer `unavailable`, logged by a fixed code. `ref` names the exact stored token (its nonce), so a
  * rejection recorded later never lands on a token that was rotated in meanwhile.
  */
-export function createSealedVercelCredentials(opts: { pool: Pool; kek: KekSource; log?: (line: string) => void }): VercelCredentialResolver {
+export function createSealedVercelCredentials(opts: {
+  pool: Pool;
+  kek: KekSource;
+  log?: (line: string) => void;
+  /** AR-06: renews a signed-in connection's access token. Unset (the sign-in client is not set up): an expired sign-in answers `unavailable`. */
+  oauth?: (() => VercelOAuthExchange | null) | null;
+  now?: () => Date;
+}): VercelCredentialResolver {
   const log = opts.log ?? ((line: string) => console.info(line));
   const note = (code: string): VercelCredential => {
     log(JSON.stringify({ event: 'vercel_credentials.unavailable', code }));
     return { status: 'unavailable' };
   };
+  const logged = (code: string): null => {
+    note(code);
+    return null;
+  };
+  const clock = opts.now ?? (() => new Date());
+  const expiring = (r: SealedRow): boolean => r.method === 'oauth' && r.expires_at !== null && r.expires_at.getTime() - VERCEL_OAUTH_EXPIRY_SKEW_MS <= clock().getTime();
+
+  /**
+   * Renews an expiring sign-in under a row lock, so two checks at once make one call to Vercel. Only a dead grant (no refresh token, or Vercel
+   * answering 400 invalid_grant) marks the connection rejected, which the screen reads as "reconnect". Everything else (unreachable, 429, 5xx, a wrong or
+   * rotated client secret, any other refusal, an answer that does not parse, the client unset) changes nothing: unavailable, with a fixed log code.
+   */
+  async function renew(accountId: string, id: string): Promise<SealedRow | null> {
+    try {
+      return await withTenant(opts.pool, accountId, async (client) => {
+        const { rows } = await client.query<SealedRow>(`SELECT ${SEALED_COLUMNS} FROM vercel_connections WHERE id = $1 AND account_id = $2 AND status = 'ok' FOR UPDATE`, [id, accountId]);
+        const cur = rows[0];
+        if (!cur) return null;
+        if (!expiring(cur)) return cur; // another request renewed it first
+        const reject = async (): Promise<null> => {
+          await client.query(`UPDATE vercel_connections SET status = 'rejected', rejected_at = now() WHERE id = $1`, [id]);
+          return null;
+        };
+        if (!cur.refresh_ciphertext || !cur.refresh_nonce || !cur.refresh_wrapped_dek) return reject();
+        const exchange = opts.oauth?.() ?? null;
+        if (exchange === null) return logged('refresh_unconfigured');
+        const refreshToken = open(
+          { kek: opts.kek.keyFor(cur.kek_version), aad: buildAad(accountId, id, VERCEL_REFRESH_PURPOSE) },
+          { ciphertext: cur.refresh_ciphertext, nonce: cur.refresh_nonce, wrappedDek: cur.refresh_wrapped_dek },
+        );
+        const outcome = await exchange.refresh(refreshToken);
+        if (outcome.status === 'rejected') return reject();
+        if (outcome.status === 'unavailable') return logged(outcome.code);
+        const kekVersion = opts.kek.currentVersion();
+        const kek = opts.kek.keyFor(kekVersion);
+        const access = seal({ kek, aad: aadFor(accountId, id) }, outcome.tokens.accessToken);
+        // A refresh answer without a new refresh token means the old one stays good.
+        const next = outcome.tokens.refreshToken === null ? null : seal({ kek, aad: buildAad(accountId, id, VERCEL_REFRESH_PURPOSE) }, outcome.tokens.refreshToken);
+        const done = await client.query<SealedRow>(
+          `UPDATE vercel_connections
+              SET token_ciphertext = $2, token_nonce = $3, wrapped_dek = $4, kek_version = $5, token_fingerprint = $6, expires_at = $7,
+                  refresh_ciphertext = COALESCE($8, refresh_ciphertext), refresh_nonce = COALESCE($9, refresh_nonce), refresh_wrapped_dek = COALESCE($10, refresh_wrapped_dek)
+            WHERE id = $1 RETURNING ${SEALED_COLUMNS}`,
+          [id, access.ciphertext, access.nonce, access.wrappedDek, kekVersion, fingerprintOf(outcome.tokens.accessToken, kek), new Date(clock().getTime() + outcome.tokens.expiresInSeconds * 1000), next?.ciphertext ?? null, next?.nonce ?? null, next?.wrappedDek ?? null],
+        );
+        return done.rows[0] ?? null;
+      });
+    } catch {
+      // fx-swallow-ok: a failed renewal is "cannot get a credential"; the error can name key material or a host, so only a fixed code is logged
+      return logged('refresh_failed');
+    }
+  }
+
   return {
     get configured(): boolean {
       try {
@@ -267,7 +360,7 @@ export function createSealedVercelCredentials(opts: { pool: Pool; kek: KekSource
       try {
         row = await withTenant(opts.pool, accountId, async (client) => {
           const { rows } = await client.query<SealedRow>(
-            `SELECT id, token_ciphertext, token_nonce, wrapped_dek, kek_version, team_id, status FROM vercel_connections WHERE account_id = $1`,
+            `SELECT ${SEALED_COLUMNS} FROM vercel_connections WHERE account_id = $1`,
             [accountId],
           );
           return rows[0];
@@ -278,6 +371,11 @@ export function createSealedVercelCredentials(opts: { pool: Pool; kek: KekSource
       }
       if (!row) return { status: 'unavailable' };
       if (row.status !== 'ok') return { status: 'unavailable' };
+      if (expiring(row)) {
+        const renewed = await renew(accountId, row.id);
+        if (renewed === null) return { status: 'unavailable' };
+        row = renewed;
+      }
       try {
         const token = open(
           { kek: opts.kek.keyFor(row.kek_version), aad: aadFor(accountId, row.id) },

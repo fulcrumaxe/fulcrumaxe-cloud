@@ -1,5 +1,7 @@
 {
   "state": "connected",
+  "method": "token",
+  "sign_in": "not_set_up",
   "fingerprint": "a3f9",
   "team_id": null,
   "connected_at": "2026-10-22T10:15:30.000Z",

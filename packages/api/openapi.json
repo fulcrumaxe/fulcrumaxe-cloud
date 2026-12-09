@@ -14335,6 +14335,27 @@
                         "revoked_or_expired"
                       ]
                     },
+                    "method": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "enum": [
+                            "token",
+                            "oauth"
+                          ]
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "sign_in": {
+                      "type": "string",
+                      "enum": [
+                        "available",
+                        "not_set_up"
+                      ]
+                    },
                     "names": {
                       "anyOf": [
                         {
@@ -14437,6 +14458,8 @@
                   },
                   "required": [
                     "state",
+                    "method",
+                    "sign_in",
                     "names",
                     "check"
                   ],
@@ -14529,6 +14552,27 @@
                         "rejected"
                       ]
                     },
+                    "method": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "enum": [
+                            "token",
+                            "oauth"
+                          ]
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "sign_in": {
+                      "type": "string",
+                      "enum": [
+                        "available",
+                        "not_set_up"
+                      ]
+                    },
                     "fingerprint": {
                       "type": [
                         "string",
@@ -14592,6 +14636,8 @@
                   },
                   "required": [
                     "state",
+                    "method",
+                    "sign_in",
                     "fingerprint",
                     "team_id",
                     "connected_at",
@@ -14723,6 +14769,27 @@
                         "rejected"
                       ]
                     },
+                    "method": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "enum": [
+                            "token",
+                            "oauth"
+                          ]
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "sign_in": {
+                      "type": "string",
+                      "enum": [
+                        "available",
+                        "not_set_up"
+                      ]
+                    },
                     "fingerprint": {
                       "type": [
                         "string",
@@ -14786,6 +14853,8 @@
                   },
                   "required": [
                     "state",
+                    "method",
+                    "sign_in",
                     "fingerprint",
                     "team_id",
                     "connected_at",
@@ -14914,6 +14983,27 @@
                         "rejected"
                       ]
                     },
+                    "method": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "enum": [
+                            "token",
+                            "oauth"
+                          ]
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "sign_in": {
+                      "type": "string",
+                      "enum": [
+                        "available",
+                        "not_set_up"
+                      ]
+                    },
                     "fingerprint": {
                       "type": [
                         "string",
@@ -14977,6 +15067,8 @@
                   },
                   "required": [
                     "state",
+                    "method",
+                    "sign_in",
                     "fingerprint",
                     "team_id",
                     "connected_at",
@@ -15076,6 +15168,108 @@
                 "schema": {
                   "$schema": "https://json-schema.org/draft/2020-12/schema",
                   "type": "null"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Error `rate_limited`: this account or user made too many calls to this operation in a short time. Carries an integer `Retry-After` in seconds; nothing was done.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before trying again.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/vercel-connection/oauth/start": {
+      "post": {
+        "operationId": "startVercelSignIn",
+        "summary": "Start Sign in with Vercel; answers the Vercel address to send the browser to",
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Start Sign in with Vercel; answers the Vercel address to send the browser to",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "type": "object",
+                  "properties": {
+                    "authorize_url": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "authorize_url"
+                  ],
+                  "additionalProperties": false
                 }
               }
             }
@@ -19304,6 +19498,370 @@
         "responses": {
           "200": {
             "description": "Delete an app, its versions and its unreferenced files; the audit rows stay with the app's name",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "type": "object",
+                  "properties": {
+                    "ok": {
+                      "type": "boolean",
+                      "const": true
+                    }
+                  },
+                  "required": [
+                    "ok"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Error `rate_limited`: this account or user made too many calls to this operation in a short time. Carries an integer `Retry-After` in seconds; nothing was done.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before trying again.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/apps/{id}/model-limits": {
+      "get": {
+        "operationId": "getAppModelLimits",
+        "summary": "The limits on the app's model calls: the owner's setting, or the defaults when none is set",
+        "description": "Session only, owner or admin; the account is the caller's own. App names are user text: show them escaped. 404 `surface_off` when apps are off for the account; 404 `app_not_found` for an app that is not this account's. Calls a day and calls a minute are counted per app, so a reinstall keeps them; the two size limits are per call. `isDefault` is true when the owner has set nothing. `defaults` and `ceilings` are the built-in figures and the highest the owner can set.",
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The limits on the app's model calls: the owner's setting, or the defaults when none is set",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "type": "object",
+                  "properties": {
+                    "limits": {
+                      "type": "object",
+                      "properties": {
+                        "dailyCalls": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 500
+                        },
+                        "perMinute": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 60
+                        },
+                        "maxOutputTokens": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 8192
+                        },
+                        "maxInputBytes": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 131072
+                        }
+                      },
+                      "required": [
+                        "dailyCalls",
+                        "perMinute",
+                        "maxOutputTokens",
+                        "maxInputBytes"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "isDefault": {
+                      "type": "boolean"
+                    },
+                    "defaults": {
+                      "type": "object",
+                      "properties": {
+                        "dailyCalls": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 500
+                        },
+                        "perMinute": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 60
+                        },
+                        "maxOutputTokens": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 8192
+                        },
+                        "maxInputBytes": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 131072
+                        }
+                      },
+                      "required": [
+                        "dailyCalls",
+                        "perMinute",
+                        "maxOutputTokens",
+                        "maxInputBytes"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "ceilings": {
+                      "type": "object",
+                      "properties": {
+                        "dailyCalls": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 500
+                        },
+                        "perMinute": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 60
+                        },
+                        "maxOutputTokens": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 8192
+                        },
+                        "maxInputBytes": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 131072
+                        }
+                      },
+                      "required": [
+                        "dailyCalls",
+                        "perMinute",
+                        "maxOutputTokens",
+                        "maxInputBytes"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "limits",
+                    "isDefault",
+                    "defaults",
+                    "ceilings"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Error `rate_limited`: this account or user made too many calls to this operation in a short time. Carries an integer `Retry-After` in seconds; nothing was done.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before trying again.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "operationId": "setAppModelLimits",
+        "summary": "Set the limits on the app's model calls (owner only; never above the ceilings)",
+        "description": "Session only, owner or admin; the account is the caller's own. App names are user text: show them escaped. 404 `surface_off` when apps are off for the account; 404 `app_not_found` for an app that is not this account's. Only the account's owner can change these; an admin gets 403. A figure above its ceiling is refused with 422. Takes effect on the next model call, and a model call made after a limit is reached is never sent.",
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {
+                  "dailyCalls": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 500
+                  },
+                  "perMinute": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 60
+                  },
+                  "maxOutputTokens": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 8192
+                  },
+                  "maxInputBytes": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 131072
+                  }
+                },
+                "required": [
+                  "dailyCalls",
+                  "perMinute",
+                  "maxOutputTokens",
+                  "maxInputBytes"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Set the limits on the app's model calls (owner only; never above the ceilings)",
             "content": {
               "application/json": {
                 "schema": {

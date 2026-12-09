@@ -1625,6 +1625,8 @@ export interface Operations {
     body: undefined;
     response: {
       state: "not_connected" | "connected" | "revoked_or_expired";
+      method: ("token" | "oauth") | (null);
+      sign_in: "available" | "not_set_up";
       names: (({
         status: "ok";
         team_name: string | null;
@@ -1648,6 +1650,8 @@ export interface Operations {
     body: undefined;
     response: {
       state: "not_connected" | "connected" | "rejected";
+      method: ("token" | "oauth") | (null);
+      sign_in: "available" | "not_set_up";
       fingerprint: string | null;
       team_id: string | null;
       connected_at: string | null;
@@ -1669,6 +1673,8 @@ export interface Operations {
     };
     response: {
       state: "not_connected" | "connected" | "rejected";
+      method: ("token" | "oauth") | (null);
+      sign_in: "available" | "not_set_up";
       fingerprint: string | null;
       team_id: string | null;
       connected_at: string | null;
@@ -1691,6 +1697,8 @@ export interface Operations {
     };
     response: {
       state: "not_connected" | "connected" | "rejected";
+      method: ("token" | "oauth") | (null);
+      sign_in: "available" | "not_set_up";
       fingerprint: string | null;
       team_id: string | null;
       connected_at: string | null;
@@ -1709,6 +1717,14 @@ export interface Operations {
     query: undefined;
     body: undefined;
     response: null;
+  };
+  startVercelSignIn: {
+    path: undefined;
+    query: undefined;
+    body: undefined;
+    response: {
+      authorize_url: string;
+    };
   };
   getHetznerCredential: {
     path: undefined;
@@ -2170,6 +2186,49 @@ export interface Operations {
     };
     query: undefined;
     body: undefined;
+    response: {
+      ok: true;
+    };
+  };
+  getAppModelLimits: {
+    path: {
+      id: string;
+    };
+    query: undefined;
+    body: undefined;
+    response: {
+      limits: {
+        dailyCalls: number;
+        perMinute: number;
+        maxOutputTokens: number;
+        maxInputBytes: number;
+      };
+      isDefault: boolean;
+      defaults: {
+        dailyCalls: number;
+        perMinute: number;
+        maxOutputTokens: number;
+        maxInputBytes: number;
+      };
+      ceilings: {
+        dailyCalls: number;
+        perMinute: number;
+        maxOutputTokens: number;
+        maxInputBytes: number;
+      };
+    };
+  };
+  setAppModelLimits: {
+    path: {
+      id: string;
+    };
+    query: undefined;
+    body: {
+      dailyCalls: number;
+      perMinute: number;
+      maxOutputTokens: number;
+      maxInputBytes: number;
+    };
     response: {
       ok: true;
     };
@@ -8741,6 +8800,17 @@ export const operations = {
     queryParams: [],
     hasBody: false,
   },
+  startVercelSignIn: {
+    method: "POST",
+    path: "/api/v1/vercel-connection/oauth/start",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: [],
+    queryParams: [],
+    hasBody: false,
+  },
   getHetznerCredential: {
     method: "GET",
     path: "/api/v1/machine-credentials/hetzner",
@@ -9004,6 +9074,28 @@ export const operations = {
     pathParams: ["id"],
     queryParams: [],
     hasBody: false,
+  },
+  getAppModelLimits: {
+    method: "GET",
+    path: "/api/v1/apps/{id}/model-limits",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: ["id"],
+    queryParams: [],
+    hasBody: false,
+  },
+  setAppModelLimits: {
+    method: "PUT",
+    path: "/api/v1/apps/{id}/model-limits",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: ["id"],
+    queryParams: [],
+    hasBody: true,
   },
   parkHetznerServer: {
     method: "POST",

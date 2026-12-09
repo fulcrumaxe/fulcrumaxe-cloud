@@ -1,10 +1,12 @@
 import { z } from "zod";
 import type { PoolClient } from "pg";
 import { AccountNotActiveError } from "@fx/core/src/tenancy/errors.js";
+import { AppBridgeStore } from "@fx/db/src/appBridge.js";
 import { AppCatalog, APP_SCOPES, appCatalogCode, installRecords, versionBackends } from "@fx/db/src/appCatalog.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { ApiError } from "../errors.js";
 import type { RouteContext, RouteEntry } from "../registry.js";
+import { DEFAULT_MODEL_LIMITS, MAX_MODEL_LIMITS } from "../appBridge/modelCaps.js";
 import { SESSION_LIMITS } from "../ratelimit/session.js";
 import { hiddenAppScopes } from "../appBridge/scopeSurfaces.js";
 
@@ -69,6 +71,15 @@ const auditQuery = z.object({ limit: z.coerce.number().int().min(1).max(200).def
 const revokeBody = z.object({ scope: scopeName }).strict();
 const installResponse = z.object({ installId: z.string() });
 const doneResponse = z.object({ ok: z.literal(true) });
+const limitsBody = z
+  .object({
+    dailyCalls: z.number().int().min(1).max(MAX_MODEL_LIMITS.dailyCalls),
+    perMinute: z.number().int().min(1).max(MAX_MODEL_LIMITS.perMinute),
+    maxOutputTokens: z.number().int().min(1).max(MAX_MODEL_LIMITS.maxOutputTokens),
+    maxInputBytes: z.number().int().min(1).max(MAX_MODEL_LIMITS.maxInputBytes),
+  })
+  .strict();
+const limitsResponse = z.object({ limits: limitsBody, isDefault: z.boolean(), defaults: limitsBody, ceilings: limitsBody });
 
 /** Every named refusal the migration raises, with its status. A code missing here is a 500, and the test fails when the migration gains one the table lacks. */
 export const APP_REFUSALS: Readonly<Record<string, { status: number; message: string }>> = {
@@ -332,6 +343,43 @@ export const appRoutes: RouteEntry[] = [
       const id = appId((input.params as { id: string }).id);
       return inTenant(ctx, async (cat) => {
         await cat.remove(id, ctx.principal.userId);
+        return { ok: true as const };
+      });
+    },
+  },
+  {
+    ...COMMON,
+    method: "GET",
+    path: "/api/v1/apps/{id}/model-limits",
+    operationId: "getAppModelLimits",
+    summary: "The limits on the app's model calls: the owner's setting, or the defaults when none is set",
+    description: `${OWNER_NOTE} Calls a day and calls a minute are counted per app, so a reinstall keeps them; the two size limits are per call. \`isDefault\` is true when the owner has set nothing. \`defaults\` and \`ceilings\` are the built-in figures and the highest the owner can set.`,
+    responseSchema: limitsResponse,
+    async handler(ctx, input) {
+      const id = appId((input.params as { id: string }).id);
+      return inTenant(ctx, async (cat, client) => {
+        if (!(await cat.list()).some((r) => r.appId === id)) throw new ApiError(404, "app_not_found", APP_REFUSALS["app_not_found"]!.message);
+        const set = await new AppBridgeStore(client).getModelLimits(id);
+        return { limits: set ?? { ...DEFAULT_MODEL_LIMITS }, isDefault: set === null, defaults: { ...DEFAULT_MODEL_LIMITS }, ceilings: { ...MAX_MODEL_LIMITS } };
+      });
+    },
+  },
+  {
+    ...COMMON,
+    minRole: "owner",
+    method: "PUT",
+    path: "/api/v1/apps/{id}/model-limits",
+    operationId: "setAppModelLimits",
+    summary: "Set the limits on the app's model calls (owner only; never above the ceilings)",
+    description: `${OWNER_NOTE} Only the account's owner can change these; an admin gets 403. A figure above its ceiling is refused with 422. Takes effect on the next model call, and a model call made after a limit is reached is never sent.`,
+    bodySchema: limitsBody,
+    responseSchema: doneResponse,
+    async handler(ctx, input) {
+      const id = appId((input.params as { id: string }).id);
+      const body = input.body as z.infer<typeof limitsBody>;
+      return inTenant(ctx, async (cat, client) => {
+        if (!(await cat.list()).some((r) => r.appId === id)) throw new ApiError(404, "app_not_found", APP_REFUSALS["app_not_found"]!.message);
+        await new AppBridgeStore(client).setModelLimits(ctx.principal.accountId, id, ctx.principal.userId, body);
         return { ok: true as const };
       });
     },

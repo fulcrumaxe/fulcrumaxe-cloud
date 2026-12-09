@@ -89,11 +89,13 @@ export const OPERATION_SURFACES: Readonly<Record<string, Target>> = {
   // apps (apps)
   approveAppVersion: "apps",
   deleteApp: "apps",
+  getAppModelLimits: "apps",
   installApp: "apps",
   listAppAudit: "apps",
   listApps: "apps",
   rejectAppVersion: "apps",
   revokeAppScope: "apps",
+  setAppModelLimits: "apps",
   uninstallApp: "apps",
   // machine-credential (engine)
   connectHetznerCredential: "engine",
@@ -387,6 +389,7 @@ export const OPERATION_SURFACES: Readonly<Record<string, Target>> = {
   getVercelConnection: "vercel",
   getVercelConnectionDetails: "vercel",
   rotateVercelConnection: "vercel",
+  startVercelSignIn: "vercel",
   // verify-settings (pipeline)
   getRepoVerifySettings: "pipeline",
   putRepoVerifySettings: "pipeline",

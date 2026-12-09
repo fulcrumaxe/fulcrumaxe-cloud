@@ -74,6 +74,7 @@ const USER_FK_ACTIONS: string[] = [
   'runner_settings.paused_by SET NULL',
   'runner_settings.updated_by SET NULL',
   'twin_issue_imports.brought_by SET NULL',
+  'vercel_oauth_states.user_id CASCADE',
   'verify_settings.updated_by SET NULL',
   'work_item_corrections.created_by SET NULL',
   'work_item_corrections.decided_by SET NULL',

@@ -329,6 +329,7 @@ export const WEB_ROUTE_RULES: readonly WebRouteRule[] = [
   { match: "branding/", surface: "always", note: "The route itself; the product name later follows the product profile." },
   { match: "csp-report/", surface: "always" },
   { match: "github/install/", surface: "always" },
+  { match: "vercel-connection/", surface: "always", note: "The browser's return from Sign in with Vercel; it connects only the signed-in person's own account and answers a fixed redirect." },
   { match: "health/", surface: "always" },
   { match: "internal/", surface: "always" },
   { match: "mode/", surface: "always" },

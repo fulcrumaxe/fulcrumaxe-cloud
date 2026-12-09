@@ -1,5 +1,7 @@
 {
   "state": "revoked_or_expired",
+  "method": "token",
+  "sign_in": "not_set_up",
   "names": {
     "status": "unavailable"
   },

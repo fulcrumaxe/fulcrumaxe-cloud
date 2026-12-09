@@ -107,6 +107,37 @@ describe('apps bridge record [pg]', () => {
     expect((await store.resolve(mine.installId, BRIDGE_CALLS_PER_DAY * 2))?.callsToday).toBe(30005);
   });
 
+  it('the reservation reads the owner\'s daily cap itself: a row wins over the cap argument, lowering it applies at once, and an app with no row uses the argument (1191)', async () => {
+    const a = await newAccount();
+    await acting(a);
+    const mine = await install(['runs:read']);
+    const store = new AppBridgeStore(db);
+    const reserve = () => store.reserveModelCall(U, mine.installId, mine.hash, 'model.call', 100); // the caller's (stale or default) figure is 100
+    const setCap = (n: number) => db.query(`INSERT INTO app_model_limits (account_id, app_id, daily_calls, per_minute, max_output_tokens, max_input_bytes) VALUES ($1, $2, $3, 10, 100, 1000) ON CONFLICT (account_id, app_id) DO UPDATE SET daily_calls = EXCLUDED.daily_calls`, [a, mine.appId, n]);
+    await setCap(3);
+    for (let k = 0; k < 3; k++) expect(await reserve()).not.toBeNull();
+    expect(await reserve()).toBeNull(); // the row's 3, not the argument's 100
+    await setCap(4);
+    expect(await reserve()).not.toBeNull(); // raised: applies at once
+    await setCap(2);
+    expect(await reserve()).toBeNull(); // lowered below the count: applies at once
+    // Another op and an app with no row keep the argument.
+    expect(await store.reserveModelCall(U, mine.installId, mine.hash, 'runs.list', 1)).not.toBeNull();
+    const other = await install(['runs:read']);
+    expect(await store.reserveModelCall(U, other.installId, other.hash, 'model.call', 1)).not.toBeNull();
+    expect(await store.reserveModelCall(U, other.installId, other.hash, 'model.call', 1)).toBeNull();
+  });
+
+  it('the limits table refuses each figure past its ceiling and below one, whoever writes it (1191)', async () => {
+    const a = await newAccount();
+    await acting(a);
+    const mine = await install(['runs:read']);
+    await db.query(`INSERT INTO app_model_limits (account_id, app_id, daily_calls, per_minute, max_output_tokens, max_input_bytes) VALUES ($1, $2, 500, 60, 8192, 131072)`, [a, mine.appId]); // exactly at the ceilings is fine
+    for (const [col, bad] of [['daily_calls', 501], ['per_minute', 61], ['max_output_tokens', 8193], ['max_input_bytes', 131073], ['daily_calls', 0], ['per_minute', 0], ['max_output_tokens', 0], ['max_input_bytes', 0]] as const) {
+      await expect(db.query(`UPDATE app_model_limits SET ${col} = ${bad} WHERE app_id = $1`, [mine.appId]), `${col} = ${bad}`).rejects.toMatchObject({ code: '23514' });
+    }
+  });
+
   it('app_bridge_reserve_model_call reserves up to the cap per app, counts every reservation, survives a reinstall and answers null for another account (1182)', async () => {
     const a = await newAccount();
     const b = await newAccount();

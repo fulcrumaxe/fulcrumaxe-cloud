@@ -55,6 +55,7 @@ const ALLOWED_STACKED_POLICIES: Record<string, string> = {
   'runner_provisioning_tokens|runner_provisioning_definer|UPDATE':
     'account-fenced update arm plus a membership-removal revoke arm with no account predicate, limited to unused unrevoked tokens going to revoked',
   'sandbox_commands|app_user|UPDATE': CALLER_SPLIT_ARMS,
+  'vercel_oauth_states|app_user|DELETE': 'one arm for the person who started the sign-in (own row), one for an owner or admin of the same account (clears every pending sign-in on disconnect); both account-fenced and active-account-fenced',
   'spend_reservations|run_handoff_complete_definer|UPDATE': 'three arms, each account-fenced and tied to its handoff row, differing in state transition (attach, release, release attached)',
 };
 

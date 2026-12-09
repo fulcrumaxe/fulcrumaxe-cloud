@@ -30,8 +30,9 @@ const BASE = 'http://localhost/api/v1/apps';
 type Who = { accountId: string; userId: string };
 interface Err { error: { code: string; message: string; request_id: string } }
 const MIGRATION = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'db', 'migrations', '1164_app_catalog.sql');
-const ROUTE_IDS = ['listApps', 'listAppAudit', 'installApp', 'uninstallApp', 'deleteApp', 'approveAppVersion', 'rejectAppVersion', 'revokeAppScope'];
-const EXTRA: Array<[string, string, unknown?]> = [['POST', '/versions/approve', { bundleSha256: 'a'.repeat(64), scopes: [] }], ['POST', '/versions/reject'], ['POST', '/scopes/revoke', { scope: 'repos:read' }]];
+const ROUTE_IDS = ['listApps', 'listAppAudit', 'installApp', 'uninstallApp', 'deleteApp', 'approveAppVersion', 'rejectAppVersion', 'revokeAppScope', 'getAppModelLimits', 'setAppModelLimits'];
+// setAppModelLimits is owner-only (an admin is refused), so it is not in the loops below that expect an admin to pass; app-bridge.model.pg.test.ts covers it.
+const EXTRA: Array<[string, string, unknown?]> = [['POST', '/versions/approve', { bundleSha256: 'a'.repeat(64), scopes: [] }], ['POST', '/versions/reject'], ['POST', '/scopes/revoke', { scope: 'repos:read' }], ['GET', '/model-limits']];
 
 describe('owner app routes (FA-03c-1 and -2)', () => {
   let adminPool: Pool;

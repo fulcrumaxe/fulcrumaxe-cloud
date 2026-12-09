@@ -9,6 +9,7 @@ import {
   getVercelConnection,
   removeVercel,
   rotateVercel,
+  startVercelOAuth,
   vercelStateCopy,
   VercelConnectionError,
   type KekSource,
@@ -34,6 +35,10 @@ const putBodySchema = z.object({ token: z.string() });
 
 export const vercelConnectionResponseSchema = z.object({
   state: z.enum(["not_connected", "connected", "rejected"]),
+  /** How the connection was made; null when not connected. */
+  method: z.enum(["token", "oauth"]).nullable(),
+  /** AR-06: whether the platform's Vercel sign-in client is set up. `not_set_up` makes the screen's button say so; the pasted token works either way. */
+  sign_in: z.enum(["available", "not_set_up"]),
   fingerprint: z.string().nullable(),
   team_id: z.string().nullable(),
   connected_at: z.string().nullable(),
@@ -52,6 +57,8 @@ type Dto = z.infer<typeof vercelConnectionResponseSchema>;
  */
 export const vercelConnectionDetailsSchema = z.object({
   state: z.enum(["not_connected", "connected", "revoked_or_expired"]),
+  method: z.enum(["token", "oauth"]).nullable(),
+  sign_in: z.enum(["available", "not_set_up"]),
   names: z
     .discriminatedUnion("status", [
       z.object({ status: z.literal("ok"), team_name: z.string().nullable(), projects: z.array(z.string()), truncated: z.boolean() }),
@@ -70,18 +77,29 @@ export const vercelConnectionDetailsSchema = z.object({
 });
 
 /** Test seam and production wiring: the validator (production passes the net-guarded fetch, apps/web/app/api/v1/[...path]/route.ts) and the KEK. */
-export const vercelConnectionDeps: { getValidator: () => VercelTokenValidator | null; getKek: () => KekSource; getNames: () => VercelNamesReader | null } = {
+export const vercelConnectionDeps: {
+  getValidator: () => VercelTokenValidator | null;
+  getKek: () => KekSource;
+  getNames: () => VercelNamesReader | null;
+  /** AR-06: the sign-in client's id and exact callback address, or null while the platform's client id and secret are not both set. Never carries the secret. */
+  getOAuthClient: () => { clientId: string; redirectUri: string } | null;
+} = {
   getValidator: () => null,
+  getOAuthClient: () => null,
   getNames: () => null,
   getKek: () => envKekSource(),
 };
 
+const signInState = (): "available" | "not_set_up" => (vercelConnectionDeps.getOAuthClient() === null ? "not_set_up" : "available");
+
 const iso = (d: Date | null): string | null => (d ? d.toISOString() : null);
 
 function toDto(view: VercelConnectionView): Dto {
-  const copy = vercelStateCopy(view.state, view.fingerprint);
+  const copy = vercelStateCopy(view.state, view.fingerprint, view.method);
   return {
     state: view.state,
+    method: view.method,
+    sign_in: signInState(),
     fingerprint: view.fingerprint,
     team_id: view.team_id,
     connected_at: iso(view.connected_at),
@@ -98,6 +116,8 @@ const STATUS_OF: Record<VercelConnectionError["code"], number> = {
   provider_unreachable: 503,
   already_connected: 409,
   not_connected: 404,
+  oauth_state_invalid: 422,
+  oauth_exchange_failed: 422,
 };
 
 /** The service's fixed message and a code from its closed list; nothing the caller sent is echoed. */
@@ -126,16 +146,25 @@ export const vercelConnectionRoutes: RouteEntry[] = [
     async handler(ctx) {
       const { accountId, userId } = ctx.principal;
       const view = await getVercelConnection({ pool: ctx.pool, principal: ctx.principal });
-      if (view.state === "not_connected" || view.connected_at === null) return { state: "not_connected" as const, names: null, check: null };
+      const sign_in = signInState();
+      const { method } = view;
+      if (view.state === "not_connected" || view.connected_at === null) return { state: "not_connected" as const, method, sign_in, names: null, check: null };
       const since = view.rotated_at ?? view.connected_at;
       const latest = await withTenant(ctx.pool, accountId, userId, (client) => getLatestVercelCheck(client, accountId, since));
       const check = latest && { result: latest.result, reason: latest.reason, sentence: latest.sentence, project: latest.project, ran_at: latest.ranAt.toISOString() };
       // Derived from the latest check; the stored status (set when a check is refused with 401) only says the same thing sooner.
-      if (view.state === "rejected" || latest?.result === "token_rejected") return { state: "revoked_or_expired" as const, names: { status: "unavailable" as const }, check };
+      if (view.state === "rejected" || latest?.result === "token_rejected") return { state: "revoked_or_expired" as const, method, sign_in, names: { status: "unavailable" as const }, check };
       const reader = vercelConnectionDeps.getNames();
       const names = reader === null ? { status: "unavailable" as const } : await reader.read(accountId);
+      // The names read is what renews an expiring sign-in, and a renewal Vercel refuses (the grant is dead) marks the row rejected during this very request.
+      // The view above is then stale: read it again, so the first screen after the refusal says reconnect, not "connected".
+      if (names.status !== "ok" && method === "oauth" && (await getVercelConnection({ pool: ctx.pool, principal: ctx.principal })).state === "rejected") {
+        return { state: "revoked_or_expired" as const, method, sign_in, names: { status: "unavailable" as const }, check };
+      }
       return {
         state: "connected" as const,
+        method,
+        sign_in,
         names: names.status === "ok" ? { status: "ok" as const, team_name: names.teamName, projects: names.projects, truncated: names.truncated } : { status: "unavailable" as const },
         check,
       };
@@ -178,6 +207,24 @@ export const vercelConnectionRoutes: RouteEntry[] = [
       } catch (err) {
         throw mapError(err);
       }
+    },
+  },
+  {
+    method: "POST",
+    path: "/api/v1/vercel-connection/oauth/start",
+    operationId: "startVercelSignIn",
+    sessionLimit: SESSION_LIMITS.vercelTokenPut,
+    summary: "Start Sign in with Vercel; answers the Vercel address to send the browser to",
+    // principals omitted -> session-only. The callback (apps/web/app/api/vercel-connection/callback) finishes it with the browser's own session.
+    minRole: "admin",
+    idempotency: "never",
+    rateClass: "write",
+    responseSchema: z.object({ authorize_url: z.string() }),
+    async handler(ctx) {
+      const client = vercelConnectionDeps.getOAuthClient();
+      if (client === null) throw new ApiError(503, "vercel_sign_in_not_configured", "Sign in with Vercel is not set up");
+      const { authorizeUrl } = await startVercelOAuth({ pool: ctx.pool, principal: ctx.principal, kek: vercelConnectionDeps.getKek() }, client);
+      return { authorize_url: authorizeUrl };
     },
   },
   {
