@@ -15,7 +15,7 @@ import { runVmJob, StepRefusal, type VmJobOutcome } from "../vm/jobLifecycle.js"
 import { pullBundle } from "../vm/workspace/bundleOut.js";
 import { DEFAULT_GUEST_PATHS, GuestWorkspaceError, sendWorkspace } from "../vm/workspace/guestWorkspace.js";
 import { EngineArchiveRefused, fetchEngineArchive, type FetchedEngine } from "./engineArchive.js";
-import { BOOTSTRAP, BOOTSTRAP_MIGRATE, runSetupCommand, sendSetupInputs, SetupGuestError, UPDATE_COMMIT } from "./guestScripts.js";
+import { BOOTSTRAP, BOOTSTRAP_MIGRATE, bootstrapArgs, runSetupCommand, sendSetupInputs, SetupGuestError, UPDATE_COMMIT } from "./guestScripts.js";
 import { handleOf, openLog, reasonOf, type ProjectSetupDeps, type RunnerStep, type SetupRepoCopy } from "./projectSetup.js";
 import { bundleReasonOf, projectSetupPolicy } from "./setupPolicy.js";
 import { pushSetup } from "./setupPush.js";
@@ -102,7 +102,7 @@ export function createEngineUpdateHandler(deps: EngineUpdateDeps): MachineJobHan
           async runAgent(name) {
             const guest = await guestOf(name);
             await step("bootstrap", "started");
-            const boot = await runSetupCommand(guest, { script: job.args.migrate_layout === true ? BOOTSTRAP_MIGRATE : BOOTSTRAP, args: [job.args.branch, `${(who as { owner: string }).owner}/${(who as { name: string }).name}`], limitMs: limits.bootstrap, onText: sink, signal }, paths);
+            const boot = await runSetupCommand(guest, { script: job.args.migrate_layout === true ? BOOTSTRAP_MIGRATE : BOOTSTRAP, args: bootstrapArgs(job.args.branch, `${(who as { owner: string }).owner}/${(who as { name: string }).name}`, job.args.engine.commit_sha), limitMs: limits.bootstrap, onText: sink, signal }, paths);
             // An engine release older than the flag rejects it while it reads its arguments (`Unknown flag: --migrate-layout`, exit 1). That is a named failure, not a bootstrap that broke; nothing was changed, so nothing is pushed.
             if (boot.exitCode !== 0 && job.args.migrate_layout === true && !boot.timedOut && MIGRATE_FLAG_REJECTED.test(boot.stderr)) await fail("bootstrap", "engine_migrate_unsupported", "flag");
             if (boot.exitCode !== 0) await fail("bootstrap", "bootstrap_failed", boot.timedOut ? "timeout" : "exit");

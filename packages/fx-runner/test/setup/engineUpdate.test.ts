@@ -117,7 +117,7 @@ describe("engine_update", () => {
     const all = [BOOTSTRAP, COLDSTART, FINALIZE, UPDATE_COMMIT];
     const scripts = r.guest.sent.commands.filter((c) => c.cmd === "sh" && all.includes(c.args[1] ?? ""));
     expect(scripts.map((c) => all.indexOf(c.args[1] as string))).toEqual([0, 3]);
-    expect(scripts[0]?.args.slice(3)).toEqual([r.guest.paths.workspace, r.guest.paths.stage, "fx/engine-update-1.2.4", "acme/Widgets.Service"]);
+    expect(scripts[0]?.args.slice(3)).toEqual([r.guest.paths.workspace, r.guest.paths.stage, "fx/engine-update-1.2.4", "acme/Widgets.Service", "a".repeat(40)]);
     expect(scripts[1]?.args.slice(3)).toEqual([r.guest.paths.workspace, r.guest.paths.stage, "1.2.4", "1795608000 +0000", r.fx.commit]);
     expect(BOOTSTRAP).toContain('bash "$E/loop-bootstrap/bootstrap.sh" --repo "$REPO" --branch "$BRANCH" "$W"');
     expect(UPDATE_COMMIT).not.toMatch(/coldstart|generate\.py/);
@@ -133,7 +133,7 @@ describe("engine_update", () => {
     const all = [BOOTSTRAP, BOOTSTRAP_MIGRATE, COLDSTART, FINALIZE, UPDATE_COMMIT];
     const scripts = moved.guest.sent.commands.filter((c) => c.cmd === "sh" && all.includes(c.args[1] ?? ""));
     expect(scripts.map((c) => all.indexOf(c.args[1] as string))).toEqual([1, 4]);
-    expect(scripts[0]?.args.slice(3)).toEqual([moved.guest.paths.workspace, moved.guest.paths.stage, "fx/engine-update-1.2.4", "acme/Widgets.Service"]);
+    expect(scripts[0]?.args.slice(3)).toEqual([moved.guest.paths.workspace, moved.guest.paths.stage, "fx/engine-update-1.2.4", "acme/Widgets.Service", "a".repeat(40)]);
     expect(BOOTSTRAP_MIGRATE).toContain('bash "$E/loop-bootstrap/bootstrap.sh" --repo "$REPO" --branch "$BRANCH" --migrate-layout "$W"');
     expect(BOOTSTRAP).not.toContain("--migrate-layout");
     expect(BOOTSTRAP_MIGRATE.replace(" --migrate-layout", "")).toBe(BOOTSTRAP);

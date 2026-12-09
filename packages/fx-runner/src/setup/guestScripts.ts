@@ -57,6 +57,20 @@ const PRELUDE = [
   'PATH="$S/shim:$PATH"; export PATH',
 ];
 
+/** The engine commit the job pinned: a 40-character lowercase hex value, or nothing. Anything else is dropped, never passed on. */
+const ENGINE_COMMIT_PATTERN = /^[0-9a-f]{40}$/;
+/** The `BOOTSTRAP` / `BOOTSTRAP_MIGRATE` arguments: the branch, the repository and, only when `engineCommit` is a verified 40-hex value, the pinned engine commit as a third argument. */
+export function bootstrapArgs(branch: string, repo: string, engineCommit?: string): string[] {
+  return typeof engineCommit === "string" && ENGINE_COMMIT_PATTERN.test(engineCommit) ? [branch, repo, engineCommit] : [branch, repo];
+}
+/**
+ * The optional third argument becomes `LOOP_BOOTSTRAP_ENGINE_COMMIT` for the engine's bootstrap (it records `engine_commit` when the unpacked engine has no `.git`). It is an argument, never spliced into the script, and the guest
+ * checks its shape again; an engine release that does not know the variable ignores it.
+ */
+const ENGINE_COMMIT_LINES = [
+  'if [ -n "${3:-}" ] && [ "${#3}" -eq 40 ]; then case "$3" in *[!0-9a-f]*) ;; *) LOOP_BOOTSTRAP_ENGINE_COMMIT=$3; export LOOP_BOOTSTRAP_ENGINE_COMMIT ;; esac; fi',
+];
+
 /**
  * The exit status `BOOTSTRAP` ends with when the guest's python3 has no `ensurepip` (what puts pip into the virtual environment the engine's deps step builds); reported as the reason `missing_ensurepip`.
  * Only this module is checked: on Ubuntu and Debian `import venv` works without python3-venv (it ships in the standard library package), and it is `ensurepip`, shipped in python3.X-venv, that goes missing.
@@ -68,9 +82,9 @@ const PYTHON_MODULE_CHECK = [
 ];
 
 /** args: branch, owner/name. */
-export const BOOTSTRAP = [...PRELUDE, "BRANCH=$1; REPO=$2", ...PYTHON_MODULE_CHECK, 'cd "$W"', 'git checkout -q -b "$BRANCH"', 'bash "$E/loop-bootstrap/bootstrap.sh" --repo "$REPO" --branch "$BRANCH" "$W"'].join("\n");
+export const BOOTSTRAP = [...PRELUDE, "BRANCH=$1; REPO=$2", ...ENGINE_COMMIT_LINES, ...PYTHON_MODULE_CHECK, 'cd "$W"', 'git checkout -q -b "$BRANCH"', 'bash "$E/loop-bootstrap/bootstrap.sh" --repo "$REPO" --branch "$BRANCH" "$W"'].join("\n");
 /** D#893 NS-C-B3: the same command with the engine's `--migrate-layout` (the move to the new layout), run only for a signed job that says `migrate_layout: true`. */
-export const BOOTSTRAP_MIGRATE = [...PRELUDE, "BRANCH=$1; REPO=$2", ...PYTHON_MODULE_CHECK, 'cd "$W"', 'git checkout -q -b "$BRANCH"', 'bash "$E/loop-bootstrap/bootstrap.sh" --repo "$REPO" --branch "$BRANCH" --migrate-layout "$W"'].join("\n");
+export const BOOTSTRAP_MIGRATE = [...PRELUDE, "BRANCH=$1; REPO=$2", ...ENGINE_COMMIT_LINES, ...PYTHON_MODULE_CHECK, 'cd "$W"', 'git checkout -q -b "$BRANCH"', 'bash "$E/loop-bootstrap/bootstrap.sh" --repo "$REPO" --branch "$BRANCH" --migrate-layout "$W"'].join("\n");
 
 /** The host's answers plus the engine's scan of the repo, as the answers file the engine reads. Prints the `--language` it settled on. */
 const MERGE = [
