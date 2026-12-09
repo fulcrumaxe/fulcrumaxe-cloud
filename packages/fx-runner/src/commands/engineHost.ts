@@ -11,7 +11,8 @@ import type { CommandContext } from "../context.js";
 import { readHaltFile, readHostHandle, resumeEngineHostLocally, stopEngineHostLocally, type EngineHostHandle, type HaltDeps } from "../engineBridge/halt.js";
 import { prepLine, prepareEngineCheckout } from "../engineBridge/checkoutPrep.js";
 import { readHostname } from "../hostFacts.js";
-import { engineStateDir, EngineStateError } from "../engineBridge/stateFiles.js";
+import { EngineStateError } from "../engineBridge/stateFiles.js";
+import { resolveHostStateDir, type StateDirSource } from "../engineBridge/stateDir.js";
 import { acquireHostLock, openHostLog, readBridgeState } from "../engineHost/hostFiles.js";
 import { credentialModeOf, tickSettingsFor } from "../engineHost/hostConfig.js";
 import { ENGINE_DURATION_S_MAX, MODEL_TIER_PATTERN } from "@fulcrumaxe/runner-protocol";
@@ -128,8 +129,10 @@ export async function engineHostCommand(positionals: readonly string[], ctx: Com
   if (options.home === undefined) throw new CliError("cannot find the home directory");
   let dir: string;
   try {
-    dir = engineStateDir({ AUTONOMOUS_TEAM_STATE_DIR: options.engineStateDirOverride }, options.home);
-    if (sub === "status") return engineHostStatus(dir, ctx, options.deps.uid);
+    const resolved = resolveHostStateDir({ override: options.engineStateDirOverride, home: options.home, runnerStateDir: ctx.stateDir });
+    dir = resolved.dir;
+    if (resolved.source.kind === "default" && resolved.source.note !== undefined) ctx.err(resolved.source.note);
+    if (sub === "status") return engineHostStatus(dir, resolved.source, ctx, options.deps.uid);
     if (sub === "start") return await startHost(dir, ctx, options.deps, options.runtime, options.home);
     if (sub === "resume") {
       const result = resumeEngineHostLocally(dir, options.deps);
@@ -176,7 +179,8 @@ function reportLocalStop(dir: string, uid: number, now: () => number): void {
   }
 }
 
-function engineHostStatus(dir: string, ctx: CommandContext, uid: number): number {
+function engineHostStatus(dir: string, source: StateDirSource, ctx: CommandContext, uid: number): number {
+  ctx.out(source.kind === "env" ? "Engine state: from AUTONOMOUS_TEAM_STATE_DIR." : source.kind === "bridged" ? `Engine state: the bridged repo ${source.fullName}.` : "Engine state: the engine's default directory (no bridged repo's directory was used).");
   const halt = readHaltFile(dir, uid);
   const handle = readHostHandle(dir, uid);
   ctx.out(handle === undefined ? "Engine host: no host is recorded on this machine." : `Engine host: recorded (pid ${handle.pid}${handle.unit === undefined ? "" : `, scope ${handle.unit}`}).`);

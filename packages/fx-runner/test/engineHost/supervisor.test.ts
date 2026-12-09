@@ -495,7 +495,7 @@ describe("EB-12a fx-runner engine-host start", () => {
     expect(out.filter((line) => !line.startsWith("engine-bridge: could not set up"))).toEqual(["The engine is halted (a halt file says so), so the engine host will not start. Clear the halt first."]);
     out.length = 0;
     expect(await engineHostCommand(["status"], ctx, { engineStateDirOverride: w.state, home: w.dir, deps })).toBe(0);
-    expect(out).toEqual(["Engine host: no host is recorded on this machine.", "Halt: halted (epoch 2)."]);
+    expect(out).toEqual(["Engine state: from AUTONOMOUS_TEAM_STATE_DIR.", "Engine host: no host is recorded on this machine.", "Halt: halted (epoch 2)."]);
   });
 });
 

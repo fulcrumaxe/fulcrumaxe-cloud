@@ -23,6 +23,17 @@ export function engineStateDir(env: Readonly<Record<string, string | undefined>>
   return dir;
 }
 
+/** True when `dir` exists and is a real directory (judged by `lstat`: a link, a file or a missing entry is false, and nothing is followed). */
+export function isPlainDirectory(dir: string): boolean {
+  try {
+    const st = lstatSync(dir, { throwIfNoEntry: false });
+    return st !== undefined && st.isDirectory() && !st.isSymbolicLink();
+  } catch {
+    // fx-swallow-ok: a directory that cannot be examined is not usable; the caller gives one fixed note, never the path
+    return false;
+  }
+}
+
 const JSON_MAX_BYTES = 16 * 1024;
 
 /** Makes the directory (0700) when it is missing, and refuses one that is a link, not ours or open to others. Never changes the mode of an existing one. */
