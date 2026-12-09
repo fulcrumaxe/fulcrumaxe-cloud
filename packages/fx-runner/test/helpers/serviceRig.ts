@@ -8,6 +8,7 @@ import { buildSync } from "esbuild";
 import type { GitCapture } from "../../src/daemon/git.js";
 import { probeServiceLimits, type ServiceLimitProbe } from "../../src/sandbox/serviceProbe.js";
 import { type ServiceLimits, type ServiceRuntime } from "../../src/sandbox/serviceSandbox.js";
+import { pidsIn, readCgroupFile } from "./cgroupRead.js";
 import { bwrapCanCreateNamespaces, insideRunnerJob, unusableBwrap } from "./bwrapProbe.js";
 import type { StartInput, Started } from "./serviceLauncher.js";
 
@@ -140,11 +141,12 @@ async function cgroupDir(unit: string): Promise<string | undefined> {
 }
 export async function procsOf(unit: string): Promise<number[]> {
   const dir = await cgroupDir(unit);
-  return dir === undefined ? [] : readFileSync(path.join(dir, "cgroup.procs"), "utf8").split("\n").filter((l) => /^\d+$/.test(l)).map(Number);
+  // the scope can vanish between the lookup and the read once its processes have died: that is "no processes left"
+  return dir === undefined ? [] : pidsIn(readCgroupFile(path.join(dir, "cgroup.procs")));
 }
 export async function cgroupNumber(unit: string, file: string): Promise<number | undefined> {
   const dir = await cgroupDir(unit);
-  const text = dir === undefined || !existsSync(path.join(dir, file)) ? undefined : readFileSync(path.join(dir, file), "utf8").trim();
+  const text = dir === undefined ? undefined : readCgroupFile(path.join(dir, file))?.trim();
   return text === undefined ? undefined : Number(text);
 }
 
