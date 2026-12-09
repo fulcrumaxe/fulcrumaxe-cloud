@@ -164,7 +164,8 @@ beforeAll(() => {
     const found = hostPath.map((dir) => path.join(dir, name)).find((candidate) => existsSync(candidate));
     if (found !== undefined) symlinkSync(realpathSync(found), path.join(privateBin, name));
   }
-  claude = path.join(engineBin, "claude");
+  // not named claude: the model-call guard (FX_FORBID_MODEL_CALLS=1, set by check.sh) refuses any spawn whose program or argument is named claude, and this is a stand-in, not a model CLI
+  claude = path.join(engineBin, "host-standin");
   writeFileSync(claude, FAKE_CLAUDE);
   chmodSync(claude, 0o755);
   filterFile = path.join(base, "filter.bpf");

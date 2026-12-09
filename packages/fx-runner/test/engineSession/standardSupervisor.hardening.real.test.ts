@@ -50,7 +50,7 @@ describeReal("the engine session's supervisor on the standard tier: hardening (r
       expect(field(first, "unixListen")).toBe("EPERM");
 
       // the host crashes (killed from outside): after the supervisor's own back-off the restarted host is filtered again
-      const host = await until("the host process", async () => (await procs(w.unit)).find((p) => path.basename(p.argv[0] ?? "") === "node" && p.argv.some((a) => a.endsWith("/claude"))));
+      const host = await until("the host process", async () => (await procs(w.unit)).find((p) => path.basename(p.argv[0] ?? "") === "node" && p.argv.includes(claude)));
       const killedAt = Date.now();
       process.kill(host.pid, "SIGKILL");
       await until("the restarted host", () => (records(w.work).filter((r) => r["event"] === "start").length >= 2 ? true : undefined), 130_000);

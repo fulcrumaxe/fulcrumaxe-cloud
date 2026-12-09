@@ -38,7 +38,7 @@ const get = (p) => new Promise((resolve) => {
   const out = { base: process.env.ANTHROPIC_BASE_URL, credential: process.env.CLAUDE_CODE_OAUTH_TOKEN, statuses: {} };
   for (const p of cfg.paths) out.statuses[p] = await get(p);
   fs.writeFileSync(path.join(cwd, "relay.json"), JSON.stringify(out));
-  process.stdout.write(JSON.stringify({ type: "system", subtype: "init", session_id: "e6a767e1-7e3f-44a4-bfb1-3c331803d4ee", apiKeySource: "none" }) + "\\n");
+  process.stdout.write(JSON.stringify({ type: "system", subtype: "init", session_id: "e6a767e1-7e3f-44a4-bfb1-3c331803d4ee", permissionMode: "auto", apiKeySource: "none" }) + "\\n");
   process.stdin.resume();
   process.stdin.on("end", () => process.exit(0));
 })();
@@ -61,7 +61,7 @@ beforeAll(async () => {
   upstream = https.createServer({ key: cert.keyPem, cert: cert.certPem }, (req, res) => (upstreamSeen.push({ path: req.url, authorization: req.headers.authorization }), res.end("ok")));
   await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve));
   upstreamPort = (upstream.address() as net.AddressInfo).port;
-  claude = path.join(engineBin, "claude-relay");
+  claude = path.join(engineBin, "host-standin-relay");
   writeFileSync(claude, FAKE_CLAUDE);
   chmodSync(claude, 0o755);
 }, 60_000);
