@@ -42,7 +42,7 @@ export function createClaudeKit(spawnFn: SpawnFn, options: { instructionCanary?:
   const starter = { spawn: spawnFn };
   const launch = options.launch;
   // The instruction canary's model turn runs in its own scratch directory (holding the canary file), made under the launch root too; no launch root, no check (inconclusive).
-  const canary = (input: { binaryPath: string; credentials: CredentialMode; envOptions: CleanEnvOptions }): Promise<InstructionCanaryResult> => {
+  const canary = (input: { binaryPath: string; credentials: CredentialMode; envOptions: CleanEnvOptions; signal?: AbortSignal }): Promise<InstructionCanaryResult> => {
     let tempRoot: string;
     try {
       tempRoot = ensureLaunchRoot(launch);
@@ -50,7 +50,7 @@ export function createClaudeKit(spawnFn: SpawnFn, options: { instructionCanary?:
       if (!(error instanceof LaunchRefused)) throw error;
       return Promise.resolve({ ok: false, reason: "instruction_canary_inconclusive" });
     }
-    return runInstructionCanary({ binaryPath: input.binaryPath, env: cleanEnv(input.credentials, input.envOptions), spawn: spawnFn, tempRoot });
+    return runInstructionCanary({ binaryPath: input.binaryPath, env: cleanEnv(input.credentials, input.envOptions), spawn: spawnFn, tempRoot, ...(input.signal === undefined ? {} : { signal: input.signal }) });
   };
   const sessionsFile = (stateDir: string): string => path.join(stateDir, "sessions.json");
   return {

@@ -37,7 +37,7 @@ import { unixRequest } from "../appRelay/unixHttp.js";
 import { RELAY_ROUTE_CAPS, relayWakeCheck } from "../daemon/appRelayForwarder.js";
 import { realServiceProbeDeps } from "../daemon/appBackendHost.js";
 import { probeServiceLimits } from "../sandbox/serviceProbe.js";
-import { CANARY_BLOCK_HINT, claimBlockReason, ensureInstructionCanary } from "../instructionCanaryState.js";
+import { CANARY_BLOCK_HINT, claimBlockReason, ensureInstructionCanary, runCanaryRecheckLoop } from "../instructionCanaryState.js";
 import { isDraining, isPaused, loadSettings, omitsDevToken, setDraining } from "../runnerSettings.js";
 import { completeCaps, engineLineOf, engineMismatchClaimBlock, limitsClaimBlock, type ClaimBlock, type SandboxEngine, type VmHostFacts } from "../vm/limits.js";
 import { createLiveMicrovm, liveMicrovmComplete, type LiveMicrovm, type LiveMicrovmParts } from "../vm/sandboxd/live.js";
@@ -711,6 +711,9 @@ export async function runCommand(ctx: CommandContext, host: RunHost, hooks: RunH
     const detach = abortOnSignals(stopped, host.signals);
     let bridge: EngineBridge | undefined;
     const leaseEnd = new AbortController();
+    // The instruction-file re-check loop (D#587): ended in `finally` whatever way the command ends, and awaited there.
+    const canaryEnd = new AbortController();
+    let canaryLoop: Promise<void> | undefined;
     let leaseLook: Promise<void> | undefined;
     // macOS only: libuv's free-memory figure counts free pages alone, so the latest `vm_stat` (run through the engine's process start) gives the usable memory.
     let vmStat: string | undefined;
@@ -746,6 +749,14 @@ export async function runCommand(ctx: CommandContext, host: RunHost, hooks: RunH
           check: () => host.engine.instructionCanary!({ binaryPath, credentials, envOptions }),
         });
         if (blocked !== undefined) ctx.out(`fx-runner: ${blocked}: ${CANARY_BLOCK_HINT[blocked]}`);
+        // An inconclusive check (Claude not signed in yet) is tried again by itself on a bounded backoff; a pass resumes claiming without a restart.
+        const canaryEngine = host.engine;
+        canaryLoop = runCanaryRecheckLoop({
+          signal: AbortSignal.any([stopped.signal, canaryEnd.signal]),
+          sleep: (ms, signal) => clock.sleep(ms, signal),
+          deps: { stateDir, binaryPath, binaryVersion: version, argv: canaryEngine.instructionCanaryKey!(), now: () => clock.now(), check: (signal) => canaryEngine.instructionCanary!({ binaryPath, credentials, envOptions, ...(signal === undefined ? {} : { signal }) }) },
+          onResult: (again) => ctx.out(again === undefined ? "fx-runner: the instruction-file check passed; claiming resumes" : `fx-runner: ${again}: ${CANARY_BLOCK_HINT[again]}`),
+        }).catch((error: unknown) => ctx.out(`fx-runner: the instruction-file re-check stopped: ${error instanceof Error ? error.message : String(error)}`));
       }
       const first = await gate.check();
       if (!first.open) ctx.out(first.reason.startsWith("microvm_") ? `fx-runner: this machine cannot start the microVM engine you chose (${first.reason}); no job will be claimed until it can, and the OS sandbox is not used instead. Run: fx-runner doctor` : `fx-runner: the sandbox does not work on this machine (${first.reason}); no job will be claimed until it does. Run: fx-runner doctor`);
@@ -1112,6 +1123,8 @@ export async function runCommand(ctx: CommandContext, host: RunHost, hooks: RunH
       appBackends?.close();
       await bridge?.stop();
       leaseEnd.abort();
+      canaryEnd.abort();
+      await canaryLoop;
       await leaseLook;
       if (vmStatTimer !== undefined) clearInterval(vmStatTimer);
       // A pass in progress is told to stop and awaited, within a bound: what it leaves is a tombstone, never a workspace a later run could resume.

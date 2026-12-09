@@ -38,7 +38,7 @@ export interface EngineKit {
    * D#601 MEM-7: runs the agent CLI once in a directory holding a canary instruction file, with the engine's own arguments, and says whether the file was
    * loaded. One short model turn. `argv` keys the stored answer, so a change of arguments checks again. Absent: no such check is wired.
    */
-  instructionCanary?(input: { binaryPath: string; credentials: CredentialMode; envOptions: CleanEnvOptions }): Promise<InstructionCanaryResult>;
+  instructionCanary?(input: { binaryPath: string; credentials: CredentialMode; envOptions: CleanEnvOptions; signal?: AbortSignal }): Promise<InstructionCanaryResult>;
   /** The key a stored `instructionCanary` pass is tied to (a fingerprint of the engine's argument list). Present when `instructionCanary` is. */
   instructionCanaryKey?(): string;
   /** The runtime for one job, from the `sandbox` block the host tier built for it. */

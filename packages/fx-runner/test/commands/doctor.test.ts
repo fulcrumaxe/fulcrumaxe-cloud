@@ -911,3 +911,27 @@ describe("lingering (D#605 FL-7)", () => {
     expect(none.loginctlCalls).toEqual([]);
   });
 });
+
+describe("the instruction-file check line (D#587 b02x)", () => {
+  const write = (state: Record<string, unknown>): void => {
+    mkdirSync(stateDir, { recursive: true });
+    writeFileSync(path.join(stateDir, "instruction-canary.json"), JSON.stringify({ binary_path: "/bin/claude", binary_version: "2.1.295", argv: "k", checked_at: "2026-12-08T10:00:00.000Z", ...state }));
+  };
+
+  it("says claims are paused and when the next re-check is, as a warning, for an inconclusive check", async () => {
+    register();
+    write({ status: "blocked", reason: "instruction_canary_inconclusive", next_check_at: "2026-12-08T10:02:00.000Z" });
+    const result = await doctor();
+    expect(levelOf(result.out, "Instruction files")).toBe("WARN");
+    expect(result.out).toContain("claims are paused (instruction_canary_inconclusive)");
+    expect(result.out).toContain("Next re-check: 2026-12-08T10:02:00.000Z");
+  });
+
+  it("a real finding is a failure with no re-check time", async () => {
+    register();
+    write({ status: "blocked", reason: "instruction_file_loaded" });
+    const result = await doctor();
+    expect(levelOf(result.out, "Instruction files")).toBe("FAIL");
+    expect(result.out).not.toContain("Next re-check");
+  });
+});
