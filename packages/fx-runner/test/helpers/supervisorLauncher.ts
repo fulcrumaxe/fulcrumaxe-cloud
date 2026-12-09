@@ -18,6 +18,10 @@ export interface Running {
   reports: AppBackendStateReport[];
   said: string[];
   dataDir: string;
+  /** Every disk scan the supervisor started, in order (a poll of the data directory under a frozen scope), so a test can count polls instead of timing them. */
+  /** How many times the supervisor launched the service. Counted at the launch itself: the `starting` reports cannot count it, because a report equal to the one before it is dropped, so a start that dies before it ever reads `running` leaves no second `starting`. */
+  launches: { count: number };
+  scans: Array<{ startedAt: number; endedAt?: number; blind?: boolean }>;
 }
 
 const capture: GitCapture = (command, args, env, timeoutMs) =>
@@ -52,9 +56,25 @@ export function superviseInstall(options: Options): Running {
   const scale = options.scale ?? 1;
   const wait = ports.wait;
   ports.wait = (ms, signal) => wait(ms >= 2000 ? ms / scale : ms, signal);
+  const launches = { count: 0 };
+  const start = ports.start.bind(ports);
+  ports.start = (...args) => {
+    launches.count++;
+    return start(...args);
+  };
+  const scans: Running["scans"] = [];
+  const scanFrozen = ports.scope.scanFrozen.bind(ports.scope);
+  ports.scope.scanFrozen = async (unit, deadlineMs, scan) => {
+    const entry: Running["scans"][number] = { startedAt: Date.now() };
+    scans.push(entry);
+    const out = await scanFrozen(unit, deadlineMs, scan);
+    entry.endedAt = Date.now();
+    entry.blind = out.blind;
+    return out;
+  };
   const supervisor = createServiceSupervisor(
     { job, stateDir: options.stateDir, tools: options.tools, runtime: options.runtime, runtimeDir: options.runtimeDir, disableUserns: options.disableUserns, secrets: options.secrets, tag: options.tag, timing: options.timing, report: (r) => void reports.push(r) },
     ports,
   );
-  return { supervisor, reports, said, dataDir };
+  return { supervisor, reports, said, dataDir, scans, launches };
 }

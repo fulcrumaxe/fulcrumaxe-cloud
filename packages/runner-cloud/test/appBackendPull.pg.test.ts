@@ -114,7 +114,9 @@ describe("app backend secret pull and state report [pg]", () => {
       }
       await h.admin.query("UPDATE machine_jobs SET state = 'delivered' WHERE id = $1", [waiting]);
       expect((await pull(r.key, waiting)).status).toBe(200);
-      const [issued, expires] = [new Date(Date.now() - 10_800_000).toISOString(), new Date(Date.now() - 9_000_000).toISOString()];
+      // One base time: two Date.now() calls can differ by a millisecond, which makes the life 30 min + 1 ms and breaks machine_jobs_life.
+      const base = Date.now();
+      const [issued, expires] = [new Date(base - 10_800_000).toISOString(), new Date(base - 9_000_000).toISOString()];
       await h.admin.query("UPDATE machine_jobs SET issued_at = $2::timestamptz, expires_at = $3::timestamptz, job = jsonb_set(jsonb_set(job, '{job,issued_at}', to_jsonb($4::text)), '{job,expires_at}', to_jsonb($5::text)) WHERE id = $1", [waiting, issued, expires, issued, expires]);
       expect(errCode(await pull(r.key, waiting))).toBe("job_not_active");
       expect((await pull(r.key, randomUUID())).status).toBe(404);

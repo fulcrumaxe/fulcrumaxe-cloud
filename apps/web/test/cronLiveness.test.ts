@@ -24,11 +24,19 @@ import { healthResponse } from "../app/api/health/handler";
 import { GET } from "../app/api/health/route";
 import { makeRegion, storeOf, type FakeRegion } from "./support/runtimeCacheFake";
 
+// The route reads the dependency verdicts first. They are not what this file is about (lib/dependencyHealth.test.ts covers them), and the real module drags in the GitHub
+// and Stripe clients just to be thrown away; so, as app/api/health/route.test.ts does, the route here gets a fixed answer, and without loading the real module.
+vi.mock("../lib/dependencyHealth", () => ({ readDependencyHealth: async () => [{ name: "database", ok: true, reason: "ok" }] }));
+
 /**
  * CRON-OBS-1: every cron call leaves its time in the no-database store; a tick that connects also reports through `recordConnected`;
  * the operator view of /api/health carries both ages and the public body does not change.
  */
 const MIN = 60_000;
+// Two cases below load modules that are not in the test's own import graph (a fresh copy after vi.resetModules, and the route's lazy imports). That is transform work,
+// not waiting: ~0.2 s alone but several seconds on a CI runner with the whole suite running, which is how both blew the 5 s default. They get a bound that tells a
+// slow machine from a hang (a real hang still fails, at 30 s).
+const COLD_IMPORT_TIMEOUT_MS = 30_000;
 const clock = { value: Date.parse("2026-10-27T12:00:00Z") };
 let region: FakeRegion;
 const connected: Array<[SweepName, number]> = [];
@@ -217,7 +225,7 @@ describe("readCronLiveness", () => {
     const thrower = await import("../lib/cronLiveness");
     expect((await thrower.readCronLiveness(clock.value, undefined, false)).sweeps["api-sweep"]!.connected_age_ms).toBeNull();
     vi.doUnmock("@fx/db/src/pool");
-  });
+  }, COLD_IMPORT_TIMEOUT_MS);
 
   it("reads the cache with no database when no pool is given", async () => {
     const live = await readCronLiveness(clock.value, null, false);
@@ -252,5 +260,5 @@ describe("/api/health", () => {
     const body = (await (await call("https://example.test/api/health?cron=1", `Bearer ${OPERATOR}`)).json()) as { cron: { sweeps: Record<string, { tick_age_ms: number | null }> } };
     expect(body.cron.sweeps["api-sweep"]!.tick_age_ms).toBeGreaterThanOrEqual(MIN);
     expect(Object.keys(body.cron.sweeps)).toEqual([...SWEEP_NAMES]);
-  });
+  }, COLD_IMPORT_TIMEOUT_MS);
 });
