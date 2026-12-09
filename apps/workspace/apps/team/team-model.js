@@ -153,6 +153,7 @@ export const WORDS = {
   older: "Load older", olderLoading: "Loading older lines…", olderNone: "No older lines", olderNoneUploaded: "No older uploaded lines", olderFailed: "Older lines couldn't be loaded.", newest: "Back to newest",
   noPlan: "Plan not synced yet", noPlanItems: "No items in this plan", noKey: "(no key)", roadmap: "Roadmap", prev: "Previous rows", next: "Next rows", noFigures: "no figures yet",
   mergedWindow: "merged in the last 30 days",
+  noEvents: "The engine is running but hasn't reported any activity. Its version may be too old to send events: update the engine.", noEventsGo: "Go to the engine update",
   noFigure: "no figure", noUsage: "No usage reported yet", usageMore: "More rows exist than are shown.", usageWindow: "Window: ",
   allUsage: "API-equivalent for the window",
   sendRefusals: { repo_not_runner_local: "That repository isn't on one of your runners.", repo_visibility_unknown: "GitHub didn't say whether that repository is public or private. Try again in a minute.",
@@ -435,6 +436,19 @@ export function usageView(u) {
   return { headline: dollars(u.sent), headlineLabel: WORDS.allUsage, rows, empty: WORDS.noUsage, more: u.cursor ? WORDS.usageMore : "", window: u.from && u.to ? WORDS.usageWindow + u.from + " to " + u.to : "" };
 }
 
+/**
+ * The hint on Cost, Stats and Log: the engine is Live (the same word the header chip says) yet not one engine event has reached the cloud, which is what an engine too old
+ * to send events looks like. It needs the agents, stats, cost and log reads to have all answered and all be empty; one that failed or holds anything means "not known" or "events exist", and no hint.
+ * `update` says the engine update card is on the page, so the hint can lead to it.
+ */
+export function noEventsHint(repo, nowMs, panels, lg, update) {
+  const { agents, stats, usage, log } = panels;
+  if (chipOf(repo, nowMs) !== "Live" || !isObj(agents) || !isObj(stats) || !isObj(usage) || !isObj(log)) return null;
+  if (agents.items.length > 0 || usage.items.length > 0 || lg.rows.length > 0 || log.items.length > 0 || log.held > 0 || log.cursor !== "") return null;
+  if ([stats.rolesEvents, stats.durEvents, stats.mergeEvents, stats.gateEvents].some((n) => n !== null && n.count > 0)) return null;
+  return { text: WORDS.noEvents, go: update ? WORDS.noEventsGo : "" };
+}
+
 /** The banner for the worst gap any panel reports, or "" when none. */
 export function gapBanner(envs) {
   let worst = null;
@@ -504,6 +518,7 @@ export function describe(st, nowMs) {
   const lg = st.log;
   const planned = isObj(plan) ? planView(plan, lanes, nowMs, repo.name, st.planPage) : null;
   const lane = lanes ? laneRows(lanes, gates, nowMs, repo.name) : null;
+  const noEvents = noEventsHint(repo, nowMs, st.panels, lg, describeEngineUpdate(st, repo) !== null);
   const rows = agents ? agents.items.map((a) => agentRow(a, live, nowMs, repo.name)).filter((r) => r.state !== "stopped").map((r) => ({ ...r, stop: r.state === "running" ? stopOf(st, r.stopId) : null, who: agentWords(r) })) : [];
   return {
     kind: "ready", ...base, operate: describeOperate(shown, nowMs, repo, asOf, rows), halt: describeHalt(st, repo, nowMs), stopFail: describeStopFailed(st, repo), startFail: describeStartFailed(st, repo), updateCard: describeEngineUpdate(st, repo), next: describeNext(st, repo, nowMs),
@@ -513,10 +528,10 @@ export function describe(st, nowMs) {
     agents: { ...head(agents), failed: !agents, rows, empty: WORDS.noAgents },
     lanes: { ...head(lanes), failed: !lanes, open: lane ? lane.open : [], merged: lane ? lane.merged : [], empty: WORDS.noLanes },
     plan: { ...(plan === "none" ? { asOf: WORDS.noData, warn: "" } : head(plan)), failed: !plan, none: plan === "none", view: planned, notSynced: WORDS.noPlan },
-    stats: { ...head(stats), failed: !stats, view: isObj(stats) ? statsView(stats, st.provOpen) : null },
-    usage: { ...head(usage), failed: !usage, view: isObj(usage) ? usageView(usage) : null },
+    stats: { ...head(stats), failed: !stats, view: isObj(stats) ? statsView(stats, st.provOpen) : null, hint: noEvents },
+    usage: { ...head(usage), failed: !usage, view: isObj(usage) ? usageView(usage) : null, hint: noEvents },
     log: {
-      ...head(log), failed: !log, rows: lg.rows.map((l, i) => logRow(l, i, repo.name, nowMs)), empty: WORDS.noLog, note: WORDS.logNote, label: WORDS.logLabel,
+      ...head(log), failed: !log, hint: noEvents, rows: lg.rows.map((l, i) => logRow(l, i, repo.name, nowMs)), empty: WORDS.noLog, note: WORDS.logNote, label: WORDS.logLabel,
       // Lines held on the machine are not "no older lines": only the uploaded ones are out.
       older: lg.loading ? WORDS.olderLoading : lg.cursor ? WORDS.older : st.watchMod && isObj(log) && log.held > 0 ? WORDS.olderNoneUploaded : WORDS.olderNone, canOlder: !!lg.cursor && !lg.loading, olderFailed: lg.failed ? WORDS.olderFailed : "",
       newest: lg.released > 0 ? WORDS.newest + " (" + lg.released + " newer lines not shown)" : "", said: lg.said,
