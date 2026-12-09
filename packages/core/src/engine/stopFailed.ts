@@ -84,8 +84,13 @@ export interface StartFailed {
   reason: string | null;
   at: string;
 }
-export function startFailedOf(job: SessionJobFact | null): StartFailed | null {
+/**
+ * `heardAfter` is when the repo's engine was last heard from (a session heartbeat, a host started by hand writes no job). A start that failed before that is stale news, so it is hidden; one newer than the last word still shows.
+ */
+export function startFailedOf(job: SessionJobFact | null, opts: { heardAt?: Date | string | null } = {}): StartFailed | null {
   if (job === null || job.kind !== 'engine_session_start' || (job.state !== 'failed' && job.state !== 'expired')) return null;
+  const heard = opts.heardAt === undefined || opts.heardAt === null ? Number.NaN : new Date(opts.heardAt).getTime();
+  if (heard > new Date(job.at).getTime()) return null;
   return { code: job.failureCode ?? (job.state === 'expired' ? 'job_expired' : null), reason: job.failureReason ?? null, at: new Date(job.at).toISOString() };
 }
 

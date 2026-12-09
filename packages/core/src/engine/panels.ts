@@ -249,7 +249,7 @@ export async function readEngineRepos(client: PoolClient, accountId?: string): P
     github_identity: r.github_identity === 'personal' ? 'personal' : 'app',
     restart_pending: r.restart_pending === true,
     stop_failed: stopFailedOf(facts[i]!, planEnded),
-    start_failed: startFailedOf(facts[i]!.job),
+    start_failed: startFailedOf(facts[i]!.job, { heardAt }),
     machine_name: sessionFacts[i]!.machine_name,
     setup: sessionFacts[i]!.setup,
     session: sessionFacts[i]!.session,
