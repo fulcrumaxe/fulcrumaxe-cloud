@@ -73,6 +73,10 @@ export interface Rig {
   /** Every buffer the credential source handed out, to see each one zeroed. */
   issued: Buffer[];
   tier: "vm_stop" | "unit" | undefined;
+  /** D#587 bug 21: the unit tier's credentials step (left undefined: the lifecycle's refusing stub). */
+  standardCredentials: EngineSessionDeps["standardCredentials"];
+  /** D#587 bug 21: the unit tier's repo token file put (a spy). */
+  putRepoToken: EngineSessionDeps["putRepoToken"];
   /** Names whose port says the daemon's snapshot write timed out (the helper has stopped the VM on its own). */
   writeTimedOut: Set<string>;
   stopReports: SessionStopReport[];
@@ -230,6 +234,8 @@ export function sessionRig(): Rig {
     ...(rig.repoToken === undefined ? {} : { repoToken: rig.repoToken }),
     ...(rig.carry === undefined ? {} : { carry: rig.carry }),
     ...(rig.tier === undefined ? {} : { tier: rig.tier }),
+    ...(rig.standardCredentials === undefined ? {} : { standardCredentials: rig.standardCredentials }),
+    ...(rig.putRepoToken === undefined ? {} : { putRepoToken: rig.putRepoToken }),
     stopped: (report) => void rig.stopReports.push(report),
     log: (line) => void rig.lines.push(line),
     sessions: rig.sessions,
@@ -284,6 +290,8 @@ export function sessionRig(): Rig {
     mountMissing: false,
     issued: [],
     tier: undefined,
+    standardCredentials: undefined,
+    putRepoToken: undefined,
     stopReports: [],
     sessions: createSessionRegistry(),
   };
