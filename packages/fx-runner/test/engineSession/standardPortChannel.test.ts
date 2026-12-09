@@ -44,7 +44,7 @@ function parts(over: Partial<StandardSessionDeps>) {
   roots.push(path.dirname(jobsRoot));
   let active = false;
   const deps = {
-    guest: { jobsRoot, uid, platform: "linux", selfCommand: ["/x/fx-runner"], scope: { tools: { systemctl: "systemctl" }, runtimeDir: XDG } },
+    guest: { jobsRoot, home: "/home/fx-test", stateDir: "/home/fx-test/.fx/state", cacheDir: "/home/fx-test/.cache/fx", binaryDir: "/home/fx-test/.local/bin", uid, platform: "linux", selfCommand: ["/x/fx-runner"], scope: { tools: { systemctl: "systemctl" }, runtimeDir: XDG } },
     xdgRuntimeDir: XDG,
     isTmpfs: () => true,
     sleep: async () => undefined,

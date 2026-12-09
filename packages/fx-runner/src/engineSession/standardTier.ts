@@ -12,7 +12,7 @@
  *    ON-18 and ON-19 write its content. The path is the program's `FX_ENGINE_REPO_TOKEN_FILE`; the sandbox hides the user runtime directory and shows that one directory back read-only.
  *  - Nothing is read from the root: a link a session leaves in it is never followed (the host guest's no-follow file operations).
  */
-import { lstatSync, statfsSync } from "node:fs";
+import { lstatSync, realpathSync, statfsSync } from "node:fs";
 import path from "node:path";
 import type { SandboxInventoryRow } from "@fulcrumaxe/runner-protocol";
 import type { JobHandlerDeps } from "../daemon/jobHandler.js";
@@ -57,10 +57,40 @@ export const onTmpfs = (dir: string): boolean => {
   }
 };
 
-/** The program a session's unit holds: the supervisor (the runner's own `__engine-supervise`, with the CLI's path in its environment) when `supervise` is given, else the idle holder. */
-export function heldProgram(self: readonly string[], supervise: { claudePath: string } | undefined): { cmd: string; args: string[]; env: Record<string, string> } {
-  if (supervise === undefined) return { cmd: "sh", args: ["-c", `echo ${READY}; exec sleep infinity`], env: {} };
-  return { cmd: self[0] ?? "", args: [...self.slice(1), "__engine-supervise"], env: { FX_ENGINE_CLAUDE: supervise.claudePath } };
+/**
+ * The CLI the supervisor starts, as a real path: the host sandbox hides the agent binary's directory, and the supervisor starts the CLI from inside it, so the one FILE is shown back read-only (never its directory, which holds other programs and
+ * may sit above the runner's own directories). A link is followed here, once, and the target is what runs. A path that cannot be resolved is kept as given: the bind of it fails and the start ends as `holder_failed`.
+ */
+export function cliFile(claudePath: string): string {
+  try {
+    return realpathSync(claudePath);
+  } catch {
+    // fx-swallow-ok: a CLI that cannot be resolved is kept as given; the bind of it fails and the start is refused
+    return claudePath;
+  }
+}
+
+const covers = (outer: string, inner: string): boolean => outer === inner || inner.startsWith(outer.endsWith(path.sep) ? outer : `${outer}${path.sep}`);
+/**
+ * Whether a path may be shown back read-only to the engine's sandbox on top of its denials: never the home directory, and never a path that is, or contains, the state directory, the cache directory, the sessions' jobs root or the agent
+ * binary's own (denied) directory: a bind of any of those would undo the denial.
+ */
+export function bindRefused(bound: string, roots: { home: string; stateDir: string; cacheDir: string; jobsRoot: string; binaryDir: string }): boolean {
+  if (typeof bound !== "string" || bound === "") return true;
+  const target = path.normalize(bound);
+  // a root that is missing cannot be checked against, so the bind is refused (never a TypeError)
+  const all = Object.values(roots) as unknown[];
+  return !path.isAbsolute(target) || all.length < 5 || all.some((root) => typeof root !== "string" || root === "" || covers(target, path.normalize(root)));
+}
+
+/**
+ * The program a session's unit holds: the supervisor (the runner's own `__engine-supervise`, with the CLI's path in its environment) when `supervise` is given, else the idle holder. The supervisor is held in `supervisor` mode (the outer, unfiltered
+ * sandbox level; every host it starts runs in an inner, filtered one, see `setup/hostGuest.ts`) with the CLI file readable.
+ */
+export function heldProgram(self: readonly string[], supervise: { claudePath: string } | undefined): { cmd: string; args: string[]; env: Record<string, string>; mode?: "supervisor"; readPaths: string[] } {
+  if (supervise === undefined) return { cmd: "sh", args: ["-c", `echo ${READY}; exec sleep infinity`], env: {}, readPaths: [] };
+  const claude = cliFile(supervise.claudePath);
+  return { cmd: self[0] ?? "", args: [...self.slice(1), "__engine-supervise"], env: { FX_ENGINE_CLAUDE: claude }, mode: "supervisor", readPaths: [claude] };
 }
 
 export interface StandardSessionDeps {
@@ -250,7 +280,17 @@ export function createStandardSessionParts(deps: StandardSessionDeps): StandardS
       if (held.command !== undefined && (await scopeActive(name))) return;
       if (held.command !== undefined) await stop(name); // the program ended on its own: it is started again
       const program = heldProgram(deps.guest.selfCommand, deps.supervise);
-      const command = (held.command = await held.guest.hold({ cmd: program.cmd, args: program.args, unit: unitOf(name), env: { ...program.env, FX_ENGINE_REPO_TOKEN_FILE: path.join(tokenDirOf(name), TOKEN_FILE) }, readPaths: [tokenDirOf(name)], limitMs: deps.holderLimitMs ?? SESSION_VM_LIMIT_MS }));
+      let command: Awaited<ReturnType<HostGuest["hold"]>>;
+      const roots = { home: deps.guest.home, stateDir: deps.guest.stateDir, cacheDir: deps.guest.cacheDir, jobsRoot: deps.guest.jobsRoot, binaryDir: deps.guest.binaryDir };
+      // a bind that would undo a denial (the home directory, or a path holding the state, cache or jobs directory) is never made
+      if (program.readPaths.some((bound) => bindRefused(bound, roots))) throw new StandardSessionRefused("holder_failed");
+      try {
+        command = held.command = await held.guest.hold({ cmd: program.cmd, args: program.args, unit: unitOf(name), env: { ...program.env, FX_ENGINE_REPO_TOKEN_FILE: path.join(tokenDirOf(name), TOKEN_FILE) }, readPaths: [tokenDirOf(name), ...program.readPaths], limitMs: deps.holderLimitMs ?? SESSION_VM_LIMIT_MS, ...(program.mode === undefined ? {} : { mode: program.mode }) });
+      } catch (error) {
+        // a supervisor that cannot be held (no bubblewrap, no filter for this architecture) is never held some other way: no one-level supervisor, no unfiltered host
+        if (program.mode === undefined) throw error;
+        throw new StandardSessionRefused("holder_failed");
+      }
       // booted is the program's own word: it is inside the sandbox, past the forwarder's start, and about to idle (the supervisor says the same line)
       const said = (async () => {
         for await (const chunk of command.logs()) if (chunk.stream === "stdout" && typeof chunk.data === "string" && chunk.data.includes(READY)) return true;

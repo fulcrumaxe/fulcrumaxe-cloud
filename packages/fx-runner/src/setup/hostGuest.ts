@@ -18,7 +18,7 @@
  * The macOS profile is the same rules plus loopback and that one socket; it is built by the same function as the probe's, and has no real-Seatbelt test here (the macOS path is a preview).
  */
 import { createHash } from "node:crypto";
-import { chmodSync, closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import type { InstallCapture } from "../daemon/engineKit.js";
@@ -79,12 +79,19 @@ export interface HostGuestDeps {
   wsl?: WslMachine | undefined;
   /** Where a held command (`hold`) is started: a transient systemd user scope of its own, with this budget. Absent: `hold` refuses. */
   scope?: { tools: ScopeTools; runtimeDir: string; budget: Budget } | undefined;
+  /** The seccomp filter an engine session's host runs under (`hold` mode `supervisor`). Left out: `unixSocketFilter()`. A seam so a test can hand in a filter bubblewrap refuses (the closed-failure proof). */
+  filter?: (() => Buffer | undefined) | undefined;
   /** Test seams of the egress proxy (the resolver and the upstream connect). */
   egress?: Pick<EgressProxyOptions, "lookup" | "connect" | "ownAddresses" | "onDecision">;
 }
 
 /** A held command: one process that outlives the job that started it, in the scope `unit`. `env` is added after the table's check (the table is the closed list a job may name); `readPaths` are shown back read-only inside the hidden user runtime directory. */
 export interface HoldParams {
+  /**
+   * `supervisor` (D#587 bug 21): the held program is an engine session's supervisor, which listens on a Unix socket and so runs in the OUTER sandbox, unfiltered, where `wrapper` runs the forwarder's sibling. It starts every host through a SECOND bubblewrap that
+   * loads the filter (`FX_ENGINE_LAUNCH_BW` and `FX_ENGINE_LAUNCH_FILTER`, both set here). A machine whose inner bubblewrap cannot start under that filter never starts the supervisor: there is no fall back to one filtered level or to an unfiltered host.
+   */
+  mode?: "supervisor";
   cmd: string;
   args: readonly string[];
   unit: string;
@@ -123,7 +130,27 @@ const wrapper = (self: readonly string[], filtered: boolean): string =>
     'exit "$RC"',
   ].join("\n");
 
-const lstatOrUndefined = (target: string): ReturnType<typeof lstatSync> | undefined => {
+/** The filter file in the egress directory: runner-owned, shown read-only to the sandbox, and re-read by every host launch (a pipe would be spent by the first, and the supervisor restarts a crashed host). */
+export const ENGINE_FILTER_FILE = "seccomp.bpf";
+/**
+ * `$1` socket, `$2` the bubblewrap program, `$3` the filter file, then the supervisor. The forwarder starts as in `wrapper`, but the program itself stays in THIS (outer, unfiltered) level, so it can listen on a Unix socket.
+ * The hosts it later starts go through bubblewrap under the same filter and pid namespace `wrapper` gives a command. The same inner bubblewrap is run once here first with a trivial command: a machine where it fails ends with 125 and no supervisor,
+ * so no host can ever run unfiltered or in the supervisor's own level.
+ */
+const supervisorWrapper = (self: readonly string[]): string =>
+  [
+    "set -u",
+    "SOCK=$1; BW=$2; FILTER=$3; shift 3",
+    `${self.map(quote).join(" ")} __egress-serve "$SOCK" >/dev/null 2>&1 &`,
+    "FWD=$!",
+    `if ! ${self.map(quote).join(" ")} __egress-wait >/dev/null 2>&1 || ! kill -0 "$FWD" 2>/dev/null; then echo "fx-runner: the egress forwarder did not start" >&2; kill "$FWD" 2>/dev/null; exit 125; fi`,
+    'if ! "$BW" --seccomp 3 --die-with-parent --new-session --unshare-pid --dev-bind / / --proc /proc -- true 3<"$FILTER" >/dev/null 2>&1; then echo "fx-runner: the inner sandbox did not start" >&2; kill "$FWD" 2>/dev/null; exit 125; fi',
+    '"$@"; RC=$?',
+    'kill "$FWD" 2>/dev/null',
+    'exit "$RC"',
+  ].join("\n");
+
+const lstatOrUndefined =(target: string): ReturnType<typeof lstatSync> | undefined => {
   try {
     return lstatSync(target);
   } catch {
@@ -137,7 +164,7 @@ const inside = (root: string, target: string): boolean => {
 };
 
 /** One file below `root`: every parent a real directory (made 0700 when missing), the last name opened without following a link. */
-export function putFile(root: string, file: string, content: string, mode: number): void {
+export function putFile(root: string, file: string, content: string | Buffer, mode: number): void {
   if (!inside(root, file)) throw new HostGuestRefused("path_refused");
   let dir = root;
   for (const part of path.relative(root, path.dirname(file)).split(path.sep).filter((p) => p !== "")) {
@@ -149,7 +176,7 @@ export function putFile(root: string, file: string, content: string, mode: numbe
   try {
     if (!fstatSync(fd).isFile()) throw new HostGuestRefused("path_refused");
     fchmodSync(fd, mode & 0o777);
-    writeFileSync(fd, Buffer.from(content, "utf8"));
+    writeFileSync(fd, typeof content === "string" ? Buffer.from(content, "utf8") : content);
   } finally {
     closeSync(fd);
   }
@@ -180,6 +207,7 @@ export function createHostGuest(deps: HostGuestDeps, name: string, root: string)
   const input: SandboxProbeInput = { platform: deps.platform, home: deps.home, stateDir: deps.stateDir, binaryDir: deps.binaryDir, searchPath: deps.searchPath };
   const filteredProgram = wrapper(deps.selfCommand, true);
   const plainProgram = wrapper(deps.selfCommand, false);
+  const supervisorProgram = supervisorWrapper(deps.selfCommand);
   /** Each running command's abort and the promise that settles once its process group has ended. */
   const running = new Map<AbortController, Promise<unknown>>();
   let proxy: EgressProxy | undefined;
@@ -240,9 +268,22 @@ export function createHostGuest(deps: HostGuestDeps, name: string, root: string)
       if (!probe.ok) throw new HostGuestRefused("sandbox_unavailable");
       const bubblewrap = probe.kind === "bubblewrap";
       // a machine with no filter program for its architecture fails closed: the command never runs without the filter
-      const filter = bubblewrap ? unixSocketFilter() : undefined;
+      const filter = bubblewrap ? (deps.filter ?? unixSocketFilter)() : undefined;
       if (bubblewrap && filter === undefined) throw new HostGuestRefused("sandbox_unavailable");
-      const launch = sandboxLaunch(input, settings, deps.searchPath, ["sh", "-c", bubblewrap ? filteredProgram : plainProgram, "fx-egress", socket, ...(bubblewrap ? [probe.tool] : []), params.cmd, ...(params.args ?? [])], deps.host, files);
+      const supervisor = hold?.mode === "supervisor";
+      // a supervisor is held only where both bubblewrap levels exist: no other sandbox gets a one-level version of it
+      if (supervisor && !bubblewrap) throw new HostGuestRefused("sandbox_unavailable");
+      let filterFile: string | undefined;
+      if (supervisor && filter !== undefined) {
+        filterFile = path.join(egressDir, ENGINE_FILTER_FILE);
+        rmSync(filterFile, { force: true }); // the file of an earlier start is replaced, never written in place
+        putFile(egressDir, filterFile, filter, 0o444);
+        // the supervisor reads the filter and the program once at its start and checks them against these hashes (see `scripts/engine-supervise-host.mjs`): a path the engine could redirect later is never trusted
+        const program = realpathSync(probe.tool);
+        const sha = (bytes: Buffer): string => createHash("sha256").update(bytes).digest("hex");
+        Object.assign(env, { FX_ENGINE_LAUNCH_BW: program, FX_ENGINE_LAUNCH_FILTER: filterFile, FX_ENGINE_LAUNCH_BW_SHA256: sha(readFileSync(program)), FX_ENGINE_LAUNCH_FILTER_SHA256: sha(filter) });
+      }
+      const launch = sandboxLaunch(input, settings, deps.searchPath, ["sh", "-c", supervisor ? supervisorProgram : bubblewrap ? filteredProgram : plainProgram, "fx-egress", socket, ...(bubblewrap ? [probe.tool] : []), ...(filterFile === undefined ? [] : [filterFile]), params.cmd, ...(params.args ?? [])], deps.host, files);
       if (!launch.ok) throw new HostGuestRefused("sandbox_unavailable");
       let argv: string[];
       if (launch.kind === "seatbelt") {
@@ -253,7 +294,12 @@ export function createHostGuest(deps: HostGuestDeps, name: string, root: string)
         // the user's runtime directory holds the session bus and other sockets that start programs as the person; it is hidden whole, exactly as the check's sandbox does (`hostSandbox.ts`)
         const split = launch.args.indexOf("--");
         // a held command's own paths (the token directory) are put back after that, read-only
-        argv = [...launch.args.slice(0, split), ...(deps.host.isDir(USER_RUNTIME_ROOT) ? ["--tmpfs", USER_RUNTIME_ROOT] : []), ...(hold?.readPaths ?? []).flatMap((p) => ["--ro-bind", p, p]), ...launch.args.slice(split)];
+        const hide = deps.host.isDir(USER_RUNTIME_ROOT) ? ["--tmpfs", USER_RUNTIME_ROOT] : [];
+        const binds = (hold?.readPaths ?? []).flatMap((p) => ["--ro-bind", p, p]);
+        // Every directory the sandbox hides behind an empty in-memory view is made read-only once everything is laid over it: the directories bubblewrap made there to hold the binds (the parents of the session root and the egress
+        // directory) could otherwise be renamed or replaced by the engine, and the supervisor, which shares them, would follow. Nothing a held program writes lives in those views (HOME and TMPDIR are inside its root).
+        const sealed = hold === undefined ? [] : [...launch.args.slice(0, split), ...hide].flatMap((arg, i, all) => (all[i - 1] === "--tmpfs" ? ["--remount-ro", arg] : []));
+        argv = [...launch.args.slice(0, split), ...hide, ...binds, ...sealed, ...launch.args.slice(split)];
       }
       let program = launch.tool;
       let programArgs = argv;
@@ -271,7 +317,7 @@ export function createHostGuest(deps: HostGuestDeps, name: string, root: string)
       let wake: (() => void) | undefined;
       let over = false;
       const done = deps
-        .start(program, programArgs, programEnv, cwd, hold?.limitMs ?? COMMAND_LIMIT_MS, 1, abort.signal, filter, undefined, (stream, chunk) => {
+        .start(program, programArgs, programEnv, cwd, hold?.limitMs ?? COMMAND_LIMIT_MS, 1, abort.signal, supervisor ? undefined : filter, undefined, (stream, chunk) => {
           const data = decoders[stream].write(chunk);
           if (data !== "") queue.push({ stream, data });
           wake?.();
