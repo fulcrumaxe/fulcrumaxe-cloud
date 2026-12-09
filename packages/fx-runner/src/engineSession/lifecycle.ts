@@ -52,6 +52,10 @@ export const SYNC_MS = 60_000;
 /** How long, and how often, a stop looks for the old supervisor program to be gone after it answered `stop` (it answers first and exits after). */
 export const SUPERVISOR_EXIT_MS = 10_000;
 export const SUPERVISOR_EXIT_POLL_MS = 250;
+/** D#587 bug 21: the unit tier's credentials step until the standard relay lands: it refuses, so a start never gets as far as a tick. */
+const noStandardCredentials = async (): Promise<never> => {
+  throw new Error("standard_relay_missing");
+};
 /** What the guest's shells (dash, bash, busybox) print for a `kill -0` of a pid that is gone (ESRCH). */
 const NO_SUCH_PROCESS = /No such process/;
 /**
@@ -133,6 +137,11 @@ export interface EngineSessionDeps {
   cloudOrigin?: string;
   /** Where the guest's supervisor keeps its state (the session config goes here); the image's own by default, a test's own directory in tests. */
   engineDir?: string;
+  /**
+   * D#587 bug 21: the unit tier's credentials step, which runs only when the port has a channel. Left out, the start refuses `vm_token_delivery_failed` at that step until the standard relay lands, so a flag turned on
+   * early fails closed; it never hands the real token over.
+   */
+  standardCredentials?: (channel: SessionChannel, name: string) => Promise<void>;
   /** How a stop ends the session: `vm_stop` (default) or, on the standard tier, `unit`. */
   tier?: "vm_stop" | "unit";
   /** How long a stop waits for the old supervisor program to be gone, and how often it looks (defaults `SUPERVISOR_EXIT_MS`, `SUPERVISOR_EXIT_POLL_MS`; a test's own, short). */
@@ -287,6 +296,11 @@ export function createEngineSessionHandlers(deps: EngineSessionDeps): { engine_s
     fail(step: SessionJobProgressBody["step"], code: FailureCode, reason?: string): Promise<never>;
   }
 
+  /** D#587 bug 21: a unit (standard tier) session. It takes the supervisor's steps only when its port has a channel, which it has only when the supervise flag is on; otherwise a unit start is as it always was. */
+  const unitTier = deps.tier === "unit";
+  /** True when this start runs the supervisor's steps (credentials, session.json, the first tick, register): the microVM with a model relay, or a unit with a channel. */
+  const viaChannel = (p: Parts): p is Parts & { channel: SessionChannel } => p.channel !== undefined && (unitTier || deps.modelRelay !== undefined);
+
   /** Puts the VM's name in the table as running (a replaced entry is the same VM, woken or made again). */
   function track(name: string): void {
     if (life.registry.get(name) !== undefined) life.registry.remove(name);
@@ -311,11 +325,28 @@ export function createEngineSessionHandlers(deps: EngineSessionDeps): { engine_s
   }
 
   /**
+   * D#587 bug 21: the unit tier's stop. The supervisor's pid is from its own pid namespace, so a `kill -0` of it from the host's shell proves nothing; and the engine can remove `channel.sock`, so the channel may be
+   * unreachable. A unit's end is therefore the scope's own: the channel `stop` is asked once for a graceful end (its answer is not judged), then the scope is killed and the manager's word is taken (the port's stop
+   * returns only when the scope is gone, and so is its `cgroup.procs`). A person's own stop always ends the unit; only a scope that will not end fails it.
+   */
+  async function unitEnded(p: Parts, reason: ChannelStopReason): Promise<{ ok: true; survivors: number } | { ok: false; why: "exit" }> {
+    await (p.channel as SessionChannel).stop(reason).catch(() => undefined); // fx-swallow-ok: the scope's end below is the judgement, whatever the supervisor said or whether it was reachable
+    try {
+      await p.port.stop(p.name);
+    } catch {
+      // fx-swallow-ok: reported as the one closed word `exit`
+      return { ok: false, why: "exit" };
+    }
+    const after = await deps.state(p.name).catch(() => "unknown");
+    return after === "stopped" || after === "gone" ? { ok: true, survivors: 0 } : { ok: false, why: "exit" };
+  }
+  /**
    * The channel stop of a session that may hold the credential, judged: the guest said the credential is wiped, no process of the host's tree survived, and the SUPERVISOR PROGRAM ITSELF is gone. The guest answers `stop` before
    * it exits, and Node's copies of the credential (the latin1 string, the environment object, libuv's envp copy) are freed only when the program ends, so the reply is not enough: its pid is looked up through the guest agent
    * (the guest shell's own `kill -0` of the pid, which signals nothing: exit 1 AND the words "No such process" when none is left (an exit 1 for "Operation not permitted" is a live process), a zombie not yet reaped counting as there; anything else, a timeout included, is "not confirmed") until it is gone or `supervisorExit` is up. A reply with no pid is not confirmed either.
    */
   async function channelEnded(p: Parts, reason: ChannelStopReason): Promise<{ ok: true; survivors: number } | { ok: false; why: "channel" | "survivors" | "exit" }> {
+    if (unitTier) return unitEnded(p, reason);
     const ended = await (p.channel as SessionChannel).stop(reason).catch(() => undefined); // fx-swallow-ok: judged just below, as one closed word
     if (ended === undefined || !ended.tokenWiped) return { ok: false, why: "channel" };
     if (ended.survivors > 0) return { ok: false, why: "survivors" };
@@ -432,16 +463,23 @@ export function createEngineSessionHandlers(deps: EngineSessionDeps): { engine_s
         await p.say("session_boot", "started");
         await port.waitGuest(name, signal).catch(() => p.fail("session_boot", "vm_boot_failed", "guest"));
         await p.say("session_boot", "ok");
-        if (p.channel !== undefined && deps.modelRelay !== undefined) {
-          if (!(await dropGuestSudo(guest))) await p.fail("session_boot", "vm_boot_failed", "sudo");
-          if (deps.sudoMarks?.stamp(name) !== true) deps.log?.("engine session sudo-drop stamp not written; a later resume of this disk will be refused");
+        if (viaChannel(p)) {
+          // the sudo drop and its disk stamp are the microVM's: a unit has no guest sudo. The model credential path of a unit is the standard relay's (`standardCredentials`).
+          if (!unitTier) {
+            if (!(await dropGuestSudo(guest))) await p.fail("session_boot", "vm_boot_failed", "sudo");
+            if (deps.sudoMarks?.stamp(name) !== true) deps.log?.("engine session sudo-drop stamp not written; a later resume of this disk will be refused");
+          }
           // the guest gets a placeholder over the channel; the real credential never leaves the host (the reverse relay attaches it). The runner must still have one to attach, or the start fails here, as before.
           await p.say("credentials", "started");
           let token: Buffer | undefined;
           try {
-            deps.modelRelay.check();
-            token = deps.modelRelay.placeholder();
-            await p.channel.tokenPut(token);
+            if (unitTier) await (deps.standardCredentials ?? noStandardCredentials)(p.channel, name);
+            else {
+              if (deps.modelRelay === undefined) throw new Error("no_relay");
+              deps.modelRelay.check();
+              token = deps.modelRelay.placeholder();
+              await p.channel.tokenPut(token);
+            }
           } catch {
             // fx-swallow-ok: replaced by the one closed code; nothing about the token or the cause may travel
             await p.fail("credentials", "vm_token_delivery_failed");
@@ -461,11 +499,11 @@ export function createEngineSessionHandlers(deps: EngineSessionDeps): { engine_s
         // the memory is in and the session is up: the cloud may delete its copy now (a call that fails twice leaves the rows to the 24 h sweep)
         if (job.args.carry !== undefined) await tellImported(job.job_id);
         // the bridge now reads the session's events and forwards its commands; the repository is the signed job's own
-        if (p.channel !== undefined && deps.modelRelay !== undefined) deps.sessions?.register({ repo_gh_id: job.repo_gh_id, job_id: job.job_id, engine_version: job.args.engine_version, fresh: mode !== "resumed", channel: p.channel });
+        if (viaChannel(p)) deps.sessions?.register({ repo_gh_id: job.repo_gh_id, job_id: job.job_id, engine_version: job.args.engine_version, fresh: mode !== "resumed", channel: p.channel });
         // the guest holds the model credential and runs the host: the repo token comes next, at the start job's own id, which the cloud takes as the session's
         const channel = p.channel;
-        if (channel !== undefined && deps.modelRelay !== undefined) deps.repoToken?.begin(job.repo_gh_id, job.job_id, (token) => channel.tokenPut(token, "github"));
-        else if (channel === undefined && deps.putRepoToken !== undefined) {
+        if (channel !== undefined && !unitTier && deps.modelRelay !== undefined) deps.repoToken?.begin(job.repo_gh_id, job.job_id, (token) => channel.tokenPut(token, "github"));
+        else if ((channel === undefined || unitTier) && deps.putRepoToken !== undefined) {
           const put = deps.putRepoToken;
           deps.repoToken?.begin(job.repo_gh_id, job.job_id, (token) => put(name, token));
         }
@@ -522,7 +560,7 @@ export function createEngineSessionHandlers(deps: EngineSessionDeps): { engine_s
         if (!vmDown) await deps.vm.quiesce(handleOf(name));
         // the guest's file systems are flushed while it still runs: what a park's snapshot reads is not a half-written file
         let carryDropped = 0;
-        const synced = p.channel === undefined || vmDown ? false : await runInGuest(await deps.vm.guestOf(handleOf(name)), { cmd: "sync", args: [] }, SYNC_MS).then((r) => r.exitCode === 0 && !r.timedOut, () => false);
+        const synced = p.channel === undefined || vmDown || unitTier ? false : await runInGuest(await deps.vm.guestOf(handleOf(name)), { cmd: "sync", args: [] }, SYNC_MS).then((r) => r.exitCode === 0 && !r.timedOut, () => false);
         // the host has ended and nothing is writing: the state directory goes to the cloud while the guest is still up (a VM that went down has nothing to read)
         if (job.args.carry !== undefined) await exportCarry(vmDown ? undefined : await deps.vm.guestOf(handleOf(name)).catch(() => undefined), job.job_id, (count) => (carryDropped = count)); // fx-swallow-ok: no guest is the closed `export_failed`
         await p.say("session_stop", "ok");

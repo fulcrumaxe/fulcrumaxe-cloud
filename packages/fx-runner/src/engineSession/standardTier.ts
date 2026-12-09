@@ -26,6 +26,7 @@ import { VmRegistry } from "../vm/jobLifecycle.js";
 import type { ResumableVmPort } from "../vm/sandboxd/vmPort.js";
 import type { GuestPaths } from "../vm/workspace/guestWorkspace.js";
 import { SESSION_PREFIX, SESSION_VM_LIMIT_MS, type createEngineSessionHandlers } from "./lifecycle.js";
+import { dialChannel } from "./standardChannel.js";
 import { writeTokenFile } from "./tokenFile.js";
 
 /** A refusal of the standard tier. Closed set; the lifecycle reports every one as the failed step's own word. */
@@ -86,6 +87,8 @@ export interface StandardSessionDeps {
   hostMayUse?: (unit: string) => boolean;
   /** Upgrade path: the argument vectors of the processes in a cgroup (`ControlGroup` of `systemctl show`), or undefined when they cannot be read. The entry point reads them (src names neither the cgroup mount nor the process table); left out, a legacy scope is never ended. */
   scopeArgvs?: ((controlGroup: string) => string[][] | undefined) | undefined;
+  /** D#587 bug 21: the dial of the supervisor's channel (tests give a fake; the default is the checked dial). Used only when `supervise` is given. */
+  dial?: typeof dialChannel;
 }
 
 export type StandardSessionParts = {
@@ -215,7 +218,18 @@ export function createStandardSessionParts(deps: StandardSessionDeps): StandardS
     if (deps.xdgRuntimeDir !== undefined) removeRoot(tokenDirOf(name));
   }
 
+  /** The state directory the supervisor listens in: `<root>/.fx-engine`, the engine directory the lifecycle writes `session.json` to. */
+  const engineDirOf = (name: string): string => path.join(rootOf(name), ".fx-engine");
+  /** A dial of a session this runner holds. */
+  const channel = async (name: string): Promise<Awaited<ReturnType<typeof dialChannel>>> => {
+    unitOf(name);
+    const uid = deps.guest.uid;
+    if (kept.get(name)?.command === undefined || uid === undefined) throw new StandardSessionRefused("not_running");
+    return (deps.dial ?? dialChannel)(engineDirOf(name), uid);
+  };
+
   const port: ResumableVmPort = {
+    ...(deps.supervise === undefined ? {} : { channel }), // no supervisor, no channel: the lifecycle then takes the unchanged no-channel path
     async create(name) {
       unitOf(name);
       checkRuntime();
