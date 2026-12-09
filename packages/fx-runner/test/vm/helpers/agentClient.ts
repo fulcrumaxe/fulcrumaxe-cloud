@@ -41,6 +41,27 @@ export const viaUnixSocket = (file: string): Connect => () =>
     });
   });
 
+/**
+ * Resolves once a connection to the agent's Unix socket is accepted. The socket file appears at `bind()`, a moment before the agent's
+ * `listen()`, so waiting for the file alone lets a first connect land in that gap and get ECONNREFUSED. Only "not listening yet" (ENOENT,
+ * ECONNREFUSED) is waited out, up to `ms`; any other error, or the deadline, throws.
+ */
+export async function waitForUnixSocket(file: string, ms = 5000): Promise<void> {
+  for (const end = Date.now() + ms; ; ) {
+    const err = await new Promise<NodeJS.ErrnoException | undefined>((resolve) => {
+      const socket = net.createConnection(file);
+      socket.once("error", (e) => resolve(e));
+      socket.once("connect", () => {
+        socket.destroy();
+        resolve(undefined);
+      });
+    });
+    if (err === undefined) return;
+    if ((err.code !== "ENOENT" && err.code !== "ECONNREFUSED") || Date.now() >= end) throw err;
+    await new Promise((r) => setTimeout(r, 10));
+  }
+}
+
 class Reader {
   private chunks: Buffer[] = [];
   private have = 0;

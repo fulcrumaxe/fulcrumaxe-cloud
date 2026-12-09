@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { unixSocketsRefused } from "../../helpers/needsHostSockets.js";
 import { socketTmpRoot } from "../../helpers/tmpRoot.js";
-import { AgentClient, ExecStream, viaUnixSocket } from "../helpers/agentClient.js";
+import { waitForUnixSocket, AgentClient, ExecStream, viaUnixSocket } from "../helpers/agentClient.js";
 import { createGuestAgent, type GuestAgent } from "../../../src/vm/sandboxd/guestAgent.js";
 import type { GuestStream, StreamFrame } from "../../../src/vm/sandboxd/streamCommand.js";
 import { makeRig, runCleanups } from "./helpers.js";
@@ -40,7 +40,7 @@ async function startAgent(name: string, slowStart = false): Promise<RunningAgent
   writeFileSync(wrapper, `import subprocess, sys, time\nsys.path.insert(0, ${JSON.stringify(path.dirname(AGENT))})\nimport agent\nreal = subprocess.Popen\n\ndef slow(*a, **k):\n    time.sleep(1.0)\n    return real(*a, **k)\n\n${slowStart ? "subprocess.Popen = slow\n" : ""}sys.argv = ["agent.py", "--unix", ${JSON.stringify(sock)}]\nagent.main()\n`);
   const proc = spawn("python3", ["-I", wrapper], { stdio: "ignore", env: { ...process.env } });
   agents.push(proc);
-  for (let i = 0; i < 200 && !existsSync(sock); i++) await sleep(25);
+  await waitForUnixSocket(sock);
   const connect = (): Promise<net.Socket> => new Promise((resolve, reject) => {
     const s = net.createConnection(sock);
     s.once("error", reject);

@@ -7,7 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { unixSocketsRefused } from "../helpers/needsHostSockets.js";
-import { AgentClient, viaUnixSocket } from "./helpers/agentClient.js";
+import { waitForUnixSocket, AgentClient, viaUnixSocket } from "./helpers/agentClient.js";
 
 /**
  * The in-guest agent and init, checked on any machine with python3: the agent's own code, listening on a Unix socket instead of vsock
@@ -47,7 +47,7 @@ describe.skipIf(!hasPython || unixSocketsRefusedHere)("agent.py over a Unix sock
     dir = mkdtempSync(path.join(socketTmpRoot(), "fx-agent-"));
     const sock = path.join(dir, "a.sock");
     proc = spawn("python3", ["-I", path.join(GUEST_DIR, "agent.py"), "--unix", sock], { stdio: "ignore" });
-    for (let i = 0; i < 200 && !existsSync(sock); i++) await new Promise((r) => setTimeout(r, 25));
+    await waitForUnixSocket(sock);
     client = new AgentClient(viaUnixSocket(sock));
   });
   afterAll(() => {
