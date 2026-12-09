@@ -437,6 +437,37 @@ describe("a merged install pull request marks the reconciler pending", () => {
     expect(afterSetupFinished).toHaveBeenCalledOnce();
   });
 
+  // Bug 54: the restart of a merged engine update is issued in the same request; the reconcile tick is the backstop.
+  it("issues the restart right away, for the update's own account and repo, when the delivery merged an engine update, and for nothing else", async () => {
+    const afterEngineUpdateMerged = vi.fn();
+    const merged = vi.fn(async (): Promise<HandleWebhookResult> => ({ handled: true, result: { applied: "engine_update_pr_closed", outcome: "finished", accountId: "acct-1", repoId: "repo-1" } as never }));
+    const hit = install();
+    const res = await githubWebhookHandler(requestWithBody(body, { event: "pull_request" }), fakeDeps({ afterEngineUpdateMerged }), merged);
+    await hit.settled();
+    expect(res.status).toBe(200);
+    expect(afterEngineUpdateMerged).toHaveBeenCalledOnce();
+    expect(afterEngineUpdateMerged).toHaveBeenCalledWith("acct-1", "repo-1");
+    // the tenant ids stay internal: the answer to the sender has neither key
+    expect(await res.json()).toEqual({ handled: true, result: { applied: "engine_update_pr_closed", outcome: "finished" } });
+    for (const [applied, outcome] of [["engine_update_pr_closed", "failed"], ["engine_update_pr_closed", "recorded"], ["setup_install_pr_closed", "finished"], ["skipped", undefined]] as const) {
+      const miss = install();
+      await githubWebhookHandler(requestWithBody(body, { event: "pull_request" }), fakeDeps({ afterEngineUpdateMerged }), reply(applied, outcome));
+      await miss.settled();
+    }
+    expect(afterEngineUpdateMerged).toHaveBeenCalledOnce();
+  });
+
+  it("answers 200 and still marks the reconciler when issuing the restart throws (the tick finds it due)", async () => {
+    const afterEngineUpdateMerged = vi.fn(() => { throw new Error("issuer down"); });
+    const merged = vi.fn(async (): Promise<HandleWebhookResult> => ({ handled: true, result: { applied: "engine_update_pr_closed", outcome: "finished", accountId: "acct-1", repoId: "repo-1" } as never }));
+    const hit = install();
+    const res = await githubWebhookHandler(requestWithBody(body, { event: "pull_request" }), fakeDeps({ afterEngineUpdateMerged }), merged);
+    await hit.settled();
+    expect(res.status).toBe(200);
+    expect(afterEngineUpdateMerged).toHaveBeenCalledOnce();
+    expect(hit.written.has("pending:reconcile")).toBe(true);
+  });
+
   it("logs one coded line for a delivery of an install branch, handled or not, and none for other branches", async () => {
     const lines: string[] = [];
     const spy = vi.spyOn(console, "log").mockImplementation((l: unknown) => void lines.push(String(l)));

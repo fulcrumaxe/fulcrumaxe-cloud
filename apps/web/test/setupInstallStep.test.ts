@@ -55,6 +55,35 @@ describe("reconcileNextDueAt with a pushed install waiting", () => {
 });
 
 // D#845 Ruling 122: a 15-minute job that answered not_due (or stopped on its budget) carries its next_due_at to the gate, so the gate never falls back to the slow backstop while the job still has a due time.
+// Bug 54: a merged engine update waits at phase restart until the start pass issues its restart; the tick must keep connecting while one does.
+describe("reconcileNextDueAt with an engine update restart waiting", () => {
+  const NOW = 1_800_000_000_000;
+  const summary: TickSummary = { enabled: true, results: [{ job: "sandbox_reap_terminal", result: "ok" }] };
+  const pool = (restartDue: boolean | "throws") => ({
+    query: vi.fn(async (sql: string) => {
+      if (sql.includes("engine_update_starts_due")) {
+        if (restartDue === "throws") throw new Error("permission denied");
+        return { rows: [{ pending: restartDue }] };
+      }
+      if (sql.includes("FROM model_connections")) return { rows: [{ broken: false, age: null }] };
+      if (sql.includes("setup_install_pr_pending")) return { rows: [{ pending: false }] };
+      return { rows: [] };
+    }),
+  });
+
+  it("is due now while a restart waits, and null when none does or the probe cannot be read", async () => {
+    expect(await reconcileNextDueAt(pool(true) as never, summary, NOW)).toBe(NOW);
+    expect(await reconcileNextDueAt(pool(false) as never, summary, NOW)).toBeNull();
+    const spy = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    try {
+      expect(await reconcileNextDueAt(pool("throws") as never, summary, NOW)).toBeNull();
+      expect(spy).toHaveBeenCalledWith(expect.stringContaining("reconcile.engine_restart_probe_failed"));
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});
+
 describe("reconcileNextDueAt carries a not_due 15-minute job", () => {
   const NOW = 1_800_000_000_000;
   const summaryOf = (job: string, result: "not_due" | "budget" | "ok"): TickSummary => ({ enabled: true, results: [{ job: "sandbox_reap_terminal", result: "ok" }, { job, result }] });

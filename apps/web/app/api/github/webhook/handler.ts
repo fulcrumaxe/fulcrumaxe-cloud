@@ -32,7 +32,7 @@ import { issueHasLabel, senderPermission } from "../../../../lib/github/senderPe
 import { emitDomainEvent } from "@fx/core/src/domain-events/emit.js";
 import { markWorkPending } from "@fx/core/src/pendingWork";
 import { markDiscoveryDrainPending } from "../../../../lib/discoveryWake";
-import { finishNow } from "../../../../lib/onboardingHandoff";
+import { engineUpdateRestartNow, finishNow } from "../../../../lib/onboardingHandoff";
 import { reportError } from "@fx/telemetry";
 
 /**
@@ -83,6 +83,8 @@ export interface GithubWebhookHandlerDeps extends GithubWebhookDbDeps {
    * instead of on the next reconcile tick (the marker below stays the backstop). Must not throw or wait. Absent: only the tick acts.
    */
   afterSetupFinished?: (() => void) | undefined;
+  /** Bug 54: called after a merged engine update has moved to its restart phase, so the restart is issued right after the delivery is answered. Must not throw or wait. Absent (or a failure): the reconcile tick, which counts a waiting restart as work, issues it. */
+  afterEngineUpdateMerged?: ((accountId: string, repoId: string) => void) | undefined;
 }
 
 let cachedAppUserPool: Pool | undefined;
@@ -142,6 +144,7 @@ export function defaultGithubWebhookDeps(): GithubWebhookHandlerDeps {
       await wakeRepoInstructionImportOnConnect(cachedAppUserPool!, accountId, runs.map((r) => r.repoId));
     },
     afterSetupFinished: () => finishNow(),
+    afterEngineUpdateMerged: (accountId, repoId) => engineUpdateRestartNow(undefined, accountId, repoId),
     allowlist: intakeAllowlist() ?? undefined,
     issueAuthorPermission,
     deleteTwinPublishBranch,
@@ -269,6 +272,19 @@ export async function githubWebhookHandler(
     } catch (err) {
       reportError(err, { stage: "github_webhook.after_setup_finished", route: "/api/github/webhook", code: "internal_error" });
     }
+  }
+  // Bug 54: the restart of a merged engine update is issued now (the tick's pass, held to this repo), followed by the runner wake inside it; a failure leaves it to the tick, which counts a waiting restart as work.
+  if (result.handled && result.result.applied === "engine_update_pr_closed" && result.result.outcome === "finished") {
+    try {
+      deps.afterEngineUpdateMerged?.(result.result.accountId, result.result.repoId);
+    } catch (err) {
+      reportError(err, { stage: "github_webhook.after_engine_update_merged", route: "/api/github/webhook", code: "internal_error" });
+    }
+  }
+  // The tenant ids of an engine update stay internal (they went to the restart above): the sender of the delivery is answered without them.
+  if (result.handled && result.result.applied === "engine_update_pr_closed") {
+    const { accountId: _accountId, repoId: _repoId, ...rest } = result.result;
+    return NextResponse.json({ ...result, result: rest }, { status: 200 });
   }
   return NextResponse.json(result, { status: 200 });
 }
