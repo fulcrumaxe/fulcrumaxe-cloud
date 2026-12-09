@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { describe, expect, it } from "vitest";
 import { createClaudeKit } from "../../../src/engines/claude/kit.js";
 import { testLaunch } from "../../helpers/launch.js";
@@ -15,6 +16,27 @@ const alive = (pid: number): boolean => {
     throw error;
   }
 };
+
+/**
+ * Waits, up to five seconds, until `pid` is no longer a running process. A killed process whose parent is gone stays in the table as a
+ * zombie until init reaps it, and `kill(pid, 0)` still succeeds on it, so a zombie counts as gone. The abort settles when the CLI's output
+ * pipe closes, which is when the process dies, not when init collects it.
+ */
+async function endsWithin(pid: number): Promise<boolean> {
+  const zombie = (): boolean => {
+    try {
+      return /^\d+ \(.*\) Z/.test(readFileSync(`/proc/${pid}/stat`, "utf8"));
+    } catch {
+      // fx-swallow-ok: no such entry (already reaped, or no procfs here), so there is no zombie to see
+      return false;
+    }
+  };
+  for (let i = 0; i < 200; i++) {
+    if (!alive(pid) || zombie()) return true;
+    await delay(25);
+  }
+  return false;
+}
 
 /** Waits until `file` exists, without a fixed delay: a short poll, only for the fake CLI's start-up. */
 async function appears(file: string): Promise<string> {
@@ -46,8 +68,8 @@ describe("inspect is ended by its abort signal (a hung CLI is not left running)"
     limit.abort();
     await reading.catch(() => undefined);
 
-    expect(alive(pid)).toBe(false);
-    expect(alive(child)).toBe(false);
+    expect(await endsWithin(pid)).toBe(true);
+    expect(await endsWithin(child)).toBe(true);
     expect(readFileSync(path.join(dir, "calls"), "utf8").trim().split("\n")).toEqual(["--version"]);
   });
 
