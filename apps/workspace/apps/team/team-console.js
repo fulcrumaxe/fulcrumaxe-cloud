@@ -86,7 +86,7 @@ const SENTENCE = {
   merge_lane: (d) => pr(d) + " in the merge lane: " + (text(d.state) || CWORDS.unknown), merged: (d) => pr(d) + " merged",
   gate_receipt: (d) => pr(d) + " gate " + (text(d.gate) || "result") + ": " + (text(d.result) || CWORDS.unknown),
   ask_raised: (d) => "Needs you: " + (text(d.ask_kind) || "a question") + dis(d), ask_cleared: () => "A question was cleared",
-  halt_applied: () => "Halt applied", host_started: (d) => "Engine started" + (text(d.reason) ? ": " + d.reason : ""), host_stopped: (d) => "Engine stopped" + (text(d.reason) ? ": " + d.reason : ""),
+  halt_applied: () => "Halt applied", host_started: (d) => "Engine started" + (text(d.reason) ? ": " + d.reason : ""), host_stopped: (d) => "Engine stopped" + (text(d.reason) ? ": " + d.reason : ""), host_resumed: () => "Resumed on the machine",
 };
 /** The rows with a closed reason a person may ask about: [table group, the code, the gate if any]. The words are in team-why.js, loaded only when "Why?" is chosen. */
 const WHY = { spawn_blocked: (d) => ["spawn_blocked", d.reason, ""], host_stopped: (d) => ["host_stopped", d.reason, ""], gate_receipt: (d) => ["gate", d.result, d.gate] };

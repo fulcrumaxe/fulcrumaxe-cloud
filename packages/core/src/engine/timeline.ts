@@ -32,6 +32,7 @@ export const TIMELINE_FIELDS: Readonly<Record<string, readonly string[]>> = {
   halt_applied: ['halt_epoch', 'method', 'survivors'],
   host_started: ['reason'],
   host_stopped: ['reason'],
+  host_resumed: [],
   loop_tick: ['origin', 'duration_s'],
   checkin_tick: ['name', 'origin'],
 };

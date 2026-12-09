@@ -47,6 +47,7 @@ const VALID: Record<string, object> = {
   ask_cleared: { ask_id: '0123456789abcdef', how: 'answered_cloud' },
   host_started: {},
   host_stopped: { reason: 'halted' },
+  host_resumed: {},
   host_heartbeat: {},
   tick_started: { tick_kind: 'loop' },
   tick_ended: { tick_kind: 'loop', credential_mode: 'api_key', outcome: 'ok', usage: { input: 9 } },

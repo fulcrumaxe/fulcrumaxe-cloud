@@ -102,7 +102,7 @@ describe("event classes", () => {
     expect(new Set(all).size).toBe(all.length);
   });
   it("pins all three buckets in full, so moving a kind fails", () => {
-    expect([...ENGINE_EVENT_CLASSES.always_on].sort()).toEqual(["agent_linked", "agent_started", "agent_stopped", "ask_cleared", "ask_raised", "bridge_dropped", "gate_receipt", "halt_applied", "host_started", "host_stopped", "merge_lane", "merged", "slim_status", "spawn_blocked", "tick_ended", "usage_tick"]);
+    expect([...ENGINE_EVENT_CLASSES.always_on].sort()).toEqual(["agent_linked", "agent_started", "agent_stopped", "ask_cleared", "ask_raised", "bridge_dropped", "gate_receipt", "halt_applied", "host_resumed", "host_started", "host_stopped", "merge_lane", "merged", "slim_status", "spawn_blocked", "tick_ended", "usage_tick"]);
     expect([...ENGINE_EVENT_CLASSES.on_demand].sort()).toEqual(["checkin_tick", "compaction_detected", "loop_tick", "plan_snapshot", "team_log_line", "tick_started"]);
     expect([...ENGINE_EVENT_CLASSES.replaced_by_slim].sort()).toEqual(["bridge_heartbeat", "engine_heartbeat", "host_heartbeat"]);
   });

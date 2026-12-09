@@ -894,6 +894,38 @@
           "format": "date-time"
         },
         "kind": {
+          "const": "host_resumed"
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "v",
+        "engine_instance_id",
+        "seq",
+        "ts",
+        "kind"
+      ],
+      "properties": {
+        "v": {
+          "const": 1
+        },
+        "engine_instance_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "seq": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "ts": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "kind": {
           "const": "host_heartbeat"
         },
         "reason": {

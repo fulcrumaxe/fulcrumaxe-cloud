@@ -96,6 +96,8 @@ const KIND_SCHEMAS = [
   kind("ask_cleared", { ask_id: AskId, how: z.enum(["answered_cloud", "answered_github", "withdrawn", "expired"]) }),
   HostEvent("host_started"),
   HostEvent("host_stopped"),
+  // A local `fx-runner engine-host resume` lifts a local stop; the cloud learns it from this, so the Team app stops showing the engine as stopped on the machine. No reason: a resume has only one cause.
+  kind("host_resumed", {}),
   HostEvent("host_heartbeat"),
   kind("tick_started", TICK_TAIL),
   kind("tick_ended", { ...TICK_TAIL, model: ModelId.optional(), credential_mode: CredentialMode, usage: EngineUsage.optional() }),
@@ -109,7 +111,7 @@ const KIND_SCHEMAS = [
   kind("usage_tick", { model_tier: z.string().regex(MODEL_TIER_PATTERN), input_tokens: usageTokens, output_tokens: usageTokens, cache_read_tokens: usageTokens, cache_write_tokens: usageTokens, window_s: seconds }),
 ] as const;
 
-export const ENGINE_EVENT_KINDS = ["agent_started", "agent_linked", "agent_stopped", "spawn_blocked", "merge_lane", "merged", "gate_receipt", "team_log_line", "loop_tick", "checkin_tick", "engine_heartbeat", "plan_snapshot", "ask_raised", "ask_cleared", "host_started", "host_stopped", "host_heartbeat", "tick_started", "tick_ended", "compaction_detected", "halt_applied", "bridge_heartbeat", "bridge_dropped", "usage_tick", "slim_status"] as const;
+export const ENGINE_EVENT_KINDS = ["agent_started", "agent_linked", "agent_stopped", "spawn_blocked", "merge_lane", "merged", "gate_receipt", "team_log_line", "loop_tick", "checkin_tick", "engine_heartbeat", "plan_snapshot", "ask_raised", "ask_cleared", "host_started", "host_stopped", "host_resumed", "host_heartbeat", "tick_started", "tick_ended", "compaction_detected", "halt_applied", "bridge_heartbeat", "bridge_dropped", "usage_tick", "slim_status"] as const;
 export type EngineEventKind = (typeof ENGINE_EVENT_KINDS)[number];
 
 /**
@@ -117,7 +119,7 @@ export type EngineEventKind = (typeof ENGINE_EVENT_KINDS)[number];
  * only while someone watches the repo, and `replaced_by_slim` kinds are the three heartbeats a `slim_status` stands in for (they stay valid for runners below 23, which still send them).
  */
 export const ENGINE_EVENT_CLASSES = {
-  always_on: ["agent_started", "agent_linked", "agent_stopped", "spawn_blocked", "merge_lane", "merged", "gate_receipt", "ask_raised", "ask_cleared", "halt_applied", "host_started", "host_stopped", "tick_ended", "bridge_dropped", "usage_tick", "slim_status"],
+  always_on: ["agent_started", "agent_linked", "agent_stopped", "spawn_blocked", "merge_lane", "merged", "gate_receipt", "ask_raised", "ask_cleared", "halt_applied", "host_started", "host_stopped", "host_resumed", "tick_ended", "bridge_dropped", "usage_tick", "slim_status"],
   on_demand: ["team_log_line", "loop_tick", "checkin_tick", "plan_snapshot", "tick_started", "compaction_detected"],
   replaced_by_slim: ["bridge_heartbeat", "host_heartbeat", "engine_heartbeat"],
 } as const satisfies Record<string, readonly EngineEventKind[]>;

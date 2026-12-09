@@ -32,6 +32,11 @@ describe('engine timeline projection (pure)', () => {
     expect(projectTimelineBody('agent_stopped', { usage: { input: 1, output: 2, cache_read: 3, cache_write: '4' } })).toEqual({});
   });
 
+  it('shows host_resumed, which has no fields, as an empty detail and drops any a body adds', () => {
+    expect(projectTimelineBody('host_resumed', {})).toEqual({});
+    expect(projectTimelineBody('host_resumed', { reason: 'stopped_by_person' })).toEqual({});
+  });
+
   it('drops non-scalar values under an allowed name', () => {
     expect(projectTimelineBody('merged', { pr: { a: 1 }, closes: true })).toEqual({ closes: true });
   });
