@@ -5,7 +5,7 @@
  */
 import { closeSync, constants as fsConstants, fstatSync, lstatSync, openSync, readFileSync, rmSync } from "node:fs";
 import path from "node:path";
-import { MAX_HEAVY_CAPACITY, MAX_LIGHT_CAPACITY, type JobClass } from "@fulcrumaxe/runner-protocol";
+import { MAX_HEAVY_CAPACITY, MAX_LIGHT_CAPACITY, MODEL_ID_PATTERN, type JobClass } from "@fulcrumaxe/runner-protocol";
 import { CliError } from "./cliError.js";
 import { writePrivateFile } from "./config.js";
 import { parseBase } from "./verifyBrowser/pin.js";
@@ -125,10 +125,15 @@ const BUDGET_KEYS = ["budget.light.memory", "budget.light.tasks", "budget.heavy.
 export interface EngineHostSettings {
   loopMin?: number;
   startDayAt?: string;
+  /** The model the engine host runs on (`--model`); the default model applies when unset. */
+  model?: string;
 }
 export const ENGINE_LOOP_MINUTES_KEY = "engine-host.loop-minutes";
 export const ENGINE_START_DAY_KEY = "engine-host.start-day-at";
-const ENGINE_HOST_KEYS = [ENGINE_LOOP_MINUTES_KEY, ENGINE_START_DAY_KEY] as const;
+export const ENGINE_MODEL_KEY = "engine-host.model";
+/** The model the host runs on when the person has not chosen one. */
+export const DEFAULT_HOST_MODEL = "claude-opus-5-5";
+const ENGINE_HOST_KEYS = [ENGINE_LOOP_MINUTES_KEY, ENGINE_START_DAY_KEY, ENGINE_MODEL_KEY] as const;
 export const ENGINE_LOOP_MINUTES_RANGE: readonly [number, number] = [5, 60];
 const START_DAY_AT = /^([01]\d|2[0-3]):[0-5]\d$/;
 export const SETTING_KEYS: readonly string[] = ["concurrency.total", "concurrency.heavy", "reserve-gb", "cpu-reserve", "workspace-retention-days", ...BUDGET_KEYS, ...VERIFY_KEYS, ...ENGINE_HOST_KEYS, SANDBOX_ENGINE_KEY, ...MICROVM_KEYS];
@@ -209,7 +214,8 @@ export function loadSettings(stateDir: string): RunnerSettings {
     const host = parsed["engineHost"] as Record<string, unknown> | null | undefined;
     const loopMin = whole(host?.["loopMin"], ...ENGINE_LOOP_MINUTES_RANGE);
     const startDayAt = typeof host?.["startDayAt"] === "string" && START_DAY_AT.test(host["startDayAt"]) ? host["startDayAt"] : undefined;
-    if (loopMin !== undefined || startDayAt !== undefined) settings.engineHost = { ...(loopMin === undefined ? {} : { loopMin }), ...(startDayAt === undefined ? {} : { startDayAt }) };
+    const model = typeof host?.["model"] === "string" && MODEL_ID_PATTERN.test(host["model"]) ? host["model"] : undefined;
+    if (loopMin !== undefined || startDayAt !== undefined || model !== undefined) settings.engineHost = { ...(loopMin === undefined ? {} : { loopMin }), ...(startDayAt === undefined ? {} : { startDayAt }), ...(model === undefined ? {} : { model }) };
     if ("sandboxEngine" in parsed) settings.sandboxEngine = (SANDBOX_ENGINES as readonly unknown[]).includes(parsed["sandboxEngine"]) ? (parsed["sandboxEngine"] as SandboxEngine) : "invalid";
     const savedVm = parsed["microvm"] as Record<string, unknown> | null | undefined;
     const caps: Record<string, number | string> = {};
@@ -333,6 +339,9 @@ export function setSetting(stateDir: string, key: string, text: string): string 
       const n = /^\d{1,3}$/.test(text) ? Number(text) : undefined;
       if (n === undefined || n < ENGINE_LOOP_MINUTES_RANGE[0] || n > ENGINE_LOOP_MINUTES_RANGE[1]) throw new CliError(`${key} takes a whole number of minutes from ${ENGINE_LOOP_MINUTES_RANGE[0]} to ${ENGINE_LOOP_MINUTES_RANGE[1]}`, 2);
       host.loopMin = n;
+    } else if (key === ENGINE_MODEL_KEY) {
+      if (!MODEL_ID_PATTERN.test(text)) throw new CliError(`${key} takes a model id or alias of lowercase letters, digits, dots and dashes (at most 64 characters), for example ${DEFAULT_HOST_MODEL}`, 2);
+      host.model = text;
     } else {
       if (!START_DAY_AT.test(text)) throw new CliError(`${key} takes a local time as HH:MM, for example 08:30`, 2);
       host.startDayAt = text;
@@ -370,8 +379,9 @@ export function unsetSetting(stateDir: string, key: string): string {
     const settings = loadForWrite(stateDir);
     const host: EngineHostSettings = { ...settings.engineHost };
     if (key === ENGINE_LOOP_MINUTES_KEY) delete host.loopMin;
+    else if (key === ENGINE_MODEL_KEY) delete host.model;
     else delete host.startDayAt;
-    if (host.loopMin === undefined && host.startDayAt === undefined) delete settings.engineHost;
+    if (host.loopMin === undefined && host.startDayAt === undefined && host.model === undefined) delete settings.engineHost;
     else settings.engineHost = host;
     writePrivateFile(stateDir, SETTINGS_FILE, serialize(settings));
     return `${key} is cleared; the engine host reads it at its next poll`;

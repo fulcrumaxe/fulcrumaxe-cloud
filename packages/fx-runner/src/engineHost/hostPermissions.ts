@@ -8,6 +8,8 @@
  */
 import { lstatSync, type Stats } from "node:fs";
 import path from "node:path";
+import { MODEL_ID_PATTERN } from "@fulcrumaxe/runner-protocol";
+import { DEFAULT_HOST_MODEL } from "../runnerSettings.js";
 import { ENGINE_HALT_FILE, ENGINE_HOST_FILE } from "../engineBridge/halt.js";
 import { ANSWERED_FILE } from "./answered.js";
 import { SPOOL_FILE } from "./hostFeeds.js";
@@ -52,6 +54,8 @@ export interface HostPermissionInput {
   home: string;
   /** `owner/name`, when known; a name that does not look like one is left out of the classifier's sentence. */
   repoFullName?: string | undefined;
+  /** The model the host runs on (`--model`): the person's `engine-host.model` setting, read at each start. Absent means `DEFAULT_HOST_MODEL`. */
+  model?: string | undefined;
 }
 
 /** Characters that would be a glob, a negation, an escape or a rule delimiter inside a rule (the same set the job engine's `filePermissions.ts` refuses). */
@@ -190,8 +194,11 @@ export const hostSettingsJson = (i: HostPermissionInput): string => JSON.stringi
  */
 export function hostArgsFor(i: HostPermissionInput, resume?: string): string[] {
   if (resume !== undefined && !UUID.test(resume)) throw new Error("not a session id");
+  const model = i.model ?? DEFAULT_HOST_MODEL;
+  if (!MODEL_ID_PATTERN.test(model)) throw new Error("not a model id");
   return [
     "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+    "--model", model,
     "--permission-mode", "auto",
     "--setting-sources", HOST_SETTING_SOURCES,
     "--strict-mcp-config",
@@ -203,7 +210,7 @@ export function hostArgsFor(i: HostPermissionInput, resume?: string): string[] {
 }
 
 const NEVER = /permission|dangerous|bypass|allowedtools|allowed-tools|settings|add-dir|mcp-config|setting-sources/i;
-const FIXED_WORDS: ReadonlySet<string> = new Set(["--permission-mode", "auto", "--permission-prompts", "none", "--permission-prompt-tool", "stdio", "--settings", "--setting-sources", HOST_SETTING_SOURCES, "--strict-mcp-config", "--add-dir"]);
+const FIXED_WORDS: ReadonlySet<string> = new Set(["--permission-mode", "auto", "--permission-prompts", "none", "--permission-prompt-tool", "stdio", "--settings", "--setting-sources", HOST_SETTING_SOURCES, "--strict-mcp-config", "--add-dir", "--model"]);
 const SETTINGS_KEYS = ["autoMode", "enableAllProjectMcpServers", "permissions"];
 
 /**
@@ -223,6 +230,8 @@ export function assertHostArgv(args: readonly string[], expected: readonly strin
   const d = at("--add-dir");
   if (s === -1 || d === -1 || args.indexOf("--settings", s + 1) !== -1 || args.indexOf("--add-dir", d + 1) !== -1) refuse();
   if (args.filter((a) => a === "--permission-mode").length !== 1 || args[at("--permission-mode") + 1] !== "auto") refuse();
+  const m = at("--model");
+  if (m === -1 || args.indexOf("--model", m + 1) !== -1 || !MODEL_ID_PATTERN.test(args[m + 1] ?? "")) refuse();
   if (args[at("--setting-sources") + 1] !== HOST_SETTING_SOURCES) refuse();
   try {
     const parsed = JSON.parse(args[s + 1] ?? "") as Record<string, unknown>;
@@ -233,7 +242,7 @@ export function assertHostArgv(args: readonly string[], expected: readonly strin
     refuse();
   }
   for (const [k, a] of args.entries()) {
-    if (k === s + 1 || k === d + 1 || (r !== -1 && k === r + 1)) continue;
+    if (k === s + 1 || k === d + 1 || k === m + 1 || (r !== -1 && k === r + 1)) continue;
     if (!FIXED_WORDS.has(a) && a !== "--resume" && NEVER.test(a)) refuse();
   }
   if (args.some((a) => /^--(?:dangerously|mcp-config|allowedTools|allowed-tools|disallowedTools)/i.test(a))) refuse();

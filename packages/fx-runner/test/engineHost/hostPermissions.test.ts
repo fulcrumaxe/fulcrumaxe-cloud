@@ -27,6 +27,7 @@ describe("D#587 bug 23: the host's argument vector", () => {
     const json = hostSettingsJson(IN);
     expect(hostArgsFor(IN)).toEqual([
       "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+      "--model", "claude-opus-5-5",
       "--permission-mode", "auto",
       "--setting-sources", HOST_SETTING_SOURCES,
       "--strict-mcp-config",
@@ -40,6 +41,15 @@ describe("D#587 bug 23: the host's argument vector", () => {
     expect(argv[argv.indexOf("--settings") + 1]).toMatch(/^\{/);
     expect(argv.some((a) => /^--(?:dangerously|mcp-config|allowedTools|disallowedTools)/.test(a))).toBe(false);
     expect(argv).not.toContain("bypassPermissions");
+  });
+
+  it("passes a chosen model, refuses an id that is not a plain model id, and asserts exactly one --model", () => {
+    const argv = hostArgsFor({ ...IN, model: "sonnet" });
+    expect(argv[argv.indexOf("--model") + 1]).toBe("sonnet");
+    expect(() => hostArgsFor({ ...IN, model: "x --dangerously-skip-permissions" })).toThrow();
+    expect(() => assertHostArgv(argv, hostArgsFor({ ...IN, model: "sonnet" }))).not.toThrow();
+    const twice = [...argv, "--model", "claude-opus-4-8"];
+    expect(() => assertHostArgv(twice, twice)).toThrow();
   });
 
   it("a fresh start and a resume carry identical inline JSON, and the resume is the last pair", () => {

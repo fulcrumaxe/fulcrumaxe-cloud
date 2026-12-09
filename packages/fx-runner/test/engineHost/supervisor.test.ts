@@ -1,9 +1,11 @@
+import { fakeSpawnArgs } from "./fakeSpawnArgs.js";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { ENGINE_MODEL_KEY, setSetting } from "../../src/runnerSettings.js";
 import { ENGINE_HALT_FILE, ENGINE_HOST_FILE, readHostHandle, writeHaltFile } from "../../src/engineBridge/halt.js";
 import { engineHostCommand, type EngineHostRuntime } from "../../src/commands/engineHost.js";
 import { acquireHostLock, TAKEOVER_GUARD_MS, BRIDGE_STATE_FILE, HOST_LOCK_FILE, HOST_LOG_FILE, openHostLog, readBridgeState, isRepoGhId, type BridgeState, type HostLog } from "../../src/engineHost/hostFiles.js";
@@ -166,7 +168,7 @@ function setup(): World {
         world.specs.push(spec);
         const mode = modes[Math.min(n++, modes.length - 1)] ?? "serve";
         const sep = spec.args.indexOf("--");
-        const [file, ...rest] = spec.args.slice(sep + 1);
+        const [file, ...rest] = fakeSpawnArgs(spec.args).slice(sep + 1);
         const child = spawn(file ?? "", rest, { cwd: spec.cwd, env: { ...spec.env, FAKE_MODE: mode, FAKE_RECORD: world.record, FAKE_SESSION: SID }, detached: true, stdio: ["pipe", "pipe", "pipe"] });
         child.stdout.setEncoding("utf8");
         child.stderr.setEncoding("utf8");
@@ -269,9 +271,21 @@ describe("EB-12a how the host is started", () => {
     expect(spec.env).toEqual({ PATH: process.env.PATH ?? "" });
     expect(spec.args.join(" ")).not.toMatch(/--dangerously|--mcp-config|--allowedTools|--permission-mode bypass/i);
     await until(() => w.records().some((r) => r.event === "start"), "the host to start");
-    expect(w.records()[0]).toMatchObject({ argv: hostArgsFor(inputOf()) });
+    expect(w.records()[0]).toMatchObject({ argv: fakeSpawnArgs(hostArgsFor(inputOf())) });
     expect(statSync(String(w.records()[0]?.cwd)).ino).toBe(statSync(w.checkout).ino);
     await w.sup.stop("stopped_by_person");
+  });
+  it("starts on the person's chosen model, read at each start, and on the default model when none is set", async () => {
+    const runnerState = mkdtempSync(path.join(os.tmpdir(), "fx62-runner-"));
+    try {
+      setSetting(runnerState, ENGINE_MODEL_KEY, "claude-sonnet-4-6");
+      expect(await w.make(["serve"], { runnerStateDir: runnerState }).start()).toEqual({ ok: true });
+      const args = w.specs[0]!.args;
+      expect(args[args.indexOf("--model") + 1]).toBe("claude-sonnet-4-6");
+      await w.sup.stop("stopped_by_person");
+    } finally {
+      rmSync(runnerState, { recursive: true, force: true });
+    }
   });
   it("refuses any added flag, and a resume id that is not a uuid", () => {
     const base = hostArgsFor(inputOf());
