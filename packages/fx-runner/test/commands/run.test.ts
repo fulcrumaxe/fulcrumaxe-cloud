@@ -1443,9 +1443,10 @@ describe("5. the composed daemon: a signal stops the job within 5 seconds and re
 });
 
 describe("6b. the instruction-file canary holds claiming (D#601 MEM-7)", () => {
+  // These tests drive the loop on a manual clock, which runs a minute's worth of sign-in readings in an instant. A real reading starts the fake CLI, and a reading the loop has already stopped waiting for still has its child writing into the fake's folder when the test ends, so teardown's removal of that folder raced it (ENOTEMPTY). None of these tests is about the sign-in reading, so the kit answers it without a spawn, as every other composed-daemon test does.
   const claimBodies = (): unknown[] => cloud.seen.filter((s) => s.path === "/api/runner/claim").map((s) => s.body);
   const withCanary = (result: { ok: true } | { ok: false; reason: "instruction_file_loaded" }): Partial<RunHost> => ({
-    engine: { ...createClaudeKit(spawn, { launch: testLaunch(), bashSandboxUnusable: shellSandboxUsable }), instructionCanary: async () => result, instructionCanaryKey: () => "test-key" },
+    engine: { ...quietInspect(createClaudeKit(spawn, { launch: testLaunch(), bashSandboxUnusable: shellSandboxUsable })), instructionCanary: async () => result, instructionCanaryKey: () => "test-key" },
   });
 
   it("a build that loads the file: the claim declares no room, a job the cloud hands over anyway is refused unstarted, the named reason is said and stored for `status`", async () => {
@@ -1478,7 +1479,7 @@ describe("6b. the instruction-file canary holds claiming (D#601 MEM-7)", () => {
     let n = 0;
     return {
       engine: {
-        ...createClaudeKit(spawn, { launch: testLaunch(), bashSandboxUnusable: shellSandboxUsable }),
+        ...quietInspect(createClaudeKit(spawn, { launch: testLaunch(), bashSandboxUnusable: shellSandboxUsable })),
         instructionCanary: (async (input: { signal?: AbortSignal }) => {
           if (input.signal !== undefined) seen.push(input.signal);
           return answers[Math.min(n++, answers.length - 1)];
