@@ -60733,11 +60733,15 @@
                                         "type": "null"
                                       }
                                     ]
+                                  },
+                                  "applies_on_host_start": {
+                                    "type": "boolean"
                                   }
                                 },
                                 "required": [
                                   "behind",
-                                  "update"
+                                  "update",
+                                  "applies_on_host_start"
                                 ],
                                 "additionalProperties": false
                               },
@@ -61493,11 +61497,15 @@
                                   "type": "null"
                                 }
                               ]
+                            },
+                            "applies_on_host_start": {
+                              "type": "boolean"
                             }
                           },
                           "required": [
                             "behind",
-                            "update"
+                            "update",
+                            "applies_on_host_start"
                           ],
                           "additionalProperties": false
                         },

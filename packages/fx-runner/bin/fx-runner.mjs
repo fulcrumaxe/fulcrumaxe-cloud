@@ -391,6 +391,8 @@ const engineHostRuntime = {
     };
   },
   env: engineHostEnv,
+  // D#587 bug 58: the host's pre-start checkout update runs git through the same capture the engine kit uses.
+  gitCapture: engine.captureWithStderr,
   // BUG-26: the engine's inbox reader is a short script run to its end (output is not read), killed at its timeout.
   runProcess: (spec) =>
     new Promise((resolve) => {

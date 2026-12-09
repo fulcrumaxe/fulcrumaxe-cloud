@@ -194,6 +194,8 @@ export const UPDATE_WORDS = {
   step: (n, of, label) => "Step " + n + " of " + of + ": " + label + ".",
   steps: { push: "Preparing the update", pr: "Opening the pull request", await_merge: "Waiting for someone to merge the pull request", restart: "Restarting the engine" },
   sub: { engine_fetch: "fetching the new version", sandbox_boot: "starting a sandbox", workspace_in: "copying the project in", bootstrap: "applying the update", bundle_out: "collecting the changes", push: "sending the changes to GitHub" },
+  // D#587 bug 58: a machine whose runner cannot start an engine session picks a merged update up when the engine host next starts there; the card never says it applies itself.
+  mergedOnHostStart: (to) => "Merged. v" + to + " applies the next time the engine host starts on this machine, once fx-runner is up to date and the repo copy there has no conflicting local changes. If it is running, restart the engine host there to apply it now.",
   merged: (to) => "Merged. Restarting the engine on v" + to + ".", mergedIdle: (to) => "Merged. The engine restarts on v" + to + " when Operate is next on.",
   failed: (to, why) => "The update to v" + to + " didn't finish" + (why ? " (" + why + ")" : "") + ".",
   pr: (n) => "Pull request #" + n, newTab: " (opens in a new tab)",
@@ -231,7 +233,7 @@ export function readEngineUpdate(raw) {
     from: u.from_version, to: u.to_version, phase: u.phase, sub: typeof u.sub_step === "string" && WORD.test(u.sub_step) ? u.sub_step : "", failed: u.phase === "failed" || u.state === "failed",
     code: typeof u.failure_code === "string" && WORD.test(u.failure_code) ? u.failure_code : "", pr: Number.isInteger(u.pr) && u.pr > 0 ? u.pr : 0,
   } : null;
-  return behind || update ? { behind, update } : null;
+  return behind || update ? { behind, update, onHostStart: raw.applies_on_host_start === true } : null;
 }
 
 /** The closed shape of the layout read: 1, 2 or unknown (null), and whether the machine can run the move. Anything else is unknown and not capable (fail closed). */
@@ -257,7 +259,7 @@ export function describeEngineUpdate(st, repo) {
     const n = STEPS.indexOf(u.phase) + 1;
     title = UPDATE_WORDS.running(u.from, u.to);
     step = { n, of: STEPS.length };
-    detail = u.phase === "restart" ? (repo.operate ? UPDATE_WORDS.merged(u.to) : UPDATE_WORDS.mergedIdle(u.to))
+    detail = u.phase === "restart" ? (eu.onHostStart ? UPDATE_WORDS.mergedOnHostStart(u.to) : repo.operate ? UPDATE_WORDS.merged(u.to) : UPDATE_WORDS.mergedIdle(u.to))
       : UPDATE_WORDS.step(n, STEPS.length, UPDATE_WORDS.steps[u.phase] + (u.phase === "push" && Object.hasOwn(UPDATE_WORDS.sub, u.sub) ? " (" + UPDATE_WORDS.sub[u.sub] + ")" : ""));
   } else {
     title = behind ? UPDATE_WORDS.available(behind.from, behind.to) : UPDATE_WORDS.failedTitle(u.from, u.to);

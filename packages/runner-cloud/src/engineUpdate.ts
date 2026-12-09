@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
-import { ENGINE_MIGRATE_LAYOUT_CAPABILITY, MACHINE_JOB_MAX_LIFE_S, type MachineJob } from "@fulcrumaxe/runner-protocol";
+import { ENGINE_MIGRATE_LAYOUT_CAPABILITY, ENGINE_SESSION_CAPABILITY, MACHINE_JOB_MAX_LIFE_S, type MachineJob } from "@fulcrumaxe/runner-protocol";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { RunnerHttpError, pgCode, type RunnerCloudDeps, type RunnerHttpResponse, type SessionPrincipal } from "./http.js";
 import { requireMemberRole } from "./memberRole.js";
@@ -73,6 +73,8 @@ export async function readEngineBehind(client: PoolClient, accountId: string, re
 export interface EngineUpdateCard {
   behind: { from: string; to: string } | null;
   update: { from_version: string; to_version: string; phase: string; sub_step: string | null; state: string; failure_code: string | null; pr: number | null } | null;
+  /** D#587 bug 58: true when an update is shown and its machine's runner does not advertise `engine_session_v1`, so a merged update reaches the engine only when the engine host next starts there. */
+  applies_on_host_start: boolean;
 }
 export async function readEngineUpdateCard(client: PoolClient, accountId: string, repoId: string): Promise<EngineUpdateCard | null> {
   const seen = await readEngineBehind(client, accountId, repoId);
@@ -85,7 +87,17 @@ export async function readEngineUpdateCard(client: PoolClient, accountId: string
   ).rows[0];
   const live = newest !== undefined && newest.phase !== "done" && newest.phase !== "failed";
   const shown = newest !== undefined && (live || (newest.phase === "failed" && seen.behind)) ? newest : null;
-  return { behind: !live && seen.behind && seen.from !== null && seen.release !== null && seen.runnerId !== null ? { from: seen.from, to: seen.release.version } : null, update: shown };
+  // D#587 bug 58: a merged update is applied by an engine session start only on a machine whose runner advertises `engine_session_v1`. On any other placed machine it is the runner's own checkout update, at the next
+  // `engine-host start`, that picks it up, so the card must not say the update applies itself. Derived on each read from the runner's stored capabilities, nothing stamped; no placement says false.
+  const sessionRunner =
+    seen.runnerId === null || shown === null
+      ? true
+      : (await client.query("SELECT 1 FROM runner_capabilities WHERE account_id = $1 AND runner_id = $2 AND $3::text = ANY (capabilities)", [accountId, seen.runnerId, ENGINE_SESSION_CAPABILITY])).rows.length > 0;
+  return {
+    behind: !live && seen.behind && seen.from !== null && seen.release !== null && seen.runnerId !== null ? { from: seen.from, to: seen.release.version } : null,
+    update: shown,
+    applies_on_host_start: !sessionRunner,
+  };
 }
 
 /** What the Team app needs to decide on the move button: the layout read (null when unknown, or not read) and whether the placed machine can run the move. Closed fields only. */

@@ -202,6 +202,8 @@ export interface SupervisorDeps {
   sessionStore?: SessionStore | undefined;
   /** EB-12c: this supervisor's own process (pid and start time), written into `engine-host.json` next to the host's pid as `claimer_pid` and `claimer_start`. */
   claimer?: { pid: number; start: string | undefined } | undefined;
+  /** D#587 bug 58: run before each launch, the first one and every crash restart, so the checkout is current when the host starts. A throw is dropped and the launch goes on. */
+  beforeLaunch?: (() => Promise<void>) | undefined;
 }
 
 export interface Supervisor {
@@ -522,6 +524,14 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
     }
   }
 
+  async function prepare(): Promise<void> {
+    try {
+      await deps.beforeLaunch?.();
+    } catch {
+      // fx-swallow-ok: a checkout that could not be refreshed never keeps the host from starting
+    }
+  }
+
   /** Starts one host. A reason is returned (and nothing is started) when the files already say it must not run. */
   function launch(): StopReason | undefined {
     let args: string[];
@@ -669,6 +679,8 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
           if (stopping || finished) return;
           const again = await refusal();
           if (again !== undefined) return finish(reasonFor(again));
+          await prepare();
+          if (stopping || finished) return;
           const held = launch();
           if (held !== undefined) finish(held);
         } catch {
@@ -720,6 +732,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
         if (error instanceof EngineStateError) return { ok: false, reason: "state_unreadable" };
         throw error;
       }
+      await prepare();
       const held = launch();
       if (held !== undefined) {
         release();

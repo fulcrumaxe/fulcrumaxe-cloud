@@ -57,6 +57,7 @@
       "state": "ok",
       "failure_code": null,
       "pr": 41
-    }
+    },
+    "applies_on_host_start": false
   }
 }

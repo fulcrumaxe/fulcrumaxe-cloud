@@ -59,7 +59,7 @@ describe("the engine_update fact", () => {
     expect(readEngineUpdate("x")).toBeNull();
     expect(readEngineUpdate([])).toBeNull();
     expect(readEngineUpdate({ behind: null, update: null })).toBeNull();
-    expect(readEngineUpdate({ behind: BEHIND, update: null })).toEqual({ behind: BEHIND, update: null });
+    expect(readEngineUpdate({ behind: BEHIND, update: null })).toEqual({ behind: BEHIND, update: null, onHostStart: false });
     expect(readEngineUpdate({ behind: { from: "1.4", to: "1.5.0" }, update: null })).toBeNull(); // not MAJOR.MINOR.PATCH
     expect(readEngineUpdate({ behind: { from: "1.4.0", to: "<b>1.5.0</b>" }, update: null })).toBeNull();
     expect(readEngineUpdate(card({ update: upd({ phase: "reboot" }) }))).toBeNull();
@@ -112,6 +112,15 @@ describe("progress: every phase and sub-step", () => {
     const eu = card({ update: upd({ phase: "restart", sub_step: "pr_merged", state: "ok", pr: 41 }) });
     expect(await view(eu, { operate: true })).toMatchObject({ detail: "Merged. Restarting the engine on v1.5.0.", step: { n: 4, of: 4 }, link: { text: "Pull request #41" } });
     expect(await view(eu, { operate: false })).toMatchObject({ detail: "Merged. The engine restarts on v1.5.0 when Operate is next on." });
+  });
+  it("restart on a machine whose runner cannot start an engine session: says it applies when the engine host next starts, whether or not Operate is on", async () => {
+    const eu = card({ update: upd({ phase: "restart", sub_step: "pr_merged", state: "ok", pr: 41 }), applies_on_host_start: true });
+    const want = "Merged. v1.5.0 applies the next time the engine host starts on this machine, once fx-runner is up to date and the repo copy there has no conflicting local changes. If it is running, restart the engine host there to apply it now.";
+    expect(await view(eu, { operate: true })).toMatchObject({ detail: want, step: { n: 4, of: 4 } });
+    expect(await view(eu, { operate: false })).toMatchObject({ detail: want });
+    expect(want).not.toMatch(/Restarting the engine on/);
+    expect(readEngineUpdate(card({ applies_on_host_start: "true" })).onHostStart).toBe(false); // only the boolean true counts
+    expect(await view(card({ update: upd({ phase: "restart" }), applies_on_host_start: false }), { operate: true })).toMatchObject({ detail: "Merged. Restarting the engine on v1.5.0." });
   });
   it("while one is under way there is no Update button, for an owner or a member, and no why line", async () => {
     for (const canEdit of [true, false]) expect(await view(card(), { canEdit })).toMatchObject({ button: false, forbidden: "" });
