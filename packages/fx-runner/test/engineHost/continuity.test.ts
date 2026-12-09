@@ -1,3 +1,4 @@
+import { fakeSpawnArgs } from "./fakeSpawnArgs.js";
 import { spawn } from "node:child_process";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -13,7 +14,7 @@ import { PROMPT_KINDS, renderPrompt, TEMPLATES } from "../../src/engineHost/prom
 import { openSessionStore, SESSION_FILE } from "../../src/engineHost/session.js";
 import { createSupervisor, RESUME_FAIL_WITHIN_MS, type HostEvent, type HostSpawnSpec, type Supervisor } from "../../src/engineHost/supervisor.js";
 import { createTicker, POLL_MS, TURN_MAX_MS, type TickEvent, type Ticker } from "../../src/engineHost/ticks.js";
-import { ENGINE_LOOP_MINUTES_KEY, ENGINE_START_DAY_KEY, loadSettings, SETTING_KEYS, SETTINGS_FILE, setSetting, unsetSetting } from "../../src/runnerSettings.js";
+import { ENGINE_LOOP_MINUTES_KEY, ENGINE_START_DAY_KEY, ENGINE_MODEL_KEY, loadSettings, SETTING_KEYS, SETTINGS_FILE, setSetting, unsetSetting } from "../../src/runnerSettings.js";
 import { tempDir } from "../helpers/tempTree.js";
 
 const uid = process.getuid?.() ?? -1;
@@ -108,7 +109,7 @@ function setup(): World {
 const launchFake = (spec: HostSpawnSpec, extraEnv: Record<string, string> = {}) => {
   w.specs.push(spec);
   const sep = spec.args.indexOf("--");
-  const [file, ...rest] = spec.args.slice(sep + 1);
+  const [file, ...rest] = fakeSpawnArgs(spec.args).slice(sep + 1);
   const child = spawn(file ?? "", rest, { cwd: spec.cwd, env: { ...spec.env, ...extraEnv }, detached: true, stdio: ["pipe", "pipe", "pipe"] });
   child.stdout.setEncoding("utf8");
   child.stderr.setEncoding("utf8");
@@ -623,6 +624,16 @@ describe("EB-12c.4 feeds: the check-in list, the runner settings and the credent
     expect(loadSettings(w.runnerState).engineHost).toBeUndefined();
     // A settings file edited by hand to an out-of-range value reads as unset, never as a guess.
     writeFileSync(path.join(w.runnerState, SETTINGS_FILE), JSON.stringify({ engineHost: { loopMin: 3, startDayAt: "25:00" } }), { mode: 0o600 });
+    expect(loadSettings(w.runnerState).engineHost).toBeUndefined();
+  });
+  it("engine-host.model: a plain id is kept, anything else is refused at config set, unset returns to the default", () => {
+    for (const bad of ["Opus", "a b", "-x", "x;y", "", "a".repeat(65), "--model"]) expect(() => setSetting(w.runnerState, ENGINE_MODEL_KEY, bad)).toThrow(/model id or alias/);
+    expect(loadSettings(w.runnerState).engineHost).toBeUndefined();
+    setSetting(w.runnerState, ENGINE_MODEL_KEY, "claude-sonnet-4-6");
+    expect(loadSettings(w.runnerState).engineHost).toEqual({ model: "claude-sonnet-4-6" });
+    unsetSetting(w.runnerState, ENGINE_MODEL_KEY);
+    expect(loadSettings(w.runnerState).engineHost).toBeUndefined();
+    writeFileSync(path.join(w.runnerState, SETTINGS_FILE), JSON.stringify({ engineHost: { model: "Bad Model" } }), { mode: 0o600 });
     expect(loadSettings(w.runnerState).engineHost).toBeUndefined();
   });
   it("reads the credential mode from the host's own init line: none is a subscription, any other source or no value is api_key", () => {

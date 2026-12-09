@@ -1,3 +1,4 @@
+import { fakeLaunchRuntime } from "./fakeSpawnArgs.js";
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
@@ -228,7 +229,7 @@ describe.skipIf(sockets)("against the real session over a unix socket", () => {
     const checkout = path.join(scratch, "checkout");
     mkdirSync(checkout);
     const dir = path.join(scratch, "state");
-    const session = createGuestSession({ dir, runtime: guestRuntime({ claudePath: standin, env: { PATH: priv, HOME: scratch } }) });
+    const session = createGuestSession({ dir, runtime: fakeLaunchRuntime(guestRuntime({ claudePath: standin, env: { PATH: priv, HOME: scratch } })) });
     sessions.push(session);
     writeFileSync(path.join(dir, SESSION_CONFIG_FILE), JSON.stringify({ repo_gh_id: "424242", repo_checkout: checkout }), { mode: 0o600 });
     const socket = path.join(tempDir("fxs-", socketTmpRoot()), "channel.sock");

@@ -28,6 +28,7 @@ import { EngineStateError, removeStateFile, writeJsonAtomic } from "../engineBri
 import { ENGINE_HOST_FILE, readHaltFile, readHostHandle, type EngineHostHandle } from "../engineBridge/halt.js";
 import type { BridgeState, HostLock, HostLog } from "./hostFiles.js";
 import { assertHostArgv, engineStateDirOk, envBreaksAuto, hostArgsFor, pathsUsable, runnerDirNests, type HostPermissionInput, type LstatFn, type PermissionsDetail } from "./hostPermissions.js";
+import { loadSettings } from "../runnerSettings.js";
 import type { SessionStore } from "./session.js";
 import { needsBossExcerpt, postsAsk } from "./askNet.js";
 
@@ -276,9 +277,14 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
     return undefined;
   }
 
+  /** The person's chosen host model, read from the runner's settings at each start; unset (or no settings file in a guest) means the default. */
+  function hostModel(): string | undefined {
+    return deps.runnerStateDir === undefined ? undefined : loadSettings(deps.runnerStateDir).engineHost?.model;
+  }
+
   /** What the host's permission settings need (D#587 bug 23). Read fresh at each start and restart. */
   function permissionInput(): HostPermissionInput {
-    return { checkout, engineStateDir: deps.engineStateDir, runnerStateDir: deps.runnerStateDir, supervisorStateDir: deps.stateDir, home: deps.home, repoFullName: deps.repoFullName };
+    return { checkout, engineStateDir: deps.engineStateDir, runnerStateDir: deps.runnerStateDir, supervisorStateDir: deps.stateDir, home: deps.home, repoFullName: deps.repoFullName, model: hostModel() };
   }
 
   /** The first reason the runner's permission settings cannot be applied, before anything is spawned. */

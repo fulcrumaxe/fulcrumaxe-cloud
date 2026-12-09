@@ -3,6 +3,7 @@ import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, rea
 import net from "node:net";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { fakeLaunchRuntime, fakeSpawnArgs } from "./fakeSpawnArgs.js";
 import { guestRuntime, runEngineSupervise } from "../../scripts/engine-supervise-host.mjs";
 import { CHANNEL_OPS, CHANNEL_SOCKET, ENGINE_STATE_SUBDIR, SESSION_READY_LINE, createGuestSession, writeAll, EVENTS_READ_MAX, FRAME_MAX, SESSION_CONFIG_FILE, TOKEN_MAX, type ChannelReply, type GuestRuntime, type GuestSession } from "../../src/engineHost/guestSession.js";
 import { EngineCommand, signEngineCommand } from "@fulcrumaxe/runner-protocol";
@@ -114,7 +115,7 @@ function rig(mode: string, tune: (rt: GuestRuntime) => GuestRuntime = (rt) => rt
   const priv = path.join(scratch, "path");
   mkdirSync(priv);
   // the child's whole PATH is this empty directory: the real claude, gh and a credential helper are unreachable (asserted in the first test)
-  const runtime = tune(guestRuntime({ claudePath: claude, env: { PATH: priv, HOME: scratch, FAKE_MODE: mode, FAKE_RECORD: record, ...(model === undefined ? {} : { FAKE_MODEL: model }) } }));
+  const runtime = tune(fakeLaunchRuntime(guestRuntime({ claudePath: claude, env: { PATH: priv, HOME: scratch, FAKE_MODE: mode, FAKE_RECORD: record, ...(model === undefined ? {} : { FAKE_MODEL: model }) } })));
   const session = createGuestSession({ dir, runtime, ...(extra.keyrings === undefined ? {} : { keyrings: extra.keyrings }) });
   if (config) {
     writeFileSync(path.join(dir, SESSION_CONFIG_FILE), JSON.stringify({ repo_gh_id: "424242", repo_checkout: checkout, ...extra.session }), { mode: 0o600 });
@@ -178,7 +179,7 @@ describe("the channel's closed messages", () => {
     expect(r.users()).toEqual([renderPrompt("loop"), renderPrompt("loop")]);
     const [start, ...more] = r.starts();
     expect(more).toEqual([]);
-    expect(start?.argv).toEqual(hostArgsFor(inputOf(r)));
+    expect(start?.argv).toEqual(fakeSpawnArgs(hostArgsFor(inputOf(r))));
     // the engine's state is the session's `team` subdirectory; the supervisor's own files stay in the session directory, and both are denied to the host's file tools
     expect(start?.argv[start.argv.indexOf("--add-dir") + 1]).toBe(path.join(r.dir, "team"));
     expect(start?.argv.join(" ")).not.toMatch(/--dangerously|--mcp-config|--allowedTools|--permission-mode bypass/i);
@@ -517,8 +518,8 @@ describe("restarts and crash_loop", () => {
     expect(waits).toEqual([60_000, 120_000, 300_000, 300_000, 300_000]);
     await until(() => r.session.ended() === "crash_loop", "crash_loop");
     expect(r.starts().length).toBe(CRASH_LIMIT);
-    expect(r.starts()[0]?.argv).toEqual(hostArgsFor(inputOf(r)));
-    expect(r.starts()[1]?.argv).toEqual(hostArgsFor(inputOf(r), SID));
+    expect(r.starts()[0]?.argv).toEqual(fakeSpawnArgs(hostArgsFor(inputOf(r))));
+    expect(r.starts()[1]?.argv).toEqual(fakeSpawnArgs(hostArgsFor(inputOf(r), SID)));
     expect(await r.ask({ op: "tick", kind: "loop" })).toEqual({ ok: false, code: "host_ended", reason: "crash_loop" });
     const stopped = r.events().filter((e) => e["kind"] === "host_stopped");
     expect(stopped).toHaveLength(1);
@@ -803,7 +804,7 @@ describe.skipIf(sockets)("the program exits", () => {
     const socket = path.join(tempDir("fxs-", socketTmpRoot()), CHANNEL_SOCKET);
     const dir = path.join(scratch, "state");
     const lines: string[] = [];
-    const done = runEngineSupervise({ dir, socket, claudePath: standin, env: { PATH: priv, HOME: scratch, FAKE_MODE: mode, FAKE_RECORD: path.join(scratch, "rec.jsonl") }, out: (l) => lines.push(l) > 0, ...(tune === undefined ? {} : { tune }) });
+    const done = runEngineSupervise({ dir, socket, claudePath: standin, env: { PATH: priv, HOME: scratch, FAKE_MODE: mode, FAKE_RECORD: path.join(scratch, "rec.jsonl") }, out: (l) => lines.push(l) > 0, tune: (rt) => (tune === undefined ? fakeLaunchRuntime(rt) : tune(fakeLaunchRuntime(rt))) });
     return { scratch, dir, socket, checkout, lines, done };
   }
   const settled = (p: Promise<number>): Promise<number | "still running"> => Promise.race([p, new Promise<"still running">((resolve) => setTimeout(() => resolve("still running"), 8000))]);
