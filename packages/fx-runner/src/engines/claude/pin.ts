@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { accessSync, constants, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { REQUIRED_FLAGS } from "./argv.js";
+import { HOST_REQUIRED_FLAGS, REQUIRED_FLAGS } from "./argv.js";
 import type { LaunchPlace } from "../../launchDir.js";
 import { runCapture, type SpawnFn } from "./capture.js";
 import { shortQuestionEnv } from "../../daemon/cliStubs.js";
@@ -72,7 +72,9 @@ export function resolveClaudePath(searchPath: string): string {
 }
 
 /** The flags `--help` lists, by version. Plain JSON of names, never help text. */
-type FlagCache = Record<string, { missing: string[] }>;
+type FlagCache = Record<string, { missing: string[]; host?: string[]; hostSet?: string }>;
+/** The host flag set a cached `host` list was judged against: a list for another set is not trusted (the set grows with the host's vector). */
+const HOST_SET = HOST_REQUIRED_FLAGS.join(",");
 
 function readCache(file: string): FlagCache {
   try {
@@ -88,12 +90,31 @@ export function missingFlags(help: string): string[] {
   return REQUIRED_FLAGS.filter((flag) => !new RegExp(`(?:^|[\\s,|])${flag}(?=[\\s,<\\[=|]|$)`, "m").test(help));
 }
 
+/**
+ * D#587 bug 23: the flags the engine host's argument vector needs that `--help` does not list, plus `--permission-mode (auto)` when its help does not list the `auto` mode.
+ * Not folded into `missingFlags`: a job never uses these, so a CLI that lacks them still runs jobs.
+ */
+export function missingHostFlags(help: string): string[] {
+  const missing = HOST_REQUIRED_FLAGS.filter((flag) => !new RegExp(`(?:^|[\\s,|])${flag}(?=[\\s,<\\[=|]|$)`, "m").test(help));
+  const at = help.search(/--permission-mode(?=[\s<=|])/);
+  if (at !== -1) {
+    // the option's own paragraph: up to the next line that starts another option
+    const rest = help.slice(at + 2);
+    const next = rest.search(/\n\s{0,8}-/);
+    const paragraph = next === -1 ? rest : rest.slice(0, next);
+    if (!/\bauto\b/.test(paragraph)) missing.push("--permission-mode (auto)");
+  }
+  return missing;
+}
+
 /** What the stored binary answered, without a verdict. */
 export interface BinaryReport {
   /** From `--version`; undefined when the output did not parse. */
   version: string | undefined;
   /** Flags the engine passes that `--help` does not list. Undefined when the version is unreadable or too old (help is not read then) or `--help` failed. */
   missingFlags: string[] | undefined;
+  /** D#587 bug 23: `missingHostFlags` of the same `--help`; undefined with `missingFlags`. */
+  missingHostFlags?: string[] | undefined;
 }
 
 /**
@@ -107,14 +128,15 @@ export async function inspectBinary(opts: { storedPath: string; cacheDir: string
   const quiet = shortQuestionEnv(env);
   const reported = await runCapture(opts.spawn, opts.launch, opts.storedPath, ["--version"], quiet, timeout);
   const version = reported.code === 0 ? parseVersion(reported.stdout) : undefined;
-  if (version === undefined || !versionSupported(version)) return { version, missingFlags: undefined };
+  if (version === undefined || !versionSupported(version)) return { version, missingFlags: undefined, missingHostFlags: undefined };
   const cacheFile = path.join(opts.cacheDir, "claude-flags.json");
   const cache = readCache(cacheFile);
   let entry = Object.hasOwn(cache, version) ? cache[version] : undefined;
-  if (entry === undefined || !Array.isArray(entry.missing)) {
+  // An entry written before the host flags were checked, or against another set of them, is not trusted: `--help` is read again for it.
+  if (entry === undefined || !Array.isArray(entry.missing) || !Array.isArray(entry.host) || entry.hostSet !== HOST_SET) {
     const help = await runCapture(opts.spawn, opts.launch, opts.storedPath, ["--help"], quiet, timeout, 512 * 1024);
-    if (help.code !== 0) return { version, missingFlags: undefined };
-    entry = { missing: missingFlags(help.stdout) };
+    if (help.code !== 0) return { version, missingFlags: undefined, missingHostFlags: undefined };
+    entry = { missing: missingFlags(help.stdout), host: missingHostFlags(help.stdout), hostSet: HOST_SET };
     mkdirSync(opts.cacheDir, { recursive: true, mode: 0o700 });
     // A new, unpredictable name made with an exclusive create, so a link planted in the cache directory is never followed.
     const temp = `${cacheFile}.${randomBytes(6).toString("hex")}.tmp`;
@@ -126,7 +148,7 @@ export async function inspectBinary(opts: { storedPath: string; cacheDir: string
       throw error;
     }
   }
-  return { version, missingFlags: entry.missing.filter((flag) => REQUIRED_FLAGS.includes(flag)) };
+  return { version, missingFlags: entry.missing.filter((flag) => REQUIRED_FLAGS.includes(flag)), missingHostFlags: (entry.host ?? []).filter((flag) => typeof flag === "string") };
 }
 
 /**

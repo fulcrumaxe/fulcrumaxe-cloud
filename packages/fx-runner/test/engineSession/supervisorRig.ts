@@ -109,7 +109,7 @@ const out = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
 (async () => {
   rec({ event: "start", pid: process.pid, pidns: fs.readlinkSync("/proc/self/ns/pid"), seccomp: (fs.readFileSync("/proc/self/status", "utf8").match(/^Seccomp:\\s*(\\d)/m) || [])[1] });
   if (cfg.mode === "probe") await probe();
-  out({ type: "system", subtype: "init", session_id: "${SID}", apiKeySource: "none" });
+  out({ type: "system", subtype: "init", session_id: "${SID}", permissionMode: "auto", apiKeySource: "none" });
   if (cfg.mode === "crash") process.exit(3);
   let buf = "";
   process.stdin.setEncoding("utf8");

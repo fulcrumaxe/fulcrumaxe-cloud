@@ -3,6 +3,8 @@
  * --output-format stream-json --verbose`, started in its own process group inside a `systemd-run --user --scope` unit, with its working directory at the
  * repo's main checkout. The supervisor owns these promises:
  *  - it refuses to start unless the bridge is enabled, the cloud's operate switch is on, no halt file says halted, and a scope can be used to prove a kill;
+ *  - the host runs in auto mode under permission settings the runner built (`hostPermissions.ts`); it is refused (`permissions_unconfigured`) when they cannot be applied, and ended for good when its `init` line reports another `permissionMode` or
+ *    a complete stderr line says the mode was forced to default (the only other things read of the stream);
  *  - the host's stdin stays open for the whole life of the session (closing it ends the session and stops the subagents' shells), and is closed only by `stop`;
  *  - a crash restarts it with `--resume <session_id>` after 1, 2, then 5 minutes; a sixth crash within an hour stops it for good (`crash_loop`);
  *  - the stream (stdout and stderr) goes only to a local 0600 log. It is never parsed beyond the session id of an `init` line and, since EB-12b, the outcome,
@@ -25,11 +27,13 @@ import { MODEL_ID_PATTERN, USAGE_TOKENS_MAX } from "@fulcrumaxe/runner-protocol"
 import { EngineStateError, removeStateFile, writeJsonAtomic } from "../engineBridge/stateFiles.js";
 import { ENGINE_HOST_FILE, readHaltFile, readHostHandle, type EngineHostHandle } from "../engineBridge/halt.js";
 import type { BridgeState, HostLock, HostLog } from "./hostFiles.js";
+import { assertHostArgv, engineStateDirOk, envBreaksAuto, hostArgsFor, pathsUsable, runnerDirNests, type HostPermissionInput, type LstatFn, type PermissionsDetail } from "./hostPermissions.js";
 import type { SessionStore } from "./session.js";
 import { needsBossExcerpt, postsAsk } from "./askNet.js";
 
-export type RefusalReason = "bridge_disabled" | "operate_off" | "halted" | "platform_kill_unverified" | "state_unreadable" | "running_as_root" | "already_running";
-export type StopReason = "stopped_by_person" | "halted" | "crash_loop" | "operate_off" | "machine_shutdown" | "log_failed" | "host_failed";
+/** `permissions_unconfigured` (D#587 bug 23): the runner's permission settings could not be applied, so the host is not started (or, once running, was not in auto mode and is ended). The sub-reason is local only. */
+export type RefusalReason = "bridge_disabled" | "operate_off" | "halted" | "platform_kill_unverified" | "state_unreadable" | "running_as_root" | "already_running" | "permissions_unconfigured";
+export type StopReason = "stopped_by_person" | "halted" | "crash_loop" | "operate_off" | "machine_shutdown" | "log_failed" | "host_failed" | "permissions_unconfigured";
 /** `survivors` is present when the kill path ran: processes of the host's tree it found still alive afterwards. */
 /** `compaction_detected` (EB-12c): the stream said the host's context was compacted; the event's own `ts` is the time. */
 export type HostEvent = { kind: "host_started" } | { kind: "host_stopped"; reason: StopReason; survivors?: number } | { kind: "host_heartbeat" } | { kind: "compaction_detected" };
@@ -98,18 +102,9 @@ export function dominantModel(modelUsage: unknown): string | undefined {
   return best?.name;
 }
 
-/** The host's argument vector after the program. Fixed: no model, tool or permission flag is added, so the repo's and the user's own settings apply. */
-export const HOST_ARGS: readonly string[] = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"];
-const FORBIDDEN_ARG = /permission|dangerous|bypass|allowedtools|allowed-tools|settings|add-dir|mcp-config/i;
-
-/** Refuses an argument vector that adds anything beyond the fixed one and `--resume <uuid>`. */
-export function assertHostArgv(args: readonly string[]): void {
-  const base = HOST_ARGS.length;
-  const fixed = args.slice(0, base).every((a, i) => a === HOST_ARGS[i]);
-  const tail = args.slice(base);
-  const resumeOk = tail.length === 0 || (tail.length === 2 && tail[0] === "--resume" && UUID.test(tail[1] ?? ""));
-  if (!fixed || !resumeOk || args.some((a) => FORBIDDEN_ARG.test(a))) throw new EngineStateError("refusing a host argument vector with extra flags");
-}
+/** The line the CLI prints on stderr when it was asked for auto mode and started in `default` (the subprocess scrub does it). Compared on a complete line, as a fixed substring. */
+const FORCED_DEFAULT_LINE = "Permission mode forced to default";
+const STDERR_LINE_MAX = 8192;
 
 export interface HostSpawnSpec {
   file: string;
@@ -149,6 +144,16 @@ export interface HostChild {
 
 export interface SupervisorDeps {
   stateDir: string;
+  /** The engine's state directory, absolute (`AUTONOMOUS_TEAM_STATE_DIR` for the host; a guest session's `team` subdirectory). It is the host's `--add-dir`. Inside a guest, `stateDir` is another directory. */
+  engineStateDir: string;
+  /** The runner's own state directory (keys, config), denied to the host's file tools. Left out where there is none (inside a guest). */
+  runnerStateDir?: string | undefined;
+  /** The home directory whose Claude settings and sign-in the host's file tools may not touch. */
+  home: string;
+  /** `owner/name` of the repository, for the classifier's one sentence about it. Left out when unknown. */
+  repoFullName?: string | undefined;
+  /** Test seam for the state directory check; left out, `lstat`. */
+  lstat?: LstatFn | undefined;
   uid: number;
   platform: NodeJS.Platform;
   /** The path of the installed claude, absolute, from the runner's own resolution (and version-checked by the caller). */
@@ -200,7 +205,7 @@ export interface SupervisorDeps {
 
 export interface Supervisor {
   /** Checks every refusal, then starts the host. A refusal starts nothing. */
-  start(): Promise<{ ok: true } | { ok: false; reason: RefusalReason }>;
+  start(): Promise<{ ok: true } | { ok: false; reason: RefusalReason; detail?: PermissionsDetail }>;
   /** Sends one user message to the host's stdin. False when no host is running. The text is never logged. */
   send(text: string): boolean;
   /** Ends the host cleanly: close stdin, then the kill path after the grace. Idempotent. */
@@ -213,6 +218,8 @@ export interface Supervisor {
   keySource(): string | undefined;
   /** How many processes of the host's tree the kill path found still alive (0 when it did not run). */
   survivors(): number;
+  /** Why `permissions_unconfigured` was reported (a refusal or a stop), or undefined. */
+  permissionsDetail(): PermissionsDetail | undefined;
   /** Log writes that failed; the first one stops the host. */
   logFailures(): number;
   /** Session ids that could not be saved (EB-12c); the host runs on. */
@@ -229,6 +236,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
   let lock: HostLock | undefined;
   let unit = "";
   let checkout = "";
+  let permDetail: PermissionsDetail | undefined;
   let session: string | undefined = deps.sessionStore?.load();
   let sessionSaveFails = 0;
   let keySource: string | undefined;
@@ -263,7 +271,29 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
       if (error instanceof EngineStateError) return "state_unreadable";
       throw error;
     }
+    permDetail = permissionsProblem();
+    if (permDetail !== undefined) return "permissions_unconfigured";
     return undefined;
+  }
+
+  /** What the host's permission settings need (D#587 bug 23). Read fresh at each start and restart. */
+  function permissionInput(): HostPermissionInput {
+    return { checkout, engineStateDir: deps.engineStateDir, runnerStateDir: deps.runnerStateDir, supervisorStateDir: deps.stateDir, home: deps.home, repoFullName: deps.repoFullName };
+  }
+
+  /** The first reason the runner's permission settings cannot be applied, before anything is spawned. */
+  function permissionsProblem(): PermissionsDetail | undefined {
+    if (!engineStateDirOk(deps.engineStateDir, deps.uid, deps.lstat)) return "state_dir";
+    if (!pathsUsable(permissionInput())) return "path_unusable";
+    if (runnerDirNests(permissionInput())) return "state_dir";
+    if (envBreaksAuto({ ...deps.env, ...(deps.secretEnv?.() ?? {}) })) return "env";
+    return undefined;
+  }
+
+  /** The host is not in auto mode: ended through the kill path, for good (no restart, no crash count). */
+  function notAuto(): void {
+    permDetail = "mode_not_auto";
+    void haltStop("permissions_unconfigured");
   }
 
   /** The files read again, synchronously, right now: why the host must not run, or undefined. A file that cannot be read safely counts as halted (fail closed). */
@@ -324,7 +354,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
     resolveStopped(reason);
   }
 
-  const reasonFor = (r: RefusalReason): StopReason => (r === "bridge_disabled" || r === "operate_off" ? "operate_off" : "halted");
+  const reasonFor = (r: RefusalReason): StopReason => (r === "bridge_disabled" || r === "operate_off" ? "operate_off" : r === "permissions_unconfigured" ? "permissions_unconfigured" : "halted");
 
   function noteKill(result: unknown): void {
     killRan = true;
@@ -488,8 +518,14 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
 
   /** Starts one host. A reason is returned (and nothing is started) when the files already say it must not run. */
   function launch(): StopReason | undefined {
-    const args = [...HOST_ARGS, ...(session === undefined ? [] : ["--resume", session])];
-    assertHostArgv(args);
+    let args: string[];
+    try {
+      args = hostArgsFor(permissionInput(), session);
+      assertHostArgv(args, hostArgsFor(permissionInput(), session));
+    } catch {
+      // fx-swallow-ok: a vector that cannot be built or is not the exact one is refused with one fixed sentence (no argument is echoed)
+      throw new EngineStateError("refusing a host argument vector with extra flags");
+    }
     resumePending = session !== undefined;
     launchedAt = deps.now();
     keySource = undefined;
@@ -516,7 +552,8 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
         if (kind === "init") {
           resumePending = false;
           try {
-            const parsed = JSON.parse(line) as { session_id?: unknown; apiKeySource?: unknown };
+            const parsed = JSON.parse(line) as { session_id?: unknown; apiKeySource?: unknown; permissionMode?: unknown };
+            if (parsed.permissionMode !== "auto") notAuto();
             keySource = typeof parsed.apiKeySource === "string" && parsed.apiKeySource.length > 0 && parsed.apiKeySource.length <= 64 ? parsed.apiKeySource : undefined;
             const id = parsed.session_id;
             if (typeof id === "string" && UUID.test(id)) rememberSession(id);
@@ -535,7 +572,19 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
         skipping = true;
       }
     });
-    child.onStderr((text) => errLog.push(text));
+    // Only complete stderr lines are tested, and only for the one fixed substring; nothing else of stderr is parsed.
+    let errTail = "";
+    child.onStderr((text) => {
+      errLog.push(text);
+      errTail += text;
+      let nl = errTail.indexOf("\n");
+      while (nl !== -1) {
+        if (errTail.slice(0, nl).includes(FORCED_DEFAULT_LINE)) notAuto();
+        errTail = errTail.slice(nl + 1);
+        nl = errTail.indexOf("\n");
+      }
+      if (errTail.length > STDERR_LINE_MAX) errTail = errTail.slice(-STDERR_LINE_MAX);
+    });
     child.onExit(() => {
       outLog.flush();
       errLog.flush();
@@ -629,6 +678,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
     sessionId: () => session,
     keySource: () => keySource,
     survivors: () => survivorCount,
+    permissionsDetail: () => permDetail,
     logFailures: () => logFails,
     sessionSaveFailures: () => sessionSaveFails,
     touch() {
@@ -649,7 +699,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
     },
     async start() {
       const why = await refusal();
-      if (why !== undefined) return { ok: false, reason: why };
+      if (why !== undefined) return why === "permissions_unconfigured" && permDetail !== undefined ? { ok: false, reason: why, detail: permDetail } : { ok: false, reason: why };
       try {
         lock = deps.acquireLock();
         if (lock === undefined) return { ok: false, reason: "already_running" };

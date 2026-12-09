@@ -10,7 +10,8 @@ import { originHash, type PinnedKeyrings } from "../../src/keyring.js";
 import { renderPrompt } from "../../src/engineHost/prompts.js";
 import { HOST_LOG_FILE, HOST_LOG_MAX_BYTES } from "../../src/engineHost/hostFiles.js";
 import { SPOOL_FILE } from "../../src/engineHost/hostFeeds.js";
-import { BACKOFF_MS, CRASH_LIMIT, FILE_BEAT_MS, HOST_ARGS } from "../../src/engineHost/supervisor.js";
+import { BACKOFF_MS, CRASH_LIMIT, FILE_BEAT_MS } from "../../src/engineHost/supervisor.js";
+import { hostArgsFor, type HostPermissionInput } from "../../src/engineHost/hostPermissions.js";
 import { unixSocketsRefused } from "../helpers/needsHostSockets.js";
 import { socketTmpRoot } from "../helpers/tmpRoot.js";
 import { tempDir } from "../helpers/tempTree.js";
@@ -31,7 +32,7 @@ const token = process.env.CLAUDE_CODE_OAUTH_TOKEN;
 const repoFile = process.env.FX_ENGINE_REPO_TOKEN_FILE;
 const repoText = repoFile && fs.existsSync(repoFile) ? fs.readFileSync(repoFile, "utf8") : null;
 log({ event: "start", stateDir: process.env.AUTONOMOUS_TEAM_STATE_DIR || null, repoFile: repoFile || null, repoText, repoInEnv: Object.values(process.env).some((v) => typeof v === "string" && v.includes("ghs_sentinel_repo")), pid: process.pid, argv: process.argv.slice(2), cwd: process.cwd(), tokenSeen: token === ${JSON.stringify(TOKEN)}, tokenEnvSet: token !== undefined });
-out({ type: "system", subtype: "init", session_id: "${SID}", apiKeySource: "none" });
+out({ type: "system", subtype: "init", session_id: "${SID}", permissionMode: "auto", apiKeySource: "none" });
 if (mode === "echo") {
   // a tool output that echoes the credential: whole on stdout, split across two writes, and on stderr
   process.stdout.write("tool said " + token + " done\\n");
@@ -132,6 +133,8 @@ function rig(mode: string, tune: (rt: GuestRuntime) => GuestRuntime = (rt) => rt
   rigs.push(r);
   return r;
 }
+/** What the guest supervisor builds its permission settings from: the checkout of the session config, the `team` subdirectory, the session directory and the guest's HOME. */
+const inputOf = (r: Rig): HostPermissionInput => ({ checkout: path.join(r.scratch, "checkout"), engineStateDir: path.join(r.dir, "team"), supervisorStateDir: r.dir, home: r.scratch });
 afterEach(async () => {
   for (const r of rigs.splice(0)) await r.ask({ op: "stop" }).catch(() => undefined); // fx-swallow-ok: a session that already ended has nothing more to stop
 });
@@ -175,8 +178,10 @@ describe("the channel's closed messages", () => {
     expect(r.users()).toEqual([renderPrompt("loop"), renderPrompt("loop")]);
     const [start, ...more] = r.starts();
     expect(more).toEqual([]);
-    expect(start?.argv).toEqual([...HOST_ARGS]);
-    expect(start?.argv.join(" ")).not.toMatch(/permission|dangerous|bypass|skip/i);
+    expect(start?.argv).toEqual(hostArgsFor(inputOf(r)));
+    // the engine's state is the session's `team` subdirectory; the supervisor's own files stay in the session directory, and both are denied to the host's file tools
+    expect(start?.argv[start.argv.indexOf("--add-dir") + 1]).toBe(path.join(r.dir, "team"));
+    expect(start?.argv.join(" ")).not.toMatch(/--dangerously|--mcp-config|--allowedTools|--permission-mode bypass/i);
     expect(start?.cwd).toBe(path.join(r.scratch, "checkout"));
     expect(start?.tokenEnvSet).toBe(false);
   });
@@ -512,8 +517,8 @@ describe("restarts and crash_loop", () => {
     expect(waits).toEqual([60_000, 120_000, 300_000, 300_000, 300_000]);
     await until(() => r.session.ended() === "crash_loop", "crash_loop");
     expect(r.starts().length).toBe(CRASH_LIMIT);
-    expect(r.starts()[0]?.argv).toEqual([...HOST_ARGS]);
-    expect(r.starts()[1]?.argv).toEqual([...HOST_ARGS, "--resume", SID]);
+    expect(r.starts()[0]?.argv).toEqual(hostArgsFor(inputOf(r)));
+    expect(r.starts()[1]?.argv).toEqual(hostArgsFor(inputOf(r), SID));
     expect(await r.ask({ op: "tick", kind: "loop" })).toEqual({ ok: false, code: "host_ended", reason: "crash_loop" });
     const stopped = r.events().filter((e) => e["kind"] === "host_stopped");
     expect(stopped).toHaveLength(1);
@@ -945,5 +950,22 @@ describe("halt", () => {
     await until(() => r.events().some((e) => e["kind"] === "host_stopped"), "host_stopped");
     expect(r.events().find((e) => e["kind"] === "host_stopped")).toMatchObject({ reason: "halted" });
     expect(await r.ask({ op: "tick", kind: "loop" })).toEqual({ ok: false, code: "stopped" });
+  });
+});
+
+describe("D#587 bug 23: the guest's host runs under the runner's permission settings too", () => {
+  it("refuses to start, and starts nothing, when the guest's environment carries the subprocess scrub (the CLI would fall back to default mode)", async () => {
+    const r = rig("ok", (rt) => ({ ...rt, env: { ...rt.env, CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1" } }));
+    expect(await r.ask({ op: "tick", kind: "loop" })).toEqual({ ok: false, code: "refused", reason: "permissions_unconfigured" });
+    expect(r.starts()).toEqual([]);
+  });
+  it("hands the host the session's `team` subdirectory as its one added directory and denies the supervisor's own files in the session directory as well", async () => {
+    const r = rig("ok");
+    await r.ask({ op: "tick", kind: "loop" });
+    await until(() => r.starts().length === 1, "the host to start");
+    const argv = r.starts()[0]?.argv ?? [];
+    const settings = JSON.parse(argv[argv.indexOf("--settings") + 1] ?? "{}") as { permissions: { deny: string[] } };
+    expect(argv.filter((a) => a === "--add-dir")).toHaveLength(1);
+    for (const dir of [path.join(r.dir, "team"), r.dir]) expect(settings.permissions.deny).toContain(`Edit(/${dir}/${SPOOL_FILE})`);
   });
 });

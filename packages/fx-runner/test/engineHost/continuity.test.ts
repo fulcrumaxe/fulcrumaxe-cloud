@@ -44,7 +44,7 @@ if (process.env.FAKE_RESUME_FAILS && process.argv.includes("--resume")) { fs.app
 const log = (o) => fs.appendFileSync(rec, JSON.stringify(o) + "\\n");
 const out = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
 log({ event: "start", argv: process.argv.slice(2) });
-if (!process.env.FAKE_NO_INIT) out({ type: "system", subtype: "init", cwd: process.cwd(), session_id: sid, ...(process.env.FAKE_KEY_SOURCE ? { apiKeySource: process.env.FAKE_KEY_SOURCE } : {}) });
+if (!process.env.FAKE_NO_INIT) out({ type: "system", subtype: "init", cwd: process.cwd(), session_id: sid, permissionMode: "auto", ...(process.env.FAKE_KEY_SOURCE ? { apiKeySource: process.env.FAKE_KEY_SOURCE } : {}) });
 let buf = "", n = 0;
 process.stdin.setEncoding("utf8");
 process.stdin.on("data", (d) => {
@@ -133,6 +133,8 @@ const after = (ms: number, fn: () => void): (() => void) => {
 function makeSupervisor(events: HostEvent[], over: Partial<Parameters<typeof createSupervisor>[0]> = {}): Supervisor {
   return createSupervisor({
     stateDir: w.state,
+    engineStateDir: w.state,
+    home: w.dir,
     uid,
     platform: "linux",
     claudePath: w.claude,

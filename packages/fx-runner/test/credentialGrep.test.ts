@@ -11,6 +11,8 @@ const ALLOWED: Readonly<Record<string, readonly string[]>> = {
   "packages/fx-runner/src/job/cleanEnv.ts": ["CLAUDE_CODE_OAUTH_TOKEN"],
   // Local-machine microVM mode only: the prompt tells the person which command to run themselves. The file starts no process (pinned below).
   "packages/fx-runner/src/credentials/vmToken.ts": ["setup-token"],
+  // D#587 bug 23: the name is only the target of a `Read(...)` deny rule that keeps the engine host's file tools away from the sign-in file. It is never read here.
+  "packages/fx-runner/src/engineHost/hostPermissions.ts": [".credentials.json"],
 };
 
 /** D#845 ON-19c: the GitHub sign-in relay's one device address is a public web page the person opens, not a place a login is stored. In the one protocol file that holds its constant and its pattern, `/login` may appear only inside those two exact literals (the second is the same address spelled as a regular expression). */

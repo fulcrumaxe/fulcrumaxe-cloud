@@ -117,7 +117,7 @@ const out = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
 const token = process.env.CLAUDE_CODE_OAUTH_TOKEN;
 const hash = require("crypto").createHash("sha256").update(String(token)).digest("hex");
 log({ event: "start", pid: process.pid, tokenSeen: hash === fs.readFileSync(${JSON.stringify(`${WORK}/canary.sha256`)}, "utf8").trim() });
-out({ type: "system", subtype: "init", session_id: "e6a767e1-7e3f-44a4-bfb1-3c331803d4ee", apiKeySource: "none" });
+out({ type: "system", subtype: "init", session_id: "e6a767e1-7e3f-44a4-bfb1-3c331803d4ee", permissionMode: "auto", apiKeySource: "none" });
 let first = true, buf = "";
 process.stdin.setEncoding("utf8");
 process.stdin.on("data", (d) => {
@@ -197,9 +197,7 @@ describe.skipIf(!(vmReady && dry))("the engine session's supervisor in a real mi
     expect(procs.out, "the supervisor runs as the unprivileged user").toMatch(/^(ubuntu|1000)\s+\S*node.*fx-engine-supervisor\.mjs/m);
     expect(files.exit, files.out).toBe(0);
     expect(driven.out).not.toMatch(/fake-synthetic-/); // the in-guest canary is never reported
-    expect(report).toMatchObject({ ready: true, supervisor_exited: true, mode_0600: true, no_config: true, unverified: true, bad_request: true, token_put: true, tick: true, usage_tick: true, usage_exact: true, token_in_host_env: true, marker_after_turn: true, stdin_open_until_marker: true, stop: true, host_gone: true, tick_after_stop: true, token_in_state_files: false });
-    // the marker was written well after the turn's result: the host and its process group were still alive
-    expect(report["marker_after_result_s"] as number).toBeGreaterThanOrEqual(2);
+    expect(report).toMatchObject({ ready: true, supervisor_exited: true, mode_0600: true, no_config: true, unverified: true, bad_request: true, token_put: true, tick_refused: true, no_host_started: true, stop: true, host_gone: true, tick_after_stop: true, token_in_state_files: false });
     // The RAM search covers the product's own path only: the canary reaches the guest through `token_put` of the runner's channel (vsock 5255, the bridge, the init-started supervisor) and a halted channel stop, never
     // through a file the host wrote (the guest agent's generic write path leaves its buffers in a process that never exits). The in-guest driver's own canary shares the prefix this search looks for.
     const channel = createChannelClient(() => (vmPort.channel as NonNullable<typeof vmPort.channel>)(name), { timeoutMs: 20_000 });

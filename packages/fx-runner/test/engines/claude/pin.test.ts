@@ -1,7 +1,7 @@
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { REQUIRED_FLAGS } from "../../../src/engines/claude/argv.js";
+import { HOST_REQUIRED_FLAGS, REQUIRED_FLAGS } from "../../../src/engines/claude/argv.js";
 import { MIN_CLAUDE_VERSION, compareVersions, parseVersion, resolveClaudePath, storedBinarySource, versionSupported } from "../../../src/engines/claude/pin.js";
 import { cleanEnv } from "../../../src/job/cleanEnv.js";
 import { PACKAGE_DIR } from "../../helpers/srcFiles.js";
@@ -128,7 +128,7 @@ describe("flag capability check", () => {
     await source(fake, { cacheDir }).load();
     expect(fake.calls().filter((call) => call.startsWith("--help"))).toHaveLength(1);
     expect(statSync(path.join(cacheDir, "claude-flags.json")).mode & 0o777).toBe(0o600);
-    expect(JSON.parse(readFileSync(path.join(cacheDir, "claude-flags.json"), "utf8"))).toEqual({ [DEFAULT_VERSION]: { missing: [] } });
+    expect(JSON.parse(readFileSync(path.join(cacheDir, "claude-flags.json"), "utf8"))).toEqual({ [DEFAULT_VERSION]: { missing: [], host: [], hostSet: HOST_REQUIRED_FLAGS.join(",") } });
   });
 
   it("a refusal is cached too, so a missing flag is not re-asked", async () => {
@@ -154,7 +154,7 @@ describe("flag capability check", () => {
     symlinkSync(victim, path.join(cacheDir, "claude-flags.json.tmp"));
     await source(makeFake(), { cacheDir }).load();
     expect(readFileSync(victim, "utf8")).toBe("keep me");
-    expect(JSON.parse(readFileSync(path.join(cacheDir, "claude-flags.json"), "utf8"))).toEqual({ [DEFAULT_VERSION]: { missing: [] } });
+    expect(JSON.parse(readFileSync(path.join(cacheDir, "claude-flags.json"), "utf8"))).toEqual({ [DEFAULT_VERSION]: { missing: [], host: [], hostSet: HOST_REQUIRED_FLAGS.join(",") } });
     expect(readdirSync(cacheDir).filter((name) => name.endsWith(".tmp") && name !== "claude-flags.json.tmp")).toEqual([]);
   });
 
@@ -162,7 +162,7 @@ describe("flag capability check", () => {
     const cacheDir = tempDir();
     writeFileSync(path.join(cacheDir, "claude-flags.json.tmp"), "squatter");
     await expect(source(makeFake(), { cacheDir }).load()).resolves.toBeDefined();
-    expect(JSON.parse(readFileSync(path.join(cacheDir, "claude-flags.json"), "utf8"))).toEqual({ [DEFAULT_VERSION]: { missing: [] } });
+    expect(JSON.parse(readFileSync(path.join(cacheDir, "claude-flags.json"), "utf8"))).toEqual({ [DEFAULT_VERSION]: { missing: [], host: [], hostSet: HOST_REQUIRED_FLAGS.join(",") } });
   });
 
   it("the temp file is made with an exclusive create under a random name", () => {
@@ -176,6 +176,6 @@ describe("flag capability check", () => {
     const cacheDir = tempDir();
     writeFileSync(path.join(cacheDir, "claude-flags.json"), "{ not json");
     await expect(source(makeFake(), { cacheDir }).load()).resolves.toBeDefined();
-    expect(JSON.parse(readFileSync(path.join(cacheDir, "claude-flags.json"), "utf8"))).toEqual({ [DEFAULT_VERSION]: { missing: [] } });
+    expect(JSON.parse(readFileSync(path.join(cacheDir, "claude-flags.json"), "utf8"))).toEqual({ [DEFAULT_VERSION]: { missing: [], host: [], hostSet: HOST_REQUIRED_FLAGS.join(",") } });
   });
 });
