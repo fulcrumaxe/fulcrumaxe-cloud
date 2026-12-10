@@ -1,8 +1,9 @@
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { copyFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 import { loadPinned, renderUnit, type Pinned, type UnitParams } from "../../src/vm/unitRender.js";
 import { CONFIG_KEYS, HELPER_GROUP, LAYOUT, MODES } from "../../src/vm/installPlan.js";
 import { cases, goldenUnit, pinnedFile as pinned } from "./helpers/unitCases.js";
@@ -21,6 +22,22 @@ function nixUnit(p: unknown, u: UnitParams): string | undefined {
   if (r.status !== 0) throw new Error(`nix-instantiate failed: ${r.stderr.slice(-600)}`);
   return r.stdout;
 }
+
+/**
+ * A directory holding only the checkout's flake.nix and flake.lock. module-eval.nix needs nothing from the flake but its pinned nixpkgs, and nix copies the whole flake
+ * directory otherwise, untracked build output included: another test building or removing apps/live-sink/.next mid-copy failed this evaluation with "path ... does not exist".
+ */
+let flakeDir = "";
+function flakeOnlyDir(): string {
+  if (flakeDir === "") {
+    flakeDir = mkdtempSync(join(tmpdir(), "fx-flake-"));
+    for (const f of ["flake.nix", "flake.lock"]) copyFileSync(join(ROOT, f), join(flakeDir, f));
+  }
+  return flakeDir;
+}
+afterAll(() => {
+  if (flakeDir !== "") rmSync(flakeDir, { recursive: true, force: true });
+});
 const hasNix = spawnSync("nix-instantiate", ["--version"], { encoding: "utf8", env: { ...process.env } }).status === 0;
 
 describe("the NixOS module services.fx-vmhelper", () => {
@@ -47,7 +64,7 @@ describe("the NixOS module services.fx-vmhelper", () => {
   });
 
   it.skipIf(!hasNix)("evaluates inside a real NixOS system: the unit equals the golden, the config has the 15 keys, the runner joins the group", () => {
-    const r = spawnSync("nix", ["eval", "--impure", "--json", "--file", join(ROOT, "nix/tests/module-eval.nix")], { encoding: "utf8", env: { ...process.env }, timeout: 240_000 });
+    const r = spawnSync("nix", ["eval", "--impure", "--json", "--file", join(ROOT, "nix/tests/module-eval.nix")], { encoding: "utf8", env: { ...process.env, FX_FLAKE_DIR: flakeOnlyDir() }, timeout: 240_000 });
     if (r.status !== 0) throw new Error(`nix eval failed: ${r.stderr.slice(-600)}`);
     const out = JSON.parse(r.stdout) as { unit: string; config: Record<string, unknown>; extraGroups: string[]; capabilities: string[]; tmpfiles: string[]; assertionMessages: string[] };
     expect(out.unit).toBe(goldenUnit("with-group"));
@@ -61,16 +78,16 @@ describe("the NixOS module services.fx-vmhelper", () => {
 
   it.skipIf(!hasNix)("a snapshot directory inside the jail root, or holding it, or equal to it, fails the system evaluation", () => {
     for (const bad of ["/var/lib/fx-vm/snaps", "/var/lib", "/var/lib/fx-vm"]) {
-      const r = spawnSync("nix", ["eval", "--impure", "--json", "--file", join(ROOT, "nix/tests/module-eval.nix"), "toplevelDrv"], { encoding: "utf8", env: { ...process.env, FX_SNAPSHOT_DIR: bad, FX_TOPLEVEL: "1" }, timeout: 240_000 });
+      const r = spawnSync("nix", ["eval", "--impure", "--json", "--file", join(ROOT, "nix/tests/module-eval.nix"), "toplevelDrv"], { encoding: "utf8", env: { ...process.env, FX_FLAKE_DIR: flakeOnlyDir(), FX_SNAPSHOT_DIR: bad, FX_TOPLEVEL: "1" }, timeout: 240_000 });
       expect(r.status, bad).not.toBe(0);
       expect(r.stderr, bad).toContain("snapshotDir must be outside jailRoot and must not hold it");
     }
-    const ok = spawnSync("nix", ["eval", "--impure", "--json", "--file", join(ROOT, "nix/tests/module-eval.nix"), "toplevelDrv"], { encoding: "utf8", env: { ...process.env, FX_TOPLEVEL: "1" }, timeout: 240_000 });
+    const ok = spawnSync("nix", ["eval", "--impure", "--json", "--file", join(ROOT, "nix/tests/module-eval.nix"), "toplevelDrv"], { encoding: "utf8", env: { ...process.env, FX_FLAKE_DIR: flakeOnlyDir(), FX_TOPLEVEL: "1" }, timeout: 240_000 });
     if (ok.status !== 0) throw new Error(`nix eval failed: ${ok.stderr.slice(-600)}`);
   }, 560_000);
 
   it.skipIf(!hasNix)("an empty runner group fails an assertion with a clear message, not an evaluation error", () => {
-    const r = spawnSync("nix", ["eval", "--impure", "--json", "--file", join(ROOT, "nix/tests/module-eval.nix")], { encoding: "utf8", env: { ...process.env, FX_EMPTY_GROUP: "1" }, timeout: 240_000 });
+    const r = spawnSync("nix", ["eval", "--impure", "--json", "--file", join(ROOT, "nix/tests/module-eval.nix")], { encoding: "utf8", env: { ...process.env, FX_FLAKE_DIR: flakeOnlyDir(), FX_EMPTY_GROUP: "1" }, timeout: 240_000 });
     if (r.status !== 0) throw new Error(`nix eval failed: ${r.stderr.slice(-600)}`);
     const out = JSON.parse(r.stdout) as { assertionMessages: string[] };
     expect(out.assertionMessages.some((m) => m.includes("services.fx-vmhelper.runnerUser has no primary group"))).toBe(true);

@@ -6,7 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { CHROMIUM_SOCKET_NAME_ROOM, UNIX_SOCKET_PATH_MAX, browserTmpParent, findChromium, launchDriver } from "../../src/verifyBrowser/driver.js";
 import { parseBase, type BasePin } from "../../src/verifyBrowser/pin.js";
 import { chromiumSandboxRefused } from "../helpers/chromiumSandbox.js";
-import { tmpRoot } from "../helpers/tmpRoot.js";
+import { socketTmpRoot, tmpRoot } from "../helpers/tmpRoot.js";
 import { useSourcePlaywright } from "./sourceLoader.js";
 
 /**
@@ -53,21 +53,34 @@ describe("the browser's temporary directory", () => {
     expect(browserTmpParent([])).toBeUndefined();
   });
 
-  it("the length check: a real, writable folder one byte too long is skipped, one that just fits is taken, and bytes are counted, not characters", () => {
+  it("the length check: a real, writable folder one byte too long is skipped, one that just fits is taken, and bytes are counted, not characters", (ctx) => {
     const room = Buffer.byteLength("/fxv-XXXXXX") + CHROMIUM_SOCKET_NAME_ROOM;
-    const fits = path.join(work, "f".repeat(UNIX_SOCKET_PATH_MAX - room - work.length - 1));
-    const over = `${fits}g`;
-    for (const dir of [fits, over]) mkdirSync(dir, { recursive: true, mode: 0o700 });
-    expect(Buffer.byteLength(fits) + room).toBe(UNIX_SOCKET_PATH_MAX);
-    expect(browserTmpParent([fits])).toBe(fits);
-    // The runner's own TMPDIR can be this long: it is skipped and /tmp is used instead.
-    expect(browserTmpParent([over])).toBeUndefined();
-    expect(browserTmpParent([over, "/tmp"])).toBe("/tmp");
-    // The same number of characters as `fits`, but two of them take two bytes each.
-    const wide = path.join(work, `\u00e9\u00e9${"f".repeat(path.basename(fits).length - 2)}`);
-    mkdirSync(wide, { mode: 0o700 });
-    expect(wide.length).toBe(fits.length);
-    expect(browserTmpParent([wide])).toBeUndefined();
+    // Padded up to the socket budget from a short base of its own, so where the checkout lives (a deep path makes `work` too long) cannot change the numbers.
+    const base = mkdtempSync(path.join(socketTmpRoot(), "pwl-"));
+    const pad = UNIX_SOCKET_PATH_MAX - room - base.length - 1;
+    // The "wide" name below swaps two characters for two-byte ones, so the padded name needs at least 3 characters.
+    if (pad < 3) {
+      rmSync(base, { recursive: true, force: true });
+      process.stderr.write(`SKIPPED the length check: no short temp base: ${base} leaves ${pad} bytes under the ${UNIX_SOCKET_PATH_MAX}-byte socket path limit\n`);
+      return ctx.skip();
+    }
+    try {
+      const fits = path.join(base, "f".repeat(pad));
+      const over = `${fits}g`;
+      for (const dir of [fits, over]) mkdirSync(dir, { recursive: true, mode: 0o700 });
+      expect(Buffer.byteLength(fits) + room).toBe(UNIX_SOCKET_PATH_MAX);
+      expect(browserTmpParent([fits])).toBe(fits);
+      // The runner's own TMPDIR can be this long: it is skipped and /tmp is used instead.
+      expect(browserTmpParent([over])).toBeUndefined();
+      expect(browserTmpParent([over, "/tmp"])).toBe("/tmp");
+      // The same number of characters as `fits`, but two of them take two bytes each.
+      const wide = path.join(base, `\u00e9\u00e9${"f".repeat(path.basename(fits).length - 2)}`);
+      mkdirSync(wide, { mode: 0o700 });
+      expect(wide.length).toBe(fits.length);
+      expect(browserTmpParent([wide])).toBeUndefined();
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
   });
 
   it("a browser program that exits at start is named browser_start_failed (not the generic action_failed), and its folders are removed", async () => {
