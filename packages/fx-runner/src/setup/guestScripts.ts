@@ -7,6 +7,7 @@
  */
 import { createHash } from "node:crypto";
 import { gzipSync } from "node:zlib";
+import { CLAUDE_RUNTIME_PATHSPECS } from "./claudeRuntimePaths.js";
 import type { RenderedFile } from "./render.js";
 import { guestEnvOf } from "../vm/sandboxd/guestEnv.js";
 import type { SdkSandbox } from "../vm/sandboxd/sdkSlice.js";
@@ -45,6 +46,9 @@ export const SANITIZE_PROJECT_PATHS = [
 ].join("\n");
 /** The shell lines that run `SANITIZE_PROJECT_PATHS` over the guest's workspace; the program goes in through a quoted here-document, never spliced. */
 const SANITIZE_LINES = ["python3 -I - \"$W\" \"$S\" <<'FX_SANITIZE_EOF'", SANITIZE_PROJECT_PATHS, "FX_SANITIZE_EOF"];
+
+/** After `git add -A`, puts Claude Code's runtime paths in the index back to the base commit's state: new or changed files go, a file the base already tracks stays as it is (see `claudeRuntimePaths.ts`). The pathspecs are fixed text, single-quoted. */
+const DROP_CLAUDE_RUNTIME = `git reset -q "$BASE" -- ${CLAUDE_RUNTIME_PATHSPECS.map((spec) => `'${spec}'`).join(" ")}`;
 
 const PRELUDE = [
   "set -eu",
@@ -170,6 +174,7 @@ export const FINALIZE = [
   'git reset --soft "$BASE"',
   ...SANITIZE_LINES,
   "git add -A",
+  DROP_CLAUDE_RUNTIME,
   'GIT_AUTHOR_NAME=fulcrumaxe GIT_AUTHOR_EMAIL=runner@localhost GIT_COMMITTER_NAME=fulcrumaxe GIT_COMMITTER_EMAIL=runner@localhost GIT_AUTHOR_DATE="$WHEN" GIT_COMMITTER_DATE="$WHEN" git -c core.hooksPath=/dev/null -c commit.gpgsign=false commit -q --no-verify -m "Install the fulcrumaxe engine $V"',
 ].join("\n");
 
@@ -181,6 +186,7 @@ export const UPDATE_COMMIT = [
   'git reset --soft "$BASE"',
   ...SANITIZE_LINES,
   "git add -A",
+  DROP_CLAUDE_RUNTIME,
   'GIT_AUTHOR_NAME=fulcrumaxe GIT_AUTHOR_EMAIL=runner@localhost GIT_COMMITTER_NAME=fulcrumaxe GIT_COMMITTER_EMAIL=runner@localhost GIT_AUTHOR_DATE="$WHEN" GIT_COMMITTER_DATE="$WHEN" git -c core.hooksPath=/dev/null -c commit.gpgsign=false commit -q --no-verify -m "Update the fulcrumaxe engine to $V"',
 ].join("\n");
 

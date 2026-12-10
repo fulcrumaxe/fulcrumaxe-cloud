@@ -12,6 +12,7 @@ import { ArchiveRefused } from "../vm/workspace/tar.js";
 import { BundleRefused } from "../vm/workspace/bundleHeader.js";
 import { BundlePullError } from "../vm/workspace/bundleOut.js";
 import { policyOf } from "../vm/sandboxd/microvmSandbox.js";
+import { isClaudeRuntimePath } from "./claudeRuntimePaths.js";
 
 /** The only hosts a setup's guest may reach. */
 export const PROJECT_SETUP_HOSTS: readonly string[] = Object.freeze(["registry.npmjs.org", "pypi.org", "files.pythonhosted.org"]);
@@ -46,6 +47,9 @@ export function workflowPolicy(gitLarge: Git): (input: { repo: string; base: str
     if (parents.length !== 1 || parents[0] !== `${tip} ${base}`) throw new BundleRefused("bundle_commits", "path");
     // that commit's own changes, not only the net change: a workflow file added by one commit and removed by the next would still be in the history that is pushed
     const listed = await gitLarge.run("workspace_failed", ["-C", repo, "log", "-z", "--no-renames", "--name-only", "--format=", `${base}..${tip}`]);
-    if (listed.split(/[\0\n]/).some((name) => name !== "" && isWorkflowPath(name))) throw new BundleRefused("bundle_tree", "workflow");
+    const names = listed.split(/[\0\n]/).filter((name) => name !== "");
+    if (names.some(isWorkflowPath)) throw new BundleRefused("bundle_tree", "workflow");
+    // refused, not dropped: the guest removes these before it commits, so one here means it did not, and a quietly edited tree is not the one that was checked
+    if (names.some(isClaudeRuntimePath)) throw new BundleRefused("bundle_tree", "path");
   };
 }
