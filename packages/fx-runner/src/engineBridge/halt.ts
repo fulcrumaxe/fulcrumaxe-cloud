@@ -253,17 +253,24 @@ async function pgidOf(pid: number, deps: HaltDeps): Promise<number | undefined> 
   return r.code === 0 && Number.isSafeInteger(n) && n > 1 ? n : undefined;
 }
 
-/** The pids in a process group, by a scan of the process table; undefined when the scan could not be made. */
+/**
+ * The live pids in a process group, by a scan of the process table; undefined when the scan could not be made. A process that has exited but is not yet
+ * reaped (state Z) is dead, not a survivor: it stays in the table, with its group, until its parent collects it, which can lag under load.
+ */
 async function groupPids(pgid: number, deps: HaltDeps): Promise<number[] | undefined> {
-  const r = await deps.capture("ps", ["-A", "-o", "pid=,pgid="]);
+  const r = await deps.capture("ps", ["-A", "-o", "pid=,pgid=,stat="]);
   if (r.code !== 0) return undefined;
   const pids: number[] = [];
   for (const line of r.stdout.split("\n")) {
-    const [pid, group] = line.trim().split(/\s+/).map(Number);
-    if (group === pgid && pid !== undefined && Number.isSafeInteger(pid)) pids.push(pid);
+    const [pidText, groupText, state] = line.trim().split(/\s+/);
+    const pid = Number(pidText);
+    if (Number(groupText) === pgid && Number.isSafeInteger(pid) && !(state ?? "").startsWith("Z")) pids.push(pid);
   }
   return pids;
 }
+
+/** How long the kill path keeps counting a group that SIGKILL has been sent to but that still shows members (a kill is delivered, not instant). */
+const GROUP_EMPTY_WAIT_MS = 3000;
 
 /** True when one of the process's cgroup lines names a cgroup whose last component is exactly the unit. */
 function inUnit(cgroupText: string | undefined, unit: string): boolean {
@@ -371,7 +378,14 @@ export async function killEngineHost(handle: EngineHostHandle, deps: HaltDeps): 
 
   // 3. No scope to check: the group only, counted by a scan. A group that was refused was not killed and cannot be vouched for.
   if (verdict.refusal !== undefined) return done({ method: "none", survivors: 1 });
-  const members = await groupPids(handle.pid, deps);
+  // terminateGroup returns once it has sent SIGKILL, not once the processes are gone, so a count taken at once can see members that are mid-exit. Count
+  // again until the group is empty or the wait is over; the last count is the answer, so a member that really survives is still reported.
+  const deadline = deps.now().getTime() + GROUP_EMPTY_WAIT_MS;
+  let members = await groupPids(handle.pid, deps);
+  while (members !== undefined && members.length > 0 && deps.now().getTime() < deadline) {
+    await deps.sleep(25);
+    members = await groupPids(handle.pid, deps);
+  }
   return done({ method: "group_only", survivors: members === undefined ? 1 : members.length });
 }
 
