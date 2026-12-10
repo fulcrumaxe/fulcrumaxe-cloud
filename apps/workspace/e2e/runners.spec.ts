@@ -1721,6 +1721,18 @@ test.describe("D#845 ON-19c2: the GitHub sign-in on a server's card", () => {
   });
 });
 
+test.describe("the GitHub panel reads the machine's own sign-in", () => {
+  test("a machine the runner reports as signed in says so with the login and offers no sign-in button; one that is not signed in offers the button; no word null or undefined shows", async ({ page }) => {
+    const { errors } = await setup(page, { machines: [mach(RUN, "fx-s1"), mach(RUN2, "fx-s2")], hz: { credential: CONNECTED, servers: [sv(1, { runner_id: RUN, claude_signed_in: true, gh_login: true, gh_signed_in_login: "octo-owner", last_seen_at: ago(0) }), sv(2, { runner_id: RUN2, claude_signed_in: true, gh_login: true, gh_signed_in_login: null, last_seen_at: ago(0) })] } });
+    await openServers(page);
+    await expect(t(page, "runners-gh-signed-in")).toHaveCount(1);
+    await expect(t(page, "runners-gh-signed-in")).toHaveText("Signed in to GitHub as octo-owner.");
+    await expect(t(page, "runners-gh-start")).toHaveCount(1); // only the second server, which is not signed in
+    expect(await page.evaluate(() => document.body.innerText)).not.toMatch(/\b(undefined|null)\b/);
+    await clean(page, errors);
+  });
+});
+
 test.describe("D#845 MC-10b2: move to another machine", () => {
   const placed = [{ repo_id: REPO_WEB, name: "acme/web" }];
   test("lists only online machines with room, says what happens, sends { to_runner_id }, and a refusal is a sentence", async ({ page }) => {

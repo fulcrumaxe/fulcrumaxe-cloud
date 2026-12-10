@@ -23,6 +23,14 @@ describe("the capability read", () => {
   });
 });
 
+describe("the signed-in account read", () => {
+  const base = { id: "a", name: "s", kind: "hetzner_cloud", status: "ready", runner_id: RUNNER, status_at: "2026-11-24T10:00:00.000Z", gh_login: true };
+  it("is the reported login when it is a GitHub login, and empty for null, a missing field or anything else, never a word like null", () => {
+    expect(readServers({ servers: [{ ...base, gh_signed_in_login: "octo-owner" }] })[0].ghSignedIn).toBe("octo-owner");
+    for (const v of [null, undefined, "", 7, "has space", "-lead", "<b>x</b>", "a".repeat(40)]) expect(readServers({ servers: [{ ...base, gh_signed_in_login: v }] })[0].ghSignedIn).toBe("");
+  });
+});
+
 describe("the shapes shown", () => {
   it("are the protocol's own patterns", () => {
     expect(GH_DEVICE_URL.source).toBe(GH_DEVICE_URL_PATTERN.source);
