@@ -23,6 +23,7 @@ import { CliError } from "../src/cliError.js";
 import { createClaudeKit } from "../src/engines/claude/kit.js";
 import { terminateGroup } from "../src/engines/claude/processGroup.js";
 import { resolveClaudePath } from "../src/engines/claude/pin.js";
+import { locateHostClaude } from "../src/engines/claude/locateHost.js";
 import { SUBSCRIPTION_TOKEN_VAR, cleanEnv } from "../src/job/cleanEnv.js";
 import { haltDepsFrom, killEngineHost } from "../src/engineBridge/halt.js";
 import { createEngineBridgePorts } from "../src/engineBridge/ports.js";
@@ -340,7 +341,8 @@ const preflightReaders = { kernel: (input) => kernelFacts({ ...input, readMemAva
 const engineHostRuntime = {
   platform: process.platform,
   // The path the job runner resolves (its clean search path, as `doctor` and `run` use), never the PATH of whatever shell or service started this; then the same version and flag check every job gets.
-  locateClaude: () => resolveClaudePath(cleanEnv({ mode: "subscription" }).PATH ?? ""),
+  // D#587 bug 22: inside a transient systemd-run unit the PATH lacks the user's install directory, so a path handed in as FX_ENGINE_CLAUDE and the installer's own directories under HOME are tried too.
+  locateClaude: () => locateHostClaude({ searchPath: cleanEnv({ mode: "subscription" }).PATH ?? "", home: process.env.HOME, explicit: process.env.FX_ENGINE_CLAUDE }),
   inspectClaude: async (binaryPath, stateDir) => {
     const report = await engine.inspect({ binaryPath, envOptions: { omitSubscriptionToken: omitsDevToken(stateDir) }, stateDir, loginMode: undefined });
     if (!(report.versionSupported && report.missingFlags !== undefined && report.missingFlags.length === 0)) return false;
