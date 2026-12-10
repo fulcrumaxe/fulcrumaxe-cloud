@@ -10,6 +10,7 @@ import {
   validateWallpaperDataUrl, type ModelCallCtx,
 } from '../src/index.js';
 import { MODEL_HOSTS } from '../src/hosts.js';
+import { noZdrWords } from '../src/wallpaperTurn.js';
 import { NO_ZDR_PROVIDER_400, WALLPAPER_BODY_FIELDS, startVisionGateway, wallpaperReply, type VisionGateway } from './helpers/visionGateway.js';
 import { dataUrl, pngBytes } from './helpers/wallpaperImages.js';
 
@@ -134,6 +135,43 @@ describe('wallpaperTurn (strict local TLS gateway only; no real network)', () =>
     await expect(wallpaperTurn(t.ctx, p)).rejects.toMatchObject({ name: 'ModelCallError', code: 'zdr_unavailable', status: 400 });
     expect(gw.calls).toHaveLength(1);
     expect(gw.unscripted).toBe(0);
+  });
+
+  it('the no-ZDR refusal carries the gateway message and type, each cut to 300 characters, in the documented top-level shape and the wrapped one', async () => {
+    const t = await tenant();
+    const long = `No ZDR (Zero Data Retention) providers available for model: x. Providers considered: vertex ${'y'.repeat(250)}`;
+    gw.replies.push({ status: 400, json: { error: long, type: 'no_zdr_providers_available', statusCode: 400 } });
+    const a = (await wallpaperTurn(t.ctx, { ...p, prompt: 'PROMPT-CANARY-77' }).catch((e: unknown) => e)) as ModelCallError;
+    expect(a.gateway).toEqual({ message: long.slice(0, 300), type: 'no_zdr_providers_available' });
+    gw.replies.push(NO_ZDR_PROVIDER_400);
+    const b = (await wallpaperTurn(t.ctx, p).catch((e: unknown) => e)) as ModelCallError;
+    expect(b.gateway).toEqual({ message: expect.stringContaining('zero data retention'), type: 'no_zdr_providers_available' });
+    expect(JSON.stringify(a.gateway)).not.toMatch(new RegExp(`PROMPT-CANARY-77|${KEY}`));
+  });
+
+  it('the prompt is replaced before the 300 cut: an echo across the boundary, a partial echo at the end, and an echo in type leave no prefix of it', async () => {
+    const t = await tenant();
+    const prompt = 'PROMPT-CANARY-77 a quiet harbour at dusk';
+    const run = async (json: unknown): Promise<{ message: string; type: string }> => {
+      gw.replies.push({ status: 400, json });
+      return ((await wallpaperTurn(t.ctx, { ...p, prompt }).catch((e: unknown) => e)) as ModelCallError).gateway!;
+    };
+    const lead = 'z'.repeat(290);
+    // Whole echo straddling char 300: replaced first, so no fragment of it survives.
+    const across = await run({ error: `${lead}${prompt} tail`, type: 'no_zdr_providers_available' });
+    expect(across.message).toBe(`${lead}[prompt] tail`.slice(0, 300));
+    expect(across.message).not.toContain('PROMPT');
+    // An echo cut in two by the 300 limit (only its start is kept) leaves nothing of it: the tail is dropped.
+    const lateStart = await run({ error: `${'z'.repeat(295)}PROMPT-CANARY-77`.slice(0, 300) + 'rest-that-is-cut', type: 'no_zdr_providers_available' });
+    expect(lateStart.message).toBe('z'.repeat(295));
+    expect(lateStart.message).not.toContain('PROMP');
+    // A 1-2 character tail that happens to start the prompt is coincidence, not an echo: kept. A 3-character one is dropped.
+    expect(noZdrWords(JSON.stringify({ error: `${'z'.repeat(298)}PRrest` }), prompt).message).toBe(`${'z'.repeat(298)}PR`);
+    expect(noZdrWords(JSON.stringify({ error: `${'z'.repeat(297)}PROrest` }), prompt).message).toBe('z'.repeat(297));
+    // The echo in type (the wire only passes the exact constant, so this is the function's own guarantee).
+    const inType = noZdrWords(JSON.stringify({ error: 'no ZDR', type: `no_zdr_providers_available ${prompt}` }), prompt);
+    expect(inType.type).toBe('no_zdr_providers_available [prompt]');
+    expect(noZdrWords(JSON.stringify({ error: `x ${prompt}` }), '').message).toContain('PROMPT-CANARY-77');
   });
 
   it('a 400 that does not name it is a plain http_error (fail closed either way)', async () => {

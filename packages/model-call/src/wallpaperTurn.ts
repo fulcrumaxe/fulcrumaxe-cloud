@@ -1,3 +1,4 @@
+import { GATEWAY_WORDS_MAX } from '@fx/runtime/src/gatewayWords.js';
 import { hostFor, gatewayPricedModel } from './hosts.js';
 import { callWithKeyBuilt, ModelCallError } from './keyUse.js';
 import { failOnStatus } from './providerStatus.js';
@@ -98,6 +99,38 @@ export function isNoZdrAnswer(status: number, text: string): boolean {
   }
 }
 
+/**
+ * The gateway's own `message` and `type` from a no-ZDR refusal, each cut to GATEWAY_WORDS_MAX characters; the body was already redacted of the key. The documented body is
+ * `{error: "<text>", type, statusCode}`; the wrapped `{error: {message, type}}` form is read too. A field the body lacks comes back empty (type: the matched constant).
+ * The prompt is replaced with `[prompt]` BEFORE the cut, so an echo that straddles the cut cannot leave a prefix of it; a tail of 3 or more characters left by the cut that is the start of the prompt is dropped too (a 1-2 character tail is as likely coincidence as echo).
+ */
+export function noZdrWords(text: string, prompt = ''): { message: string; type: string } {
+  let j: unknown;
+  try {
+    j = JSON.parse(text);
+  } catch {
+    // fx-swallow-ok: isNoZdrAnswer already parsed this body; a failure here only costs the words
+    return { message: '', type: NO_ZDR_ERROR_TYPE };
+  }
+  const top = isObj(j) ? j : {};
+  const inner = isObj(top.error) ? top.error : top;
+  const str = (v: unknown): string => {
+    if (typeof v !== 'string') return '';
+    const whole = prompt === '' ? v : v.split(prompt).join('[prompt]');
+    if (whole.length <= GATEWAY_WORDS_MAX) return whole;
+    let cut = whole.slice(0, GATEWAY_WORDS_MAX);
+    // The cut can only leave part of the prompt if an echo of it began before the cut and was not replaced whole; the tail is then a prefix of the prompt.
+    for (let n = Math.min(prompt.length - 1, cut.length); n >= 3; n--) {
+      if (cut.endsWith(prompt.slice(0, n))) {
+        cut = cut.slice(0, cut.length - n);
+        break;
+      }
+    }
+    return cut;
+  };
+  return { message: str(inner.message) || str(top.error), type: str(inner.type) || NO_ZDR_ERROR_TYPE };
+}
+
 /** True only when the reply's gateway provider metadata carries `enabledZeroDataRetention === true`. Absent, false, a string or any other value is not a confirmation. */
 export function zdrConfirmedBy(json: unknown): boolean {
   const meta = isObj(json) ? (isObj(json.provider_metadata) ? json.provider_metadata : isObj(json.providerMetadata) ? json.providerMetadata : null) : null;
@@ -126,7 +159,7 @@ export async function wallpaperTurn(ctx: ModelCallCtx, p: WallpaperTurnParams): 
     if (gatewayPricedModel(WALLPAPER_IMAGE_MODEL) === null) throw new ModelCallError('unpriced_model', `model-call (${p.role}): the model has no price, so no call was made`);
     return { url: `https://${hostFor(provider)}/v1/chat/completions`, headers: { Authorization: `Bearer ${key}`, 'content-type': 'application/json', 'user-agent': UA }, body: JSON.stringify(wallpaperRequestBody(p)) };
   });
-  if (isNoZdrAnswer(res.status, res.text)) throw new ModelCallError('zdr_unavailable', `model-call (${p.role}): no provider can serve this request with zero data retention`, res.status);
+  if (isNoZdrAnswer(res.status, res.text)) throw new ModelCallError('zdr_unavailable', `model-call (${p.role}): no provider can serve this request with zero data retention`, res.status, undefined, undefined, noZdrWords(res.text, p.prompt));
   await failOnStatus(ctx, p.role, res);
   let json: unknown;
   try {

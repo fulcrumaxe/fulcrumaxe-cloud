@@ -62,7 +62,7 @@
   ],
   "active_edge_kinds": ["src","test"],
   "repo_wide_scans": [
-    {"package":"packages/telemetry","watch":["packages/*/src/**","apps/web/**","apps/workspace/apps/**","apps/workspace/shell/apps/**"],"reason":"packages/telemetry/test/errorCodes.test.ts scans every package's src, apps/web and the apps/workspace app directories for error codes"},
+    {"package":"packages/telemetry","watch":["packages/*/src/**","apps/**"],"reason":"packages/telemetry/test/errorCodes.test.ts scans every package's src, apps/web and the apps/workspace app directories for error codes; packages/telemetry/test/logger.test.ts walks every package's src and apps for the gateway_* fields and the reportError gateway context"},
     {"package":"apps/ops","watch":["apps/web/**","packages/**"],"reason":"apps/ops/test/scan.test.ts walks apps/web and packages for the staff-console secret names"},
     {"package":"apps/web","watch":["packages/**","apps/**"],"reason":"apps/web guard tests (test/support/envScan.ts, test/runner-routes.test.ts, lib/github/*KindGuard.test.ts) walk packages and apps"},
     {"package":"packages/api","watch":["packages/**","apps/**"],"reason":"packages/api/test/outside-meter-surface.test.ts walks apps"},

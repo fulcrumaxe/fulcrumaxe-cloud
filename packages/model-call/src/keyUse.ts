@@ -14,6 +14,8 @@ export class ModelCallError extends Error {
     public readonly usage?: { inputTokens: number; outputTokens: number },
     /** Set only on 'no_training_provider': the gateway's own answer text, redacted and cut to 500 characters, so a probe can show it. Never shown by any other caller. */
     public readonly detail?: string,
+    /** Set only on the gateway's no-zero-data-retention refusal: its own error `message` and `type`, already redacted of the key and cut to 300 characters. For the failure log line only; never shown to a user. */
+    public readonly gateway?: { message: string; type: string },
   ) {
     super(message);
     this.name = 'ModelCallError';

@@ -226,6 +226,10 @@ export const wallpaperRoutes: RouteEntry[] = [
               reportError(new Error(`wallpaper.zdr_violation: ${err.detail === ZDR_NOT_CONFIRMED ? "a reply did not confirm zero data retention" : "a reply named a provider other than the pinned one"}`), { stage: "wallpaper.zdr_violation" });
               return refuse("zdr_unavailable", worst, null, 502, "zdr_unavailable", WORDS.zdr);
             }
+            // The gateway refused before serving: log its own words (its "Providers considered" list is the clue), never the prompt (replaced in model-call before the cut) or the key.
+            if (err.status === 400 && err.gateway) {
+              reportError(err, { stage: "wallpaper.generate", code: "zdr_unavailable", status: 400, gateway: err.gateway });
+            }
             return refuse("zdr_unavailable", 0, null, 502, "zdr_unavailable", WORDS.zdr);
           case "timeout":
             return refuse("timeout", worst, null, 504, "wallpaper_timeout", WORDS.timeout);
