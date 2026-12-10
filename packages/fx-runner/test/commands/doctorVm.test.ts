@@ -18,7 +18,7 @@ import { makeFake, type Fake } from "../engines/claude/harness.js";
 import { fakeSandboxHost } from "../helpers/fakeSandboxHost.js";
 import { testLaunch } from "../helpers/launch.js";
 
-const SCOPES_OK: ScopeSupport = { ok: true, tools: { systemdRun: "/x/systemd-run", systemctl: "/x/systemctl", env: "/x/env" }, runtimeDir: "/run/user/1000" };
+const SCOPES_OK: ScopeSupport = { ok: true, tools: { systemdRun: "/x/systemd-run", systemctl: "/x/systemctl", env: "/x/env", python3: "/x/python3" }, runtimeDir: "/run/user/1000" };
 const HOST_PATH = process.env.PATH ?? "";
 const GIB = 1024 ** 3;
 // A fake token, assembled from fragments so no token-shaped literal sits in the source.

@@ -256,7 +256,7 @@ describe("a real-contract fake CLI that makes the 2.1.309 start-up placeholders"
     const callerBefore = treeOf(caller);
     const lines: string[] = [];
     const ctx: CommandContext = { stateDir: path.join(root, "state"), uid: process.getuid?.(), out: (l) => lines.push(l), err: (l) => lines.push(l), now: () => new Date(), fetchFn: (async () => new Response("", { status: 200 })) as typeof fetch };
-    const host: DoctorHost = { platform: "linux", shellVars: [], engine: createClaudeKit(spawn, { launch: place }), home, cwd: caller, sandbox: fakeSandboxHost(), scopeSupport: { ok: true, tools: { systemdRun: "/x/systemd-run", systemctl: "/x/systemctl", env: "/x/env" }, runtimeDir: "/run/user/1000" } };
+    const host: DoctorHost = { platform: "linux", shellVars: [], engine: createClaudeKit(spawn, { launch: place }), home, cwd: caller, sandbox: fakeSandboxHost(), scopeSupport: { ok: true, tools: { systemdRun: "/x/systemd-run", systemctl: "/x/systemctl", env: "/x/env", python3: "/x/python3" }, runtimeDir: "/run/user/1000" } };
     await doctorCommand(ctx, host);
     expect(lines.join("\n")).toContain("Claude version:    2.1.309");
     expect(lines.some((l) => l.includes("CLI stubs"))).toBe(false);

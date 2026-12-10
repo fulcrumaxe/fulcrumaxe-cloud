@@ -28,7 +28,7 @@ vi.mock("../../src/keys.js", async (original) => {
   return { ...real, generateRunnerKey: () => (made.push(real.generateRunnerKey()), made.at(-1)!) };
 });
 
-const SCOPES_OK: ScopeSupport = { ok: true, tools: { systemdRun: "/x/systemd-run", systemctl: "/x/systemctl", env: "/x/env" }, runtimeDir: "/run/user/1000" };
+const SCOPES_OK: ScopeSupport = { ok: true, tools: { systemdRun: "/x/systemd-run", systemctl: "/x/systemctl", env: "/x/env", python3: "/x/python3" }, runtimeDir: "/run/user/1000" };
 const HOST_PATH = process.env.PATH ?? "";
 const START = Date.parse("2026-11-20T12:00:00.000Z");
 const sha = "c".repeat(64);

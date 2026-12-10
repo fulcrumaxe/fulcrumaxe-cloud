@@ -27,6 +27,7 @@ import { unixSocketFilter } from "../sandbox/checkSeccomp.js";
 import { USER_RUNTIME_ROOT } from "../sandbox/hostSandbox.js";
 import { quoted, sandboxLaunch, type SandboxHost, type SandboxProbeInput } from "../sandbox/probe.js";
 import { scopedLaunch, type Budget, type ScopeTools } from "../sandbox/jobLimits.js";
+import { JOB_KEEP_FD } from "../sandbox/serviceSandbox.js";
 import { assertEnabledSandbox, sandboxSettings } from "../sandbox/sandboxSettings.js";
 import { wslDenyPaths } from "../sandbox/wslChecks.js";
 import type { WslMachine } from "../sandbox/platform.js";
@@ -108,6 +109,8 @@ export interface HoldParams {
 }
 export type HostGuest = SdkSandbox & { close(): Promise<void>; hold(params: HoldParams): Promise<SdkCommand> };
 
+/** The one descriptor above 2 a held command is handed on purpose: the seccomp filter the runner feeds on fd 3 (`--seccomp 3`). The closer shuts every other one before the command starts. */
+const GUEST_FILTER_FD = 3;
 const COMMAND_LIMIT_MS = 4 * 60 * 60_000;
 /** How long `close` waits for an aborted command's process group to be gone before it refuses to let the root be removed. */
 const COMMAND_END_WAIT_MS = 20_000;
@@ -328,7 +331,7 @@ export function createHostGuest(deps: HostGuestDeps, name: string, root: string)
       let programArgs = argv;
       let programEnv = env;
       if (hold !== undefined && deps.scope !== undefined) {
-        const scoped = scopedLaunch(deps.scope.tools, hold.unit, deps.scope.budget, launch.tool, argv);
+        const scoped = scopedLaunch(deps.scope.tools, hold.unit, deps.scope.budget, launch.tool, argv, supervisor || filter === undefined ? JOB_KEEP_FD : GUEST_FILTER_FD);
         program = scoped.command;
         programArgs = scoped.args;
         programEnv = { ...env, XDG_RUNTIME_DIR: deps.scope.runtimeDir };

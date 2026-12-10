@@ -9,11 +9,14 @@ import { expectedCgroupLimits } from "../../src/sandbox/serviceSandbox.js";
 import { serviceFilter } from "../../src/sandbox/serviceSeccomp.js";
 
 /** FA-12.1 with a fake user manager: the probe refuses unless the kernel says the limits are in force. The real scope is in service.bwrap.test.ts. */
+/** A stand-in program: python3 must look like an ELF binary (the probe refuses a script); the others may be scripts. */
+const ELF = Buffer.from([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0]);
+const fakeTool = (name: string): Buffer | string => (name === "python3" ? ELF : "#!/bin/sh\n");
 let bin: string;
 beforeAll(() => {
   bin = mkdtempSync(path.join(os.tmpdir(), "fxprobe-"));
   for (const name of ["systemd-run", "systemctl", "env", "prlimit", "python3", "bwrap", "node", "node24"]) {
-    writeFileSync(path.join(bin, name), "#!/bin/sh\n");
+    writeFileSync(path.join(bin, name), fakeTool(name));
     chmodSync(path.join(bin, name), 0o755);
   }
   mkdirSync(path.join(bin, "v24"));
@@ -81,7 +84,7 @@ describe("probeServiceLimits", () => {
     const without = mkdtempSync(path.join(os.tmpdir(), "fxprobe-"));
     try {
       for (const name of ["systemd-run", "systemctl", "env", "python3", "bwrap", "node"]) {
-        writeFileSync(path.join(without, name), "#!/bin/sh\n");
+        writeFileSync(path.join(without, name), fakeTool(name));
         chmodSync(path.join(without, name), 0o755);
       }
       const missing = await probeServiceLimits(deps({}, { searchPath: without }));

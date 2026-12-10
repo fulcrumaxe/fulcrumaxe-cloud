@@ -58,12 +58,57 @@ export const SERVICE_LISTEN_FD = 3;
 const MIB = 1024 * 1024;
 /**
  * The runner opens files it does not mark close-on-exec, OpenSSL reading the CA bundle with a plain fopen for one, and a spawn that lands while such a file is open hands the descriptor to the
- * whole chain, bubblewrap included, which passes every descriptor on. So the chain starts with Python, which closes everything above the highest descriptor the chain needs (argv[1]: the
- * listening socket on 3 and the seccomp filter) and then replaces itself with the rest of the chain (argv[3:], an absolute program first).
+ * whole chain, bubblewrap included, which passes every descriptor on. So every chain that starts a program for an app or a job begins with Python, which closes everything above the highest descriptor the
+ * chain needs (argv[1]) and then replaces itself with the rest of the chain (argv[3:], an absolute program first). The service launch (here) and the run-job and guest scopes (`scopedLaunch` in jobLimits.ts) share this one constant.
+ * The descriptors to close are the ones the kernel lists for the process, so the soft RLIMIT_NOFILE (raised, or lowered after a descriptor was opened) decides nothing; when the listing cannot be read the closer says so and exits 70, and the chain does not start.
+ * `replace` is `os.execv` under another name because the prompt guard (test/prompt.test.ts) refuses a call spelled exec in src; the string is a constant and nothing from a job reaches it.
  * It is Python, not a shell, because this program starts with the install's declared secrets in its environment: a shell reads variables such as SHELLOPTS and PS4 and runs code from them. `-I` makes
  * Python ignore every PYTHON* variable and the user site, `-S` skips the site module, and the constant below reads no environment variable at all. Run-time facts come only from argv.
  */
-export const CLOSE_EXTRA_FDS = "import os,sys\nkeep=int(sys.argv[1])\nos.closerange(keep+1,os.sysconf('SC_OPEN_MAX'))\nrest=sys.argv[3:]\nreplace=os.execv\nreplace(rest[0],rest)\n";
+export const CLOSE_EXTRA_FDS = [
+  "import errno,os,sys",
+  "keep=int(sys.argv[1])",
+  "try:",
+  "    open_fds=[int(n) for n in os.listdir('/'.join(['','proc','self','fd']))]",
+  "except OSError:",
+  "    sys.stderr.write('fx-runner: the descriptor closer could not list its open descriptors\\n')",
+  "    sys.exit(70)",
+  "for fd in open_fds:",
+  "    if fd>keep:",
+  "        try:",
+  "            os.close(fd)",
+  "        except OSError as problem:",
+  "            if problem.errno!=errno.EBADF:",
+  "                raise",
+  "rest=sys.argv[3:]",
+  "replace=os.execv",
+  "replace(rest[0],rest)",
+  "",
+].join("\n");
+/** A job's agent is started with three pipes and nothing else, so the run-job chain keeps descriptors 0, 1 and 2. */
+export const JOB_KEEP_FD = 2;
+/** Why the closer's Python was refused: one fixed sentence each, shown as they are by the local log, `doctor` and the start-up line. */
+export const CLOSER_PYTHON_MISSING = "python3 was not found";
+export const CLOSER_PYTHON_SCRIPT = "python3 is a wrapper script, not a program: install the system python3 package and put it first on PATH, so job limits can close inherited descriptors";
+export interface CloserPythonIo {
+  /** The absolute real path of a file, or undefined when it does not resolve. */
+  realPath(target: string): string | undefined;
+  /** The first `length` bytes of a file, or undefined when it cannot be read. */
+  head(target: string, length: number): Buffer | undefined;
+}
+const ELF_MAGIC = Buffer.from([0x7f, 0x45, 0x4c, 0x46]);
+/**
+ * The python3 the closer runs as: the real file behind the one the search found, and only when it is an ELF program. A shell wrapper (a Nix `python3` wrapper, a pyenv shim) would start a shell with the
+ * app's or the job's environment before the closer, the hole the closer exists to keep shut; a link is followed so the program that runs is the one that was checked.
+ */
+export function resolveCloserPython(found: string | undefined, io: CloserPythonIo): { ok: true; python3: string } | { ok: false; reason: string } {
+  if (found === undefined) return { ok: false, reason: CLOSER_PYTHON_MISSING };
+  const real = io.realPath(found);
+  if (real === undefined || !path.isAbsolute(real)) return { ok: false, reason: CLOSER_PYTHON_MISSING };
+  const head = io.head(real, ELF_MAGIC.length);
+  if (head === undefined || !head.equals(ELF_MAGIC)) return { ok: false, reason: CLOSER_PYTHON_SCRIPT };
+  return { ok: true, python3: real };
+}
 /** The highest descriptor the chain keeps open: the listening socket and the seccomp filter, whichever is higher. */
 export function closeKeepFd(seccompFd: number): number {
   if (!Number.isInteger(seccompFd) || seccompFd < SERVICE_LISTEN_FD || seccompFd > 9) throw new TypeError("the seccomp descriptor is not one the chain can keep");

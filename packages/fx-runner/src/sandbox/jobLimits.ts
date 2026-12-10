@@ -16,6 +16,8 @@ import { jobClassOfRole, type JobClass } from "@fulcrumaxe/runner-protocol";
 import type { GitCapture } from "../daemon/git.js";
 import { findTool } from "../daemon/nixShell.js";
 import { GIB } from "../daemon/footprints.js";
+import { readHeadOrUndefined, realPathOrUndefined } from "./probeHost.js";
+import { CLOSE_EXTRA_FDS, JOB_KEEP_FD, resolveCloserPython } from "./serviceSandbox.js";
 import { BUDGET_MEMORY_GB, HEAVY_AUTO_FLOOR_GB, type RunnerSettings } from "../runnerSettings.js";
 
 /** Without hard limits the runner takes at most this many jobs, and this many heavy ones. */
@@ -77,6 +79,8 @@ export interface ScopeTools {
   systemctl: string;
   /** `env`, used inside the scope to take the runner's bus variables back out of the job's environment. */
   env: string;
+  /** Runs first inside the scope and closes every descriptor above the ones the chain keeps (CLOSE_EXTRA_FDS); a real ELF program, never a wrapper script (`resolveCloserPython`). */
+  python3: string;
 }
 
 export type ScopeSupport = { ok: true; tools: ScopeTools; runtimeDir: string } | { ok: false; reason: string };
@@ -87,6 +91,10 @@ export interface SupportDeps {
   /** `XDG_RUNTIME_DIR` as the runner has it; `/run/user/<uid>` when absent. */
   runtimeDir?: string | undefined;
   searchPath: string;
+  /** The absolute real path of a file; default: the file system's. */
+  realPath?(target: string): string | undefined;
+  /** The first bytes of a file, to tell a program from a script; default: the file system's. */
+  readHead?(target: string, length: number): Buffer | undefined;
   /** Directories tried after `searchPath` (a service's PATH is often short). Default: the NixOS system profile, `/usr/bin` and `/bin`. */
   fallbackDirs?: readonly string[];
   capture: GitCapture;
@@ -94,7 +102,7 @@ export interface SupportDeps {
   readText(target: string): string | undefined;
 }
 
-const FALLBACK_DIRS = ["/run/current-system/sw/bin", "/usr/bin", "/bin"];
+const FALLBACK_DIRS = ["/run/current-system/sw/bin", "/usr/local/bin", "/usr/bin", "/bin"];
 const PROBE_MS = 10_000;
 
 /**
@@ -110,12 +118,14 @@ export async function detectScopeSupport(deps: SupportDeps): Promise<ScopeSuppor
   if (systemdRun === undefined || systemctl === undefined || env === undefined) return { ok: false, reason: "systemd-run, systemctl or env was not found" };
   const uid = deps.uid;
   const runtimeDir = deps.runtimeDir ?? (uid === undefined ? undefined : `/run/user/${uid}`);
+  const python = resolveCloserPython(findTool("python3", search), { realPath: deps.realPath ?? realPathOrUndefined, head: deps.readHead ?? readHeadOrUndefined });
+  if (!python.ok) return { ok: false, reason: python.reason };
   if (uid === undefined || runtimeDir === undefined || !path.isAbsolute(runtimeDir) || !deps.isDir(runtimeDir)) return { ok: false, reason: "no systemd user manager is running for this user" };
   const controllers = deps.readText(`/sys/fs/cgroup/user.slice/user-${uid}.slice/user@${uid}.service/cgroup.controllers`)?.split(/\s+/) ?? [];
   if (!controllers.includes("memory") || !controllers.includes("pids")) return { ok: false, reason: "the memory and pids controllers are not delegated to the user manager" };
   const probe = await deps.capture(systemdRun, ["--user", "--scope", "--quiet", "--collect", `--unit=fxr-probe-${Math.random().toString(36).slice(2, 10)}`, "-p", "MemoryMax=64M", "-p", "TasksMax=64", "--", env, "true"], { XDG_RUNTIME_DIR: runtimeDir, PATH: search }, PROBE_MS);
   if (probe.code !== 0) return { ok: false, reason: "a test scope could not be started" };
-  return { ok: true, tools: { systemdRun, systemctl, env }, runtimeDir };
+  return { ok: true, tools: { systemdRun, systemctl, env, python3: python.python3 }, runtimeDir };
 }
 
 export interface ScopeLimitsConfig {
@@ -150,14 +160,18 @@ export async function setUpJobLimits(deps: SupportDeps, budgets: () => Budgets):
   return { enforced: true, limits: createScopeLimits({ tools: support.tools, runtimeDir: support.runtimeDir, budgets, capture: deps.capture, readText: deps.readText }) };
 }
 
-/** The program and arguments that start `command` in a transient scope named `unit` with this budget; the runner's bus variables are taken back out of the command's environment. */
-export function scopedLaunch(tools: ScopeTools, unit: string, budget: Budget, command: string, args: readonly string[]): { command: string; args: string[] } {
+/**
+ * The program and arguments that start `command` in a transient scope named `unit` with this budget; the runner's bus variables are taken back out of the command's environment.
+ * The chain begins with the descriptor closer: the command inherits 0, 1, 2 and the descriptors up to `keepFd` (the ones the caller passes on purpose, named at each call site), and nothing else the runner had open.
+ */
+export function scopedLaunch(tools: ScopeTools, unit: string, budget: Budget, command: string, args: readonly string[], keepFd: number): { command: string; args: string[] } {
+  if (!Number.isInteger(keepFd) || keepFd < 2 || keepFd > 9) throw new TypeError("the descriptor to keep is not one the chain can keep");
   return {
     command: tools.systemdRun,
     args: [
       "--user", "--scope", "--quiet", `--unit=${unit}`,
       "-p", `MemoryMax=${budget.memoryBytes}`, "-p", "MemorySwapMax=0", "-p", `TasksMax=${budget.tasks}`, "-p", "CPUWeight=100", "-p", "OOMPolicy=kill",
-      "--", tools.env, "-u", "XDG_RUNTIME_DIR", "-u", "DBUS_SESSION_BUS_ADDRESS", command, ...args,
+      "--", tools.python3, "-I", "-S", "-c", CLOSE_EXTRA_FDS, String(keepFd), "--", tools.env, "-u", "XDG_RUNTIME_DIR", "-u", "DBUS_SESSION_BUS_ADDRESS", command, ...args,
     ],
   };
 }
@@ -185,7 +199,7 @@ export function createScopeLimits(config: ScopeLimitsConfig): JobLimits {
       units.set(job.runId, unit);
       caps.set(job.runId, budget.memoryBytes);
       peaks.set(job.runId, { unit, resolving: false });
-      return { ...scopedLaunch(config.tools, unit, budget, command, args), env: { ...env, ...busEnv } };
+      return { ...scopedLaunch(config.tools, unit, budget, command, args, JOB_KEEP_FD), env: { ...env, ...busEnv } };
     },
     peak(runId) {
       const record = peaks.get(runId);

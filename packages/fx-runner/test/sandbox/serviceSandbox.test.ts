@@ -3,7 +3,7 @@ import { closeSync, existsSync, mkdtempSync, openSync, rmSync, writeFileSync } f
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { CLOSE_EXTRA_FDS, closeKeepFd, expectedCgroupLimits, prefixRefusal, scopeProperties, serviceBwrapArgs, serviceEnv, serviceLaunch, serviceRuntime, serviceUnit, type ServiceStartJob, type ServiceTools } from "../../src/sandbox/serviceSandbox.js";
+import { CLOSE_EXTRA_FDS, JOB_KEEP_FD, closeKeepFd, expectedCgroupLimits, prefixRefusal, scopeProperties, serviceBwrapArgs, serviceEnv, serviceLaunch, serviceRuntime, serviceUnit, type ServiceStartJob, type ServiceTools } from "../../src/sandbox/serviceSandbox.js";
 
 /** Forge FA-12a, S-1 (static) and the shape of the launch: what reaches argv, the paths and the environment. The kernel's view of it is service.bwrap.test.ts. */
 const tools: ServiceTools = { systemdRun: "/t/systemd-run", systemctl: "/t/systemctl", env: "/t/env", prlimit: "/t/prlimit", python3: "/t/python3", bwrap: "/t/bwrap", node: "/nix/store/aaa-nodejs-22.1.0/bin/node" };
@@ -199,6 +199,45 @@ describe("S-17: descriptors the runner left open do not cross into the chain", (
   it("refuses a seccomp descriptor below the listening socket or beyond the range the closer keeps", () => {
     for (const bad of [0, 2, 10, 3.5, -1]) expect(() => closeKeepFd(bad), String(bad)).toThrow(TypeError);
     expect(closeKeepFd(4)).toBe(4);
+  });
+
+  // A descriptor can sit above the soft RLIMIT_NOFILE the closer sees (the limit lowered after the descriptor was opened) and a raised limit leaves the table far larger than the default:
+  // the closer takes the table from the kernel's own list, so neither case leaves a descriptor open. bash (a test rig, not the product) sets the limit around one open descriptor and starts the closer.
+  const withLimit = (script: string, keep: number): { status: number | null; open: number[]; stderr: string } => {
+    const run = spawnSync("bash", ["-c", `${script}; exec python3 -I -S -c "$0" ${String(keep)} -- /usr/bin/env ls /proc/self/fd`, CLOSE_EXTRA_FDS], { stdio: ["ignore", "pipe", "pipe"] });
+    return { status: run.status, open: numbers(run.stdout), stderr: run.stderr.toString() };
+  };
+
+  it("a raised soft limit leaves nothing open: a descriptor above the original soft limit, and above 65536 where the hard limit allows, is closed", () => {
+    // The numbers come from the hard limit of the machine running the test (a hosted CI runner's is lower than a workstation's): the soft limit is raised to it,
+    // and the descriptor sits at 70000 when that fits under the hard limit, else just above the original soft limit, so the case keeps its meaning.
+    const script = [
+      'hard=$(ulimit -Hn); soft=$(ulimit -Sn)',
+      '[ "$hard" = unlimited ] && hard=100000',
+      '[ "$soft" = unlimited ] && soft=1024',
+      'if [ "$hard" -gt 65537 ]; then fd=$(( hard - 1 < 70000 ? hard - 1 : 70000 )); else fd=$(( soft + 100 < hard - 1 ? soft + 100 : hard - 1 )); fi',
+      'ulimit -n "$hard" && eval "exec $fd</dev/null"',
+    ].join("; ");
+    const run = withLimit(script, 4);
+    expect(run.stderr).toBe("");
+    expect(run.status).toBe(0);
+    expect(run.open.filter((n) => n > 4)).toEqual([]);
+    expect(run.open).toEqual(expect.arrayContaining([0, 1, 2]));
+  });
+
+  it("a low soft limit leaves nothing open either: a descriptor at 40 under a soft limit lowered to 16 is closed", () => {
+    const run = withLimit("exec 40</dev/null && ulimit -n 16", 4);
+    expect(run.stderr).toBe("");
+    expect(run.status).toBe(0);
+    expect(run.open.filter((n) => n > 4)).toEqual([]);
+  });
+
+  it("closes 3 and up for the run-job chain (keep 2) and keeps 0, 1 and 2", () => {
+    const run = withLimit("exec 3</dev/null 4</dev/null 9</dev/null", JOB_KEEP_FD);
+    expect(run.status).toBe(0);
+    // `ls` lists its own directory handle too, and that is the lowest free number: 3. Nothing the rig opened (3, 4, 9) is left beyond it.
+    expect(run.open.filter((n) => n > 3)).toEqual([]);
+    expect(run.open).toEqual(expect.arrayContaining([0, 1, 2]));
   });
 
   it("reads nothing from the environment: shell and Python startup hooks set by an app's secrets run no code", () => {

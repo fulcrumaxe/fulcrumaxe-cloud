@@ -76,11 +76,11 @@ export async function probeServiceLimits(deps: ServiceProbeDeps): Promise<Servic
     return found === undefined || dir === undefined ? undefined : path.join(dir, path.basename(found));
   };
   const prlimit = named(findTool("prlimit", search));
-  const python3 = named(findTool("python3", search));
+  // detectScopeSupport found python3 and resolved it to a real ELF program (a wrapper script is refused there, with a fixed reason)
+  const python3 = support.tools.python3;
   const bwrapFound = findTool("bwrap", search);
   const bwrap = bwrapFound === undefined ? undefined : deps.realPath(bwrapFound);
   if (prlimit === undefined) return refuse("prlimit was not found");
-  if (python3 === undefined) return refuse("python3 was not found");
   if (bwrap === undefined) return refuse("bubblewrap was not found");
   const node = await resolveNode22(deps);
   if (node === undefined) return refuse("no Node 22 binary was found");

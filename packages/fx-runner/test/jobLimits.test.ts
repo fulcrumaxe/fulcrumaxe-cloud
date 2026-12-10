@@ -1,14 +1,18 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { GitCaptured } from "../src/daemon/git.js";
 import { GIB } from "../src/daemon/footprints.js";
 import { DEFAULT_SETTINGS, DEFAULT_BUDGET, type RunnerSettings } from "../src/runnerSettings.js";
-import { UNENFORCED_HEAVY, UNENFORCED_LINE, UNENFORCED_TOTAL, budgetsOf, capUnenforced, createScopeLimits, detectScopeSupport } from "../src/sandbox/jobLimits.js";
+import { UNENFORCED_HEAVY, UNENFORCED_LINE, UNENFORCED_TOTAL, budgetsOf, capUnenforced, createScopeLimits, detectScopeSupport, scopedLaunch } from "../src/sandbox/jobLimits.js";
+import { CLOSE_EXTRA_FDS, CLOSER_PYTHON_MISSING, CLOSER_PYTHON_SCRIPT } from "../src/sandbox/serviceSandbox.js";
+
+/** The first bytes of a real program: the closer's python3 must be one (a script is refused). */
+const ELF = Buffer.from([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0]);
 
 const RUN = "3f6c1a52-8d0e-4b7a-9c14-0a5e6d2b7f38";
-const TOOLS = { systemdRun: "/bin/systemd-run", systemctl: "/bin/systemctl", env: "/bin/env" };
+const TOOLS = { systemdRun: "/bin/systemd-run", systemctl: "/bin/systemctl", env: "/bin/env", python3: "/bin/python3" };
 const settings = (over: Partial<RunnerSettings> = {}): RunnerSettings => ({ ...DEFAULT_SETTINGS, budget: { light: { ...DEFAULT_BUDGET.light }, heavy: { ...DEFAULT_BUDGET.heavy } }, ...over });
 
 describe("budgets and the unenforced cap", () => {
@@ -36,11 +40,22 @@ describe("the scope's command line", () => {
     expect(heavy.args).toEqual([
       "--user", "--scope", "--quiet", expect.stringMatching(new RegExp(`^--unit=fxr-${RUN}-[a-z0-9]+1$`)),
       "-p", `MemoryMax=${6 * GIB}`, "-p", "MemorySwapMax=0", "-p", "TasksMax=4096", "-p", "CPUWeight=100", "-p", "OOMPolicy=kill",
-      "--", "/bin/env", "-u", "XDG_RUNTIME_DIR", "-u", "DBUS_SESSION_BUS_ADDRESS", "/opt/claude", "--print",
+      "--", TOOLS.python3, "-I", "-S", "-c", CLOSE_EXTRA_FDS, "2", "--", "/bin/env", "-u", "XDG_RUNTIME_DIR", "-u", "DBUS_SESSION_BUS_ADDRESS", "/opt/claude", "--print",
     ]);
     const light = limits().wrap({ runId: RUN, role: "docs-writer" }, "/opt/claude", [], {});
     expect(light.args).toContain(`MemoryMax=${2 * GIB}`);
     expect(light.args).toContain("TasksMax=512");
+  });
+
+  it("the chain begins with the descriptor closer: the run-job chain keeps 0, 1, 2; a caller that passes the filter on 3 says so, and no other number is accepted", () => {
+    const budget = { memoryBytes: GIB, tasks: 8 };
+    const chain = (keep: number) => scopedLaunch(TOOLS, "fxr-u", budget, "/opt/claude", [], keep).args;
+    const at = (args: string[]) => args.indexOf(TOOLS.python3);
+    expect(chain(2).slice(at(chain(2)) - 1, at(chain(2)) + 8)).toEqual(["--", TOOLS.python3, "-I", "-S", "-c", CLOSE_EXTRA_FDS, "2", "--", "/bin/env"]);
+    expect(chain(3)[at(chain(3)) + 5]).toBe("3");
+    for (const bad of [0, 1, 10, 2.5, -1, Number.NaN]) expect(() => scopedLaunch(TOOLS, "fxr-u", budget, "/opt/claude", [], bad), String(bad)).toThrow(TypeError);
+    // the closer sits before `env`, so the program is started with the descriptors already closed
+    expect(at(chain(2))).toBeLessThan(chain(2).indexOf(TOOLS.env));
   });
 
   it("only the start needs the user bus: the job's own variables are kept and the bus directory is added for the start alone", () => {
@@ -116,6 +131,8 @@ describe("whether scopes work here", () => {
   beforeAll(() => {
     tools = mkdtempSync(path.join(tmpdir(), "c435-tools-"));
     for (const name of ["systemd-run", "systemctl", "env"]) writeFileSync(path.join(tools, name), "#!/bin/sh\n", { mode: 0o755 });
+    writeFileSync(path.join(tools, "python3.12"), ELF, { mode: 0o755 });
+    symlinkSync("python3.12", path.join(tools, "python3"));
   });
   afterAll(() => rmSync(tools, { recursive: true, force: true }));
   const base = () => ({ platform: "linux" as const, uid: 1000, searchPath: tools, fallbackDirs: [] as string[], isDir: () => true, readText: () => "cpu io memory pids\n" });
@@ -137,8 +154,31 @@ describe("whether scopes work here", () => {
   it("when everything is there, the test scope carries both limits and the tools are the ones found", async () => {
     const seen: string[][] = [];
     const result = await detectScopeSupport({ ...base(), capture: async (_c, args) => (seen.push([...args]), { code: 0, stdout: "", timedOut: false }) });
-    expect(result).toEqual({ ok: true, tools: { systemdRun: path.join(tools, "systemd-run"), systemctl: path.join(tools, "systemctl"), env: path.join(tools, "env") }, runtimeDir: "/run/user/1000" });
+    expect(result).toEqual({ ok: true, tools: { systemdRun: path.join(tools, "systemd-run"), systemctl: path.join(tools, "systemctl"), env: path.join(tools, "env"), python3: realpathSync(path.join(tools, "python3.12")) }, runtimeDir: "/run/user/1000" });
     expect(seen[0]).toEqual(expect.arrayContaining(["--user", "--scope", "MemoryMax=64M", "TasksMax=64"]));
+  });
+
+  it("a python3 that is a shell wrapper is refused with the fixed reason and no scope is tried; a missing one says so", async () => {
+    const wrapped = mkdtempSync(path.join(tmpdir(), "c435-wrapper-"));
+    try {
+      for (const name of ["systemd-run", "systemctl", "env"]) writeFileSync(path.join(wrapped, name), "#!/bin/sh\n", { mode: 0o755 });
+      writeFileSync(path.join(wrapped, "python3"), '#!/bin/sh\nexec python3.real "$@"\n', { mode: 0o755 });
+      let scopes = 0;
+      const counting = async (): Promise<GitCaptured> => (scopes++, { code: 0, stdout: "", timedOut: false });
+      const refused = await detectScopeSupport({ ...base(), searchPath: wrapped, capture: counting });
+      expect(refused).toEqual({ ok: false, reason: CLOSER_PYTHON_SCRIPT });
+      expect(CLOSER_PYTHON_SCRIPT).toBe("python3 is a wrapper script, not a program: install the system python3 package and put it first on PATH, so job limits can close inherited descriptors");
+      // a link to that wrapper is followed: what is checked is the file that would run
+      rmSync(path.join(wrapped, "python3"));
+      writeFileSync(path.join(wrapped, "python3.sh"), '#!/bin/sh\nexec python3.real "$@"\n', { mode: 0o755 });
+      symlinkSync("python3.sh", path.join(wrapped, "python3"));
+      expect(await detectScopeSupport({ ...base(), searchPath: wrapped, capture: counting })).toEqual({ ok: false, reason: CLOSER_PYTHON_SCRIPT });
+      rmSync(path.join(wrapped, "python3"));
+      expect(await detectScopeSupport({ ...base(), searchPath: wrapped, capture: counting })).toEqual({ ok: false, reason: CLOSER_PYTHON_MISSING });
+      expect(scopes).toBe(0);
+    } finally {
+      rmSync(wrapped, { recursive: true, force: true });
+    }
   });
 });
 

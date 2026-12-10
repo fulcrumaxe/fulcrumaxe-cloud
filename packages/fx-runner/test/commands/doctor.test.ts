@@ -23,7 +23,7 @@ import { VERCEL_PROTECTED_ROOT_BODY, ownCloud401Response, vercelProtectedRespons
 import type { ScopeSupport } from "../../src/sandbox/jobLimits.js";
 import { testLaunch } from "../helpers/launch.js";
 
-const SCOPES_OK: ScopeSupport = { ok: true, tools: { systemdRun: "/x/systemd-run", systemctl: "/x/systemctl", env: "/x/env" }, runtimeDir: "/run/user/1000" };
+const SCOPES_OK: ScopeSupport = { ok: true, tools: { systemdRun: "/x/systemd-run", systemctl: "/x/systemctl", env: "/x/env", python3: "/x/python3" }, runtimeDir: "/run/user/1000" };
 
 let root: string;
 let stateDir: string;
