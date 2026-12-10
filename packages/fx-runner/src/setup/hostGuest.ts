@@ -26,7 +26,7 @@ import type { JobHandlerDeps } from "../daemon/jobHandler.js";
 import { unixSocketFilter } from "../sandbox/checkSeccomp.js";
 import { USER_RUNTIME_ROOT } from "../sandbox/hostSandbox.js";
 import { quoted, sandboxLaunch, type SandboxHost, type SandboxProbeInput } from "../sandbox/probe.js";
-import { scopedLaunch, type Budget, type ScopeTools } from "../sandbox/jobLimits.js";
+import { closerLaunch, scopedLaunch, type Budget, type CloserSupport, type ScopeTools } from "../sandbox/jobLimits.js";
 import { JOB_KEEP_FD } from "../sandbox/serviceSandbox.js";
 import { assertEnabledSandbox, sandboxSettings } from "../sandbox/sandboxSettings.js";
 import { wslDenyPaths } from "../sandbox/wslChecks.js";
@@ -82,6 +82,11 @@ export interface HostGuestDeps {
   wsl?: WslMachine | undefined;
   /** Where a held command (`hold`) is started: a transient systemd user scope of its own, with this budget. Absent: `hold` refuses. */
   scope?: { tools: ScopeTools; runtimeDir: string; budget: Budget } | undefined;
+  /**
+   * The descriptor closer every command that is not held starts through (a held one has the scope's chain, which begins with the same closer). A command starts with 0, 1, 2 and, when the seccomp filter is fed, 3, and nothing else
+   * the runner had open. Absent or refused (`detectCloser`): on Linux no command starts, with the one reason `sandbox_unavailable`; the person sees the closer's own sentence in `doctor`.
+   */
+  closer?: CloserSupport | undefined;
   /** The seccomp filter an engine session's host runs under (`hold` mode `supervisor`). Left out: `unixSocketFilter()`. A seam so a test can hand in a filter bubblewrap refuses (the closed-failure proof). */
   filter?: (() => Buffer | undefined) | undefined;
   /**
@@ -286,6 +291,8 @@ export function createHostGuest(deps: HostGuestDeps, name: string, root: string)
       const cwd = params.cwd ?? root;
       if (cwd !== root && !inside(root, cwd)) throw new HostGuestRefused("path_refused");
       if (hold !== undefined && (deps.scope === undefined || deps.platform !== "linux")) throw new HostGuestRefused("sandbox_unavailable");
+      // A command that is not held has no scope chain to close the runner's descriptors for it: without a usable closer it does not start.
+      if (hold === undefined && deps.closer?.ok !== true) throw new HostGuestRefused("sandbox_unavailable");
       const env = { ...envOf(params.env), ...(hold?.env ?? {}) };
       const files = deps.selfCommand.filter((word) => path.isAbsolute(word) && deps.host.isFile(word));
       const settings = settingsNow();
@@ -330,11 +337,17 @@ export function createHostGuest(deps: HostGuestDeps, name: string, root: string)
       let program = launch.tool;
       let programArgs = argv;
       let programEnv = env;
+      // The filter is fed on descriptor 3 only when this start feeds it (`start` below: not for a supervisor); the closer keeps exactly that.
+      const keepFd = supervisor || filter === undefined ? JOB_KEEP_FD : GUEST_FILTER_FD;
       if (hold !== undefined && deps.scope !== undefined) {
-        const scoped = scopedLaunch(deps.scope.tools, hold.unit, deps.scope.budget, launch.tool, argv, supervisor || filter === undefined ? JOB_KEEP_FD : GUEST_FILTER_FD);
+        const scoped = scopedLaunch(deps.scope.tools, hold.unit, deps.scope.budget, launch.tool, argv, keepFd);
         program = scoped.command;
         programArgs = scoped.args;
         programEnv = { ...env, XDG_RUNTIME_DIR: deps.scope.runtimeDir };
+      } else if (deps.closer?.ok === true) {
+        const closed = closerLaunch(deps.closer.python3, launch.tool, argv, keepFd);
+        program = closed.command;
+        programArgs = closed.args;
       }
       const abort = new AbortController();
       params.signal?.addEventListener("abort", () => abort.abort(), { once: true });

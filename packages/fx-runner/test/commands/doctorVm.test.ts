@@ -55,7 +55,7 @@ const facts = (over: Partial<VmHostFacts> = {}): VmHostFacts => ({ kvm: "present
 async function doctor(vm: VmHostFacts | undefined, platform: NodeJS.Platform = "linux", wired: boolean | "absent" = true, extra: Partial<DoctorHost> = {}): Promise<{ code: number; out: string }> {
   const lines: string[] = [];
   const ctx: CommandContext = { stateDir, uid: process.getuid?.(), out: (l) => lines.push(l), err: (l) => lines.push(l), now: () => new Date(), fetchFn: (async () => new Response("", { status: 200 })) as typeof fetch };
-  const host: DoctorHost = { platform, shellVars: [], engine: createClaudeKit(spawn, { launch: testLaunch() }), home: root, sandbox: fakeSandboxHost(), scopeSupport: SCOPES_OK, vm, microvmWired: wired === "absent" ? undefined : wired, uid: process.getuid?.(), ...extra };
+  const host: DoctorHost = { platform, shellVars: [], engine: createClaudeKit(spawn, { launch: testLaunch() }), home: root, sandbox: fakeSandboxHost(), scopeSupport: SCOPES_OK, closerSupport: { ok: true, python3: "/usr/bin/python3" }, vm, microvmWired: wired === "absent" ? undefined : wired, uid: process.getuid?.(), ...extra };
   const code = await doctorCommand(ctx, host);
   return { code, out: lines.join("\n") };
 }

@@ -21,7 +21,7 @@ import { isProtectedDeployment, readCapped } from "../cloud.js";
 import { loadRunnerKey } from "../keys.js";
 import { BYPASS_ENV_NAME, bypassHeaders, bypassSecret, bypassRefusalText } from "../protectionBypass.js";
 import { MACOS_PREVIEW_NOTICE, platformRow } from "../platformSupport.js";
-import { UNENFORCED_LINE, detectScopeSupport, type ScopeSupport } from "../sandbox/jobLimits.js";
+import { JOBS_REFUSED_LINE, UNENFORCED_LINE, detectCloser, detectScopeSupport, type CloserSupport, type ScopeSupport } from "../sandbox/jobLimits.js";
 import { SandboxRefused, detectPlatform, wslFacts } from "../sandbox/platform.js";
 import { probeMachine, type SandboxHost } from "../sandbox/probe.js";
 import { clearWsl } from "../sandbox/wslGate.js";
@@ -74,6 +74,8 @@ export interface DoctorHost {
   xdgRuntimeDir?: string | undefined;
   /** Replaceable by a test only: the answer to "can scopes be made here" instead of trying a real one. */
   scopeSupport?: ScopeSupport | undefined;
+  /** The descriptor closer's python3 as `detectCloser` found it; left out, looked for on this machine. */
+  closerSupport?: CloserSupport | undefined;
   /** `XDG_CONFIG_HOME` and the account name, looked up by the caller: where a per-user service unit would be, and the name the lingering advice uses. */
   xdgConfigHome?: string | undefined;
   userName?: string | undefined;
@@ -153,6 +155,10 @@ async function limitsCheck(host: DoctorHost, line: (level: Level, label: string,
     isDir: host.sandbox.isDir,
     readText: host.sandbox.readText,
   });
+  // The descriptor closer is separate from the scopes: a machine with no scope still starts jobs through it, and one with no usable python3 starts none.
+  const closer = host.platform !== "linux" ? undefined : host.closerSupport ?? detectCloser({ searchPath: cleanEnv({ mode: "subscription" }).PATH ?? "" });
+  if (closer?.ok === false) line("FAIL", "Job start", `${JOBS_REFUSED_LINE} (${closer.reason})`);
+  else if (closer?.ok === true) line("PASS", "Job start", "each job and each guest command starts through a descriptor closer, so it inherits only its own descriptors");
   if (support.ok) line("PASS", "Job limits", "each job runs in its own systemd scope with a memory and a process limit");
   else line("WARN", "Job limits", `${UNENFORCED_LINE} (${support.reason})`);
 }

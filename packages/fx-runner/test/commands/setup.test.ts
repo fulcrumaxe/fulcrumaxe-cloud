@@ -101,7 +101,7 @@ async function runSetup(argv: string[], vm: VmInstallFacts | undefined, over: Pa
       return rig.answers.shift();
     },
   };
-  const doctor: DoctorHost = { platform: "linux", shellVars: [], engine: createClaudeKit(spawn, { launch: testLaunch() }), home: root, sandbox: fakeSandboxHost(), scopeSupport: SCOPES_OK, ...(rig.preflight === undefined ? {} : { preflight: rig.preflight }), ...(vm === undefined ? {} : { vmInstall: async () => vm }) };
+  const doctor: DoctorHost = { platform: "linux", shellVars: [], engine: createClaudeKit(spawn, { launch: testLaunch() }), home: root, sandbox: fakeSandboxHost(), scopeSupport: SCOPES_OK, closerSupport: { ok: true, python3: "/usr/bin/python3" }, ...(rig.preflight === undefined ? {} : { preflight: rig.preflight }), ...(vm === undefined ? {} : { vmInstall: async () => vm }) };
   const code = await runCli({
     argv,
     home: root,

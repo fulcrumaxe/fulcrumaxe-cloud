@@ -23,6 +23,8 @@
  * the variables would only be friction, since the agent can rebuild them, so this is a known limit of the scope-based proof and not a boundary. The kill
  * path reports what it could count (`survivors`), and `host_stopped` carries that number after a forced stop.
  */
+import { scopedLaunch, type ScopeTools } from "../sandbox/jobLimits.js";
+import { JOB_KEEP_FD } from "../sandbox/serviceSandbox.js";
 import { MODEL_ID_PATTERN, USAGE_TOKENS_MAX } from "@fulcrumaxe/runner-protocol";
 import { EngineStateError, removeStateFile, writeJsonAtomic } from "../engineBridge/stateFiles.js";
 import { ENGINE_HOST_FILE, readHaltFile, readHostHandle, type EngineHostHandle } from "../engineBridge/halt.js";
@@ -149,6 +151,13 @@ export interface HostSpawnSpec {
   env: Record<string, string>;
 }
 
+/** The default launch: the scope and the descriptor closer (0 to 2 kept), the bus variables left in place. `refusal` has already turned away a start with no tools, so a missing one here is a bug and throws. */
+function defaultLaunch(tools: Pick<ScopeTools, "systemdRun" | "env" | "python3"> | undefined, unit: string, claudePath: string, args: string[]): { file: string; args: string[] } {
+  if (tools === undefined) throw new EngineStateError("the host has no scope and closer programs to start through");
+  const chain = scopedLaunch(tools, unit.replace(/\.scope$/, ""), undefined, claudePath, args, JOB_KEEP_FD, { keepBus: true });
+  return { file: chain.command, args: chain.args };
+}
+
 /** What the end of one turn tells the ticker (EB-12b), read from the stream's `result` line and nothing else of it. `usage` is left out unless all four totals are safe ints. */
 export interface TurnResult {
   ok: boolean;
@@ -211,6 +220,11 @@ export interface SupervisorDeps {
    * systemd to ask and the unit is already the scope, so the caller runs the program directly: the kill path is then the process group.
    */
   wrapLaunch?: ((program: string, args: string[], unit: string) => { file: string; args: string[] }) | undefined;
+  /**
+   * The programs of the default launch (no `wrapLaunch`): `systemd-run --user --scope` makes the scope, and the descriptor closer (a real python3, `detectCloser`) runs first inside it and closes everything above descriptors 0 to 2, the
+   * three pipes the host is started with. The bus variables stay in the host's environment (`keepBus`): its decide socket is found through `XDG_RUNTIME_DIR`. Absent with no `wrapLaunch`: the start is refused as `platform_kill_unverified`.
+   */
+  scopeTools?: Pick<ScopeTools, "systemdRun" | "env" | "python3"> | undefined;
   log: HostLog;
   emit: (event: HostEvent) => void;
   now: () => number;
@@ -297,6 +311,8 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
   async function refusal(): Promise<RefusalReason | undefined> {
     if (deps.uid === 0) return "running_as_root";
     if (deps.platform !== "linux" || !(await deps.scopeAvailable())) return "platform_kill_unverified";
+    // The default launch cannot be built without its programs: a start that would leave the host every descriptor the runner has open is refused.
+    if (deps.wrapLaunch === undefined && deps.scopeTools === undefined) return "platform_kill_unverified";
     try {
       const state = deps.readBridgeState();
       if (state === undefined || !state.bridge_enabled) return "bridge_disabled";
@@ -591,7 +607,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
     keySource = undefined;
     const before = mustStop();
     if (before !== undefined) return before;
-    const wrapped = deps.wrapLaunch?.(deps.claudePath, args, unit) ?? { file: "systemd-run", args: ["--user", "--scope", "--quiet", `--unit=${unit.replace(/\.scope$/, "")}`, "--", deps.claudePath, ...args] };
+    const wrapped = deps.wrapLaunch?.(deps.claudePath, args, unit) ?? defaultLaunch(deps.scopeTools, unit, deps.claudePath, args);
     const secrets = deps.secretEnv?.() ?? {};
     const child = deps.launch({ ...wrapped, cwd: checkout, env: { ...deps.env, ...secrets } });
     current = child;

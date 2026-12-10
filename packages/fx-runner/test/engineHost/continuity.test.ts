@@ -1,4 +1,4 @@
-import { fakeSpawnArgs } from "./fakeSpawnArgs.js";
+import { fakeSpawnArgs, programStart, SCOPE_TOOLS } from "./fakeSpawnArgs.js";
 import { spawn } from "node:child_process";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -108,7 +108,7 @@ function setup(): World {
 /** Starts the fake CLI the way the real launch does (its own process group), from the argument vector the supervisor built. */
 const launchFake = (spec: HostSpawnSpec, extraEnv: Record<string, string> = {}) => {
   w.specs.push(spec);
-  const sep = spec.args.indexOf("--");
+  const sep = programStart(spec.args) - 1;
   const [file, ...rest] = fakeSpawnArgs(spec.args).slice(sep + 1);
   const child = spawn(file ?? "", rest, { cwd: spec.cwd, env: { ...spec.env, ...extraEnv }, detached: true, stdio: ["pipe", "pipe", "pipe"] });
   child.stdout.setEncoding("utf8");
@@ -149,7 +149,7 @@ function makeSupervisor(events: HostEvent[], over: Partial<Parameters<typeof cre
     startTimeOf: (pid) => `st-${pid}`,
     isOurHost: () => false,
     acquireLock: () => acquireHostLock(w.state, uid, { ownPid: process.pid, isAlive: alive, startOf: (pid) => (pid === process.pid ? "T0" : undefined) }),
-    scopeAvailable: async () => true,
+    scopeAvailable: async () => true, scopeTools: SCOPE_TOOLS,
     killHost: async (h) => {
       process.kill(-h.pid, "SIGKILL");
     },
@@ -805,7 +805,7 @@ describe("EB-12c hardening round", () => {
     launch: (spec) => launchFake(spec, { FAKE_KEY_SOURCE: "none" }),
     env: w.fakeEnv,
     isAlive: alive,
-    scopeAvailable: async () => true,
+    scopeAvailable: async () => true, scopeTools: SCOPE_TOOLS,
     killHost: async (h) => void process.kill(-h.pid, "SIGKILL"),
     killScope: async () => undefined,
     now: () => w.now.t,
@@ -947,7 +947,7 @@ describe("EB-12c.6 the tick label follows the init line through the real command
       launch: (spec) => launchFake(spec, { FAKE_KEY_SOURCE: "apiKeyHelper" }),
       env: w.fakeEnv,
       isAlive: alive,
-      scopeAvailable: async () => true,
+      scopeAvailable: async () => true, scopeTools: SCOPE_TOOLS,
       killHost: async (h) => void process.kill(-h.pid, "SIGKILL"),
       killScope: async () => undefined,
       now: () => w.now.t,
@@ -985,7 +985,7 @@ describe("host turn usage reaches the spool as usage_tick events", () => {
       launch: (spec) => launchFake(spec, extraEnv),
       env: w.fakeEnv,
       isAlive: alive,
-      scopeAvailable: async () => true,
+      scopeAvailable: async () => true, scopeTools: SCOPE_TOOLS,
       killHost: async (h) => void process.kill(-h.pid, "SIGKILL"),
       killScope: async () => undefined,
       now: () => w.now.t,
@@ -1035,7 +1035,7 @@ describe("EB-12c fx-runner engine-host start: every feed is wired to a real sour
       launch: (spec) => launchFake(spec, { FAKE_COMPACT_AFTER: "3", FAKE_KEY_SOURCE: "none" }),
       env: w.fakeEnv,
       isAlive: alive,
-      scopeAvailable: async () => true,
+      scopeAvailable: async () => true, scopeTools: SCOPE_TOOLS,
       killHost: async (h) => void process.kill(-h.pid, "SIGKILL"),
       killScope: async () => undefined,
       now: () => w.now.t,
@@ -1087,7 +1087,7 @@ describe("EB-12c fx-runner engine-host start: every feed is wired to a real sour
   });
   it("a refused start leaves no spool and no session file behind", async () => {
     writeFileSync(path.join(w.state, BRIDGE_STATE_FILE), JSON.stringify({ repo_gh_id: "4242", bridge_enabled: true, operate_enabled: false, repo_checkout: w.checkout, written_at: Date.now() }), { mode: 0o600 });
-    const rt = { platform: "linux", locateClaude: () => w.claude, inspectClaude: async () => true, ownPid: process.pid, processStart: () => "T0", readCgroup: () => undefined, onProcessExit: () => undefined, launch: () => { throw new Error("no spawn"); }, env: {}, isAlive: alive, scopeAvailable: async () => true, killHost: async () => undefined, killScope: async () => undefined, now: () => w.now.t, after, shutdown: () => new Promise(() => undefined) } as EngineHostRuntime;
+    const rt = { platform: "linux", locateClaude: () => w.claude, inspectClaude: async () => true, ownPid: process.pid, processStart: () => "T0", readCgroup: () => undefined, onProcessExit: () => undefined, launch: () => { throw new Error("no spawn"); }, env: {}, isAlive: alive, scopeAvailable: async () => true, scopeTools: SCOPE_TOOLS, killHost: async () => undefined, killScope: async () => undefined, now: () => w.now.t, after, shutdown: () => new Promise(() => undefined) } as EngineHostRuntime;
     expect(await engineHostCommand(["start"], { out: () => undefined, stateDir: w.runnerState } as never, { engineStateDirOverride: w.state, home: w.dir, deps: { platform: "linux", uid } as never, runtime: rt })).toBe(1);
     expect(existsSync(path.join(w.state, SPOOL_FILE))).toBe(false);
     expect(existsSync(path.join(w.state, SESSION_FILE))).toBe(false);

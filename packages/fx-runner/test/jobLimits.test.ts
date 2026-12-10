@@ -5,8 +5,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { GitCaptured } from "../src/daemon/git.js";
 import { GIB } from "../src/daemon/footprints.js";
 import { DEFAULT_SETTINGS, DEFAULT_BUDGET, type RunnerSettings } from "../src/runnerSettings.js";
-import { UNENFORCED_HEAVY, UNENFORCED_LINE, UNENFORCED_TOTAL, budgetsOf, capUnenforced, createScopeLimits, detectScopeSupport, scopedLaunch } from "../src/sandbox/jobLimits.js";
-import { CLOSE_EXTRA_FDS, CLOSER_PYTHON_MISSING, CLOSER_PYTHON_SCRIPT } from "../src/sandbox/serviceSandbox.js";
+import { JobStartRefused, UNENFORCED_HEAVY, UNENFORCED_LINE, UNENFORCED_TOTAL, budgetsOf, capUnenforced, closerLaunch, createCloserLimits, createScopeLimits, detectCloser, detectScopeSupport, findLaunchTools, scopedLaunch, setUpJobLimits } from "../src/sandbox/jobLimits.js";
+import { CLOSE_EXTRA_FDS, CLOSER_PYTHON_MISSING, CLOSER_PYTHON_OWNER, CLOSER_PYTHON_SCRIPT, CLOSER_PYTHON_UNCHECKED, CLOSER_PYTHON_WRITABLE, resolveCloserPython, type CloserPythonIo } from "../src/sandbox/serviceSandbox.js";
 
 /** The first bytes of a real program: the closer's python3 must be one (a script is refused). */
 const ELF = Buffer.from([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0]);
@@ -135,7 +135,7 @@ describe("whether scopes work here", () => {
     symlinkSync("python3.12", path.join(tools, "python3"));
   });
   afterAll(() => rmSync(tools, { recursive: true, force: true }));
-  const base = () => ({ platform: "linux" as const, uid: 1000, searchPath: tools, fallbackDirs: [] as string[], isDir: () => true, readText: () => "cpu io memory pids\n" });
+  const base = () => ({ platform: "linux" as const, uid: 1000, searchPath: tools, fallbackDirs: [] as string[], isDir: () => true, readText: () => "cpu io memory pids\n", stat: () => ({ uid: 0, mode: 0o100755 }) });
   const capture = (code: number | null) => async (): Promise<GitCaptured> => ({ code, stdout: "", timedOut: false });
 
   it("macOS is not Linux: nothing to enforce", async () => {
@@ -223,5 +223,98 @@ describe("the cap the scope was started with (D#6 CARD-OOM-CAUSE-WORDS)", () => 
     released.release?.(RUN);
     expect(released.memoryCap?.(RUN)).toBeUndefined();
     expect(released.memoryCap?.("00000000-0000-4000-8000-000000000000")).toBeUndefined();
+  });
+});
+
+describe("D#587 which python3 may close the descriptors", () => {
+  const io = (over: Partial<CloserPythonIo> & { real?: string } = {}): CloserPythonIo => ({ realPath: () => over.real ?? "/usr/bin/python3.12", head: (_target, length) => ELF.subarray(0, length), stat: () => ({ uid: 0, mode: 0o100755 }), ...over });
+
+  it("a real ELF program owned by root and not writable by group or others is accepted, as its real path", () => {
+    expect(resolveCloserPython("/usr/bin/python3", io())).toEqual({ ok: true, python3: "/usr/bin/python3.12" });
+  });
+
+  it("a program inside the Nix store is accepted whoever owns it (a single-user store belongs to a login), when nothing can write it but its owner", () => {
+    const store = ["", "nix", "store", "abc-python3-3.12", "bin", "python3.12"].join("/");
+    expect(resolveCloserPython("/usr/bin/python3", io({ real: store, stat: () => ({ uid: 1000, mode: 0o100555 }) }))).toEqual({ ok: true, python3: store });
+    // a path that only starts like the store is not in it
+    expect(resolveCloserPython("/usr/bin/python3", io({ real: "/nix/storefront/python3", stat: () => ({ uid: 1000, mode: 0o100755 }) }))).toEqual({ ok: false, reason: CLOSER_PYTHON_OWNER });
+  });
+
+  it("each refusal has its own fixed reason: missing, script, a foreign owner, group- or other-writable, unreadable owner", () => {
+    expect(resolveCloserPython(undefined, io())).toEqual({ ok: false, reason: CLOSER_PYTHON_MISSING });
+    expect(resolveCloserPython("/x/python3", io({ realPath: () => undefined }))).toEqual({ ok: false, reason: CLOSER_PYTHON_MISSING });
+    expect(resolveCloserPython("/x/python3", io({ head: () => Buffer.from("#!/bi") }))).toEqual({ ok: false, reason: CLOSER_PYTHON_SCRIPT });
+    expect(resolveCloserPython("/home/a/.pyenv/python3", io({ real: "/home/a/.pyenv/python3.12", stat: () => ({ uid: 1000, mode: 0o100755 }) }))).toEqual({ ok: false, reason: CLOSER_PYTHON_OWNER });
+    expect(resolveCloserPython("/x/python3", io({ stat: () => ({ uid: 0, mode: 0o100775 }) }))).toEqual({ ok: false, reason: CLOSER_PYTHON_WRITABLE });
+    expect(resolveCloserPython("/x/python3", io({ stat: () => ({ uid: 0, mode: 0o100757 }) }))).toEqual({ ok: false, reason: CLOSER_PYTHON_WRITABLE });
+    expect(resolveCloserPython("/x/python3", io({ stat: () => undefined }))).toEqual({ ok: false, reason: CLOSER_PYTHON_UNCHECKED });
+    // the owner is judged before the mode: a program that is neither root's nor the store's is a foreign one whatever its mode
+    expect(resolveCloserPython("/x/python3", io({ stat: () => ({ uid: 1000, mode: 0o100777 }) }))).toEqual({ ok: false, reason: CLOSER_PYTHON_OWNER });
+    for (const reason of [CLOSER_PYTHON_OWNER, CLOSER_PYTHON_WRITABLE, CLOSER_PYTHON_UNCHECKED]) expect(reason).toMatch(/^python3 /);
+  });
+});
+
+describe("D#587 jobs on a machine with no scopes", () => {
+  let tools: string;
+  beforeAll(() => {
+    tools = mkdtempSync(path.join(tmpdir(), "d587-tools-"));
+    for (const name of ["systemd-run", "systemctl", "env"]) writeFileSync(path.join(tools, name), "#!/bin/sh\n", { mode: 0o755 });
+    writeFileSync(path.join(tools, "python3"), ELF, { mode: 0o755 });
+  });
+  afterAll(() => rmSync(tools, { recursive: true, force: true }));
+  const deps = (over: Record<string, unknown> = {}) => ({ platform: "linux" as const, uid: 1000, searchPath: tools, fallbackDirs: [] as string[], isDir: () => false, readText: () => undefined, stat: () => ({ uid: 0, mode: 0o100755 }), capture: async (): Promise<GitCaptured> => ({ code: 0, stdout: "", timedOut: false }), ...over });
+  const budgets = () => budgetsOf(settings());
+  const wrapIt = (l: { wrap: (job: { runId: string; role: string }, c: string, a: readonly string[], e: Record<string, string>) => { command: string; args: string[]; env: Record<string, string> } }) => l.wrap({ runId: RUN, role: "executor" }, "/opt/claude", ["--print"], { PATH: "/usr/bin", KEY: "v" });
+
+  it("no user manager but a usable python3: not enforced, and every job still starts through the closer, keeping 0 to 2, with its own environment untouched", async () => {
+    const set = await setUpJobLimits(deps(), budgets);
+    expect(set).toMatchObject({ enforced: false, reason: "no systemd user manager is running for this user", closer: { ok: true } });
+    const wrapped = wrapIt(set.limits!);
+    expect(wrapped.command).toBe(realpathSync(path.join(tools, "python3")));
+    expect(wrapped.args).toEqual(["-I", "-S", "-c", CLOSE_EXTRA_FDS, "2", "--", "/opt/claude", "--print"]);
+    expect(wrapped.env).toEqual({ PATH: "/usr/bin", KEY: "v" });
+    expect(await set.limits!.exceeded(RUN)).toBe(false);
+  });
+
+  it("scopes that work still win: enforced, and the closer is in the scope chain", async () => {
+    const set = await setUpJobLimits(deps({ isDir: () => true, readText: () => "cpu io memory pids\n" }), budgets);
+    expect(set.enforced).toBe(true);
+    expect(wrapIt(set.limits!).args).toContain(CLOSE_EXTRA_FDS);
+  });
+
+  it("no usable python3 on a machine with no scopes: no job starts, with the closer's fixed reason (never a launch without the closer)", async () => {
+    for (const [stat, reason] of [[() => ({ uid: 1000, mode: 0o100755 }), CLOSER_PYTHON_OWNER], [() => ({ uid: 0, mode: 0o100777 }), CLOSER_PYTHON_WRITABLE], [() => undefined, CLOSER_PYTHON_UNCHECKED]] as const) {
+      const set = await setUpJobLimits(deps({ stat }), budgets);
+      expect(set).toMatchObject({ enforced: false, reason, closer: { ok: false, reason } });
+      expect(() => wrapIt(set.limits!)).toThrow(JobStartRefused);
+      expect(() => wrapIt(set.limits!)).toThrow(reason);
+    }
+    const none = await setUpJobLimits(deps({ searchPath: "/nonexistent-d587" }), budgets);
+    expect(() => wrapIt(none.limits!)).toThrow(CLOSER_PYTHON_MISSING);
+  });
+
+  it("no usable python3 on a machine WITH scopes refuses too: the scope chain is not a way around the closer", async () => {
+    const set = await setUpJobLimits(deps({ isDir: () => true, readText: () => "cpu io memory pids\n", stat: () => ({ uid: 1000, mode: 0o100755 }) }), budgets);
+    expect(() => wrapIt(set.limits!)).toThrow(CLOSER_PYTHON_OWNER);
+  });
+
+  it("not Linux: no limits and no closer, as before (the closer lists the proc file system)", async () => {
+    expect(await setUpJobLimits(deps({ platform: "darwin" }), budgets)).toEqual({ enforced: false, reason: "this is not Linux" });
+  });
+
+  it("detectCloser and findLaunchTools say the same thing: the tools only when python3, systemd-run and env are all there", () => {
+    expect(detectCloser(deps())).toEqual({ ok: true, python3: realpathSync(path.join(tools, "python3")) });
+    expect(findLaunchTools(deps())).toEqual({ systemdRun: path.join(tools, "systemd-run"), env: path.join(tools, "env"), python3: realpathSync(path.join(tools, "python3")) });
+    expect(findLaunchTools(deps({ stat: () => undefined }))).toBeUndefined();
+    expect(findLaunchTools(deps({ searchPath: "/nonexistent-d587" }))).toBeUndefined();
+  });
+
+  it("the closer's keep descriptor is only 2 to 9, in both chains; the scope chain can leave the bus variables in place and carry no limit properties", () => {
+    for (const bad of [0, 1, 10, 2.5]) expect(() => closerLaunch("/p", "/c", [], bad)).toThrow(TypeError);
+    expect(createCloserLimits({ ok: true, python3: "/p" }).wrap({ runId: RUN, role: "x" }, "/c", ["a"], {}).args.slice(-3)).toEqual(["--", "/c", "a"]);
+    const chain = scopedLaunch(TOOLS, "fx-engine-host-1", undefined, "/opt/claude", ["--x"], 2, { keepBus: true }).args;
+    expect(chain).toEqual(["--user", "--scope", "--quiet", "--unit=fx-engine-host-1", "--", TOOLS.python3, "-I", "-S", "-c", CLOSE_EXTRA_FDS, "2", "--", "/opt/claude", "--x"]);
+    expect(chain).not.toContain("-p");
+    expect(chain).not.toContain("-u");
   });
 });

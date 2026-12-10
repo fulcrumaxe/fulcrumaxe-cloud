@@ -63,7 +63,7 @@ import { createRepoLookup } from "../engineSession/repoLookup.js";
 import { createSetupRepos } from "../setup/setupRepos.js";
 import { daemonInventorySource, daemonSandboxLifecycle } from "../vm/sandboxd/management.js";
 import { createMicrovmGate } from "../daemon/microvmGate.js";
-import { budgetsOf, capUnenforced, detectScopeSupport, setUpJobLimits, UNENFORCED_LINE, type Budgets, type JobLimits } from "../sandbox/jobLimits.js";
+import { budgetsOf, capUnenforced, detectScopeSupport, JOBS_REFUSED_LINE, setUpJobLimits, UNENFORCED_LINE, type Budgets, type CloserSupport, type JobLimits } from "../sandbox/jobLimits.js";
 import { createJobsInHand } from "../daemon/jobsInHand.js";
 import { readVerifyAnswer } from "../daemon/answerFile.js";
 import { createVerifyLocal } from "../daemon/verifyLocal.js";
@@ -175,6 +175,8 @@ export interface RunHost {
   askTimed?: ((question: string, timeoutMs: number, signal?: AbortSignal) => Promise<string | undefined>) | undefined;
   /** `XDG_RUNTIME_DIR`, looked up by name by the caller: where the user's systemd manager listens (per-job limits, D#6 C43-5). */
   xdgRuntimeDir?: string | undefined;
+  /** The owner and mode of the closer's python3 (`SupportDeps.stat`); left out, the file system's. A seam for a test whose python3 is a file it wrote itself. */
+  closerStat?: ((target: string) => { uid: number; mode: number } | undefined) | undefined;
   /** D#845 ON-13b1 (Ruling 115): hold the engine session's supervisor in the standard tier's unit (`FX_ENGINE_SUPERVISE=1`). Off by default: the idle holder stays until a real bwrap run proves the supervisor can start the CLI inside the host guest's sandbox (`dirname(binaryPath)` is no-access there). */
   engineSupervise?: boolean | undefined;
   /** The argument vectors of the processes in one cgroup, read by the entry point. The standard tier uses it to tell a session holder an earlier build left in the host mode's scope name from a host; absent, such a scope is left alone. */
@@ -212,7 +214,7 @@ export interface RunHooks {
   /** What the machine has free (default: the real one). */
   probe?: ResourceProbe;
   /** Whether per-job limits are enforced, and the limits to start jobs under (default: tried on the real machine through the engine's process start). */
-  jobLimits?: { enforced: boolean; limits?: JobLimits; reason?: string };
+  jobLimits?: { enforced: boolean; limits?: JobLimits; reason?: string; closer?: CloserSupport };
   /** A test seam: handed the live microVM stack exactly as the command composed it (only when every part was there), so a test can start a VM through its port. */
   onMicrovmBuilt?: (live: LiveMicrovm) => void;
   /** A test seam: told, once the hello is answered, whether the conflict verdict may be sent on a merge report. */
@@ -422,8 +424,9 @@ export async function runCommand(ctx: CommandContext, host: RunHost, hooks: RunH
   // Per-job hard limits (D#6 C43-5): tried once here. Without them the runner holds back (2 jobs, 1 heavy) and says so.
   const footprints = createFootprintStore(stateDir);
   const budgets = (): Budgets => budgetsOf(loadSettings(stateDir), footprints.classEstimate("heavy").memBytes, hooks.probe?.read().totalMemBytes ?? machineMemoryBytes());
-  const { enforced, limits, reason } = hooks.jobLimits ?? (await setUpJobLimits({ platform: host.platform, uid: host.uid, runtimeDir: host.xdgRuntimeDir, searchPath, capture: host.engine.capture, isDir: host.sandbox.isDir, readText: host.sandbox.readText }, budgets));
-  if (!enforced) ctx.out(`fx-runner: ${UNENFORCED_LINE}${reason === undefined ? "" : ` (${reason})`}`);
+  const { enforced, limits, reason, closer } = hooks.jobLimits ?? (await setUpJobLimits({ platform: host.platform, uid: host.uid, runtimeDir: host.xdgRuntimeDir, searchPath, capture: host.engine.capture, isDir: host.sandbox.isDir, readText: host.sandbox.readText, ...(host.closerStat === undefined ? {} : { stat: host.closerStat }) }, budgets));
+  if (closer?.ok === false) ctx.out(`fx-runner: ${JOBS_REFUSED_LINE} (${closer.reason})`);
+  else if (!enforced) ctx.out(`fx-runner: ${UNENFORCED_LINE}${reason === undefined ? "" : ` (${reason})`}`);
 
   const ledgerFile = path.join(stateDir, LEDGER_FILE);
   removeStaleLedgerTemp(ledgerFile, ctx.now());
@@ -916,7 +919,7 @@ export async function runCommand(ctx: CommandContext, host: RunHost, hooks: RunH
       const setupRepos = createSetupRepos({ git: setupParts.git, gitLarge: setupParts.gitLarge, mirrors, workspaceRoot, scratchDir: setupParts.scratch });
       const setupWith = (slice: Parameters<typeof createProjectSetupHandler>[0]["vm"]) => createProjectSetupHandler({ client, vm: slice, engineStateHome: home, usernsBlocked: () => appArmorBlocksUserns(host.sandbox, findTool("bwrap", searchPath), searchPath), apply: setupParts.apply, logDir: path.join(home, ".local", "state", "fx-runner", "setup"), push: { git: setupParts.git, client, revoke: (token) => setupRevoker.revokeToken(token), snapshotsRoot: path.join(stateDir, "git-snapshots") }, repos: setupRepos });
       const guestPath = cleanEnv(credentials, envOptions).PATH ?? searchPath;
-      const guestDeps: HostGuestDeps | undefined = host.engine.installCapture === undefined || host.selfCommand === undefined ? undefined : { start: host.engine.installCapture, host: host.sandbox, platform: host.platform, home, stateDir, binaryDir: path.dirname(binaryPath), jobsRoot: path.join(path.dirname(mirrorsRoot), "setup-guests"), cacheDir: path.dirname(mirrorsRoot), searchPath: guestPath, selfCommand: host.selfCommand, uid: host.uid, wsl: host.sandbox.wsl };
+      const guestDeps: HostGuestDeps | undefined = host.engine.installCapture === undefined || host.selfCommand === undefined ? undefined : { start: host.engine.installCapture, host: host.sandbox, platform: host.platform, home, stateDir, binaryDir: path.dirname(binaryPath), jobsRoot: path.join(path.dirname(mirrorsRoot), "setup-guests"), cacheDir: path.dirname(mirrorsRoot), searchPath: guestPath, selfCommand: host.selfCommand, uid: host.uid, wsl: host.sandbox.wsl, closer };
       const standardVm = guestDeps === undefined ? undefined : createHostSetupVm(guestDeps);
       const setupHandler = setupHandlerFor({ microvm: vmDeps === undefined ? undefined : setupWith(vmDeps), standard: standardVm === undefined ? undefined : setupWith(standardVm) }, () => effectiveEngine(engine, loadSettings(stateDir).sandboxEngine));
       // D#845 ON-15b: `engine_update` runs on the same two guests; the repository's name comes from this machine's own mirror and the base is the mirror's default-branch tip after a sync.
@@ -971,7 +974,7 @@ export async function runCommand(ctx: CommandContext, host: RunHost, hooks: RunH
               state: async (name) => (await vm.port.sandboxState?.({ runId: "", sandboxName: name, sessionId: "" })) ?? "unknown",
               ...sessionCommon,
             });
-      const scopes = guestDeps === undefined || sessionCommon === undefined ? undefined : await detectScopeSupport({ platform: host.platform, uid: host.uid, runtimeDir: host.xdgRuntimeDir, searchPath, capture: host.engine.capture, isDir: host.sandbox.isDir, readText: host.sandbox.readText });
+      const scopes = guestDeps === undefined || sessionCommon === undefined ? undefined : await detectScopeSupport({ platform: host.platform, uid: host.uid, runtimeDir: host.xdgRuntimeDir, searchPath, capture: host.engine.capture, isDir: host.sandbox.isDir, readText: host.sandbox.readText, ...(host.closerStat === undefined ? {} : { stat: host.closerStat }) });
       // A standard-tier machine whose user manager cannot hold a scope says why, once, in a fixed sentence. The standard tier never lists the session capability yet (its session is an idle holder with no channel), and the cloud refuses a start for it by name.
       if (scopes?.ok === false && sessionCommon !== undefined && vm === undefined) ctx.out(`fx-runner: engine sessions are not available on this machine (${scopes.reason})`);
       // D#587 bug 21: the standard tier's model relay (host-side token, placeholder in the sandbox), only where the supervisor is on

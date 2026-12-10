@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { homedir } from "node:os";
 import path from "node:path";
@@ -10,7 +10,9 @@ import { buildWorkspaceArchive } from "../../src/daemon/vmArchive.js";
 import { applyBundle } from "../../src/daemon/vmBundle.js";
 import { runInstall } from "../../src/engines/claude/capture.js";
 import type { InstallCapture } from "../../src/daemon/engineKit.js";
+import { detectCloser } from "../../src/sandbox/jobLimits.js";
 import { createSandboxHost } from "../../src/sandbox/probeHost.js";
+import { CLOSE_EXTRA_FDS } from "../../src/sandbox/serviceSandbox.js";
 import { createHostGuest, createHostSetupVm, type HostGuestDeps } from "../../src/setup/hostGuest.js";
 import { createProjectSetupHandler, type ProjectSetupDeps, type SetupRepos } from "../../src/setup/projectSetup.js";
 import { projectSetupPolicy, workflowPolicy } from "../../src/setup/setupPolicy.js";
@@ -33,6 +35,7 @@ import { fixtureRepo, git, hostDeps, hostWorkspace, localGuest } from "../vm/wor
  */
 const BWRAP = ["/run/current-system/sw/bin/bwrap", "/usr/bin/bwrap", "/bin/bwrap"].find((candidate) => existsSync(candidate));
 const usable = BWRAP !== undefined && checkCanLaunch(BWRAP);
+const closerHere = detectCloser({ searchPath: process.env["PATH"] ?? "" });
 
 const SENTINEL = "FX-ON8E-HOME-SENTINEL";
 let base: string;
@@ -62,6 +65,7 @@ function depsFor(): HostGuestDeps {
     searchPath: process.env["PATH"] ?? "/usr/bin:/bin",
     selfCommand: [process.execPath, bundle],
     uid: process.getuid?.(),
+    closer: closerHere,
     egress: {
       lookup: async (host) => [{ address: host === "pypi.org" ? "10.1.2.3" : "93.184.216.34", family: 4 }],
       connect: () => net.connect(upstreamPort, "127.0.0.1"),
@@ -641,4 +645,51 @@ describe.skipIf(!usable)("the runner's cache directory is hidden from the guest"
     expect(JSON.parse((await g.run(process.execPath, ["-e", CONNECT_CLIENT, "registry.npmjs.org", "443"], guestEnvOf({}))).stdout.trim())).toContain("from-registry");
     await g.guest.close();
   }, 120_000);
+});
+
+/** The real closer's python3 on this machine; a machine whose python3 the rules refuse (a wrapper, a user-owned build) skips the closer tests, and `doctor` says why. */
+describe.skipIf(!usable || !closerHere.ok)("D#587 the closer in front of a guest command that is not held", () => {
+  it("S-17: a descriptor the runner left open is not in the command (real bubblewrap, real seccomp feed), and the same start without the closer does leak it", async () => {
+    const hard = Number.parseInt(spawnSync("sh", ["-c", "ulimit -Hn"], { encoding: "utf8" }).stdout.trim(), 10);
+    // a dozen descriptors at 4 to 15, below any hard limit a hosted runner has; checked rather than assumed
+    const leakCount = 12;
+    expect(Number.isFinite(hard) ? hard : Infinity).toBeGreaterThan(4 + leakCount + 8);
+    const file = openSync(process.execPath, "r");
+    const spawnLeaky = ((command: string, args: readonly string[], options: { stdio: unknown[] }) => spawn(command, args, { ...options, stdio: [...options.stdio, ...Array.from({ length: leakCount }, () => file)] } as never)) as unknown as Parameters<typeof runInstall>[0];
+    const seen: Array<{ command: string; args: string[]; env: Record<string, string>; cwd: string; feed: Buffer | undefined }> = [];
+    const leakyStart: InstallCapture = (command, args, env, cwd, timeoutMs, tailChars, signal, feed, onLine, onData) => {
+      seen.push({ command, args: [...args], env, cwd, feed });
+      return runInstall(spawnLeaky, command, args, env, cwd, timeoutMs, tailChars, signal, feed, onLine, onData);
+    };
+    try {
+      mkdirSync(jobsRoot, { recursive: true, mode: 0o700 });
+      const root = path.join(jobsRoot, `g-t${String(counter++)}`);
+      mkdirSync(root, { mode: 0o700 });
+      const { guest } = createHostGuest({ ...depsFor(), start: leakyStart }, `su-t${String(counter)}`, root);
+      const closed = await runInGuest(guest, { cmd: "ls", args: ["/proc/self/fd"] }, 30_000);
+      expect(closed.exitCode).toBe(0);
+      const inside = closed.stdout.split("\n").filter(Boolean).map(Number);
+      expect(inside).toEqual(expect.arrayContaining([0, 1, 2]));
+      // `ls` holds its own directory handle on the lowest free number, 4 (3 is the filter); nothing the runner side opened (4 to 15) is left
+      expect(inside.filter((n) => n > 4)).toEqual([]);
+      // the same start with the closer's words taken off: the sandbox hands every descriptor on, so the rig does leak, and the test above proves something
+      const chain = seen[0]!;
+      expect(chain.args.slice(0, 6)).toEqual(["-I", "-S", "-c", CLOSE_EXTRA_FDS, "3", "--"]);
+      let out = "";
+      await leakyStart(chain.args[6]!, chain.args.slice(7), chain.env, chain.cwd, 30_000, 4_000, undefined, chain.feed, undefined, (stream, chunk) => void (stream === "stdout" && (out += chunk.toString("utf8"))));
+      expect(out.split("\n").filter(Boolean).map(Number).filter((n) => n > 4).length, "the rig must leak without the closer, or the test proves nothing").toBeGreaterThan(5);
+    } finally {
+      closeSync(file);
+    }
+  }, 60_000);
+
+  it("a machine whose python3 was refused starts no guest command", async () => {
+    const g = createHostGuest({ ...depsFor(), closer: { ok: false, reason: "python3 was not found" } }, `su-t${String(counter++)}`, (() => {
+      mkdirSync(jobsRoot, { recursive: true, mode: 0o700 });
+      const root = path.join(jobsRoot, `g-t${String(counter++)}`);
+      mkdirSync(root, { mode: 0o700 });
+      return root;
+    })());
+    await expect(g.guest.runCommand({ cmd: "true", detached: true })).rejects.toMatchObject({ code: "sandbox_unavailable" });
+  });
 });

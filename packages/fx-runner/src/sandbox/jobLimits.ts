@@ -16,7 +16,7 @@ import { jobClassOfRole, type JobClass } from "@fulcrumaxe/runner-protocol";
 import type { GitCapture } from "../daemon/git.js";
 import { findTool } from "../daemon/nixShell.js";
 import { GIB } from "../daemon/footprints.js";
-import { readHeadOrUndefined, realPathOrUndefined } from "./probeHost.js";
+import { readHeadOrUndefined, realPathOrUndefined, statOrUndefined } from "./probeHost.js";
 import { CLOSE_EXTRA_FDS, JOB_KEEP_FD, resolveCloserPython } from "./serviceSandbox.js";
 import { BUDGET_MEMORY_GB, HEAVY_AUTO_FLOOR_GB, type RunnerSettings } from "../runnerSettings.js";
 
@@ -95,6 +95,8 @@ export interface SupportDeps {
   realPath?(target: string): string | undefined;
   /** The first bytes of a file, to tell a program from a script; default: the file system's. */
   readHead?(target: string, length: number): Buffer | undefined;
+  /** The owner and mode of a file, links followed; default: the file system's. */
+  stat?(target: string): { uid: number; mode: number } | undefined;
   /** Directories tried after `searchPath` (a service's PATH is often short). Default: the NixOS system profile, `/usr/bin` and `/bin`. */
   fallbackDirs?: readonly string[];
   capture: GitCapture;
@@ -118,7 +120,7 @@ export async function detectScopeSupport(deps: SupportDeps): Promise<ScopeSuppor
   if (systemdRun === undefined || systemctl === undefined || env === undefined) return { ok: false, reason: "systemd-run, systemctl or env was not found" };
   const uid = deps.uid;
   const runtimeDir = deps.runtimeDir ?? (uid === undefined ? undefined : `/run/user/${uid}`);
-  const python = resolveCloserPython(findTool("python3", search), { realPath: deps.realPath ?? realPathOrUndefined, head: deps.readHead ?? readHeadOrUndefined });
+  const python = resolveCloserPython(findTool("python3", search), { realPath: deps.realPath ?? realPathOrUndefined, head: deps.readHead ?? readHeadOrUndefined, stat: deps.stat ?? statOrUndefined });
   if (!python.ok) return { ok: false, reason: python.reason };
   if (uid === undefined || runtimeDir === undefined || !path.isAbsolute(runtimeDir) || !deps.isDir(runtimeDir)) return { ok: false, reason: "no systemd user manager is running for this user" };
   const controllers = deps.readText(`/sys/fs/cgroup/user.slice/user-${uid}.slice/user@${uid}.service/cgroup.controllers`)?.split(/\s+/) ?? [];
@@ -153,27 +155,88 @@ const CGROUP_PATH = /^\/[A-Za-z0-9_@.:\\-]+(?:\/[A-Za-z0-9_@.:\\-]+)*$/;
 const PEAK_FILES = ["memory.peak", "memory.max_usage_in_bytes"];
 const DEFAULT_CGROUP_ROOT = ["", "sys", "fs", "cgroup"].join("/");
 
-/** The limits for this machine: the scope limits where scopes work (and then they are enforced), else none and the reason. */
-export async function setUpJobLimits(deps: SupportDeps, budgets: () => Budgets): Promise<{ enforced: boolean; limits?: JobLimits; reason?: string }> {
-  const support = await detectScopeSupport(deps);
-  if (!support.ok) return { enforced: false, reason: support.reason };
-  return { enforced: true, limits: createScopeLimits({ tools: support.tools, runtimeDir: support.runtimeDir, budgets, capture: deps.capture, readText: deps.readText }) };
+/** What the descriptor closer can run as on this machine: the real python3, or the fixed reason there is none. */
+export type CloserSupport = { ok: true; python3: string } | { ok: false; reason: string };
+
+/**
+ * The closer's python3, found on its own, apart from whether scopes work (a machine without a systemd user manager still has jobs that must not inherit the runner's descriptors).
+ * The rules are `resolveCloserPython`'s. Linux only: the closer lists the process's descriptors in the proc file system, which other systems do not have the same way.
+ */
+export function detectCloser(deps: Pick<SupportDeps, "searchPath" | "fallbackDirs" | "realPath" | "readHead" | "stat">): CloserSupport {
+  const search = [deps.searchPath, ...(deps.fallbackDirs ?? FALLBACK_DIRS)].join(path.delimiter);
+  return resolveCloserPython(findTool("python3", search), { realPath: deps.realPath ?? realPathOrUndefined, head: deps.readHead ?? readHeadOrUndefined, stat: deps.stat ?? statOrUndefined });
+}
+
+/** The programs a scope-and-closer start needs (systemd-run, env and the closer's python3), or undefined when any is missing or refused. Nothing is started: this only looks. */
+export function findLaunchTools(deps: Pick<SupportDeps, "searchPath" | "fallbackDirs" | "realPath" | "readHead" | "stat">): Pick<ScopeTools, "systemdRun" | "env" | "python3"> | undefined {
+  const closer = detectCloser(deps);
+  const search = [deps.searchPath, ...(deps.fallbackDirs ?? FALLBACK_DIRS)].join(path.delimiter);
+  const systemdRun = findTool("systemd-run", search);
+  const env = findTool("env", search);
+  return closer.ok && systemdRun !== undefined && env !== undefined ? { systemdRun, env, python3: closer.python3 } : undefined;
+}
+
+/** Thrown by `JobLimits.wrap` when a job may not start at all; the message is one fixed sentence and holds nothing of the job. */
+export class JobStartRefused extends Error {
+  constructor(readonly reason: string) {
+    super(reason);
+    this.name = "JobStartRefused";
+  }
+}
+
+/** The one line for a machine whose jobs cannot be started, in the start-up output and `doctor`: without the closer a job would inherit whatever descriptors the runner has open. */
+export const JOBS_REFUSED_LINE = "jobs will not start on this machine: they would inherit the runner's open descriptors";
+
+/**
+ * The chain without a scope: the closer first, then the command. It keeps descriptors 0 to `keepFd` and replaces itself with the command, so the command's process is the one the caller spawned.
+ * The command's environment is the caller's own (nothing is added, nothing taken out).
+ */
+export function closerLaunch(python3: string, command: string, args: readonly string[], keepFd: number): { command: string; args: string[] } {
+  if (!Number.isInteger(keepFd) || keepFd < 2 || keepFd > 9) throw new TypeError("the descriptor to keep is not one the chain can keep");
+  return { command: python3, args: ["-I", "-S", "-c", CLOSE_EXTRA_FDS, String(keepFd), "--", command, ...args] };
 }
 
 /**
- * The program and arguments that start `command` in a transient scope named `unit` with this budget; the runner's bus variables are taken back out of the command's environment.
+ * Limits for a machine where nothing can be enforced: no scope, so no memory or task limit, but the descriptor closer still runs first (python3 found), or, with no usable python3, no job starts
+ * (`wrap` throws `JobStartRefused` with the closer's own fixed reason). Chosen over a Node-side spawn because Node's spawn closes nothing it did not open itself: a descriptor opened without close-on-exec
+ * (OpenSSL's fopen of the CA bundle) passes into the child whatever `stdio` says (test/jobLimits.real.test.ts proves it), so there is no way to close them without a program that does.
+ */
+export function createCloserLimits(closer: CloserSupport): JobLimits {
+  return {
+    wrap(_job, command, args, env) {
+      if (!closer.ok) throw new JobStartRefused(closer.reason);
+      return { ...closerLaunch(closer.python3, command, args, JOB_KEEP_FD), env };
+    },
+    async exceeded() {
+      return false;
+    },
+  };
+}
+
+/**
+ * The limits for this machine: the scope limits where scopes work (and then they are enforced); otherwise the closer alone (`createCloserLimits`), which also holds a machine with no usable python3 back from
+ * starting any job. Not Linux: no limits and no closer, as before (the closer reads the proc file system). `reason` is why nothing is enforced; `closer` is what the descriptor closer found.
+ */
+export async function setUpJobLimits(deps: SupportDeps, budgets: () => Budgets): Promise<{ enforced: boolean; limits?: JobLimits; reason?: string; closer?: CloserSupport }> {
+  if (deps.platform !== "linux") return { enforced: false, reason: "this is not Linux" };
+  const closer = detectCloser(deps);
+  if (!closer.ok) return { enforced: false, limits: createCloserLimits(closer), reason: closer.reason, closer };
+  const support = await detectScopeSupport(deps);
+  if (!support.ok) return { enforced: false, limits: createCloserLimits(closer), reason: support.reason, closer };
+  return { enforced: true, limits: createScopeLimits({ tools: support.tools, runtimeDir: support.runtimeDir, budgets, capture: deps.capture, readText: deps.readText }), closer };
+}
+
+/**
+ * The program and arguments that start `command` in a transient scope named `unit` with this budget (none: no limit properties, the scope only names and tracks the process); the runner's bus variables are taken back out
+ * of the command's environment unless `keepBus` says the command needs them (the engine host finds its decide socket through `XDG_RUNTIME_DIR`).
  * The chain begins with the descriptor closer: the command inherits 0, 1, 2 and the descriptors up to `keepFd` (the ones the caller passes on purpose, named at each call site), and nothing else the runner had open.
  */
-export function scopedLaunch(tools: ScopeTools, unit: string, budget: Budget, command: string, args: readonly string[], keepFd: number): { command: string; args: string[] } {
+export function scopedLaunch(tools: Pick<ScopeTools, "systemdRun" | "env" | "python3">, unit: string, budget: Budget | undefined, command: string, args: readonly string[], keepFd: number, options: { keepBus?: boolean } = {}): { command: string; args: string[] } {
   if (!Number.isInteger(keepFd) || keepFd < 2 || keepFd > 9) throw new TypeError("the descriptor to keep is not one the chain can keep");
-  return {
-    command: tools.systemdRun,
-    args: [
-      "--user", "--scope", "--quiet", `--unit=${unit}`,
-      "-p", `MemoryMax=${budget.memoryBytes}`, "-p", "MemorySwapMax=0", "-p", `TasksMax=${budget.tasks}`, "-p", "CPUWeight=100", "-p", "OOMPolicy=kill",
-      "--", tools.python3, "-I", "-S", "-c", CLOSE_EXTRA_FDS, String(keepFd), "--", tools.env, "-u", "XDG_RUNTIME_DIR", "-u", "DBUS_SESSION_BUS_ADDRESS", command, ...args,
-    ],
-  };
+  const limits = budget === undefined ? [] : ["-p", `MemoryMax=${budget.memoryBytes}`, "-p", "MemorySwapMax=0", "-p", `TasksMax=${budget.tasks}`, "-p", "CPUWeight=100", "-p", "OOMPolicy=kill"];
+  const closer = [tools.python3, "-I", "-S", "-c", CLOSE_EXTRA_FDS, String(keepFd), "--"];
+  const rest = options.keepBus === true ? [command, ...args] : [tools.env, "-u", "XDG_RUNTIME_DIR", "-u", "DBUS_SESSION_BUS_ADDRESS", command, ...args];
+  return { command: tools.systemdRun, args: ["--user", "--scope", "--quiet", `--unit=${unit}`, ...limits, "--", ...closer, ...rest] };
 }
 
 const RUN_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
