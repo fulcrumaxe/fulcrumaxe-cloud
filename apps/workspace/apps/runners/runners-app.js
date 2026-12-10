@@ -775,8 +775,11 @@ function mountApp(contentEl, launchArg) {
       drafts.delete(id);
       await signin.sendCode(id, code);
     };
-    const input = h("input", { type: "text", id: sid(s, "code"), class: "runners-input", autocomplete: "off", autocapitalize: "off", maxLength: 512, value: drafts.get(id) || "", "data-testid": "runners-signin-code",
+    const input = h("input", { type: "password", id: sid(s, "code"), class: "runners-input", autocomplete: "off", autocapitalize: "off", maxLength: 512, value: drafts.get(id) || "", "data-testid": "runners-signin-code",
       onInput: (e) => drafts.set(id, e.target.value), onKeydown: (e) => e.key === "Enter" && send() });
+    input.setAttribute("spellcheck", "false"); // h() skips false props, so it is set as an attribute
+    input.setAttribute("data-lpignore", "true");
+    input.setAttribute("data-1p-ignore", "true");
     const said = v.error ? h("p", { class: "runners-error", role: "alert", "data-testid": "runners-signin-error" }, v.error) : null;
     if (v.status === "pending") return box(h("p", { role: "status", "data-testid": "runners-signin-status" }, "Starting the sign-in on " + s.name + "…"), said);
     if (v.status === "code_ready") return box(h("p", { role: "status", "data-testid": "runners-signin-status" }, "Code sent. Waiting for " + s.name + "…"), said);
