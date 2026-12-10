@@ -68,6 +68,7 @@ core/theme-manager.js
 core/tray-update-indicator.js
 core/update-notification.js
 core/upgrade-modal.js
+core/wallpaper-gen.js
 core/window-manager.js
 core/workspace-actions.js
 core/*.css

@@ -6,7 +6,8 @@ import { FULCContextMenu } from "./context-menu.js";
 import { FULCHotCorners } from "./hot-corners.js";
 // D#37 WS-C2 criterion 11: persisted under storage-ns.js's fx:<ns>:
 // namespace, not a raw localStorage key.
-import { getItem, setItem } from "./storage-ns.js";
+import { getItem, setItem, removeItem, getNamespace } from "./storage-ns.js";
+import { FULCNotify } from "./notifications.js";
 
 export const FULCDesktop = {};
 (function () {
@@ -79,6 +80,7 @@ export const FULCDesktop = {};
   }
 
   // ── Wallpaper definitions ───────────────────────────────────────────
+  // The 4 built-ins; a generated wallpaper is `gen:<uuid>` and is resolved from the account's library (see the wallpaper system below).
   const WALLPAPERS = [
     { id: 'matrix',  label: 'Matrix Rain',  type: 'canvas' },
     { id: 'solid',   label: 'Solid Dark',   type: 'css', style: 'background: #0a0a0a;' },
@@ -86,6 +88,8 @@ export const FULCDesktop = {};
     { id: 'circuit', label: 'Circuit',      type: 'css', style: 'background-image: linear-gradient(rgba(var(--theme-rgb), 0.05) 1px, transparent 1px), linear-gradient(90deg, rgba(var(--theme-rgb), 0.05) 1px, transparent 1px); background-size: 40px 40px; background-color: #0a0a0a;' }
   ];
 
+  const DEFAULT_WALLPAPER = 'matrix';
+  const PREVIOUS_STORAGE_KEY = 'wallpaper-previous';
   const WALLPAPER_STORAGE_KEY = 'wallpaper';
 
   // ── Grid position persistence ───────────────────────────────────────
@@ -794,6 +798,8 @@ export const FULCDesktop = {};
   }
 
   // ── Desktop context menu ────────────────────────────────────────────
+  // Focusable (never a tab stop) so Shift+F10 / the Menu key, pressed after a click on the empty desktop, opens this menu.
+  surface.tabIndex = -1;
   surface.addEventListener('contextmenu', function (e) {
     if (e.target.closest('.desktop-icon')) return;
     if (!FULCContextMenu) return;
@@ -807,12 +813,7 @@ export const FULCDesktop = {};
         { label: 'Auto Arrange', action: function () { arrangeIcons('auto'); } }
       ]},
       { divider: true },
-      { label: 'Wallpaper', submenu: [
-        { label: 'Matrix Rain', action: function () { setWallpaper('matrix'); } },
-        { label: 'Solid Dark', action: function () { setWallpaper('solid'); } },
-        { label: 'Dot Grid', action: function () { setWallpaper('grid'); } },
-        { label: 'Circuit', action: function () { setWallpaper('circuit'); } }
-      ]},
+      { label: 'Wallpaper', submenu: wallpaperMenuItems() },
       { divider: true },
       { label: 'Refresh Desktop', action: function () { render(); } },
       { label: 'Reset Window Layout', action: function () {
@@ -828,33 +829,140 @@ export const FULCDesktop = {};
   });
 
   // ── Wallpaper system ────────────────────────────────────────────────
+  // The active choice is per browser (`wallpaper`), with the one before it under `wallpaper-previous`. A generated wallpaper is
+  // `gen:<uuid>`, shown from the account's library image. The rules for previous / undo / gone, the dialog and the server calls live in
+  // wallpaper-gen.js, loaded on first use so the boot path does not carry them (a built-in choice at boot never loads it).
+  let applyToken = 0;
+  const wallpaperRules = function () { return import('./wallpaper-gen.js'); };
+  const isGenerated = function (id) { return typeof id === 'string' && id.indexOf('gen:') === 0; };
+
   function getWallpaper() {
-    return getItem(WALLPAPER_STORAGE_KEY) || 'matrix';
+    return getItem(WALLPAPER_STORAGE_KEY) || DEFAULT_WALLPAPER;
+  }
+
+  function getPrevious() {
+    return getItem(PREVIOUS_STORAGE_KEY) || null;
+  }
+
+  function wallpaperState() {
+    return { current: getWallpaper(), previous: getPrevious() };
+  }
+
+  function persistWallpaper(state) {
+    setItem(WALLPAPER_STORAGE_KEY, state.current);
+    if (state.previous) setItem(PREVIOUS_STORAGE_KEY, state.previous);
+    else removeItem(PREVIOUS_STORAGE_KEY);
   }
 
   function setWallpaper(wallpaperId) {
-    setItem(WALLPAPER_STORAGE_KEY, wallpaperId);
-    applyWallpaper(wallpaperId);
+    return wallpaperRules().then(function (rules) {
+      const state = rules.afterApply(wallpaperState(), wallpaperId);
+      persistWallpaper(state);
+      applyWallpaper(state.current);
+    });
+  }
+
+  function undoWallpaper() {
+    return wallpaperRules().then(function (rules) {
+      const state = rules.afterUndo(wallpaperState());
+      if (!state) return;
+      persistWallpaper(state);
+      applyWallpaper(state.current);
+    });
+  }
+
+  // A wallpaper that is gone (deleted here, deleted elsewhere, or its image would not load) is never left active or remembered.
+  function wallpaperGone(goneId, withNotice) {
+    return wallpaperRules().then(function (rules) {
+      const wasActive = getWallpaper() === goneId;
+      persistWallpaper(rules.afterGone(wallpaperState(), goneId));
+      if (wasActive) applyWallpaper(getWallpaper());
+      if (wasActive && withNotice) FULCNotify.notify(rules.WORDS.gone, 'warning');
+    });
+  }
+
+  const SURFACE_BACKGROUND_PROPS = ['background', 'backgroundImage', 'backgroundSize', 'backgroundColor', 'backgroundPosition', 'backgroundRepeat'];
+  function clearSurfaceBackground() {
+    SURFACE_BACKGROUND_PROPS.forEach(function (prop) { surface.style[prop] = ''; });
+  }
+
+  function applyGenerated(wallpaperId, token) {
+    // The dark base goes on first, so the surface is never unstyled while the image loads; the image is checked before it is used, so
+    // a missing one (deleted on another device, expired session) falls back instead of leaving a blank desktop.
+    const rainCanvas = document.getElementById('rain-bg');
+    if (rainCanvas) rainCanvas.style.display = 'none';
+    clearSurfaceBackground();
+    surface.style.backgroundColor = '#0a0a0a';
+    surface.classList.add('wallpaper-active');
+    wallpaperRules().then(function (rules) {
+      if (token !== applyToken) return;
+      const gen = rules.genWallpaper(wallpaperId);
+      if (!gen) { wallpaperGone(wallpaperId, true); return; }
+      const probe = new Image();
+      probe.onload = function () {
+        if (token !== applyToken) return;
+        surface.style.backgroundImage = 'url("' + gen.url + '")';
+        surface.style.backgroundSize = 'cover';
+        surface.style.backgroundPosition = 'center';
+        surface.style.backgroundRepeat = 'no-repeat';
+        surface.setAttribute('data-wallpaper', gen.id);
+      };
+      probe.onerror = function () {
+        if (token !== applyToken) return;
+        wallpaperGone(gen.id, true);
+      };
+      probe.src = gen.url;
+    }, function () {
+      if (token === applyToken) wallpaperGone(wallpaperId, true);
+    });
   }
 
   function applyWallpaper(wallpaperId) {
-    const wp = WALLPAPERS.find(function (w) { return w.id === wallpaperId; }) || WALLPAPERS[0];
-
+    const token = ++applyToken;
+    const builtin = WALLPAPERS.find(function (w) { return w.id === wallpaperId; });
+    if (!builtin && isGenerated(wallpaperId)) { applyGenerated(wallpaperId, token); return; }
+    const wp = builtin || WALLPAPERS[0];
     const rainCanvas = document.getElementById('rain-bg');
+    surface.removeAttribute('data-wallpaper');
 
     if (wp.type === 'canvas') {
       if (rainCanvas) rainCanvas.style.display = '';
-      surface.style.background = '';
-      surface.style.backgroundImage = '';
-      surface.style.backgroundSize = '';
-      surface.style.backgroundColor = '';
+      clearSurfaceBackground();
       surface.classList.remove('wallpaper-active');
     } else {
       if (rainCanvas) rainCanvas.style.display = 'none';
+      clearSurfaceBackground();
       surface.setAttribute('style', surface.getAttribute('style') || '');
       surface.style.cssText += wp.style;
       surface.classList.add('wallpaper-active');
     }
+  }
+
+  // What the dialog needs from the desktop.
+  const wallpaperHost = {
+    signedIn: function () { return window.FULC_MODE === 'cloud' && !!getNamespace(); },
+    current: getWallpaper,
+    canUndo: function () { return !!getPrevious(); },
+    apply: setWallpaper,
+    undo: undoWallpaper,
+    onDeleted: function (id) { wallpaperGone(id, false); },
+    openModelKey: function () { if (window.FULCWM) window.FULCWM.open('model-key'); },
+    notify: function (text, kind) { FULCNotify.notify(text, kind === 'error' ? 'error' : 'info'); }
+  };
+
+  function openWallpaperDialog(view) {
+    wallpaperRules().then(function (rules) { rules.openGenerateDialog(wallpaperHost, view); });
+  }
+
+  // Generate... and My wallpapers open the same dialog: the library is its own view there (the context menu has one submenu level,
+  // so a list of rows with Apply and Delete does not fit under the Wallpaper entry).
+  function wallpaperMenuItems() {
+    const items = WALLPAPERS.map(function (w) { return { label: w.label, action: function () { setWallpaper(w.id); } }; });
+    items.push({ divider: true });
+    items.push({ label: 'Generate...', action: function () { openWallpaperDialog('make'); } });
+    items.push({ label: 'My wallpapers', action: function () { openWallpaperDialog('library'); } });
+    if (getPrevious()) items.push({ label: 'Undo wallpaper change', action: undoWallpaper });
+    return items;
   }
 
   // ── Window resize reflow ────────────────────────────────────────────
