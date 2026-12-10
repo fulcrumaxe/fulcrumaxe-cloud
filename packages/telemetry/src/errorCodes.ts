@@ -708,6 +708,17 @@ export const OWN_ERROR_CODES: readonly string[] = [
   "wallpaper_image_invalid",
   "wallpaper_storage_failed",
   "wallpaper_failed",
+  // Wallpaper gateway failure classes (live bug 77), each its own user sentence; and the ModelCallError codes the failure line names.
+  "wallpaper_gateway_busy",
+  "wallpaper_gateway_error",
+  "wallpaper_gateway_rejected",
+  "wallpaper_unreachable",
+  "wallpaper_bad_reply",
+  "http_error",
+  "fetch_failed",
+  "subscription_credential",
+  "no_training_provider",
+  "timeout",
   // Proposal inbox refusals (D#483 S3-L2a): thrown through a variable by ProposalRefusedApiError, so the scan cannot see them.
   "not_new",
   "not_rejected",

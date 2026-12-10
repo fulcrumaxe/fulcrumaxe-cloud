@@ -80,6 +80,17 @@ describe("reportError: the stdout line", () => {
   });
 });
 
+describe("reportError: the status", () => {
+  it("writes the HTTP status and the allowlisted code when the caller gives them, and drops a status that is not a number", () => {
+    const { reporter, lines } = harness({});
+    reporter.reportError(new Error(MESSAGE), { stage: "wallpaper.generate", code: "http_error", status: 503 });
+    reporter.reportError(new Error(MESSAGE), { stage: "wallpaper.generate", code: "http_error", status: "503" as unknown as number });
+    expect(JSON.parse(lines[0]!)).toMatchObject({ stage: "wallpaper.generate", error_code: "http_error", status: 503 });
+    expect(JSON.parse(lines[1]!)).not.toHaveProperty("status");
+    expect(lines.join("\n")).not.toContain(MESSAGE);
+  });
+});
+
 describe("reportError: the sink", () => {
   it("hands the sink one class with four coded labels and nothing else", () => {
     const { sink, events } = recordingSink();
