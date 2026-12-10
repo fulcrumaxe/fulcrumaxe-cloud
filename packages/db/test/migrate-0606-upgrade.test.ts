@@ -42,6 +42,8 @@ AFTER_0606.push('1193_twin_leak_detector.sql');
 // 1200 (D#955) restates 1185's account_purge_tables() and grants account_purger on its new tables, so it runs after 1185 here too.
 AFTER_0606.push('1200_account_wallpapers.sql');
 AFTER_0606.push('1201_engine_update_installed_version.sql');
+// 1202 (D#587 bug 16) restates 1138's and 1140's start issuers over 1100's role, so it runs after 1100 here too.
+AFTER_0606.push('1202_engine_start_reissue.sql');
 const UPGRADE_APPLIED = ['0606_derived_account_status.sql', ...AFTER_0606];
 
 describe('migrate: the 0606 upgrade path (D#69 fail-closed backfill)', () => {
