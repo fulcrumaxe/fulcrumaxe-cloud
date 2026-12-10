@@ -40,6 +40,7 @@ export const haltUrl = (repoId) => REPOS_URL + "/" + enc(repoId) + "/halt";
 export const retryStopUrl = (repoId) => REPOS_URL + "/" + enc(repoId) + "/retry-stop";
 export const updateUrl = (repoId) => REPOS_URL + "/" + enc(repoId) + "/update";
 export const layoutUrl = (repoId) => REPOS_URL + "/" + enc(repoId) + "/layout";
+export const updateAutoUrl = (repoId) => REPOS_URL + "/" + enc(repoId) + "/update/auto";
 export const updateMergeUrl = (repoId) => REPOS_URL + "/" + enc(repoId) + "/update/merge";
 export const migrateLayoutUrl = (repoId) => REPOS_URL + "/" + enc(repoId) + "/migrate-layout";
 export const startUrl = (repoId) => REPOS_URL + "/" + enc(repoId) + "/start";
@@ -79,6 +80,8 @@ export function createTeamApi(call = api) {
     retryStop: (repoId, signal) => call("POST", retryStopUrl(repoId), undefined, signal),
     startUpdate: (repoId, signal) => call("POST", updateUrl(repoId), undefined, signal),
     layoutOffer: (repoId, signal) => call("GET", layoutUrl(repoId), undefined, signal),
+    autoRead: (repoId, signal) => call("GET", updateAutoUrl(repoId), undefined, signal),
+    autoSave: (repoId, enabled, signal) => call("PUT", updateAutoUrl(repoId), { enabled }, signal),
     mergeOffer: (repoId, signal) => call("GET", updateMergeUrl(repoId), undefined, signal),
     mergeUpdate: (repoId, body, signal) => call("POST", updateMergeUrl(repoId), body, signal),
     moveLayout: (repoId, signal) => call("POST", migrateLayoutUrl(repoId), undefined, signal),
@@ -155,6 +158,11 @@ export const WORDS = {
   newWindow: " (opens in a new window)",
   chipContext: "Engine connection: ",
   saved: "Saved.",
+  autoLabel: "Apply engine updates automatically",
+  autoHelp: "Off by default. When on, an engine update is merged as soon as its checks pass. Nothing is merged while a check is failing or still running, or if the update changed after the checks ran. Turn it off and nothing more is merged on its own.",
+  autoSaved: "Saved. Engine updates for this repository will be merged automatically.",
+  autoSavedOff: "Saved. Engine updates for this repository will wait for a person to merge them.",
+  autoForbidden: "Only an owner or admin can change this.",
   deleted: "Engine data deleted.",
   forbidden: "Only an owner or admin can change this.",
   deleteForbidden: "Only the account owner can delete engine data.",
@@ -507,7 +515,7 @@ export function describe(st, nowMs) {
   if (st.status === "error" || !st.settings) return { kind: "error", text: WORDS.error };
   const sheet = {
     open: st.sheetOpen, canEdit: st.settings.canEdit, watch: st.draft && st.draft.watch !== undefined ? st.draft.watch : st.settings.watch, saving: st.saving, confirmDelete: st.confirmDelete, notice: st.notice, readOnly: st.settings.canEdit ? "" : WORDS.readOnly,
-    repos: st.settings.repos.map((r) => ({ id: r.id, name: r.name, checked: st.draft && Object.hasOwn(st.draft.repos, r.id) ? st.draft.repos[r.id] : r.enabled, refused: !r.eligible && !r.enabled, reason: r.eligible || r.enabled ? "" : WORDS.refusals[r.refusal] || WORDS.refusalOther })),
+    repos: st.settings.repos.map((r) => ({ id: r.id, name: r.name, checked: st.draft && Object.hasOwn(st.draft.repos, r.id) ? st.draft.repos[r.id] : r.enabled, refused: !r.eligible && !r.enabled, reason: r.eligible || r.enabled ? "" : WORDS.refusals[r.refusal] || WORDS.refusalOther, autoKnown: Object.hasOwn(st.auto, r.id), auto: st.auto[r.id] === true, autoOffer: r.enabled && r.eligible })),
   };
   const repo = st.repos.find((r) => r.id === st.selectedId);
   // The runner words and the connect panel's data live in team-runners.js, fetched by import() only when a screen shows the runners; until it lands the switch says WORDS.watchAny and draws no runner lines.
@@ -562,7 +570,7 @@ const NO_LOG = { rows: [], cursor: "", pages: 0, released: 0, loading: false, fa
 const aborted = (e, signal) => (signal && signal.aborted) || (e && e.name === "AbortError");
 
 export function createTeam({ client = createTeamApi(), signal, liveView = false, onChange = () => {}, setTimer = setTimeout, clearTimer = clearTimeout, setRepeat = setInterval, clearRepeat = clearInterval, now = Date.now, assign } = {}) {
-  let st = { status: "loading", settings: null, repos: [], selectedId: "", panels: NO_PANELS, log: NO_LOG, planPage: 0, provOpen: [], sheetOpen: false, saving: false, confirmDelete: false, notice: "", refreshFailed: false, failedKeys: [], op: NO_OP, draft: null, fleet: null, runnerPick: "", runnersMod: null, bridge: { repoId: "", data: null, failed: false, busy: false, notice: "", runnerPick: "", rootPick: "" }, bridgeMod: null, watch: null, watchMod: null };
+  let st = { status: "loading", settings: null, repos: [], selectedId: "", panels: NO_PANELS, log: NO_LOG, planPage: 0, provOpen: [], sheetOpen: false, auto: {}, saving: false, confirmDelete: false, notice: "", refreshFailed: false, failedKeys: [], op: NO_OP, draft: null, fleet: null, runnerPick: "", runnersMod: null, bridge: { repoId: "", data: null, failed: false, busy: false, notice: "", runnerPick: "", rootPick: "" }, bridgeMod: null, watch: null, watchMod: null };
   let safetyTimer = null, started = false, retryTimer = null, busy = false, queued = new Set(), lastFull = -Infinity, pick = 0, stopFn = null, saveVer = 0, hiddenFn = () => false;
   // Which parts a notice asked for, and when each may be read again. Every read, whoever asked for it, is marked here, so no part is read twice inside the gate.
   const gate = createCoalescer({ now, setTimer, clearTimer, run: (names) => { if (!hiddenFn()) refresh(new Set(names)); } });
@@ -582,6 +590,25 @@ export function createTeam({ client = createTeamApi(), signal, liveView = false,
     return bridgeCtl;
   }
   /** Reads where Connect stands for the repo the sheet is about. */
+  /** The automatic-merge switch of each ticked repository, read when the settings sheet opens (a failed read leaves that repository's switch out, never wrong). */
+  async function loadAuto() {
+    if (!st.sheetOpen || !st.settings || (signal && signal.aborted)) return;
+    const next = { ...st.auto };
+    await Promise.all(st.settings.repos.filter((r) => r.enabled && r.eligible).map(async (r) => {
+      try { const a = await client.autoRead(r.sendId, signal); if (isObj(a) && typeof a.enabled === "boolean") next[r.id] = a.enabled; } catch (e) { if (!aborted(e, signal)) delete next[r.id]; }
+    }));
+    if (!(signal && signal.aborted)) set({ auto: next });
+  }
+  async function saveAuto(id, on) {
+    const repo = st.settings && st.settings.repos.find((r) => r.id === id);
+    if (!repo || st.saving) return;
+    set({ saving: true, notice: "" });
+    try { await client.autoSave(repo.sendId, on, signal); } catch (e) {
+      if (!aborted(e, signal)) set({ saving: false, notice: failureSentence(e, WORDS.autoForbidden) });
+      return;
+    }
+    set({ saving: false, auto: { ...st.auto, [id]: on }, notice: on ? WORDS.autoSaved : WORDS.autoSavedOff });
+  }
   async function showBridge() {
     const repo = bridgeRepo(st);
     if (!st.sheetOpen || !repo || (signal && signal.aborted)) return;
@@ -807,12 +834,13 @@ export function createTeam({ client = createTeamApi(), signal, liveView = false,
     toggleSheet: () => {
       set({ sheetOpen: !st.sheetOpen, confirmDelete: false, notice: "" });
       if (st.sheetOpen && st.settings && st.settings.watch) readFleetSafe().then((fleet) => { if (!(signal && signal.aborted)) set({ fleet }); }, () => {});
-      if (st.sheetOpen) showBridge();
+      if (st.sheetOpen) { showBridge(); loadAuto(); }
     },
     watch: { again: watchDo("again"), touch: watchDo("touch"), older: watchDo("older") },
     bridge: { connect: bridgeDo("connect"), disconnect: bridgeDo("disconnect"), cancel: bridgeDo("cancel"), pickRunner: bridgeDo("pickRunner"), pickRoot: bridgeDo("pickRoot") },
     setWatch: (on) => put(() => client.saveSettings({ watch_enabled: on }, signal), WORDS.saved, undefined, { watch: on, repos: {} }, (s) => ({ ...s, watch: on })),
     setRepo: (id, on) => put(() => client.saveSettings({ repo_ids: enabledIds(id, on) }, signal), WORDS.saved, undefined, { repos: { [id]: on } }, (s) => ({ ...s, repos: s.repos.map((r) => (r.id === id ? { ...r, enabled: on } : r)) })),
+    setAuto: saveAuto,
     askDelete: () => set({ confirmDelete: true }),
     cancelDelete: () => set({ confirmDelete: false }),
     operate,

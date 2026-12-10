@@ -98,6 +98,7 @@ const DB_ONLY_GET_HANDLERS = new Set([
   "draftHandler",
   "getPlanApprovalDialHandler",
   "getRepoModeHandler",
+  "readEngineUpdateAutoHandler",
   "getSandboxAllowancesHandler",
   "listApprovalsHandler",
   "listMachinesHandler",

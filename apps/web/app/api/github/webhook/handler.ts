@@ -20,6 +20,7 @@ import { wakeGateReask } from "../../../../lib/gateReask";
 import { wakeSiblingConflicts } from "../../../../lib/siblingConflictWake";
 import { wakePlaneParity } from "../../../../lib/planeParityWake";
 import { wakeTwinParity } from "../../../../lib/twinParityWake";
+import { wakeEngineUpdateAuto } from "../../../../lib/engineUpdateAutoWake";
 import { markTwinParityDue } from "@fx/core/src/repos/twinParityDue.js";
 import { wakeRepoInstructionImport, wakeRepoInstructionImportOnConnect } from "../../../../lib/repoInstructionWake";
 import { intakeAllowlist } from "../../../../lib/github/intakeTrust";
@@ -134,7 +135,7 @@ export function defaultGithubWebhookDeps(): GithubWebhookHandlerDeps {
     onRepoEvent: async (event) => {
       // D#893: the wakes of the merge queue, gate re-ask, sibling conflicts, plane parity and instruction import are the pipeline's; an account without that surface gets only the twin parity wake.
       const pool = cachedAppUserPool!;
-      const wakes: Array<Promise<unknown>> = event.pipelineOn === false ? [wakeTwinParity(pool, event, markTwinParityDue)] : [wakeMergeQueue(pool, event), wakeGateReask(pool, event), wakeSiblingConflicts(pool, event), wakePlaneParity(pool, event), wakeTwinParity(pool, event, markTwinParityDue), wakeRepoInstructionImport(pool, event)];
+      const wakes: Array<Promise<unknown>> = event.pipelineOn === false ? [wakeTwinParity(pool, event, markTwinParityDue), wakeEngineUpdateAuto(pool, event)] : [wakeEngineUpdateAuto(pool, event), wakeMergeQueue(pool, event), wakeGateReask(pool, event), wakeSiblingConflicts(pool, event), wakePlaneParity(pool, event), wakeTwinParity(pool, event, markTwinParityDue), wakeRepoInstructionImport(pool, event)];
       const results = await Promise.allSettled(wakes);
       const failed = results.find((r): r is PromiseRejectedResult => r.status === "rejected");
       if (failed) throw failed.reason;

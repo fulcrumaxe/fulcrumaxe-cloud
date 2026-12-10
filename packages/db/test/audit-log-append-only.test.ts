@@ -605,6 +605,8 @@ describe('audit_write / audit_write_system: append-only, unforgeable audit_log (
         '1202_engine_start_reissue.sql',
         // 1205 (D#587 bug 57b) restates 1201's engine_update_issue, so it goes with it.
         '1205_engine_update_completes.sql',
+        // 1206 (D#587 B) restates 1200's account_purge_tables and grants account_purger on its new table, so it goes with 1185.
+        '1206_engine_update_auto_apply.sql',
       ];
       const AUDIT_WRITE_MIGRATIONS = allFiles.filter(
         (f) => BUILDS_ON_HELD_BACK.includes(f) || isAuditWriteMigration(readFileSync(path.join(DEFAULT_MIGRATIONS_DIR, f), 'utf8')),

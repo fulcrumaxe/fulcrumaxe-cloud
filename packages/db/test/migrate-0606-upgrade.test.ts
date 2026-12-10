@@ -45,6 +45,7 @@ AFTER_0606.push('1201_engine_update_installed_version.sql');
 // 1202 (D#587 bug 16) restates 1138's and 1140's start issuers over 1100's role, so it runs after 1100 here too.
 AFTER_0606.push('1202_engine_start_reissue.sql');
 AFTER_0606.push('1205_engine_update_completes.sql');
+AFTER_0606.push('1206_engine_update_auto_apply.sql');
 const UPGRADE_APPLIED = ['0606_derived_account_status.sql', ...AFTER_0606];
 
 describe('migrate: the 0606 upgrade path (D#69 fail-closed backfill)', () => {
