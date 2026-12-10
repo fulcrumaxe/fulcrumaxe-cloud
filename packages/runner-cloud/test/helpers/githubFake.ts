@@ -59,6 +59,17 @@ export interface FakePullRequest {
   labels?: string[];
   /** Who merged it, as GraphQL names an actor: a bot WITHOUT the `[bot]` REST adds (`fulcrumaxe-runner` for our App), a person by login. Unset on a merged pull request: GraphQL answers null. */
   mergedBy?: { login: string; type: "Bot" | "User" };
+  /** D#587: what GitHub answers about mergeability (GraphQL's `mergeable` and `mergeStateStatus`); the default is a clean, mergeable pull request. A merge call is refused (405) for any state but CLEAN, UNSTABLE and HAS_HOOKS, as GitHub does. */
+  mergeable?: "MERGEABLE" | "CONFLICTING" | "UNKNOWN";
+  mergeState?: "BEHIND" | "BLOCKED" | "CLEAN" | "DIRTY" | "DRAFT" | "HAS_HOOKS" | "UNKNOWN" | "UNSTABLE";
+  /** D#587: the rollup of the head commit's checks; absent is a commit with none (GraphQL answers `statusCheckRollup: null`). */
+  checks?: "SUCCESS" | "PENDING" | "EXPECTED" | "FAILURE" | "ERROR";
+  /** D#587: the head commit's committer date (ISO); absent is "now" (a commit pushed a moment ago). */
+  committedAt?: string;
+  /** D#587: the method the merge call named, kept when it merged. */
+  mergedWith?: string;
+  /** D#587: the pull request's head is a branch of another repository (a fork). */
+  fork?: boolean;
 }
 /** The login the fake gives pull requests opened through `POST /pulls`: our App, as GitHub names a bot. */
 export const FAKE_APP_LOGIN = "fulcrumaxe-runner[bot]";
@@ -95,6 +106,8 @@ export interface FakeRepo {
   nextNumber: number;
   /** D#845 ON-20a: a branch protection that is not met (a required check or review): A10 answers 405 `Pull Request is not mergeable`, as GitHub does. */
   mergeBlocked?: boolean;
+  /** D#587: the merge methods the repository allows (GitHub's `allow_squash_merge`, `allow_merge_commit`, `allow_rebase_merge`); all three when absent. A merge call that names another is refused with 405, as GitHub does. */
+  mergeMethods?: { squash: boolean; merge: boolean; rebase: boolean };
 }
 
 const ok = (body: unknown, status = 200): GithubResponse => ({ status, body });
@@ -234,8 +247,8 @@ export class FakeGithub implements GithubClient {
     }
     if (method === "PUT" && (m = /^\/repos\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/pulls\/(\d+)\/merge$/.exec(path))) {
       noQuery([]);
-      if (!keysAre(req.body, ["sha", "merge_method"]) || (req.body as { merge_method: unknown }).merge_method !== "squash") this.deny("A10 body");
-      return { label: "A10", handler: () => this.mergePull(m![1]!, m![2]!, Number(m![3]), String((req.body as { sha: unknown }).sha)) };
+      if (!keysAre(req.body, ["sha", "merge_method"]) || !["squash", "merge", "rebase"].includes(String((req.body as { merge_method: unknown }).merge_method))) this.deny("A10 body");
+      return { label: "A10", handler: () => this.mergePull(m![1]!, m![2]!, Number(m![3]), String((req.body as { sha: unknown }).sha), String((req.body as { merge_method: unknown }).merge_method)) };
     }
     if (method === "GET" && (m = /^\/repos\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/compare\/([0-9a-f]{40})\.\.\.([0-9a-f]{40})$/.exec(path))) {
       noQuery([]);
@@ -384,15 +397,19 @@ export class FakeGithub implements GithubClient {
   }
 
   /** GitHub's merge endpoint: 404 for no such pull request; 405 `Pull Request is not mergeable` for one that is closed, already merged, a draft or blocked; 409 `Head branch was modified` when `sha` is not the head; else squash-merged (200, the pull request closed and merged). */
-  private mergePull(owner: string, name: string, number: number, sha: string): GithubResponse {
+  private mergePull(owner: string, name: string, number: number, sha: string, method = "squash"): GithubResponse {
     const repo = this.repoOf(owner, name);
     const pr = repo?.pulls.find((p) => p.number === number);
     if (!repo || !pr) return notFound();
     if (!/^[0-9a-f]{40}$/.test(sha)) throw new StrictFakeError("A10: sha is a commit id");
+    const allowed = repo.mergeMethods ?? { squash: true, merge: true, rebase: true };
+    if (!allowed[method as "squash" | "merge" | "rebase"]) return { status: 405, body: { message: `${method === "merge" ? "Merge commits" : method === "squash" ? "Squash merges" : "Rebase merges"} are not allowed on this repository.`, documentation_url: "https://docs.github.com/rest/pulls/pulls#merge-a-pull-request" } };
+    if (pr.mergeState !== undefined && !["CLEAN", "UNSTABLE", "HAS_HOOKS"].includes(pr.mergeState)) return { status: 405, body: { message: "Pull Request is not mergeable", documentation_url: "https://docs.github.com/rest/pulls/pulls#merge-a-pull-request" } };
     if (pr.state !== "open" || pr.draft || repo.mergeBlocked === true) return { status: 405, body: { message: "Pull Request is not mergeable", documentation_url: "https://docs.github.com/rest/pulls/pulls#merge-a-pull-request" } };
     if (repo.branches.get(pr.head)?.oid !== sha) return { status: 409, body: { message: "Head branch was modified. Review and try the merge again.", documentation_url: "https://docs.github.com/rest/pulls/pulls#merge-a-pull-request" } };
     pr.state = "closed";
     pr.merged = true;
+    pr.mergedWith = method;
     pr.mergedBy = { login: FAKE_APP_LOGIN.replace(/\[bot\]$/, ""), type: "Bot" };
     return ok({ sha: "f".repeat(40), merged: true, message: "Pull Request successfully merged" });
   }
@@ -428,6 +445,34 @@ export class FakeGithub implements GithubClient {
     if (!repo.files.includes(path) || text === undefined) return ok({ data: { repository: { defaultBranchRef: { name: repo.defaultBranch }, record: null } } });
     const byteSize = Buffer.byteLength(text, "utf8");
     return ok({ data: { repository: { defaultBranchRef: { name: repo.defaultBranch }, record: { byteSize, isTruncated: repo.recordTruncated === true, text: repo.recordTruncated === true ? text.slice(0, 1000) : text } } } });
+  }
+
+  /**
+   * `EngineUpdateMerge` (A40): the repository's default branch and merge settings, and the pull request's state, branch names, head commit, mergeability and the rollup of the head commit's checks. A number with no pull request answers
+   * `pullRequest: null` (GitHub's answer for one that does not exist is a NOT_FOUND error with a null field; this one asks for the field under a repository that exists, so it is a plain null).
+   */
+  private gqlEngineUpdateMerge(v: Record<string, unknown>): GithubResponse {
+    const repo = this.repoOf(String(v.owner), String(v.name));
+    if (!repo) return ok({ data: { repository: null }, errors: [{ type: "NOT_FOUND", path: ["repository"], message: "Could not resolve to a Repository." }] });
+    const pr = repo.pulls.find((p) => p.number === Number(v.number));
+    const allowed = repo.mergeMethods ?? { squash: true, merge: true, rebase: true };
+    const base = { nameWithOwner: `${repo.owner}/${repo.name}`, defaultBranchRef: repo.branches.size === 0 ? null : { name: repo.defaultBranch }, squashMergeAllowed: allowed.squash, mergeCommitAllowed: allowed.merge, rebaseMergeAllowed: allowed.rebase };
+    if (!pr) return ok({ data: { repository: { ...base, pullRequest: null } } });
+    const head = repo.branches.get(pr.head)?.oid ?? "0".repeat(40);
+    const commit = { oid: head, committedDate: pr.committedAt ?? new Date().toISOString(), statusCheckRollup: pr.checks === undefined ? null : { state: pr.checks } };
+    return ok({
+      data: {
+        repository: {
+          ...base,
+          pullRequest: {
+            number: pr.number, state: pr.merged === true ? "MERGED" : pr.state === "open" ? "OPEN" : "CLOSED", merged: pr.merged === true, isDraft: pr.draft, headRefName: pr.head, headRefOid: head, baseRefName: pr.base,
+            mergeable: pr.mergeable ?? "MERGEABLE", mergeStateStatus: pr.mergeState ?? (pr.draft ? "DRAFT" : "CLEAN"),
+            headRepository: { nameWithOwner: pr.fork === true ? `someone-else/${repo.name}` : `${repo.owner}/${repo.name}` },
+            commits: { nodes: [{ commit }] },
+          },
+        },
+      },
+    });
   }
 
   private closePull(owner: string, name: string, number: number): GithubResponse {

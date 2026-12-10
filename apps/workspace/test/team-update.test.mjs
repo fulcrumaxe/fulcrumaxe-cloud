@@ -6,8 +6,8 @@
 // in e2e/team.spec.ts).
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { REPOS_URL, SETTINGS_URL, createTeam, createTeamApi, describe as describeState, layoutUrl, migrateLayoutUrl, readRepos, updateUrl } from "../apps/team/team-model.js";
-import { UPDATE_WORDS, describeEngineUpdate, readEngineUpdate, readLayoutOffer, updateFailure, updateNodes } from "../apps/team/team-operate.js";
+import { REPOS_URL, SETTINGS_URL, createTeam, createTeamApi, describe as describeState, layoutUrl, migrateLayoutUrl, readRepos, updateMergeUrl, updateUrl } from "../apps/team/team-model.js";
+import { NO_OP, UPDATE_WORDS, describeEngineUpdate, mergeKey, readEngineUpdate, readLayoutOffer, readMergeOffer, updateFailure, updateNodes } from "../apps/team/team-operate.js";
 import { REPO_A, makeFixtures } from "./fixtures/team/fixtures.mjs";
 
 const NOW = Date.parse("2026-11-16T15:00:00.000Z");
@@ -22,7 +22,7 @@ const card = (over = {}) => ({ behind: null, update: upd(), ...over });
 const BEHIND = { from: "1.4.0", to: "1.5.0" };
 
 /** A Team whose repo list carries `engine_update`; `answer` is what the update route says (a function or an Error is used as in the other fakes). */
-async function carded(engineUpdate, { canEdit = true, operate = true, layout, moveAnswer, answer = { update_id: "u1", job_id: "j1", attempt: 1, from_version: "1.4.0", to_version: "1.5.0", branch: "fx/engine-update-1.5.0" } } = {}) {
+async function carded(engineUpdate, { canEdit = true, operate = true, layout, moveAnswer, mergeRead, mergeAnswer, answer = { update_id: "u1", job_id: "j1", attempt: 1, from_version: "1.4.0", to_version: "1.5.0", branch: "fx/engine-update-1.5.0" } } = {}) {
   const log = [];
   const routes = {
     ["GET " + SETTINGS_URL]: F.settings({ can_edit: canEdit, operate_enabled: operate }),
@@ -30,6 +30,8 @@ async function carded(engineUpdate, { canEdit = true, operate = true, layout, mo
     [POST]: answer,
     ...(layout === undefined ? {} : { ["GET " + layoutUrl(REPO_A)]: layout }),
     ...(moveAnswer === undefined ? {} : { ["POST " + migrateLayoutUrl(REPO_A)]: moveAnswer }),
+    ...(mergeRead === undefined ? {} : { ["GET " + updateMergeUrl(REPO_A)]: mergeRead }),
+    ...(mergeAnswer === undefined ? {} : { ["POST " + updateMergeUrl(REPO_A)]: mergeAnswer }),
   };
   const call = vi.fn(async (method, path, body) => {
     log.push([method, path, body]);
@@ -485,12 +487,215 @@ describe("a click on Move to the new layout", () => {
     expect(move).not.toHaveBeenCalled();
     expect(r.log.filter(([m]) => m === "POST")).toEqual([]);
   });
-  it("after the click the opened pull request is linked from the card, new tab, and nothing offers to merge it", async () => {
+  it("after the click the opened pull request is linked from the card, new tab, and no button offers to merge it before the update reaches step 3", async () => {
     const r = await moveCard(ONE, card({ update: upd({ phase: "await_merge", sub_step: "pr_open", state: "ok", pr: 52 }) }));
     const nodes = updateNodes(r.t.view().updateCard, () => {}, () => {});
     const [a] = byId(nodes, "tm-update-pr");
     expect(a.attrs).toMatchObject({ target: "_blank", rel: "noopener noreferrer", href: "https://github.com/" + F.repo().full_name + "/pull/52" });
     expect(byId(nodes, "tm-update-text")[0].textContent).toBe("Step 3 of 4: Waiting for someone to merge the pull request.");
     expect(nodes.filter(Boolean).flatMap((n) => findAll(n, (x) => /merge now|auto-?merge/i.test(x.textContent && x.tag === "button" ? x.textContent : "")))).toEqual([]);
+  });
+});
+
+// ── Merge update (D#587): the button of step 3 ───────────────────────────────────────────────────────────────────────────────────
+const WAITING = card({ behind: null, update: upd({ phase: "await_merge", sub_step: "pr_open", state: "ok", pr: 52 }) });
+const CAN = { pr: 52, can_merge: true, reason: null };
+const MERGED = { pr: 52, merged: true, already: false };
+const mergeCard = async (mergeRead = CAN, o = {}) => {
+  const r = await carded(WAITING, { mergeRead, mergeAnswer: MERGED, ...o });
+  return { ...r, card: () => r.t.view().updateCard };
+};
+const gets = (r) => r.log.filter(([m, p]) => m === "GET" && p === updateMergeUrl(REPO_A));
+const posts = (r) => r.log.filter(([m, p]) => m === "POST" && p === updateMergeUrl(REPO_A));
+
+describe("the merge read", () => {
+  it("is the closed shape: can be merged now, or the reason from the closed list; anything else cannot be merged and says unknown", () => {
+    expect(readMergeOffer(CAN)).toEqual({ can: true, reason: "" });
+    for (const reason of Object.keys(UPDATE_WORDS.mergeWhy).filter((k) => k !== "unknown")) expect(readMergeOffer({ pr: 52, can_merge: false, reason }), reason).toEqual({ can: false, reason });
+    for (const bad of [null, undefined, "yes", [], {}, { can_merge: "true" }, { can_merge: true, reason: "blocked" }, { can_merge: true }, { can_merge: false, reason: "<b>x</b>" }, { can_merge: false, reason: "toString" }, { can_merge: false }]) {
+      expect(readMergeOffer(bad), JSON.stringify(bad)).toEqual({ can: false, reason: "unknown" });
+    }
+    expect(updateMergeUrl(REPO_A)).toBe(updateUrl(REPO_A) + "/merge");
+  });
+  it("is asked for only while the update waits at step 3 with a pull request", () => {
+    const repo = (eu) => ({ id: REPO_A, engineUpdate: readEngineUpdate(eu) });
+    expect(mergeKey(repo(WAITING))).toBe(REPO_A + "|52");
+    for (const eu of [card({ update: upd({ phase: "await_merge", pr: null }) }), card(), card({ update: upd({ phase: "pr", pr: 52 }) }), card({ update: upd({ phase: "restart", pr: 52 }) }), card({ update: upd({ phase: "await_merge", pr: 52, state: "failed" }) }), card({ update: upd({ phase: "failed", pr: 52 }) }), { behind: BEHIND, update: null }]) {
+      expect(mergeKey(repo(eu)), JSON.stringify(eu)).toBe("");
+    }
+  });
+});
+
+describe("Merge update: what the card shows", () => {
+  it("an owner or admin, when the cloud says it can be merged: the button is enabled with no reason, beside the pull request link, and the step still says it is waiting", async () => {
+    const r = await mergeCard();
+    expect(gets(r)).toHaveLength(0); // the load that made the card (its log is cleared) already asked
+    await r.t.operate.read(REPO_A, () => false);
+    expect(gets(r)).toHaveLength(1); // and every read while the update waits asks again: the checks finish, GitHub finishes working it out
+    expect(r.card()).toMatchObject({ merge: { label: "Merge update", disabled: false, why: "" }, link: { text: "Pull request #52" }, detail: "Step 3 of 4: Waiting for someone to merge the pull request." });
+  });
+
+  it("before the first answer it says it is checking, disabled; an answer for another pull request is not this one's; a read that fails says it could not check", async () => {
+    const repo = { id: REPO_A, name: "acme/widgets", operate: true, engineUpdate: readEngineUpdate(WAITING) };
+    const st = (mergeOffer) => ({ settings: { canEdit: true }, op: { ...NO_OP, mergeOffer } });
+    expect(describeEngineUpdate(st(null), repo).merge).toEqual({ label: "Merge update", disabled: true, why: "Checking whether the pull request can be merged…" });
+    expect(describeEngineUpdate(st({ key: REPO_A + "|51", can: true, reason: "" }), repo).merge).toEqual({ label: "Merge update", disabled: true, why: "Checking whether the pull request can be merged…" });
+    expect(describeEngineUpdate(st({ key: REPO_A + "|52", can: true, reason: "" }), repo).merge).toEqual({ label: "Merge update", disabled: false, why: "" });
+    const f = await mergeCard(e(503, "github_unavailable"));
+    await f.t.operate.read(REPO_A, () => false);
+    expect(f.card().merge).toEqual({ label: "Merge update", disabled: true, why: UPDATE_WORDS.mergeWhy.unknown });
+  });
+
+  it.each(Object.keys(UPDATE_WORDS.mergeWhy).filter((k) => k !== "unknown" && k !== "no_checks"))("the reason %s is shown in its words, with the button disabled", async (reason) => {
+    const r = await mergeCard({ pr: 52, can_merge: false, reason });
+    await r.t.operate.read(REPO_A, () => false);
+    expect(r.card().merge).toEqual({ label: "Merge update", disabled: true, why: UPDATE_WORDS.mergeWhy[reason] });
+    expect(UPDATE_WORDS.mergeWhy[reason]).not.toMatch(/null|undefined|NaN/);
+  });
+
+  it("no_checks: the warning is beside the button; the first click only asks (nothing is sent), the second, 'Merge anyway', sends the explicit confirmation, and an answer or a refusal puts it back", async () => {
+    const r = await mergeCard({ pr: 52, can_merge: false, reason: "no_checks" }, { mergeAnswer: MERGED });
+    await r.t.operate.read(REPO_A, () => false);
+    const WARN = "This repository runs no checks on the update. Merge it only if you have looked at it.";
+    expect(r.card().merge).toEqual({ label: "Merge update", disabled: false, why: WARN });
+    expect(await r.t.operate.mergeUpdate()).toBe(false);
+    expect(posts(r)).toHaveLength(0);
+    expect(r.card().merge).toEqual({ label: "Merge anyway", disabled: false, why: WARN });
+    expect(await r.t.operate.mergeUpdate()).toBe(true);
+    expect(posts(r)).toEqual([["POST", updateMergeUrl(REPO_A), { confirm_no_checks: true }]]);
+    expect(r.t.state.op.mergeConfirm).toBeNull();
+  });
+
+  it("an ordinary merge sends no confirmation, and a member cannot ask for one", async () => {
+    const r = await mergeCard(CAN, { mergeAnswer: MERGED });
+    await r.t.operate.read(REPO_A, () => false);
+    await r.t.operate.mergeUpdate();
+    expect(posts(r)).toEqual([["POST", updateMergeUrl(REPO_A), undefined]]);
+    const m = await mergeCard({ pr: 52, can_merge: false, reason: "no_checks" }, { canEdit: false });
+    await m.t.operate.read(REPO_A, () => false);
+    expect(await m.t.operate.mergeUpdate()).toBe(false);
+    expect(await m.t.operate.mergeUpdate()).toBe(false);
+    expect(posts(m)).toHaveLength(0);
+  });
+
+  it("a member sees the button disabled with the admin-only reason, and the cloud is never asked", async () => {
+    const r = await mergeCard(CAN, { canEdit: false });
+    await r.t.operate.read(REPO_A, () => false);
+    expect(r.card().merge).toEqual({ label: "Merge update", disabled: true, why: "Only an owner or admin can merge the update." });
+    expect(gets(r)).toHaveLength(0);
+    expect(await r.t.operate.mergeUpdate()).toBe(false);
+    expect(posts(r)).toHaveLength(0);
+  });
+
+  it("no button before step 3, after the merge moved the update on, or when the update failed", async () => {
+    for (const eu of [card(), card({ update: upd({ phase: "pr", state: "started" }) }), card({ update: upd({ phase: "restart", state: "ok", pr: 52 }) }), card({ update: upd({ phase: "failed", state: "failed", failure_code: "pr_closed", pr: 52 }), behind: BEHIND }), { behind: BEHIND, update: null }]) {
+      const r = await carded(eu, { mergeRead: CAN, mergeAnswer: MERGED });
+      await r.t.operate.read(REPO_A, () => false);
+      expect(r.t.view().updateCard.merge, JSON.stringify(eu)).toBeNull();
+      expect(gets(r)).toHaveLength(0);
+    }
+  });
+});
+
+describe("Merge update: the request and what is said after it", () => {
+  it("one click is one POST of the merge route, says it is merging while the call is out, and ignores a second press", async () => {
+    const r = await mergeCard();
+    await r.t.operate.read(REPO_A, () => false);
+    let release;
+    r.routes["POST " + updateMergeUrl(REPO_A)] = undefined;
+    const slow = new Promise((res) => { release = res; });
+    const real = r.call.getMockImplementation();
+    r.call.mockImplementation(async (m, p, b, s) => (m === "POST" && p === updateMergeUrl(REPO_A) ? (r.log.push([m, p, b]), await slow, MERGED) : real(m, p, b, s)));
+    const first = r.t.operate.mergeUpdate();
+    await flush();
+    expect(r.card().merge).toEqual({ label: "Merging…", disabled: true, why: "" });
+    expect(await r.t.operate.mergeUpdate()).toBe(false);
+    release();
+    expect(await first).toBe(true);
+    expect(posts(r)).toEqual([["POST", updateMergeUrl(REPO_A), undefined]]);
+  });
+
+  it("says the merge was sent and asks again; the card does not move itself (that is GitHub's merge event)", async () => {
+    const r = await mergeCard();
+    await r.t.operate.read(REPO_A, () => false);
+    expect(await r.t.operate.mergeUpdate()).toBe(true);
+    expect(r.card()).toMatchObject({ note: "Merged. This card moves on when GitHub confirms the merge.", detail: "Step 3 of 4: Waiting for someone to merge the pull request." });
+  });
+
+  it("an answer of already merged says so", async () => {
+    const r = await mergeCard(CAN, { mergeAnswer: { pr: 52, merged: true, already: true } });
+    await r.t.operate.read(REPO_A, () => false);
+    expect(await r.t.operate.mergeUpdate()).toBe(true);
+    expect(r.card().note).toBe(UPDATE_WORDS.mergeAlready);
+  });
+
+  it("nothing is sent while the read says it cannot be merged: the offer is a cue and the press does nothing", async () => {
+    const no = await mergeCard({ pr: 52, can_merge: false, reason: "checks_pending" });
+    await no.t.operate.read(REPO_A, () => false);
+    expect(await no.t.operate.mergeUpdate()).toBe(false);
+    expect(posts(no)).toHaveLength(0);
+  });
+
+  it.each([
+    [e(403, "forbidden"), "Only an owner or admin can update the engine."],
+    [e(401, "unauthenticated"), "Your session has ended. Sign in again."],
+    [e(404, "not_found"), "That project isn't installed any more."],
+    [e(409, "checks_failed"), UPDATE_WORDS.mergeWhy.checks_failed],
+    [e(409, "pr_changed"), UPDATE_WORDS.mergeWhy.pr_changed],
+    [e(409, "blocked"), UPDATE_WORDS.mergeWhy.blocked],
+    [e(409, "merge_method"), UPDATE_WORDS.mergeWhy.merge_method],
+    [e(409, "not_waiting"), UPDATE_WORDS.mergeWhy.not_waiting],
+    [e(503, "github_unavailable"), "GitHub couldn't be reached. Try again."],
+    [e(502, "github_refused"), "That didn't send. Try again."],
+    [e(500, "internal_error"), "That didn't send. Try again."],
+    [e(409, "unknown"), "That didn't send. Try again."],
+  ])("a refusal %# is said in the card's own words, never the server's, and the offer is asked for again", async (err, words) => {
+    const r = await mergeCard(CAN, { mergeAnswer: err });
+    await r.t.operate.read(REPO_A, () => false);
+    expect(await r.t.operate.mergeUpdate()).toBe(false);
+    expect(r.card().note).toBe(words);
+    expect(strings(r.card()).join(" ")).not.toMatch(/server text/);
+    expect(gets(r).length).toBeGreaterThan(1); // the offer was dropped and read again: what was shown may be out of date
+  });
+});
+
+describe("a click on Merge update", () => {
+  beforeEach(() => {
+    vi.stubGlobal("Node", FakeNode);
+    vi.stubGlobal("document", { createElement: (t) => new FakeEl(t), createTextNode: (text) => ({ text }) });
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("calls merge() with no argument, and one click is one POST through the real controller", async () => {
+    const r = await mergeCard();
+    await r.t.operate.read(REPO_A, () => false);
+    const merge = vi.fn(() => r.t.operate.mergeUpdate());
+    const nodes = updateNodes(r.t.view().updateCard, () => {}, () => {}, () => merge());
+    const [btn] = byId(nodes, "tm-merge-update");
+    expect(btn.textContent).toBe("Merge update");
+    expect(btn.attrs.disabled).toBeUndefined();
+    expect(btn.attrs["aria-disabled"]).toBe("false");
+    expect(byId(nodes, "tm-merge-why")).toHaveLength(0);
+    btn.on.click({ type: "click", target: btn, isTrusted: true });
+    await flush();
+    expect(merge).toHaveBeenCalledTimes(1);
+    expect(merge.mock.calls[0]).toEqual([]);
+    expect(posts(r)).toHaveLength(1);
+  });
+
+  it("when it cannot be merged the button is aria-disabled (never disabled), points at its reason, and a click makes no call", async () => {
+    const r = await mergeCard({ pr: 52, can_merge: false, reason: "checks_pending" });
+    await r.t.operate.read(REPO_A, () => false);
+    const merge = vi.fn(() => r.t.operate.mergeUpdate());
+    const nodes = updateNodes(r.t.view().updateCard, () => {}, () => {}, () => merge());
+    const [btn] = byId(nodes, "tm-merge-update");
+    expect(btn.attrs["aria-disabled"]).toBe("true");
+    expect(btn.attrs.disabled).toBeUndefined();
+    expect(btn.getAttribute("aria-describedby")).toBe("tm-merge-why");
+    expect(byId(nodes, "tm-merge-why")[0].textContent).toBe(UPDATE_WORDS.mergeWhy.checks_pending);
+    btn.on.click({ type: "click" });
+    await flush();
+    expect(merge).not.toHaveBeenCalled();
+    expect(posts(r)).toHaveLength(0);
   });
 });

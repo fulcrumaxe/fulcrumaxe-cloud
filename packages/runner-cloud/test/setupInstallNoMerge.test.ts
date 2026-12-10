@@ -38,8 +38,8 @@ describe("nothing merges the install pull request without a person's click", () 
     expect(files.map(rel)).toContain("packages/reconcile/src/jobs/setupInstallPr.ts");
   });
 
-  it("names the port's merge call in its definition, in the install merge route's module and in the twin's Merge module (a person's click too, D#845 ON-27d4c), nowhere else", () => {
-    expect(naming(/\bmergeInstall\b/)).toEqual(["packages/runner-cloud/src/runPullRequest.ts", "packages/runner-cloud/src/setupInstallMerge.ts", "packages/runner-cloud/src/twinMerge.ts"]);
+  it("names the port's merge call in its definition, in the install merge route's module, in the twin's Merge module (a person's click too, D#845 ON-27d4c) and in the engine update merge (the card's button, D#587), nowhere else", () => {
+    expect(naming(/\bmergeInstall\b/)).toEqual(["packages/runner-cloud/src/engineUpdateMerge.ts", "packages/runner-cloud/src/runPullRequest.ts", "packages/runner-cloud/src/setupInstallMerge.ts", "packages/runner-cloud/src/twinMerge.ts"]);
   });
 
   it("the twin's Merge calls it once, only after the owner or admin check, and its function is reached from the twin merge route and nothing that runs without a person", () => {

@@ -216,10 +216,22 @@ export const UPDATE_WORDS = {
   // D#893 NS-C-B3 (b): the move of the engine to the new layout. The button is only drawn for a layout read of 1 on a machine that can run it; it opens one pull request, which a person merges.
   move: "Move to the new layout", moveStarting: "Starting the move…", moveLive: "An update is already under way.",
   moveStarted: (to) => (to ? "Started moving the engine to the new layout (v" + to + "). A pull request will open for you to review and merge." : "Started moving the engine to the new layout. A pull request will open for you to review and merge."),
+  // D#587: the "Merge update" button of step 3. The cloud merges the update's own pull request through its GitHub App; the button is enabled only when the cloud says it can be merged now, and says why when it cannot.
+  merge: "Merge update", merging: "Merging…", mergeForbidden: "Only an owner or admin can merge the update.", mergeChecking: "Checking whether the pull request can be merged…",
+  mergeDone: "Merged. This card moves on when GitHub confirms the merge.", mergeAlready: "That pull request is already merged. This card moves on when GitHub confirms it.",
+  mergeAnyway: "Merge anyway",
+  mergeWhy: {
+    no_checks: "This repository runs no checks on the update. Merge it only if you have looked at it.",
+    unknown: "We couldn't check the pull request just now. This tries again by itself.", not_waiting: "No update is waiting to be merged.", pr_changed: "The pull request was closed or changed on GitHub. Look at it there.",
+    merged: "The pull request is already merged. This card moves on when GitHub confirms it.", draft: "The pull request is a draft. Mark it ready for review on GitHub.", computing: "GitHub is still working out whether it can be merged. This checks again by itself.",
+    conflicts: "The pull request has conflicts. Resolve them on GitHub.", behind: "The update's branch is behind the default branch. Update it on GitHub.", checks_pending: "The checks on the pull request haven't finished. This checks again by itself.",
+    checks_failed: "A check on the pull request is failing. Look at it on GitHub.", blocked: "GitHub won't merge it yet; it may need a review or a passing required check.", merge_method: "This repository allows no merge method we can use. Merge it on GitHub.",
+  },
   errors: {
     forbidden: "Only an owner or admin can update the engine.", notFound: "That project isn't installed any more.", signedOut: "Your session has ended. Sign in again.", other: "That didn't send. Try again.",
     not_behind: "The engine is already up to date.", update_live: "An update is already under way.", setup_not_placed: "This project isn't on a machine.", setup_changed: "A new version came out while we got ready. Try again.",
     not_configured: "Updating isn't available right now. Try again later.",
+    github_unavailable: "GitHub couldn't be reached. Try again.", github_refused: "GitHub refused the request. Look at the pull request there.",
     capability_missing: "This machine can't move the engine to the new layout yet. Update fx-runner on it first.", layout_unknown: "We couldn't tell which layout this project uses, so the move isn't available.", layout_current: "This project is already on the new layout.",
   },
 };
@@ -250,6 +262,18 @@ export const layoutKey = (repo) => {
   return to ? repo.id + "|" + to : "";
 };
 
+/** D#587: the closed shape of the merge read: whether the pull request can be merged now and, when not, the reason (one of the closed list, else `unknown`). Anything else cannot be merged (fail closed). */
+export function readMergeOffer(raw) {
+  if (!isObj(raw)) return { can: false, reason: "unknown" };
+  if (raw.can_merge === true && raw.reason === null) return { can: true, reason: "" };
+  return { can: false, reason: raw.can_merge === false && typeof raw.reason === "string" && Object.hasOwn(UPDATE_WORDS.mergeWhy, raw.reason) ? raw.reason : "unknown" };
+}
+/** What one merge read was made for: the repo and its update's pull request, while the update waits for the merge. Empty when nothing waits. */
+export const mergeKey = (repo) => {
+  const u = repo && repo.engineUpdate && repo.engineUpdate.update;
+  return u && !u.failed && u.phase === "await_merge" && u.pr ? repo.id + "|" + u.pr : "";
+};
+
 /** The card for the open repo, or null. `repo.operate` says whether a merged update restarts at once. The flag is the one Halt reads (`canEdit`: an owner or admin). */
 export function describeEngineUpdate(st, repo) {
   const eu = repo && repo.engineUpdate;
@@ -270,8 +294,25 @@ export function describeEngineUpdate(st, repo) {
   const note = st.op.updateRepo === repo.id ? st.op.updateNote : "";
   return {
     id: repo.id, title, detail, step, link, button: behind !== null, label: st.op.updateBusy === true ? UPDATE_WORDS.starting : u ? UPDATE_WORDS.retry : UPDATE_WORDS.update,
-    canStart: can, busy, forbidden: behind && !can ? UPDATE_WORDS.forbidden : "", note, said: u ? detail : "", move: describeMove(st, repo, behind, u, can),
+    canStart: can, busy, forbidden: behind && !can ? UPDATE_WORDS.forbidden : "", note, said: u ? detail : "", move: describeMove(st, repo, behind, u, can), merge: describeMerge(st, repo, can),
   };
+}
+
+/**
+ * D#587: the "Merge update" button, or null. Drawn while the update waits at step 3 with a pull request. It is enabled only for an owner or admin whose read (for this very pull request) says it can be merged now; otherwise it stays
+ * in place, disabled, with the reason beside it: a member is told only an owner or admin can, and a pull request nobody has looked at yet says it is being checked.
+ */
+function describeMerge(st, repo, can) {
+  const key = mergeKey(repo);
+  if (key === "") return null;
+  const busy = st.op.mergeBusy === true;
+  if (busy) return { label: UPDATE_WORDS.merging, disabled: true, why: "" };
+  if (!can) return { label: UPDATE_WORDS.merge, disabled: true, why: UPDATE_WORDS.mergeForbidden };
+  const offer = st.op.mergeOffer;
+  if (!offer || offer.key !== key) return { label: UPDATE_WORDS.merge, disabled: true, why: UPDATE_WORDS.mergeChecking };
+  // A repository that runs no checks on the head commit: the first click asks (the warning is already beside the button), the second, "Merge anyway", sends the person's explicit confirmation.
+  if (!offer.can && offer.reason === "no_checks") return { label: st.op.mergeConfirm === key ? UPDATE_WORDS.mergeAnyway : UPDATE_WORDS.merge, disabled: st.op.updateBusy === true || st.op.moveBusy === true, why: UPDATE_WORDS.mergeWhy.no_checks };
+  return offer.can ? { label: UPDATE_WORDS.merge, disabled: st.op.updateBusy === true || st.op.moveBusy === true, why: "" } : { label: UPDATE_WORDS.merge, disabled: true, why: UPDATE_WORDS.mergeWhy[offer.reason] };
 }
 
 /**
@@ -294,18 +335,22 @@ export function updateFailure(e) {
   if (st === 403) return W.forbidden;
   if (st === 404) return W.notFound;
   if ((st === 409 || st === 503) && typeof e.code === "string" && Object.hasOwn(W, e.code) && e.code !== "forbidden" && e.code !== "notFound") return W[e.code];
+  if (st === 409 && typeof e.code === "string" && Object.hasOwn(UPDATE_WORDS.mergeWhy, e.code) && e.code !== "unknown") return UPDATE_WORDS.mergeWhy[e.code]; // D#587: the merge's closed reasons
   return W.other;
 }
 
 /** The card's nodes. The button is aria-disabled (not disabled) for a member and while a start is in flight, so it keeps its place in the Tab order; the click calls `start()` with no argument. */
-export function updateNodes(v, start, move = () => {}) {
+export function updateNodes(v, start, move = () => {}, merge = () => {}) {
   const btn = v.button ? h("button", { type: "button", class: "tm-btn", "data-testid": "tm-update-start", "data-focus": "update-start", "aria-disabled": !v.canStart || v.busy ? "true" : "false", "aria-describedby": v.forbidden ? "tm-update-why" : null, onClick: () => { if (btn.getAttribute("aria-disabled") !== "true") start(); } }, v.label) : null;
   const mv = v.move ? h("button", { type: "button", class: "tm-btn", "data-testid": "tm-move-layout", "data-focus": "update-move", "aria-disabled": v.move.disabled ? "true" : "false", "aria-describedby": v.move.why ? "tm-move-why" : null, onClick: () => { if (mv.getAttribute("aria-disabled") !== "true") move(); } }, v.move.label) : null;
+  const mg = v.merge ? h("button", { type: "button", class: "tm-btn", "data-testid": "tm-merge-update", "data-focus": "update-merge", "aria-disabled": v.merge.disabled ? "true" : "false", "aria-describedby": v.merge.why ? "tm-merge-why" : null, onClick: () => { if (mg.getAttribute("aria-disabled") !== "true") merge(); } }, v.merge.label) : null;
   return [
     h("p", { class: "tm-update-title", tabindex: "-1", "data-focus": "update-title", "data-testid": "tm-update-title" }, v.title),
     v.detail ? h("p", { class: "tm-update-text", "data-testid": "tm-update-text", ...(v.step ? { "data-step": String(v.step.n) } : {}) }, v.detail) : null,
     v.link ? h("p", null, h("a", { class: "tm-update-link", href: v.link.href, target: "_blank", rel: "noopener noreferrer", "data-testid": "tm-update-pr" }, v.link.text, h("span", { class: "tm-vh" }, UPDATE_WORDS.newTab))) : null,
     btn,
+    mg,
+    mg && v.merge.why ? h("p", { class: "tm-muted", id: "tm-merge-why", "data-testid": "tm-merge-why" }, v.merge.why) : null,
     mv,
     mv && v.move.why ? h("p", { class: "tm-muted", id: "tm-move-why", "data-testid": "tm-move-why" }, v.move.why) : null,
     v.forbidden ? h("p", { class: "tm-muted", id: "tm-update-why", "data-testid": "tm-update-why" }, v.forbidden) : null,
@@ -472,7 +517,7 @@ export function nextNodes(v, go, mv) {
   ];
 }
 
-export const NO_OP = { commands: null, commandsAt: "", commandsFailed: false, dials: null, dialsAt: "", dialsFailed: false, saving: false, notice: "", confirmStop: null, confirmHalt: null, haltNote: "", stopBusy: false, stopNote: "", updateBusy: false, moveBusy: false, layout: null, updateNote: "", updateRepo: "", nextBusy: false, nextNote: "", nextRepo: "", move: null, awaitStartAt: 0 };
+export const NO_OP = { commands: null, commandsAt: "", commandsFailed: false, dials: null, dialsAt: "", dialsFailed: false, saving: false, notice: "", confirmStop: null, confirmHalt: null, haltNote: "", stopBusy: false, stopNote: "", updateBusy: false, moveBusy: false, mergeConfirm: null, mergeBusy: false, mergeOffer: null, layout: null, updateNote: "", updateRepo: "", nextBusy: false, nextNote: "", nextRepo: "", move: null, awaitStartAt: 0 };
 
 const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const stamp = (v) => (typeof v === "string" && Number.isFinite(Date.parse(v)) ? Date.parse(v) : null);
@@ -698,9 +743,13 @@ export function createOperate({ client, signal, get, set, refresh, aborted, assi
       const st0 = get(), repo0 = st0.repos.find((r) => r.id === repoId), key = repo0 ? layoutKey(repo0) : "";
       // The layout is a read of the repository, so it is asked once per release on offer (and again after a refusal cleared it), and never for a member.
       const askLayout = key !== "" && st0.settings && st0.settings.canEdit === true && !(st0.op.layout && st0.op.layout.key === key);
-      const [c, d, l] = await Promise.allSettled([client.commands(repoId, signal), client.dials(repoId, signal), askLayout ? client.layoutOffer(repoId, signal) : Promise.resolve(null)]);
+      // D#587: whether the update's pull request can be merged is asked again on every read while the update waits for its merge (checks finish, GitHub finishes working it out), and never for a member or after a merge was sent.
+      const mkey = repo0 ? mergeKey(repo0) : "";
+      const askMerge = mkey !== "" && st0.settings && st0.settings.canEdit === true && st0.op.mergeBusy !== true;
+      const [c, d, l, m] = await Promise.allSettled([client.commands(repoId, signal), client.dials(repoId, signal), askLayout ? client.layoutOffer(repoId, signal) : Promise.resolve(null), askMerge ? client.mergeOffer(repoId, signal) : Promise.resolve(null)]);
       if (stale()) return;
       if (askLayout) patch({ layout: l.status === "fulfilled" ? { key, ...readLayoutOffer(l.value) } : null });
+      if (askMerge) patch({ mergeOffer: { key: mkey, ...(m.status === "fulfilled" ? readMergeOffer(m.value) : { can: false, reason: "unknown" }) } });
       const commands = c.status === "fulfilled" ? readCommands(c.value) : null;
       const dials = d.status === "fulfilled" ? readDials(d.value) : null;
       const now = new Date().toISOString();
@@ -836,6 +885,26 @@ export function createOperate({ client, signal, get, set, refresh, aborted, assi
         return false;
       }
       patch({ moveBusy: false, updateNote: UPDATE_WORDS.moveStarted(r && VERSION.test(r.to_version) ? r.to_version : "") });
+      await refresh();
+      return true;
+    },
+    // D#587: "Merge update". One click is one merge of the update's own pull request by the cloud; the card moves on when GitHub's merge event arrives (the same one a person's merge makes). The offer is a cue only: the cloud checks everything again.
+    async mergeUpdate() {
+      const st = get();
+      const repo = st.repos.find((r) => r.id === st.selectedId), key = repo ? mergeKey(repo) : "", offer = st.op.mergeOffer;
+      const noChecks = !!offer && offer.can !== true && offer.reason === "no_checks";
+      if (!st.settings || st.settings.canEdit !== true || key === "" || st.op.mergeBusy || st.op.updateBusy || st.op.moveBusy || !offer || offer.key !== key || (offer.can !== true && !noChecks)) return false;
+      // The first click on a repository without checks only asks; the confirmation travels with the second.
+      if (noChecks && st.op.mergeConfirm !== key) { patch({ mergeConfirm: key }); return false; }
+      patch({ mergeBusy: true, updateNote: "", updateRepo: repo.id });
+      let r;
+      try { r = await client.mergeUpdate(repo.id, noChecks ? { confirm_no_checks: true } : undefined, signal); } catch (e) {
+        if (aborted(e)) return false;
+        patch({ mergeBusy: false, mergeConfirm: null, mergeOffer: null, updateNote: updateFailure(e) });
+        await refresh(); // what was shown is out of date: ask again and show what is true now
+        return false;
+      }
+      patch({ mergeBusy: false, mergeConfirm: null, mergeOffer: null, updateNote: r && r.already === true ? UPDATE_WORDS.mergeAlready : UPDATE_WORDS.mergeDone });
       await refresh();
       return true;
     },

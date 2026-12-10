@@ -23,7 +23,7 @@ export const ENGINE_AUDIT_ACTIONS = [
 export type EngineAuditAction = (typeof ENGINE_AUDIT_ACTIONS)[number];
 
 /** The only keys an engine audit payload may carry: ids and enums, never text a person or the engine wrote. */
-export const ENGINE_AUDIT_PAYLOAD_KEYS = ['repo_id', 'command_id', 'kind', 'outcome', 'refusal', 'decision_type', 'disposition', 'halt_epoch', 'setup_id', 'run_id', 'head_sha', 'runner_id', 'github_identity'] as const;
+export const ENGINE_AUDIT_PAYLOAD_KEYS = ['repo_id', 'command_id', 'kind', 'outcome', 'refusal', 'decision_type', 'disposition', 'halt_epoch', 'setup_id', 'run_id', 'head_sha', 'runner_id', 'github_identity', 'pr_number'] as const;
 
 export type EngineAuditPayload = Partial<Record<(typeof ENGINE_AUDIT_PAYLOAD_KEYS)[number], string | number | boolean | null>>;
 
