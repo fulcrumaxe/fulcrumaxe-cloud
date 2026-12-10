@@ -45,6 +45,7 @@ AFTER_MIGRATION.push('1200_account_wallpapers.sql');
 AFTER_MIGRATION.push('1201_engine_update_installed_version.sql');
 // 1202 (D#587 bug 16) restates 1138's and 1140's start issuers over 1100's role, so it runs after 1100 here too.
 AFTER_MIGRATION.push('1202_engine_start_reissue.sql');
+AFTER_MIGRATION.push('1205_engine_update_completes.sql');
 
 describe('accounts subscription schema (D#69 migration 0660)', () => {
   let adminPool: Pool;

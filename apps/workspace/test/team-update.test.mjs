@@ -92,6 +92,11 @@ describe("update available", () => {
     expect(v).toMatchObject({ id: REPO_A, title: "Update available (v1.4.0 → v1.5.0)", detail: "", step: null, link: null, button: true, canStart: true, label: "Update", forbidden: "", said: "" });
     expect(UPDATE_WORDS.available("1.4.0", "1.5.0")).toBe("Update available (v1.4.0 → v1.5.0)");
   });
+  it("once the merged update is applied the server sends the next release with no update: the card offers it, with no merged text and the button live (bug 57b)", async () => {
+    const v = await view({ behind: { from: "0.4.5", to: "0.4.6", from_source: "session" }, update: null, applies_on_host_start: false });
+    expect(v).toMatchObject({ title: "Update available (v0.4.5 → v0.4.6)", detail: "", button: true, canStart: true, label: "Update" });
+    expect(v.title + v.detail).not.toMatch(/merged|under way/i);
+  });
   it("a member sees the same card with the button disabled and the line that says why", async () => {
     expect(await view({ behind: BEHIND, update: null }, { canEdit: false })).toMatchObject({ button: true, canStart: false, forbidden: "Only an owner or admin can update the engine." });
   });

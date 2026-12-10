@@ -603,6 +603,8 @@ describe('audit_write / audit_write_system: append-only, unforgeable audit_log (
         '1201_engine_update_installed_version.sql',
         // 1202 (D#587 bug 16) restates 1138's and 1140's start issuers, adds functions to 1100's role and a policy on audit_log, so it goes with them.
         '1202_engine_start_reissue.sql',
+        // 1205 (D#587 bug 57b) restates 1201's engine_update_issue, so it goes with it.
+        '1205_engine_update_completes.sql',
       ];
       const AUDIT_WRITE_MIGRATIONS = allFiles.filter(
         (f) => BUILDS_ON_HELD_BACK.includes(f) || isAuditWriteMigration(readFileSync(path.join(DEFAULT_MIGRATIONS_DIR, f), 'utf8')),
