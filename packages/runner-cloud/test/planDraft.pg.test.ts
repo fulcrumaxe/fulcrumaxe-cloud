@@ -323,6 +323,17 @@ describe("plan draft [pg]", () => {
       await refused(call(r, "POST", "restart", null, r.f.o1, other.setupId), 404, "not_found");
     });
 
+    it("write my own works from a survey that failed (state failed, its run over), and starts nothing", async () => {
+      const f = await rig({ phase: "survey" });
+      await h.admin.query("DELETE FROM project_drafts WHERE id = $1", [f.draftId]);
+      const run = randomUUID();
+      await h.admin.query("INSERT INTO agent_runs (id, account_id, role, runtime, status, execution_mode, dispatch_repo_id) VALUES ($1, $2, 'project-surveyor', 'runner', 'failed', 'runner_local', $3)", [run, f.f.accountId, f.repoId]);
+      await h.admin.query("UPDATE project_setups SET survey_run_id = $2, state = 'failed', failure_code = 'survey_failed', failure_reason = 'deadline', failure_at = now() WHERE id = $1", [f.setupId, run]);
+      await call(f, "POST", "blank");
+      expect((await h.admin.query("SELECT phase, state FROM project_setups WHERE id = $1", [f.setupId])).rows[0]).toMatchObject({ phase: "plan", state: "ok" });
+      expect((await h.admin.query("SELECT source FROM project_drafts WHERE setup_id = $1", [f.setupId])).rows.map((x) => x.source)).toEqual(["blank"]);
+    });
+
     it("write my own works from the survey step of a repo with no survey, and is refused while a survey runs or after approval", async () => {
       const r = await rig({ phase: "survey" });
       await h.admin.query("DELETE FROM project_drafts WHERE id = $1", [r.draftId]);

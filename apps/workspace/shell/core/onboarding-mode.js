@@ -97,11 +97,11 @@ function parseEngine(list) {
   return steps;
 }
 
-/** D#845 ON-11a1: the engine track's live setup, kept only when its id is a UUID and its phase and state are known. Anything else is "no setup", never a failure of the track. */
+/** D#845 ON-11a1: the engine track's live setup, kept only when its id is a UUID and its phase and state are known. Anything else is "no setup", never a failure of the track. `failure_reason` is the survey's closed word (a lowercase word, else null); the engine view maps it to words and ignores one it does not know. */
 function parseSetup(v) {
   if (!v || typeof v !== "object" || typeof v.id !== "string" || !UUID.test(v.id)) return null;
   if (!SETUP_PHASES.includes(v.phase) || !SETUP_STATES.includes(v.state)) return null;
-  return { id: v.id, phase: v.phase, state: v.state, survey_run_id: typeof v.survey_run_id === "string" && UUID.test(v.survey_run_id) ? v.survey_run_id : null, repo_id: typeof v.repo_id === "string" && UUID.test(v.repo_id) ? v.repo_id : null, kind: v.kind === "new" ? "new" : "existing" };
+  return { id: v.id, phase: v.phase, state: v.state, survey_run_id: typeof v.survey_run_id === "string" && UUID.test(v.survey_run_id) ? v.survey_run_id : null, repo_id: typeof v.repo_id === "string" && UUID.test(v.repo_id) ? v.repo_id : null, kind: v.kind === "new" ? "new" : "existing", failure_reason: typeof v.failure_reason === "string" && /^[a-z][a-z0-9_]{0,31}$/.test(v.failure_reason) ? v.failure_reason : null };
 }
 
 /**

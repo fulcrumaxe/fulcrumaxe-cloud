@@ -271,7 +271,7 @@ function mountOnboarding(host, launchArg) {
   };
   // D#845 ON-20b: the install step's pull request (number and state) from the engine track, into the view-model's `install.pr`.
   const installCtx = () => { const pr = st.parsed && st.parsed.engine && st.eng ? st.eng.installPr(st.parsed.engine) : null; return pr ? { ...(st.ctx.install || {}), pr } : st.ctx.install; };
-  const engineEnv = () => ({ projectHost, installHost, planHost, surveyHost, interviewHost, twinHost, publicTwinHost, ctx: { ...st.ctx, secondary: !!st.parsed && shownTracks(st.parsed).length > 1 && primaryTrack(st.parsed) !== "engine", publicTwin: !!publicTwin && !!st.parsed && !!st.parsed.setup && st.parsed.setup.id === publicTwin, install: installCtx(), setup: st.parsed ? st.parsed.setup : null, machine: machineFacts(), origin: window.location.origin, isAdmin: window.currentIsAdmin !== false, price: st.price, planBusy: st.planBusy, installNote: st.installNote, finishStill: st.finishStill === true, planNote: st.planNote, planNoDraft: st.planNoDraft === true, detail: st.repoName ? { repo: st.repoName } : undefined, planAdded: st.planAdded === true, planLink: st.planLink }, price: st.price, announce: (t) => (live.textContent = t), canOpen, openApp, runAction: runPlanAction });
+  const engineEnv = () => ({ projectHost, installHost, planHost, surveyHost, interviewHost, twinHost, publicTwinHost, ctx: { ...st.ctx, secondary: !!st.parsed && shownTracks(st.parsed).length > 1 && primaryTrack(st.parsed) !== "engine", publicTwin: !!publicTwin && !!st.parsed && !!st.parsed.setup && st.parsed.setup.id === publicTwin, install: installCtx(), setup: st.parsed ? st.parsed.setup : null, machine: machineFacts(), origin: window.location.origin, isAdmin: window.currentIsAdmin !== false, price: st.price, planBusy: st.planBusy, installNote: st.installNote, surveyNote: st.surveyNote || "", surveyConsent: st.surveyConsent || null, finishStill: st.finishStill === true, planNote: st.planNote, planNoDraft: st.planNoDraft === true, detail: st.repoName ? { repo: st.repoName } : undefined, planAdded: st.planAdded === true, planLink: st.planLink }, price: st.price, announce: (t) => (live.textContent = t), canOpen, openApp, runAction: runPlanAction });
   // D#845 ON-22: the project step's purchase buttons. Checkout is the existing one (the server never sells a second subscription: an account that already pays gets the item added, and the answer is its own success path).
   // Returning from Stripe reloads the app, which reads the step again. "Add an engine" changes the quantity on the subscription and reads now; the account follows the provider's confirmation, so the step says so and refreshes when the app is shown again (no timer here).
 const HELD_NOTE = "You already have the Engine plan.";
@@ -292,7 +292,8 @@ const ADDED_NOTE = "Engine added. This step updates when the provider confirms t
     refocus--;
     if (Date.now() > refocusUntil) { refocus = 0; return; }
     if (document.activeElement && document.activeElement !== document.body) { refocus = 0; return; }
-    const t = body.querySelector('[data-testid="ob-engine-retry_install"]:not([disabled])') || body.querySelector('[data-testid="ob-engine-install"]');
+    // The install retry, and the failed survey's own buttons (Try again, the consent's Start the survey, Write my own plan), so focus returns after a refusal redraws the step.
+    const t = ["retry_install", "retry_survey", "retry_survey_consent", "blank_survey"].map((id) => body.querySelector('[data-testid="ob-engine-' + id + '"]:not([disabled])')).find(Boolean) || body.querySelector('[data-testid="ob-engine-install"]') || body.querySelector('[data-testid="ob-engine-plan"]');
     if (t) t.focus(); else refocus = 0;
   };
   host.addEventListener("pointerdown", () => { refocus = 0; }, true);
@@ -305,7 +306,54 @@ const ADDED_NOTE = "Engine added. This step updates when the provider confirms t
     st.planLink = false;
     st.installNote = "";
     st.finishStill = false;
+    st.surveyNote = "";
     render();
+    if (id === "blank_survey") {
+      // D#845 bug 6: "Write my own plan" on the failed survey: the same blank draft the interview door asks for at the survey phase; the setup then reads as the plan step. A refusal says why in fixed words.
+      let failure = null;
+      try {
+        await api("POST", "/api/v1/setups/" + st.parsed.setup.id + "/draft/blank", undefined, abort.signal);
+      } catch (e) {
+        if (e && e.name === "AbortError") return;
+        failure = (await loadEngine()).surveyBlankRefusal(e instanceof ApiFailure ? e : null);
+      }
+      st.planBusy = false;
+      if (failure === null) {
+        st.surveyConsent = null;
+        live.textContent = "An empty plan is ready.";
+        await load();
+        return;
+      }
+      st.surveyNote = failure.text;
+      live.textContent = failure.text;
+      armFocus();
+      if (failure.reread) await load(); else render();
+      return;
+    }
+    if (id === "retry_survey" || id === "retry_survey_consent") {
+      // D#845 live bug 6: the failed survey's Try again. The same start as the survey card (the consent only after the person pressed "Start the survey"); the setup then reads as surveying. A refusal says why beside the button.
+      const consented = id === "retry_survey_consent";
+      let failure = null;
+      try {
+        await api("POST", "/api/v1/setups/" + st.parsed.setup.id + "/survey/retry", consented ? { consent: "public_repo_v1" } : undefined, abort.signal);
+      } catch (e) {
+        if (e && e.name === "AbortError") return;
+        failure = (await loadEngine()).surveyRetryRefusal(e instanceof ApiFailure ? e : null);
+      }
+      st.planBusy = false;
+      if (failure === null) {
+        st.surveyConsent = null;
+        live.textContent = "The survey started.";
+        await load();
+        return;
+      }
+      if (failure.consent) st.surveyConsent = failure.consent;
+      st.surveyNote = failure.text;
+      live.textContent = failure.text;
+      armFocus();
+      if (failure.reread) await load(); else render();
+      return;
+    }
     if (id === "retry_install") {
       // FU-313: the failed install's Try again. The server issues the next attempt; the step then reads as running.
       try {

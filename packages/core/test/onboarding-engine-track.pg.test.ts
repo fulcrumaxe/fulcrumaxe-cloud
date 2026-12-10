@@ -510,28 +510,28 @@ describe('engine track (pg)', () => {
       const a = await account();
       expect(await trackSetup(a)).toBeNull();
       const s = await setupOn(a, a.repoId, 'plan', `state = 'ok'`);
-      expect(await trackSetup(a)).toEqual({ id: s, phase: 'plan', state: 'ok', survey_run_id: null, repo_id: a.repoId, kind: 'existing' });
+      expect(await trackSetup(a)).toEqual({ id: s, phase: 'plan', state: 'ok', survey_run_id: null, repo_id: a.repoId, kind: 'existing', failure_reason: null });
       await admin.query(`UPDATE project_setups SET phase = 'install', state = 'failed' WHERE id = $1`, [s]);
-      expect(await trackSetup(a)).toEqual({ id: s, phase: 'install', state: 'failed', survey_run_id: null, repo_id: a.repoId, kind: 'existing' });
+      expect(await trackSetup(a)).toEqual({ id: s, phase: 'install', state: 'failed', survey_run_id: null, repo_id: a.repoId, kind: 'existing', failure_reason: null });
     });
 
     it('D#845 ON-12: carries the setup kind, so the page offers the project interview to a new project only', async () => {
       const a = await account();
       const s = await setupOn(a, a.repoId, 'survey', `state = 'started', kind = 'new'`);
-      expect(await trackSetup(a)).toEqual({ id: s, phase: 'survey', state: 'started', survey_run_id: null, repo_id: a.repoId, kind: 'new' });
+      expect(await trackSetup(a)).toEqual({ id: s, phase: 'survey', state: 'started', survey_run_id: null, repo_id: a.repoId, kind: 'new', failure_reason: null });
     });
 
     it('a live setup in state skipped is returned as it is', async () => {
       const a = await account();
       const s = await setupOn(a, a.repoId, 'install', `state = 'skipped'`);
-      expect(await trackSetup(a)).toEqual({ id: s, phase: 'install', state: 'skipped', survey_run_id: null, repo_id: a.repoId, kind: 'existing' });
+      expect(await trackSetup(a)).toEqual({ id: s, phase: 'install', state: 'skipped', survey_run_id: null, repo_id: a.repoId, kind: 'existing', failure_reason: null });
     });
 
     it('D#845 FU-297: names the repository of the live setup, even when the account has a second repo', async () => {
       const a = await account();
       const r2 = await repo(a);
       const s = await setupOn(a, r2, 'plan', `state = 'ok'`);
-      expect(await trackSetup(a)).toEqual({ id: s, phase: 'plan', state: 'ok', survey_run_id: null, repo_id: r2, kind: 'existing' });
+      expect(await trackSetup(a)).toEqual({ id: s, phase: 'plan', state: 'ok', survey_run_id: null, repo_id: r2, kind: 'existing', failure_reason: null });
     });
 
     it('a removed setup and a done setup show nothing, whether or not the install merged; a live one shows beside them', async () => {
@@ -547,20 +547,32 @@ describe('engine track (pg)', () => {
       await admin.query(`UPDATE project_setups SET install_pr_closed_merged = true WHERE id = $1`, [done]);
       expect(await trackSetup(a)).toBeNull();
       const live = await setupOn(a, a.repoId, 'survey');
-      expect(await trackSetup(a)).toEqual({ id: live, phase: 'survey', state: 'started', survey_run_id: null, repo_id: a.repoId, kind: 'existing' });
+      expect(await trackSetup(a)).toEqual({ id: live, phase: 'survey', state: 'started', survey_run_id: null, repo_id: a.repoId, kind: 'existing', failure_reason: null });
     });
 
     it("D#845 ON-10e2b: the survey's run shows once there is one, and is null while a public repo's survey waits for consent", async () => {
       const a = await account();
       const s = await setupOn(a, a.repoId, 'survey');
-      expect(await trackSetup(a)).toEqual({ id: s, phase: 'survey', state: 'started', survey_run_id: null, repo_id: a.repoId, kind: 'existing' });
+      expect(await trackSetup(a)).toEqual({ id: s, phase: 'survey', state: 'started', survey_run_id: null, repo_id: a.repoId, kind: 'existing', failure_reason: null });
       const run = randomUUID();
       await admin.query(
         `INSERT INTO agent_runs (id, account_id, role, runtime, status, execution_mode, dispatch_repo_id, initiated_by) VALUES ($1, $2, 'project-surveyor', 'runner', 'pending', 'runner_local', $3, $4)`,
         [run, a.accountId, a.repoId, a.userId],
       );
       await admin.query(`UPDATE project_setups SET survey_run_id = $2 WHERE id = $1`, [s, run]);
-      expect(await trackSetup(a)).toEqual({ id: s, phase: 'survey', state: 'started', survey_run_id: run, repo_id: a.repoId, kind: 'existing' });
+      expect(await trackSetup(a)).toEqual({ id: s, phase: 'survey', state: 'started', survey_run_id: run, repo_id: a.repoId, kind: 'existing', failure_reason: null });
+    });
+
+    it("D#845 bug 6: a failed survey carries its closed reason; no other state, code or word does", async () => {
+      const a = await account();
+      const s = await setupOn(a, a.repoId, 'survey', `state = 'failed', failure_code = 'survey_failed', failure_reason = 'deadline', failure_at = now()`);
+      expect(await trackSetup(a)).toMatchObject({ id: s, state: 'failed', failure_reason: 'deadline' });
+      await admin.query(`UPDATE project_setups SET failure_code = 'survey_timeout', failure_reason = 'free_text_word' WHERE id = $1`, [s]);
+      expect(await trackSetup(a)).toMatchObject({ failure_reason: null });
+      await admin.query(`UPDATE project_setups SET failure_code = 'mirror_failed', failure_reason = 'deadline' WHERE id = $1`, [s]);
+      expect(await trackSetup(a)).toMatchObject({ failure_reason: null });
+      await admin.query(`UPDATE project_setups SET state = 'started', failure_code = NULL, failure_reason = NULL, failure_at = NULL WHERE id = $1`, [s]);
+      expect(await trackSetup(a)).toMatchObject({ failure_reason: null });
     });
 
     it('the newest wins among several live setups, and a newer done one does not hide an older live one', async () => {
