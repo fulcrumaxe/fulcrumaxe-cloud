@@ -223,7 +223,7 @@ export const wallpaperRoutes: RouteEntry[] = [
           case "zdr_unavailable":
             // Raised before anything left, or by the gateway's own refusal: nothing was served. Raised after a reply (wrong provider) the call was billed and an alert goes out.
             if (err.detail === WRONG_PROVIDER || err.detail === ZDR_NOT_CONFIRMED) {
-              reportError(new Error(`wallpaper.zdr_violation: ${err.detail === ZDR_NOT_CONFIRMED ? "a reply did not confirm zero data retention" : "a reply named a provider other than the pinned one"}`), { stage: "wallpaper.zdr_violation" });
+              reportError(new Error(`wallpaper.zdr_violation: ${err.detail === ZDR_NOT_CONFIRMED ? "a reply did not confirm zero data retention" : "a reply named a provider other than the pinned one"}`), { stage: "wallpaper.zdr_violation", code: "zdr_unavailable", ...(err.status !== undefined ? { status: err.status } : {}), ...(err.gateway ? { gateway: err.gateway } : {}) });
               return refuse("zdr_unavailable", worst, null, 502, "zdr_unavailable", WORDS.zdr);
             }
             // The gateway refused before serving: log its own words (its "Providers considered" list is the clue), never the prompt (replaced in model-call before the cut) or the key.

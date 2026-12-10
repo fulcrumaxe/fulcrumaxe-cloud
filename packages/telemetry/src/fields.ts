@@ -45,14 +45,14 @@ export const ALLOWED_FIELDS: readonly string[] = [
   "error_code",
   "error_name",
   "error_message",
-  // The gateway's own refusal text and type (reporter-supplied, see ReportContext.gateway): redacted like every string and cut to GATEWAY_WORDS_MAX; accepted only on a `wallpaper.generate` line.
+  // The gateway's own refusal text and type (reporter-supplied, see ReportContext.gateway): redacted like every string and cut to GATEWAY_WORDS_MAX; accepted only on the stages in GATEWAY_FIELDS_STAGES.
   "gateway_message",
   "gateway_type",
   ...NUMBER_FIELDS,
 ];
 
-/** The one stage allowed to carry `gateway_message` / `gateway_type`: its caller has replaced the prompt in them. */
-export const GATEWAY_FIELDS_STAGE = "wallpaper.generate";
+/** The stages allowed to carry `gateway_message` / `gateway_type`: `wallpaper.generate` (the gateway's refusal words, prompt replaced) and `wallpaper.zdr_violation` (closed fields built from a 200 reply's routing metadata, no reply text). */
+export const GATEWAY_FIELDS_STAGES: readonly string[] = ["wallpaper.generate", "wallpaper.zdr_violation"];
 
 export const MAX_STRING_LENGTH = 2048;
 
@@ -132,7 +132,7 @@ export function pickFields(input: Readonly<Record<string, unknown>> | undefined)
   } catch {
     // fx-swallow-ok: a field whose getter throws is dropped; the logger cannot report through itself
   }
-  if (out.stage === GATEWAY_FIELDS_STAGE) {
+  if (typeof out.stage === "string" && GATEWAY_FIELDS_STAGES.includes(out.stage)) {
     for (const key of ["gateway_message", "gateway_type"] as const) take(key, (v) => (typeof v === "string" && v !== "" ? sanitizeString(v).slice(0, GATEWAY_WORDS_MAX) : undefined));
   }
   take("error_code", allowedCode);

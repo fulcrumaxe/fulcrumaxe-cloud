@@ -56,14 +56,16 @@ describe("line shape (criterion 2)", () => {
     );
   });
 
-  it("gateway_message and gateway_type are kept only on a wallpaper.generate line, redacted and cut to 300", () => {
+  it("gateway_message and gateway_type are kept only on a wallpaper.generate or wallpaper.zdr_violation line, redacted and cut to 300", () => {
     const { logger, parsed } = harness();
     const words = { gateway_message: "m".repeat(400), gateway_type: "t".repeat(400) };
     logger.error(EV, { stage: "wallpaper.generate", ...words });
     logger.error(EV, { stage: "wallpaper.other", ...words });
     logger.error(EV, { ...words });
-    const [kept, otherStage, noStage] = parsed();
+    logger.error(EV, { stage: "wallpaper.zdr_violation", ...words });
+    const [kept, otherStage, noStage, violation] = parsed();
     expect(kept).toMatchObject({ gateway_message: "m".repeat(300), gateway_type: "t".repeat(300) });
+    expect(violation).toMatchObject({ gateway_message: "m".repeat(300), gateway_type: "t".repeat(300) });
     for (const line of [otherStage!, noStage!]) {
       expect(line).not.toHaveProperty("gateway_message");
       expect(line).not.toHaveProperty("gateway_type");
@@ -89,9 +91,10 @@ describe("line shape (criterion 2)", () => {
     };
     expect(hits(/gateway_message|gateway_type/)).toEqual(["packages/telemetry/src/fields.ts", "packages/telemetry/src/reportError.ts"]);
     expect(hits(/reportError\([^\n]*\bgateway\s*:/)).toEqual(["packages/api/src/routes/wallpapers.ts"]);
-    // Exactly one such call site, not just one file.
-    expect(readFileSync(root + "packages/api/src/routes/wallpapers.ts", "utf8").match(/reportError\([^\n]*\bgateway\s*:/g)).toHaveLength(1);
+    // Exactly two such call sites (the refusal and the violation), not just one file.
+    expect(readFileSync(root + "packages/api/src/routes/wallpapers.ts", "utf8").match(/reportError\([^\n]*\bgateway\s*:/g)).toHaveLength(2);
     expect(readFileSync(root + "packages/api/src/routes/wallpapers.ts", "utf8")).toMatch(/stage: "wallpaper\.generate"[^\n]*gateway: err\.gateway/);
+    expect(readFileSync(root + "packages/api/src/routes/wallpapers.ts", "utf8")).toMatch(/stage: "wallpaper\.zdr_violation"[^\n]*gateway: err\.gateway/);
   });
 
   it("the default sink is one stdout line per call", () => {

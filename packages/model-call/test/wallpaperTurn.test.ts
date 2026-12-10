@@ -203,6 +203,19 @@ describe('wallpaperTurn (strict local TLS gateway only; no real network)', () =>
     await expect(wallpaperTurn(t.ctx, p)).rejects.toMatchObject({ code: 'zdr_unavailable', detail: 'zdr_not_confirmed' });
   });
 
+  it('a ZDR violation carries closed words for the log: status, reason, served provider, the confirmation value and gateway key names; no reply text', async () => {
+    const t = await tenant();
+    gw.replies.push(wallpaperReply({ urls: [PNG], provider: 'google' }));
+    await expect(wallpaperTurn(t.ctx, p)).rejects.toMatchObject({ status: 200, detail: 'wrong_provider', gateway: { type: 'wrong_provider', message: expect.stringContaining('served_by=google; zdr=') } });
+    gw.replies.push({ status: 200, json: { choices: [{ message: { content: 'REPLY-TEXT-SECRET', images: [{ image_url: { url: PNG } }] } }] } });
+    const e = (await wallpaperTurn(t.ctx, p).catch((x: unknown) => x)) as { gateway?: { type: string; message: string } };
+    expect(e.gateway).toEqual({ type: 'zdr_not_confirmed', message: 'served_by=none; zdr=absent; provider_metadata=absent; gateway_keys=[]' });
+    gw.replies.push({ status: 200, json: { choices: [], provider_metadata: { gateway: { enabledZeroDataRetention: 'true', ['k'.repeat(50)]: 1 } } } });
+    const f = (await wallpaperTurn(t.ctx, p).catch((x: unknown) => x)) as { gateway?: { type: string; message: string } };
+    expect(f.gateway?.message).toBe(`served_by=none; zdr=non_boolean; provider_metadata=present; gateway_keys=[enabledZeroDataRetention,${'k'.repeat(30)}]`);
+    expect(JSON.stringify(f.gateway)).not.toContain('REPLY-TEXT-SECRET');
+  });
+
   it('a reply with no routing metadata is accepted (the pin is the enforcement); no images and a content filter are reported as such', async () => {
     const t = await tenant();
     gw.replies.push(wallpaperReply({ urls: [PNG], provider: null, usage: null }));
