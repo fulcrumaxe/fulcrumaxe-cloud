@@ -97,7 +97,7 @@ const repoItem = z.object({
   }).nullable(),
 });
 const agentItem = z.object({
-  agent_id: z.string(), role: z.string(), discussion: nnum, background: z.boolean().nullable(), started_at: nstr, stopped_at: nstr, verdict: nstr,
+  agent_id: z.string(), role: z.string(), discussion: nnum, pr: nnum, background: z.boolean().nullable(), started_at: nstr, stopped_at: nstr, verdict: nstr,
   state: z.enum(["running", "unknown", "stopped"]), model: nstr, credential_mode: nstr,
 });
 const laneItem = z.object({ pr: num, discussion: nnum, state: z.string(), updated_at: z.string() });

@@ -61735,6 +61735,12 @@
                               "null"
                             ]
                           },
+                          "pr": {
+                            "type": [
+                              "number",
+                              "null"
+                            ]
+                          },
                           "background": {
                             "type": [
                               "boolean",
@@ -61784,6 +61790,7 @@
                           "agent_id",
                           "role",
                           "discussion",
+                          "pr",
                           "background",
                           "started_at",
                           "stopped_at",

@@ -336,6 +336,147 @@ describe('engine read routes and settings [pg]', () => {
     }
   });
 
+  it('agents: the pull request an agent reported when it stopped is returned, and null while it runs', async () => {
+    await q(`UPDATE engine_sessions SET last_heard_at = now() WHERE id = $1`, [engineSession]);
+    await q(`INSERT INTO engine_agents (account_id, session_id, agent_id, role, discussion, pr, background, started_at, stopped_at, verdict, model) VALUES ($1, $2, 'pr-done', 'executor', 842, 1001, false, $3, $4, 'done', 'sonnet-5')`, [A.accountId, engineSession, ago(900), ago(100)]);
+    await q(`INSERT INTO engine_agents (account_id, session_id, agent_id, role, discussion, background, started_at, model) VALUES ($1, $2, 'pr-live', 'executor', 842, false, $3, 'sonnet-5')`, [A.accountId, engineSession, ago(60)]);
+    const recent = (await call(owner(), 'GET', `/engine/repos/${A.repoId}/agents?state=recent`)).body;
+    expect(recent.items.find((a: Json) => a.agent_id === 'pr-done').pr).toBe(1001);
+    const running = (await call(owner(), 'GET', `/engine/repos/${A.repoId}/agents?state=running`)).body;
+    expect(running.items.find((a: Json) => a.agent_id === 'pr-live').pr).toBeNull();
+  });
+
+  describe('merge-dial asks: one test per exit', () => {
+    const PR = 4711;
+    const raise = async (pr = PR) =>
+      (await q(`INSERT INTO engine_decisions (account_id, repo_id, decision_type, request_key, subject, disposition, catalogue_version, preset) VALUES ($1, $2, 'engine_merge', $3, $4::jsonb, 'ask', 11, 'default') RETURNING id`, [A.accountId, A.repoId, `merge:${pr}:${randomUUID().slice(0, 8)}`, JSON.stringify({ pr })])).rows[0].id as string;
+    const lane = (pr: number, state: string) => q(`INSERT INTO engine_lanes (account_id, session_id, pr, discussion, state, updated_at) VALUES ($1, $2, $3, 842, $4, now() + interval '1 second') ON CONFLICT (session_id, pr) DO UPDATE SET state = EXCLUDED.state, updated_at = EXCLUDED.updated_at`, [A.accountId, engineSession, pr, state]);
+    const open = async () => (await call(owner(), 'GET', `/engine/repos/${A.repoId}/asks?state=open`)).body.items as Json[];
+    const one = async (id: string) => ((await call(owner(), 'GET', `/engine/repos/${A.repoId}/asks?state=all`)).body.items as Json[]).find((a) => a.decision_id === id)!;
+    beforeEach(async () => {
+      await q(`DELETE FROM engine_decisions WHERE account_id = $1`, [A.accountId]);
+      await q(`DELETE FROM engine_lanes WHERE account_id = $1`, [A.accountId]);
+    });
+
+    it("raised by the engine's decide call under the dial: the open list carries the PR and the decision id, and with nobody acting it stays while the lane is still queued or testing", async () => {
+      const id = await raise();
+      await lane(PR, 'queued');
+      await lane(PR, 'testing');
+      const asks = await open();
+      expect(asks).toHaveLength(1);
+      expect(asks[0]).toMatchObject({ ask_id: id, ask_kind: 'owner_decision', decision_id: id, decision_type: 'engine_merge', pr: PR, cleared_at: null, how: null });
+    });
+    it('cleared by a person approving it', async () => {
+      const id = await raise();
+      expect((await call(owner(), 'POST', `/engine/decisions/${id}/answer`, { choice: 'approve' })).status).toBe(200);
+      expect(await open()).toHaveLength(0);
+      expect(await one(id)).toMatchObject({ how: 'answered_cloud' });
+    });
+    it('cleared by a person declining it', async () => {
+      const id = await raise();
+      expect((await call(owner(), 'POST', `/engine/decisions/${id}/answer`, { choice: 'decline' })).status).toBe(200);
+      expect(await open()).toHaveLength(0);
+      expect(await one(id)).toMatchObject({ how: 'answered_cloud' });
+    });
+    it('cleared when the PR merges elsewhere (the lane the runner reports reaches merged)', async () => {
+      const id = await raise();
+      await lane(PR, 'merged');
+      expect(await open()).toHaveLength(0);
+      const a = await one(id);
+      expect(a.how).toBe('withdrawn');
+      expect(a.cleared_at).not.toBeNull();
+    });
+    it('cleared when the PR is closed elsewhere (the lane reaches dequeued or refused); a lane that failed leaves the PR open, so that ask stays', async () => {
+      const closed = await raise(PR + 1);
+      const refused = await raise(PR + 2);
+      const failed = await raise(PR + 3);
+      await lane(PR + 1, 'dequeued');
+      await lane(PR + 2, 'refused');
+      await lane(PR + 3, 'failed');
+      expect((await open()).map((a) => a.decision_id)).toEqual([failed]);
+      expect((await one(closed)).how).toBe('withdrawn');
+      expect((await one(refused)).how).toBe('withdrawn');
+    });
+    it('a lane that finished before the ask was raised, or one of another PR, does not clear it', async () => {
+      await q(`INSERT INTO engine_lanes (account_id, session_id, pr, discussion, state, updated_at) VALUES ($1, $2, $3, 842, 'merged', now() - interval '1 hour')`, [A.accountId, engineSession, PR]);
+      await lane(PR + 9, 'merged');
+      const id = await raise();
+      expect((await open()).map((a) => a.decision_id)).toEqual([id]);
+    });
+    const mkSession = async (accountId: string, repoId: string, runner: string, fixedId?: string) => {
+      const sid = fixedId ?? randomUUID();
+      await q(
+        `INSERT INTO engine_sessions (id, account_id, runner_id, repo_id, engine_instance_id, engine_version, first_event_at, last_event_at, last_heard_at, last_heartbeat_at, session_kind)
+         VALUES ($1, $2, $3, $4, $5, '1.0.0', now(), now(), now(), now(), 'engine')`,
+        [sid, accountId, runner, repoId, randomUUID()],
+      );
+      return sid;
+    };
+    const laneAt = (accountId: string, session: string, pr: number, state: string, at: string) =>
+      q(`INSERT INTO engine_lanes (account_id, session_id, pr, discussion, state, updated_at) VALUES ($1, $2, $3, 842, $4, now() + $5::interval)`, [accountId, session, pr, state, at]);
+    it('a PR dequeued and then queued again keeps its ask: only the newest lane row counts, the same one Merge lane shows', async () => {
+      const id = await raise();
+      const second = await mkSession(A.accountId, A.repoId, runnerId);
+      await laneAt(A.accountId, engineSession, PR, 'dequeued', '1 second');
+      await laneAt(A.accountId, second, PR, 'queued', '2 seconds');
+      expect((await open()).map((a) => a.decision_id)).toEqual([id]);
+      const lanes = (await call(owner(), 'GET', `/engine/repos/${A.repoId}/lanes`)).body.items as Json[];
+      expect(lanes.filter((l) => l.pr === PR).map((l) => l.state)).toEqual(['queued']);
+      // When the newest row then reaches a finished state, the ask is withdrawn.
+      await q(`UPDATE engine_lanes SET state = 'merged', updated_at = now() + interval '4 seconds' WHERE session_id = $1 AND pr = $2`, [second, PR]);
+      expect(await open()).toHaveLength(0);
+    });
+    it('sessions with an identical updated_at on one PR: the ask and Merge lane pick the row of the highest session_id, wherever it sits in physical order', async () => {
+      // Fixed ids, so the outcome never depends on random uuids. Without the session_id tie-break the
+      // tied row Postgres returns is whichever the sort and scan happen to hand it, and with only two
+      // rows that came out right for the old code too. Eight tied sessions per PR, with the highest id
+      // inserted first, in the middle and last, and holding either the newest state or the older one,
+      // leave the old ordering no way to pick the right row six times in a row by luck.
+      const tie = new Date(Date.now() + 5000);
+      const laneOf = async (pr: number) => ((await call(owner(), 'GET', `/engine/repos/${A.repoId}/lanes`)).body.items as Json[]).filter((l) => l.pr === pr).map((l) => l.state);
+      const sessionId = (c: number, k: number) => `00000000-0000-4000-8000-${c.toString(16).padStart(4, '0')}${k.toString(16).padStart(8, '0')}`;
+      const placements: Array<{ name: string; at: number }> = [{ name: 'first', at: 0 }, { name: 'middle', at: 4 }, { name: 'last', at: 7 }];
+      let c = 0;
+      for (const { at } of placements) {
+        for (const winnerState of ['dequeued', 'queued']) {
+          c += 1;
+          const pr = PR + 30 + c;
+          const askId = await raise(pr);
+          const ids = Array.from({ length: 8 }, (_, k) => sessionId(c, k + 1));
+          const highest = ids[7]!;
+          const order = [...ids.slice(0, 7)];
+          order.splice(at, 0, highest);
+          for (const sid of order) await mkSession(A.accountId, A.repoId, runnerId, sid);
+          for (const sid of order) {
+            const state = sid === highest ? winnerState : winnerState === 'dequeued' ? 'queued' : 'dequeued';
+            await q(`INSERT INTO engine_lanes (account_id, session_id, pr, discussion, state, updated_at) VALUES ($1, $2, $3, 842, $4, $5)`, [A.accountId, sid, pr, state, tie]);
+          }
+          expect(await laneOf(pr)).toEqual([winnerState]);
+          expect((await one(askId)).how).toBe(winnerState === 'dequeued' ? 'withdrawn' : null);
+        }
+      }
+    });
+    it('the same PR number merged in another repo of the same account does not clear it', async () => {
+      const id = await raise();
+      const repo2 = (await q(`INSERT INTO repos (account_id, installation_id, gh_repo_id, product) VALUES ($1, NULL, $2, 'web') RETURNING id`, [A.accountId, Math.floor(Math.random() * 1e9)])).rows[0].id as string;
+      const s2 = await mkSession(A.accountId, repo2, runnerId);
+      await laneAt(A.accountId, s2, PR, 'merged', '1 second');
+      expect((await open()).map((a) => a.decision_id)).toEqual([id]);
+    });
+    it('the same PR number merged in another account does not clear it', async () => {
+      const id = await raise();
+      const otherRunner = randomUUID();
+      await q(
+        `INSERT INTO runners (id, account_id, registered_by, public_key_jwk, jkt, credential_mode) VALUES ($1, $2, $3, '{"kty":"OKP","crv":"Ed25519","x":"AAAA"}', $4, 'subscription')`,
+        [otherRunner, other.accountId, other.userId, randomBytes(32).toString('base64url')],
+      );
+      const otherRepo = (await q(`INSERT INTO repos (account_id, installation_id, gh_repo_id, product) VALUES ($1, NULL, $2, 'web') RETURNING id`, [other.accountId, Math.floor(Math.random() * 1e9)])).rows[0].id as string;
+      const s3 = await mkSession(other.accountId, otherRepo, otherRunner);
+      await laneAt(other.accountId, s3, PR, 'merged', '1 second');
+      expect((await open()).map((a) => a.decision_id)).toEqual([id]);
+    });
+  });
+
   it("asks: another account's decisions never show, and cannot be read through this repo (RLS as app_user)", async () => {
     await q(`DELETE FROM engine_decisions WHERE account_id = $1`, [A.accountId]);
     const otherRepo = (await q(`INSERT INTO repos (account_id, installation_id, gh_repo_id, product) VALUES ($1, NULL, $2, 'web') RETURNING id`, [other.accountId, Math.floor(Math.random() * 1e9)])).rows[0].id as string;
@@ -483,7 +624,7 @@ describe('engine read routes and settings [pg]', () => {
       return { repo, sid };
     };
     const otherRunner = randomUUID();
-    await q(`INSERT INTO runners (id, account_id, registered_by, public_key_jwk, jkt, credential_mode) VALUES ($1, $2, $3, '{"kty":"OKP","crv":"Ed25519","x":"AAAA"}', $4, 'subscription')`, [otherRunner, other.accountId, other.userId, 'j'.repeat(43)]);
+    await q(`INSERT INTO runners (id, account_id, registered_by, public_key_jwk, jkt, credential_mode) VALUES ($1, $2, $3, '{"kty":"OKP","crv":"Ed25519","x":"AAAA"}', $4, 'subscription')`, [otherRunner, other.accountId, other.userId, randomBytes(32).toString('base64url')]);
     const sameTicked = await mkRepoWithEvents(A, true, runnerId);
     const sameUnticked = await mkRepoWithEvents(A, false, runnerId);
     const foreign = await mkRepoWithEvents(other, true, otherRunner);

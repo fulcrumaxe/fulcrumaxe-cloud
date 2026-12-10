@@ -6916,6 +6916,7 @@ export interface Operations {
         agent_id: string;
         role: string;
         discussion: number | null;
+        pr: number | null;
         background: boolean | null;
         started_at: string | null;
         stopped_at: string | null;

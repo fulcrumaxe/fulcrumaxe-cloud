@@ -212,7 +212,7 @@ describe("a resync is not coalesced", () => {
     n = 100; // the log grew while the stream was down
     r.nudge("resync");
     await r.s.advance(0);
-    expect(r.paths()).toHaveLength(11); // settings, repos, seven panels, commands, dials: all, before any timer has run
+    expect(r.paths()).toHaveLength(12); // settings, repos, seven panels and the recent agents, commands, dials: all, before any timer has run
     expect(r.t.state.panels.log.items).toHaveLength(100);
   });
   it("a notice right behind a resync read is held to the window that read started, so the pair is two reads of a part at most 10 s apart", async () => {
@@ -313,7 +313,7 @@ describe("the Team app on push: requests per notice", () => {
       expect(got.filter((p) => p === SETTINGS_URL)).toHaveLength(1);
       expect(got.filter((p) => p === REPOS_URL)).toHaveLength(1);
       for (const k of ["agents", "lanes", "gates", "log", "plan", "stats", "usage"]) expect(got.filter((p) => p === r.url(k))).toHaveLength(1);
-      expect(got).toHaveLength(11); // settings, repos, seven panels, commands and dials
+      expect(got).toHaveLength(12); // settings, repos, seven panels and the recent agents, commands and dials
     }
   });
   it("a notice for another repo reads nothing", async () => {
@@ -408,7 +408,7 @@ describe("resync, retry and the safety timer", () => {
     expect(r.paths()).toEqual([]);
     r.nudge("resync");
     await r.s.advance(DEBOUNCE_MS);
-    expect(r.paths()).toHaveLength(11);
+    expect(r.paths()).toHaveLength(12);
   });
   it("a failed partial read is tried once more after 10 s, and only once", async () => {
     let n = 0;
@@ -439,13 +439,13 @@ describe("resync, retry and the safety timer", () => {
     await r.s.advance(100_000);
     r.notice(undefined); // names nothing: everything is read
     await r.s.advance(DEBOUNCE_MS);
-    expect(r.paths()).toHaveLength(11);
+    expect(r.paths()).toHaveLength(12);
     await r.s.advance(118_000); // 219 s: the timer that would have fired at 120 s is gone
-    expect(r.paths()).toHaveLength(11);
+    expect(r.paths()).toHaveLength(12);
     await r.s.advance(3_000); // 222 s
-    expect(r.paths()).toHaveLength(22);
+    expect(r.paths()).toHaveLength(24);
     await r.s.advance(121_000); // and the one after that 120 s later
-    expect(r.paths()).toHaveLength(33);
+    expect(r.paths()).toHaveLength(36);
   });
 });
 
@@ -460,9 +460,9 @@ describe("a hidden tab", () => {
     r.hide(false);
     r.shown();
     await flush();
-    expect(r.paths()).toHaveLength(11);
+    expect(r.paths()).toHaveLength(12);
     await r.s.advance(DEBOUNCE_MS * 2);
-    expect(r.paths()).toHaveLength(11); // the ignored notices were not queued behind it
+    expect(r.paths()).toHaveLength(12); // the ignored notices were not queued behind it
   });
 });
 
@@ -473,11 +473,11 @@ describe("the request budget", () => {
     await r.s.advance(SAFETY_MS - 1);
     expect(r.paths()).toEqual([]);
     await r.s.advance(1);
-    expect(r.paths()).toHaveLength(11);
+    expect(r.paths()).toHaveLength(12);
     await r.s.advance(SAFETY_MS - 1);
-    expect(r.paths()).toHaveLength(11);
+    expect(r.paths()).toHaveLength(12);
     await r.s.advance(1);
-    expect(r.paths()).toHaveLength(22);
+    expect(r.paths()).toHaveLength(24);
   });
   it("the stream's own nudge adds no read inside a safety interval of a full read", async () => {
     const r = rig();
@@ -487,7 +487,7 @@ describe("the request budget", () => {
     await r.s.advance(30_000);
     expect(r.paths()).toEqual([]);
     await r.s.advance(SAFETY_MS - 60_000);
-    expect(r.paths()).toHaveLength(11);
+    expect(r.paths()).toHaveLength(12);
   });
   it("one visible owner tab on a repo receiving 150 batches an hour makes at most 700 GETs with the panels the cloud names", async () => {
     // The mix a repo produces, from the kind-to-panel table the cloud writes: log lines, heartbeats and ticks (status), agent and merge events, asks, usage, plan.
@@ -576,7 +576,7 @@ describe("over a real connection", () => {
       srv.emit({ repo_id: REPO_A, session_id: "s", last_seq: 99, panels: ["agents", "cost"] });
       await new Promise((ok) => setTimeout(ok, 50));
       await r.s.advance(PANEL_GATE_MS + DEBOUNCE_MS); // the safety read had just made one, so the gate holds this one back
-      expect(r.reads).toHaveLength(11);
+      expect(r.reads).toHaveLength(12);
       expect(srv.seen.refused).toEqual([]);
       hidden = true;
       r.reads.length = 0;

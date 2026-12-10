@@ -24,6 +24,7 @@ function fakeCall(over = {}) {
     ["GET " + SETTINGS_URL]: F.settings(),
     ["GET " + REPOS_URL]: F.list([F.repo(), F.repo({ repo_id: REPO_B, full_name: "acme-labs/site" })]),
     ["GET " + panelUrl("agents", REPO_A)]: F.envelope([F.agent()]),
+    ["GET " + panelUrl("recent", REPO_A)]: F.envelope([]),
     ["GET " + panelUrl("lanes", REPO_A)]: F.envelope([F.lane()]),
     ["GET " + panelUrl("gates", REPO_A)]: F.envelope([F.gate()]),
     ["GET " + panelUrl("log", REPO_A)]: F.envelope([F.logLine()]),
@@ -31,6 +32,7 @@ function fakeCall(over = {}) {
     ["GET " + panelUrl("stats", REPO_A)]: F.stats(),
     ["GET " + panelUrl("usage", REPO_A)]: F.usage(),
     ["GET " + panelUrl("agents", REPO_B)]: F.envelope([]),
+    ["GET " + panelUrl("recent", REPO_B)]: F.envelope([]),
     ["GET " + panelUrl("lanes", REPO_B)]: F.envelope([]),
     ["GET " + panelUrl("gates", REPO_B)]: F.envelope([]),
     ["GET " + commandsUrl(REPO_A) + "?limit=50"]: F.commands([]),
@@ -93,6 +95,7 @@ describe("requests", () => {
       `GET /api/v1/engine/repos/${REPO_A}/commands?limit=50`, // an owner or admin also reads the command list and the dials
       `GET /api/v1/repos/${REPO_A}/decision-settings`,
       `GET /api/v1/engine/repos/${REPO_A}/agents?state=running`,
+      `GET /api/v1/engine/repos/${REPO_A}/agents?state=recent`, // the agents that stopped in the last 24 hours: the ones that report the pull request they opened
       `GET /api/v1/engine/repos/${REPO_A}/lanes`,
       `GET /api/v1/engine/repos/${REPO_A}/gates`,
       `GET /api/v1/engine/repos/${REPO_A}/log?limit=100`,
@@ -524,7 +527,7 @@ describe("refresh", () => {
     clk.setTime(61000);
     clk.fire((x) => x.ms === DEBOUNCE_MS);
     await flush(); await flush();
-    expect(f.log.map(([, p]) => p).filter((p) => p.includes(REPO_A + "/") && !p.includes("/commands") && !p.includes("decision-settings"))).toEqual(["agents", "lanes", "gates", "log", "plan", "stats", "usage"].map((k) => panelUrl(k, REPO_A)));
+    expect(f.log.map(([, p]) => p).filter((p) => p.includes(REPO_A + "/") && !p.includes("/commands") && !p.includes("decision-settings"))).toEqual(["agents", "recent", "lanes", "gates", "log", "plan", "stats", "usage"].map((k) => panelUrl(k, REPO_A)));
     expect(f.log.filter(([, p]) => p === SETTINGS_URL || p === REPOS_URL)).toHaveLength(2); // the status too, and the operate half
     expect(DEBOUNCE_MS).toBe(1000);
   });
@@ -1721,5 +1724,37 @@ describe("the engine-running-but-silent hint on Cost, Stats and Log", () => {
       const v = t.view();
       for (const k of ["stats", "usage", "log"]) expect(v[k].hint, name + " " + k).toBeNull();
     }
+  });
+});
+
+describe("pull requests an agent opened (the Agents panel, from the stopped agents' own pr)", () => {
+  const stopped = (over = {}) => F.agent({ agent_id: "c3d4e5f607182930", state: "stopped", stopped_at: F.iso(300), verdict: "done", pr: 7, ...over });
+  it("lists a recently stopped agent that reported a PR, linking the same URL the merge lane row links for that PR", async () => {
+    const { t } = team({}, { ["GET " + panelUrl("recent", REPO_A)]: F.envelope([stopped(), stopped({ agent_id: "d4e5f60718293041", pr: null }), F.agent({ agent_id: "e5f6071829304152", pr: 9 })]), ["GET " + panelUrl("lanes", REPO_A)]: F.envelope([F.lane({ pr: 7 })]) });
+    await t.load();
+    const v = t.view();
+    expect(v.agents.prs.map((r) => [r.role, r.discussion, r.pr])).toEqual([["executor", 42, 7]]); // no PR reported, or still running: not listed
+    expect(v.agents.prs[0].prLink).toBe("https://github.com/acme-labs/widgets/pull/7");
+    expect(v.agents.prs[0].prLink).toBe(v.lanes.open[0].prLink); // one fact in two panels: the same link
+    expect(v.agents.prsFailed).toBe("");
+    expect(v.agents.failed).toBe(false);
+  });
+  it("a recent read that fails says so in a sentence, keeps the running agents, and shows no raw error", async () => {
+    const { t } = team({}, { ["GET " + panelUrl("recent", REPO_A)]: fail(500, "server_error") });
+    await t.load();
+    const v = t.view();
+    expect(v.agents.prsFailed).toBe(WORDS.recentFailed);
+    expect(v.agents.failed).toBe(false);
+    expect(v.agents.rows).toHaveLength(1);
+    expect(v.agents.prs).toEqual([]);
+    expect(strings(v).join("\n")).not.toContain("server text that must never be shown");
+  });
+  it("reads the recent agents again with the running ones on every refresh", async () => {
+    const { t, f } = team();
+    await t.load();
+    const reads = () => f.log.filter(([, p]) => p.endsWith("agents?state=recent")).length;
+    const before = reads();
+    await t.refresh();
+    expect(reads()).toBe(before + 1);
   });
 });

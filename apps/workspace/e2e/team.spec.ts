@@ -23,6 +23,8 @@ interface Mock {
   settings: Obj;
   repos: Obj[];
   agents: Obj;
+  /** The agents that stopped in the last 24 hours, by repo id (`agents?state=recent`); a repo not listed has none. */
+  recent: Record<string, Obj>;
   lanes: Obj;
   gates: Obj;
   log: Obj;
@@ -114,7 +116,7 @@ function fresh(over: Partial<Mock> = {}): Mock {
     lanes: F.envelope([F.lane({ pr: 7, state: "testing" }), F.lane({ pr: 9, discussion: 44, state: "queued" }), F.lane({ pr: 5, discussion: 40, state: "merged" })]),
     gates: F.envelope([F.gate({ pr: 7, gate: "gate1", result: "pass" }), F.gate({ pr: 7, gate: "code_review", result: "fail" }), F.gate({ pr: 5, gate: "ci_full", result: "pass" })]),
     log: F.envelope([F.logLine({ line_id: "aaaa000000000001", pr: 7 }), F.logLine({ line_id: "aaaa000000000002", actor_role: "executor", category: "spawned", pr: null }), F.logLine({ line_id: "aaaa000000000003", discussion: null, pr: 9, category: "gate_passed" })]),
-    plan: F.plan(), stats: F.stats(), usage: F.usage(), logPage: null,
+    recent: {}, plan: F.plan(), stats: F.stats(), usage: F.usage(), logPage: null,
     puts: [], reads: [], fail: [], putStatus: 200, putCode: "", streaming: false, streamFrame: null,
     commands: { commands: [] }, dials: F.dials(), posts: [], deletes: [], postStatus: 201, postCode: "", dialStatus: 200, dialCode: "", halts: [], haltStatus: 200, haltCode: "", haltPends: true, updates: [], updateStatus: 200, updateCode: "", layoutRead: { layout: 1, capable: true }, layoutStatus: 200, layoutReads: [], layoutMoves: [], layoutMoveStatus: 200, layoutMoveCode: "", retries: [], retryStatus: 200, retryCode: "", retryAnswer: { job_id: "j0000000-0000-4000-8000-000000000001", kind: "engine_session_stop", operate_epoch: 1, already_issued: false }, starts: [], carries: [], startStatus: 200, startCode: "", moves: [], moveStatus: 200, moveCode: "", checkouts: [], checkoutAnswer: { already_held: true }, runners: F.fleet([F.runner(), F.runner({ id: "9d2c7b1e-5f3a-4e8b-8a6d-1c2b3a4d5e77", name: "Garage box" })]),
     bridgePosts: [], bridgeDeletes: 0, bridgeStatus: 201, bridgeCode: "", watch: { posts: [], deletes: [], status: 200, code: "", answer: { lease_id: LEASE, expires_at: new Date(Date.now() + 90_000).toISOString(), session_ends_at: new Date(Date.now() + 4 * 3600_000).toISOString(), limits: { per_repo: 2, per_account: 4 }, command: "held", machine: "online", last_seen: new Date().toISOString(), detail_as_of: null }, streams: [], failStream: false }, ...over, bridge: { phase: "idle", plan: "send", runners: [{ id: BRIDGE_RUNNER, name: "Workshop laptop", has_name: true, online: true, protocol_ok: true, last_seen_at: F.iso(120) }], connected: null, command: null, ...(over.bridge ?? {}) },
@@ -215,6 +217,7 @@ async function setup(page: Page, mock: Mock, opts: { clock?: boolean; stream?: b
       if (url.pathname === `${BASE}/settings`) return json(route, 200, mock.settings);
       if (url.pathname === `${BASE}/repos`) return json(route, 200, { items: mock.repos });
       const m = url.pathname.match(new RegExp(`^${BASE}/repos/([^/]+)/(agents|lanes|gates|log|plan|stats|usage)$`));
+      if (m && m[2] === "agents" && url.searchParams.get("state") === "recent") return json(route, 200, mock.recent[decodeURIComponent(m[1])] ?? makeFixtures(Date.now()).envelope([]));
       if (m && m[2] === "plan" && mock.failPlan404) return json(route, 404, { error: { code: "", message: SERVER_TEXT, request_id: "r" } });
       if (m && m[2] === "plan") return mock.plan === null ? route.fulfill({ status: 204 }) : json(route, 200, mock.plan);
       if (m && m[2] === "log" && mock.logPage) return json(route, 200, mock.logPage(url.searchParams.get("cursor") ?? ""));
@@ -420,6 +423,42 @@ test.describe("Team app", () => {
     await expect(t(page, "tm-lanes-asof")).toHaveText(/^As of \d\d:\d\d \(\d+ min ago\)$/);
     await expect(t(page, "tm-banner")).toBeHidden();
     await expect(t(page, "tm-agents-warn")).toHaveCount(0);
+    await clean(page, errors);
+  });
+
+  // Cold-start click path to the new links: sign in -> dock "Team" icon -> the Agents panel -> "Pull requests opened in the last 24 hours" -> the PR link of an agent.
+  // Two machines (Workshop laptop runs widgets, Studio desktop runs site): each repo's agents link their own repository, and a PR shown in two panels links one URL.
+  test("agents that opened a pull request link it: the same link as the merge lane row, per machine, and a failed read says so", async ({ page }) => {
+    const F = makeFixtures(Date.now());
+    const done = (over: Obj) => F.agent({ state: "stopped", started_at: F.iso(1800), stopped_at: F.iso(300), verdict: "done", ...over });
+    const m = fresh({ recent: { [REPO_A]: F.envelope([done({ agent_id: "c3d4e5f607182930", pr: 7 }), done({ agent_id: "d4e5f60718293041", pr: null })]), [REPO_B]: F.envelope([done({ agent_id: "e5f6071829304152", discussion: 50, pr: 12 })]) } });
+    const { errors } = await setup(page, m);
+    await open(page);
+    await expect(t(page, "tm-agent")).toHaveCount(2); // running agents are as before
+    await expect(t(page, "tm-agents-prs")).toContainText("Pull requests opened in the last 24 hours");
+    await expect(t(page, "tm-agent-pr-row")).toHaveCount(1); // the agent that reported no PR is not listed
+    const link = t(page, "tm-agent-pr");
+    await expect(link).toHaveText("PR #7");
+    await expect(link).toHaveAttribute("href", "https://github.com/acme-labs/widgets/pull/7");
+    await expect(link).toHaveAttribute("rel", /noopener/);
+    await expect(link).toHaveAttribute("aria-label", "PR #7 (opens in a new window)");
+    const laneHref = await page.locator(`${WIN} [data-testid="tm-lane"][data-pr="7"] [data-testid="tm-pr"]`).getAttribute("href");
+    expect(laneHref).toBe("https://github.com/acme-labs/widgets/pull/7"); // one fact in two panels: the same URL
+    await expect(t(page, "tm-agents-prs-failed")).toHaveCount(0);
+    await t(page, "tm-repo").selectOption(REPO_B);
+    await expect(t(page, "tm-agent-pr")).toHaveText("PR #12");
+    await expect(t(page, "tm-agent-pr")).toHaveAttribute("href", "https://github.com/acme-labs/site/pull/12");
+    await expect(page.locator(`${WIN} [data-testid="tm-agents"] a[href*="/widgets/"]`)).toHaveCount(0);
+    await clean(page, errors);
+  });
+
+  test("when the finished agents cannot be read the panel says so in a sentence and still shows the running agents", async ({ page }) => {
+    const { errors } = await setup(page, fresh({ fail: ["state=recent"] }));
+    await open(page);
+    await expect(t(page, "tm-agent")).toHaveCount(2);
+    await expect(t(page, "tm-agents-prs-failed")).toHaveText("Finished agents could not be read, so their pull request links are missing. This tries again by itself.");
+    await expect(t(page, "tm-agents-failed")).toHaveCount(0);
+    await expect(t(page, "tm-agent-pr")).toHaveCount(0);
     await clean(page, errors);
   });
 

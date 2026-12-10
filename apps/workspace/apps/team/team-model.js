@@ -27,7 +27,7 @@ export const DELETE_URL = "/api/v1/engine/settings/delete-data";
 /** The per-repo panels this app reads. Gates are read without a PR so one call covers every PR in a lane. */
 export const PANELS = ["agents", "lanes", "gates", "log", "plan", "stats", "usage"];
 export const LOG_LIMIT = 100;
-const PANEL_PATH = { agents: "/agents?state=running", lanes: "/lanes", gates: "/gates", log: "/log?limit=" + LOG_LIMIT, plan: "/plan", stats: "/stats", usage: "/usage" };
+const PANEL_PATH = { agents: "/agents?state=running", recent: "/agents?state=recent", lanes: "/lanes", gates: "/gates", log: "/log?limit=" + LOG_LIMIT, plan: "/plan", stats: "/stats", usage: "/usage" };
 const enc = (v) => encodeURIComponent(String(v));
 export const panelUrl = (kind, repoId) => REPOS_URL + "/" + enc(repoId) + PANEL_PATH[kind];
 export const logUrl = (repoId, cursor) => panelUrl("log", repoId) + "&cursor=" + enc(cursor);
@@ -56,7 +56,14 @@ export function createTeamApi(call = api) {
     repos: (signal) => call("GET", REPOS_URL, undefined, signal),
     runners: (signal) => call("GET", RUNNERS_URL, undefined, signal),
     settings: (signal) => call("GET", SETTINGS_URL, undefined, signal),
-    panel: (kind, repoId, signal) => call("GET", panelUrl(kind, repoId), undefined, signal),
+    // The agents panel is the running agents plus, beside them, the agents that stopped in the last 24 hours (the only ones that report the pull request they opened). A failed second read marks that part only (`_recent: null`); a cancelled read still cancels.
+    panel: async (kind, repoId, signal) => {
+      const mainP = call("GET", panelUrl(kind, repoId), undefined, signal);
+      if (kind !== "agents") return mainP;
+      const recentP = call("GET", panelUrl("recent", repoId), undefined, signal).then((r) => (isObj(r) && Array.isArray(r.items) ? r.items.filter(isObj) : null), (e) => { if (signal && signal.aborted) throw e; return null; });
+      const [main, recent] = await Promise.all([mainP, recentP]);
+      return isObj(main) ? { ...main, _recent: recent } : main;
+    },
     older: (repoId, cursor, signal) => call("GET", logUrl(repoId, cursor), undefined, signal),
     lanesPage: (repoId, cursor, signal) => call("GET", lanesUrl(repoId, cursor), undefined, signal),
     saveSettings: (body, signal) => call("PUT", SETTINGS_URL, body, signal),
@@ -127,6 +134,8 @@ export const WORDS = {
   noRepos: "No repositories are enabled for engine watch.",
   noReposOn: "Choose a repository in Settings to start watching.", openSettings: "Open Settings",
   noAgents: "No agents running",
+  prsOpened: "Pull requests opened in the last 24 hours",
+  recentFailed: "Finished agents could not be read, so their pull request links are missing. This tries again by itself.",
   noLanes: "No pull requests in the merge lane",
   panelFailed: "This panel couldn't be read.",
   refreshFailed: "Couldn't refresh. Showing the last data received.",
@@ -338,7 +347,7 @@ export function agentRow(a, live, nowMs, repoName) {
   const role = typeof a.role === "string" && a.role !== "" ? a.role : "other";
   return {
     id: idKey(a.agent_id) || role + since, stopId: isAgentId(a.agent_id) ? a.agent_id : "", role, state, since, discussion: Number.isInteger(a.discussion) && a.discussion >= 1 ? a.discussion : 0,
-    link: githubLink(repoName, "discussions", a.discussion), mode: a.background === true ? "background" : "foreground",
+    link: githubLink(repoName, "discussions", a.discussion), pr: numberOf(a.pr), prLink: githubLink(repoName, "pull", a.pr), mode: a.background === true ? "background" : "foreground",
     text: state === "unknown" ? "unknown: started " + (since || "at an unknown time") + ", no stop seen" : "since " + since,
   };
 }
@@ -529,7 +538,8 @@ export function describe(st, nowMs) {
     repos: st.repos.map((r) => ({ id: r.id, name: r.name, selected: r.id === repo.id })),
     chip: chipOf(repo, nowMs), identityChip: repo.identity === "personal" ? IDENTITY_CHIP : "", runner: repo.runner, banner: gapBanner(envs), notices: sourceNotices(envs, lanes),
     watch: st.watchMod ? st.watchMod.watchView(st.watch, repo, nowMs) : null,
-    agents: { ...head(agents), failed: !agents, rows, empty: WORDS.noAgents },
+    // Agents that stopped in the last 24 hours and reported a pull request: one row each, linking the same PR the merge lane row links.
+    agents: { ...head(agents), failed: !agents, rows, empty: WORDS.noAgents, prsTitle: WORDS.prsOpened, prs: agents && agents.recent ? agents.recent.map((a) => agentRow(a, live, nowMs, repo.name)).filter((r) => r.state === "stopped" && r.pr) : [], prsFailed: agents && agents.recent === null ? WORDS.recentFailed : "" },
     lanes: { ...head(lanes), failed: !lanes, open: lane ? lane.open : [], merged: lane ? lane.merged : [], empty: WORDS.noLanes },
     plan: { ...(plan === "none" ? { asOf: WORDS.noData, warn: "" } : head(plan)), failed: !plan, none: plan === "none", view: planned, notSynced: WORDS.noPlan },
     stats: { ...head(stats), failed: !stats, view: isObj(stats) ? statsView(stats, st.provOpen) : null, hint: noEvents },
@@ -668,6 +678,7 @@ export function createTeam({ client = createTeamApi(), signal, liveView = false,
     for (const [i, k] of names.entries()) {
       const v = results[i].status === "fulfilled" ? results[i].value : undefined;
       let env = k === "plan" ? (v === null ? "none" : readPlan(v)) : k === "stats" ? readStats(v) : k === "usage" ? readUsage(v) : readEnvelope(v);
+      if (k === "agents" && env) env = { ...env, recent: isObj(v) && Array.isArray(v._recent) ? v._recent : null };
       if (k === "lanes" && env) env = await moreLanes(env, selectedId);
       if (env) next[k] = env;
       else failedNow.push(k);
