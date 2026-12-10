@@ -131,6 +131,21 @@ export function noZdrWords(text: string, prompt = ''): { message: string; type: 
   return { message: str(inner.message) || str(top.error), type: str(inner.type) || NO_ZDR_ERROR_TYPE };
 }
 
+/**
+ * What a ZDR violation (a 200 reply that cannot be accepted) says about itself, for the failure log line: closed fields only, never reply text. `served_by` is the routing
+ * provider name (cut to 60 chars), `zdr` is what `enabledZeroDataRetention` held (true / false / absent / non_boolean), `meta` says whether provider metadata came at all
+ * and `gateway_keys` lists the names under `gateway` (at most 8, 30 chars each). The reply's choices, text and images are never read.
+ */
+export function violationWords(json: unknown, servedBy: string | null, detail: string): { message: string; type: string } {
+  const meta = isObj(json) ? (isObj(json.provider_metadata) ? json.provider_metadata : isObj(json.providerMetadata) ? json.providerMetadata : null) : null;
+  const gw = meta !== null && isObj(meta.gateway) ? meta.gateway : null;
+  const z = gw === null ? undefined : gw.enabledZeroDataRetention;
+  const zdr = z === undefined ? 'absent' : typeof z === 'boolean' ? String(z) : 'non_boolean';
+  const keys = gw === null ? [] : Object.keys(gw).slice(0, 8).map((k) => k.replace(/[^A-Za-z0-9_.-]/g, '?').slice(0, 30));
+  const served = servedBy === null ? 'none' : servedBy.replace(/[^A-Za-z0-9_.:/-]/g, '?').slice(0, 60);
+  return { message: `served_by=${served}; zdr=${zdr}; provider_metadata=${meta === null ? 'absent' : 'present'}; gateway_keys=[${keys.join(',')}]`.slice(0, GATEWAY_WORDS_MAX), type: detail };
+}
+
 /** True only when the reply's gateway provider metadata carries `enabledZeroDataRetention === true`. Absent, false, a string or any other value is not a confirmation. */
 export function zdrConfirmedBy(json: unknown): boolean {
   const meta = isObj(json) ? (isObj(json.provider_metadata) ? json.provider_metadata : isObj(json.providerMetadata) ? json.providerMetadata : null) : null;
@@ -169,8 +184,8 @@ export async function wallpaperTurn(ctx: ModelCallCtx, p: WallpaperTurnParams): 
   }
   if (!isObj(json)) throw new ModelCallError('empty_reply', 'model-call: the provider reply could not be read');
   const servedBy = servedProviderOf(json);
-  if (servedBy !== null && servedBy !== WALLPAPER_PROVIDER) throw new ModelCallError('zdr_unavailable', `model-call (${p.role}): the reply was served by a provider that is not the pinned one`, undefined, undefined, WRONG_PROVIDER);
-  if (!zdrConfirmedBy(json)) throw new ModelCallError('zdr_unavailable', `model-call (${p.role}): the reply does not confirm zero data retention`, undefined, undefined, ZDR_NOT_CONFIRMED);
+  if (servedBy !== null && servedBy !== WALLPAPER_PROVIDER) throw new ModelCallError('zdr_unavailable', `model-call (${p.role}): the reply was served by a provider that is not the pinned one`, res.status, undefined, WRONG_PROVIDER, violationWords(json, servedBy, WRONG_PROVIDER));
+  if (!zdrConfirmedBy(json)) throw new ModelCallError('zdr_unavailable', `model-call (${p.role}): the reply does not confirm zero data retention`, res.status, undefined, ZDR_NOT_CONFIRMED, violationWords(json, servedBy, ZDR_NOT_CONFIRMED));
   const first: unknown = Array.isArray(json.choices) ? json.choices[0] : undefined;
   const choice = isObj(first) ? first : {};
   const message = isObj(choice.message) ? choice.message : {};

@@ -269,6 +269,24 @@ describe('desktop wallpapers [pg]', () => {
       }
     });
 
+    it('a ZDR violation (a 200 reply without the confirmation) writes one wallpaper.zdr_violation line with zdr_unavailable, the status, the reason and the closed reply facts', async () => {
+      priced();
+      const p = await person();
+      const out = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+      try {
+        gw.replies.push(wallpaperReply({ urls: [PNG_URL], zdr: 'absent' }));
+        const r = await generate(p, 'a quiet harbour at dusk');
+        expect([r.status, r.json.error.code]).toEqual([502, 'zdr_unavailable']);
+        const lines = out.mock.calls.map((c) => String(c[0])).filter((l) => l.includes('"stage":"wallpaper.zdr_violation"'));
+        expect(lines).toHaveLength(1);
+        expect(JSON.parse(lines[0]!)).toMatchObject({ level: 'error', event: 'error.reported', stage: 'wallpaper.zdr_violation', error_code: 'zdr_unavailable', status: 200, gateway_type: 'zdr_not_confirmed', gateway_message: expect.stringContaining('zdr=absent') });
+        const all = out.mock.calls.map((c) => String(c[0])).join('');
+        for (const secret of ['quiet harbour', p.key, 'Authorization', 'Bearer']) expect(all).not.toContain(secret);
+      } finally {
+        out.mockRestore();
+      }
+    });
+
     it('a gateway message that echoes the prompt is written with the prompt replaced', async () => {
       priced();
       const p = await person();
