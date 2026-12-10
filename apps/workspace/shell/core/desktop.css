@@ -170,3 +170,42 @@
     cursor: pointer;
 }
 .setup-strip-btn:focus-visible { outline: 2px solid var(--accent, #1aff80); outline-offset: 2px; }
+
+#desktop-surface:focus { outline: none; }
+
+/* ── Generated wallpapers: the dialog (wallpaper-gen.js) ─────────────────────── */
+.wpgen-overlay {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.85);
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    z-index: 2000;
+    backdrop-filter: blur(2px);
+}
+.wpgen-overlay [hidden] { display: none !important; }
+.wpgen-dialog {
+    box-sizing: border-box;
+    width: min(520px, calc(100vw - 24px));
+    max-height: calc(100vh - 24px);
+    overflow-y: auto;
+    overflow-x: hidden;
+    max-width: 100%;
+}
+.wpgen-dialog .fulc-modal-body { padding: 1rem; overflow-wrap: anywhere; }
+.wpgen-title { margin: 0 0 0.75rem 0; font-size: 1rem; letter-spacing: 1px; color: var(--theme-primary); }
+.wpgen-label { display: block; margin-bottom: 0.4rem; color: var(--theme-primary); font-size: 0.85rem; }
+.wpgen-input { box-sizing: border-box; resize: vertical; margin-bottom: 0.25rem; }
+.wpgen-counter { text-align: right; font-size: 0.75rem; color: var(--theme-primary); opacity: 0.8; margin-bottom: 0.6rem; }
+.wpgen-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; justify-content: flex-end; margin: 0.5rem 0; }
+.wpgen-foot { margin-bottom: 0; }
+.wpgen-status, .wpgen-error { margin: 0.5rem 0; font-size: 0.85rem; line-height: 1.4; color: var(--theme-primary); }
+.wpgen-error { color: #ff8a80; }
+.wpgen-figure { margin: 0.5rem 0; }
+.wpgen-preview { display: block; width: 100%; max-height: 40vh; object-fit: cover; border: 1px solid rgba(var(--theme-rgb), 0.4); }
+.wpgen-caption { font-size: 0.75rem; color: var(--theme-primary); margin-top: 0.25rem; }
+.wpgen-list { list-style: none; margin: 0; padding: 0; }
+.wpgen-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; padding: 0.4rem 0; border-bottom: 1px solid rgba(var(--theme-rgb), 0.2); color: var(--theme-primary); font-size: 0.85rem; }
+.wpgen-row-label { flex: 1 1 10rem; min-width: 0; }
+.wpgen-row-date { font-size: 0.75rem; opacity: 0.8; }
