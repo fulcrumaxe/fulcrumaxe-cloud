@@ -993,6 +993,51 @@ describe("stream lines are classified by their parsed type, not by where the key
     expect(turns[0]?.model).toBe("claude-opus-4");
     sup.cleanup();
   });
+
+  it("model comes from the growth of cumulative modelUsage, not its dominant total (bug 66)", async () => {
+    const turns: Array<{ model?: string }> = [];
+    let emit: ((t: string) => void) | undefined;
+    const fake: HostChild = { pid: undefined, write: () => undefined, closeStdin: () => undefined, onStdout: (cb) => (emit = cb), onStderr: () => undefined, onExit: () => undefined };
+    const sup = createSupervisor({
+      stateDir: w.state, engineStateDir: w.state, home: w.dir, uid, platform: "linux", claudePath: w.claude,
+      readBridgeState: () => readBridgeState(w.state, uid), env: {}, log: openHostLog(w.state, uid), emit: () => undefined, now: () => 0, after: () => () => undefined,
+      isAlive: alive, startTimeOf: () => "st", isOurHost: () => false,
+      acquireLock: () => acquireHostLock(w.state, uid, { ownPid: process.pid, isAlive: alive, startOf: () => "T0" }),
+      scopeAvailable: async () => true, killHost: async () => undefined, killScope: async () => undefined, launch: () => fake,
+      observer: { onTurn: (t) => turns.push(t), onExit: () => undefined },
+    });
+    await sup.start();
+    const S1 = "11111111-1111-4111-8111-111111111111";
+    const S2 = "22222222-2222-4222-8222-222222222222";
+    const mu = (o: number, n: number) => ({ "claude-opus-4-8": { outputTokens: o }, "claude-opus-5-5": { outputTokens: n } });
+    const res = (session_id: string, modelUsage: unknown) => emit?.(`${JSON.stringify({ ...resultObj, session_id, modelUsage })}\n`);
+    // first turn after a start: no baseline, the init line's model wins over the cumulative dominant one
+    emit?.(`${JSON.stringify({ type: "system", subtype: "init", session_id: S1, permissionMode: "auto", model: "claude-opus-5-5" })}\n`);
+    res(S1, mu(252171, 10944));
+    expect(turns[0]?.model).toBe("claude-opus-5-5");
+    // resumed session: old model dominates the totals, only opus-5-5 grew
+    res(S1, mu(252171, 13730));
+    expect(turns[1]?.model).toBe("claude-opus-5-5");
+    res(S1, mu(252171, 14560));
+    expect(turns[2]?.model).toBe("claude-opus-5-5");
+    // growth of the old model alone is attributed to it
+    res(S1, mu(260000, 14560));
+    expect(turns[3]?.model).toBe("claude-opus-4-8");
+    // no growth at all: init model
+    res(S1, mu(260000, 14560));
+    expect(turns[4]?.model).toBe("claude-opus-5-5");
+    // a session change resets the baseline: no delta, so the init model, not a bogus subtraction
+    res(S2, mu(500, 100));
+    expect(turns[5]?.model).toBe("claude-opus-5-5");
+    res(S2, mu(900, 100));
+    expect(turns[6]?.model).toBe("claude-opus-4-8");
+    // a counter that goes down resets too
+    res(S2, mu(10, 5));
+    expect(turns[7]?.model).toBe("claude-opus-5-5");
+    res(S2, mu(10, 50));
+    expect(turns[8]?.model).toBe("claude-opus-5-5");
+    sup.cleanup();
+  });
 });
 
 describe("EB-12a fx-runner engine-host start: claude and exit paths", () => {
