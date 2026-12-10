@@ -67,6 +67,8 @@ export interface ServerView {
   claude_signed_in: boolean | null;
   /** Derived on each read: true when the linked runner's latest hello listed `gh_login_v1` (a GitHub sign-in can be started from here), else false. Not whether GitHub is signed in. */
   gh_login: boolean;
+  /** Derived on each read: the GitHub login the linked runner last reported as signed in on its machine (`runner_facts.github_login`, state ok), or null when nothing was reported, the machine signed out, GitHub refused the token, or the runner is revoked. Never the token. */
+  gh_signed_in_login: string | null;
   created_at: string;
   /** The server's own runner once it has registered, else null. The sign-in panel targets this id, never a name. */
   runner_id: string | null;
@@ -222,13 +224,14 @@ export async function quoteServer(ctx: ServerCtx, input: { serverType: string; l
 
 interface Row {
   id: string; name: string; status: string; server_type: string | null; location: string | null; public_ipv4: string | null; failure_code: string | null;
-  price_hourly_gross: string | null; price_monthly_gross: string | null; ipv4_monthly_gross: string | null; currency: string; claude_signed_in: boolean | null; gh_login: boolean; created_at: Date;
+  price_hourly_gross: string | null; price_monthly_gross: string | null; ipv4_monthly_gross: string | null; currency: string; claude_signed_in: boolean | null; gh_login: boolean; gh_signed_in_login: string | null; created_at: Date;
   runner_id: string | null; status_at: Date; kept: boolean; last_seen_at: Date | null; job: ParkJobView | null; ssh_key_id: string | null;
   boot_stage: string | null; boot_stage_status: "started" | "failed" | null; boot_error_class: "stage_failed" | null; boot_stage_at: Date | null; boot_stalled: boolean;
 }
 const COLUMNS = `id, name, status, server_type, location, host(public_ipv4) AS public_ipv4, failure_code, price_hourly_gross::text, price_monthly_gross::text, ipv4_monthly_gross::text, currency,
   (SELECT r.model_auth_present FROM runners r WHERE r.account_id = managed_servers.account_id AND r.id = managed_servers.runner_id AND r.revoked_at IS NULL) AS claude_signed_in,
-  COALESCE((SELECT 'gh_login_v1' = ANY (c.capabilities) FROM runner_capabilities c JOIN runners r ON r.id = c.runner_id AND r.account_id = c.account_id WHERE c.account_id = managed_servers.account_id AND c.runner_id = managed_servers.runner_id AND r.revoked_at IS NULL), false) AS gh_login, created_at,
+  COALESCE((SELECT 'gh_login_v1' = ANY (c.capabilities) FROM runner_capabilities c JOIN runners r ON r.id = c.runner_id AND r.account_id = c.account_id WHERE c.account_id = managed_servers.account_id AND c.runner_id = managed_servers.runner_id AND r.revoked_at IS NULL), false) AS gh_login,
+  (SELECT f.github_login FROM runner_facts f JOIN runners r ON r.id = f.runner_id AND r.account_id = f.account_id WHERE f.account_id = managed_servers.account_id AND f.runner_id = managed_servers.runner_id AND r.revoked_at IS NULL AND f.github_state = 'ok') AS gh_signed_in_login, created_at,
   runner_id, status_at, (kept_at IS NOT NULL) AS kept, (SELECT r.last_seen_at FROM runners r WHERE r.account_id = managed_servers.account_id AND r.id = managed_servers.runner_id AND r.revoked_at IS NULL) AS last_seen_at,
   (SELECT json_build_object('direction', j.direction, 'step', j.step, 'failed_step', j.failed_step, 'cancel_requested', j.cancel_requested_at IS NOT NULL) FROM machine_park_jobs j WHERE j.account_id = managed_servers.account_id AND j.server_id = managed_servers.id AND j.finished_at IS NULL) AS job, provider_ssh_key_id AS ssh_key_id,
   boot_stage, boot_stage_status, boot_error_class, boot_stage_at,
@@ -236,7 +239,7 @@ const COLUMNS = `id, name, status, server_type, location, host(public_ipv4) AS p
 const viewOf = (r: Row): ServerView => ({
   id: r.id, name: r.name, kind: "hetzner_cloud", status: r.status, server_type: r.server_type, location: r.location, public_ipv4: r.public_ipv4, ssh_key_id: r.ssh_key_id === null || !/^[0-9]{1,15}$/.test(r.ssh_key_id) ? null : Number(r.ssh_key_id), failure_code: r.failure_code,
   // A server found by the orphan sweep was not made through a create, so no price was stamped: it has none, and says so.
-  price: r.price_hourly_gross === null || r.price_monthly_gross === null || r.ipv4_monthly_gross === null ? null : { currency: r.currency, hourly_gross: r.price_hourly_gross, monthly_gross: r.price_monthly_gross, ipv4_monthly_gross: r.ipv4_monthly_gross }, claude_signed_in: r.claude_signed_in, gh_login: r.gh_login, created_at: r.created_at.toISOString(),
+  price: r.price_hourly_gross === null || r.price_monthly_gross === null || r.ipv4_monthly_gross === null ? null : { currency: r.currency, hourly_gross: r.price_hourly_gross, monthly_gross: r.price_monthly_gross, ipv4_monthly_gross: r.ipv4_monthly_gross }, claude_signed_in: r.claude_signed_in, gh_login: r.gh_login, gh_signed_in_login: r.gh_signed_in_login, created_at: r.created_at.toISOString(),
   runner_id: r.runner_id, status_at: r.status_at.toISOString(), kept: r.kept, last_seen_at: r.last_seen_at === null ? null : r.last_seen_at.toISOString(), job: r.job,
   boot: r.boot_stage === null || r.boot_stage_status === null || r.boot_stage_at === null ? null : { stage: r.boot_stage, status: r.boot_stage_status, error_class: r.boot_error_class, at: r.boot_stage_at.toISOString(), stalled: r.boot_stalled === true },
 });

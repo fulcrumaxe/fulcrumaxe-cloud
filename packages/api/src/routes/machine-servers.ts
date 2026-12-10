@@ -60,6 +60,7 @@ export const serverSchema = z.object({
   price: priceSchema.nullable(),
   claude_signed_in: z.boolean().nullable(),
   gh_login: z.boolean(),
+  gh_signed_in_login: z.string().nullable(),
   created_at: z.string(),
   runner_id: z.string().uuid().nullable(),
   status_at: z.string(),

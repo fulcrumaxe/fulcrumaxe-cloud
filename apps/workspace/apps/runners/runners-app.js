@@ -804,6 +804,7 @@ function mountApp(contentEl, launchArg) {
       h("p", { role: "status", "data-testid": "runners-gh-status" }, "Waiting for you to enter the code on GitHub…"), button("Cancel", { id: sid(s, "gh-cancel"), "aria-disabled": off ? "true" : "false", "data-testid": "runners-gh-cancel" }, () => !off && gh.cancel(id)), said);
     }
     if (v.status === "done") return box(h("p", { role: "status", "data-testid": "runners-gh-status" }, "Signed in to GitHub."), said);
+    if (s.ghSignedIn && !v.words) return box(h("p", { role: "status", "data-testid": "runners-gh-signed-in" }, "Signed in to GitHub as " + s.ghSignedIn + "."), said);
     return box(v.words ? h("p", { class: "runners-error", role: "alert", "data-testid": "runners-gh-words" }, v.words) : null,
       h("span", { class: "runners-control" }, button(v.words ? "Start again" : "Sign in to GitHub on " + s.name, { id: sid(s, "gh-start"), "aria-disabled": off ? "true" : "false", "aria-describedby": admin ? null : sid(s, "gh-why"), "data-testid": "runners-gh-start" }, () => !off && gh.start(id)),
         admin ? null : h("span", { id: sid(s, "gh-why"), class: "runners-reason runners-muted", "data-testid": "runners-reason" }, ONLY_ADMINS_ACT)), said);

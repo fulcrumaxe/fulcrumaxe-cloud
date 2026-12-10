@@ -16,6 +16,7 @@
   },
   "claude_signed_in": null,
   "gh_login": false,
+  "gh_signed_in_login": null,
   "created_at": "2026-11-23T10:20:00.000Z",
   "runner_id": null,
   "status_at": "2026-11-23T10:20:00.000Z",

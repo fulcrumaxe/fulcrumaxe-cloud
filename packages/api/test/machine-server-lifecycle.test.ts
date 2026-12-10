@@ -806,6 +806,39 @@ describe('machine servers: lifecycle, orphans and delete', () => {
       expect(await listed(a)).toBe(false);
     });
 
+    it('gh_signed_in_login is derived on each read from the linked runner\'s reported GitHub account: ok shows the login, invalid, signed out, no facts and a removed runner read null, and another account\'s runner never leaks', async () => {
+      const who = await owner();
+      const other = await owner();
+      const signedIn = async (w: Who, id: string) => (await getServer(ctxOf(w), id))!.gh_signed_in_login;
+      const runnerOf = (id: string) => `(SELECT runner_id FROM managed_servers WHERE id = '${id}')`;
+      const facts = (w: Who, runnerId: string) => admin.query(`INSERT INTO runner_facts (runner_id, account_id, os, arch, mem_gb_bucket, cpus, sandbox_engine) VALUES ($1, $2, 'linux', 'x64', 16, 8, 'os_sandbox')`, [runnerId, w.accountId]);
+      const a = await create(who, 's3gh1');
+      expect(await signedIn(who, a)).toBeNull(); // no runner
+      await admin.query(`UPDATE managed_servers SET status = 'registering' WHERE id = $1`, [a]);
+      const ra = await link(who, a, false);
+      expect(await signedIn(who, a)).toBeNull(); // a runner with no facts row
+      await facts(who, ra);
+      expect(await signedIn(who, a)).toBeNull(); // facts, nothing reported
+      await admin.query(`UPDATE runner_facts SET github_state = 'ok', github_user_id = 42, github_login = 'octo-owner', github_scopes = ARRAY['repo'], github_reported_at = now() WHERE runner_id = $1`, [ra]);
+      expect(await signedIn(who, a)).toBe('octo-owner');
+      // Another account's server and runner, with its own signed-in account: never read by this account's card, and this account's never by theirs.
+      const b = await create(other, 's3gh2');
+      await admin.query(`UPDATE managed_servers SET status = 'registering' WHERE id = $1`, [b]);
+      const rb = await link(other, b, false);
+      await facts(other, rb);
+      expect(await signedIn(other, b)).toBeNull();
+      await admin.query(`UPDATE runner_facts SET github_state = 'ok', github_user_id = 43, github_login = 'someone-else', github_scopes = ARRAY['repo'], github_reported_at = now() WHERE runner_id = $1`, [rb]);
+      expect(await signedIn(other, b)).toBe('someone-else');
+      expect(await signedIn(who, a)).toBe('octo-owner');
+      expect((await listServers(ctxOf(who))).map((s) => s.gh_signed_in_login)).not.toContain('someone-else');
+      // The token was refused, the machine signed out, the runner was removed: all read null.
+      await admin.query(`UPDATE runner_facts SET github_state = 'invalid', github_user_id = NULL, github_login = NULL, github_scopes = NULL WHERE runner_id = $1`, [ra]);
+      expect(await signedIn(who, a)).toBeNull();
+      await admin.query(`UPDATE runner_facts SET github_state = 'ok', github_user_id = 42, github_login = 'octo-owner', github_scopes = ARRAY['repo'] WHERE runner_id = $1`, [ra]);
+      await admin.query(`UPDATE runners SET revoked_at = now() WHERE id = ${runnerOf(a)}`);
+      expect(await signedIn(who, a)).toBeNull();
+    });
+
     it('FU-471: boot is null before a report, follows the report after it, and stalled is derived on each read: 20 minutes, a start only, and only while the server is being set up', async () => {
       const who = await owner();
       const boot = async (id: string) => (await getServer(ctxOf(who), id))!.boot;
