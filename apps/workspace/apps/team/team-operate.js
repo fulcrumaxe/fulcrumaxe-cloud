@@ -188,6 +188,8 @@ export function startFailNodes(v) {
 // way, or the one that failed while the project is still behind.
 export const UPDATE_WORDS = {
   available: (from, to) => "Update available (v" + from + " → v" + to + ")",
+  // The "from" is only what setup recorded, not something the machine confirmed: the card says so.
+  availableRecorded: (from, to) => "Update available (v" + to + "; recorded at setup: v" + from + ")",
   running: (from, to) => "Updating the engine (v" + from + " → v" + to + ")",
   failedTitle: (from, to) => "Engine update failed (v" + from + " → v" + to + ")",
   update: "Update", retry: "Try again", starting: "Starting the update…", forbidden: "Only an owner or admin can update the engine.",
@@ -228,7 +230,7 @@ const STEPS = ["push", "pr", "await_merge", "restart"], OWNER_NAME = /^[A-Za-z0-
 export function readEngineUpdate(raw) {
   if (!isObj(raw)) return null;
   const b = raw.behind, u = raw.update;
-  const behind = isObj(b) && VERSION.test(b.from) && VERSION.test(b.to) ? { from: b.from, to: b.to } : null;
+  const behind = isObj(b) && VERSION.test(b.from) && VERSION.test(b.to) ? (b.from_source === "setup" ? { from: b.from, to: b.to, recorded: true } : { from: b.from, to: b.to }) : null;
   const update = isObj(u) && VERSION.test(u.from_version) && VERSION.test(u.to_version) && PHASES.includes(u.phase) && STATES.includes(u.state) && u.phase !== "done" ? {
     from: u.from_version, to: u.to_version, phase: u.phase, sub: typeof u.sub_step === "string" && WORD.test(u.sub_step) ? u.sub_step : "", failed: u.phase === "failed" || u.state === "failed",
     code: typeof u.failure_code === "string" && WORD.test(u.failure_code) ? u.failure_code : "", pr: Number.isInteger(u.pr) && u.pr > 0 ? u.pr : 0,
@@ -262,7 +264,7 @@ export function describeEngineUpdate(st, repo) {
     detail = u.phase === "restart" ? (eu.onHostStart ? UPDATE_WORDS.mergedOnHostStart(u.to) : repo.operate ? UPDATE_WORDS.merged(u.to) : UPDATE_WORDS.mergedIdle(u.to))
       : UPDATE_WORDS.step(n, STEPS.length, UPDATE_WORDS.steps[u.phase] + (u.phase === "push" && Object.hasOwn(UPDATE_WORDS.sub, u.sub) ? " (" + UPDATE_WORDS.sub[u.sub] + ")" : ""));
   } else {
-    title = behind ? UPDATE_WORDS.available(behind.from, behind.to) : UPDATE_WORDS.failedTitle(u.from, u.to);
+    title = behind ? (behind.recorded ? UPDATE_WORDS.availableRecorded(behind.from, behind.to) : UPDATE_WORDS.available(behind.from, behind.to)) : UPDATE_WORDS.failedTitle(u.from, u.to);
     if (u) detail = UPDATE_WORDS.failed(u.to, Object.hasOwn(UPDATE_WORDS.why, u.code) ? UPDATE_WORDS.why[u.code] : "");
   }
   const note = st.op.updateRepo === repo.id ? st.op.updateNote : "";

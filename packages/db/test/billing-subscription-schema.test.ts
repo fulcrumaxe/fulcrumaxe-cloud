@@ -42,6 +42,7 @@ AFTER_MIGRATION.push('1192_vercel_connections_oauth.sql');
 AFTER_MIGRATION.push('1193_twin_leak_detector.sql');
 // 1200 (D#955) restates 1185's table list and grants its role on two new tables, so it also runs after the partial database.
 AFTER_MIGRATION.push('1200_account_wallpapers.sql');
+AFTER_MIGRATION.push('1201_engine_update_installed_version.sql');
 
 describe('accounts subscription schema (D#69 migration 0660)', () => {
   let adminPool: Pool;

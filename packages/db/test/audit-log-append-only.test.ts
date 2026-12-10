@@ -599,6 +599,8 @@ describe('audit_write / audit_write_system: append-only, unforgeable audit_log (
         '1195_machine_runner_lists.sql',
         // 1200 (D#955) restates 1185's account_purge_tables and grants account_purger (1185's role) on its two new tables, so it goes with 1185.
         '1200_account_wallpapers.sql',
+        // 1201 (D#587 bug 57) restates 1093's engine_update_issue and extends 1093's role over 1027's engine_sessions, so it goes with them.
+        '1201_engine_update_installed_version.sql',
       ];
       const AUDIT_WRITE_MIGRATIONS = allFiles.filter(
         (f) => BUILDS_ON_HELD_BACK.includes(f) || isAuditWriteMigration(readFileSync(path.join(DEFAULT_MIGRATIONS_DIR, f), 'utf8')),

@@ -53,6 +53,14 @@ async function carded(engineUpdate, { canEdit = true, operate = true, layout, mo
 const view = async (eu, o) => (await carded(eu, o)).t.view().updateCard;
 
 describe("the engine_update fact", () => {
+  it("when only setup's value is known, the card says it was recorded at setup and does not present it as the installed version", async () => {
+    const v = await view({ behind: { ...BEHIND, from_source: "setup" }, update: null });
+    expect(v).toMatchObject({ title: "Update available (v1.5.0; recorded at setup: v1.4.0)", button: true });
+    expect(readEngineUpdate({ behind: { ...BEHIND, from_source: "setup" }, update: null }).behind).toEqual({ ...BEHIND, recorded: true });
+    // a version the machine reported reads as before
+    expect((await view({ behind: { ...BEHIND, from_source: "session" }, update: null })).title).toBe("Update available (v1.4.0 → v1.5.0)");
+    expect(readEngineUpdate({ behind: { ...BEHIND, from_source: "session" }, update: null }).behind).toEqual(BEHIND);
+  });
   it("is read as the closed shape; anything else is nothing to show", () => {
     expect(readEngineUpdate(null)).toBeNull();
     expect(readEngineUpdate(undefined)).toBeNull();

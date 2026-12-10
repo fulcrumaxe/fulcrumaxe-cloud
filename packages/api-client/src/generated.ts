@@ -6780,6 +6780,7 @@ export interface Operations {
           behind: ({
             from: string;
             to: string;
+            from_source: "session" | "setup";
           }) | (null);
           update: ({
             from_version: string;
@@ -6882,6 +6883,7 @@ export interface Operations {
         behind: ({
           from: string;
           to: string;
+          from_source: "session" | "setup";
         }) | (null);
         update: ({
           from_version: string;
