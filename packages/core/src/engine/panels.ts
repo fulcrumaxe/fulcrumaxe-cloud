@@ -282,6 +282,8 @@ export interface AgentItem {
   agent_id: string;
   role: string;
   discussion: number | null;
+  /** The pull request the agent reported when it stopped (the engine's `agent_stopped.pr`); null while it runs or when it reported none. */
+  pr: number | null;
   background: boolean | null;
   started_at: string | null;
   stopped_at: string | null;
@@ -300,7 +302,7 @@ export async function readAgents(client: PoolClient, repoId: string, filter: 'ru
   const open = filter === 'running';
   const ts = open ? 'a.started_at' : 'a.stopped_at';
   const { rows } = await client.query(
-    `SELECT a.id, COALESCE(a.agent_id, a.spawn_id) AS agent_id, a.role, a.discussion, a.background, a.started_at, a.stopped_at, a.verdict, a.model, ${us(ts)} AS k,
+    `SELECT a.id, COALESCE(a.agent_id, a.spawn_id) AS agent_id, a.role, a.discussion, a.pr, a.background, a.started_at, a.stopped_at, a.verdict, a.model, ${us(ts)} AS k,
             (SELECT u.credential_mode FROM engine_agent_usage u WHERE u.session_id = a.session_id AND u.subject_kind = 'agent' AND u.subject_id = a.agent_id) AS credential_mode,
             EXTRACT(EPOCH FROM (now() - s.last_heard_at))::float8 AS heard_age, EXTRACT(EPOCH FROM (now() - a.started_at))::float8 AS start_age
        FROM engine_agents a JOIN engine_sessions s ON s.id = a.session_id
@@ -314,6 +316,7 @@ export async function readAgents(client: PoolClient, repoId: string, filter: 'ru
     agent_id: r.agent_id,
     role: r.role,
     discussion: r.discussion === null ? null : Number(r.discussion),
+    pr: r.pr === null ? null : Number(r.pr),
     background: r.background,
     started_at: iso(r.started_at),
     stopped_at: iso(r.stopped_at),
@@ -333,12 +336,15 @@ export interface LaneItem {
   updated_at: string;
 }
 
+/** The one rule for which lane row stands for a PR: the newest. `readLanes` (DISTINCT ON pr) and the merge-ask withdrawal both order by it, so the two panels cannot disagree. */
+const NEWEST_LANE_ROW = 'l.updated_at DESC, l.session_id DESC';
+
 /** The newest state of each PR across the repo's sessions. */
 export async function readLanes(client: PoolClient, repoId: string, limit: number, cursor: string | undefined): Promise<{ items: LaneItem[]; next_cursor: string | null }> {
   const after = decodeCursor(cursor, 2);
   const { rows } = await client.query(
     `SELECT x.*, ${us('x.updated_at')} AS k FROM (SELECT DISTINCT ON (l.pr) l.pr, l.discussion, l.state, l.updated_at
-                      FROM engine_lanes l JOIN engine_sessions s ON s.id = l.session_id WHERE s.repo_id = $1 ORDER BY l.pr, l.updated_at DESC) x
+                      FROM engine_lanes l JOIN engine_sessions s ON s.id = l.session_id WHERE s.repo_id = $1 ORDER BY l.pr, ${NEWEST_LANE_ROW}) x
       WHERE $2::timestamptz IS NULL OR (x.updated_at, x.pr) < ($2::timestamptz, $3::bigint)
       ORDER BY x.updated_at DESC, x.pr DESC LIMIT $4`,
     [repoId, after?.[0] ?? null, after?.[1] ?? null, limit + 1],
@@ -389,6 +395,17 @@ export interface AskItem {
   decision_type: 'engine_spawn' | 'engine_merge' | 'engine_spec_ready' | null;
 }
 
+/**
+ * A merge decision that was asked is also cleared when the engine's own lane reports that PR finished without this person's answer (merged, removed from
+ * the queue or refused) at or after the ask was raised. Only the PR's newest lane row counts (the one Merge lane shows), so a dequeued-then-requeued PR keeps its ask. Derived on every read from `engine_lanes`, never stamped on the receipt, so no write path can miss it.
+ * An answer wins: `answered_cloud` stays the reason when both exist. Other decision types have no lane and are cleared by an answer alone.
+ */
+const MERGE_ASK_CLOSED = `SELECT n.updated_at AS closed_at FROM (
+           SELECT l.state, l.updated_at FROM engine_lanes l JOIN engine_sessions ls ON ls.id = l.session_id
+            WHERE d.decision_type = 'engine_merge' AND l.account_id = d.account_id AND ls.repo_id = d.repo_id AND l.pr = (d.subject ->> 'pr')::bigint
+            ORDER BY ${NEWEST_LANE_ROW} LIMIT 1) n
+         WHERE n.state IN ('merged', 'dequeued', 'refused') AND n.updated_at >= d.created_at`;
+
 /** A decision ask has no engine session, so it sorts under this key; the keyset order stays one order across both kinds of ask. */
 const NIL_SESSION = '00000000-0000-0000-0000-000000000000';
 
@@ -404,9 +421,11 @@ export async function readAsks(client: PoolClient, repoId: string, which: 'open'
           FROM engine_asks a JOIN engine_sessions s ON s.id = a.session_id
          WHERE a.account_id = $7 AND s.account_id = $7 AND s.repo_id = $1
         UNION ALL
-        SELECT d.id::text, 'owner_decision', 'decide', (d.subject ->> 'discussion')::bigint, (d.subject ->> 'pr')::bigint, d.created_at, w.created_at,
-               CASE WHEN w.decision_id IS NULL THEN NULL ELSE 'answered_cloud' END, '${NIL_SESSION}'::uuid, d.id, d.decision_type
+        SELECT d.id::text, 'owner_decision', 'decide', (d.subject ->> 'discussion')::bigint, (d.subject ->> 'pr')::bigint, d.created_at,
+               COALESCE(w.created_at, c.closed_at), CASE WHEN w.decision_id IS NOT NULL THEN 'answered_cloud' WHEN c.closed_at IS NOT NULL THEN 'withdrawn' END,
+               '${NIL_SESSION}'::uuid, d.id, d.decision_type
           FROM engine_decisions d LEFT JOIN engine_decision_answers w ON w.account_id = d.account_id AND w.decision_id = d.id
+          LEFT JOIN LATERAL (${MERGE_ASK_CLOSED}) c ON true
          WHERE d.account_id = $7 AND d.repo_id = $1 AND d.disposition = 'ask'
       ) u
       WHERE ($2::boolean OR u.cleared_at IS NULL) AND ($3::timestamptz IS NULL OR (u.raised_at, u.session_id, u.ask_id) < ($3::timestamptz, $4::uuid, $5::text))

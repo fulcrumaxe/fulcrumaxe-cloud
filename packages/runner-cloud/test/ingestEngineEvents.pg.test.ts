@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { seedAccount, type SeedRefs } from "@fx/db/test/helpers/seed.js";
 import { ENGINE_EVENTS_PATH, engineSeqInOrder, ingestEngineEvents, parseEngineBatch, toResponse, type EngineUsageSubject, type RunnerHttpRequest } from "../src/index.js";
@@ -255,6 +256,15 @@ describe("engine events ingest [pg]", () => {
     expect(Object.keys(notes[0].payload).sort()).toEqual(["last_seq", "panels", "repo_id", "session_id"]);
     // The union of what the ten kinds touch (a stop with no usage still lists the agent as "not recorded" on the usage panel), in the closed set's order.
     expect(notes[0].payload.panels).toEqual(["agents", "lanes", "gates", "asks", "stats", "usage", "status"]);
+  });
+
+  it("a recorded agent_stopped payload from the engine stores the pull request on the agent row (the field the Team app links)", async () => {
+    const recorded = JSON.parse(readFileSync(new URL("../../runner-protocol/test/fixtures/engine-events/valid/agent_stopped.json", import.meta.url), "utf8"));
+    const res = await post(batch([{ ...recorded, seq: 0, engine_instance_id: instance }]));
+    expect(res.status).toBe(200);
+    const agent = (await h.admin.query(`SELECT agent_id, pr FROM engine_agents WHERE account_id = $1`, [A.accountId])).rows[0];
+    expect(agent).toEqual({ agent_id: recorded.agent_id, pr: String(recorded.pr) });
+    expect(recorded.pr).toBe(1001);
   });
 
   const notices = async () => (await h.admin.query(`SELECT payload FROM domain_events WHERE account_id = $1 AND type = 'engine.changed' ORDER BY seq`, [A.accountId])).rows.map((r) => r.payload);

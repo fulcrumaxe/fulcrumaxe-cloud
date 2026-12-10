@@ -802,3 +802,83 @@ test.describe("a decision ask", () => {
     await clean(page, errors);
   });
 });
+
+// A pull request that waits on the merge dial set to "Ask me first": two machines (two repos), the ask of each in its own repo, and one exit per test.
+// The cold-start click path: sign in -> dock "Needs you" icon -> the row names the repository and the pull request -> its PR link -> Approve or Decline.
+const DEC_A = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeee0001";
+const DEC_B = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeee0002";
+const rowOf = (repoId: string, decision: string) => `engine-${repoId}-${decision}`;
+const mergeAsk = (decision: string, pr: number, over: Obj = {}): Obj => ask({ ask_id: decision, ask_kind: "owner_decision", source: "decide", decision_id: decision, decision_type: "engine_merge", discussion: null, pr, raised_at: minutesAgo(5), ...over });
+const twoMachines = (): Partial<Mock> => ({
+  repos: [repo(), repo({ repo_id: R2, full_name: "acme-labs/site" })],
+  asks: { [R1]: [mergeAsk(DEC_A, 41)], [R2]: [mergeAsk(DEC_B, 52)] },
+});
+
+test.describe("a merge waiting on the dial", () => {
+  test("cold start: Needs you lists each machine's pull request with its own link, and Approve and Decline on the row", async ({ page }) => {
+    const { errors } = await setup(page, twoMachines());
+    await open(page);
+    await countIs(page, 2);
+    const rowA = page.locator(`${WIN} [data-id="${rowOf(R1, DEC_A)}"]`);
+    const rowB = page.locator(`${WIN} [data-id="${rowOf(R2, DEC_B)}"]`);
+    await expect(rowA.locator('[data-testid="ny-sentence"]')).toHaveText("The engine wants to merge PR #41.");
+    await expect(rowB.locator('[data-testid="ny-sentence"]')).toHaveText("The engine wants to merge PR #52.");
+    await expect(rowA.locator('[data-testid="ny-title"]')).toHaveText("acme-labs/widgets");
+    await expect(rowB.locator('[data-testid="ny-title"]')).toHaveText("acme-labs/site");
+    await expect(rowA.locator('a[href="https://github.com/acme-labs/widgets/pull/41"]')).toHaveCount(1);
+    await expect(rowB.locator('a[href="https://github.com/acme-labs/site/pull/52"]')).toHaveCount(1);
+    await expect(rowA.locator('a[href*="/site/"]')).toHaveCount(0); // a PR number never links the other machine's repository
+    for (const row of [rowA, rowB]) await expect(row.locator('[data-testid^="ny-choice-"]')).toHaveCount(2); // Approve and Decline, no Defer
+    await clean(page, errors);
+  });
+
+  test("exit by approval: Approve on one machine's ask clears it and leaves the other machine's ask", async ({ page }) => {
+    const { mock, errors } = await setup(page, twoMachines());
+    await open(page);
+    await countIs(page, 2);
+    await btn(page, rowOf(R1, DEC_A), "approve").click();
+    await waitForPost(mock, 1);
+    expect(mock.posts[0]).toMatchObject({ path: `/api/v1/engine/decisions/${DEC_A}/answer`, body: { choice: "approve" } });
+    await countIs(page, 1);
+    await expect(t(page, "ny-sentence")).toHaveText("The engine wants to merge PR #52.");
+    await clean(page, errors);
+  });
+
+  test("exit by decline: Decline posts the decline and clears the ask", async ({ page }) => {
+    const { mock, errors } = await setup(page, twoMachines());
+    await open(page);
+    await countIs(page, 2);
+    await btn(page, rowOf(R2, DEC_B), "decline").click();
+    await waitForPost(mock, 1);
+    expect(mock.posts[0]).toMatchObject({ path: `/api/v1/engine/decisions/${DEC_B}/answer`, body: { choice: "decline" } });
+    await countIs(page, 1);
+    await expect(t(page, "ny-sentence")).toHaveText("The engine wants to merge PR #41.");
+    await clean(page, errors);
+  });
+
+  test("exit by the PR merging or closing elsewhere: the next read no longer lists it, and the list says one ask cleared", async ({ page }) => {
+    const { mock, errors } = await setup(page, { ...twoMachines(), streaming: true });
+    await open(page);
+    await countIs(page, 2);
+    mock.asks[R1] = []; // the cloud derives the clearing from the machine's merge lane; the read just stops listing it
+    await sendEvent(page, mock, "engine.changed");
+    await countIs(page, 1);
+    await expect(t(page, "ny-live")).toHaveText("1 engine ask cleared.");
+    expect(mock.posts).toHaveLength(0); // nobody answered
+    await clean(page, errors);
+  });
+
+  test("no exit: with nobody acting the ask is still there on the next read and after a reload", async ({ page }) => {
+    const { mock, errors } = await setup(page, { ...twoMachines(), streaming: true });
+    await open(page);
+    await countIs(page, 2);
+    await sendEvent(page, mock, "engine.changed");
+    await countIs(page, 2);
+    await page.reload();
+    await waitForDesktop(page);
+    await open(page);
+    await countIs(page, 2);
+    expect(mock.posts).toHaveLength(0);
+    await clean(page, errors);
+  });
+});

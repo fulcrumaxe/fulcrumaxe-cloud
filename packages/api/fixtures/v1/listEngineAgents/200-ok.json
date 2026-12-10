@@ -4,6 +4,7 @@
       "agent_id": "a1b2c3d4e5f60718",
       "role": "executor",
       "discussion": 42,
+      "pr": null,
       "background": false,
       "started_at": "2026-11-16T09:50:00.000Z",
       "stopped_at": null,

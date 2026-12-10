@@ -30,7 +30,7 @@ export function makeFixtures(nowMs) {
     repos: [settingsRepo(), settingsRepo({ repo_id: REPO_B, full_name: "acme-labs/site", enabled: false, eligible: false, refusal: "repo_not_runner_local" })], ...over,
   });
   const agent = (over = {}) => ({
-    agent_id: "a1b2c3d4e5f60718", role: "executor", discussion: 42, background: false, started_at: iso(600), stopped_at: null, verdict: null, state: "running", model: "sonnet-5", credential_mode: "subscription", ...over,
+    agent_id: "a1b2c3d4e5f60718", role: "executor", discussion: 42, pr: null, background: false, started_at: iso(600), stopped_at: null, verdict: null, state: "running", model: "sonnet-5", credential_mode: "subscription", ...over,
   });
   // The page sets a merged PR apart as "merged today" by the viewer's calendar day, so a merged lane stamped minutes in the past falls on yesterday
   // when a run starts just after midnight (and the lane silently drops out). A merged lane defaults to the fixture's own "now"; any other state keeps its age.

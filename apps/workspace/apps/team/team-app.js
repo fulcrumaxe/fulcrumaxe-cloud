@@ -282,8 +282,13 @@ function mountApp(contentEl, launchArg) {
   const stopButton = (a) => a.stop.pending
     ? h("button", { type: "button", class: "tm-btn tm-stop", "aria-disabled": "true", "data-testid": "tm-stop", "data-focus": "stop-" + a.stopId, "aria-label": "Stop requested for " + a.who + ". " + OP_WORDS.stopPending }, "Stop requested")
     : gated({ class: "tm-btn tm-stop", "data-testid": "tm-stop", "data-focus": "stop-" + a.stopId, "aria-label": OP_WORDS.stop + " " + a.who }, () => { want = "stop-cancel"; ops.askStop(a.stopId); if (!team.state.op.confirmStop) want = null; }, OP_WORDS.stop);
-  const agentsBody = (p) => (p.failed ? failedP("agents")
-    : p.rows.length === 0 ? h("p", { class: "tm-muted", "data-testid": "tm-agents-empty" }, p.empty)
+  // Agents that stopped lately having opened a pull request, each linking it (the same link the merge lane row shows for that PR).
+  const prsBody = (p) => [
+    p.prsFailed ? h("p", { class: "tm-muted", role: "status", "data-testid": "tm-agents-prs-failed" }, p.prsFailed) : null,
+    p.prs.length ? h("div", { "data-testid": "tm-agents-prs" }, h("h4", { class: "tm-sub" }, p.prsTitle), list(p.prs, (a) => h("li", { class: "tm-item", "data-testid": "tm-agent-pr-row" }, h("strong", { class: "tm-role" }, h("bdi", null, a.role)), " ", dLink(a.discussion, a.link), a.discussion ? " " : null, link(a.prLink, "PR #" + a.pr, { "data-testid": "tm-agent-pr" })))) : null,
+  ];
+  const agentsBody = (p) => (p.failed ? failedP("agents") : [agentsRunning(p), ...prsBody(p)]);
+  const agentsRunning = (p) => (p.rows.length === 0 ? h("p", { class: "tm-muted", "data-testid": "tm-agents-empty" }, p.empty)
     : list(p.rows, (a) => h("li", { class: "tm-item", "data-testid": "tm-agent", "data-state": a.state },
         h("strong", { class: "tm-role" }, h("bdi", null, a.role)), " ", dLink(a.discussion, a.link), a.discussion ? " " : null, h("span", { class: "tm-mode" }, a.mode), " ", h("span", { class: "tm-state", "data-testid": "tm-agent-text" }, a.text), a.stop ? stopButton(a) : null)));
   const laneItem = (l) =>
