@@ -44,7 +44,7 @@ describe("the reconcile tick's system starts", () => {
   it("logs every start that was not issued, by cause and result code with the row ids and nothing else, and nothing for an issued one", () => {
     const lines: string[] = [];
     const spy = vi.spyOn(console, "log").mockImplementation((l: unknown) => void lines.push(String(l)));
-    const codes = ["busy", "cause_gone", "plan", "epoch_moved", "not_placed", "machine_parking", "github_unavailable", "github_refused", "error"];
+    const codes = ["busy", "cause_gone", "plan", "epoch_moved", "not_placed", "machine_parking", "engine_start_reissued", "github_unavailable", "github_refused", "error"];
     try {
       logStartResults("engine_update", [{ account_id: "a", repo_id: "r", result: "issued" }, ...codes.map((result) => ({ account_id: "a", repo_id: "r", result }))]);
     } finally {

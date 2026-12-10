@@ -348,7 +348,7 @@ export function defaultReconcileDeps(): ReconcileHandlerDeps {
       if (scope.cause === "engine_update") {
         const only = await issueSystemStarts(deps, scope);
         logStartResults("engine_update", only.results);
-        for (const accountId of new Set(only.results.filter((r) => r.result === "issued").map((r) => r.account_id))) void markRunnerWork(accountId);
+        for (const accountId of new Set(only.results.filter((r) => r.result === "issued" || r.result === "engine_start_reissued").map((r) => r.account_id))) void markRunnerWork(accountId);
         return only;
       }
       const queued = await drainOperateQueue(deps, scope);
@@ -366,7 +366,7 @@ export function defaultReconcileDeps(): ReconcileHandlerDeps {
       logStartResults("identity_switched", switched.results);
       const results = [...queued.results, ...first.results, ...restarted.results, ...carried.results, ...switched.results];
       // Push, not poll: the runner learns of a start it was just given at once. The wake is written after the commit that holds the job (a hint; the next claim finds the job whatever happens to it).
-      for (const accountId of new Set(results.filter((r) => r.result === "issued").map((r) => r.account_id))) void markRunnerWork(accountId);
+      for (const accountId of new Set(results.filter((r) => r.result === "issued" || r.result === "engine_start_reissued").map((r) => r.account_id))) void markRunnerWork(accountId);
       return {
         not_configured: queued.not_configured && first.not_configured && restarted.not_configured && carried.not_configured && switched.not_configured,
         issued: queued.issued + first.issued + restarted.issued + carried.issued + switched.issued,

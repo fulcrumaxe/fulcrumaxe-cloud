@@ -75,6 +75,10 @@ describe('engine_start_definer [pg]', () => {
       { proname: 'engine_operate_queue_enqueue', prosecdef: true, proconfig: pinned, app: true, ops: false, pub: false },
       { proname: 'engine_operate_queue_finish', prosecdef: true, proconfig: pinned, app: false, ops: true, pub: false },
       { proname: 'engine_start_covered', prosecdef: true, proconfig: pinned, app: false, ops: true, pub: false },
+      // 1202: the two internal readers of an expired undelivered start (no grant, not SECURITY DEFINER) and the lister of its re-issues (platform_ops only).
+      { proname: 'engine_start_expired_run', prosecdef: false, proconfig: pinned, app: false, ops: false, pub: false },
+      { proname: 'engine_start_reissue_cause', prosecdef: false, proconfig: pinned, app: false, ops: false, pub: false },
+      { proname: 'engine_start_reissues_due', prosecdef: true, proconfig: pinned, app: false, ops: true, pub: false },
       // 1130: the reader of the engine version a system start carries.
       { proname: 'engine_start_version', prosecdef: true, proconfig: pinned, app: false, ops: true, pub: false },
       { proname: 'engine_system_start_issue', prosecdef: true, proconfig: pinned, app: false, ops: true, pub: false },
@@ -197,7 +201,7 @@ describe('engine_start_definer [pg]', () => {
       await c.query('BEGIN');
       await c.query('SET LOCAL ROLE engine_start_definer');
       for (const sql of [
-        'SELECT job FROM machine_jobs', 'SELECT last_seq FROM machine_jobs', 'SELECT delivered_at FROM machine_jobs', 'SELECT stripe_customer_id FROM accounts', 'SELECT email FROM users', 'SELECT * FROM account_members',
+        'SELECT job FROM machine_jobs', 'SELECT last_seq FROM machine_jobs', 'SELECT stripe_customer_id FROM accounts', 'SELECT email FROM users', 'SELECT * FROM account_members',
         'SELECT updated_by FROM engine_bridge_settings', 'SELECT registered_by FROM runners', 'SELECT state FROM project_setups', 'SELECT team_log_issue FROM project_setups', 'SELECT * FROM engine_events', 'SELECT * FROM machine_provider_credentials',
         'SELECT seen_at FROM runner_sandbox_reports', 'SELECT reported_at FROM runner_capabilities',
       ]) {
@@ -207,7 +211,7 @@ describe('engine_start_definer [pg]', () => {
         'SELECT id, deleted_at, engine_quantity, platform_hold_at, partner_suspended_at, subscription_ended_at, past_due_since, stripe_subscription_status FROM accounts',
         'SELECT account_id, watch_enabled, operate_enabled, operate_epoch FROM engine_bridge_settings', 'SELECT account_id, repo_id FROM engine_bridge_repos',
         'SELECT account_id, repo_id, runner_id, placed_at FROM project_placements', 'SELECT id, account_id, revoked_at FROM runners', 'SELECT protocol_version FROM runners', 'SELECT runner_id, account_id, capabilities FROM runner_capabilities', 'SELECT id, account_id, gh_repo_id, gh_owner, gh_name FROM repos',
-        'SELECT account_id, runner_id, name FROM runner_sandboxes', 'SELECT id, account_id, repo_id, runner_id, kind, state, issued_at FROM machine_jobs', 'SELECT id, account_id, repo_id, phase, start_pending, engine_version, created_at FROM project_setups',
+        'SELECT account_id, runner_id, name FROM runner_sandboxes', 'SELECT id, account_id, repo_id, runner_id, kind, state, issued_at, delivered_at, failure_code FROM machine_jobs', 'SELECT account_id, actor, action, payload, created_at FROM audit_log WHERE false', 'SELECT id, account_id, repo_id, phase, start_pending, engine_version, created_at FROM project_setups',
       ]) {
         expect(await code(c, sql), sql).toBe('ok');
       }
