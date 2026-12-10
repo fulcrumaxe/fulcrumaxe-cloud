@@ -60655,11 +60655,19 @@
                                           },
                                           "to": {
                                             "type": "string"
+                                          },
+                                          "from_source": {
+                                            "type": "string",
+                                            "enum": [
+                                              "session",
+                                              "setup"
+                                            ]
                                           }
                                         },
                                         "required": [
                                           "from",
-                                          "to"
+                                          "to",
+                                          "from_source"
                                         ],
                                         "additionalProperties": false
                                       },
@@ -61419,11 +61427,19 @@
                                     },
                                     "to": {
                                       "type": "string"
+                                    },
+                                    "from_source": {
+                                      "type": "string",
+                                      "enum": [
+                                        "session",
+                                        "setup"
+                                      ]
                                     }
                                   },
                                   "required": [
                                     "from",
-                                    "to"
+                                    "to",
+                                    "from_source"
                                   ],
                                   "additionalProperties": false
                                 },

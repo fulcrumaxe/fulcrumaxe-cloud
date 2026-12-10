@@ -41,6 +41,7 @@ AFTER_0606.push('1192_vercel_connections_oauth.sql');
 AFTER_0606.push('1193_twin_leak_detector.sql');
 // 1200 (D#955) restates 1185's account_purge_tables() and grants account_purger on its new tables, so it runs after 1185 here too.
 AFTER_0606.push('1200_account_wallpapers.sql');
+AFTER_0606.push('1201_engine_update_installed_version.sql');
 const UPGRADE_APPLIED = ['0606_derived_account_status.sql', ...AFTER_0606];
 
 describe('migrate: the 0606 upgrade path (D#69 fail-closed backfill)', () => {

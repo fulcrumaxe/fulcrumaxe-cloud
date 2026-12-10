@@ -172,7 +172,7 @@ describe("engine update [pg]", () => {
     const card = (accountId: string, repo: string, client = h.admin) => readEngineUpdateCard(client, accountId, repo);
     const row = (extra: string) => h.admin.query(`UPDATE engine_updates SET ${extra} WHERE repo_id = $1`, [r.who.repoId]);
     // the offer: behind, nothing under way
-    expect(await card(r.who.accountId, r.who.repoId)).toEqual({ behind: { from: "1.0.0", to: "1.2.0" }, update: null, applies_on_host_start: false });
+    expect(await card(r.who.accountId, r.who.repoId)).toEqual({ behind: { from: "1.0.0", to: "1.2.0", from_source: "setup" }, update: null, applies_on_host_start: false });
     // under way: the update, and no offer
     await update(r);
     expect(await card(r.who.accountId, r.who.repoId)).toEqual({ behind: null, update: { from_version: "1.0.0", to_version: "1.2.0", phase: "push", sub_step: null, state: "started", failure_code: null, pr: null }, applies_on_host_start: true });
@@ -188,7 +188,7 @@ describe("engine update [pg]", () => {
     // failed while still behind: the failure and the offer again
     await row("phase = 'failed', state = 'failed', failure_code = 'pr_closed', failure_at = now()");
     await h.admin.query("UPDATE machine_jobs SET state = 'expired', ended_at = now() WHERE setup_id = $1", [r.setupId]); // the job of a failed update is over, so a new one may be issued
-    expect(await card(r.who.accountId, r.who.repoId)).toEqual({ behind: { from: "1.0.0", to: "1.2.0" }, update: { from_version: "1.0.0", to_version: "1.2.0", phase: "failed", sub_step: "pr_open", state: "failed", failure_code: "pr_closed", pr: 41 }, applies_on_host_start: true });
+    expect(await card(r.who.accountId, r.who.repoId)).toEqual({ behind: { from: "1.0.0", to: "1.2.0", from_source: "setup" }, update: { from_version: "1.0.0", to_version: "1.2.0", phase: "failed", sub_step: "pr_open", state: "failed", failure_code: "pr_closed", pr: 41 }, applies_on_host_start: true });
     // the newest update wins: a Try again that is under way hides the older failure
     expect((await update(r)).status).toBe(200);
     expect(await card(r.who.accountId, r.who.repoId)).toMatchObject({ behind: null, update: { phase: "push", failure_code: null, pr: null } });
@@ -210,6 +210,92 @@ describe("engine update [pg]", () => {
     expect(await card(r.who.accountId, r.who.repoId)).toBeNull();
   });
 
+  describe("the installed version is what the machine's engine reported [bug 57]", () => {
+    const session = (r: Rig, version: string, o: { kind?: string; at?: string; repo?: string; runner?: string } = {}) =>
+      h.admin.query("INSERT INTO engine_sessions (account_id, runner_id, repo_id, engine_instance_id, engine_version, session_kind, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7)", [
+        r.who.accountId, o.runner ?? r.runnerId, o.repo ?? r.who.repoId, randomUUID(), version, o.kind ?? "engine", o.at ?? new Date().toISOString(),
+      ]);
+    const card = (r: Rig) => readEngineUpdateCard(h.admin, r.who.accountId, r.who.repoId);
+
+    it("a session newer than setup's record is the version the card and the update start from", async () => {
+      await reset(["0.4.4", { at: "2026-03-01T00:00:00Z" }]);
+      const r = await rig({ version: "0.0.2" });
+      await session(r, "0.3.0");
+      expect(await readEngineBehind(h.admin, r.who.accountId, r.who.repoId)).toMatchObject({ from: "0.3.0", fromSource: "session", behind: true });
+      expect(await card(r)).toEqual({ behind: { from: "0.3.0", to: "0.4.4", from_source: "session" }, update: null, applies_on_host_start: false });
+      const res = await update(r);
+      expect(res.body).toMatchObject({ from_version: "0.3.0", to_version: "0.4.4" });
+      expect(await updates(r.who.accountId)).toMatchObject([{ from_version: "0.3.0", to_version: "0.4.4" }]);
+      expect((await setupRow(r.setupId)).engine_version).toBe("0.0.2"); // setup is not healed here
+    });
+
+    it("the newest session wins over an older one, and another repo's session counts for nothing", async () => {
+      await reset(["0.4.4", { at: "2026-03-01T00:00:00Z" }]);
+      const r = await rig({ version: "0.0.2" });
+      await session(r, "0.2.0", { at: "2026-01-01T00:00:00Z" });
+      await session(r, "0.3.0", { at: "2026-02-01T00:00:00Z" });
+      await session(r, "0.4.0", { repo: r.repo2, at: "2026-02-15T00:00:00Z" });
+      expect(await card(r)).toMatchObject({ behind: { from: "0.3.0", from_source: "session" } });
+    });
+
+    it("is not behind when the reported version is already the latest, even though setup recorded an old one (the card and the issuer agree)", async () => {
+      await reset(["0.4.4", { at: "2026-03-01T00:00:00Z" }]);
+      const r = await rig({ version: "0.0.2" });
+      await session(r, "0.4.4");
+      expect(await card(r)).toEqual({ behind: null, update: null, applies_on_host_start: false });
+      expect(await refusal(update(r))).toEqual({ status: 409, code: "not_behind" });
+      expect(await updates(r.who.accountId)).toEqual([]);
+    });
+
+    it("with no session it falls back to setup's value and says so", async () => {
+      await reset(["0.4.4", { at: "2026-03-01T00:00:00Z" }]);
+      const r = await rig({ version: "0.0.2" });
+      expect(await card(r)).toEqual({ behind: { from: "0.0.2", to: "0.4.4", from_source: "setup" }, update: null, applies_on_host_start: false });
+      expect((await update(r)).body).toMatchObject({ from_version: "0.0.2" });
+    });
+
+    it("a newer bridge or detail session carries the runner's own version and is never read as the engine's", async () => {
+      await reset(["0.4.4", { at: "2026-03-01T00:00:00Z" }]);
+      const r = await rig({ version: "0.0.2" });
+      await session(r, "0.4.4", { kind: "engine", at: "2026-02-01T00:00:00Z" });
+      await session(r, "0.1.2", { kind: "bridge", at: "2026-02-02T00:00:00Z" });
+      await session(r, "0.1.3", { kind: "detail", at: "2026-02-03T00:00:00Z" });
+      expect(await card(r)).toEqual({ behind: null, update: null, applies_on_host_start: false });
+    });
+
+    it("after an update merged and its restart was issued, the old session does not re-offer the same update (card and issuer)", async () => {
+      await reset(["0.4.4", { at: "2026-03-01T00:00:00Z" }]);
+      const r = await rig({ version: "0.0.2" });
+      await session(r, "0.3.0", { at: "2026-02-01T00:00:00Z" });
+      expect((await update(r)).status).toBe(200);
+      await h.admin.query("UPDATE engine_updates SET phase = 'done', state = 'ok', restarted_at = now() WHERE repo_id = $1", [r.who.repoId]);
+      await h.admin.query("UPDATE project_setups SET engine_version = '0.4.4' WHERE id = $1", [r.setupId]);
+      await h.admin.query("UPDATE machine_jobs SET state = 'expired', ended_at = now() WHERE setup_id = $1", [r.setupId]);
+      expect(await card(r)).toEqual({ behind: null, update: null, applies_on_host_start: false });
+      expect(await refusal(update(r))).toEqual({ status: 409, code: "not_behind" });
+      // a session of the restarted engine is read again
+      await session(r, "0.4.4", { at: new Date(Date.now() + 1000).toISOString() });
+      expect(await card(r)).toEqual({ behind: null, update: null, applies_on_host_start: false });
+    });
+
+    it("only the placed machine's sessions count: a previous machine's newer session is ignored", async () => {
+      await reset(["0.4.4", { at: "2026-03-01T00:00:00Z" }]);
+      const r = await rig({ version: "0.0.2" });
+      const other = (await h.admin.query<{ runner_id: string }>("SELECT runner_id FROM project_placements WHERE repo_id = $1", [r.repo2])).rows[0]!.runner_id;
+      await session(r, "0.3.0", { at: "2026-02-01T00:00:00Z" });
+      await session(r, "0.4.4", { at: "2026-02-02T00:00:00Z", runner: other });
+      expect(await card(r)).toMatchObject({ behind: { from: "0.3.0", from_source: "session" } });
+    });
+
+    it("a session version that is not a dotted version cannot be stored, so setup's value stays the fallback", async () => {
+      await reset(["0.4.4", { at: "2026-03-01T00:00:00Z" }]);
+      const r = await rig({ version: "0.0.2" });
+      await expect(session(r, "0.3")).rejects.toThrow();
+      await expect(session(r, "latest")).rejects.toThrow();
+      expect(await card(r)).toMatchObject({ behind: { from: "0.0.2", from_source: "setup" } });
+    });
+  });
+
   it("the update card reads tenant-scoped: the same account's second repo is its own, a foreign account (through the RLS-bypassing client) gets nothing, and app_user sees only its own", async () => {
     await reset(["1.2.0"]);
     const a = await rig();
@@ -217,7 +303,7 @@ describe("engine update [pg]", () => {
     await update(a);
     await h.admin.query("UPDATE engine_updates SET phase = 'failed', state = 'failed', failure_code = 'job_silent', failure_at = now() WHERE repo_id = $1", [a.who.repoId]);
     // the second repo of the same account has no update of its own: the first repo's failure must not appear on it
-    expect(await readEngineUpdateCard(h.admin, a.who.accountId, a.repo2)).toEqual({ behind: { from: "1.0.0", to: "1.2.0" }, update: null, applies_on_host_start: false });
+    expect(await readEngineUpdateCard(h.admin, a.who.accountId, a.repo2)).toEqual({ behind: { from: "1.0.0", to: "1.2.0", from_source: "setup" }, update: null, applies_on_host_start: false });
     expect(await readEngineUpdateCard(h.admin, a.who.accountId, a.who.repoId)).toMatchObject({ update: { failure_code: "job_silent" } });
     // a foreign account id, or another account's repo, reads nothing
     expect(await readEngineUpdateCard(h.admin, b.who.accountId, a.who.repoId)).toBeNull();

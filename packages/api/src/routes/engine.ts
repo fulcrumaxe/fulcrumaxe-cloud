@@ -91,7 +91,7 @@ const repoItem = z.object({
   }),
   quota: z.object({ state: z.enum(["ok", "session_full", "repo_full"]), session_used: z.number().int(), session_limit: z.number().int(), repo_used: z.number().int(), repo_limit: z.number().int(), resets_at: z.string() }),
   engine_update: z.object({
-    behind: z.object({ from: z.string(), to: z.string() }).nullable(),
+    behind: z.object({ from: z.string(), to: z.string(), from_source: z.enum(["session", "setup"]) }).nullable(),
     update: z.object({ from_version: z.string(), to_version: z.string(), phase: z.enum(["push", "pr", "await_merge", "restart", "done", "failed"]), sub_step: nstr, state: z.enum(["started", "ok", "failed", "skipped"]), failure_code: nstr, pr: nnum }).nullable(),
     applies_on_host_start: z.boolean(),
   }).nullable(),

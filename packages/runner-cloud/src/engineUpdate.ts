@@ -9,7 +9,7 @@ import { engineTarballUrl } from "./setupJobs.js";
 /**
  * D#845 ON-15a: POST /api/v1/engine/repos/:id/update. An owner or admin on a session (no token) asks for the installed project's engine to be brought to the newest release its machine can run.
  *
- * `readEngineBehind` is the behind-read (the card of ON-15d uses it too): the installed setup's `engine_version` against the newest published release (`withdrawn_at IS NULL`, `min_runner_protocol` at most the
+ * `readEngineBehind` is the behind-read (the card of ON-15d uses it too): the installed version (the newest engine session the placed machine reported after the last finished update's restart, else the setup's `engine_version`) against the newest published release (`withdrawn_at IS NULL`, `min_runner_protocol` at most the
  * placed machine's, MAJOR.MINOR.PATCH), compared number by number. Nothing is behind when the version is unknown or the newest release is not newer. Every query names the account itself on top of row security.
  * The signed job is built from that read; the definer `engine_update_issue` (migration 1093) re-reads it under the repo's lock, so a release published or withdrawn in between is 409 `setup_changed`, and writes
  * the update and the job together. 200 `{update_id, job_id, attempt, from_version, to_version, branch}`.
@@ -33,6 +33,8 @@ export interface EngineBehind {
   repo: { ghRepoId: number };
   runnerId: string | null;
   from: string | null;
+  /** Where `from` came from: `session` is the version the machine's own engine reported (newest bridge session of the repo); `setup` is only what setup recorded. */
+  fromSource: "session" | "setup" | null;
   release: { version: string; commit_sha: string; tarball_sha256: string } | null;
   /** True when a release newer than the installed one can run on the placed machine. */
   behind: boolean;
@@ -61,8 +63,20 @@ export async function readEngineBehind(client: PoolClient, accountId: string, re
             [s.protocol_version],
           )
         ).rows[0] ?? null;
-  const from = s.engine_version !== null && new RegExp(VERSION).test(s.engine_version) ? s.engine_version : null;
-  return { setupId: s.id, repo: { ghRepoId: Number(s.gh_repo_id) }, runnerId: s.runner_id && s.protocol_version !== null ? s.runner_id : null, from, release, behind: release !== null && from !== null && newer(release.version, from) };
+  // The installed version is what the placed machine's engine reported in its newest engine session (bridge and detail sessions carry the runner's version), once it started after the last finished update's restart; setup's recorded value is only the fallback for a repo that never reported (or whose report is not a dotted version).
+  const reported = (
+    await client.query<{ engine_version: string | null }>(
+      `SELECT es.engine_version FROM engine_sessions es
+        WHERE es.account_id = $1 AND es.repo_id = $2 AND es.session_kind = 'engine' AND es.runner_id = $3
+          AND es.created_at > COALESCE((SELECT u.restarted_at FROM engine_updates u WHERE u.account_id = $1 AND u.repo_id = $2 AND u.phase = 'done' ORDER BY u.created_at DESC, u.id DESC LIMIT 1), '-infinity'::timestamptz)
+        ORDER BY es.created_at DESC, es.id DESC LIMIT 1`,
+      [accountId, repoId, s.runner_id],
+    )
+  ).rows[0]?.engine_version ?? null;
+  const ok = (v: string | null): v is string => v !== null && new RegExp(VERSION).test(v);
+  const from = ok(reported) ? reported : ok(s.engine_version) ? s.engine_version : null;
+  const fromSource = ok(reported) ? "session" : ok(s.engine_version) ? "setup" : null;
+  return { setupId: s.id, repo: { ghRepoId: Number(s.gh_repo_id) }, runnerId: s.runner_id && s.protocol_version !== null ? s.runner_id : null, from, fromSource, release, behind: release !== null && from !== null && newer(release.version, from) };
 }
 
 /**
@@ -71,7 +85,8 @@ export async function readEngineBehind(client: PoolClient, accountId: string, re
  * outgrown, is nothing to show). Nothing is stamped: a later update, or a later release, changes it by itself. Only closed fields leave: no ids, no text a runner wrote.
  */
 export interface EngineUpdateCard {
-  behind: { from: string; to: string } | null;
+  /** `from_source` says whether `from` was reported by the machine's engine (`session`) or is only what setup recorded (`setup`). */
+  behind: { from: string; to: string; from_source: "session" | "setup" } | null;
   update: { from_version: string; to_version: string; phase: string; sub_step: string | null; state: string; failure_code: string | null; pr: number | null } | null;
   /** D#587 bug 58: true when an update is shown and its machine's runner does not advertise `engine_session_v1`, so a merged update reaches the engine only when the engine host next starts there. */
   applies_on_host_start: boolean;
@@ -94,7 +109,7 @@ export async function readEngineUpdateCard(client: PoolClient, accountId: string
       ? true
       : (await client.query("SELECT 1 FROM runner_capabilities WHERE account_id = $1 AND runner_id = $2 AND $3::text = ANY (capabilities)", [accountId, seen.runnerId, ENGINE_SESSION_CAPABILITY])).rows.length > 0;
   return {
-    behind: !live && seen.behind && seen.from !== null && seen.release !== null && seen.runnerId !== null ? { from: seen.from, to: seen.release.version } : null,
+    behind: !live && seen.behind && seen.from !== null && seen.release !== null && seen.runnerId !== null && seen.fromSource !== null ? { from: seen.from, to: seen.release.version, from_source: seen.fromSource } : null,
     update: shown,
     applies_on_host_start: !sessionRunner,
   };
