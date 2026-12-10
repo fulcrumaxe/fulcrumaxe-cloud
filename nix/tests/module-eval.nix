@@ -5,7 +5,9 @@
 # The result's `unit` must equal packages/fx-runner/vmhelper/internal/hardening/testdata/with-group.unit for the same parameters
 # (nixModule.test.ts compares the pure unit function with those goldens; this file proves the module wires it in).
 let
-  flake = builtins.getFlake (toString ../..);
+  # Only the flake's pinned nixpkgs input is used. The tests point FX_FLAKE_DIR at a directory holding just flake.nix and flake.lock, so the evaluation does not
+  # copy the rest of the checkout, whose untracked build output (apps/*/.next) can change while nix reads it.
+  flake = builtins.getFlake (let dir = builtins.getEnv "FX_FLAKE_DIR"; in if dir == "" then toString ../.. else dir);
   sys = flake.inputs.nixpkgs.lib.nixosSystem {
     system = "x86_64-linux";
     modules = [
