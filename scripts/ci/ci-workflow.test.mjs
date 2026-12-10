@@ -700,11 +700,11 @@ const TODAY = [
 
 function checkSh(env) {
   const clean = { ...process.env };
-  for (const k of ["FX_CHECK_AFFECTED", "FX_CHECK_DRY_RUN", "FX_BROWSER_TIER", "GITHUB_EVENT_NAME"]) delete clean[k];
+  for (const k of ["FX_CHECK_AFFECTED", "FX_CHECK_DRY_RUN", "FX_BROWSER_TIER", "GITHUB_EVENT_NAME", "FX_VITEST_MAX_WORKERS", "RUNNER_ENVIRONMENT"]) delete clean[k];
   delete clean.FX_CHECK_LINT_PATHS;
   const r = spawnSync("bash", ["scripts/check.sh"], { cwd: repoRoot, encoding: "utf8", env: { ...clean, FX_CHECK_DRY_RUN: "1", PLAYWRIGHT_BROWSERS_PATH: "/x", ...env } });
   const lines = r.stdout.split("\n");
-  return { status: r.status, out: r.stdout, err: r.stderr, headers: lines.filter((l) => l.startsWith("==> ")), lines };
+  return { status: r.status, out: r.stdout, err: r.stderr, headers: lines.filter((l) => l.startsWith("==> ") && !l.startsWith("==> vitest workers:")), lines };
 }
 const headerNames = (r) => r.headers.map((h) => h.slice(4).replace(/ -- skipped.*$/, "").replace(/ \(affected [a-z]+\)$/, ""));
 
@@ -716,6 +716,38 @@ test("check.sh with nothing set prints every step header it printed before, in o
   assert.ok(r.lines.includes("(dry run) pnpm typecheck"));
   assert.ok(r.lines.some((l) => /^\(dry run\) env -u ANTHROPIC_API_KEY .* pnpm test$/.test(l)));
   assert.doesNotMatch(r.out, /affected mode/);
+});
+
+const testLine = (r) => r.lines.find((l) => /^\(dry run\) env -u ANTHROPIC_API_KEY .* pnpm test( |$)/.test(l));
+
+test("check.sh caps vitest workers at 3 on a self-hosted runner with no override", () => {
+  const r = checkSh({ RUNNER_ENVIRONMENT: "self-hosted" });
+  assert.equal(r.status, 0, r.err);
+  assert.ok(r.lines.includes("==> vitest workers: 3 (FX_VITEST_MAX_WORKERS or self-hosted default)"));
+  assert.match(testLine(r), / pnpm test --minWorkers=3 --maxWorkers=3$/);
+});
+
+test("FX_VITEST_MAX_WORKERS overrides the self-hosted default, and applies off-runner too", () => {
+  const a = checkSh({ RUNNER_ENVIRONMENT: "self-hosted", FX_VITEST_MAX_WORKERS: "2" });
+  assert.match(testLine(a), / pnpm test --minWorkers=2 --maxWorkers=2$/);
+  const b = checkSh({ FX_VITEST_MAX_WORKERS: "1" });
+  assert.match(testLine(b), / pnpm test --minWorkers=1 --maxWorkers=1$/);
+  const c = checkSh({ FX_VITEST_MAX_WORKERS: "abc" });
+  assert.notEqual(c.status, 0);
+});
+
+test("hosted runners and local runs pass no worker flag unless the variable is set", () => {
+  for (const env of [{}, { RUNNER_ENVIRONMENT: "github-hosted" }]) {
+    const r = checkSh(env);
+    assert.equal(r.status, 0, r.err);
+    assert.ok(!r.out.includes("vitest workers"));
+    assert.ok(!r.out.includes("--maxWorkers"));
+  }
+});
+
+test("the worker cap reaches the affected-mode vitest run too", () => {
+  const r = checkSh({ FX_CHECK_AFFECTED: "packages/api", RUNNER_ENVIRONMENT: "self-hosted" });
+  assert.match(r.out, /vitest run --minWorkers=3 --maxWorkers=3 --project NAMES/);
 });
 
 test("an empty FX_CHECK_AFFECTED is a full run: a variable that failed to populate must widen", () => {
