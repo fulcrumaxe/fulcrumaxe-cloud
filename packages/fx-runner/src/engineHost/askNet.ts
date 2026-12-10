@@ -1,6 +1,6 @@
 /**
  * Bug 28's safety net. The Team Lead is told (`prompts.ts`) to raise a question for the boss through the engine's own ask path: a team-log line that says `needs-boss`, posted with
- * `scripts/rotate-team-log.sh comment`, which the engine's next loop tick turns into the `ask_raised` event the cloud shows in the Inbox. A turn that still ends with such a question
+ * `scripts/rotate-team-log.sh comment`, which the host's own team-log poll (`teamLogPoller.ts`, run after each turn and every 90 s) hands to the engine's poll script, and that script turns into the `ask_raised` event the cloud shows in the Inbox. A turn that still ends with such a question
  * only in its reply text, and posted no such line, gets one generic ask from the host through the same script.
  *
  * Nothing of the reply is kept except one bounded excerpt, cut to a plain-text alphabet (no brackets, angle brackets, backticks or control characters) and then passed through
