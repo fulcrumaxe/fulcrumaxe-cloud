@@ -103,6 +103,40 @@ export function dominantModel(modelUsage: unknown): string | undefined {
   return best?.name;
 }
 
+/** One model's token total in a `modelUsage` entry (input + output + both cache counts). */
+function modelTotal(u: unknown): number {
+  const m = (typeof u === "object" && u !== null ? u : {}) as Record<string, unknown>;
+  const count = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0);
+  return count(m.inputTokens) + count(m.outputTokens) + count(m.cacheReadInputTokens) + count(m.cacheCreationInputTokens);
+}
+
+/** Per-model token totals of a `modelUsage` object, model-id keys only. */
+function modelTotals(modelUsage: unknown): Map<string, number> {
+  const out = new Map<string, number>();
+  if (typeof modelUsage !== "object" || modelUsage === null || Array.isArray(modelUsage)) return out;
+  for (const [name, u] of Object.entries(modelUsage)) if (MODEL_ID_PATTERN.test(name)) out.set(name, modelTotal(u));
+  return out;
+}
+
+/**
+ * The model of ONE turn. `modelUsage` on a `result` line is cumulative for the whole resumed session, so the turn's model is the one whose total grew most since the previous result (`previous`).
+ * With no previous totals, a counter that went down, or no growth at all, there is no delta: the answer is `fallback` (the init line's model), else the cumulative dominant model.
+ * `reset` is true when the baseline cannot be trusted and the caller must start over with `current` as the new baseline.
+ */
+export function turnModel(current: Map<string, number>, previous: Map<string, number> | undefined, fallback: string | undefined): { model: string | undefined; reset: boolean } {
+  const cumulative = (): string | undefined => dominantModel(Object.fromEntries([...current].map(([k, v]) => [k, { inputTokens: v }])));
+  if (previous === undefined) return { model: fallback ?? cumulative(), reset: false };
+  let best: { name: string; grew: number } | undefined;
+  for (const [name, total] of current) {
+    const before = previous.get(name) ?? 0;
+    if (total < before) return { model: fallback ?? cumulative(), reset: true };
+    const grew = total - before;
+    if (grew > 0 && (best === undefined || grew > best.grew || (grew === best.grew && name < best.name))) best = { name, grew };
+  }
+  for (const [name, before] of previous) if (!current.has(name) && before > 0) return { model: fallback ?? cumulative(), reset: true };
+  return { model: best?.name ?? fallback ?? cumulative(), reset: false };
+}
+
 /** The line the CLI prints on stderr when it was asked for auto mode and started in `default` (the subprocess scrub does it). Compared on a complete line, as a fixed substring. */
 const FORCED_DEFAULT_LINE = "Permission mode forced to default";
 const STDERR_LINE_MAX = 8192;
@@ -443,6 +477,10 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
 
   /** Whether a Bash call since the last `result` posted a needs-boss comment. Only that yes or no is kept, never the command. */
   let askPosted = false;
+  /** Cumulative `modelUsage` totals of the previous result, the session they belong to, and the model the latest `init` line named. In memory only: a new host process starts with no baseline. */
+  let usageBaseline: Map<string, number> | undefined;
+  let usageSession: string | undefined;
+  let initModel: string | undefined;
   function toolSeen(line: string): void {
     if (askPosted) return;
     try {
@@ -463,7 +501,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
     const posted = askPosted;
     askPosted = false;
     try {
-      const r = JSON.parse(line) as { subtype?: unknown; is_error?: unknown; result?: unknown; usage?: Record<string, unknown>; modelUsage?: Record<string, unknown> };
+      const r = JSON.parse(line) as { subtype?: unknown; is_error?: unknown; result?: unknown; usage?: Record<string, unknown>; modelUsage?: Record<string, unknown>; session_id?: unknown };
       turn = { ok: r.subtype === "success" && r.is_error !== true };
       if (posted) turn.askPosted = true;
       const excerpt = typeof r.result === "string" ? needsBossExcerpt(r.result) : undefined;
@@ -471,7 +509,13 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
       const n = (v: unknown): number | undefined => (typeof v === "number" && Number.isSafeInteger(v) && v >= 0 && v <= USAGE_TOKENS_MAX ? v : undefined);
       const [input, output, cache_read, cache_write] = [n(r.usage?.input_tokens), n(r.usage?.output_tokens), n(r.usage?.cache_read_input_tokens), n(r.usage?.cache_creation_input_tokens)];
       if (input !== undefined && output !== undefined && cache_read !== undefined && cache_write !== undefined) turn.usage = { input, output, cache_read, cache_write };
-      const model = dominantModel(r.modelUsage);
+      // `usage` above is the turn's own (`result.usage`); `modelUsage` is cumulative for the session, so the model comes from its growth since the last result.
+      const sid = typeof r.session_id === "string" ? r.session_id : session;
+      if (sid !== usageSession) usageBaseline = undefined;
+      usageSession = sid;
+      const totals = modelTotals(r.modelUsage);
+      const { model, reset } = turnModel(totals, usageBaseline, initModel);
+      usageBaseline = reset || totals.size > 0 ? totals : usageBaseline;
       if (model !== undefined) turn.model = model;
     } catch {
       // fx-swallow-ok: a result line that cannot be read still ends the turn, as a failed one with no usage ("not recorded", never zero)
@@ -571,6 +615,8 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
             const parsed = JSON.parse(line) as { session_id?: unknown; apiKeySource?: unknown; permissionMode?: unknown };
             if (parsed.permissionMode !== "auto") notAuto();
             keySource = typeof parsed.apiKeySource === "string" && parsed.apiKeySource.length > 0 && parsed.apiKeySource.length <= 64 ? parsed.apiKeySource : undefined;
+            const initM = (parsed as { model?: unknown }).model;
+            initModel = typeof initM === "string" && MODEL_ID_PATTERN.test(initM) ? initM : undefined;
             const id = parsed.session_id;
             if (typeof id === "string" && UUID.test(id)) rememberSession(id);
           } catch {
