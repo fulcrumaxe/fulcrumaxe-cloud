@@ -40,6 +40,15 @@ export interface EngineBehind {
   behind: boolean;
 }
 
+/**
+ * D#587 bug 57b: SQL true when the update row `u` is merged (phase `restart`, not yet restarted by the cloud) and the engine of the machine the project is placed on has since reported a session at or above `to_version` (numeric parts,
+ * "0.4.10" above "0.4.9"), created after the merge. Such an update is finished: the engine itself says so, whether or not the runner can be restarted by the cloud. Derived on each read; `engine_update_issue` (1205) writes the same fact down.
+ */
+const applied = (u: string, account: string, repo: string): string =>
+  `(${u}.phase = 'restart' AND ${u}.restarted_at IS NULL AND EXISTS (SELECT 1 FROM engine_sessions es JOIN project_placements pl ON pl.account_id = es.account_id AND pl.repo_id = es.repo_id AND pl.runner_id = es.runner_id
+      WHERE es.account_id = ${account} AND es.repo_id = ${repo} AND es.session_kind = 'engine' AND es.created_at > ${u}.updated_at
+        AND string_to_array(es.engine_version, '.')::int[] >= string_to_array(${u}.to_version, '.')::int[]))`;
+
 /** The behind-read of an installed repo; null when the repo has no installed (phase `done`) setup in this account. */
 export async function readEngineBehind(client: PoolClient, accountId: string, repoId: string): Promise<EngineBehind | null> {
   const s = (
@@ -68,7 +77,7 @@ export async function readEngineBehind(client: PoolClient, accountId: string, re
     await client.query<{ engine_version: string | null }>(
       `SELECT es.engine_version FROM engine_sessions es
         WHERE es.account_id = $1 AND es.repo_id = $2 AND es.session_kind = 'engine' AND es.runner_id = $3
-          AND es.created_at > COALESCE((SELECT u.restarted_at FROM engine_updates u WHERE u.account_id = $1 AND u.repo_id = $2 AND u.phase = 'done' ORDER BY u.created_at DESC, u.id DESC LIMIT 1), '-infinity'::timestamptz)
+          AND es.created_at >= COALESCE((SELECT u.restarted_at FROM engine_updates u WHERE u.account_id = $1 AND u.repo_id = $2 AND u.phase = 'done' ORDER BY u.created_at DESC, u.id DESC LIMIT 1), '-infinity'::timestamptz)
         ORDER BY es.created_at DESC, es.id DESC LIMIT 1`,
       [accountId, repoId, s.runner_id],
     )
@@ -95,13 +104,13 @@ export async function readEngineUpdateCard(client: PoolClient, accountId: string
   const seen = await readEngineBehind(client, accountId, repoId);
   if (seen === null) return null;
   const newest = (
-    await client.query<NonNullable<EngineUpdateCard["update"]>>(
-      `SELECT from_version, to_version, phase, sub_step, state, failure_code, pr FROM engine_updates WHERE account_id = $1 AND repo_id = $2 ORDER BY created_at DESC, id DESC LIMIT 1`,
+    await client.query<NonNullable<EngineUpdateCard["update"]> & { applied: boolean }>(
+      `SELECT from_version, to_version, phase, sub_step, state, failure_code, pr, ${applied("engine_updates", "$1", "$2")} AS applied FROM engine_updates WHERE account_id = $1 AND repo_id = $2 ORDER BY created_at DESC, id DESC LIMIT 1`,
       [accountId, repoId],
     )
   ).rows[0];
-  const live = newest !== undefined && newest.phase !== "done" && newest.phase !== "failed";
-  const shown = newest !== undefined && (live || (newest.phase === "failed" && seen.behind)) ? newest : null;
+  const live = newest !== undefined && newest.phase !== "done" && newest.phase !== "failed" && !newest.applied;
+  const shown = newest !== undefined && (live || (newest.phase === "failed" && seen.behind)) ? { from_version: newest.from_version, to_version: newest.to_version, phase: newest.phase, sub_step: newest.sub_step, state: newest.state, failure_code: newest.failure_code, pr: newest.pr } : null;
   // D#587 bug 58: a merged update is applied by an engine session start only on a machine whose runner advertises `engine_session_v1`. On any other placed machine it is the runner's own checkout update, at the next
   // `engine-host start`, that picks it up, so the card must not say the update applies itself. Derived on each read from the runner's stored capabilities, nothing stamped; no placement says false.
   const sessionRunner =
@@ -159,7 +168,7 @@ export async function updateEngine(deps: RunnerCloudDeps, principal: SessionPrin
     const seen = await readEngineBehind(client, principal.accountId, repo);
     if (seen === null) throw refuse(404, "not_found", "no such installed project");
     if (seen.runnerId === null) throw refuse(409, "setup_not_placed", "the project is not placed on a machine");
-    const live = await client.query("SELECT 1 FROM engine_updates WHERE account_id = $1 AND repo_id = $2 AND phase NOT IN ('done', 'failed')", [principal.accountId, repo]);
+    const live = await client.query(`SELECT 1 FROM engine_updates u WHERE u.account_id = $1 AND u.repo_id = $2 AND u.phase NOT IN ('done', 'failed') AND NOT ${applied("u", "$1", "$2")}`, [principal.accountId, repo]);
     if (live.rows.length > 0) throw refuse(409, "update_live", "an update of this project is already under way");
     if (!seen.behind || seen.release === null || seen.from === null) throw refuse(409, "not_behind", "the engine is up to date");
     let who: { owner: string; name: string } | null = null;

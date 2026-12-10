@@ -287,6 +287,79 @@ describe("engine update [pg]", () => {
       expect(await card(r)).toMatchObject({ behind: { from: "0.3.0", from_source: "session" } });
     });
 
+    // D#587 bug 57b: a merged update the machine's own engine has reported at its target is finished, with no engine session start from the cloud.
+    describe("a merged update ends when the machine's engine reports the target [bug 57b]", () => {
+      const MERGED = "2026-04-01T00:00:00Z";
+      /** An installed repo with an update to 0.4.5 issued and merged at MERGED, and release 0.4.6 published after it. */
+      async function merged(releases: Array<[string, Parameters<typeof release>[1]?]> = [["0.4.5", { at: "2026-03-01T00:00:00Z" }]]) {
+        await reset(...releases);
+        const r = await rig({ version: "0.0.2" });
+        expect((await update(r)).status).toBe(200);
+        await h.admin.query("UPDATE engine_updates SET phase = 'restart', sub_step = 'pr_merged', state = 'ok', pr = 7, updated_at = $2 WHERE repo_id = $1", [r.who.repoId, MERGED]);
+        await h.admin.query("UPDATE machine_jobs SET state = 'expired', ended_at = now() WHERE setup_id = $1", [r.setupId]);
+        return r;
+      }
+      const row = async (r: Rig) => (await h.admin.query<{ phase: string; restarted_at: Date | null }>("SELECT phase, restarted_at FROM engine_updates WHERE repo_id = $1 ORDER BY created_at", [r.who.repoId])).rows;
+
+      it("a session at the target after the merge: the card is done, the next release is offered, and the issuer completes the row and issues it", async () => {
+        const r = await merged();
+        expect(await card(r)).toMatchObject({ behind: null, update: { phase: "restart" } });
+        await session(r, "0.4.5", { at: "2026-04-02T00:00:00Z" });
+        await reset(["0.4.5", { at: "2026-03-01T00:00:00Z" }], ["0.4.6", { at: "2026-04-03T00:00:00Z", commit: "9".repeat(40) }]);
+        expect(await card(r)).toEqual({ behind: { from: "0.4.5", to: "0.4.6", from_source: "session" }, update: null, applies_on_host_start: false });
+        const res = await update(r);
+        expect(res.body).toMatchObject({ from_version: "0.4.5", to_version: "0.4.6" });
+        const rows = await row(r);
+        expect(rows.map((x) => x.phase)).toEqual(["done", "push"]);
+        expect(rows[0]!.restarted_at?.toISOString()).toBe("2026-04-02T00:00:00.000Z");
+      });
+
+      it("a session older than the target: still under way, nothing offered, the issuer refuses update_live", async () => {
+        const r = await merged();
+        await session(r, "0.4.4", { at: "2026-04-02T00:00:00Z" });
+        expect(await card(r)).toMatchObject({ behind: null, update: { phase: "restart", to_version: "0.4.5" } });
+        expect(await refusal(update(r))).toEqual({ status: 409, code: "update_live" });
+        expect((await row(r))[0]!.phase).toBe("restart");
+      });
+
+      it("no session at all: still under way", async () => {
+        const r = await merged();
+        expect(await card(r)).toMatchObject({ behind: null, update: { phase: "restart" } });
+        expect(await refusal(update(r))).toEqual({ status: 409, code: "update_live" });
+      });
+
+      it("versions compare by number, not text: 0.4.10 is at or above 0.4.9, and 0.4.9 is not at 0.4.10", async () => {
+        const r = await merged([["0.4.9", { at: "2026-03-01T00:00:00Z" }]]);
+        await session(r, "0.4.10", { at: "2026-04-02T00:00:00Z" });
+        expect(await card(r)).toMatchObject({ update: null });
+        const r2 = await merged([["0.4.10", { at: "2026-03-01T00:00:00Z" }]]);
+        await session(r2, "0.4.9", { at: "2026-04-02T00:00:00Z" });
+        expect(await card(r2)).toMatchObject({ update: { phase: "restart", to_version: "0.4.10" } });
+      });
+
+      it("a session from before the merge, another repo's, another machine's, or a bridge session does not finish it", async () => {
+        const r = await merged();
+        const other = (await h.admin.query<{ runner_id: string }>("SELECT runner_id FROM project_placements WHERE repo_id = $1", [r.repo2])).rows[0]!.runner_id;
+        await session(r, "0.4.5", { at: "2026-03-30T00:00:00Z" });
+        await session(r, "0.4.5", { at: "2026-04-02T00:00:00Z", repo: r.repo2 });
+        await session(r, "0.4.5", { at: "2026-04-02T00:00:00Z", runner: other });
+        await session(r, "0.4.5", { at: "2026-04-02T00:00:00Z", kind: "bridge" });
+        expect(await card(r)).toMatchObject({ update: { phase: "restart" } });
+        expect(await refusal(update(r))).toEqual({ status: 409, code: "update_live" });
+      });
+
+      it("another account's session never completes this account's update", async () => {
+        const r = await merged();
+        const foreign = await rig({ version: "0.0.2" });
+        await session(foreign, "9.9.9", { at: "2026-04-02T00:00:00Z" });
+        // even one that names this repo and runner is another account's row, and is not read through this account's tenant
+        await h.admin.query("INSERT INTO engine_sessions (account_id, runner_id, repo_id, engine_instance_id, engine_version, session_kind, created_at) VALUES ($1, $2, $3, $4, '9.9.9', 'engine', $5)", [foreign.who.accountId, foreign.runnerId, foreign.who.repoId, randomUUID(), "2026-04-02T00:00:00Z"]);
+        expect(await card(r)).toMatchObject({ update: { phase: "restart" } });
+        expect(await refusal(update(r))).toEqual({ status: 409, code: "update_live" });
+        expect((await row(r))[0]!.phase).toBe("restart");
+      });
+    });
+
     it("a session version that is not a dotted version cannot be stored, so setup's value stays the fallback", async () => {
       await reset(["0.4.4", { at: "2026-03-01T00:00:00Z" }]);
       const r = await rig({ version: "0.0.2" });
