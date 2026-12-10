@@ -68,8 +68,11 @@ export const NODESOURCE_KEY_FINGERPRINT = "6F71F525282841EEDAF851B42F59B5F99B1BE
 export const GH_KEY_FINGERPRINT = "7F38BBB59D064DBCB3D84D725612B36462313325"; // gitleaks:allow (public apt signing-key fingerprint, not a secret)
 /** The GitHub CLI comes from GitHub's own signed apt repository, not the distribution (see GH_KEY_FINGERPRINT). */
 export const GH_PACKAGE = "gh";
-/** Packages the stage installs from the distribution (node 22 comes from its own apt repository, below). */
-export const SERVER_PACKAGES = ["git", "python3", "python3-venv", "python3-pip", "bubblewrap", "socat", "build-essential"] as const;
+/**
+ * Packages the stage installs from the distribution (node 22 comes from its own apt repository, below). Together with gh and nodejs they must provide every command
+ * the engine's host needs (`ENGINE_HOST_COMMANDS` in fx-runner's engineHostTools.ts); a test pins that, so a command added there cannot silently miss the server.
+ */
+export const SERVER_PACKAGES = ["git", "python3", "python3-venv", "python3-pip", "bubblewrap", "socat", "build-essential", "jq"] as const;
 /** The stages in order; each is a marker file `<STAGE_DIR>/<name>`, and `done` is written last. */
 export const STAGE_NAMES = ["01-metadata-drop", "02-user", "03-upgrades", "04-packages", "05-claude", "06-runner", "07-register", "08-service", "09-ssh", "10-verify", "done"] as const;
 

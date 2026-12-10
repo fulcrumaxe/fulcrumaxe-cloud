@@ -12,6 +12,7 @@
 import { CANARY_BLOCK_HINT, nextCanaryRecheckAt, readCanaryState } from "../instructionCanaryState.js";
 import { KEY_MAX_AGE_DAYS, loadRegistration, type Registration } from "../config.js";
 import { CliError } from "../cliError.js";
+import { engineHostToolsWarning, missingEngineHostCommands } from "../engineHostTools.js";
 import type { CommandContext } from "../context.js";
 import type { EngineKit } from "../daemon/engineKit.js";
 import { ApiKeyError, readApiKey } from "../credentials.js";
@@ -48,6 +49,8 @@ const CLOUD_TIMEOUT_MS = 10_000;
 /** What `doctor` needs from the machine. Only `bin/fx-runner.mjs` fills it in. */
 export interface DoctorHost {
   platform: NodeJS.Platform;
+  /** Whether a command is on the runner's PATH; supplied by the entry point. Left out, the engine host-tools check is not printed. */
+  hasCommand?: ((name: string) => boolean) | undefined;
   /** The names among `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` that are set in the shell. Names only: the values never enter the command. */
   shellVars: readonly string[];
   engine: Pick<EngineKit, "locate" | "inspect">;
@@ -443,6 +446,10 @@ export async function doctorCommand(ctx: CommandContext, host: DoctorHost, optio
   if (toolchain !== undefined) {
     line(toolchain.level, "Runner PATH", toolchain.line);
     for (const warning of toolchain.warnings) line("WARN", "Runner PATH", warning);
+  }
+  if (host.hasCommand !== undefined) {
+    const warning = engineHostToolsWarning(missingEngineHostCommands(host.hasCommand));
+    if (warning !== undefined) line("WARN", "Engine host tools", warning);
   }
   if (sandboxOk) {
     if (toolchain?.hasNode === true) await checkJobShell({ platform: host.platform, home: host.home, shell: host.shell, stateDir: ctx.stateDir, binaryPath, xdgCacheHome: host.xdgCacheHome }, host.sandbox, line);
