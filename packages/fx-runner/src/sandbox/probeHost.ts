@@ -2,13 +2,37 @@
  * The real machine behind the sandbox probe (D#6 R4a-5): the process start is the engine kit's bounded, shell-less capture (this file
  * starts no process of its own), and the file reads are small and bounded. Only `bin/fx-runner.mjs` calls this.
  */
-import { readFileSync, realpathSync, statSync } from "node:fs";
+import { closeSync, openSync, readFileSync, readSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import type { SandboxHost } from "./probe.js";
 
 const READ_MAX_BYTES = 64 * 1024;
 const SYSCTL_PATH = "/usr/sbin:/sbin:/usr/bin:/bin:/run/current-system/sw/bin";
 const SYSCTL_TIMEOUT_MS = 5_000;
+
+/** The file system's answer to `SupportDeps.realPath` (job limits): a path that does not resolve is reported as absent. */
+export function realPathOrUndefined(target: string): string | undefined {
+  try {
+    return realpathSync(target);
+  } catch {
+    // fx-swallow-ok: a path that does not resolve is reported as absent
+    return undefined;
+  }
+}
+/** The file system's answer to `SupportDeps.readHead` (job limits): a file that cannot be read has no head, and the caller refuses it with a fixed reason. */
+export function readHeadOrUndefined(target: string, length: number): Buffer | undefined {
+  let fd: number | undefined;
+  try {
+    fd = openSync(target, "r");
+    const buffer = Buffer.alloc(length);
+    return buffer.subarray(0, readSync(fd, buffer, 0, length, 0));
+  } catch {
+    // fx-swallow-ok: a file that cannot be read has no head
+    return undefined;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
 
 /** A path in its real form: the longest existing ancestor resolved through symlinks, the rest appended as written. A path nothing resolves stays as it is. */
 export function realPathOf(target: string): string {

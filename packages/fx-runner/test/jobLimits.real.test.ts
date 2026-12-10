@@ -4,7 +4,7 @@
  * scope at all, and then these tests are skipped by name; the unit tests in jobLimits.test.ts cover the command line and the verdict logic.
  */
 import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { closeSync, mkdtempSync, openSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
@@ -66,6 +66,7 @@ const runUnderScope = (limits: JobLimits, runId: string, script: string) => star
 
 const HOG = "const keep=[];setInterval(()=>keep.push(Buffer.alloc(32*1048576,1)),20);";
 const WELL_BEHAVED = "const a=Buffer.alloc(40*1048576,1);setTimeout(()=>process.exit(a.length>0?0:1),2500);";
+const ENV_TOOL = support.ok ? support.tools.env : "env";
 const RUN_A = "11111111-1111-4111-8111-111111111111";
 const RUN_B = "22222222-2222-4222-8222-222222222222";
 const RUN_C = "33333333-3333-4333-8333-333333333333";
@@ -84,6 +85,35 @@ describe.skipIf(!support.ok)(`per-job scopes on this machine (${support.ok ? "sy
     expect(calm).toMatchObject({ code: 0, signal: null });
     expect(await l.exceeded(RUN_A)).toBe(true);
     expect(await l.exceeded(RUN_B)).toBe(false);
+  }, 60_000);
+
+  // S-17 for the run-job chain (systemd-run -> python3 closer -> env -> the engine). The runner opens files without close-on-exec (OpenSSL's fopen of the CA bundle); Node cannot make such a descriptor itself,
+  // so the spawn hands the child a dozen plain descriptors, which is exactly what a leaked one looks like to the chain. `ls` lists /proc/self/fd from inside the scope.
+  it("S-17: a job's engine process inherits 0, 1, 2 and nothing the runner had open, and without the chain the same spawn does leak them", async () => {
+    if (!support.ok) return;
+    const file = openSync(process.execPath, "r");
+    const stdio: Array<"ignore" | "pipe" | number> = ["ignore", "pipe", "pipe", ...Array.from({ length: 12 }, () => file)];
+    const listing = (command: string, args: string[], env: Record<string, string>): Promise<number[]> =>
+      new Promise((resolve, reject) => {
+        const child = spawn(command, args, { env, shell: false, stdio, cwd: scratch });
+        let out = "";
+        child.stdout?.on("data", (chunk: Buffer) => (out += chunk.toString("utf8")));
+        child.on("error", reject);
+        child.on("close", (code) => (code === 0 ? resolve(out.split("\n").filter(Boolean).map(Number)) : reject(new Error(`exit ${String(code)}`))));
+      });
+    try {
+      const bare = await listing(ENV_TOOL, ["ls", "/proc/self/fd"], { PATH: process.env.PATH ?? "" });
+      expect(bare.filter((n) => n > 4).length, "the rig must leak without the chain, or the test proves nothing").toBeGreaterThan(5);
+      const l = limits(300, 400);
+      const wrapped = l.wrap({ runId: RUN_A, role: "executor" }, ENV_TOOL, ["ls", "/proc/self/fd"], { PATH: process.env.PATH ?? "" });
+      started.push(wrapped.args.find((arg) => arg.startsWith("--unit="))!.slice("--unit=".length));
+      const inside = await listing(wrapped.command, wrapped.args, wrapped.env);
+      // `ls` shows its own directory handle as the lowest free number, 3; everything the runner side opened (3 to 14) is gone
+      expect(inside.filter((n) => n > 3)).toEqual([]);
+      expect(inside).toEqual(expect.arrayContaining([0, 1, 2]));
+    } finally {
+      closeSync(file);
+    }
   }, 60_000);
 
   it("the killed job's failed scope is cleared: nothing stays loaded in the manager", async () => {

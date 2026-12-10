@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { RUNNER_ELIGIBLE_ROLES } from "@fulcrumaxe/runner-protocol";
 import { FENCED_MEMORY_HEADING, PERSON_MEMORY_LABEL, PUBLISH_BACKSTOP, SECURITY_BOUNDARY, TEST_BACKSTOP, buildPrompt, escapeUntrustedClose, sanitizePersonMemory } from "../src/job/prompt.js";
 import { UnknownRoleError } from "../src/job/roleTools.js";
+import { CLOSE_EXTRA_FDS } from "../src/sandbox/serviceSandbox.js";
 import { sampleJob } from "./helpers/sampleJob.js";
 import { srcFiles } from "./helpers/srcFiles.js";
 
@@ -143,6 +144,20 @@ describe("prompt", () => {
     expect(collectorFileWithinExemption(`${real}\nconst second = new vm.Script("1");\n`)).toBe(false);
     expect(collectorFileWithinExemption(real.replace(COLLECTOR_CALL, "undefined"))).toBe(false);
     expect(collectorFileWithinExemption(real.replace(COLLECTOR_IMPORT, ""))).toBe(false);
+  });
+
+  // The guard below refuses any call spelled exec in src. The descriptor closer (CLOSE_EXTRA_FDS) is the one place a program there replaces itself: its constant Python text binds `os.execv` to the local
+  // name `replace` and calls that. The exemption is exactly this: one binding, one call, no other src file naming it, and nothing from a job in the string (it has no placeholder; its run-time inputs are argv).
+  it("the descriptor closer's one process replacement is an alias, bound once in one constant: every other src file stays under the exec guard", () => {
+    const GUARD = /\bexec\w*\s*\(/;
+    expect(CLOSE_EXTRA_FDS.split("os.execv")).toHaveLength(2);
+    expect(CLOSE_EXTRA_FDS).toContain("replace=os.execv\nreplace(rest[0],rest)\n");
+    expect(CLOSE_EXTRA_FDS).not.toMatch(GUARD);
+    expect(CLOSE_EXTRA_FDS).not.toMatch(/\$\{|%s|\{0\}/);
+    const naming = srcFiles().filter(([, text]) => /os\.exec/.test(text)).map(([name]) => name);
+    expect(naming).toEqual([path.join("src", "sandbox", "serviceSandbox.ts")]);
+    // the guard really does refuse the spelled-out call, so the alias is not an accident of the regex
+    expect("os.execv(rest[0],rest)").toMatch(GUARD);
   });
 
   it("holds no code path that runs a string from the job: no shell, no eval, and a process is started only by the engine's two spawn sites (and the app backend's service start), never through a shell", () => {

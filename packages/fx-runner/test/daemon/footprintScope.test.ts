@@ -123,7 +123,7 @@ describe("old samples are migrated away", () => {
 
 describe("the scope limits read the job's own cgroup", () => {
   const RUN = "3f6c1a52-8d0e-4b7a-9c14-0a5e6d2b7f38";
-  const TOOLS = { systemdRun: "/bin/systemd-run", systemctl: "/bin/systemctl", env: "/bin/env" };
+  const TOOLS = { systemdRun: "/bin/systemd-run", systemctl: "/bin/systemctl", env: "/bin/env", python3: "/bin/python3" };
   const CG = "/user.slice/user-1000.slice/user@1000.service/app.slice/fxr-test.scope";
   const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 

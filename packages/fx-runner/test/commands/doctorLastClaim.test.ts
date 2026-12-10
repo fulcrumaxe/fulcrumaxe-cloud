@@ -16,7 +16,7 @@ import { fakeSandboxHost } from "../helpers/fakeSandboxHost.js";
 import { testLaunch } from "../helpers/launch.js";
 
 /** D#587 live E2E bug 20: the doctor's "Last wake" and "Last claim" lines over a record the claim journal wrote. */
-const SCOPES_OK: ScopeSupport = { ok: true, tools: { systemdRun: "/x/systemd-run", systemctl: "/x/systemctl", env: "/x/env" }, runtimeDir: "/run/user/1000" };
+const SCOPES_OK: ScopeSupport = { ok: true, tools: { systemdRun: "/x/systemd-run", systemctl: "/x/systemctl", env: "/x/env", python3: "/x/python3" }, runtimeDir: "/run/user/1000" };
 const HOST_PATH = process.env.PATH ?? "";
 const uid = process.getuid?.();
 

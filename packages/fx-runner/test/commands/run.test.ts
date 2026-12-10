@@ -2189,6 +2189,9 @@ describe("D#587 B-5b-3a: the microVM engine in the composed daemon", () => {
         writeFileSync(path.join(dir, name), "#!/bin/sh\nexit 0\n");
         chmodSync(path.join(dir, name), 0o755);
       }
+      // the job limits' closer runs python3, which must be a real program (the first bytes of an ELF file), never a script
+      writeFileSync(path.join(dir, "python3"), Buffer.from([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0]));
+      chmodSync(path.join(dir, "python3"), 0o755);
       return dir;
     };
     const scopedHost = (controllers: string): Partial<RunHost> => ({

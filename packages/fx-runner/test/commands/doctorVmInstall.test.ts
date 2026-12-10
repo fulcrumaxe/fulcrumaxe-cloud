@@ -17,7 +17,7 @@ import { fakeSandboxHost } from "../helpers/fakeSandboxHost.js";
 import { testLaunch } from "../helpers/launch.js";
 
 /** D#587 B-2a-2 PR-4: how `doctor` prints the VM install checks. The checks themselves are in test/vm/doctorChecks.test.ts. */
-const SCOPES_OK: ScopeSupport = { ok: true, tools: { systemdRun: "/x/systemd-run", systemctl: "/x/systemctl", env: "/x/env" }, runtimeDir: "/run/user/1000" };
+const SCOPES_OK: ScopeSupport = { ok: true, tools: { systemdRun: "/x/systemd-run", systemctl: "/x/systemctl", env: "/x/env", python3: "/x/python3" }, runtimeDir: "/run/user/1000" };
 const HOST_PATH = process.env.PATH ?? "";
 
 let root: string;
