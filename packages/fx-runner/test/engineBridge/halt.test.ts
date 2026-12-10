@@ -233,6 +233,45 @@ describe("killEngineHost, group only (the macOS path, and Linux without a scope)
     for (const pid of [leader, ...pids]) expect(running(pid), `pid ${pid}`).toBe(false);
   });
 
+  it("a group still showing members just after SIGKILL is counted again until it is empty, and a not-yet-reaped (zombie) member is not a survivor", async () => {
+    const { leader } = await startTree();
+    const real = realHaltDeps();
+    let scans = 0;
+    const out = await killEngineHost(
+      { pid: leader },
+      fastDeps({
+        platform: "darwin",
+        capture: async (file, args) => {
+          if (file !== "ps" || !args.includes("-A")) return real.capture(file, args);
+          scans++;
+          // Two scans see a live member, the third only an exited member its parent has not collected, then the table is clean.
+          if (scans <= 2) return { code: 0, stdout: `  ${leader}  ${leader} S\n` };
+          return { code: 0, stdout: scans === 3 ? `  ${leader}  ${leader} Z\n` : "" };
+        },
+      }),
+    );
+    expect(out).toEqual({ method: "group_only", survivors: 0 });
+    expect(scans).toBeGreaterThanOrEqual(3);
+  });
+
+  it("a member that is still alive when the wait ends is reported as a survivor", async () => {
+    const { leader } = await startTree();
+    const real = realHaltDeps();
+    let clock = Date.now();
+    const out = await killEngineHost(
+      { pid: leader },
+      fastDeps({
+        platform: "darwin",
+        now: () => new Date(clock),
+        sleep: async (ms) => {
+          clock += ms * 40;
+        },
+        capture: async (file, args) => (file === "ps" && args.includes("-A") ? { code: 0, stdout: `  ${leader}  ${leader} S\n` } : real.capture(file, args)),
+      }),
+    );
+    expect(out).toEqual({ method: "group_only", survivors: 1 });
+  });
+
   it("a unit named on Linux with no usable systemctl falls back to group_only and counts survivors by a scan (the leader really is in that unit)", async () => {
     const { leader, pids } = await startTree();
     const real = realHaltDeps();
