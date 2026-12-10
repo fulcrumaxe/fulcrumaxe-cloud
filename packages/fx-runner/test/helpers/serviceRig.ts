@@ -36,7 +36,7 @@ const XDG = process.env["XDG_RUNTIME_DIR"];
 export const limitsProbe: ServiceLimitProbe | undefined =
   BWRAP !== undefined && XDG !== undefined
     ? await probeServiceLimits({
-        platform: "linux", uid: process.getuid?.(), runtimeDir: XDG, searchPath: SEARCH, nodeDirs: node22Dirs(), capture,
+        platform: "linux", uid: process.getuid?.(), runtimeDir: XDG, searchPath: [SEARCH, process.env["PATH"] ?? ""].join(":"), nodeDirs: node22Dirs(), capture,
         runtimeView: { isDir: (d) => { try { return lstatSync(d).isDirectory(); } catch { return false; } }, readLink: (d) => { try { return readlinkSync(d); } catch { return undefined; } } },
         protectedPaths: [os.homedir(), process.env["HOME"] ?? os.homedir()],
         isDir: (d) => existsSync(d), readText: (f) => (existsSync(f) ? readFileSync(f, "utf8") : undefined), realPath: (f) => { try { return realpathSync(f); } catch { return undefined; } },
@@ -191,7 +191,7 @@ export async function stopInstall(install: Install): Promise<void> {
 /** Starts one install with this scenario, returns what it reports and stops it (unless `keep`). */
 export async function runScenario(rig: Rig, scenario: string, secrets: Record<string, string> = {}, extra: Partial<StartInput> = {}, keep?: Install): Promise<ScenarioReport> {
   const install = keep ?? newInstall();
-  const started = await startOf(rig, install, { SCENARIO: scenario, PYTHON: PYTHON as string, ...secrets }, extra);
+  const started = await startOf(rig, install, { SCENARIO: scenario, SANDBOX_PY: PYTHON as string, ...secrets }, extra);
   try {
     return await reportOf(started);
   } finally {

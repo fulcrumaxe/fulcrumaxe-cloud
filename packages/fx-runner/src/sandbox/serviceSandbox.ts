@@ -28,6 +28,8 @@ export interface ServiceTools {
   systemctl: string;
   env: string;
   prlimit: string;
+  /** Runs first in the chain and closes every descriptor above the listening socket and the seccomp filter before bubblewrap starts (see CLOSE_EXTRA_FDS). */
+  python3: string;
   bwrap: string;
   /** The Node 22 binary the service runs under. */
   node: string;
@@ -54,6 +56,19 @@ export const SERVICE_TMP_BYTES = 64 * 1024 * 1024;
 /** Descriptor 3 carries the runner-owned listening socket (FA-12b); the seccomp filter goes on a descriptor of the caller's choice. */
 export const SERVICE_LISTEN_FD = 3;
 const MIB = 1024 * 1024;
+/**
+ * The runner opens files it does not mark close-on-exec, OpenSSL reading the CA bundle with a plain fopen for one, and a spawn that lands while such a file is open hands the descriptor to the
+ * whole chain, bubblewrap included, which passes every descriptor on. So the chain starts with Python, which closes everything above the highest descriptor the chain needs (argv[1]: the
+ * listening socket on 3 and the seccomp filter) and then replaces itself with the rest of the chain (argv[3:], an absolute program first).
+ * It is Python, not a shell, because this program starts with the install's declared secrets in its environment: a shell reads variables such as SHELLOPTS and PS4 and runs code from them. `-I` makes
+ * Python ignore every PYTHON* variable and the user site, `-S` skips the site module, and the constant below reads no environment variable at all. Run-time facts come only from argv.
+ */
+export const CLOSE_EXTRA_FDS = "import os,sys\nkeep=int(sys.argv[1])\nos.closerange(keep+1,os.sysconf('SC_OPEN_MAX'))\nrest=sys.argv[3:]\nreplace=os.execv\nreplace(rest[0],rest)\n";
+/** The highest descriptor the chain keeps open: the listening socket and the seccomp filter, whichever is higher. */
+export function closeKeepFd(seccompFd: number): number {
+  if (!Number.isInteger(seccompFd) || seccompFd < SERVICE_LISTEN_FD || seccompFd > 9) throw new TypeError("the seccomp descriptor is not one the chain can keep");
+  return Math.max(SERVICE_LISTEN_FD, seccompFd);
+}
 const SYSTEM_DIRS = ["/lib", "/lib64", "/bin", "/sbin"];
 
 const ALWAYS_PROTECTED = ["/home", "/root", "/"];
@@ -214,7 +229,7 @@ export function serviceLaunch(input: ServiceLaunchInput): { command: string; arg
     args: [
       "--user", "--scope", "--quiet", "--collect", `--unit=${input.unit}`,
       ...scopeProperties(limits).flatMap((property) => ["-p", property]),
-      "--", tools.env, "-u", "XDG_RUNTIME_DIR", "-u", "DBUS_SESSION_BUS_ADDRESS", "-u", "INVOCATION_ID",
+      "--", tools.python3, "-I", "-S", "-c", CLOSE_EXTRA_FDS, String(closeKeepFd(input.seccompFd)), "--", tools.env, "-u", "PYTHONNOUSERSITE", "-u", "XDG_RUNTIME_DIR", "-u", "DBUS_SESSION_BUS_ADDRESS", "-u", "INVOCATION_ID",
       tools.prlimit, "--core=0", `--fsize=${limits.disk_mb * MIB}`, `--nofile=${SERVICE_NOFILE}`, "--",
       tools.bwrap, ...serviceBwrapArgs({ runtime: input.runtime, bundleDir, dataDir, seccompFd: input.seccompFd, disableUserns: input.disableUserns, node: tools.node, argv, ...(input.jwks === undefined ? {} : { jwksDir: input.jwks.dir }) }),
     ],

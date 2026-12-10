@@ -1,8 +1,12 @@
+import { spawnSync } from "node:child_process";
+import { closeSync, existsSync, mkdtempSync, openSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { expectedCgroupLimits, prefixRefusal, scopeProperties, serviceBwrapArgs, serviceEnv, serviceLaunch, serviceRuntime, serviceUnit, type ServiceStartJob, type ServiceTools } from "../../src/sandbox/serviceSandbox.js";
+import { CLOSE_EXTRA_FDS, closeKeepFd, expectedCgroupLimits, prefixRefusal, scopeProperties, serviceBwrapArgs, serviceEnv, serviceLaunch, serviceRuntime, serviceUnit, type ServiceStartJob, type ServiceTools } from "../../src/sandbox/serviceSandbox.js";
 
 /** Forge FA-12a, S-1 (static) and the shape of the launch: what reaches argv, the paths and the environment. The kernel's view of it is service.bwrap.test.ts. */
-const tools: ServiceTools = { systemdRun: "/t/systemd-run", systemctl: "/t/systemctl", env: "/t/env", prlimit: "/t/prlimit", bwrap: "/t/bwrap", node: "/nix/store/aaa-nodejs-22.1.0/bin/node" };
+const tools: ServiceTools = { systemdRun: "/t/systemd-run", systemctl: "/t/systemctl", env: "/t/env", prlimit: "/t/prlimit", python3: "/t/python3", bwrap: "/t/bwrap", node: "/nix/store/aaa-nodejs-22.1.0/bin/node" };
 const runtime = { binds: ["/nix/store"], links: [], masks: [] };
 const INSTALL = "0a1b2c3d-1111-4222-8333-444455556666";
 const job = (over: Partial<ServiceStartJob> = {}): ServiceStartJob => ({
@@ -19,7 +23,7 @@ describe("S-1: what a job can reach", () => {
     expect(command).toBe(tools.systemdRun);
     expect(args.slice(-4)).toEqual(["--", tools.node, "--", "server-dist/main.js"]);
     const at = (program: string): number => args.indexOf(program);
-    expect(args[at(tools.env) - 1]).toBe("--");
+    expect(args.slice(at(tools.python3) - 1, at(tools.env))).toEqual(["--", tools.python3, "-I", "-S", "-c", CLOSE_EXTRA_FDS, "4", "--"]);
     expect(at(tools.env)).toBeLessThan(at(tools.prlimit));
     expect(at(tools.prlimit)).toBeLessThan(at(tools.bwrap));
     expect(args.slice(at(tools.prlimit), at(tools.prlimit) + 5)).toEqual([tools.prlimit, "--core=0", `--fsize=${512 * 1024 * 1024}`, "--nofile=1024", "--"]);
@@ -156,3 +160,65 @@ describe("the runtime closure and the limits", () => {
     expect(expectedCgroupLimits(limits)).toEqual({ "memory.max": "134217728", "memory.swap.max": "0", "pids.max": "32", "cpu.max": "25000 100000" });
   });
 });
+
+describe("S-17: descriptors the runner left open do not cross into the chain", () => {
+  const numbers = (out: Buffer): number[] => out.toString().split("\n").filter(Boolean).map(Number);
+  // The chain's own program: the closer, then an absolute program. `env` runs `ls`, which lists the descriptor table; its own directory handle is the one extra entry.
+  const chain = (keep: number): string[] => ["-I", "-S", "-c", CLOSE_EXTRA_FDS, String(keep), "--", "/usr/bin/env", "ls", "/proc/self/fd"];
+
+  it("keeps 0 to 4 and drops a plain descriptor on a regular file, at any number", () => {
+    // Node opens with close-on-exec, so the descriptors are handed on explicitly: that is what a plain fopen in the runner leaves behind.
+    const file = openSync(process.execPath, "r");
+    try {
+      const stdio: Array<"ignore" | "pipe" | number> = ["ignore", "pipe", "pipe", file, file, file, file, file, file, file, file, file, file, file, file];
+      expect(numbers(spawnSync("ls", ["/proc/self/fd"], { stdio }).stdout).some((n) => n > 5)).toBe(true);
+      const closed = spawnSync("python3", chain(closeKeepFd(4)), { stdio });
+      expect(closed.status).toBe(0);
+      expect(numbers(closed.stdout).filter((n) => n > 5)).toEqual([]);
+      expect(numbers(closed.stdout)).toEqual(expect.arrayContaining([0, 1, 2, 3, 4]));
+    } finally {
+      closeSync(file);
+    }
+  });
+
+  it("with the filter on descriptor 3 (the probe's launch) the bound is 3: 4 and everything above it are closed", () => {
+    expect(closeKeepFd(3)).toBe(3);
+    const file = openSync(process.execPath, "r");
+    try {
+      const stdio: Array<"ignore" | "pipe" | number> = ["ignore", "pipe", "pipe", file, file, file, file, file];
+      const closed = spawnSync("python3", chain(closeKeepFd(3)), { stdio });
+      expect(closed.status).toBe(0);
+      const open = numbers(closed.stdout);
+      expect(open).toEqual(expect.arrayContaining([0, 1, 2, 3]));
+      expect(open.filter((n) => n > 4)).toEqual([]);
+    } finally {
+      closeSync(file);
+    }
+  });
+
+  it("refuses a seccomp descriptor below the listening socket or beyond the range the closer keeps", () => {
+    for (const bad of [0, 2, 10, 3.5, -1]) expect(() => closeKeepFd(bad), String(bad)).toThrow(TypeError);
+    expect(closeKeepFd(4)).toBe(4);
+  });
+
+  it("reads nothing from the environment: shell and Python startup hooks set by an app's secrets run no code", () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "fxclose-"));
+    try {
+      const marker = path.join(dir, "ran");
+      const hook = path.join(dir, "hook.py");
+      writeFileSync(hook, `open(${JSON.stringify(marker)}, "w").write("x")\n`);
+      const env = {
+        PATH: process.env["PATH"] ?? "",
+        SHELLOPTS: "xtrace", BASHOPTS: "xtrace", PS4: `$(touch ${marker})`, BASH_ENV: hook, ENV: hook, IFS: "x", POSIXLY_CORRECT: "1",
+        PYTHONSTARTUP: hook, PYTHONINSPECT: "1", PYTHONPATH: dir, PYTHONHOME: dir, PYTHONUSERBASE: dir, PYTHONWARNINGS: `error::${hook}`, PYTHONBREAKPOINT: "os.system",
+      };
+      const result = spawnSync("python3", ["-I", "-S", "-c", CLOSE_EXTRA_FDS, "4", "--", "/usr/bin/env", "true"], { env, stdio: ["ignore", "pipe", "pipe"] });
+      expect(result.status).toBe(0);
+      expect(existsSync(marker)).toBe(false);
+      expect(result.stderr.toString()).toBe("");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+

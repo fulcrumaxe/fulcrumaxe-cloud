@@ -74,7 +74,7 @@ const NUMBERS: Record<string, Record<string, number>> = {
 const PY_PRELUDE = "import ctypes,os,json,socket;libc=ctypes.CDLL(None,use_errno=True);libc.syscall.restype=ctypes.c_long\n";
 /** Runs the probe interpreter; when it cannot start or fails, the error names the cause (code, errno, the interpreter's own stderr, what the service sees of it), never just the command line. */
 const python = (body: string): Record<string, unknown> => {
-  const exe = env["PYTHON"] as string;
+  const exe = env["SANDBOX_PY"] as string;
   try {
     return JSON.parse(execFileSync(exe, ["-c", PY_PRELUDE + body], { encoding: "utf8", timeout: 20_000, stdio: ["ignore", "pipe", "pipe"] }).trim()) as Record<string, unknown>;
   } catch (error) {

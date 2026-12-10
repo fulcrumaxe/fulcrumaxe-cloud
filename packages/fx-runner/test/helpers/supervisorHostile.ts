@@ -28,7 +28,7 @@ function main(): void {
   // The busy-loop app spins its main thread, so a worker thread answers for it (the health probe needs an answer; the CPU quota is what the scenario tests).
   if (env["SCENARIO"] === "cpu") new Worker('require("node:http").createServer((q,s)=>s.end("ok")).listen({fd:3})', { eval: true });
   else if (env["SCENARIO"] !== "http-python") serveHealth(3, env["SCENARIO"] === "mute");
-  const python = (source: string, args: string[], fd3 = false): void => void spawn(env["PYTHON"] as string, ["-I", "-c", source, ...args], { stdio: ["ignore", "inherit", "inherit", ...(fd3 ? [3] : [])] }).on("error", (error) => console.error(`python did not start: ${error.message}`));
+  const python = (source: string, args: string[], fd3 = false): void => void spawn(env["SANDBOX_PY"] as string, ["-I", "-c", source, ...args], { stdio: ["ignore", "inherit", "inherit", ...(fd3 ? [3] : [])] }).on("error", (error) => console.error(`python did not start: ${error.message}`));
   switch (env["SCENARIO"]) {
     case "crash":
       setTimeout(() => process.exit(1), 300);
