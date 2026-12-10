@@ -15,6 +15,9 @@ import { NOT_CONFIGURED_TEXT, TufClient, tufConfigured } from "../update/tuf.js"
 import { BREW_LINE, Updater, isHomebrewPath, type UpdateHost, type UpdateResult } from "../update/updater.js";
 import { compareVersions, loadUpdateState } from "../update/versions.js";
 
+/** Said by `update --check` on an install that did not come from install.sh: the same test `update` and `update --pin` refuse on. */
+export const UNMANAGED_LINE = "A newer version is available, but this program was not installed by install.sh, so it does not update itself. Update it the way you installed it (your package manager, or replace the program with the new release).";
+
 /** Replaceable by a test only: `runCli` never passes any. */
 export interface UpdateHooks {
   tuf?: ConstructorParameters<typeof Updater>[0]["tuf"];
@@ -59,6 +62,7 @@ export async function updateCommand(flags: Flags, ctx: CommandContext, host: Upd
   const newer = checked.available !== undefined && compareVersions(checked.available, checked.current) > 0;
   ctx.out(`Available version: ${checked.available ?? "none listed for this platform"}`);
   if (updater.kind() === "homebrew") ctx.out(newer ? BREW_LINE : "fx-runner is up to date.");
+  else if (newer && updater.kind() === "unmanaged") ctx.out(UNMANAGED_LINE);
   else if (newer) ctx.out(`A newer version is available. The runner installs it between jobs; to install it now: fx-runner update --pin ${checked.available}, then fx-runner update --unpin.`);
   else ctx.out("fx-runner is up to date.");
   return 0;
