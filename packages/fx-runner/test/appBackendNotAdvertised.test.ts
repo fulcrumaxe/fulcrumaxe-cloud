@@ -17,7 +17,7 @@ describe("app_backend_v1", () => {
   it("is not offered on a machine that passes every probe, while the constant is false", async () => {
     const advertise = createAppBackendAdvertise({
       platform: "linux", arch: "x64", wsl: () => false, engineAllows: () => true, now: () => 0,
-      limits: async () => ({ ok: true, tools: { systemdRun: "/a", systemctl: "/b", env: "/c", prlimit: "/d", bwrap: "/e", node: "/f" }, runtimeDir: "/run/user/1000", disableUserns: true, runtime: { binds: ["/nix/store"], links: [], masks: [] }, protectedReal: [] }),
+      limits: async () => ({ ok: true, tools: { systemdRun: "/a", systemctl: "/b", env: "/c", prlimit: "/d", python3: "/g", bwrap: "/e", node: "/f" }, runtimeDir: "/run/user/1000", disableUserns: true, runtime: { binds: ["/nix/store"], links: [], masks: [] }, protectedReal: [] }),
       selfProbe: async () => ({ ok: true }),
     });
     expect(await advertise.capabilities()).toEqual([]);

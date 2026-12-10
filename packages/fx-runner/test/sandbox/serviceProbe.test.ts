@@ -12,7 +12,7 @@ import { serviceFilter } from "../../src/sandbox/serviceSeccomp.js";
 let bin: string;
 beforeAll(() => {
   bin = mkdtempSync(path.join(os.tmpdir(), "fxprobe-"));
-  for (const name of ["systemd-run", "systemctl", "env", "prlimit", "bwrap", "node", "node24"]) {
+  for (const name of ["systemd-run", "systemctl", "env", "prlimit", "python3", "bwrap", "node", "node24"]) {
     writeFileSync(path.join(bin, name), "#!/bin/sh\n");
     chmodSync(path.join(bin, name), 0o755);
   }
@@ -80,7 +80,7 @@ describe("probeServiceLimits", () => {
     expect((await probeServiceLimits(deps({ scopeCode: 1 }))).ok).toBe(false);
     const without = mkdtempSync(path.join(os.tmpdir(), "fxprobe-"));
     try {
-      for (const name of ["systemd-run", "systemctl", "env", "bwrap", "node"]) {
+      for (const name of ["systemd-run", "systemctl", "env", "python3", "bwrap", "node"]) {
         writeFileSync(path.join(without, name), "#!/bin/sh\n");
         chmodSync(path.join(without, name), 0o755);
       }

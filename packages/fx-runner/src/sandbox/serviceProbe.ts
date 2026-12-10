@@ -76,9 +76,11 @@ export async function probeServiceLimits(deps: ServiceProbeDeps): Promise<Servic
     return found === undefined || dir === undefined ? undefined : path.join(dir, path.basename(found));
   };
   const prlimit = named(findTool("prlimit", search));
+  const python3 = named(findTool("python3", search));
   const bwrapFound = findTool("bwrap", search);
   const bwrap = bwrapFound === undefined ? undefined : deps.realPath(bwrapFound);
   if (prlimit === undefined) return refuse("prlimit was not found");
+  if (python3 === undefined) return refuse("python3 was not found");
   if (bwrap === undefined) return refuse("bubblewrap was not found");
   const node = await resolveNode22(deps);
   if (node === undefined) return refuse("no Node 22 binary was found");
@@ -106,7 +108,7 @@ export async function probeServiceLimits(deps: ServiceProbeDeps): Promise<Servic
     got = {};
   }
   for (const [file, value] of Object.entries(want)) if (got[file] !== value) return refuse(`the scope did not read back ${file} as requested`);
-  return { ok: true, tools: { systemdRun, systemctl, env, prlimit, bwrap, node }, runtimeDir: support.runtimeDir, disableUserns: await bwrapDisablesUserns(bwrap, deps.capture), runtime, protectedReal };
+  return { ok: true, tools: { systemdRun, systemctl, env, prlimit, python3, bwrap, node }, runtimeDir: support.runtimeDir, disableUserns: await bwrapDisablesUserns(bwrap, deps.capture), runtime, protectedReal };
 }
 
 /** The script the self-probe runs as the service entry. It prints one JSON line of facts; the runner decides. `/proc` is joined, never written whole. */

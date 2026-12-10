@@ -65,8 +65,8 @@ describe("AppBackendJob (C3, C4)", () => {
   });
 
   it("refuses the host-tool names the runner refuses, by prefix and by exact name, in a job's secret lists", () => {
-    const prefixed = ["SYSTEMD_LOG_LEVEL", "DBUS_SESSION_BUS_ADDRESS", "XDG_DATA_DIRS", "LC_ALL", "MALLOC_PERTURB_", "LD_LIBRARY_PATH"];
-    const exact = ["GLIBC_TUNABLES", "GCONV_PATH", "LOCPATH", "LANG", "LANGUAGE", "TZDIR", "HOSTALIASES", "RESOLV_HOST_CONF", "BASH_ENV", "ENV"];
+    const prefixed = ["SYSTEMD_LOG_LEVEL", "DBUS_SESSION_BUS_ADDRESS", "XDG_DATA_DIRS", "LC_ALL", "MALLOC_PERTURB_", "LD_LIBRARY_PATH", "BASH_XTRACEFD", "PYTHONSTARTUP", "PYTHONINSPECT", "PYTHONPATH"];
+    const exact = ["GLIBC_TUNABLES", "GCONV_PATH", "LOCPATH", "LANG", "LANGUAGE", "TZDIR", "HOSTALIASES", "RESOLV_HOST_CONF", "BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS", "PS4", "IFS", "GLOBIGNORE", "POSIXLY_CORRECT", "CDPATH", "EXECIGNORE", "NODE_OPTIONS"];
     for (const bad of [...prefixed, ...exact]) {
       expect(isAppBackendSecretName(bad), bad).toBe(false);
       expect(HOST_TOOL_SECRET_NAME.test(bad), bad).toBe(true);

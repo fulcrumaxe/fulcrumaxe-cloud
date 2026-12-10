@@ -25,8 +25,8 @@ export const APP_HEALTH_PATH = "/.well-known/fx-health";
 
 /** Names the author may not give a secret: they would change how the process or the platform's own tools run. The database applies the same rule at issue. */
 const RESERVED_SECRET_NAME = /^(?:PATH|HOME|USER|SHELL|TMPDIR|HTTP_PROXY|HTTPS_PROXY|NO_PROXY|ALL_PROXY)$|^(?:NODE_|LD_|DYLD_|FX_|SSL_|NPM_)/i;
-/** Names that would change how the host-side tools (systemd-run, env, prlimit, bwrap) or the loader behave. The runner refuses the same names when it builds the spawn environment; it imports this one definition so the two cannot drift. */
-export const HOST_TOOL_SECRET_NAME = /^(?:SYSTEMD_|DBUS_|XDG_|LC_|MALLOC_|LD_)|^(?:GLIBC_TUNABLES|GCONV_PATH|LOCPATH|LANG|LANGUAGE|TZDIR|HOSTALIASES|RESOLV_HOST_CONF|BASH_ENV|ENV)$/;
+/** Names that would change how the host-side tools (systemd-run, env, prlimit, python3, bwrap), the loader or a shell behave. The runner refuses the same names when it builds the spawn environment; it imports this one definition so the two cannot drift. */
+export const HOST_TOOL_SECRET_NAME = /^(?:SYSTEMD_|DBUS_|XDG_|LC_|MALLOC_|LD_|BASH_|PYTHON)|^(?:GLIBC_TUNABLES|GCONV_PATH|LOCPATH|LANG|LANGUAGE|TZDIR|HOSTALIASES|RESOLV_HOST_CONF|BASH_ENV|ENV|SHELLOPTS|BASHOPTS|PS4|IFS|GLOBIGNORE|POSIXLY_CORRECT|CDPATH|EXECIGNORE|NODE_OPTIONS)$/;
 export const isAppBackendSecretName = (value: string): boolean => /^[A-Z][A-Z0-9_]{0,63}$/.test(value) && !RESERVED_SECRET_NAME.test(value) && !HOST_TOOL_SECRET_NAME.test(value);
 /** A path inside server-dist: relative, no `.` or `..` segment, no leading dash in any segment, no control character, no backslash. */
 export const isAppBackendPath = (value: string): boolean =>

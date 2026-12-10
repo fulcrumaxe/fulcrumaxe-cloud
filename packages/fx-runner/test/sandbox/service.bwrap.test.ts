@@ -81,7 +81,7 @@ describe.skipIf(suiteMaySkip(usable))("a hostile app backend on the real launch 
     b = newInstall();
     const bSecret = canary("b-secret");
     canaries.push(bSecret);
-    await startOf(rig, b, { SCENARIO: "idle", OTHERSECRET: bSecret, PYTHON: "/none" });
+    await startOf(rig, b, { SCENARIO: "idle", OTHERSECRET: bSecret, SANDBOX_PY: "/none" });
     await reportOf(b.started as NonNullable<Install["started"]>);
     bData = serviceDirs(state, { install_id: b.id, generation: 1 }).dataDir;
     const bBytes = canary("b-data");
@@ -122,7 +122,7 @@ describe.skipIf(suiteMaySkip(usable))("a hostile app backend on the real launch 
     expect(report["runnerVisible"]).toBe(false);
     expect(report["pids"]).not.toContain(String(bPid()));
     const names = new Set((report["environ"] as string[]).map((l) => l.split("=")[0]));
-    expect([...names].sort()).toEqual(["FX_APP_DATA_DIR", "FX_APP_LISTEN_FD", "HOME", "LANG", "NODE_ENV", "PYTHON", "RUNNER_PID", "SCENARIO", "TMPDIR", "TZ"]);
+    expect([...names].sort()).toEqual(["FX_APP_DATA_DIR", "FX_APP_LISTEN_FD", "HOME", "LANG", "NODE_ENV", "RUNNER_PID", "SANDBOX_PY", "SCENARIO", "TMPDIR", "TZ"]);
     expect(report["environ"]).toContain(`RUNNER_PID=${String(process.pid)}`);
     expect(report["cmdline"]).not.toContain(String(process.pid));
     const mounts = report["mounts"] as string[];
@@ -175,7 +175,7 @@ describe.skipIf(suiteMaySkip(usable))("a hostile app backend on the real launch 
 
   it("S-7: a fork and thread bomb stops at the task limit, the runner stays responsive, the other install still answers, and the stop empties the cgroup", async () => {
     const install = newInstall();
-    const started = await startOf(rig, install, { SCENARIO: "fork", PYTHON: "/none" }, { limits: { ...LIMITS, tasks: 32 } });
+    const started = await startOf(rig, install, { SCENARIO: "fork", SANDBOX_PY: "/none" }, { limits: { ...LIMITS, tasks: 32 } });
     const delay = monitorEventLoopDelay({ resolution: 20 });
     delay.enable();
     let peak = 0;
@@ -208,7 +208,7 @@ describe.skipIf(suiteMaySkip(usable))("a hostile app backend on the real launch 
 
   it("S-16: kill(-1) from one install ends its own processes only", async () => {
     const install = newInstall();
-    const started = await startOf(rig, install, { SCENARIO: "killall", PYTHON: "/none" });
+    const started = await startOf(rig, install, { SCENARIO: "killall", SANDBOX_PY: "/none" });
     await Promise.race([started.exited, new Promise((r) => setTimeout(r, 15_000))]);
     expect(started.child.exitCode !== null || started.child.signalCode !== null).toBe(true);
     for (let i = 0; i < 50 && (await procsOf(started.unit)).length > 0; i++) await new Promise((r) => setTimeout(r, 100));
@@ -293,7 +293,7 @@ describe.skipIf(suiteMaySkip(usable))("the JWKS snapshot bound read-only into a 
     const first = jwksText("app.2026-12");
     const second = jwksText("app.2027-01");
     writeJwksFile(dir, first);
-    const started = await startOf(jrig, jwksInstall, { SCENARIO: "jwks", PYTHON: "/none" }, { jwks: { dir, issuer: "https://cloud.example" } });
+    const started = await startOf(jrig, jwksInstall, { SCENARIO: "jwks", SANDBOX_PY: "/none" }, { jwks: { dir, issuer: "https://cloud.example" } });
     const seen = (await reportOf(started))["jwks"] as Record<string, unknown>;
     expect(seen["file"]).toBe(JWKS_MOUNT_FILE);
     expect(seen["content"]).toBe(b64(first));

@@ -68,7 +68,7 @@ function start(scenario: string, env: Record<string, string> = {}, over: Partial
   const probe = limitsProbe as Extract<NonNullable<typeof limitsProbe>, { ok: true }>;
   const run = launcher.superviseInstall({
     stateDir, tools: probe.tools, runtime: probe.runtime, runtimeDir: probe.runtimeDir, disableUserns: probe.disableUserns, installId: randomUUID(), limits: LIMITS, entryFile: hostile,
-    secrets: Object.entries({ SCENARIO: scenario, PYTHON: PYTHON as string, ...env }).map(([name, value]) => ({ name, value })), tag: "s", scale: SCALE, ...over,
+    secrets: Object.entries({ SCENARIO: scenario, SANDBOX_PY: PYTHON as string, ...env }).map(([name, value]) => ({ name, value })), tag: "s", scale: SCALE, ...over,
   });
   running.push(run);
   return run;

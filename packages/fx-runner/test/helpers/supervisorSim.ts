@@ -125,7 +125,7 @@ export function simulate(lives: Life[], secrets: Array<{ name: string; value: st
   sim.frozen = false;
   sim.scans = 0;
   sim.supervisor = createServiceSupervisor(
-    { job, stateDir: "/state", tools: { systemdRun: "/t/systemd-run", systemctl: "/t/systemctl", env: "/t/env", prlimit: "/t/prlimit", bwrap: "/t/bwrap", node: "/nix/store/x-nodejs-22.1.0/bin/node" }, runtime: { binds: ["/nix/store"], links: [], masks: [] }, runtimeDir: "/run/user/1000", disableUserns: false, secrets, tag: "t", report: (r) => void sim.reports.push(r), ...extra },
+    { job, stateDir: "/state", tools: { systemdRun: "/t/systemd-run", systemctl: "/t/systemctl", env: "/t/env", prlimit: "/t/prlimit", python3: "/t/python3", bwrap: "/t/bwrap", node: "/nix/store/x-nodejs-22.1.0/bin/node" }, runtime: { binds: ["/nix/store"], links: [], masks: [] }, runtimeDir: "/run/user/1000", disableUserns: false, secrets, tag: "t", report: (r) => void sim.reports.push(r), ...extra },
     ports,
   );
   const step = async (until: number): Promise<void> => {
