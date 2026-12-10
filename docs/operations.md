@@ -31,6 +31,8 @@ Sources:
 
 The same script runs on a workstation, in CI and as the platform's own check step. It has a full mode and an affected mode (`FX_CHECK_AFFECTED`), and stops at the first failure. The steps, the mode rules and the repository-wide guards are on [the testing page](testing.md#the-check). The test step runs with the model credentials unset and `FX_FORBID_MODEL_CALLS=1` (see [the zero-model-token test rule](security.md#the-zero-model-token-test-rule)).
 
+On a self-hosted CI runner the test step runs vitest with 3 workers, because the runner's memory limit was reached at one worker per core (#1747); `FX_VITEST_MAX_WORKERS` sets another number anywhere, and with it unset elsewhere vitest keeps its default.
+
 ## CI
 
 `.github/workflows/ci.yml` runs on pushes to `main`, on pull requests (opened, synchronize, reopened) and on `merge_group` for GitHub's merge queue. Its jobs:
