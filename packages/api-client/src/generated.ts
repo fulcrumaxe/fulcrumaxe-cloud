@@ -4798,6 +4798,7 @@ export interface Operations {
           survey_run_id: (string) | (null);
           repo_id: string;
           kind: "existing" | "new";
+          failure_reason: ("output_invalid" | "output_too_large" | "no_output" | "workspace_written" | "run_failed" | "runner_lost" | "refused_at_admit" | "cancelled" | "deadline") | (null);
         }) | (null);
         offered: boolean;
       }];

@@ -8,7 +8,7 @@
 // Commands are fixed templates filled with the page's own origin. A Copy button copies exactly the text drawn beside it.
 // onboarding-app.js loads this file with import() when the engine track is on screen, so it is not a boot request (the boot budget is full).
 import { h, timeNode, usd, confirmAction, ADOPT_COPY, TWIN_COST, TWIN_RETURN, adoptWords, readTwin, twinCanAdopt, twinChoice, twinDetail, twinRefusal } from "../_lib/dom.js";
-import { api } from "../_lib/api.js";
+import { api, retryWords } from "../_lib/api.js";
 import { MAX_MARKDOWN_BYTES, renderMarkdown } from "../_lib/markdown.js";
 
 export const LABELS = {
@@ -296,7 +296,7 @@ const SURVEY_REASONS = {
 export function surveyDetail(row) {
   if (!row || row.phase !== "survey") return {};
   if (row.state === "started") return typeof row.survey_run_id === "string" && row.survey_run_id !== "" ? { plan: { stage: "surveying", run_id: row.survey_run_id } } : { plan: { stage: "not_started" } };
-  if (row.state === "failed" && (row.failure_code === "survey_failed" || row.failure_code === "survey_timeout") && typeof row.failure_reason === "string" && Object.hasOwn(SURVEY_REASONS, row.failure_reason)) return { detail: { reason: SURVEY_REASONS[row.failure_reason] } };
+  if (row.state === "failed" && (row.failure_code == null || row.failure_code === "survey_failed" || row.failure_code === "survey_timeout") && typeof row.failure_reason === "string" && Object.hasOwn(SURVEY_REASONS, row.failure_reason)) return { detail: { reason: SURVEY_REASONS[row.failure_reason] } };
   return {};
 }
 /** D#845 ON-12: the project interview is offered for a NEW project's setup waiting at the survey with no run, and for one at the plan step whose draft read found no draft (`noDraft`, a real new project's state). A survey belongs to an existing repo. */
@@ -328,11 +328,22 @@ export function describeStep(steps, i, ctx = {}) {
     const why = typeof step.failure.reason === "string" && FAILURE_REASON.test(step.failure.reason) ? { reason: step.failure.reason } : {};
     // A repo path the failure names (a clash the install would overwrite) is shown as text only, and only in a shape layoutPaths accepts.
     const where = typeof step.failure.path === "string" ? { path: step.failure.path } : Array.isArray(step.failure.paths) ? { paths: step.failure.paths } : {};
-    fix(step.failure.code, { ...ctx.detail, ...why, ...where });
+    // D#845 bug 6: a failed survey names its reason from the setup read's closed `failure_reason` (words from SURVEY_REASONS; absent or unknown reads as "The survey stopped.").
+    const surveyWhy = step.step === "plan" && ctx.setup ? surveyDetail(ctx.setup).detail || {} : {};
+    fix(step.failure.code, { ...ctx.detail, ...surveyWhy, ...why, ...where });
     // FU-313: a failed install is retried in place (the cloud takes the retry only while the setup sits at the install step; a member reads the reason and is told who can retry).
     if (step.step === "install" && ctx.setup && ctx.setup.phase === "install") {
       if (ctx.isAdmin === false) v.lines.push(ASK_RETRY); else v.actions.push(run("retry_install", "Try again"));
       if (ctx.installNote) v.lines.push(ctx.installNote);
+    }
+    // D#845 live bug 6: a failed survey is retried in place (the same start the survey's own card uses; the cloud takes it only at the survey step). A member reads the reason and is told who can retry. A public repo's retry needs the consent again: the card's fixed copy and "Start the survey".
+    if (step.step === "plan" && ctx.setup && ctx.setup.phase === "survey") {
+      if (ctx.isAdmin === false) v.lines.push(ASK_RETRY);
+      else if (ctx.surveyConsent) { v.lines.push(surveyConsentCopy(ctx.surveyConsent.sha7, ctx.surveyConsent.machine)); v.actions.push(run("retry_survey_consent", "Start the survey")); }
+      else v.actions.push(run("retry_survey", "Try again"));
+      // D#845 bug 6: the Spec's second way out. An owner or admin writes the plan by hand (the blank draft, which the cloud takes at the survey step).
+      if (ctx.isAdmin !== false) v.actions.push(run("blank_survey", "Write my own plan"));
+      if (ctx.surveyNote) v.lines.push(ctx.surveyNote);
     }
     // FU-390: a finish that failed is retried in place (an owner or admin; the server starts the same finish pass).
     if (step.step === "live" && ctx.setup && ctx.setup.phase === "finish") {
@@ -1240,6 +1251,25 @@ export const retryRefusal = (e) => {
   const code = e && typeof e.code === "string" ? e.code : "";
   return { text: code === "layout_collision" ? layoutWords(e.paths) : Object.hasOwn(INSTALL_BY_ERROR, code) ? INSTALL_BY_ERROR[code] : "The install couldn't be started again. Try again.", reread: code === "not_retryable" || code === "setup_phase" || code === "not_found", ...(code === "public_repo" ? { twin: true } : {}) };
 };
+/** D#845 live bug 6: a refused survey retry in words (the server's closed code, never its message). `reread` means the setup moved on or a survey already runs, so the steps are read again; `consent` opens the public repo's consent copy. A 429 says how long to wait (the Retry-After number only). */
+export function surveyRetryRefusal(e) {
+  const code = e && typeof e.code === "string" ? e.code : "";
+  if (e && e.status === 429) return { text: "Just tried. " + retryWords(e.retryAfter), reread: false, consent: false };
+  if (code === "not_retryable" || code === "setup_phase" || code === "not_found") return { text: "This setup has moved on. Reloading.", reread: true, consent: false };
+  if (code === "survey_running") return { text: PLAN_BY_ERROR.survey_running, reread: true, consent: false };
+  const r = surveyStartRefusal(e);
+  if (r.consent) return { text: "", reread: false, consent: { sha7: r.sha7, machine: r.machine } };
+  return { text: r.text, reread: false, consent: false };
+}
+/** D#845 bug 6: a refused "Write my own plan" at the failed survey, in fixed words (the server's closed code, never its message). `reread` means the setup moved on or a survey runs, so the steps are read again. */
+export function surveyBlankRefusal(e) {
+  const code = e && typeof e.code === "string" ? e.code : "";
+  if (e && e.status === 429) return { text: "Just tried. " + retryWords(e.retryAfter), reread: false };
+  if (code === "setup_phase" || code === "not_found") return { text: "This setup has moved on. Reloading.", reread: true };
+  if (code === "survey_running") return { text: PLAN_BY_ERROR.survey_running, reread: true };
+  if (code === "forbidden") return { text: PLAN_MEMBER, reread: false };
+  return { text: "The empty plan couldn't be made. Try again.", reread: false };
+}
 /** FU-390: a refused Retry finishing in words (the server's closed code). `reread` means the setup moved on, so the steps are read again. */
 export const finishRetryRefusal = (e) => {
   const code = e && typeof e.code === "string" ? e.code : "";

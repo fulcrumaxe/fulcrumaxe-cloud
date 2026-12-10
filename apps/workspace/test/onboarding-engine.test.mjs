@@ -1401,7 +1401,7 @@ describe("addEngineConfirmed", () => {
 // D#845 FU-390: a setup stuck at its finish step is shown as finishing (or failed, with its reason), never as live, and offers the way out that exists.
 describe("the live step while the setup is at finish", () => {
   const upTo = { machine: "done", claude: "done", github_app: "done", project: "done", plan: "done", install: "done" };
-  const finishSetup = { id: "s1", phase: "finish", state: "ok", survey_run_id: null, repo_id: "r1", kind: "existing" };
+  const finishSetup = { id: "s1", phase: "finish", state: "ok", survey_run_id: null, repo_id: "r1", kind: "existing", failure_reason: null };
   const lines = (v) => v.lines.join(" | ");
   it("in progress: says what it is doing, with Retry finishing for an owner or admin", () => {
     const v = at(track({ ...upTo, live: "active" }), "live", { setup: finishSetup, isAdmin: true });

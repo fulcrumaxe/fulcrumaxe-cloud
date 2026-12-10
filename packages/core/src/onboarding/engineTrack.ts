@@ -4,7 +4,7 @@ import { withTenant } from '../tenancy/withTenant.js';
 import type { RunActionCtx } from '../runActions/request.js';
 import { emitDomainEvent } from '../domain-events/emit.js';
 import { planGateOf, readEngineCoverage, type EngineCoverage, type PlanGate } from './engineCoverage.js';
-import { MACHINE_ONBOARDING_MIN_PROTOCOL, preflightView } from '@fulcrumaxe/runner-protocol';
+import { MACHINE_ONBOARDING_MIN_PROTOCOL, SURVEY_FAILURE_CODES, SURVEY_FAILURE_REASONS, preflightView, type SurveyFailureReason } from '@fulcrumaxe/runner-protocol';
 
 /**
  * D#845 ON-5: the engine track of onboarding. The seven steps are DERIVED from current rows on every read, so a step reopens when what it stands for goes away.
@@ -86,6 +86,14 @@ export interface EngineSetup {
   repo_id: string;
   /** D#845 ON-12: whether the setup places an existing repository or starts a new project. The door into the project interview shows for a new one only. */
   kind: 'existing' | 'new';
+  /** D#845 bug 6: why a failed survey stopped, one closed word of the survey's own set (`SURVEY_FAILURE_REASONS`). null unless the setup sits at the survey, failed, with a survey failure code and a reason in that set; stored free text never reaches here. */
+  failure_reason: SurveyFailureReason | null;
+}
+
+/** The survey's closed failure reason for a setup row, or null. Only a failed survey (phase survey, a survey code) carries one, and only a member of the closed set. */
+export function surveyFailureReason(row: { phase: string; state: string; failure_code: string | null; failure_reason: string | null }): SurveyFailureReason | null {
+  const ok = row.phase === 'survey' && row.state === 'failed' && (SURVEY_FAILURE_CODES as readonly string[]).includes(row.failure_code ?? '') && (SURVEY_FAILURE_REASONS as readonly string[]).includes(row.failure_reason ?? '');
+  return ok ? (row.failure_reason as SurveyFailureReason) : null;
 }
 
 /** What each step's source says: its time when true, null when false. */
@@ -175,7 +183,8 @@ export async function readEngineSources(
   const one = async (sql: string): Promise<string | null> => iso((await client.query<{ t: Date | null }>(sql, [accountId])).rows[0]?.t);
   const project = await one(`SELECT min(placed_at) AS t FROM project_placements WHERE account_id = $1`);
   // D#845 Ruling 102.1: the one live setup (any phase but done or removed, the newest), else null. After `done` the track's own step states carry the history.
-  const setup = (await client.query<EngineSetup>(`SELECT id, phase, state, survey_run_id, repo_id, kind FROM project_setups WHERE account_id = $1 AND phase NOT IN ('done', 'removed') ORDER BY created_at DESC, id LIMIT 1`, [accountId])).rows[0] ?? null;
+  const setupRow = (await client.query<Omit<EngineSetup, 'failure_reason'> & { failure_code: string | null; failure_reason: string | null }>(`SELECT id, phase, state, survey_run_id, repo_id, kind, failure_code, failure_reason FROM project_setups WHERE account_id = $1 AND phase NOT IN ('done', 'removed') ORDER BY created_at DESC, id LIMIT 1`, [accountId])).rows[0] ?? null;
+  const setup: EngineSetup | null = setupRow ? { id: setupRow.id, phase: setupRow.phase, state: setupRow.state, survey_run_id: setupRow.survey_run_id, repo_id: setupRow.repo_id, kind: setupRow.kind, failure_reason: surveyFailureReason(setupRow) } : null;
   // FU-483: every setup-scoped step (plan, install, live and the install pull request) comes from ONE setup, the subject: the live one, else the newest by
   // created_at that was not removed. Mixing rows of several setups let an older setup's date or merged pull request show on a newer project. With no subject
   // (no setup yet, or only removed ones) the steps keep reading the account's history as before.

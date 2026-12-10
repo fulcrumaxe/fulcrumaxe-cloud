@@ -165,7 +165,7 @@ export class MockOnboarding {
     const steps = engineTrack(states, { tier: this.reached("linked") && s !== "linking" ? "microvm" : null, ...(this.reached("linked") && s !== "linking" ? { kvm: "present" as const } : {}), ...(install ? { install } : {}) })
       .map((x) => (x.step === "project" && x.state === "active" && this.gate ? { ...x, plan_gate: this.gate } : x));
     const phase = { placed: "survey", surveying: "survey", draft: "plan", installing: "install", await_merge: "await_merge", finishing: "finish", live: "done", removing: "done", removed: "removed" }[s as string];
-    const setup = phase ? { id: IDS.setup, phase, state: phase === "survey" ? "started" : "ok", survey_run_id: s === "surveying" || s === "draft" ? IDS.run : null, repo_id: IDS.repo, kind: "existing" } : undefined;
+    const setup = phase ? { id: IDS.setup, phase, state: phase === "survey" ? "started" : "ok", survey_run_id: s === "surveying" || s === "draft" ? IDS.run : null, repo_id: IDS.repo, kind: "existing", failure_reason: null } : undefined;
     const body = withEngine(fx("getOnboarding", "200-new.json") as OnboardingBody, steps);
     return { ...body, tracks: [body.tracks[0], { ...body.tracks[1], ...(setup ? { setup } : {}) }] };
   }
