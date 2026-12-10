@@ -72,6 +72,8 @@ const GATEWAY_PRICED_MODEL: Readonly<Record<string, string>> = Object.freeze({
   'deepseek/deepseek-v4-flash-vision-exp': 'deepseek-v4-flash-vision',
   // The artifact builder's model (Forge artifacts): its own exact row, so a missing plan-data price leaves the call unpriced, never priced as a sibling.
   'alibaba/qwen4-35b-a3b': 'qwen4-35b-a3b',
+  // The wallpaper image model: its own exact row (prompt and completion token prices; the catalog's image_output of 0 is never read as a price).
+  'google/gemini-nano-banana-3': 'gemini-nano-banana-3',
 });
 export function gatewayPricedModel(gatewayModelId: string): string | null {
   return Object.hasOwn(GATEWAY_PRICED_MODEL, gatewayModelId) ? GATEWAY_PRICED_MODEL[gatewayModelId]! : null;

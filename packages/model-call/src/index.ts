@@ -12,3 +12,7 @@ export { visionTurn, visionRequestBody, assertDisallowsTraining, visionWorstCase
 export { artifactTurn, artifactRequestBody, ARTIFACT_MODEL } from './artifactTurn.js';
 export type { ArtifactTurnParams, ArtifactTurnResult } from './artifactTurn.js';
 export type { VisionTurnParams, VisionTurnResult, VisionMessage, VisionPart, VisionToolCall } from './visionTurn.js';
+export { wallpaperTurn, wallpaperRequestBody, assertZeroDataRetention, isNoZdrAnswer, zdrConfirmedBy, servedProviderOf, WALLPAPER_IMAGE_MODEL, WALLPAPER_PROVIDER, WALLPAPER_PROVIDER_OPTIONS, WALLPAPER_MAX_TOKENS, WALLPAPER_SYSTEM_PROMPT, WALLPAPER_TIMEOUT_MS, WRONG_PROVIDER, ZDR_NOT_CONFIRMED, NO_ZDR_ERROR_TYPE } from './wallpaperTurn.js';
+export type { WallpaperTurnParams, WallpaperTurnResult } from './wallpaperTurn.js';
+export { validateWallpaperDataUrl, WALLPAPER_MAX_BYTES, WALLPAPER_MIN_SIDE, WALLPAPER_MAX_SIDE, WALLPAPER_MAX_BASE64_CHARS } from './wallpaperImage.js';
+export type { WallpaperImage, WallpaperImageRefusal, WallpaperImageResult } from './wallpaperImage.js';

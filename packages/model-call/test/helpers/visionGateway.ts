@@ -32,6 +32,10 @@ export interface VisionGateway {
   replies: VisionReply[];
   calls: VisionCall[];
   unscripted: number;
+  /** When set, a request body with any top-level field outside this set is answered 400 (the real gateway rejects fields it does not know). Null: not enforced (the vision tests). */
+  allowedBodyFields: Set<string> | null;
+  /** Hold every answer until this promise settles (a test that needs a call in flight). */
+  hold: Promise<void> | null;
   transport: typeof fetch;
   close(): Promise<void>;
 }
@@ -40,7 +44,7 @@ const HOST = 'ai-gateway.vercel.sh';
 
 export async function startVisionGateway(keys: string[]): Promise<VisionGateway> {
   const { certPem, keyPem } = generateSelfSignedCert(HOST, 1, { dnsNames: [HOST], ipAddresses: ['127.0.0.1'] });
-  const gw: VisionGateway = { host: HOST, ca: certPem, port: 0, knownKeys: new Set(keys), replies: [], calls: [], unscripted: 0, transport: fetch, close: async () => undefined };
+  const gw: VisionGateway = { host: HOST, ca: certPem, port: 0, knownKeys: new Set(keys), replies: [], calls: [], unscripted: 0, allowedBodyFields: null, hold: null, transport: fetch, close: async () => undefined };
   const server = https.createServer({ cert: certPem, key: keyPem }, (req, res) => {
     let bodyText = '';
     req.on('data', (c) => (bodyText += c));
@@ -69,12 +73,18 @@ export async function startVisionGateway(keys: string[]): Promise<VisionGateway>
         return send(400, { error: { message: 'model, messages and max_tokens are required', type: 'invalid_request_error' } });
       }
       if (/"type":"image_url"/.test(bodyText) && !/"image_url":\{"url":"data:image\/(png|jpeg);base64,/.test(bodyText)) return send(400, { error: { message: 'image_url must be a data URL', type: 'invalid_request_error' } });
+      if (gw.allowedBodyFields) {
+        const unknown = Object.keys(body).filter((k) => !gw.allowedBodyFields!.has(k));
+        if (unknown.length > 0) return send(400, { error: { message: `Unrecognized request argument supplied: ${unknown.join(', ')}`, type: 'invalid_request_error' } });
+      }
       const reply = gw.replies.shift();
       if (!reply) {
         gw.unscripted += 1;
         return send(500, { error: { message: 'unscripted', type: 'server_error' } });
       }
-      send(reply.status, reply.text ?? reply.json ?? {});
+      const answer = (): void => send(reply.status, reply.text ?? reply.json ?? {});
+      if (gw.hold) void gw.hold.then(answer);
+      else answer();
     });
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -147,4 +157,38 @@ export function visionReply(opts: { text?: string; toolCalls?: Array<{ id: strin
 export const NO_TRAINING_PROVIDER_400: VisionReply = {
   status: 400,
   json: { error: { message: 'No providers that disallow prompt training available for model: deepseek/deepseek-v4-flash-vision-exp', type: 'invalid_request_error' }, statusCode: 400 },
+};
+
+/** The body fields the wallpaper request may carry; anything else is refused by a gateway started with `allowedBodyFields = WALLPAPER_BODY_FIELDS`. */
+export const WALLPAPER_BODY_FIELDS: ReadonlySet<string> = new Set(['model', 'messages', 'max_tokens', 'modalities', 'stream', 'providerOptions']);
+
+/**
+ * A gateway image answer in the documented shape: `choices[0].message.images[].image_url.url` as a data URL, usage counts, and routing metadata of the assumed shape
+ * (`provider_metadata.gateway.routing`). Hand-shaped from the docs: the real field names, the ZDR refusal wording and real image encodings come from the recorded
+ * fixture (test/fixtures/wallpaper/recorded-reply.json, made once on the staging key), which a test replays when present.
+ */
+export function wallpaperReply(opts: { urls?: string[]; text?: string; finish?: string; usage?: { prompt_tokens: number; completion_tokens: number } | null; provider?: string | null; zdr?: boolean | 'absent' }): VisionReply {
+  const urls = opts.urls ?? [];
+  const provider = opts.provider === undefined ? 'vertex' : opts.provider;
+  const zdr = opts.zdr === undefined ? true : opts.zdr;
+  const gatewayMeta = { ...(zdr === 'absent' ? {} : { enabledZeroDataRetention: zdr }), ...(provider === null ? {} : { routing: { finalProvider: provider, attempts: [{ provider, success: true }] } }) };
+  return {
+    status: 200,
+    json: {
+      choices: [
+        {
+          message: { role: 'assistant', content: opts.text ?? '', ...(urls.length > 0 ? { images: urls.map((url, index) => ({ type: 'image_url', image_url: { url }, index })) } : {}) },
+          finish_reason: opts.finish ?? 'stop',
+        },
+      ],
+      ...(opts.usage === null ? {} : { usage: opts.usage ?? { prompt_tokens: 40, completion_tokens: 1800 } }),
+      provider_metadata: { gateway: gatewayMeta },
+    },
+  };
+}
+
+/** The gateway's refusal when the request requires zero data retention and no provider of the model offers it. NOT faithful in its wording until the recorded fixture replaces it. */
+export const NO_ZDR_PROVIDER_400: VisionReply = {
+  status: 400,
+  json: { error: { message: 'No providers that support zero data retention available for model: google/gemini-nano-banana-3', type: 'no_zdr_providers_available' }, statusCode: 400 },
 };

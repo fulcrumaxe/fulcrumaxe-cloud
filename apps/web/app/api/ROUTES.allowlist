@@ -121,6 +121,7 @@ stripe/webhook/route.ts
 system/mode/route.ts
 v1/[...path]/route.ts
 v1/account/export/route.ts
+v1/account/wallpapers/generate/route.ts
 v1/apps/[id]/backend/delete/route.ts
 v1/apps/[id]/backend/start/route.ts
 v1/apps/[id]/backend/stop/route.ts
