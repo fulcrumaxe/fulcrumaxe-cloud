@@ -64,6 +64,7 @@ const MIB = 1024 * 1024;
  * `replace` is `os.execv` under another name because the prompt guard (test/prompt.test.ts) refuses a call spelled exec in src; the string is a constant and nothing from a job reaches it.
  * It is Python, not a shell, because this program starts with the install's declared secrets in its environment: a shell reads variables such as SHELLOPTS and PS4 and runs code from them. `-I` makes
  * Python ignore every PYTHON* variable and the user site, `-S` skips the site module, and the constant below reads no environment variable at all. Run-time facts come only from argv.
+ * Python itself puts `PYTHONNOUSERSITE` into the environment it hands on under `-I`, so the closer takes that one name out again before it replaces itself: the command is started with the environment its caller gave it, no more.
  */
 export const CLOSE_EXTRA_FDS = [
   "import errno,os,sys",
@@ -81,6 +82,7 @@ export const CLOSE_EXTRA_FDS = [
   "            if problem.errno!=errno.EBADF:",
   "                raise",
   "rest=sys.argv[3:]",
+  "os.unsetenv('PYTHONNOUSERSITE')",
   "replace=os.execv",
   "replace(rest[0],rest)",
   "",
@@ -90,16 +92,26 @@ export const JOB_KEEP_FD = 2;
 /** Why the closer's Python was refused: one fixed sentence each, shown as they are by the local log, `doctor` and the start-up line. */
 export const CLOSER_PYTHON_MISSING = "python3 was not found";
 export const CLOSER_PYTHON_SCRIPT = "python3 is a wrapper script, not a program: install the system python3 package and put it first on PATH, so job limits can close inherited descriptors";
+export const CLOSER_PYTHON_OWNER = "python3 is not owned by root and is not in the Nix store: install the system python3 package and put it first on PATH, so job limits can close inherited descriptors";
+export const CLOSER_PYTHON_WRITABLE = "python3 can be changed by its group or by other users: install the system python3 package and put it first on PATH, so job limits can close inherited descriptors";
+export const CLOSER_PYTHON_UNCHECKED = "python3 could not be checked (its owner and permissions cannot be read)";
+/** The store's own prefix: a program under it belongs to the store, not to a login. */
+const NIX_STORE_PREFIX = ["", "nix", "store", ""].join("/");
 export interface CloserPythonIo {
   /** The absolute real path of a file, or undefined when it does not resolve. */
   realPath(target: string): string | undefined;
   /** The first `length` bytes of a file, or undefined when it cannot be read. */
   head(target: string, length: number): Buffer | undefined;
+  /** The owner and the mode of a file (the real one, links followed), or undefined when it cannot be read. */
+  stat(target: string): { uid: number; mode: number } | undefined;
 }
 const ELF_MAGIC = Buffer.from([0x7f, 0x45, 0x4c, 0x46]);
+/** Group-write and other-write: a program anyone but its owner can change is not one to start every job through. */
+const GROUP_OTHER_WRITE = 0o022;
 /**
- * The python3 the closer runs as: the real file behind the one the search found, and only when it is an ELF program. A shell wrapper (a Nix `python3` wrapper, a pyenv shim) would start a shell with the
- * app's or the job's environment before the closer, the hole the closer exists to keep shut; a link is followed so the program that runs is the one that was checked.
+ * The python3 the closer runs as: the real file behind the one the search found, and only when it is an ELF program, owned by root (or inside the Nix store, whose files belong to the store and not to a login), and not
+ * writable by its group or by others. A shell wrapper (a Nix `python3` wrapper, a pyenv shim) would start a shell with the app's or the job's environment before the closer, the hole the closer exists to keep shut; a
+ * program the user or anyone else can rewrite would run at the start of every job; a link is followed so the program that runs is the one that was checked.
  */
 export function resolveCloserPython(found: string | undefined, io: CloserPythonIo): { ok: true; python3: string } | { ok: false; reason: string } {
   if (found === undefined) return { ok: false, reason: CLOSER_PYTHON_MISSING };
@@ -107,6 +119,10 @@ export function resolveCloserPython(found: string | undefined, io: CloserPythonI
   if (real === undefined || !path.isAbsolute(real)) return { ok: false, reason: CLOSER_PYTHON_MISSING };
   const head = io.head(real, ELF_MAGIC.length);
   if (head === undefined || !head.equals(ELF_MAGIC)) return { ok: false, reason: CLOSER_PYTHON_SCRIPT };
+  const facts = io.stat(real);
+  if (facts === undefined) return { ok: false, reason: CLOSER_PYTHON_UNCHECKED };
+  if (facts.uid !== 0 && !real.startsWith(NIX_STORE_PREFIX)) return { ok: false, reason: CLOSER_PYTHON_OWNER };
+  if ((facts.mode & GROUP_OTHER_WRITE) !== 0) return { ok: false, reason: CLOSER_PYTHON_WRITABLE };
   return { ok: true, python3: real };
 }
 /** The highest descriptor the chain keeps open: the listening socket and the seccomp filter, whichever is higher. */

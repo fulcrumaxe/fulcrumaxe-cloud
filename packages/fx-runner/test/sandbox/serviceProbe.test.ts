@@ -48,7 +48,7 @@ function deps(fake: Fake = {}, over: Partial<ServiceProbeDeps> = {}): ServicePro
   };
   return {
     runtimeView: { isDir: () => false, readLink: () => undefined }, protectedPaths: [],
-    platform: "linux", uid: 1000, runtimeDir: "/run/user/1000", searchPath: bin, fallbackDirs: [], capture, isDir: () => true, realPath: (f) => f,
+    platform: "linux", uid: 1000, runtimeDir: "/run/user/1000", searchPath: bin, fallbackDirs: [], capture, isDir: () => true, realPath: (f) => f, stat: () => ({ uid: 0, mode: 0o100755 }),
     readText: () => fake.controllers ?? "cpuset cpu io memory hugetlb pids rdma misc", ...over,
   };
 }

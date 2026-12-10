@@ -36,6 +36,7 @@ import { KEY_ID, KEYRING, OTHER_KEYRING, boundJob, jobFor, signedJob, signedSand
 import { PACKAGE_DIR } from "../helpers/srcFiles.js";
 import { shellSandboxUsable, testLaunch } from "../helpers/launch.js";
 import { VERCEL_PROTECTED_BODY } from "../helpers/vercelProtected.js";
+import { createCloserLimits } from "../../src/sandbox/jobLimits.js";
 import { makeRig, runCleanups } from "../vm/sandboxd/helpers.js";
 import { scriptedRuntime } from "../sandboxPortContract.js";
 import type { LiveMicrovm, LiveMicrovmParts } from "../../src/vm/sandboxd/live.js";
@@ -1727,6 +1728,21 @@ describe("6. the claim gate in the composed daemon (D#6 R4a-6, C16 section 1.3)"
     expect((await stop(run)).code).toBe(0);
   });
 
+  it("D#587: a machine with no usable python3 says at start-up that jobs will not start, with the closer's own reason; a job it is handed fails to start and no agent process is spawned", async () => {
+    const job = queuedJob();
+    cloud.enqueue(job);
+    fake.set("hang", "");
+    const reason = "python3 can be changed by its group or by other users: install the system python3 package and put it first on PATH, so job limits can close inherited descriptors";
+    const refusing = createCloserLimits({ ok: false, reason });
+    const run = start({ hooks: { jobLimits: { enforced: false, limits: refusing, reason, closer: { ok: false, reason } } } });
+    await until(() => run.out.some((l) => l.includes("jobs will not start on this machine")));
+    expect(run.out).toContain(`fx-runner: jobs will not start on this machine: they would inherit the runner's open descriptors (${reason})`);
+    expect(run.out.some((l) => l.includes("per-job limits not enforced"))).toBe(false);
+    await until(() => cloud.runs.has(job.job.run_id), 20_000);
+    expect(fake.spawnCount()).toBe(0);
+    expect((await stop(run)).code).toBe(0);
+  });
+
   it("a machine whose free memory is below its reserve declares only the floor (one light slot) and refuses a heavy job a misbehaving cloud hands over (D#6 C43-4)", async () => {
     const job = queuedJob();
     cloud.enqueue(job);
@@ -2196,6 +2212,7 @@ describe("D#587 B-5b-3a: the microVM engine in the composed daemon", () => {
     };
     const scopedHost = (controllers: string): Partial<RunHost> => ({
       uid,
+      closerStat: () => ({ uid: 0, mode: 0o100755 }), // the python3 above is a file this test wrote: it stands in for a root-owned one
       xdgRuntimeDir: runtimeDir,
       sandbox: fakeSandboxHost({ dirs: [runtimeDir], files: { [["", "sys", "fs", "cgroup", "user.slice", `user-${uid}.slice`, `user@${uid}.service`, "cgroup.controllers"].join("/")]: controllers } }),
     });

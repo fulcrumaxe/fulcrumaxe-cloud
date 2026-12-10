@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { CLOSER_PYTHON_MISSING, CLOSER_PYTHON_OWNER, CLOSER_PYTHON_SCRIPT, CLOSER_PYTHON_UNCHECKED, CLOSER_PYTHON_WRITABLE } from "../../src/sandbox/serviceSandbox.js";
 import { randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -69,7 +70,7 @@ interface Result {
 async function doctor(over: { host?: Partial<DoctorHost>; fetchFn?: typeof fetch; now?: () => Date; bypass?: CommandContext["bypass"]; sandboxOnly?: boolean } = {}): Promise<Result> {
   const lines: string[] = [];
   const ctx: CommandContext = { stateDir, uid: process.getuid?.(), out: (l) => lines.push(l), err: (l) => lines.push(l), now: over.now ?? (() => new Date()), fetchFn: over.fetchFn ?? ((async () => new Response("", { status: 200 })) as typeof fetch), ...(over.bypass === undefined ? {} : { bypass: over.bypass }) };
-  const host: DoctorHost = { platform: "linux", shellVars: [], engine: createClaudeKit(spawn, { launch: testLaunch() }), home: root, sandbox: fakeSandboxHost(), scopeSupport: SCOPES_OK, ...over.host };
+  const host: DoctorHost = { platform: "linux", shellVars: [], engine: createClaudeKit(spawn, { launch: testLaunch() }), home: root, sandbox: fakeSandboxHost(), scopeSupport: SCOPES_OK, closerSupport: { ok: true, python3: "/usr/bin/python3" }, ...over.host };
   const code = await doctorCommand(ctx, host, over.sandboxOnly === undefined ? {} : { sandboxOnly: over.sandboxOnly });
   return { code, out: lines.join("\n") };
 }
@@ -390,6 +391,33 @@ describe("job limits (D#6 C43-5)", () => {
   });
 });
 
+describe("D#587 the descriptor closer (job start)", () => {
+  it("a usable python3: PASS; a machine with no scopes still passes it, beside the unenforced WARN", async () => {
+    register();
+    const ok = await doctor();
+    expect(levelOf(ok.out, "Job start")).toBe("PASS");
+    const noScopes = await doctor({ host: { scopeSupport: { ok: false, reason: "no systemd user manager is running for this user" } } });
+    expect(levelOf(noScopes.out, "Job start")).toBe("PASS");
+    expect(levelOf(noScopes.out, "Job limits")).toBe("WARN");
+  });
+
+  it("each refusal of python3 is a FAIL that says jobs will not start, with that refusal's fixed sentence", async () => {
+    register();
+    for (const reason of [CLOSER_PYTHON_MISSING, CLOSER_PYTHON_SCRIPT, CLOSER_PYTHON_OWNER, CLOSER_PYTHON_WRITABLE, CLOSER_PYTHON_UNCHECKED]) {
+      const result = await doctor({ host: { closerSupport: { ok: false, reason } } });
+      expect(levelOf(result.out, "Job start")).toBe("FAIL");
+      expect(result.out).toContain(`jobs will not start on this machine: they would inherit the runner's open descriptors (${reason})`);
+      expect(result.code).not.toBe(0);
+    }
+  });
+
+  it("macOS has no closer to report: no line", async () => {
+    register();
+    const result = await doctor({ host: { platform: "darwin", closerSupport: { ok: false, reason: CLOSER_PYTHON_MISSING } } });
+    expect(levelOf(result.out, "Job start")).toBeUndefined();
+  });
+});
+
 describe("shell variables and secrets", () => {
   it("warns by name for each Anthropic variable set in the shell in subscription mode, with the spec's wording", async () => {
     register();
@@ -420,7 +448,7 @@ describe("shell variables and secrets", () => {
       stdout: (t) => (out += t),
       stderr: (t) => (out += t),
       fetchFn: (async () => new Response("")) as typeof fetch,
-      doctorHost: { platform: "linux", shellVars: ["ANTHROPIC_API_KEY"], engine: createClaudeKit(spawn, { launch: testLaunch() }), home: root, sandbox: fakeSandboxHost(), scopeSupport: SCOPES_OK },
+      doctorHost: { platform: "linux", shellVars: ["ANTHROPIC_API_KEY"], engine: createClaudeKit(spawn, { launch: testLaunch() }), home: root, sandbox: fakeSandboxHost(), scopeSupport: SCOPES_OK, closerSupport: { ok: true, python3: "/usr/bin/python3" } },
     });
     expect(code).toBe(0);
     expect(out).toContain("ANTHROPIC_API_KEY is set");

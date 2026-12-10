@@ -10,6 +10,7 @@ import { createEventsUploader } from "../../src/engineBridge/upload.js";
 import { acquireHostLock, BRIDGE_STATE_FILE, BRIDGE_STATE_MAX_AGE_MS, openHostLog, readBridgeState, removeBridgeState, writeBridgeState } from "../../src/engineHost/hostFiles.js";
 import { createSupervisor } from "../../src/engineHost/supervisor.js";
 import { generateRunnerKey } from "../../src/keys.js";
+import { SCOPE_TOOLS } from "../engineHost/fakeSpawnArgs.js";
 import { manualClock, type ManualClock } from "../helpers/manualClock.js";
 import { startFakeCommands, type FakeCommands } from "../helpers/strictEngineCommands.js";
 import { startStrictEngineIngest, type StrictEngineIngest } from "../helpers/strictEngineIngest.js";
@@ -141,6 +142,7 @@ function makeSupervisor(): { sup: ReturnType<typeof createSupervisor>; timers: A
     isOurHost: () => false,
     acquireLock: () => acquireHostLock(stateDir, uid, { ownPid: process.pid, isAlive: () => false, startOf: () => "T0" }),
     scopeAvailable: async () => true,
+    scopeTools: SCOPE_TOOLS, // the default launch needs its programs; this check is about the bridge state, not about them
     killHost: async (handle) => {
       try {
         process.kill(-handle.pid, "SIGKILL");

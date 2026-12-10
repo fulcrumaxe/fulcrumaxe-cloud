@@ -10,6 +10,7 @@ import { setupHandlerFor } from "../../src/setup/projectSetup.js";
 import { unixSocketFilter } from "../../src/sandbox/checkSeccomp.js";
 import { USER_RUNTIME_ROOT } from "../../src/sandbox/hostSandbox.js";
 import { createSandboxHost } from "../../src/sandbox/probeHost.js";
+import { CLOSE_EXTRA_FDS } from "../../src/sandbox/serviceSandbox.js";
 import { createHostGuest, createHostSetupVm, HostGuestRefused, type HostGuestDeps } from "../../src/setup/hostGuest.js";
 import { guestEnvOf } from "../../src/vm/sandboxd/guestEnv.js";
 import { socketTmpRoot } from "../helpers/tmpRoot.js";
@@ -29,7 +30,12 @@ interface Started {
   env: Record<string, string>;
   cwd: string;
   feed?: Buffer;
+  /** The highest descriptor the closer in front of the command keeps. */
+  keep?: number;
 }
+
+/** The closer's python3 the world hands in; `start` takes the closer's words off again so a test reads the command it started. */
+const CLOSER_PYTHON = "/opt/fictional/python3";
 
 function world(options: { code?: number | null; chunks?: Array<["stdout" | "stderr", Buffer]>; platform?: NodeJS.Platform; selfCommand?: string[] } = {}) {
   const base = mkdtempSync(path.join(socketTmpRoot(), "fxhgu-"));
@@ -48,7 +54,9 @@ function world(options: { code?: number | null; chunks?: Array<["stdout" | "stde
   }
   const started: Started[] = [];
   const start: InstallCapture = async (tool, args, env, cwd, _limit, _tail, _signal, feed, _onLine, onData) => {
-    started.push({ tool, args: [...args], env, cwd, ...(feed === undefined ? {} : { feed }) });
+    // every command that is not held starts through the descriptor closer: python3 -I -S -c <closer> <keep> -- <program> <args>
+    const closed = tool === CLOSER_PYTHON && args[0] === "-I" && args[1] === "-S" && args[2] === "-c" && args[3] === CLOSE_EXTRA_FDS && args[5] === "--";
+    started.push({ tool: closed ? (args[6] as string) : tool, args: closed ? args.slice(7) : [...args], env, cwd, ...(closed ? { keep: Number(args[4]) } : {}), ...(feed === undefined ? {} : { feed }) });
     for (const [stream, chunk] of options.chunks ?? []) onData?.(stream, chunk);
     return { code: options.code === undefined ? 0 : options.code, tail: "", timedOut: false, aborted: false };
   };
@@ -64,6 +72,7 @@ function world(options: { code?: number | null; chunks?: Array<["stdout" | "stde
     searchPath: binDir,
     selfCommand: options.selfCommand ?? ["/opt/fictional runner/fx runner", "it's.mjs"],
     uid: process.getuid?.(),
+    closer: { ok: true, python3: CLOSER_PYTHON },
   };
   return { deps, started, base, home, stateDir, jobsRoot, egressRoot: path.join(base, "setup-egress") };
 }
@@ -442,5 +451,28 @@ describe("the __egress-serve command", () => {
     expect(await runCli({ argv: ["--help"], home: "/home/fictional", stdout: (t) => void help.push(t), stderr: () => undefined })).toBe(0);
     expect(help.join("")).not.toContain("__egress-serve");
     expect(help.join("")).not.toContain("__egress-wait");
+  });
+});
+
+describe("D#587 the descriptor closer in front of a guest command that is not held", () => {
+  it("starts through the closer, which keeps 0 to 3 exactly when the seccomp filter is fed on 3", async () => {
+    const w = world();
+    await guestOf(w).guest.runCommand({ cmd: "echo", args: ["a"], detached: true });
+    expect(w.started).toHaveLength(1);
+    const run = w.started[0] as Started;
+    expect(path.basename(run.tool)).toBe("bwrap");
+    expect(run.keep).toBe(3);
+    expect(run.feed?.length ?? 0).toBeGreaterThan(0);
+  });
+
+  it("a machine with no closer, or one that was refused, starts nothing: the one code, and no process", async () => {
+    const none = world();
+    delete none.deps.closer;
+    await expect(guestOf(none).guest.runCommand({ cmd: "true", detached: true })).rejects.toMatchObject({ code: "sandbox_unavailable" });
+    expect(none.started).toEqual([]);
+    const refused = world();
+    refused.deps.closer = { ok: false, reason: "python3 was not found" };
+    await expect(guestOf(refused).guest.runCommand({ cmd: "true", detached: true })).rejects.toBeInstanceOf(HostGuestRefused);
+    expect(refused.started).toEqual([]);
   });
 });

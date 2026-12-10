@@ -5,7 +5,7 @@ import { CONTEXT_WARN_PCT, SESSION_ID_PATTERN, contextNoteLine, contextPct, type
 import { assertEnabledSandbox, type ProtectedPaths } from "../../sandbox/sandboxSettings.js";
 import { SUBSCRIPTION_TOKEN_VAR, cleanEnv, type CleanEnvOptions, type CredentialMode } from "../../job/cleanEnv.js";
 import { UnknownRoleError, roleToolsFor } from "../../job/roleTools.js";
-import type { JobLimits } from "../../sandbox/jobLimits.js";
+import { JobStartRefused, type JobLimits } from "../../sandbox/jobLimits.js";
 import { chromeFlagFor, claudeArgv } from "./argv.js";
 import { confineFileTools, readRulesFor } from "./filePermissions.js";
 import { authPresent } from "./authStatus.js";
@@ -167,7 +167,14 @@ export function createClaudeEngine(config: EngineConfig): AgentRuntime & { inter
 
     // Under a scope the agent is still this child's own program (systemd-run moves itself into the scope and then runs it), so the
     // group, the signals and the exit code are the agent's. The agent's environment is the one built above.
-    const launch = config.limits?.wrap({ runId: opts.runId, role: opts.role }, binary.path, argv, env) ?? { command: binary.path, args: argv, env };
+    let launch: { command: string; args: string[]; env: Record<string, string> };
+    try {
+      launch = config.limits?.wrap({ runId: opts.runId, role: opts.role }, binary.path, argv, env) ?? { command: binary.path, args: argv, env };
+    } catch (error) {
+      // A machine with no usable descriptor closer starts no job: the agent would inherit every descriptor the runner has open. The reason is the closer's own fixed sentence.
+      if (error instanceof JobStartRefused) throw new EngineRefusal("sandbox_unusable", error.reason);
+      throw error;
+    }
     const launchEnv = launch.env;
     const child = spawnFn(launch.command, launch.args, { cwd: workdir, env: launchEnv, shell: false, detached: OWN_PROCESS_GROUP, stdio: ["pipe", "pipe", "pipe"] });
     child.stdin?.on("error", () => {

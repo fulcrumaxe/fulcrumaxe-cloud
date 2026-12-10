@@ -1,4 +1,5 @@
-import { fakeSpawnArgs } from "./fakeSpawnArgs.js";
+import { CLOSE_EXTRA_FDS } from "../../src/sandbox/serviceSandbox.js";
+import { fakeSpawnArgs, programStart, SCOPE_TOOLS } from "./fakeSpawnArgs.js";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
@@ -72,6 +73,8 @@ const alive = (pid: number): boolean => {
 interface MakeOver {
   platform?: NodeJS.Platform;
   scope?: boolean;
+  /** Left out of the dependencies: the default launch has no programs to be built from. */
+  noTools?: boolean;
   uid?: number;
   log?: HostLog;
   observer?: SupervisorDeps["observer"];
@@ -160,6 +163,7 @@ function setup(): World {
       isOurHost: (h) => world.ours.has(h.pid),
       acquireLock: () => acquireHostLock(state, uid, { ownPid: process.pid, isAlive: alive, startOf: (pid) => (pid === process.pid ? "T0" : world.starts.get(pid)) }),
       scopeAvailable: async () => over.scope ?? true,
+      scopeTools: over.noTools === true ? undefined : SCOPE_TOOLS,
       killHost: async (h) => {
         world.killed.push(`${h.pid}:${h.unit}`);
         process.kill(-h.pid, "SIGKILL");
@@ -169,7 +173,7 @@ function setup(): World {
       launch: (spec) => {
         world.specs.push(spec);
         const mode = modes[Math.min(n++, modes.length - 1)] ?? "serve";
-        const sep = spec.args.indexOf("--");
+        const sep = programStart(spec.args) - 1;
         const [file, ...rest] = fakeSpawnArgs(spec.args).slice(sep + 1);
         const child = spawn(file ?? "", rest, { cwd: spec.cwd, env: { ...spec.env, FAKE_MODE: mode, FAKE_RECORD: world.record, FAKE_SESSION: SID }, detached: true, stdio: ["pipe", "pipe", "pipe"] });
         child.stdout.setEncoding("utf8");
@@ -263,12 +267,22 @@ describe("EB-12a start refusals", () => {
   });
 });
 
+describe("D#587 the default launch needs the scope and closer programs", () => {
+  it("a supervisor given neither a launch wrapper nor the programs refuses to start, and nothing is spawned", async () => {
+    const r = await w.make(["serve"], { noTools: true }).start();
+    expect(r).toMatchObject({ ok: false, reason: "platform_kill_unverified" });
+    expect(w.specs).toEqual([]);
+  });
+});
+
 describe("EB-12a how the host is started", () => {
   it("runs the fixed vector in a scope named for the repo, in the checkout, with the given environment and no permission-skipping flag", async () => {
     expect(await w.make(["serve"]).start()).toEqual({ ok: true });
     const spec = w.specs[0]!;
+    // the default launch: the scope, then the descriptor closer keeping 0 to 2, then the host; the bus variables are not taken out (the decide socket is found through XDG_RUNTIME_DIR)
     expect(spec.file).toBe("systemd-run");
-    expect(spec.args).toEqual(["--user", "--scope", "--quiet", "--unit=fx-engine-host-123", "--", w.claude, ...hostArgsFor(inputOf())]);
+    expect(spec.args).toEqual(["--user", "--scope", "--quiet", "--unit=fx-engine-host-123", "--", "python3", "-I", "-S", "-c", CLOSE_EXTRA_FDS, "2", "--", w.claude, ...hostArgsFor(inputOf())]);
+    expect(spec.args).not.toContain("-u");
     expect(spec.cwd).toBe(w.checkout);
     expect(spec.env).toEqual({ PATH: process.env.PATH ?? "" });
     expect(spec.args.join(" ")).not.toMatch(/--dangerously|--mcp-config|--allowedTools|--permission-mode bypass/i);
@@ -511,7 +525,7 @@ describe("EB-12a fx-runner engine-host start", () => {
       },
       env: {},
       isAlive: alive,
-      scopeAvailable: async () => true,
+      scopeAvailable: async () => true, scopeTools: SCOPE_TOOLS,
       killHost: async () => undefined,
       killScope: async () => undefined,
       now: () => Date.now(),
@@ -598,7 +612,7 @@ describe("EB-12a a halt always stops the host", () => {
       startTimeOf: () => "st",
       isOurHost: () => false,
       acquireLock: () => acquireHostLock(w.state, uid, { ownPid: process.pid, isAlive: alive, startOf: () => "T0" }),
-      scopeAvailable: async () => true,
+      scopeAvailable: async () => true, scopeTools: SCOPE_TOOLS,
       killHost: async () => undefined,
       killScope: async () => undefined,
       launch: () => {
@@ -761,7 +775,7 @@ describe("EB-12a the stop and the stream", () => {
       startTimeOf: () => "st",
       isOurHost: () => false,
       acquireLock: () => acquireHostLock(w.state, uid, { ownPid: process.pid, isAlive: alive, startOf: () => "T0" }),
-      scopeAvailable: async () => true,
+      scopeAvailable: async () => true, scopeTools: SCOPE_TOOLS,
       killHost: async () => undefined,
       killScope: async () => undefined,
       launch: () => fake,
@@ -840,7 +854,7 @@ describe("stream lines are classified by their parsed type, not by where the key
       startTimeOf: () => "st",
       isOurHost: () => false,
       acquireLock: () => acquireHostLock(w.state, uid, { ownPid: process.pid, isAlive: alive, startOf: () => "T0" }),
-      scopeAvailable: async () => true,
+      scopeAvailable: async () => true, scopeTools: SCOPE_TOOLS,
       killHost: async () => undefined,
       killScope: async () => undefined,
       launch: () => fake,
@@ -884,7 +898,7 @@ describe("stream lines are classified by their parsed type, not by where the key
       startTimeOf: () => "st",
       isOurHost: () => false,
       acquireLock: () => acquireHostLock(w.state, uid, { ownPid: process.pid, isAlive: alive, startOf: () => "T0" }),
-      scopeAvailable: async () => true,
+      scopeAvailable: async () => true, scopeTools: SCOPE_TOOLS,
       killHost: async () => undefined,
       killScope: async () => undefined,
       launch: () => fake,
@@ -933,7 +947,7 @@ describe("stream lines are classified by their parsed type, not by where the key
       startTimeOf: () => "st",
       isOurHost: () => false,
       acquireLock: () => acquireHostLock(w.state, uid, { ownPid: process.pid, isAlive: alive, startOf: () => "T0" }),
-      scopeAvailable: async () => true,
+      scopeAvailable: async () => true, scopeTools: SCOPE_TOOLS,
       killHost: async () => undefined,
       killScope: async () => undefined,
       launch: () => fake,
@@ -982,7 +996,7 @@ describe("stream lines are classified by their parsed type, not by where the key
       startTimeOf: () => "st",
       isOurHost: () => false,
       acquireLock: () => acquireHostLock(w.state, uid, { ownPid: process.pid, isAlive: alive, startOf: () => "T0" }),
-      scopeAvailable: async () => true,
+      scopeAvailable: async () => true, scopeTools: SCOPE_TOOLS,
       killHost: async () => undefined,
       killScope: async () => undefined,
       launch: () => fake,
@@ -1003,7 +1017,7 @@ describe("stream lines are classified by their parsed type, not by where the key
       readBridgeState: () => readBridgeState(w.state, uid), env: {}, log: openHostLog(w.state, uid), emit: () => undefined, now: () => 0, after: () => () => undefined,
       isAlive: alive, startTimeOf: () => "st", isOurHost: () => false,
       acquireLock: () => acquireHostLock(w.state, uid, { ownPid: process.pid, isAlive: alive, startOf: () => "T0" }),
-      scopeAvailable: async () => true, killHost: async () => undefined, killScope: async () => undefined, launch: () => fake,
+      scopeAvailable: async () => true, scopeTools: SCOPE_TOOLS, killHost: async () => undefined, killScope: async () => undefined, launch: () => fake,
       observer: { onTurn: (t) => turns.push(t), onExit: () => undefined },
     });
     await sup.start();
@@ -1054,7 +1068,7 @@ describe("EB-12a fx-runner engine-host start: claude and exit paths", () => {
     },
     env: {},
     isAlive: alive,
-    scopeAvailable: async () => true,
+    scopeAvailable: async () => true, scopeTools: SCOPE_TOOLS,
     killHost: async () => undefined,
     killScope: async () => undefined,
     now: () => Date.now(),
@@ -1506,7 +1520,7 @@ describe("D#587 bug 23: engine-host start with a CLI whose --help lacks a host f
     const out: string[] = [];
     const rt = {
       platform: "linux", locateClaude: () => w.claude, inspectClaude: async () => "host_flags_missing", ownPid: process.pid, processStart: () => "T0", readCgroup: () => undefined, onProcessExit: () => undefined,
-      launch: () => { throw new Error("must not spawn"); }, env: {}, isAlive: alive, scopeAvailable: async () => true, killHost: async () => undefined, killScope: async () => undefined, now: () => Date.now(), after: () => () => undefined,
+      launch: () => { throw new Error("must not spawn"); }, env: {}, isAlive: alive, scopeAvailable: async () => true, scopeTools: SCOPE_TOOLS, killHost: async () => undefined, killScope: async () => undefined, now: () => Date.now(), after: () => () => undefined,
       shutdown: () => new Promise(() => undefined),
     } as unknown as EngineHostRuntime;
     const code = await engineHostCommand(["start"], { out: (t: string) => out.push(t), stateDir: path.join(w.dir, "runner") } as never, { engineStateDirOverride: w.state, home: w.dir, deps: { platform: "linux", uid } as never, runtime: rt });
@@ -1518,7 +1532,7 @@ describe("D#587 bug 23: engine-host start with a CLI whose --help lacks a host f
     const out: string[] = [];
     const rt = {
       platform: "linux", locateClaude: () => w.claude, inspectClaude: async () => true, ownPid: process.pid, processStart: () => "T0", readCgroup: () => undefined, onProcessExit: () => undefined,
-      launch: () => { throw new Error("must not spawn"); }, env: { CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1" }, isAlive: alive, scopeAvailable: async () => true, killHost: async () => undefined, killScope: async () => undefined, now: () => Date.now(), after: () => () => undefined,
+      launch: () => { throw new Error("must not spawn"); }, env: { CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1" }, isAlive: alive, scopeAvailable: async () => true, scopeTools: SCOPE_TOOLS, killHost: async () => undefined, killScope: async () => undefined, now: () => Date.now(), after: () => () => undefined,
       shutdown: () => new Promise(() => undefined),
     } as unknown as EngineHostRuntime;
     const code = await engineHostCommand(["start"], { out: (t: string) => out.push(t), stateDir: path.join(w.dir, "runner") } as never, { engineStateDirOverride: w.state, home: w.dir, deps: { platform: "linux", uid } as never, runtime: rt });
@@ -1531,7 +1545,7 @@ describe("D#587 bug 23: engine-host start with a CLI whose --help lacks a host f
     const child: HostChild = { pid: process.pid, write: () => undefined, closeStdin: () => undefined, onStdout: (cb) => (emitOut = cb), onStderr: () => undefined, onExit: () => undefined };
     const rt = {
       platform: "linux", locateClaude: () => w.claude, inspectClaude: async () => true, ownPid: process.pid, processStart: () => "T0", readCgroup: () => undefined, onProcessExit: () => undefined,
-      launch: () => child, env: {}, isAlive: alive, scopeAvailable: async () => true, killHost: async () => undefined, killScope: async () => undefined, now: () => Date.now(), after: () => () => undefined,
+      launch: () => child, env: {}, isAlive: alive, scopeAvailable: async () => true, scopeTools: SCOPE_TOOLS, killHost: async () => undefined, killScope: async () => undefined, now: () => Date.now(), after: () => () => undefined,
       shutdown: () => new Promise(() => undefined),
     } as unknown as EngineHostRuntime;
     const done = engineHostCommand(["start"], { out: (t: string) => out.push(t), stateDir: path.join(w.dir, "runner") } as never, { engineStateDirOverride: w.state, home: w.dir, deps: { platform: "linux", uid } as never, runtime: rt });

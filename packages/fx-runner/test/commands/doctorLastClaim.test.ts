@@ -59,7 +59,7 @@ async function doctor(): Promise<string[]> {
     uid: 1000,
     userName: "alex",
     sandbox: fakeSandboxHost({ outcome: { code: 0, stdout: "Linger=yes\n", stderr: "", timedOut: false } }),
-    scopeSupport: SCOPES_OK,
+    scopeSupport: SCOPES_OK, closerSupport: { ok: true, python3: "/usr/bin/python3" },
   };
   await doctorCommand(ctx, host);
   return lines.filter((l) => /^INFO\s+Last (wake|claim):/.test(l));

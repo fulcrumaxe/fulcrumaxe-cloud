@@ -80,7 +80,7 @@ async function doctor(kernel: Kernel | "throws" | "off", net: Net = {}, over: { 
     uid: 1000,
     userName: "alex",
     sandbox: fakeSandboxHost({ outcome: { code: 0, stdout: over.linger ?? "Linger=yes\n", stderr: "", timedOut: false } }),
-    scopeSupport: SCOPES_OK,
+    scopeSupport: SCOPES_OK, closerSupport: { ok: true, python3: "/usr/bin/python3" },
     ...(kernel === "off"
       ? {}
       : {
@@ -185,7 +185,7 @@ describe("doctor: preflight lines", () => {
     serviceCommand("install", { stateDir, uid: 1000, out: () => undefined, err: () => undefined, now: () => new Date(), fetchFn: fetch }, { home: root, platform: "linux", command: ["/opt/fxr/node", "/opt/fxr/cli.js", "run"], path: "/opt/fxr/bin" });
     const sandbox = fakeSandboxHost({ outcome: { code: 0, stdout: "Linger=no\n", stderr: "", timedOut: false } });
     const lines: string[] = [];
-    const host: DoctorHost = { platform: "linux", shellVars: [], engine: createClaudeKit(spawn, { launch: testLaunch() }), home: root, uid: 1000, userName: "alex", sandbox, scopeSupport: SCOPES_OK, preflight: { kernel: () => GOOD, lookup: async () => [{ address: "192.0.2.1", family: 4 }] } };
+    const host: DoctorHost = { platform: "linux", shellVars: [], engine: createClaudeKit(spawn, { launch: testLaunch() }), home: root, uid: 1000, userName: "alex", sandbox, scopeSupport: SCOPES_OK, closerSupport: { ok: true, python3: "/usr/bin/python3" }, preflight: { kernel: () => GOOD, lookup: async () => [{ address: "192.0.2.1", family: 4 }] } };
     await doctorCommand({ stateDir, uid: 1000, out: (l) => lines.push(l), err: (l) => lines.push(l), now: () => new Date(), fetchFn: (async () => new Response("", { status: 200 })) as typeof fetch }, host);
     const text = lines.join("\n");
     expect(text).toContain("Stops when you log out: run loginctl enable-linger alex");

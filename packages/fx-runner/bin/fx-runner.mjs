@@ -29,6 +29,7 @@ import { SUBSCRIPTION_TOKEN_VAR, cleanEnv } from "../src/job/cleanEnv.js";
 import { haltDepsFrom, killEngineHost } from "../src/engineBridge/halt.js";
 import { createEngineBridgePorts } from "../src/engineBridge/ports.js";
 import { createSandboxHost } from "../src/sandbox/probeHost.js";
+import { findLaunchTools } from "../src/sandbox/jobLimits.js";
 import { interopEntryPresent } from "../src/sandbox/platform.js";
 import { cacheRootsFor } from "../src/daemon/mirror.js";
 import { killLoginTree, readProcessTable } from "../src/daemon/claudeLogin.js";
@@ -339,7 +340,10 @@ const claudeLogin = {
 // D#845 ON-21: the readers behind the preflight list, given to `doctor` and (D#845 ON-21b) to `run`, which reports the codes only.
 const preflightReaders = { kernel: (input) => kernelFacts({ ...input, readMemAvailableBytes: () => readMemAvailableBytes() }), lookup: resolver };
 
+// D#587: the engine host is started in a scope through the descriptor closer, which needs systemd-run, env and a real python3 (`detectCloser`'s rules). Any of the three missing leaves this undefined, and `engine-host start`
+// is refused: a host started without the closer would hold every descriptor this process has open.
 const engineHostRuntime = {
+  scopeTools: findLaunchTools({ searchPath: cleanEnv({ mode: "subscription" }).PATH ?? "" }),
   platform: process.platform,
   // The path the job runner resolves (its clean search path, as `doctor` and `run` use), never the PATH of whatever shell or service started this; then the same version and flag check every job gets.
   // D#587 bug 22: inside a transient systemd-run unit the PATH lacks the user's install directory, so a path handed in as FX_ENGINE_CLAUDE and the installer's own directories under HOME are tried too.

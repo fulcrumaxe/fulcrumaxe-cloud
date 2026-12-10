@@ -28,6 +28,7 @@ import { createTicker, type CredentialMode, type TickEvent, type Ticker, type Ti
 import { createGit, type GitCapture } from "../daemon/git.js";
 import { updateEngineCheckout, updateLine } from "../engineHost/checkoutUpdate.js";
 import type { PermissionsDetail } from "../engineHost/hostPermissions.js";
+import type { ScopeTools } from "../sandbox/jobLimits.js";
 import { createSupervisor, type HostChild, type HostEvent, type HostSpawnSpec, type RefusalReason, type StopReason, type TurnResult } from "../engineHost/supervisor.js";
 
 /** What `engine-host start` needs from the machine. Only `bin/fx-runner.mjs` supplies it. */
@@ -56,6 +57,8 @@ export interface EngineHostRuntime {
   env: Record<string, string>;
   isAlive: (pid: number) => boolean;
   scopeAvailable: () => Promise<boolean>;
+  /** The programs of the default launch (`SupervisorDeps.scopeTools`): left out, the supervisor refuses to start as `platform_kill_unverified`. Only `bin/fx-runner.mjs` supplies it. */
+  scopeTools?: Pick<ScopeTools, "systemdRun" | "env" | "python3"> | undefined;
   killHost: (handle: EngineHostHandle) => Promise<unknown>;
   killScope: (unit: string) => Promise<void>;
   now: () => number;
@@ -98,7 +101,7 @@ export const REFUSALS: Record<RefusalReason, string> = {
   bridge_disabled: "The bridge is not enabled for this repo, so the engine host will not start.",
   operate_off: "Operate is off for this repo in the workspace, so the engine host will not start.",
   halted: "The engine is halted (a halt file says so), so the engine host will not start. Clear the halt first.",
-  platform_kill_unverified: "This machine cannot run the host in a systemd user scope, so a kill could not be proven (platform_kill_unverified). The engine host will not start.",
+  platform_kill_unverified: "This machine cannot run the host in a systemd user scope with a real python3 to close inherited descriptors, so a kill could not be proven (platform_kill_unverified); run fx-runner doctor. The engine host will not start.",
   state_unreadable: "The engine bridge's local files could not be read safely, so the engine host will not start.",
   running_as_root: "The engine host does not run as root.",
   already_running: "An engine host is already running on this machine.",
@@ -284,6 +287,7 @@ async function startHost(dir: string, ctx: CommandContext, deps: HaltDeps, rt: E
     claimer: { pid: rt.ownPid, start: rt.processStart(rt.ownPid) },
     acquireLock: () => acquireHostLock(dir, deps.uid, { ownPid: rt.ownPid, isAlive: rt.isAlive, startOf: rt.processStart }),
     scopeAvailable: rt.scopeAvailable,
+    scopeTools: rt.scopeTools,
     killHost: rt.killHost,
     killScope: rt.killScope,
   });

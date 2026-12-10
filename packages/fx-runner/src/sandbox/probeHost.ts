@@ -34,6 +34,17 @@ export function readHeadOrUndefined(target: string, length: number): Buffer | un
   }
 }
 
+/** The file system's answer to `SupportDeps.stat` (job limits): the owner and mode of the file, links followed; a file that cannot be read has none, and the caller refuses it with a fixed reason. */
+export function statOrUndefined(target: string): { uid: number; mode: number } | undefined {
+  try {
+    const facts = statSync(target);
+    return { uid: facts.uid, mode: facts.mode };
+  } catch {
+    // fx-swallow-ok: a file that cannot be read has no owner or mode to report
+    return undefined;
+  }
+}
+
 /** A path in its real form: the longest existing ancestor resolved through symlinks, the rest appended as written. A path nothing resolves stays as it is. */
 export function realPathOf(target: string): string {
   let head = target;
