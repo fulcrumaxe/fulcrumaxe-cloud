@@ -755,3 +755,14 @@ describe("the notice that a server is being created", () => {
     expect(app).toContain("createdBase = new Set(servers.list.items.map((x) => x.id))");
   });
 });
+
+describe("the Claude sign-in code box", () => {
+  const app = readFileSync(new URL("../apps/runners/runners-app.js", import.meta.url), "utf8");
+  const line = app.split("\n").find((l) => l.includes('"data-testid": "runners-signin-code"')) || "";
+  it("is a masked box, like every other secret field, and not offered to autofill or spell check", () => {
+    expect(line).toContain('type: "password"');
+    expect(line).toContain('autocomplete: "off"');
+    expect(app).toContain('input.setAttribute("spellcheck", "false")');
+    expect(app).toContain('input.setAttribute("data-lpignore", "true")');
+  });
+});

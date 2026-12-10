@@ -1605,7 +1605,8 @@ test.describe("D#845 MC-10b2: the Claude sign-in", () => {
     await expect(open).toHaveAttribute("rel", /noopener/);
     const code = t(page, "runners-signin-code");
     await expect(code).toHaveAttribute("autocomplete", "off");
-    await expect(code).not.toHaveAttribute("type", "password");
+    await expect(code).toHaveAttribute("type", "password"); // the pasted code is a secret: never shown on screen
+    await expect(code).toHaveAttribute("spellcheck", "false");
     await code.fill("abc-123_XYZ");
     await refresh(page); // a read in the middle of typing keeps what was typed
     await expect(code).toHaveValue("abc-123_XYZ");
