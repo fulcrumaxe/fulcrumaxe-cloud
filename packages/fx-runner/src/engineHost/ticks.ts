@@ -35,6 +35,7 @@ import { EngineStateError } from "../engineBridge/stateFiles.js";
 import type { AnsweredStore } from "./answered.js";
 import type { Claimed, HostInbox } from "./hostInbox.js";
 import type { InboxReader } from "./inboxReader.js";
+import { POLL_EVERY_MS, type TeamLogPoller } from "./teamLogPoller.js";
 import { hasWork, type PendingWork } from "./pendingWork.js";
 import { renderPrompt } from "./prompts.js";
 import type { TurnResult } from "./supervisor.js";
@@ -112,6 +113,8 @@ export interface TickerDeps {
    * The ticker never reads `engine-inbox/` itself: the reader checks each command, applies `set_dial` and `answer_ask`, and hands the other kinds over to the host inbox.
    */
   reader?: InboxReader | undefined;
+  /** D#587 bug 71: the engine's team-log poll, run as a short child process every `POLL_EVERY_MS` and once right after each turn ends, never during a turn and never twice at once. Left out, the host never runs it. */
+  teamLogPoller?: TeamLogPoller | undefined;
   /** Caps on chained turns; default `CHAIN_MAX_PER_HOUR` and `CHAIN_MAX_CONSECUTIVE`. */
   chain?: { maxPerHour?: number | undefined; maxConsecutive?: number | undefined } | undefined;
 }
@@ -181,6 +184,8 @@ export function createTicker(deps: TickerDeps): Ticker {
   let closed = false;
   let readerRunning = false;
   let readerNextAt = 0;
+  let pollerRunning = false;
+  let pollerNextAt = 0;
   let dropped = 0;
   let writeFailures = 0;
   let lastSeq = 0;
@@ -233,7 +238,7 @@ export function createTicker(deps: TickerDeps): Ticker {
   }
 
   function pump(): void {
-    while (inFlight === undefined && !orphan && !readerRunning && queue.length > 0 && !closed) {
+    while (inFlight === undefined && !orphan && !readerRunning && !pollerRunning && queue.length > 0 && !closed) {
       const tick = queue[0]!;
       const cmd = tick.command;
       if (cmd !== undefined) {
@@ -328,8 +333,35 @@ export function createTicker(deps: TickerDeps): Ticker {
       if (outcome !== "ok") settle(name, { outcome: "not_confirmed" });
       else if (tick.command?.confirm === undefined) settle(name, { outcome: "applied" });
     }
+    pollerNextAt = 0; // the turn may have posted a team-log line: poll once now
+    maybeRunTeamLogPoll();
     if (outcome === "ok") chainNext();
     pump();
+  }
+
+  /** D#587 bug 71: runs the engine's team-log poll when no turn is in flight and none is running; a failure only waits for the next timed run. */
+  function maybeRunTeamLogPoll(): void {
+    const poller = deps.teamLogPoller;
+    if (poller === undefined || pollerRunning || readerRunning || closed || inFlight !== undefined || orphan || deps.now() < pollerNextAt) return;
+    pollerRunning = true;
+    pollerNextAt = deps.now() + POLL_EVERY_MS;
+    const done = (): void => {
+      pollerRunning = false;
+      if (closed) return;
+      // A command that arrived during the poll waits no longer than this: the reader runs and the inbox is claimed now.
+      try {
+        maybeRunReader();
+        api.poll();
+      } catch {
+        // fx-swallow-ok: a poll that throws is tried again by the timer
+      }
+    };
+    try {
+      void poller.run().then(done, done);
+    } catch {
+      // fx-swallow-ok: a poller that throws at once is a poll that failed; tried again at the next timed run
+      done();
+    }
   }
 
   /** HOST-CONTINUOUS-TURNS: after a turn that ended `ok`, queues the next turn now when the engine's state files say work is pending and the caps allow it. */
@@ -443,7 +475,7 @@ export function createTicker(deps: TickerDeps): Ticker {
    */
   function maybeRunReader(): void {
     const reader = deps.reader;
-    if (reader === undefined || readerRunning || closed || inFlight !== undefined || orphan || deps.now() < readerNextAt) return;
+    if (reader === undefined || readerRunning || pollerRunning || closed || inFlight !== undefined || orphan || deps.now() < readerNextAt) return;
     if (!reader.pending()) return;
     readerRunning = true;
     readerNextAt = deps.now() + READER_RETRY_MS;
@@ -469,6 +501,7 @@ export function createTicker(deps: TickerDeps): Ticker {
     // The heartbeat is written before anything is claimed, and the supervisor's own timer keeps it fresh while a command is being applied.
     if (!deps.touch()) return;
     maybeRunReader();
+    maybeRunTeamLogPoll();
     let claimed: Claimed[];
     try {
       claimed = deps.inbox.claimAll();

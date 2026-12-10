@@ -91,7 +91,7 @@ interface Template {
 const STOP = "Then stop and wait for the next message.";
 /**
  * Bug 28: a question for the boss written only in a turn's reply text reaches nobody. The engine's one way to raise an ask is a team-log line that says `needs-boss`
- * (`scripts/rotate-team-log.sh comment`); its next loop tick turns that line into the `ask_raised` event the cloud shows in the Inbox. The words here are fixed.
+ * (`scripts/rotate-team-log.sh comment`); on a host the host's team-log poll (`teamLogPoller.ts`) runs the engine's poll script, which turns that line into the `ask_raised` event the cloud shows in the Inbox. The words here are fixed.
  */
 export const ASK = 'If anything needs the boss (a decision, a credential, an approval, a blocked merge), raise each question as an ask and never leave it only in your reply: run bash scripts/rotate-team-log.sh comment "[HH:MM] team-lead: needs-boss <one plain sentence naming D# or PR #, what you need and the choices>" with the real time. The cloud Inbox shows it and the answer comes back as a message to you.';
 export const TEMPLATES: Record<PromptKind, Template> = {

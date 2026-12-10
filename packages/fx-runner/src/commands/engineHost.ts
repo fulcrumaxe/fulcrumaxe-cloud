@@ -21,6 +21,7 @@ import { openAnsweredStore } from "../engineHost/answered.js";
 import { openHostInbox } from "../engineHost/hostInbox.js";
 import { openSessionStore } from "../engineHost/session.js";
 import { askLine } from "../engineHost/askNet.js";
+import { createTeamLogPoller, type TeamLogPoller } from "../engineHost/teamLogPoller.js";
 import { createInboxReader, type InboxReader, type ProcessSpec } from "../engineHost/inboxReader.js";
 import { createPendingWorkReader, type PendingWorkReader } from "../engineHost/pendingWork.js";
 import { createTicker, type CredentialMode, type TickEvent, type Ticker, type TickSettings } from "../engineHost/ticks.js";
@@ -75,6 +76,8 @@ export interface EngineHostRuntime {
   pendingWork?: PendingWorkReader | undefined;
   /** BUG-26: runs the engine's inbox reader when a command waits in `engine-inbox/`; left out (the real run), `python3 <checkout>/scripts/engine-inbox.py run` (`inboxReader.ts`). Tests set it. */
   inboxReader?: InboxReader | undefined;
+  /** D#587 bug 71: runs the engine's team-log poll; left out (the real run), `python3 <checkout>/scripts/engine-team-log-poll.py` (`teamLogPoller.ts`). Tests set it. */
+  teamLogPoller?: TeamLogPoller | undefined;
   /** BUG-26: runs one short process to its end, killed at the spec's timeout; true only for exit code 0. Only `bin/fx-runner.mjs` supplies it; without it the host never runs the engine's reader. */
   runProcess?: ((spec: ProcessSpec) => Promise<boolean>) | undefined;
   /** D#587 bug 58: runs git with exactly the environment given and a time limit (the runner's git capture). Without it the host does not bring the checkout up to date before it starts. */
@@ -347,6 +350,7 @@ async function startHost(dir: string, ctx: CommandContext, deps: HaltDeps, rt: E
       });
     },
     reader: rt.inboxReader ?? createInboxReader({ stateDir: dir, checkout: bridge?.repo_checkout ?? "", uid: deps.uid, env: rt.env, runProcess: rt.runProcess, log: (line) => void log.write(`engine host inbox reader: ${line}\n`) }),
+    teamLogPoller: rt.teamLogPoller ?? createTeamLogPoller({ stateDir: dir, checkout: bridge?.repo_checkout ?? "", env: rt.env, runProcess: rt.runProcess, log: (line) => void log.write(`engine host team-log poll: ${line}\n`) }),
   });
   live.ticker = ticker;
   ticker.start();

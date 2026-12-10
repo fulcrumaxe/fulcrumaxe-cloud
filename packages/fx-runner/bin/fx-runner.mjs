@@ -12,6 +12,7 @@ import { createRequire } from "node:module";
 import { isSea } from "node:sea";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { runCli } from "../src/cli.js";
+import { runProcess } from "./runProcess.mjs";
 import { RUNNER_VERSION } from "../src/version.js";
 import { API_KEY_MAX_BYTES } from "../src/credentials.js";
 import { readSecret } from "../src/secretInput.js";
@@ -396,11 +397,7 @@ const engineHostRuntime = {
   // D#587 bug 58: the host's pre-start checkout update runs git through the same capture the engine kit uses.
   gitCapture: engine.captureWithStderr,
   // BUG-26: the engine's inbox reader is a short script run to its end (output is not read), killed at its timeout.
-  runProcess: (spec) =>
-    new Promise((resolve) => {
-      const child = execFile(spec.file, spec.args, { cwd: spec.cwd, env: spec.env, timeout: spec.timeoutMs, killSignal: "SIGKILL", maxBuffer: 1024 * 1024, windowsHide: true }, (error) => resolve(error === null));
-      child.on("error", () => resolve(false));
-    }),
+  runProcess,
   isAlive: (pid) => {
     try {
       return process.kill(pid, 0);
