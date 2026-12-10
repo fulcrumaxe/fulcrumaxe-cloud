@@ -43,9 +43,25 @@ const WORDS = {
   full: "You have 10 saved wallpapers. Delete one to make room.",
   unpriced: "Wallpaper generation is not available yet.",
   failed: "The gateway could not make a wallpaper just now. Try again later.",
+  gatewayBusy: "The gateway is busy and asked us to slow down. Wait a few minutes and try again.",
+  gatewayError: "The gateway or the image provider had an error. Try again in a few minutes.",
+  gatewayRejected: "The gateway did not accept the wallpaper request. Nothing was saved. Try again later.",
+  unreachable: "Could not reach the gateway. Try again.",
+  badReply: "The gateway answered with something we could not read. Nothing was saved.",
   prompt: "Describe the wallpaper in 1 to 500 characters.",
   notFound: "Wallpaper not found.",
 } as const;
+/** The failure class a gateway answer falls in, as the code and fixed sentence the user sees. Decided by the ModelCallError code and HTTP status only, never by provider text. */
+function gatewayFailure(code: string, status: number | undefined): [string, string] {
+  if (code === "fetch_failed") return ["wallpaper_unreachable", WORDS.unreachable];
+  if (code === "empty_reply" || code === "stream_error") return ["wallpaper_bad_reply", WORDS.badReply];
+  if (code === "http_error" && status !== undefined) {
+    if (status === 429) return ["wallpaper_gateway_busy", WORDS.gatewayBusy];
+    if (status >= 500) return ["wallpaper_gateway_error", WORDS.gatewayError];
+    if (status >= 400) return ["wallpaper_gateway_rejected", WORDS.gatewayRejected];
+  }
+  return ["wallpaper_failed", WORDS.failed];
+}
 const limitWords = (seconds: number): string => `You have reached the wallpaper limit for now. Try again in ${Math.max(1, Math.ceil(seconds / 60))} minutes.`;
 
 type Outcome = "ok" | "timeout" | "storage_failed" | "refused" | "invalid_image" | "zdr_unavailable" | "key_rejected" | "credits_exhausted" | "failed";
@@ -106,7 +122,7 @@ export const wallpaperRoutes: RouteEntry[] = [
       "the call fails closed and never falls back to a provider without them. The prompt is 1 to 500 characters (else 422 `invalid_prompt`). The image is checked (PNG, JPEG or WebP, 256 to 4096 px a side, at most 8 MiB, not animated) and saved to the account's private library of at most 10; " +
       "the response describes it and never carries image bytes (fetch them from the image route). One generation at a time per account; 10 an hour, 30 a day and about $2 a day of estimated model spend. " +
       "409: `needs_gateway_key`, `key_rejected`, `credits_exhausted`, `wallpaper_busy`, `wallpaper_library_full`, `unpriced_model`. 422: `invalid_prompt`, `wallpaper_refused`. 429 with `Retry-After`. " +
-      "502: `zdr_unavailable`, `wallpaper_image_invalid`, `wallpaper_failed`. 504: `wallpaper_timeout`. 500: `wallpaper_storage_failed`. Every message is fixed text; no provider text, key or prompt is ever returned or logged. " +
+      "502: `zdr_unavailable`, `wallpaper_image_invalid`, `wallpaper_gateway_busy`, `wallpaper_gateway_error`, `wallpaper_gateway_rejected`, `wallpaper_unreachable`, `wallpaper_bad_reply`, `wallpaper_failed`. 504: `wallpaper_timeout`. 500: `wallpaper_storage_failed`. Every message is fixed text; no provider text, key or prompt is ever returned or logged. " +
       "Served by its own route file for a time limit of at least 100 seconds.",
     minRole: "member",
     idempotency: "never",
@@ -120,7 +136,7 @@ export const wallpaperRoutes: RouteEntry[] = [
       "422": "`invalid_prompt` or `wallpaper_refused`.",
       "429": "The hourly, daily or spend limit, with `Retry-After`.",
       "500": "`wallpaper_storage_failed`.",
-      "502": "`zdr_unavailable`, `wallpaper_image_invalid` or `wallpaper_failed`.",
+      "502": "`zdr_unavailable`, `wallpaper_image_invalid`, `wallpaper_gateway_busy`, `wallpaper_gateway_error`, `wallpaper_gateway_rejected`, `wallpaper_unreachable`, `wallpaper_bad_reply` or `wallpaper_failed`.",
       "504": "`wallpaper_timeout`.",
     },
     async handler(ctx, input) {
@@ -213,10 +229,12 @@ export const wallpaperRoutes: RouteEntry[] = [
             return refuse("zdr_unavailable", 0, null, 502, "zdr_unavailable", WORDS.zdr);
           case "timeout":
             return refuse("timeout", worst, null, 504, "wallpaper_timeout", WORDS.timeout);
-          default:
-            // Not the ModelCallError itself: its text can hold the provider's words, which can hold the prompt.
-            reportError(new Error(`wallpaper.generate: gateway failure ${err.code} ${err.status ?? ""}`.trim()), { stage: "wallpaper.generate" });
-            return refuse("failed", worst, null, 502, "wallpaper_failed", WORDS.failed);
+          default: {
+            // One log line with the ModelCallError's own code and the HTTP status, never its text (that can hold the provider's words, which can hold the prompt).
+            reportError(err, { stage: "wallpaper.generate", code: err.code, ...(err.status !== undefined ? { status: err.status } : {}) });
+            const [code, words] = gatewayFailure(err.code, err.status);
+            return refuse("failed", worst, null, 502, code, words);
+          }
         }
       }
 

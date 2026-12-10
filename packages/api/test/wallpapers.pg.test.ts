@@ -197,8 +197,10 @@ describe('desktop wallpapers [pg]', () => {
       ['gateway 401', () => gw.replies.push({ status: 401, json: { error: { message: 'bad key' } } }), 409, 'key_rejected', 'key_rejected'],
       ['gateway 403', () => gw.replies.push({ status: 403, json: { error: { message: 'no access' } } }), 409, 'key_rejected', 'key_rejected'],
       ['gateway 402', () => gw.replies.push({ status: 402, json: { error: { message: 'no credit', type: 'insufficient_funds', code: 'credits_exhausted' } } }), 409, 'credits_exhausted', 'credits_exhausted'],
-      ['gateway 429', () => gw.replies.push({ status: 429, json: { error: { message: 'slow down' } } }), 502, 'wallpaper_failed', 'failed'],
-      ['gateway 503', () => gw.replies.push({ status: 503, json: { error: { message: 'down' } } }), 502, 'wallpaper_failed', 'failed'],
+      ['gateway 429', () => gw.replies.push({ status: 429, json: { error: { message: 'slow down' } } }), 502, 'wallpaper_gateway_busy', 'failed'],
+      ['gateway 503', () => gw.replies.push({ status: 503, json: { error: { message: 'down' } } }), 502, 'wallpaper_gateway_error', 'failed'],
+      ['gateway 400 that is not the zero data retention answer', () => gw.replies.push({ status: 400, json: { error: { message: 'bad body', type: 'invalid_request_error' } } }), 502, 'wallpaper_gateway_rejected', 'failed'],
+      ['gateway 404', () => gw.replies.push({ status: 404, json: { error: { message: 'no such model', type: 'not_found' } } }), 502, 'wallpaper_gateway_rejected', 'failed'],
       ['an empty images array', () => gw.replies.push(wallpaperReply({ urls: [] })), 422, 'wallpaper_refused', 'refused'],
       ['a content-filter finish', () => gw.replies.push(wallpaperReply({ urls: [], finish: 'content_filter', text: 'I cannot help with that' })), 422, 'wallpaper_refused', 'refused'],
       ['routing metadata naming google', () => gw.replies.push(wallpaperReply({ urls: [PNG_URL], provider: 'google' })), 502, 'zdr_unavailable', 'zdr_unavailable'],
@@ -221,6 +223,26 @@ describe('desktop wallpapers [pg]', () => {
       expect(a[0]!.finished_at).not.toBeNull();
       expect(gw.calls).toHaveLength(1);
       expect(r.text).not.toContain(p.key);
+    });
+
+    it('a gateway failure writes exactly one log line with the ModelCallError code and the HTTP status, and never the prompt, the key or the provider text', async () => {
+      priced();
+      const p = await person();
+      const err = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+      const out = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+      try {
+        gw.replies.push({ status: 503, json: { error: { message: 'PROVIDER-WORDS-SECRET echo' } } });
+        const r = await generate(p, 'a quiet harbour at dusk');
+        expect([r.status, r.json.error.code]).toEqual([502, 'wallpaper_gateway_error']);
+        const lines = out.mock.calls.map((c) => String(c[0])).filter((l) => l.includes('"stage":"wallpaper.generate"'));
+        expect(lines).toHaveLength(1);
+        expect(JSON.parse(lines[0]!)).toMatchObject({ level: 'error', event: 'error.reported', stage: 'wallpaper.generate', error_code: 'http_error', status: 503, error_name: 'ModelCallError' });
+        const all = [...err.mock.calls, ...out.mock.calls].map((c) => String(c[0])).join('');
+        for (const secret of ['PROVIDER-WORDS-SECRET', 'quiet harbour', p.key]) expect(all).not.toContain(secret);
+      } finally {
+        err.mockRestore();
+        out.mockRestore();
+      }
     });
 
     it('a slow gateway is 504 wallpaper_timeout, the attempt closed as timeout, nothing stored', async () => {

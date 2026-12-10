@@ -29,6 +29,8 @@ export interface ReportContext {
   route?: string;
   /** Overrides the error's own code. Still passes the allowlist, else `other`. */
   code?: string;
+  /** The HTTP status of the failed upstream call, when there was one. Written to the line as `status`; a value that is not a finite number is dropped. */
+  status?: number;
 }
 
 export interface ErrorReporterOptions {
@@ -68,7 +70,7 @@ export function createErrorReporter(options: ErrorReporterOptions): ErrorReporte
       const route = routeTemplate(ctx.route) ?? "/";
       const code = errorCodeOrOther(ctx.code !== undefined ? ctx.code : ownCode(err));
       // The stdout line first: it stands whatever the sink does.
-      logger.error("error.reported", { route, stage, error: err, error_code: code });
+      logger.error("error.reported", { route, stage, error: err, error_code: code, ...(ctx.status !== undefined ? { status: ctx.status } : {}) });
       const sink = options.sink;
       // A sink that reports its own failure through here must not recurse into itself.
       if (sink && !inSink) {

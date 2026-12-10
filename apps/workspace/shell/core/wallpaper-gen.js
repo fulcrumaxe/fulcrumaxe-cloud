@@ -31,6 +31,11 @@ export const WORDS = Object.freeze({
   full: 'You have 10 saved wallpapers. Delete one to make room.',
   unpriced: 'Wallpaper generation is not available yet.',
   failed: 'The gateway could not make a wallpaper just now. Try again later.',
+  gatewayBusy: 'The gateway is busy and asked us to slow down. Wait a few minutes and try again.',
+  gatewayError: 'The gateway or the image provider had an error. Try again in a few minutes.',
+  gatewayRejected: 'The gateway did not accept the wallpaper request. Nothing was saved. Try again later.',
+  unreachable: 'Could not reach the gateway. Try again.',
+  badReply: 'The gateway answered with something we could not read. Nothing was saved.',
   prompt: 'Describe the wallpaper in 1 to 500 characters.',
   promptStep: 'Could not come up with an idea just now. Type your own, or try again.',
   previewFailed: 'Could not load the picture. It may have been deleted.',
@@ -69,6 +74,11 @@ export function failureWords(status, code, retryAfter) {
     case 'prompt_step_failed': return { text: WORDS.promptStep };
     case 'invalid_prompt': return { text: WORDS.prompt };
     case 'wallpaper_failed': return { text: WORDS.failed };
+    case 'wallpaper_gateway_busy': return { text: WORDS.gatewayBusy };
+    case 'wallpaper_gateway_error': return { text: WORDS.gatewayError };
+    case 'wallpaper_gateway_rejected': return { text: WORDS.gatewayRejected };
+    case 'wallpaper_unreachable': return { text: WORDS.unreachable };
+    case 'wallpaper_bad_reply': return { text: WORDS.badReply };
     default: break;
   }
   if (status === 429) return { text: rateWords(retryAfter) };

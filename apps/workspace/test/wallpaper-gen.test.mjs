@@ -95,6 +95,8 @@ describe("the words for every answer (criterion 3)", () => {
     [502, "zdr_unavailable", WORDS.zdr], [504, "wallpaper_timeout", WORDS.timeout], [422, "wallpaper_refused", WORDS.refused],
     [502, "wallpaper_image_invalid", WORDS.invalidImage], [500, "wallpaper_storage_failed", WORDS.storage], [409, "wallpaper_busy", WORDS.busy],
     [409, "wallpaper_library_full", WORDS.full], [409, "unpriced_model", WORDS.unpriced], [502, "wallpaper_failed", WORDS.failed],
+    [502, "wallpaper_gateway_busy", WORDS.gatewayBusy], [502, "wallpaper_gateway_error", WORDS.gatewayError], [502, "wallpaper_gateway_rejected", WORDS.gatewayRejected],
+    [502, "wallpaper_unreachable", WORDS.unreachable], [502, "wallpaper_bad_reply", WORDS.badReply],
     [502, "prompt_step_failed", WORDS.promptStep], [422, "invalid_prompt", WORDS.prompt],
   ];
   it.each(CODES)("%i %s says the fixed words", (status, code, words) => {
