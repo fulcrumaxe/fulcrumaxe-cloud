@@ -259,7 +259,12 @@ function mountApp(contentEl, launchArg) {
           h("label", { class: "tm-check" },
             box({ "data-testid": "tm-repo-" + r.id, "data-focus": "repo-" + r.id }, r.checked, can && !r.refused, r.refused ? "tm-why-" + r.id : ro, (on) => team.setRepo(r.id, on)),
             h("bdi", null, r.name)),
-          r.refused ? h("span", { class: "tm-reason", id: "tm-why-" + r.id, "data-testid": "tm-refusal" }, r.reason) : null))),
+          r.refused ? h("span", { class: "tm-reason", id: "tm-why-" + r.id, "data-testid": "tm-refusal" }, r.reason) : null,
+          r.autoOffer && r.autoKnown ? h("div", { class: "tm-auto" },
+            h("label", { class: "tm-check" },
+              box({ "data-testid": "tm-auto-" + r.id, "data-focus": "auto-" + r.id }, r.auto, can, ro, (on) => team.setAuto(r.id, on)),
+              h("span", null, WORDS.autoLabel)),
+            h("p", { class: "tm-muted", "data-testid": "tm-auto-help" }, WORDS.autoHelp)) : null))),
       s.canEdit ? (s.confirmDelete
         ? h("div", { class: "tm-confirm", role: "group", "aria-labelledby": "tm-confirm-h", "data-testid": "tm-confirm", onKeydown: (e) => { if (e.key === "Escape") { e.stopPropagation(); closeConfirm(); } } },
             h("h4", { class: "tm-sub", id: "tm-confirm-h" }, WORDS.deleteData), h("p", null, WORDS.deleteAsk),

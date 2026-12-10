@@ -267,7 +267,7 @@ describe("settings", () => {
     await t.load();
     const sheet = t.view().sheet;
     expect(sheet.readOnly).toBe(WORDS.readOnly);
-    expect(sheet.repos).toEqual([{ id: REPO_A, name: "acme-labs/widgets", checked: true, refused: false, reason: "" }, { id: REPO_B, name: "acme-labs/site", checked: false, refused: true, reason: "Not on one of your runners" }]);
+    expect(sheet.repos).toEqual([{ id: REPO_A, name: "acme-labs/widgets", checked: true, refused: false, reason: "", auto: false, autoKnown: false, autoOffer: true }, { id: REPO_B, name: "acme-labs/site", checked: false, refused: true, reason: "Not on one of your runners", auto: false, autoKnown: false, autoOffer: false }]);
     const own = F.settings({ repos: [F.settingsRepo({ enabled: false, eligible: false, refusal: "repo_not_runner_local" }), F.settingsRepo({ repo_id: REPO_B, full_name: "x/y", enabled: false, eligible: false, refusal: "mystery" })] });
     const later = team({}, { ["GET " + SETTINGS_URL]: own });
     await later.t.load();

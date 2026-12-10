@@ -247,6 +247,7 @@ export {
 } from "./setupJobs.js";
 export { retryEngineStop } from "./engineStopRetry.js";
 export { readEngineBehind, readEngineLayoutOffer, readEngineUpdateCard, updateEngine, type EngineBehind, type EngineLayoutOffer, type EngineUpdateCard, type IssuedEngineUpdate } from "./engineUpdate.js";
+export { readAutoApply, readEngineUpdateAuto, runAutoEngineUpdateMerge, setEngineUpdateAuto, type AutoMergeOutcome, type EngineUpdateAutoRead } from "./engineUpdateAuto.js";
 export { ENGINE_MERGE_REASONS, assessEngineUpdateMerge, mergeEngineUpdate, readAwaitingEngineUpdate, readEngineUpdateMerge, runEngineUpdateMerge, type EngineMergeAssessment, type EngineMergeOutcome, type EngineMergeReason, type EngineUpdateMergeFacts, type EngineUpdateMergeRead } from "./engineUpdateMerge.js";
 export { guardTwinVisibility, type TwinVisibilityGuard } from "./twinVisibility.js";
 export { checkTwinSeed, issueTwinSeed, type IssuedTwinSeed, type TwinSeedCheck } from "./twinSeed.js";

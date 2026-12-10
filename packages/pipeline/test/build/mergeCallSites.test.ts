@@ -110,7 +110,25 @@ describe("R-P1d-1: the merge gate is the only way the product merges", () => {
     expect(click.indexOf('role !== "owner" && role !== "admin"')).toBeGreaterThan(0);
     expect(click.indexOf('role !== "owner" && role !== "admin"')).toBeLessThan(click.indexOf("runEngineUpdateMerge("));
     expect(mentioning(/\bmergeEngineUpdate\b/)).toEqual(["apps/web/app/api/v1/engine/repos/[id]/update/merge/handler.ts", "packages/runner-cloud/src/engineUpdateMerge.ts", "packages/runner-cloud/src/index.ts"]);
-    expect(mentioning(/\brunEngineUpdateMerge\b/)).toEqual([file, "packages/runner-cloud/src/index.ts"]);
+    expect(mentioning(/\brunEngineUpdateMerge\b/)).toEqual(["packages/runner-cloud/src/engineUpdateAuto.ts", file, "packages/runner-cloud/src/index.ts"]);
+  });
+
+  // D#587 B: "Apply engine updates automatically" is the same call without a click, so it is allowed to exist only as the one other caller of `runEngineUpdateMerge`, and only behind the project's own setting:
+  // the setting is read (off means no GitHub port is even built), the setting's person must still be an owner or admin, and the setting is read once more inside the merge's transaction right before the call, ahead of the audit row.
+  // The one thing that reaches it from outside the package is the webhook's wake.
+  it("the automatic engine update merge is behind the setting, the person's role and a second read of the setting, and is woken only by the webhook", () => {
+    const src = readFileSync(path.join(REPO_ROOT, "packages/runner-cloud/src/engineUpdateAuto.ts"), "utf8");
+    expect(src.match(/runEngineUpdateMerge\(/g)).toHaveLength(1);
+    // never carries the person's no-checks confirmation, in code (the word may appear in comments only)
+    expect(src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "")).not.toMatch(/confirmNoChecks|confirm_no_checks/);
+    const fn = src.slice(src.indexOf("async function once("));
+    expect(fn.indexOf("if (!first.setting.enabled || first.setting.setBy === null)")).toBeGreaterThan(0);
+    expect(fn.indexOf("if (!first.setting.enabled || first.setting.setBy === null)")).toBeLessThan(fn.indexOf("deps.port()"));
+    expect(fn.indexOf("if (!may) return")).toBeLessThan(fn.indexOf("runEngineUpdateMerge("));
+    const before = fn.slice(fn.indexOf("runEngineUpdateMerge("));
+    expect(before.indexOf("if (!now.enabled || now.setBy !== setBy")).toBeGreaterThan(0);
+    expect(before.indexOf("throw new AutoOff()")).toBeLessThan(before.indexOf("outcome: \"attempted\""));
+    expect(mentioning(/\brunAutoEngineUpdateMerge\b/)).toEqual(["apps/web/lib/engineUpdateAutoWake.ts", "packages/runner-cloud/src/engineUpdateAuto.ts", "packages/runner-cloud/src/index.ts"]);
   });
 
   it("only the runner API's go phase and the token builders mint the plane_merge credential", () => {

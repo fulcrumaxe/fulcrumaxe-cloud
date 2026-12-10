@@ -10,6 +10,7 @@
  * here no longer exists, so a new table cannot ship unclassified and this list cannot rot.
  */
 export const EXCLUDED_TABLES: readonly string[] = [
+  // engine_update_auto_apply (D#587 B): one on/off switch per project and who set it, a setting of the engine bridge rather than something a person wrote; it comes back off by default and is one click to set again.
   // account_wallpaper_attempts (D#955): the generation guard rows (counters and a lease), machinery nothing a person typed. The wallpapers table is exported as metadata only (no bytea, no digest).
   "twin_two_repo_checks", "account_wallpaper_attempts", "twin_leak_findings", "aap_instances", "aap_provisioner_tokens", "account_features", "account_interview_settings", "account_notices",
   "account_runner_concurrency", "account_surfaces", "action_approvals", "agent_run_idempotency_keys",
@@ -23,7 +24,7 @@ export const EXCLUDED_TABLES: readonly string[] = [
   "engine_commands", "engine_decision_answers", "engine_decisions", "engine_events", "engine_gate_receipts",
   "engine_lanes", "engine_notify_prefs", "engine_operate_queue", "engine_plan_chunks", "engine_plan_snapshots",
   "engine_repo_controls", "engine_repo_quota", "engine_runner_bridges", "engine_session_gaps",
-  "engine_session_leases", "engine_sessions", "engine_updates", "engine_watch_leases", "env_builds",
+  "engine_session_leases", "engine_sessions", "engine_update_auto_apply", "engine_updates", "engine_watch_leases", "env_builds",
   "env_secret_access", "env_secret_refs", "env_versions", "envelope_margin_settings", "envelope_pause_asks",
   "envelope_run_charges", "follow_up_settings", "head_refreshes", "idempotency_keys", "installation_pending_claims",
   "interview_session_holds", "interview_turns", "invitations", "machine_cleanups",

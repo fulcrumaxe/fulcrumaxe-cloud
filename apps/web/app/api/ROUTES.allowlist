@@ -132,6 +132,7 @@ v1/engine/repos/[id]/layout/route.ts
 v1/engine/repos/[id]/migrate-layout/route.ts
 v1/engine/repos/[id]/retry-stop/route.ts
 v1/engine/repos/[id]/start/route.ts
+v1/engine/repos/[id]/update/auto/route.ts
 v1/engine/repos/[id]/update/merge/route.ts
 v1/engine/repos/[id]/update/route.ts
 v1/events/route.ts
