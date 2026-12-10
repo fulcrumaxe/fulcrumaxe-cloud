@@ -97,6 +97,8 @@ test("J2.2 the interview: answer a question, finish, and the plan review shows t
 
 test("J2.3 approve, merge the install PR, Live: the PRD is the first commit on main and Discussions equal the plan's rows", async ({ page }) => {
   await openApp(page, "onboarding");
+  // The plan review loads after the window opens; count the kept rows only once it has drawn them.
+  await expect(ob(page, "ob-plan")).toHaveAttribute("data-stage", "ready", { timeout: WAIT });
   const kept = await ob(page, "ob-plan-keep").evaluateAll((els) => els.filter((e) => (e as HTMLInputElement).checked).length);
   await ob(page, "ob-plan-approve").click();
   await expect(eng(page, "plan")).toHaveAttribute("data-state", "done");
