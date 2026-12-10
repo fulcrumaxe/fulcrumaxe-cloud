@@ -67,11 +67,11 @@ describe("R-P1d-1: the merge gate is the only way the product merges", () => {
     const end = src.indexOf("\n    },", start);
     expect(end).toBeGreaterThan(start);
     const fn = src.slice(start, end);
-    expect(fn).toMatch(/purpose: "setup_merge", installMerge: \{ owner: repo\.owner, name: repo\.name, number, sha \}/);
+    expect(fn).toMatch(/purpose: "setup_merge", installMerge: \{ owner: repo\.owner, name: repo\.name, number, sha, \.\.\.\(method === undefined \? \{\} : \{ method \}\) \}/);
     expect(fn.match(/\/pulls\/\$\{[^}]+\}\/merge/g)).toHaveLength(1);
-    expect(fn).toMatch(/body: \{ sha, merge_method: "squash" \}/);
+    expect(fn).toMatch(/body: \{ sha, merge_method: method \?\? "squash" \}/);
     expect(fn.indexOf("installMerge:")).toBeLessThan(fn.indexOf("/merge`"));
-    expect(mentioning(/\bmergeInstall\b/)).toEqual([file, "packages/runner-cloud/src/setupInstallMerge.ts", "packages/runner-cloud/src/twinMerge.ts"]);
+    expect(mentioning(/\bmergeInstall\b/)).toEqual(["packages/runner-cloud/src/engineUpdateMerge.ts", file, "packages/runner-cloud/src/setupInstallMerge.ts", "packages/runner-cloud/src/twinMerge.ts"]);
     expect(mentioning(/\binstallMergeRun\b/)).toEqual(["apps/web/app/api/v1/setups/[id]/install/merge/handler.ts", "packages/runner-cloud/src/index.ts", "packages/runner-cloud/src/setupInstallMerge.ts"]);
   });
 
@@ -94,6 +94,23 @@ describe("R-P1d-1: the merge gate is the only way the product merges", () => {
     expect(mentioning(/\bmergeTwinPr\b/)).toEqual(["apps/web/app/api/v1/[...path]/route.ts", "packages/runner-cloud/src/index.ts", file]);
     expect(mentioning(/\bmergePr\b/)).toEqual(["apps/web/app/api/v1/[...path]/route.ts", "packages/api/src/routes/repoTwins.ts"]);
     expect(mentioning(/\btwinRouteDeps\.mergePr\(/)).toEqual(["packages/api/src/routes/repoTwins.ts"]);
+  });
+
+  // D#587: the Team card's "Merge update" merges the engine update's own pull request through the same `mergeInstall` port call. Its one call sits in `runEngineUpdateMerge`, after the assessment (the pull request still the one the cloud
+  // opened, at the recorded head, checks passed, GitHub's merge state clean) and the person's audit row; the call names the head it assessed and the method the repository allows. `mergeEngineUpdate` (the person's click, owner or admin
+  // only) and the one wiring module are the only things that reach it from a route.
+  it("the engine update merge is one mergeInstall call, after the assessment and the audit row, with the assessed head and method", () => {
+    const file = "packages/runner-cloud/src/engineUpdateMerge.ts";
+    const src = readFileSync(path.join(REPO_ROOT, file), "utf8");
+    expect(src.match(/\.mergeInstall\(/g)).toHaveLength(1);
+    expect(src).toMatch(/\.mergeInstall\(\{ repo: f\.repo, number: f\.number, sha: f\.head, method: verdict\.method \}\)/);
+    expect(src.indexOf("assessEngineUpdateMerge(f, seen, opts)")).toBeLessThan(src.indexOf("await beforeMerge()"));
+    expect(src.indexOf("await beforeMerge()")).toBeLessThan(src.indexOf(".mergeInstall("));
+    const click = src.slice(src.indexOf("export async function mergeEngineUpdate("));
+    expect(click.indexOf('role !== "owner" && role !== "admin"')).toBeGreaterThan(0);
+    expect(click.indexOf('role !== "owner" && role !== "admin"')).toBeLessThan(click.indexOf("runEngineUpdateMerge("));
+    expect(mentioning(/\bmergeEngineUpdate\b/)).toEqual(["apps/web/app/api/v1/engine/repos/[id]/update/merge/handler.ts", "packages/runner-cloud/src/engineUpdateMerge.ts", "packages/runner-cloud/src/index.ts"]);
+    expect(mentioning(/\brunEngineUpdateMerge\b/)).toEqual([file, "packages/runner-cloud/src/index.ts"]);
   });
 
   it("only the runner API's go phase and the token builders mint the plane_merge credential", () => {

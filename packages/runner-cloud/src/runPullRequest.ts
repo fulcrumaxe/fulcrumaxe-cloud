@@ -194,7 +194,34 @@ export interface SetupInstallPort extends RunPullRequestPort {
    * D#845 ON-20a (A10): squash-merges pull request `number` at head `sha`, on a client pinned to exactly that number and sha (any other call is refused before it is sent). `merged`; `changed` when GitHub says
    * the head moved (409); `blocked` when it will not merge yet (405: a required check or review, or a conflict). The install merge route is its ONLY caller: the install step, the watch and the reconcile never merge.
    */
-  mergeInstall(input: { repo: PullRequestRepo; number: number; sha: string }): Promise<"merged" | "changed" | "blocked">;
+  mergeInstall(input: { repo: PullRequestRepo; number: number; sha: string; method?: "squash" | "merge" | "rebase" }): Promise<"merged" | "changed" | "blocked">;
+  /**
+   * D#587 (A40): the engine update's pull request `number` as GitHub shows it now, with the repository's merge settings, or null when the repository has no pull request of that number. The engine update merge is its only caller.
+   * A failed or unreadable answer throws (never a state that says "mergeable").
+   */
+  engineUpdateMergeState(input: { repo: PullRequestRepo; number: number }): Promise<EngineUpdateMergeState | null>;
+}
+
+/** D#587: what the update merge reads of the pull request and the repository. `checks` is the rollup of the head commit's checks and statuses; null when the commit has none (or GitHub shows none to this App). */
+export interface EngineUpdateMergeState {
+  state: "OPEN" | "CLOSED" | "MERGED";
+  merged: boolean;
+  draft: boolean;
+  headRef: string;
+  headSha: string;
+  baseRef: string;
+  /** The repository's default branch, or null when it has none. */
+  defaultBranch: string | null;
+  /** True when the pull request's head is a branch of this very repository (not a fork's). */
+  sameRepository: boolean;
+  /** GitHub's `mergeable` answer: UNKNOWN while it is still working it out. */
+  mergeable: "MERGEABLE" | "CONFLICTING" | "UNKNOWN";
+  /** GitHub's `mergeStateStatus`, verbatim, for the values this build knows; anything else reads as `UNKNOWN`. */
+  mergeState: "BEHIND" | "BLOCKED" | "CLEAN" | "DIRTY" | "DRAFT" | "HAS_HOOKS" | "UNKNOWN" | "UNSTABLE";
+  checks: "SUCCESS" | "PENDING" | "EXPECTED" | "FAILURE" | "ERROR" | null;
+  /** The head commit's committer date as GitHub reports it (ISO 8601), or null when GitHub gave none or a value that is not a date. */
+  headCommittedAt: string | null;
+  allowed: { squash: boolean; merge: boolean; rebase: boolean };
 }
 
 /** D#845 ON-27f: an open issue as the twin card lists it: the number, the title and the author's login, and nothing else. */
@@ -862,10 +889,46 @@ export function createRunPullRequestPort(deps: {
       return head === null ? malformed() : { ...head, files, complete: false };
     },
 
-    async mergeInstall({ repo, number, sha }) {
-      const gh = await client(repo, { purpose: "setup_merge", installMerge: { owner: repo.owner, name: repo.name, number, sha } });
+    async engineUpdateMergeState({ repo, number }) {
+      if (!isCount(number) || number < 1) return malformed();
+      const gh = await client(repo, { engineUpdate: true });
+      const data = await query(gh, "EngineUpdateMerge", { owner: repo.owner, name: repo.name, number });
+      const repository = need(isObject(data.repository) && data.repository);
+      const pr = repository.pullRequest;
+      if (pr === null || pr === undefined) return null;
+      if (!isObject(pr) || pr.number !== number || (pr.state !== "OPEN" && pr.state !== "CLOSED" && pr.state !== "MERGED") || typeof pr.merged !== "boolean" || typeof pr.isDraft !== "boolean") return malformed();
+      if (typeof pr.headRefName !== "string" || typeof pr.baseRefName !== "string" || typeof pr.headRefOid !== "string" || !OID.test(pr.headRefOid)) return malformed();
+      const mergeable = pr.mergeable === "MERGEABLE" || pr.mergeable === "CONFLICTING" ? pr.mergeable : "UNKNOWN";
+      const states = ["BEHIND", "BLOCKED", "CLEAN", "DIRTY", "DRAFT", "HAS_HOOKS", "UNKNOWN", "UNSTABLE"] as const;
+      const mergeState = states.find((v) => v === pr.mergeStateStatus) ?? "UNKNOWN";
+      const owned = `${repo.owner}/${repo.name}`.toLowerCase();
+      const head = pr.headRepository;
+      const sameRepository = isObject(head) && typeof head.nameWithOwner === "string" && head.nameWithOwner.toLowerCase() === owned && typeof repository.nameWithOwner === "string" && repository.nameWithOwner.toLowerCase() === owned;
+      // The rollup is read from the commit that is the head: a different last commit is a pull request that moved under the read.
+      const nodes: unknown[] = isObject(pr.commits) && Array.isArray(pr.commits.nodes) ? (pr.commits.nodes as unknown[]) : malformed();
+      const entry = nodes.length === 0 ? null : nodes[nodes.length - 1];
+      const commit = entry === null ? null : isObject(entry) && isObject(entry.commit) ? entry.commit : malformed();
+      if (commit !== null && commit.oid !== pr.headRefOid) return malformed();
+      const rollup = commit === null ? null : commit.statusCheckRollup;
+      const kinds = ["SUCCESS", "PENDING", "EXPECTED", "FAILURE", "ERROR"] as const;
+      let checks: EngineUpdateMergeState["checks"] = null;
+      if (rollup !== null && rollup !== undefined) {
+        const found = isObject(rollup) ? kinds.find((v) => v === rollup.state) : undefined;
+        if (found === undefined) return malformed();
+        checks = found;
+      }
+      const headCommittedAt = commit !== null && typeof commit.committedDate === "string" && Number.isFinite(Date.parse(commit.committedDate)) ? commit.committedDate : null;
+      const dflt = isObject(repository.defaultBranchRef) && typeof repository.defaultBranchRef.name === "string" ? repository.defaultBranchRef.name : null;
+      return {
+        state: pr.state, merged: pr.merged, draft: pr.isDraft, headRef: pr.headRefName, headSha: pr.headRefOid, baseRef: pr.baseRefName, defaultBranch: dflt, sameRepository, mergeable, mergeState, checks, headCommittedAt,
+        allowed: { squash: repository.squashMergeAllowed === true, merge: repository.mergeCommitAllowed === true, rebase: repository.rebaseMergeAllowed === true },
+      };
+    },
+
+    async mergeInstall({ repo, number, sha, method }) {
+      const gh = await client(repo, { purpose: "setup_merge", installMerge: { owner: repo.owner, name: repo.name, number, sha, ...(method === undefined ? {} : { method }) } });
       try {
-        const res = await guarded(() => gh.request({ method: "PUT", path: `${repoPath(repo)}/pulls/${number}/merge`, body: { sha, merge_method: "squash" } }));
+        const res = await guarded(() => gh.request({ method: "PUT", path: `${repoPath(repo)}/pulls/${number}/merge`, body: { sha, merge_method: method ?? "squash" } }));
         if (res.status === 409) return "changed";
         if (res.status === 405) return "blocked";
         checkStatus(res, [200]);

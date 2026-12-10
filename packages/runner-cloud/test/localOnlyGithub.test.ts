@@ -114,6 +114,7 @@ describe("the local-only GitHub allowlist (D#6 R2b-3, body criterion 9, C22 sect
       { id: "A37", method: "GET", paths: ["/repos/{owner}/{repo}/git/blobs/{sha}"], query: [], body: "none", only: "engineRemove" },
       { id: "A38", method: "POST", paths: ["/graphql"], query: [], body: "{ query: EngineInstallRecord, variables: exactly owner, name }", only: "engineUpdate" },
       { id: "A39", method: "PATCH", paths: ["/repos/{owner}/{repo}/pulls/{n}"], query: [], body: "{ title, body }: a fixed engine update title shape and one of ENGINE_UPDATE_PR_BODIES", only: "engineUpdate" },
+      { id: "A40", method: "POST", paths: ["/graphql"], query: [], body: "{ query: EngineUpdateMerge, variables: exactly owner, name, number }", only: "engineUpdate" },
     ]);
     expect(Object.isFrozen(LOCAL_ONLY_ALLOWLIST)).toBe(true);
   });

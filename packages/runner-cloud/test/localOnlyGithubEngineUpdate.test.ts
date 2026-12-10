@@ -48,8 +48,8 @@ describe("A38 the engine install record read", () => {
     }
   });
 
-  it("the engineUpdate client holds A38 and A39 and nothing else: no repository read, pull request list or open, status, merge, label, close, contents or other GraphQL", () => {
-    expect(LOCAL_ONLY_ALLOWLIST.filter((e) => e.only === "engineUpdate").map((e) => e.id)).toEqual(["A38", "A39"]);
+  it("the engineUpdate client holds A38, A39 and A40 and nothing else: no repository read, pull request list or open, status, merge, label, close, contents or other GraphQL", () => {
+    expect(LOCAL_ONLY_ALLOWLIST.filter((e) => e.only === "engineUpdate").map((e) => e.id)).toEqual(["A38", "A39", "A40"]);
     const refused: GithubRequest[] = [
       { method: "GET", path: R },
       { method: "GET", path: `${R}/pulls`, query: { head: "acme:fx/engine-update-1.2.0", state: "open" } },
