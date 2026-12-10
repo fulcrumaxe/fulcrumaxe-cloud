@@ -157,6 +157,23 @@ async function pick(page: Page, name: string) {
     }
   }
 }
+/**
+ * Opens the wallpaper submenu and waits (web-first) for its labels to be exactly `want`. The submenu renders a tick after the click and
+ * closes itself when the pointer is not over it on a loaded machine, so a menu that did not show the labels is opened again, never read once.
+ */
+async function expectSubmenu(page: Page, want: string[]) {
+  const items = page.locator('.fulc-context-menu[aria-label="Submenu"] [role="menuitem"]');
+  for (let attempt = 1; ; attempt++) {
+    await openWallpaperMenu(page);
+    try {
+      await expect(items).toHaveText(want, { timeout: 4_000 });
+      return;
+    } catch (e) {
+      if (attempt >= 4) throw e;
+      await page.keyboard.press("Escape");
+    }
+  }
+}
 const dialog = (page: Page) => page.getByRole("dialog");
 const box = (page: Page) => page.getByLabel("Describe your wallpaper");
 const generateBtn = (page: Page) => dialog(page).getByRole("button", { name: "Generate", exact: true });
@@ -230,18 +247,15 @@ test.describe("generated wallpapers", () => {
 
   test("criterion 2: the menu offers Generate... and My wallpapers, and Undo only after a change", async ({ page }) => {
     await boot(page, new Fake());
-    await openWallpaperMenu(page);
-    const labels = async () => page.locator('.fulc-context-menu[aria-label="Submenu"] [role="menuitem"]').allTextContents();
-    expect(await labels()).toEqual(["Matrix Rain", "Solid Dark", "Dot Grid", "Circuit", "Generate...", "My wallpapers"]);
+    const base = ["Matrix Rain", "Solid Dark", "Dot Grid", "Circuit", "Generate...", "My wallpapers"];
+    await expectSubmenu(page, base);
     await page.keyboard.press("Escape");
     await pick(page, "Solid Dark");
-    await openWallpaperMenu(page);
-    expect(await labels()).toEqual(["Matrix Rain", "Solid Dark", "Dot Grid", "Circuit", "Generate...", "My wallpapers", "Undo wallpaper change"]);
+    await expectSubmenu(page, [...base, "Undo wallpaper change"]);
     await page.keyboard.press("Escape");
     await pick(page, "Undo wallpaper change");
     await expectStored(page, WALLPAPER_KEY, "matrix");
-    await openWallpaperMenu(page);
-    expect(await labels()).toContain("Undo wallpaper change"); // the undo is itself undoable
+    await expectSubmenu(page, [...base, "Undo wallpaper change"]); // the undo is itself undoable
   });
 
   test("criteria 4, 7: apply, reload, still applied; the painted colour is the served image's; the prompt goes only in the POST body", async ({ page }) => {
