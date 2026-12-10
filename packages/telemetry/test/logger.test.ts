@@ -1,4 +1,4 @@
-import { readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { createLogger, ALLOWED_FIELDS, MAX_STRING_LENGTH, VolumeCap, VOLUME_CAP_MAX_KEYS, type EventCode } from "../src/index.js";
 
@@ -50,10 +50,48 @@ describe("line shape (criterion 2)", () => {
     expect(parsed().map((p) => p.level)).toEqual(["info", "warn", "error"]);
   });
 
-  it("the allowlist is exactly the thirteen fields", () => {
+  it("the allowlist is exactly the fifteen fields", () => {
     expect([...ALLOWED_FIELDS].sort()).toEqual(
-      ["account_id", "run_id", "wf_run_id", "trace_id", "request_id", "route", "stage", "status", "duration_ms", "error_code", "error_name", "error_message", "count"].sort(),
+      ["account_id", "run_id", "wf_run_id", "trace_id", "request_id", "route", "stage", "status", "duration_ms", "error_code", "error_name", "error_message", "gateway_message", "gateway_type", "count"].sort(),
     );
+  });
+
+  it("gateway_message and gateway_type are kept only on a wallpaper.generate line, redacted and cut to 300", () => {
+    const { logger, parsed } = harness();
+    const words = { gateway_message: "m".repeat(400), gateway_type: "t".repeat(400) };
+    logger.error(EV, { stage: "wallpaper.generate", ...words });
+    logger.error(EV, { stage: "wallpaper.other", ...words });
+    logger.error(EV, { ...words });
+    const [kept, otherStage, noStage] = parsed();
+    expect(kept).toMatchObject({ gateway_message: "m".repeat(300), gateway_type: "t".repeat(300) });
+    for (const line of [otherStage!, noStage!]) {
+      expect(line).not.toHaveProperty("gateway_message");
+      expect(line).not.toHaveProperty("gateway_type");
+    }
+  });
+
+  it("only the wallpaper.generate call site and the telemetry files name the gateway_* fields or pass a gateway context", () => {
+    const root = new URL("../../../", import.meta.url).pathname;
+    const hits = (re: RegExp): string[] => {
+      const found: string[] = [];
+      const walk = (dir: string): void => {
+        for (const e of readdirSync(dir, { withFileTypes: true })) {
+          if (e.name === "node_modules" || e.name === ".next" || e.name === "dist" || e.name === "test" || e.name === "tests") continue;
+          const full = dir + e.name;
+          if (e.isDirectory()) walk(full + "/");
+          else if (/\.(ts|tsx)$/.test(e.name) && !/\.test\.tsx?$/.test(e.name) && re.test(readFileSync(full, "utf8"))) found.push(full.slice(root.length));
+        }
+      };
+      // Package source lives in src (what full-run-triggers.json watches for this package); apps are walked whole.
+      for (const pkg of readdirSync(root + "packages/")) if (existsSync(root + "packages/" + pkg + "/src")) walk(root + "packages/" + pkg + "/src/");
+      walk(root + "apps/");
+      return found.sort();
+    };
+    expect(hits(/gateway_message|gateway_type/)).toEqual(["packages/telemetry/src/fields.ts", "packages/telemetry/src/reportError.ts"]);
+    expect(hits(/reportError\([^\n]*\bgateway\s*:/)).toEqual(["packages/api/src/routes/wallpapers.ts"]);
+    // Exactly one such call site, not just one file.
+    expect(readFileSync(root + "packages/api/src/routes/wallpapers.ts", "utf8").match(/reportError\([^\n]*\bgateway\s*:/g)).toHaveLength(1);
+    expect(readFileSync(root + "packages/api/src/routes/wallpapers.ts", "utf8")).toMatch(/stage: "wallpaper\.generate"[^\n]*gateway: err\.gateway/);
   });
 
   it("the default sink is one stdout line per call", () => {

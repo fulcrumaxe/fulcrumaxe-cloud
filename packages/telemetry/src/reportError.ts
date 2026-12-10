@@ -31,6 +31,8 @@ export interface ReportContext {
   code?: string;
   /** The HTTP status of the failed upstream call, when there was one. Written to the line as `status`; a value that is not a finite number is dropped. */
   status?: number;
+  /** The upstream gateway's own error `message` and `type`, for a refusal whose cause is only in its words. Redacted and cut to 300 characters each; the caller must not pass the prompt or a key. */
+  gateway?: { message?: string; type?: string };
 }
 
 export interface ErrorReporterOptions {
@@ -70,7 +72,7 @@ export function createErrorReporter(options: ErrorReporterOptions): ErrorReporte
       const route = routeTemplate(ctx.route) ?? "/";
       const code = errorCodeOrOther(ctx.code !== undefined ? ctx.code : ownCode(err));
       // The stdout line first: it stands whatever the sink does.
-      logger.error("error.reported", { route, stage, error: err, error_code: code, ...(ctx.status !== undefined ? { status: ctx.status } : {}) });
+      logger.error("error.reported", { route, stage, error: err, error_code: code, ...(ctx.status !== undefined ? { status: ctx.status } : {}), ...(ctx.gateway?.message !== undefined ? { gateway_message: ctx.gateway.message } : {}), ...(ctx.gateway?.type !== undefined ? { gateway_type: ctx.gateway.type } : {}) });
       const sink = options.sink;
       // A sink that reports its own failure through here must not recurse into itself.
       if (sink && !inSink) {

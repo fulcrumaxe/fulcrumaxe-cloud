@@ -245,6 +245,45 @@ describe('desktop wallpapers [pg]', () => {
       }
     });
 
+    it('the gateway refusing for zero data retention writes one line: wallpaper.generate, zdr_unavailable, 400, the gateway words capped at 300; never the prompt, the key or a header', async () => {
+      priced();
+      const p = await person();
+      const err = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+      const out = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+      try {
+        const words = `No ZDR (Zero Data Retention) providers or ZDR-attested BYOK credentials available for model: google/gemini-nano-banana-3. Providers considered: vertex ${'x'.repeat(250)}`;
+        gw.replies.push({ status: 400, json: { error: words, type: 'no_zdr_providers_available', statusCode: 400 } });
+        const r = await generate(p, 'a quiet harbour at dusk');
+        expect([r.status, r.json.error.code]).toEqual([502, 'zdr_unavailable']);
+        const lines = out.mock.calls.map((c) => String(c[0])).filter((l) => l.includes('"stage":"wallpaper.generate"'));
+        expect(lines).toHaveLength(1);
+        const line = JSON.parse(lines[0]!) as Record<string, unknown>;
+        expect(line).toMatchObject({ level: 'error', event: 'error.reported', stage: 'wallpaper.generate', error_code: 'zdr_unavailable', status: 400, gateway_type: 'no_zdr_providers_available' });
+        expect(String(line.gateway_message).startsWith('No ZDR (Zero Data Retention) providers')).toBe(true);
+        expect(String(line.gateway_message).length).toBe(300);
+        const all = [...err.mock.calls, ...out.mock.calls].map((c) => String(c[0])).join('');
+        for (const secret of ['quiet harbour', p.key, 'Authorization', 'Bearer']) expect(all).not.toContain(secret);
+      } finally {
+        err.mockRestore();
+        out.mockRestore();
+      }
+    });
+
+    it('a gateway message that echoes the prompt is written with the prompt replaced', async () => {
+      priced();
+      const p = await person();
+      const out = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+      try {
+        gw.replies.push({ status: 400, json: { error: { message: 'no ZDR for: a quiet harbour at dusk', type: 'no_zdr_providers_available' } } });
+        await generate(p, 'a quiet harbour at dusk');
+        const all = out.mock.calls.map((c) => String(c[0])).join('');
+        expect(all).toContain('no ZDR for: [prompt]');
+        expect(all).not.toContain('quiet harbour');
+      } finally {
+        out.mockRestore();
+      }
+    });
+
     it('a slow gateway is 504 wallpaper_timeout, the attempt closed as timeout, nothing stored', async () => {
       priced();
       const p = await person();

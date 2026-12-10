@@ -1,4 +1,5 @@
 import { redactDeep } from "@fx/runtime/src/redact.js";
+import { GATEWAY_WORDS_MAX } from "@fx/runtime/src/gatewayWords.js";
 import { LABEL_PATTERN, isAllowedErrorCode } from "./errorCodes.js";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -44,8 +45,14 @@ export const ALLOWED_FIELDS: readonly string[] = [
   "error_code",
   "error_name",
   "error_message",
+  // The gateway's own refusal text and type (reporter-supplied, see ReportContext.gateway): redacted like every string and cut to GATEWAY_WORDS_MAX; accepted only on a `wallpaper.generate` line.
+  "gateway_message",
+  "gateway_type",
   ...NUMBER_FIELDS,
 ];
+
+/** The one stage allowed to carry `gateway_message` / `gateway_type`: its caller has replaced the prompt in them. */
+export const GATEWAY_FIELDS_STAGE = "wallpaper.generate";
 
 export const MAX_STRING_LENGTH = 2048;
 
@@ -124,6 +131,9 @@ export function pickFields(input: Readonly<Record<string, unknown>> | undefined)
     if (Object.hasOwn(input, "error")) Object.assign(out, errorFields(input.error));
   } catch {
     // fx-swallow-ok: a field whose getter throws is dropped; the logger cannot report through itself
+  }
+  if (out.stage === GATEWAY_FIELDS_STAGE) {
+    for (const key of ["gateway_message", "gateway_type"] as const) take(key, (v) => (typeof v === "string" && v !== "" ? sanitizeString(v).slice(0, GATEWAY_WORDS_MAX) : undefined));
   }
   take("error_code", allowedCode);
   return out;
