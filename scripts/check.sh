@@ -98,9 +98,26 @@ run bash scripts/check-globalsetup-env.sh
 echo "==> scripts/check-agent-run-columns.sh"
 run bash scripts/check-agent-run-columns.sh
 
+# Vitest worker cap (memory). The self-hosted runner's cgroup has memory.high = 4.5 GB and vitest's default
+# (one worker per core) went past it, which froze the job. FX_VITEST_MAX_WORKERS sets the cap; unset on a
+# self-hosted runner (GitHub sets RUNNER_ENVIRONMENT=self-hosted) it defaults to 3; hosted runners and local
+# runs keep vitest's default. vitest 2 needs minWorkers equal to maxWorkers, or --maxWorkers=1 fails (minThreads/maxThreads conflict); both are global and reach every project pool.
+vitest_cap=()
+vitest_workers="${FX_VITEST_MAX_WORKERS:-}"
+if [ -z "$vitest_workers" ] && [ "${RUNNER_ENVIRONMENT:-}" = "self-hosted" ]; then
+  vitest_workers=3
+fi
+if [ -n "$vitest_workers" ]; then
+  case "$vitest_workers" in
+    *[!0-9]*|0|"") echo "FAILED FX_VITEST_MAX_WORKERS must be a positive integer, got '$vitest_workers'" >&2; exit 1 ;;
+  esac
+  vitest_cap=(--minWorkers="$vitest_workers" --maxWorkers="$vitest_workers")
+  echo "==> vitest workers: $vitest_workers (FX_VITEST_MAX_WORKERS or self-hosted default)"
+fi
+
 if [ "$mode" = full ]; then
   echo "==> pnpm test"
-  run env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN -u CLAUDE_CODE_OAUTH_TOKEN FX_FORBID_MODEL_CALLS=1 pnpm test
+  run env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN -u CLAUDE_CODE_OAUTH_TOKEN FX_FORBID_MODEL_CALLS=1 pnpm test ${vitest_cap[@]+"${vitest_cap[@]}"}
 elif [ "${#pkgs[@]}" -gt 0 ] && [ -z "${FX_CHECK_DRY_RUN:-}" ]; then
   echo "==> pnpm test (affected projects)"
   # The vitest project names for those directories, as vitest itself reports them.
@@ -110,13 +127,13 @@ elif [ "${#pkgs[@]}" -gt 0 ] && [ -z "${FX_CHECK_DRY_RUN:-}" ]; then
     [ -n "$name" ] && project_args+=(--project "$name")
   done <<< "$project_names"
   if [ "${#project_args[@]}" -gt 0 ]; then
-    env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN -u CLAUDE_CODE_OAUTH_TOKEN FX_FORBID_MODEL_CALLS=1 pnpm exec vitest run "${project_args[@]}"
+    env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN -u CLAUDE_CODE_OAUTH_TOKEN FX_FORBID_MODEL_CALLS=1 pnpm exec vitest run ${vitest_cap[@]+"${vitest_cap[@]}"} "${project_args[@]}"
   else
     echo "no vitest project under the affected packages"
   fi
 elif [ "${#pkgs[@]}" -gt 0 ]; then
   echo "==> pnpm test (affected projects)"
-  run env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN -u CLAUDE_CODE_OAUTH_TOKEN FX_FORBID_MODEL_CALLS=1 pnpm exec vitest run --project NAMES
+  run env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN -u CLAUDE_CODE_OAUTH_TOKEN FX_FORBID_MODEL_CALLS=1 pnpm exec vitest run ${vitest_cap[@]+"${vitest_cap[@]}"} --project NAMES
 else
   skipped "pnpm test" "no affected package"
 fi
