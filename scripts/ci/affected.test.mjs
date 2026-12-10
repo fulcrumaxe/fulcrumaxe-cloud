@@ -1472,6 +1472,13 @@ test("ci.yml: an edit inside the check job is a full run without e2e; an edit th
   assert.equal(inCheck.mode, "full");
   assert.equal(inCheck.trigger, ".github/workflows/**");
   assert.equal(inCheck.e2e, false);
+  // the required check is three jobs (check-static, the check-tests shards, the summary `check`): an edit in any of them is the same
+  const inShards = changeFrom(base, { [CI]: REAL_CI.replace("shard: [1, 2, 3, 4]", "shard: [1, 2, 3, 4, 5]") });
+  assert.equal(inShards.mode, "full");
+  assert.equal(inShards.e2e, false);
+  const inSummary = changeFrom(base, { [CI]: REAL_CI.replace("- name: All check parts succeeded", "- name: All check parts passed") });
+  assert.equal(inSummary.mode, "full");
+  assert.equal(inSummary.e2e, false);
   const inE2e = changeFrom(base, { [CI]: REAL_CI.replace("&& 125 || 60 }}", "&& 125 || 61 }}") });
   assert.equal(inE2e.mode, "full");
   assert.equal(inE2e.e2e, true);
