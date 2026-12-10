@@ -17,7 +17,11 @@ const ci = readFileSync(path.join(repoRoot, ".github/workflows/ci.yml"), "utf8")
 const noComments = (s) => s.replace(/^\s*#.*$/gm, "");
 const rerunScript = readFileSync(path.join(here, "rerun-ci-full.sh"), "utf8");
 
-const checkJob = ci.slice(ci.indexOf("\n  check:"), ci.indexOf("\n  workspace-e2e:"));
+// The required `check` is a summary job: the work is in `check-static` (everything but the vitest suite) and the
+// four `check-tests (<n>/4)` shards. `checkJob` is check-static, which holds every step the single job used to have.
+const checkJob = ci.slice(ci.indexOf("\n  check-static:"), ci.indexOf("\n  check-tests:"));
+const checkTestsJob = ci.slice(ci.indexOf("\n  check-tests:"), ci.indexOf("\n  check:"));
+const checkRequiredJob = ci.slice(ci.indexOf("\n  check:"), ci.indexOf("\n  workspace-e2e:"));
 // The key `workspace-e2e` is the SHARD job (check name `workspace-e2e-shard (<project> <n>/3)`); the required names
 // `workspace-e2e (<project>)` come from the summary job `workspace-e2e-required` that follows it.
 const e2eJob = ci.slice(ci.indexOf("\n  workspace-e2e:"), ci.indexOf("\n  workspace-e2e-required:"));
@@ -33,6 +37,7 @@ function stepsOf(job) {
   });
 }
 const checkSteps = stepsOf(checkJob);
+const checkTestsSteps = stepsOf(checkTestsJob);
 const e2eSteps = stepsOf(e2eJob);
 const runnerE2eSteps = stepsOf(runnerE2eJob);
 const stepNamed = (steps, name) => {
@@ -63,11 +68,12 @@ test("no plain scalar value contains a colon and a space (the shape GitHub rejec
   });
 });
 
-test("the workflow parses as YAML and has its five jobs", () => {
+test("the workflow parses as YAML and has its seven jobs", () => {
   const py = spawnSync("python3", ["-c", "import sys, json, yaml; print(json.dumps(yaml.safe_load(open(sys.argv[1]))))", path.join(repoRoot, ".github/workflows/ci.yml")], { encoding: "utf8" });
   assert.equal(py.status, 0, `ci.yml does not parse as YAML (or PyYAML is missing from the dev shell): ${py.stderr}`);
   const doc = JSON.parse(py.stdout);
-  assert.deepEqual(Object.keys(doc.jobs), ["pr-gates", "check", "workspace-e2e", "workspace-e2e-required", "e2e-runner"]);
+  assert.deepEqual(Object.keys(doc.jobs), ["pr-gates", "check-static", "check-tests", "check", "workspace-e2e", "workspace-e2e-required", "e2e-runner"]);
+  assert.deepEqual(doc.jobs["check-tests"].strategy.matrix.shard, [1, 2, 3, 4]);
   assert.deepEqual(doc.jobs["workspace-e2e"].strategy.matrix.project, ["desktop", "phone", "tablet"]);
   assert.deepEqual(doc.jobs["workspace-e2e"].strategy.matrix.shard, [1, 2, 3]);
   assert.deepEqual(doc.jobs["workspace-e2e-required"].strategy.matrix.project, ["desktop", "phone", "tablet"]);
@@ -356,7 +362,7 @@ test("ci.yml: the token stays read-only (top level contents read; jobs add at mo
   assert.deepEqual(ciDoc.permissions, { contents: "read" });
   for (const [name, job] of Object.entries(ciDoc.jobs)) {
     // the summary job only reads `needs`, so it gets no token scopes at all
-    assert.deepEqual(job.permissions, name === "workspace-e2e-required" ? {} : { contents: "read", "pull-requests": "read" }, name);
+    assert.deepEqual(job.permissions, ["workspace-e2e-required", "check"].includes(name) ? {} : { contents: "read", "pull-requests": "read" }, name);
   }
 });
 
@@ -819,7 +825,8 @@ test("the classifier's content rules still find what they look for in ci.yml", a
   const step = checkSteps.filter((s) => s.name === cw.test_step);
   assert.equal(step.length, 1, `exactly one step named "${cw.test_step}"`);
   assert.match(step[0].text, /\n {8}run: nix develop .#ci --command node --test( [A-Za-z0-9_./-]+\.test\.mjs)+\s*$/);
-  assert.match(ci, new RegExp(`\\n  ${cw.unit_job}:\\n`));
+  assert.deepEqual(cw.unit_job.split(","), ["check-static", "check-tests", "check"]);
+  for (const name of cw.unit_job.split(",")) assert.match(ci, new RegExp(`\\n  ${name}:\\n`));
   assert.match(ci, /\n {2}workspace-e2e:\n/);
   // the e2e shard job does not read anything the check job produces
   assert.doesNotMatch(noComments(e2eJob), /needs:/);
@@ -2835,12 +2842,14 @@ test("same tree: required check names, timeouts and permissions are unchanged", 
   assert.equal(doc.jobs["workspace-e2e-required"]["timeout-minutes"], 5);
   // Rollups (scripts/ci/rollup-position.mjs, DORMANT unless vars.ROLLUP_ENABLED is 'true'): only then do merge queue runs get the wait (settle + 80 min cap) on top; every other run keeps the old backstop.
   const t = (j) => doc.jobs[j]["timeout-minutes"];
-  assert.deepEqual([t("check"), t("workspace-e2e"), t("e2e-runner")], [
+  assert.equal(t("check"), 5);
+  assert.equal(t("check-tests"), t("check-static"));
+  assert.deepEqual([t("check-static"), t("workspace-e2e"), t("e2e-runner")], [
     "${{ github.event_name == 'merge_group' && vars.ROLLUP_ENABLED == 'true' && 175 || 90 }}",
     "${{ github.event_name == 'merge_group' && vars.ROLLUP_ENABLED == 'true' && 125 || 60 }}",
     "${{ github.event_name == 'merge_group' && vars.ROLLUP_ENABLED == 'true' && 115 || 30 }}",
   ]);
-  for (const j of ["check", "workspace-e2e", "e2e-runner"]) assert.deepEqual(doc.jobs[j].permissions, { contents: "read", "pull-requests": "read" });
+  for (const j of ["check-static", "check-tests", "workspace-e2e", "e2e-runner"]) assert.deepEqual(doc.jobs[j].permissions, { contents: "read", "pull-requests": "read" });
   assert.deepEqual(doc.permissions, { contents: "read" });
 });
 
@@ -2861,7 +2870,10 @@ function workflowBeforeR3() {
   const e2eBefore = dropEnv(e2eRaw).replace(/run: nix develop[^\n]*affected\.mjs[^\n]*/, 'run: nix develop .#ci --command node scripts/ci/affected.mjs --base HEAD^1 --head HEAD --force-full "$CI_FORCE_FULL" --labels-api --github --e2e-step');
   assert.notEqual(checkBefore, checkRaw);
   assert.notEqual(e2eBefore, e2eRaw);
-  return ci.replace(checkRaw, checkBefore).replace(e2eRaw, e2eBefore);
+  // the check-tests shards carry the same scope step, byte for byte
+  assert.equal(ci.split(checkRaw).length - 1, 2, "check-static and check-tests share one CI scope step text");
+  assert.equal(stepNamed(checkTestsSteps, "CI scope").raw, checkRaw);
+  return ci.replaceAll(checkRaw, checkBefore).replace(e2eRaw, e2eBefore);
 }
 
 test("R3 before/after: the workflow differs from its pre-R3 form only in the allowed lines of the two scope steps", () => {
@@ -2979,4 +2991,153 @@ test("R3: for a docs-only queue run every required context still ends success (n
   // the e2e-runner job has no scope step on a merge group (its `Overlay scope` is private pull request only), so its context is `success` as before
   assert.equal(runs(stepNamed(runnerE2eSteps, "Overlay scope"), ctxFor("merge_group", true)), false);
   // the same flag semantics as a pull request: affected.mjs sets CI_SCOPE_E2E=false for a docs-only answer (see affected.test.mjs, "merge group CLI")
+});
+
+// ---- the sharded `check`: check-static + check-tests (1/4)..(4/4) + the required summary job --------------------
+// The required name `check` is a summary job; check-static runs everything but the vitest suite and the four
+// check-tests shards run that suite. The Gate 1 tooling on the private plane reads these exact names and headers.
+import { shardCountFromWorkflow, unionProblems } from "./vitest-shard-union.mjs";
+
+const SHARED_WITH_SHARDS = [
+  "Install Nix (hosted)",
+  "Nix store cache (hosted)",
+  "pnpm store cache (hosted)",
+  "Allow Chromium's user-namespace sandbox (hosted)",
+  "CI scope",
+  "CI scope (push to main)",
+  "CI scope (push to private main)",
+  "Paired copy",
+  "Rollup",
+  "Same tree",
+];
+
+test("check-tests: four shards named check-tests (<n>/4), never skipped at job level, on the guarded runner", () => {
+  const job = ciDoc.jobs["check-tests"];
+  assert.equal(job.name, "check-tests (${{ matrix.shard }}/4)");
+  assert.deepEqual(job.strategy, { "fail-fast": false, matrix: { shard: [1, 2, 3, 4] } });
+  assert.equal(job.if, "vars.CI_DISABLED != 'true'");
+  assert.equal(job["runs-on"], GUARD);
+  const checkout = job.steps[0];
+  assert.match(checkout.uses, /^actions\/checkout@/);
+  assert.deepEqual(checkout.with, { "persist-credentials": false, "fetch-depth": 2 });
+  assert.equal(shardCountFromWorkflow(ci), 4);
+});
+
+test("check-tests: the shared steps are check-static's, byte for byte, in the same order", () => {
+  const names = checkTestsSteps.map((x) => x.name).filter((n) => !n.startsWith("uses:"));
+  assert.deepEqual(names.slice(1), [...SHARED_WITH_SHARDS, "Run checks"]);
+  for (const n of SHARED_WITH_SHARDS) assert.equal(stepNamed(checkTestsSteps, n).text.trimEnd(), stepNamed(checkSteps, n).text.trimEnd(), n);
+  // the order in check-static is the same (other steps sit between them there)
+  const at = (n) => checkSteps.findIndex((x) => x.name === n);
+  for (let i = 1; i < SHARED_WITH_SHARDS.length; i++) assert.ok(at(SHARED_WITH_SHARDS[i - 1]) < at(SHARED_WITH_SHARDS[i]), SHARED_WITH_SHARDS[i]);
+});
+
+test("check-tests: Run checks has check-static's condition and runs check.sh's tests part for its own shard; the once-only steps stay in check-static", () => {
+  const shard = stepNamed(checkTestsSteps, "Run checks");
+  const stat = stepNamed(checkSteps, "Run checks");
+  assert.equal(ifOf(shard), OVERLAY_OFF);
+  assert.equal(ifOf(stat), OVERLAY_OFF);
+  assert.match(shard.text, /\n {10}FX_CHECK_PART: tests\n/);
+  assert.match(shard.text, /\n {10}FX_CHECK_SHARD: \$\{\{ matrix\.shard \}\}\/4\n/);
+  assert.match(stat.text, /\n {10}FX_CHECK_PART: static\n/);
+  assert.doesNotMatch(stat.text, /FX_CHECK_SHARD/);
+  for (const s of [shard, stat]) {
+    assert.match(s.text, /if \[ "\$GITHUB_EVENT_NAME" != pull_request \]; then unset FX_CHECK_AFFECTED; fi\n\s+nix develop \.#ci --command bash scripts\/check\.sh/);
+  }
+  for (const n of ["Secret scan of the change", "Migration compatibility lint", "Migration lint and secret scan tests", "Overlay checks", "Runner protocol tests on Node 22"]) {
+    assert.ok(checkSteps.some((x) => x.name === n), `${n} is in check-static`);
+    assert.ok(!checkTestsSteps.some((x) => x.name === n), `${n} runs once, not per shard`);
+  }
+});
+
+test("check: the required name is a summary job that needs every part and passes only when all succeeded", () => {
+  const job = ciDoc.jobs.check;
+  assert.deepEqual(job.needs, ["check-static", "check-tests"]);
+  assert.equal(job.if, "vars.CI_DISABLED != 'true' && always()");
+  assert.equal(job["runs-on"], GUARD);
+  assert.deepEqual(job.permissions, {});
+  assert.equal(job.name, undefined, "the check name is the job key, `check`");
+  assert.deepEqual(job.steps.map((x) => x.name), ["All check parts succeeded"]);
+  assert.doesNotMatch(checkRequiredJob, /- name: Run checks|scripts\/check\.sh|actions\/checkout/);
+  const step = job.steps[0];
+  assert.deepEqual(step.env, { STATIC_RESULT: "${{ needs.check-static.result }}", TESTS_RESULT: "${{ needs.check-tests.result }}" });
+  const results = ["success", "failure", "cancelled", "skipped"];
+  for (const a of results) {
+    for (const b of results) {
+      const r = spawnSync("bash", ["-euo", "pipefail", "-c", step.run], { env: { PATH: process.env.PATH, STATIC_RESULT: a, TESTS_RESULT: b }, encoding: "utf8" });
+      assert.equal(r.status === 0, a === "success" && b === "success", `${a}/${b}`);
+    }
+  }
+});
+
+test("check.sh parts: static prints no vitest header, tests prints only its shard's, and together they are a whole run", () => {
+  const whole = checkSh({});
+  const stat = checkSh({ FX_CHECK_PART: "static" });
+  const part = checkSh({ FX_CHECK_PART: "tests", FX_CHECK_SHARD: "3/4" });
+  assert.equal(stat.status, 0, stat.err);
+  assert.equal(part.status, 0, part.err);
+  assert.ok(!stat.headers.some((h) => h === "==> pnpm test" || h.startsWith("==> pnpm test ")), stat.headers.join("\n"));
+  assert.ok(stat.headers.includes("==> vitest shard coverage"));
+  assert.ok(stat.lines.includes("(dry run) node scripts/ci/vitest-shard-union.mjs"));
+  // the browser tier really runs in the static part (not printed as skipped), and nothing is skipped in either part
+  assert.ok(stat.lines.includes("(dry run) pnpm --filter @fx/sitekit-checks test:browser"));
+  assert.doesNotMatch(stat.out, /-- skipped,|SKIPPED browser tier/);
+  // the Gate 1 reader (private scripts/lib/ci_check_layout.py) pins the shard header to `(shard i/4)` and the count to 4
+  assert.equal(part.headers.filter((h) => h.startsWith("==> pnpm test")).length, 1);
+  assert.deepEqual(part.headers, ["==> pnpm install", "==> pnpm test (shard 3/4)"]);
+  assert.ok(part.lines.some((l) => /^\(dry run\) env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN -u CLAUDE_CODE_OAUTH_TOKEN FX_FORBID_MODEL_CALLS=1 pnpm exec vitest run --shard=3\/4$/.test(l)));
+  assert.doesNotMatch(part.out, /test:guard|-- skipped|SKIPPED/);
+  for (const r of [stat, part, whole]) assert.equal(r.lines.filter((l) => l === "check.sh: all checks passed").length, 1);
+  // static + one shard's vitest step = the whole run's steps, in order
+  const merged = stat.headers.filter((h) => h !== "==> vitest shard coverage");
+  merged.splice(whole.headers.indexOf("==> pnpm test"), 0, "==> pnpm test");
+  assert.deepEqual(merged, whole.headers);
+  // the whole run is unchanged by the parts: no part line, no coverage step
+  assert.doesNotMatch(whole.out, /check\.sh: part|vitest shard coverage/);
+});
+
+test("check.sh parts: affected mode narrows each part the same way", () => {
+  const part = checkSh({ FX_CHECK_PART: "tests", FX_CHECK_SHARD: "1/4", FX_CHECK_AFFECTED: "packages/env-spec" });
+  assert.equal(part.status, 0, part.err);
+  assert.deepEqual(part.headers, ["==> pnpm install", "==> pnpm test (affected projects, shard 1/4)"]);
+  assert.ok(part.out.includes("--project NAMES --shard=1/4"));
+  const none = checkSh({ FX_CHECK_PART: "tests", FX_CHECK_SHARD: "1/4", FX_CHECK_AFFECTED: "none" });
+  assert.deepEqual(none.headers, ["==> pnpm install", "==> pnpm test -- skipped, no affected package"]);
+  const stat = checkSh({ FX_CHECK_PART: "static", FX_CHECK_AFFECTED: "packages/env-spec" });
+  assert.ok(stat.headers.includes("==> pnpm lint (affected packages)"));
+  assert.ok(!stat.headers.some((h) => h.startsWith("==> pnpm test ") || h === "==> pnpm test"));
+});
+
+test("check.sh parts: a misspelt part, a bad shard, or a shard without the tests part is refused before anything runs", () => {
+  for (const env of [
+    { FX_CHECK_PART: "test" },
+    { FX_CHECK_PART: "tests" },
+    { FX_CHECK_PART: "tests", FX_CHECK_SHARD: "0/4" },
+    { FX_CHECK_PART: "tests", FX_CHECK_SHARD: "5/4" },
+    { FX_CHECK_PART: "tests", FX_CHECK_SHARD: "1/4x" },
+    { FX_CHECK_PART: "static", FX_CHECK_SHARD: "1/4" },
+    { FX_CHECK_SHARD: "1/4" },
+  ]) {
+    const r = checkSh(env);
+    assert.equal(r.status, 2, JSON.stringify(env));
+    assert.deepEqual(r.headers, [], JSON.stringify(env));
+  }
+});
+
+test("shard coverage: the union check reports a dropped, a doubled and a foreign file, and passes an exact partition", () => {
+  const all = ["p\ta.test.ts", "p\tb.test.ts", "q\ta.test.ts"];
+  assert.deepEqual(unionProblems(all, [["p\ta.test.ts"], ["q\ta.test.ts", "p\tb.test.ts"]]), []);
+  assert.deepEqual(unionProblems(all, [["p\ta.test.ts"], ["q\ta.test.ts"]]), ["dropped: p\tb.test.ts"]);
+  assert.deepEqual(unionProblems(all, [["p\ta.test.ts", "p\tb.test.ts"], ["q\ta.test.ts", "p\tb.test.ts"]]), ["run 1 extra time(s): p\tb.test.ts"]);
+  assert.deepEqual(unionProblems(all, [all, ["r\tz.test.ts"]]), ["not in the unsharded run: r\tz.test.ts"]);
+  // a file two projects both run must be run twice, once per project
+  assert.deepEqual(unionProblems(["p\ta", "p\ta"], [["p\ta"], []]), ["dropped: p\ta"]);
+});
+
+test("shard coverage: the shard count is read from the check-tests matrix, and a mismatched name or matrix gives none", () => {
+  assert.equal(shardCountFromWorkflow(ci), 4);
+  assert.equal(shardCountFromWorkflow(ci.replace("shard: [1, 2, 3, 4]", "shard: [1, 2, 3]")), null);
+  assert.equal(shardCountFromWorkflow(ci.replace("shard: [1, 2, 3, 4]", "shard: [1, 2, 4, 3]")), null);
+  assert.equal(shardCountFromWorkflow(ci.replace("name: check-tests (${{ matrix.shard }}/4)", "name: check-tests (${{ matrix.shard }})")), null);
+  assert.equal(shardCountFromWorkflow("jobs:\n  check:\n"), null);
 });

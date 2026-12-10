@@ -249,19 +249,19 @@ function stepRun(name) {
   return body.join("\n");
 }
 
-test("ci.yml runs the lint, its tests and the secret scan inside the required check job", () => {
-  const checkJob = ci.slice(ci.indexOf("\n  check:"), ci.indexOf("\n  workspace-e2e:"));
+test("ci.yml runs the lint, its tests and the secret scan in check-static, a part of the required check", () => {
+  const checkJob = ci.slice(ci.indexOf("\n  check-static:"), ci.indexOf("\n  check-tests:"));
   for (const name of ["Migration compatibility lint", "Migration lint and secret scan tests", "Secret scan of the change"]) {
-    assert.ok(checkJob.includes(`- name: ${name}`), `${name} must be a step of the check job`);
+    assert.ok(checkJob.includes(`- name: ${name}`), `${name} must be a step of the check-static job`);
   }
   assert.match(stepRun("Migration compatibility lint"), /check-migration-compat\.mjs/);
   assert.match(stepRun("Migration lint and secret scan tests"), /check-migration-compat\.test\.mjs/);
   assert.ok(ci.indexOf("- name: Migration compatibility lint") < ci.indexOf("- name: Run checks"), "fails fast, before check.sh");
 });
 
-/** All step blocks of the check job, in order: [{ name, text }]. */
+/** All step blocks of the check-static job (the required check's non-test part), in order: [{ name, text }]. */
 function checkJobSteps() {
-  const job = ci.slice(ci.indexOf("\n  check:"), ci.indexOf("\n  workspace-e2e:"));
+  const job = ci.slice(ci.indexOf("\n  check-static:"), ci.indexOf("\n  check-tests:"));
   const parts = job.split(/\n(?=      - (?:name|uses):)/).slice(1);
   return parts.map((text) => ({ text, name: (/^ {6}- name: (.*)$/m.exec(text) ?? [, text.split("\n")[0]])[1] }));
 }
@@ -287,7 +287,8 @@ test("the new steps cannot be skipped or made non-fatal", () => {
     assert.doesNotMatch(text, /^\s+if:/m, `${name} has an if:`);
     assert.doesNotMatch(text, /continue-on-error/, `${name} has continue-on-error`);
   }
-  assert.doesNotMatch(ci.slice(ci.indexOf("\n  check:"), ci.indexOf("\n  workspace-e2e:")), /^ {4}continue-on-error/m);
+  // none of the jobs behind the required check (check-static, the check-tests shards, the summary) is non-fatal
+  assert.doesNotMatch(ci.slice(ci.indexOf("\n  check-static:"), ci.indexOf("\n  workspace-e2e:")), /^ {4}continue-on-error/m);
 });
 
 test("the new steps keep every job on the guarded runner expression", () => {

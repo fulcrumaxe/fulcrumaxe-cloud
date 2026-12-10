@@ -39,8 +39,8 @@
   "ci_workflow": {
     "file": ".github/workflows/ci.yml",
     "test_step": "Migration lint and secret scan tests",
-    "unit_job": "check",
-    "reason": "ci.yml is a full-run trigger and, when its diff touches anything outside the check job, an e2e trigger. A diff confined to the run line of the node-test step (the list of test files) is neither: that step runs on every pull request anyway. A diff confined to the check job is a full-run trigger but not an e2e one: the workspace-e2e job is a separate job with its own checkout. Any other workflow file is a full-run trigger and never an e2e one"
+    "unit_job": "check-static,check-tests,check",
+    "reason": "ci.yml is a full-run trigger and, when its diff touches anything outside the jobs of the required check (check-static, check-tests and the summary job check), an e2e trigger. A diff confined to the run line of the node-test step (the list of test files) is neither: that step runs on every pull request anyway. A diff confined to those jobs is a full-run trigger but not an e2e one: the workspace-e2e job is a separate job with its own checkout. Any other workflow file is a full-run trigger and never an e2e one"
   },
   "e2e_paths": [
     {"glob":"pnpm-lock.yaml","reason":"the lockfile changes what the specs' app resolves"},
