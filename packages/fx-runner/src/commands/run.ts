@@ -49,7 +49,7 @@ import { createTwinSyncHandler } from "../setup/twinSync.js";
 import { appArmorBlocksUserns } from "../setup/usernsDetect.js";
 import { createTwinSyncDirectHandler } from "../setup/twinSyncDirect.js";
 import { createProjectSetupHandler, setupHandlerFor } from "../setup/projectSetup.js";
-import { createHostSetupVm, type HostGuestDeps } from "../setup/hostGuest.js";
+import { createHostSetupVm, type HostGuestDeps, type HostGuestScope } from "../setup/hostGuest.js";
 import { carryCapabilityArmed, createStateCarryClient } from "../engineSession/carryClient.js";
 import { createEngineLeaseGuard, createEngineSessionHandlers, createSessionLock, lockSessionHandlers, sessionStopperOf, type SessionStopper } from "../engineSession/lifecycle.js";
 import { createRepoTokenRefresher } from "../engineSession/repoToken.js";
@@ -63,7 +63,7 @@ import { createRepoLookup } from "../engineSession/repoLookup.js";
 import { createSetupRepos } from "../setup/setupRepos.js";
 import { daemonInventorySource, daemonSandboxLifecycle } from "../vm/sandboxd/management.js";
 import { createMicrovmGate } from "../daemon/microvmGate.js";
-import { budgetsOf, capUnenforced, detectScopeSupport, JOBS_REFUSED_LINE, setUpJobLimits, UNENFORCED_LINE, type Budgets, type CloserSupport, type JobLimits } from "../sandbox/jobLimits.js";
+import { budgetsOf, capUnenforced, createCloserLimits, createLiveJobLimits, detectCloser, detectScopeSupport, JOBS_REFUSED_LINE, setUpJobLimits, UNENFORCED_LINE, type Budgets, type CloserSupport, type JobLimits } from "../sandbox/jobLimits.js";
 import { createJobsInHand } from "../daemon/jobsInHand.js";
 import { readVerifyAnswer } from "../daemon/answerFile.js";
 import { createVerifyLocal } from "../daemon/verifyLocal.js";
@@ -82,7 +82,7 @@ import { createHostLoadReporter } from "../daemon/hostLoad.js";
 import { startEngineBridge, type EngineBridge, type EngineBridgePorts } from "../engineBridge/daemon.js";
 import { createEventsUploader } from "../engineBridge/upload.js";
 import { createRunnerClient } from "../daemon/client.js";
-import { createSandboxGate } from "../daemon/sandboxGate.js";
+import { createSandboxGate, type SandboxGate } from "../daemon/sandboxGate.js";
 import type { EngineKit } from "../daemon/engineKit.js";
 import { createGitPath } from "../daemon/gitPath.js";
 import { createGitPathA } from "../daemon/gitPathA.js";
@@ -424,9 +424,28 @@ export async function runCommand(ctx: CommandContext, host: RunHost, hooks: RunH
   // Per-job hard limits (D#6 C43-5): tried once here. Without them the runner holds back (2 jobs, 1 heavy) and says so.
   const footprints = createFootprintStore(stateDir);
   const budgets = (): Budgets => budgetsOf(loadSettings(stateDir), footprints.classEstimate("heavy").memBytes, hooks.probe?.read().totalMemBytes ?? machineMemoryBytes());
-  const { enforced, limits, reason, closer } = hooks.jobLimits ?? (await setUpJobLimits({ platform: host.platform, uid: host.uid, runtimeDir: host.xdgRuntimeDir, searchPath, capture: host.engine.capture, isDir: host.sandbox.isDir, readText: host.sandbox.readText, ...(host.closerStat === undefined ? {} : { stat: host.closerStat }) }, budgets));
-  if (closer?.ok === false) ctx.out(`fx-runner: ${JOBS_REFUSED_LINE} (${closer.reason})`);
-  else if (!enforced) ctx.out(`fx-runner: ${UNENFORCED_LINE}${reason === undefined ? "" : ` (${reason})`}`);
+  const limitDeps = { platform: host.platform, uid: host.uid, runtimeDir: host.xdgRuntimeDir, searchPath, capture: host.engine.capture, isDir: host.sandbox.isDir, readText: host.sandbox.readText, ...(host.closerStat === undefined ? {} : { stat: host.closerStat }) };
+  const setUp = hooks.jobLimits ?? (await setUpJobLimits(limitDeps, budgets));
+  const { reason, closer } = setUp;
+  // The closer is looked for again whenever the claim gate asks (below), and the limits are rebuilt from the new answer, so the gate and `wrap` always use the same python3. A fixed setup from a test is never looked at again.
+  const liveLimits = createLiveJobLimits(
+    setUp,
+    hooks.jobLimits !== undefined || host.platform !== "linux"
+      ? undefined
+      : {
+          detect: () => detectCloser(limitDeps),
+          rebuild: async (found) => {
+            // The whole set-up is tried again (the scope tools carry the python3 path). When the scope probe fails now, what comes back is the closer alone and `enforced` false: the previous scope tools are not kept (they name the
+            // python3 that just changed), and the concurrency cap below reads `liveLimits.enforced()`, so jobs are never run at the full number with no memory or task limit.
+            const again = await setUpJobLimits(limitDeps, budgets);
+            if (liveLimits.enforced() && !again.enforced) ctx.out(`fx-runner: ${UNENFORCED_LINE}${again.reason === undefined ? "" : ` (${again.reason})`}`);
+            return { limits: again.limits ?? createCloserLimits(found), closer: again.closer ?? found, enforced: again.enforced, ...(again.scope === undefined ? {} : { scope: again.scope }) };
+          },
+        },
+  );
+  const limits = liveLimits.limits;
+  if (closer?.ok === false) ctx.out(`fx-runner: ${JOBS_REFUSED_LINE} (${closer.reason}); the runner looks again at least every 5 minutes, so once python3 is fixed it takes jobs without a restart`);
+  else if (!setUp.enforced) ctx.out(`fx-runner: ${UNENFORCED_LINE}${reason === undefined ? "" : ` (${reason})`}`);
 
   const ledgerFile = path.join(stateDir, LEDGER_FILE);
   removeStaleLedgerTemp(ledgerFile, ctx.now());
@@ -684,14 +703,27 @@ export async function runCommand(ctx: CommandContext, host: RunHost, hooks: RunH
     // (the directories are updated in place: every user of `envOptions` reads them when it builds an environment).
     const osGate = createSandboxGate({
       now: ctx.now,
-      probe: () => {
+      probe: async () => {
         const found = sandboxDirs(host, searchPath);
         toolDirs.splice(0, toolDirs.length, ...found, ...toolchainDirs.filter((dir) => !found.includes(dir)));
-        return probeMachine({ platform: host.platform, home, stateDir, binaryPath, xdgCacheHome: host.xdgCacheHome, searchPath }, host.sandbox);
+        const probed = await probeMachine({ platform: host.platform, home, stateDir, binaryPath, xdgCacheHome: host.xdgCacheHome, searchPath }, host.sandbox);
+        return probed;
       },
     });
     // D#587 B-5a part 3: a runner set to `microvm` that cannot start a VM names one of four `microvm_*` reasons and takes no job; it never falls back to the OS sandbox.
-    const gate = createMicrovmGate({ engine: () => loadSettings(stateDir).sandboxEngine ?? "os_sandbox", facts: host.vmFacts, now: ctx.now, limitsBlocked: () => vmLimitsBlock(stateDir) !== undefined, inner: osGate });
+    // A machine with no usable python3 cannot start an OS-sandbox job (`createCloserLimits` refuses every one), so it says so on the claim and takes none, the way it does for a missing bubblewrap:
+    // never claim a job to refuse it. The closer is looked for again first (the sandbox gate keeps a pass, so python3 going bad is seen here, and one that is fixed is seen without a restart), and the answer is the
+    // one `wrap` uses. A runner set to the microVM engine runs its jobs in a VM, which does not use the closer. The sandbox's own reason, when it has one, is the more useful to show first.
+    const closerGate: SandboxGate = {
+      async check() {
+        await liveLimits.refresh();
+        const state = await osGate.check();
+        const found = liveLimits.closer();
+        if (state.open && found?.ok === false && (loadSettings(stateDir).sandboxEngine ?? "os_sandbox") !== "microvm") return { open: false, reason: "probe_failed_other" };
+        return state;
+      },
+    };
+    const gate = createMicrovmGate({ engine: () => loadSettings(stateDir).sandboxEngine ?? "os_sandbox", facts: host.vmFacts, now: ctx.now, limitsBlocked: () => vmLimitsBlock(stateDir) !== undefined, inner: closerGate });
     let lastReason: string | undefined;
     // The two local-only engine blocks are said once each time they begin (the claim loop's own lines are about the sandbox gate's reasons).
     let lastVmBlock: ClaimBlock | VmRunBlock | undefined;
@@ -919,7 +951,7 @@ export async function runCommand(ctx: CommandContext, host: RunHost, hooks: RunH
       const setupRepos = createSetupRepos({ git: setupParts.git, gitLarge: setupParts.gitLarge, mirrors, workspaceRoot, scratchDir: setupParts.scratch });
       const setupWith = (slice: Parameters<typeof createProjectSetupHandler>[0]["vm"]) => createProjectSetupHandler({ client, vm: slice, engineStateHome: home, usernsBlocked: () => appArmorBlocksUserns(host.sandbox, findTool("bwrap", searchPath), searchPath), apply: setupParts.apply, logDir: path.join(home, ".local", "state", "fx-runner", "setup"), push: { git: setupParts.git, client, revoke: (token) => setupRevoker.revokeToken(token), snapshotsRoot: path.join(stateDir, "git-snapshots") }, repos: setupRepos });
       const guestPath = cleanEnv(credentials, envOptions).PATH ?? searchPath;
-      const guestDeps: HostGuestDeps | undefined = host.engine.installCapture === undefined || host.selfCommand === undefined ? undefined : { start: host.engine.installCapture, host: host.sandbox, platform: host.platform, home, stateDir, binaryDir: path.dirname(binaryPath), jobsRoot: path.join(path.dirname(mirrorsRoot), "setup-guests"), cacheDir: path.dirname(mirrorsRoot), searchPath: guestPath, selfCommand: host.selfCommand, uid: host.uid, wsl: host.sandbox.wsl, closer };
+      const guestDeps: HostGuestDeps | undefined = host.engine.installCapture === undefined || host.selfCommand === undefined ? undefined : { start: host.engine.installCapture, host: host.sandbox, platform: host.platform, home, stateDir, binaryDir: path.dirname(binaryPath), jobsRoot: path.join(path.dirname(mirrorsRoot), "setup-guests"), cacheDir: path.dirname(mirrorsRoot), searchPath: guestPath, selfCommand: host.selfCommand, uid: host.uid, wsl: host.sandbox.wsl, closer: () => liveLimits.closer() };
       const standardVm = guestDeps === undefined ? undefined : createHostSetupVm(guestDeps);
       const setupHandler = setupHandlerFor({ microvm: vmDeps === undefined ? undefined : setupWith(vmDeps), standard: standardVm === undefined ? undefined : setupWith(standardVm) }, () => effectiveEngine(engine, loadSettings(stateDir).sandboxEngine));
       // D#845 ON-15b: `engine_update` runs on the same two guests; the repository's name comes from this machine's own mirror and the base is the mirror's default-branch tip after a sync.
@@ -975,15 +1007,21 @@ export async function runCommand(ctx: CommandContext, host: RunHost, hooks: RunH
               ...sessionCommon,
             });
       const scopes = guestDeps === undefined || sessionCommon === undefined ? undefined : await detectScopeSupport({ platform: host.platform, uid: host.uid, runtimeDir: host.xdgRuntimeDir, searchPath, capture: host.engine.capture, isDir: host.sandbox.isDir, readText: host.sandbox.readText, ...(host.closerStat === undefined ? {} : { stat: host.closerStat }) });
+      // An engine session's scoped start reads the live scope tools for every call (`HostGuestDeps.scope` as a function). A runner with a fixed set-up from a test has no rebuild, so it keeps what was detected here.
+      const fixedSetup = hooks.jobLimits !== undefined || host.platform !== "linux";
+      const scopeNow = (): HostGuestScope | undefined => {
+        const found = fixedSetup ? (scopes?.ok === true ? { tools: scopes.tools, runtimeDir: scopes.runtimeDir } : undefined) : liveLimits.scope();
+        return found === undefined ? undefined : { ...found, budget: budgets().heavy };
+      };
       // A standard-tier machine whose user manager cannot hold a scope says why, once, in a fixed sentence. The standard tier never lists the session capability yet (its session is an idle holder with no channel), and the cloud refuses a start for it by name.
-      if (scopes?.ok === false && sessionCommon !== undefined && vm === undefined) ctx.out(`fx-runner: engine sessions are not available on this machine (${scopes.reason})`);
+      if (scopes?.ok === false && sessionCommon !== undefined && vm === undefined) ctx.out(`fx-runner: engine sessions are not available on this machine as of start-up (${scopes.reason}); this is checked once, so restart the runner after the machine is fixed`);
       // D#587 bug 21: the standard tier's model relay (host-side token, placeholder in the sandbox), only where the supervisor is on
       const standardRelay = host.engineSupervise === true ? createStandardRelay({ readToken: () => readVmToken(stateDir, ctx.uid, host.vmEnvToken ?? (() => undefined)) }) : undefined;
       const standardSessions =
-        guestDeps === undefined || sessionCommon === undefined || scopes?.ok !== true
+        guestDeps === undefined || sessionCommon === undefined
           ? undefined
           : (() => {
-              const parts = createStandardSessionParts({ guest: { ...guestDeps, jobsRoot: path.join(path.dirname(mirrorsRoot), "engine-sessions", "roots"), cacheDir: path.dirname(mirrorsRoot), scope: { tools: scopes.tools, runtimeDir: scopes.runtimeDir, budget: budgets().heavy }, ...(standardRelay === undefined ? {} : { modelRelay: { inject: standardRelay.inject } }) }, xdgRuntimeDir: host.xdgRuntimeDir, capture: host.engine.capture, now: () => ctx.now(), hostMayUse: (unit) => hostMayUseUnit({ uid: host.uid, kill: host.kill, home: host.engineBridgeOptions?.home, stateDirOverride: host.engineBridgeOptions?.engineStateDirOverride, runnerStateDir: stateDir }, unit), scopeArgvs: host.scopeArgvs, supervise: host.engineSupervise === true ? { claudePath: binaryPath } : undefined });
+              const parts = createStandardSessionParts({ guest: { ...guestDeps, jobsRoot: path.join(path.dirname(mirrorsRoot), "engine-sessions", "roots"), cacheDir: path.dirname(mirrorsRoot), scope: scopeNow, ...(standardRelay === undefined ? {} : { modelRelay: { inject: standardRelay.inject } }) }, xdgRuntimeDir: host.xdgRuntimeDir, capture: host.engine.capture, now: () => ctx.now(), hostMayUse: (unit) => hostMayUseUnit({ uid: host.uid, kill: host.kill, home: host.engineBridgeOptions?.home, stateDirOverride: host.engineBridgeOptions?.engineStateDirOverride, runnerStateDir: stateDir }, unit), scopeArgvs: host.scopeArgvs, supervise: host.engineSupervise === true ? { claudePath: binaryPath } : undefined });
               standardInventory.source = { list: parts.inventory };
               return createEngineSessionHandlers({ vm: parts.vm, port: () => parts.port, state: parts.state, wipeToken: parts.wipeToken, repoToken, putRepoToken: parts.putToken, ...(standardRelay === undefined ? {} : { standardRelay }), tier: "unit", minGuestMb: 1, get paths() { return parts.paths(); }, get engineDir() { return path.join(path.dirname(parts.paths().workspace), ".fx-engine"); }, ...sessionCommon });
             })();
@@ -1062,7 +1100,7 @@ export async function runCommand(ctx: CommandContext, host: RunHost, hooks: RunH
           probe: withReservedMemory(hooks.probe ?? realResourceProbe({ platform: host.platform, diskPaths: [workspaceRoot, path.dirname(mirrorsRoot)], vmStatText: () => vmStat }), () => appBackends?.reservedBytes() ?? 0),
           footprints,
           ...(limits?.peak === undefined ? {} : { scopePeak: (runId: string) => limits.peak?.(runId), releaseScope: (runId: string) => limits.release?.(runId) }),
-          settings: () => capUnenforced(loadSettings(stateDir), enforced),
+          settings: () => capUnenforced(loadSettings(stateDir), liveLimits.enforced()),
           heavyBudgetBytes: () => budgets().heavy.memoryBytes,
           paused: () => isPaused(stateDir) || isDraining(stateDir) || claimBlockReason(stateDir) !== undefined || vmBlocked(),
           usage: () => usage.state(),

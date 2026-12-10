@@ -27,7 +27,7 @@ import { runCli } from "../../src/cli.js";
 import type { ResourceProbe } from "../../src/daemon/resources.js";
 import { localTools, pidIsAlive, runCommand, type RunHooks, type RunHost } from "../../src/commands/run.js";
 import { readEntries, requestTakeover, takeoverState } from "../../src/watch/layout.js";
-import { authText, fixtureText, makeFake, type Fake } from "../engines/claude/harness.js";
+import { authText, countingSpawn, fixtureText, makeFake, type Fake } from "../engines/claude/harness.js";
 import { manualClock, until } from "../helpers/manualClock.js";
 import { fakeSandboxHost } from "../helpers/fakeSandboxHost.js";
 import { WSL2_KERNEL, fakeWslMachine, type WslMachineOptions } from "../helpers/fakeWslMachine.js";
@@ -1728,19 +1728,157 @@ describe("6. the claim gate in the composed daemon (D#6 R4a-6, C16 section 1.3)"
     expect((await stop(run)).code).toBe(0);
   });
 
-  it("D#587: a machine with no usable python3 says at start-up that jobs will not start, with the closer's own reason; a job it is handed fails to start and no agent process is spawned", async () => {
+  const NO_PYTHON = "python3 can be changed by its group or by other users: install the system python3 package (any python3 on PATH that passes these checks is enough), so job limits can close inherited descriptors";
+
+  it("D#587: a machine with no usable python3 says at start-up that jobs will not start, with the closer's own reason, and says on the claim that its sandbox is unusable: the job stays queued, is never leased, no agent process is spawned", async () => {
     const job = queuedJob();
     cloud.enqueue(job);
     fake.set("hang", "");
-    const reason = "python3 can be changed by its group or by other users: install the system python3 package and put it first on PATH, so job limits can close inherited descriptors";
-    const refusing = createCloserLimits({ ok: false, reason });
-    const run = start({ hooks: { jobLimits: { enforced: false, limits: refusing, reason, closer: { ok: false, reason } } } });
+    const refusing = createCloserLimits({ ok: false, reason: NO_PYTHON });
+    const run = start({ hooks: { jobLimits: { enforced: false, limits: refusing, reason: NO_PYTHON, closer: { ok: false, reason: NO_PYTHON } } } });
     await until(() => run.out.some((l) => l.includes("jobs will not start on this machine")));
-    expect(run.out).toContain(`fx-runner: jobs will not start on this machine: they would inherit the runner's open descriptors (${reason})`);
+    expect(run.out).toContain(`fx-runner: jobs will not start on this machine: they would inherit the runner's open descriptors (${NO_PYTHON}); the runner looks again at least every 5 minutes, so once python3 is fixed it takes jobs without a restart`);
     expect(run.out.some((l) => l.includes("per-job limits not enforced"))).toBe(false);
-    await until(() => cloud.runs.has(job.job.run_id), 20_000);
+    await until(() => claims() >= 1);
+    expect(claimBodies()[0]).toEqual({ sandbox_unavailable: "probe_failed_other" });
+    expect(cloud.runs.has(job.job.run_id)).toBe(false);
     expect(fake.spawnCount()).toBe(0);
     expect((await stop(run)).code).toBe(0);
+    expect(cloud.runs.size).toBe(0);
+  });
+
+  it("D#587: a machine whose sandbox is already unusable keeps that sandbox's own reason, not the python3 one", async () => {
+    const sandbox = fakeSandboxHost({ outcome: { code: 1, stdout: "", stderr: "bwrap: setting up uid map: Permission denied", timedOut: false }, sysctls: { "kernel.apparmor_restrict_unprivileged_userns": "1" } });
+    cloud.enqueue(queuedJob());
+    const run = start({ host: { sandbox }, hooks: { jobLimits: { enforced: false, limits: createCloserLimits({ ok: false, reason: NO_PYTHON }), reason: NO_PYTHON, closer: { ok: false, reason: NO_PYTHON } } } });
+    await until(() => claims() >= 1);
+    expect(claimBodies()[0]).toEqual({ sandbox_unavailable: "apparmor_userns_restricted" });
+    expect((await stop(run)).code).toBe(0);
+  });
+
+  it("D#587: with a usable python3 the claim is a normal one: the job is leased (undo path: fixing python3 and restarting claims again)", async () => {
+    const job = queuedJob();
+    cloud.enqueue(job);
+    fake.set("hang", "");
+    const run = start({ hooks: { jobLimits: { enforced: false, reason: "no systemd user manager is running for this user", closer: { ok: true, python3: "/usr/bin/python3" } } } });
+    await until(() => cloud.runs.has(job.job.run_id), 20_000);
+    expect(claimBodies()[0]).not.toHaveProperty("sandbox_unavailable");
+    expect((await stop(run)).code).toBe(0);
+  });
+
+  // The sandbox gate keeps a pass and re-probes a failure, so the closer (python3) is looked for again on every gate check, and the limits `wrap` uses are rebuilt from the answer: the gate never opens while `wrap` would refuse.
+  describe("python3 changes while the daemon runs", () => {
+    // Steps the fake clock until the condition holds or a real 20 s deadline passes, so a loaded CI runner (slow turns) is waited for by time, never by a fixed number of turns.
+    const advanceUntil = async (clock: ReturnType<typeof manualClock>, condition: () => boolean, deadlineMs = 20_000): Promise<void> => {
+      const deadline = Date.now() + deadlineMs;
+      while (!condition() && Date.now() < deadline) {
+        // Each turn waits for the daemon to make its next claim (up to 1 s of real time) before the fake clock moves on: a clock that runs ahead of a slow loopback round trip fires the request's own timeout
+        // timer first, and on a loaded machine that happens on every turn.
+        const seen = claims();
+        await clock.advance(5000);
+        const turnEnd = Date.now() + 1000;
+        while (claims() === seen && !condition() && Date.now() < turnEnd) await new Promise((resolve) => setTimeout(resolve, 5));
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+    };
+    const closerSetup = (): { dir: string; python: string; owner: { uid: number }; host: (spawnFn: typeof spawn) => Partial<RunHost> } => {
+      const dir = path.join(root, `closerbin-${randomUUID()}`);
+      mkdirSync(dir, { recursive: true });
+      // a real program by its first bytes; its owner is whatever the test says (`owner.uid`), standing in for a root-owned file or a user-owned one
+      writeFileSync(path.join(dir, "python3"), Buffer.from([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0]), { mode: 0o755 });
+      const owner = { uid: 1000 };
+      return {
+        dir,
+        python: realpathSync(path.join(dir, "python3")),
+        owner,
+        host: (spawnFn) => ({ closerStat: () => ({ uid: owner.uid, mode: 0o100755 }), engine: quietInspect(createClaudeKit(spawnFn, { launch: testLaunch(), bashSandboxUnusable: shellSandboxUsable })) }),
+      };
+    };
+    const realSetup = (dir: string, clock: ReturnType<typeof manualClock>): { hooks: RunHooks; ctx: Partial<CommandContext> } => ({
+      hooks: { clock, searchPath: `${toolbin}${path.delimiter}${dir}`, jobLimits: undefined as never },
+      ctx: { now: () => clock.now() },
+    });
+
+    it("no usable python3 at start: nothing is claimed and the start-up line says it re-checks; then python3 is fixed, and with no restart the job is leased and started through the new closer", async () => {
+      const kit = closerSetup();
+      const counted = countingSpawn();
+      const clock = manualClock(Date.now());
+      const job = queuedJob();
+      cloud.enqueue(job);
+      fake.set("hang", "");
+      const remote = path.join(root, "remote.git");
+      git("init", "--bare", "-b", "main", remote);
+      const seed = path.join(root, "seed");
+      git("init", "-b", "main", seed);
+      writeFileSync(path.join(seed, "README.md"), "hello\n");
+      git("-C", seed, "add", "README.md");
+      git("-C", seed, "commit", "-m", "first");
+      git("-C", seed, "push", remote, "main");
+      const setup = realSetup(kit.dir, clock);
+      const run = start({ host: kit.host(counted.spawn), hooks: { ...setup.hooks, remoteUrl: () => pathToFileURL(remote).href }, ctx: setup.ctx });
+      await until(() => claims() >= 1);
+      expect(claimBodies()[0]).toEqual({ sandbox_unavailable: "probe_failed_other" });
+      expect(run.out.some((l) => l.includes("jobs will not start on this machine") && l.includes("looks again at least every 5 minutes"))).toBe(true);
+      await clock.advance(30_000);
+      expect(cloud.runs.has(job.job.run_id)).toBe(false);
+      expect(counted.spawns).toEqual([]);
+      kit.owner.uid = 0; // the person installs a system python3 (the same path now passes the rules)
+      await advanceUntil(clock, () => cloud.runs.has(job.job.run_id));
+      expect(cloud.runs.has(job.job.run_id)).toBe(true);
+      expect(claimBodies().at(-1)).not.toHaveProperty("sandbox_unavailable");
+      await until(() => counted.spawns.includes(kit.python), 20_000);
+      expect((await stop(run)).code).toBe(0);
+    }, 60_000);
+
+    // A rebuild re-runs the whole set-up (the scope tools carry the python3 path). When its scope probe fails, the new limits are the closer alone, and the concurrency cap must follow them down: never the full number of jobs with no limit.
+    it("scopes worked at start, then python3 changes and the rebuild's scope probe fails: the claim's capacity drops to the held-back ceilings instead of keeping the full number with no limits", async () => {
+      const kit = closerSetup();
+      kit.owner.uid = 0;
+      for (const name of ["systemd-run", "systemctl", "env"]) writeFileSync(path.join(kit.dir, name), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+      const uid = process.getuid!();
+      const runtimeDir = ["", "run", "user", String(uid)].join("/");
+      const controllersFile = ["", "sys", "fs", "cgroup", "user.slice", `user-${uid}.slice`, `user@${uid}.service`, "cgroup.controllers"].join("/");
+      const files: Record<string, string> = { [controllersFile]: "cpu memory pids" };
+      const counted = countingSpawn();
+      const clock = manualClock(Date.now());
+      const base = kit.host(counted.spawn);
+      // a second python3 further along the path: a distro upgrade moves the first one's path away, and the closer found next is another file
+      const spare = path.join(root, `closerbin-${randomUUID()}`);
+      mkdirSync(spare, { recursive: true });
+      writeFileSync(path.join(spare, "python3"), Buffer.from([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0]), { mode: 0o755 });
+      const run = start({ host: { ...base, uid, xdgRuntimeDir: runtimeDir, sandbox: fakeSandboxHost({ dirs: [runtimeDir], files }) }, hooks: { clock, searchPath: [toolbin, kit.dir, spare].join(path.delimiter), jobLimits: undefined as never }, ctx: { now: () => clock.now() } });
+      await until(() => claims() >= 1);
+      expect(claimBodies()[0]).toMatchObject({ capacity: { light: { limit: 8 } } });
+      expect(run.out.some((l) => l.includes("per-job limits not enforced"))).toBe(false);
+      // the first python3 goes away while the user manager's controllers are gone too: the rebuild finds the second python3 and no scope
+      delete files[controllersFile];
+      rmSync(path.join(kit.dir, "python3"));
+      const lowered = (): boolean => ((claimBodies().at(-1) as { capacity?: { light?: { limit?: number } } } | undefined)?.capacity?.light?.limit ?? 0) === 2;
+      await advanceUntil(clock, lowered);
+      expect(claimBodies().at(-1)).toMatchObject({ capacity: { light: { limit: 2 }, heavy: { limit: 1 } } });
+      expect(run.out.some((l) => l.includes("per-job limits not enforced") && l.includes("controllers are not delegated"))).toBe(true);
+      expect((await stop(run)).code).toBe(0);
+    }, 60_000);
+
+    it("the reverse: python3 stops being usable while the daemon runs, and it stops claiming (the gate had kept a pass)", async () => {
+      const kit = closerSetup();
+      kit.owner.uid = 0;
+      const counted = countingSpawn();
+      const clock = manualClock(Date.now());
+      const run = start({ host: kit.host(counted.spawn), ...realSetup(kit.dir, clock) });
+      await until(() => claims() >= 1);
+      expect(claimBodies()[0]).not.toHaveProperty("sandbox_unavailable");
+      expect(run.out.some((l) => l.includes("jobs will not start on this machine"))).toBe(false);
+      kit.owner.uid = 1000;
+      await advanceUntil(clock, () => claimBodies().some((b) => (b as Record<string, unknown>).sandbox_unavailable !== undefined));
+      expect(claimBodies().at(-1)).toEqual({ sandbox_unavailable: "probe_failed_other" });
+      const late = queuedJob();
+      cloud.enqueue(late);
+      await clock.advance(30_000);
+      expect(cloud.runs.has(late.job.run_id)).toBe(false);
+      expect(counted.spawns).toEqual([]);
+      expect((await stop(run)).code).toBe(0);
+    }, 60_000);
   });
 
   it("a machine whose free memory is below its reserve declares only the floor (one light slot) and refuses a heavy job a misbehaving cloud hands over (D#6 C43-4)", async () => {
@@ -2256,7 +2394,7 @@ describe("D#587 B-5b-3a: the microVM engine in the composed daemon", () => {
       enableMicrovm("os_sandbox");
       const run = start({ host: scopedHost("cpu"), hooks: { searchPath: `${toolbin}${path.delimiter}${scopeTools()}` } });
       await until(() => run.out.some((l) => l.includes("engine sessions are not available on this machine")));
-      expect(run.out).toContain("fx-runner: engine sessions are not available on this machine (the memory and pids controllers are not delegated to the user manager)");
+      expect(run.out).toContain("fx-runner: engine sessions are not available on this machine as of start-up (the memory and pids controllers are not delegated to the user manager); this is checked once, so restart the runner after the machine is fixed");
       await until(() => claims() >= 1);
       for (const hello of hellos()) expect(hello.capabilities ?? []).not.toContain("engine_session_v1");
       expect((await stop(run)).code).toBe(0);

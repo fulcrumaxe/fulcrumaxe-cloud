@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { CLOSER_PYTHON_MISSING, CLOSER_PYTHON_OWNER, CLOSER_PYTHON_SCRIPT, CLOSER_PYTHON_UNCHECKED, CLOSER_PYTHON_WRITABLE } from "../../src/sandbox/serviceSandbox.js";
+import { CLOSER_PYTHON_MISSING, CLOSER_PYTHON_OWNER, CLOSER_PYTHON_PARENT, CLOSER_PYTHON_SCRIPT, CLOSER_PYTHON_UNCHECKED, CLOSER_PYTHON_WRITABLE } from "../../src/sandbox/serviceSandbox.js";
 import { randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -403,7 +403,7 @@ describe("D#587 the descriptor closer (job start)", () => {
 
   it("each refusal of python3 is a FAIL that says jobs will not start, with that refusal's fixed sentence", async () => {
     register();
-    for (const reason of [CLOSER_PYTHON_MISSING, CLOSER_PYTHON_SCRIPT, CLOSER_PYTHON_OWNER, CLOSER_PYTHON_WRITABLE, CLOSER_PYTHON_UNCHECKED]) {
+    for (const reason of [CLOSER_PYTHON_MISSING, CLOSER_PYTHON_SCRIPT, CLOSER_PYTHON_OWNER, CLOSER_PYTHON_PARENT, CLOSER_PYTHON_WRITABLE, CLOSER_PYTHON_UNCHECKED]) {
       const result = await doctor({ host: { closerSupport: { ok: false, reason } } });
       expect(levelOf(result.out, "Job start")).toBe("FAIL");
       expect(result.out).toContain(`jobs will not start on this machine: they would inherit the runner's open descriptors (${reason})`);

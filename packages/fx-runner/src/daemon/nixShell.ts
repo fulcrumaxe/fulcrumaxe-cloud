@@ -329,17 +329,23 @@ export function findNix(searchPath: string): string | undefined {
 
 /** The first executable named `name` in an absolute entry of `searchPath`, or undefined. */
 export function findTool(name: string, searchPath: string): string | undefined {
+  return findTools(name, searchPath)[0];
+}
+
+/** Every executable named `name` in an absolute entry of `searchPath`, in path order (a name that appears in two directories is listed twice). */
+export function findTools(name: string, searchPath: string): string[] {
+  const found: string[] = [];
   for (const dir of searchPath.split(path.delimiter)) {
     if (!path.isAbsolute(dir)) continue;
     const candidate = path.join(dir, name);
     try {
       accessSync(candidate, constants.X_OK);
-      return candidate;
+      found.push(candidate);
     } catch {
       // fx-swallow-ok: not executable here; the next directory may hold it
     }
   }
-  return undefined;
+  return found;
 }
 
 /** Who the daemon runs as, asked of `id` with a fixed environment. Undefined when `id` cannot answer. */

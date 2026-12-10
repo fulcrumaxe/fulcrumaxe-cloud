@@ -1,12 +1,12 @@
-import { mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { GitCaptured } from "../src/daemon/git.js";
 import { GIB } from "../src/daemon/footprints.js";
 import { DEFAULT_SETTINGS, DEFAULT_BUDGET, type RunnerSettings } from "../src/runnerSettings.js";
-import { JobStartRefused, UNENFORCED_HEAVY, UNENFORCED_LINE, UNENFORCED_TOTAL, budgetsOf, capUnenforced, closerLaunch, createCloserLimits, createScopeLimits, detectCloser, detectScopeSupport, findLaunchTools, scopedLaunch, setUpJobLimits } from "../src/sandbox/jobLimits.js";
-import { CLOSE_EXTRA_FDS, CLOSER_PYTHON_MISSING, CLOSER_PYTHON_OWNER, CLOSER_PYTHON_SCRIPT, CLOSER_PYTHON_UNCHECKED, CLOSER_PYTHON_WRITABLE, resolveCloserPython, type CloserPythonIo } from "../src/sandbox/serviceSandbox.js";
+import { type JobLimits, JobStartRefused, UNENFORCED_HEAVY, UNENFORCED_LINE, UNENFORCED_TOTAL, budgetsOf, capUnenforced, closerLaunch, createCloserLimits, createLiveJobLimits, createScopeLimits, detectCloser, detectScopeSupport, findLaunchTools, scopedLaunch, setUpJobLimits } from "../src/sandbox/jobLimits.js";
+import { CLOSE_EXTRA_FDS, CLOSER_PYTHON_MISSING, CLOSER_PYTHON_OWNER, CLOSER_PYTHON_PARENT, CLOSER_PYTHON_SCRIPT, CLOSER_PYTHON_UNCHECKED, CLOSER_PYTHON_WRITABLE, resolveCloserPython, type CloserPythonIo } from "../src/sandbox/serviceSandbox.js";
 
 /** The first bytes of a real program: the closer's python3 must be one (a script is refused). */
 const ELF = Buffer.from([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0]);
@@ -167,7 +167,7 @@ describe("whether scopes work here", () => {
       const counting = async (): Promise<GitCaptured> => (scopes++, { code: 0, stdout: "", timedOut: false });
       const refused = await detectScopeSupport({ ...base(), searchPath: wrapped, capture: counting });
       expect(refused).toEqual({ ok: false, reason: CLOSER_PYTHON_SCRIPT });
-      expect(CLOSER_PYTHON_SCRIPT).toBe("python3 is a wrapper script, not a program: install the system python3 package and put it first on PATH, so job limits can close inherited descriptors");
+      expect(CLOSER_PYTHON_SCRIPT).toBe("python3 is a wrapper script, not a program: install the system python3 package (any python3 on PATH that passes these checks is enough), so job limits can close inherited descriptors");
       // a link to that wrapper is followed: what is checked is the file that would run
       rmSync(path.join(wrapped, "python3"));
       writeFileSync(path.join(wrapped, "python3.sh"), '#!/bin/sh\nexec python3.real "$@"\n', { mode: 0o755 });
@@ -233,14 +233,40 @@ describe("D#587 which python3 may close the descriptors", () => {
     expect(resolveCloserPython("/usr/bin/python3", io())).toEqual({ ok: true, python3: "/usr/bin/python3.12" });
   });
 
-  it("a program inside the Nix store is accepted whoever owns it (a single-user store belongs to a login), when nothing can write it but its owner", () => {
-    const store = ["", "nix", "store", "abc-python3-3.12", "bin", "python3.12"].join("/");
-    expect(resolveCloserPython("/usr/bin/python3", io({ real: store, stat: () => ({ uid: 1000, mode: 0o100555 }) }))).toEqual({ ok: true, python3: store });
-    // a path that only starts like the store is not in it
-    expect(resolveCloserPython("/usr/bin/python3", io({ real: "/nix/storefront/python3", stat: () => ({ uid: 1000, mode: 0o100755 }) }))).toEqual({ ok: false, reason: CLOSER_PYTHON_OWNER });
+  // A table of what stat answers for each path: the program, its directories; anything not listed is root's and closed (0755).
+  const world = (table: Record<string, { uid: number; mode: number }>, real = "/usr/bin/python3.12"): CloserPythonIo => io({ real, stat: (target) => table[target] ?? { uid: 0, mode: target === real ? 0o100755 : 0o040755 } });
+
+  it("every directory above the program must be owned by root and closed to group and others: a planted writable parent refuses, wherever it sits in the chain", () => {
+    expect(resolveCloserPython("/usr/bin/python3", world({}))).toEqual({ ok: true, python3: "/usr/bin/python3.12" });
+    for (const dir of ["/usr/bin", "/usr", "/"]) {
+      expect(resolveCloserPython("/usr/bin/python3", world({ [dir]: { uid: 0, mode: 0o040777 } })), `other-writable ${dir}`).toEqual({ ok: false, reason: CLOSER_PYTHON_PARENT });
+      expect(resolveCloserPython("/usr/bin/python3", world({ [dir]: { uid: 0, mode: 0o040775 } })), `group-writable ${dir}`).toEqual({ ok: false, reason: CLOSER_PYTHON_PARENT });
+      expect(resolveCloserPython("/usr/bin/python3", world({ [dir]: { uid: 1000, mode: 0o040755 } })), `user-owned ${dir}`).toEqual({ ok: false, reason: CLOSER_PYTHON_PARENT });
+    }
+    // a directory that cannot be read is unchecked, never assumed safe
+    expect(resolveCloserPython("/usr/bin/python3", io({ stat: (t) => (t === "/usr" ? undefined : { uid: 0, mode: t === "/usr/bin/python3.12" ? 0o100755 : 0o040755 }) }))).toEqual({ ok: false, reason: CLOSER_PYTHON_UNCHECKED });
   });
 
-  it("each refusal has its own fixed reason: missing, script, a foreign owner, group- or other-writable, unreadable owner", () => {
+  it("a sticky directory counts as closed (a multi-user store is 1775 root), a sticky one the person owns does not", () => {
+    const store = "/nix/store";
+    const real = `${store}/abc-python3/bin/python3.12`;
+    const multiUser = { [store]: { uid: 0, mode: 0o041775 }, [real]: { uid: 0, mode: 0o100555 } };
+    expect(resolveCloserPython("/usr/bin/python3", world(multiUser, real))).toEqual({ ok: true, python3: real });
+    expect(resolveCloserPython("/usr/bin/python3", world({ ...multiUser, [store]: { uid: 0, mode: 0o040775 } }, real))).toEqual({ ok: false, reason: CLOSER_PYTHON_PARENT });
+    expect(resolveCloserPython("/usr/bin/python3", world({ ...multiUser, [store]: { uid: 1000, mode: 0o041775 } }, real))).toEqual({ ok: false, reason: CLOSER_PYTHON_PARENT });
+  });
+
+  it("a user-owned Nix store is refused by what it is, not by its path: the program and the store belong to the person, and a path that only looks like the store gets no exemption", () => {
+    const store = "/nix/store";
+    const real = `${store}/abc-python3/bin/python3.12`;
+    const singleUser = { [store]: { uid: 1000, mode: 0o040755 }, [real]: { uid: 1000, mode: 0o100555 } };
+    expect(resolveCloserPython("/usr/bin/python3", world(singleUser, real))).toEqual({ ok: false, reason: CLOSER_PYTHON_OWNER });
+    // the program root-owned but the store the person's: the store is the directory the program could be replaced in
+    expect(resolveCloserPython("/usr/bin/python3", world({ ...singleUser, [real]: { uid: 0, mode: 0o100555 } }, real))).toEqual({ ok: false, reason: CLOSER_PYTHON_PARENT });
+    expect(resolveCloserPython("/usr/bin/python3", world({ "/nix/storefront/python3": { uid: 1000, mode: 0o100755 } }, "/nix/storefront/python3"))).toEqual({ ok: false, reason: CLOSER_PYTHON_OWNER });
+  });
+
+  it("each refusal has its own fixed reason: missing, script, a foreign owner, group- or other-writable, unreadable owner, a parent directory", () => {
     expect(resolveCloserPython(undefined, io())).toEqual({ ok: false, reason: CLOSER_PYTHON_MISSING });
     expect(resolveCloserPython("/x/python3", io({ realPath: () => undefined }))).toEqual({ ok: false, reason: CLOSER_PYTHON_MISSING });
     expect(resolveCloserPython("/x/python3", io({ head: () => Buffer.from("#!/bi") }))).toEqual({ ok: false, reason: CLOSER_PYTHON_SCRIPT });
@@ -248,9 +274,9 @@ describe("D#587 which python3 may close the descriptors", () => {
     expect(resolveCloserPython("/x/python3", io({ stat: () => ({ uid: 0, mode: 0o100775 }) }))).toEqual({ ok: false, reason: CLOSER_PYTHON_WRITABLE });
     expect(resolveCloserPython("/x/python3", io({ stat: () => ({ uid: 0, mode: 0o100757 }) }))).toEqual({ ok: false, reason: CLOSER_PYTHON_WRITABLE });
     expect(resolveCloserPython("/x/python3", io({ stat: () => undefined }))).toEqual({ ok: false, reason: CLOSER_PYTHON_UNCHECKED });
-    // the owner is judged before the mode: a program that is neither root's nor the store's is a foreign one whatever its mode
+    // the owner is judged before the mode: a program that is not root's is a foreign one whatever its mode
     expect(resolveCloserPython("/x/python3", io({ stat: () => ({ uid: 1000, mode: 0o100777 }) }))).toEqual({ ok: false, reason: CLOSER_PYTHON_OWNER });
-    for (const reason of [CLOSER_PYTHON_OWNER, CLOSER_PYTHON_WRITABLE, CLOSER_PYTHON_UNCHECKED]) expect(reason).toMatch(/^python3 /);
+    for (const reason of [CLOSER_PYTHON_OWNER, CLOSER_PYTHON_PARENT, CLOSER_PYTHON_WRITABLE, CLOSER_PYTHON_UNCHECKED]) expect(reason).toMatch(/^python3 /);
   });
 });
 
@@ -316,5 +342,193 @@ describe("D#587 jobs on a machine with no scopes", () => {
     expect(chain).toEqual(["--user", "--scope", "--quiet", "--unit=fx-engine-host-1", "--", TOOLS.python3, "-I", "-S", "-c", CLOSE_EXTRA_FDS, "2", "--", "/opt/claude", "--x"]);
     expect(chain).not.toContain("-p");
     expect(chain).not.toContain("-u");
+  });
+
+  // Every python3 on the path is tried in order, each under the same rules: a single-user Nix box (a user-owned store first on the path) that also has the system's python3 runs jobs.
+  describe("more than one python3 on the path", () => {
+    let first: string;
+    let second: string;
+    beforeAll(() => {
+      for (const name of ["first", "second"]) {
+        mkdirSync(path.join(tools, name));
+        writeFileSync(path.join(tools, name, "python3"), ELF, { mode: 0o755 });
+      }
+      first = path.join(tools, "first");
+      second = path.join(tools, "second");
+    });
+    const both = (over: Record<string, unknown> = {}) => deps({ searchPath: [first, second].join(path.delimiter), ...over });
+    const realOf = (dir: string): string => realpathSync(path.join(dir, "python3"));
+
+    it("the first is refused and the second accepted: the second runs the jobs", async () => {
+      const stat = (target: string) => (target === realOf(first) ? { uid: 1000, mode: 0o100755 } : { uid: 0, mode: 0o100755 });
+      expect(detectCloser(both({ stat }))).toEqual({ ok: true, python3: realOf(second) });
+      const set = await setUpJobLimits(both({ stat }), budgets);
+      expect(set.closer).toEqual({ ok: true, python3: realOf(second) });
+      expect(wrapIt(set.limits!).command).toBe(realOf(second));
+    });
+
+    it("the first accepted wins, and the second is not looked at", () => {
+      const asked: string[] = [];
+      const stat = (target: string) => (asked.push(target), { uid: 0, mode: 0o100755 });
+      expect(detectCloser(both({ stat }))).toEqual({ ok: true, python3: realOf(first) });
+      expect(asked.some((target) => target.startsWith(second))).toBe(false);
+    });
+
+    it("all refused: the first one's own reason, the one that machine gives with just that python3", () => {
+      const stat = (target: string) => (target === realOf(first) ? { uid: 1000, mode: 0o100755 } : { uid: 0, mode: 0o100777 });
+      expect(detectCloser(both({ stat }))).toEqual({ ok: false, reason: CLOSER_PYTHON_OWNER });
+      expect(detectCloser(deps({ searchPath: first, stat }))).toEqual({ ok: false, reason: CLOSER_PYTHON_OWNER });
+      expect(detectCloser(deps({ searchPath: "/nonexistent-d587" }))).toEqual({ ok: false, reason: CLOSER_PYTHON_MISSING });
+    });
+
+    it("a script first and a program second: the program is taken, and with scopes the scope chain carries it", async () => {
+      const wrapper = path.join(tools, "wrapper");
+      mkdirSync(wrapper);
+      writeFileSync(path.join(wrapper, "python3"), "#!/bin/sh\n", { mode: 0o755 });
+      const set = await setUpJobLimits(deps({ searchPath: [wrapper, second, tools].join(path.delimiter), isDir: () => true, readText: () => "cpu io memory pids\n" }), budgets);
+      expect(set.enforced).toBe(true);
+      expect(wrapIt(set.limits!).args).toContain(realOf(second));
+    });
+  });
+
+  // The limits of a running daemon follow the machine's python3, so the claim gate and `wrap` use one answer (the 5-minute re-probe promise: a fixed machine recovers without a restart).
+  describe("live limits follow python3", () => {
+    const BAD = { ok: false, reason: CLOSER_PYTHON_OWNER } as const;
+    const source = (answers: Array<typeof BAD | { ok: true; python3: string }>) => ({
+      detect: () => answers[0]!,
+      rebuild: async (found: typeof BAD | { ok: true; python3: string }) => ({ limits: createCloserLimits(found), closer: found }),
+    });
+
+    it("a closer that was refused and is now usable: the same limits object starts jobs through the new python3", async () => {
+      const answers: Array<typeof BAD | { ok: true; python3: string }> = [BAD];
+      const live = createLiveJobLimits({ limits: createCloserLimits(BAD), closer: BAD }, source(answers));
+      expect(() => wrapIt(live.limits!)).toThrow(CLOSER_PYTHON_OWNER);
+      answers[0] = { ok: true, python3: "/new/python3" };
+      expect(await live.refresh()).toEqual({ ok: true, python3: "/new/python3" });
+      expect(live.closer()).toEqual({ ok: true, python3: "/new/python3" });
+      expect(wrapIt(live.limits!).command).toBe("/new/python3");
+    });
+
+    it("the reverse: a usable closer that stops being usable refuses every start", async () => {
+      const good = { ok: true, python3: "/old/python3" } as const;
+      const answers: Array<typeof BAD | typeof good> = [good];
+      const live = createLiveJobLimits({ limits: createCloserLimits(good), closer: good }, source(answers));
+      expect(wrapIt(live.limits!).command).toBe("/old/python3");
+      answers[0] = BAD;
+      expect(await live.refresh()).toEqual(BAD);
+      expect(() => wrapIt(live.limits!)).toThrow(JobStartRefused);
+    });
+
+    it("an unchanged answer rebuilds nothing, and a fixed setup (no source) is never looked at again", async () => {
+      const good = { ok: true, python3: "/old/python3" } as const;
+      let rebuilt = 0;
+      const live = createLiveJobLimits({ limits: createCloserLimits(good), closer: good }, { detect: () => good, rebuild: async (found) => (rebuilt++, { limits: createCloserLimits(found), closer: found }) });
+      await live.refresh();
+      expect(rebuilt).toBe(0);
+      const fixed = createLiveJobLimits({ limits: createCloserLimits(good), closer: good });
+      expect(await fixed.refresh()).toEqual(good);
+      expect(createLiveJobLimits({}).limits).toBeUndefined();
+    });
+
+    it("a job started under the old limits is still released and checked by them after a rebuild", async () => {
+      const released: string[] = [];
+      const old = { ...createCloserLimits({ ok: true, python3: "/old/python3" }), release: (id: string) => void released.push(id), memoryCap: (id: string) => (id === RUN ? 123 : undefined) };
+      const answers: Array<typeof BAD | { ok: true; python3: string }> = [{ ok: true, python3: "/old/python3" }];
+      const live = createLiveJobLimits({ limits: old, closer: { ok: true, python3: "/old/python3" } }, source(answers));
+      live.limits!.wrap({ runId: RUN, role: "executor" }, "/c", [], {});
+      answers[0] = BAD;
+      await live.refresh();
+      expect(live.limits!.memoryCap?.(RUN)).toBe(123);
+      live.limits!.release?.(RUN);
+      expect(released).toEqual([RUN]);
+    });
+
+    // A job can outlive any number of rebuilds (python3 flapping, a distro upgrade): its limits are keyed by its run id, not kept in a short list.
+    it("a job that outlives more than three rebuilds still gets its own release, exit check, peak and memory cap from the limits that started it, and the entry is freed at release", async () => {
+      const calls: string[] = [];
+      const mine: JobLimits = {
+        wrap: (_job, command, args, env) => ({ command, args: [...args], env }),
+        exceeded: async (id) => (calls.push(`exceeded ${id}`), true),
+        peak: (id) => (calls.push(`peak ${id}`), 777),
+        memoryCap: (id) => (calls.push(`cap ${id}`), 555),
+        release: (id) => void calls.push(`release ${id}`),
+      };
+      const other: JobLimits = { ...mine, exceeded: async () => false, peak: () => undefined, memoryCap: () => undefined, release: () => void calls.push("WRONG release") };
+      const answers: Array<typeof BAD | { ok: true; python3: string }> = [{ ok: true, python3: "/p0" }];
+      let built = 0;
+      const live = createLiveJobLimits({ limits: mine, closer: { ok: true, python3: "/p0" } }, { detect: () => answers[0]!, rebuild: async (found) => (built++, { limits: other, closer: found }) });
+      live.limits!.wrap({ runId: RUN, role: "executor" }, "/c", [], {});
+      for (let i = 1; i <= 6; i++) {
+        answers[0] = { ok: true, python3: `/p${i}` };
+        await live.refresh();
+      }
+      expect(built).toBe(6);
+      expect(live.limits!.peak?.(RUN)).toBe(777);
+      expect(await live.limits!.exceeded(RUN)).toBe(true);
+      expect(live.limits!.memoryCap?.(RUN)).toBe(555);
+      live.limits!.release?.(RUN);
+      expect(calls).toEqual([`peak ${RUN}`, `exceeded ${RUN}`, `cap ${RUN}`, `release ${RUN}`]);
+      // freed: a second release goes to the current limits, not to the old ones that already let go
+      live.limits!.release?.(RUN);
+      expect(calls.at(-1)).toBe("WRONG release");
+    });
+
+    // A rebuild after a python3 path change re-runs the whole set-up. When its scope probe fails the new limits are the closer alone: `enforced` must say so, or the cap built from the start-up answer keeps the full concurrency with no limit.
+    it("enforcement and scope tools follow the rebuild: scopes lost lowers enforced (the cap reads it), scopes back raises it", async () => {
+      const scope = { tools: TOOLS, runtimeDir: "/run/user/1000" };
+      const first = { ok: true, python3: "/p3.12" } as const;
+      const answers: Array<typeof BAD | { ok: true; python3: string }> = [first];
+      let probeOk = false;
+      const live = createLiveJobLimits(
+        { limits: createCloserLimits(first), closer: first, enforced: true, scope },
+        { detect: () => answers[0]!, rebuild: async (found) => ({ limits: createCloserLimits(found), closer: found, enforced: probeOk, ...(probeOk ? { scope: { tools: { ...TOOLS, python3: "/p3.13" }, runtimeDir: "/run/user/1000" } } : {}) }) },
+      );
+      expect(live.enforced()).toBe(true);
+      expect(live.scope()).toEqual(scope);
+      answers[0] = { ok: true, python3: "/p3.13" };
+      await live.refresh();
+      expect(live.enforced()).toBe(false);
+      expect(live.scope()).toBeUndefined();
+      expect(capUnenforced(settings(), live.enforced())).toMatchObject({ ceilingTotal: UNENFORCED_TOTAL, ceilingHeavy: UNENFORCED_HEAVY });
+      probeOk = true;
+      answers[0] = { ok: true, python3: "/p3.14" };
+      await live.refresh();
+      expect(live.enforced()).toBe(true);
+      expect(live.scope()?.tools.python3).toBe("/p3.13");
+    });
+
+    it("a rebuild through the real set-up whose scope probe fails now hands back the closer alone, not enforced and with no scope", async () => {
+      const first = { ok: true, python3: "/p" } as const;
+      const failing = await setUpJobLimits(deps({ isDir: () => false }), budgets);
+      expect(failing.enforced).toBe(false);
+      expect(failing.scope).toBeUndefined();
+      const live = createLiveJobLimits({ limits: createCloserLimits(first), closer: first, enforced: true, scope: { tools: TOOLS, runtimeDir: "/r" } }, { detect: () => BAD, rebuild: async () => ({ limits: failing.limits!, closer: failing.closer!, enforced: failing.enforced }) });
+      await live.refresh();
+      expect(live.enforced()).toBe(false);
+    });
+
+    it("a job admitted under the enforced cap is refused at wrap once a rebuild dropped to the closer alone and the unlimited jobs would pass the held-back cap; a released job frees its place", async () => {
+      const good = { ok: true, python3: "/p" } as const;
+      const scoped: JobLimits = { wrap: (_job, command, args, env) => ({ command, args: [...args], env }), exceeded: async () => false, release: () => undefined };
+      let rebuiltClose: JobLimits | undefined;
+      const live = createLiveJobLimits({ limits: scoped, closer: good, enforced: true, scope: { tools: TOOLS, runtimeDir: "/r" } }, { detect: () => ({ ok: true, python3: "/q" }), rebuild: async (found) => ((rebuiltClose = createCloserLimits(found)), { limits: rebuiltClose, closer: found, enforced: false }) });
+      const job = (runId: string, role = "docs-writer") => ({ runId, role });
+      // three claimed while the limits were enforced (the cap was the full number), the first one wrapped before the rebuild
+      live.limits!.wrap(job("a", "docs-writer"), "x", [], {});
+      await live.refresh();
+      expect(live.enforced()).toBe(false);
+      live.limits!.wrap(job("b", "docs-writer"), "x", [], {});
+      live.limits!.wrap(job("c", "docs-writer"), "x", [], {}); // a (limited), b and c (unlimited): the unlimited count is 2, at the cap
+      expect(() => live.limits!.wrap(job("d", "docs-writer"), "x", [], {})).toThrow(JobStartRefused);
+      live.limits!.release!("b");
+      expect(() => live.limits!.wrap(job("d", "docs-writer"), "x", [], {})).not.toThrow();
+      // a heavy job over the held-back heavy ceiling is refused as well, and wrapping the same run again is not counted twice
+      const heavyRole = "executor";
+      live.limits!.release!("c");
+      live.limits!.wrap(job("h1", heavyRole), "x", [], {});
+      live.limits!.release!("d");
+      expect(() => live.limits!.wrap(job("h2", heavyRole), "x", [], {})).toThrow(JobStartRefused);
+      expect(() => live.limits!.wrap(job("h1", heavyRole), "x", [], {})).not.toThrow();
+    });
   });
 });
