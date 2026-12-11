@@ -50,6 +50,15 @@ export async function startGitHttpServer(root: string, tokens: ReadonlyMap<strin
           HOME: root,
           GIT_CONFIG_GLOBAL: "/dev/null",
           GIT_CONFIG_NOSYSTEM: "1",
+          // `receive-pack` starts `maintenance run --auto` / `gc --auto` detached after a push; it keeps writing into the bare repository after the
+          // response went out, which races the removal of the tree (ENOTEMPTY, directory left behind). Nothing here needs it.
+          GIT_CONFIG_COUNT: "3",
+          GIT_CONFIG_KEY_0: "receive.autogc",
+          GIT_CONFIG_VALUE_0: "false",
+          GIT_CONFIG_KEY_1: "gc.auto",
+          GIT_CONFIG_VALUE_1: "0",
+          GIT_CONFIG_KEY_2: "maintenance.auto",
+          GIT_CONFIG_VALUE_2: "false",
           GIT_PROJECT_ROOT: root,
           GIT_HTTP_EXPORT_ALL: "1",
           REQUEST_METHOD: req.method ?? "GET",
