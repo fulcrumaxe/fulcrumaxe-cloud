@@ -53,6 +53,50 @@ describe("update --check", () => {
     expect(w.tuf.fetchCalls).toEqual([]);
   });
 
+  describe("by install origin", () => {
+    const foreign = { execPath: "/opt/other/bin/fx-runner" };
+    const PROMISE = "installs it between jobs";
+
+    it("managed: up to date, update available, check failed", async () => {
+      const w = updateWorld();
+      w.tuf.add(T("1.0.0"), program("1.0.0"));
+      expect((await run(w, [["check", true]])).out).toContain("fx-runner is up to date.");
+      const w2 = updateWorld();
+      w2.tuf.add(T("1.2.0"), program("1.2.0"));
+      expect((await run(w2, [["check", true]])).out).toContain(PROMISE);
+      const w3 = updateWorld();
+      w3.tuf.listOutcome = { ok: false, state: "refused", code: "download_failed", message: "could not reach the release server" };
+      const r = await run(w3, [["check", true]]);
+      expect(r.code).toBe(1);
+      expect(r.out).not.toContain(PROMISE);
+    });
+
+    it("not installed by install.sh: up to date, update available, check failed", async () => {
+      const w = updateWorld();
+      w.tuf.add(T("1.0.0"), program("1.0.0"));
+      const upToDate = await run(w, [["check", true]], foreign);
+      expect(upToDate.out).toContain("fx-runner is up to date.");
+      expect(upToDate.out).not.toContain(PROMISE);
+      const w2 = updateWorld();
+      w2.tuf.add(T("1.2.0"), program("1.2.0"));
+      const avail = await run(w2, [["check", true]], foreign);
+      expect(avail.code).toBe(0);
+      expect(avail.out).toContain("Available version: 1.2.0");
+      expect(avail.out).toContain("not installed by install.sh, so it does not update itself");
+      expect(avail.out).not.toContain(PROMISE);
+      expect(avail.out).not.toContain("--pin");
+      const pin = await run(w2, [["pin", "1.2.0"]], foreign);
+      expect(pin.code).toBe(1);
+      expect(pin.err).toContain("not installed by install.sh");
+      const w3 = updateWorld();
+      w3.tuf.listOutcome = { ok: false, state: "refused", code: "download_failed", message: "could not reach the release server" };
+      const failed = await run(w3, [["check", true]], foreign);
+      expect(failed.code).toBe(1);
+      expect(failed.err).toContain("could not reach the release server");
+      expect(failed.out).not.toContain(PROMISE);
+    });
+  });
+
   it("an expired timestamp is reported as paused with its date, exit 0", async () => {
     const w = updateWorld();
     w.tuf.listOutcome = { ok: false, state: "paused", code: "metadata_expired", expiredOn: "2026-10-01", message: "updates paused: release metadata expired on 2026-10-01" };
