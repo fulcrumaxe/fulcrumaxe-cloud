@@ -1,7 +1,7 @@
 import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { IMPORT_SPECIFIER, PACKAGE_DIR, srcFiles } from "./helpers/srcFiles.js";
+import { importSpecifiers, PACKAGE_DIR, srcFiles } from "./helpers/srcFiles.js";
 
 /** Where a Claude login is stored or minted. The runner never looks there: it passes the user's own login through. */
 const BANNED = [".credentials.json", "find-generic-password", "keytar", "setup-token", "/login", "CLAUDE_CODE_OAUTH_TOKEN"];
@@ -78,7 +78,7 @@ describe("credential grep", () => {
     expect(text).not.toMatch(/child_process|\bspawn|\bexec(File|Sync)?\b|\bfork\b|execa|node:worker_threads|\bimport\s*\(/);
     expect(text).not.toMatch(/homedir|\.claude|process\.env/);
     // Its imports are local modules and the few node file/path modules, nothing that starts a process.
-    const specs = [...text.matchAll(IMPORT_SPECIFIER)].map((m) => m[1]);
+    const specs = importSpecifiers(text);
     expect(specs.every((spec) => spec!.startsWith(".") || spec === "node:fs" || spec === "node:path")).toBe(true);
   });
 });
