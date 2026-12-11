@@ -12,9 +12,13 @@ import { createRunLog } from "../../src/engines/claude/stream.js";
 import { cleanEnv, SUBSCRIPTION_TOKEN_VAR } from "../../src/job/cleanEnv.js";
 import { SandboxGrantRefused, sandboxSettings } from "../../src/sandbox/sandboxSettings.js";
 import { MAX_LOG_LINE_BYTES, readLogFrom, removeEntry, clearTakeover, ensurePrivateDir, markTakeoverReady, readEntries, requestTakeover, sessionName, shortId, socketIsPrivate, socketPath, takeoverState, tmuxDir, writeEntry } from "../../src/watch/layout.js";
-import { attachArgs, findTmux, startWatch, statusLine, tmuxEnv, type TmuxConfig } from "../../src/watch/tmux.js";
+import { attachArgs, findTrustedTmux, startWatch, statusLine, tmuxEnv, type TmuxConfig } from "../../src/watch/tmux.js";
 import { manualClock } from "../helpers/manualClock.js";
 import { itNeedsHostSockets } from "../helpers/needsHostSockets.js";
+import { ROOT_TRUST } from "../helpers/fakeSandboxHost.js";
+import { trustIo } from "../../src/sandbox/jobLimits.js";
+
+const ROOT_IO = trustIo(ROOT_TRUST);
 
 const RUN = "3f6c1a52-8d0e-4b7a-9c14-0a5e6d2b7f38";
 let root: string;
@@ -190,9 +194,9 @@ describe("the tmux calls", () => {
     const bin = path.join(root, "bin");
     mkdirSync(bin);
     writeFileSync(path.join(bin, "tmux"), "#!/bin/sh\n");
-    expect(findTmux(`relative:${bin}`)).toBeUndefined();
+    expect(findTrustedTmux(`relative:${bin}`, ROOT_IO)).toMatchObject({ ok: false, missing: true });
     chmodSync(path.join(bin, "tmux"), 0o755);
-    expect(findTmux(`relative:${bin}`)).toBe(path.join(bin, "tmux"));
+    expect(findTrustedTmux(`relative:${bin}`, ROOT_IO)).toEqual({ ok: true, tmux: path.join(bin, "tmux") });
   });
 });
 

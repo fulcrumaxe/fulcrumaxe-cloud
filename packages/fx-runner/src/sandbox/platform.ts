@@ -2,7 +2,7 @@ import { WINDOWS_UNSUPPORTED_NOTICE, refusalNotice } from "../platformSupport.js
 import { platform as osPlatform, release as osRelease } from "node:os";
 
 /** Why a machine cannot run jobs at all. Closed set; each is a reason the runner can report. */
-export type SandboxRefusalCode = "windows_unsupported" | "wsl1_unsupported" | "wsl2_unsupported" | "unsupported_platform" | "bubblewrap_missing" | "socat_missing";
+export type SandboxRefusalCode = "windows_unsupported" | "wsl1_unsupported" | "wsl2_unsupported" | "unsupported_platform" | "bubblewrap_missing" | "socat_missing" | "bubblewrap_untrusted" | "socat_untrusted";
 
 /** Thrown before any job is claimed when no isolation tier can run here. The message never carries a value from a job. */
 export class SandboxRefused extends Error {

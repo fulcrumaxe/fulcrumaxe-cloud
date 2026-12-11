@@ -1,3 +1,4 @@
+import { withRootTrust } from "../helpers/fakeSandboxHost.js";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import http from "node:http";
@@ -62,7 +63,7 @@ function world(options: { code?: number | null; chunks?: Array<["stdout" | "stde
   };
   const deps: HostGuestDeps = {
     start,
-    host: createSandboxHost(async () => ({ code: null, stdout: "", stderr: "", timedOut: false })),
+    host: withRootTrust(createSandboxHost(async () => ({ code: null, stdout: "", stderr: "", timedOut: false }))),
     platform: options.platform ?? "linux",
     home,
     stateDir,

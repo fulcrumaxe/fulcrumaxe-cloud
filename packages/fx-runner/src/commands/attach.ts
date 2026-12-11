@@ -12,7 +12,8 @@ import { CliError } from "../cliError.js";
 import type { CommandContext, Flags } from "../context.js";
 import { cleanEnv } from "../job/cleanEnv.js";
 import { isRunId, readEntries, requestTakeover, shortId, socketIsPrivate, takeoverState, clearTakeover, type WatchEntry } from "../watch/layout.js";
-import { attachArgs, findTmux, hasSession, tmuxEnv, type TmuxConfig } from "../watch/tmux.js";
+import { trustIo } from "../sandbox/jobLimits.js";
+import { attachArgs, findTrustedTmux, hasSession, tmuxEnv, type TmuxConfig } from "../watch/tmux.js";
 import type { RunHost } from "./run.js";
 
 export const TAKEOVER_WAIT_MS = 60_000;
@@ -40,7 +41,10 @@ function match(entries: readonly WatchEntry[], target: string): WatchEntry | und
 export async function attachCommand(flags: Flags, ctx: CommandContext, host: RunHost, hooks: AttachHooks = {}): Promise<number> {
   const searchPath = cleanEnv({ mode: "subscription" }).PATH ?? "";
   const home = host.home;
-  const tmuxBinary = hooks.binary ?? findTmux(searchPath);
+  const tmuxFound = hooks.binary === undefined ? findTrustedTmux(searchPath, trustIo(host.sandbox.testOnlyTrust ?? {})) : undefined;
+  // An untrusted tmux is never started, here or by the daemon: `attach` says so and then behaves as it does with no tmux at all.
+  if (tmuxFound?.ok === false && !tmuxFound.missing) ctx.out(`fx-runner: attach is off: ${tmuxFound.reason}`);
+  const tmuxBinary = hooks.binary ?? (tmuxFound?.ok === true ? tmuxFound.tmux : undefined);
   const target = flags.get("run");
   const latest = flags.get("latest") === true;
   const takeOver = flags.get("take-over") === true;

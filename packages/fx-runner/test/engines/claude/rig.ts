@@ -5,6 +5,8 @@ import { createClaudeEngine, type EngineConfig } from "../../../src/engines/clau
 import { protectedPaths } from "../../../src/sandbox/sandboxSettings.js";
 import { storedBinarySource } from "../../../src/engines/claude/pin.js";
 import { RUN_ID, countingSpawn, fixtureText, makeFake, type Fake } from "./harness.js";
+import { bashSandboxUnusableFor } from "../../../src/engines/claude/bashSandboxProbe.js";
+import { ROOT_TRUST } from "../../helpers/fakeSandboxHost.js";
 import { testLaunch } from "../../helpers/launch.js";
 import { tempDir } from "../../helpers/tempTree.js";
 
@@ -41,7 +43,7 @@ export function makeRig(over: { fake?: Fake; credentials?: EngineConfig["credent
     spawn: counting,
     // The start-up bubblewrap probe is answered here (the shell sandbox is usable) so these tests need no nested sandbox: inside the runner's own check sandbox
     // bubblewrap cannot create namespaces and the real probe would end every run as sandbox_unusable. The probe itself is tested with `realSandboxProbe`.
-    ...(over.realSandboxProbe === true ? {} : { bashSandboxUnusable: async () => false }),
+    ...(over.realSandboxProbe === true ? { bashSandboxUnusable: (settings, workspace, scratch, probe) => bashSandboxUnusableFor(settings, workspace, scratch, { ...probe, trust: ROOT_TRUST }) } : { bashSandboxUnusable: async () => false }),
     ...(over.onLocalEvent === undefined ? {} : { onLocalEvent: over.onLocalEvent }),
     ...(over.onNearLimit === undefined ? {} : { onNearLimit: over.onNearLimit }),
     ...(over.envOptions === undefined ? {} : { envOptions: over.envOptions }),

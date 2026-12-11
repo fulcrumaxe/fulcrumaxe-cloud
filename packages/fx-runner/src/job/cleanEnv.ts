@@ -51,6 +51,11 @@ export interface CleanEnvOptions {
    */
   extraPathDirs?: readonly string[];
   /**
+   * D#587 (CWE-426): absolute directories put at the FRONT of PATH, and only those: the runner's own tool directory (`sandbox/toolShims.ts`), which holds `bwrap` and `socat` as links to the trusted copies, so the
+   * shell sandbox's by-name lookup cannot reach a copy a login planted earlier on the host PATH. The rest of the host PATH keeps its order. A relative entry is refused.
+   */
+  frontPathDirs?: readonly string[];
+  /**
    * D#6 R7b: the per-job additions of a job that carries sandbox allowances, only by the names in `JOB_ENV_NAMES` (the per-job cache directory,
    * the repo's package store, the Bash tool's timeouts). Any other name, or a value with a control character, is refused, so this can never
    * carry a credential or a path to one. Looked up by name like the rest.
@@ -73,7 +78,7 @@ function isAbsoluteEntry(entry: string): boolean {
 }
 
 /** `pathValue` with each of `dirs` added at the end unless it is already an entry. */
-function withDirs(pathValue: string | undefined, dirs: readonly string[]): string | undefined {
+function withDirs(pathValue: string | undefined, dirs: readonly string[], front: readonly string[] = []): string | undefined {
   // POSIX only: the runner supports macOS and Linux, where PATH entries are `:`-separated and absolute paths start with `/`.
   // Only absolute host entries are kept. An empty or relative entry (`::`, `.`, `bin`) resolves against the working
   // directory, which is the workspace, so a tool the agent wrote there (a `bwrap`, say) would run outside the sandbox.
@@ -82,7 +87,10 @@ function withDirs(pathValue: string | undefined, dirs: readonly string[]): strin
     if (typeof dir !== "string" || !dir.startsWith("/") || dir.includes(":") || dir.includes("\0")) throw new TypeError("cleanEnv: extraPathDirs must be absolute directories");
     if (!entries.includes(dir)) entries.push(dir);
   }
-  return entries.length === 0 ? undefined : entries.join(":");
+  for (const dir of front) if (typeof dir !== "string" || !dir.startsWith("/") || dir.includes(":") || dir.includes("\0")) throw new TypeError("cleanEnv: frontPathDirs must be absolute directories");
+  // The runner's own tool directory goes first and only it moves: every other host entry keeps its place.
+  const ordered = front.length === 0 ? entries : [...front, ...entries.filter((entry) => !front.includes(entry))];
+  return ordered.length === 0 ? undefined : ordered.join(":");
 }
 
 /** Builds the child environment. A name outside the allowlist, the fixed set and this mode's one credential is never copied. */
@@ -93,7 +101,7 @@ export function cleanEnv(credentials: CredentialMode, options: CleanEnvOptions =
     if (typeof value === "string" && value !== "") env[name] = value;
   }
   for (const name of LOGIN_SHELL_MARKERS) if (process.env[name] === "1") env[name] = "1";
-  const widened = withDirs(env.PATH, options.extraPathDirs ?? []);
+  const widened = withDirs(env.PATH, options.extraPathDirs ?? [], options.frontPathDirs ?? []);
   if (widened !== undefined) env.PATH = widened;
   else delete env.PATH;
   Object.assign(env, FIXED_ENV);
@@ -146,7 +154,7 @@ export function gitEnv(options: CleanEnvOptions = {}): Record<string, string> {
     const value = process.env[name];
     if (typeof value === "string" && value !== "") env[name] = value;
   }
-  const widened = withDirs(env.PATH, options.extraPathDirs ?? []);
+  const widened = withDirs(env.PATH, options.extraPathDirs ?? [], options.frontPathDirs ?? []);
   if (widened !== undefined) env.PATH = widened;
   else delete env.PATH;
   Object.assign(env, GIT_FIXED_ENV);
@@ -170,7 +178,7 @@ export function installEnv(options: CleanEnvOptions, fixed: Readonly<Record<stri
     const value = process.env[name];
     if (typeof value === "string" && value !== "") env[name] = value;
   }
-  const widened = withDirs(env.PATH, options.extraPathDirs ?? []);
+  const widened = withDirs(env.PATH, options.extraPathDirs ?? [], options.frontPathDirs ?? []);
   if (widened !== undefined) env.PATH = widened;
   else delete env.PATH;
   Object.assign(env, fixed);
