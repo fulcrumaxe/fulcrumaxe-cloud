@@ -112,10 +112,13 @@ describe("the assertion that seaReal.test.ts actually ran", () => {
 
   it("sees a real vitest run of the real file as skipped when it is told to skip", () => {
     const out = path.join(fresh() + ".json");
+    // This run skips seaReal on purpose, so it must not inherit FX_REQUIRE_REAL_TIER=1 (seaReal is in the real tier: the skip would fail the nested run).
+    const env: NodeJS.ProcessEnv = { ...process.env, FX_SEA_SKIP_REAL: "1" };
+    delete env["FX_REQUIRE_REAL_TIER"];
     const vitest = spawnSync(process.execPath, [path.join(SCRIPTS, "..", "node_modules", "vitest", "vitest.mjs"), "run", "test/release/seaReal.test.ts", "--reporter=json", `--outputFile=${out}`], {
       cwd: path.join(SCRIPTS, ".."),
       encoding: "utf8",
-      env: { ...process.env, FX_SEA_SKIP_REAL: "1" },
+      env,
     });
     expect(vitest.status).toBe(0);
     const result = check(["sea-real-ran", out]);
