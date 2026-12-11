@@ -56,7 +56,7 @@ describe("schema/engine-events.v1.json against the zod schemas", () => {
     const hash = createHash("sha256").update(readFileSync(SCHEMA_PATH)).digest("hex");
     console.log(`engine-events.v1.json sha256 ${hash}`);
     expect(hash).toMatch(/^[0-9a-f]{64}$/);
-    expect(hash).toBe("16228092c8eff5b420933ecbab3b0c25d5741d56e853e43465ee2cc1d1a71966");
+    expect(hash).toBe("c83cd85df51422976a758c234b96ef96f421cb97229a203a69ecab379ebf2bed");
   });
 
   it("names one option per kind, with the closed envelope", () => {

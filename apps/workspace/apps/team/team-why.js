@@ -23,6 +23,15 @@ export const HOST_STOPPED = {
   operate_off: e("Operate is switched off on that machine, so the engine was stopped.", "Switch Operate on for the machine if you want it to run."),
   machine_shutdown: e("The machine itself shut down or restarted.", "Start the machine again, then start the engine."),
 };
+// The runner's own refusal to connect a repository's engine (BRIDGE_REFUSAL_REASONS). "Engine silent" is all the page can say without it; every next step ends with the runner trying again by itself.
+export const BRIDGE_REFUSED = {
+  unsafe_manifest: e("The engine's install record on your machine can be changed by other users, or is a link or another user's file, so the runner won't start the engine from it.", "On the machine, run chmod go-w on the engine's install files (start with .autonomous-team/engine-install.json), or reinstall the engine. The runner looks again within seconds, and fx-runner engine-bridge status shows what it sees."),
+  no_manifest: e("The runner found no engine install record in this repository on the machine.", "Check that the repository on the machine is the one the engine is installed in, or install the engine there. The runner looks again within seconds."),
+  bad_version: e("The engine's install record does not hold a version the runner can read.", "Reinstall or update the engine so its install record is written again. The runner looks again within seconds."),
+  unexpected: e("The runner could not check this repository's engine files and did not say why.", "Run fx-runner engine-bridge status on the machine, and look at the runner's log."),
+};
+/** The line shown once a refusal is over: the runner said it connects the engine again. Not a code table: there is one cause. */
+export const BRIDGE_RECOVERED = "The runner can use the engine again.";
 export const REFUSAL = {
   signature_invalid: e("The runner could not check that the command came from you. A machine clock that is wrong by more than a minute can cause this.", "Check the machine's clock, then send it again. If it keeps happening, update the runner."),
   wrong_runner: e("The command was addressed to a different runner.", "Send it again from this repository's page."),
@@ -64,7 +73,7 @@ export const GATE_RESULT = {
 export const GATE_NAME = { gate1: "tests and checks", code_review: "code review", security_review: "security review", acceptance: "acceptance test", browser: "browser test", ci_full: "full CI run" };
 export const NEUTRAL = e("The engine gave a reason this page does not know.", "Reload the page. The engine's own log on the machine has the detail.");
 
-const TABLES = { spawn_blocked: SPAWN_BLOCKED, host_stopped: HOST_STOPPED, refusal: REFUSAL };
+const TABLES = { spawn_blocked: SPAWN_BLOCKED, host_stopped: HOST_STOPPED, bridge_refused: BRIDGE_REFUSED, refusal: REFUSAL };
 
 /** The sentence and next step for a code, from the closed table: `{ sentence, next, known }`. A group or code the table lacks gets the neutral line. `ctx.gate` names a gate. */
 export function whyFor(group, code, ctx = {}) {

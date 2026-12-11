@@ -182,7 +182,7 @@ describe('engine notice panels: the kind map (migration 1039)', () => {
       expect(new Set(await panelsOf(kind)), kind).toEqual(expected);
     }
     // The kinds with no reader of their own, so the test fails if one gains a reader without moving off status.
-    expect(unreadAsStatus.sort()).toEqual(['bridge_dropped', 'bridge_heartbeat', 'checkin_tick', 'compaction_detected', 'engine_heartbeat', 'host_heartbeat', 'host_resumed', 'host_started', 'host_stopped', 'loop_tick', 'slim_status', 'spawn_blocked', 'tick_started', 'usage_tick'].sort());
+    expect(unreadAsStatus.sort()).toEqual(['bridge_dropped', 'bridge_heartbeat', 'bridge_recovered', 'bridge_refused', 'checkin_tick', 'compaction_detected', 'engine_heartbeat', 'host_heartbeat', 'host_resumed', 'host_started', 'host_stopped', 'loop_tick', 'slim_status', 'spawn_blocked', 'tick_started', 'usage_tick'].sort());
     // The readers themselves: a reader nobody declared would leave its panel out of the closed set.
     expect(Object.keys(READERS).sort()).toEqual([...ALL].sort());
   });

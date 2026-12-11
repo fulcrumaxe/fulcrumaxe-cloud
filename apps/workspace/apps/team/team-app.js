@@ -495,7 +495,7 @@ function mountApp(contentEl, launchArg) {
   const mv = { pick: (id) => ops.pickMove(id), go: () => { want = "next-move"; ops.moveNow(); }, cancel: () => { want = "next-move"; ops.cancelMove(); } };
   function paintNext(nx) {
     nextBox.hidden = !nx;
-    swap("next", nextBox, nx, () => (nx ? nextNodes(nx, go, mv) : null));
+    swap("next", nextBox, nx, () => (nx ? nextNodes(nx, go, mv, whyLink) : null));
   }
   // A change of state is said once; the first state of a repo is a baseline, not news.
   let haltSeen = null, haltRepo = null;
@@ -593,10 +593,10 @@ function mountApp(contentEl, launchArg) {
   let whySeq = 0;
   const whyOpen = new Set(); // commands whose "Why?" is open: kept across a rebuild of the list (focus is kept by data-focus, as for the other buttons)
   // A refused command's "Why?": the table (team-why.js) is fetched by a literal import() on the first click, so it is not a boot file. A failed fetch says so.
-  const whyLink = (key, code) => {
+  const whyLink = (key, code, group = "refusal") => {
     const id = "tm-cmd-why-" + ++whySeq, region = h("p", { class: "tm-muted tm-why", id, hidden: true, "data-testid": "tm-cmd-why-text" });
     const btn = h("button", { type: "button", class: "tm-why-btn", "aria-expanded": "false", "aria-controls": id, "data-focus": "why-" + key, "data-testid": "tm-cmd-why", onClick: () => run() }, "Why?");
-    const run = (want) => import("./team-why.js").then((m) => { if (m.toggleWhy(btn, region, "refusal", code, undefined, want)) whyOpen.add(key); else whyOpen.delete(key); }).catch(() => { region.replaceChildren(h("span", null, "The explanation could not be loaded. Try again.")); region.hidden = false; btn.setAttribute("aria-expanded", "true"); });
+    const run = (want) => import("./team-why.js").then((m) => { if (m.toggleWhy(btn, region, group, code, undefined, want)) whyOpen.add(key); else whyOpen.delete(key); }).catch(() => { region.replaceChildren(h("span", null, "The explanation could not be loaded. Try again.")); region.hidden = false; btn.setAttribute("aria-expanded", "true"); });
     if (whyOpen.has(key)) run(true);
     return [" ", btn, region];
   };

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { BRIDGE_REFUSAL_REASONS } from "@fulcrumaxe/runner-protocol";
 import type { PoolClient } from "pg";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { deleteEngineData, readEnginePanelAsOf, readEngineRepoFreshness, readEngineSettingsView, setEngineBridgeSettings, EngineOperateRefusal, type EnginePanel } from "@fx/db/src/engineBridge.js";
@@ -90,6 +91,8 @@ const repoItem = z.object({
     stopped_reason: z.enum(["person", "halt", "move", "remove", "operate_off", "plan"]).nullable(), state_at: nstr,
   }),
   quota: z.object({ state: z.enum(["ok", "session_full", "repo_full"]), session_used: z.number().int(), session_limit: z.number().int(), repo_used: z.number().int(), repo_limit: z.number().int(), resets_at: z.string() }),
+  /** D#587 bug 78: what the runner last said about bridging the repo; null when nothing is wrong or nothing was said. The reason is a closed word, never a path. */
+  bridge: z.object({ state: z.enum(["refused", "recovered"]), reason: z.enum(BRIDGE_REFUSAL_REASONS).nullable(), at: z.string(), runner_name: z.string().nullable() }).nullable(),
   engine_update: z.object({
     behind: z.object({ from: z.string(), to: z.string(), from_source: z.enum(["session", "setup"]) }).nullable(),
     update: z.object({ from_version: z.string(), to_version: z.string(), phase: z.enum(["push", "pr", "await_merge", "restart", "done", "failed"]), sub_step: nstr, state: z.enum(["started", "ok", "failed", "skipped"]), failure_code: nstr, pr: nnum }).nullable(),

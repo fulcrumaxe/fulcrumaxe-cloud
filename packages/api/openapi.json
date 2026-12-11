@@ -60771,6 +60771,57 @@
                             ],
                             "additionalProperties": false
                           },
+                          "bridge": {
+                            "anyOf": [
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "state": {
+                                    "type": "string",
+                                    "enum": [
+                                      "refused",
+                                      "recovered"
+                                    ]
+                                  },
+                                  "reason": {
+                                    "anyOf": [
+                                      {
+                                        "type": "string",
+                                        "enum": [
+                                          "no_manifest",
+                                          "unsafe_manifest",
+                                          "bad_version",
+                                          "unexpected"
+                                        ]
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "at": {
+                                    "type": "string"
+                                  },
+                                  "runner_name": {
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "state",
+                                  "reason",
+                                  "at",
+                                  "runner_name"
+                                ],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
                           "engine_update": {
                             "anyOf": [
                               {
@@ -60916,6 +60967,7 @@
                           "setup",
                           "session",
                           "quota",
+                          "bridge",
                           "engine_update"
                         ],
                         "additionalProperties": false
@@ -61543,6 +61595,57 @@
                       ],
                       "additionalProperties": false
                     },
+                    "bridge": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "state": {
+                              "type": "string",
+                              "enum": [
+                                "refused",
+                                "recovered"
+                              ]
+                            },
+                            "reason": {
+                              "anyOf": [
+                                {
+                                  "type": "string",
+                                  "enum": [
+                                    "no_manifest",
+                                    "unsafe_manifest",
+                                    "bad_version",
+                                    "unexpected"
+                                  ]
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "at": {
+                              "type": "string"
+                            },
+                            "runner_name": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            }
+                          },
+                          "required": [
+                            "state",
+                            "reason",
+                            "at",
+                            "runner_name"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
                     "engine_update": {
                       "anyOf": [
                         {
@@ -61688,6 +61791,7 @@
                     "setup",
                     "session",
                     "quota",
+                    "bridge",
                     "engine_update"
                   ],
                   "additionalProperties": false

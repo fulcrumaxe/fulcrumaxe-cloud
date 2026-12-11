@@ -265,6 +265,42 @@ describe('engine repo session facts [pg]', () => {
       expect((await read(r)).session.state).toBe('running');
     });
 
+    it('D#587 bug 78: the runner\'s refusal of the engine reaches the repo as a closed fact, ends with its own recovery or with the bridge heard after it, and never leaks a word it did not send', async () => {
+      const r = await rig();
+      const sid = await session(r, { kind: 'bridge', heardAgoS: 5 });
+      const word = (seq: number, kind: string, body: object, agoS: number) =>
+        admin.query(`INSERT INTO engine_events (session_id, seq, account_id, ts, kind, body, received_at) VALUES ($1, $2, $3, now(), $4, $5::jsonb, now() - make_interval(secs => $6))`, [sid, seq, r.accountId, kind, JSON.stringify(body), agoS]);
+      expect((await read(r)).bridge).toBeNull();
+      await word(0, 'bridge_refused', { reason: 'unsafe_manifest' }, 60);
+      const refused = (await read(r)).bridge!;
+      expect(refused).toMatchObject({ state: 'refused', reason: 'unsafe_manifest' });
+      expect(Object.keys(refused).sort()).toEqual(['at', 'reason', 'runner_name', 'state']);
+      // a different reason is the newest word
+      await word(1, 'bridge_refused', { reason: 'bad_version' }, 30);
+      expect((await read(r)).bridge).toMatchObject({ state: 'refused', reason: 'bad_version' });
+      // the runner says it bridges again
+      await word(2, 'bridge_recovered', {}, 10);
+      expect((await read(r)).bridge).toMatchObject({ state: 'recovered', reason: null });
+      // and a later refusal wins again
+      await word(3, 'bridge_refused', { reason: 'no_manifest' }, 1);
+      expect((await read(r)).bridge).toMatchObject({ state: 'refused', reason: 'no_manifest' });
+      // a bridge heard after the refusal (a runner restarted in between says no recovery) ends it
+      await admin.query('UPDATE engine_sessions SET last_heartbeat_at = now() WHERE id = $1', [sid]);
+      expect((await read(r)).bridge).toBeNull();
+      // another repo of the account, and another account, read none of it
+      const other = await rig();
+      expect((await read(other)).bridge).toBeNull();
+    });
+
+    it('D#587 bug 78: a refusal on a repo shows only on that repo, and a member reads it as an owner does', async () => {
+      const r = await rig();
+      const second = await addRepo(r, 'gadgets');
+      const sid = await session(r, { kind: 'bridge', heardAgoS: 5 });
+      await admin.query(`INSERT INTO engine_events (session_id, seq, account_id, ts, kind, body) VALUES ($1, 0, $2, now(), 'bridge_refused', '{"reason":"unsafe_manifest"}'::jsonb)`, [sid, r.accountId]);
+      expect((await read(r, 'member')).bridge).toMatchObject({ state: 'refused', reason: 'unsafe_manifest' });
+      expect((await read(r, 'owner', second.repoId)).bridge).toBeNull();
+    });
+
     it('an error sandbox says nothing of the engine: liveness decides', async () => {
       const r = await rig();
       await sandbox(r, 'error');

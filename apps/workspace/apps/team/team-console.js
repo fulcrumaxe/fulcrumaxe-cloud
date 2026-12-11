@@ -87,9 +87,10 @@ const SENTENCE = {
   gate_receipt: (d) => pr(d) + " gate " + (text(d.gate) || "result") + ": " + (text(d.result) || CWORDS.unknown),
   ask_raised: (d) => "Needs you: " + (text(d.ask_kind) || "a question") + dis(d), ask_cleared: () => "A question was cleared",
   halt_applied: () => "Halt applied", host_started: (d) => "Engine started" + (text(d.reason) ? ": " + d.reason : ""), host_stopped: (d) => "Engine stopped" + (text(d.reason) ? ": " + d.reason : ""), host_resumed: () => "Resumed on the machine",
+  bridge_refused: (d) => "Runner would not start the engine" + (text(d.reason) ? ": " + d.reason : ""), bridge_recovered: () => "Runner uses the engine again",
 };
 /** The rows with a closed reason a person may ask about: [table group, the code, the gate if any]. The words are in team-why.js, loaded only when "Why?" is chosen. */
-const WHY = { spawn_blocked: (d) => ["spawn_blocked", d.reason, ""], host_stopped: (d) => ["host_stopped", d.reason, ""], gate_receipt: (d) => ["gate", d.result, d.gate] };
+const WHY = { spawn_blocked: (d) => ["spawn_blocked", d.reason, ""], host_stopped: (d) => ["host_stopped", d.reason, ""], bridge_refused: (d) => ["bridge_refused", d.reason, ""], gate_receipt: (d) => ["gate", d.result, d.gate] };
 export function feedRows(items) {
   return items.filter((i) => Object.hasOwn(SENTENCE, i.kind)).slice(0, FEED_LIMIT).map((i) => {
     const w = Object.hasOwn(WHY, i.kind) ? WHY[i.kind](i.detail) : null; // a missing code is asked about as "no code", and gets the neutral line

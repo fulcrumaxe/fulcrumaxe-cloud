@@ -178,7 +178,16 @@ export interface RepoRow {
   setup: RepoSessionFacts['setup'];
   session: RepoSessionFacts['session'];
   quota: RepoSessionFacts['quota'];
+  /** D#587 bug 78: the runner's newest word on bridging this repo (refused with a closed reason, or recovered); null when it said none or the bridge has been heard from since a refusal. */
+  bridge: RepoSessionFacts['bridge'];
 }
+
+/**
+ * Which sessions count as hearing from the runner for a repo's liveness and its newest session. A bridge session that has never sent a heartbeat holds only the
+ * runner's refusals and recoveries (it said it did NOT bridge the repo), so it is not a word from the engine or the bridge: it cannot make a repo live, turn `never` into `stale`,
+ * or name the repo's runner. The ingest also leaves `last_heard_at` alone for such a batch; this read keeps an old row from doing it either.
+ */
+const heardSessionSql = (alias: string): string => `NOT (${alias}.session_kind = 'bridge' AND ${alias}.last_heartbeat_at IS NULL)`;
 
 /** Every ticked repo of the account with the runner that serves it and its liveness. The newest session names the runner; liveness uses the newest word from any session. */
 export async function readEngineRepos(client: PoolClient, accountId?: string): Promise<RepoRow[]> {
@@ -193,8 +202,8 @@ export async function readEngineRepos(client: PoolClient, accountId?: string): P
        FROM engine_bridge_repos b
        JOIN repos r ON r.id = b.repo_id
        LEFT JOIN engine_bridge_settings st ON st.account_id = b.account_id
-       LEFT JOIN LATERAL (SELECT count(*)::int AS sessions, max(x.last_heard_at) AS heard_at FROM engine_sessions x WHERE x.repo_id = b.repo_id) a ON true
-       LEFT JOIN LATERAL (SELECT y.id, y.runner_id, y.last_event_at FROM engine_sessions y WHERE y.repo_id = b.repo_id ORDER BY y.first_event_at DESC NULLS LAST, y.created_at DESC LIMIT 1) n ON true
+       LEFT JOIN LATERAL (SELECT count(*)::int AS sessions, max(x.last_heard_at) AS heard_at FROM engine_sessions x WHERE x.repo_id = b.repo_id AND ${heardSessionSql('x')}) a ON true
+       LEFT JOIN LATERAL (SELECT y.id, y.runner_id, y.last_event_at FROM engine_sessions y WHERE y.repo_id = b.repo_id AND ${heardSessionSql('y')} ORDER BY y.first_event_at DESC NULLS LAST, y.created_at DESC LIMIT 1) n ON true
        LEFT JOIN runners rn ON rn.id = n.runner_id
        LEFT JOIN runner_settings rs ON rs.runner_id = rn.id AND rs.account_id = rn.account_id
        LEFT JOIN users ru ON ru.id = rn.registered_by
@@ -254,6 +263,7 @@ export async function readEngineRepos(client: PoolClient, accountId?: string): P
     setup: sessionFacts[i]!.setup,
     session: sessionFacts[i]!.session,
     quota: sessionFacts[i]!.quota,
+    bridge: sessionFacts[i]!.bridge,
     };
   });
 }
