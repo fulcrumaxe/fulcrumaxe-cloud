@@ -86,7 +86,7 @@ trace and baked-path checks, and `pnpm test:guard`.
   tests only those workspace directories (comma-separated, `none` for a change that touches no
   package). The cheap repository-wide guards still run. An empty variable means full.
 - Dry run: `FX_CHECK_DRY_RUN=1 bash scripts/check.sh` prints each step without running it.
-- Fewer test workers: `FX_VITEST_MAX_WORKERS=2 bash scripts/check.sh` caps vitest's workers (memory). On a self-hosted CI runner the default is 3.
+- Fewer test workers: `FX_VITEST_MAX_WORKERS=2 bash scripts/check.sh` caps vitest's workers (memory). On a self-hosted CI runner the default is 3. The value is checked first thing, before install: a positive integer with no leading zero, at most 1024, else the script stops at once. `pnpm exec vitest run --maxWorkers=N` works on its own too, because every vitest config sets `minWorkers: 1`; a change to the root `vitest.config.ts` forces a full CI run.
 - One test file: `pnpm exec vitest run <path>` from the root, for example
   `pnpm exec vitest run packages/db/test/audit-log-guard.test.ts`.
 - One package's projects: `node scripts/ci/vitest-projects.mjs packages/api` prints the vitest

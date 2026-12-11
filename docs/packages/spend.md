@@ -215,7 +215,7 @@ seeded account, denial-reason and budget-independence tests, and a
 state-machine test exercising the database trigger directly. `pnpm test`
 runs plain `vitest run` (no wrapper script, unlike `@fx/db`); its own
 `test/globalSetup.ts` provisions a shared ephemeral Postgres cluster the
-same way `@fx/db`'s and `@fx/core`'s do, and `vitest.config.ts` disables
+same way `@fx/db`'s and `@fx/core`'s do, and `vitest.config.ts` (which also sets `minWorkers: 1` so `--maxWorkers=N` works alone, #1770) disables
 file parallelism specifically because the concurrency test races many
 connections against one seeded account from inside a single file.
 

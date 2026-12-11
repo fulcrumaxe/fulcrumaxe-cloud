@@ -36,6 +36,7 @@ Sources:
 - `packages/core/src/engine/sessionFacts.ts`
 - `packages/core/src/engine/stopFailed.ts`
 - `packages/core/src/engine/plan.ts`
+- `packages/core/src/memory/syncIntake.ts`
 - `packages/core/src/pendingWork.ts`
 - `packages/core/src/work-items/read.ts`
 - `packages/core/test/globalSetup.ts`
@@ -89,6 +90,22 @@ Under `src/`:
   the caller's tenant client and answers `NotFoundError` for a repo that is
   not the account's or not ticked for the bridge.
 
+Two more facts on each repo row come from the runner's own words, not from the engine
+(`sessionFacts.ts`). `bridge` is the runner's newest word on bridging the repo (D#587 bug 78,
+migration 1212): `{state: 'refused', reason, at, runner_name}` for a `bridge_refused` event, whose
+reason is one of `no_manifest`, `unsafe_manifest`, `bad_version` or `unexpected` (anything else reads
+as `unexpected`, never as text), or `{state: 'recovered', ...}`; it is null when the runner said
+neither, and a refusal reads as null once any session of the repo has heartbeat after it, so no
+state is stored. `runner_name` is the runner that said it, so the Team page can name the machine even
+when the repo is not placed. A bridge session that has never heartbeat holds only such words, so
+`panels.ts` leaves it out of liveness, the newest session and the runner's name: a refusal never makes
+a repo look live. Second, a machine host's own words decide whether it runs when no sandbox is listed
+(D#587 live bug 65, migration 1211): the newest of `host_started`, `host_stopped` and `host_resumed`
+across the repo's sessions says stopped when it is `host_stopped` or `host_resumed` (a local resume
+starts nothing; only `host_started` clears it), whatever the bridge's heartbeats say. Its stop reason
+is shown in the Team page's words, except `operate_off` while operate is on again, which would be false
+beside a switch that is on. `timeline.ts` knows both new bridge kinds (`reason` on the refusal).
+
 The plan snapshot (`engine_plan_snapshots`, `engine_plan_chunks`, migration 1032, #1004)
 holds one snapshot per repo. The engine sends it in chunks; `readEnginePlan`
 shows only a snapshot whose chunks all arrived, newest by receipt time, and
@@ -129,6 +146,7 @@ package deep-imports the specific file it needs, for example
 - `runs/read.ts`: `RunsReadCtx`, `RunDTO`, `getRun(ctx, id)`, `ListRunsInput`, `ListRunsResult`, `listRuns(ctx, input)`
 - `engine/stopFailed.ts`: `startFailedOf(job, { heardAt })` derives the repo's `start_failed` from its newest start job. A start that failed before the engine was last heard from (a session heartbeat; a host started by hand writes no job) is stale news and is hidden, while one newer than the last word still shows (#1709). `engine/panels.ts` passes the repo's last heartbeat as `heardAt`.
 - `engine/panels.ts`: `readEngineRepos`, `readAgents`, `readLanes`, `readGates`, `readAsks`, `readLog`, `readRepoStats`, `livenessOf`, `agentStateOf`, `LIVE_WITHIN_S`, `UNKNOWN_AFTER_S`
+- `memory/syncIntake.ts` (D#601 memory sync): `ingestMemorySync(input)` turns the memory files a runner found on its machine (name, sha256, kind, body, why) into `proposed` cards through the same `ingestOne` the run intake uses, so the secret scan, the 1 KiB body, the duplicate check and the 20-pending cap are the intake's own. The scope is always `repo`, resolved from the cloud's own placement rows and never from the files; the author kind is `runner_agent`; provenance holds the file name and sha256, never text or a directory; words a person rejected in the last 90 days (`MEMORY_SYNC_REJECTED_WINDOW_DAYS`) come back as `previously_rejected`. It returns one fixed word per file, never a byte of its text.
 - `engine/read.ts`: `readEngineUsage`, `readEngineAgentStats`, `engineApiEquivalentUsd`
 - `engine/plan.ts`: `readEnginePlan(client, repoId, accountId)`, `getEnginePlan(ctx, repoId)`, `EnginePlanView`
 - `work-items/read.ts`: `WorkItemsReadCtx`, `WorkItemDTO`, `getWorkItem(ctx, id)`, `ListWorkItemsInput`, `ListWorkItemsResult`, `listWorkItems(ctx, input)`
@@ -300,7 +318,8 @@ runs vitest with its own `globalSetup` (`test/globalSetup.ts`), which
 provisions a shared ephemeral Postgres cluster the same way `@fx/db`'s does
 (via the same `test/support/ephemeral-pg.ts` helper) and disables file
 parallelism, since `test/pg/**` shares one database and two seeded tenant
-accounts across files.
+accounts across files. The config also sets `minWorkers: 1`, so `vitest run --maxWorkers=N` works
+alone (#1770).
 
 ## Known gaps
 
