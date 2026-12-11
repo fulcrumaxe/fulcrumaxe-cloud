@@ -1085,10 +1085,11 @@ describe("EB-12c fx-runner engine-host start: every feed is wired to a real sour
     expect(JSON.parse(readFileSync(path.join(w.state, SESSION_FILE), "utf8"))).toEqual({ session_id: SID });
     expect(out).toContain("Engine host started.");
   });
-  it("a refused start leaves no spool and no session file behind", async () => {
+  it("a first start that is refused leaves no session file and no spool behind, and says nothing to the cloud (D#587 bug 65)", async () => {
     writeFileSync(path.join(w.state, BRIDGE_STATE_FILE), JSON.stringify({ repo_gh_id: "4242", bridge_enabled: true, operate_enabled: false, repo_checkout: w.checkout, written_at: Date.now() }), { mode: 0o600 });
     const rt = { platform: "linux", locateClaude: () => w.claude, inspectClaude: async () => true, ownPid: process.pid, processStart: () => "T0", readCgroup: () => undefined, onProcessExit: () => undefined, launch: () => { throw new Error("no spawn"); }, env: {}, isAlive: alive, scopeAvailable: async () => true, scopeTools: SCOPE_TOOLS, killHost: async () => undefined, killScope: async () => undefined, now: () => w.now.t, after, shutdown: () => new Promise(() => undefined) } as EngineHostRuntime;
     expect(await engineHostCommand(["start"], { out: () => undefined, stateDir: w.runnerState } as never, { engineStateDirOverride: w.state, home: w.dir, deps: { platform: "linux", uid } as never, runtime: rt })).toBe(1);
+    // only a process that ran a host may tell the cloud a restart was refused: a first start (possibly a second one beside a live host) says nothing
     expect(existsSync(path.join(w.state, SPOOL_FILE))).toBe(false);
     expect(existsSync(path.join(w.state, SESSION_FILE))).toBe(false);
   });
