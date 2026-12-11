@@ -3,7 +3,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import type { AgentRuntime } from "@fulcrumaxe/runner-protocol";
 import { createClaudeEngine } from "../../../src/engines/claude/engine.js";
-import { IMPORT_SPECIFIER, PACKAGE_DIR, filesUnder, srcFiles } from "../../helpers/srcFiles.js";
+import { importSpecifiers, PACKAGE_DIR, filesUnder, srcFiles } from "../../helpers/srcFiles.js";
 
 const ENGINE_DIR = path.join(PACKAGE_DIR, "src", "engines", "claude");
 
@@ -52,8 +52,7 @@ describe("module graph", () => {
     const visit = (file: string): void => {
       if (seen.has(file)) return;
       seen.add(file);
-      for (const match of readFileSync(file, "utf8").matchAll(IMPORT_SPECIFIER)) {
-        const spec = match[1]!;
+      for (const spec of importSpecifiers(readFileSync(file, "utf8"))) {
         specifiers.push(spec);
         if (spec.startsWith(".")) visit(path.resolve(path.dirname(file), spec).replace(/\.js$/, ".ts"));
       }

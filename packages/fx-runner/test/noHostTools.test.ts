@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { srcFiles } from "./helpers/srcFiles.js";
+import { importSpecifiers, srcFiles } from "./helpers/srcFiles.js";
 
 type Files = ReadonlyArray<readonly [string, string]>;
 
@@ -18,14 +18,14 @@ const ALWAYS_BANNED: ReadonlyArray<readonly [string, RegExp]> = [
 ];
 
 /** The shared builder's module (D#47 M13/M14): the one place `mcp__c-<name>__*` names may come from. */
-const SHARED_BUILDER_IMPORT = /\bfrom\s+["'][^"']*\/toolPolicy(?:\.js)?["']/;
+const importsToolPolicy = (text: string, loose: boolean): boolean => importSpecifiers(text).some((spec) => (loose ? /toolPolicy/ : /\/toolPolicy(?:\.js)?$/).test(spec));
 
 /** Every ban the sources break. `mcp__` is allowed only in a file that imports the shared builder (C5 item 1). */
 export function hostToolViolations(files: Files): string[] {
   const found: string[] = [];
   for (const [name, text] of files) {
     for (const [what, pattern] of ALWAYS_BANNED) if (pattern.test(text)) found.push(`${name}: ${what}`);
-    if (text.includes("mcp__") && !SHARED_BUILDER_IMPORT.test(text)) found.push(`${name}: mcp__ without the shared builder import`);
+    if (text.includes("mcp__") && !importsToolPolicy(text, false)) found.push(`${name}: mcp__ without the shared builder import`);
   }
   return found;
 }
@@ -35,7 +35,7 @@ describe("no host tools in the runner", () => {
     const files = srcFiles();
     expect(files.length).toBeGreaterThan(4);
     expect(hostToolViolations(files)).toEqual([]);
-    expect(files.filter(([, text]) => /\bfrom\s+["'][^"']*toolPolicy/.test(text))).toEqual([]);
+    expect(files.filter(([, text]) => importsToolPolicy(text, true))).toEqual([]);
   });
 
   it("the scanner fails on each banned name", () => {
