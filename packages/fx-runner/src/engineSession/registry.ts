@@ -25,12 +25,15 @@ export interface SessionRegistry {
   list(): readonly SessionEntry[];
 }
 
-export function createSessionRegistry(): SessionRegistry {
+export function createSessionRegistry(onClear?: () => void): SessionRegistry {
   const entries = new Map<number, SessionEntry>();
   return {
     register: (entry) => void entries.set(entry.repo_gh_id, entry),
     clear(repoGhId, jobId) {
-      if (jobId === undefined || entries.get(repoGhId)?.job_id === jobId) entries.delete(repoGhId);
+      if (jobId === undefined || entries.get(repoGhId)?.job_id === jobId) {
+        // D#601 memory sync: a session that ended may have left memories behind; the caller looks once soon.
+        if (entries.delete(repoGhId)) onClear?.();
+      }
     },
     list: () => [...entries.values()],
   };

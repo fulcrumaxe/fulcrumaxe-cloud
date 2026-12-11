@@ -89,11 +89,13 @@ import { createGitPathA } from "../daemon/gitPathA.js";
 import { createSandboxedPurge } from "../daemon/resumePurgeSandbox.js";
 import { createJobHandler } from "../daemon/jobHandler.js";
 import { createMemoryOffer, type MemoryOfferDeps } from "../memoryOffer.js";
+import { createMemorySync } from "../memorySync/sync.js";
+import { loadBridgeSettings } from "../engineBridge/settings.js";
 import { computeConflictAttestation } from "../daemon/conflictAttest.js";
 import { createPlaneBaseLedger, createPlanePushHook, type PlaneBaseLedger } from "../daemon/planePush.js";
 import { createPlanePushGithub } from "../daemon/planePushGithub.js";
 import { createPlaneMergeHandler } from "../daemon/planeMerge.js";
-import { APP_PUBLISH_CAPABILITY, CONFLICT_FACTS_CAPABILITY, ENGINE_BRIDGE_CAPABILITY, ENGINE_CARRY_CAPABILITY, ENGINE_LEASE_HELLO_CAPABILITY, ENGINE_MIGRATE_LAYOUT_CAPABILITY, ENGINE_SESSION_CAPABILITY, REPO_TOKEN_REFRESH_CAPABILITY, HEARTBEAT_INVENTORY_HELLO_CAPABILITY, GH_LOGIN_CAPABILITY, KVM_FACT_HELLO_CAPABILITY, PLATFORM_FACT_HELLO_CAPABILITY, MACHINE_LOGIN_CAPABILITY, PREFLIGHT_HELLO_CAPABILITY, MEMORY_LIMIT_CAPABILITY, ORDERED_FACTS_CAPABILITY, OVERLAP_FACTS_CAPABILITY, PROJECT_SETUP_CAPABILITY, SANDBOX_COMMAND_CAPABILITY, TIP_PUBLISH_CAPABILITY, MEM_PROPOSAL_CAPABILITY, type LimitedBy, type PreflightCode } from "@fulcrumaxe/runner-protocol";
+import { APP_PUBLISH_CAPABILITY, MEM_SYNC_CAPABILITY, CONFLICT_FACTS_CAPABILITY, ENGINE_BRIDGE_CAPABILITY, ENGINE_CARRY_CAPABILITY, ENGINE_LEASE_HELLO_CAPABILITY, ENGINE_MIGRATE_LAYOUT_CAPABILITY, ENGINE_SESSION_CAPABILITY, REPO_TOKEN_REFRESH_CAPABILITY, HEARTBEAT_INVENTORY_HELLO_CAPABILITY, GH_LOGIN_CAPABILITY, KVM_FACT_HELLO_CAPABILITY, PLATFORM_FACT_HELLO_CAPABILITY, MACHINE_LOGIN_CAPABILITY, PREFLIGHT_HELLO_CAPABILITY, MEMORY_LIMIT_CAPABILITY, ORDERED_FACTS_CAPABILITY, OVERLAP_FACTS_CAPABILITY, PROJECT_SETUP_CAPABILITY, SANDBOX_COMMAND_CAPABILITY, TIP_PUBLISH_CAPABILITY, MEM_PROPOSAL_CAPABILITY, type LimitedBy, type PreflightCode } from "@fulcrumaxe/runner-protocol";
 import { createGitTransport, createPublicHeadsReader } from "@fulcrumaxe/runner-protocol/planePush";
 import { createNixShell, identityVia } from "../daemon/nixShell.js";
 import { nixShellTools } from "../sandbox/trustedBwrap.js";
@@ -497,6 +499,8 @@ export async function runCommand(ctx: CommandContext, host: RunHost, hooks: RunH
     const tipPublish = (): boolean => tipPublishAccepted;
     /** D#601 MEM-6: set once the hello is answered; a finished run's memory proposals are offered at a terminal only when the cloud kept `mem_proposal_v1`. */
     let memProposalAccepted = false;
+    /** D#601 memory sync: set once the hello is answered; the sync sends only while the cloud kept `mem_sync_v1`. */
+    let memSyncAccepted = false;
     /** D#842 EB-3c: set once the hello is answered; the engine bridge starts only when the cloud kept `engine_bridge_v1`. */
     let engineBridgeAccepted = false;
     // D#845 ON-18: whether the latest answered hello accepted `repo_token_refresh_v1`; without it no repo-token loop starts (a cloud that dropped it has no route to ask)
@@ -753,6 +757,8 @@ export async function runCommand(ctx: CommandContext, host: RunHost, hooks: RunH
     const autoUpdate = updater === undefined ? undefined : createAutoUpdate({ updater, hasLease: () => jobs.any(), now: ctx.now });
     const detach = abortOnSignals(stopped, host.signals);
     let bridge: EngineBridge | undefined;
+    const memorySyncEnd = new AbortController();
+    let memorySyncLoop: Promise<void> | undefined;
     const leaseEnd = new AbortController();
     // The instruction-file re-check loop (D#587): ended in `finally` whatever way the command ends, and awaited there.
     const canaryEnd = new AbortController();
@@ -887,7 +893,19 @@ export async function runCommand(ctx: CommandContext, host: RunHost, hooks: RunH
       // D#845 MC-9b2: the signed calls of a state carry, from this runner's own key (the same origin, clock, fetch and bypass as `client`).
       const stateCarry = createStateCarryClient({ origin: registration.cloud_origin, key, now: ctx.now, fetchFn: ctx.fetchFn, bypass: requireUsable(ctx.bypass) });
       const engineSessionArmed = vm !== undefined && vmDeps !== undefined && host.uid !== undefined && host.microvm?.deps?.snapshots !== undefined;
-      const capabilityList = async () => [...RUNNER_BUILD_CAPABILITIES.filter((c) => ((c !== MACHINE_LOGIN_CAPABILITY && c !== GH_LOGIN_CAPABILITY) || host.managedServer?.() === true) && (c !== PROJECT_SETUP_CAPABILITY || setupJobsPossible) && (c !== ENGINE_SESSION_CAPABILITY || engineSessionArmed) && (c !== REPO_TOKEN_REFRESH_CAPABILITY || engineSessionArmed)), ...(setupJobsPossible ? [ENGINE_MIGRATE_LAYOUT_CAPABILITY] : []), APP_PUBLISH_CAPABILITY, ...(carryCapabilityArmed(engineSessionArmed, stateCarry) ? [ENGINE_CARRY_CAPABILITY] : []), SANDBOX_COMMAND_CAPABILITY, ...(factsWithKvm?.kvm === undefined ? [] : [KVM_FACT_HELLO_CAPABILITY]), ...(platformFact === undefined ? [] : [PLATFORM_FACT_HELLO_CAPABILITY]), ...(preflightReporter === undefined ? [] : [PREFLIGHT_HELLO_CAPABILITY]), ...(inventoryReporter === undefined ? [] : [HEARTBEAT_INVENTORY_HELLO_CAPABILITY]), ...(engineLeaseArmed ? [ENGINE_LEASE_HELLO_CAPABILITY] : []), ...(await verifyLocal.capabilities())];
+      // D#601 memory sync: built here so the capability below says what is wired; its loop starts beside the engine bridge (further down) and ends in `finally`. It reads only the memory directory of the one project the bridge settings name.
+      const memorySync = createMemorySync({
+        stateDir,
+        uid: host.uid,
+        clock,
+        // The engine host is started with HOME only (no CLAUDE_CONFIG_DIR), so its Claude writes under `<home>/.claude`: this is the same rule.
+        configDir: path.join(home, ".claude"),
+        repos: () => loadBridgeSettings(stateDir),
+        accepted: () => memSyncAccepted,
+        send: (message) => client.memorySync(message),
+        say: (line) => ctx.out(line),
+      });
+      const capabilityList = async () => [...RUNNER_BUILD_CAPABILITIES.filter((c) => ((c !== MACHINE_LOGIN_CAPABILITY && c !== GH_LOGIN_CAPABILITY) || host.managedServer?.() === true) && (c !== PROJECT_SETUP_CAPABILITY || setupJobsPossible) && (c !== ENGINE_SESSION_CAPABILITY || engineSessionArmed) && (c !== REPO_TOKEN_REFRESH_CAPABILITY || engineSessionArmed)), ...(setupJobsPossible ? [ENGINE_MIGRATE_LAYOUT_CAPABILITY] : []), MEM_SYNC_CAPABILITY, APP_PUBLISH_CAPABILITY, ...(carryCapabilityArmed(engineSessionArmed, stateCarry) ? [ENGINE_CARRY_CAPABILITY] : []), SANDBOX_COMMAND_CAPABILITY, ...(factsWithKvm?.kvm === undefined ? [] : [KVM_FACT_HELLO_CAPABILITY]), ...(platformFact === undefined ? [] : [PLATFORM_FACT_HELLO_CAPABILITY]), ...(preflightReporter === undefined ? [] : [PREFLIGHT_HELLO_CAPABILITY]), ...(inventoryReporter === undefined ? [] : [HEARTBEAT_INVENTORY_HELLO_CAPABILITY]), ...(engineLeaseArmed ? [ENGINE_LEASE_HELLO_CAPABILITY] : []), ...(await verifyLocal.capabilities())];
       // The heartbeat-inventory capability is advertised only once a source is wired (a standard-tier machine lists none until its session parts exist).
       const advertisedCapabilities = async () => (await capabilityList()).filter((c) => c !== HEARTBEAT_INVENTORY_HELLO_CAPABILITY || inventoryListed());
       const helloBody = async (facts: typeof factsPlain) => ({ protocol_version: RUNNER_PROTOCOL_VERSION, binary_version: RUNNER_VERSION, model_auth_present: await modelAuth(), isolation: "host_sandbox" as const, ...(facts === undefined ? {} : { facts }), capabilities: await advertisedCapabilities() });
@@ -912,6 +930,7 @@ export async function runCommand(ctx: CommandContext, host: RunHost, hooks: RunH
         tipPublishAccepted = dropped !== undefined && !dropped.includes(TIP_PUBLISH_CAPABILITY);
         hooks.onTipPublishAccepted?.(tipPublish());
         memProposalAccepted = dropped !== undefined && !dropped.includes(MEM_PROPOSAL_CAPABILITY);
+        memSyncAccepted = dropped !== undefined && !dropped.includes(MEM_SYNC_CAPABILITY);
         hooks.onMemProposalAccepted?.(memProposalAccepted);
         engineBridgeAccepted = dropped !== undefined && !dropped.includes(ENGINE_BRIDGE_CAPABILITY);
         repoTokenAccepted = dropped !== undefined && !dropped.includes(REPO_TOKEN_REFRESH_CAPABILITY);
@@ -978,7 +997,7 @@ export async function runCommand(ctx: CommandContext, host: RunHost, hooks: RunH
               carry: stateCarry,
             };
       // D#845 ON-14a: the sessions that are up, which the bridge below reads and forwards commands to (the microVM tier only: it is the one with a channel).
-      const sessionRegistry = createSessionRegistry();
+      const sessionRegistry = createSessionRegistry(() => memorySync.kick());
       // D#845 ON-18: the repo token's refresh loop; three failed asks in a row stop the session through the runner's own stop path (bound below, once the handlers exist), with the reason `token_refresh_failed`.
       const repoTokenStop: { stop?: SessionStopper } = {};
       // D#845 ON-19b2: who is signed in to `gh` on this machine; reported at a session's start and on a switch back to the App, and the source of the person's own token when the cloud allows it.
@@ -1065,7 +1084,11 @@ export async function runCommand(ctx: CommandContext, host: RunHost, hooks: RunH
         jwksLoop: APP_BACKEND_RUNNER_COMPLETE,
         relay: { client, request: unixRequest, wakeCheck: relayWakeCheck(client, () => wake.mode()), routeCaps: RELAY_ROUTE_CAPS },
       }));
-      const machineJobs = (machineJobDispatcher = createMachineJobDispatcher({ appBackend: { generations: appBackendRuntime.generations, engineBusy: appBackendRuntime.engineBusy, host: appBackendRuntime.host }, client, keyring, runnerId: registration.runner_id, now: ctx.now, handlers: { ...(setupHandler === undefined ? {} : { project_setup: setupHandler }), ...(updateHandler === undefined ? {} : { engine_update: updateHandler }), twin_seed: twinSeedHandler, twin_publish: twinPublishHandler, twin_sync: twinSyncHandler, ...(sessionHandlers === undefined ? {} : lockSessionHandlers(sessionHandlers, sessionLock)) },sandboxEngine: () => effectiveEngine(engine, loadSettings(stateDir).sandboxEngine), signal: stopped.signal, log: (event) => ctx.out(`fx-runner: machine job ${event.event}`) }));
+      const machineJobs = (machineJobDispatcher = createMachineJobDispatcher({ appBackend: { generations: appBackendRuntime.generations, engineBusy: appBackendRuntime.engineBusy, host: appBackendRuntime.host }, client, keyring, runnerId: registration.runner_id, now: ctx.now, handlers: { ...(setupHandler === undefined ? {} : { project_setup: setupHandler }), ...(updateHandler === undefined ? {} : { engine_update: updateHandler }), twin_seed: twinSeedHandler, twin_publish: twinPublishHandler, twin_sync: twinSyncHandler, ...(sessionHandlers === undefined ? {} : lockSessionHandlers(sessionHandlers, sessionLock)) },sandboxEngine: () => effectiveEngine(engine, loadSettings(stateDir).sandboxEngine), signal: stopped.signal, log: (event) => {
+          ctx.out(`fx-runner: machine job ${event.event}`);
+          // A setup or an engine update seeds the engine's memories into the directory: they are the engine's, not Claude's, and are not sent.
+          if (event.event === "ended" && (event.kind === "project_setup" || event.kind === "engine_update")) void memorySync.baselineNow();
+        } }));
       // D#842 EB-3c: the engine bridge runs beside the claim loop, never under it: it is started here, nothing below awaits it, and it ends only when `finally` stops it.
       if (host.engineBridge !== undefined) {
         const cloud = { origin: registration.cloud_origin, key, now: ctx.now, fetchFn: ctx.fetchFn, bypass: requireUsable(ctx.bypass) };
@@ -1089,6 +1112,7 @@ export async function runCommand(ctx: CommandContext, host: RunHost, hooks: RunH
           log: (line) => ctx.out(`fx-runner: ${line}`),
         });
       }
+      memorySyncLoop = memorySync.run(AbortSignal.any([stopped.signal, memorySyncEnd.signal]));
       // D#587 3c-iii: the VMs an earlier process left are ended before the first claim; a failed pass holds claiming (`vm_reap_pending`) and each claim check tries once more.
       await vmGuard?.start();
       leaseLook = leaseGuard.run(clock, AbortSignal.any([stopped.signal, leaseEnd.signal]));
@@ -1183,6 +1207,8 @@ export async function runCommand(ctx: CommandContext, host: RunHost, hooks: RunH
       await appBackends?.shutdown();
       appBackends?.close();
       await bridge?.stop();
+      memorySyncEnd.abort();
+      await memorySyncLoop;
       leaseEnd.abort();
       canaryEnd.abort();
       await canaryLoop;

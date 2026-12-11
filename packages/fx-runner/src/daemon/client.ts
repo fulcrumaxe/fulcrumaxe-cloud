@@ -7,7 +7,7 @@ import {
   CURRENT_PROTOCOL_VERSION, MACHINE_LOGIN_CAPABILITY, MACHINE_ONBOARDING_MIN_PROTOCOL, MachineLoginCode, MachineLoginReport, machineLoginCodePath, machineLoginReportPath, GhLoginReport, ghLoginReportPath, GH_LOGIN_CAPABILITY, SANDBOX_COMMAND_CAPABILITY, SANDBOX_INVENTORY_MIN_PROTOCOL, VERIFY_SIGN_IN_MIN_PROTOCOL, type VerifySignInState,
   CLAIM_PATH, ClaimMessage, ClaimRateLimitedReply, type ConflictAttestation, HelloMessage, HelloReply, ClaimReply, WAKE_CAPABILITY, type WakeGrant, DoneMessage, DoneReply, DoneRetryReply, EventsMessage, EventsReply, HeartbeatMessage,
   GitTicketMessage, GitTicketReply, GIT_TICKET_PATH, HeartbeatReply, SeqNotIncreasingReply, StopReply,
-  APP_PUBLISH_CAPABILITY, CONFLICT_FACTS_CAPABILITY, DISCOVERY_ANALYST_CAPABILITY, ENGINE_BRIDGE_CAPABILITY, ENGINE_MIGRATE_LAYOUT_CAPABILITY, ENGINE_SESSION_CAPABILITY, REPO_TOKEN_REFRESH_CAPABILITY, PROJECT_SETUP_CAPABILITY, TWIN_CAPABILITY, PLATFORM_FACT_HELLO_CAPABILITY, PLATFORM_FACT_CAPABILITY, ENGINE_CARRY_CAPABILITY, SURVEY_CAPABILITY, SURVEY_PUBLIC_CAPABILITY, KVM_FACT_HELLO_CAPABILITY, PREFLIGHT_HELLO_CAPABILITY, HEARTBEAT_INVENTORY_HELLO_CAPABILITY, ENGINE_LEASE_HELLO_CAPABILITY, ENGINE_LEASE_CAPABILITY, type EngineLease, WATCH_MODE_HELLO_CAPABILITY, ORDERED_FACTS_CAPABILITY, OVERLAP_FACTS_CAPABILITY, TIP_PUBLISH_CAPABILITY, MEM_PROPOSAL_CAPABILITY, MEMORY_PROPOSALS_PATH, MemoryProposalsMessage, MemoryProposalsReply, MEMORY_LIMIT_CAPABILITY, PLANE_MERGE_CAPABILITY, PLANE_MERGE_QUEUE_CAPABILITY, PLANE_MERGE_CLAIM_PATH, PLANE_MERGE_REPORT_PATH, PLANE_MERGE_VERIFY_PATH, PlaneMergeClaimMessage, PlaneMergeClaimReply, PlaneMergeReportMessage, PlaneMergeReportReply, PlaneMergeRetryReply, PlaneMergeVerifyMessage, PlaneMergeVerifyReply,
+  APP_PUBLISH_CAPABILITY, CONFLICT_FACTS_CAPABILITY, DISCOVERY_ANALYST_CAPABILITY, ENGINE_BRIDGE_CAPABILITY, ENGINE_MIGRATE_LAYOUT_CAPABILITY, ENGINE_SESSION_CAPABILITY, REPO_TOKEN_REFRESH_CAPABILITY, PROJECT_SETUP_CAPABILITY, TWIN_CAPABILITY, PLATFORM_FACT_HELLO_CAPABILITY, PLATFORM_FACT_CAPABILITY, ENGINE_CARRY_CAPABILITY, SURVEY_CAPABILITY, SURVEY_PUBLIC_CAPABILITY, KVM_FACT_HELLO_CAPABILITY, PREFLIGHT_HELLO_CAPABILITY, HEARTBEAT_INVENTORY_HELLO_CAPABILITY, ENGINE_LEASE_HELLO_CAPABILITY, ENGINE_LEASE_CAPABILITY, type EngineLease, WATCH_MODE_HELLO_CAPABILITY, ORDERED_FACTS_CAPABILITY, OVERLAP_FACTS_CAPABILITY, TIP_PUBLISH_CAPABILITY, MEM_PROPOSAL_CAPABILITY, MEM_SYNC_CAPABILITY, MEMORY_SYNC_PATH, MemorySyncMessage, MemorySyncReply, MEMORY_PROPOSALS_PATH, MemoryProposalsMessage, MemoryProposalsReply, MEMORY_LIMIT_CAPABILITY, PLANE_MERGE_CAPABILITY, PLANE_MERGE_QUEUE_CAPABILITY, PLANE_MERGE_CLAIM_PATH, PLANE_MERGE_REPORT_PATH, PLANE_MERGE_VERIFY_PATH, PlaneMergeClaimMessage, PlaneMergeClaimReply, PlaneMergeReportMessage, PlaneMergeReportReply, PlaneMergeRetryReply, PlaneMergeVerifyMessage, PlaneMergeVerifyReply,
   BROWSER_CHROME_CAPABILITY, BROWSER_PLAYWRIGHT_CAPABILITY, DEPLOY_ORDER_CAPABILITY, DEPLOY_ORDER_CLAIM_PATH, DEPLOY_ORDER_REPORT_PATH, DeployOrderClaimMessage, DeployOrderClaimReply, DeployOrderReportMessage, DeployOrderReportReply,
   PLANE_PUSH_PAIRING_PATH, PLANE_PUSH_REPORT_PATH, PLANE_PUSH_TOKEN_PATH, PlanePushPairingMessage, PlanePushPairingReply, PlanePushReportMessage, PlanePushReportReply, PlanePushTokenMessage, PlanePushTokenReply, type ClaimCapacity, type ContextLedgerWire, type DoneCheck, type LocalOnlyEvent, type SandboxUnavailableReason, type SignedJob, type StopReason,
   APP_BACKEND_DESIRED_PATH, APP_BACKEND_FILE_PATH, APP_BACKEND_SECRETS_PATH, APP_BACKEND_STATE_PATH, AppBackendClaimReply, AppBackendFileRequest, AppBackendStateReply, AppBackendStateReport, type SignedAppBackendJob, MACHINE_JOB_CLAIM_PATH, MachineJobClaimMessage, MachineJobClaimReply, MAX_PLAN_BYTES, SessionJobProgressBody, SetupProgressBody, SetupProgressReply, SetupPushTokenMessage, SetupPushTokenReply, REPO_TOKEN_PATH, REPO_TOKEN_STOP_PATH, RepoTokenMessage, RepoTokenReply, RepoTokenStopReply, machineJobProgressPath, setupPlanPath, setupProgressPath, setupPushTokenPath, type SignedMachineJob,
@@ -76,6 +76,8 @@ export type PlanePushTokenResult =
   | CallError;
 /** D#601 MEM-6. `refused` is the cloud's 403 for a run that is not this runner's, 409 for one not finished; anything else is a call error. Counts only: no cloud text reaches the person. */
 export type MemoryProposalsResult = { kind: "sent"; status: "ingested" | "already_ingested"; stored: number; refused: number } | { kind: "refused"; code: "run_not_yours" | "run_not_finished" | "capability_missing" } | CallError;
+/** D#601 memory sync. `rate_limited` is the cloud's 429 with the seconds it asked for (the cloud's clock, not ours); `refused` is its 403 for a hello that did not list `mem_sync_v1`. Counts and fixed words only: no cloud text reaches a log. */
+export type MemorySyncResult = { kind: "sent"; reply: MemorySyncReply } | { kind: "rate_limited"; retryAfter: number | undefined } | { kind: "refused"; code: "capability_missing" } | CallError;
 /** D#598 P1f-3: a report is a hint; `recorded` is all the reply says. */
 export type PlanePushReportResult = { kind: "recorded" } | { kind: "not_paired" } | { kind: "stop"; reason: StopReason } | CallError;
 
@@ -152,6 +154,8 @@ export interface RunnerClient {
   planePushReport(message: PlanePushReportMessage): Promise<PlanePushReportResult>;
   /** D#601 MEM-6. Only ever called after the hello kept `mem_proposal_v1`, and only with proposals a person said yes to. Never retried by the client. */
   memoryProposals(message: MemoryProposalsMessage): Promise<MemoryProposalsResult>;
+  /** D#601 memory sync. Only ever called after the hello kept `mem_sync_v1`. One send per call; the caller owns the pacing. */
+  memorySync(message: MemorySyncMessage): Promise<MemorySyncResult>;
   /** D#6 PUBLIC-MERGE PR3. The three signed calls of a merge order on this runner. Used only after a claim reply said `merge_order`. */
   planeMergeClaim(): Promise<PlaneMergeClaimResult>;
   planeMergeVerify(message: PlaneMergeVerifyMessage): Promise<PlaneMergeVerifyResult>;
@@ -281,7 +285,7 @@ export function createRunnerClient(config: RunnerClientConfig): RunnerClient {
       // D#845 ON-13b2 (Ruling 128.2): `engine_session_v1` is the newest build capability but `platform_fact_v1` stays first: it goes second, ahead of the carry, the sign-in relay and the twin: a cloud that does not know it keeps everything else and the runner is never offered a session job.
       // D#845 ON-18 (Ruling 128): `repo_token_refresh_v1` is the newest build capability, so it goes right after `platform_fact_v1` and ahead of `engine_session_v1`: a cloud that does not know it keeps everything else and the runner never asks for a repo token.
       // FE-07a: `app_publish_v1` is the newest capability a build advertises, so it goes before everything else: a cloud that does not know it keeps every other capability and the runner is never asked to publish an app.
-      for (const drop of [APP_PUBLISH_CAPABILITY,ENGINE_MIGRATE_LAYOUT_CAPABILITY, PLATFORM_FACT_HELLO_CAPABILITY, REPO_TOKEN_REFRESH_CAPABILITY, ENGINE_SESSION_CAPABILITY, ENGINE_CARRY_CAPABILITY, GH_LOGIN_CAPABILITY, TWIN_CAPABILITY, PROJECT_SETUP_CAPABILITY, SURVEY_PUBLIC_CAPABILITY, ENGINE_LEASE_HELLO_CAPABILITY, HEARTBEAT_INVENTORY_HELLO_CAPABILITY, PREFLIGHT_HELLO_CAPABILITY, KVM_FACT_HELLO_CAPABILITY, SANDBOX_COMMAND_CAPABILITY, BROWSER_PLAYWRIGHT_CAPABILITY, BROWSER_CHROME_CAPABILITY, DEPLOY_ORDER_CAPABILITY, SURVEY_CAPABILITY, MACHINE_LOGIN_CAPABILITY, WATCH_MODE_HELLO_CAPABILITY, ENGINE_BRIDGE_CAPABILITY, OVERLAP_FACTS_CAPABILITY, MEM_PROPOSAL_CAPABILITY, TIP_PUBLISH_CAPABILITY, ORDERED_FACTS_CAPABILITY, CONFLICT_FACTS_CAPABILITY, DISCOVERY_ANALYST_CAPABILITY, PLANE_MERGE_QUEUE_CAPABILITY, MEMORY_LIMIT_CAPABILITY, PLANE_MERGE_CAPABILITY, WAKE_CAPABILITY] as const) {
+      for (const drop of [MEM_SYNC_CAPABILITY, APP_PUBLISH_CAPABILITY,ENGINE_MIGRATE_LAYOUT_CAPABILITY, PLATFORM_FACT_HELLO_CAPABILITY, REPO_TOKEN_REFRESH_CAPABILITY, ENGINE_SESSION_CAPABILITY, ENGINE_CARRY_CAPABILITY, GH_LOGIN_CAPABILITY, TWIN_CAPABILITY, PROJECT_SETUP_CAPABILITY, SURVEY_PUBLIC_CAPABILITY, ENGINE_LEASE_HELLO_CAPABILITY, HEARTBEAT_INVENTORY_HELLO_CAPABILITY, PREFLIGHT_HELLO_CAPABILITY, KVM_FACT_HELLO_CAPABILITY, SANDBOX_COMMAND_CAPABILITY, BROWSER_PLAYWRIGHT_CAPABILITY, BROWSER_CHROME_CAPABILITY, DEPLOY_ORDER_CAPABILITY, SURVEY_CAPABILITY, MACHINE_LOGIN_CAPABILITY, WATCH_MODE_HELLO_CAPABILITY, ENGINE_BRIDGE_CAPABILITY, OVERLAP_FACTS_CAPABILITY, MEM_PROPOSAL_CAPABILITY, TIP_PUBLISH_CAPABILITY, ORDERED_FACTS_CAPABILITY, CONFLICT_FACTS_CAPABILITY, DISCOVERY_ANALYST_CAPABILITY, PLANE_MERGE_QUEUE_CAPABILITY, MEMORY_LIMIT_CAPABILITY, PLANE_MERGE_CAPABILITY, WAKE_CAPABILITY] as const) {
         if (!refused(reply) || !(parsed.capabilities ?? []).includes(drop)) continue;
         dropped = [...dropped, drop];
         // D#587 B-7c: a cloud that refuses `platform_fact_v1` also refuses the `facts.platform` key (a cloud rolled back after it listed `platform_fact`), so the retry carries neither.
@@ -439,6 +443,23 @@ export function createRunnerClient(config: RunnerClientConfig): RunnerClient {
       }
       const code = reply === undefined ? undefined : errorCodeOf(reply.body);
       if ((reply?.status === 403 || reply?.status === 409) && (code === "run_not_yours" || code === "run_not_finished" || code === "capability_missing")) return { kind: "refused", code };
+      return fail(reply);
+    },
+
+    async memorySync(message) {
+      const parsed = MemorySyncMessage.safeParse(message);
+      if (!parsed.success) return fail(undefined, "invalid_message");
+      const reply = await send(MEMORY_SYNC_PATH, parsed.data);
+      if (reply?.status === 200) {
+        const body = MemorySyncReply.safeParse(reply.body);
+        return body.success ? { kind: "sent", reply: body.data } : fail(reply, "invalid_reply");
+      }
+      if (reply?.status === 429) {
+        const fromBody = typeof reply.body === "object" && reply.body !== null ? (reply.body as { retry_after?: unknown }).retry_after : undefined;
+        const seconds = typeof fromBody === "number" && Number.isFinite(fromBody) && fromBody > 0 ? Math.min(fromBody, 86_400) : reply.retryAfter;
+        return { kind: "rate_limited", retryAfter: seconds };
+      }
+      if (reply?.status === 403 && errorCodeOf(reply.body) === "capability_missing") return { kind: "refused", code: "capability_missing" };
       return fail(reply);
     },
 
