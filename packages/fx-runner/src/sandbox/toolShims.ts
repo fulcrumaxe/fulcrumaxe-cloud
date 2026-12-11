@@ -1,3 +1,4 @@
+import { userInfo } from "node:os";
 import { lstatSync, mkdirSync, readdirSync, readlinkSync, renameSync, rmSync, symlinkSync } from "node:fs";
 import path from "node:path";
 
@@ -14,11 +15,15 @@ export type ShimTool = (typeof SHIM_TOOLS)[number];
 /** The one sentence when the directory cannot be made safely (it is the `*_untrusted` refusal: no job is claimed). */
 export const SHIM_REFUSAL = "the runner's own tool directory could not be made safely";
 
-/** Who must own the link directory: the owner of its parent, the runner's private state directory, when that is a real directory nobody else can write; undefined otherwise. (No user id is read from the process here: the state directory's own owner is the runner.) */
+/**
+ * Who must own the link directory: this process's own user. The runner's private state directory must be a real directory that nobody else can write AND that this user owns; a state directory owned by another user
+ * gives no owner at all, and no link directory is made. Undefined otherwise.
+ */
 function expectedOwner(parent: string): number | undefined {
   try {
+    const me = userInfo().uid;
     const stat = lstatSync(parent);
-    return stat.isDirectory() && (stat.mode & 0o022) === 0 ? stat.uid : undefined;
+    return stat.isDirectory() && (stat.mode & 0o022) === 0 && stat.uid === me ? me : undefined;
   } catch {
     // fx-swallow-ok: a parent that cannot be looked at cannot vouch for anything
     return undefined;

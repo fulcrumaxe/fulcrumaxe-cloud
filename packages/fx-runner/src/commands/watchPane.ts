@@ -14,7 +14,7 @@ import { cleanEnv } from "../job/cleanEnv.js";
 import { omitsDevToken } from "../runnerSettings.js";
 import { clearTakeover, isRunId, readEntry, readLogFrom, removeEntry } from "../watch/layout.js";
 import { renderLogRecord } from "./logs.js";
-import { credentialsOf, localTools, type RunHost } from "./run.js";
+import { credentialsOf, localTools, sandboxShimDirs, untrustedToolLine, type RunHost } from "./run.js";
 
 const POLL_MS = 500;
 
@@ -49,11 +49,18 @@ export async function takeoverPaneCommand(flags: Flags, ctx: CommandContext, hos
   const registration = loadRegistration(ctx.stateDir);
   if (!registration) throw new CliError("not registered; run: fx-runner register --code-stdin --credential-mode <mode> --cloud-url <url>");
   const credentials = credentialsOf(registration, ctx);
-  const { binaryPath, toolDirs } = localTools(host, cleanEnv(credentials).PATH ?? "");
+  const searchPath = cleanEnv(credentials).PATH ?? "";
+  const { binaryPath, toolDirs } = localTools(host, searchPath);
+  // D#587 (CWE-426): the person's session runs the job's own sandbox settings, and the CLI starts `bwrap` and `socat` by name, so it gets the same runner-owned link directory at the FRONT of its PATH as a job does.
+  // A sandbox tool with no copy only root can change, or a link directory that cannot be made safely, means no session: the sandbox would otherwise be started from a copy somebody else could have put there.
+  const untrusted = untrustedToolLine(host, searchPath);
+  if (untrusted !== undefined) throw new CliError(untrusted.replace(/^fx-runner: /, "").replace("; no job is started", "; the take-over is not started"), 1);
+  const shimmed = sandboxShimDirs(host, searchPath, ctx.stateDir);
+  if (shimmed.refusal !== undefined) throw new CliError(`the job sandbox is off: ${shimmed.refusal}; the take-over is not started`, 1);
   ctx.out("You have taken over this run. The agent was stopped and nothing more is sent to the cloud for it; the runner pushes nothing.");
   ctx.out("Commit and push with your own git when you are done. Each action asks for your approval.");
   try {
-    return (await host.engine.takeOver({ pid: host.pid, binaryPath, credentials, envOptions: { extraPathDirs: toolDirs, omitSubscriptionToken: omitsDevToken(ctx.stateDir) }, stateDir: ctx.stateDir, runId, role: entry.role, browserMethod: entry.browser_method })) ?? 1;
+    return (await host.engine.takeOver({ pid: host.pid, binaryPath, credentials, envOptions: { extraPathDirs: toolDirs, frontPathDirs: shimmed.dirs, omitSubscriptionToken: omitsDevToken(ctx.stateDir) }, stateDir: ctx.stateDir, runId, role: entry.role, browserMethod: entry.browser_method })) ?? 1;
   } finally {
     removeEntry(ctx.stateDir, runId);
     clearTakeover(ctx.stateDir, runId);
