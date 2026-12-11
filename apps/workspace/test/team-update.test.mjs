@@ -22,7 +22,7 @@ const card = (over = {}) => ({ behind: null, update: upd(), ...over });
 const BEHIND = { from: "1.4.0", to: "1.5.0" };
 
 /** A Team whose repo list carries `engine_update`; `answer` is what the update route says (a function or an Error is used as in the other fakes). */
-async function carded(engineUpdate, { canEdit = true, operate = true, layout, moveAnswer, mergeRead, mergeAnswer, answer = { update_id: "u1", job_id: "j1", attempt: 1, from_version: "1.4.0", to_version: "1.5.0", branch: "fx/engine-update-1.5.0" } } = {}) {
+async function carded(engineUpdate, { canEdit = true, operate = true, layout, moveAnswer, mergeRead, mergeAnswer, listReads, answer = { update_id: "u1", job_id: "j1", attempt: 1, from_version: "1.4.0", to_version: "1.5.0", branch: "fx/engine-update-1.5.0" } } = {}) {
   const log = [];
   const routes = {
     ["GET " + SETTINGS_URL]: F.settings({ can_edit: canEdit, operate_enabled: operate }),
@@ -35,6 +35,8 @@ async function carded(engineUpdate, { canEdit = true, operate = true, layout, mo
   };
   const call = vi.fn(async (method, path, body) => {
     log.push([method, path, body]);
+    // `listReads` counts the reads of the repo list; past the cap the read fails, so a refresh loop ends in a wrong count instead of exhausting a worker's memory
+    if (listReads && method === "GET" && path === REPOS_URL && ++listReads.n > 5) throw e(500, "runaway");
     const r = routes[method + " " + path];
     if (r === undefined) {
       if (path.includes("/agents") || path.includes("/lanes") || path.includes("/gates") || path.includes("/log") || path.includes("/stats") || path.includes("/usage")) return F.envelope([]);
@@ -522,6 +524,11 @@ describe("the merge read", () => {
     }
     expect(updateMergeUrl(REPO_A)).toBe(updateUrl(REPO_A) + "/merge");
   });
+  it("bug 79: an answer that says the cloud moved the update on itself is read as advanced, whatever else it carries", () => {
+    expect(readMergeOffer({ pr: 52, can_merge: false, reason: "merged", advanced: "merged" })).toEqual({ can: false, reason: "merged", advanced: true });
+    expect(readMergeOffer({ pr: 52, can_merge: false, reason: "pr_changed", advanced: "closed" })).toEqual({ can: false, reason: "merged", advanced: true });
+    for (const bad of ["yes", true, "toString", null]) expect(readMergeOffer({ pr: 52, can_merge: false, reason: "blocked", advanced: bad }), String(bad)).toEqual({ can: false, reason: "blocked" });
+  });
   it("is asked for only while the update waits at step 3 with a pull request", () => {
     const repo = (eu) => ({ id: REPO_A, engineUpdate: readEngineUpdate(eu) });
     expect(mergeKey(repo(WAITING))).toBe(REPO_A + "|52");
@@ -538,6 +545,22 @@ describe("Merge update: what the card shows", () => {
     await r.t.operate.read(REPO_A, () => false);
     expect(gets(r)).toHaveLength(1); // and every read while the update waits asks again: the checks finish, GitHub finishes working it out
     expect(r.card()).toMatchObject({ merge: { label: "Merge update", disabled: false, why: "" }, link: { text: "Pull request #52" }, detail: "Step 3 of 4: Waiting for someone to merge the pull request." });
+  });
+
+  it("bug 79: when the read found the update merged (its webhook was lost) the card drops the offer and reads the list again", async () => {
+    const r = await mergeCard({ pr: 52, can_merge: false, reason: "merged", advanced: "merged" });
+    await r.t.operate.read(REPO_A, () => false);
+    await flush();
+    expect(r.t.state.op.mergeOffer).toBeNull();
+  });
+
+  it("bug 79: the list is read again exactly once for an advanced answer, even when it still shows the update waiting (no refresh loop)", async () => {
+    const listReads = { n: 0 };
+    // the load reads the list once; its merge read answers "advanced", which asks for one refresh; the refreshed list still shows the update waiting, so the same answer comes again and must not refresh again
+    const r = await mergeCard({ pr: 52, can_merge: false, reason: "merged", advanced: "merged" }, { listReads });
+    for (let i = 0; i < 10; i++) await flush();
+    expect(listReads.n).toBe(2);
+    expect(r.t.view().updateCard.detail).toBe("Step 3 of 4: Waiting for someone to merge the pull request.");
   });
 
   it("before the first answer it says it is checking, disabled; an answer for another pull request is not this one's; a read that fails says it could not check", async () => {

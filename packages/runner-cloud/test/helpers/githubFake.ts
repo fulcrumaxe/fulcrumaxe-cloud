@@ -466,7 +466,8 @@ export class FakeGithub implements GithubClient {
           ...base,
           pullRequest: {
             number: pr.number, state: pr.merged === true ? "MERGED" : pr.state === "open" ? "OPEN" : "CLOSED", merged: pr.merged === true, isDraft: pr.draft, headRefName: pr.head, headRefOid: head, baseRefName: pr.base,
-            mergeable: pr.mergeable ?? "MERGEABLE", mergeStateStatus: pr.mergeState ?? (pr.draft ? "DRAFT" : "CLEAN"),
+            // GitHub no longer computes mergeability for a merged pull request: it answers UNKNOWN for both (recorded, test/fixtures/github-engine-update-merge-gh-2.101.0.json).
+            mergeable: pr.mergeable ?? (pr.merged === true ? "UNKNOWN" : "MERGEABLE"), mergeStateStatus: pr.mergeState ?? (pr.merged === true ? "UNKNOWN" : pr.draft ? "DRAFT" : "CLEAN"),
             headRepository: { nameWithOwner: pr.fork === true ? `someone-else/${repo.name}` : `${repo.owner}/${repo.name}` },
             commits: { nodes: [{ commit }] },
           },

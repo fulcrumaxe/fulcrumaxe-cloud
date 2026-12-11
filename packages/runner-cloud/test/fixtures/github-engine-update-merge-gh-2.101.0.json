@@ -1,0 +1,83 @@
+{
+  "_recorded": "GitHub GraphQL answers of the EngineUpdateMerge document (packages/runner-cloud/src/localOnlyGithub.ts, A40), recorded with gh 2.101.0 on 2026-12-11: one merged and one closed-unmerged pull request of a real repository. Only names were replaced (repository to acme/widgets, head branch to an engine update branch, the closed one's stacked base branch to stacked-parent); every key, enum value and null is as GitHub answered.",
+  "merged": {
+    "data": {
+      "repository": {
+        "nameWithOwner": "acme/widgets",
+        "defaultBranchRef": {
+          "name": "main"
+        },
+        "squashMergeAllowed": true,
+        "mergeCommitAllowed": false,
+        "rebaseMergeAllowed": false,
+        "pullRequest": {
+          "number": 1769,
+          "state": "MERGED",
+          "merged": true,
+          "isDraft": false,
+          "headRefName": "fx/engine-update-1.2.0",
+          "headRefOid": "95803ef8e0a123786d78414cbc6a727dd8da35dd",
+          "baseRefName": "main",
+          "mergeable": "UNKNOWN",
+          "mergeStateStatus": "UNKNOWN",
+          "headRepository": {
+            "nameWithOwner": "acme/widgets"
+          },
+          "commits": {
+            "nodes": [
+              {
+                "commit": {
+                  "oid": "95803ef8e0a123786d78414cbc6a727dd8da35dd",
+                  "committedDate": "2026-12-11T02:31:52Z",
+                  "statusCheckRollup": {
+                    "state": "SUCCESS"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    }
+  },
+  "closed_unmerged": {
+    "data": {
+      "repository": {
+        "nameWithOwner": "acme/widgets",
+        "defaultBranchRef": {
+          "name": "main"
+        },
+        "squashMergeAllowed": true,
+        "mergeCommitAllowed": false,
+        "rebaseMergeAllowed": false,
+        "pullRequest": {
+          "number": 1698,
+          "state": "CLOSED",
+          "merged": false,
+          "isDraft": false,
+          "headRefName": "fx/engine-update-1.2.0",
+          "headRefOid": "d52a39575b995cc28fb1966f8d561e37fac3ca12",
+          "baseRefName": "stacked-parent",
+          "mergeable": "MERGEABLE",
+          "mergeStateStatus": "UNSTABLE",
+          "headRepository": {
+            "nameWithOwner": "acme/widgets"
+          },
+          "commits": {
+            "nodes": [
+              {
+                "commit": {
+                  "oid": "d52a39575b995cc28fb1966f8d561e37fac3ca12",
+                  "committedDate": "2026-12-09T03:38:25Z",
+                  "statusCheckRollup": {
+                    "state": "FAILURE"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    }
+  }
+}
