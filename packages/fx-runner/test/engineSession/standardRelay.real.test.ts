@@ -78,7 +78,7 @@ function world(token: () => Buffer = () => Buffer.from(TOKEN, "latin1")) {
   const relay = createStandardRelay({ readToken: token });
   const guest: HostGuestDeps = {
     start: spawnIn, host: createSandboxHost(async () => ({ code: null, stdout: "", stderr: "", timedOut: false })), platform: "linux", home, stateDir, binaryDir: engineBin, jobsRoot, cacheDir, searchPath: privateBin,
-    selfCommand: [process.execPath, bundle], uid: process.getuid?.(), scope: { tools: tools as NonNullable<typeof tools>, runtimeDir: XDG as string, budget: { memoryBytes: 2 * 1024 ** 3, tasks: 256 } },
+    selfCommand: [process.execPath, bundle], uid: process.getuid?.(), closer: { ok: true, python3: (tools as NonNullable<typeof tools>).python3 }, scope: { tools: tools as NonNullable<typeof tools>, runtimeDir: XDG as string, budget: { memoryBytes: 2 * 1024 ** 3, tasks: 256 } },
     modelRelay: { inject: relay.inject, seams: { lookup: async () => [{ address: "93.184.216.34", family: 4 }], ownAddresses: () => new Set(), [TEST_HOOKS]: { target: () => ({ address: "127.0.0.1", port: upstreamPort }), ca: cert.certPem } } },
   };
   const parts = createStandardSessionParts({ guest, xdgRuntimeDir: XDG, capture: run, supervise: { claudePath: claude } });
