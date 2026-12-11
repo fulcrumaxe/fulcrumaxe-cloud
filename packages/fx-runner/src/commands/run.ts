@@ -95,7 +95,8 @@ import { createPlanePushGithub } from "../daemon/planePushGithub.js";
 import { createPlaneMergeHandler } from "../daemon/planeMerge.js";
 import { APP_PUBLISH_CAPABILITY, CONFLICT_FACTS_CAPABILITY, ENGINE_BRIDGE_CAPABILITY, ENGINE_CARRY_CAPABILITY, ENGINE_LEASE_HELLO_CAPABILITY, ENGINE_MIGRATE_LAYOUT_CAPABILITY, ENGINE_SESSION_CAPABILITY, REPO_TOKEN_REFRESH_CAPABILITY, HEARTBEAT_INVENTORY_HELLO_CAPABILITY, GH_LOGIN_CAPABILITY, KVM_FACT_HELLO_CAPABILITY, PLATFORM_FACT_HELLO_CAPABILITY, MACHINE_LOGIN_CAPABILITY, PREFLIGHT_HELLO_CAPABILITY, MEMORY_LIMIT_CAPABILITY, ORDERED_FACTS_CAPABILITY, OVERLAP_FACTS_CAPABILITY, PROJECT_SETUP_CAPABILITY, SANDBOX_COMMAND_CAPABILITY, TIP_PUBLISH_CAPABILITY, MEM_PROPOSAL_CAPABILITY, type LimitedBy, type PreflightCode } from "@fulcrumaxe/runner-protocol";
 import { createGitTransport, createPublicHeadsReader } from "@fulcrumaxe/runner-protocol/planePush";
-import { createNixShell, findNix, findTool, identityVia } from "../daemon/nixShell.js";
+import { createNixShell, identityVia } from "../daemon/nixShell.js";
+import { nixShellTools } from "../sandbox/trustedBwrap.js";
 import { createDepsInstaller } from "../daemon/depsInstall.js";
 import { createLockfileSync, type LockfileSync } from "../daemon/lockfileSync.js";
 import { createBaseFile, createChangedFiles, createCheckStep, createImportScope,createHeadBlob, createIndexHidesChanges, createTrackedFiles, createVcsState } from "../daemon/checkStep.js";
@@ -618,10 +619,13 @@ export async function runCommand(ctx: CommandContext, host: RunHost, hooks: RunH
         ? undefined
         : createJobWatch({ clock, tmux: { binary: tmuxBinary, stateDir, capture: host.engine.capture, env: tmuxEnv({ home, path: searchPath, stateDir, term: host.term }), selfCommand: host.selfCommand } });
     // D#6 R7c: the dev shell step. Wired only where the engine offers the large capture; it still skips each job without a `nix` on the search path.
+    // The view's `bwrap` comes only from a place root alone can change; with none, the step skips each job (`nix_view_unavailable`) and this line says why.
+    const nixTools = nixShellTools(searchPath);
+    if (host.engine.captureLarge !== undefined && nixTools.refusal !== undefined) ctx.out(nixTools.refusal);
     const nix =
       host.engine.captureLarge === undefined
         ? undefined
-        : createNixShell({ nixBin: findNix(searchPath), bwrapBin: findTool("bwrap", searchPath), ...(findTool("git", searchPath) === undefined ? {} : { gitBin: findTool("git", searchPath) }), capture: host.engine.captureLarge, dataDir: path.join(path.dirname(mirrorsRoot), "nix-shell"), identity: identityVia(host.engine.capture), signal: stopped.signal });
+        : createNixShell({ ...nixTools, capture: host.engine.captureLarge, dataDir: path.join(path.dirname(mirrorsRoot), "nix-shell"), identity: identityVia(host.engine.capture), signal: stopped.signal });
     // D#6 C44-4: the host-side dependency install, wired only where the engine offers the process-group capture.
     const depsInstall = host.engine.installCapture === undefined ? undefined : createDepsInstaller({ capture: host.engine.installCapture, envOptions, say: (line) => ctx.out(line) });
     // D#598 P1f-3: the run-end hook for a repository paired with a public repository. It enters only for a fresh executor run the cloud says is paired.
@@ -950,7 +954,7 @@ export async function runCommand(ctx: CommandContext, host: RunHost, hooks: RunH
       const setupParts = createSetupVmParts({ stateDir, capture: host.engine.capture, captureLarge: host.engine.captureLarge, envOptions });
       const mirrors = createMirrors({ git: setupParts.git, mirrorsRoot, stateDir, keepClear, signal: stopped.signal, ...(hooks.remoteUrl === undefined ? {} : { remoteUrl: hooks.remoteUrl }) });
       const setupRepos = createSetupRepos({ git: setupParts.git, gitLarge: setupParts.gitLarge, mirrors, workspaceRoot, scratchDir: setupParts.scratch });
-      const setupWith = (slice: Parameters<typeof createProjectSetupHandler>[0]["vm"]) => createProjectSetupHandler({ client, vm: slice, engineStateHome: home, usernsBlocked: () => appArmorBlocksUserns(host.sandbox, findTool("bwrap", searchPath), searchPath), apply: setupParts.apply, logDir: path.join(home, ".local", "state", "fx-runner", "setup"), push: { git: setupParts.git, client, revoke: (token) => setupRevoker.revokeToken(token), snapshotsRoot: path.join(stateDir, "git-snapshots") }, repos: setupRepos });
+      const setupWith = (slice: Parameters<typeof createProjectSetupHandler>[0]["vm"]) => createProjectSetupHandler({ client, vm: slice, engineStateHome: home, usernsBlocked: () => appArmorBlocksUserns(host.sandbox, searchPath), apply: setupParts.apply, logDir: path.join(home, ".local", "state", "fx-runner", "setup"), push: { git: setupParts.git, client, revoke: (token) => setupRevoker.revokeToken(token), snapshotsRoot: path.join(stateDir, "git-snapshots") }, repos: setupRepos });
       const guestPath = cleanEnv(credentials, envOptions).PATH ?? searchPath;
       const guestDeps: HostGuestDeps | undefined = host.engine.installCapture === undefined || host.selfCommand === undefined ? undefined : { start: host.engine.installCapture, host: host.sandbox, platform: host.platform, home, stateDir, binaryDir: path.dirname(binaryPath), jobsRoot: path.join(path.dirname(mirrorsRoot), "setup-guests"), cacheDir: path.dirname(mirrorsRoot), searchPath: guestPath, selfCommand: host.selfCommand, uid: host.uid, wsl: host.sandbox.wsl, closer: () => liveLimits.closer() };
       const standardVm = guestDeps === undefined ? undefined : createHostSetupVm(guestDeps);

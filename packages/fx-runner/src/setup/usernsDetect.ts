@@ -1,4 +1,6 @@
 import type { SandboxHost } from "../sandbox/probe.js";
+import { findTrustedBwrap } from "../sandbox/trustedBwrap.js";
+import type { CloserPythonIo } from "../sandbox/serviceSandbox.js";
 
 /**
  * D#587 (12-08 live install, bug 8): why a VM or sandbox that cannot start is blamed on AppArmor. Ubuntu 26.04 sets `kernel.apparmor_restrict_unprivileged_userns` to 1, and a nested bubblewrap then dies with
@@ -9,8 +11,11 @@ export const USERNS_RESTRICTED_REASON = "apparmor_userns_restricted";
 const USERNS_DENIED = /setting up uid map/i;
 const PROBE_TIMEOUT_MS = 10_000;
 
-export async function appArmorBlocksUserns(host: Pick<SandboxHost, "run" | "sysctl">, bwrap: string | undefined, searchPath: string): Promise<boolean> {
-  if (bwrap === undefined) return false;
+export async function appArmorBlocksUserns(host: Pick<SandboxHost, "run" | "sysctl">, searchPath: string, io?: CloserPythonIo): Promise<boolean> {
+  // The same rule as the app-backend probe: `bwrap` only from a place root alone can change. No trusted copy is "not known" (false), and the probe never starts a copy a login could have planted.
+  const found = io === undefined ? findTrustedBwrap(searchPath) : findTrustedBwrap(searchPath, io);
+  if (!found.ok) return false;
+  const bwrap = found.bwrap;
   try {
     if ((await host.sysctl("kernel.apparmor_restrict_unprivileged_userns"))?.trim() !== "1") return false;
     const outcome = await host.run(bwrap, ["--unshare-user", "--ro-bind", "/", "/", "true"], { PATH: searchPath, LC_ALL: "C" }, PROBE_TIMEOUT_MS);
