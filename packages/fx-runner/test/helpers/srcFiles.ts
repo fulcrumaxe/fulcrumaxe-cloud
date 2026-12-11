@@ -129,6 +129,8 @@ export function opaqueLoads(text: string): string[] {
 
 /** Names that only the module loader's internals, `process` or `node:module` carry, and that load code: flagged when read as a member, a destructured key, an import or export name or a key that folds to one (see `loaderEscapes` for what is exempt). */
 const LOADER_NAMES = new Set(["_load", "_cache", "getBuiltinModule", "mainModule", "createRequire"]);
+/** Members of `process` that load native code or internal bindings. Flagged when read off the process object or imported from `node:process`. */
+const PROCESS_LOADER_MEMBERS = new Set(["dlopen", "binding", "_linkedBinding"]);
 /** The only `import.meta` members src may read. Everything else (`resolve`, a computed key, `import.meta` passed as a value) is flagged. */
 const IMPORT_META_OK = new Set(["url", "dirname", "filename"]);
 /** The only first-hop members of `module`, `Module`, a `node:module` import or `require` that load nothing. Deeper hops allow only `require` (`require.main.require("lit")`) and `paths`. */
@@ -249,7 +251,8 @@ export function loaderEscapes(sf: ts.SourceFile): string[] {
     if (isDeclare(s)) return false;
     if (ts.isVariableStatement(s)) return s.declarationList.declarations.some((d) => bindingHas(d.name, name));
     if (ts.isFunctionDeclaration(s) || ts.isClassDeclaration(s) || ts.isEnumDeclaration(s)) return s.name?.text === name;
-    if (ts.isImportEqualsDeclaration(s)) return s.name.text === name && !(ts.isExternalModuleReference(s.moduleReference) && isGuardedSpec(s.moduleReference.expression));
+    // `import type x = require(...)` is erased: it binds no value.
+    if (ts.isImportEqualsDeclaration(s)) return s.name.text === name && !s.isTypeOnly && !(ts.isExternalModuleReference(s.moduleReference) && isGuardedSpec(s.moduleReference.expression));
     if (ts.isImportDeclaration(s) && s.importClause && !isGuardedSpec(s.moduleSpecifier)) {
       const c = s.importClause;
       if (c.isTypeOnly) return false;
@@ -297,7 +300,8 @@ export function loaderEscapes(sf: ts.SourceFile): string[] {
       } else if (ts.isForStatement(a) || ts.isForInStatement(a) || ts.isForOfStatement(a)) {
         if (a.initializer && ts.isVariableDeclarationList(a.initializer) && a.initializer.declarations.some((d) => bindingHas(d.name, name))) return true;
       } else if (ts.isClassLike(a)) {
-        if (a.name?.text === name) return true;
+        // The class's own name is bound inside its body (members), not in its decorators or heritage clause, which run in the enclosing scope.
+        if (a.name?.text === name && a.members.some((m) => m === prev)) return true;
       }
       // A function's parameters are in scope in its body and its parameter list, not in its computed name or decorators.
       if (isFunctionLike(a) && (prev === a.body || a.parameters.some((p) => p === prev))) {
@@ -345,7 +349,7 @@ export function loaderEscapes(sf: ts.SourceFile): string[] {
     // `export { NM }` and `export { NM as X }` hand the binding to another file; `export { x } from "m"` names no local binding.
     if (ts.isExportSpecifier(p)) return !p.parent.parent.moduleSpecifier && (p.propertyName ? p.propertyName === id : true);
     if (ts.isTypeReferenceNode(p) || ts.isTypeQueryNode(p) || ts.isExpressionWithTypeArguments(p) || ts.isImportSpecifier(p) || ts.isImportClause(p) || ts.isNamespaceImport(p) || ts.isImportEqualsDeclaration(p)) return false;
-    if ((ts.isPropertyAssignment(p) || ts.isParameter(p) || ts.isBindingElement(p) || ts.isVariableDeclaration(p) || ts.isMethodDeclaration(p) || ts.isPropertyDeclaration(p) || ts.isPropertySignature(p) || ts.isMethodSignature(p) || ts.isFunctionDeclaration(p) || ts.isClassDeclaration(p)) && p.name === id) return false;
+    if ((ts.isPropertyAssignment(p) || ts.isParameter(p) || ts.isBindingElement(p) || ts.isVariableDeclaration(p) || ts.isMethodDeclaration(p) || ts.isPropertyDeclaration(p) || ts.isPropertySignature(p) || ts.isMethodSignature(p) || ts.isFunctionDeclaration(p) || ts.isClassDeclaration(p) || ts.isFunctionExpression(p) || ts.isClassExpression(p)) && p.name === id) return false;
     return true;
   };
   /** True when `id` is reached by a member access (`id.x`, `id[k]`, through casts and parentheses); an unknown key is judged by the computed-key rule. */
@@ -372,6 +376,23 @@ export function loaderEscapes(sf: ts.SourceFile): string[] {
       const key = node.propertyName ? (ts.isComputedPropertyName(node.propertyName) ? foldString(node.propertyName.expression) : node.propertyName.text) : ts.isIdentifier(node.name) ? node.name.text : undefined;
       if (key !== undefined && LOADER_NAMES.has(key)) add(named(key));
     }
+    if (ts.isImportSpecifier(node) && !node.isTypeOnly && !node.parent.parent.isTypeOnly && isProcessSpec(node.parent.parent.parent.moduleSpecifier) && PROCESS_LOADER_MEMBERS.has((node.propertyName ?? node.name).text)) add(`process.${(node.propertyName ?? node.name).text}`);
+    // `eval(...)` and `Function(...)` / `new Function(...)` with any argument compile a string into code the scans never read (not when the file binds its own `eval` / `Function`).
+    if ((ts.isCallExpression(node) || ts.isNewExpression(node)) && node.arguments && node.arguments.length > 0) {
+      let callee = peel(node.expression);
+      while (ts.isBinaryExpression(callee) && callee.operatorToken.kind === ts.SyntaxKind.CommaToken) callee = peel(callee.right);
+      let fn: string | undefined;
+      if (ts.isIdentifier(callee) && !bindsLocally(callee)) fn = callee.text;
+      else if ((ts.isPropertyAccessExpression(callee) || ts.isElementAccessExpression(callee)) && isGlobalExpr(callee.expression)) fn = memberOf(callee);
+      if (fn === "eval" || fn === "Function") add(`${ts.isNewExpression(node) ? "new " : ""}${fn}(...)`);
+    }
+    // `Reflect.get(m.constructor, k)` and the like: reaches the loader's own constructor through an alias of `require.main` or `module` that the member rules above cannot follow.
+    if (reflective(node) && ts.isCallExpression(node) && node.arguments.length > 0) {
+      const first = peel(node.arguments[0]!);
+      const ctor = (ts.isPropertyAccessExpression(first) && first.name.text === "constructor" && !isThis(first.expression)) || (ts.isElementAccessExpression(first) && foldString(first.argumentExpression) === "constructor" && !isThis(first.expression));
+      const nameOnLoader = node.arguments.slice(1).some((a) => foldString(a) === "constructor") && isLoaderName(rootIdent(first));
+      if (ctor || nameOnLoader) add(`${node.getText().slice(0, 40)} reaches a constructor`);
+    }
     if ((ts.isImportSpecifier(node) || ts.isExportSpecifier(node)) && !node.parent.parent.isTypeOnly) {
       for (const n of [node.propertyName, node.name]) if (n && LOADER_NAMES.has(n.text)) add(named(n.text));
     }
@@ -397,6 +418,7 @@ export function loaderEscapes(sf: ts.SourceFile): string[] {
         const first = ts.isIdentifier(obj);
         if (!(first ? LOADER_FIRST_HOP_OK : LOADER_DEEPER_HOP_OK).has(member)) add(`${first ? obj.text : "<chain>"}.${member}`);
       }
+      if (member !== undefined && PROCESS_LOADER_MEMBERS.has(member) && isProcessExpr(obj)) add(`process.${member}`);
       // `globalThis.process`: the same object the bare name reaches, by a route the value rule below would not see.
       if (onGlobal && member === "process") add(`${obj.getText().slice(0, 30)}.process`);
       // The process object, or the global object reached by a chain (`globalThis.globalThis`, `P.default`), held as a value rather than reached by a member.
