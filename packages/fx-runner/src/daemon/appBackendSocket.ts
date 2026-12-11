@@ -5,6 +5,7 @@
 import { lstatSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
+import { connectToSocket, listenAtSocket } from "../unixSocketPath.js";
 
 /** Returns the path when it is a plain absolute path under `root`; throws otherwise. A number, "host:port" or a relative path is refused. */
 export function validateSocketPath(candidate: unknown, root: string): string {
@@ -42,7 +43,7 @@ export interface BoundSocket {
 export async function listenOnSocketPath(socketPath: unknown, stateRoot: string): Promise<BoundSocket> {
   const validated = validateSocketPath(socketPath, stateRoot);
   const server = net.createServer();
-  await new Promise<void>((resolve, reject) => (server.once("error", reject), server.listen(validated, resolve)));
+  await listenAtSocket(server, validated);
   const fd = (server as unknown as { _handle: { fd: number } })._handle.fd;
   return { server, fd };
 }
@@ -51,7 +52,13 @@ export async function listenOnSocketPath(socketPath: unknown, stateRoot: string)
 export function connectToSocketPath(socketPath: unknown, stateRoot: string): Promise<boolean> {
   const validated = validateSocketPath(socketPath, stateRoot);
   return new Promise((resolve) => {
-    const socket = net.connect(validated);
+    let socket: net.Socket;
+    try {
+      socket = connectToSocket(validated);
+    } catch {
+      // fx-swallow-ok: a name that cannot be reached (too long to shorten) is "does not connect", as it was before the guard
+      return resolve(false);
+    }
     socket.once("connect", () => (socket.destroy(), resolve(true)));
     socket.once("error", () => resolve(false));
   });
@@ -64,7 +71,13 @@ export function connectToSocketPath(socketPath: unknown, stateRoot: string): Pro
 export function askSocketPath(socketPath: unknown, stateRoot: string, request: string, timeoutMs: number, maxBytes: number): Promise<string> {
   const validated = validateSocketPath(socketPath, stateRoot);
   return new Promise((resolve) => {
-    const socket = net.connect(validated);
+    let socket: net.Socket;
+    try {
+      socket = connectToSocket(validated);
+    } catch {
+      // fx-swallow-ok: a name that cannot be reached answers nothing, as before the guard
+      return resolve("");
+    }
     let head = "";
     const finish = (text: string): void => (clearTimeout(timer), socket.destroy(), resolve(text));
     const timer = setTimeout(() => finish(""), timeoutMs);

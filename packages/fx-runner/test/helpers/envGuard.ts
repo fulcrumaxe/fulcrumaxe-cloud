@@ -156,6 +156,7 @@ export const ALLOWED_BUILTINS: Readonly<Record<string, readonly string[]>> = {
   "src/daemon/appBackendMonitors.ts": ["fs", "fs/promises", "path", "v8", "vm"], // Forge FA-12b1/FA-13e: the output ring, the CPU watch and the disk accounting: a no-follow directory walk by lstat and opendir, and a read of the scope's own descriptor tables and maps (the process table's names, no environment); v8 and vm only to obtain the collector (a constant name, no input); the vm import and its one constant `vm.runInNewContext("gc")` call are the only use, pinned by test/prompt.test.ts (this guard has no rule specific to vm); no process is started and no environment is read
   "src/daemon/appBackendRun.ts": ["crypto"], // a random tag for unit names
   "src/daemon/appRelayForwarder.ts": ["path"], // Forge FA-15: path joins of the install's own socket (derived from its UUID alone); the HTTP request is an injected port
+  "src/unixSocketPath.ts": ["fs", "net", "os", "path"], // D#587: a Unix socket name over sun_path is reached through its directory's descriptor (an O_NOFOLLOW directory open); `os` names the platform for the limit. No process is started and no environment is read
   "src/appRelay/unixHttp.ts": ["http"], // Forge FA-15: one http request over a Unix socket path the caller checked, to a hard byte cap; no host, no port, no redirect, no process, no environment
   "src/daemon/appBackendService.ts": ["fs"], // existsSync of the install's bundle entry
   "src/daemon/appBackendSocket.ts": ["fs", "net", "path"], // the only daemon module that may import net (test/helpers/listenGuard.ts): a listener on, or a connection to, a validated UNIX socket path inside the state directory; lstat of that directory
@@ -329,7 +330,7 @@ const MOUNTINFO_NAME = /\/proc\/self\/mountinfo(?![\w/.-])/g;
  * a sandbox could re-point (the reviewed security property of Corrections 8 and 9). Only whole template shapes are exempt, matched on the syntax tree (see vsockFdTemplateHeads);
  * `/proc/self/fdx/`, `/proc/1/fd/`, `/proc/self/`, a plain string, a tagged or nested template and every other `/proc` path stay banned, here and everywhere else.
  */
-export const VSOCK_FD_TEMPLATE_FILES: readonly string[] = ["src/vm/sandboxd/vsockFd.ts", "src/engineSession/standardChannel.ts"]; // D#587 bug 21: the standard tier's channel dial connects through `/proc/self/fd/${fd}/${name}` of a directory it opened with O_NOFOLLOW and checked
+export const VSOCK_FD_TEMPLATE_FILES: readonly string[] = ["src/vm/sandboxd/vsockFd.ts", "src/engineSession/standardChannel.ts", "src/unixSocketPath.ts"]; // D#587 sun_path: a socket name over the limit is bound and connected through the descriptor of its directory (one bare-identifier template, as below); D#587 bug 21: the standard tier's channel dial connects through `/proc/self/fd/${fd}/${name}` of a directory it opened with O_NOFOLLOW and checked
 const VSOCK_FD_PREFIX = "/proc/self/fd/";
 
 /**

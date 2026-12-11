@@ -24,6 +24,7 @@ import net from "node:net";
 import path from "node:path";
 import { ENGINE_DURATION_S_MAX, MODEL_TIER_PATTERN, ROW_KEY_PATTERN, type EngineCommandAck } from "@fulcrumaxe/runner-protocol";
 import { SUBSCRIPTION_TOKEN_VAR } from "../job/cleanEnv.js";
+import { listenAtSocket } from "../unixSocketPath.js";
 import type { EngineHostHandle } from "../engineBridge/halt.js";
 import { ensurePrivateDir, readJsonNoFollow } from "../engineBridge/stateFiles.js";
 import { keyringFor, type PinnedKeyrings } from "../keyring.js";
@@ -397,13 +398,8 @@ export function createGuestSession(options: GuestSessionOptions): GuestSession {
     if (lstatSync(socketPath, { throwIfNoEntry: false })?.isSocket() === true) unlinkSync(socketPath);
     const server = net.createServer((sock) => void connection(sock));
     server.on("error", () => undefined);
-    await new Promise<void>((resolve, reject) => {
-      server.once("error", reject);
-      server.listen({ path: socketPath }, () => {
-        chmodSync(socketPath, 0o600);
-        resolve();
-      });
-    });
+    await listenAtSocket(server, socketPath); // a name over sun_path is reached through its directory, or refused with its length: never cut
+    chmodSync(socketPath, 0o600);
     return { close: () => new Promise<void>((resolve) => server.close(() => resolve())) };
   }
 
