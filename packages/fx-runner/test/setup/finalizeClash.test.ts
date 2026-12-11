@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -25,7 +25,7 @@ afterEach(() => {
 });
 const run = (cwd: string, cmd: string, args: string[], env: Record<string, string> = {}) => spawnSync(cmd, args, { cwd, encoding: "utf8", env: { PATH: process.env["PATH"] ?? "", HOME: cwd, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null", ...env } });
 
-function rig(existing: Record<string, string | { link: string }> = {}) {
+function rig(existing: Record<string, string | { link: string } | { exec: string }> = {}) {
   const root = mkdtempSync(path.join(tmpdir(), "fx-finalize-"));
   dirs.push(root);
   const W = path.join(root, "work");
@@ -43,7 +43,10 @@ function rig(existing: Record<string, string | { link: string }> = {}) {
   for (const [p, v] of Object.entries(existing)) {
     mkdirSync(path.dirname(path.join(W, p)), { recursive: true });
     if (typeof v === "string") writeFileSync(path.join(W, p), v);
-    else symlinkSync(v.link, path.join(W, p));
+    else if ("exec" in v) {
+      writeFileSync(path.join(W, p), v.exec);
+      chmodSync(path.join(W, p), 0o755);
+    } else symlinkSync(v.link, path.join(W, p));
   }
   g("add", "-A");
   g("commit", "-q", "-m", "base");
@@ -190,6 +193,27 @@ describe("FINALIZE and a re-place over our own install (bug 7)", () => {
         expect(r.g("rev-parse", "HEAD").stdout.trim()).toBe(r.base);
       }
     }
+  });
+
+  it("the marker's git mode: 100644 and 100755 are read as a regular blob and its ids are honoured; 120000 is refused and the base is left as it was", () => {
+    const old = { "docs/PRD.md": "# the old PRD\n" };
+    const ids = manifest(old);
+    for (const [mode, marker] of [["100644", ids], ["100755", { exec: ids }]] as const) {
+      const r = rig({ ...old, [MARKER]: marker });
+      expect(r.g("ls-tree", "HEAD", "--", MARKER).stdout.slice(0, 6), mode).toBe(mode);
+      const done = r.finalize();
+      expect(done.status, `${mode}: ${done.stderr}`).toBe(0);
+      // our unchanged PRD is replaced only if the marker's recorded ids were read
+      expect(readFileSync(path.join(r.W, "docs/PRD.md"), "utf8"), mode).toBe("# Plan\n\nThe plan.\n");
+      expect(r.g("rev-list", "--count", `${r.base}..HEAD`).stdout.trim(), mode).toBe("1");
+    }
+    // the link's target text is itself a valid manifest naming our old PRD's id: only the mode keeps a `show` of it from being believed
+    const link = rig({ ...old, [MARKER]: { link: ids.trim() } });
+    expect(link.g("ls-tree", "HEAD", "--", MARKER).stdout.slice(0, 6)).toBe("120000");
+    const refused = link.finalize();
+    expect(refused.status).toBe(FINALIZE_PLAN_PATH_EXISTS_EXIT);
+    expect(readFileSync(path.join(link.W, "docs/PRD.md"), "utf8")).toBe("# the old PRD\n");
+    expect(link.g("rev-parse", "HEAD").stdout.trim()).toBe(link.base);
   });
 
   it("S2: our unchanged files are replaced in one commit, and the manifest then holds the NEW ids (and keeps its other keys)", () => {
