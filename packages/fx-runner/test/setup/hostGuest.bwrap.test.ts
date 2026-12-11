@@ -35,7 +35,9 @@ import { fixtureRepo, git, hostDeps, hostWorkspace, localGuest } from "../vm/wor
  */
 const BWRAP = ["/run/current-system/sw/bin/bwrap", "/usr/bin/bwrap", "/bin/bwrap"].find((candidate) => existsSync(candidate));
 const usable = BWRAP !== undefined && checkCanLaunch(BWRAP);
-const closerHere = detectCloser({ searchPath: process.env["PATH"] ?? "" });
+// A development machine's python3 may be a shell's store path, which the rule trusts only through the system's links: the PATH entries are named as the trusted ones here, as in the other real-contract files.
+const pathDirs = (process.env["PATH"] ?? "").split(":").filter((dir) => dir !== "");
+const closerHere = detectCloser({ searchPath: process.env["PATH"] ?? "", trustedStoreDirs: pathDirs });
 
 const SENTINEL = "FX-ON8E-HOME-SENTINEL";
 let base: string;

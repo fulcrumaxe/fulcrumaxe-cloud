@@ -505,8 +505,9 @@ describe("D#587 the descriptor closer in front of a guest command that is not he
     scope = { tools, runtimeDir: "/run/user/1000", budget: { memoryBytes: 1 << 30, tasks: 64 } };
     await g.guest.hold({ cmd: "true", args: [], unit: "fx-engine-session-1", limitMs: 1000 });
     expect(w.started).toHaveLength(1);
-    expect((w.started[0] as Started).tool).toBe(tools.systemdRun);
-    expect((w.started[0] as Started).args).toContain(tools.python3);
+    // the closer first, then systemd-run behind it (D#587)
+    expect((w.started[0] as Started).tool).toBe(tools.python3);
+    expect((w.started[0] as Started).args).toContain(tools.systemdRun);
     expect((w.started[0] as Started).env.XDG_RUNTIME_DIR).toBe("/run/user/1000");
   });
 });

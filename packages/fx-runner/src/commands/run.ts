@@ -63,7 +63,7 @@ import { createRepoLookup } from "../engineSession/repoLookup.js";
 import { createSetupRepos } from "../setup/setupRepos.js";
 import { daemonInventorySource, daemonSandboxLifecycle } from "../vm/sandboxd/management.js";
 import { createMicrovmGate } from "../daemon/microvmGate.js";
-import { budgetsOf, capUnenforced, createCloserLimits, createLiveJobLimits, detectCloser, detectScopeSupport, JOBS_REFUSED_LINE, setUpJobLimits, UNENFORCED_LINE, type Budgets, type CloserSupport, type JobLimits } from "../sandbox/jobLimits.js";
+import { budgetsOf, capUnenforced, createCloserLimits, createLiveJobLimits, detectCloser, detectScopeSupport, findScopeToolPaths, JOBS_REFUSED_LINE, setUpJobLimits, UNENFORCED_LINE, type Budgets, type CloserSupport, type JobLimits } from "../sandbox/jobLimits.js";
 import { createJobsInHand } from "../daemon/jobsInHand.js";
 import { readVerifyAnswer } from "../daemon/answerFile.js";
 import { createVerifyLocal } from "../daemon/verifyLocal.js";
@@ -434,6 +434,7 @@ export async function runCommand(ctx: CommandContext, host: RunHost, hooks: RunH
       ? undefined
       : {
           detect: () => detectCloser(limitDeps),
+          detectTools: () => findScopeToolPaths(limitDeps),
           rebuild: async (found) => {
             // The whole set-up is tried again (the scope tools carry the python3 path). When the scope probe fails now, what comes back is the closer alone and `enforced` false: the previous scope tools are not kept (they name the
             // python3 that just changed), and the concurrency cap below reads `liveLimits.enforced()`, so jobs are never run at the full number with no memory or task limit.

@@ -20,9 +20,11 @@ const launch = (j: ServiceStartJob = job(), secrets = [{ name: "API_TOKEN", valu
 describe("S-1: what a job can reach", () => {
   it("builds argv as the chain, then exactly [node, --, entry] after the wrapper", () => {
     const { command, args } = launch();
-    expect(command).toBe(tools.systemdRun);
+    // the closer first (the runner's stray descriptors must not be open in systemd-run), then systemd-run, then the closer again inside the scope
+    expect(command).toBe(tools.python3);
+    expect(args.slice(0, 7)).toEqual(["-I", "-S", "-c", CLOSE_EXTRA_FDS, "4", "--", tools.systemdRun]);
     expect(args.slice(-4)).toEqual(["--", tools.node, "--", "server-dist/main.js"]);
-    const at = (program: string): number => args.indexOf(program);
+    const at = (program: string): number => args.lastIndexOf(program);
     expect(args.slice(at(tools.python3) - 1, at(tools.env))).toEqual(["--", tools.python3, "-I", "-S", "-c", CLOSE_EXTRA_FDS, "4", "--"]);
     expect(at(tools.env)).toBeLessThan(at(tools.prlimit));
     expect(at(tools.prlimit)).toBeLessThan(at(tools.bwrap));

@@ -14,10 +14,10 @@
 import path from "node:path";
 import { jobClassOfRole, type JobClass } from "@fulcrumaxe/runner-protocol";
 import type { GitCapture } from "../daemon/git.js";
-import { findTool, findTools } from "../daemon/nixShell.js";
+import { findTools } from "../daemon/nixShell.js";
 import { GIB } from "../daemon/footprints.js";
-import { readHeadOrUndefined, realPathOrUndefined, statOrUndefined } from "./probeHost.js";
-import { CLOSE_EXTRA_FDS, JOB_KEEP_FD, resolveCloserPythonAmong } from "./serviceSandbox.js";
+import { readHeadOrUndefined, readLinkOrUndefined, realPathOrUndefined, statOrUndefined } from "./probeHost.js";
+import { CLOSE_EXTRA_FDS, JOB_KEEP_FD, resolveCloserPythonAmong, resolveTrustedToolAmong, type CloserPythonIo } from "./serviceSandbox.js";
 import { BUDGET_MEMORY_GB, HEAVY_AUTO_FLOOR_GB, type RunnerSettings } from "../runnerSettings.js";
 
 /** Without hard limits the runner takes at most this many jobs, and this many heavy ones. */
@@ -91,17 +91,41 @@ export interface SupportDeps {
   /** `XDG_RUNTIME_DIR` as the runner has it; `/run/user/<uid>` when absent. */
   runtimeDir?: string | undefined;
   searchPath: string;
-  /** The absolute real path of a file; default: the file system's. */
-  realPath?(target: string): string | undefined;
+  /** TEST ONLY: stands in for the file system's real path, for a test whose made-up paths must not meet this machine's links. The trust decision always uses the kernel's own resolution (`realPathOrUndefined`) unless this is set; production never sets it, and no other field can replace the resolver. */
+  testOnlyRealPath?(target: string): string | undefined;
   /** The first bytes of a file, to tell a program from a script; default: the file system's. */
   readHead?(target: string, length: number): Buffer | undefined;
   /** The owner and mode of a file, links followed; default: the file system's. */
   stat?(target: string): { uid: number; mode: number } | undefined;
+  /** TEST ONLY: turns the link walk off, for a test whose made-up paths must not meet this machine's real links. Production never sets it (`trustIo`: absent means the file system's `readLink`, always: no caller can inject another). */
+  testOnlySkipLinkWalk?: true;
+  /** Test seam (see `CloserPythonIo.trustedStoreDirs`); the runner leaves it out. */
+  trustedStoreDirs?: readonly string[] | undefined;
   /** Directories tried after `searchPath` (a service's PATH is often short). Default: the NixOS system profile, `/usr/bin` and `/bin`. */
   fallbackDirs?: readonly string[];
   capture: GitCapture;
   isDir(target: string): boolean;
   readText(target: string): string | undefined;
+}
+
+/** The file system's answers (or a test's) to the questions the trust rule asks about a program. */
+function trustIo(deps: Pick<SupportDeps, "testOnlyRealPath" | "readHead" | "stat" | "trustedStoreDirs" | "testOnlySkipLinkWalk">): CloserPythonIo {
+  const readLink = deps.testOnlySkipLinkWalk === true ? undefined : readLinkOrUndefined;
+  return { realPath: deps.testOnlyRealPath ?? realPathOrUndefined, head: deps.readHead ?? readHeadOrUndefined, stat: deps.stat ?? statOrUndefined, ...(readLink === undefined ? {} : { readLink }), trustedStoreDirs: deps.trustedStoreDirs };
+}
+
+/**
+ * `systemd-run`, `systemctl` and `env`, each under the trust rule of the closer's python3 (`judgeTrustedTool`): a PATH entry a login controls cannot supply them, and `systemd-run` in particular runs before the closer, with whatever the
+ * runner has open. Not found: one fixed sentence for the three; found but refused: the refusal that names the tool and the check.
+ */
+function findScopeTools(search: string, io: CloserPythonIo): { ok: true; systemdRun: string; systemctl: string; env: string } | { ok: false; reason: string } {
+  const found: Record<string, string> = {};
+  for (const name of ["systemd-run", "systemctl", "env"]) {
+    const tool = resolveTrustedToolAmong(name, findTools(name, search), io);
+    if (!tool.ok) return { ok: false, reason: tool.missing ? "systemd-run, systemctl or env was not found" : tool.reason };
+    found[name] = tool.tool;
+  }
+  return { ok: true, systemdRun: found["systemd-run"]!, systemctl: found["systemctl"]!, env: found["env"]! };
 }
 
 const FALLBACK_DIRS = ["/run/current-system/sw/bin", "/usr/local/bin", "/usr/bin", "/bin"];
@@ -114,18 +138,20 @@ const PROBE_MS = 10_000;
 export async function detectScopeSupport(deps: SupportDeps): Promise<ScopeSupport> {
   if (deps.platform !== "linux") return { ok: false, reason: "this is not Linux" };
   const search = [deps.searchPath, ...(deps.fallbackDirs ?? FALLBACK_DIRS)].join(path.delimiter);
-  const systemdRun = findTool("systemd-run", search);
-  const systemctl = findTool("systemctl", search);
-  const env = findTool("env", search);
-  if (systemdRun === undefined || systemctl === undefined || env === undefined) return { ok: false, reason: "systemd-run, systemctl or env was not found" };
+  const io = trustIo(deps);
+  const found = findScopeTools(search, io);
+  if (!found.ok) return { ok: false, reason: found.reason };
+  const { systemdRun, systemctl, env } = found;
   const uid = deps.uid;
   const runtimeDir = deps.runtimeDir ?? (uid === undefined ? undefined : `/run/user/${uid}`);
-  const python = resolveCloserPythonAmong(findTools("python3", search), { realPath: deps.realPath ?? realPathOrUndefined, head: deps.readHead ?? readHeadOrUndefined, stat: deps.stat ?? statOrUndefined });
+  const python = resolveCloserPythonAmong(findTools("python3", search), io);
   if (!python.ok) return { ok: false, reason: python.reason };
   if (uid === undefined || runtimeDir === undefined || !path.isAbsolute(runtimeDir) || !deps.isDir(runtimeDir)) return { ok: false, reason: "no systemd user manager is running for this user" };
   const controllers = deps.readText(`/sys/fs/cgroup/user.slice/user-${uid}.slice/user@${uid}.service/cgroup.controllers`)?.split(/\s+/) ?? [];
   if (!controllers.includes("memory") || !controllers.includes("pids")) return { ok: false, reason: "the memory and pids controllers are not delegated to the user manager" };
-  const probe = await deps.capture(systemdRun, ["--user", "--scope", "--quiet", "--collect", `--unit=fxr-probe-${Math.random().toString(36).slice(2, 10)}`, "-p", "MemoryMax=64M", "-p", "TasksMax=64", "--", env, "true"], { XDG_RUNTIME_DIR: runtimeDir, PATH: search }, PROBE_MS);
+  // The probe starts systemd-run like a job does: through the closer, so the runner's stray descriptors are not open in it.
+  const start = closerLaunch(python.python3, systemdRun, ["--user", "--scope", "--quiet", "--collect", `--unit=fxr-probe-${Math.random().toString(36).slice(2, 10)}`, "-p", "MemoryMax=64M", "-p", "TasksMax=64", "--", env, "true"], JOB_KEEP_FD);
+  const probe = await deps.capture(start.command, start.args, { XDG_RUNTIME_DIR: runtimeDir, PATH: search }, PROBE_MS);
   if (probe.code !== 0) return { ok: false, reason: "a test scope could not be started" };
   return { ok: true, tools: { systemdRun, systemctl, env, python3: python.python3 }, runtimeDir };
 }
@@ -162,18 +188,24 @@ export type CloserSupport = { ok: true; python3: string } | { ok: false; reason:
  * The closer's python3, found on its own, apart from whether scopes work (a machine without a systemd user manager still has jobs that must not inherit the runner's descriptors).
  * The rules are `resolveCloserPython`'s. Linux only: the closer lists the process's descriptors in the proc file system, which other systems do not have the same way.
  */
-export function detectCloser(deps: Pick<SupportDeps, "searchPath" | "fallbackDirs" | "realPath" | "readHead" | "stat">): CloserSupport {
+export function detectCloser(deps: Pick<SupportDeps, "searchPath" | "fallbackDirs" | "testOnlyRealPath" | "readHead" | "stat" | "trustedStoreDirs" | "testOnlySkipLinkWalk">): CloserSupport {
   const search = [deps.searchPath, ...(deps.fallbackDirs ?? FALLBACK_DIRS)].join(path.delimiter);
-  return resolveCloserPythonAmong(findTools("python3", search), { realPath: deps.realPath ?? realPathOrUndefined, head: deps.readHead ?? readHeadOrUndefined, stat: deps.stat ?? statOrUndefined });
+  return resolveCloserPythonAmong(findTools("python3", search), trustIo(deps));
+}
+
+/** The three scope tools as they are found now, or undefined when any is missing or refused: what a refresh compares against the ones the live limits were built with. */
+export function findScopeToolPaths(deps: Pick<SupportDeps, "searchPath" | "fallbackDirs" | "testOnlyRealPath" | "readHead" | "stat" | "trustedStoreDirs" | "testOnlySkipLinkWalk">): Pick<ScopeTools, "systemdRun" | "systemctl" | "env"> | undefined {
+  const search = [deps.searchPath, ...(deps.fallbackDirs ?? FALLBACK_DIRS)].join(path.delimiter);
+  const found = findScopeTools(search, trustIo(deps));
+  return found.ok ? { systemdRun: found.systemdRun, systemctl: found.systemctl, env: found.env } : undefined;
 }
 
 /** The programs a scope-and-closer start needs (systemd-run, env and the closer's python3), or undefined when any is missing or refused. Nothing is started: this only looks. */
-export function findLaunchTools(deps: Pick<SupportDeps, "searchPath" | "fallbackDirs" | "realPath" | "readHead" | "stat">): Pick<ScopeTools, "systemdRun" | "env" | "python3"> | undefined {
+export function findLaunchTools(deps: Pick<SupportDeps, "searchPath" | "fallbackDirs" | "testOnlyRealPath" | "readHead" | "stat" | "trustedStoreDirs" | "testOnlySkipLinkWalk">): Pick<ScopeTools, "systemdRun" | "env" | "python3"> | undefined {
   const closer = detectCloser(deps);
   const search = [deps.searchPath, ...(deps.fallbackDirs ?? FALLBACK_DIRS)].join(path.delimiter);
-  const systemdRun = findTool("systemd-run", search);
-  const env = findTool("env", search);
-  return closer.ok && systemdRun !== undefined && env !== undefined ? { systemdRun, env, python3: closer.python3 } : undefined;
+  const found = findScopeTools(search, trustIo(deps));
+  return closer.ok && found.ok ? { systemdRun: found.systemdRun, env: found.env, python3: closer.python3 } : undefined;
 }
 
 /** Thrown by `JobLimits.wrap` when a job may not start at all; the message is one fixed sentence and holds nothing of the job. */
@@ -244,6 +276,8 @@ export async function setUpJobLimits(deps: SupportDeps, budgets: () => Budgets):
 /** What `createLiveJobLimits` needs to look again: the closer as it is now, and the whole set-up to run under it (`closer` is what `limits` was built with; `enforced` and `scope` are what that set-up found). */
 export interface LiveLimitsSource {
   detect(): CloserSupport;
+  /** The scope tools as they are found now (undefined: missing or refused). When the limits are enforced and these differ from the tools they were built with, the set-up is run again, so a tool that moved or went away is not kept. */
+  detectTools?(): Pick<ScopeTools, "systemdRun" | "systemctl" | "env"> | undefined;
   rebuild(closer: CloserSupport): Promise<{ limits: JobLimits; closer: CloserSupport; enforced?: boolean; scope?: ScopeAccess }>;
 }
 
@@ -264,6 +298,8 @@ export interface LiveJobLimits {
 }
 
 const sameCloser = (a: CloserSupport, b: CloserSupport): boolean => (a.ok ? b.ok && a.python3 === b.python3 : !b.ok && a.reason === b.reason);
+const sameTools = (held: Pick<ScopeTools, "systemdRun" | "systemctl" | "env">, now: Pick<ScopeTools, "systemdRun" | "systemctl" | "env"> | undefined): boolean =>
+  now !== undefined && held.systemdRun === now.systemdRun && held.systemctl === now.systemctl && held.env === now.env;
 
 /**
  * The limits of a running daemon, kept current with the machine's python3 (the claim gate's own promise is that a fixed machine recovers without a restart, and a python3 that stops being usable stops the claims).
@@ -319,7 +355,7 @@ export function createLiveJobLimits(initial: { limits?: JobLimits; closer?: Clos
   const look = async (): Promise<CloserSupport | undefined> => {
     if (source === undefined || current === undefined) return closer;
     const found = source.detect();
-    if (closer !== undefined && sameCloser(found, closer)) return closer;
+    if (closer !== undefined && sameCloser(found, closer) && (scope === undefined || source.detectTools === undefined || sameTools(scope.tools, source.detectTools()))) return closer;
     const built = await source.rebuild(found);
     current = built.limits;
     closer = built.closer;
@@ -351,7 +387,8 @@ export function scopedLaunch(tools: Pick<ScopeTools, "systemdRun" | "env" | "pyt
   const limits = budget === undefined ? [] : ["-p", `MemoryMax=${budget.memoryBytes}`, "-p", "MemorySwapMax=0", "-p", `TasksMax=${budget.tasks}`, "-p", "CPUWeight=100", "-p", "OOMPolicy=kill"];
   const closer = [tools.python3, "-I", "-S", "-c", CLOSE_EXTRA_FDS, String(keepFd), "--"];
   const rest = options.keepBus === true ? [command, ...args] : [tools.env, "-u", "XDG_RUNTIME_DIR", "-u", "DBUS_SESSION_BUS_ADDRESS", command, ...args];
-  return { command: tools.systemdRun, args: ["--user", "--scope", "--quiet", `--unit=${unit}`, ...limits, "--", ...closer, ...rest] };
+  // The closer runs before `systemd-run` as well as inside the scope: the runner's stray descriptors (a file opened without close-on-exec) would otherwise be open in systemd-run itself, with the scope manager's bus around it.
+  return closerLaunch(tools.python3, tools.systemdRun, ["--user", "--scope", "--quiet", `--unit=${unit}`, ...limits, "--", ...closer, ...rest], keepFd);
 }
 
 const RUN_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

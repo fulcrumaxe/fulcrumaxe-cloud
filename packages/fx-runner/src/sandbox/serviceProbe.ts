@@ -9,11 +9,11 @@
  * Nothing here starts a process itself; every program runs through the injected capture. The probe script names `/proc` only through a join, as the cgroup root is named in jobLimits.ts.
  */
 import path from "node:path";
-import { detectScopeSupport, type SupportDeps } from "./jobLimits.js";
+import { closerLaunch, detectScopeSupport, type SupportDeps } from "./jobLimits.js";
 import { findTool } from "../daemon/nixShell.js";
 import type { InstallCapture } from "../daemon/engineKit.js";
 import { serviceFilter } from "./serviceSeccomp.js";
-import { expectedCgroupLimits, scopeProperties, serviceLaunch, serviceRuntime, serviceUnit, type RuntimeView, type ServiceLimits, type ServiceRuntime, type ServiceStartJob, type ServiceTools } from "./serviceSandbox.js";
+import { JOB_KEEP_FD, expectedCgroupLimits, scopeProperties, serviceLaunch, serviceRuntime, serviceUnit, type RuntimeView, type ServiceLimits, type ServiceRuntime, type ServiceStartJob, type ServiceTools } from "./serviceSandbox.js";
 
 const PROBE_MS = 15_000;
 const SELF_PROBE_MS = 30_000;
@@ -92,14 +92,14 @@ export async function probeServiceLimits(deps: ServiceProbeDeps): Promise<Servic
     // fx-swallow-ok: the error becomes the refusal reason returned to the caller, so the probe fails closed
     return refuse(`the Node runtime cannot be used: ${(error as Error).message}`);
   }
-  const systemdRun = named(support.tools.systemdRun);
-  const systemctl = named(support.tools.systemctl);
-  const env = named(support.tools.env);
-  if (systemdRun === undefined || systemctl === undefined || env === undefined) return refuse("a scope tool does not resolve to a real path");
+  // The scope tools were judged by `detectScopeSupport` (a link of the system's own is kept as the link, so a system rebuild is followed); they are used as found, not resolved again.
+  const { systemdRun, systemctl, env } = support.tools;
   // A real scope with the exact properties a launch uses, reading its own limits back.
   const want = expectedCgroupLimits(SERVICE_PROBE_LIMITS);
   const unit = `fxa-probe-${Math.random().toString(36).slice(2, 10)}`;
-  const shown = await deps.capture(systemdRun, ["--user", "--scope", "--quiet", "--collect", `--unit=${unit}`, ...scopeProperties(SERVICE_PROBE_LIMITS).flatMap((p) => ["-p", p]), "--", env, "-u", "XDG_RUNTIME_DIR", node, "-e", READBACK], { XDG_RUNTIME_DIR: support.runtimeDir }, PROBE_MS);
+  // Through the closer, like the real launch: the runner's stray descriptors are not open in systemd-run.
+  const start = closerLaunch(python3, systemdRun, ["--user", "--scope", "--quiet", "--collect", `--unit=${unit}`, ...scopeProperties(SERVICE_PROBE_LIMITS).flatMap((p) => ["-p", p]), "--", env, "-u", "XDG_RUNTIME_DIR", node, "-e", READBACK], JOB_KEEP_FD);
+  const shown = await deps.capture(start.command, start.args, { XDG_RUNTIME_DIR: support.runtimeDir }, PROBE_MS);
   let got: Record<string, unknown> = {};
   try {
     got = shown.code === 0 ? (JSON.parse(shown.stdout) as Record<string, unknown>) : {};
