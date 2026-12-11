@@ -56,8 +56,10 @@ const host = (over: Partial<ClaudeLoginHost> = {}): ClaudeLoginHost => ({
   },
   ...over,
 });
+let accountChanges = 0;
 const make = (o: { host?: ClaudeLoginHost | undefined; managed?: boolean; platform?: NodeJS.Platform } = {}) =>
   createGhLoginRunner({
+    onAccountChange: () => void (accountChanges += 1),
     host: "host" in o ? o.host : host(),
     platform: o.platform ?? "linux",
     stateDir: dir,
@@ -94,6 +96,7 @@ beforeEach(() => {
   logs = [];
   spawned = [];
   tokenCalls = [];
+  accountChanges = 0;
   setupGitCalls = [];
   setupGitExit = 0;
   statusExit = 1;
@@ -447,6 +450,34 @@ describe("cancel, sign-out during a sign-in, and the fail-safe", () => {
     await r.idle();
     expect(logs.join("\n")).toContain("report was not taken");
     expect(everything()).not.toContain(TOKEN);
+  });
+
+  it("bug 80: a sign-in that stands, and a sign-out, each tell the runner the account changed; a refused done, a failed sign-in and a failed sign-out do not", async () => {
+    const r = make();
+    await relayed(r);
+    child.exit(0);
+    await r.idle();
+    expect(reports.at(-1)).toEqual({ state: "done" });
+    expect(accountChanges).toBe(1);
+    const out = r.logout();
+    await tick();
+    child.exit(0);
+    expect(await out).toEqual({ ok: true });
+    expect(accountChanges).toBe(2);
+    const bad = r.logout();
+    await tick();
+    child.exit(1);
+    expect(await bad).toEqual({ ok: false, refusal: "failed" });
+    expect(accountChanges).toBe(2);
+    doneAnswer = "refused";
+    const r2 = make();
+    await relayed(r2);
+    child.exit(0);
+    await tick();
+    await tick();
+    child.exit(0); // the undo's sign-out
+    await r2.idle();
+    expect(accountChanges).toBe(2);
   });
 
   it("a done the cloud took, or one it could not be asked about, is not followed by a sign-out", async () => {

@@ -1050,7 +1050,7 @@ function mountApp(contentEl, launchArg) {
       if (ac.signal.aborted) return;
       const back = eng.parseReturn(q);
       if (!back) return;
-      if (back.outcome !== "ok") { returnNote = eng.CREATE_OUTCOMES[back.outcome]; return paint(); }
+      if (back.outcome !== "ok") { returnNote = eng.createReturnText(back); return paint(); }
       returnSearch = q;
       pendingRepo = back.repo;
       pending = "return";

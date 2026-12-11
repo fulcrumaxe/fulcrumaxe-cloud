@@ -36,8 +36,16 @@ export type CreateRepoOutcome =
   | "install_first"
   | "failed";
 
+/** Why GitHub refused (outcome `refused` only): a closed word, never GitHub's text. */
+export type RefusedReason = "app_permission" | "org_policy" | "not_visible" | "forbidden";
+export const REFUSED_REASONS: ReadonlySet<string> = new Set<RefusedReason>(["app_permission", "org_policy", "not_visible", "forbidden"]);
+
 export interface CreateRepoResult {
   outcome: CreateRepoOutcome;
+  /** `refused` only: which kind of refusal, so the person is told something they can act on. */
+  reason?: RefusedReason;
+  /** The HTTP status GitHub answered the create with, when it answered one (for the log and the audit row; never shown). */
+  ghStatus?: number;
   /** `ok` and `created_not_connected` only. */
   repoUrl?: string;
   /** `ok` only: the account's own `repos.id` for the new repo (no GitHub data), so the app can return the person to it. */
@@ -104,14 +112,20 @@ const audit = (deps: CreateRepoDeps, accountId: string, action: string, payload:
     client.query("SELECT audit_write_system($1, 'github_install', $2, $3::jsonb)", [accountId, action, JSON.stringify(payload)]),
   );
 
-/** Maps GitHub's create answer to a fixed outcome. Only the classification reads the body. */
-async function mapFailure(res: Response): Promise<CreateRepoOutcome> {
-  if (res.status === 429) return "github_busy";
+/** Maps GitHub's create answer to a fixed outcome (and, for a refusal, a closed reason). Only the classification reads the body. */
+async function mapFailure(res: Response): Promise<{ outcome: CreateRepoOutcome; reason?: RefusedReason; ghStatus: number }> {
+  const ghStatus = res.status;
+  if (res.status === 429) return { outcome: "github_busy", ghStatus };
   const text = await res.text().catch(() => "");
-  if (res.status === 403) return /rate limit|abuse/i.test(text) || res.headers.get("retry-after") ? "github_busy" : "refused";
-  if (res.status === 404) return "refused";
-  if (res.status === 422) return /name already exists/i.test(text) ? "name_taken" : /visibility/i.test(text) ? "visibility_not_allowed" : "failed";
-  return "failed";
+  if (res.status === 403) {
+    if (/rate limit|abuse/i.test(text) || res.headers.get("retry-after")) return { outcome: "github_busy", ghStatus };
+    // "Resource not accessible by integration": the App lacks a permission (Administration: write for an organization's repos); the other 403 words are the owner's own repo-creation policy.
+    const reason: RefusedReason = /not accessible by integration/i.test(text) ? "app_permission" : /not permitted|restricted|policy|not allowed/i.test(text) ? "org_policy" : "forbidden";
+    return { outcome: "refused", reason, ghStatus };
+  }
+  if (res.status === 404) return { outcome: "refused", reason: "not_visible", ghStatus };
+  if (res.status === 422) return { outcome: /name already exists/i.test(text) ? "name_taken" : /visibility/i.test(text) ? "visibility_not_allowed" : "failed", ghStatus };
+  return { outcome: "failed", ghStatus };
 }
 
 export interface CreateRepoInput {
@@ -179,7 +193,7 @@ async function attempt(deps: CreateRepoDeps, input: CreateRepoInput, claims: Cre
     redirect: "error",
     signal: AbortSignal.timeout(TIMEOUT_MS),
   });
-  if (created.status !== 201) return { outcome: await mapFailure(created) };
+  if (created.status !== 201) return await mapFailure(created);
   const ghRepoId = ((await created.json().catch(() => null)) as { id?: unknown } | null)?.id;
   const repoUrl = `https://github.com/${login}/${claims.name}`;
 
@@ -240,7 +254,7 @@ export async function createCustomerRepo(deps: CreateRepoDeps, input: CreateRepo
   }
   const { uncounted, ...publicResult } = result;
   if (!uncounted && result.outcome !== "ok" && result.outcome !== "created_not_connected" && result.outcome !== "rate_limited") {
-    await audit(deps, input.accountId, "github.repo_create_refused", { outcome: result.outcome }).catch((err: unknown) => reportError(err, { stage: "github.create_repo.audit" }));
+    await audit(deps, input.accountId, "github.repo_create_refused", { outcome: result.outcome, ...(result.reason ? { reason: result.reason } : {}), ...(result.ghStatus !== undefined ? { gh_status: result.ghStatus } : {}) }).catch((err: unknown) => reportError(err, { stage: "github.create_repo.audit" }));
   }
   return publicResult;
 }

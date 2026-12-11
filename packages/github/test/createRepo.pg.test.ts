@@ -124,6 +124,8 @@ describe('createCustomerRepo (D#2 RC-1a)', () => {
     ['422 anything else', { create: { status: 422, body: { message: 'weird' } } }, 'failed'],
     ['403 no right', { create: { status: 403, body: { message: 'Forbidden' } } }, 'refused'],
     ['404', { create: { status: 404, body: {} } }, 'refused'],
+    ['403 app lacks the permission', { create: { status: 403, body: { message: 'Resource not accessible by integration' } } }, 'refused'],
+    ['403 owner policy', { create: { status: 403, body: { message: 'You are not permitted to create private repositories.' } } }, 'refused'],
     ['403 secondary rate limit', { create: { status: 403, body: { message: 'You have exceeded a secondary rate limit' } } }, 'github_busy'],
     ['429', { create: { status: 429, body: {} } }, 'github_busy'],
     ['500', { create: { status: 500, body: { message: 'boom' } } }, 'failed'],
@@ -133,6 +135,13 @@ describe('createCustomerRepo (D#2 RC-1a)', () => {
     const res = await run(h, s);
     expect(res.outcome).toBe(want);
     if (want !== 'ok') expect(res.repoId).toBeUndefined();
+    if (want === 'refused') {
+      const status = (o.create as { status: number }).status;
+      const msg = JSON.stringify((o.create as { body: unknown }).body);
+      expect(res.ghStatus).toBe(status);
+      expect(res.reason).toBe(status === 404 ? 'not_visible' : /integration/.test(msg) ? 'app_permission' : /permitted/.test(msg) ? 'org_policy' : 'forbidden');
+      expect(JSON.stringify(res)).not.toContain('permitted');
+    }
     expect(h.reqs.filter((r) => r.method === 'PUT' || r.method === 'DELETE' || r.url.includes('/user/installations/'))).toEqual([]);
     expect(JSON.stringify(res)).not.toContain('boom');
     expect(JSON.stringify(res)).not.toContain('secondary');
@@ -253,7 +262,17 @@ describe('createCustomerRepo (D#2 RC-1a)', () => {
     const s = await setup();
     await run(harness(s, { create: { status: 422, body: { message: 'name already exists on this account' } } }), s);
     const a = await rows('audit_log', s.accountId, `AND action = 'github.repo_create_refused'`);
-    expect(a.map((r) => r.payload)).toEqual([{ outcome: 'name_taken' }]);
+    expect(a.map((r) => r.payload)).toEqual([{ outcome: 'name_taken', gh_status: 422 }]);
+  });
+
+  it('a permission refusal stores the closed reason word and the status, never GitHub message text', async () => {
+    const s = await setup();
+    const message = 'Resource not accessible by integration';
+    await run(harness(s, { create: { status: 403, body: { message } } }), s);
+    const a = await rows('audit_log', s.accountId, `AND action = 'github.repo_create_refused'`);
+    expect(a.map((r) => r.payload)).toEqual([{ outcome: 'refused', reason: 'app_permission', gh_status: 403 }]);
+    expect(JSON.stringify(a)).not.toContain(message);
+    expect(JSON.stringify(a)).not.toContain('integration');
   });
 
   it('never leaks the user token: not in the result, the audit rows, the installation-token requests or any console output', async () => {
