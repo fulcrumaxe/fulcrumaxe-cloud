@@ -12,7 +12,7 @@ import { PREFLIGHT_CODES, PREFLIGHT_FIX, preflightView } from "../../../packages
 import { parseSteps, parseTracks, shownTracks } from "../shell/core/onboarding-mode.js";
 import {
   ASK_OWNER, LABELS, NO_KVM, OPERATE_OFF, STATE_WORDS, TIME_TO_LIVE,
-  CHECKING_MACHINE, CHECK_TRIES, CHECK_WAIT_MS, COULDNT_CHECK, NEW_PRESET, NO_MACHINE, NO_OWNERS, PUBLIC_COPY, PUBLIC_OPERATE, createIntentBody, createRefusal, dialsLine, isLoadPending, linkedLine, machineChoices, operateBox, parseReturn, pickVisibility, placeRefusal, presetName, readPicker,
+  CHECKING_MACHINE, CHECK_TRIES, CHECK_WAIT_MS, COULDNT_CHECK, NEW_PRESET, NO_MACHINE, NO_OWNERS, PUBLIC_COPY, PUBLIC_OPERATE, createIntentBody, createRefusal, dialsLine, isLoadPending, linkedLine, machineChoices, operateBox, parseReturn, createReturnText, pickVisibility, placeRefusal, presetName, readPicker,
   cleanOrigin, copyText, describeStep, enginePrice, installDetail, surveyDetail, twinDetail, fixFor, machineChoiceLine, machineCommands, machineContext, prerequisites, visibilityLabel,
   addEngineConfirmed, engineConfirmText, ENGINE_NO_PRICE, ENGINE_CHANGED, readEngineBilling, approveWords, approvedLine, draftRefusal, finishRetryRefusal, engineSection, INTERVIEW_APP, interviewDoorView, interviewOffered, liveInterviewFor, planProblems, readDraft, retryRefusal, toRoadmap,
 } from "../apps/onboarding/onboarding-engine.js";
@@ -807,6 +807,16 @@ describe("the project picker's reads and words (ON-7b)", () => {
     for (const outcome of ["created_not_connected", "name_taken", "visibility_not_allowed", "refused", "github_busy", "rate_limited", "install_first", "failed"]) expect(parseReturn("?create=" + outcome)).toEqual({ outcome, repo: "" });
   });
 
+  it("a refusal's closed reason is read and said in words that name nothing internal; an unknown reason leaves the plain refusal", () => {
+    expect(parseReturn("?create=refused&reason=app_permission")).toEqual({ outcome: "refused", repo: "", reason: "app_permission" });
+    expect(createReturnText(parseReturn("?create=refused&reason=app_permission"))).toMatch(/GitHub App isn't allowed/);
+    expect(createReturnText(parseReturn("?create=refused&reason=org_policy"))).toMatch(/settings don't let you/);
+    expect(createReturnText(parseReturn("?create=refused&reason=not_visible"))).toMatch(/couldn't find that owner/);
+    expect(parseReturn("?create=refused&reason=<script>")).toEqual({ outcome: "refused", repo: "" });
+    expect(createReturnText(parseReturn("?create=refused"))).toBe("GitHub refused to create the repo.");
+    expect(parseReturn("?create=failed&reason=app_permission")).toEqual({ outcome: "failed", repo: "" });
+    for (const r of ["app_permission", "org_policy", "not_visible", "forbidden"]) expect(createReturnText({ outcome: "refused", reason: r })).not.toMatch(/undefined|null|\/|Administration/);
+  });
   it("parseReturn takes a repo id only on ok and only in the shape of an id; any other value is nothing", () => {
     expect(parseReturn("?create=ok&repo=" + A.toUpperCase())).toEqual({ outcome: "ok", repo: A });
     expect(parseReturn("?create=ok&repo=not-an-id")).toEqual({ outcome: "ok", repo: "" });

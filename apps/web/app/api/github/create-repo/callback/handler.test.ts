@@ -84,6 +84,19 @@ describe("GET /api/github/create-repo/callback", () => {
     expect(await res.text()).toBe("");
   });
 
+  it("a refusal carries one closed reason word, never GitHub's text, and is logged as a fixed line", async () => {
+    const info = vi.spyOn(console, "info").mockImplementation(() => undefined);
+    const go = async (result: CreateRepoResult) => (await call(q(state()), {}, deps(result).d)).headers.get("location");
+    expect(await go({ outcome: "refused", reason: "app_permission", ghStatus: 403 })).toBe("/?create=refused&reason=app_permission");
+    expect(await go({ outcome: "refused", reason: "not_visible", ghStatus: 404 })).toBe("/?create=refused&reason=not_visible");
+    expect(await go({ outcome: "refused", reason: "../x" as never })).toBe("/?create=refused");
+    expect(await go({ outcome: "failed", reason: "app_permission" })).toBe("/?create=failed");
+    const lines = info.mock.calls.map((c) => String(c[0])).filter((l) => l.includes("github.create_repo.outcome"));
+    expect(lines).toContain(JSON.stringify({ event: "github.create_repo.outcome", outcome: "refused", reason: "app_permission", gh_status: 403 }));
+    // A reason outside the closed set is logged as null, as the redirect drops it.
+    expect(lines).toContain(JSON.stringify({ event: "github.create_repo.outcome", outcome: "refused", reason: null, gh_status: null }));
+  });
+
   it("on success the redirect carries the account's own repo id, and only on success and only as a uuid", async () => {
     const id = "0b9d4f64-5a2c-4a71-9d0e-3c5b8f6a1e22";
     const go = async (result: CreateRepoResult) => (await call(q(state()), {}, deps(result).d)).headers.get("location");

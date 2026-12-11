@@ -565,8 +565,11 @@ export async function runCommand(ctx: CommandContext, host: RunHost, hooks: RunH
       },
       log: (line) => ctx.out(line),
     });
+    // Bug 80: the identity reporter is built further down (it needs the client); a sign-in or sign-out reaches it through this holder.
+    const identityHook: { report?: () => void } = {};
     // D#845 ON-19c: the GitHub sign-in relay, on the same host (its own process start) and the same commands.
     const ghLogin = createGhLoginRunner({
+      onAccountChange: () => identityHook.report?.(),
       host: host.claudeLogin,
       managed: () => host.managedServer?.() === true,
       platform: host.platform,
@@ -1002,6 +1005,7 @@ export async function runCommand(ctx: CommandContext, host: RunHost, hooks: RunH
       const repoTokenStop: { stop?: SessionStopper } = {};
       // D#845 ON-19b2: who is signed in to `gh` on this machine; reported at a session's start and on a switch back to the App, and the source of the person's own token when the cloud allows it.
       const githubIdentity = createGithubIdentity({ host: host.claudeLogin, client, fetchFn: ctx.fetchFn, stateDir: ctx.stateDir, uid: ctx.uid, after: (ms, fn) => { const timer = setTimeout(fn, ms); return () => clearTimeout(timer); }, log: (line) => ctx.out(line) });
+      identityHook.report = () => void githubIdentity.report().catch(() => undefined); // fx-swallow-ok: a report that threw changes nothing; the next session start reports again
       const repoToken = createRepoTokenRefresher({
         client,
         // D#893 PH-4.10s: the guest never gets the machine's own `gh` token; a personal session gets the fine-grained token the person stored for this one repository (a missing or unsafe file is none, said by code only).

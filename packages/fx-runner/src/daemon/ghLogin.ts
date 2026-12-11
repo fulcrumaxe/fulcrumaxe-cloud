@@ -65,7 +65,16 @@ export function createGhLoginRunner(config: {
   managed: () => boolean;
   after: (ms: number, fn: () => void) => () => void;
   log: (line: string) => void;
+  /** Called after this machine's GitHub account changed (a sign-in that stands, or a sign-out), so the runner can tell the cloud who is signed in now (bug 80). Fire and forget; a throw is swallowed. */
+  onAccountChange?: () => void;
 }): GhLoginRunner {
+  const changed = (): void => {
+    try {
+      config.onAccountChange?.();
+    } catch {
+      // fx-swallow-ok: the identity report is a courtesy after the sign-in; its failure must not change the sign-in's own answer
+    }
+  };
   let busy = false;
   /** The sign-in that is running now: how to end it, and when its process is gone. */
   let active: { requestId: string; end: () => void; exited: Promise<void> } | undefined;
@@ -213,6 +222,7 @@ export function createGhLoginRunner(config: {
             if (r.kind !== "recorded") config.log(`fx-runner: the GitHub sign-in report was not taken (${r.kind})`);
             // The cloud no longer takes this sign-in (cancelled or over) but the machine is signed in: undo it, so a code someone else entered leaves nothing behind.
             if (how.state === "done" && r.kind === "refused") await undo(requestId);
+            else if (how.state === "done") changed();
           });
           ending = ending.then(() => done);
         };
@@ -268,11 +278,13 @@ export function createGhLoginRunner(config: {
         if (!out.ok) {
           config.log("fx-runner: the GitHub sign-out did not succeed");
           await report(requestId, { state: "failed", failure_code: "signout_failed" });
-        }
+        } else changed();
         return out;
       }
       if (busy) return { ok: false, refusal: "busy" };
-      return await signOut();
+      const out = await signOut();
+      if (out.ok) changed();
+      return out;
     },
 
     async idle() {

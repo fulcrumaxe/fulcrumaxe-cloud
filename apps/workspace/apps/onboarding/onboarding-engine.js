@@ -672,13 +672,23 @@ export const CREATE_OUTCOMES = {
   name_taken: "A repo with that name already exists there. Pick another name.", visibility_not_allowed: "That owner doesn't allow that visibility. Pick the other one.",
   refused: "GitHub refused to create the repo.", github_busy: "GitHub was busy. Try again in a minute.", rate_limited: CREATE_BY_CODE.rate_limited, install_first: NO_OWNERS, failed: "The repo couldn't be created. Try again.",
 };
+// Why GitHub refused (`?reason=`), in words the person can act on. The names are the server's closed set; anything else leaves the plain refusal.
+export const REFUSED_REASON_TEXT = {
+  app_permission: "GitHub refused: the Fulcrumaxe GitHub App isn't allowed to create repos for that owner. An owner of that GitHub organization needs to approve the App's repository permissions, then try again.",
+  org_policy: "GitHub refused: that owner's settings don't let you create a repo like this. Ask an owner of that organization, or pick another owner.",
+  not_visible: "GitHub couldn't find that owner for your sign-in. Check that you belong to it and that the GitHub App is installed there, then try again.",
+  forbidden: "GitHub refused to create the repo, and said you aren't allowed to there. Ask an owner of that GitHub account.",
+};
+/** The words for a create's return: the outcome's own, or for a refusal the reason's when the server named one. */
+export const createReturnText = (back) => (back && back.outcome === "refused" && Object.hasOwn(REFUSED_REASON_TEXT, back.reason || "") ? REFUSED_REASON_TEXT[back.reason] : back ? CREATE_OUTCOMES[back.outcome] : "");
 /** What the page's query string says about a create that just returned: { outcome, repo } or null. The repo id is used only when the picker read lists it. */
 export function parseReturn(search) {
   const p = new URLSearchParams(typeof search === "string" ? search : "");
   const outcome = p.get("create");
   const twin = Object.hasOwn(TWIN_RETURN, p.get("twin") || "") ? { twin: p.get("twin") } : {}; // D#845 ON-27e: the word a twin's create adds
   if (outcome === "ok") return { outcome, repo: UUID_RE.test(p.get("repo") || "") ? p.get("repo").toLowerCase() : "", ...twin };
-  return Object.hasOwn(CREATE_OUTCOMES, outcome || "") ? { outcome, repo: "", ...twin } : null;
+  const reason = outcome === "refused" && Object.hasOwn(REFUSED_REASON_TEXT, p.get("reason") || "") ? { reason: p.get("reason") } : {};
+  return Object.hasOwn(CREATE_OUTCOMES, outcome || "") ? { outcome, repo: "", ...reason, ...twin } : null;
 }
 
 /**
@@ -744,7 +754,7 @@ export function mountProjectPicker(host, env) {
         if (verdict !== "new") { S.note = verdict === "existing" ? hit.name + " already has code, so it is set up as an existing project." : "GitHub didn't say whether " + hit.name + " is empty, so it is set up as an existing project."; draw(); }
         return;
       }
-      S.note = back.outcome === "ok" ? "The new repo isn't in your list yet. Reload the list to see it." : CREATE_OUTCOMES[back.outcome];
+      S.note = back.outcome === "ok" ? "The new repo isn't in your list yet. Reload the list to see it." : createReturnText(back);
     }
     if (back && back.twin && back.twin !== "ok") S.note = (S.note ? S.note + " " : "") + TWIN_RETURN[back.twin];
     if (preselect()) return;

@@ -8,6 +8,7 @@ import {
   createCustomerRepo,
   loadAppCredentials,
   verifyCreateRepoState,
+  REFUSED_REASONS,
   type AppCredentialsSource,
   type CreateRepoDeps,
   type CreateRepoInput,
@@ -21,7 +22,7 @@ import { applyRefreshedSessionCookie, resolveActiveSession } from "../../../../.
  * finish creating a repo. Like the install callback it answers only 302 to our
  * own root path: the outcome is one fixed word, and the only other values are
  * https://github.com URLs that the service built from validated parts, checked
- * again here. No query value and no GitHub text is echoed, and nothing is logged.
+ * again here. No query value and no GitHub text is echoed. A refusal logs one fixed line (outcome, closed reason, GitHub's numeric status; never its text).
  */
 export interface CreateRepoCallbackDeps {
   platformOpsPool: Pool;
@@ -70,6 +71,8 @@ function redirect(result: CreateRepoResult, refreshedToken: string | null = null
   // On success only, the account's own repos.id (a uuid we hold; never GitHub text), checked for shape before it is echoed.
   if (outcome === "ok" && typeof result.repoId === "string" && UUID.test(result.repoId)) params.set("repo", result.repoId.toLowerCase());
   // A twin's create (ON-27a) adds one fixed word saying whether the twin was recorded.
+  // A refusal adds one closed word saying why, so the page can say something the person can act on.
+  if (outcome === "refused" && result.reason !== undefined && REFUSED_REASONS.has(result.reason)) params.set("reason", result.reason);
   if (result.twin !== undefined && TWIN_WORDS.has(result.twin)) params.set("twin", result.twin);
   if (outcome === "created_not_connected") {
     const repo = githubUrl(result.repoUrl);
@@ -112,6 +115,10 @@ export async function createRepoCallbackHandler(req: NextRequest, deps?: CreateR
   } catch (err) {
     reportError(err, { stage: "github.create_repo", route: req.nextUrl.pathname });
     result = { outcome: "failed" };
+  }
+  // Bug 81: a refusal used to leave no trace here, so a customer's "GitHub refused" could not be told apart (App permission, owner policy, owner not visible).
+  if (result.outcome !== "ok" && result.outcome !== "created_not_connected") {
+    console.info(JSON.stringify({ event: "github.create_repo.outcome", outcome: OUTCOMES.has(result.outcome) ? result.outcome : "failed", reason: result.reason !== undefined && REFUSED_REASONS.has(result.reason) ? result.reason : null, gh_status: result.ghStatus ?? null }));
   }
   return redirect(result, refreshedToken);
 }
