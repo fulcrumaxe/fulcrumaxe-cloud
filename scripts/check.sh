@@ -20,6 +20,25 @@ set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
+# Vitest worker cap: validate FX_VITEST_MAX_WORKERS first, so a bad value stops in well under a second
+# instead of after install, lint and typecheck. Only a positive integer with no leading zero (so not 0, 00
+# or 03), at most 1024. The digit classes are spelled out and the bound check runs only after the match, in
+# arithmetic that fails closed: a bash [0-9] range can match non-ASCII digits (such as ², ¹² or ٣) in a UTF-8
+# locale, and a numeric test that errors must never read as "in bounds". An empty value counts as unset.
+vitest_workers="${FX_VITEST_MAX_WORKERS:-}"
+if [ -z "$vitest_workers" ] && [ "${RUNNER_ENVIRONMENT:-}" = "self-hosted" ]; then
+  vitest_workers=3
+fi
+if [ -n "$vitest_workers" ]; then
+  if [[ "$vitest_workers" =~ ^[123456789][0123456789]{0,3}$ ]] && (( 10#$vitest_workers <= 1024 )) 2>/dev/null; then
+    :
+  else
+    echo "FAILED FX_VITEST_MAX_WORKERS must be a positive integer, got '$vitest_workers'" >&2
+    exit 1
+  fi
+fi
+
+
 mode=full
 pkgs=()
 if [ -n "${FX_CHECK_AFFECTED:-}" ]; then
@@ -101,16 +120,10 @@ run bash scripts/check-agent-run-columns.sh
 # Vitest worker cap (memory). The self-hosted runner's cgroup has memory.high = 4.5 GB and vitest's default
 # (one worker per core) went past it, which froze the job. FX_VITEST_MAX_WORKERS sets the cap; unset on a
 # self-hosted runner (GitHub sets RUNNER_ENVIRONMENT=self-hosted) it defaults to 3; hosted runners and local
-# runs keep vitest's default. vitest 2 needs minWorkers equal to maxWorkers, or --maxWorkers=1 fails (minThreads/maxThreads conflict); both are global and reach every project pool.
+# runs keep vitest's default. both flags are passed (global, reaching every project pool); the configs also set minWorkers: 1, so --maxWorkers=N alone works too.
+# The value is validated at the top of this script (vitest_workers); here it only becomes flags.
 vitest_cap=()
-vitest_workers="${FX_VITEST_MAX_WORKERS:-}"
-if [ -z "$vitest_workers" ] && [ "${RUNNER_ENVIRONMENT:-}" = "self-hosted" ]; then
-  vitest_workers=3
-fi
 if [ -n "$vitest_workers" ]; then
-  case "$vitest_workers" in
-    *[!0-9]*|0|"") echo "FAILED FX_VITEST_MAX_WORKERS must be a positive integer, got '$vitest_workers'" >&2; exit 1 ;;
-  esac
   vitest_cap=(--minWorkers="$vitest_workers" --maxWorkers="$vitest_workers")
   echo "==> vitest workers: $vitest_workers (FX_VITEST_MAX_WORKERS or self-hosted default)"
 fi

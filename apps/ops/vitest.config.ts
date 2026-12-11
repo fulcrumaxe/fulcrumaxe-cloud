@@ -4,6 +4,8 @@ export default defineConfig({
   // tsconfig keeps JSX for Next to compile; the tests that render a page's markup need it compiled here.
   esbuild: { jsx: "automatic" },
   test: {
+    // Lets `vitest run --maxWorkers=N` work alone (vitest 2 defaults the minimum to cores-1 and refuses a lower maximum).
+    minWorkers: 1,
     environment: "node",
     include: ["test/**/*.test.ts"],
     globalSetup: ["./test/globalSetup.ts"],

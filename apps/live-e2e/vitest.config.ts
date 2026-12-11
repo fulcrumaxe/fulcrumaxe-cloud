@@ -4,6 +4,8 @@ import { defineConfig } from "vitest/config";
 // collected by vitest (they fail outside Playwright's own runner).
 export default defineConfig({
   test: {
+    // Lets `vitest run --maxWorkers=N` work alone (vitest 2 defaults the minimum to cores-1 and refuses a lower maximum).
+    minWorkers: 1,
     include: ["test/**/*.test.ts"],
     setupFiles: ["../../packages/test-guard/src/setup.ts"],
   },
