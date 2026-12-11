@@ -1,12 +1,12 @@
 import { execFileSync, spawn } from "node:child_process";
 import { pinFixture } from "../helpers/pinFixture.js";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, lstatSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createGit } from "../../src/daemon/git.js";
 import { cleanResumedWorkspace } from "../../src/daemon/resumeClean.js";
 import { testLaunch } from "../helpers/launch.js";
+import { removeTree, tempDir } from "../helpers/tempTree.js";
 import { writeWorkspaceExclude } from "../../src/daemon/workspaceExclude.js";
 import { runCapture } from "../../src/engines/claude/capture.js";
 
@@ -14,7 +14,10 @@ let root: string;
 let ws: string;
 let outside: string;
 
-const env = (): Record<string, string> => ({ PATH: process.env.PATH ?? "", HOME: root, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.test", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.test" });
+// `git commit` may start `gc --auto` detached; it keeps writing into .git after the test's own git call returned, which races
+// the removal of the tree (ENOTEMPTY, tree left behind). Nothing here needs it.
+const noBackgroundGit = { GIT_CONFIG_COUNT: "2", GIT_CONFIG_KEY_0: "gc.auto", GIT_CONFIG_VALUE_0: "0", GIT_CONFIG_KEY_1: "maintenance.auto", GIT_CONFIG_VALUE_1: "false" };
+const env = (): Record<string, string> => ({ PATH: process.env.PATH ?? "", HOME: root, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.test", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.test", ...noBackgroundGit });
 const sh = (...args: string[]): string => execFileSync("git", args, { env: env(), encoding: "utf8" });
 const put = (rel: string, text = "x"): void => {
   mkdirSync(path.dirname(path.join(ws, rel)), { recursive: true });
@@ -32,7 +35,7 @@ const clean = (g: ReturnType<typeof createGit>, workspace: string, log?: (line: 
 const git = () => createGit({ capture: (command, args, e, timeoutMs) => runCapture(spawn, testLaunch(), command, args, e, timeoutMs) });
 
 beforeEach(() => {
-  root = mkdtempSync(path.join(tmpdir(), "fxr-resumeclean-"));
+  root = tempDir("fxr-resumeclean-"); // registered for removal (after the file) before anything below can throw
   ws = path.join(root, "ws");
   outside = path.join(root, "outside");
   mkdirSync(ws);
@@ -44,7 +47,7 @@ beforeEach(() => {
   sh("-C", ws, "commit", "-q", "-m", "base");
   pinFixture(ws);
 });
-afterEach(() => rmSync(root, { recursive: true, force: true }));
+afterEach(() => removeTree(root)); // retries a busy directory; tempTree's afterAll is the backstop if this throws
 
 describe("cleanResumedWorkspace", () => {
   it("removes stale build output and keeps node_modules, .claude, stubs and untracked non-ignored files", async () => {
