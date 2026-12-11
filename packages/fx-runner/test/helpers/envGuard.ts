@@ -50,6 +50,7 @@ export const ALLOWED_BUILTINS: Readonly<Record<string, readonly string[]>> = {
   "src/cloud.ts": ["crypto"],
   // D#845 ON-8c: the engine archive: an https GET per redirect hop (no agent, no redirect followed), a sha256 of the body as it streams, and gunzip with an output cap. It reads no file and no environment.
   "src/setup/engineArchive.ts": ["crypto", "https", "zlib"],
+  "src/setup/bwrapCopy.ts": ["crypto", "fs", "path"], // D#587 PR 1: lstat (never following a link) and a sha256 of the runner's own bubblewrap copy, and path joins; no process is started, the privileged steps are only listed
   "src/setup/planCheck.ts": ["crypto"], // the sha256 of the plan route's reply bytes, compared with the job's plan_ref before the reply is parsed
   // D#845 ON-8d: the project setup. The local log (a 0600 no-follow open judged by fstat, at most 1 MiB, never sent), the guest's engine archive (a gzip of the verified tar and its sha256, sent as a file), the host copy's random name; no process is started and no environment is read.
   "src/setup/projectSetup.ts": ["fs", "path"],
@@ -292,7 +293,7 @@ export const ALLOWED_BUILTINS: Readonly<Record<string, readonly string[]>> = {
  * same for the same reason. A path below it
  * (`/proc/`), the process table's environment files and a `proc` segment anywhere else stay banned in every file.
  */
-export const EXACT_PROC_TOKEN_FILES: readonly string[] = ["src/sandbox/probe.ts", "src/sandbox/nixView.ts", "src/sandbox/serviceSandbox.ts"];
+export const EXACT_PROC_TOKEN_FILES: readonly string[] = ["src/sandbox/probe.ts", "src/sandbox/nixView.ts", "src/sandbox/serviceSandbox.ts", "src/setup/bwrapCopy.ts"];
 
 /**
  * The checkout search's list of places it never enters (ON-BR-1): the exact token `/proc` as an element of the array `SKIPPED_PATHS` in this one file, and

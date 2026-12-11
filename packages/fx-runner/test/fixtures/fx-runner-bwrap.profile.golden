@@ -1,0 +1,7 @@
+abi <abi/4.0>,
+
+profile fx-runner-bwrap /usr/local/libexec/fx-runner/bwrap flags=(unconfined) {
+  userns,
+
+  include if exists <local/fx-runner-bwrap>
+}
