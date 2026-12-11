@@ -36,8 +36,10 @@ describe("the scope's command line", () => {
 
   it("a heavy job gets MemoryMax and TasksMax equal to the heavy budget, a light job the light one", () => {
     const heavy = limits().wrap({ runId: RUN, role: "executor" }, "/opt/claude", ["--print"], { PATH: "/usr/bin" });
-    expect(heavy.command).toBe(TOOLS.systemdRun);
+    // the closer starts first, then replaces itself with systemd-run, so the runner's stray descriptors are not open in it
+    expect(heavy.command).toBe(TOOLS.python3);
     expect(heavy.args).toEqual([
+      "-I", "-S", "-c", CLOSE_EXTRA_FDS, "2", "--", TOOLS.systemdRun,
       "--user", "--scope", "--quiet", expect.stringMatching(new RegExp(`^--unit=fxr-${RUN}-[a-z0-9]+1$`)),
       "-p", `MemoryMax=${6 * GIB}`, "-p", "MemorySwapMax=0", "-p", "TasksMax=4096", "-p", "CPUWeight=100", "-p", "OOMPolicy=kill",
       "--", TOOLS.python3, "-I", "-S", "-c", CLOSE_EXTRA_FDS, "2", "--", "/bin/env", "-u", "XDG_RUNTIME_DIR", "-u", "DBUS_SESSION_BUS_ADDRESS", "/opt/claude", "--print",
@@ -251,18 +253,20 @@ describe("D#587 which python3 may close the descriptors", () => {
     const store = "/nix/store";
     const real = `${store}/abc-python3/bin/python3.12`;
     const multiUser = { [store]: { uid: 0, mode: 0o041775 }, [real]: { uid: 0, mode: 0o100555 } };
-    expect(resolveCloserPython("/usr/bin/python3", world(multiUser, real))).toEqual({ ok: true, python3: real });
-    expect(resolveCloserPython("/usr/bin/python3", world({ ...multiUser, [store]: { uid: 0, mode: 0o040775 } }, real))).toEqual({ ok: false, reason: CLOSER_PYTHON_PARENT });
-    expect(resolveCloserPython("/usr/bin/python3", world({ ...multiUser, [store]: { uid: 1000, mode: 0o041775 } }, real))).toEqual({ ok: false, reason: CLOSER_PYTHON_PARENT });
+    const viaSystem = "/run/current-system/sw/bin/python3"; // a store program is trusted only through the system's links (trustedTools.test.ts)
+    expect(resolveCloserPython(viaSystem, world(multiUser, real))).toEqual({ ok: true, python3: real });
+    expect(resolveCloserPython(viaSystem, world({ ...multiUser, [store]: { uid: 0, mode: 0o040775 } }, real))).toEqual({ ok: false, reason: CLOSER_PYTHON_PARENT });
+    expect(resolveCloserPython(viaSystem, world({ ...multiUser, [store]: { uid: 1000, mode: 0o041775 } }, real))).toEqual({ ok: false, reason: CLOSER_PYTHON_PARENT });
   });
 
   it("a user-owned Nix store is refused by what it is, not by its path: the program and the store belong to the person, and a path that only looks like the store gets no exemption", () => {
     const store = "/nix/store";
     const real = `${store}/abc-python3/bin/python3.12`;
     const singleUser = { [store]: { uid: 1000, mode: 0o040755 }, [real]: { uid: 1000, mode: 0o100555 } };
-    expect(resolveCloserPython("/usr/bin/python3", world(singleUser, real))).toEqual({ ok: false, reason: CLOSER_PYTHON_OWNER });
+    const viaSystem = "/run/current-system/sw/bin/python3";
+    expect(resolveCloserPython(viaSystem, world(singleUser, real))).toEqual({ ok: false, reason: CLOSER_PYTHON_OWNER });
     // the program root-owned but the store the person's: the store is the directory the program could be replaced in
-    expect(resolveCloserPython("/usr/bin/python3", world({ ...singleUser, [real]: { uid: 0, mode: 0o100555 } }, real))).toEqual({ ok: false, reason: CLOSER_PYTHON_PARENT });
+    expect(resolveCloserPython(viaSystem, world({ ...singleUser, [real]: { uid: 0, mode: 0o100555 } }, real))).toEqual({ ok: false, reason: CLOSER_PYTHON_PARENT });
     expect(resolveCloserPython("/usr/bin/python3", world({ "/nix/storefront/python3": { uid: 1000, mode: 0o100755 } }, "/nix/storefront/python3"))).toEqual({ ok: false, reason: CLOSER_PYTHON_OWNER });
   });
 
@@ -339,7 +343,7 @@ describe("D#587 jobs on a machine with no scopes", () => {
     for (const bad of [0, 1, 10, 2.5]) expect(() => closerLaunch("/p", "/c", [], bad)).toThrow(TypeError);
     expect(createCloserLimits({ ok: true, python3: "/p" }).wrap({ runId: RUN, role: "x" }, "/c", ["a"], {}).args.slice(-3)).toEqual(["--", "/c", "a"]);
     const chain = scopedLaunch(TOOLS, "fx-engine-host-1", undefined, "/opt/claude", ["--x"], 2, { keepBus: true }).args;
-    expect(chain).toEqual(["--user", "--scope", "--quiet", "--unit=fx-engine-host-1", "--", TOOLS.python3, "-I", "-S", "-c", CLOSE_EXTRA_FDS, "2", "--", "/opt/claude", "--x"]);
+    expect(chain).toEqual(["-I", "-S", "-c", CLOSE_EXTRA_FDS, "2", "--", TOOLS.systemdRun, "--user", "--scope", "--quiet", "--unit=fx-engine-host-1", "--", TOOLS.python3, "-I", "-S", "-c", CLOSE_EXTRA_FDS, "2", "--", "/opt/claude", "--x"]);
     expect(chain).not.toContain("-p");
     expect(chain).not.toContain("-u");
   });

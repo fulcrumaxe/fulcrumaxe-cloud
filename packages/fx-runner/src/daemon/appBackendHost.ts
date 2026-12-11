@@ -3,10 +3,11 @@
  * must be told what those are: every place the runner can call home (`os.homedir()`, `$HOME`, the state directory override `FX_RUNNER_HOME`) and the state directory itself, each as a real path
  * (a link to a home directory is the home directory). A path that does not exist yet is kept as given.
  */
-import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, readlinkSync } from "node:fs";
 import path from "node:path";
 import { stateDirFor } from "../config.js";
 import type { GitCapture } from "./git.js";
+import { realPathOrUndefined } from "../sandbox/probeHost.js";
 import type { ServiceProbeDeps } from "../sandbox/serviceProbe.js";
 
 export interface HostFacts {
@@ -28,15 +29,6 @@ export function serviceProtectedPaths(host: HostFacts): string[] {
   return [...new Set([...named, ...(state === undefined ? [] : [state])].map((p) => host.realPath(p) ?? path.resolve(p)))];
 }
 
-const realPath = (target: string): string | undefined => {
-  try {
-    return realpathSync(target);
-  } catch {
-    // fx-swallow-ok: a path that does not resolve is reported as absent
-    return undefined;
-  }
-};
-
 /** The service probe's dependencies on the real machine. `protectedPaths` come from the real home directories and state directory, never from a caller's list. */
 export function realServiceProbeDeps(host: { homedir: string; env: NodeJS.ProcessEnv; platform: NodeJS.Platform; uid: number | undefined; capture: GitCapture }): ServiceProbeDeps {
   return {
@@ -47,7 +39,7 @@ export function realServiceProbeDeps(host: { homedir: string; env: NodeJS.Proces
     capture: host.capture,
     isDir: (target) => existsSync(target),
     readText: (target) => (existsSync(target) ? readFileSync(target, "utf8") : undefined),
-    realPath,
+    realPath: realPathOrUndefined,
     runtimeView: {
       isDir: (target) => {
         try {
@@ -66,6 +58,6 @@ export function realServiceProbeDeps(host: { homedir: string; env: NodeJS.Proces
         }
       },
     },
-    protectedPaths: serviceProtectedPaths({ homedir: host.homedir, env: host.env, realPath }),
+    protectedPaths: serviceProtectedPaths({ homedir: host.homedir, env: host.env, realPath: realPathOrUndefined }),
   };
 }

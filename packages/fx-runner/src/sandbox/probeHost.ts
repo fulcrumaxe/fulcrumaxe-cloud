@@ -2,7 +2,7 @@
  * The real machine behind the sandbox probe (D#6 R4a-5): the process start is the engine kit's bounded, shell-less capture (this file
  * starts no process of its own), and the file reads are small and bounded. Only `bin/fx-runner.mjs` calls this.
  */
-import { closeSync, openSync, readFileSync, readSync, realpathSync, statSync } from "node:fs";
+import { closeSync, openSync, readFileSync, readlinkSync, readSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import type { SandboxHost } from "./probe.js";
 
@@ -10,12 +10,21 @@ const READ_MAX_BYTES = 64 * 1024;
 const SYSCTL_PATH = "/usr/sbin:/sbin:/usr/bin:/bin:/run/current-system/sw/bin";
 const SYSCTL_TIMEOUT_MS = 5_000;
 
-/** The file system's answer to `SupportDeps.realPath` (job limits): a path that does not resolve is reported as absent. */
+/** The file system's answer to `SupportDeps.realPath` (job limits): a path that does not resolve is reported as absent. The kernel's own resolution (native), so a `..` in a link target is applied to the directory the link led to, not lexically. */
 export function realPathOrUndefined(target: string): string | undefined {
   try {
-    return realpathSync(target);
+    return realpathSync.native(target);
   } catch {
     // fx-swallow-ok: a path that does not resolve is reported as absent
+    return undefined;
+  }
+}
+/** The file system's answer to `SupportDeps.readLink` (job limits): the target of a symbolic link as written, or undefined when the path is not one (or cannot be read). */
+export function readLinkOrUndefined(target: string): string | undefined {
+  try {
+    return readlinkSync(target);
+  } catch {
+    // fx-swallow-ok: a path that is not a link (or cannot be read) has no target to walk
     return undefined;
   }
 }

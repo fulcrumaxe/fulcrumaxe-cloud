@@ -280,8 +280,9 @@ describe("EB-12a how the host is started", () => {
     expect(await w.make(["serve"]).start()).toEqual({ ok: true });
     const spec = w.specs[0]!;
     // the default launch: the scope, then the descriptor closer keeping 0 to 2, then the host; the bus variables are not taken out (the decide socket is found through XDG_RUNTIME_DIR)
-    expect(spec.file).toBe("systemd-run");
-    expect(spec.args).toEqual(["--user", "--scope", "--quiet", "--unit=fx-engine-host-123", "--", "python3", "-I", "-S", "-c", CLOSE_EXTRA_FDS, "2", "--", w.claude, ...hostArgsFor(inputOf())]);
+    // (D#587: the closer also runs before systemd-run, so the runner's stray descriptors are not open in it)
+    expect(spec.file).toBe("python3");
+    expect(spec.args).toEqual(["-I", "-S", "-c", CLOSE_EXTRA_FDS, "2", "--", "systemd-run", "--user", "--scope", "--quiet", "--unit=fx-engine-host-123", "--", "python3", "-I", "-S", "-c", CLOSE_EXTRA_FDS, "2", "--", w.claude, ...hostArgsFor(inputOf())]);
     expect(spec.args).not.toContain("-u");
     expect(spec.cwd).toBe(w.checkout);
     expect(spec.env).toEqual({ PATH: process.env.PATH ?? "" });

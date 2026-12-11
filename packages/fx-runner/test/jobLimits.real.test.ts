@@ -32,6 +32,7 @@ const support = await detectScopeSupport({
   uid: process.getuid?.(),
   runtimeDir: process.env.XDG_RUNTIME_DIR,
   searchPath: process.env.PATH ?? "",
+  trustedStoreDirs: (process.env.PATH ?? "").split(":"),
   capture,
   isDir: () => true,
   readText: (file) => {
@@ -181,7 +182,7 @@ describe.skipIf(!support.ok)(`per-job scopes on this machine (${support.ok ? "sy
 });
 
 // D#587: a machine with no scope still starts every job through the closer. Needs no systemd, only a python3 the closer's rules accept; one they refuse skips these by name (and `doctor` says why).
-const closerHere = detectCloser({ searchPath: process.env.PATH ?? "" });
+const closerHere = detectCloser({ searchPath: process.env.PATH ?? "", trustedStoreDirs: (process.env.PATH ?? "").split(":") });
 const LS = findTool("ls", process.env.PATH ?? "");
 
 describe.skipIf(!closerHere.ok || LS === undefined)("D#587 jobs on a machine with no scope: the closer alone", () => {

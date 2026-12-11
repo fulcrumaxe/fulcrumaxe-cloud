@@ -36,7 +36,7 @@ const XDG = process.env["XDG_RUNTIME_DIR"];
 export const limitsProbe: ServiceLimitProbe | undefined =
   BWRAP !== undefined && XDG !== undefined
     ? await probeServiceLimits({
-        platform: "linux", uid: process.getuid?.(), runtimeDir: XDG, searchPath: [SEARCH, process.env["PATH"] ?? ""].join(":"), nodeDirs: node22Dirs(), capture,
+        platform: "linux", uid: process.getuid?.(), runtimeDir: XDG, searchPath: [SEARCH, process.env["PATH"] ?? ""].join(":"), trustedStoreDirs: (process.env["PATH"] ?? "").split(":"), nodeDirs: node22Dirs(), capture,
         runtimeView: { isDir: (d) => { try { return lstatSync(d).isDirectory(); } catch { return false; } }, readLink: (d) => { try { return readlinkSync(d); } catch { return undefined; } } },
         protectedPaths: [os.homedir(), process.env["HOME"] ?? os.homedir()],
         isDir: (d) => existsSync(d), readText: (f) => (existsSync(f) ? readFileSync(f, "utf8") : undefined), realPath: (f) => { try { return realpathSync(f); } catch { return undefined; } },

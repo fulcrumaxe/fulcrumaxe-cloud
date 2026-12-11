@@ -20,8 +20,8 @@ export function fakeLaunchRuntime<R extends { launch: (spec: never) => unknown }
 /** The programs the default launch is built from in a test: nothing here is run (the fake CLI is started directly, past the chain). */
 export const SCOPE_TOOLS = { systemdRun: "systemd-run", env: "env", python3: "python3" } as const;
 
-/** Where the host's own program starts in a launch vector: after the descriptor closer's words when the chain has them (`python3 -I -S -c <closer> <keep> --`), else after the first `--`. */
+/** Where the host's own program starts in a launch vector: after the LAST descriptor closer's words (the chain has one before systemd-run and one inside the scope) when the chain has them (`python3 -I -S -c <closer> <keep> --`), else after the first `--`. */
 export function programStart(args: readonly string[]): number {
-  const closer = args.indexOf(CLOSE_EXTRA_FDS);
+  const closer = args.lastIndexOf(CLOSE_EXTRA_FDS);
   return closer === -1 ? args.indexOf("--") + 1 : closer + 3;
 }

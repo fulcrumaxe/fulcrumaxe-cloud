@@ -1841,7 +1841,9 @@ describe("6. the claim gate in the composed daemon (D#6 R4a-6, C16 section 1.3)"
       const files: Record<string, string> = { [controllersFile]: "cpu memory pids" };
       const counted = countingSpawn();
       const clock = manualClock(Date.now());
-      const base = kit.host(counted.spawn);
+      // the scope probe starts systemd-run behind the closer (D#587), and the closer here is a stub file: that one start is answered by a real no-op, everything else is counted as before
+      const probing = ((command: string, ...rest: unknown[]) => (command === kit.python ? (spawn as unknown as (...a: unknown[]) => ReturnType<typeof spawn>)("true", [], ...rest.slice(1)) : (counted.spawn as unknown as (...a: unknown[]) => ReturnType<typeof spawn>)(command, ...rest))) as typeof spawn;
+      const base = kit.host(probing);
       // a second python3 further along the path: a distro upgrade moves the first one's path away, and the closer found next is another file
       const spare = path.join(root, `closerbin-${randomUUID()}`);
       mkdirSync(spare, { recursive: true });

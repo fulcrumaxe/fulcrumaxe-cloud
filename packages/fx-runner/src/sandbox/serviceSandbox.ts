@@ -96,6 +96,7 @@ export const CLOSER_PYTHON_OWNER = "python3 is not owned by root (a Nix store ow
 export const CLOSER_PYTHON_PARENT = "python3 sits in a directory that is not owned by root or that other users can change: install the system python3 package (any python3 on PATH that passes these checks is enough), so job limits can close inherited descriptors";
 export const CLOSER_PYTHON_WRITABLE = "python3 can be changed by its group or by other users: install the system python3 package (any python3 on PATH that passes these checks is enough), so job limits can close inherited descriptors";
 export const CLOSER_PYTHON_UNCHECKED = "python3 could not be checked (its owner and permissions cannot be read)";
+export const CLOSER_PYTHON_STORE = "python3 is in the Nix store but was not reached through the system profile (a store path any login can add does not count): install the system python3 package (any python3 on PATH that passes these checks is enough), so job limits can close inherited descriptors";
 export interface CloserPythonIo {
   /** The absolute real path of a file, or undefined when it does not resolve. */
   realPath(target: string): string | undefined;
@@ -103,35 +104,117 @@ export interface CloserPythonIo {
   head(target: string, length: number): Buffer | undefined;
   /** The owner and the mode of a file (the real one, links followed), or undefined when it cannot be read. */
   stat(target: string): { uid: number; mode: number } | undefined;
+  /** The target of a symbolic link as written, or undefined when the path is not one; absent: the links a program was reached through are not walked. */
+  readLink?(target: string): string | undefined;
+  /** Test seam: the directories a Nix store program may be reached from, instead of `TRUSTED_STORE_LINK_DIRS` (a development machine whose python3 lives in a shell's store path). The runner never passes it. */
+  trustedStoreDirs?: readonly string[] | undefined;
 }
 const ELF_MAGIC = Buffer.from([0x7f, 0x45, 0x4c, 0x46]);
 /** Group-write and other-write: a program anyone but its owner can change is not one to start every job through. */
 const GROUP_OTHER_WRITE = 0o022;
-/** The sticky bit: in a directory that has it only the owner of an entry (or of the directory) can rename or remove the entry, so a root-owned entry stays out of reach of a group that can write there (a multi-user Nix store is mode 1775, owned by root). */
+/** The sticky bit: in a directory that has it only the owner of an entry (or of the directory) can rename or remove the entry. */
 const STICKY = 0o1000;
+const STORE_DIR = ["", "nix", "store"].join("/");
 /**
- * The python3 the closer runs as: the real file behind the one the search found, and only when it is an ELF program, owned by root, not writable by its group or by others, and every directory above it up to the root is owned
- * by root and closed to group and others (a sticky directory counts as closed). There is no exemption for a path under the Nix store: the store's own owner and mode are read like any directory's, so on a single-user Nix, where the
- * store and everything in it belong to the login, the program fails the owner check. A shell wrapper (a Nix `python3` wrapper, a pyenv shim) would start a shell with the app's or the job's environment before the closer, the hole the
- * closer exists to keep shut; a program, or a directory it sits in, that the user or anyone else can rewrite or replace would run at the start of every job; a link is followed so the program that runs is the one that was checked.
+ * The only places a program that lives in the Nix store may be reached from. On a multi-user Nix any login can add a root-owned program to the store (the store's owner says nothing about who chose a program's content) and point a PATH
+ * entry or a profile it controls at it, so a store path is trusted only through the system's own links, which only root can change: the running system's profile, the default profile and the system profile. A user's profile
+ * (`~/.nix-profile`, `/nix/var/nix/profiles/per-user/<login>`) and a PATH entry that is a store directory itself are not on this list.
+ */
+export const TRUSTED_STORE_LINK_DIRS = ["/run/current-system/sw/bin", "/nix/var/nix/profiles/default/bin", "/nix/var/nix/profiles/system/sw/bin"] as const;
+const viaTrustedStoreLink = (found: string, dirs: readonly string[]): boolean => dirs.some((dir) => path.dirname(path.normalize(found)) === dir);
+const underStore = (real: string): boolean => real.startsWith(`${STORE_DIR}/`);
+const OTHER_WRITE = 0o002;
+/** A directory is closed when root owns it and group and others cannot change it. The one exception is the multi-user Nix store itself (root, sticky, writable by its group but never by others: mode 1775, the group of the build users can add entries, and nobody can rename or remove another's); a user-owned store (single-user Nix) and a store anyone can write to (1777) are not it. */
+const dirClosed = (dir: string, facts: { uid: number; mode: number }): boolean =>
+  facts.uid === 0 && ((facts.mode & GROUP_OTHER_WRITE) === 0 || (dir === STORE_DIR && (facts.mode & STICKY) !== 0 && (facts.mode & OTHER_WRITE) === 0));
+const MAX_LINK_HOPS = 40;
+/**
+ * The directory that holds each symbolic link met on the way between `found` and the real file, component by component: every link in any part of the path (a directory component as well as the last one), and
+ * every link on the path of each such link's target, is reported with the directory that holds it. A path is walked from the root, one component at a time, each component asked whether it is a link
+ * (`readLink`); a link is replaced by its target and the walk goes on with what is left. Too many hops: the holders so far (the chain never resolves to a real path either, so the caller's other checks refuse it).
+ * Without `readLink` nothing is walked (a test seam only: `trustIo` always supplies the file system's).
+ */
+function linkHolders(found: string, io: Pick<CloserPythonIo, "readLink">): string[] {
+  const holders: string[] = [];
+  if (io.readLink === undefined) return holders;
+  let pending = path.normalize(found).split("/").filter((part) => part !== "");
+  let current = "/";
+  let hops = 0;
+  while (pending.length > 0) {
+    const part = pending[0]!;
+    pending = pending.slice(1);
+    if (part === ".") continue;
+    if (part === "..") {
+      current = path.dirname(current);
+      continue;
+    }
+    const next = path.join(current, part);
+    const target = io.readLink(next);
+    if (target === undefined) {
+      current = next;
+      continue;
+    }
+    holders.push(current);
+    hops += 1;
+    if (hops > MAX_LINK_HOPS) break;
+    if (path.isAbsolute(target)) current = "/";
+    pending = [...target.split("/").filter((piece) => piece !== ""), ...pending];
+  }
+  return holders;
+}
+
+/** Which check refused a program; each is mapped to one fixed sentence by the caller. */
+export type TrustRefusal = "missing" | "script" | "owner" | "writable" | "parent" | "unchecked" | "store";
+
+/** Every directory above and including `start`, up to the root, as the file system reports it (links followed): root-owned and closed, or the check that failed. */
+function directoriesClosed(start: string, io: Pick<CloserPythonIo, "stat">): "parent" | "unchecked" | undefined {
+  for (let dir = start; ; dir = path.dirname(dir)) {
+    const above = io.stat(dir);
+    if (above === undefined) return "unchecked";
+    if (!dirClosed(dir, above)) return "parent";
+    if (dir === path.dirname(dir)) return undefined;
+  }
+}
+
+/**
+ * The rule every program the runner starts before the descriptor closer (and the closer's own python3) must pass; the program found at `found` is judged by the real file behind it:
+ *  - (`program` only) an ELF file: a wrapper script would start a shell with the job's environment first;
+ *  - owned by root and not writable by its group or by others;
+ *  - every directory above the real file, above the real directory it sits in, above the directory it was found in, and every directory that holds a link anywhere on the way from the one found to the real file (a directory component's link as well as the last one's, and the links on each target's own path), is root-owned and closed, so nobody but root can swap a link or the file behind it;
+ *  - under the Nix store, only when it was reached through the system's own links (`TRUSTED_STORE_LINK_DIRS`).
+ * `real` is the real path of the file, `dir` the real path of the directory it was found in.
+ */
+export function judgeTrustedTool(found: string, io: CloserPythonIo, kind: "program" | "file" = "program"): { ok: true; real: string; dir: string } | { ok: false; why: TrustRefusal } {
+  const real = io.realPath(found);
+  const dir = io.realPath(path.dirname(found));
+  if (real === undefined || dir === undefined || !path.isAbsolute(real) || !path.isAbsolute(dir)) return { ok: false, why: "missing" };
+  if (kind === "program") {
+    const head = io.head(real, ELF_MAGIC.length);
+    if (head === undefined || !head.equals(ELF_MAGIC)) return { ok: false, why: "script" };
+  }
+  const facts = io.stat(real);
+  if (facts === undefined) return { ok: false, why: "unchecked" };
+  if (facts.uid !== 0) return { ok: false, why: "owner" };
+  if ((facts.mode & GROUP_OTHER_WRITE) !== 0) return { ok: false, why: "writable" };
+  if (underStore(real) && !viaTrustedStoreLink(found, io.trustedStoreDirs ?? TRUSTED_STORE_LINK_DIRS)) return { ok: false, why: "store" };
+  let above: "parent" | "unchecked" | undefined;
+  for (const start of [path.dirname(real), dir, path.dirname(path.normalize(found)), ...linkHolders(found, io)]) {
+    above = directoriesClosed(start, io);
+    if (above !== undefined) return { ok: false, why: above };
+  }
+  return { ok: true, real, dir };
+}
+const PYTHON_REASON: Record<TrustRefusal, string> = { missing: CLOSER_PYTHON_MISSING, script: CLOSER_PYTHON_SCRIPT, owner: CLOSER_PYTHON_OWNER, writable: CLOSER_PYTHON_WRITABLE, parent: CLOSER_PYTHON_PARENT, unchecked: CLOSER_PYTHON_UNCHECKED, store: CLOSER_PYTHON_STORE };
+/**
+ * The python3 the closer runs as: the real file behind the one the search found, and only when it passes `judgeTrustedTool`. There is no exemption for a path under the Nix store beyond that rule: the store's own owner and
+ * mode are read like any directory's, so on a single-user Nix, where the store and everything in it belong to the login, the program fails the owner check. A shell wrapper (a Nix `python3` wrapper, a pyenv shim) would start a shell with
+ * the app's or the job's environment before the closer, the hole the closer exists to keep shut; a program, or a directory it sits in, that the user or anyone else can rewrite or replace would run at the start of every job; a link is
+ * followed so the program that runs is the one that was checked.
  */
 export function resolveCloserPython(found: string | undefined, io: CloserPythonIo): { ok: true; python3: string } | { ok: false; reason: string } {
   if (found === undefined) return { ok: false, reason: CLOSER_PYTHON_MISSING };
-  const real = io.realPath(found);
-  if (real === undefined || !path.isAbsolute(real)) return { ok: false, reason: CLOSER_PYTHON_MISSING };
-  const head = io.head(real, ELF_MAGIC.length);
-  if (head === undefined || !head.equals(ELF_MAGIC)) return { ok: false, reason: CLOSER_PYTHON_SCRIPT };
-  const facts = io.stat(real);
-  if (facts === undefined) return { ok: false, reason: CLOSER_PYTHON_UNCHECKED };
-  if (facts.uid !== 0) return { ok: false, reason: CLOSER_PYTHON_OWNER };
-  if ((facts.mode & GROUP_OTHER_WRITE) !== 0) return { ok: false, reason: CLOSER_PYTHON_WRITABLE };
-  for (let dir = path.dirname(real); ; dir = path.dirname(dir)) {
-    const above = io.stat(dir);
-    if (above === undefined) return { ok: false, reason: CLOSER_PYTHON_UNCHECKED };
-    if (above.uid !== 0 || ((above.mode & GROUP_OTHER_WRITE) !== 0 && (above.mode & STICKY) === 0)) return { ok: false, reason: CLOSER_PYTHON_PARENT };
-    if (dir === path.dirname(dir)) break;
-  }
-  return { ok: true, python3: real };
+  const judged = judgeTrustedTool(found, io);
+  return judged.ok ? { ok: true, python3: judged.real } : { ok: false, reason: PYTHON_REASON[judged.why] };
 }
 /**
  * The first of several python3 candidates (every one on the search path, in order) that `resolveCloserPython` accepts, each under the same rules. None found: the first candidate's own reason, the one a machine
@@ -145,6 +228,30 @@ export function resolveCloserPythonAmong(candidates: readonly string[], io: Clos
     first ??= result;
   }
   return first ?? resolveCloserPython(undefined, io);
+}
+const TOOL_REFUSAL: Record<TrustRefusal, string> = {
+  missing: "was not found",
+  script: "is not a program",
+  owner: "is not owned by root",
+  writable: "can be changed by its group or by other users",
+  parent: "sits in a directory that is not owned by root or that other users can change",
+  unchecked: "could not be checked (its owner and permissions cannot be read)",
+  store: "is in the Nix store but was not reached through the system profile (a store path any login can add does not count)",
+};
+/**
+ * A tool the runner starts before the closer (`systemd-run`, `env`, `systemctl`), from every place on the search path, the first that passes `judgeTrustedTool` (no ELF test: only who can change it matters). It is returned under
+ * its own name inside the real directory (an `env` that is one name of a multi-call binary keeps the name it answers to), except when it was reached through one of the system's own links (`TRUSTED_STORE_LINK_DIRS`): then the link is
+ * what is returned, after every directory on its chain was checked, so a system rebuild (a new store path behind the link) is followed and the old store path being collected does not break the next start. None found, or all refused: the first refusal as one fixed sentence that names the tool and the check, never a path.
+ */
+export function resolveTrustedToolAmong(name: string, candidates: readonly string[], io: CloserPythonIo): { ok: true; tool: string } | { ok: false; missing: boolean; reason: string } {
+  let first: TrustRefusal | undefined;
+  for (const candidate of candidates) {
+    const judged = judgeTrustedTool(candidate, io, "file");
+    if (judged.ok) return { ok: true, tool: viaTrustedStoreLink(candidate, io.trustedStoreDirs ?? TRUSTED_STORE_LINK_DIRS) ? path.normalize(candidate) : path.join(judged.dir, path.basename(candidate)) };
+    first ??= judged.why;
+  }
+  if (first === undefined) return { ok: false, missing: true, reason: `${name} ${TOOL_REFUSAL.missing}` };
+  return { ok: false, missing: first === "missing", reason: `${name} ${TOOL_REFUSAL[first]}: install the system package for it` };
 }
 /** The highest descriptor the chain keeps open: the listening socket and the seccomp filter, whichever is higher. */
 export function closeKeepFd(seccompFd: number): number {
@@ -307,8 +414,10 @@ export function serviceLaunch(input: ServiceLaunchInput): { command: string; arg
   const { bundleDir, dataDir } = serviceDirs(input.stateDir, input.job);
   const tools = input.tools;
   return {
-    command: tools.systemdRun,
+    // The closer runs before `systemd-run` too: the runner's stray descriptors would otherwise be open in systemd-run itself.
+    command: tools.python3,
     args: [
+      "-I", "-S", "-c", CLOSE_EXTRA_FDS, String(closeKeepFd(input.seccompFd)), "--", tools.systemdRun,
       "--user", "--scope", "--quiet", "--collect", `--unit=${input.unit}`,
       ...scopeProperties(limits).flatMap((property) => ["-p", property]),
       "--", tools.python3, "-I", "-S", "-c", CLOSE_EXTRA_FDS, String(closeKeepFd(input.seccompFd)), "--", tools.env, "-u", "PYTHONNOUSERSITE", "-u", "XDG_RUNTIME_DIR", "-u", "DBUS_SESSION_BUS_ADDRESS", "-u", "INVOCATION_ID",

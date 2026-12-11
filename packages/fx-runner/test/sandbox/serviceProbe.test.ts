@@ -1,10 +1,11 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { GitCapture } from "../../src/daemon/git.js";
 import { SELF_PROBE_SCRIPT, probeServiceLimits, resolveNode22, selfProbeService, type SelfProbeDeps, type ServiceProbeDeps } from "../../src/sandbox/serviceProbe.js";
+import { realPathOrUndefined } from "../../src/sandbox/probeHost.js";
 import { expectedCgroupLimits } from "../../src/sandbox/serviceSandbox.js";
 import { serviceFilter } from "../../src/sandbox/serviceSeccomp.js";
 
@@ -48,7 +49,7 @@ function deps(fake: Fake = {}, over: Partial<ServiceProbeDeps> = {}): ServicePro
   };
   return {
     runtimeView: { isDir: () => false, readLink: () => undefined }, protectedPaths: [],
-    platform: "linux", uid: 1000, runtimeDir: "/run/user/1000", searchPath: bin, fallbackDirs: [], capture, isDir: () => true, realPath: (f) => f, stat: () => ({ uid: 0, mode: 0o100755 }),
+    platform: "linux", uid: 1000, runtimeDir: "/run/user/1000", searchPath: bin, fallbackDirs: [], capture, isDir: () => true, realPath: (f) => f, testOnlyRealPath: (f) => f, stat: () => ({ uid: 0, mode: 0o100755 }),
     readText: () => fake.controllers ?? "cpuset cpu io memory hugetlb pids rdma misc", ...over,
   };
 }
@@ -164,5 +165,39 @@ describe("selfProbeService", () => {
   });
   it("names /proc only through a join", () => {
     expect(SELF_PROBE_SCRIPT).not.toContain("/proc/");
+  });
+});
+
+describe("probeServiceLimits: the links a scope tool is reached through (production-shaped deps: the kernel's own resolution, no test-only stand-ins)", () => {
+  let root: string;
+  let held: string;
+  beforeAll(() => {
+    root = mkdtempSync(path.join(os.tmpdir(), "fxprobe-hops-"));
+    held = path.join(root, "second-hop");
+    mkdirSync(path.join(root, "real"));
+    mkdirSync(path.join(root, "sw"));
+    mkdirSync(held);
+    for (const name of ["systemd-run", "systemctl", "env"]) writeFileSync(path.join(root, "real", name), fakeTool(name), { mode: 0o755 });
+    // two hops: sw/<tool> -> second-hop/<tool> -> real/<tool>
+    for (const name of ["systemd-run", "systemctl", "env"]) {
+      symlinkSync(path.join(root, "real", name), path.join(held, name));
+      symlinkSync(path.join(held, name), path.join(root, "sw", name));
+    }
+    for (const name of ["prlimit", "python3", "bwrap", "node"]) writeFileSync(path.join(root, "sw", name), fakeTool(name), { mode: 0o755 });
+  });
+  afterAll(() => rmSync(root, { recursive: true, force: true }));
+  const probeDeps = (holderUid: number): ServiceProbeDeps => {
+    // the kernel's own resolution on both fields, like `realServiceProbeDeps`: no test-only stand-in
+    const base = deps({}, { searchPath: path.join(root, "sw"), realPath: realPathOrUndefined });
+    delete base.testOnlyRealPath;
+    return { ...base, stat: (t) => (t === held ? { uid: holderUid, mode: 0o040755 } : { uid: 0, mode: 0o100755 }) };
+  };
+  it("accepts the chain when every directory that holds a link is root's", async () => {
+    expect((await probeServiceLimits(probeDeps(0))).ok).toBe(true);
+  });
+  it("refuses a second hop held in a login-owned directory", async () => {
+    const probe = await probeServiceLimits(probeDeps(1000));
+    expect(probe.ok).toBe(false);
+    if (!probe.ok) expect(probe.reason).toContain("sits in a directory that is not owned by root");
   });
 });
