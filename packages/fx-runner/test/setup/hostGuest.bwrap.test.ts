@@ -82,7 +82,13 @@ function newGuest(): { guest: ReturnType<typeof createHostGuest>["guest"]; root:
   const root = path.join(jobsRoot, `g-t${String(counter++)}`);
   mkdirSync(root, { mode: 0o700 });
   const { guest, egressDir } = createHostGuest(depsFor(), `su-t${String(counter)}`, root);
-  return { guest, root, egressDir, run: (cmd, args, env) => runInGuest(guest, { cmd, args, ...(env === undefined ? {} : { env }) }, 30_000) };
+  // A guest that ends with a failure says why on its stderr; a failing assertion shows only stdout, so the words are written out here where the log keeps them.
+  const run = async (cmd: string, args: string[], env?: Record<string, string>): ReturnType<typeof runInGuest> => {
+    const out = await runInGuest(guest, { cmd, args, ...(env === undefined ? {} : { env }) }, 30_000);
+    if (out.exitCode !== 0 && out.stderr !== "") process.stderr.write(`[guest ${cmd}] exit=${String(out.exitCode)} stderr=${JSON.stringify(out.stderr)}\n`);
+    return out;
+  };
+  return { guest, root, egressDir, run };
 }
 
 const CONNECT_CLIENT = [
