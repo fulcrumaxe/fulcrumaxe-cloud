@@ -305,7 +305,7 @@ function sandboxDirs(host: RunHost, searchPath: string): string[] {
  * The runner's own tool directory for the agent's PATH front (`sandbox/toolShims.ts`): `bwrap` and `socat` as links to the exact trusted copies `resolveSandboxTools` returned, so the CLI's by-name lookup cannot reach a
  * copy planted earlier on the host PATH. Empty when a tool is missing or untrusted (the probe says so and the gate holds); `refusal` when the directory itself could not be made safely (the same closed gate).
  */
-function sandboxShimDirs(host: RunHost, searchPath: string, stateDir: string): { dirs: string[]; refusal?: string } {
+export function sandboxShimDirs(host: RunHost, searchPath: string, stateDir: string): { dirs: string[]; refusal?: string } {
   let tools: ReturnType<typeof resolveSandboxTools>;
   try {
     tools = resolveSandboxTools(searchPath, { platform: host.platform, ...wslFacts(host.sandbox.wsl) }, trustIo(host.sandbox.testOnlyTrust ?? {}));
@@ -319,7 +319,7 @@ function sandboxShimDirs(host: RunHost, searchPath: string, stateDir: string): {
 }
 
 /** The one sentence for a sandbox tool that exists but has no copy only root can change (never a path), or undefined (all fine, or a tool simply missing: the probe names that). */
-function untrustedToolLine(host: RunHost, searchPath: string): string | undefined {
+export function untrustedToolLine(host: RunHost, searchPath: string): string | undefined {
   try {
     resolveSandboxTools(searchPath, { platform: host.platform, ...wslFacts(host.sandbox.wsl) }, trustIo(host.sandbox.testOnlyTrust ?? {}));
     return undefined;

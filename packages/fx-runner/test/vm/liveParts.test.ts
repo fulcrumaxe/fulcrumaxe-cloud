@@ -158,7 +158,7 @@ describe("the source of the entry point (guards)", () => {
     expect(bin).toContain("engine.inspect({ binaryPath, envOptions: { omitSubscriptionToken: omitsDevToken(stateDir) }, stateDir, loginMode: undefined })");
     expect(bin).not.toMatch(/inspect\(\{[^}]*envOptions: \{\}/);
     const pane = readFileSync(path.join(PACKAGE_DIR, "src", "commands", "watchPane.ts"), "utf8");
-    expect(pane).toContain("envOptions: { extraPathDirs: toolDirs, omitSubscriptionToken: omitsDevToken(ctx.stateDir) }");
+    expect(pane).toContain("envOptions: { extraPathDirs: toolDirs, frontPathDirs: shimmed.dirs, omitSubscriptionToken: omitsDevToken(ctx.stateDir) }");
     const doctorSource = readFileSync(path.join(PACKAGE_DIR, "src", "commands", "doctor.ts"), "utf8");
     expect(doctorSource).toContain("envOptions: { omitSubscriptionToken: omitsDevToken(ctx.stateDir) }");
     expect(runSource).toContain("get omitSubscriptionToken(): boolean { return omitsDevToken(ctx.stateDir); }");
