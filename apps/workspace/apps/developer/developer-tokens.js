@@ -135,7 +135,15 @@ export function mountTokens(host) {
       state.nextCursor = null;
     }
     state.loading = false;
-    render();
+    renderList();
+  }
+
+  // A fetch that lands late must not rebuild whatever the user has moved on to:
+  // the create form would lose what was typed and the one-time reveal would
+  // lose its focus and its node. Only the list is redrawn; the other views
+  // read state.tokens when they next show it.
+  function renderList() {
+    if (state.view === "list") render();
   }
 
   async function loadMore() {
@@ -152,7 +160,7 @@ export function mountTokens(host) {
       setStatus("More tokens could not be loaded.", "error");
     }
     state.loadingMore = false;
-    render();
+    renderList();
   }
 
   async function loadIdentity() {

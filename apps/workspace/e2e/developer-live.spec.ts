@@ -94,25 +94,97 @@ test.describe("D#37 WS-LV2: Developer app on the live client (mocked API)", () =
     expect(fetches).toBeLessThanOrEqual(2);
   });
 
-  test("an open reveal dialog is never closed or overwritten by a re-fetch", async ({ page }) => {
-    const { gets } = await boot(page);
+  /** The create answer: 201 with a fixed secret, so the test can compare it after a re-fetch. */
+  async function mockCreate(page: Page) {
     await page.route("**/api/v1/tokens", async (route) => {
       if (route.request().method() !== "POST") return route.fallback();
       const created = JSON.parse(readFileSync(join(V1, "createToken", "201-created-named.json"), "utf8"));
       await route.fulfill({ status: 201, contentType: "application/json", body: JSON.stringify(created) });
     });
+  }
+
+  /** Two animation frames: whatever the app does with an answer it just got has been painted. */
+  const painted = (page: Page) =>
+    page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+
+  /** Holds the next list GET at the network until release() is called; entered() says it has arrived. */
+  async function holdNextList(page: Page) {
+    let isEntered = false;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    await page.route("**/api/v1/tokens", async (route) => {
+      if (route.request().method() === "GET" && !isEntered) {
+        isEntered = true;
+        await gate;
+      }
+      return route.fallback();
+    });
+    return { entered: () => isEntered, release };
+  }
+
+  test("an open reveal dialog is never closed or overwritten by a re-fetch", async ({ page }) => {
+    const { gets } = await boot(page);
+    await mockCreate(page);
     await tid(page, "dev-create-open").click();
     await tid(page, "dev-create-submit").click();
+    await expect(tid(page, "dev-reveal")).toBeVisible();
     const secret = await tid(page, "dev-secret").textContent();
     expect(secret).toMatch(/^fxat_/);
+    // Remember the very node: a re-render would replace it with an equal-looking one.
+    await page.evaluate((sel) => ((window as unknown as { __secretNode: Element | null }).__secretNode = document.querySelector(sel)), `${DEV} [data-testid="dev-secret"]`);
     const before = gets.length;
     await sendEvent(page, "api_token.created");
-    await page.waitForTimeout(1500);
-    expect(gets.length).toBeGreaterThanOrEqual(before); // the re-fetch may run; the dialog must not change
+    // The re-fetch must really run (the first event of a window fetches at once, or when the window ends), and be
+    // answered, before the dialog is judged: waiting a fixed time proved nothing on a loaded machine.
+    await expect.poll(() => gets.length, { timeout: 5000 }).toBeGreaterThan(before);
+    await painted(page);
     await expect(tid(page, "dev-reveal")).toBeVisible();
     await expect(tid(page, "dev-secret")).toHaveText(secret!);
+    expect(
+      await page.evaluate((sel) => document.querySelector(sel) === (window as unknown as { __secretNode: Element | null }).__secretNode, `${DEV} [data-testid="dev-secret"]`),
+    ).toBe(true);
     await tid(page, "dev-reveal-done").click();
     await expect(tid(page, "dev-table")).toBeVisible();
+  });
+
+  test("a list fetch that lands late does not redraw the create form or the reveal dialog", async ({ page }) => {
+    const { gets } = await boot(page);
+    await mockCreate(page);
+    await tid(page, "dev-create-open").click();
+    await tid(page, "dev-create-submit").click();
+    await expect(tid(page, "dev-reveal")).toBeVisible();
+
+    // Done starts a list fetch; hold its answer while the user goes on to the create form.
+    const first = await holdNextList(page);
+    await tid(page, "dev-reveal-done").click();
+    await expect.poll(first.entered).toBe(true);
+    await tid(page, "dev-create-open").click();
+    await page.locator(`${DEV} #dev-name`).fill("typed before the answer");
+    const before = gets.length;
+    first.release();
+    await expect.poll(() => gets.length).toBeGreaterThan(before);
+    await painted(page);
+    await expect(page.locator(`${DEV} #dev-name`)).toHaveValue("typed before the answer");
+
+    // And again, with the one-time reveal open when the held answer lands.
+    await tid(page, "dev-create-submit").click();
+    await expect(tid(page, "dev-reveal")).toBeVisible();
+    const secret = await tid(page, "dev-secret").textContent();
+    const second = await holdNextList(page);
+    await tid(page, "dev-reveal-done").click();
+    await expect.poll(second.entered).toBe(true);
+    await tid(page, "dev-create-open").click();
+    await tid(page, "dev-create-submit").click();
+    await expect(tid(page, "dev-reveal")).toBeVisible();
+    await page.evaluate((sel) => ((window as unknown as { __secretNode: Element | null }).__secretNode = document.querySelector(sel)), `${DEV} [data-testid="dev-secret"]`);
+    const beforeSecond = gets.length;
+    second.release();
+    await expect.poll(() => gets.length).toBeGreaterThan(beforeSecond);
+    await painted(page);
+    expect(
+      await page.evaluate((sel) => document.querySelector(sel) === (window as unknown as { __secretNode: Element | null }).__secretNode, `${DEV} [data-testid="dev-secret"]`),
+    ).toBe(true);
+    await expect(tid(page, "dev-secret")).toHaveText(secret!);
   });
 
   test("a 401 from the app's API calls goes through the live client, not a reload message", async ({ page }) => {
