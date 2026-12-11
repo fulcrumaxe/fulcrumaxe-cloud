@@ -17,6 +17,8 @@ export default defineConfig({
     alias: [{ find: /^\.\.\/\.\.\/core\//, replacement: fileURLToPath(new URL("./shell/core/", import.meta.url)) }],
   },
   test: {
+    // Lets `vitest run --maxWorkers=N` work alone (vitest 2 defaults the minimum to cores-1 and refuses a lower maximum).
+    minWorkers: 1,
     include: ["test/**/*.test.mjs"],
   },
 });

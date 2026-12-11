@@ -7,6 +7,7 @@
     {"glob":"pnpm-workspace.yaml","reason":"defines the workspace graph and the install overrides"},
     {"glob":"tsconfig*.json","reason":"root TypeScript config that the packages extend"},
     {"glob":"vitest.workspace.ts","reason":"defines which projects exist and how they run"},
+    {"glob":"vitest.config.ts","reason":"root vitest config: pool options (minWorkers) for every project in a workspace run"},
     {"glob":"eslint.config.*","reason":"root lint config applies to every package"},
     {"glob":"flake.nix","reason":"the dev shell every job runs inside"},
     {"glob":"flake.lock","reason":"pins the toolchain every job runs inside"},

@@ -7,6 +7,8 @@ import { configDefaults, defineConfig } from "vitest/config";
  */
 export default defineConfig({
   test: {
+    // Lets `vitest run --maxWorkers=N` work alone (vitest 2 defaults the minimum to cores-1 and refuses a lower maximum).
+    minWorkers: 1,
     environment: "node",
     include: ["test/**/*.test.ts"],
     // D#6 R4d-6: the end-to-end runner test has its own CI job (`pnpm test:e2e-runner`, which uses vitest.e2e.config.ts) and runs a real mirror, a real agent process

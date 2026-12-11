@@ -736,6 +736,45 @@ test("FX_VITEST_MAX_WORKERS overrides the self-hosted default, and applies off-r
   assert.notEqual(c.status, 0);
 });
 
+test("FX_VITEST_MAX_WORKERS validator: only a positive integer without a leading zero, at most 1024", () => {
+  for (const v of ["3", "12", "1", "1024"]) {
+    const r = checkSh({ FX_VITEST_MAX_WORKERS: v });
+    assert.equal(r.status, 0, `${v}: ${r.err}`);
+    assert.match(testLine(r), new RegExp(` pnpm test --minWorkers=${v} --maxWorkers=${v}$`));
+  }
+  for (const v of ["0", "00", "03", "-1", "-3", "abc", "3x", " 3", "3 ", "1.5", "1025", "99999"]) {
+    const r = checkSh({ FX_VITEST_MAX_WORKERS: v });
+    assert.notEqual(r.status, 0, `'${v}' must be refused`);
+    assert.match(r.err, /^FAILED FX_VITEST_MAX_WORKERS must be a positive integer, got '/m, v);
+    assert.ok(!r.out.includes("pnpm test"), `'${v}' must stop before any test step`);
+  }
+  // Non-ASCII digits must be refused too, under a UTF-8 locale, where a bash [0-9] range can match them.
+  const wide = "\uFF11\uFF12"; // full-width 12
+  for (const v of ["\u00B2", "\u00B9\u00B2", "\u0663", wide, "1\u0662", "\u0661"]) {
+    const r = checkSh({ FX_VITEST_MAX_WORKERS: v, LC_ALL: "C.UTF-8", LANG: "C.UTF-8" });
+    assert.notEqual(r.status, 0, `'${v}' must be refused under a UTF-8 locale`);
+    assert.match(r.err, /^FAILED FX_VITEST_MAX_WORKERS must be a positive integer, got '/m, v);
+    assert.ok(!r.out.includes("pnpm test"), `'${v}' must stop before any test step`);
+  }
+  // An empty value counts as unset: no cap off a self-hosted runner.
+  const e = checkSh({ FX_VITEST_MAX_WORKERS: "" });
+  assert.equal(e.status, 0, e.err);
+  assert.ok(!e.out.includes("--maxWorkers"));
+});
+
+test("a bad FX_VITEST_MAX_WORKERS is refused before any step runs (not after install, lint and typecheck)", () => {
+  const r = checkSh({ FX_VITEST_MAX_WORKERS: "03" });
+  assert.notEqual(r.status, 0);
+  assert.equal(r.headers.length, 0, `no step header may print first: ${r.headers.join(", ")}`);
+  assert.ok(!r.out.includes("pnpm install"));
+});
+
+test("a bad FX_VITEST_MAX_WORKERS stops a self-hosted run too, instead of falling back to 3", () => {
+  const r = checkSh({ RUNNER_ENVIRONMENT: "self-hosted", FX_VITEST_MAX_WORKERS: "03" });
+  assert.notEqual(r.status, 0);
+  assert.ok(!r.out.includes("pnpm test"));
+});
+
 test("hosted runners and local runs pass no worker flag unless the variable is set", () => {
   for (const env of [{}, { RUNNER_ENVIRONMENT: "github-hosted" }]) {
     const r = checkSh(env);
