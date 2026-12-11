@@ -247,7 +247,8 @@ it), it provisions a throwaway Postgres cluster via
 file through vitest's `provide`/`inject` mechanism (`test/support/bind-test-env.ts`
 reads them back into that worker's own `process.env`). Every test file
 shares this one cluster, which is why `vitest.config.ts` disables file
-parallelism for this package. `test/decisions-schema.test.ts` additionally
+parallelism for this package (it also sets `minWorkers: 1`, so
+`vitest run --maxWorkers=N` works alone, #1770). `test/decisions-schema.test.ts` additionally
 pins sha256 hashes of already-applied migration files, so an edit to a
 migration that has already shipped is caught as a schema drift rather than
 silently changing what a fresh database ends up with.
