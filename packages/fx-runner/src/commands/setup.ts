@@ -13,6 +13,7 @@ import { deviceRegister } from "../deviceRegister.js";
 import { existingRegistrationError } from "../registration.js";
 import type { VmInstallFacts } from "../vm/doctorChecks.js";
 import { doctorCommand, type DoctorHost } from "./doctor.js";
+import { installBwrapCopy, type BwrapCopyHost } from "../setup/bwrapCopyApply.js";
 import { serviceCommand, userServiceStartArgv, type ServiceHost } from "./service.js";
 
 /** The machine side of `setup`, filled in only by `bin/fx-runner.mjs`. */
@@ -21,6 +22,8 @@ export interface SetupHost {
   service: ServiceHost;
   /** Runs one fixed program with fixed arguments (no shell) and returns its exit code; -1 when it could not be started. */
   run: (argv: readonly string[]) => Promise<number>;
+  /** D#587: the runner's own bubblewrap copy, for a host where AppArmor restricts nested sandboxes. Absent where the machine cannot offer it (not Linux). */
+  bwrapCopy?: BwrapCopyHost;
 }
 
 export const VM_INSTALL_NEXT = "Next: fx-runner vm install";
@@ -61,6 +64,14 @@ export async function setupCommand(flags: Flags, ctx: CommandContext, host: Setu
 
   // D#845 ON-21: a failed KVM check is never a reason to stop; it only decides the tier, and the person is told which.
   if (problems.some((line) => /^(FAIL|WARN)\s+Preflight:\s+kvm_/.test(line))) ctx.out("The KVM checks above do not stop setup: this machine registers on the standard tier (the operating-system sandbox).");
+
+  // D#587: on a host whose AppArmor profile for bubblewrap stops the standard tier's nested sandbox, install the runner's own copy with sudo. Never blocks setup: declined, no sudo or a failed step is
+  // printed with its reason and the machine still registers (the standard tier then refuses to start, with the same reason).
+  if (host.bwrapCopy !== undefined) {
+    const verdict = await host.bwrapCopy.restricted();
+    if (verdict.restricted) await installBwrapCopy(host.bwrapCopy, ctx.out);
+    else if (verdict.reason !== undefined) ctx.out(`The runner's bubblewrap copy was not offered: ${verdict.reason}.`);
+  }
 
   const result = await deviceRegister(ctx, { origin, kvm: vm === undefined ? undefined : vm.kvm === "present" });
   ctx.out(`Registered runner ${result.runnerId} (${result.mode}) in account ${result.accountId}; if that is not the account you meant, run: fx-runner revoke. The key is saved under ${ctx.stateDir}.`);

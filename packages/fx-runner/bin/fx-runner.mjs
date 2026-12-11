@@ -29,7 +29,10 @@ import { SUBSCRIPTION_TOKEN_VAR, cleanEnv } from "../src/job/cleanEnv.js";
 import { haltDepsFrom, killEngineHost } from "../src/engineBridge/halt.js";
 import { createEngineBridgePorts } from "../src/engineBridge/ports.js";
 import { createSandboxHost } from "../src/sandbox/probeHost.js";
-import { findLaunchTools } from "../src/sandbox/jobLimits.js";
+import { findLaunchTools, trustIo } from "../src/sandbox/jobLimits.js";
+import { fsCopyIo } from "../src/setup/bwrapCopy.js";
+import { APPARMOR_LOADED_PATH, loadedProfileNames } from "../src/sandbox/sandboxFix.js";
+import { bwrapCopyRestricted } from "../src/setup/usernsDetect.js";
 import { interopEntryPresent } from "../src/sandbox/platform.js";
 import { cacheRootsFor } from "../src/daemon/mirror.js";
 import { killLoginTree, readProcessTable } from "../src/daemon/claudeLogin.js";
@@ -497,6 +500,43 @@ const vmInstallHosts = createVmInstallHosts({
 // and for everything they spawn (git, the engine host, the supervisor). Mirrors `UMask=0022` in the unit `service install` writes.
 if (["run", "engine-host", "engine-bridge", "__engine-supervise"].includes(process.argv[2] ?? "")) process.umask(0o022);
 
+// D#587: the machine side of the runner-owned bubblewrap copy (Linux only). Every program it looks for is found under the trust rule from a fixed path list (never the caller's PATH), the root steps are run as
+// `sudo -- <program> <arguments>` with a cleared environment and no shell, in the foreground so sudo can ask for a password, and the nested test is one fixed command with a 10 second limit.
+const bwrapCopyEnv = { PATH: "/usr/bin:/bin:/run/current-system/sw/bin:/usr/local/bin", LC_ALL: "C" };
+const bwrapCopyHost =
+  process.platform !== "linux"
+    ? undefined
+    : {
+        searchPath: bwrapCopyEnv.PATH,
+        trust: trustIo({}),
+        io: fsCopyIo(),
+        readText: (target) => {
+          try {
+            return readFileSync(target, "utf8");
+          } catch {
+            return undefined;
+          }
+        },
+        loadedProfiles: () => {
+          try {
+            return loadedProfileNames(readFileSync(APPARMOR_LOADED_PATH, "utf8"));
+          } catch {
+            return undefined; // the kernel's list needs root
+          }
+        },
+        restricted: () => bwrapCopyRestricted(createSandboxHost(engine.captureWithStderr, wslMachine), bwrapCopyEnv.PATH),
+        canAsk: () => process.stdin.isTTY === true,
+        confirm: async (question) => process.stdin.isTTY === true && /^y(es)?$/i.test((await askOnTerminal(process.stdin, (text) => process.stdout.write(text), question, 120000)) ?? "n"),
+        run: async (argv, stdin) => {
+          const result = spawnSync(argv[0], argv.slice(1), { env: bwrapCopyEnv, stdio: stdin === undefined ? ["inherit", "inherit", "inherit"] : ["pipe", "ignore", "inherit"], ...(stdin === undefined ? {} : { input: stdin }) });
+          return result.error !== undefined || result.status === null ? null : result.status;
+        },
+        probe: async (argv, timeoutMs) => {
+          const result = spawnSync(argv[0], argv.slice(1), { env: bwrapCopyEnv, encoding: "utf8", timeout: timeoutMs });
+          return { code: result.status, output: `${result.stdout ?? ""}${result.stderr ?? ""}`, timedOut: result.error?.code === "ETIMEDOUT" };
+        },
+      };
+
 let sigint; // the Ctrl-C listener `setup` installs and releases (see setupHost.terminal)
 runCli({
   vmInstallHosts,
@@ -603,6 +643,7 @@ runCli({
   },
   doctorHost: { platform: process.platform, hasCommand: (name) => (process.env.PATH ?? "").split(":").some((d) => { if (!path.isAbsolute(d)) return false; try { accessSync(`${d}/${name}`, fsConstants.X_OK); return true; } catch { return false; } }), vmEnvToken: (devVmToken() ?? "") !== "", shellVars, engine, home: process.env.HOME, cwd: process.cwd(), shell: process.env.SHELL, xdgCacheHome: process.env.XDG_CACHE_HOME, uid: process.getuid?.(), xdgRuntimeDir: process.env.XDG_RUNTIME_DIR, xdgConfigHome: process.env.XDG_CONFIG_HOME, userName: accountName(), sandbox: createSandboxHost(engine.captureWithStderr, wslMachine), update: { version: RUNNER_VERSION, execPath }, vm: vmHostFacts(), microvmWired: liveMicrovmComplete(microvmParts), vmInstall: createVmInstallFacts({ tuf: vmTufPort }), preflight: preflightReaders },
   vmHost: vmBuildHost,
+  ...(bwrapCopyHost === undefined ? {} : { bwrapCopyHost }),
   // D#845 ON-3: `setup` and a code-less `register`. Ctrl-C is listened for only once one of them asks (every other command keeps the default), the one question is read from the
   // terminal only (a pipe or a timeout is no answer), and the service start is two fixed programs with a fixed environment, no shell.
   setupHost: {

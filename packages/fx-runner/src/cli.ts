@@ -14,7 +14,9 @@ import { drainCommand } from "./commands/drain.js";
 import { claimingCommand, runnerResetFootprintsCommand, runnerSettingCommand, runnerUnsetCommand } from "./commands/claiming.js";
 import { SETTING_KEYS } from "./runnerSettings.js";
 import { registerCommand } from "./commands/register.js";
+import { bwrapCopyCommand } from "./commands/bwrapCopyCommand.js";
 import { setupCommand, type SetupHost } from "./commands/setup.js";
+import type { BwrapCopyHost } from "./setup/bwrapCopyApply.js";
 import { loadBypass, requireUsable } from "./protectionBypass.js";
 import { credentialsCommand } from "./commands/credentials.js";
 import type { BuildHost } from "./vm/buildImage.js";
@@ -75,6 +77,8 @@ export interface CliIo {
   doctorHost?: DoctorHost;
   /** What `service` needs from the machine. Only `bin/fx-runner.mjs` supplies it. */
   serviceHost?: ServiceHost;
+  /** D#587: the machine side of the runner-owned bubblewrap copy (Linux only), filled in by `bin/fx-runner.mjs`. */
+  bwrapCopyHost?: BwrapCopyHost;
   /** What `setup` needs beyond the doctor and service hosts: the terminal (Ctrl-C, the Enter after an expired code) and a runner for the service start. Only `bin/fx-runner.mjs` supplies it. */
   setupHost?: { terminal: DeviceTerminal; run: SetupHost["run"] };
   /** What `vm build-image` needs from the machine (crane, tar and mke2fs, started by name). Only `bin/fx-runner.mjs` supplies it. */
@@ -133,6 +137,9 @@ Commands:
   service install | uninstall [--system --user <account>]
                      Write (or remove) the per-user service file that keeps "fx-runner run" going: a systemd user unit on Linux, a launchd agent on macOS.
                      --system writes a system service instead (a systemd system unit, a LaunchDaemon) that runs as the dedicated non-root account --user names and starts at boot. Needs root.
+  sandbox-copy install | uninstall
+                     On Ubuntu 24.04 and later, where AppArmor's profile for bubblewrap stops the standard tier's nested sandbox: install (or refresh) the runner's own root-owned copy of bubblewrap and an AppArmor profile for that copy
+                     only, with sudo, or remove them again. setup does the install itself when it is needed. Ubuntu's profile for the system bubblewrap is not changed.
   update --check | --pin <version> | --unpin | --rollback
                      --check shows the current and the available version. --pin holds a version (installing it now, older ones included). --rollback returns to the kept previous version, after checking the signed release list still names it; --offline-rollback skips that check when the list cannot be fetched.
   config set auto-update on|off
@@ -190,6 +197,7 @@ const COMMANDS: Readonly<Record<string, { flags: readonly string[]; switches: re
   prune: { flags: [], switches: ["dry-run"] },
   logs: { flags: [], switches: [], positionals: 1 },
   service: { flags: ["user"], switches: ["system"], positionals: 1 },
+  "sandbox-copy": { flags: [], switches: [], positionals: 1 },
   update: { flags: ["pin"], switches: ["check", "unpin", "rollback", "offline-rollback"] },
   config: { flags: [], switches: [], positionals: 3 },
   pause: { flags: [], switches: [] },
@@ -287,8 +295,9 @@ export async function runCli(io: CliIo): Promise<number> {
     if (command === "register") return await registerCommand(flags, ctx);
     if (command === "setup") {
       if (io.setupHost === undefined || io.doctorHost === undefined || io.serviceHost === undefined) throw new CliError("setup is only available from the fx-runner program");
-      return await setupCommand(flags, ctx, { doctor: io.doctorHost, service: io.serviceHost, run: io.setupHost.run });
+      return await setupCommand(flags, ctx, { doctor: io.doctorHost, service: io.serviceHost, run: io.setupHost.run, ...(io.bwrapCopyHost === undefined ? {} : { bwrapCopy: io.bwrapCopyHost }) });
     }
+    if (command === "sandbox-copy") return await bwrapCopyCommand(positionals[0], ctx, io.bwrapCopyHost);
     if (command === "revoke") return await revokeCommand(flags, ctx);
     if (command === "run") {
       if (io.host === undefined) throw new CliError("run is only available from the fx-runner program");

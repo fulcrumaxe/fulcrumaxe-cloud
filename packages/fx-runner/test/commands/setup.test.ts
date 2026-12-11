@@ -19,6 +19,11 @@ import { makeFake, type Fake } from "../engines/claude/harness.js";
 import { startFakeDeviceCloud, type FakeDeviceCloud } from "../helpers/fakeDeviceCloud.js";
 import { fakeSandboxHost } from "../helpers/fakeSandboxHost.js";
 import { testLaunch } from "../helpers/launch.js";
+import type { BwrapCopyHost } from "../../src/setup/bwrapCopyApply.js";
+import { COPY_PATH } from "../../src/setup/bwrapCopy.js";
+import { fakeHost, levelsHost, makeToolDir, NESTED_DENIED, RUN_OK, rootTrust, UID_MAP_DENIED, World } from "../helpers/bwrapCopyWorld.js";
+import { bwrapCopyRestricted } from "../../src/setup/usernsDetect.js";
+import { TRADEOFF_LINE } from "../../src/setup/bwrapCopyApply.js";
 
 /** D#845 ON-3: `fx-runner setup` and the device flow, against a fake of the cloud's device routes over a real HTTP connection and the real doctor. */
 // Every key the CLI makes is kept here, so the secret-surface check can look for each one's private part (a failed flow saves none).
@@ -88,6 +93,8 @@ interface Rig {
   /** What the terminal and the service start did, in order: "release" when the Ctrl-C listener was removed, "run" for each service command. */
   events: string[];
   runCode: number;
+  /** D#587: the machine side of the runner-owned bubblewrap copy; absent means the host cannot offer it. */
+  bwrapCopy?: BwrapCopyHost | undefined;
 }
 
 async function runSetup(argv: string[], vm: VmInstallFacts | undefined, over: Partial<Rig> = {}): Promise<{ code: number; rig: Rig }> {
@@ -126,6 +133,7 @@ async function runSetup(argv: string[], vm: VmInstallFacts | undefined, over: Pa
     doctorHost: doctor,
     serviceHost: { home: root, platform: "linux", command: ["/opt/fxr/node", "/opt/fxr/cli.js", "run"], path: "/opt/fxr/bin" },
     setupHost: { terminal, run: async (a) => (rig.ran.push([...a]), rig.events.push("run"), rig.runCode) },
+    ...(rig.bwrapCopy === undefined ? {} : { bwrapCopyHost: rig.bwrapCopy }),
   });
   return { code, rig };
 }
@@ -801,5 +809,73 @@ describe("criterion 5: built output moved to another directory", () => {
       const source = readFileSync(path.join(__dirname, "..", "..", file), "utf8");
       expect(source, file).not.toMatch(/import\.meta|__dirname|__filename|readFileSync|createRequire|require\(/);
     }
+  });
+});
+
+describe("setup: the runner's bubblewrap copy on an AppArmor-restricted host (D#587)", () => {
+  const copyRig = (over: { sudo?: boolean; answers?: boolean; restricted?: boolean } = {}) => {
+    const tools = makeToolDir(path.join(root, "copytools"), ["install", "rm", "rmdir", "tee", "apparmor_parser", "bwrap", ...(over.sudo === false ? [] : ["sudo"])]);
+    const world = new World(path.join(tools, "bwrap"));
+    return { world, ...fakeHost(world, { tools, ...(over.answers === undefined ? {} : { answers: over.answers }), ...(over.restricted === undefined ? {} : { restricted: over.restricted }) }) };
+  };
+
+  it("installs the copy with sudo before the device flow, then registers", async () => {
+    const c = copyRig();
+    const { code, rig } = await runSetup(SETUP(), INSTALLED, { bwrapCopy: c.host, onSleep: (n) => n === 2 && cloud.approve(cloud.codes[0]!.userCode) });
+    expect(code).toBe(0);
+    expect(c.world.nodes.get(COPY_PATH)).toMatchObject({ uid: 0, mode: 0o755 });
+    expect(c.world.loaded.has("fx-runner-bwrap")).toBe(true);
+    expect(text(rig).indexOf("Installed the runner's bubblewrap copy")).toBeLessThan(text(rig).indexOf("Your code:"));
+    expect(loadRegistration(stateDir)).toBeDefined();
+  });
+
+  it("without sudo it prints the reason, runs no root step, and still registers (it never blocks setup)", async () => {
+    const c = copyRig({ sudo: false });
+    const { code, rig } = await runSetup(SETUP(), INSTALLED, { bwrapCopy: c.host, onSleep: (n) => n === 2 && cloud.approve(cloud.codes[0]!.userCode) });
+    expect(code).toBe(0);
+    expect(c.world.calls).toEqual([]);
+    expect(text(rig)).toContain("The standard tier cannot start on this machine");
+    expect(loadRegistration(stateDir)).toBeDefined();
+  });
+
+  // The real `restricted` (`bwrapCopyRestricted`, as bin/fx-runner.mjs wires it) over scripted system-bubblewrap levels, not an injected answer.
+  const wired = (c: ReturnType<typeof copyRig>, levels: Parameters<typeof levelsHost>[0]): BwrapCopyHost => ({ ...c.host, restricted: () => bwrapCopyRestricted(levelsHost(levels).host, c.host.searchPath, rootTrust()) });
+  const registered = async (host: BwrapCopyHost) => runSetup(SETUP(), INSTALLED, { bwrapCopy: host, onSleep: (n) => n === 2 && cloud.approve(cloud.codes[0]!.userCode) });
+
+  it("stock Ubuntu (one level runs, the nested one is refused): setup offers the install, with the trade-off said before the question", async () => {
+    const c = copyRig();
+    const { code, rig } = await registered(wired(c, { single: RUN_OK, nested: NESTED_DENIED }));
+    expect(code).toBe(0);
+    expect(c.asked).toHaveLength(1);
+    expect(c.world.nodes.get(COPY_PATH)).toMatchObject({ uid: 0, mode: 0o755 });
+    expect(text(rig)).toContain(TRADEOFF_LINE);
+  });
+  it("a single level that is refused still offers it", async () => {
+    const refused = copyRig();
+    await registered(wired(refused, { single: UID_MAP_DENIED, nested: RUN_OK }));
+    expect(refused.asked).toHaveLength(1);
+  });
+  it("both levels running offers nothing", async () => {
+    const fine = copyRig();
+    const ok = await registered(wired(fine, { single: RUN_OK, nested: RUN_OK }));
+    expect(fine.asked).toEqual([]);
+    expect(text(ok.rig)).not.toContain("bubblewrap copy");
+  });
+  it("a probe that cannot be told offers nothing, says why, and setup still registers", async () => {
+    const unknown = copyRig();
+    const u = await registered(wired(unknown, { single: RUN_OK, nested: "throw" }));
+    expect(u.code).toBe(0);
+    expect(unknown.asked).toEqual([]);
+    expect(unknown.world.calls).toEqual([]);
+    expect(text(u.rig)).toContain("The runner's bubblewrap copy was not offered: AppArmor's restriction of nested sandboxes could not be checked on this machine.");
+  });
+
+  it("a host that is not restricted gets no question and no root step", async () => {
+    const c = copyRig({ restricted: false });
+    const { code, rig } = await runSetup(SETUP(), INSTALLED, { bwrapCopy: c.host, onSleep: (n) => n === 2 && cloud.approve(cloud.codes[0]!.userCode) });
+    expect(code).toBe(0);
+    expect(c.asked).toEqual([]);
+    expect(c.world.calls).toEqual([]);
+    expect(text(rig)).not.toContain("bubblewrap copy");
   });
 });
