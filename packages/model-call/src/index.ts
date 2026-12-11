@@ -16,3 +16,8 @@ export { wallpaperTurn, wallpaperRequestBody, assertZeroDataRetention, isNoZdrAn
 export type { WallpaperTurnParams, WallpaperTurnResult } from './wallpaperTurn.js';
 export { validateWallpaperDataUrl, WALLPAPER_MAX_BYTES, WALLPAPER_MIN_SIDE, WALLPAPER_MAX_SIDE, WALLPAPER_MAX_BASE64_CHARS } from './wallpaperImage.js';
 export type { WallpaperImage, WallpaperImageRefusal, WallpaperImageResult } from './wallpaperImage.js';
+export {
+  wallpaperPromptTurn, wallpaperPromptRequestBody, wallpaperPromptUserMessage, pickWallpaperSeed, WALLPAPER_PROMPT_MODEL, WALLPAPER_PROMPT_PROVIDER, WALLPAPER_PROMPT_PROVIDER_OPTIONS,
+  WALLPAPER_PROMPT_MAX_TOKENS, WALLPAPER_PROMPT_TIMEOUT_MS, WALLPAPER_PROMPT_SYSTEM_PROMPT, WALLPAPER_PROMPT_SCHEMA, WALLPAPER_THEMES, WALLPAPER_STYLES,
+} from './wallpaperPromptTurn.js';
+export type { WallpaperPromptTurnParams, WallpaperPromptTurnResult } from './wallpaperPromptTurn.js';

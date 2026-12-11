@@ -6,7 +6,8 @@ import { isPriced } from "@fx/spend";
 import { reportError } from "@fx/telemetry";
 import { envKekSource, getStatus, NotFoundError as KeyNotFoundError, type KekSource } from "@fx/model-connection";
 import {
-  ModelCallError, WALLPAPER_IMAGE_MODEL, WALLPAPER_MAX_TOKENS, WALLPAPER_PROVIDER, WALLPAPER_SYSTEM_PROMPT, WALLPAPER_TIMEOUT_MS, WRONG_PROVIDER, ZDR_NOT_CONFIRMED, pricedModelOf, validateWallpaperDataUrl, wallpaperTurn,
+  ModelCallError, WALLPAPER_IMAGE_MODEL, WALLPAPER_MAX_TOKENS, WALLPAPER_PROMPT_MAX_TOKENS, WALLPAPER_PROMPT_MODEL, WALLPAPER_PROMPT_PROVIDER, WALLPAPER_PROMPT_SYSTEM_PROMPT, WALLPAPER_PROMPT_TIMEOUT_MS,
+  WALLPAPER_PROVIDER, WALLPAPER_SYSTEM_PROMPT, WALLPAPER_TIMEOUT_MS, WRONG_PROVIDER, ZDR_NOT_CONFIRMED, pickWallpaperSeed, pricedModelOf, validateWallpaperDataUrl, wallpaperPromptTurn, wallpaperPromptUserMessage, wallpaperTurn,
   type ModelCallCtx,
 } from "@fx/model-call";
 import { ApiError, RateLimitedError } from "../errors.js";
@@ -49,7 +50,9 @@ const WORDS = {
   gatewayRejected: "The gateway did not accept the wallpaper request. Nothing was saved. Try again later.",
   unreachable: "Could not reach the gateway. Try again.",
   badReply: "The gateway answered with something we could not read. Nothing was saved.",
+  promptStep: "Could not come up with an idea just now. Type your own, or try again.",
   prompt: "Describe the wallpaper in 1 to 500 characters.",
+  oneOf: "Send either a description or surprise: true, not both and not neither.",
   notFound: "Wallpaper not found.",
 } as const;
 /** The failure class a gateway answer falls in, as the code and fixed sentence the user sees. Decided by the ModelCallError code and HTTP status only, never by provider text. */
@@ -70,7 +73,17 @@ type Usage = { inputTokens: number; outputTokens: number };
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** Test seam: the key-encryption source, the provider transport and the platform_ops pool. Production leaves all unset. */
-export const wallpaperDeps: { kek?: KekSource; fetchImpl?: typeof fetch; platformOpsPool?: Pool; /** A shorter gateway timeout, for a test of the timeout path. */ timeoutMs?: number } = {};
+export const wallpaperDeps: {
+  kek?: KekSource;
+  fetchImpl?: typeof fetch;
+  platformOpsPool?: Pool;
+  /** A shorter gateway timeout, for a test of the timeout path. */
+  timeoutMs?: number;
+  /** A shorter timeout for the "Surprise me" prompt step. */
+  promptTimeoutMs?: number;
+  /** The integer source of the Surprise theme and style (default `crypto.randomInt`), so a test can seed it. */
+  randomInt?: (maxExclusive: number) => number;
+} = {};
 
 /** A typed prompt as it is stored and sent: NFC, control characters removed (tabs and line breaks become one space), trimmed, 1 to 500 characters; else null. */
 export function normalizeWallpaperPrompt(raw: string): string | null {
@@ -88,7 +101,8 @@ export function wallpaperLabel(prompt: string): string {
   return chars.length <= LABEL_CHARS ? prompt : `${chars.slice(0, LABEL_CHARS - 1).join("")}…`;
 }
 
-const generateBody = z.strictObject({ prompt: z.string() });
+/** A typed `prompt` or `surprise: true`. The handler refuses both and neither with 422 `invalid_request`; `surprise: false` and any other value is a schema failure. */
+const generateBody = z.strictObject({ prompt: z.string().optional(), surprise: z.literal(true).optional() });
 const wallpaperSchema = z.object({
   id: z.string().uuid(),
   prompt: z.string(),
@@ -117,13 +131,14 @@ export const wallpaperRoutes: RouteEntry[] = [
     method: "POST",
     path: "/api/v1/account/wallpapers/generate",
     operationId: "generateWallpaper",
-    summary: "Generate a desktop wallpaper from a description",
+    summary: "Generate a desktop wallpaper from a description, or from a Surprise",
     description:
-      "Session only, member or above. Makes one call to the image model on the AI Gateway with the account's OWN stored Model Key (never a platform key), pinned to one provider with zero data retention and no prompt training required on the request; " +
+      "Session only, member or above. Send exactly one of `prompt` (a description) or `surprise: true` (a prompt-writing model, also on the account's own key, pinned to its one provider with the same retention and no-training requirements, writes the description first; " +
+      "the response carries the prompt that was used and `prompt_source`); both or neither is 422 `invalid_request`. Makes one call to the image model on the AI Gateway with the account's OWN stored Model Key (never a platform key), pinned to one provider with zero data retention and no prompt training required on the request; " +
       "the call fails closed and never falls back to a provider without them. The prompt is 1 to 500 characters (else 422 `invalid_prompt`). The image is checked (PNG, JPEG or WebP, 256 to 4096 px a side, at most 8 MiB, not animated) and saved to the account's private library of at most 10; " +
       "the response describes it and never carries image bytes (fetch them from the image route). One generation at a time per account; 10 an hour, 30 a day and about $2 a day of estimated model spend. " +
-      "409: `needs_gateway_key`, `key_rejected`, `credits_exhausted`, `wallpaper_busy`, `wallpaper_library_full`, `unpriced_model`. 422: `invalid_prompt`, `wallpaper_refused`. 429 with `Retry-After`. " +
-      "502: `zdr_unavailable`, `wallpaper_zdr_unconfirmed`, `wallpaper_image_invalid`, `wallpaper_gateway_busy`, `wallpaper_gateway_error`, `wallpaper_gateway_rejected`, `wallpaper_unreachable`, `wallpaper_bad_reply`, `wallpaper_failed`. 504: `wallpaper_timeout`. 500: `wallpaper_storage_failed`. Every message is fixed text; no provider text, key or prompt is ever returned or logged. " +
+      "409: `needs_gateway_key`, `key_rejected`, `credits_exhausted`, `wallpaper_busy`, `wallpaper_library_full`, `unpriced_model` (for a Surprise, also when the prompt writer has no non-zero ceiling price; typed prompts are unaffected). 422: `invalid_prompt`, `wallpaper_refused`. 429 with `Retry-After`. " +
+      "502: `zdr_unavailable`, `wallpaper_zdr_unconfirmed`, `wallpaper_image_invalid`, `prompt_step_failed` (Surprise only: nothing was sent to the image model), `wallpaper_gateway_busy`, `wallpaper_gateway_error`, `wallpaper_gateway_rejected`, `wallpaper_unreachable`, `wallpaper_bad_reply`, `wallpaper_failed`. 504: `wallpaper_timeout`. 500: `wallpaper_storage_failed`. Every message is fixed text; no provider text, key or prompt is ever returned or logged. " +
       "Served by its own route file for a time limit of at least 100 seconds.",
     minRole: "member",
     idempotency: "never",
@@ -137,13 +152,20 @@ export const wallpaperRoutes: RouteEntry[] = [
       "422": "`invalid_prompt` or `wallpaper_refused`.",
       "429": "The hourly, daily or spend limit, with `Retry-After`.",
       "500": "`wallpaper_storage_failed`.",
-      "502": "`zdr_unavailable`, `wallpaper_zdr_unconfirmed`, `wallpaper_image_invalid`, `wallpaper_gateway_busy`, `wallpaper_gateway_error`, `wallpaper_gateway_rejected`, `wallpaper_unreachable`, `wallpaper_bad_reply` or `wallpaper_failed`.",
+      "502": "`zdr_unavailable`, `wallpaper_zdr_unconfirmed`, `wallpaper_image_invalid`, `prompt_step_failed`, `wallpaper_gateway_busy`, `wallpaper_gateway_error`, `wallpaper_gateway_rejected`, `wallpaper_unreachable`, `wallpaper_bad_reply` or `wallpaper_failed`.",
       "504": "`wallpaper_timeout`.",
     },
     async handler(ctx, input) {
       const { accountId, userId } = ctx.principal;
-      const prompt = normalizeWallpaperPrompt((input.body as z.infer<typeof generateBody>).prompt);
-      if (prompt === null) throw new ApiError(422, "invalid_prompt", WORDS.prompt);
+      const body = input.body as z.infer<typeof generateBody>;
+      const surprise = body.surprise === true;
+      if ((body.prompt === undefined) === !surprise) throw new ApiError(422, "invalid_request", WORDS.oneOf);
+      // A typed prompt is validated now; a Surprise prompt is written by the prompt step and validated the same way after it.
+      let prompt: string | null = null;
+      if (!surprise) {
+        prompt = normalizeWallpaperPrompt(body.prompt!);
+        if (prompt === null) throw new ApiError(422, "invalid_prompt", WORDS.prompt);
+      }
 
       const kek = wallpaperDeps.kek ?? envKekSource();
       const pops = wallpaperDeps.platformOpsPool ?? platformOpsPool();
@@ -156,9 +178,27 @@ export const wallpaperRoutes: RouteEntry[] = [
       // No price row, no call: the catalog's image price of 0 is never read as a price.
       const priced = pricedModelOf(conn.provider, WALLPAPER_IMAGE_MODEL);
       if (priced === null || !isPriced("claude-code", priced)) throw new ApiError(409, "unpriced_model", WORDS.unpriced);
-      // Worst case of this call: the text bytes as input tokens (a token is never more than a byte) and the full output allowance. Booked when the reply reports no usage.
-      const worst = worstCaseMicroUsd(priced, Buffer.byteLength(WALLPAPER_SYSTEM_PROMPT) + Buffer.byteLength(prompt), WALLPAPER_MAX_TOKENS);
+      // Worst case of the image call: the text bytes as input tokens (a token is never more than a byte) and the full output allowance. Booked when the reply reports no usage.
+      // A Surprise prompt is not known yet: it is at most 500 characters, which is at most 2000 bytes.
+      const worst = worstCaseMicroUsd(priced, Buffer.byteLength(WALLPAPER_SYSTEM_PROMPT) + (prompt === null ? 2000 : Buffer.byteLength(prompt)), WALLPAPER_MAX_TOKENS);
       if (worst === undefined) throw new ApiError(409, "unpriced_model", WORDS.unpriced);
+      // The Surprise path also needs the prompt writer priced, with a CEILING that is not zero on either side: the catalog's $0 is promotional and is never read as a price. Typed prompts do not depend on it.
+      const seed = surprise ? pickWallpaperSeed(wallpaperDeps.randomInt) : null;
+      let musePriced = "";
+      let museWorst = 0;
+      if (seed !== null) {
+        const mp = pricedModelOf(conn.provider, WALLPAPER_PROMPT_MODEL);
+        const mw =
+          mp === null || !isPriced("claude-code", mp)
+            ? undefined
+            : worstCaseMicroUsd(mp, Buffer.byteLength(WALLPAPER_PROMPT_SYSTEM_PROMPT) + Buffer.byteLength(wallpaperPromptUserMessage(seed.theme, seed.style)), WALLPAPER_PROMPT_MAX_TOKENS);
+        const hasCeiling = mp !== null && (priceUsageMicroUsd(mp, { inputTokens: 1_000_000, outputTokens: 0 }) ?? 0) > 0 && (priceUsageMicroUsd(mp, { inputTokens: 0, outputTokens: 1_000_000 }) ?? 0) > 0;
+        if (mp === null || mw === undefined || mw <= 0 || !hasCeiling) throw new ApiError(409, "unpriced_model", WORDS.unpriced);
+        musePriced = mp;
+        museWorst = mw;
+      }
+      /** What the whole attempt can cost: both calls at their worst case. This is what the daily spend guard holds. */
+      const totalWorst = worst + museWorst;
 
       // The guards, all before the key is opened, under one lock per account so two calls cannot both pass. The attempt row is written (and committed) before the lock is released.
       const attemptId = await withTenant(ctx.pool, accountId, userId, async (c: PoolClient) => {
@@ -175,23 +215,33 @@ export const wallpaperRoutes: RouteEntry[] = [
         const rows = day.rows.map((r) => ({ cost: Number(r.cost), left: Number(r.left) }));
         if (rows.length >= DAILY_LIMIT) throw new RateLimitedError(rows[rows.length - DAILY_LIMIT]!.left, limitWords(rows[rows.length - DAILY_LIMIT]!.left));
         let spent = rows.reduce((a, r) => a + r.cost, 0);
-        if (spent + worst > DAILY_SPEND_CAP_MICRO_USD) {
+        if (spent + totalWorst > DAILY_SPEND_CAP_MICRO_USD) {
           let wait = 60;
           for (const r of rows) {
             spent -= r.cost;
             wait = r.left;
-            if (spent + worst <= DAILY_SPEND_CAP_MICRO_USD) break;
+            if (spent + totalWorst <= DAILY_SPEND_CAP_MICRO_USD) break;
           }
           throw new RateLimitedError(wait, limitWords(wait));
         }
-        const ins = await c.query<{ id: string }>("INSERT INTO account_wallpaper_attempts (account_id, est_cost_micro_usd, model, provider) VALUES ($1, $2, $3, $4) RETURNING id", [accountId, worst, WALLPAPER_IMAGE_MODEL, WALLPAPER_PROVIDER]);
+        const ins = await c.query<{ id: string }>("INSERT INTO account_wallpaper_attempts (account_id, est_cost_micro_usd, model, provider) VALUES ($1, $2, $3, $4) RETURNING id", [
+          accountId,
+          totalWorst,
+          surprise ? `${WALLPAPER_PROMPT_MODEL} + ${WALLPAPER_IMAGE_MODEL}` : WALLPAPER_IMAGE_MODEL,
+          surprise ? `${WALLPAPER_PROMPT_PROVIDER} + ${WALLPAPER_PROVIDER}` : WALLPAPER_PROVIDER,
+        ]);
         return ins.rows[0]!.id;
       });
 
+      /** What the Muse step has already cost (real, or its worst case when it reported no usage); added to every later close. Zero for a typed prompt. */
+      let base = 0;
+      let baseUsage: Usage | null = null;
       const close = (outcome: Outcome, cost: number, usage: Usage | null, c?: PoolClient): Promise<unknown> => {
+        // Token columns: the image call's counts, plus the prompt step's when it reported them (both or neither: a half-known sum would understate).
+        const tokens: Usage | null = !surprise ? usage : baseUsage === null || usage === null ? null : { inputTokens: baseUsage.inputTokens + usage.inputTokens, outputTokens: baseUsage.outputTokens + usage.outputTokens };
         const run = (client: PoolClient) =>
           client.query("UPDATE account_wallpaper_attempts SET finished_at = now(), outcome = $2, est_cost_micro_usd = $3, input_tokens = $4, output_tokens = $5 WHERE id = $1 AND account_id = $6", [
-            attemptId, outcome, cost, usage?.inputTokens ?? null, usage?.outputTokens ?? null, accountId,
+            attemptId, outcome, cost + base, tokens?.inputTokens ?? null, tokens?.outputTokens ?? null, accountId,
           ]);
         return c ? run(c) : withTenant(ctx.pool, accountId, userId, run);
       };
@@ -201,15 +251,11 @@ export const wallpaperRoutes: RouteEntry[] = [
         await close(outcome, cost, usage);
         throw new ApiError(status, code, words);
       };
-
-      const mc: ModelCallCtx = { pool: ctx.pool, platformOpsPool: pops, principal: { accountId, userId }, kek, ...(wallpaperDeps.fetchImpl ? { fetchImpl: wallpaperDeps.fetchImpl } : {}) };
-      let reply: Awaited<ReturnType<typeof wallpaperTurn>>;
-      try {
-        reply = await wallpaperTurn(mc, { role: "wallpaper", prompt, timeoutMs: wallpaperDeps.timeoutMs ?? WALLPAPER_TIMEOUT_MS });
-      } catch (err) {
+      /** One model call failed: books and answers by the error's code. `billed` is what the failed call may have cost when the gateway served it (its worst case). */
+      const failWith = async (err: unknown, billed: number, step: "prompt" | "image"): Promise<never> => {
         if (err instanceof KeyNotFoundError) return refuse("failed", 0, null, 409, "needs_gateway_key", WORDS.noKey);
         if (!(err instanceof ModelCallError)) {
-          await close("failed", worst, null);
+          await close("failed", billed, null);
           throw err;
         }
         switch (err.code) {
@@ -225,7 +271,9 @@ export const wallpaperRoutes: RouteEntry[] = [
             // Raised before anything left, or by the gateway's own refusal: nothing was served. Raised after a reply (wrong provider) the call was billed and an alert goes out.
             if (err.detail === WRONG_PROVIDER || err.detail === ZDR_NOT_CONFIRMED) {
               reportError(new Error(`wallpaper.zdr_violation: ${err.detail === ZDR_NOT_CONFIRMED ? "a reply did not confirm zero data retention" : "a reply named a provider other than the pinned one"}`), { stage: "wallpaper.zdr_violation", code: "zdr_unavailable", ...(err.status !== undefined ? { status: err.status } : {}), ...(err.gateway ? { gateway: err.gateway } : {}) });
-              return refuse("zdr_unavailable", worst, null, 502, "wallpaper_zdr_unconfirmed", WORDS.zdrUnconfirmed);
+              // The prompt step made no image, so the "image was made but not kept" sentence would be false there: it keeps the plain refusal (still billed).
+              if (step === "prompt") return refuse("zdr_unavailable", billed, null, 502, "zdr_unavailable", WORDS.zdr);
+              return refuse("zdr_unavailable", billed, null, 502, "wallpaper_zdr_unconfirmed", WORDS.zdrUnconfirmed);
             }
             // The gateway refused before serving: log its own words (its "Providers considered" list is the clue), never the prompt (replaced in model-call before the cut) or the key.
             if (err.status === 400 && err.gateway) {
@@ -233,14 +281,42 @@ export const wallpaperRoutes: RouteEntry[] = [
             }
             return refuse("zdr_unavailable", 0, null, 502, "zdr_unavailable", WORDS.zdr);
           case "timeout":
-            return refuse("timeout", worst, null, 504, "wallpaper_timeout", WORDS.timeout);
+            return refuse("timeout", billed, null, 504, "wallpaper_timeout", WORDS.timeout);
           default: {
+            // A reply the prompt step could not read at all: nothing goes to the image model.
+            if (err.code === "empty_reply" && step === "prompt") return refuse("failed", billed, null, 502, "prompt_step_failed", WORDS.promptStep);
             // One log line with the ModelCallError's own code and the HTTP status, never its text (that can hold the provider's words, which can hold the prompt).
             reportError(err, { stage: "wallpaper.generate", code: err.code, ...(err.status !== undefined ? { status: err.status } : {}) });
             const [code, words] = gatewayFailure(err.code, err.status);
-            return refuse("failed", worst, null, 502, code, words);
+            return refuse("failed", billed, null, 502, code, words);
           }
         }
+      };
+
+      const mc: ModelCallCtx = { pool: ctx.pool, platformOpsPool: pops, principal: { accountId, userId }, kek, ...(wallpaperDeps.fetchImpl ? { fetchImpl: wallpaperDeps.fetchImpl } : {}) };
+      // Surprise: the prompt step first (one attempt row covers both calls). If it fails nothing goes to the image model and there is no canned fallback prompt.
+      if (seed !== null) {
+        let written: Awaited<ReturnType<typeof wallpaperPromptTurn>>;
+        try {
+          written = await wallpaperPromptTurn(mc, { role: "wallpaper-prompt", theme: seed.theme, style: seed.style, timeoutMs: wallpaperDeps.promptTimeoutMs ?? WALLPAPER_PROMPT_TIMEOUT_MS });
+        } catch (err) {
+          // fx-swallow-ok: failWith closes the attempt, reports an unexpected error and answers by code
+          return failWith(err, museWorst, "prompt");
+        }
+        base = written.usage === null ? museWorst : (priceUsageMicroUsd(musePriced, written.usage) ?? museWorst);
+        baseUsage = written.usage;
+        // The same check a typed prompt gets. What the model wrote is data: it becomes the image call's user message and the stored prompt, nothing else.
+        prompt = written.prompt === null ? null : normalizeWallpaperPrompt(written.prompt);
+        if (prompt === null) return refuse("failed", 0, null, 502, "prompt_step_failed", WORDS.promptStep);
+      }
+      const finalPrompt: string = prompt!;
+
+      let reply: Awaited<ReturnType<typeof wallpaperTurn>>;
+      try {
+        reply = await wallpaperTurn(mc, { role: "wallpaper", prompt: finalPrompt, timeoutMs: wallpaperDeps.timeoutMs ?? WALLPAPER_TIMEOUT_MS });
+      } catch (err) {
+        // fx-swallow-ok: failWith closes the attempt, reports an unexpected error and answers by code
+        return failWith(err, worst, "image");
       }
 
       const cost = costOf(reply.usage);
@@ -249,17 +325,18 @@ export const wallpaperRoutes: RouteEntry[] = [
       const checked = validateWallpaperDataUrl(reply.imageUrls[0]);
       if (!checked.ok) return refuse("invalid_image", cost, reply.usage, 502, "wallpaper_image_invalid", WORDS.invalidImage);
       const img = checked.image;
+      const source = surprise ? ("surprise" as const) : ("typed" as const);
       try {
         const row = await withTenant(ctx.pool, accountId, userId, async (c: PoolClient) => {
           const ins = await c.query<{ id: string; created_at: Date }>(
             `INSERT INTO account_wallpapers (account_id, image, content_type, width, height, byte_length, sha256, prompt, prompt_source, model, input_tokens, output_tokens)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'typed', $9, $10, $11) RETURNING id, created_at`,
-            [accountId, img.bytes, img.contentType, img.width, img.height, img.bytes.length, img.sha256, prompt, WALLPAPER_IMAGE_MODEL, reply.usage?.inputTokens ?? null, reply.usage?.outputTokens ?? null],
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $12, $9, $10, $11) RETURNING id, created_at`,
+            [accountId, img.bytes, img.contentType, img.width, img.height, img.bytes.length, img.sha256, finalPrompt, WALLPAPER_IMAGE_MODEL, reply.usage?.inputTokens ?? null, reply.usage?.outputTokens ?? null, source],
           );
           await close("ok", cost, reply.usage, c);
           return ins.rows[0]!;
         });
-        return { id: row.id, prompt, prompt_source: "typed" as const, width: img.width, height: img.height, bytes: img.bytes.length, created_at: row.created_at.toISOString() };
+        return { id: row.id, prompt: finalPrompt, prompt_source: source, width: img.width, height: img.height, bytes: img.bytes.length, created_at: row.created_at.toISOString() };
       } catch (err) {
         // The call was made and billed to the user's key; nothing was saved. The database's words never leave (they can name the row).
         reportError(new Error(`wallpaper.generate: storage failed ${(err as { code?: string }).code ?? ""}`.trim()), { stage: "wallpaper.storage" });

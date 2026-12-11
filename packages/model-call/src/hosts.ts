@@ -74,6 +74,8 @@ const GATEWAY_PRICED_MODEL: Readonly<Record<string, string>> = Object.freeze({
   'alibaba/qwen4-35b-a3b': 'qwen4-35b-a3b',
   // The wallpaper image model: its own exact row (prompt and completion token prices; the catalog's image_output of 0 is never read as a price).
   'google/gemini-nano-banana-3': 'gemini-nano-banana-3',
+  // The wallpaper prompt writer ("Surprise me"): its own exact row. The catalog lists it at $0 (promotional), so its plan-data row is a non-zero CEILING and the route treats a missing or zero row as unpriced.
+  'meta/muse-ember-1.1': 'muse-ember-1.1',
 });
 export function gatewayPricedModel(gatewayModelId: string): string | null {
   return Object.hasOwn(GATEWAY_PRICED_MODEL, gatewayModelId) ? GATEWAY_PRICED_MODEL[gatewayModelId]! : null;
