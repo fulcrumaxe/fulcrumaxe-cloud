@@ -187,7 +187,7 @@ export function world(options: { supervise?: boolean; filter?: HostGuestDeps["fi
   writeFileSync(path.join(cacheDir, "mirror.txt"), SENTINEL); // another job's file in the denied cache directory
   const guest: HostGuestDeps = {
     start: spawnIn, host: createSandboxHost(async () => ({ code: null, stdout: "", stderr: "", timedOut: false })), platform: "linux", home, stateDir, binaryDir: engineBin, jobsRoot, cacheDir, searchPath: privateBin,
-    selfCommand: [process.execPath, bundle], uid: process.getuid?.(), scope: { tools: tools as NonNullable<typeof tools>, runtimeDir: XDG as string, budget: { memoryBytes: 2 * 1024 ** 3, tasks: 256 } },
+    selfCommand: [process.execPath, bundle], uid: process.getuid?.(), closer: { ok: true, python3: (tools as NonNullable<typeof tools>).python3 }, scope: { tools: tools as NonNullable<typeof tools>, runtimeDir: XDG as string, budget: { memoryBytes: 2 * 1024 ** 3, tasks: 256 } },
     ...(options.filter === undefined ? {} : { filter: options.filter }),
   };
   const parts = createStandardSessionParts({ guest, xdgRuntimeDir: XDG, capture: run, ...(options.supervise === false ? {} : { supervise: { claudePath: claude } }) });
