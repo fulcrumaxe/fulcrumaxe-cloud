@@ -11,7 +11,7 @@ import { z } from "zod";
 import { SHA40_PATTERN, ENGINE_VERSION_PATTERN } from "./engineEvents.js";
 import { TWIN_SYNC_MAX_PATHS, TWIN_SYNC_WARNING, isTwinDefaultBranch, isTwinSyncPath, twinSyncBranch } from "./twinSync.js";
 import { canonicalJson, JobSignatureError, type JobKeyring } from "./jobSignature.js";
-import { DEVICE_REGISTER_CAPABILITY, ENGINE_SESSION_CAPABILITY, MACHINE_LOGIN_CAPABILITY, PROJECT_SETUP_CAPABILITY, TASK_KIND_CAPABILITY, TWIN_CAPABILITY, type RunnerCapability, type TASK_KINDS } from "./job.js";
+import { DEVICE_REGISTER_CAPABILITY, ENGINE_SESSION_CAPABILITY, MACHINE_LOGIN_CAPABILITY, MEM_RESTORE_CAPABILITY, PROJECT_SETUP_CAPABILITY, TASK_KIND_CAPABILITY, TWIN_CAPABILITY, type RunnerCapability, type TASK_KINDS } from "./job.js";
 import { MACHINE_ONBOARDING_MIN_PROTOCOL } from "./messages.js";
 import { ColdstartCode, ColdstartState } from "./coldstartStatus.js";
 import { StartCarryArgs, StopCarryArgs } from "./stateCarry.js";
@@ -19,7 +19,7 @@ import { StartCarryArgs, StopCarryArgs } from "./stateCarry.js";
 const safeInt = z.number().int().safe();
 const sha256Hex = z.string().regex(/^[0-9a-f]{64}$/);
 
-export const MACHINE_JOB_KINDS = ["project_setup", "engine_update", "engine_session_start", "engine_session_stop", "engine_session_delete", "project_remove", "twin_seed", "twin_publish", "twin_sync"] as const;
+export const MACHINE_JOB_KINDS = ["project_setup", "engine_update", "engine_session_start", "engine_session_stop", "engine_session_delete", "project_remove", "twin_seed", "twin_publish", "twin_sync", "memory_restore"] as const;
 export type MachineJobKind = (typeof MACHINE_JOB_KINDS)[number];
 /** The longest a machine job lives after it was issued, in seconds. */
 export const MACHINE_JOB_MAX_LIFE_S = 1800;
@@ -120,6 +120,9 @@ export const MachineJob = z
       // that the head's file is the one at the published base. Absent: nothing is pinned.
       rule_pins: strict({ identifier: z.string().regex(SHA40_PATTERN).optional(), plan_data: z.string().regex(SHA40_PATTERN).optional() }).optional(),
     })),
+    // D#601 memory sync: write the approved memories of the placed project into the machine's memory directory (the "Restore memories" button). No arguments: the runner asks the memory-sync route (GET) for what to
+    // write, signed as itself, so nothing about the memories rides in the job. Bound to the repository placed on the runner (`repo_gh_id`) like every machine job.
+    job("memory_restore", strict({})),
     // D#845 ON-27d2: the twin's sync, the public repository's change coming in. Homed on the twin's private repository and setup like the others; it READS the public repository anonymously and pushes ONE commit (the listed
     // `paths` set to the public tip's blobs, on the twin's tip `private.base`) to a branch of the TWIN, so the only token ever minted is the twin's. The private set rides in the signed bytes so the runner can refuse a path of it.
     job("twin_sync", strict({
@@ -381,6 +384,8 @@ export const MACHINE_JOB_CAPABILITY: Readonly<Record<MachineJobKind, RunnerCapab
   twin_publish: TWIN_CAPABILITY,
   // D#845 ON-27d2: same rule as the two above; the sync's handler is registered in run.ts and every build lists `twin_v1` since ON-27d4c.
   twin_sync: TWIN_CAPABILITY,
+  // D#601 memory sync: a runner without `mem_restore_v1` is never offered it, and a runner built before the kind refuses it at parse (the discriminated union is closed).
+  memory_restore: MEM_RESTORE_CAPABILITY,
 });
 
 /** What the claim knows about a runner when it decides what to offer: its stored protocol version, the capabilities of its latest hello and the sandbox engine of its facts (absent when it sent none). */

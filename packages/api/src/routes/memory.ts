@@ -17,6 +17,7 @@ import { memoryRunsOf } from "@fx/core/src/memory/runCounts.js";
 import { MEMORY_REVERT_ACTIONS, MEMORY_REVERT_MAX, restorePreviousMemory, revertMemory } from "@fx/core/src/memory/undo.js";
 import { MEMORY_EXPORT_FORMATS, buildMemoryExport } from "@fx/core/src/memory/export.js";
 import { memoryHistory } from "@fx/core/src/memory/history.js";
+import { keepLocallyDeleted, memorySyncStatus } from "@fx/core/src/memory/syncStatus.js";
 import { formatMemoryHistoryActor, formatMemoryHistoryAction } from "@fx/core/src/memory/format.js";
 import { MEMORY_LIST_MAX, listMemory, memoryAutoApproved, memoryFileNotices, memoryMoveRef, memoryPendingCounts, memoryQueue, type MemoryScopeFilter } from "@fx/core/src/memory/view.js";
 import { ApiError } from "../errors.js";
@@ -145,6 +146,8 @@ const cardSchema = z.object({
   kind_label: z.string().min(1),
   source: z.string().min(1),
   proposed_by: z.string().min(1),
+  /** The server a runner-written card came from, as the Machines app names it (resolved at read time); null for any other card. */
+  server_name: z.string().min(1).nullable(),
   evidence: z.string(),
   age: z.string().min(1),
   open_state: z.enum(["not_required", "opened", "unopened"]),
@@ -162,6 +165,13 @@ const autoApprovedSchema = z.object({
   approved_age: z.string(),
 });
 export const memoryQueueResponseSchema = z.object({ cards: z.array(cardSchema), truncated: z.boolean(), auto_approved: z.array(autoApprovedSchema), auto_approved_truncated: z.boolean(), file_notices: z.array(z.object({ repo_id: z.string().uuid(), repo: z.string(), path: z.enum(["CLAUDE.md", "AGENTS.md"]), text: z.string().min(1) })) });
+const syncStatusQuerySchema = z.object({ repo_id: uuid.optional() }).strict();
+const syncStatusResponseSchema = z.object({
+  notices: z.array(z.object({ runner_id: z.string().uuid(), server_name: z.string().min(1), file_name: z.string().min(1), reason: z.enum(["refused_secret", "too_large"]), message: z.string().min(1), age: z.string().min(1) })),
+  removed: z.array(z.object({ entry_id: z.string().uuid(), title: z.string().min(1), runner_id: z.string().uuid(), server_name: z.string().min(1), age: z.string().min(1) })),
+  truncated: z.boolean(),
+});
+const keepResponseSchema = z.object({ kept: z.literal(true) });
 const openResponseSchema = z.object({ opened: z.boolean() });
 const decideResponseSchema = z.object({ outcome: z.enum(["decided", "already_decided"]), entry: entrySchema });
 const runsResponseSchema = z.object({ total: z.number().int().min(0), truncated: z.boolean(), runs: z.array(z.object({ id: z.string().uuid(), recorded_at: z.string() })) });
@@ -321,6 +331,7 @@ export const memoryRoutes: RouteEntry[] = [
             kind_label: c.kindLabel,
             source: c.source,
             proposed_by: c.proposedBy,
+            server_name: c.serverName,
             evidence: c.evidence,
             age: c.age,
             open_state: c.openState,
@@ -644,6 +655,54 @@ export const memoryRoutes: RouteEntry[] = [
       const q = input.query as z.infer<typeof exportQuerySchema>;
       try {
         return await buildMemoryExport({ ...mctx(ctx), liveSecrets: () => memoryEditDeps.liveSecrets() }, { repoId: q.repo_id, format: q.format });
+      } catch (err) {
+        throw mapMemoryError(err);
+      }
+    },
+  },
+  {
+    method: "GET",
+    path: "/api/v1/memory/sync-status",
+    operationId: "getMemorySyncStatus",
+    summary: "What the machines that sync memories could not save, and the saved memories removed on a machine",
+    description:
+      "Session only, owner or admin. `notices`: a file a machine holds that the cloud does not, each as the file name, the server's name as the Machines app shows it (resolved now) and one of two fixed reasons, `refused_secret` (it looks like it holds a secret) or `too_large` (over 1 KB); never any text of the file. A notice clears when the file is later sent and kept (or already known), when the machine reports it gone, and, for `too_large`, when the machine's own list no longer names it. `removed`: approved memories whose file was deleted on the machine; the card itself is unchanged (Keep it with `keepMemoryRemovedOnServer`, or retire it with the ordinary retire). With `repo_id`, only the machines that repository is placed on. At most 100 of each; `truncated` says more exist. Another account's repo answers 404.",
+    principals: ["session"],
+    minRole: "admin",
+    idempotency: "never",
+    rateClass: "read",
+    querySchema: syncStatusQuerySchema,
+    responseSchema: syncStatusResponseSchema,
+    async handler(ctx, input) {
+      try {
+        const q = input.query as z.infer<typeof syncStatusQuerySchema>;
+        const s = await memorySyncStatus(mctx(ctx), q.repo_id === undefined ? {} : { repoId: q.repo_id });
+        return {
+          notices: s.notices.map((n) => ({ runner_id: n.runnerId, server_name: n.serverName, file_name: n.fileName, reason: n.reason, message: n.message, age: n.age })),
+          removed: s.removed.map((r) => ({ entry_id: r.entryId, title: r.title, runner_id: r.runnerId, server_name: r.serverName, age: r.age })),
+          truncated: s.truncated,
+        };
+      } catch (err) {
+        throw mapMemoryError(err);
+      }
+    },
+  },
+  {
+    method: "POST",
+    path: "/api/v1/memory/{id}/keep",
+    operationId: "keepMemoryRemovedOnServer",
+    summary: "Keep a memory whose file was removed on a server",
+    description:
+      "Session only, owner or admin. Clears the \"removed on the server\" mark of one approved memory. The memory itself is not changed and stays approved; the next restore writes its file back. To retire it instead, use the ordinary retire. Answers 404 for a memory with no such mark in this account.",
+    principals: ["session"],
+    minRole: "admin",
+    idempotency: "optional",
+    rateClass: "write",
+    paramsSchema: idParamsSchema,
+    responseSchema: keepResponseSchema,
+    async handler(ctx, input) {
+      try {
+        return await keepLocallyDeleted(mctx(ctx), input.params.id!);
       } catch (err) {
         throw mapMemoryError(err);
       }

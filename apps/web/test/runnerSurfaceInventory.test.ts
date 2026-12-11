@@ -160,7 +160,7 @@ describe("the runner routes, engine-only and all-on (behaviour)", () => {
   afterEach(() => { statements.length = 0; });
 
   it("covers the whole gated set (a guard against an emptied list)", () => {
-    expect(gatedEntries.length).toBe(17);
+    expect(gatedEntries.length).toBe(18);
     expect(openEntries.length).toBeGreaterThan(50);
   });
 
@@ -192,7 +192,7 @@ describe("the runner routes, engine-only and all-on (behaviour)", () => {
     const { createSurfaceReader } = await import("@fx/features/src/surfaceRead");
     const reader = createSurfaceReader({ deployEnv: () => "production", onFallback: () => undefined, readRows: async () => { throw new Error("db down"); } });
     surfaceDeps.read = (pool, accountId) => reader.get(pool, accountId);
-    for (const entry of ["runners/approvals/route.ts", "runner/plane-push-token/route.ts", "runner/memory-proposals/route.ts", "runner/memory-sync/route.ts"]) for (const r of await callAll(entry)) expect(r.code, entry).toBe("surface_off");
+    for (const entry of ["runners/approvals/route.ts", "runner/plane-push-token/route.ts", "runner/memory-proposals/route.ts", "runner/memory-sync/route.ts", "v1/memory/repos/[id]/restore/route.ts"]) for (const r of await callAll(entry)) expect(r.code, entry).toBe("surface_off");
     // `apps` is on by default in production (D#473 FA-01), so its runner route is not refused by the fallback; engine-only above sets every cloud key off explicitly.
     for (const entry of ["runners/route.ts"]) for (const r of await callAll(entry)) expect(r.code, entry).not.toBe("surface_off");
   });

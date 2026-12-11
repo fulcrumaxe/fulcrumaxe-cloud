@@ -11,7 +11,7 @@ import type { Target } from "@fx/features/src/surfaceClassification";
  * route whose source does not declare its non-engine surface, and on an entry that disagrees with the catalogue (`classifyWebRoute`). Adding a route means adding it here.
  * The families listed in `MAPPED_PREFIXES` are the ones the inventory covers; the next step extends both.
  */
-export const MAPPED_PREFIXES: readonly string[] = ["runner/", "runners/"];
+export const MAPPED_PREFIXES: readonly string[] = ["runner/", "runners/", "v1/memory/repos/"];
 
 export const WEB_ROUTE_SURFACES: Readonly<Record<string, Target>> = {
   "runner/app-backend/desired/route.ts": "always", // an empty list is the answer while the surface is off: never gated
@@ -48,6 +48,7 @@ export const WEB_ROUTE_SURFACES: Readonly<Record<string, Target>> = {
   "runner/machine-login/[request_id]/gh-report/route.ts": "engine",
   "runner/machine-login/[request_id]/report/route.ts": "engine",
   "runner/memory-proposals/route.ts": "memory",
+  "v1/memory/repos/[id]/restore/route.ts": "memory", // a session route: refused before anything is charged or issued
   "runner/memory-sync/route.ts": "memory",
   "runner/app-publish/route.ts": "apps",
   "runner/plane-merge-claim/route.ts": "pipeline",

@@ -515,7 +515,7 @@ export interface RunnerLeaseOps {
    * the repository is the one placed on that runner, read from the cloud's own rows. Per-file results and counts only, never a byte of text. `rate_limited`: the project already stored today's allowance of cards.
    * Absent from an older worker: the route then answers 503 `not_configured`.
    */
-  memorySync?(input: { accountId: string; runnerId: string; files: ReadonlyArray<{ name: string; sha256: string; kind: MemorySyncFile["kind"]; body: string; why: string | null }> }): Promise<
+  memorySync?(input: { accountId: string; runnerId: string; files: ReadonlyArray<{ name: string; sha256: string; kind: MemorySyncFile["kind"]; body: string; why: string | null }>; tooLarge?: readonly string[]; gone?: readonly string[]; deletedLocally?: readonly string[] }): Promise<
     | { kind: "ingested"; stored: number; alreadyKnown: number; refused: number; files: Array<{ name: string; result: MemorySyncReply["files"][number]["result"]; id?: string }> }
     | { kind: "rate_limited"; retryAfter: number }
   >;

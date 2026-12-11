@@ -137,6 +137,7 @@ v1/engine/repos/[id]/update/auto/route.ts
 v1/engine/repos/[id]/update/merge/route.ts
 v1/engine/repos/[id]/update/route.ts
 v1/events/route.ts
+v1/memory/repos/[id]/restore/route.ts
 v1/openapi.json/route.ts
 v1/runs/[id]/events/route.ts
 v1/runs/[id]/handoff/route.ts

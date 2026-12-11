@@ -10,6 +10,7 @@ import { ingestMemorySync, type IngestMemorySyncResult, type MemorySyncFileInput
 const LIVE_TOKEN = ['ghs', '_', 'Zq81LiveTokenValue', 'aB3dE5fG7hJ9kL'].join(''); // gitleaks:allow
 const REPO = repoScopeRef('R_kgDOSyncAbCd', 515151);
 const OTHER_REPO = repoScopeRef('R_kgDOSyncOther', 515151);
+const RUNNER = randomUUID();
 const sha = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex');
 
 /** D#601 memory sync (PR-A): the sync intake against a real Postgres (the app_user login, forced RLS, the definers), through the same intake the run proposals use. */
@@ -25,7 +26,7 @@ describe('memory sync intake', () => {
 
   const file = (body: string, over: Partial<MemorySyncFileInput> = {}): MemorySyncFileInput => ({ name: `f${++n}.md`, sha256: sha(body), kind: 'fact' as MemoryKind, body, why: null, ...over });
   const sync = (account: SeedRefs, files: MemorySyncFileInput[], ref: string | null = REPO, secrets: string[] = []): Promise<IngestMemorySyncResult> =>
-    ingestMemorySync({ pool: appPool, accountId: account.accountId, files, liveSecrets: () => secrets, resolveRepoScopeRef: async () => ref });
+    ingestMemorySync({ pool: appPool, accountId: account.accountId, runnerId: RUNNER, files, liveSecrets: () => secrets, resolveRepoScopeRef: async () => ref });
   const ctx = (account: SeedRefs, userId: string): MemoryCtx => ({ pool: appPool, principal: { accountId: account.accountId, userId }, liveSecrets: () => [] });
   const rows = async (account: SeedRefs, ref: string) => (await admin.query(`SELECT * FROM memory_entries WHERE account_id = $1 AND scope = 'repo' AND scope_ref = $2 ORDER BY created_at`, [account.accountId, ref])).rows;
   const clear = async (account: SeedRefs, ref: string) => {
@@ -59,7 +60,7 @@ describe('memory sync intake', () => {
     expect(out.files).toEqual([{ name: f.name, result: 'stored', id: expect.any(String) }]);
     const [e] = await rows(a, REPO);
     expect(e).toMatchObject({ scope: 'repo', status: 'proposed', author_kind: 'runner_agent', created_by: null, kind: 'fact', why: 'a lesson from review' });
-    expect(e.provenance).toEqual({ source_path: f.name, file_sha: f.sha256, input_trust_classes: ['untrusted'] });
+    expect(e.provenance).toEqual({ source_path: f.name, file_sha: f.sha256, runner_id: RUNNER, input_trust_classes: ['untrusted'] });
     expect(e.id).toBe(out.files[0]!.id);
   });
 

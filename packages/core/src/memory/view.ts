@@ -20,6 +20,7 @@ import { MEMORY_GATED_AUTHOR_KINDS } from './batch.js';
 import { truncatedRepoFiles, type RepoFileNotice } from './repoFileSweep.js';
 import { MEMORY_ROLE_EVIDENCE_MIN_REPOS, evidenceRepoCounts } from './evidence.js';
 import { MEMORY_RUN_COUNT_MAX_IDS, memoryRunCounts } from './runCounts.js';
+import { serverNamesOf } from './syncStatus.js';
 import {
   formatItemGroup,
   formatMemoryAge,
@@ -291,6 +292,8 @@ export interface MemoryQueueCard {
   /** What the proposer cited as evidence; empty text when it cited none. */
   evidence: string;
   age: string;
+  /** D#601 memory sync: the server a runner-written card came from, as the Machines app names it (resolved now, never stored), or null for a card that did not come from a server. */
+  serverName: string | null;
   /** Opened by THIS caller, for THIS version's text. An edit makes a new version, which is `unopened` again. */
   openState: MemoryOpenState;
   scopeLabel: string;
@@ -311,10 +314,10 @@ interface QueueRow extends ListRow {
  */
 export async function memoryQueue(ctx: ReadCtx, filter: Omit<MemoryScopeFilter, 'statuses' | 'kinds'> = {}, now: Date = new Date()): Promise<{ cards: MemoryQueueCard[]; truncated: boolean }> {
   const limit = Math.min(Math.max(Math.floor(filter.limit ?? MEMORY_LIST_MAX), 1), MEMORY_LIST_MAX);
-  const { rows, entries, repos } = await inSession(ctx, async (client) => {
+  const { rows, entries, repos, servers } = await inSession(ctx, async (client) => {
     const params: unknown[] = [ctx.principal.userId];
     const where = await scopeConditions(client, filter, params);
-    if (where === null) return { rows: [] as QueueRow[], entries: [] as MemoryEntry[], repos: {} as Record<string, number> };
+    if (where === null) return { rows: [] as QueueRow[], entries: [] as MemoryEntry[], repos: {} as Record<string, number>, servers: new Map<string, string>() };
     // A proposal past its expiry no longer waits for a decision, even before the sweep marks it `expired`. A row with no expiry stays.
     where.push(`m.status = 'proposed'`, `(m.expires_at IS NULL OR m.expires_at > now())`);
     params.push(limit + 1);
@@ -330,7 +333,8 @@ export async function memoryQueue(ctx: ReadCtx, filter: Omit<MemoryScopeFilter, 
       )
     ).rows;
     const page = found.slice(0, limit);
-    return { rows: found, entries: await readEntries(client, page.map((r) => r.id)), repos: await evidenceRepoCounts(client, page.filter((r) => r.scope === 'role').map((r) => r.id)) };
+    const runnerIds = page.flatMap((r) => (r.author_kind === 'runner_agent' && typeof r.provenance.runner_id === 'string' ? [r.provenance.runner_id] : []));
+    return { rows: found, entries: await readEntries(client, page.map((r) => r.id)), repos: await evidenceRepoCounts(client, page.filter((r) => r.scope === 'role').map((r) => r.id)), servers: await serverNamesOf(client, ctx.principal.accountId, runnerIds) };
   });
   const truncated = rows.length > limit;
   const byId = new Map(entries.map((e) => [e.id, e]));
@@ -338,13 +342,15 @@ export async function memoryQueue(ctx: ReadCtx, filter: Omit<MemoryScopeFilter, 
     const entry = byId.get(r.id);
     if (entry === undefined) return [];
     const gated = (MEMORY_GATED_AUTHOR_KINDS as readonly string[]).includes(r.author_kind);
+    const serverName = r.author_kind === 'runner_agent' && typeof r.provenance.runner_id === 'string' ? (servers.get(r.provenance.runner_id.toLowerCase()) ?? null) : null;
     return [
       {
         entry,
         title: formatMemoryTitle(r.body, r.scope, r.kind),
         kindLabel: formatMemoryKind(r.kind),
         source: formatMemorySource(r.author_kind, r.provenance),
-        proposedBy: formatMemoryProposedBy(r.author_kind, r.provenance) + roleOrigin(r),
+        proposedBy: formatMemoryProposedBy(r.author_kind, r.provenance, serverName) + roleOrigin(r),
+        serverName,
         evidence: memoryText(r.provenance.evidence),
         age: formatMemoryAge(r.created_at, now),
         openState: !gated ? 'not_required' : r.opened ? 'opened' : 'unopened',

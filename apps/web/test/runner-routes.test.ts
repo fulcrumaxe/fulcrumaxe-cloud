@@ -86,8 +86,9 @@ describe("who may set app.runner_id, and who may use the runner door (D#6 R2a, C
 
   it("only the runner-cloud verifier sets the session setting, so no session-cookie or API-token route ever does", () => {
     // FA-10b1: the worker lease sets it too, for a call that came through the route AFTER verifyRunnerRequest; the database re-checks the runner row (migration 1175).
+    // D#601: the memory-sync worker (`withRunnerTenant`) sets it too, as runnerAppPublish does: the value is the runner id of a request `verifyRunnerRequest` already verified, it is transaction-local (`set_config(..., true)`), and the database definers re-check the runner row, so no unverified id reaches it.
     // The tombstone sweep names it only to set it to the empty string (a worker session that acts for an account, never for a runner).
-    expect(filesWith(/app\.runner_id/)).toEqual(["packages/runner-cloud/src/verifyRunnerRequest.ts", "packages/worker/src/appBackendTombstoneSweep.ts", "packages/worker/src/runnerAppPublish.ts"]);
+    expect(filesWith(/app\.runner_id/)).toEqual(["packages/runner-cloud/src/verifyRunnerRequest.ts", "packages/worker/src/appBackendTombstoneSweep.ts", "packages/worker/src/runnerAppPublish.ts", "packages/worker/src/runnerMemorySync.ts"]);
   });
 
   it("only runner-cloud's own code opens a runner session or verifies a runner request", () => {

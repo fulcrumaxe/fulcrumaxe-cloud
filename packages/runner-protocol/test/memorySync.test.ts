@@ -76,3 +76,30 @@ describe("the memory-sync messages", () => {
     expect(MemorySyncDownReply.safeParse({ memories: [{ ...down.memories[0], body: "x".repeat(1025) }], not_approved: [] }).success).toBe(false);
   });
 });
+
+describe("D#601 PR-A2: the notices and the removal report on the sync message", () => {
+  const names = (n: number) => Array.from({ length: n }, (_, i) => `n${i}.md`);
+  it("takes too_large and gone (file names) and deleted_locally (card ids), each optional, and a message without them is the old message", () => {
+    expect(MemorySyncMessage.safeParse(message()).success).toBe(true);
+    expect(MemorySyncMessage.safeParse({ files: [], unsynced: 0, too_large: ["big.md"], gone: ["old.md"], deleted_locally: [ID] }).success).toBe(true);
+    expect(MemorySyncMessage.safeParse({ files: [], unsynced: 0, too_large: [], gone: [], deleted_locally: [] }).success).toBe(true);
+  });
+  it("caps them (50 names, 20 ids), and refuses a repeat, a path, a non-uuid, and a name that is sent now or both too large and gone", () => {
+    expect(MemorySyncMessage.safeParse({ files: [], unsynced: 0, too_large: names(50) }).success).toBe(true);
+    expect(MemorySyncMessage.safeParse({ files: [], unsynced: 0, too_large: names(51) }).success).toBe(false);
+    expect(MemorySyncMessage.safeParse({ files: [], unsynced: 0, gone: names(51) }).success).toBe(false);
+    expect(MemorySyncMessage.safeParse({ files: [], unsynced: 0, deleted_locally: Array.from({ length: 20 }, (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`) }).success).toBe(true);
+    expect(MemorySyncMessage.safeParse({ files: [], unsynced: 0, deleted_locally: Array.from({ length: 21 }, (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`) }).success).toBe(false);
+    for (const extra of [{ too_large: ["a.md", "a.md"] }, { too_large: ["dir/a.md"] }, { gone: ["../a.md"] }, { deleted_locally: ["nope"] }, { deleted_locally: [ID, ID] }, { too_large: ["x.md"], gone: ["x.md"] }]) {
+      expect(MemorySyncMessage.safeParse({ files: [], unsynced: 0, ...extra }).success, JSON.stringify(extra)).toBe(false);
+    }
+    expect(MemorySyncMessage.safeParse({ files: [file("a.md")], unsynced: 0, too_large: ["a.md"] }).success).toBe(false);
+    expect(MemorySyncMessage.safeParse({ files: [file("a.md")], unsynced: 0, gone: ["a.md"] }).success).toBe(false);
+  });
+  it("cannot name the runner, the server or the account: those keys are refused at every depth", () => {
+    for (const extra of [{ runner_id: ID }, { server_name: "my server" }, { server: { name: "x" } }, { account_id: ID }]) {
+      expect(MemorySyncMessage.safeParse({ files: [], unsynced: 0, ...extra }).success, JSON.stringify(extra)).toBe(false);
+    }
+    for (const extra of [{ runner_id: ID }, { server_name: "x" }]) expect(MemorySyncMessage.safeParse(message([file("a.md", extra)])).success, JSON.stringify(extra)).toBe(false);
+  });
+});

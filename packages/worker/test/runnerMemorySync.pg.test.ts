@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createPool } from "@fx/db/src/pool.js";
 import { insertRunner } from "@fx/db/test/helpers/runnerFixtures.js";
 import { seedAccount, type SeedRefs } from "@fx/db/test/helpers/seed.js";
@@ -209,5 +209,118 @@ describe("memory sync in the worker [pg]", { timeout: 60_000 }, () => {
     // Older than a day no longer counts.
     await admin.query("UPDATE memory_entries SET created_at = now() - interval '25 hours' WHERE account_id = $1 AND scope_ref = $2", [b.accountId, refB]);
     expect((await send(b.accountId, runnerB, [file("a new day")])).kind).toBe("ingested");
+  });
+
+  describe("D#601 PR-A2: the server on the card, the notices and the removal report", () => {
+    const sendX = (accountId: string, runnerId: string, files: Array<ReturnType<typeof file>>, extra: { tooLarge?: string[]; gone?: string[]; deletedLocally?: string[] } = {}, secrets: string[] = []) =>
+      facade().memorySync({ accountId, runnerId, files, liveSecrets: () => secrets, ...extra });
+    const notices = async (accountId: string, runnerId: string) =>
+      (await admin.query("SELECT file_name, reason FROM memory_sync_notices WHERE account_id = $1 AND runner_id = $2 ORDER BY file_name", [accountId, runnerId])).rows;
+    // The earlier tests of this file leave their own notices (a refused secret): these start from none.
+    beforeEach(async () => {
+      await admin.query("DELETE FROM memory_sync_notices WHERE account_id = ANY($1::uuid[])", [[a.accountId, b.accountId]]);
+    });
+    const flagged = async (id: string) => (await admin.query("SELECT runner_id FROM memory_entry_local_deletes WHERE entry_id = $1", [id])).rows;
+
+    it("every card a sync stores carries the verified runner's id in its provenance, and nothing else names a server", async () => {
+      const id = await stored(a, runnerA, "provenance names the runner");
+      const e = await card(id);
+      expect(e.provenance.runner_id).toBe(runnerA);
+      expect(JSON.stringify(e.provenance)).not.toMatch(/server/i);
+      const other = await stored(a, runnerA2, "provenance of the other machine");
+      expect((await card(other)).provenance.runner_id).toBe(runnerA2);
+    });
+
+    it("the database refuses a runner_id that is not a uuid, or on a card a runner did not write (the second layer behind the intake)", async () => {
+      const insert = (author: string, runner: unknown) =>
+        admin.query(
+          `INSERT INTO memory_entries (account_id, scope, scope_ref, kind, body, author_kind, provenance, status, content_sha256) VALUES ($1, 'repo', $2, 'fact', $3, $4, $5::jsonb, 'rejected', $6)`,
+          [a.accountId, refA, `second layer ${author} ${String(runner)}`, author, JSON.stringify({ runner_id: runner }), sha(`second layer ${author} ${String(runner)}`)],
+        );
+      await expect(insert("runner_agent", "not-a-uuid")).rejects.toThrow(/provenance_check/);
+      await expect(insert("runner_agent", 7)).rejects.toThrow(/provenance_check/);
+      await expect(insert("person", runnerA)).rejects.toThrow(/provenance_check/);
+      await expect(insert("runner_agent", runnerA)).resolves.toBeDefined();
+    });
+
+    it("a secret becomes a refused_secret notice (file name and word only, no text anywhere), and clears when the same name is later sent and kept", async () => {
+      const bad = file(`notice token ${LIVE}`, { name: "leaky.md" });
+      const out = await sendX(a.accountId, runnerA, [bad], {}, [LIVE]);
+      expect(out).toMatchObject({ kind: "ingested", refused: 1 });
+      expect(await notices(a.accountId, runnerA)).toEqual([{ file_name: "leaky.md", reason: "refused_secret" }]);
+      const dump = JSON.stringify((await admin.query("SELECT * FROM memory_sync_notices")).rows) + JSON.stringify((await admin.query("SELECT payload FROM audit_log WHERE account_id = $1", [a.accountId])).rows);
+      expect(dump).not.toContain(LIVE);
+      // The person edits the file: a new hash under the same name is a new attempt, and it is kept.
+      await sendX(a.accountId, runnerA, [file("notice rewritten without it", { name: "leaky.md" })]);
+      expect(await notices(a.accountId, runnerA)).toEqual([]);
+    });
+
+    it("too_large is the runner's whole current list: it replaces the too-long notices, an empty list clears them, an absent one leaves them; gone clears either reason", async () => {
+      await sendX(a.accountId, runnerA, [], { tooLarge: ["big1.md", "big2.md"] });
+      expect(await notices(a.accountId, runnerA)).toEqual([{ file_name: "big1.md", reason: "too_large" }, { file_name: "big2.md", reason: "too_large" }]);
+      await sendX(a.accountId, runnerA, [], {});
+      expect((await notices(a.accountId, runnerA)).map((r) => r.file_name)).toEqual(["big1.md", "big2.md"]);
+      await sendX(a.accountId, runnerA, [], { tooLarge: ["big2.md", "big3.md"] });
+      expect((await notices(a.accountId, runnerA)).map((r) => r.file_name)).toEqual(["big2.md", "big3.md"]);
+      await sendX(a.accountId, runnerA, [], { gone: ["big3.md"] });
+      expect((await notices(a.accountId, runnerA)).map((r) => r.file_name)).toEqual(["big2.md"]);
+      await sendX(a.accountId, runnerA, [], { tooLarge: [] });
+      expect(await notices(a.accountId, runnerA)).toEqual([]);
+      const leaky = file(`gone token ${LIVE}`, { name: "leaky2.md" });
+      await sendX(a.accountId, runnerA, [leaky], {}, [LIVE]);
+      await sendX(a.accountId, runnerA, [], { gone: ["leaky2.md"] });
+      expect(await notices(a.accountId, runnerA)).toEqual([]);
+    });
+
+    it("notices are per runner and per account: another runner's and another account's notices are untouched by a clear, and a runner keeps at most 50", async () => {
+      await sendX(a.accountId, runnerA, [], { tooLarge: ["same.md"] });
+      await sendX(a.accountId, runnerA2, [], { tooLarge: ["same.md"] });
+      await sendX(b.accountId, runnerB, [], { tooLarge: ["same.md"] });
+      await sendX(a.accountId, runnerA, [], { gone: ["same.md"] });
+      expect(await notices(a.accountId, runnerA)).toEqual([]);
+      expect(await notices(a.accountId, runnerA2)).toEqual([{ file_name: "same.md", reason: "too_large" }]);
+      expect(await notices(b.accountId, runnerB)).toEqual([{ file_name: "same.md", reason: "too_large" }]);
+      await sendX(a.accountId, runnerA2, [], { tooLarge: Array.from({ length: 50 }, (_, i) => `cap${String(i).padStart(2, "0")}.md`) });
+      expect(await notices(a.accountId, runnerA2)).toHaveLength(50);
+      await sendX(a.accountId, runnerA2, [], { tooLarge: [] });
+      await sendX(b.accountId, runnerB, [], { tooLarge: [] });
+    });
+
+    it("deleted_locally flags an approved card of the placed repository and changes nothing about the card; another repository's card, another account's card, a proposed card and a made-up id are dropped", async () => {
+      const mine = await stored(a, runnerA, "flag me when my file is deleted");
+      await approve(mine);
+      const proposed = await stored(a, runnerA, "still waiting for review");
+      const otherRepo = await stored(a, runnerA2, "belongs to the other repository");
+      await approve(otherRepo);
+      const theirs = await stored(b, runnerB, "belongs to another account");
+      await approve(theirs);
+      const before = await card(mine);
+      await sendX(a.accountId, runnerA, [], { deletedLocally: [mine, proposed, otherRepo, theirs, randomUUID()] });
+      expect(await flagged(mine)).toEqual([{ runner_id: runnerA }]);
+      for (const id of [proposed, otherRepo, theirs]) expect(await flagged(id)).toEqual([]);
+      const after = await card(mine);
+      expect({ status: after.status, body: after.body, version: after.version }).toEqual({ status: before.status, body: before.body, version: before.version });
+      // The down read still answers the card: a wiped directory never wipes the cloud, and the next restore writes the file back.
+      expect((await down(a.accountId, runnerA)).memories.map((m) => m.id)).toContain(mine);
+      // A second report is the same flag (one per card).
+      await sendX(a.accountId, runnerA, [], { deletedLocally: [mine] });
+      expect(await flagged(mine)).toHaveLength(1);
+    });
+
+    it("the notices ride along even when the day's allowance is used up (the files are the only thing refused)", async () => {
+      await admin.query("DELETE FROM memory_entries WHERE account_id = $1 AND scope_ref = $2 AND status = 'rejected'", [b.accountId, refB]);
+      for (let i = 0; i < 100; i++) {
+        const body = `allowance ride along ${i}`;
+        await admin.query(
+          `INSERT INTO memory_entries (account_id, scope, scope_ref, kind, body, author_kind, provenance, status, content_sha256) VALUES ($1, 'repo', $2, 'fact', $3, 'runner_agent', $4::jsonb, 'rejected', $5)`,
+          [b.accountId, refB, body, JSON.stringify({ source_path: `r${i}.md`, file_sha: sha(body) }), sha(body)],
+        );
+      }
+      const out = await sendX(b.accountId, runnerB, [file("over the allowance again")], { tooLarge: ["rides.md"] });
+      expect(out.kind).toBe("rate_limited");
+      expect(await notices(b.accountId, runnerB)).toEqual([{ file_name: "rides.md", reason: "too_large" }]);
+      await sendX(b.accountId, runnerB, [], { tooLarge: [] });
+      await admin.query("DELETE FROM memory_entries WHERE account_id = $1 AND scope_ref = $2 AND status = 'rejected'", [b.accountId, refB]);
+    });
   });
 });

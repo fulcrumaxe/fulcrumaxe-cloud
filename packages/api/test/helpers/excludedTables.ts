@@ -30,7 +30,7 @@ export const EXCLUDED_TABLES: readonly string[] = [
   "interview_session_holds", "interview_turns", "invitations", "machine_cleanups",
   "machine_commands", "machine_jobs", "machine_login_requests", "machine_orphan_snapshots", "machine_park_jobs",
   "machine_provider_credentials", "machine_snapshots", "machine_usage_daily", "managed_servers", 
-  "memory_entry_evidence", "memory_entry_opens", "merge_conflict_rounds", "merge_queue_entries", "notify_deliveries",
+  "memory_entry_evidence", "memory_entry_local_deletes", "memory_entry_opens", "memory_sync_notices", "merge_conflict_rounds", "merge_queue_entries", "notify_deliveries",
   "onboarding_previews", "onboarding_tracks", "parked_work_items", "partner_escalations", "plan_imports",
   "plan_notice_acks", "plan_writeback_merges", "plan_writeback_receipts",
   "plan_writeback_settings", "plan_writebacks", "plane_merge_orders", "plane_parity_checks", "plane_push_attempts",
