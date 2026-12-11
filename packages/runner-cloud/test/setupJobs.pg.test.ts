@@ -36,7 +36,7 @@ describe("issuing project_setup and the plan route [pg]", () => {
         return { exists: head !== null, headOid: head, aheadBy: 0, defaultBranch: "main" };
       },
     }) as unknown as RunPullRequestPort;
-  const CLEAN = { empty: false, root: [{ name: "src", type: "tree" }, { name: "README.md", type: "blob" }], docs: null, epics: null };
+  const CLEAN = { empty: false, root: [{ name: "src", type: "tree", mode: 16384 }, { name: "README.md", type: "blob", mode: 33188 }], docs: null, epics: null };
   const layout = (answer: unknown = CLEAN, seen: unknown[] = []): SetupInstallPort => ({ repoLayout: async (input: unknown) => (seen.push(input), typeof answer === "function" ? (answer as () => unknown)() : answer) }) as unknown as SetupInstallPort;
   const depsFor = (over: Partial<RunnerCloudDeps> = {}): RunnerCloudDeps =>
     h.deps({
@@ -185,7 +185,7 @@ describe("issuing project_setup and the plan route [pg]", () => {
     const r = await rig();
     const jobsOf = async () => (await h.admin.query("SELECT count(*)::int AS n FROM machine_jobs WHERE setup_id = $1", [r.setupId])).rows[0].n as number;
     const seen: unknown[] = [];
-    const clash = layout({ empty: false, root: [{ name: "backend", type: "tree" }, { name: "scripts", type: "tree" }, { name: "src", type: "tree" }], docs: [{ name: "PRD.md", type: "blob" }, { name: "notes.md", type: "blob" }], epics: [{ name: "01-A1.md", type: "blob" }, { name: "mine.md", type: "blob" }] }, seen);
+    const clash = layout({ empty: false, root: [{ name: "backend", type: "tree", mode: 16384 }, { name: "scripts", type: "tree", mode: 16384 }, { name: "src", type: "tree", mode: 16384 }], docs: [{ name: "PRD.md", type: "blob", mode: 33188 }, { name: "notes.md", type: "blob", mode: 33188 }], epics: [{ name: "01-A1.md", type: "blob", mode: 33188 }, { name: "mine.md", type: "blob", mode: 33188 }] }, seen);
     const err = await issue(r, { setupInstall: clash }).then(() => null, (e: unknown) => e as { status: number; code: string; extra: { paths: string[] } });
     expect([err?.status, err?.code, err?.extra.paths]).toEqual([409, "layout_collision", ["backend", "docs/PRD.md", "epics/01-A1.md", "scripts"]]);
     expect(seen).toHaveLength(1);

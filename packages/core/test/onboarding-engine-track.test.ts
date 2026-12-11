@@ -137,6 +137,14 @@ describe('claudeDoneAt (Ruling 18: done while a live machine\'s latest hello say
     expect(await claudeDoneAt(runners, 'a', 'u', undefined)).toBeNull();
   });
   // D#845 ON-20b: the install step carries its setup's install pull request; no other step does, and with none recorded the step has no such keys.
+  it('bug 7: adopted shows on the install step only, and only once install is done', () => {
+    const done = buildEngineSteps(src({ install: '2026-01-01T00:00:00.000Z' }, { adopted: true }));
+    expect(done.filter((s) => 'adopted' in s).map((s) => s.step)).toEqual(['install']);
+    expect(done.find((s) => s.step === 'install')).toMatchObject({ state: 'done', adopted: true });
+    expect('adopted' in buildEngineSteps(src({}, { adopted: true })).find((s) => s.step === 'install')!).toBe(false);
+    expect('adopted' in buildEngineSteps(src({ install: '2026-01-01T00:00:00.000Z' })).find((s) => s.step === 'install')!).toBe(false);
+  });
+
   it('install carries setup_id, pr_number and pr_state from the sources, and only on the install step', () => {
     const installPr = { setup_id: '3c1c0b7e-0000-4000-8000-000000000001', pr_number: 12, pr_state: 'open' as const };
     const steps = buildEngineSteps(src({}, { installPr }));

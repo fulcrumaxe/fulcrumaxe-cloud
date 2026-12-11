@@ -78,6 +78,13 @@ describe('audit_write allowlist carries the engine bridge actions', () => {
     for (const action of ENGINE_AUDIT_ACTIONS) expect(one159).toContain(action);
   });
 
+  it("1210 lists exactly 1159's actions plus project.engine_adopted (keep the existing engine), and every engine action is still on it", () => {
+    const one159 = allowlistOf('1159_visual_qa_probe_audit.sql');
+    const one1210 = allowlistOf('1210_engine_adopted_audit.sql');
+    expect(one1210).toEqual([...one159, 'project.engine_adopted']);
+    for (const action of ENGINE_AUDIT_ACTIONS) expect(one1210).toContain(action);
+  });
+
   it('the action names are exactly the ones later rows depend on', () => {
     expect([...ENGINE_AUDIT_ACTIONS].sort()).toEqual([
       'engine_bridge.data_deleted',

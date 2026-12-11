@@ -245,6 +245,8 @@ export {
   setupPlanRun,
   type IssuedSetupJob,
 } from "./setupJobs.js";
+export { setupLayoutStateRun, type SetupLayoutState } from "./setupLayoutState.js";
+export { adoptExistingEngine, type AdoptedSetup } from "./setupAdopt.js";
 export { retryEngineStop } from "./engineStopRetry.js";
 export { readEngineBehind, readEngineLayoutOffer, readEngineUpdateCard, updateEngine, type EngineBehind, type EngineLayoutOffer, type EngineUpdateCard, type IssuedEngineUpdate } from "./engineUpdate.js";
 export { readAutoApply, readEngineUpdateAuto, runAutoEngineUpdateMerge, setEngineUpdateAuto, type AutoMergeOutcome, type EngineUpdateAutoRead } from "./engineUpdateAuto.js";

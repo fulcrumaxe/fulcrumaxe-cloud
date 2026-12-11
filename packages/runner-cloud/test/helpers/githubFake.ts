@@ -558,15 +558,17 @@ export class FakeGithub implements GithubClient {
       const text = Buffer.from(repo.contents.get(path) ?? path, "utf8");
       return createHash("sha1").update(`blob ${String(text.length)}\0`).update(text).digest("hex");
     };
-    const at = (prefix: string, withOid = false): { entries: Array<{ name: string; type: string; oid?: string }> } | Record<string, never> | null => {
+    const at = (prefix: string, withOid = false): { entries: Array<{ name: string; type: string; mode: number; oid?: string }> } | Record<string, never> | null => {
       if (prefix !== "" && (all.includes(prefix))) return {};
       const under = prefix === "" ? all : all.filter((f) => f.startsWith(`${prefix}/`)).map((f) => f.slice(prefix.length + 1));
       if (prefix !== "" && under.length === 0) return null;
       const names = new Map<string, string>();
       for (const f of under) names.set(f.split("/")[0]!, f.includes("/") ? "tree" : "blob");
-      return { entries: [...names].map(([name, type]) => ({ name, type, ...(withOid ? { oid: blobId(prefix === "" ? name : `${prefix}/${name}`) } : {}) })) };
+      // GraphQL types a symlink `blob` and tells it only by its mode (120000 = 40960); a tree is 040000 (16384), a file 100644 (33188)
+      const modeOf = (name: string, type: string): number => (type === "tree" ? 16384 : repo.links.includes(prefix === "" ? name : `${prefix}/${name}`) ? 40960 : 33188);
+      return { entries: [...names].map(([name, type]) => ({ name, type, mode: modeOf(name, type), ...(withOid ? { oid: blobId(prefix === "" ? name : `${prefix}/${name}`) } : {}) })) };
     };
-    return ok({ data: { repository: { defaultBranchRef: { name: repo.defaultBranch }, root: at(""), docs: at("docs", true), epics: at("epics"), team: at(".autonomous-team"), commands: at(".claude/commands") } } });
+    return ok({ data: { repository: { defaultBranchRef: { name: repo.defaultBranch }, root: at(""), docs: at("docs", true), epics: at("epics", true), team: at(".autonomous-team"), commands: at(".claude/commands") } } });
   }
 
   private gqlRunBranchState(v: Record<string, unknown>): GithubResponse {

@@ -255,16 +255,16 @@ export const SETUP_INSTALL_DOCUMENTS = Object.freeze({
 }`,
   /**
    * D#845 C-A1 (A36): the names of what is at the repository root, in `docs`, `epics`, `.autonomous-team` and `.claude/commands` on the default branch's head, each with its kind: the setup's layout check reads it before a job is issued.
-   * Names and kinds, and the object id of each file in `docs` (to tell the plan's own PRD from another): no file content, no commit, no author. A folder that does not exist is null.
+   * Names and kinds, and the object id of each file in `docs` and `epics` (to tell the plan's own PRD from another): no file content, no commit, no author. A folder that does not exist is null.
    */
   RepoLayout: `query RepoLayout($owner: String!, $name: String!) {
   repository(owner: $owner, name: $name) {
     defaultBranchRef { name }
-    root: object(expression: "HEAD:") { ... on Tree { entries { name type } } }
-    docs: object(expression: "HEAD:docs") { ... on Tree { entries { name type oid } } }
-    epics: object(expression: "HEAD:epics") { ... on Tree { entries { name type } } }
-    team: object(expression: "HEAD:.autonomous-team") { ... on Tree { entries { name type } } }
-    commands: object(expression: "HEAD:.claude/commands") { ... on Tree { entries { name type } } }
+    root: object(expression: "HEAD:") { ... on Tree { entries { name type mode } } }
+    docs: object(expression: "HEAD:docs") { ... on Tree { entries { name type mode oid } } }
+    epics: object(expression: "HEAD:epics") { ... on Tree { entries { name type mode oid } } }
+    team: object(expression: "HEAD:.autonomous-team") { ... on Tree { entries { name type mode } } }
+    commands: object(expression: "HEAD:.claude/commands") { ... on Tree { entries { name type mode } } }
   }
 }`,
   /** D#845 ON-20a (A30): the install pull request's state, its head commit and, per file, the path, change type and added and deleted line counts (counts only: no patch, no content). */

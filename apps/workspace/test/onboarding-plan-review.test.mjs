@@ -161,7 +161,7 @@ describe("what Approve sends", () => {
     on(byId(host, "install")[0], "click");
     await settle();
     await settle();
-    expect(calls.at(-2)).toMatchObject({ method: "POST", body: { version: 4 } });
+    expect(calls.find((c) => c.method === "POST")).toMatchObject({ method: "POST", body: { version: 4 } });
     expect(texts(host).join(" ")).toContain("GitHub couldn't be reached.");
   });
 });

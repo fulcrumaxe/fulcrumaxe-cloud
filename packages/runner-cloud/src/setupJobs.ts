@@ -170,7 +170,7 @@ export async function issueProjectSetup(deps: RunnerCloudDeps, principal: Sessio
   }
   const built = buildPlanFile({ kind: first.setup.kind, owner: first.repo.owner, name: first.repo.name, login: first.login, draft: first.draft, facts });
   // D#845 C-A1: before a job exists (and so before any runner work), the repository's files are listed and held against what the install writes.
-  await requireCleanLayout(deps.setupInstall, repo, built.plan);
+  const layout = await requireCleanLayout(deps.setupInstall, repo, built.plan);
   const now = (deps.now ?? (() => new Date()))();
   const issued = new Date(now.getTime());
   const expires = new Date(issued.getTime() + MACHINE_JOB_MAX_LIFE_S * 1000);
@@ -198,6 +198,10 @@ export async function issueProjectSetup(deps: RunnerCloudDeps, principal: Sessio
         WHERE account_id = $1 AND id = $2`,
       [principal.accountId, first.setup.id, first.release.version, attempt, JSON.stringify(built.plan.setup)],
     );
+    // Bug 7: when the install replaces plan files of our own earlier install, the row that records the start names them (paths only; no new action)
+    if (layout.replaced.length > 0) {
+      await client.query("SELECT audit_write('project.setup_started', $1::jsonb)", [JSON.stringify({ setup_id: first.setup.id, repo_id: first.setup.repoId, runner_id: first.runnerId, kind: first.setup.kind, replaced_plan_paths: layout.replaced })]);
+    }
     return { job_id: jobId, attempt };
   }));
 }

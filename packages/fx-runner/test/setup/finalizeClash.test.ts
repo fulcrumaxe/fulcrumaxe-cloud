@@ -3,8 +3,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, 
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { planFilePaths } from "@fulcrumaxe/runner-protocol";
-import { FINALIZE, FINALIZE_PLAN_PATH_EXISTS_EXIT } from "../../src/setup/guestScripts.js";
+import { CLASHING_CLASSES, PLAN_PATH_CASES, gitBlobId, planFilePaths } from "@fulcrumaxe/runner-protocol";
+import { FINALIZE, FINALIZE_PLAN_PATH_EXISTS_EXIT, UPDATE_COMMIT } from "../../src/setup/guestScripts.js";
 import { renderPlanFiles } from "../../src/setup/render.js";
 import { samplePlan } from "../helpers/machineJobFixture.js";
 
@@ -18,6 +18,7 @@ const PLAN_FILES = [
   { path: "epics/02-B2.md", content: "# Epic 2\n" },
   { path: ".autonomous-team/roadmap.json", content: '{"approved":true}\n' },
 ];
+const blobOf = (text: string): string => gitBlobId(text);
 const dirs: string[] = [];
 afterEach(() => {
   for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
@@ -89,7 +90,8 @@ describe("FINALIZE and a plan file that already exists (D#845 C-A1)", () => {
     const done = r.finalize();
     expect(done.status, done.stderr).toBe(0);
     expect(readFileSync(path.join(r.W, ".autonomous-team/roadmap.json"), "utf8")).toBe('{"approved":true}\n');
-    expect(readFileSync(path.join(r.W, ".autonomous-team/engine-install.json"), "utf8")).toBe("{}\n");
+    // the marker is kept, and now records the ids of the plan files written (bug 7)
+    expect(JSON.parse(readFileSync(path.join(r.W, ".autonomous-team/engine-install.json"), "utf8"))).toEqual({ plan_files: { "docs/PRD.md": `git:${blobOf("# Plan\n\nThe plan.\n")}`, "epics/01-A1.md": `git:${blobOf("# Epic 1\n")}`, "epics/02-B2.md": `git:${blobOf("# Epic 2\n")}` } });
     expect(r.g("rev-list", "--count", `${r.base}..HEAD`).stdout.trim()).toBe("1");
   });
 
@@ -163,5 +165,118 @@ describe("the paths the cloud checks are the paths the runner writes", () => {
     expect(planFilePaths(plan)).toEqual(written);
     const many = samplePlan({ roadmap: Array.from({ length: 120 }, (_, i) => ({ ...plan.roadmap[0]!, row_key: `K${i}` })) });
     expect(planFilePaths(many)).toEqual(renderPlanFiles(many, ["Context"]).map((f) => f.path).filter((p) => p.startsWith("docs/") || p.startsWith("epics/")));
+  });
+});
+
+const MARKER = ".autonomous-team/engine-install.json";
+const manifest = (ids: Record<string, string> | null): string => JSON.stringify(ids === null ? { engine_commit: "a".repeat(40) } : { engine_commit: "a".repeat(40), plan_files: Object.fromEntries(Object.entries(ids).map(([p, c]) => [p, `git:${gitBlobId(c)}`])) }) + "\n";
+
+describe("FINALIZE and a re-place over our own install (bug 7)", () => {
+  it("the shared plan path table: the script ends 0 for absent, same and ours_unchanged, and 73 for ours_edited, no_hash and foreign", () => {
+    for (const c of PLAN_PATH_CASES) {
+      const existing: Record<string, string | { link: string }> = {};
+      if (c.existing.kind === "file") existing[c.path] = c.existing.content;
+      else if (c.existing.kind === "symlink") existing[c.path] = { link: "../README.md" };
+      else if (c.existing.kind === "folder") existing[`${c.path}/inner.txt`] = "x\n";
+      if (c.marker.kind === "symlink") existing[MARKER] = { link: "../README.md" };
+      else if (c.marker.kind === "old") existing[MARKER] = manifest(null);
+      else if (c.marker.kind === "ids") existing[MARKER] = manifest({ [c.marker.at ?? c.path]: c.marker.content });
+      const r = rig(existing);
+      const done = r.finalize();
+      expect(done.status, `${c.name}: ${done.stderr}`).toBe(CLASHING_CLASSES.includes(c.expected) ? FINALIZE_PLAN_PATH_EXISTS_EXIT : 0);
+      if (CLASHING_CLASSES.includes(c.expected)) {
+        // the reason carries the first path, as before; nothing is written or committed
+        expect(done.stderr).toContain(`fx-setup: plan_path_exists: ${c.path}`);
+        expect(r.g("rev-parse", "HEAD").stdout.trim()).toBe(r.base);
+      }
+    }
+  });
+
+  it("S2: our unchanged files are replaced in one commit, and the manifest then holds the NEW ids (and keeps its other keys)", () => {
+    const r = rig({ "docs/PRD.md": "# the old PRD\n", "epics/01-A1.md": "# old epic\n", [MARKER]: manifest({ "docs/PRD.md": "# the old PRD\n", "epics/01-A1.md": "# old epic\n" }) });
+    const done = r.finalize();
+    expect(done.status, done.stderr).toBe(0);
+    expect(readFileSync(path.join(r.W, "docs/PRD.md"), "utf8")).toBe("# Plan\n\nThe plan.\n");
+    expect(r.g("rev-list", "--count", `${r.base}..HEAD`).stdout.trim()).toBe("1");
+    const written = JSON.parse(readFileSync(path.join(r.W, MARKER), "utf8"));
+    expect(written.engine_commit).toBe("a".repeat(40));
+    // the ids are the ones `git hash-object` gives the files now on disk
+    for (const [p, id] of Object.entries(written.plan_files as Record<string, string>)) expect(id).toBe(`git:${r.g("hash-object", "--", p).stdout.trim()}`);
+    expect(Object.keys(written.plan_files).sort()).toEqual(["docs/PRD.md", "epics/01-A1.md", "epics/02-B2.md"]);
+    expect(written.plan_files["docs/PRD.md"]).toBe(`git:${blobOf("# Plan\n\nThe plan.\n")}`);
+    // the committed tree holds the same manifest
+    expect(JSON.parse(r.g("show", `HEAD:${MARKER}`).stdout)).toEqual(written);
+  });
+
+  it("S3: an epic edited by a person is kept, byte for byte, and nothing else is written; S4: a foreign PRD with no marker is too", () => {
+    const edited = rig({ "docs/PRD.md": "# the old PRD\n", "epics/02-B2.md": "# edited by a person\n", [MARKER]: manifest({ "docs/PRD.md": "# the old PRD\n", "epics/02-B2.md": "# what we wrote\n" }) });
+    const done = edited.finalize();
+    expect(done.status).toBe(FINALIZE_PLAN_PATH_EXISTS_EXIT);
+    expect(done.stderr).toContain("plan_path_exists: epics/02-B2.md\n");
+    expect(done.stderr).not.toContain("docs/PRD.md");
+    expect(readFileSync(path.join(edited.W, "epics/02-B2.md"), "utf8")).toBe("# edited by a person\n");
+    expect(readFileSync(path.join(edited.W, "docs/PRD.md"), "utf8")).toBe("# the old PRD\n");
+    expect(edited.g("status", "--porcelain").stdout).toBe("");
+    const foreign = rig({ "docs/PRD.md": "# not ours\n" });
+    expect(foreign.finalize().status).toBe(FINALIZE_PLAN_PATH_EXISTS_EXIT);
+    expect(readFileSync(path.join(foreign.W, "docs/PRD.md"), "utf8")).toBe("# not ours\n");
+  });
+
+  it("S6: an old marker (no plan_files, or one that is not valid) and a differing PRD is refused; the files stay as they were", () => {
+    for (const m of [manifest(null), "{}\n", "not json\n", JSON.stringify({ plan_files: { "docs/PRD.md": "sha1:nope" } }) + "\n", JSON.stringify({ plan_files: ["docs/PRD.md"] }) + "\n"]) {
+      const r = rig({ "docs/PRD.md": "# the old PRD\n", [MARKER]: m });
+      const done = r.finalize();
+      expect(done.status, m).toBe(FINALIZE_PLAN_PATH_EXISTS_EXIT);
+      expect(readFileSync(path.join(r.W, "docs/PRD.md"), "utf8")).toBe("# the old PRD\n");
+    }
+  });
+
+  it("same content: identical PRD and epics are no clash in either check, with or without a marker", () => {
+    const r = rig({ "docs/PRD.md": "# Plan\n\nThe plan.\n", "epics/01-A1.md": "# Epic 1\n", "epics/02-B2.md": "# Epic 2\n" });
+    expect(r.finalize().status).toBe(0);
+  });
+
+  it("mixed: one clash refuses the whole install: no file is written even when other paths could be", () => {
+    const r = rig({ "docs/PRD.md": "# the old PRD\n", "epics/01-A1.md": "# edited\n", [MARKER]: manifest({ "docs/PRD.md": "# the old PRD\n", "epics/01-A1.md": "# written\n" }) });
+    expect(r.finalize().status).toBe(FINALIZE_PLAN_PATH_EXISTS_EXIT);
+    expect(readFileSync(path.join(r.W, "docs/PRD.md"), "utf8")).toBe("# the old PRD\n");
+    expect(existsSync(path.join(r.W, "epics/02-B2.md"))).toBe(false);
+  });
+
+  it("ids the base recorded for a file that is still there are carried over; ones for a file that is gone are dropped", () => {
+    const r = rig({ "epics/09-OLD.md": "# an older epic\n", "docs/PRD.md": "# the old PRD\n", [MARKER]: manifest({ "docs/PRD.md": "# the old PRD\n", "epics/09-OLD.md": "# an older epic\n", "epics/08-GONE.md": "# gone\n" }) });
+    expect(r.finalize().status).toBe(0);
+    const written = JSON.parse(readFileSync(path.join(r.W, MARKER), "utf8")).plan_files as Record<string, string>;
+    expect(written["epics/09-OLD.md"]).toBe(`git:${blobOf("# an older epic\n")}`);
+    expect(written).not.toHaveProperty("epics/08-GONE.md");
+  });
+});
+
+describe("UPDATE_COMMIT keeps the plan files' ids (bug 7)", () => {
+  it("an engine update that rewrote the marker without plan_files leaves them as the base recorded them", () => {
+    const ids = { "docs/PRD.md": "# the old PRD\n" };
+    const r = rig({ "docs/PRD.md": "# the old PRD\n", [MARKER]: manifest(ids) });
+    // the engine's own bootstrap refreshed the marker and dropped the key it does not know
+    writeFileSync(path.join(r.W, MARKER), JSON.stringify({ engine_commit: "b".repeat(40) }) + "\n");
+    const S = path.join(path.dirname(r.W), "stage");
+    const done = run(path.dirname(r.W), "sh", ["-c", UPDATE_COMMIT, "fx-setup", r.W, S, "9.9.9", "1700000000 +0000", r.base], { GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@localhost" });
+    expect(done.status, done.stderr).toBe(0);
+    const committed = JSON.parse(r.g("show", `HEAD:${MARKER}`).stdout);
+    expect(committed.engine_commit).toBe("b".repeat(40));
+    expect(committed.plan_files).toEqual({ "docs/PRD.md": `git:${blobOf("# the old PRD\n")}` });
+  });
+
+  it("an update that kept plan_files, or a base with none, changes nothing about them", () => {
+    const kept = rig({ [MARKER]: manifest({ "docs/PRD.md": "# the old PRD\n" }) });
+    const S = path.join(path.dirname(kept.W), "stage");
+    const same = JSON.stringify({ engine_commit: "c".repeat(40), plan_files: { "docs/PRD.md": `git:${"d".repeat(40)}` } }) + "\n";
+    writeFileSync(path.join(kept.W, MARKER), same);
+    expect(run(path.dirname(kept.W), "sh", ["-c", UPDATE_COMMIT, "fx-setup", kept.W, S, "9.9.9", "1700000000 +0000", kept.base], { GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@localhost" }).status).toBe(0);
+    expect(kept.g("show", `HEAD:${MARKER}`).stdout).toBe(same);
+    const old = rig({ [MARKER]: manifest(null) });
+    const S2 = path.join(path.dirname(old.W), "stage");
+    writeFileSync(path.join(old.W, MARKER), JSON.stringify({ engine_commit: "e".repeat(40) }) + "\n");
+    expect(run(path.dirname(old.W), "sh", ["-c", UPDATE_COMMIT, "fx-setup", old.W, S2, "9.9.9", "1700000000 +0000", old.base], { GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@localhost" }).status).toBe(0);
+    expect(JSON.parse(old.g("show", `HEAD:${MARKER}`).stdout)).toEqual({ engine_commit: "e".repeat(40) });
   });
 });

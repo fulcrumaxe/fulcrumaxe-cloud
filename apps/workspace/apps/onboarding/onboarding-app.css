@@ -44,6 +44,9 @@
 }
 .ob-btn:hover:not(:disabled), .ob-btn:focus-visible { border-color: var(--accent, #1aff80); }
 .ob-btn-primary { border-color: var(--accent, #1aff80); }
+.ob-layout { margin: 8px 0 0; }
+.ob-layout p { margin: 0 0 6px; }
+.ob-btn-text { border-color: transparent; background: none; text-decoration: underline; }
 .ob-btn:disabled { opacity: 0.5; cursor: default; }
 .ob-btn[hidden], .ob-form[hidden] { display: none; }
 

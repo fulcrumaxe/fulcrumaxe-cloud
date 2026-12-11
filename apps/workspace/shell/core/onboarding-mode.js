@@ -92,6 +92,8 @@ function parseEngine(list) {
       entry.pr_number = s.pr_number;
       entry.pr_state = s.pr_state;
     }
+    // Bug 7: the install step was finished by keeping the engine already in the repository.
+    if (s.step === "install" && s.adopted === true) entry.adopted = true;
     steps.push(entry);
   }
   return steps;

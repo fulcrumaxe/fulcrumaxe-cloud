@@ -444,6 +444,7 @@ describe('ask_routes (0836)', () => {
       'onboarding.track_chosen',
       'runner.device_approved',
       'runner.device_denied',
+      'project.engine_adopted',
       'project.setup_started',
       'project.plan_approved',
       'project.install_merged',
