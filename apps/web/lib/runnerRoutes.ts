@@ -58,6 +58,8 @@ const leases: RunnerLeaseOps = {
   planePushReportContext: async (input) => (await requireWorker()).planePushReportContext(input),
   planePushRecordReport: async (input) => (await requireWorker()).planePushRecordReport(input),
   memoryProposals: async (input) => (await requireWorker()).memoryProposals(input),
+  memorySync: async (input) => (await requireWorker()).memorySync(input),
+  memorySyncDown: async (input) => (await requireWorker()).memorySyncDown(input),
   appPublish: async (input) => (await requireWorker()).appPublish(input),
   appPublishReady: async () => (await requireWorker()).appPublishReady(),
 };

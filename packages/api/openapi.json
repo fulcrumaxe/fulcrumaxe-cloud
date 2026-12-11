@@ -15693,7 +15693,7 @@
       "get": {
         "operationId": "listHetznerServers",
         "summary": "The Hetzner Cloud servers of this account that have not been deleted, newest first",
-        "description": "Session only, owner or admin. Each entry has the same fields as one server (`runner_id`, `status_at`, `kept`, `last_seen_at`, and `placed_projects`, the projects placed on its runner, which only an owner or admin is sent). Reads the account's own rows only; it does not open the token and does not call Hetzner. With `repo_id`, only the server (not being deleted) whose runner holds that repo's placement: none, or one.",
+        "description": "Session only, owner or admin. Each entry has the same fields as one server (`runner_id`, `status_at`, `kept`, `last_seen_at`, and `placed_projects`, the projects placed on its runner, and `unsynced_memories`, how many memory files its runner says are not saved yet and when it said so (both null when it never said), which only an owner or admin is sent). Reads the account's own rows only; it does not open the token and does not call Hetzner. With `repo_id`, only the server (not being deleted) whose runner holds that repo's placement: none, or one.",
         "security": [
           {
             "session": []
@@ -15959,6 +15959,34 @@
                               ],
                               "additionalProperties": false
                             }
+                          },
+                          "unsynced_memories": {
+                            "type": "object",
+                            "properties": {
+                              "count": {
+                                "anyOf": [
+                                  {
+                                    "type": "integer",
+                                    "minimum": -9007199254740991,
+                                    "maximum": 9007199254740991
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "as_of": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "count",
+                              "as_of"
+                            ],
+                            "additionalProperties": false
                           }
                         },
                         "required": [
@@ -16366,6 +16394,34 @@
                         ],
                         "additionalProperties": false
                       }
+                    },
+                    "unsynced_memories": {
+                      "type": "object",
+                      "properties": {
+                        "count": {
+                          "anyOf": [
+                            {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "as_of": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "count",
+                        "as_of"
+                      ],
+                      "additionalProperties": false
                     }
                   },
                   "required": [
@@ -17203,6 +17259,34 @@
                         ],
                         "additionalProperties": false
                       }
+                    },
+                    "unsynced_memories": {
+                      "type": "object",
+                      "properties": {
+                        "count": {
+                          "anyOf": [
+                            {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "as_of": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "count",
+                        "as_of"
+                      ],
+                      "additionalProperties": false
                     }
                   },
                   "required": [

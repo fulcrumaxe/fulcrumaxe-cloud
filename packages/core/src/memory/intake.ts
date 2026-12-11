@@ -53,6 +53,7 @@ export const MEMORY_INTAKE_REASONS = [
   'role_mismatch',
   'item_not_terminal',
   'role_full',
+  'previously_rejected',
 ] as const;
 export type MemoryIntakeReason = (typeof MEMORY_INTAKE_REASONS)[number];
 
@@ -111,6 +112,12 @@ export interface IngestMemoryProposalsInput {
   dialRepoId?: string | null;
   backend?: string;
   modelId?: string;
+  /**
+   * D#601 memory sync: set only by `ingestMemorySync` (syncIntake.ts), once per file. The proposal then comes from a file on a machine, not from a run: its provenance names the file (name and sha256, never the
+   * text or a directory) and no run, and the same words a person rejected in this repository in the last `MEMORY_SYNC_REJECTED_WINDOW_DAYS` days are refused `previously_rejected` (a rejected file would
+   * otherwise return every cycle). `runId` is not read for such a proposal.
+   */
+  syncFile?: { name: string; sha256: string };
 }
 
 export type IngestMemoryProposalsResult = { status: 'none' } | { status: 'already_ingested' } | ({ status: 'ingested' } & MemoryProposalsEvent);
@@ -191,6 +198,11 @@ async function addEvidence(client: PoolClient, input: Omit<IngestMemoryProposals
   await client.query('INSERT INTO memory_entry_evidence (account_id, entry_id, run_id) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING', [input.accountId, entryId, input.runId]);
 }
 
+/** The one proposal's checks and write, in the order the file header lists them. `ingestMemorySync` runs it for each file of a sync batch. */
+export const ingestOne = considerOne;
+/** How long a person's rejection keeps the same words from coming back from a file on a machine. Matches the 90-day retire sweep. */
+export const MEMORY_SYNC_REJECTED_WINDOW_DAYS = 90;
+
 async function considerOne(
   client: PoolClient,
   input: Omit<IngestMemoryProposalsInput, 'pool'>,
@@ -236,11 +248,20 @@ async function considerOne(
     if (scope === 'role' && same.status === 'proposed') await addEvidence(client, input, same.id);
     return { reason: 'duplicate' };
   }
+  if (input.syncFile !== undefined) {
+    const rejected = await client.query<{ body: string }>(
+      `SELECT body FROM memory_entries
+        WHERE account_id = $1 AND scope = $2 AND scope_ref IS NOT DISTINCT FROM $3 AND status = 'rejected' AND updated_at > now() - make_interval(days => $4::integer)
+        ORDER BY updated_at DESC LIMIT ${Number(DECLINED_LOOKUP_MAX)}`,
+      [input.accountId, scope, scopeRef, MEMORY_SYNC_REJECTED_WINDOW_DAYS],
+    );
+    if (rejected.rows.some((r) => normalizedMemoryHash(r.body) === hash)) return { reason: 'previously_rejected' };
+  }
   if (scope === 'role' && rows.length >= MEMORY_ROLE_MAX_ENTRIES) return { reason: 'role_full' };
   if (rows.filter((r) => r.status === 'proposed').length >= MEMORY_PENDING_MAX_PER_SCOPE) return { reason: 'pending_full' };
 
   const provenance = {
-    source_run_id: input.runId,
+    ...(input.syncFile === undefined ? { source_run_id: input.runId } : { source_path: input.syncFile.name, file_sha: input.syncFile.sha256 }),
     ...(input.backend !== undefined && LABEL_RE.test(input.backend) ? { backend: input.backend } : {}),
     ...(input.modelId !== undefined && LABEL_RE.test(input.modelId) ? { model_id: input.modelId } : {}),
     input_trust_classes: ['untrusted'],

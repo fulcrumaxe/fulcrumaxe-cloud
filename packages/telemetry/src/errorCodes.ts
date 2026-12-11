@@ -690,6 +690,8 @@ export const OWN_ERROR_CODES: readonly string[] = [
   "role_mismatch",
   "item_not_terminal",
   "role_full",
+  // Memory sync (D#601): a file whose words a person rejected in the last 90 days. A runner-facing reason only; it never reaches a screen.
+  "previously_rejected",
   "needs_second_repo",
   "role_batch_refused",
   "role_intake_failed",

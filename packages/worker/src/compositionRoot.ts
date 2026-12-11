@@ -66,6 +66,7 @@ import { loadGitTicketSigner } from "./gitTicketSigner.js";
 import { createRunnerGitTicketFacade, type RunnerGitTicketFacade } from "./runnerGitTicket.js";
 import { createRunnerPlanePushFacade, type RunnerPlanePushFacade } from "./runnerPlanePush.js";
 import { createRunnerMemoryProposalsFacade, type RunnerMemoryProposalsFacade } from "./runnerMemoryProposals.js";
+import { createRunnerMemorySyncFacade, type RunnerMemorySyncFacade } from "./runnerMemorySync.js";
 import { createRunnerAppPublishFacade, type RunnerAppPublishDeps, type RunnerAppPublishFacade } from "./runnerAppPublish.js";
 import { createRunnerPlaneMergeStore, type RunnerPlaneMergeStore } from "./runnerPlaneMerge.js";
 import { createPlanePublish, createPublishSettler, type PlanePublish, type PlanePublishDeps } from "./planePublish.js";
@@ -241,7 +242,7 @@ export interface CreateWorkerOptions {
  * worker's own sweep/kick only, never directly callable from a user request.
  * H14c-3b's CARRY-28 enforces caller authorisation.
  */
-export interface Worker extends PlanePublish, Pick<SurveyStartFacade, "startSurveyRun" | "endSurveyAtDeadline">, RunActionFacade, RunnerLeaseFacade, RunnerClaimFacade, RunnerDoneFacade, RunnerGitTicketFacade, RunnerPlanePushFacade, RunnerMemoryProposalsFacade, RunnerAppPublishFacade, RunnerQueueSweeper, RunnerLeaseSweeper, Pick<RunHandoffs, "sweepRunHandoffs" | "completeRunHandoff" | "completeHandoffOnDone">, RunnerNoticeSweeper, InvariantSweeper, Pick<StageResume, "sweepParkedStages">, Pick<GateReask, "wakeMergeGate" | "wakeConflictingSiblings">, PreviewFacade, RetryFacade, AdvanceFacade, ResumeFacade, ContinueFacade {
+export interface Worker extends PlanePublish, Pick<SurveyStartFacade, "startSurveyRun" | "endSurveyAtDeadline">, RunActionFacade, RunnerLeaseFacade, RunnerClaimFacade, RunnerDoneFacade, RunnerGitTicketFacade, RunnerPlanePushFacade, RunnerMemoryProposalsFacade, RunnerMemorySyncFacade, RunnerAppPublishFacade, RunnerQueueSweeper, RunnerLeaseSweeper, Pick<RunHandoffs, "sweepRunHandoffs" | "completeRunHandoff" | "completeHandoffOnDone">, RunnerNoticeSweeper, InvariantSweeper, Pick<StageResume, "sweepParkedStages">, Pick<GateReask, "wakeMergeGate" | "wakeConflictingSiblings">, PreviewFacade, RetryFacade, AdvanceFacade, ResumeFacade, ContinueFacade {
   registry: ExecutionTargetRegistry;
   /** EB-8a: signs an engine bridge command with the job-signing key; null while that key is not configured (the pull route then answers 503). */
   engineCommandSigner: Pick<JobSigner, "keyId" | "signEngineCommand" | "signSandboxCommand" | "signMachineJob" | "signAppBackendJob" | "signMachineCommand"> | null;
@@ -617,6 +618,7 @@ export async function buildWorker(options: BuildWorkerOptions): Promise<BuiltWor
       ...runnerGitTickets,
       ...runnerPlanePush,
       ...createRunnerMemoryProposalsFacade(pools.runnerPool),
+      ...createRunnerMemorySyncFacade(pools.runnerPool),
       ...createRunnerAppPublishFacade(pools.runnerPool, options.ports.appPublishTree),
       ...runnerLeaseSweep,
       sweepRunHandoffs: runHandoffs.sweepRunHandoffs,
@@ -719,6 +721,8 @@ export function createWorker(options: CreateWorkerOptions): Promise<Worker> {
       planePushReportContext,
       planePushRecordReport,
       memoryProposals,
+      memorySync,
+      memorySyncDown,
       appPublish,
       appPublishReady,
       sweepRunnerLeases,
@@ -826,6 +830,8 @@ export function createWorker(options: CreateWorkerOptions): Promise<Worker> {
         openPublicPullRequest,
         planePushRecordReport,
         memoryProposals,
+        memorySync,
+        memorySyncDown,
         appPublish,
         appPublishReady,
         sweepRunnerLeases,

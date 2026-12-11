@@ -84,6 +84,11 @@ export interface ServerView {
   boot: BootView | null;
   /** Owners and admins only: the projects placed on this server's runner. The key is absent, not empty, for anyone else. */
   placed_projects?: Array<{ repo_id: string; name: string }>;
+  /**
+   * Owners and admins only (the key is absent for anyone else): how many memory files the server's runner says it holds that are new or changed and not yet sent or refused, and when it said so. Derived on each read from the
+   * runner's own last report, never stamped here. Both are null when the runner never reported (an older build, or no memory sync): the delete sheet then says it cannot tell. Absent when the server has no runner yet.
+   */
+  unsynced_memories?: { count: number | null; as_of: string | null };
 }
 export interface BootView {
   stage: string;
@@ -260,7 +265,16 @@ async function present(ctx: ServerCtx, rows: Row[]): Promise<ServerView[]> {
         WHERE p.account_id = $1 AND p.runner_id = ANY($2::uuid[]) ORDER BY name, r.id`, [accountId, runnerIds])).rows);
     for (const p of placed) by.set(p.runner_id, [...(by.get(p.runner_id) ?? []), { repo_id: p.repo_id, name: p.name }]);
   }
-  return views.map((v, i) => ({ ...v, placed_projects: (rows[i]!.runner_id === null ? undefined : by.get(rows[i]!.runner_id!)) ?? [] }));
+  const reported = new Map<string, { count: number | null; as_of: string | null }>();
+  if (runnerIds.length > 0) {
+    const mem = await withTenant(ctx.pool, accountId, userId, async (c) => (await c.query<{ id: string; memory_unsynced: number | null; memory_unsynced_at: Date | null }>(
+      `SELECT id, memory_unsynced, memory_unsynced_at FROM runners WHERE account_id = $1 AND id = ANY($2::uuid[]) AND revoked_at IS NULL`, [accountId, runnerIds])).rows);
+    for (const m of mem) reported.set(m.id, { count: m.memory_unsynced, as_of: m.memory_unsynced_at === null ? null : m.memory_unsynced_at.toISOString() });
+  }
+  return views.map((v, i) => {
+    const runnerId = rows[i]!.runner_id;
+    return { ...v, placed_projects: (runnerId === null ? undefined : by.get(runnerId)) ?? [], ...(runnerId === null || !reported.has(runnerId) ? {} : { unsynced_memories: reported.get(runnerId)! }) };
+  });
 }
 
 /** One of the account's servers, or null. The id must be a UUID (the caller checks; a malformed one never reaches the database). */

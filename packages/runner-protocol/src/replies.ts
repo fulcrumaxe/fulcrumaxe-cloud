@@ -283,6 +283,34 @@ export const MemoryProposalsReply = z.object({ status: z.enum(["ingested", "alre
 export type MemoryProposalsReply = z.infer<typeof MemoryProposalsReply>;
 
 /**
+ * D#601 memory sync: 200 from POST memory-sync. One entry per file, in the order sent: the name the runner chose and what the cloud did, as a fixed word; `stored` also names the new card's id. Never a byte of any
+ * file's text. `already_known` counts `duplicate` and `previously_rejected` (not errors: the runner stops re-sending that sha); `refused` counts the rest, `pending_full` included (twenty cards already wait for
+ * review, so the runner stops sending until the queue drains).
+ */
+export const MEMORY_SYNC_RESULTS = ["stored", "duplicate", "previously_rejected", "secret_detected", "pending_full", "invalid_message", "invalid_proposal", "scope_unresolved"] as const;
+export const MemorySyncReply = z
+  .object({
+    stored: z.number().int().min(0).max(20),
+    already_known: z.number().int().min(0).max(20),
+    refused: z.number().int().min(0).max(20),
+    files: z.array(z.object({ name: z.string().max(132), result: z.enum(MEMORY_SYNC_RESULTS), id: z.string().uuid().optional() }).strict()).max(20),
+  })
+  .strict();
+export type MemorySyncReply = z.infer<typeof MemorySyncReply>;
+/**
+ * D#601 memory sync: 200 from GET memory-sync. The approved repository-scope memories of the project placed on this runner (the repository's cap is 200), and the ids of that repository's memories that are no longer
+ * approved (retired, deleted or replaced by a newer version; the 400 most recently changed), so the runner can remove the files it wrote for them. A purged id is in neither list, and its file is left alone.
+ * A runner with no placed project, or whose repository the cloud cannot name, gets two empty lists.
+ */
+export const MemorySyncDownReply = z
+  .object({
+    memories: z.array(z.object({ id: z.string().uuid(), version: z.number().int().min(1), kind: z.enum(["convention", "command", "fact", "gotcha", "preference", "decision"]), body: z.string().min(1).max(1024), why: z.string().max(256).nullable(), content_sha256: z.string().regex(/^[0-9a-f]{64}$/) }).strict()).max(200),
+    not_approved: z.array(z.string().uuid()).max(400),
+  })
+  .strict();
+export type MemorySyncDownReply = z.infer<typeof MemorySyncDownReply>;
+
+/**
  * D#473 FA-10b2: 200 from app-publish. The ids of the app and of the new PENDING version, the version hash the owner will see, and whether this publish made the app. `marketplace_submitted` is always false here: a request to submit is
  * accepted when the marketplace is on and recorded nowhere (FA-17 owns submission). Nothing in it approves or installs anything.
  */
@@ -376,6 +404,8 @@ export const RUNNER_REPLIES = {
   plane_push_pairing: PlanePushPairingReply,
   plane_push_report: PlanePushReportReply,
   memory_proposals: MemoryProposalsReply,
+  memory_sync: MemorySyncReply,
+  memory_sync_down: MemorySyncDownReply,
   app_publish: AppPublishReply,
   plane_merge_claim: PlaneMergeClaimReply,
   plane_merge_verify: PlaneMergeVerifyReply,

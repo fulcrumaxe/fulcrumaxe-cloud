@@ -707,6 +707,39 @@ export type MemoryProposalsMessage = z.infer<typeof MemoryProposalsMessage>;
 export const MEMORY_PROPOSALS_PATH = "/api/runner/memory-proposals";
 
 /**
+ * D#601 memory sync: what a runner found in the memory directory of its placed project, sent on its own (no run, no terminal: a managed server has neither). The consent is the Memory queue: every file becomes
+ * a `proposed` card written by the runner, which a person opens and approves, so nothing here is recalled before then. A file is a name (the file name only, never a directory), the sha256 of the file's bytes,
+ * a kind, the body after the frontmatter and a short reason. The scope is always the repository the cloud placed on this runner, read from the cloud's own rows: it is not a field here, and neither are an account,
+ * a role or an item. `unsynced` is how many files the runner still holds that are not saved (new or changed, neither sent nor refused); a message with no files is a status report.
+ */
+export const MAX_MEMORY_SYNC_FILES = 20;
+export const MEMORY_SYNC_MAX_UNSYNCED = 100_000;
+export const MEMORY_SYNC_WHY_MAX_BYTES = 256;
+/** A file name inside the memory directory: a letter or digit first, a closed set of characters, `.md`. */
+export const MEMORY_SYNC_FILE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.md$/;
+export const MemorySyncFile = z
+  .object({
+    name: z.string().regex(MEMORY_SYNC_FILE_NAME),
+    sha256: z.string().regex(/^[0-9a-f]{64}$/),
+    kind: z.enum(MEMORY_PROPOSAL_KINDS),
+    body: z.string().min(1).max(MEMORY_PROPOSAL_BODY_MAX_BYTES).regex(MEMORY_PROPOSAL_TEXT).refine((b) => new TextEncoder().encode(b).length <= MEMORY_PROPOSAL_BODY_MAX_BYTES),
+    why: z.string().min(1).max(MEMORY_SYNC_WHY_MAX_BYTES).regex(MEMORY_PROPOSAL_TEXT).refine((b) => new TextEncoder().encode(b).length <= MEMORY_SYNC_WHY_MAX_BYTES).optional(),
+  })
+  .strict();
+export type MemorySyncFile = z.infer<typeof MemorySyncFile>;
+export const MemorySyncMessage = z
+  .object({ files: z.array(MemorySyncFile).max(MAX_MEMORY_SYNC_FILES), unsynced: z.number().int().min(0).max(MEMORY_SYNC_MAX_UNSYNCED) })
+  .strict()
+  .superRefine((m, ctx) => {
+    if (new Set(m.files.map((f) => f.name)).size !== m.files.length) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "a file name appears once", path: ["files"] });
+  });
+export type MemorySyncMessage = z.infer<typeof MemorySyncMessage>;
+/** The one signed route of the memory sync: POST sends files and the unsaved count (at most one in 5 minutes per runner), GET answers the approved memories to write down. */
+export const MEMORY_SYNC_PATH = "/api/runner/memory-sync";
+export const MEMORY_SYNC_MIN_INTERVAL_SECONDS = 300;
+export const MEMORY_SYNC_STORED_PER_DAY = 100;
+
+/**
  * D#473 FA-10b2: publish an app folder of a connected repository at an exact commit. The account, the runner and the user the version is credited to are the cloud's own rows, never this body; the body only names which
  * repository (one of the account's), which commit (40 hex, never a branch) and which folder. `submit_to_marketplace` is accepted and validated; the answer says it was not submitted (marketplace review is a later step).
  */
@@ -1051,6 +1084,7 @@ export const RUNNER_MESSAGES = {
   plane_push_pairing: PlanePushPairingMessage,
   plane_push_report: PlanePushReportMessage,
   memory_proposals: MemoryProposalsMessage,
+  memory_sync: MemorySyncMessage,
   app_publish: AppPublishMessage,
   plane_merge_claim: PlaneMergeClaimMessage,
   plane_merge_verify: PlaneMergeVerifyMessage,

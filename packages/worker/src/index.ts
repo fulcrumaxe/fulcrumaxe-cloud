@@ -8,6 +8,7 @@ export { PUBLIC_UNAVAILABLE_NOTE, mayRetryPublish, createPublishSettler, type Op
 export type { PlaneMergeOrder, PlaneMergeState, RunnerPlaneMergeStore } from "./runnerPlaneMerge.js";
 export type { RunnerAppPublishFacade } from "./runnerAppPublish.js";
 export type { RunnerMemoryProposalsFacade } from "./runnerMemoryProposals.js";
+export type { RunnerMemorySyncFacade } from "./runnerMemorySync.js";
 export type { RunnerPlanePushFacade, PlanePushGrantResult, PlanePushPairing, PlanePushPairingResult, PlanePushRecordInput, PlanePushRecordResult, PlanePushReportContextResult } from "./runnerPlanePush.js";
 export type { RunnerGitTicketFacade, GitTicketContext, GitTicketContextResult, SignGitTicketInput, SignedGitTicket } from "./runnerGitTicket.js";
 export type { RunnerLimits, RunnerLimitsSource } from "./runnerLimits.js";
