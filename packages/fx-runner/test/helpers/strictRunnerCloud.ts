@@ -5,7 +5,7 @@ import type { AddressInfo } from "node:net";
 import {
   CLAIM_IDLE_RETRY_AFTER_SECONDS, ClaimMessage, ClaimReply, DoneMessage, DoneReply, DoneRetryReply, EventsMessage, EventsReply, HeartbeatMessage, HelloMessage,
   HeartbeatReply, HelloReply, SeqNotIncreasingReply, StopReply, WAKE_CAPABILITY, WakeGrant, jwkThumbprint, verifyRunnerRequest, type Ed25519Jwk, type LocalOnlyEvent,
-  KVM_FACT_CAPABILITY, KVM_FACT_HELLO_CAPABILITY, PLATFORM_FACT_CAPABILITY, PLATFORM_FACT_HELLO_CAPABILITY, PREFLIGHT_CAPABILITY, PREFLIGHT_HELLO_CAPABILITY, MEM_PROPOSAL_CAPABILITY, MEMORY_PROPOSALS_PATH, MemoryProposalsMessage, MemoryProposalsReply, MEM_SYNC_CAPABILITY, MEMORY_SYNC_PATH, MemorySyncMessage, MemorySyncReply, MEMORY_SYNC_RESULTS,
+  KVM_FACT_CAPABILITY, KVM_FACT_HELLO_CAPABILITY, PLATFORM_FACT_CAPABILITY, PLATFORM_FACT_HELLO_CAPABILITY, PREFLIGHT_CAPABILITY, PREFLIGHT_HELLO_CAPABILITY, MEM_PROPOSAL_CAPABILITY, MEMORY_PROPOSALS_PATH, MemoryProposalsMessage, MemoryProposalsReply, MEM_SYNC_CAPABILITY, MEMORY_SYNC_PATH, MemorySyncMessage, MemorySyncReply, MemorySyncDownReply, MEMORY_SYNC_RESULTS,
   type SignedJob, type StopReason,
 } from "@fulcrumaxe/runner-protocol";
 
@@ -44,6 +44,8 @@ export interface FakeMemorySync {
   unsynced: number | undefined;
   calls: number;
   rateLimitNext: number | undefined;
+  /** The GET (down): what the cloud answers (`memories` as the real route's reply holds them, `not_approved` ids), how many GETs were taken, and a status to answer instead (once) to test the runner's backoff. */
+  down: { memories: Array<{ id: string; version: number; kind: string; body: string; why: string | null }>; not_approved: string[]; calls: number; failNext: number | undefined };
 }
 
 /**
@@ -165,7 +167,7 @@ export async function startStrictRunnerCloud(): Promise<StrictRunnerCloud> {
     bindClaimsTo: RIG_IDENTITY,
     wake: { enabled: false, oldCloud: false, epoch: 0, dueAt: null, pollSeconds: 20, tokens: [], failNext: 0 },
     memory: { oldCloud: false, refuse: [], taken: new Map(), forceError: undefined },
-    memorySync: { oldCloud: false, results: {}, taken: [], unsynced: undefined, calls: 0, rateLimitNext: undefined },
+    memorySync: { oldCloud: false, results: {}, taken: [], unsynced: undefined, calls: 0, rateLimitNext: undefined, down: { memories: [], not_approved: [], calls: 0, failNext: undefined } },
     kvmCloud: "unlisted",
     preflightCloud: "unlisted",
     platformCloud: "unlisted",
@@ -214,19 +216,32 @@ export async function startStrictRunnerCloud(): Promise<StrictRunnerCloud> {
         return send(200, { epoch: state.wake.epoch, due_at: state.wake.dueAt });
       }
       if (path === MEMORY_SYNC_PATH) {
-        if (req.method !== "POST") return refuse(405, "method_not_allowed");
+        if (req.method !== "POST" && req.method !== "GET") return refuse(405, "method_not_allowed");
         const raw = await readBody(req);
         if (!raw) return refuse(413, "body_too_large");
         const headers = Object.fromEntries(Object.entries(req.headers).map(([k, v]) => [k, Array.isArray(v) ? v.join(", ") : v]));
         let verified;
         try {
-          verified = await verifyRunnerRequest({ method: "POST", url: `${state.origin}${path}`, headers: headers as Record<string, string | undefined>, body: raw.toString("utf8") }, (keyid) => jwks.get(keyid));
+          verified = await verifyRunnerRequest({ method: req.method, url: `${state.origin}${path}`, headers: headers as Record<string, string | undefined>, body: raw.toString("utf8") }, (keyid) => jwks.get(keyid));
         } catch {
           return refuse(401, "unauthorized");
         }
         if (!keys.has(verified.keyid)) return refuse(401, "unauthorized");
         if (!verified.nonce || nonces.has(verified.nonce)) return refuse(409, "nonce_reused");
         nonces.add(verified.nonce);
+        if (req.method === "GET") {
+          // The real GET: no body, the same signature, the hello's capability, two lists (the memories carry their content hash). Not recorded in `seen`, which counts the POSTs.
+          if (raw.length > 0) return refuse(400, "invalid_message");
+          if (!helloAskedSync) return refuse(403, "capability_missing");
+          const down = state.memorySync.down;
+          down.calls += 1;
+          if (down.failNext !== undefined) {
+            const status = down.failNext;
+            down.failNext = undefined;
+            return refuse(status, "unavailable");
+          }
+          return send(200, MemorySyncDownReply.parse({ memories: down.memories.map((m) => ({ ...m, content_sha256: createHash("sha256").update(m.body).digest("hex") })), not_approved: down.not_approved }));
+        }
         let json: unknown;
         try {
           json = JSON.parse(raw.toString("utf8"));

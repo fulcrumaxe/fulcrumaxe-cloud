@@ -61,6 +61,7 @@ export async function rig(options: { hello?: boolean; mkdir?: boolean } = {}): P
     repos: () => (bridge.ok ? { ok: true, repos: bridge.repos } : { ok: false }),
     accepted: () => accepted.value,
     send: (message) => client.memorySync(message),
+        fetchDown: () => client.memorySyncDown(),
     say: (line) => void said.push(line),
   });
   return {

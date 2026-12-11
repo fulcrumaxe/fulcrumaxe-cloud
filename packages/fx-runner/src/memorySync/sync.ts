@@ -7,16 +7,20 @@
  * never into a log line, a path or the ledger; every sentence this module says is fixed, with counts and a file name that passed the protocol's name pattern, and a cloud reply is read by its schema and its words are never repeated.
  * The secret scan and the size rule are the cloud's too; the size rule is applied here first so a long file never travels.
  *
+ * The way down (`down.ts`) shares this module's clocks and its one queue: the signed GET goes only when `not_before` has passed, a failed GET takes the same 5, 10, 20, 60 minute ladder, and there is no loop of its own.
+ * A restore is due when the daemon starts and after each setup or engine update has seeded the engine's memories (`baselineNow`); it stays due until a GET is answered. Only this daemon ever writes the directory.
+ *
  * Pacing. One message at most every five minutes (the cloud enforces it and answers 429 with the seconds to wait; those seconds are the clock, ours only counts down from the time of the reply). Each message holds at
  * most twenty files. A refused or failed send backs off 5, 10, 20, 60 minutes. `pending_full` (twenty cards already wait) holds files back for an hour; a status-only message may still go.
  */
 import { createHash } from "node:crypto";
 import { MAX_MEMORY_SYNC_FILES, MEMORY_SYNC_MAX_UNSYNCED, MEMORY_SYNC_MIN_INTERVAL_SECONDS, MemorySyncFile, type MemorySyncMessage } from "@fulcrumaxe/runner-protocol";
-import type { MemorySyncResult } from "../daemon/client.js";
+import type { MemorySyncDownResult, MemorySyncResult } from "../daemon/client.js";
 import type { Clock } from "../daemon/lease.js";
 import type { BridgedRepo } from "../engineBridge/settings.js";
 import { BODY_MAX_BYTES, bodyBytes, kindOf, parseMemoryFile, whyOf } from "./frontmatter.js";
-import { listMemoryFiles, readMemoryFile, resolveMemoryDir } from "./files.js";
+import { applyDown, ensureMemoryDir, type DownCounts } from "./down.js";
+import { listMemoryFiles, readMemoryFile, resolveMemoryDir, type MemoryDir } from "./files.js";
 import { KNOWN_STATES, loadLedger, saveLedger, unsavedCount, type FileState, type Ledger } from "./ledger.js";
 
 export const CYCLE_MS = 5 * 60_000;
@@ -45,6 +49,10 @@ export const SYNC_COPY = {
   skipped: (n: number): string => `fx-runner: memory sync: ${n} ${n === 1 ? "file was" : "files were"} skipped (no frontmatter, no text, or an unsafe entry such as a link or a file with more than one hard link)`,
   sent: (stored: number, known: number, refused: number): string => `fx-runner: memory sync: sent; ${stored} saved for review, ${known} already known, ${refused} not accepted`,
   deletedLocally: (n: number): string => `fx-runner: memory sync: ${n} synced ${n === 1 ? "file was" : "files were"} removed on this machine; the saved ${n === 1 ? "memory is" : "memories are"} untouched`,
+  restored: (c: DownCounts): string => `fx-runner: memory sync: restored from your workspace: ${c.written} written, ${c.unchanged} already there, ${c.removed} removed, ${c.conflicts} edited here (your file is kept; the saved text sits beside it as .cloud.md), ${c.keptEdited} edited and no longer saved (kept), ${c.blocked} not written because the name was taken or a file could not be changed, ${c.invalid} not valid`,
+  indexRefused: "fx-runner: memory sync: MEMORY.md was not changed (a link, a file with more than one name, unreadable text or too large); the memory files themselves were written",
+  indexDamaged: "fx-runner: memory sync: MEMORY.md has a damaged fx-memory block and was not changed; the memory files themselves were written",
+  downFailed: (minutes: number): string => `fx-runner: memory sync: asking for the saved memories failed; waiting ${minutes} minutes`,
   replyOdd: "fx-runner: memory sync: the answer named a file that was not sent; it was ignored",
 } as const;
 
@@ -59,6 +67,8 @@ export interface MemorySyncDeps {
   /** True once the latest answered hello kept `mem_sync_v1`. */
   accepted: () => boolean;
   send: (message: MemorySyncMessage) => Promise<MemorySyncResult>;
+  /** The signed GET of the approved memories of this machine's project. */
+  fetchDown: () => Promise<MemorySyncDownResult>;
   say: (line: string) => void;
 }
 
@@ -71,7 +81,7 @@ export interface MemorySync {
   run(signal: AbortSignal): Promise<void>;
   /** Asks for a cycle soon (an engine session ended, a machine job finished). */
   kick(): void;
-  /** Records the files now in the directory that the ledger has not seen as the engine's own (after a setup or an engine update seeded them). */
+  /** Records the files now in the directory that the ledger has not seen as the engine's own (after a setup or an engine update seeded them), then restores the saved memories: the engine's seed comes first. */
   baselineNow(): Promise<void>;
 }
 
@@ -81,6 +91,8 @@ export function createMemorySync(deps: MemorySyncDeps): MemorySync {
   let tail: Promise<unknown> = Promise.resolve();
   let kicked = new AbortController();
   let lastLine = "";
+  /** A restore is wanted: at start, and after the engine's seed. Cleared only by an answered GET. */
+  let downDue = true;
   const say = (line: string): void => {
     // The same line is not said twice in a row: a state that lasts is one line, not one per cycle.
     if (line === lastLine) return;
@@ -208,8 +220,40 @@ export function createMemorySync(deps: MemorySyncDeps): MemorySync {
     return { files, unsynced: Math.max(0, Math.min(unsavedCount(ledger) - files.length, MEMORY_SYNC_MAX_UNSYNCED)) };
   }
 
+  const ladder = (ledger: Ledger): number => BACKOFF_MINUTES[Math.min(ledger.failures++, BACKOFF_MINUTES.length - 1)]!;
+
+  /** One GET and, when it is answered, the writes. Returns the directory as it stands after (a fresh server's is made here). The way down never sends a file's text and says only counts. */
+  async function downStep(ledger: Ledger, where: MemoryDir, projectRoot: string): Promise<MemoryDir> {
+    const result = await deps.fetchDown();
+    const now = deps.clock.now().getTime();
+    if (result.kind === "refused") {
+      // The send that follows in this cycle meets the same refusal and sets the clock; the restore stays due.
+      say(SYNC_COPY.capabilityMissing);
+      return where;
+    }
+    if (result.kind !== "down") {
+      const minutes = ladder(ledger);
+      ledger.not_before = Math.max(ledger.not_before, now + minutes * 60_000);
+      say(SYNC_COPY.downFailed(minutes));
+      return where;
+    }
+    ledger.failures = 0;
+    downDue = false;
+    let dir = where;
+    if (dir.kind === "absent" && result.reply.memories.length > 0) dir = ensureMemoryDir({ configDir: deps.configDir, projectRoot });
+    if (dir.kind === "unsafe") say(SYNC_COPY.dirUnsafe);
+    if (dir.kind !== "dir") return dir;
+    const counts = applyDown({ dir: dir.dir, reply: result.reply, uid: deps.uid });
+    if (counts.written + counts.removed + counts.conflicts + counts.keptEdited + counts.blocked + counts.invalid > 0) say(SYNC_COPY.restored(counts));
+    if (counts.index === "refused") say(SYNC_COPY.indexRefused);
+    else if (counts.index === "damaged") say(SYNC_COPY.indexDamaged);
+    // What was written is the cloud's own (`cloud_copy`), what was removed is gone: the ledger learns it now, not at the next look.
+    scan(ledger, dir.dir, false);
+    return dir;
+  }
+
   function apply(ledger: Ledger, sent: MemorySyncMessage, result: MemorySyncResult, now: number): CycleOutcome {
-    const nextStep = (): number => BACKOFF_MINUTES[Math.min(ledger.failures++, BACKOFF_MINUTES.length - 1)]!;
+    const nextStep = (): number => ladder(ledger);
     if (result.kind === "sent") {
       ledger.failures = 0;
       ledger.not_before = now + MEMORY_SYNC_MIN_INTERVAL_SECONDS * 1000;
@@ -264,7 +308,7 @@ export function createMemorySync(deps: MemorySyncDeps): MemorySync {
     const loaded = loadLedger(deps.stateDir, picked.repo.repo_gh_id);
     if (loaded.unreadable) say(SYNC_COPY.ledgerReset);
     const ledger = loaded.ledger;
-    const where = resolveMemoryDir({ configDir: deps.configDir, projectRoot: picked.repo.repo_root });
+    let where = resolveMemoryDir({ configDir: deps.configDir, projectRoot: picked.repo.repo_root });
     if (where.kind === "unsafe") {
       say(SYNC_COPY.dirUnsafe);
       return "unsafe";
@@ -272,17 +316,27 @@ export function createMemorySync(deps: MemorySyncDeps): MemorySync {
     // The first look at the directory records what is there as the engine's own; an absent directory ends that look too, so what appears later is Claude's.
     const first = !ledger.initialised;
     ledger.initialised = true;
-    if (where.kind === "absent") {
+    // The GET waits for the same clock as a send: after a refused or failed call, and for five minutes after a send.
+    const wantDown = (): boolean => downDue && deps.accepted() && deps.clock.now().getTime() >= ledger.not_before;
+    if (where.kind === "absent" && !wantDown()) {
       if (first) persist(ledger);
       return "absent";
     }
-    const { skipped } = scan(ledger, where.dir, asEngine || first);
-    if (skipped > 0) say(SYNC_COPY.skipped(skipped));
-    const tooLarge = Object.values(ledger.files).filter((e) => e.state === "too_large").length;
-    if (tooLarge > 0) say(SYNC_COPY.tooLarge(tooLarge));
+    if (where.kind === "dir") {
+      const { skipped } = scan(ledger, where.dir, asEngine || first);
+      if (skipped > 0) say(SYNC_COPY.skipped(skipped));
+      const tooLarge = Object.values(ledger.files).filter((e) => e.state === "too_large").length;
+      if (tooLarge > 0) say(SYNC_COPY.tooLarge(tooLarge));
+    }
     if (!deps.accepted()) {
       persist(ledger);
       return "not_accepted";
+    }
+    // The engine's seed was recorded above, so the restore comes after it; a fresh server has no directory yet and gets one here.
+    if (wantDown()) where = await downStep(ledger, where, picked.repo.repo_root);
+    if (where.kind !== "dir") {
+      persist(ledger);
+      return where.kind;
     }
     const now = deps.clock.now().getTime();
     const hasPending = Object.values(ledger.files).some((e) => e.state === "pending");
@@ -311,6 +365,7 @@ export function createMemorySync(deps: MemorySyncDeps): MemorySync {
       }),
     baselineNow: () =>
       serial(async () => {
+        downDue = true;
         try {
           await cycleOnce(undefined, true);
         } catch {
