@@ -1,11 +1,11 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { RIG_IDENTITY, boundJob } from "./signedJob.js";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import {
   CLAIM_IDLE_RETRY_AFTER_SECONDS, ClaimMessage, ClaimReply, DoneMessage, DoneReply, DoneRetryReply, EventsMessage, EventsReply, HeartbeatMessage, HelloMessage,
   HeartbeatReply, HelloReply, SeqNotIncreasingReply, StopReply, WAKE_CAPABILITY, WakeGrant, jwkThumbprint, verifyRunnerRequest, type Ed25519Jwk, type LocalOnlyEvent,
-  KVM_FACT_CAPABILITY, KVM_FACT_HELLO_CAPABILITY, PLATFORM_FACT_CAPABILITY, PLATFORM_FACT_HELLO_CAPABILITY, PREFLIGHT_CAPABILITY, PREFLIGHT_HELLO_CAPABILITY, MEM_PROPOSAL_CAPABILITY, MEMORY_PROPOSALS_PATH, MemoryProposalsMessage, MemoryProposalsReply,
+  KVM_FACT_CAPABILITY, KVM_FACT_HELLO_CAPABILITY, PLATFORM_FACT_CAPABILITY, PLATFORM_FACT_HELLO_CAPABILITY, PREFLIGHT_CAPABILITY, PREFLIGHT_HELLO_CAPABILITY, MEM_PROPOSAL_CAPABILITY, MEMORY_PROPOSALS_PATH, MemoryProposalsMessage, MemoryProposalsReply, MEM_SYNC_CAPABILITY, MEMORY_SYNC_PATH, MemorySyncMessage, MemorySyncReply, MEMORY_SYNC_RESULTS,
   type SignedJob, type StopReason,
 } from "@fulcrumaxe/runner-protocol";
 
@@ -29,6 +29,21 @@ export interface FakeMemory {
   taken: Map<string, Array<{ scope: string; kind: string; body: string }>>;
   /** Answer the next upload with this status and code instead (consumed once). */
   forceError: { status: number; code: string } | undefined;
+}
+
+/**
+ * D#601 memory sync: the memory-sync half of the fake, against the contract the real route is built to (packages/runner-cloud memorySync.ts): POST on the one path, the runner's signature, a nonce spent once,
+ * the STRICT message, a hello that listed `mem_sync_v1` (else 403 `capability_missing`), and a reply built with the protocol's reply schema (names and fixed words, never text). The five-minute limit is the real
+ * cloud's database clock, which a fake cannot share without a flaky wait: a test names the 429 it wants (`rateLimitNext`, seconds). `results` says what the real intake would answer for a file name (default `stored`);
+ * `taken` is every file this cloud stored, as it would hold it; `unsynced` is the last count it was told. `oldCloud` makes the hello refuse `mem_sync_v1` (a cloud built before it: 400 invalid_message).
+ */
+export interface FakeMemorySync {
+  oldCloud: boolean;
+  results: Record<string, (typeof MEMORY_SYNC_RESULTS)[number]>;
+  taken: Array<{ name: string; sha256: string; kind: string; body: string; why: string | undefined }>;
+  unsynced: number | undefined;
+  calls: number;
+  rateLimitNext: number | undefined;
 }
 
 /**
@@ -103,6 +118,7 @@ export interface StrictRunnerCloud {
   bindClaimsTo: { runnerId: string; accountId: string } | undefined;
   wake: FakeWake;
   memory: FakeMemory;
+  memorySync: FakeMemorySync;
   kvmCloud: FakeKvmCloud;
   preflightCloud: FakePreflightCloud;
   platformCloud: FakePlatformCloud;
@@ -149,6 +165,7 @@ export async function startStrictRunnerCloud(): Promise<StrictRunnerCloud> {
     bindClaimsTo: RIG_IDENTITY,
     wake: { enabled: false, oldCloud: false, epoch: 0, dueAt: null, pollSeconds: 20, tokens: [], failNext: 0 },
     memory: { oldCloud: false, refuse: [], taken: new Map(), forceError: undefined },
+    memorySync: { oldCloud: false, results: {}, taken: [], unsynced: undefined, calls: 0, rateLimitNext: undefined },
     kvmCloud: "unlisted",
     preflightCloud: "unlisted",
     platformCloud: "unlisted",
@@ -158,6 +175,7 @@ export async function startStrictRunnerCloud(): Promise<StrictRunnerCloud> {
   let helloAskedWake = false;
   /** Whether the runner's latest accepted hello listed `mem_proposal_v1`. */
   let helloAskedMemory = false;
+  let helloAskedSync = false;
   const grant = (): { wake?: WakeGrant } => {
     if (!state.wake.enabled || !helloAskedWake) return {};
     const token = `${randomBytes(24).toString("base64url")}.${randomBytes(32).toString("base64url")}`;
@@ -194,6 +212,46 @@ export async function startStrictRunnerCloud(): Promise<StrictRunnerCloud> {
           return refuse(503, "unavailable");
         }
         return send(200, { epoch: state.wake.epoch, due_at: state.wake.dueAt });
+      }
+      if (path === MEMORY_SYNC_PATH) {
+        if (req.method !== "POST") return refuse(405, "method_not_allowed");
+        const raw = await readBody(req);
+        if (!raw) return refuse(413, "body_too_large");
+        const headers = Object.fromEntries(Object.entries(req.headers).map(([k, v]) => [k, Array.isArray(v) ? v.join(", ") : v]));
+        let verified;
+        try {
+          verified = await verifyRunnerRequest({ method: "POST", url: `${state.origin}${path}`, headers: headers as Record<string, string | undefined>, body: raw.toString("utf8") }, (keyid) => jwks.get(keyid));
+        } catch {
+          return refuse(401, "unauthorized");
+        }
+        if (!keys.has(verified.keyid)) return refuse(401, "unauthorized");
+        if (!verified.nonce || nonces.has(verified.nonce)) return refuse(409, "nonce_reused");
+        nonces.add(verified.nonce);
+        let json: unknown;
+        try {
+          json = JSON.parse(raw.toString("utf8"));
+        } catch {
+          // fx-swallow-ok: a body that is not JSON fails the schema parse below as invalid_message
+          json = undefined;
+        }
+        state.seen.push({ path, body: json, nonce: verified.nonce });
+        const message = MemorySyncMessage.safeParse(json);
+        if (!message.success) return refuse(400, "invalid_message");
+        if (!helloAskedSync) return refuse(403, "capability_missing");
+        state.memorySync.calls += 1;
+        if (state.memorySync.rateLimitNext !== undefined) {
+          const retry = state.memorySync.rateLimitNext;
+          state.memorySync.rateLimitNext = undefined;
+          return send(429, { error: { code: "rate_limited", message: "rate_limited" }, retry_after: retry });
+        }
+        state.memorySync.unsynced = message.data.unsynced;
+        const files = message.data.files.map((f) => {
+          const result = state.memorySync.results[f.name] ?? "stored";
+          if (result === "stored") state.memorySync.taken.push({ name: f.name, sha256: f.sha256, kind: f.kind, body: f.body, why: f.why });
+          return { name: f.name, result, ...(result === "stored" ? { id: randomUUID() } : {}) };
+        });
+        const count = (pick: (r: string) => boolean): number => files.filter((f) => pick(f.result)).length;
+        return send(200, MemorySyncReply.parse({ stored: count((r) => r === "stored"), already_known: count((r) => r === "duplicate" || r === "previously_rejected"), refused: count((r) => r !== "stored" && r !== "duplicate" && r !== "previously_rejected"), files }));
       }
       if (path === MEMORY_PROPOSALS_PATH) {
         if (req.method !== "POST") return refuse(405, "method_not_allowed");
@@ -281,6 +339,9 @@ export async function startStrictRunnerCloud(): Promise<StrictRunnerCloud> {
         const askedMemory = ((message.data as { capabilities?: string[] }).capabilities ?? []).includes(MEM_PROPOSAL_CAPABILITY);
         if (askedMemory && state.memory.oldCloud) return refuse(400, "invalid_message");
         helloAskedMemory = askedMemory;
+        const askedSync = ((message.data as { capabilities?: string[] }).capabilities ?? []).includes(MEM_SYNC_CAPABILITY);
+        if (askedSync && state.memorySync.oldCloud) return refuse(400, "invalid_message");
+        helloAskedSync = askedSync;
         return send(200, HelloReply.parse({ protocol_version: 1, ...grant(), ...(() => {
           const listed = [...(askedKvm && state.kvmCloud === "listed" ? [KVM_FACT_CAPABILITY] : []), ...(askedPreflight && state.preflightCloud === "listed" ? [PREFLIGHT_CAPABILITY] : []), ...(askedPlatform && state.platformCloud === "listed" ? [PLATFORM_FACT_CAPABILITY] : [])];
           return listed.length === 0 ? {} : { capabilities: listed };

@@ -118,6 +118,8 @@ export const ALLOWED_BUILTINS: Readonly<Record<string, readonly string[]>> = {
   "src/commands/assistant.ts": [], // `fx-runner assistant link`
   "src/protectionBypass.ts": ["fs", "path"], // the Vercel protection bypass secret file: one no-follow open judged by the open handle, a bounded read, and a real-path check that it lies under the home directory
   "src/codeSource.ts": ["fs"], // D#605 FL-7: the registration code file: one no-follow open judged by the open handle (regular file, mode 0600, owner), a bounded read
+  "src/memorySync/files.ts": ["fs", "path"], // D#601 memory sync: realpath and lstat of the memory directory's parts, a listing that reports a link as a link, and one file opened with no link followed (the bridge's `openPlain`)
+  "src/memorySync/sync.ts": ["crypto"], // D#601 memory sync: the SHA-256 of a memory file's bytes, sent as its identity and compared again before anything is sent
   "src/memoryOffer.ts": ["crypto"], // D#601 MEM-6: the SHA-256 of a memory proposal body, shown to the person and compared again before anything is sent
   "src/keyring.ts": ["crypto"], // SHA-256 of a cloud address: the pinned-key table is keyed by hash, so no private host name is committed
   "src/hostFacts.ts": ["os"], // D#605 FL-2: the facts a hello reports (platform, architecture, total memory rounded to a bucket, core count) and the host name as the default runner name; read-only calls, no file and no process

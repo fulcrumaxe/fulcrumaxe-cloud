@@ -184,13 +184,15 @@ describe("the engine bridge in the composed daemon", () => {
     cloud.force.hello.push({ status: 400, body: { error: { code: "invalid_message", message: "invalid_message" } } });
     cloud.force.hello.push({ status: 400, body: { error: { code: "invalid_message", message: "invalid_message" } } });
     cloud.force.hello.push({ status: 400, body: { error: { code: "invalid_message", message: "invalid_message" } } });
+    // D#601 memory sync: mem_sync_v1 is the newest capability a build advertises, so it is refused first: one more refusal.
+    cloud.force.hello.push({ status: 400, body: { error: { code: "invalid_message", message: "invalid_message" } } });
     const run = start({ host: { engineBridge: ports() } });
     await untilUp(run, () => claims() >= 1 && statusFile() !== undefined);
     // sandbox_commands_v1 goes first, then survey_v1, then machine_login_v1, then watch_mode_v1, then engine_bridge_v1: the last hello is the same without all of them.
-    expect(hellos()).toHaveLength(13);
-    expect(HelloMessage.parse(hellos()[11]!.body).capabilities).toContain("engine_bridge_v1");
-    expect(HelloMessage.parse(hellos()[12]!.body).capabilities).not.toContain("engine_bridge_v1");
-    expect(HelloMessage.parse(hellos()[12]!.body).capabilities).toContain("overlap_facts_v1");
+    expect(hellos()).toHaveLength(14);
+    expect(HelloMessage.parse(hellos()[12]!.body).capabilities).toContain("engine_bridge_v1");
+    expect(HelloMessage.parse(hellos()[13]!.body).capabilities).not.toContain("engine_bridge_v1");
+    expect(HelloMessage.parse(hellos()[13]!.body).capabilities).toContain("overlap_facts_v1");
     expect(statusFile()).toMatchObject({ hello: false, repos: [{ run: "waiting", reason: "hello" }] });
     expect(await stop(run)).toMatchObject({ code: 0 });
   });
