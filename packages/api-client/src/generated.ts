@@ -8152,7 +8152,8 @@ export interface Operations {
     path: undefined;
     query: undefined;
     body: {
-      prompt: string;
+      prompt?: string;
+      surprise?: true;
     };
     response: {
       id: string;

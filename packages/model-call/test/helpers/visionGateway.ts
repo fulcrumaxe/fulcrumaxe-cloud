@@ -161,6 +161,30 @@ export const NO_TRAINING_PROVIDER_400: VisionReply = {
 /** The body fields the wallpaper request may carry; anything else is refused by a gateway started with `allowedBodyFields = WALLPAPER_BODY_FIELDS`. */
 export const WALLPAPER_BODY_FIELDS: ReadonlySet<string> = new Set(['model', 'messages', 'max_tokens', 'modalities', 'stream', 'providerOptions']);
 
+/** The body fields the prompt-writer request may carry (no modalities; a structured-output `response_format`). */
+export const WALLPAPER_PROMPT_BODY_FIELDS: ReadonlySet<string> = new Set(['model', 'messages', 'max_tokens', 'stream', 'response_format', 'providerOptions']);
+/** Both wallpaper calls through one gateway: the union of the two field sets (the fake checks the field set, not which call). */
+export const WALLPAPER_ALL_BODY_FIELDS: ReadonlySet<string> = new Set([...WALLPAPER_BODY_FIELDS, ...WALLPAPER_PROMPT_BODY_FIELDS]);
+
+/**
+ * A gateway answer of the prompt writer in the documented chat-completions shape: `choices[0].message.content` is the JSON text, plus usage and gateway metadata
+ * naming provider `meta` with `enabledZeroDataRetention: true`. Built from the gateway's documented response shape, NOT from a recorded Muse reply (no real model
+ * call was made for this change); the recorded envelope is replayed by the skipped-when-absent test once the Team Lead has made it.
+ */
+export function museReply(opts: { content?: string; usage?: { prompt_tokens: number; completion_tokens: number } | null; provider?: string | null; zdr?: boolean | 'absent'; toolCalls?: unknown[] }): VisionReply {
+  const provider = opts.provider === undefined ? 'meta' : opts.provider;
+  const zdr = opts.zdr === undefined ? true : opts.zdr;
+  const gatewayMeta = { ...(zdr === 'absent' ? {} : { enabledZeroDataRetention: zdr }), ...(provider === null ? {} : { routing: { finalProvider: provider, attempts: [{ provider, success: true }] } }) };
+  return {
+    status: 200,
+    json: {
+      choices: [{ message: { role: 'assistant', content: opts.content ?? '', ...(opts.toolCalls ? { tool_calls: opts.toolCalls } : {}) }, finish_reason: opts.toolCalls ? 'tool_calls' : 'stop' }],
+      ...(opts.usage === null ? {} : { usage: opts.usage ?? { prompt_tokens: 90, completion_tokens: 60 } }),
+      provider_metadata: { gateway: gatewayMeta },
+    },
+  };
+}
+
 /**
  * A gateway image answer in the documented chat-completions shape: `choices[0].message.images[].image_url.url` as a data URL, usage counts, and the gateway metadata where the docs
  * put it: on the MESSAGE, `choices[0].message.provider_metadata.gateway` (https://vercel.com/docs/ai-gateway/models-and-providers/web-search documents

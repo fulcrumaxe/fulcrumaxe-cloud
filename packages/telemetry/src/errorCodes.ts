@@ -722,6 +722,8 @@ export const OWN_ERROR_CODES: readonly string[] = [
   "subscription_credential",
   "no_training_provider",
   "timeout",
+  // Desktop wallpapers (D#955 PR2): the "Surprise me" prompt step.
+  "prompt_step_failed",
   // Proposal inbox refusals (D#483 S3-L2a): thrown through a variable by ProposalRefusedApiError, so the scan cannot see them.
   "not_new",
   "not_rejected",
