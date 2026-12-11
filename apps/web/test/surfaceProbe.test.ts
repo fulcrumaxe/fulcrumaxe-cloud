@@ -76,8 +76,8 @@ describe("every cloud-only line of the route allowlist is gated", () => {
     const keys = new Set<string>(SURFACE_KEYS);
     const gated = [...Object.entries(WEB_ROUTE_SURFACES), ...Object.entries(CLOUD_ROUTE_SURFACES)].filter(([, s]) => isCloud(s));
     for (const [entry, surface] of gated) expect(keys.has(surface), entry).toBe(true);
-    // 17 runner and runners routes (runnerSurfaceInventory; the seventeenth is runner/memory-sync), plus the partner branding route, the three dispatcher-gated session routes, the app ticket route and seven gated crons (cloudRouteSurfaceInventory).
-    expect(gated.length).toBe(17 + 1 + 4 + 7);
+    // 18 runner, runners and memory-restore routes (runnerSurfaceInventory; the seventeenth is runner/memory-sync, the eighteenth the session route v1/memory/repos/[id]/restore), plus the partner branding route, the three dispatcher-gated session routes, the app ticket route and seven gated crons (cloudRouteSurfaceInventory).
+    expect(gated.length).toBe(18 + 1 + 4 + 7);
   });
 
   it("the `/api/v1` dispatcher line of the allowlist is content-gated, and every operation behind it has a surface of its own", () => {

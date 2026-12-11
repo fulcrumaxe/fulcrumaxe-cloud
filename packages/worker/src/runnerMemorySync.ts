@@ -22,7 +22,7 @@ export interface RunnerMemorySyncDown {
 }
 
 export interface RunnerMemorySyncFacade {
-  memorySync(input: RunnerMemorySyncInput & { files: readonly MemorySyncFileInput[]; liveSecrets?: LiveSecretsSource }): Promise<RunnerMemorySyncResult>;
+  memorySync(input: RunnerMemorySyncInput & { files: readonly MemorySyncFileInput[]; tooLarge?: readonly string[]; gone?: readonly string[]; deletedLocally?: readonly string[]; liveSecrets?: LiveSecretsSource }): Promise<RunnerMemorySyncResult>;
   memorySyncDown(input: RunnerMemorySyncInput): Promise<RunnerMemorySyncDown>;
 }
 
@@ -40,8 +40,50 @@ export async function resolveRunnerRepoScopeRef(client: PoolClient, accountId: s
   return row?.gh_node_id && row.gh_installation_id ? repoScopeRef(row.gh_node_id, row.gh_installation_id) : null;
 }
 
+/** The results after which a file is known to be free of a secret and held by the cloud (or already known): its refused or too-long notice clears. `pending_full` counts: the secret scan runs before the cap. */
+const NOTICE_CLEARING_RESULTS = new Set<string>(["stored", "duplicate", "previously_rejected", "pending_full"]);
+
 const defaultLiveSecrets: LiveSecretsSource = () => liveInstallationTokens();
 const DAY_SECONDS = 86_400;
+
+/** A tenant transaction whose session names the verified runner (`app.runner_id`, for this transaction only), as the runner-side definers read it. */
+async function withRunnerTenant<T>(pool: Pool, ids: RunnerMemorySyncInput, fn: (client: PoolClient) => Promise<T>): Promise<T> {
+  return withTenant(pool, ids.accountId, async (client) => {
+    await client.query("SELECT set_config('app.runner_id', $1, true)", [ids.runnerId]);
+    return fn(client);
+  });
+}
+
+/**
+ * The notices and the removal report of one message, written as the verified runner (the definers read the session's runner, never an argument): a `secret_detected` result becomes a `refused_secret` notice; a file that
+ * was kept or is already known, and every name the runner reports gone, clears its notice; the runner's `too_large` list replaces its too-long notices. Only names and fixed words. A card id the runner reports as deleted
+ * is flagged only when it is an APPROVED repository-scope card of the repository placed on this runner (cross-account and cross-repository ids are dropped silently, as an id that does not exist would be).
+ */
+async function recordNotices(
+  pool: Pool,
+  input: RunnerMemorySyncInput & { tooLarge?: readonly string[]; gone?: readonly string[]; deletedLocally?: readonly string[] },
+  out: IngestMemorySyncResult,
+): Promise<void> {
+  const refused = out.files.filter((f) => f.result === "secret_detected").map((f) => f.name);
+  const cleared = [...new Set([...out.files.filter((f) => NOTICE_CLEARING_RESULTS.has(f.result)).map((f) => f.name), ...(input.gone ?? [])])];
+  const tooLarge = input.tooLarge === undefined ? null : [...input.tooLarge];
+  const wantsDeleted = (input.deletedLocally?.length ?? 0) > 0;
+  if (refused.length === 0 && cleared.length === 0 && tooLarge === null && !wantsDeleted) return;
+  await withRunnerTenant(pool, input, async (client) => {
+    if (refused.length > 0 || cleared.length > 0 || tooLarge !== null) {
+      await client.query("SELECT runner_memory_notices_record($1::text[], $2::text[], $3::text[])", [refused, cleared, tooLarge]);
+    }
+    if (wantsDeleted) {
+      const ref = await resolveRunnerRepoScopeRef(client, input.accountId, input.runnerId);
+      if (ref === null) return;
+      const mine = await client.query<{ id: string }>(
+        `SELECT id FROM memory_entries WHERE account_id = $1 AND scope = 'repo' AND scope_ref = $2 AND status = 'approved' AND id = ANY($3::uuid[])`,
+        [input.accountId, ref, [...input.deletedLocally!]],
+      );
+      if (mine.rows.length > 0) await client.query("SELECT runner_memory_deleted_record($1::uuid[])", [mine.rows.map((r) => r.id)]);
+    }
+  });
+}
 
 export function createRunnerMemorySyncFacade(runnerPool: Pool): RunnerMemorySyncFacade {
   return {
@@ -61,16 +103,22 @@ export function createRunnerMemorySyncFacade(runnerPool: Pool): RunnerMemorySync
         const retryAfter = oldest === null ? 0 : Math.max(1, Math.ceil(DAY_SECONDS - (Date.now() - oldest.getTime()) / 1000));
         return { ref, left: Math.max(0, MEMORY_SYNC_STORED_PER_DAY - used), retryAfter };
       });
-      if (room.left === 0 && input.files.length > 0) return { kind: "rate_limited", retryAfter: room.retryAfter };
+      if (room.left === 0 && input.files.length > 0) {
+        // No file is looked at, but the runner's own report (the over-long list, the files it says are gone, the cards deleted on the machine) is not a file and is still taken.
+        await recordNotices(runnerPool, input, { files: [], stored: 0, alreadyKnown: 0, refused: 0 });
+        return { kind: "rate_limited", retryAfter: room.retryAfter };
+      }
       // Files past what is left today are not looked at: the reply names the files it handled, and the runner keeps the others pending.
       const files = input.files.slice(0, room.left);
       const out = await ingestMemorySync({
         pool: runnerPool,
         accountId: input.accountId,
+        runnerId: input.runnerId,
         files,
         liveSecrets: input.liveSecrets ?? defaultLiveSecrets,
         resolveRepoScopeRef: (client) => resolveRunnerRepoScopeRef(client, input.accountId, input.runnerId),
       });
+      await recordNotices(runnerPool, input, out);
       return { kind: "ingested", ...out };
     },
     async memorySyncDown(input) {

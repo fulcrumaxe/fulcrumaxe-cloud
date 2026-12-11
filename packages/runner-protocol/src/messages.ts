@@ -10,7 +10,7 @@ import { CONTEXT_WINDOW_MAX_TOKENS } from "./contextLevers.js";
 import { MAX_ENVELOPE_INPUT_BYTES } from "./envelope.js";
 import { MEMORY_HIDDEN_CLASS, MEMORY_KEPT_JOINER } from "./memoryText.js";
 import { DeployOrderClaimMessage, DeployOrderReportMessage } from "./deployOrder.js";
-import { ENGINE_BRIDGE_CAPABILITY, ENGINE_LEASE_HELLO_CAPABILITY, ENGINE_MIGRATE_LAYOUT_CAPABILITY, PROJECT_SETUP_CAPABILITY, HEARTBEAT_INVENTORY_HELLO_CAPABILITY, RUNNER_CAPABILITIES, SANDBOX_COMMAND_CAPABILITY, SESSION_ID_PATTERN, SURVEY_CAPABILITY, SURVEY_PUBLIC_CAPABILITY } from "./job.js";
+import { ENGINE_BRIDGE_CAPABILITY, ENGINE_LEASE_HELLO_CAPABILITY, ENGINE_MIGRATE_LAYOUT_CAPABILITY, MEM_RESTORE_CAPABILITY, MEM_SYNC_CAPABILITY, PROJECT_SETUP_CAPABILITY, HEARTBEAT_INVENTORY_HELLO_CAPABILITY, RUNNER_CAPABILITIES, SANDBOX_COMMAND_CAPABILITY, SESSION_ID_PATTERN, SURVEY_CAPABILITY, SURVEY_PUBLIC_CAPABILITY } from "./job.js";
 import { MachineCommandAcks } from "./machineCommands.js";
 import { SandboxCommandAcks } from "./sandboxCommands.js";
 import { PREFLIGHT_CODES } from "./preflight.js";
@@ -516,6 +516,10 @@ export const HelloMessage = z
     if (hello.capabilities?.includes(ENGINE_MIGRATE_LAYOUT_CAPABILITY) && (hello.protocol_version < MACHINE_ONBOARDING_MIN_PROTOCOL || !hello.capabilities.includes(PROJECT_SETUP_CAPABILITY))) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, message: "engine_migrate_layout_v1 needs project_setup_v1 and a protocol version that speaks machine onboarding", path: ["capabilities"] });
     }
+    // D#601 memory sync: a restore is a machine job that reads the sync route, so it needs the machine job protocol and `mem_sync_v1`.
+    if (hello.capabilities?.includes(MEM_RESTORE_CAPABILITY) && (hello.protocol_version < MACHINE_ONBOARDING_MIN_PROTOCOL || !hello.capabilities.includes(MEM_SYNC_CAPABILITY))) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: "mem_restore_v1 needs mem_sync_v1 and a protocol version that speaks machine onboarding", path: ["capabilities"] });
+    }
     const f = hello.facts;
     if (f && (f.max_vms !== undefined || f.max_vcpus !== undefined || f.max_memory_mb !== undefined || f.bootable_templates !== undefined) && hello.protocol_version < SANDBOX_INVENTORY_MIN_PROTOCOL) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, message: "host limits need a protocol version that speaks them", path: ["facts"] });
@@ -727,11 +731,39 @@ export const MemorySyncFile = z
   })
   .strict();
 export type MemorySyncFile = z.infer<typeof MemorySyncFile>;
+/**
+ * D#601 memory sync, the notices and the removal report (all optional, so a runner built before them sends the same message as before). Each is a file name (a closed pattern, never a directory) or a card id: no text.
+ *  - `too_large`: the file names this runner currently holds that are over 1 KiB after cleaning and so were not sent. It is the runner's whole current list, so a name that is missing from a later message has been
+ *    shortened or removed and its notice clears. Absent: the notices are left as they are.
+ *  - `gone`: file names that were refused or too long and are no longer on the machine; their notices clear.
+ *  - `deleted_locally`: the ids of cards the cloud wrote down whose file has been deleted on the machine. The card is never changed by it (a wiped directory must not wipe the cloud); a person decides.
+ * The runner never names itself or its server here: both come from the verified signature.
+ */
+export const MEMORY_SYNC_MAX_NOTICE_NAMES = 50;
+export const MEMORY_SYNC_NOTICE_REASONS = ["refused_secret", "too_large"] as const;
+export const MAX_MEMORY_SYNC_DELETED_LOCALLY = 20;
+const memorySyncFileName = z.string().regex(MEMORY_SYNC_FILE_NAME);
 export const MemorySyncMessage = z
-  .object({ files: z.array(MemorySyncFile).max(MAX_MEMORY_SYNC_FILES), unsynced: z.number().int().min(0).max(MEMORY_SYNC_MAX_UNSYNCED) })
+  .object({
+    files: z.array(MemorySyncFile).max(MAX_MEMORY_SYNC_FILES),
+    unsynced: z.number().int().min(0).max(MEMORY_SYNC_MAX_UNSYNCED),
+    too_large: z.array(memorySyncFileName).max(MEMORY_SYNC_MAX_NOTICE_NAMES).optional(),
+    gone: z.array(memorySyncFileName).max(MEMORY_SYNC_MAX_NOTICE_NAMES).optional(),
+    deleted_locally: z.array(z.string().uuid()).max(MAX_MEMORY_SYNC_DELETED_LOCALLY).optional(),
+  })
   .strict()
   .superRefine((m, ctx) => {
     if (new Set(m.files.map((f) => f.name)).size !== m.files.length) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "a file name appears once", path: ["files"] });
+    for (const key of ["too_large", "gone", "deleted_locally"] as const) {
+      const list = m[key];
+      if (list !== undefined && new Set(list.map((v) => v.toLowerCase())).size !== list.length) ctx.addIssue({ code: z.ZodIssueCode.custom, message: `${key} lists each value once`, path: [key] });
+    }
+    // A file that is sent now is not too long and not gone: one name, one state.
+    const sent = new Set(m.files.map((f) => f.name));
+    for (const key of ["too_large", "gone"] as const) {
+      if (m[key]?.some((n) => sent.has(n))) ctx.addIssue({ code: z.ZodIssueCode.custom, message: `a file sent now is not in ${key}`, path: [key] });
+    }
+    if (m.too_large !== undefined && m.gone !== undefined && m.too_large.some((n) => m.gone!.includes(n))) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "a file is not both too_large and gone", path: ["gone"] });
   });
 export type MemorySyncMessage = z.infer<typeof MemorySyncMessage>;
 /** The one signed route of the memory sync: POST sends files and the unsaved count (at most one in 5 minutes per runner), GET answers the approved memories to write down. */

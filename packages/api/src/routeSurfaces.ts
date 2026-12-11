@@ -286,6 +286,8 @@ export const OPERATION_SURFACES: Readonly<Record<string, Target>> = {
   getMemoryHistory: "memory",
   getMemoryPendingCounts: "memory",
   getMemoryQueue: "memory",
+  getMemorySyncStatus: "memory",
+  keepMemoryRemovedOnServer: "memory",
   listMemory: "memory",
   listMemoryRuns: "memory",
   openMemoryCard: "memory",

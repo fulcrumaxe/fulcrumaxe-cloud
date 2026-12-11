@@ -90,7 +90,7 @@ describe("machine job claim and setup progress [pg]", () => {
   });
 
   it("carries every kind the same way, one at a time", async () => {
-    const r = await rig({ caps: ["project_setup_v1", "engine_session_v1", "twin_v1"] });
+    const r = await rig({ caps: ["project_setup_v1", "engine_session_v1", "twin_v1", "mem_sync_v1", "mem_restore_v1"] });
     const gh = Number((await h.admin.query<{ gh_repo_id: string }>("SELECT gh_repo_id FROM repos WHERE id = $1", [r.who.repoId])).rows[0]!.gh_repo_id);
     // a twin seed is bound to its setup and to the twin's own repository (`private`); the public side is another repository
     const seed = { twin_id: randomUUID(), public: { owner: "acme", name: "widgets", gh_id: gh + 1, default_branch: "main", head_sha: "a".repeat(40) }, private: { owner: "acme", name: "widgets-private", gh_id: gh } };

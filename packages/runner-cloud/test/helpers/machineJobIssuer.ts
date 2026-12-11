@@ -28,6 +28,8 @@ const ARGS: Record<MachineJobKind, Record<string, unknown>> = {
   twin_publish: { twin_id: randomUUID(), public: { owner: "acme", name: "widgets", gh_id: 1, tip: SHA }, private: { owner: "acme", name: "widgets-private", gh_id: 2, base: SHA, head: "c".repeat(40) }, branch: `fx/publish-${"c".repeat(12)}`, private_set: { overlay_globs: [], install_paths: [], blob_globs: [], identifier_rules_path: null, plan_data_rules_path: null } },
   // a sync is bound to the twin's own repository, its setup and its set too
   twin_sync: { twin_id: randomUUID(), public: { owner: "acme", name: "widgets", gh_id: 1, tip: SHA }, private: { owner: "acme", name: "widgets-private", gh_id: 2, base: SHA }, branch: `fx/twin-sync-${SHA.slice(0, 12)}`, paths: ["src/a.ts"], private_set: { overlay_globs: [], install_paths: [], blob_globs: [], identifier_rules_path: null, plan_data_rules_path: null } },
+  // D#601 memory sync: no arguments; the runner reads what to write from the signed memory-sync route.
+  memory_restore: {},
 };
 
 export interface IssueOptions {

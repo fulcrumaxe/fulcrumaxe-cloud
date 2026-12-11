@@ -49,7 +49,7 @@ describe("memory-sync route [pg]", () => {
   beforeEach(async () => {
     calls.length = 0;
     found = { kind: "ingested", stored: 1, alreadyKnown: 0, refused: 0, files: [{ name: "feedback_tests.md", result: "stored", id: randomUUID() }] };
-    await h.admin.query("UPDATE runners SET revoked_at = NULL, memory_unsynced = NULL, memory_unsynced_at = NULL WHERE id = $1", [runnerId]);
+    await h.admin.query("UPDATE runners SET revoked_at = NULL, memory_unsynced = NULL, memory_unsynced_at = NULL, memory_down_at = NULL WHERE id = $1", [runnerId]);
     await setCaps(["mem_sync_v1"]);
   });
 
@@ -149,6 +149,58 @@ describe("memory-sync route [pg]", () => {
     for (const body of bodies) expect((await ask(post(body))).status, JSON.stringify(body).slice(0, 70)).toBe(400);
     expect(calls).toEqual([]);
     expect((await row()).memory_unsynced).toBeNull();
+  });
+
+  it("hands the worker the notices and the removal report the message carries, and nothing it does not carry", async () => {
+    const id = randomUUID();
+    await ask(post({ files: [file("a.md")], unsynced: 1, too_large: ["big.md"], gone: ["old.md"], deleted_locally: [id] }));
+    expect(calls[0]).toMatchObject({ accountId: A.accountId, runnerId, tooLarge: ["big.md"], gone: ["old.md"], deletedLocally: [id] });
+    calls.length = 0;
+    await h.admin.query("UPDATE runners SET memory_unsynced_at = NULL, memory_unsynced = NULL WHERE id = $1", [runnerId]);
+    await ask(post({ files: [], unsynced: 0 }));
+    expect(Object.keys(calls[0]!).sort()).toEqual(["accountId", "files", "runnerId"]);
+  });
+
+  it("a message cannot name the runner, the server or the account, and refuses a bad notice list: the strict message answers 400 and nothing is stored", async () => {
+    const id = randomUUID();
+    const bodies: unknown[] = [
+      { files: [], unsynced: 0, runner_id: randomUUID() },
+      { files: [], unsynced: 0, server_name: "my server" },
+      { files: [file("a.md", { runner_id: randomUUID() })], unsynced: 0 },
+      { files: [file("a.md", { server_name: "x" })], unsynced: 0 },
+      { files: [], unsynced: 0, deleted_locally: ["not-a-uuid"] },
+      { files: [], unsynced: 0, deleted_locally: [id, id] },
+      { files: [], unsynced: 0, deleted_locally: Array.from({ length: 21 }, () => randomUUID()) },
+      { files: [], unsynced: 0, too_large: ["../x.md"] },
+      { files: [], unsynced: 0, too_large: Array.from({ length: 51 }, (_, i) => `f${i}.md`) },
+      { files: [file("a.md")], unsynced: 0, too_large: ["a.md"] },
+      { files: [], unsynced: 0, too_large: ["a.md"], gone: ["a.md"] },
+    ];
+    for (const body of bodies) expect((await ask(post(body))).status, JSON.stringify(body).slice(0, 70)).toBe(400);
+    expect(calls).toEqual([]);
+  });
+
+  it("GET is 429 rate_limited with retry_after on the 2nd read inside 5 minutes and the worker is not asked; after 5 minutes it is taken again; two that race are not both taken", async () => {
+    expect((await ask(get())).status).toBe(200);
+    calls.length = 0;
+    const second = await ask(get());
+    expect(second.status).toBe(429);
+    expect(second.body).toMatchObject({ error: { code: "rate_limited" } });
+    expect((second.body as { retry_after: number }).retry_after).toBeGreaterThan(290);
+    expect(calls).toHaveLength(0);
+    await h.admin.query("UPDATE runners SET memory_down_at = now() - interval '301 seconds' WHERE id = $1", [runnerId]);
+    expect((await ask(get())).status).toBe(200);
+    await h.admin.query("UPDATE runners SET memory_down_at = NULL WHERE id = $1", [runnerId]);
+    expect((await Promise.all([ask(get()), ask(get())])).map((r) => r.status).sort()).toEqual([200, 429]);
+  });
+
+  it("the GET limit is separate from the POST limit, and a GET from a runner without mem_sync_v1 does not take the slot", async () => {
+    expect((await ask(post({ files: [], unsynced: 1 }))).status).toBe(200);
+    expect((await ask(get())).status).toBe(200);
+    await h.admin.query("UPDATE runners SET memory_down_at = NULL WHERE id = $1", [runnerId]);
+    await setCaps(["mem_proposal_v1"]);
+    expect((await ask(get())).status).toBe(403);
+    expect((await h.admin.query("SELECT memory_down_at FROM runners WHERE id = $1", [runnerId])).rows[0].memory_down_at).toBeNull();
   });
 
   it("a worker that is not configured is 503 not_configured, one without the methods too, and a daily allowance used up is 429 with the worker's retry_after", async () => {

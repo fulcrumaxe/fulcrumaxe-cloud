@@ -6279,6 +6279,7 @@ export interface Operations {
         kind_label: string;
         source: string;
         proposed_by: string;
+        server_name: (string) | (null);
         evidence: string;
         age: string;
         open_state: "not_required" | "opened" | "unopened";
@@ -6595,6 +6596,41 @@ export interface Operations {
       content: string;
       entries: number;
       omitted: number;
+    };
+  };
+  getMemorySyncStatus: {
+    path: undefined;
+    query: {
+      repo_id?: string;
+    };
+    body: undefined;
+    response: {
+      notices: Array<{
+        runner_id: string;
+        server_name: string;
+        file_name: string;
+        reason: "refused_secret" | "too_large";
+        message: string;
+        age: string;
+      }>;
+      removed: Array<{
+        entry_id: string;
+        title: string;
+        runner_id: string;
+        server_name: string;
+        age: string;
+      }>;
+      truncated: boolean;
+    };
+  };
+  keepMemoryRemovedOnServer: {
+    path: {
+      id: string;
+    };
+    query: undefined;
+    body: undefined;
+    response: {
+      kept: true;
     };
   };
   listEngineCommands: {
@@ -11149,6 +11185,28 @@ export const operations = {
     idempotency: "never",
     pathParams: [],
     queryParams: ["repo_id","format"],
+    hasBody: false,
+  },
+  getMemorySyncStatus: {
+    method: "GET",
+    path: "/api/v1/memory/sync-status",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: [],
+    queryParams: ["repo_id"],
+    hasBody: false,
+  },
+  keepMemoryRemovedOnServer: {
+    method: "POST",
+    path: "/api/v1/memory/{id}/keep",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "optional",
+    pathParams: ["id"],
+    queryParams: [],
     hasBody: false,
   },
   listEngineCommands: {

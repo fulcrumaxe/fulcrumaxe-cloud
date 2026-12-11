@@ -51,6 +51,8 @@ export interface MemoryProvenance {
   source_path?: string;
   receipt_id?: string;
   evidence?: string;
+  /** The runner a synced card came from. Set by the cloud from the verified signature, never from a message; the server name is resolved at read time. */
+  runner_id?: string;
 }
 
 export interface MemoryEntry {

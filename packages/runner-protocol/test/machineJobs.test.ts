@@ -28,6 +28,7 @@ const ARGS: Record<string, unknown> = {
   project_remove: { delete_sandbox: true, removal_pr: false },
   twin_seed: { twin_id: ID, public: { owner: "acme", name: "widgets", gh_id: 78, default_branch: "main", head_sha: SHA }, private: { owner: "acme", name: "widgets-private", gh_id: 77 } },
   twin_publish: { twin_id: ID, public: { owner: "acme", name: "widgets", gh_id: 78, tip: SHA }, private: { owner: "acme", name: "widgets-private", gh_id: 77, base: SHA, head: "c".repeat(40) }, branch: `fx/publish-${"c".repeat(12)}`, private_set: { overlay_globs: ["docs/private/**"], install_paths: [".github/workflows/engine.yml"], blob_globs: ["assets/**"], identifier_rules_path: ".autonomous-team/ids.json", plan_data_rules_path: null } },
+  memory_restore: {},
   twin_sync: { twin_id: ID, public: { owner: "acme", name: "widgets", gh_id: 78, tip: SHA }, private: { owner: "acme", name: "widgets-private", gh_id: 77, base: "c".repeat(40) }, branch: `fx/twin-sync-${SHA.slice(0, 12)}`, paths: ["src/a.ts", "docs/readme.md"], private_set: { overlay_globs: ["docs/private/**"], install_paths: [".github/workflows/engine.yml"], blob_globs: ["assets/**"], identifier_rules_path: ".autonomous-team/ids.json", plan_data_rules_path: null } },
 };
 const jobOf = (kind: string, over: Record<string, unknown> = {}): Job => ({ ...base, ...(kind === "twin_seed" || kind === "twin_publish" || kind === "twin_sync" ? { setup_id: ID } : {}), kind, args: ARGS[kind], ...over }) as Job;
@@ -244,7 +245,7 @@ describe("what a runner is offered", () => {
     const six = [DEVICE_REGISTER_CAPABILITY, PROJECT_SETUP_CAPABILITY, SURVEY_CAPABILITY, ENGINE_SESSION_CAPABILITY, MACHINE_LOGIN_CAPABILITY, REPO_TOKEN_REFRESH_CAPABILITY];
     expect(six).toEqual(["device_register_v1", "project_setup_v1", "survey_v1", "engine_session_v1", "machine_login_v1", "repo_token_refresh_v1"]);
     for (const capability of six) expect(RUNNER_CAPABILITIES).toContain(capability);
-    expect(MACHINE_JOB_CAPABILITY).toEqual({ project_setup: "project_setup_v1", engine_update: "project_setup_v1", project_remove: "project_setup_v1", engine_session_start: "engine_session_v1", engine_session_stop: "engine_session_v1", engine_session_delete: "engine_session_v1", twin_seed: "twin_v1", twin_publish: "twin_v1", twin_sync: "twin_v1" });
+    expect(MACHINE_JOB_CAPABILITY).toEqual({ project_setup: "project_setup_v1", engine_update: "project_setup_v1", project_remove: "project_setup_v1", engine_session_start: "engine_session_v1", engine_session_stop: "engine_session_v1", engine_session_delete: "engine_session_v1", twin_seed: "twin_v1", twin_publish: "twin_v1", twin_sync: "twin_v1", memory_restore: "mem_restore_v1" });
     expect(TASK_KIND_CAPABILITY).toEqual({ survey: "survey_v1" });
   });
   it("offers each kind of work to a runner with its capability and to no other", () => {
@@ -443,5 +444,31 @@ describe("D#845 C-A1: the layout refusal's closed codes and the paths it names",
     const { planFilePaths } = await import("../src/planFile.js");
     expect(planFilePaths({ roadmap: [{ row_key: "A1" }, { row_key: "B-2" }] })).toEqual(["docs/PRD.md", "epics/01-A1.md", "epics/02-B-2.md"]);
     expect(planFilePaths({ roadmap: Array.from({ length: 100 }, (_, i) => ({ row_key: `k${i}` })) }).at(-1)).toBe("epics/100-k99.md");
+  });
+});
+
+describe("D#601 memory_restore", () => {
+  it("takes no arguments at all, so nothing about the memories rides in the signed job", () => {
+    expect(ok(jobOf("memory_restore"))).toBe(true);
+    for (const args of [{ body: "x" }, { memories: [] }, { repo_id: ID }, { path: "/home/a" }, null, "x"]) expect(ok(jobOf("memory_restore", { args })), JSON.stringify(args)).toBe(false);
+  });
+  it("is offered only to a runner that listed mem_restore_v1 at protocol 22 or later, on any engine, and not on mem_sync_v1 alone", () => {
+    const offer = (capabilities: string[], protocol_version = 30): RunnerOffer => ({ protocol_version, capabilities });
+    expect(machineJobOffered("memory_restore", "any", offer(["mem_restore_v1", "mem_sync_v1"]))).toBe(true);
+    expect(machineJobOffered("memory_restore", "any", offer(["mem_sync_v1"]))).toBe(false);
+    expect(machineJobOffered("memory_restore", "any", offer([]))).toBe(false);
+    expect(machineJobOffered("memory_restore", "any", offer(["mem_restore_v1"], 21))).toBe(false);
+    expect(machineJobOffered("memory_restore", "microvm", offer(["mem_restore_v1"]))).toBe(false);
+  });
+  it("a hello lists mem_restore_v1 only with mem_sync_v1 and a protocol that speaks machine onboarding", () => {
+    const hello = { binary_version: "0.1.0", model_auth_present: true, isolation: "host_sandbox" };
+    expect(HelloMessage.safeParse({ ...hello, protocol_version: 30, capabilities: ["mem_sync_v1", "mem_restore_v1"] }).success).toBe(true);
+    expect(HelloMessage.safeParse({ ...hello, protocol_version: 30, capabilities: ["mem_restore_v1"] }).success).toBe(false);
+    expect(HelloMessage.safeParse({ ...hello, protocol_version: 1, capabilities: ["mem_sync_v1", "mem_restore_v1"] }).success).toBe(false);
+  });
+  it("a runner built before the kind refuses it at parse: the discriminated union is closed, so an unknown kind never parses", () => {
+    const old = MACHINE_JOB_KINDS.filter((k) => k !== "memory_restore");
+    expect(old).not.toContain("memory_restore");
+    expect(ok({ ...jobOf("memory_restore"), kind: "memory_restore_v2" })).toBe(false);
   });
 });

@@ -34,6 +34,8 @@ export interface IngestMemorySyncInput {
   pool: Pool;
   accountId: string;
   files: readonly MemorySyncFileInput[];
+  /** The runner the files came from: the verified signature's, never a message's. Written into each card's provenance. */
+  runnerId: string;
   liveSecrets: LiveSecretsSource;
   /** The scope reference of the repository placed on the runner (`repoScopeRef`), or null when it cannot be named: every file is then `scope_unresolved`. */
   resolveRepoScopeRef: (client: PoolClient) => Promise<string | null>;
@@ -70,7 +72,7 @@ export async function ingestMemorySync(input: IngestMemorySyncInput): Promise<In
           envelope: null,
           liveSecrets: input.liveSecrets,
           recordEvent: async () => undefined,
-          syncFile: { name: file.name, sha256: file.sha256 },
+          syncFile: { name: file.name, sha256: file.sha256, runnerId: input.runnerId },
         },
         secrets,
         { scope: 'repo', kind: file.kind, body: file.body, why: file.why },

@@ -77,7 +77,12 @@ export function formatMemorySource(authorKind: unknown, provenance: MemoryProven
 }
 
 /** The card's provenance line. The wording for an agent proposal is fixed ("Proposed by agent (run <id>)") and survives an edit. */
-export function formatMemoryProposedBy(authorKind: unknown, provenance: MemoryProvenance | null | undefined): string {
+export function formatMemoryProposedBy(authorKind: unknown, provenance: MemoryProvenance | null | undefined, serverName?: string | null): string {
+  // D#601 memory sync: a card a runner wrote from a file on its machine names that server, as the Machines app shows it (resolved at read time by the caller, never stored on the card).
+  if (authorKind === 'runner_agent' && memoryText(provenance?.runner_id) !== '') {
+    const name = memoryText(serverName);
+    return name === '' ? 'From your server' : `From your server (${name})`;
+  }
   const run = memoryText(provenance?.source_run_id);
   const withRun = (who: string) => (run === '' ? `Proposed by ${who}` : `Proposed by ${who} (run ${run})`);
   switch (authorKind as MemoryAuthorKind) {

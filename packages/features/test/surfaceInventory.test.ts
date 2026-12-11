@@ -131,6 +131,7 @@ describe("apps/web route files", () => {
     for (const finish of ["plane-push-report", "plane-merge-report", "deploy-order-report"]) expect(s(`runner/${finish}/route.ts`), finish).toBe("always");
     expect(s("runner/memory-proposals/route.ts")).toBe("memory");
     expect(s("runner/memory-sync/route.ts")).toBe("memory");
+    expect(s("v1/memory/repos/[id]/restore/route.ts")).toBe("memory");
     expect(s("runner/app-publish/route.ts")).toBe("apps");
     expect(s("runners/approvals/route.ts")).toBe("pipeline");
     expect(s("runners/runs/[id]/approve/route.ts")).toBe("pipeline");

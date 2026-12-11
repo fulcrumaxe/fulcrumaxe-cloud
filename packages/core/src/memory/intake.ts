@@ -117,7 +117,7 @@ export interface IngestMemoryProposalsInput {
    * text or a directory) and no run, and the same words a person rejected in this repository in the last `MEMORY_SYNC_REJECTED_WINDOW_DAYS` days are refused `previously_rejected` (a rejected file would
    * otherwise return every cycle). `runId` is not read for such a proposal.
    */
-  syncFile?: { name: string; sha256: string };
+  syncFile?: { name: string; sha256: string; runnerId: string };
 }
 
 export type IngestMemoryProposalsResult = { status: 'none' } | { status: 'already_ingested' } | ({ status: 'ingested' } & MemoryProposalsEvent);
@@ -261,7 +261,7 @@ async function considerOne(
   if (rows.filter((r) => r.status === 'proposed').length >= MEMORY_PENDING_MAX_PER_SCOPE) return { reason: 'pending_full' };
 
   const provenance = {
-    ...(input.syncFile === undefined ? { source_run_id: input.runId } : { source_path: input.syncFile.name, file_sha: input.syncFile.sha256 }),
+    ...(input.syncFile === undefined ? { source_run_id: input.runId } : { source_path: input.syncFile.name, file_sha: input.syncFile.sha256, runner_id: input.syncFile.runnerId }),
     ...(input.backend !== undefined && LABEL_RE.test(input.backend) ? { backend: input.backend } : {}),
     ...(input.modelId !== undefined && LABEL_RE.test(input.modelId) ? { model_id: input.modelId } : {}),
     input_trust_classes: ['untrusted'],

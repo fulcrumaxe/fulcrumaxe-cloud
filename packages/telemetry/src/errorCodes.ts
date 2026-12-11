@@ -86,6 +86,8 @@ export const OWN_ERROR_CODES: readonly string[] = [
   "machine_parking",
   // Bug 16: a start for a machine whose runner never listed the engine session capability.
   "machine_cannot_start",
+  // D#601 memory sync: a restore for a machine whose runner never listed mem_restore_v1.
+  "runner_cannot_restore",
   // D#845 MC-6b1: start a parked server.
   "unpark_in_progress",
   "unpark_not_failed",
