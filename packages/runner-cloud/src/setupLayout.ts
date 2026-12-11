@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { LAYOUT_PATHS_MAX, isLayoutPath, planFilePaths } from "@fulcrumaxe/runner-protocol";
+import { LAYOUT_PATHS_MAX, classifyPlanPath, isLayoutPath, planFilePaths, type CurrentEntry } from "@fulcrumaxe/runner-protocol";
 import { RunnerHttpError } from "./http.js";
 import { RunPullRequestError, type PullRequestRepo, type RepoLayout, type SetupInstallPort } from "./runPullRequest.js";
 
@@ -27,53 +27,89 @@ export function prdBlobId(prdMd: string): string {
   return createHash("sha1").update(`blob ${String(body.length)}\0`).update(body).digest("hex");
 }
 
-/** Whether the repository already holds an engine install: `.autonomous-team/engine-install.json` is a file there. */
-export const isEngineUpdate = (layout: Pick<RepoLayout, "team">): boolean => Array.isArray(layout.team) && layout.team.some((e) => e.name === "engine-install.json" && e.type === "blob");
+/** GitHub's file modes (as integers) of a regular file: 100644 and 100755. A symlink is typed `blob` by the GraphQL tree but has mode 120000, so the type alone never says "a file". */
+const REGULAR_MODES: readonly number[] = [0o100644, 0o100755];
+const isRegularFile = (entry: { type: string; mode?: number }): boolean => entry.type === "blob" && entry.mode !== undefined && REGULAR_MODES.includes(entry.mode);
 
-/** The clashing paths of a layout, sorted, each once, at most `LAYOUT_PATHS_MAX`. A name that is not a plain repo path is left out of the list (the refusal stands). */
-export function layoutClashes(layout: Pick<RepoLayout, "root" | "docs" | "epics" | "team" | "commands">, planned: readonly string[], prdOid: string | null = null): { all: number; paths: string[] } {
-  const hit = new Set<string>();
-  const update = isEngineUpdate(layout);
-  if (!update) {
-    for (const entry of layout.root) if (ENGINE_OVERWRITE_ROOTS.includes(entry.name)) hit.add(entry.name);
-    if (Array.isArray(layout.commands)) for (const entry of layout.commands) if (ENGINE_OVERWRITE_COMMANDS.includes(entry.name)) hit.add(`.claude/commands/${entry.name}`);
+/** Whether the repository already holds an engine install: `.autonomous-team/engine-install.json` is a regular file there (a symlink of that name is no marker, as in finalize). */
+export const isEngineUpdate = (layout: Pick<RepoLayout, "team">): boolean => Array.isArray(layout.team) && layout.team.some((e) => e.name === "engine-install.json" && isRegularFile(e));
+
+/** The clashing paths of a layout, by the class that makes each a clash (`planPathClass.ts`). */
+export interface LayoutClashes {
+  /** How many paths clash, before the list is cut. */
+  all: number;
+  /** The clashing paths, sorted, each once, at most `LAYOUT_PATHS_MAX`. */
+  paths: string[];
+  /** The same paths by kind: edited since we wrote them, no recorded id, or not ours. A path is in one group only. */
+  groups: { ours_edited: string[]; no_hash: string[]; foreign: string[] };
+  /** The plan files that exist, are ours and are unchanged: the install replaces them (no clash). Sorted, at most `LAYOUT_PATHS_MAX`. */
+  replaced: string[];
+  /** Whether the engine install marker is there. */
+  marker: boolean;
+}
+
+/**
+ * The clashing paths of a layout, sorted, each once, at most `LAYOUT_PATHS_MAX`. A name that is not a plain repo path is left out of the list (the refusal stands).
+ * `prdOid` is the blob id of the PRD the plan would write (null: unknown); `recorded` is the marker's `plan_files` (repo path to `git:<oid>`; empty for an old marker). The cloud holds no engine template, so it cannot render
+ * the epics and cannot tell an epic that is the new plan's from another: an epic is `same` only in finalize, which compares the bytes; here it is judged by the recorded id alone.
+ */
+export function layoutClashes(layout: Pick<RepoLayout, "root" | "docs" | "epics" | "team" | "commands">, planned: readonly string[], prdOid: string | null = null, recorded: Readonly<Record<string, string>> = {}): LayoutClashes {
+  const groups = { ours_edited: new Set<string>(), no_hash: new Set<string>(), foreign: new Set<string>() };
+  const replaced = new Set<string>();
+  const marker = isEngineUpdate(layout);
+  if (!marker) {
+    for (const entry of layout.root) if (ENGINE_OVERWRITE_ROOTS.includes(entry.name)) groups.foreign.add(entry.name);
+    if (Array.isArray(layout.commands)) for (const entry of layout.commands) if (ENGINE_OVERWRITE_COMMANDS.includes(entry.name)) groups.foreign.add(`.claude/commands/${entry.name}`);
   }
   const wanted = new Set(planned);
   for (const [folder, held] of [["docs", layout.docs], ["epics", layout.epics]] as const) {
     if (held === null) continue;
     if (held === "file") {
       // the folder's name is taken by a file or a link: nothing of the plan can be written under it
-      if (planned.some((path) => path.startsWith(`${folder}/`))) hit.add(folder);
+      if (planned.some((path) => path.startsWith(`${folder}/`))) groups.foreign.add(folder);
       continue;
     }
     for (const entry of held) {
       const path = `${folder}/${entry.name}`;
       if (!wanted.has(path)) continue;
-      // the plan's own PRD, byte for byte, is the same install again: no clash
-      if (path === "docs/PRD.md" && prdOid !== null && entry.type === "blob" && entry.oid === prdOid) continue;
-      hit.add(path);
+      const current: CurrentEntry = isRegularFile(entry) ? { kind: "file", oid: entry.oid ?? null } : { kind: "other" };
+      const cls = classifyPlanPath({ current, marker, recorded: recorded[path], planned: path === "docs/PRD.md" ? prdOid : null });
+      if (cls === "ours_unchanged") replaced.add(path);
+      else if (cls === "ours_edited" || cls === "no_hash" || cls === "foreign") groups[cls].add(path);
     }
   }
-  const sorted = [...hit].sort();
-  return { all: sorted.length, paths: sorted.filter(isLayoutPath).slice(0, LAYOUT_PATHS_MAX) };
+  const sortedPlain = (set: Set<string>): string[] => [...set].sort().filter(isLayoutPath);
+  const every = [...groups.ours_edited, ...groups.no_hash, ...groups.foreign].sort();
+  const paths = every.filter(isLayoutPath).slice(0, LAYOUT_PATHS_MAX);
+  const shown = new Set(paths);
+  const only = (set: Set<string>): string[] => sortedPlain(set).filter((p) => shown.has(p));
+  return { all: every.length, paths, groups: { ours_edited: only(groups.ours_edited), no_hash: only(groups.no_hash), foreign: only(groups.foreign) }, replaced: sortedPlain(replaced).slice(0, LAYOUT_PATHS_MAX), marker };
 }
 
-/**
- * Throws the refusal, or returns when the repository holds none of the paths the install writes. 409 `layout_collision` carries `paths`; 503 `repo_tree_unknown` is any failure to read the repository (or no port to read it with).
- * Nothing of GitHub's answer reaches the caller beyond the names of the clashing paths.
- */
-export async function requireCleanLayout(port: SetupInstallPort | null | undefined, repo: PullRequestRepo, plan: { roadmap: ReadonlyArray<{ row_key: string }>; prd_md?: string }): Promise<void> {
+/** What the layout read says of the repository for one plan: the clashes, the files that would be replaced, and whether the engine's marker is there (the person may then keep the existing engine). */
+export async function readLayoutState(port: SetupInstallPort | null | undefined, repo: PullRequestRepo, plan: { roadmap: ReadonlyArray<{ row_key: string }>; prd_md?: string }): Promise<LayoutClashes> {
   if (!port) throw refuse(503, "repo_tree_unknown", "the repository's files could not be read now");
   let layout: RepoLayout;
+  let recorded: Record<string, string> = {};
   try {
     layout = await port.repoLayout({ repo });
+    // one small read of the manifest, only when there is one; an unreadable or oversize manifest is an old marker (no recorded ids), never a pass
+    if (isEngineUpdate(layout)) recorded = (await port.engineInstallPlanFiles({ repo })) ?? {};
   } catch (error) {
     if (error instanceof RunnerHttpError) throw error;
     // fx-swallow-ok: replaced by the closed code; the failure's text can carry a repository name or a token
     if (error instanceof RunPullRequestError || error instanceof Error) throw refuse(503, "repo_tree_unknown", "the repository's files could not be read now");
     throw error;
   }
-  const clash = layoutClashes(layout, planFilePaths(plan), typeof plan.prd_md === "string" ? prdBlobId(plan.prd_md) : null);
-  if (clash.all > 0) throw refuse(409, "layout_collision", "the repository already has files the install would write", { paths: clash.paths });
+  return layoutClashes(layout, planFilePaths(plan), typeof plan.prd_md === "string" ? prdBlobId(plan.prd_md) : null, recorded);
 }
 
+/**
+ * Throws the refusal, or returns when the repository holds none of the paths the install writes. 409 `layout_collision` carries `paths`; 503 `repo_tree_unknown` is any failure to read the repository (or no port to read it with).
+ * Nothing of GitHub's answer reaches the caller beyond the names of the clashing paths.
+ */
+export async function requireCleanLayout(port: SetupInstallPort | null | undefined, repo: PullRequestRepo, plan: { roadmap: ReadonlyArray<{ row_key: string }>; prd_md?: string }): Promise<LayoutClashes> {
+  const state = await readLayoutState(port, repo, plan);
+  if (state.all > 0) throw refuse(409, "layout_collision", "the repository already has files the install would write", { paths: state.paths, groups: state.groups, engine_present: state.marker, all: state.all });
+  return state;
+}

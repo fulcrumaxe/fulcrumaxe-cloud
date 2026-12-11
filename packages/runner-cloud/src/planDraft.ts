@@ -189,14 +189,14 @@ async function approve(deps: RunnerCloudDeps, p: SessionPrincipal, setupId: stri
   });
   // The approval is committed: an install that cannot be issued now is reported next to it, and approving again tries it again.
   let install: { job_id: string; attempt: number } | null = null;
-  let installError: { code: string; message: string; paths?: unknown } | null = null;
+  let installError: { code: string; message: string; paths?: unknown; groups?: unknown; engine_present?: unknown; all?: unknown } | null = null;
   if (done.gate === null) {
     try {
       install = await issueProjectSetup(deps, p, setupId.toLowerCase(), { fromApprove: true });
     } catch (error) {
       // Anything the issuer throws after the commit is reported next to the approval, never as a 500.
       if (!(error instanceof RunnerHttpError)) reportError(error, { stage: "plan_draft.install", route: "/api/v1/setups/:id/draft/approve" });
-      installError = error instanceof RunnerHttpError ? { code: error.code, message: error.message, ...(Array.isArray(error.extra.paths) ? { paths: error.extra.paths } : {}) } : { code: "install_error", message: "the install could not be issued now" };
+      installError = error instanceof RunnerHttpError ? { code: error.code, message: error.message, ...(Array.isArray(error.extra.paths) ? { paths: error.extra.paths, groups: error.extra.groups, engine_present: error.extra.engine_present, all: error.extra.all } : {}) } : { code: "install_error", message: "the install could not be issued now" };
     }
   }
   return ok({ approved: true, draft_id: done.draft.id, version: done.draft.version, review_mode: mode, install, gate: done.gate, install_error: installError });

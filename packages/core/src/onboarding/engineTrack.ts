@@ -39,6 +39,8 @@ export interface EngineStep {
   setup_id?: string;
   pr_number?: number;
   pr_state?: InstallPrState;
+  /** Bug 7, install step only: true when the person kept the engine already in the repository (no install, no pull request). The step then reads "Kept the existing engine" and says the approved plan was not written. Derived from the setup on every read. */
+  adopted?: true;
   /** D#845 ON-17a2s, machine step only: the free memory the machine last reported, in GB to one decimal, for the "has N GB free" line. Left out when the machine never reported its load (or reports an older protocol): unknown, never a guess. A claim by a semi-trusted machine, for display only. */
   mem_free_gb?: number;
   /** The stored failure for this step; null unless `state` is `failed`. `reason` is on a `bundle_refused` failure only: one of `BUNDLE_REFUSED_REASONS`. */
@@ -113,6 +115,8 @@ export interface EngineSources {
   failures: Partial<Record<EngineStepKey, { code: string; at: string; reason?: FailureReason }>>;
   /** D#845 ON-20b: the account's active setup that holds an install pull request; null or absent when none does. */
   installPr?: { setup_id: string; pr_number: number; pr_state: InstallPrState } | null;
+  /** Bug 7: the install step's subject setup was finished by keeping the existing engine. */
+  adopted?: boolean;
 }
 
 /** The step a stored failure belongs to, by the setup's phase. Survey failures (a mirror or a survey run) surface on the plan the survey was to produce. */
@@ -146,7 +150,8 @@ export function buildEngineSteps(src: EngineSources): EngineStep[] {
     const showGate = gate !== null && (gate === 'plan_ended' || completed_at === null);
     const engines = step === 'project' && src.coverage && 'quantity' in src.coverage ? { engines: { quantity: src.coverage.quantity, live: src.coverage.live } } : {};
     const pr = step === 'install' && src.installPr ? { setup_id: src.installPr.setup_id, pr_number: src.installPr.pr_number, pr_state: src.installPr.pr_state } : {};
-    return { step, state, completed_at, tier: step === 'machine' ? src.tier : null, ...machine, ...(showGate ? { plan_gate: gate } : {}), ...engines, ...pr, failure };
+    const adopted = step === 'install' && src.adopted === true && completed_at !== null ? { adopted: true as const } : {};
+    return { step, state, completed_at, tier: step === 'machine' ? src.tier : null, ...machine, ...(showGate ? { plan_gate: gate } : {}), ...engines, ...pr, ...adopted, failure };
   });
 }
 
@@ -189,8 +194,8 @@ export async function readEngineSources(
   // created_at that was not removed. Mixing rows of several setups let an older setup's date or merged pull request show on a newer project. With no subject
   // (no setup yet, or only removed ones) the steps keep reading the account's history as before.
   const subject = (
-    await client.query<{ id: string; phase: string; repo_id: string; updated_at: Date; install_pr: number | null; failure_code: string | null }>(
-      `SELECT id, phase, repo_id, updated_at, install_pr, failure_code FROM project_setups WHERE account_id = $1 AND phase <> 'removed' ORDER BY (phase = 'done') ASC, created_at DESC, id LIMIT 1`,
+    await client.query<{ id: string; phase: string; repo_id: string; updated_at: Date; install_pr: number | null; failure_code: string | null; adopted_existing: boolean }>(
+      `SELECT id, phase, repo_id, updated_at, install_pr, failure_code, adopted_existing FROM project_setups WHERE account_id = $1 AND phase <> 'removed' ORDER BY (phase = 'done') ASC, created_at DESC, id LIMIT 1`,
       [accountId],
     )
   ).rows[0] ?? null;
@@ -239,7 +244,7 @@ export async function readEngineSources(
   const tier = host?.sandbox_engine === 'microvm' ? 'microvm' : host?.sandbox_engine === 'os_sandbox' ? 'standard' : null;
   const runners = rn.map((r) => ({ id: r.id, heardAt: r.last_seen_at.toISOString(), firstAt: r.created_at.toISOString(), ...(r.claude_login_at ? { signedInAt: r.claude_login_at.toISOString() } : {}) }));
   const read: { sources: EngineSources; runners: EngineRunner[] } = {
-    sources: { setup, ...(enginePlanOffered === undefined ? {} : { coverage: await readEngineCoverage(client, accountId, enginePlanOffered) }), done: { machine: iso(host?.created_at), claude: null, github_app: githubAppAt, project, plan, install, live }, tier, memAvailMb: host && (host.protocol_version ?? 0) >= MACHINE_ONBOARDING_MIN_PROTOCOL ? host.host_mem_avail_mb : null, kvm: host?.kvm === 'present' || host?.kvm === 'absent' ? host.kvm : null, failures, installPr },
+    sources: { setup, ...(subject && subject.phase === 'done' && subject.adopted_existing ? { adopted: true } : {}), ...(enginePlanOffered === undefined ? {} : { coverage: await readEngineCoverage(client, accountId, enginePlanOffered) }), done: { machine: iso(host?.created_at), claude: null, github_app: githubAppAt, project, plan, install, live }, tier, memAvailMb: host && (host.protocol_version ?? 0) >= MACHINE_ONBOARDING_MIN_PROTOCOL ? host.host_mem_avail_mb : null, kvm: host?.kvm === 'present' || host?.kvm === 'absent' ? host.kvm : null, failures, installPr },
     runners,
   };
   // A server the cloud made is a Hetzner Cloud server, which cannot do nested virtualization: the BIOS / provider / KVM-group hints would send the person after something that cannot be done. Its isolation is Standard.

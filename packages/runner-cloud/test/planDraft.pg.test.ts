@@ -246,7 +246,7 @@ describe("plan draft [pg]", () => {
 
     it("C-A1: a repo that already holds engine folders is approved, the install is not issued, and install_error names the clashing paths (nothing runs)", async () => {
       const { r, over } = await installRig();
-      const clash = { ...over, setupInstall: { repoLayout: async () => ({ empty: false, root: [{ name: "scripts", type: "tree" }, { name: "src", type: "tree" }], docs: [{ name: "PRD.md", type: "blob" }], epics: null }) } as never };
+      const clash = { ...over, setupInstall: { repoLayout: async () => ({ empty: false, root: [{ name: "scripts", type: "tree", mode: 16384 }, { name: "src", type: "tree", mode: 16384 }], docs: [{ name: "PRD.md", type: "blob", mode: 33188 }], epics: null }) } as never };
       const res = (await call(r, "POST", "approve", { version: 1 }, r.f.o1, r.setupId, clash)).body as { approved: boolean; install: unknown; install_error: { code: string; paths: string[] } };
       expect([res.approved, res.install, res.install_error.code, res.install_error.paths]).toEqual([true, null, "layout_collision", ["docs/PRD.md", "scripts"]]);
       expect(await jobs(r)).toEqual([]);

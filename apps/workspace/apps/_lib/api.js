@@ -173,6 +173,13 @@ export async function api(method, path, body, signal, opts) {
       if (data && data.data && Number.isFinite(data.data.minimum_usd) && data.data.minimum_usd >= 0) failure.minimumUsd = data.data.minimum_usd;
       // A 409 layout_collision names the repo paths the install would overwrite (data.paths): at most 50 plain repo-relative strings, drawn as text only.
       if (data && Array.isArray(data.paths)) failure.paths = data.paths.filter((x) => typeof x === "string" && x.length >= 1 && x.length <= 200 && !/[\u0000-\u001f\u007f]/.test(x)).slice(0, 50);
+      // A 409 layout_collision also says, per kind, which paths clash (data.groups: three lists of plain repo paths), whether the engine's own install is in the repo (data.engine_present) and the total before the list was cut (data.all).
+      if (data && data.groups && typeof data.groups === "object") {
+        const plain = (list) => (Array.isArray(list) ? list : []).filter((x) => typeof x === "string" && x.length >= 1 && x.length <= 200 && !/[\u0000-\u001f\u007f]/.test(x)).slice(0, 50);
+        failure.groups = { ours_edited: plain(data.groups.ours_edited), no_hash: plain(data.groups.no_hash), foreign: plain(data.groups.foreign) };
+      }
+      if (data && typeof data.engine_present === "boolean") failure.engine_present = data.engine_present;
+      if (data && Number.isInteger(data.all) && data.all >= 0 && data.all <= 100000) failure.all = data.all;
       // A 409 plan_not_reviewed names how many items are still unread beside the error (data.missing): a whole number, never text.
       if (data && Number.isInteger(data.missing) && data.missing >= 0) failure.missing = data.missing;
       // A 422 finish_incomplete lists the required sections still empty (data.data.sections): short ids, only counted and never drawn as text.

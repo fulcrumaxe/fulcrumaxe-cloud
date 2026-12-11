@@ -41,6 +41,11 @@ interface Mock {
   reads: number;
   onboardingReads: number;
   setupPhase: string;
+  /** What GET /api/v1/setups/:id/layout answers (bug 7); a clean repo by default. */
+  layout: Json;
+  layoutFail?: boolean;
+  adopt?: () => { status?: number; json: Json };
+  adopted: number;
 }
 // The default draft is stateful, like the server: a save changes what the next read returns and moves the version.
 const mock = (o: Partial<Mock> = {}): Mock => {
@@ -50,7 +55,7 @@ const mock = (o: Partial<Mock> = {}): Mock => {
     get: () => ({ json: draftBody({}, m.saved) }),
     put: (b) => { m.saved = { version: (b.version as number) + 1, prd_md: b.prd_md as string, roadmap: b.roadmap as unknown[] }; return { json: { version: m.saved.version } }; },
     post: (action) => ({ json: action === "approve" ? { approved: true, draft_id: D1, version: m.saved.version, review_mode: "standard", install: { job_id: "j1", attempt: 1 }, gate: null, install_error: null } : { ok: true } }),
-    calls: [], reads: 0, onboardingReads: 0, setupPhase: "plan", ...o,
+    calls: [], adopted: 0, reads: 0, onboardingReads: 0, setupPhase: "plan", layout: { state: "s1", skip_offered: false, replaced: [], groups: { ours_edited: [], no_hash: [], foreign: [] }, all: 0 }, ...o,
   };
   return m;
 };
@@ -70,6 +75,13 @@ async function setup(page: Page, m: Mock) {
   });
   await page.route("**/api/plans", (route) => route.fulfill({ json: { ...PLANS, plans: PLANS.plans, viewer: { is_owner: true, partner_billed: false } } }));
   await page.route((u) => u.pathname === "/api/runners", (route) => route.fulfill({ json: { runners: [] } }));
+  await page.route((u) => u.pathname === `/api/v1/setups/${S1}/layout`, (route) => (m.layoutFail ? route.fulfill({ status: 503, json: { error: { code: "repo_tree_unknown", message: "x" } } }) : route.fulfill({ json: m.layout })));
+  await page.route((u) => u.pathname === `/api/v1/setups/${S1}/adopt-engine`, (route) => {
+    m.adopted++;
+    const r = m.adopt ? m.adopt() : { json: { setup_id: S1, phase: "done", adopted_existing: true } };
+    if ((r.status ?? 200) === 200) m.setupPhase = "done";
+    return route.fulfill({ status: r.status ?? 200, json: r.json });
+  });
   await page.route((u) => u.pathname.startsWith(`/api/v1/setups/${S1}/draft`), (route) => {
     const req = route.request();
     const action = new URL(req.url()).pathname.slice(`/api/v1/setups/${S1}/draft`.length).replace(/^\//, "");
@@ -351,22 +363,38 @@ test.describe("the plan review (D#845 ON-11b)", () => {
     const m = mock();
     await boot(page, m);
     const refused = (code: string, paths?: string[]): Reply => ({ json: { approved: true, draft_id: D1, version: 4, review_mode: "standard", install: null, gate: null, install_error: { code, message: "SERVER WORDS <b>x</b>", ...(paths ? { paths } : {}) } } });
+    // the repository really holds those files, so the fresh read the screen makes after Approve agrees with the refusal
+    m.layout = { state: "s4", skip_offered: false, replaced: [], groups: { ours_edited: [], no_hash: [], foreign: ["backend", "docs/PRD.md", "scripts", "<b>bold</b>/x.sh"] }, all: 4 };
     m.post = () => { m.get = () => ({ json: draftBody({}, { status: "approved" }) }); return refused("layout_collision", ["backend", "docs/PRD.md", "scripts", "<b>bold</b>/x.sh"]); };
     await t(page, "approve").click();
-    await expect(t(page, "result")).toHaveText("Approved. This repo already has files the install would write: backend, docs/PRD.md, scripts, <b>bold</b>/x.sh. Nothing was changed. Move or rename them first. Choose Start the install to try again.");
+    await expect(t(page, "result")).toHaveText("Approved. The install did not start. Nothing was changed. The reason is under Start the install.");
+    await expect(ob(page).locator('[data-testid="ob-layout-text"]')).toHaveText("backend, docs/PRD.md, scripts, <b>bold</b>/x.sh already exists and the cloud did not write it. We will not overwrite it. Move or rename it, then start again.");
     // the names are text: no element was made from them, and no code or server words are drawn
-    await expect(t(page, "result").locator("b")).toHaveCount(0);
+    await expect(ob(page).locator('[data-testid="ob-layout"] b')).toHaveCount(0);
     await expect(ob(page)).not.toContainText("layout_collision");
     await expect(ob(page)).not.toContainText("SERVER WORDS");
     await expect(ob(page)).not.toContainText("undefined");
     await expect(t(page, "install")).toBeVisible();
     await noOverflow(page);
-    // a long list shows ten and a count
-    m.post = () => refused("layout_collision", Array.from({ length: 13 }, (_, i) => "scripts/tool-" + i + ".sh"));
-    await t(page, "install").click();
-    await expect(t(page, "result")).toContainText("scripts/tool-9.sh and 3 more. Nothing was changed.");
+    // a long list is shown in full
+    const many = Array.from({ length: 13 }, (_, i) => "scripts/tool-" + i + ".sh");
+    m.layout = { state: "s4", skip_offered: false, replaced: [], groups: { ours_edited: [], no_hash: [], foreign: many }, all: 13 };
+    await expect(t(page, "install")).toBeDisabled();
+    await t(page, "recheck").click();
+    await expect(ob(page).locator('[data-testid="ob-layout-text"]')).toContainText("scripts/tool-12.sh");
     await noOverflow(page);
-    // GitHub could not be read: a refusal in words, never a pass
+    // a re-read that fails (the host is rate-limiting) keeps the notice already shown and Start stays off: the server would still refuse
+    m.layoutFail = true;
+    await t(page, "recheck").click();
+    await expect(ob(page).locator('[data-testid="ob-layout-stale"]')).toBeVisible();
+    await expect(ob(page).locator('[data-testid="ob-layout-text"]')).toContainText("scripts/tool-12.sh");
+    await expect(t(page, "install")).toBeDisabled();
+    await noOverflow(page);
+    m.layoutFail = false;
+    // the files are moved: Check again turns Start back on. GitHub then could not be read on Start: a refusal in words, never a pass
+    m.layout = { state: "s1", skip_offered: false, replaced: [], groups: { ours_edited: [], no_hash: [], foreign: [] }, all: 0 };
+    await t(page, "recheck").click();
+    await expect(t(page, "install")).toBeEnabled();
     m.post = () => refused("repo_tree_unknown");
     await t(page, "install").click();
     await expect(t(page, "result")).toHaveText("Approved. We couldn't read this repo's files, so the install can't start. Try again in a minute. Choose Start the install to try again.");
@@ -459,5 +487,121 @@ test.describe("the plan review (D#845 ON-11b)", () => {
     await t(page, "approve").click(); // Approve re-reads the steps, and the setup is at the install now
     await expect(planPanel(page)).toHaveCount(0);
     await expect(ob(page).locator('[data-testid="ob-engine-plan"]')).toBeVisible();
+  });
+});
+
+// Bug 7: re-placing a project over an existing engine install. The repository's state is read fresh (GET /api/v1/setups/:id/layout) and said directly under the Start button, in the same card.
+test.describe("the repository's state under Start the install (bug 7)", () => {
+  const groups = (g: Partial<Record<"ours_edited" | "no_hash" | "foreign", string[]>> = {}) => ({ ours_edited: [], no_hash: [], foreign: [], ...g });
+  const approved = () => ({ json: draftBody({}, { status: "approved" }) });
+  const CASES: { name: string; layout: Json; text: string; blocked: boolean }[] = [
+    { name: "S2", layout: { state: "s2", skip_offered: true, replaced: ["docs/PRD.md", "epics/01-A1.md"], groups: groups(), all: 0 }, blocked: false,
+      text: "This project already has our engine. Starting again replaces the plan files we wrote: docs/PRD.md, epics/01-A1.md. Your other files stay. We check the files when you press Start." },
+    { name: "S3", layout: { state: "s3", skip_offered: true, replaced: [], groups: groups({ ours_edited: ["epics/02-B2.md"] }), all: 1 }, blocked: true,
+      text: "Someone changed epics/02-B2.md after we wrote it. We will not overwrite your edits. Move or rename the file, or keep the existing engine." },
+    { name: "S4", layout: { state: "s4", skip_offered: false, replaced: [], groups: groups({ foreign: ["docs/PRD.md"] }), all: 1 }, blocked: true,
+      text: "docs/PRD.md already exists and the cloud did not write it. We will not overwrite it. Move or rename it, then start again." },
+    { name: "S6", layout: { state: "s6", skip_offered: true, replaced: [], groups: groups({ no_hash: ["docs/PRD.md"] }), all: 1 }, blocked: true,
+      text: "This project has our engine, but it was installed before we recorded plan files, so we cannot tell if docs/PRD.md was edited. We will not overwrite it. Move or rename the file, or keep the existing engine." },
+  ];
+  for (const c of CASES) {
+    test(`${c.name}: the exact words sit under the Start button within 24 px, in the same card, with no code or placeholder`, async ({ page }) => {
+      const m = mock({ get: approved, layout: c.layout });
+      // the phone profile is pinned to the 390 px width the Spec measures at (desktop is 1280)
+      if (test.info().project.name === "phone") await page.setViewportSize({ width: 390, height: 844 });
+      const problems = await boot(page, m);
+      const text = ob(page).locator('[data-testid="ob-layout-text"]');
+      await expect(text).toHaveText(c.text);
+      if (c.blocked) await expect(t(page, "install")).toBeDisabled(); else await expect(t(page, "install")).toBeEnabled();
+      // the message is under the button in the same container, and the measured gap is recorded
+      const gap = await page.evaluate(() => {
+        const button = document.querySelector('[data-testid="ob-plan-install"]') as HTMLElement;
+        const note = document.querySelector('[data-testid="ob-layout"]') as HTMLElement;
+        return { gap: note.getBoundingClientRect().top - button.getBoundingClientRect().bottom, same: button.parentElement === note.parentElement && button.parentElement?.getAttribute("data-testid") === "ob-plan-foot", width: window.innerWidth };
+      });
+      test.info().annotations.push({ type: "gap_px", description: `${c.name} at ${gap.width}px wide: ${gap.gap.toFixed(1)}` });
+      expect(gap.same).toBe(true);
+      expect(gap.gap).toBeGreaterThanOrEqual(0);
+      expect(gap.gap).toBeLessThanOrEqual(24);
+      const all = await ob(page).innerText();
+      expect(all).not.toMatch(PLACEHOLDER);
+      expect(all).not.toContain("layout_collision");
+      await expect(ob(page).locator('[data-testid="ob-layout"] code').first()).toBeVisible();
+      await noOverflow(page);
+      await axe(page);
+      expect(problems).toEqual([]);
+    });
+  }
+
+  test("S1: a clean repo shows nothing under Start, and Start is on", async ({ page }) => {
+    await boot(page, mock({ get: approved }));
+    await expect(t(page, "install")).toBeEnabled();
+    await expect(ob(page).locator('[data-testid="ob-layout"]')).toHaveCount(0);
+  });
+
+  test("S5: one paragraph per kind, none twice", async ({ page }) => {
+    await boot(page, mock({ get: approved, layout: { state: "s5", skip_offered: true, replaced: [], groups: groups({ ours_edited: ["epics/01-A1.md"], foreign: ["docs"], no_hash: ["docs/PRD.md"] }), all: 3 } }));
+    await expect(ob(page).locator('[data-testid="ob-layout-text"]')).toHaveCount(3);
+    const all = await ob(page).locator('[data-testid="ob-layout"]').innerText();
+    expect(all.split("epics/01-A1.md")).toHaveLength(2);
+    await expect(t(page, "install")).toBeDisabled();
+  });
+
+  test("Check again reads the repository again and Start comes back when no clash is left; so does returning to the tab", async ({ page }) => {
+    const m = mock({ get: approved, layout: CASES[1]!.layout });
+    await boot(page, m);
+    await expect(t(page, "install")).toBeDisabled();
+    m.layout = CASES[0]!.layout;
+    await t(page, "recheck").click();
+    await expect(t(page, "install")).toBeEnabled();
+    await expect(ob(page).locator('[data-testid="ob-layout-text"]')).toContainText("This project already has our engine.");
+    m.layout = CASES[2]!.layout;
+    await page.evaluate(() => { Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true }); document.dispatchEvent(new Event("visibilitychange")); });
+    await expect(t(page, "install")).toBeDisabled();
+  });
+
+  test("a read that fails says so, leaves Start on and offers Check again", async ({ page }) => {
+    const m = mock({ get: approved, layoutFail: true });
+    await boot(page, m);
+    await expect(ob(page).locator('[data-testid="ob-layout-text"]')).toHaveText("We couldn't read this repo's files to check them. The check runs again when you press Start.");
+    await expect(t(page, "install")).toBeEnabled();
+  });
+
+  test("Keep the existing engine is offered in S2, S3, S5 and S6 and never in S1 or S4; no hint of it when it is not offered", async ({ page }) => {
+    for (const [layout, offered] of [[CASES[0]!.layout, true], [CASES[1]!.layout, true], [CASES[3]!.layout, true], [CASES[2]!.layout, false]] as const) {
+      const m = mock({ get: approved, layout });
+      await boot(page, m);
+      if (offered) {
+        await expect(t(page, "skip")).toHaveText("Keep the existing engine");
+        await expect(t(page, "skip-help")).toHaveText("Finish setup with the engine already in this project. Nothing is installed or changed.");
+      } else {
+        await expect(t(page, "install")).toBeVisible();
+        await expect(t(page, "skip")).toHaveCount(0);
+        await expect(ob(page)).not.toContainText("Keep the existing engine");
+      }
+      await page.reload();
+    }
+  });
+
+  test("S1 never shows it", async ({ page }) => {
+    await boot(page, mock({ get: approved }));
+    await expect(t(page, "install")).toBeVisible();
+    await expect(t(page, "skip")).toHaveCount(0);
+  });
+
+  test("pressing Keep the existing engine calls the route once, installs nothing and reloads the track; a refusal is said in words", async ({ page }) => {
+    const m = mock({ get: approved, layout: CASES[1]!.layout });
+    await boot(page, m);
+    m.adopt = () => ({ status: 409, json: err(409, "no_engine_install").json });
+    await t(page, "skip").click();
+    await expect(ob(page)).toContainText("The engine's files are no longer in this repo, so there is nothing to keep. Check again.");
+    await expect(ob(page)).not.toContainText("no_engine_install");
+    expect(m.adopted).toBe(1);
+    m.adopt = undefined;
+    await t(page, "skip").click();
+    await expect.poll(() => m.adopted).toBe(2);
+    expect(m.calls.filter((c) => c.method === "POST")).toHaveLength(0); // no draft call, no install
+    await noOverflow(page);
+    await axe(page);
   });
 });

@@ -4782,6 +4782,7 @@ export interface Operations {
           setup_id?: string;
           pr_number?: number;
           pr_state?: "open" | "merged" | "closed";
+          adopted?: true;
           mem_free_gb?: number;
           failure: ({
             code: string;

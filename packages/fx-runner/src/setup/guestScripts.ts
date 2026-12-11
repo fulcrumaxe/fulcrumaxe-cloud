@@ -124,6 +124,72 @@ export const COLDSTART = [
 export const FINALIZE_PLAN_PATH_EXISTS_EXIT = 73;
 
 /**
+ * Bug 7: the plan files the install wrote are recorded in the install marker (`.autonomous-team/engine-install.json`) under `plan_files`: repo path to `git:<blob id>` of the exact bytes written. It holds only a path and an id, never content.
+ * `PLAN_FILES_READ` prints the marker's recorded entries as `path<TAB>id` lines (argument: the marker's copy in the stage directory), by the SAME strict grammar as the cloud's `parsePlanFiles`: one bad entry, a wrong type or too many
+ * prints nothing, which is an OLD MARKER (no recorded ids; never a pass). A marker that is not JSON is the same.
+ */
+export const PLAN_FILES_READ = [
+  "import json, re, sys",
+  "try:",
+  "    d = json.load(open(sys.argv[1]))",
+  "except Exception:",
+  "    sys.exit(0)",
+  'raw = d.get("plan_files") if isinstance(d, dict) else None',
+  "if not isinstance(raw, dict) or len(raw) > 300:",
+  "    sys.exit(0)",
+  'ok = lambda k, v: isinstance(k, str) and isinstance(v, str) and re.fullmatch(r"docs/PRD\\.md|epics/[A-Za-z0-9._-]{1,150}", k) and re.fullmatch(r"git:[0-9a-f]{40}", v)',
+  "if not all(ok(k, v) for k, v in raw.items()):",
+  "    sys.exit(0)",
+  'print("".join(k + "\\t" + v + "\\n" for k, v in sorted(raw.items())), end="")',
+].join("\n");
+
+/**
+ * Writes the plan files' ids into the workspace's marker, in the install commit. Arguments: the workspace, the recorded entries the base commit's marker held (`path<TAB>id` lines), the entries just written (same shape).
+ * Entries the base recorded for a file that is still there are kept; the new ones replace them. Only a marker that is a plain file holding a JSON object is written (a link or another shape is left alone with a warning on stderr); the
+ * file is rewritten only when `plan_files` changed.
+ */
+export const PLAN_FILES_WRITE = [
+  "import json, os, stat, sys",
+  "w, old, new = sys.argv[1:4]",
+  'p = w + "/.autonomous-team/engine-install.json"',
+  "rd = lambda f: dict(l.rstrip(chr(10)).split(chr(9), 1) for l in open(f) if chr(9) in l)",
+  "if not os.path.lexists(p):",
+  "    sys.exit(0)",
+  "try:",
+  "    st = os.lstat(p)",
+  "    d = json.load(open(p)) if stat.S_ISREG(st.st_mode) else None",
+  "except Exception:",
+  "    d = None",
+  "if not isinstance(d, dict):",
+  '    print("fx-setup: warning: .autonomous-team/engine-install.json is not a JSON object; plan files not recorded", file=sys.stderr)',
+  "    sys.exit(0)",
+  "got = {k: v for k, v in rd(old).items() if os.path.isfile(w + chr(47) + k)}",
+  "got.update(rd(new))",
+  'if d.get("plan_files") != got:',
+  '    d["plan_files"] = got',
+  '    open(p, "w").write(json.dumps(d, indent=2) + chr(10))',
+].join("\n");
+
+/**
+ * An engine update's commit keeps the plan files' ids: the engine's own bootstrap refreshes the marker and may not know `plan_files`. Arguments: the workspace and the base commit's marker (a copy in the stage directory). When the base
+ * recorded ids and the workspace's marker (a plain JSON object) has none, they are put back. Nothing else in the marker is touched.
+ */
+export const PLAN_FILES_KEEP = [
+  "import json, os, stat, sys",
+  "w, base = sys.argv[1:3]",
+  'p = w + "/.autonomous-team/engine-install.json"',
+  "try:",
+  "    b = json.load(open(base)).get(" + '"plan_files"' + ")",
+  "    st = os.lstat(p)",
+  "    d = json.load(open(p)) if stat.S_ISREG(st.st_mode) else None",
+  "except Exception:",
+  "    sys.exit(0)",
+  'if isinstance(b, dict) and b and isinstance(d, dict) and not d.get("plan_files"):',
+  '    d["plan_files"] = b',
+  '    open(p, "w").write(json.dumps(d, indent=2) + chr(10))',
+].join("\n");
+
+/**
  * The cloud App's bot, written into the engine's config next to what the generator wrote: `bot_account` (the bot's login as GraphQL names it) and `bot_account_id` (its immutable node id). The engine's intake gate trusts an App
  * author by that node id and nothing else, so a project whose Discussions the cloud files has them trusted only once both are there. Arguments: the config path, the login, the node id. Both are held to the shapes
  * GitHub gives them (the plan's schema checked them on the host; the guest checks again), the config is read and written as a plain file (never through a link), and a clash ends the script nonzero.
@@ -164,11 +230,19 @@ export const FINALIZE = [
   'clash() { if [ "$CLASH" -eq 0 ]; then printf "fx-setup: plan_path_exists: %s\\n" "$1" >&2; fi; CLASH=1; }',
   // an `.autonomous-team`, `docs` or `epics` that is not a folder in the base (a file, or a link that would send `cp` somewhere else) is a clash
   `for d in .autonomous-team docs epics; do m=$(git -C "$W" ls-tree "$BASE" -- "$d" | cut -c1-6); if [ -n "$m" ] && [ "$m" != 040000 ]; then clash "$d"; fi; done`,
-  `while IFS="$(printf '\\t')" read -r i p; do if git -C "$W" cat-file -e "$BASE:$p" 2>/dev/null; then if [ "$(git -C "$W" ls-tree "$BASE" -- "$p" | cut -c1-6)" != 100644 ] && [ "$(git -C "$W" ls-tree "$BASE" -- "$p" | cut -c1-6)" != 100755 ]; then clash "$p"; elif case "$p" in .autonomous-team/*) false ;; *) ! git -C "$W" show "$BASE:$p" | cmp -s - "$S/plan-$i" ;; esac; then clash "$p"; fi; fi; done <"$S/plan.lst"`,
+  // the marker's recorded ids (the cloud's shared rule, `planPathClass.ts`): MARK is whether the BASE commit holds the marker as a file; REC holds its `plan_files` entries
+  'MARK=0; REC="$S/recorded.tsv"; : >"$REC"',
+  `mt=$(git -C "$W" ls-tree "$BASE" -- .autonomous-team/engine-install.json | cut -c1-6); if [ "$mt" = 100644 ] || [ "$mt" = 100755 ]; then MARK=1; git -C "$W" show "$BASE:.autonomous-team/engine-install.json" >"$S/base-install.json" && python3 -I -c '${PLAN_FILES_READ}' "$S/base-install.json" >"$REC" || : >"$REC"; fi`,
+  "# one rule per plan path, equal to the cloud's `classifyPlanPath`: absent, same (the base blob id equals the new file's) and ours_unchanged (the marker records the base blob id) pass; ours_edited, no_hash, a path with no marker and a non-file clash",
+  `while IFS="$(printf '\\t')" read -r i p; do t=$(git -C "$W" ls-tree "$BASE" -- "$p" | cut -c1-6); if [ -n "$t" ]; then if [ "$t" != 100644 ] && [ "$t" != 100755 ]; then clash "$p"; else case "$p" in .autonomous-team/*) ;; *) cur=$(git -C "$W" rev-parse "$BASE:$p"); new=$(git -C "$W" hash-object --no-filters -- "$S/plan-$i"); if [ "$cur" != "$new" ]; then rec=$(awk -F '\\t' -v p="$p" '$1 == p { print $2 }' "$REC"); if [ "$MARK" -ne 1 ] || [ "$rec" != "git:$cur" ]; then clash "$p"; fi; fi ;; esac; fi; fi; done <"$S/plan.lst"`,
   `[ "$CLASH" -eq 0 ] || exit ${String(FINALIZE_PLAN_PATH_EXISTS_EXIT)}`,
   'python3 -I "$E/scripts/coldstart-interview/generate.py" --answers "$ANS" --out "$W/.autonomous-team"',
   `if [ -n "$BOT_LOGIN$BOT_ID" ]; then python3 -I -c '${BOT_CONFIG}' "$W/.autonomous-team/config.json" "$BOT_LOGIN" "$BOT_ID"; fi`,
   `while IFS="$(printf '\\t')" read -r i p; do mkdir -p "$W/$(dirname -- "$p")"; cp -- "$S/plan-$i" "$W/$p"; done <"$S/plan.lst"`,
+  // the ids of the plan files just written (not the engine's own `.autonomous-team/` files), in the install commit with them
+  ': >"$S/written.tsv"',
+  `while IFS="$(printf '\\t')" read -r i p; do case "$p" in .autonomous-team/*) ;; *) printf '%s\\t%s\\n' "$p" "git:$(git -C "$W" hash-object --no-filters -- "$W/$p")" >>"$S/written.tsv" ;; esac; done <"$S/plan.lst"`,
+  `python3 -I -c '${PLAN_FILES_WRITE}' "$W" "$REC" "$S/written.tsv"`,
   'cd "$W"',
   "# whatever commits the engine or the guest made are folded away: the one install commit sits directly on the base and holds the final tree",
   'git reset --soft "$BASE"',
@@ -184,6 +258,8 @@ export const UPDATE_COMMIT = [
   "V=$1; WHEN=$2; BASE=$3",
   'cd "$W"',
   'git reset --soft "$BASE"',
+  // the engine's bootstrap refreshed the marker: the plan files' ids the base recorded are put back if it dropped them
+  'if git cat-file -e "$BASE:.autonomous-team/engine-install.json" 2>/dev/null; then git show "$BASE:.autonomous-team/engine-install.json" >"$S/base-install.json"; ' + `python3 -I -c '${PLAN_FILES_KEEP}' "$W" "$S/base-install.json"; fi`,
   ...SANITIZE_LINES,
   "git add -A",
   DROP_CLAUDE_RUNTIME,

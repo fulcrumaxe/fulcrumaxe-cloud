@@ -421,6 +421,8 @@ export function describeStep(steps, i, ctx = {}) {
     }
     case "install": {
       const n = ctx.install || {};
+      // bug 7: the person kept the engine that was already there: no pull request, and the approved plan was not written
+      if (step.adopted === true) { v.lines.push(KEPT_ENGINE, PLAN_NOT_WRITTEN); break; }
       if (n.pr && Number.isInteger(n.pr.number) && n.pr.state === "open") v.lines.push("Review and merge the install PR #" + n.pr.number);
       else if (n.pr && n.pr.state === "closed") fix("pr_closed");
       else if (step.state === "active" && ctx.setup && ctx.setup.phase === "install" && ctx.setup.state === "started") v.lines.push("The install is running on " + nm + ".");
@@ -1229,13 +1231,62 @@ export function draftRefusal(e) {
 }
 /** D#845 C-A1: the repo paths a `layout_collision` refusal names: strings only, each a plain repo-relative path (no `..`, no control character, at most 200 characters), at most 50. Anything else is dropped. */
 export const layoutPaths = (paths) => (Array.isArray(paths) ? paths : []).filter((p) => typeof p === "string" && p.length >= 1 && p.length <= 200 && !p.startsWith("/") && !/[\u0000-\u001f\u007f\\]/.test(p) && !p.split("/").some((x) => x === "" || x === "." || x === "..")).slice(0, 50);
+const KEPT_ENGINE = "Kept the existing engine";
+const PLAN_NOT_WRITTEN = "Plan approved, not written to the repo";
 const LAYOUT_SHOWN = 10;
-/** D#845 C-A1: the refusal for a repo that already holds files the install would write, with the paths as plain text (at most ten, then a count). Nothing was written, so it says so. */
+/** D#845 C-A1: the refusal for a repo that already holds files the install would write, with the paths as plain text (at most ten, then a count). Nothing was written, so it says so. Used where the server named no kinds. */
 export function layoutWords(paths) {
   const list = layoutPaths(paths);
   const shown = list.slice(0, LAYOUT_SHOWN).join(", ");
   const more = list.length > LAYOUT_SHOWN ? " and " + (list.length - LAYOUT_SHOWN) + " more" : "";
   return "This repo already has files the install would write" + (list.length ? ": " + shown + more : "") + ". Nothing was changed. Move or rename them first.";
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+// Bug 7: re-placing a project over an existing engine install. What the repository holds is read each time (never stored) and said under the Start button: S1 a clean repo (nothing said), S2 our install with every plan file replaceable
+// (a notice), S3 a plan file edited since we wrote it, S4 a file we did not write, S5 more than one of those, S6 an old install that recorded no ids. The copy is fixed text; only repo paths fill the braces, shown as code.
+const KIND_KEYS = ["ours_edited", "no_hash", "foreign"];
+/** The server's answer (the layout read, or a `layout_collision` refusal) as one checked shape, or null when it is not one: three lists of plain repo paths, the total before the cut, the files that would be replaced, whether the engine's install is there. */
+export function readLayout(body) {
+  const g = body && typeof body === "object" && body.groups && typeof body.groups === "object" ? body.groups : null;
+  if (!g) return null;
+  const groups = { ours_edited: layoutPaths(g.ours_edited), no_hash: layoutPaths(g.no_hash), foreign: layoutPaths(g.foreign) };
+  const shown = groups.ours_edited.length + groups.no_hash.length + groups.foreign.length;
+  return { groups, all: Number.isInteger(body.all) && body.all >= shown && body.all <= 100000 ? body.all : shown, replaced: layoutPaths(body.replaced), engine: body.skip_offered === true || body.engine_present === true };
+}
+/** `s1` to `s6` from the kinds that clash. No clash is `s2` when our install is there and `s1` when it is not. */
+export function layoutState(l) {
+  const kinds = KIND_KEYS.filter((k) => l.groups[k].length > 0);
+  if (kinds.length === 0) return l.engine ? "s2" : "s1";
+  if (kinds.length > 1) return "s5";
+  return kinds[0] === "ours_edited" ? "s3" : kinds[0] === "no_hash" ? "s6" : "s4";
+}
+const pathParts = (paths, more) => {
+  if (paths.length === 0) return ["the plan files"];
+  const out = [];
+  paths.forEach((p, i) => { if (i) out.push(", "); out.push({ code: p }); });
+  if (more > 0) out.push(" and " + more + " more");
+  return out;
+};
+/** The text of a notice's parts, for a screen reader's line and for tests. */
+export const partsText = (parts) => parts.map((x) => (typeof x === "string" ? x : x.code)).join("");
+/**
+ * The notice under the Start button, or null for S1. `paragraphs` are lists of parts (a string, or `{ code: path }` drawn as code); `blocked` is whether Start is off (S3 to S6); `skip` whether "Keep the existing engine" is offered (the engine's marker is in the repo).
+ * A path is in one paragraph only. When the list was cut, "and N more" ends the last paragraph.
+ */
+export function layoutNotice(l) {
+  const state = layoutState(l);
+  if (state === "s1") return null;
+  const hidden = Math.max(0, l.all - l.groups.ours_edited.length - l.groups.no_hash.length - l.groups.foreign.length);
+  const out = { state, paragraphs: [], blocked: state !== "s2", skip: l.engine };
+  if (state === "s2") { out.paragraphs.push(["This project already has our engine. Starting again replaces the plan files we wrote: ", ...pathParts(l.replaced, 0), ". Your other files stay. We check the files when you press Start."]); return out; }
+  const texts = [
+    ["ours_edited", (paths, more) => ["Someone changed ", ...pathParts(paths, more), " after we wrote it. We will not overwrite your edits. Move or rename the file, or keep the existing engine."]],
+    ["foreign", (paths, more) => [...pathParts(paths, more), " already exists and the cloud did not write it. We will not overwrite it. Move or rename it, then start again."]],
+    ["no_hash", (paths, more) => ["This project has our engine, but it was installed before we recorded plan files, so we cannot tell if ", ...pathParts(paths, more), " was edited. We will not overwrite it. Move or rename the file, or keep the existing engine."]],
+  ].filter(([k]) => l.groups[k].length > 0);
+  texts.forEach(([k, say], i) => out.paragraphs.push(say(l.groups[k], i === texts.length - 1 ? hidden : 0)));
+  return out;
 }
 const INSTALL_BY_ERROR = {
   layout_collision: layoutWords([]), repo_tree_unknown: "We couldn't read this repo's files, so the install can't start. Try again in a minute.",
@@ -1246,10 +1297,28 @@ const INSTALL_BY_ERROR = {
   not_configured: "The install can't be issued from here right now.",
   runner_update_required: "The runner on this machine is out of date. Update it, then start the install again.",
 };
+/** The words of a `layout_collision` refusal: the notice for the kinds the server named, else the older line with the paths. */
+export const layoutRefusalText = (e) => {
+  const l = readLayout(e);
+  const n = l ? layoutNotice(l) : null;
+  return n ? n.paragraphs.map(partsText).join(" ") : layoutWords(e ? e.paths : []);
+};
+/** Bug 7: a refused "Keep the existing engine" in words (the server's closed code, never its message). `reread` means the repo or the setup moved on, so the state is read again. */
+export const ADOPT_BY_ERROR = {
+  no_engine_install: "The engine's files are no longer in this repo, so there is nothing to keep. Check again.",
+  setup_not_ready: "This setup has moved on. Reloading.",
+  repo_tree_unknown: "We couldn't read this repo's files. Try again in a minute.",
+  forbidden: "Only owners and admins can keep the existing engine.",
+  not_found: "This setup no longer exists. Reloading.",
+};
+export const adoptRefusal = (e) => {
+  const code = e && typeof e.code === "string" ? e.code : "";
+  return { text: Object.hasOwn(ADOPT_BY_ERROR, code) ? ADOPT_BY_ERROR[code] : "The engine couldn't be kept. Try again.", reread: code === "no_engine_install" || code === "setup_not_ready" || code === "not_found" };
+};
 /** FU-313: a refused retry in words (the server's closed code, never its message); `reread` means the setup moved on, so the steps are read again. */
 export const retryRefusal = (e) => {
   const code = e && typeof e.code === "string" ? e.code : "";
-  return { text: code === "layout_collision" ? layoutWords(e.paths) : Object.hasOwn(INSTALL_BY_ERROR, code) ? INSTALL_BY_ERROR[code] : "The install couldn't be started again. Try again.", reread: code === "not_retryable" || code === "setup_phase" || code === "not_found", ...(code === "public_repo" ? { twin: true } : {}) };
+  return { text: code === "layout_collision" ? layoutRefusalText(e) : Object.hasOwn(INSTALL_BY_ERROR, code) ? INSTALL_BY_ERROR[code] : "The install couldn't be started again. Try again.", reread: code === "not_retryable" || code === "setup_phase" || code === "not_found", ...(code === "public_repo" ? { twin: true } : {}) };
 };
 /** D#845 live bug 6: a refused survey retry in words (the server's closed code, never its message). `reread` means the setup moved on or a survey already runs, so the steps are read again; `consent` opens the public repo's consent copy. A 429 says how long to wait (the Retry-After number only). */
 export function surveyRetryRefusal(e) {
@@ -1284,7 +1353,11 @@ export function approveWords(res, ctx = {}) {
   else if (res && res.gate) {
     v.lines.push("Approved. The install starts once the Engine plan covers this project.");
     planGate(v, Object.hasOwn(GATE_NAMES, res.gate.code) ? GATE_NAMES[res.gate.code] : "unavailable", ctx);
-  } else v.lines.push("Approved. " + (res && res.install_error && res.install_error.code === "layout_collision" ? layoutWords(res.install_error.paths) : res && res.install_error && Object.hasOwn(INSTALL_BY_ERROR, res.install_error.code) ? INSTALL_BY_ERROR[res.install_error.code] : "The install couldn't be started now.") + " Choose Start the install to try again.");
+  } else if (res && res.install_error && res.install_error.code === "layout_collision") {
+    // the reason is drawn under the Start button (`v.layout`), not up here
+    v.layout = readLayout(res.install_error) || { groups: { ours_edited: [], no_hash: [], foreign: layoutPaths(res.install_error.paths) }, all: layoutPaths(res.install_error.paths).length, replaced: [], engine: false };
+    v.lines.push("Approved. The install did not start. Nothing was changed. The reason is under Start the install.");
+  } else v.lines.push("Approved. " + (res && res.install_error && Object.hasOwn(INSTALL_BY_ERROR, res.install_error.code) ? INSTALL_BY_ERROR[res.install_error.code] : "The install couldn't be started now.") + " Choose Start the install to try again.");
   return v;
 }
 /** The PRD drawn through the public hardened renderer and nothing else (script tags, script-scheme links and raw HTML stay text). The renderer stops at 64 KiB, so a longer PRD says so; the whole text is kept. */
@@ -1300,8 +1373,8 @@ export const approvedLine = (d) => (d.approvedAt && d.approvedBy ? "Approved " +
  */
 export function mountPlanReview(host, env) {
   const url = "/api/v1/setups/" + encodeURIComponent(env.setupId) + "/draft";
-  const S = { stage: "loading", d: null, prd: "", rows: [], prdRead: false, dirty: false, preview: false, note: "", err: "", conflict: false, busy: "", words: null, footEl: null, prdBox: null };
-  let dead = false, seq = 0;
+  const S = { stage: "loading", d: null, prd: "", rows: [], prdRead: false, dirty: false, preview: false, note: "", err: "", conflict: false, busy: "", words: null, footEl: null, prdBox: null, layout: null, layoutErr: false };
+  let dead = false, seq = 0, layoutSeq = 0;
   const admin = env.isAdmin();
   const say = (t) => env.announce(t);
   const editable = () => admin && S.d !== null && S.d.status === "draft";
@@ -1342,6 +1415,7 @@ export function mountPlanReview(host, env) {
       if (mine) S.dirty = true;
     }
     draw();
+    loadLayout();
   }
   /** One write: busy while it runs, its refusal in words, and the version lock handled in one place. */
   async function act(fn, word) {
@@ -1375,6 +1449,7 @@ export function mountPlanReview(host, env) {
     env.onChanged();
     await read(false);
     S.words = words;
+    if (words.layout) { S.layout = words.layout; S.layoutErr = false; }
     draw();
   }
   async function discard() {
@@ -1437,6 +1512,57 @@ export function mountPlanReview(host, env) {
     S.dirty = true; S.note = "";
     draw("add");
   }
+  /** Bug 7: whether Start is on offer now: an approved plan at the plan step, for an owner or admin. */
+  const startOffered = () => admin && S.d !== null && S.d.status === "approved" && S.d.phase === "plan";
+  /** The repository read, fresh: on load, when the person returns to the tab and on "Check again". A failed read says so and leaves Start as it was: with no notice shown yet Start stays on (the server checks again when it is pressed), and a notice already shown (a clash) is KEPT, so Start stays off while the server would still refuse. */
+  async function loadLayout() {
+    if (dead || !startOffered()) return;
+    const mark = ++layoutSeq;
+    let body = null;
+    try { body = await api("GET", "/api/v1/setups/" + encodeURIComponent(env.setupId) + "/layout", undefined, env.signal); }
+    catch (e) {
+      if (e && e.name === "AbortError") return;
+      if (mark !== layoutSeq || dead) return;
+      S.layoutErr = true; foot(); return;
+    }
+    if (mark !== layoutSeq || dead) return;
+    const read = readLayout(body);
+    // an answer that is not the shape is a failed read too: the last known notice stays
+    if (read !== null) S.layout = read;
+    S.layoutErr = read === null;
+    foot();
+  }
+  const partNodes = (parts) => parts.map((x) => (typeof x === "string" ? x : h("code", null, x.code)));
+  /** The notice directly under the Start button, in the same card. */
+  function layoutBlock() {
+    if (!startOffered()) return "";
+    const recheck = h("button", { type: "button", class: "ob-btn ob-btn-text", "data-testid": "ob-plan-recheck", disabled: !!S.busy, onClick: () => loadLayout() }, "Check again");
+    if (S.layoutErr && S.layout === null) return h("div", { class: "ob-layout", "data-testid": "ob-layout", "data-state": "unknown", role: "status" }, h("p", { class: "ob-muted", "data-testid": "ob-layout-text" }, "We couldn't read this repo's files to check them. The check runs again when you press Start."), recheck);
+    const n = S.layout ? layoutNotice(S.layout) : null;
+    if (!n) return "";
+    return h("div", { class: "ob-layout", "data-testid": "ob-layout", "data-state": n.state, role: "status" }, ...n.paragraphs.map((parts) => h("p", { class: n.blocked ? "ob-error" : "ob-muted", "data-testid": "ob-layout-text" }, ...partNodes(parts))),
+      // the last check is shown; the newest one failed
+      ...(S.layoutErr ? [h("p", { class: "ob-muted", "data-testid": "ob-layout-stale" }, "We couldn't refresh this check, so what is shown is from the last time it worked.")] : []), recheck,
+      // offered only when the engine's own install is in the repo; never a disabled button or a hint when it is not
+      ...(n.skip ? [h("div", { class: "ob-layout-skip" }, btn("skip", "Keep the existing engine", keepEngine), h("p", { class: "ob-muted", "data-testid": "ob-plan-skip-help" }, "Finish setup with the engine already in this project. Nothing is installed or changed."))] : []));
+  }
+  /** Bug 7: "Keep the existing engine": finishes the setup with the engine already in the repo (no install, nothing written). Single-flight through `act`'s busy flag. */
+  async function keepEngine() {
+    S.busy = "Working…"; S.err = ""; draw();
+    let done = false;
+    try { await api("POST", "/api/v1/setups/" + encodeURIComponent(env.setupId) + "/adopt-engine", undefined, env.signal); done = true; }
+    catch (e) {
+      if (e && e.name === "AbortError") return;
+      const r = adoptRefusal(e);
+      S.err = r.text; say(r.text);
+      S.busy = "";
+      if (r.reread) { env.onChanged(); loadLayout(); }
+    }
+    S.busy = "";
+    if (done) { say("Kept the existing engine."); env.onChanged(); }
+    if (!dead) draw();
+  }
+  const layoutBlocked = () => { const n = S.layout && startOffered() ? layoutNotice(S.layout) : null; return n !== null && n.blocked; };
   function foot() {
     if (dead || !S.footEl || !S.d) return;
     const { save: bad, approve: stop } = planProblems(S.prd, S.rows);
@@ -1447,7 +1573,7 @@ export function mountPlanReview(host, env) {
         h("p", { class: "ob-muted", "data-testid": "ob-plan-status" }, S.busy || (S.dirty ? "Unsaved changes" : S.note)),
         btn("save", "Save changes", save, { disabled: !S.dirty || bad.length > 0 || S.conflict }),
         btn("approve", "Approve the plan", () => approve(false), { primary: true, disabled: S.dirty || bad.length + stop.length > 0 || !ticked || S.conflict }), hint ? p(hint, "hint") : ""] : []),
-      ...(S.d.status === "approved" && admin && S.d.phase === "plan" ? [btn("install", "Start the install", () => approve(true), { primary: true })] : []));
+      ...(startOffered() ? [btn("install", "Start the install", () => approve(true), { primary: true, disabled: layoutBlocked() }), layoutBlock()] : []));
   }
   function draw(focus) {
     if (dead) return;
@@ -1475,7 +1601,10 @@ export function mountPlanReview(host, env) {
   }
   draw();
   read(false);
-  return { refresh() { if (!S.dirty && !S.busy) read(false, true); }, destroy() { dead = true; host.replaceChildren(); } };
+  // coming back to the tab reads the repository again: the person may have moved or renamed a file meanwhile
+  const onShow = () => { if (typeof document !== "undefined" && document.visibilityState === "visible") loadLayout(); };
+  if (typeof document !== "undefined" && typeof document.addEventListener === "function") document.addEventListener("visibilitychange", onShow);
+  return { refresh() { if (!S.dirty && !S.busy) read(false, true); }, destroy() { dead = true; if (typeof document !== "undefined" && typeof document.removeEventListener === "function") document.removeEventListener("visibilitychange", onShow); host.replaceChildren(); } };
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------

@@ -978,7 +978,7 @@ describe("the plan review (ON-11b)", () => {
     const paths = ["backend", "docs/PRD.md", "<b>x</b>/y", "scripts"];
     const text = layoutWords(paths);
     expect(text).toBe("This repo already has files the install would write: backend, docs/PRD.md, <b>x</b>/y, scripts. Nothing was changed. Move or rename them first.");
-    expect(approveWords({ install: null, gate: null, install_error: { code: "layout_collision", message: "SERVER", paths } }).lines).toEqual(["Approved. " + text + " Choose Start the install to try again."]);
+    expect(approveWords({ install: null, gate: null, install_error: { code: "layout_collision", message: "SERVER", paths } }).lines).toEqual(["Approved. The install did not start. Nothing was changed. The reason is under Start the install."]);
     expect(retryRefusal({ code: "layout_collision", message: "SERVER", paths })).toEqual({ text, reread: false });
     // more than ten paths: ten, then a count; a path that is not a plain repo path is dropped; no list at all still reads as a sentence
     const many = Array.from({ length: 13 }, (_, i) => "scripts/s" + i + ".sh");

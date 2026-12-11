@@ -1,4 +1,4 @@
-import { COPY, layoutOf, type EngineLayout } from "@fulcrumaxe/runner-protocol";
+import { COPY, layoutOf, parsePlanFiles, type EngineLayout } from "@fulcrumaxe/runner-protocol";
 import { safeChildTitle } from "@fx/core/src/work-items/childTitle.js";
 import { cleanWorkItemTitle } from "@fx/core/src/work-items/title.js";
 import type { TenantQueryable } from "./acceptanceScope.js";
@@ -144,6 +144,8 @@ export interface CommitChanges {
 export interface LayoutEntry {
   name: string;
   type: string;
+  /** The entry's file mode as GitHub gives it (an integer: 33188 is 100644, 33261 is 100755, 40960 is a symlink, which GraphQL still types `blob`). */
+  mode?: number;
   /** The object id of the entry: read for the files in `docs` only (the plan's PRD is told from another by it). */
   oid?: string;
 }
@@ -178,6 +180,11 @@ export interface SetupInstallPort extends RunPullRequestPort {
    * A call the fence refuses is a bug of the caller and throws, as everywhere else.
    */
   engineLayout(input: { repo: PullRequestRepo }): Promise<EngineLayout | null>;
+  /**
+   * Bug 7: the install record's `plan_files` (repo path to `git:<blob id>`: the ids of the plan files the install wrote), from the same read as `engineLayout`. `{}` is an OLD MARKER (no recorded ids): a record with no such key, one that cannot be
+   * read, is cut, is over `ENGINE_INSTALL_RECORD_MAX_BYTES`, is not JSON or holds a malformed entry. It is never a pass. A GitHub that could not be asked throws, so the caller fails closed (503).
+   */
+  engineInstallPlanFiles(input: { repo: PullRequestRepo }): Promise<Record<string, string>>;
   /** D#893 NS-C-B3 (A39): sets the title and body of the engine update's own pull request `number` to the given fixed text (the fence holds both to the engine update's texts). */
   retitleEngineUpdate(input: { repo: PullRequestRepo; number: number; text: PullRequestText }): Promise<void>;
   /** D#845 ON-27d3 (A32): the changes of commit `head` against `base` (REST compare, `base...head`; both 40 hex), with a renamed file's old path. The twin sync's scope check is its caller. */
@@ -488,6 +495,21 @@ export function createRunPullRequestPort(deps: {
     return localOnlyGithub(inner, options);
   };
 
+  /** The install record's parsed JSON (`.autonomous-team/engine-install.json` at the default branch's head), or null when there is none, it is cut, over the size cap or not JSON. A GitHub that could not be asked throws. */
+  async function readInstallRecord(repo: PullRequestRepo): Promise<unknown> {
+    const gh = await client(repo, { engineUpdate: true });
+    const data = await query(gh, "EngineInstallRecord", { owner: repo.owner, name: repo.name });
+    const record = isObject(data.repository) ? data.repository.record : null;
+    if (!isObject(record) || record.isTruncated !== false || typeof record.text !== "string" || !isCount(record.byteSize)) return null;
+    if (record.byteSize > ENGINE_INSTALL_RECORD_MAX_BYTES || Buffer.byteLength(record.text, "utf8") > ENGINE_INSTALL_RECORD_MAX_BYTES) return null;
+    try {
+      return JSON.parse(record.text) as unknown;
+    } catch {
+      // fx-swallow-ok: a record that is not JSON is unknown, not an error
+      return null;
+    }
+  }
+
   async function findOpen(gh: LocalOnlyGithub, repo: PullRequestRepo, branch: string, base: string): Promise<PullRequestRef | null> {
     const res = await guarded(() => gh.request({ method: "GET", path: `${repoPath(repo)}/pulls`, query: { head: `${repo.owner}:${branch}`, base, state: "open", per_page: 100 } }));
     checkStatus(res, [200]);
@@ -616,9 +638,9 @@ export function createRunPullRequestPort(deps: {
       const entries = (value: unknown, withOid = false): LayoutEntry[] => {
         if (!isObject(value) || !Array.isArray(value.entries)) return malformed();
         return (value.entries as unknown[]).map((e) => {
-          if (!isObject(e) || typeof e.name !== "string" || e.name.length === 0 || e.name.length > 255 || typeof e.type !== "string") return malformed();
-          if (!withOid) return { name: e.name, type: e.type };
-          return typeof e.oid === "string" && OID.test(e.oid) ? { name: e.name, type: e.type, oid: e.oid } : malformed();
+          if (!isObject(e) || typeof e.name !== "string" || e.name.length === 0 || e.name.length > 255 || typeof e.type !== "string" || typeof e.mode !== "number" || !Number.isInteger(e.mode)) return malformed();
+          if (!withOid) return { name: e.name, type: e.type, mode: e.mode };
+          return typeof e.oid === "string" && OID.test(e.oid) ? { name: e.name, type: e.type, mode: e.mode, oid: e.oid } : malformed();
         });
       };
       // A folder GitHub says is not there is null. A key that is absent, or a value that is not an object, is not an answer: it is malformed, never "absent".
@@ -628,30 +650,24 @@ export function createRunPullRequestPort(deps: {
         // A blob selects nothing under the tree fragment: the name is a file.
         return Object.keys(value).length === 0 ? "file" : entries(value, withOid);
       };
-      return { empty: false, root: entries(repository.root), docs: folder(repository.docs, true), epics: folder(repository.epics), team: folder(repository.team), commands: folder(repository.commands) };
+      return { empty: false, root: entries(repository.root), docs: folder(repository.docs, true), epics: folder(repository.epics, true), team: folder(repository.team), commands: folder(repository.commands) };
     },
 
     async engineLayout({ repo }) {
-      let data: Record<string, unknown>;
+      let record: unknown;
       try {
-        const gh = await client(repo, { engineUpdate: true });
-        data = await query(gh, "EngineInstallRecord", { owner: repo.owner, name: repo.name });
+        record = await readInstallRecord(repo);
       } catch (error) {
         // fx-swallow-ok: a GitHub that cannot be asked, or an answer that is not the shape, is "unknown" and offers nothing; a refusal by our own fence (a LocalOnlyGithubError) is a bug and still throws
         if (error instanceof RunPullRequestError) return null;
         throw error;
       }
-      const record = isObject(data.repository) ? data.repository.record : null;
-      if (!isObject(record) || record.isTruncated !== false || typeof record.text !== "string" || !isCount(record.byteSize)) return null;
-      if (record.byteSize > ENGINE_INSTALL_RECORD_MAX_BYTES || Buffer.byteLength(record.text, "utf8") > ENGINE_INSTALL_RECORD_MAX_BYTES) return null;
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(record.text);
-      } catch {
-        // fx-swallow-ok: a record that is not JSON is unknown, not an error
-        return null;
-      }
-      return layoutOf({ record: parsed });
+      return record === null ? null : layoutOf({ record });
+    },
+
+    async engineInstallPlanFiles({ repo }) {
+      // a GitHub that cannot be asked throws (the layout check answers 503): "no recorded ids" must never stand in for "could not look"
+      return parsePlanFiles(await readInstallRecord(repo));
     },
 
     async retitleEngineUpdate({ repo, number, text }) {

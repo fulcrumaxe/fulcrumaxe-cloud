@@ -67,6 +67,8 @@ const engineStepsSchema = z.array(
     setup_id: z.string().uuid().optional(),
     pr_number: z.number().int().positive().optional(),
     pr_state: z.enum(["open", "merged", "closed"]).optional(),
+    // Bug 7: install step only, true when the person kept the engine already in the repository (no install, no pull request).
+    adopted: z.literal(true).optional(),
     // D#845 ON-17a2s: machine step only, whole GB to one decimal, left out when the machine never reported its load.
     mem_free_gb: z.number().nonnegative().optional(),
     // `reason` only on a `bundle_refused` failure, one closed word.

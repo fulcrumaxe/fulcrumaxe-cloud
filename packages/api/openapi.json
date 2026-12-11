@@ -42739,6 +42739,10 @@
                                       "closed"
                                     ]
                                   },
+                                  "adopted": {
+                                    "type": "boolean",
+                                    "const": true
+                                  },
                                   "mem_free_gb": {
                                     "type": "number",
                                     "minimum": 0
