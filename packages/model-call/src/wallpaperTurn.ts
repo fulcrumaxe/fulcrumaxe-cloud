@@ -132,13 +132,33 @@ export function noZdrWords(text: string, prompt = ''): { message: string; type: 
 }
 
 /**
+ * The gateway metadata object (`{ routing, enabledZeroDataRetention, ... }`) of a chat-completions reply. The AI Gateway docs put it on the MESSAGE:
+ * `choices[0].message.provider_metadata.gateway` (https://vercel.com/docs/ai-gateway/models-and-providers/web-search, field `choices[0].message.provider_metadata.gateway.gatewayToolCalls`;
+ * the shape `{ gateway: { routing, enabledZeroDataRetention: true } }` is on https://vercel.com/docs/ai-gateway/security-and-compliance/zdr, "included in successful responses when
+ * ZDR is enabled"). The message's `providerMetadata` (camelCase, the AI SDK name) is read too, and so is the top level of the reply as a fallback. null when none carries a `gateway` object.
+ * Reading only the top level (the first version of this check) never found the metadata, so every reply was refused.
+ */
+export function gatewayMetaOf(json: unknown): Record<string, unknown> | null {
+  const first: unknown = isObj(json) && Array.isArray(json.choices) ? json.choices[0] : undefined;
+  const message = isObj(first) && isObj(first.message) ? first.message : null;
+  for (const holder of [message, isObj(json) ? json : null]) {
+    if (holder === null) continue;
+    for (const key of ['provider_metadata', 'providerMetadata']) {
+      const m = holder[key];
+      if (isObj(m) && isObj(m.gateway)) return m.gateway;
+    }
+  }
+  return null;
+}
+
+/**
  * What a ZDR violation (a 200 reply that cannot be accepted) says about itself, for the failure log line: closed fields only, never reply text. `served_by` is the routing
  * provider name (cut to 60 chars), `zdr` is what `enabledZeroDataRetention` held (true / false / absent / non_boolean), `meta` says whether provider metadata came at all
  * and `gateway_keys` lists the names under `gateway` (at most 8, 30 chars each). The reply's choices, text and images are never read.
  */
 export function violationWords(json: unknown, servedBy: string | null, detail: string): { message: string; type: string } {
-  const meta = isObj(json) ? (isObj(json.provider_metadata) ? json.provider_metadata : isObj(json.providerMetadata) ? json.providerMetadata : null) : null;
-  const gw = meta !== null && isObj(meta.gateway) ? meta.gateway : null;
+  const gw = gatewayMetaOf(json);
+  const meta = gw;
   const z = gw === null ? undefined : gw.enabledZeroDataRetention;
   const zdr = z === undefined ? 'absent' : typeof z === 'boolean' ? String(z) : 'non_boolean';
   const keys = gw === null ? [] : Object.keys(gw).slice(0, 8).map((k) => k.replace(/[^A-Za-z0-9_.-]/g, '?').slice(0, 30));
@@ -146,16 +166,15 @@ export function violationWords(json: unknown, servedBy: string | null, detail: s
   return { message: `served_by=${served}; zdr=${zdr}; provider_metadata=${meta === null ? 'absent' : 'present'}; gateway_keys=[${keys.join(',')}]`.slice(0, GATEWAY_WORDS_MAX), type: detail };
 }
 
-/** True only when the reply's gateway provider metadata carries `enabledZeroDataRetention === true`. Absent, false, a string or any other value is not a confirmation. */
+/** True only when the reply's gateway metadata (see `gatewayMetaOf`) carries `enabledZeroDataRetention === true`. Absent, false, a string or any other value is not a confirmation. */
 export function zdrConfirmedBy(json: unknown): boolean {
-  const meta = isObj(json) ? (isObj(json.provider_metadata) ? json.provider_metadata : isObj(json.providerMetadata) ? json.providerMetadata : null) : null;
-  return meta !== null && isObj(meta.gateway) && meta.gateway.enabledZeroDataRetention === true;
+  return gatewayMetaOf(json)?.enabledZeroDataRetention === true;
 }
 
 /** The provider a reply's routing metadata says served it: `gateway.routing.finalProvider`, else the successful entry of `attempts`; null when it names none. */
 export function servedProviderOf(json: unknown): string | null {
-  const meta = isObj(json) ? (isObj(json.provider_metadata) ? json.provider_metadata : isObj(json.providerMetadata) ? json.providerMetadata : null) : null;
-  const routing = meta !== null && isObj(meta.gateway) && isObj(meta.gateway.routing) ? meta.gateway.routing : null;
+  const gw = gatewayMetaOf(json);
+  const routing = gw !== null && isObj(gw.routing) ? gw.routing : null;
   if (routing === null) return null;
   if (typeof routing.finalProvider === 'string') return routing.finalProvider;
   for (const a of Array.isArray(routing.attempts) ? routing.attempts : []) if (isObj(a) && a.success === true && typeof a.provider === 'string') return a.provider;

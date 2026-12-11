@@ -92,7 +92,7 @@ describe("labels and dates (never null or undefined)", () => {
 describe("the words for every answer (criterion 3)", () => {
   const CODES = [
     [409, "needs_gateway_key", WORDS.noKey], [409, "key_rejected", WORDS.keyRejected], [409, "credits_exhausted", WORDS.credits],
-    [502, "zdr_unavailable", WORDS.zdr], [504, "wallpaper_timeout", WORDS.timeout], [422, "wallpaper_refused", WORDS.refused],
+    [502, "zdr_unavailable", WORDS.zdr], [502, "wallpaper_zdr_unconfirmed", WORDS.zdrUnconfirmed], [504, "wallpaper_timeout", WORDS.timeout], [422, "wallpaper_refused", WORDS.refused],
     [502, "wallpaper_image_invalid", WORDS.invalidImage], [500, "wallpaper_storage_failed", WORDS.storage], [409, "wallpaper_busy", WORDS.busy],
     [409, "wallpaper_library_full", WORDS.full], [409, "unpriced_model", WORDS.unpriced], [502, "wallpaper_failed", WORDS.failed],
     [502, "wallpaper_gateway_busy", WORDS.gatewayBusy], [502, "wallpaper_gateway_error", WORDS.gatewayError], [502, "wallpaper_gateway_rejected", WORDS.gatewayRejected],
@@ -105,6 +105,8 @@ describe("the words for every answer (criterion 3)", () => {
   it("matches the sentences the server owns", () => {
     expect(WORDS.noKey).toBe("Connect an AI Gateway key in the Model Key app to generate wallpapers.");
     expect(WORDS.zdr).toBe("No provider can serve this with zero data retention right now, so nothing was sent. Try again later.");
+    expect(WORDS.zdrUnconfirmed).toBe("The image was made but not kept, because zero data retention could not be confirmed for it. Your gateway key was charged for this attempt. Try again later.");
+    expect(WORDS.zdrUnconfirmed).not.toContain("nothing was sent");
     expect(WORDS.promptStep).toBe("Could not come up with an idea just now. Type your own, or try again.");
     expect(WORDS.storage).toContain("Your gateway key was charged");
   });

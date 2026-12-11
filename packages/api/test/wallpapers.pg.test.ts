@@ -203,9 +203,9 @@ describe('desktop wallpapers [pg]', () => {
       ['gateway 404', () => gw.replies.push({ status: 404, json: { error: { message: 'no such model', type: 'not_found' } } }), 502, 'wallpaper_gateway_rejected', 'failed'],
       ['an empty images array', () => gw.replies.push(wallpaperReply({ urls: [] })), 422, 'wallpaper_refused', 'refused'],
       ['a content-filter finish', () => gw.replies.push(wallpaperReply({ urls: [], finish: 'content_filter', text: 'I cannot help with that' })), 422, 'wallpaper_refused', 'refused'],
-      ['routing metadata naming google', () => gw.replies.push(wallpaperReply({ urls: [PNG_URL], provider: 'google' })), 502, 'zdr_unavailable', 'zdr_unavailable'],
-      ['a reply without the ZDR confirmation', () => gw.replies.push(wallpaperReply({ urls: [PNG_URL], zdr: 'absent' })), 502, 'zdr_unavailable', 'zdr_unavailable'],
-      ['a reply with enabledZeroDataRetention false', () => gw.replies.push(wallpaperReply({ urls: [PNG_URL], zdr: false })), 502, 'zdr_unavailable', 'zdr_unavailable'],
+      ['routing metadata naming google', () => gw.replies.push(wallpaperReply({ urls: [PNG_URL], provider: 'google' })), 502, 'wallpaper_zdr_unconfirmed', 'zdr_unavailable'],
+      ['a reply without the ZDR confirmation', () => gw.replies.push(wallpaperReply({ urls: [PNG_URL], zdr: 'absent' })), 502, 'wallpaper_zdr_unconfirmed', 'zdr_unavailable'],
+      ['a reply with enabledZeroDataRetention false', () => gw.replies.push(wallpaperReply({ urls: [PNG_URL], zdr: false })), 502, 'wallpaper_zdr_unconfirmed', 'zdr_unavailable'],
       ['an https image URL', () => gw.replies.push(wallpaperReply({ urls: ['https://evil.example/a.png'] })), 502, 'wallpaper_image_invalid', 'invalid_image'],
       ['an SVG data URL', () => gw.replies.push(wallpaperReply({ urls: [dataUrl('svg+xml', Buffer.from('<svg/>'))] })), 502, 'wallpaper_image_invalid', 'invalid_image'],
       ['a 255 px image', () => gw.replies.push(wallpaperReply({ urls: [dataUrl('png', pngBytes(255, 256))] })), 502, 'wallpaper_image_invalid', 'invalid_image'],
@@ -269,6 +269,37 @@ describe('desktop wallpapers [pg]', () => {
       }
     });
 
+    it.each([
+      ['metadata on the message (the documented place)', 'message'],
+      ['metadata on the message, camelCase', 'camel'],
+      ['metadata only at the top level (fallback)', 'top'],
+    ] as const)('%s with the flag true is accepted: the image is stored, listed and served', async (_n, place) => {
+      priced();
+      const p = await person();
+      gw.replies.push(wallpaperReply({ urls: [PNG_URL], zdr: true, place }));
+      const r = await generate(p);
+      expect(r.status).toBe(201);
+      expect(await rows(p)).toHaveLength(1);
+      expect((await attempts(p))[0]).toMatchObject({ outcome: 'ok' });
+      const img = await call(p, 'GET', `/api/v1/account/wallpapers/${r.json.id as string}/image`);
+      expect(img.status).toBe(200);
+    });
+
+    it('a refusal after a 200 says the image was made but not kept (code wallpaper_zdr_unconfirmed, billed); the gateway 400 keeps zdr_unavailable and nothing is charged', async () => {
+      priced();
+      const p = await person();
+      gw.replies.push(wallpaperReply({ urls: [PNG_URL], zdr: 'absent' }));
+      const after = await generate(p);
+      expect([after.status, after.json.error.code]).toEqual([502, 'wallpaper_zdr_unconfirmed']);
+      expect(after.json.error.message).not.toContain('nothing was sent');
+      expect(after.json.error.message).toContain('made but not kept');
+      expect(await rows(p)).toHaveLength(0);
+      gw.replies.push(NO_ZDR_PROVIDER_400);
+      const before = await generate(p);
+      expect([before.status, before.json.error.code]).toEqual([502, 'zdr_unavailable']);
+      expect(before.json.error.message).toContain('nothing was sent');
+    });
+
     it('a ZDR violation (a 200 reply without the confirmation) writes one wallpaper.zdr_violation line with zdr_unavailable, the status, the reason and the closed reply facts', async () => {
       priced();
       const p = await person();
@@ -276,7 +307,7 @@ describe('desktop wallpapers [pg]', () => {
       try {
         gw.replies.push(wallpaperReply({ urls: [PNG_URL], zdr: 'absent' }));
         const r = await generate(p, 'a quiet harbour at dusk');
-        expect([r.status, r.json.error.code]).toEqual([502, 'zdr_unavailable']);
+        expect([r.status, r.json.error.code]).toEqual([502, 'wallpaper_zdr_unconfirmed']);
         const lines = out.mock.calls.map((c) => String(c[0])).filter((l) => l.includes('"stage":"wallpaper.zdr_violation"'));
         expect(lines).toHaveLength(1);
         expect(JSON.parse(lines[0]!)).toMatchObject({ level: 'error', event: 'error.reported', stage: 'wallpaper.zdr_violation', error_code: 'zdr_unavailable', status: 200, gateway_type: 'zdr_not_confirmed', gateway_message: expect.stringContaining('zdr=absent') });
