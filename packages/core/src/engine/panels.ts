@@ -223,7 +223,7 @@ export async function readEngineRepos(client: PoolClient, accountId?: string): P
     return livenessOf({ sessionCount: r.sessions, revoked: r.revoked === true, heardAgeS: heardAgeWithSeen(dbAge, seenAt, now) });
   });
   const runnerNames = rows.map((r) => (r.runner_id === null ? null : ((r.runner_set_name ?? `Unnamed runner (${r.registrant})`) as string)));
-  const sessionFacts = await readRepoSessionFacts(client, rows.map((r, i) => ({ accountId: r.account_id as string, repoId: r.repo_id as string, liveness: liveness[i]!, halted: r.halted === true, runnerName: runnerNames[i]! })), UNNAMED_MEMBER);
+  const sessionFacts = await readRepoSessionFacts(client, rows.map((r, i) => ({ accountId: r.account_id as string, repoId: r.repo_id as string, liveness: liveness[i]!, halted: r.halted === true, operateOn: r.operate_enabled === true, runnerName: runnerNames[i]! })), UNNAMED_MEMBER);
   return rows.map((r, i) => {
     const seenAt = seen.get(r.repo_id as string) ?? null;
     const dbAge = r.heard === null ? null : Math.round(r.heard);

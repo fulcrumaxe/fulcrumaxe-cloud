@@ -195,6 +195,76 @@ describe('engine repo session facts [pg]', () => {
       expect((await read(stale)).session.state).toBe('runner_removed');
     });
 
+    it('D#587 bug 65: a machine host that said it stopped is stopped, not running, while the bridge keeps the repo heard; its words are the ones the Team page already draws', async () => {
+      const hostEvent = (sessionId: string, seq: number, kind: string, reason?: string, agoS = 0) =>
+        admin.query(`INSERT INTO engine_events (session_id, seq, account_id, ts, kind, body, received_at) VALUES ($1, $2, (SELECT account_id FROM engine_sessions WHERE id = $1), now(), $3, $4::jsonb, now() - make_interval(secs => $5))`, [sessionId, seq, kind, JSON.stringify(reason === undefined ? {} : { reason }), agoS]);
+      const r = await rig();
+      const sid = await session(r, { heardAgoS: 5 });
+      await hostEvent(sid, 0, 'host_started', undefined, 60);
+      expect((await read(r)).session.state).toBe('running');
+      // operate is off in the cloud when the host ends for it
+      await admin.query('INSERT INTO engine_bridge_settings (account_id, watch_enabled, operate_enabled) VALUES ($1, true, false) ON CONFLICT (account_id) DO UPDATE SET operate_enabled = false', [r.accountId]);
+      await hostEvent(sid, 1, 'host_stopped', 'operate_off', 30);
+      const stopped = await read(r);
+      expect(stopped.session).toMatchObject({ state: 'stopped', stopped_reason: 'operate_off' });
+      expect(stopped.session.state_at).not.toBeNull();
+      // the host comes back: its own newest word says started, and the engine reads running again
+      await hostEvent(sid, 2, 'host_started', undefined, 5);
+      expect((await read(r)).session).toMatchObject({ state: 'running', stopped_reason: null });
+      // a refused restart says "stopped" with no word of its own
+      await hostEvent(sid, 3, 'host_stopped', undefined, 2);
+      expect((await read(r)).session).toMatchObject({ state: 'stopped', stopped_reason: null });
+      // a crash loop and a person's stop on the machine
+      await hostEvent(sid, 4, 'host_stopped', 'crash_loop', 1);
+      expect((await read(r)).session).toMatchObject({ state: 'stopped', stopped_reason: null });
+      await hostEvent(sid, 5, 'host_stopped', 'stopped_by_person', 0.5);
+      expect((await read(r)).session).toMatchObject({ state: 'stopped', stopped_reason: 'person' });
+      // a local stop lifted (host_resumed) starts nothing: still stopped, with no reason word
+      await hostEvent(sid, 6, 'host_resumed', undefined, 0);
+      expect((await read(r)).session).toMatchObject({ state: 'stopped', stopped_reason: null });
+      // only a host_started clears the stop
+      await hostEvent(sid, 7, 'host_started', undefined, 0);
+      expect((await read(r)).session.state).toBe('running');
+    });
+
+    it('D#587 bug 65: the newest-host-word read uses the partial index (engine_events_host_words), not a scan of every heartbeat', async () => {
+      const r = await rig();
+      const sid = await session(r, { heardAgoS: 5 });
+      // a long-lived session: a heartbeat a minute for two days, and three host words among them
+      await admin.query(
+        `INSERT INTO engine_events (session_id, seq, account_id, ts, kind, body, received_at)
+         SELECT $1, g, $2, now(), 'host_heartbeat', '{}'::jsonb, now() - make_interval(mins => 3000 - g) FROM generate_series(10, 2900) g`,
+        [sid, r.accountId],
+      );
+      await admin.query(
+        `INSERT INTO engine_events (session_id, seq, account_id, ts, kind, body, received_at) VALUES ($1, 0, $2, now(), 'host_started', '{}'::jsonb, now() - interval '2 days'),
+           ($1, 1, $2, now(), 'host_stopped', '{"reason":"stopped_by_person"}'::jsonb, now() - interval '1 day'), ($1, 2, $2, now(), 'host_resumed', '{}'::jsonb, now() - interval '1 hour')`,
+        [sid, r.accountId],
+      );
+      await admin.query('ANALYZE engine_events');
+      const { rows } = await admin.query(
+        `EXPLAIN (COSTS OFF)
+         SELECT v.kind FROM engine_events v JOIN engine_sessions vs ON vs.id = v.session_id AND vs.account_id = v.account_id
+          WHERE vs.account_id = $1 AND vs.repo_id = $2 AND v.kind IN ('host_started', 'host_stopped', 'host_resumed')
+          ORDER BY v.received_at DESC, v.seq DESC LIMIT 1`,
+        [r.accountId, r.repoId],
+      );
+      const plan = rows.map((x: Record<string, string>) => x['QUERY PLAN']).join('\n');
+      expect(plan).toContain('engine_events_host_words');
+      expect((await read(r)).session.state).toBe('stopped');
+    });
+
+    it('D#587 bug 65: "stopped because operate was turned off" is never claimed while operate is on, and a listed sandbox keeps its own word', async () => {
+      const r = await rig();
+      const sid = await session(r, { heardAgoS: 5 });
+      await admin.query('INSERT INTO engine_bridge_settings (account_id, watch_enabled, operate_enabled) VALUES ($1, true, true) ON CONFLICT (account_id) DO UPDATE SET operate_enabled = true', [r.accountId]);
+      await admin.query(`INSERT INTO engine_events (session_id, seq, account_id, ts, kind, body) VALUES ($1, 0, $2, now(), 'host_stopped', '{"reason":"operate_off"}'::jsonb)`, [sid, r.accountId]);
+      expect((await read(r)).session).toMatchObject({ state: 'stopped', stopped_reason: null });
+      // a repo that runs in a cloud sandbox is judged by the sandbox, whatever a host event of an old session said
+      await sandbox(r, 'running');
+      expect((await read(r)).session.state).toBe('running');
+    });
+
     it('an error sandbox says nothing of the engine: liveness decides', async () => {
       const r = await rig();
       await sandbox(r, 'error');

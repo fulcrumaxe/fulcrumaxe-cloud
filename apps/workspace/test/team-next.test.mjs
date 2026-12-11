@@ -274,6 +274,17 @@ describe("the chip word", () => {
     expect(chipOf(readRepos([item({ liveness: "stale", session: session("stale"), last_heard_at: AT })])[0])).toBe("Engine silent since " + clock(AT)); // the machine is online (the fixture default): the engine is silent, not the machine
     expect(chipOf(readRepos([item({ liveness: "never", session: session("never") })])[0])).toBe("Never connected");
   });
+  it("D#587 bug 65: a machine host that stopped is Stopped with the existing words, though the bridge still keeps the repo heard (liveness live)", async () => {
+    const heard = new Date(NOW - 5000).toISOString();
+    for (const reason of ["operate_off", "person", "halt", null]) {
+      const repo = readRepos([item({ liveness: "live", last_heard_at: heard, operate_enabled: false, session: session("stopped", { stopped_reason: reason }) })])[0];
+      expect(chipOf(repo, NOW)).toBe("Stopped");
+    }
+    const off = (await rig(item({ liveness: "live", last_heard_at: new Date(NOW - 5000).toISOString(), operate_enabled: false, session: session("stopped", { stopped_reason: "operate_off" }) }))).t.view().next;
+    expect(off.text).toBe("Stopped at " + clock(AT) + " because operate was turned off");
+    const plain = (await rig(item({ liveness: "live", last_heard_at: new Date(NOW - 5000).toISOString(), session: session("stopped", { stopped_reason: null }) }))).t.view().next;
+    expect(plain.text).toBe("Stopped " + clock(AT));
+  });
 });
 
 describe("the buttons", () => {

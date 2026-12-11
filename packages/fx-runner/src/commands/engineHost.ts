@@ -26,6 +26,7 @@ import { createInboxReader, type InboxReader, type ProcessSpec } from "../engine
 import { createPendingWorkReader, type PendingWorkReader } from "../engineHost/pendingWork.js";
 import { createTicker, type CredentialMode, type TickEvent, type Ticker, type TickSettings } from "../engineHost/ticks.js";
 import { createGit, type GitCapture } from "../daemon/git.js";
+import { REPROBE_INTERVAL_MS } from "../daemon/sandboxGate.js";
 import { updateEngineCheckout, updateLine } from "../engineHost/checkoutUpdate.js";
 import type { PermissionsDetail } from "../engineHost/hostPermissions.js";
 import type { ScopeTools } from "../sandbox/jobLimits.js";
@@ -202,7 +203,55 @@ function engineHostStatus(dir: string, source: StateDirSource, ctx: CommandConte
   return 0;
 }
 
-/** Runs the supervisor in the foreground until it ends. */
+/** How often a host that was ended by operate going off looks at the bridge's state file for operate to come back. */
+export const OPERATE_POLL_MS = 5_000;
+/** How long a restart refused by the machine's own gate (no scope, files unreadable, permissions) waits before the gate is probed again: the sandbox gate's own re-probe interval. */
+export const GATE_REPROBE_MS = REPROBE_INTERVAL_MS;
+/** Refusals of a RESTART that a later look may clear. `already_running` is another start's host (this one waits and looks again); the gate's own refusals wait for the re-probe. */
+const GATE_REFUSALS: ReadonlySet<RefusalReason> = new Set<RefusalReason>(["platform_kill_unverified", "state_unreadable", "permissions_unconfigured", "already_running"]);
+/** What a refused start says to the cloud, by the closed `host_stopped` words (the cloud has no word for the rest, so it is left off the event and the cloud reads "stopped"). `already_running` says nothing: another host is up. */
+const REFUSAL_STOP: Record<RefusalReason, StopReason | undefined> = {
+  bridge_disabled: "operate_off", operate_off: "operate_off", halted: "halted", permissions_unconfigured: "permissions_unconfigured",
+  platform_kill_unverified: "host_failed", state_unreadable: "host_failed", running_as_root: "host_failed", already_running: undefined,
+};
+
+interface CycleResult {
+  code: number;
+  /** Why the supervisor ended (a host that ran), or undefined when the start was refused. */
+  reason?: StopReason | undefined;
+  refused?: RefusalReason | undefined;
+  survivors: number;
+}
+/** What one process-long run shares across its host cycles: the one shutdown request, and the stop of whichever supervisor is running. */
+interface RunControl {
+  shutdownReason?: "stopped_by_person" | "machine_shutdown" | undefined;
+  stop?: ((reason: "stopped_by_person" | "machine_shutdown") => Promise<void>) | undefined;
+  wake?: (() => void) | undefined;
+  /** The refusal the cloud was last told about, so a restart refused again and again says it once. */
+  told?: RefusalReason | undefined;
+  /** True once this process has run a host: only such a process may tell the cloud that a refused restart left the host stopped. */
+  owned?: boolean | undefined;
+  /** The crash times of every host this process has run, so the crash-loop budget survives operate going off and on. */
+  crashTimes: number[];
+}
+
+/** Whether the handle file names a host (or a start still claiming it) whose process is alive. A handle that cannot be read says "live": the cloud is told nothing when it cannot be sure. */
+function hostIsLive(dir: string, uid: number, rt: Pick<EngineHostRuntime, "isAlive">): boolean {
+  try {
+    const handle = readHostHandle(dir, uid);
+    return handle !== undefined && (rt.isAlive(handle.pid) || (handle.claimer_pid !== undefined && rt.isAlive(handle.claimer_pid)));
+  } catch {
+    // fx-swallow-ok: an unreadable handle is treated as a live host, so nothing is reported that might be false
+    return true;
+  }
+}
+
+/**
+ * D#587 live bug 65. Runs the supervisor in the foreground. When operate is turned off the host ends (by design) and this process stays: it looks at the bridge's state file and, when operate is on
+ * again, runs the very same start (`hostCycle`: the supervisor's own refusals, the scope, the closer and the limits; nothing is skipped), so the machine's Team Lead is back without a person at the terminal.
+ * It ends when the person stops it (Ctrl-C, SIGTERM, `engine-host stop`'s halt), the engine is halted, a stop ended with survivors, or the host stopped for any reason other than operate going off.
+ * A first start that is refused ends with its refusal, as it always did; a RESTART refused by operate or by the machine's gate waits and is tried again (the gate after `GATE_REPROBE_MS`).
+ */
 async function startHost(dir: string, ctx: CommandContext, deps: HaltDeps, rt: EngineHostRuntime | undefined, home: string): Promise<number> {
   if (rt === undefined) throw new CliError("engine-host start is only available from the fx-runner program");
   let claudePath: string;
@@ -219,6 +268,60 @@ async function startHost(dir: string, ctx: CommandContext, deps: HaltDeps, rt: E
     return 1;
   }
   if (!inspected) throw new CliError(NO_CLAUDE);
+  const ctl: RunControl = { crashTimes: [] };
+  void rt.shutdown().then((reason) => {
+    ctl.shutdownReason = reason;
+    ctl.wake?.();
+    return ctl.stop?.(reason);
+  });
+  const pause = (ms: number): Promise<void> =>
+    new Promise<void>((resolve) => {
+      let cancel = (): void => undefined;
+      const fin = (): void => {
+        cancel();
+        ctl.wake = undefined;
+        resolve();
+      };
+      ctl.wake = fin;
+      cancel = rt.after(ms, fin);
+    });
+  /** Operate's state as the host's own gate reads it: the bridge's file and the halt file, fresh each time; a file that cannot be read is "off". */
+  const operateState = (): "on" | "off" | "halted" => {
+    try {
+      const state = readBridgeState(dir, deps.uid);
+      if (readHaltFile(dir, deps.uid)?.halted === true) return "halted";
+      return state !== undefined && state.bridge_enabled && state.operate_enabled ? "on" : "off";
+    } catch {
+      // fx-swallow-ok: files that cannot be read safely are not "operate is on"; the wait goes on and looks again
+      return "off";
+    }
+  };
+  let first = true;
+  for (;;) {
+    if (ctl.shutdownReason !== undefined) return 0;
+    const result = await hostCycle(dir, ctx, deps, rt, home, claudePath, ctl);
+    const wasFirst = first;
+    first = false;
+    if (ctl.shutdownReason !== undefined) return result.code;
+    // A stop that left processes alive is never followed by a second host.
+    if (result.survivors > 0) return result.code;
+    let wait: "operate" | "gate" | undefined;
+    if (result.reason === "operate_off") wait = "operate";
+    else if (!wasFirst && result.refused !== undefined) wait = result.refused === "operate_off" || result.refused === "bridge_disabled" ? "operate" : GATE_REFUSALS.has(result.refused) ? "gate" : undefined;
+    if (wait === undefined) return result.code;
+    ctx.out(wait === "operate" ? "Engine host waiting: it starts again when operate is turned on." : "Engine host waiting: it tries to start again in a few minutes.");
+    if (wait === "gate") await pause(GATE_REPROBE_MS);
+    while (ctl.shutdownReason === undefined) {
+      const now = operateState();
+      if (now === "halted") return result.code === 0 ? 1 : result.code;
+      if (now === "on") break;
+      await pause(OPERATE_POLL_MS);
+    }
+  }
+}
+
+/** One host, from its refusals to its end: everything a normal start does, in this order. */
+async function hostCycle(dir: string, ctx: CommandContext, deps: HaltDeps, rt: EngineHostRuntime, home: string, claudePath: string, ctl: RunControl): Promise<CycleResult> {
   const log = openHostLog(dir, deps.uid);
   // D#845 bugs 33 and 47: re-checked at every start, so a checkout an engine update or a person left without the engine's git identity or state files is made whole again. Never stops the start.
   try {
@@ -229,7 +332,7 @@ async function startHost(dir: string, ctx: CommandContext, deps: HaltDeps, rt: E
     // fx-swallow-ok: a bridge state that cannot be read is refused by the supervisor below with its own reason
   }
   const live: { ticker?: Ticker; spool?: EventSpool } = {};
-  // The spool is opened by the first event, so a start that is refused leaves no file behind. One that cannot be opened loses its events, never the host.
+  // The spool is opened by the first event (a host's own, or a restart's refusal said by the process that owned the host); a first start that is refused leaves no file behind. One that cannot be opened loses its events, never the host.
   const spoolWrite = (e: HostEvent | TickEvent | UsageTickEvent): void => {
     try {
       live.spool ??= createEventSpool({ dir, uid: deps.uid, now: rt.now });
@@ -275,6 +378,7 @@ async function startHost(dir: string, ctx: CommandContext, deps: HaltDeps, rt: E
     // The pid must be alive and its cgroup must end in the recorded scope: a pid reused by an unrelated process is not our host.
     isOurHost: (handle) => handle.unit !== undefined && (rt.readCgroup(handle.pid) ?? "").split("\n").some((line) => line.endsWith(`/${handle.unit}`)),
     startTimeOf: rt.processStart,
+    crashTimes: ctl.crashTimes,
     beforeLaunch: async () => {
       // D#587 bug 58: fast-forward the checkout to the remote's default branch, so a merged engine update is what runs. Any skip is said and the host starts anyway.
       if (rt.gitCapture === undefined) return;
@@ -304,8 +408,19 @@ async function startHost(dir: string, ctx: CommandContext, deps: HaltDeps, rt: E
   if (!started.ok) {
     log.close();
     ctx.out(started.reason === "permissions_unconfigured" ? permissionsRefusal(started.detail) : REFUSALS[started.reason]);
-    return 1;
+    // A refused RESTART is a stopped host, and the cloud must not go on showing the engine as live: one `host_stopped` with the closest closed word (never repeated for the same refusal).
+    // Said only by the process that owned a host in this run, and only while no live host holds the handle: a second `engine-host start` refused by the gate (no user bus, safe mode, root,
+    // unreadable state, permissions) comes before the lock check, and its refusal is about that shell, not about the host another process is running, so it says nothing.
+    const stopReason = REFUSAL_STOP[started.reason];
+    if (stopReason !== undefined && ctl.owned === true && ctl.told !== started.reason && !hostIsLive(dir, deps.uid, rt)) {
+      ctl.told = started.reason;
+      (rt.emit ?? spoolWrite)({ kind: "host_stopped", reason: stopReason });
+      live.spool?.close();
+    }
+    return { code: 1, refused: started.reason, survivors: 0 };
   }
+  ctl.told = undefined;
+  ctl.owned = true;
   const gate = (): "halted" | "operate_off" | undefined => {
     try {
       const state = readBridgeState(dir, deps.uid);
@@ -358,9 +473,12 @@ async function startHost(dir: string, ctx: CommandContext, deps: HaltDeps, rt: E
   });
   live.ticker = ticker;
   ticker.start();
-  void rt.shutdown().then((reason) => supervisor.stop(reason));
+  ctl.stop = (r) => supervisor.stop(r);
+  // A request that came in while this host was starting.
+  if (ctl.shutdownReason !== undefined) void supervisor.stop(ctl.shutdownReason);
   const reason = await supervisor.stopped;
+  ctl.stop = undefined;
   ticker.close();
   live.spool?.close();
-  return (reason === "stopped_by_person" || reason === "machine_shutdown") && supervisor.survivors() === 0 ? 0 : 1;
+  return { code: (reason === "stopped_by_person" || reason === "machine_shutdown") && supervisor.survivors() === 0 ? 0 : 1, reason, survivors: supervisor.survivors() };
 }

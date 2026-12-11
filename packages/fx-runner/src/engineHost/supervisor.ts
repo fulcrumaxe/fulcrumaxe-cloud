@@ -252,6 +252,8 @@ export interface SupervisorDeps {
   claimer?: { pid: number; start: string | undefined } | undefined;
   /** D#587 bug 58: run before each launch, the first one and every crash restart, so the checkout is current when the host starts. A throw is dropped and the launch goes on. */
   beforeLaunch?: (() => Promise<void>) | undefined;
+  /** D#587 live bug 65: the times of recent crashes, kept by the caller across the supervisors of one process, so turning operate off and on again does not give a crash loop a fresh budget. Updated in place. */
+  crashTimes?: number[] | undefined;
 }
 
 export interface Supervisor {
@@ -296,7 +298,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
   let launchedAt = 0;
   let stopping = false;
   let finished = false;
-  let crashes: number[] = [];
+  const crashes: number[] = deps.crashTimes ?? [];
   let survivorCount = 0;
   let killRan = false;
   let logFails = 0;
@@ -731,7 +733,7 @@ export function createSupervisor(deps: SupervisorDeps): Supervisor {
     const why = await refusal();
     if (why !== undefined) return finish(reasonFor(why));
     const at = deps.now();
-    crashes = crashes.filter((t) => at - t < CRASH_WINDOW_MS);
+    crashes.splice(0, crashes.length, ...crashes.filter((t) => at - t < CRASH_WINDOW_MS));
     crashes.push(at);
     if (crashes.length >= CRASH_LIMIT) return finish("crash_loop");
     const wait = BACKOFF_MS[Math.min(crashes.length - 1, BACKOFF_MS.length - 1)] ?? 300_000;
