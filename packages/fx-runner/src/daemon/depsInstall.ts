@@ -18,11 +18,12 @@
  * A refusal or a failure never fails the run: the agent is told in one fixed line, and the closed outcome is a stage mark (`deps_installed`, `deps_install_failed`).
  * Known limit: a package that needs its install script (a native build) is not built; the agent's line says so.
  */
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { redactShapes } from "@fulcrumaxe/runner-protocol";
 import type { InstallCapture } from "./engineKit.js";
 import { findTool } from "./nixShell.js";
+import { realPathOrUndefined } from "../sandbox/probeHost.js";
 import { installEnv, type CleanEnvOptions } from "../job/cleanEnv.js";
 import { checkNpmLock, checkNpmrc, checkPnpmLock, checkWorkspaceYaml, type LockRefusal } from "../job/lockfileCheck.js";
 
@@ -303,12 +304,9 @@ export function createDepsInstaller(deps: DepsInstallerDeps): DepsInstaller {
         return { kind: "failed", why: "tool_missing" };
       }
       // The program must be the real package manager. If it resolves to a corepack shim, the repo's `packageManager` field would choose which pnpm runs.
-      let real = binary;
-      try {
-        real = realpathSync(binary);
-      } catch {
-        // fx-swallow-ok: a binary that cannot be resolved is run as found; the start itself then fails closed
-      }
+      // The kernel's own resolution (a `..` in a link target is applied to the directory the link led to). A binary that does not resolve is run as found; the start itself then fails closed.
+      // No ownership rule here: the package manager runs as the user on the user's own PATH (nvm, ~/.local/bin), unlike the tools that set up the sandbox.
+      const real = realPathOrUndefined(binary) ?? binary;
       if (/(^|\/)corepack(\/|$)/.test(real)) {
         const manifest = readRootFile(workspace, "package.json", MAX_SETTINGS_BYTES * 4);
         let names = false;

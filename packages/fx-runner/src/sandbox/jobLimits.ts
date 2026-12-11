@@ -109,7 +109,7 @@ export interface SupportDeps {
 }
 
 /** The file system's answers (or a test's) to the questions the trust rule asks about a program. */
-function trustIo(deps: Pick<SupportDeps, "testOnlyRealPath" | "readHead" | "stat" | "trustedStoreDirs" | "testOnlySkipLinkWalk">): CloserPythonIo {
+export function trustIo(deps: Pick<SupportDeps, "testOnlyRealPath" | "readHead" | "stat" | "trustedStoreDirs" | "testOnlySkipLinkWalk">): CloserPythonIo {
   const readLink = deps.testOnlySkipLinkWalk === true ? undefined : readLinkOrUndefined;
   return { realPath: deps.testOnlyRealPath ?? realPathOrUndefined, head: deps.readHead ?? readHeadOrUndefined, stat: deps.stat ?? statOrUndefined, ...(readLink === undefined ? {} : { readLink }), trustedStoreDirs: deps.trustedStoreDirs };
 }
