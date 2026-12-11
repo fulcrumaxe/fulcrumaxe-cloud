@@ -475,4 +475,38 @@ describe("D#587 the descriptor closer in front of a guest command that is not he
     await expect(guestOf(refused).guest.runCommand({ cmd: "true", detached: true })).rejects.toBeInstanceOf(HostGuestRefused);
     expect(refused.started).toEqual([]);
   });
+
+  // The guest lives as long as the runner and the closer follows the machine's python3 (`createLiveJobLimits`): a function is asked for every command.
+  it("a closer given as a function is read for every command: bad at first, then fixed, the next command starts through the new python3; then bad again and the next refuses", async () => {
+    const w = world();
+    let now: HostGuestDeps["closer"] = { ok: false, reason: "python3 was not found" };
+    w.deps.closer = () => (typeof now === "function" ? now() : now);
+    const g = guestOf(w);
+    await expect(g.guest.runCommand({ cmd: "true", detached: true })).rejects.toMatchObject({ code: "sandbox_unavailable" });
+    expect(w.started).toEqual([]);
+    now = { ok: true, python3: "/new/fictional/python3" };
+    await g.guest.runCommand({ cmd: "true", detached: true });
+    expect(w.started).toHaveLength(1);
+    expect((w.started[0] as Started).tool).toBe("/new/fictional/python3");
+    expect((w.started[0] as Started).args.slice(0, 3)).toEqual(["-I", "-S", "-c"]);
+    now = { ok: false, reason: "python3 is not owned by root" };
+    await expect(g.guest.runCommand({ cmd: "true", detached: true })).rejects.toMatchObject({ code: "sandbox_unavailable" });
+    expect(w.started).toHaveLength(1);
+  });
+
+  it("a held command's scope given as a function is read for every command: none refuses, and the tools it later names are the ones the start uses", async () => {
+    const w = world();
+    const tools = { systemdRun: "/new/fictional/systemd-run", systemctl: "/new/fictional/systemctl", env: "/new/fictional/env", python3: "/new/fictional/python3" };
+    let scope: ReturnType<NonNullable<Extract<HostGuestDeps["scope"], () => unknown>>> = undefined;
+    w.deps.scope = () => scope;
+    const g = guestOf(w);
+    await expect(g.guest.hold({ cmd: "true", args: [], unit: "fx-engine-session-1", limitMs: 1000 })).rejects.toMatchObject({ code: "sandbox_unavailable" });
+    expect(w.started).toEqual([]);
+    scope = { tools, runtimeDir: "/run/user/1000", budget: { memoryBytes: 1 << 30, tasks: 64 } };
+    await g.guest.hold({ cmd: "true", args: [], unit: "fx-engine-session-1", limitMs: 1000 });
+    expect(w.started).toHaveLength(1);
+    expect((w.started[0] as Started).tool).toBe(tools.systemdRun);
+    expect((w.started[0] as Started).args).toContain(tools.python3);
+    expect((w.started[0] as Started).env.XDG_RUNTIME_DIR).toBe("/run/user/1000");
+  });
 });

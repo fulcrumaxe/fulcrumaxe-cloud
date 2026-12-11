@@ -91,12 +91,11 @@ export const CLOSE_EXTRA_FDS = [
 export const JOB_KEEP_FD = 2;
 /** Why the closer's Python was refused: one fixed sentence each, shown as they are by the local log, `doctor` and the start-up line. */
 export const CLOSER_PYTHON_MISSING = "python3 was not found";
-export const CLOSER_PYTHON_SCRIPT = "python3 is a wrapper script, not a program: install the system python3 package and put it first on PATH, so job limits can close inherited descriptors";
-export const CLOSER_PYTHON_OWNER = "python3 is not owned by root and is not in the Nix store: install the system python3 package and put it first on PATH, so job limits can close inherited descriptors";
-export const CLOSER_PYTHON_WRITABLE = "python3 can be changed by its group or by other users: install the system python3 package and put it first on PATH, so job limits can close inherited descriptors";
+export const CLOSER_PYTHON_SCRIPT = "python3 is a wrapper script, not a program: install the system python3 package (any python3 on PATH that passes these checks is enough), so job limits can close inherited descriptors";
+export const CLOSER_PYTHON_OWNER = "python3 is not owned by root (a Nix store owned by a login does not count): install the system python3 package (any python3 on PATH that passes these checks is enough), so job limits can close inherited descriptors";
+export const CLOSER_PYTHON_PARENT = "python3 sits in a directory that is not owned by root or that other users can change: install the system python3 package (any python3 on PATH that passes these checks is enough), so job limits can close inherited descriptors";
+export const CLOSER_PYTHON_WRITABLE = "python3 can be changed by its group or by other users: install the system python3 package (any python3 on PATH that passes these checks is enough), so job limits can close inherited descriptors";
 export const CLOSER_PYTHON_UNCHECKED = "python3 could not be checked (its owner and permissions cannot be read)";
-/** The store's own prefix: a program under it belongs to the store, not to a login. */
-const NIX_STORE_PREFIX = ["", "nix", "store", ""].join("/");
 export interface CloserPythonIo {
   /** The absolute real path of a file, or undefined when it does not resolve. */
   realPath(target: string): string | undefined;
@@ -108,10 +107,13 @@ export interface CloserPythonIo {
 const ELF_MAGIC = Buffer.from([0x7f, 0x45, 0x4c, 0x46]);
 /** Group-write and other-write: a program anyone but its owner can change is not one to start every job through. */
 const GROUP_OTHER_WRITE = 0o022;
+/** The sticky bit: in a directory that has it only the owner of an entry (or of the directory) can rename or remove the entry, so a root-owned entry stays out of reach of a group that can write there (a multi-user Nix store is mode 1775, owned by root). */
+const STICKY = 0o1000;
 /**
- * The python3 the closer runs as: the real file behind the one the search found, and only when it is an ELF program, owned by root (or inside the Nix store, whose files belong to the store and not to a login), and not
- * writable by its group or by others. A shell wrapper (a Nix `python3` wrapper, a pyenv shim) would start a shell with the app's or the job's environment before the closer, the hole the closer exists to keep shut; a
- * program the user or anyone else can rewrite would run at the start of every job; a link is followed so the program that runs is the one that was checked.
+ * The python3 the closer runs as: the real file behind the one the search found, and only when it is an ELF program, owned by root, not writable by its group or by others, and every directory above it up to the root is owned
+ * by root and closed to group and others (a sticky directory counts as closed). There is no exemption for a path under the Nix store: the store's own owner and mode are read like any directory's, so on a single-user Nix, where the
+ * store and everything in it belong to the login, the program fails the owner check. A shell wrapper (a Nix `python3` wrapper, a pyenv shim) would start a shell with the app's or the job's environment before the closer, the hole the
+ * closer exists to keep shut; a program, or a directory it sits in, that the user or anyone else can rewrite or replace would run at the start of every job; a link is followed so the program that runs is the one that was checked.
  */
 export function resolveCloserPython(found: string | undefined, io: CloserPythonIo): { ok: true; python3: string } | { ok: false; reason: string } {
   if (found === undefined) return { ok: false, reason: CLOSER_PYTHON_MISSING };
@@ -121,9 +123,28 @@ export function resolveCloserPython(found: string | undefined, io: CloserPythonI
   if (head === undefined || !head.equals(ELF_MAGIC)) return { ok: false, reason: CLOSER_PYTHON_SCRIPT };
   const facts = io.stat(real);
   if (facts === undefined) return { ok: false, reason: CLOSER_PYTHON_UNCHECKED };
-  if (facts.uid !== 0 && !real.startsWith(NIX_STORE_PREFIX)) return { ok: false, reason: CLOSER_PYTHON_OWNER };
+  if (facts.uid !== 0) return { ok: false, reason: CLOSER_PYTHON_OWNER };
   if ((facts.mode & GROUP_OTHER_WRITE) !== 0) return { ok: false, reason: CLOSER_PYTHON_WRITABLE };
+  for (let dir = path.dirname(real); ; dir = path.dirname(dir)) {
+    const above = io.stat(dir);
+    if (above === undefined) return { ok: false, reason: CLOSER_PYTHON_UNCHECKED };
+    if (above.uid !== 0 || ((above.mode & GROUP_OTHER_WRITE) !== 0 && (above.mode & STICKY) === 0)) return { ok: false, reason: CLOSER_PYTHON_PARENT };
+    if (dir === path.dirname(dir)) break;
+  }
   return { ok: true, python3: real };
+}
+/**
+ * The first of several python3 candidates (every one on the search path, in order) that `resolveCloserPython` accepts, each under the same rules. None found: the first candidate's own reason, the one a machine
+ * with just that python3 gives; no candidate at all is the missing-python3 reason.
+ */
+export function resolveCloserPythonAmong(candidates: readonly string[], io: CloserPythonIo): { ok: true; python3: string } | { ok: false; reason: string } {
+  let first: { ok: false; reason: string } | undefined;
+  for (const candidate of candidates) {
+    const result = resolveCloserPython(candidate, io);
+    if (result.ok) return result;
+    first ??= result;
+  }
+  return first ?? resolveCloserPython(undefined, io);
 }
 /** The highest descriptor the chain keeps open: the listening socket and the seccomp filter, whichever is higher. */
 export function closeKeepFd(seccompFd: number): number {

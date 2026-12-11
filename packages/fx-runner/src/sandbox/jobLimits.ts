@@ -14,10 +14,10 @@
 import path from "node:path";
 import { jobClassOfRole, type JobClass } from "@fulcrumaxe/runner-protocol";
 import type { GitCapture } from "../daemon/git.js";
-import { findTool } from "../daemon/nixShell.js";
+import { findTool, findTools } from "../daemon/nixShell.js";
 import { GIB } from "../daemon/footprints.js";
 import { readHeadOrUndefined, realPathOrUndefined, statOrUndefined } from "./probeHost.js";
-import { CLOSE_EXTRA_FDS, JOB_KEEP_FD, resolveCloserPython } from "./serviceSandbox.js";
+import { CLOSE_EXTRA_FDS, JOB_KEEP_FD, resolveCloserPythonAmong } from "./serviceSandbox.js";
 import { BUDGET_MEMORY_GB, HEAVY_AUTO_FLOOR_GB, type RunnerSettings } from "../runnerSettings.js";
 
 /** Without hard limits the runner takes at most this many jobs, and this many heavy ones. */
@@ -120,7 +120,7 @@ export async function detectScopeSupport(deps: SupportDeps): Promise<ScopeSuppor
   if (systemdRun === undefined || systemctl === undefined || env === undefined) return { ok: false, reason: "systemd-run, systemctl or env was not found" };
   const uid = deps.uid;
   const runtimeDir = deps.runtimeDir ?? (uid === undefined ? undefined : `/run/user/${uid}`);
-  const python = resolveCloserPython(findTool("python3", search), { realPath: deps.realPath ?? realPathOrUndefined, head: deps.readHead ?? readHeadOrUndefined, stat: deps.stat ?? statOrUndefined });
+  const python = resolveCloserPythonAmong(findTools("python3", search), { realPath: deps.realPath ?? realPathOrUndefined, head: deps.readHead ?? readHeadOrUndefined, stat: deps.stat ?? statOrUndefined });
   if (!python.ok) return { ok: false, reason: python.reason };
   if (uid === undefined || runtimeDir === undefined || !path.isAbsolute(runtimeDir) || !deps.isDir(runtimeDir)) return { ok: false, reason: "no systemd user manager is running for this user" };
   const controllers = deps.readText(`/sys/fs/cgroup/user.slice/user-${uid}.slice/user@${uid}.service/cgroup.controllers`)?.split(/\s+/) ?? [];
@@ -164,7 +164,7 @@ export type CloserSupport = { ok: true; python3: string } | { ok: false; reason:
  */
 export function detectCloser(deps: Pick<SupportDeps, "searchPath" | "fallbackDirs" | "realPath" | "readHead" | "stat">): CloserSupport {
   const search = [deps.searchPath, ...(deps.fallbackDirs ?? FALLBACK_DIRS)].join(path.delimiter);
-  return resolveCloserPython(findTool("python3", search), { realPath: deps.realPath ?? realPathOrUndefined, head: deps.readHead ?? readHeadOrUndefined, stat: deps.stat ?? statOrUndefined });
+  return resolveCloserPythonAmong(findTools("python3", search), { realPath: deps.realPath ?? realPathOrUndefined, head: deps.readHead ?? readHeadOrUndefined, stat: deps.stat ?? statOrUndefined });
 }
 
 /** The programs a scope-and-closer start needs (systemd-run, env and the closer's python3), or undefined when any is missing or refused. Nothing is started: this only looks. */
@@ -213,17 +213,132 @@ export function createCloserLimits(closer: CloserSupport): JobLimits {
   };
 }
 
+/** What a scoped start needs besides the budget: the tools (they carry the python3 path) and the user manager's runtime directory. */
+export interface ScopeAccess {
+  tools: ScopeTools;
+  runtimeDir: string;
+}
+
+/** What `setUpJobLimits` found: `scope` is set exactly when `enforced` is. */
+export interface JobLimitsSetUp {
+  enforced: boolean;
+  limits?: JobLimits;
+  reason?: string;
+  closer?: CloserSupport;
+  scope?: ScopeAccess;
+}
+
 /**
  * The limits for this machine: the scope limits where scopes work (and then they are enforced); otherwise the closer alone (`createCloserLimits`), which also holds a machine with no usable python3 back from
  * starting any job. Not Linux: no limits and no closer, as before (the closer reads the proc file system). `reason` is why nothing is enforced; `closer` is what the descriptor closer found.
  */
-export async function setUpJobLimits(deps: SupportDeps, budgets: () => Budgets): Promise<{ enforced: boolean; limits?: JobLimits; reason?: string; closer?: CloserSupport }> {
+export async function setUpJobLimits(deps: SupportDeps, budgets: () => Budgets): Promise<JobLimitsSetUp> {
   if (deps.platform !== "linux") return { enforced: false, reason: "this is not Linux" };
   const closer = detectCloser(deps);
   if (!closer.ok) return { enforced: false, limits: createCloserLimits(closer), reason: closer.reason, closer };
   const support = await detectScopeSupport(deps);
   if (!support.ok) return { enforced: false, limits: createCloserLimits(closer), reason: support.reason, closer };
-  return { enforced: true, limits: createScopeLimits({ tools: support.tools, runtimeDir: support.runtimeDir, budgets, capture: deps.capture, readText: deps.readText }), closer };
+  return { enforced: true, limits: createScopeLimits({ tools: support.tools, runtimeDir: support.runtimeDir, budgets, capture: deps.capture, readText: deps.readText }), closer, scope: { tools: support.tools, runtimeDir: support.runtimeDir } };
+}
+
+/** What `createLiveJobLimits` needs to look again: the closer as it is now, and the whole set-up to run under it (`closer` is what `limits` was built with; `enforced` and `scope` are what that set-up found). */
+export interface LiveLimitsSource {
+  detect(): CloserSupport;
+  rebuild(closer: CloserSupport): Promise<{ limits: JobLimits; closer: CloserSupport; enforced?: boolean; scope?: ScopeAccess }>;
+}
+
+export interface LiveJobLimits {
+  /** One stable object the engine holds for the runner's whole life; what it starts jobs under is whatever the last `refresh` built. Undefined where there are no limits at all (not Linux). */
+  limits: JobLimits | undefined;
+  /** The closer the current limits were built with; undefined where there is none (not Linux, or a fixed test setup that gave none). */
+  closer(): CloserSupport | undefined;
+  /**
+   * Whether the current limits enforce a memory and task limit. It follows the last `refresh`: a rebuild whose scope probe failed runs jobs without the limits, and the concurrency cap (`capUnenforced`) must read this,
+   * not the answer from start-up, so the runner never runs the full number of jobs with no limit on any.
+   */
+  enforced(): boolean;
+  /** The scope tools the current limits were built with (what an engine session's or a setup command's scoped start uses); undefined where scopes do not work. */
+  scope(): ScopeAccess | undefined;
+  /** Looks for python3 again; when the answer changed, rebuilds the limits from it. The claim gate calls this before it answers, so the gate and `wrap` always agree on the closer. */
+  refresh(): Promise<CloserSupport | undefined>;
+}
+
+const sameCloser = (a: CloserSupport, b: CloserSupport): boolean => (a.ok ? b.ok && a.python3 === b.python3 : !b.ok && a.reason === b.reason);
+
+/**
+ * The limits of a running daemon, kept current with the machine's python3 (the claim gate's own promise is that a fixed machine recovers without a restart, and a python3 that stops being usable stops the claims).
+ * Without `source` (a fixed setup) nothing is looked at again. A job stays with the limits it started under, whatever is rebuilt meanwhile: the limits that wrapped a run are remembered by run id, and its exit check, memory
+ * figures and release go to them, however many rebuilds come before it ends. The entry goes at `release` (or, for limits that have none, at the exit check, the last call there is).
+ */
+export function createLiveJobLimits(initial: { limits?: JobLimits; closer?: CloserSupport; enforced?: boolean; scope?: ScopeAccess }, source?: LiveLimitsSource): LiveJobLimits {
+  let current = initial.limits;
+  let closer = initial.closer;
+  let enforced = initial.enforced ?? false;
+  let scope = initial.scope;
+  let busy: Promise<CloserSupport | undefined> | undefined;
+  const owners = new Map<string, { made: JobLimits; unlimited: boolean; heavy: boolean }>();
+  const ownerOf = (runId: string): JobLimits | undefined => owners.get(runId)?.made ?? current;
+  const limits: JobLimits | undefined =
+    initial.limits === undefined
+      ? undefined
+      : {
+          wrap(job, command, args, env) {
+            const made = current!;
+            const heavy = jobClassOfRole(job.role) === "heavy";
+            const unlimited = source !== undefined && !enforced;
+            // A job claimed while the limits were enforced can reach here after a rebuild dropped to the closer alone. The cap for no limits (UNENFORCED_TOTAL, UNENFORCED_HEAVY) was not what it was
+            // admitted under, so it is refused (fail closed) when starting it would put more jobs than that cap over no memory limit. The job is not lost: the refusal ends the start as `sandbox_unusable`.
+            if (unlimited) {
+              let total = 0;
+              let heavies = 0;
+              for (const [runId, entry] of owners) {
+                if (!entry.unlimited || runId === job.runId) continue;
+                total += 1;
+                if (entry.heavy) heavies += 1;
+              }
+              if (total + 1 > UNENFORCED_TOTAL || (heavy && heavies + 1 > UNENFORCED_HEAVY)) throw new JobStartRefused("per-job limits are not enforced on this machine and too many jobs are already running without them");
+            }
+            const launch = made.wrap(job, command, args, env);
+            owners.set(job.runId, { made, unlimited, heavy });
+            return launch;
+          },
+          async exceeded(runId) {
+            const owner = ownerOf(runId);
+            const killed = (await owner?.exceeded(runId)) ?? false;
+            if (owner !== undefined && owner.release === undefined) owners.delete(runId);
+            return killed;
+          },
+          peak: (runId: string) => ownerOf(runId)?.peak?.(runId),
+          release: (runId: string) => {
+            const owner = ownerOf(runId);
+            owners.delete(runId);
+            owner?.release?.(runId);
+          },
+          memoryCap: (runId: string) => ownerOf(runId)?.memoryCap?.(runId),
+        };
+  const look = async (): Promise<CloserSupport | undefined> => {
+    if (source === undefined || current === undefined) return closer;
+    const found = source.detect();
+    if (closer !== undefined && sameCloser(found, closer)) return closer;
+    const built = await source.rebuild(found);
+    current = built.limits;
+    closer = built.closer;
+    enforced = built.enforced ?? false;
+    scope = built.scope;
+    return closer;
+  };
+  return {
+    limits,
+    closer: () => closer,
+    enforced: () => enforced,
+    scope: () => scope,
+    refresh() {
+      busy ??= look().finally(() => {
+        busy = undefined;
+      });
+      return busy;
+    },
+  };
 }
 
 /**

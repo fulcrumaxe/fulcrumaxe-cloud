@@ -21,7 +21,7 @@ import { SESSION_READY_LINE } from "../engineHost/guestSession.js";
 import { engineHostUnit } from "../engineHost/supervisor.js";
 import { USER_RUNTIME_ROOT } from "../sandbox/hostSandbox.js";
 import { SandboxNotFoundError, type SandboxComputeState } from "../sandbox/port.js";
-import { createHostGuest, ensureRunnerDir, pathsOfRoot, removeRoot, rootNameOf, type HostGuest, type HostGuestDeps } from "../setup/hostGuest.js";
+import { createHostGuest, ensureRunnerDir, pathsOfRoot, removeRoot, rootNameOf, type HostGuest, type HostGuestDeps, type HostGuestScope } from "../setup/hostGuest.js";
 import { VmRegistry } from "../vm/jobLifecycle.js";
 import type { ResumableVmPort } from "../vm/sandboxd/vmPort.js";
 import type { GuestPaths } from "../vm/workspace/guestWorkspace.js";
@@ -147,8 +147,14 @@ const isDir = (target: string): boolean => {
 };
 
 export function createStandardSessionParts(deps: StandardSessionDeps): StandardSessionParts {
-  const scope = deps.guest.scope;
-  if (scope === undefined) throw new StandardSessionRefused("scope_unavailable");
+  // A scope given as a function is the live one (the runner's limits, looked at again as python3 changes): it is read for every systemd call and every start, so a session lives on whatever tools the machine has now, and a machine
+  // without one at start-up refuses a start with `scope_unavailable` until it has one. A fixed scope is checked here, as before.
+  const scopeNow = (): HostGuestScope => {
+    const found = typeof deps.guest.scope === "function" ? deps.guest.scope() : deps.guest.scope;
+    if (found === undefined) throw new StandardSessionRefused("scope_unavailable");
+    return found;
+  };
+  if (typeof deps.guest.scope !== "function") scopeNow();
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const tmpfs = deps.isTmpfs ?? onTmpfs;
   let latest: GuestPaths | undefined;
@@ -165,7 +171,10 @@ export function createStandardSessionParts(deps: StandardSessionDeps): StandardS
     if (deps.xdgRuntimeDir === undefined || !path.isAbsolute(deps.xdgRuntimeDir)) throw new StandardSessionRefused("runtime_dir_unusable");
     return path.join(deps.xdgRuntimeDir, TOKEN_DIR, name);
   };
-  const ctl = (...args: string[]) => deps.capture(scope.tools.systemctl, ["--user", ...args], { XDG_RUNTIME_DIR: scope.runtimeDir }, 5_000);
+  const ctl = async (...args: string[]) => {
+    const scope = scopeNow();
+    return deps.capture(scope.tools.systemctl, ["--user", ...args], { XDG_RUNTIME_DIR: scope.runtimeDir }, 5_000);
+  };
   const unitActive = async (unit: string): Promise<boolean> => {
     const shown = await ctl("show", unit, "-p", "ActiveState");
     if (shown.code !== 0) throw new StandardSessionRefused("scope_state_unknown");

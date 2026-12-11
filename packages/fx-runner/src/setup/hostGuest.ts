@@ -81,12 +81,13 @@ export interface HostGuestDeps {
   /** WSL2: the Windows side is denied exactly as the host sandbox denies it, and a machine whose clearance went away refuses. */
   wsl?: WslMachine | undefined;
   /** Where a held command (`hold`) is started: a transient systemd user scope of its own, with this budget. Absent: `hold` refuses. */
-  scope?: { tools: ScopeTools; runtimeDir: string; budget: Budget } | undefined;
+  scope?: HostGuestScope | (() => HostGuestScope | undefined) | undefined;
   /**
    * The descriptor closer every command that is not held starts through (a held one has the scope's chain, which begins with the same closer). A command starts with 0, 1, 2 and, when the seccomp filter is fed, 3, and nothing else
    * the runner had open. Absent or refused (`detectCloser`): on Linux no command starts, with the one reason `sandbox_unavailable`; the person sees the closer's own sentence in `doctor`.
+   * A function is asked for every command, so a guest kept for the runner's whole life follows the machine's python3 as the runner finds it now (and stops starting commands when it goes bad), not as it was at start-up.
    */
-  closer?: CloserSupport | undefined;
+  closer?: CloserSupport | (() => CloserSupport | undefined) | undefined;
   /** The seccomp filter an engine session's host runs under (`hold` mode `supervisor`). Left out: `unixSocketFilter()`. A seam so a test can hand in a filter bubblewrap refuses (the closed-failure proof). */
   filter?: (() => Buffer | undefined) | undefined;
   /**
@@ -96,6 +97,13 @@ export interface HostGuestDeps {
   modelRelay?: { inject: Inject; seams?: Pick<ReverseOptions, "lookup" | "ownAddresses" | typeof TEST_HOOKS> } | undefined;
   /** Test seams of the egress proxy (the resolver and the upstream connect). */
   egress?: Pick<EgressProxyOptions, "lookup" | "connect" | "ownAddresses" | "onDecision">;
+}
+
+/** Where a held command starts: the scope tools, the user manager's runtime directory and the budget of the scope. */
+export interface HostGuestScope {
+  tools: ScopeTools;
+  runtimeDir: string;
+  budget: Budget;
 }
 
 /** A held command: one process that outlives the job that started it, in the scope `unit`. `env` is added after the table's check (the table is the closed list a job may name); `readPaths` are shown back read-only inside the hidden user runtime directory. */
@@ -290,9 +298,12 @@ export function createHostGuest(deps: HostGuestDeps, name: string, root: string)
       if (deps.platform !== "linux") throw new HostGuestRefused("platform_unsupported");
       const cwd = params.cwd ?? root;
       if (cwd !== root && !inside(root, cwd)) throw new HostGuestRefused("path_refused");
-      if (hold !== undefined && (deps.scope === undefined || deps.platform !== "linux")) throw new HostGuestRefused("sandbox_unavailable");
+      // Both are read now, once for this command: a function (the live limits) answers with what the machine has at this moment.
+      const scope = typeof deps.scope === "function" ? deps.scope() : deps.scope;
+      const closer = typeof deps.closer === "function" ? deps.closer() : deps.closer;
+      if (hold !== undefined && (scope === undefined || deps.platform !== "linux")) throw new HostGuestRefused("sandbox_unavailable");
       // A command that is not held has no scope chain to close the runner's descriptors for it: without a usable closer it does not start.
-      if (hold === undefined && deps.closer?.ok !== true) throw new HostGuestRefused("sandbox_unavailable");
+      if (hold === undefined && closer?.ok !== true) throw new HostGuestRefused("sandbox_unavailable");
       const env = { ...envOf(params.env), ...(hold?.env ?? {}) };
       const files = deps.selfCommand.filter((word) => path.isAbsolute(word) && deps.host.isFile(word));
       const settings = settingsNow();
@@ -339,13 +350,13 @@ export function createHostGuest(deps: HostGuestDeps, name: string, root: string)
       let programEnv = env;
       // The filter is fed on descriptor 3 only when this start feeds it (`start` below: not for a supervisor); the closer keeps exactly that.
       const keepFd = supervisor || filter === undefined ? JOB_KEEP_FD : GUEST_FILTER_FD;
-      if (hold !== undefined && deps.scope !== undefined) {
-        const scoped = scopedLaunch(deps.scope.tools, hold.unit, deps.scope.budget, launch.tool, argv, keepFd);
+      if (hold !== undefined && scope !== undefined) {
+        const scoped = scopedLaunch(scope.tools, hold.unit, scope.budget, launch.tool, argv, keepFd);
         program = scoped.command;
         programArgs = scoped.args;
-        programEnv = { ...env, XDG_RUNTIME_DIR: deps.scope.runtimeDir };
-      } else if (deps.closer?.ok === true) {
-        const closed = closerLaunch(deps.closer.python3, launch.tool, argv, keepFd);
+        programEnv = { ...env, XDG_RUNTIME_DIR: scope.runtimeDir };
+      } else if (closer?.ok === true) {
+        const closed = closerLaunch(closer.python3, launch.tool, argv, keepFd);
         program = closed.command;
         programArgs = closed.args;
       }
