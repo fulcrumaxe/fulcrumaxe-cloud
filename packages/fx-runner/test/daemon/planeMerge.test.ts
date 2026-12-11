@@ -1,9 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
-import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { PlaneMergeClaimReply, PlaneMergeReportMessage, PlaneMergeVerifyMessage, type PlaneMergeOrderedConfig } from "@fulcrumaxe/runner-protocol";
@@ -15,6 +14,7 @@ import { createPushLog, type PushLog } from "../../src/daemon/pushLog.js";
 import { ledgerOptions } from "../helpers/ledgerOptions.js";
 import { createPlanePushGithub } from "../../src/daemon/planePushGithub.js";
 import { startGitHttpServer, type GitHttpServer } from "../helpers/gitHttpServer.js";
+import { removeTree, tempDir } from "../helpers/tempTree.js";
 
 /**
  * D#6 PUBLIC-MERGE PR3: the runner's side of a merge order, on real git. A public bare repository served over smart HTTP by `git http-backend`, a private
@@ -35,7 +35,10 @@ const ORDER_ID = "0b1b6c52-7a43-4d5e-8a77-0f0f0f0f0f0f";
 const PR_NUMBER = 7;
 const SHA_A = "a".repeat(40);
 
-const cleanEnv = (): NodeJS.ProcessEnv => ({ ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_"))), GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" });
+// A push into a bare repository (and a commit) may start `maintenance`/`gc --auto` detached; it keeps writing into the tree after the test's own git call
+// returned, which races the removal of the tree (ENOTEMPTY, `pm-merge-*` left behind). Nothing here needs it.
+const noBackgroundGit = { GIT_CONFIG_COUNT: "3", GIT_CONFIG_KEY_0: "gc.auto", GIT_CONFIG_VALUE_0: "0", GIT_CONFIG_KEY_1: "maintenance.auto", GIT_CONFIG_VALUE_1: "false", GIT_CONFIG_KEY_2: "receive.autogc", GIT_CONFIG_VALUE_2: "false" };
+const cleanEnv = (): NodeJS.ProcessEnv => ({ ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("GIT_"))), GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", ...noBackgroundGit });
 const sh = (dir: string, ...args: string[]): string =>
   execFileSync("git", ["-C", dir, "-c", "user.name=Item Author", "-c", "user.email=author@example.test", "-c", "commit.gpgsign=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false", ...args], { encoding: "utf8", env: cleanEnv() }).trim();
 const put = (dir: string, files: Record<string, string | Buffer>): void => {
@@ -67,7 +70,7 @@ let world: World;
 let gh: FakeGithub | undefined;
 
 beforeEach(async () => {
-  const root = mkdtempSync(path.join(tmpdir(), "pm-merge-"));
+  const root = tempDir("pm-merge-"); // registered for removal (after the file) before anything below can throw
   const bare = path.join(root, "pub", "acme", "widgets.git");
   mkdirSync(bare, { recursive: true });
   sh(bare, "init", "-q", "--bare", "-b", "main");
@@ -93,7 +96,7 @@ afterEach(async () => {
   await world.server.close();
   await gh?.close();
   gh = undefined;
-  rmSync(world.root, { recursive: true, force: true });
+  removeTree(world.root); // retries a busy directory; tempTree's afterAll is the backstop if this throws
 });
 
 /** The public pull request's commit: one commit on `parent` (default: the public main tip), pushed as the order's branch. */
@@ -897,12 +900,12 @@ describe("the conflict verdict on the merge report", () => {
   let logRoot: string;
   let pushLog: PushLog;
   beforeEach(() => {
-    logRoot = mkdtempSync(path.join(tmpdir(), "pm-facts-"));
+    logRoot = tempDir("pm-facts-");
     pushLog = createPushLog(path.join(logRoot, "push-log", "pushes.json"), ledgerOptions());
   });
   afterEach(() => {
     pushLog.close();
-    rmSync(logRoot, { recursive: true, force: true });
+    removeTree(logRoot);
   });
   /** The private default moves to a conflicting edit of the same file, in the mirror. Returns the new default tip. */
   const defaultMoves = (): string => {
@@ -1225,12 +1228,12 @@ describe("the overlap facts (overlap_facts_v1)", () => {
   let logRoot: string;
   let pushLog: PushLog;
   beforeEach(() => {
-    logRoot = mkdtempSync(path.join(tmpdir(), "pm-overlap-"));
+    logRoot = tempDir("pm-overlap-");
     pushLog = createPushLog(path.join(logRoot, "push-log", "pushes.json"), ledgerOptions());
   });
   afterEach(() => {
     pushLog.close();
-    rmSync(logRoot, { recursive: true, force: true });
+    removeTree(logRoot);
   });
   /** Both default branches gain an edit of `src/a.ts` after the item was built: the public one (the ordering fact's overlap) and the private mirror's (the pair the facts read). */
   async function overlapOrder(opts: { covered?: boolean; privateMoves?: boolean; script?: CloudScript; harness?: { ordered?: boolean; overlap?: boolean; log?: boolean } } = {}) {
