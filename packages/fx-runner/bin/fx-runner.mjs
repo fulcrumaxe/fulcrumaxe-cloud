@@ -492,6 +492,11 @@ const vmInstallHosts = createVmInstallHosts({
   confirm: async (question) => /^y(es)?$/i.test((await askOnTerminal(process.stdin, (text) => process.stdout.write(text), question, 120000)) ?? "n"),
 });
 
+// D#587: the files an engine update writes (a git fast-forward of the checkout, the engine's own install record) are read back under the 0o022 rule, so they must not come out
+// group-writable. systemd's user manager on Ubuntu starts services with UMask=0002; this makes the result independent of that, for the commands that start or feed the engine
+// and for everything they spawn (git, the engine host, the supervisor). Mirrors `UMask=0022` in the unit `service install` writes.
+if (["run", "engine-host", "engine-bridge", "__engine-supervise"].includes(process.argv[2] ?? "")) process.umask(0o022);
+
 let sigint; // the Ctrl-C listener `setup` installs and releases (see setupHost.terminal)
 runCli({
   vmInstallHosts,

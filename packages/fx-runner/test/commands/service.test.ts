@@ -44,6 +44,7 @@ describe("the generated text, exactly", () => {
         "Type=simple",
         "ExecStart=/opt/node/bin/node /opt/fx-runner/bin/fx-runner.mjs run",
         "WorkingDirectory=-/w/launch/daemon",
+        "UMask=0022",
         'Environment="PATH=/usr/bin:/home/someone/.local/bin"',
         'Environment="FX_RUNNER_SERVICE=1"',
         "Restart=on-failure",
@@ -421,5 +422,13 @@ describe("service install and the VM model token", () => {
     } finally {
       vi.unstubAllEnvs();
     }
+  });
+});
+
+describe("D#587: the unit's umask", () => {
+  it("both unit kinds carry UMask=0022, so the engine's files are not group-writable whatever the user manager's default", () => {
+    const base = { command: COMMAND, workingDirectory: "/w/launch/daemon", pathEntries: [], logFile: "/l" };
+    expect(renderSystemdUnit(base).split("\n")).toContain("UMask=0022");
+    expect(renderSystemdUnit({ ...base, stateDir: "/var/lib/fx-runner", system: { user: "fxrunner" } }).split("\n")).toContain("UMask=0022");
   });
 });

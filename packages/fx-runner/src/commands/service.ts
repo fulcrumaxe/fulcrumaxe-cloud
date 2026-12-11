@@ -129,6 +129,8 @@ export function renderSystemdUnit(input: UnitInput): string {
     `ExecStart=${input.command.join(" ")}`,
     // `-`: a directory that is not there yet is not an error; `run` makes it and changes into it before it starts anything.
     `WorkingDirectory=-${input.workingDirectory}`,
+    // D#587: the user manager's default is 0002 on Ubuntu, which left the engine's install record group-writable and made the runner refuse it. Files this service writes are never group-writable.
+    "UMask=0022",
   ];
   if (input.pathEntries.length > 0) lines.push(`Environment="PATH=${input.pathEntries.join(":")}"`);
   lines.push(`Environment="${SERVICE_ENV_NAME}=1"`);

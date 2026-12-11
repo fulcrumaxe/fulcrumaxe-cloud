@@ -2,7 +2,12 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync }
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { readEngineLayout, readEngineVersion } from "../../src/engineBridge/engineVersion.js";
+import { readEngineLayout, readEngineVersion as readWithRealHeal } from "../../src/engineBridge/engineVersion.js";
+import type { HealOps } from "../../src/engineBridge/privateGroupHeal.js";
+
+// These cases pin the reader's refusals, so the mend for a private group is off here (privateGroupHeal.test.ts covers it).
+const NO_HEAL: HealOps = { primaryGidOf: () => null, membersOf: () => null, primaryUsersOf: () => null, groupNameOf: () => null, userNameOf: () => null };
+const readEngineVersion = (root: string, uid: number | undefined) => readWithRealHeal(root, uid, NO_HEAL);
 
 const uid = process.getuid?.();
 let root: string;

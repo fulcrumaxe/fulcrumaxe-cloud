@@ -90,6 +90,7 @@ export const ALLOWED_BUILTINS: Readonly<Record<string, readonly string[]>> = {
   "src/engineSession/standardChannel.ts": ["fs", "net"], // D#587 bug 21: the dial of the supervisor's unix socket: an O_NOFOLLOW open and fstat of its directory, an lstat of the socket through that descriptor, and one connect
   "src/engineSession/standardTier.ts": ["fs", "path"], // D#845 ON-13a3: an lstat of the session's kept root (a link or a file is not a root); path joins below the sessions' directory
   "src/engineSession/repoLookup.ts": ["fs"], // D#845 ON-13a1: an lstat of the repository's own mirror directory (a link is refused) before git reads its recorded origin
+  "src/engineBridge/privateGroupHeal.ts": ["fs"], // D#587: one no-follow open judged by the handle, one fchmod, and a read of the account and group databases
   "src/engineBridge/stateFiles.ts": ["crypto", "fs", "path"], // EB-11b: the engine bridge's local files (halt file, host handle): lstat checks, a no-follow open judged by the open handle, a random temp-file name, an exclusive 0600 create and one rename
   "src/daemon/claudeLogin.ts": ["fs", "path"], // D#845 MC-8b: the sign-in log under the state directory: a 0700 directory (lstat checked) and one 0600 file per request made with an exclusive, no-follow open; the process start arrives through the host argument
   "src/daemon/ghLogin.ts": ["path"], // D#845 ON-19c: the GitHub sign-in's working directory and the directory of the located `gh` on the child's search path; no file is opened here and the process start arrives through the host argument
