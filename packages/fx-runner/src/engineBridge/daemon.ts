@@ -437,7 +437,12 @@ export function startEngineBridge(deps: EngineBridgeDeps): EngineBridge {
             else {
               const version = readEngineVersion(repo.repo_root, deps.uid);
               if (version.ok) start(repo, version.version);
-              else refused.set(id, `engine_${version.why}`);
+              else {
+                const why = `engine_${version.why}`;
+                // Said once per change in the journal, in plain words: the Team page can only show "engine silent" for a runner that refused the engine's files.
+                if (refused.get(id) !== why) deps.log(why === "engine_unsafe_manifest" ? "engine-bridge: the runner refused a repo's engine install files (engine-install.json, engine/manifest.json or .fulcrumaxe/engine/VERSION): one is a link, owned by another user, writable by others, or too large; with group-write it is mended on its own only in the user's own private group; fix it with chmod go-w on the file, and the bridge starts within seconds" : `engine-bridge: a repo's engine version could not be used (${why})`);
+                refused.set(id, why);
+              }
             }
           } catch {
             // fx-swallow-ok: one repo that fails to be judged is refused with a closed word and the others' pass goes on; the error could name a path

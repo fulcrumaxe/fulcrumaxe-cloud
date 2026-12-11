@@ -68,7 +68,8 @@ export const DEFAULT_GIT_TIMEOUT_MS = 10 * 60_000;
  *  - `core.hooksPath` points at nothing, so no hook runs, whatever a template, the workspace or the mirror holds;
  *  - `core.fsmonitor` is off, so no command a config names runs on a status or a diff;
  *  - `protocol.ext.allow` forbids the `ext::` remote helper, which runs a command from a URL;
- *  - fetched objects are checked, and a background `gc` is never left running after a command.
+ *  - fetched objects are checked, and a background `gc` is never left running after a command;
+ *  - `core.sharedRepository` is `umask`, so the files inside `.git` take the process umask and not a group-shared mode a repo's own config asks for. It does not touch checked-out working-tree files: those follow the process umask whatever it says, and the runner's own umask (022, set in the bin) is what keeps the engine's files from coming out group-writable.
  * Not here: `credential.helper`, `url.*` and the user's other settings. They come from the user's own config files.
  */
 export const GUARD_CONFIG: ReadonlyArray<readonly [string, string]> = Object.freeze([
@@ -78,6 +79,7 @@ export const GUARD_CONFIG: ReadonlyArray<readonly [string, string]> = Object.fre
   ["transfer.fsckObjects", "true"],
   ["gc.autoDetach", "false"],
   ["maintenance.autoDetach", "false"],
+  ["core.sharedRepository", "umask"],
 ] as const);
 
 /** The environment entries that carry `GUARD_CONFIG`. */
