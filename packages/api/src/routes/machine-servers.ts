@@ -69,6 +69,7 @@ export const serverSchema = z.object({
   job: z.object({ direction: z.enum(["park", "unpark"]), step: z.string(), failed_step: z.string().nullable(), cancel_requested: z.boolean() }).nullable(),
   boot: z.object({ stage: z.string(), status: z.enum(["started", "failed"]), error_class: z.enum(["stage_failed"]).nullable(), at: z.string(), stalled: z.boolean() }).nullable(),
   placed_projects: z.array(z.object({ repo_id: z.string().uuid(), name: z.string() })).optional(),
+  unsynced_memories: z.object({ count: z.number().int().nullable(), as_of: z.string().nullable() }).optional(),
 });
 
 const catalogPriceSchema = z.object({ location: z.string(), available: z.boolean(), hourly_gross: z.string(), monthly_gross: z.string(), ipv4_monthly_gross: z.string() });
@@ -98,7 +99,7 @@ export const machineServerRoutes: RouteEntry[] = [
     operationId: "listHetznerServers",
     summary: "The Hetzner Cloud servers of this account that have not been deleted, newest first",
     description:
-      "Session only, owner or admin. Each entry has the same fields as one server (`runner_id`, `status_at`, `kept`, `last_seen_at`, and `placed_projects`, the projects placed on its runner, which only an owner or admin is sent). Reads the account's own rows only; it does not open the token and does not call Hetzner. " +
+      "Session only, owner or admin. Each entry has the same fields as one server (`runner_id`, `status_at`, `kept`, `last_seen_at`, and `placed_projects`, the projects placed on its runner, and `unsynced_memories`, how many memory files its runner says are not saved yet and when it said so (both null when it never said), which only an owner or admin is sent). Reads the account's own rows only; it does not open the token and does not call Hetzner. " +
       "With `repo_id`, only the server (not being deleted) whose runner holds that repo's placement: none, or one.",
     idempotency: "never",
     rateClass: "read",

@@ -1,5 +1,5 @@
 import type { Pool } from "pg";
-import { CURRENT_PROTOCOL_VERSION, MAX_CREATED_SKEW_SECONDS, MIN_SUPPORTED_PROTOCOL_VERSION, type ClaimCapacity, type ContextLedgerBody, type DoneCheck, type Job, type LocalOnlyEvent, type PlaneMergeOrderedConfig, type PlaneMergeOrderedFact, type SignedJob, type StopReason, type SurveyFailureReason } from "@fulcrumaxe/runner-protocol";
+import { CURRENT_PROTOCOL_VERSION, MAX_CREATED_SKEW_SECONDS, MIN_SUPPORTED_PROTOCOL_VERSION, type MemorySyncDownReply, type MemorySyncFile, type MemorySyncReply, type ClaimCapacity, type ContextLedgerBody, type DoneCheck, type Job, type LocalOnlyEvent, type PlaneMergeOrderedConfig, type PlaneMergeOrderedFact, type SignedJob, type StopReason, type SurveyFailureReason } from "@fulcrumaxe/runner-protocol";
 import { reportError } from "@fx/telemetry";
 import type { AppSecretSealer, MachineLoginSealer, StateCarrySealer } from "@fx/model-connection";
 import type { CloudClose, ScopeRefusal } from "@fx/core/src/work-items/scopeRefusal.js";
@@ -504,6 +504,17 @@ export interface RunnerLeaseOps {
   memoryProposals?(input: { accountId: string; runnerId: string; runId: string; proposals: ReadonlyArray<{ scope: string; kind: string; body: string }> }): Promise<
     { kind: "run_not_yours" | "run_not_finished" | "capability_missing" } | { kind: "ingested" | "already_ingested"; stored: number; refused: number }
   >;
+  /**
+   * D#601 memory sync: the files a runner found in the memory directory of its placed project (packages/worker `createRunnerMemorySyncFacade`, which this package cannot import). The account and runner are the verified signature's;
+   * the repository is the one placed on that runner, read from the cloud's own rows. Per-file results and counts only, never a byte of text. `rate_limited`: the project already stored today's allowance of cards.
+   * Absent from an older worker: the route then answers 503 `not_configured`.
+   */
+  memorySync?(input: { accountId: string; runnerId: string; files: ReadonlyArray<{ name: string; sha256: string; kind: MemorySyncFile["kind"]; body: string; why: string | null }> }): Promise<
+    | { kind: "ingested"; stored: number; alreadyKnown: number; refused: number; files: Array<{ name: string; result: MemorySyncReply["files"][number]["result"]; id?: string }> }
+    | { kind: "rate_limited"; retryAfter: number }
+  >;
+  /** D#601 memory sync: the approved memories of the project placed on this runner, and the ids of that repository's memories that are no longer approved. Two empty lists when nothing is placed or the repository cannot be named. */
+  memorySyncDown?(input: { accountId: string; runnerId: string }): Promise<{ memories: MemorySyncDownReply["memories"]; notApproved: string[] }>;
   /**
    * D#473 FA-10b2: publish an app folder of a connected repository at an exact commit as a pending version (packages/worker `publishAppFromRunner`, which this package cannot import).
    * The account and runner are the verified signature's. `refused` carries a named code and no file content. Absent from an older worker: the route then answers 503 `not_configured`.

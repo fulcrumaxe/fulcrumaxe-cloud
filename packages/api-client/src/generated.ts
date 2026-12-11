@@ -1804,6 +1804,10 @@ export interface Operations {
           repo_id: string;
           name: string;
         }>;
+        unsynced_memories?: {
+          count: (number) | (null);
+          as_of: string | null;
+        };
       }>;
     };
   };
@@ -1863,6 +1867,10 @@ export interface Operations {
         repo_id: string;
         name: string;
       }>;
+      unsynced_memories?: {
+        count: (number) | (null);
+        as_of: string | null;
+      };
     };
   };
   getHetznerCatalog: {
@@ -1970,6 +1978,10 @@ export interface Operations {
         repo_id: string;
         name: string;
       }>;
+      unsynced_memories?: {
+        count: (number) | (null);
+        as_of: string | null;
+      };
     };
   };
   deleteHetznerServer: {

@@ -20,6 +20,7 @@ const VALID: Record<RunnerMessageName, unknown> = {
   plane_push_report: { run_id: UUID, lease_generation: 3, phase: "scanning" },
   app_publish: { repo_id: UUID, commit_sha: "a".repeat(40), app_path: "apps/demo" },
   memory_proposals: { run_id: UUID, proposals: [{ scope: "repo", kind: "fact", body: "tests run with pnpm", body_sha256: "a".repeat(64) }] },
+  memory_sync: { files: [{ name: "feedback_testing.md", sha256: "b".repeat(64), kind: "convention", body: "tests run with pnpm", why: "a lesson" }], unsynced: 1 },
   plane_merge_claim: {},
   plane_merge_verify: { order_id: UUID, lease_generation: 1, reviewed_head: "a".repeat(40), public_head: "b".repeat(40), same: true, incomplete: false, paths: ["src/a.ts"], pairing_digest: "c".repeat(64), token_revoked: true },
   plane_merge_report: { order_id: UUID, lease_generation: 1, result: "merged", token_revoked: true },
@@ -33,7 +34,7 @@ const VALID: Record<RunnerMessageName, unknown> = {
 
 describe("the runner-to-cloud messages", () => {
   it("are exactly hello, claim, heartbeat, git_ticket, plane_push_token, plane_push_pairing, plane_push_report, memory_proposals, the three plane_merge messages, the two deploy_order messages, events, done, register and revoke", () => {
-    expect(Object.keys(RUNNER_MESSAGES).sort()).toEqual(["app_publish", "claim", "deploy_order_claim", "deploy_order_report", "done", "events", "git_ticket", "heartbeat", "hello", "memory_proposals", "plane_merge_claim", "plane_merge_report", "plane_merge_verify", "plane_push_pairing", "plane_push_report", "plane_push_token", "register", "revoke"]);
+    expect(Object.keys(RUNNER_MESSAGES).sort()).toEqual(["app_publish", "claim", "deploy_order_claim", "deploy_order_report", "done", "events", "git_ticket", "heartbeat", "hello", "memory_proposals", "memory_sync", "plane_merge_claim", "plane_merge_report", "plane_merge_verify", "plane_push_pairing", "plane_push_report", "plane_push_token", "register", "revoke"]);
   });
 
   it("accept a valid message of each kind", () => {
@@ -223,7 +224,7 @@ describe("LocalOnlyEvent", () => {
 
   it("has no message that starts, attaches to or types into a session: the cloud cannot drive a runner's agent or its tmux", () => {
     const names = Object.keys(RUNNER_MESSAGES);
-    expect(names.sort()).toEqual(["app_publish", "claim", "deploy_order_claim", "deploy_order_report", "done", "events", "git_ticket", "heartbeat", "hello", "memory_proposals", "plane_merge_claim", "plane_merge_report", "plane_merge_verify", "plane_push_pairing", "plane_push_report", "plane_push_token", "register", "revoke"]);
+    expect(names.sort()).toEqual(["app_publish", "claim", "deploy_order_claim", "deploy_order_report", "done", "events", "git_ticket", "heartbeat", "hello", "memory_proposals", "memory_sync", "plane_merge_claim", "plane_merge_report", "plane_merge_verify", "plane_push_pairing", "plane_push_report", "plane_push_token", "register", "revoke"]);
     expect(names.filter((n) => /attach|session|tmux|terminal|input|keys|takeover|take_over|start|exec|command/i.test(n))).toEqual([]);
     // And no message has a field that could carry something to type or run.
     const fields = Object.values(RUNNER_MESSAGES).flatMap((schema) => fieldPaths(schema as z.ZodTypeAny).filter((path) => !path.includes(".")));

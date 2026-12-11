@@ -291,6 +291,7 @@ export const WEB_ROUTE_RULES: readonly WebRouteRule[] = [
   { match: "runner/plane-merge-", surface: "pipeline" },
   { match: "runner/deploy-order-", surface: "pipeline" },
   { match: "runner/memory-proposals/", surface: "memory" },
+  { match: "runner/memory-sync/", surface: "memory" },
   { match: "runner/app-publish/", surface: "apps" },
   { match: "gh-proxy/", surface: "pipeline", note: "Hosted sandbox git proxy." },
   { match: "v1/assistant/", surface: "assistant" },

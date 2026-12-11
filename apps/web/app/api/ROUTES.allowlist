@@ -67,6 +67,7 @@ runner/machine-login/[request_id]/code/route.ts
 runner/machine-login/[request_id]/gh-report/route.ts
 runner/machine-login/[request_id]/report/route.ts
 runner/memory-proposals/route.ts
+runner/memory-sync/route.ts
 runner/plane-merge-claim/route.ts
 runner/plane-merge-report/route.ts
 runner/plane-merge-verify/route.ts
