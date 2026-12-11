@@ -330,10 +330,19 @@ describe.skipIf(!hasPython || unixSocketsRefusedHere || !shmIsTmpfs)("token_put 
   });
 
   for (const [label, make] of [["a sentinel of about 60 bytes", sentinel], ["a 2 KB token", bigToken]] as const) {
-    it(`the agent keeps no copy of ${label} in its own memory after a put (a plain put of the same size is found, so the scan is not blind)`, async (ctx) => {
+    it(`the agent keeps no copy of ${label} in its own memory after a put (bytes the agent really holds are found, so the scan is not blind)`, async (ctx) => {
       const a = await startAgent();
       const control = make();
-      await a.client.put(path.join(a.secretDir, "control.bin"), control); // the ordinary put holds the bytes in the agent's memory
+      // The control must be bytes the agent is HOLDING while the scan runs. A plain put is not that: its body is a freed block as soon as the
+      // agent has replied, and the agent's next allocation of that size (its own thread, the connection close) may reuse the block before
+      // the scan reads it, so under load the control was sometimes gone. The body of a streamed command is held by the agent for as long as
+      // the command runs; the command announces itself once the agent has read the whole request, so the bytes are in the agent's memory
+      // from that moment to the end of the scan.
+      const pidDir = mkdtempSync(path.join(socketTmpRoot(), "fx-pids-"));
+      cleanups.push(() => void rmSync(pidDir, { recursive: true, force: true }));
+      const holder = await ExecStream.open(a.connect, { id: "c1", argv: announcing(path.join(pidDir, "held"), [bin("sleep"), "60"]) }, control);
+      cleanups.push(() => holder.socket.destroy());
+      await pidOf(path.join(pidDir, "held"));
       const found = agentMemoryHas(a.pid, control);
       if (found === undefined) return ctx.skip(); // this host does not let the test read the agent's memory: the real-VM snapshot test covers the property
       expect(found, "the scan finds bytes the agent did hold").toBe(true);
