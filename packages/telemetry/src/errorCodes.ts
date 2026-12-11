@@ -701,6 +701,7 @@ export const OWN_ERROR_CODES: readonly string[] = [
   "key_rejected",
   "credits_exhausted",
   "zdr_unavailable",
+  "wallpaper_zdr_unconfirmed",
   "wallpaper_busy",
   "wallpaper_library_full",
   "wallpaper_timeout",

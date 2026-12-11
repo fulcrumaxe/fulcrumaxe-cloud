@@ -143,9 +143,8 @@ export function visionReply(opts: { text?: string; toolCalls?: Array<{ id: strin
   return {
     status: 200,
     json: {
-      choices: [{ message: { content: opts.text ?? '', ...(calls.length > 0 ? { tool_calls: calls } : {}) } }],
+      choices: [{ message: { content: opts.text ?? '', ...(calls.length > 0 ? { tool_calls: calls } : {}), ...(meta === null ? {} : { provider_metadata: meta }) } }],
       ...(opts.usage === null ? {} : { usage: opts.usage ?? { prompt_tokens: 100, completion_tokens: 20 } }),
-      ...(meta === null ? {} : { provider_metadata: meta }),
     },
   };
 }
@@ -163,26 +162,39 @@ export const NO_TRAINING_PROVIDER_400: VisionReply = {
 export const WALLPAPER_BODY_FIELDS: ReadonlySet<string> = new Set(['model', 'messages', 'max_tokens', 'modalities', 'stream', 'providerOptions']);
 
 /**
- * A gateway image answer in the documented shape: `choices[0].message.images[].image_url.url` as a data URL, usage counts, and routing metadata of the assumed shape
- * (`provider_metadata.gateway.routing`). Hand-shaped from the docs: the real field names, the ZDR refusal wording and real image encodings come from the recorded
- * fixture (test/fixtures/wallpaper/recorded-reply.json, made once on the staging key), which a test replays when present.
+ * A gateway image answer in the documented chat-completions shape: `choices[0].message.images[].image_url.url` as a data URL, usage counts, and the gateway metadata where the docs
+ * put it: on the MESSAGE, `choices[0].message.provider_metadata.gateway` (https://vercel.com/docs/ai-gateway/models-and-providers/web-search documents
+ * `choices[0].message.provider_metadata.gateway.gatewayToolCalls`; https://vercel.com/docs/ai-gateway/security-and-compliance/zdr documents `{ gateway: { routing, enabledZeroDataRetention: true } }`
+ * as "included in successful responses when ZDR is enabled"). Options: `zdr` (the flag; 'absent' leaves it out), `provider` (routing.finalProvider; null leaves routing out),
+ * `place` ('message' default, 'camel' = message `providerMetadata`, 'top' = top-level `provider_metadata`, the fallback the code also reads, 'none' = no metadata at all).
+ * Not faked faithfully: the exact set of other keys the gateway puts in `gateway`, and the real image encodings (test/fixtures/wallpaper/recorded-reply.json when present).
  */
-export function wallpaperReply(opts: { urls?: string[]; text?: string; finish?: string; usage?: { prompt_tokens: number; completion_tokens: number } | null; provider?: string | null; zdr?: boolean | 'absent' }): VisionReply {
+export function wallpaperReply(opts: { urls?: string[]; text?: string; finish?: string; usage?: { prompt_tokens: number; completion_tokens: number } | null; provider?: string | null; zdr?: boolean | 'absent' | string; place?: 'message' | 'camel' | 'top' | 'none' }): VisionReply {
   const urls = opts.urls ?? [];
   const provider = opts.provider === undefined ? 'vertex' : opts.provider;
   const zdr = opts.zdr === undefined ? true : opts.zdr;
   const gatewayMeta = { ...(zdr === 'absent' ? {} : { enabledZeroDataRetention: zdr }), ...(provider === null ? {} : { routing: { finalProvider: provider, attempts: [{ provider, success: true }] } }) };
+  const place = opts.place ?? 'message';
+  const meta = { gateway: gatewayMeta };
   return {
     status: 200,
     json: {
+      id: 'chatcmpl-fake',
+      object: 'chat.completion',
       choices: [
         {
-          message: { role: 'assistant', content: opts.text ?? '', ...(urls.length > 0 ? { images: urls.map((url, index) => ({ type: 'image_url', image_url: { url }, index })) } : {}) },
+          index: 0,
+          message: {
+            role: 'assistant',
+            content: opts.text ?? '',
+            ...(urls.length > 0 ? { images: urls.map((url, index) => ({ type: 'image_url', image_url: { url }, index })) } : {}),
+            ...(place === 'message' ? { provider_metadata: meta } : place === 'camel' ? { providerMetadata: meta } : {}),
+          },
           finish_reason: opts.finish ?? 'stop',
         },
       ],
       ...(opts.usage === null ? {} : { usage: opts.usage ?? { prompt_tokens: 40, completion_tokens: 1800 } }),
-      provider_metadata: { gateway: gatewayMeta },
+      ...(place === 'top' ? { provider_metadata: meta } : {}),
     },
   };
 }
@@ -190,5 +202,6 @@ export function wallpaperReply(opts: { urls?: string[]; text?: string; finish?: 
 /** The gateway's refusal when the request requires zero data retention and no provider of the model offers it. NOT faithful in its wording until the recorded fixture replaces it. */
 export const NO_ZDR_PROVIDER_400: VisionReply = {
   status: 400,
-  json: { error: { message: 'No providers that support zero data retention available for model: google/gemini-nano-banana-3', type: 'no_zdr_providers_available' }, statusCode: 400 },
+  // The documented body (AI Gateway docs, zero data retention): `error` is a string, `type` and `statusCode` sit beside it.
+  json: { error: 'No ZDR (Zero Data Retention) providers or ZDR-attested BYOK credentials available for model: google/gemini-nano-banana-3. Providers considered: vertex', type: 'no_zdr_providers_available', statusCode: 400 },
 };

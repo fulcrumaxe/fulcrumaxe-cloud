@@ -49,7 +49,7 @@ if (json === null) {
 } else if (res.ok) {
   console.log('completion:', redact(JSON.stringify(json.choices?.[0]?.message ?? null)));
   console.log('usage:', redact(JSON.stringify(json.usage ?? null)));
-  console.log('provider metadata (as received):', redact(JSON.stringify(json.provider_metadata ?? json.providerMetadata ?? null, null, 2)));
+  console.log('provider metadata (as received):', redact(JSON.stringify(json.choices?.[0]?.message?.provider_metadata ?? json.choices?.[0]?.message?.providerMetadata ?? json.provider_metadata ?? json.providerMetadata ?? null, null, 2)));
   console.log('other top-level keys:', Object.keys(json).join(', '));
 } else {
   console.log('refusal or error (as received):', redact(JSON.stringify(json, null, 2)).slice(0, 2000));

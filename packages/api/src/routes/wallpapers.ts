@@ -35,6 +35,7 @@ const WORDS = {
   keyRejected: "The gateway rejected your key or your key cannot use the wallpaper model. Check it in the Model Key app.",
   credits: "Your AI Gateway key has no credit left.",
   zdr: "No provider can serve this with zero data retention right now, so nothing was sent. Try again later.",
+  zdrUnconfirmed: "The image was made but not kept, because zero data retention could not be confirmed for it. Your gateway key was charged for this attempt. Try again later.",
   timeout: "That took too long, so it was stopped. Nothing was saved. Try again.",
   refused: "The image model declined this description. Try a different one.",
   invalidImage: "The image model returned something that is not a usable picture. Nothing was saved.",
@@ -122,7 +123,7 @@ export const wallpaperRoutes: RouteEntry[] = [
       "the call fails closed and never falls back to a provider without them. The prompt is 1 to 500 characters (else 422 `invalid_prompt`). The image is checked (PNG, JPEG or WebP, 256 to 4096 px a side, at most 8 MiB, not animated) and saved to the account's private library of at most 10; " +
       "the response describes it and never carries image bytes (fetch them from the image route). One generation at a time per account; 10 an hour, 30 a day and about $2 a day of estimated model spend. " +
       "409: `needs_gateway_key`, `key_rejected`, `credits_exhausted`, `wallpaper_busy`, `wallpaper_library_full`, `unpriced_model`. 422: `invalid_prompt`, `wallpaper_refused`. 429 with `Retry-After`. " +
-      "502: `zdr_unavailable`, `wallpaper_image_invalid`, `wallpaper_gateway_busy`, `wallpaper_gateway_error`, `wallpaper_gateway_rejected`, `wallpaper_unreachable`, `wallpaper_bad_reply`, `wallpaper_failed`. 504: `wallpaper_timeout`. 500: `wallpaper_storage_failed`. Every message is fixed text; no provider text, key or prompt is ever returned or logged. " +
+      "502: `zdr_unavailable`, `wallpaper_zdr_unconfirmed`, `wallpaper_image_invalid`, `wallpaper_gateway_busy`, `wallpaper_gateway_error`, `wallpaper_gateway_rejected`, `wallpaper_unreachable`, `wallpaper_bad_reply`, `wallpaper_failed`. 504: `wallpaper_timeout`. 500: `wallpaper_storage_failed`. Every message is fixed text; no provider text, key or prompt is ever returned or logged. " +
       "Served by its own route file for a time limit of at least 100 seconds.",
     minRole: "member",
     idempotency: "never",
@@ -136,7 +137,7 @@ export const wallpaperRoutes: RouteEntry[] = [
       "422": "`invalid_prompt` or `wallpaper_refused`.",
       "429": "The hourly, daily or spend limit, with `Retry-After`.",
       "500": "`wallpaper_storage_failed`.",
-      "502": "`zdr_unavailable`, `wallpaper_image_invalid`, `wallpaper_gateway_busy`, `wallpaper_gateway_error`, `wallpaper_gateway_rejected`, `wallpaper_unreachable`, `wallpaper_bad_reply` or `wallpaper_failed`.",
+      "502": "`zdr_unavailable`, `wallpaper_zdr_unconfirmed`, `wallpaper_image_invalid`, `wallpaper_gateway_busy`, `wallpaper_gateway_error`, `wallpaper_gateway_rejected`, `wallpaper_unreachable`, `wallpaper_bad_reply` or `wallpaper_failed`.",
       "504": "`wallpaper_timeout`.",
     },
     async handler(ctx, input) {
@@ -224,7 +225,7 @@ export const wallpaperRoutes: RouteEntry[] = [
             // Raised before anything left, or by the gateway's own refusal: nothing was served. Raised after a reply (wrong provider) the call was billed and an alert goes out.
             if (err.detail === WRONG_PROVIDER || err.detail === ZDR_NOT_CONFIRMED) {
               reportError(new Error(`wallpaper.zdr_violation: ${err.detail === ZDR_NOT_CONFIRMED ? "a reply did not confirm zero data retention" : "a reply named a provider other than the pinned one"}`), { stage: "wallpaper.zdr_violation", code: "zdr_unavailable", ...(err.status !== undefined ? { status: err.status } : {}), ...(err.gateway ? { gateway: err.gateway } : {}) });
-              return refuse("zdr_unavailable", worst, null, 502, "zdr_unavailable", WORDS.zdr);
+              return refuse("zdr_unavailable", worst, null, 502, "wallpaper_zdr_unconfirmed", WORDS.zdrUnconfirmed);
             }
             // The gateway refused before serving: log its own words (its "Providers considered" list is the clue), never the prompt (replaced in model-call before the cut) or the key.
             if (err.status === 400 && err.gateway) {

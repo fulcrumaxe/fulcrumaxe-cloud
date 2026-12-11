@@ -157,6 +157,16 @@ export async function visionTurn(ctx: ModelCallCtx, p: VisionTurnParams): Promis
   const u = isObj(json.usage) ? json.usage : {};
   const inTok = count(u.prompt_tokens);
   const outTok = count(u.completion_tokens);
-  const meta = isObj(json.provider_metadata) ? json.provider_metadata : isObj(json.providerMetadata) ? json.providerMetadata : null;
+  // The docs put the gateway metadata on the message (`choices[0].message.provider_metadata.gateway`, AI Gateway "web search" page); the top level is the fallback.
+  const msg: unknown = Array.isArray(json.choices) && isObj(json.choices[0]) ? json.choices[0].message : undefined;
+  const holders = [isObj(msg) ? msg : {}, json];
+  let meta: Record<string, unknown> | null = null;
+  for (const h of holders) {
+    const m = isObj(h.provider_metadata) ? h.provider_metadata : isObj(h.providerMetadata) ? h.providerMetadata : null;
+    if (m !== null) {
+      meta = m;
+      break;
+    }
+  }
   return { text, toolCalls, usage: inTok === null || outTok === null ? null : { inputTokens: inTok, outputTokens: outTok }, routing: meta };
 }

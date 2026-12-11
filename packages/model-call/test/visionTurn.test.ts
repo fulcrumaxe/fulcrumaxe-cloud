@@ -107,6 +107,17 @@ describe('visionTurn (strict local TLS gateway only; no real network)', () => {
     await expect(visionTurn(t.ctx, params)).rejects.toMatchObject({ code: 'no_training_provider' });
   });
 
+  it('reads the routing metadata from the message (the documented place), and from the top level as a fallback', async () => {
+    const t = await tenant();
+    const routing = { gateway: { routing: { finalProvider: 'deepinfra' } } };
+    gw.replies.push({ status: 200, json: { choices: [{ message: { content: 'a', provider_metadata: routing } }] } });
+    expect(await visionTurn(t.ctx, params)).toMatchObject({ routing });
+    gw.replies.push({ status: 200, json: { choices: [{ message: { content: 'b', providerMetadata: routing } }] } });
+    expect(await visionTurn(t.ctx, params)).toMatchObject({ routing });
+    gw.replies.push({ status: 200, json: { choices: [{ message: { content: 'c' } }], provider_metadata: routing } });
+    expect(await visionTurn(t.ctx, params)).toMatchObject({ routing });
+  });
+
   it('a 200 reply with no routing metadata is accepted (routing is null); the flag was still on the request', async () => {
     const t = await tenant();
     gw.replies.push(visionReply({ text: 'fine', meta: null }));

@@ -23,6 +23,7 @@ export const WORDS = Object.freeze({
   keyRejected: 'The gateway rejected your key or your key cannot use the wallpaper model. Check it in the Model Key app.',
   credits: 'Your AI Gateway key has no credit left.',
   zdr: 'No provider can serve this with zero data retention right now, so nothing was sent. Try again later.',
+  zdrUnconfirmed: 'The image was made but not kept, because zero data retention could not be confirmed for it. Your gateway key was charged for this attempt. Try again later.',
   timeout: 'That took too long, so it was stopped. Nothing was saved. Try again.',
   refused: 'The image model declined this description. Try a different one.',
   invalidImage: 'The image model returned something that is not a usable picture. Nothing was saved.',
@@ -64,6 +65,7 @@ export function failureWords(status, code, retryAfter) {
     case 'key_rejected': return { text: WORDS.keyRejected, action: 'model-key' };
     case 'credits_exhausted': return { text: WORDS.credits };
     case 'zdr_unavailable': return { text: WORDS.zdr };
+    case 'wallpaper_zdr_unconfirmed': return { text: WORDS.zdrUnconfirmed };
     case 'wallpaper_timeout': return { text: WORDS.timeout };
     case 'wallpaper_refused': return { text: WORDS.refused };
     case 'wallpaper_image_invalid': return { text: WORDS.invalidImage };

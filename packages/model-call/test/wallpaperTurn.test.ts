@@ -6,7 +6,7 @@ import { connect } from '@fx/model-connection';
 import { fakeKekSource } from '../../model-connection/test/helpers/fakeKek.js';
 import { seedAccountWithMember } from '../../model-connection/test/helpers/seed.js';
 import {
-  ModelCallError, WALLPAPER_IMAGE_MODEL, WALLPAPER_MAX_TOKENS, WALLPAPER_PROVIDER_OPTIONS, assertZeroDataRetention, isNoZdrAnswer, pricedModelOf, wallpaperRequestBody, wallpaperTurn,
+  ModelCallError, WALLPAPER_IMAGE_MODEL, WALLPAPER_MAX_TOKENS, WALLPAPER_PROVIDER_OPTIONS, assertZeroDataRetention, isNoZdrAnswer, gatewayMetaOf, pricedModelOf, wallpaperRequestBody, wallpaperTurn,
   validateWallpaperDataUrl, type ModelCallCtx,
 } from '../src/index.js';
 import { MODEL_HOSTS } from '../src/hosts.js';
@@ -143,9 +143,12 @@ describe('wallpaperTurn (strict local TLS gateway only; no real network)', () =>
     gw.replies.push({ status: 400, json: { error: long, type: 'no_zdr_providers_available', statusCode: 400 } });
     const a = (await wallpaperTurn(t.ctx, { ...p, prompt: 'PROMPT-CANARY-77' }).catch((e: unknown) => e)) as ModelCallError;
     expect(a.gateway).toEqual({ message: long.slice(0, 300), type: 'no_zdr_providers_available' });
-    gw.replies.push(NO_ZDR_PROVIDER_400);
+    gw.replies.push({ status: 400, json: { error: { message: 'no providers support zero data retention', type: 'no_zdr_providers_available' } } });
     const b = (await wallpaperTurn(t.ctx, p).catch((e: unknown) => e)) as ModelCallError;
     expect(b.gateway).toEqual({ message: expect.stringContaining('zero data retention'), type: 'no_zdr_providers_available' });
+    gw.replies.push(NO_ZDR_PROVIDER_400);
+    const c = (await wallpaperTurn(t.ctx, p).catch((e: unknown) => e)) as ModelCallError;
+    expect(c.gateway).toEqual({ message: expect.stringContaining('Providers considered: vertex'), type: 'no_zdr_providers_available' });
     expect(JSON.stringify(a.gateway)).not.toMatch(new RegExp(`PROMPT-CANARY-77|${KEY}`));
   });
 
@@ -189,18 +192,34 @@ describe('wallpaperTurn (strict local TLS gateway only; no real network)', () =>
     await expect(wallpaperTurn(t.ctx, p)).rejects.toMatchObject({ code: 'zdr_unavailable', detail: 'wrong_provider' });
   });
 
-  it('ZDR confirmation: enabledZeroDataRetention true is accepted; absent, false or a string is refused after the reply (billed, image dropped)', async () => {
+  it('ZDR confirmation is read where the docs put it, on the message: flag true is accepted (message, message camelCase, top-level fallback); absent, false, a string or no metadata is refused', async () => {
     const t = await tenant();
-    gw.replies.push(wallpaperReply({ urls: [PNG], zdr: true }));
-    expect(await wallpaperTurn(t.ctx, p)).toMatchObject({ imageUrls: [PNG] });
-    for (const zdr of ['absent', false] as const) {
+    for (const place of ['message', 'camel', 'top'] as const) {
+      gw.replies.push(wallpaperReply({ urls: [PNG], zdr: true, place }));
+      expect(await wallpaperTurn(t.ctx, p), place).toMatchObject({ imageUrls: [PNG], servedBy: 'vertex' });
+    }
+    for (const zdr of ['absent', false, 'true'] as const) {
       gw.replies.push(wallpaperReply({ urls: [PNG], zdr }));
       await expect(wallpaperTurn(t.ctx, p)).rejects.toMatchObject({ code: 'zdr_unavailable', detail: 'zdr_not_confirmed' });
     }
-    gw.replies.push({ status: 200, json: { choices: [{ message: { images: [{ image_url: { url: PNG } }] } }], provider_metadata: { gateway: { enabledZeroDataRetention: 'true' } } } });
+    gw.replies.push(wallpaperReply({ urls: [PNG], zdr: true, place: 'none' }));
     await expect(wallpaperTurn(t.ctx, p)).rejects.toMatchObject({ code: 'zdr_unavailable', detail: 'zdr_not_confirmed' });
-    gw.replies.push({ status: 200, json: { choices: [{ message: { images: [{ image_url: { url: PNG } }] } }] } });
-    await expect(wallpaperTurn(t.ctx, p)).rejects.toMatchObject({ code: 'zdr_unavailable', detail: 'zdr_not_confirmed' });
+    expect(gw.calls).toHaveLength(7);
+  });
+
+  it('a wrong provider on the message is refused (wrong_provider); the same metadata at the top level is too', async () => {
+    const t = await tenant();
+    for (const place of ['message', 'camel', 'top'] as const) {
+      gw.replies.push(wallpaperReply({ urls: [PNG], provider: 'google', place }));
+      await expect(wallpaperTurn(t.ctx, p), place).rejects.toMatchObject({ code: 'zdr_unavailable', detail: 'wrong_provider' });
+    }
+  });
+
+  it('gatewayMetaOf prefers the message and falls back to the top level', () => {
+    expect(gatewayMetaOf({ choices: [{ message: { provider_metadata: { gateway: { a: 1 } } } }], provider_metadata: { gateway: { a: 2 } } })).toEqual({ a: 1 });
+    expect(gatewayMetaOf({ choices: [{ message: {} }], providerMetadata: { gateway: { a: 2 } } })).toEqual({ a: 2 });
+    expect(gatewayMetaOf({ choices: [{ message: { provider_metadata: {} } }] })).toBeNull();
+    expect(gatewayMetaOf(null)).toBeNull();
   });
 
   it('a ZDR violation carries closed words for the log: status, reason, served provider, the confirmation value and gateway key names; no reply text', async () => {
@@ -210,6 +229,7 @@ describe('wallpaperTurn (strict local TLS gateway only; no real network)', () =>
     gw.replies.push({ status: 200, json: { choices: [{ message: { content: 'REPLY-TEXT-SECRET', images: [{ image_url: { url: PNG } }] } }] } });
     const e = (await wallpaperTurn(t.ctx, p).catch((x: unknown) => x)) as { gateway?: { type: string; message: string } };
     expect(e.gateway).toEqual({ type: 'zdr_not_confirmed', message: 'served_by=none; zdr=absent; provider_metadata=absent; gateway_keys=[]' });
+    expect(JSON.stringify(e.gateway)).not.toContain('REPLY-TEXT-SECRET');
     gw.replies.push({ status: 200, json: { choices: [], provider_metadata: { gateway: { enabledZeroDataRetention: 'true', ['k'.repeat(50)]: 1 } } } });
     const f = (await wallpaperTurn(t.ctx, p).catch((x: unknown) => x)) as { gateway?: { type: string; message: string } };
     expect(f.gateway?.message).toBe(`served_by=none; zdr=non_boolean; provider_metadata=present; gateway_keys=[enabledZeroDataRetention,${'k'.repeat(30)}]`);

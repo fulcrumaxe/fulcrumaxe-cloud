@@ -375,6 +375,7 @@ test.describe("generated wallpapers", () => {
       { reply: { status: 409, code: "key_rejected" }, words: "The gateway rejected your key or your key cannot use the wallpaper model. Check it in the Model Key app.", button: "Open Model Key" },
       { reply: { status: 409, code: "credits_exhausted" }, words: "Your AI Gateway key has no credit left." },
       { reply: { status: 502, code: "zdr_unavailable" }, words: "No provider can serve this with zero data retention right now, so nothing was sent. Try again later." },
+      { reply: { status: 502, code: "wallpaper_zdr_unconfirmed" }, words: "The image was made but not kept, because zero data retention could not be confirmed for it. Your gateway key was charged for this attempt. Try again later." },
       { reply: { status: 504, code: "wallpaper_timeout" }, words: "That took too long, so it was stopped. Nothing was saved. Try again." },
       { reply: { status: 422, code: "wallpaper_refused" }, words: "The image model declined this description. Try a different one." },
       { reply: { status: 502, code: "wallpaper_image_invalid" }, words: "The image model returned something that is not a usable picture. Nothing was saved." },
