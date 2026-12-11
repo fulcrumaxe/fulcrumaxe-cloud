@@ -41,7 +41,7 @@ export interface Rig {
   markDir: string;
   /** Names `state` answers wrongly, to model a disk that vanished between the state read and the wake. */
   lie: Map<string, SandboxComputeState>;
-  fail: { stop?: boolean; delete?: boolean; create?: boolean; repoOf?: boolean; repoOpen?: boolean; guestOf?: boolean };
+  fail: { stop?: boolean; delete?: boolean; create?: boolean; repoOf?: boolean; repoOpen?: boolean; guestOf?: boolean; waitGuest?: Error };
   freeBytes: { value: number };
   inventory(): SandboxInventoryRow[];
   evict(name: string): void;
@@ -159,6 +159,7 @@ export function sessionRig(): Rig {
       },
       async waitGuest(id) {
         log.push(`waitGuest ${id}`);
+        if (fail.waitGuest !== undefined) throw fail.waitGuest;
         if (machines.get(id)?.state !== "running") throw new Error("guest_not_ready");
       },
       async releaseEgress(id) {

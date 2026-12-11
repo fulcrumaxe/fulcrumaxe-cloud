@@ -13,8 +13,16 @@ type Outcome = { code: number | null; stdout: string; stderr: string; timedOut: 
 export const PASSING: Outcome = { code: 0, stdout: PROBE_MARKER, stderr: "", timedOut: false };
 export const failing = (stderr: string, code: number | null = 1): Outcome => ({ code, stdout: "", stderr, timedOut: false });
 
-/** Every made-up temp path is root's and closed, so a script standing in for bwrap or tmux counts as trusted (the tool trust rule has its own tests). TEST ONLY. */
+/**
+ * Every made-up temp path is root's and closed, so a script standing in for bwrap or tmux counts as trusted (the tool trust rule has its own tests). TEST ONLY.
+ * The same goes for a Nix store program on the PATH of the machine running the test: a development or CI shell puts bwrap, socat and python3 there, and the one rule left
+ * (a store path counts only when reached through the system's own links) would refuse them while every owner and mode check is already answered as root's. The directories are read at
+ * each question (a test may stub PATH); the rule itself is tested with real answers in `sandbox/trustedJobTools.test.ts`.
+ */
 export const ROOT_TRUST: NonNullable<SandboxHost["testOnlyTrust"]> = {
+  get trustedStoreDirs(): readonly string[] {
+    return (process.env["PATH"] ?? "").split(":").filter((dir) => dir !== "");
+  },
   testOnlyRealPath: (target) => target,
   testOnlySkipLinkWalk: true,
   // The real kind of file (a directory is not a program), root as the owner, closed to everyone else.

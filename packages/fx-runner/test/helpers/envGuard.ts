@@ -60,6 +60,7 @@ export const ALLOWED_BUILTINS: Readonly<Record<string, readonly string[]>> = {
   "src/setup/setupRepos.ts": ["crypto", "fs", "path"],
   // D#845 ON-8e: the standard tier's guest: a fresh 0700 job root (lstat, no-follow opens judged by the handle, removal), a name hash, a utf8 decoder for the command's output; every program starts through the injected process-group capture
   "src/setup/hostGuest.ts": ["crypto", "fs", "path", "string_decoder"],
+  "src/sandbox/nestedProbe.ts": ["path"], // D#587: the nested-layer probe: path joins only; the process start and the reads are the caller's
   // D#845 ON-8e: the forwarder inside the sandbox: one loopback listener relaying to one Unix socket, and the wait probe of that port; no file, no process, no environment
   "src/setup/egressServe.ts": ["net", "path"],
   "src/engineSession/tokenFile.ts": ["crypto", "fs", "path"], // D#845 ON-18b: the standard tier's repo-token file: lstat of its directories, a random temp-file name, an exclusive no-follow 0600 create, one rename
@@ -296,7 +297,7 @@ export const ALLOWED_BUILTINS: Readonly<Record<string, readonly string[]>> = {
  * same for the same reason. A path below it
  * (`/proc/`), the process table's environment files and a `proc` segment anywhere else stay banned in every file.
  */
-export const EXACT_PROC_TOKEN_FILES: readonly string[] = ["src/sandbox/probe.ts", "src/sandbox/nixView.ts", "src/sandbox/serviceSandbox.ts", "src/setup/bwrapCopy.ts"];
+export const EXACT_PROC_TOKEN_FILES: readonly string[] = ["src/sandbox/probe.ts", "src/sandbox/nixView.ts", "src/sandbox/serviceSandbox.ts", "src/sandbox/nestedProbe.ts", "src/setup/bwrapCopy.ts"];
 
 /**
  * The checkout search's list of places it never enters (ON-BR-1): the exact token `/proc` as an element of the array `SKIPPED_PATHS` in this one file, and

@@ -155,7 +155,7 @@ export const START_WORDS = {
   chip: "Start failed", head: "The engine didn't start", time: "Time: ", noFigure: "no figure",
   why: {
     job_expired: "the machine didn't pick up the start in time", job_silent: "the machine went quiet", job_overran: "the start took too long",
-    snapshot_failed: "the engine's state couldn't be restored", vm_admission_refused: "the machine had no room for a sandbox", vm_boot_failed: "the sandbox didn't start",
+    snapshot_failed: "the engine's state couldn't be restored", vm_admission_refused: "the machine had no room for a sandbox", vm_boot_failed: "the sandbox didn't start", apparmor_bwrap_profile: "Ubuntu's AppArmor profile for bubblewrap blocks the engine's sandbox on this machine; run fx-runner doctor there for the fix",
     vm_egress_unavailable: "the sandbox couldn't reach the network", vm_token_delivery_failed: "the sandbox couldn't be given access", vm_workspace_failed: "the project couldn't be copied into the sandbox",
   },
 };
@@ -166,9 +166,9 @@ export function readStartFailed(raw) {
   const word = (v) => (typeof v === "string" && START_WORD.test(v) ? v : "");
   return { code: word(raw.code), reason: word(raw.reason), at: typeof raw.at === "string" ? raw.at : "" };
 }
-/** The sentence for a start that did not come up: by the code when it has a sentence, else by the reason, else the plain head. */
+/** The sentence for a start that did not come up: by the reason when it has a sentence (it names the cause more closely than the code), else by the code, else the plain head. */
 export function startFailedText(sf) {
-  const key = Object.hasOwn(START_WORDS.why, sf.code) ? sf.code : Object.hasOwn(START_WORDS.why, sf.reason) ? sf.reason : "";
+  const key = Object.hasOwn(START_WORDS.why, sf.reason) ? sf.reason : Object.hasOwn(START_WORDS.why, sf.code) ? sf.code : "";
   return START_WORDS.head + (key ? " (" + START_WORDS.why[key] + ")" : "") + ".";
 }
 /** The row for the open repo, or null when its newest start did not fail. Text nodes only; `time` is the clock of the failure or "no figure". */

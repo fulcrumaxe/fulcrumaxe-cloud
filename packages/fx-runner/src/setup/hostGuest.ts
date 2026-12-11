@@ -25,6 +25,7 @@ import type { InstallCapture } from "../daemon/engineKit.js";
 import type { JobHandlerDeps } from "../daemon/jobHandler.js";
 import { unixSocketFilter } from "../sandbox/checkSeccomp.js";
 import { USER_RUNTIME_ROOT } from "../sandbox/hostSandbox.js";
+import { APPARMOR_BWRAP_PROFILE, APPARMOR_BWRAP_SENTENCE, probeNestedBwrap } from "../sandbox/nestedProbe.js";
 import { quoted, sandboxLaunch, type SandboxHost, type SandboxProbeInput } from "../sandbox/probe.js";
 import { closerLaunch, scopedLaunch, type Budget, type CloserSupport, type ScopeTools } from "../sandbox/jobLimits.js";
 import { JOB_KEEP_FD } from "../sandbox/serviceSandbox.js";
@@ -49,8 +50,8 @@ export const PLATFORM_REFUSAL = "project setup and engine updates were not run: 
 
 /** Why the host guest refused. Closed set; no value of a job is in it. */
 export class HostGuestRefused extends Error {
-  constructor(readonly code: "env_refused" | "path_refused" | "sandbox_unavailable" | "closed" | "root_unusable" | "command_alive" | "wsl_mirrored_networking" | "platform_unsupported") {
-    super(code === "platform_unsupported" ? `${code}: ${PLATFORM_REFUSAL}` : code);
+  constructor(readonly code: "env_refused" | "path_refused" | "sandbox_unavailable" | "closed" | "root_unusable" | "command_alive" | "wsl_mirrored_networking" | "platform_unsupported" | typeof APPARMOR_BWRAP_PROFILE) {
+    super(code === "platform_unsupported" ? `${code}: ${PLATFORM_REFUSAL}` : code === APPARMOR_BWRAP_PROFILE ? `${code}: ${APPARMOR_BWRAP_SENTENCE}` : code);
     this.name = "HostGuestRefused";
   }
 }
@@ -271,6 +272,25 @@ export function createHostGuest(deps: HostGuestDeps, name: string, root: string)
     return env;
   };
 
+  /** The nested layer is run once for this guest. An answer that is not "blocked" is kept (a start that fails later fails as it always did); a block is asked again, so a machine whose profile was fixed starts without a restart. */
+  let nestedChecked = false;
+  const nestedGate = async (settings: Record<string, unknown>, files: string[], bwrap: string): Promise<void> => {
+    if (nestedChecked) return;
+    const verdict = await probeNestedBwrap({
+      launch: (command) => sandboxLaunch(input, settings, deps.searchPath, command, deps.host, files),
+      bwrap,
+      searchPath: deps.searchPath,
+      run: async (command, args, env, timeoutMs) => {
+        const out = await deps.start(command, args, env, "/", timeoutMs, 2_000, undefined, undefined);
+        return { code: out.code, output: out.tail, timedOut: out.timedOut };
+      },
+      readText: (target) => deps.host.readText(target),
+      isFile: (target) => deps.host.isFile(target),
+    });
+    if (verdict.kind === "blocked") throw new HostGuestRefused(APPARMOR_BWRAP_PROFILE);
+    nestedChecked = true;
+  };
+
   const guest = {
     name,
     status: "running",
@@ -314,6 +334,8 @@ export function createHostGuest(deps: HostGuestDeps, name: string, root: string)
       // a machine with no filter program for its architecture fails closed: the command never runs without the filter
       const filter = bubblewrap ? (deps.filter ?? unixSocketFilter)() : undefined;
       if (bubblewrap && filter === undefined) throw new HostGuestRefused("sandbox_unavailable");
+      // The standard tier is two bubblewraps. Ubuntu's own bubblewrap profile lets the outer one work and refuses the inner one: said up front, in its own word, never as a start that dies later.
+      if (bubblewrap) await nestedGate(settings, files, probe.tool);
       const supervisor = hold?.mode === "supervisor";
       // a supervisor is held only where both bubblewrap levels exist: no other sandbox gets a one-level version of it
       if (supervisor && !bubblewrap) throw new HostGuestRefused("sandbox_unavailable");

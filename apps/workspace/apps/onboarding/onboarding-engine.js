@@ -463,7 +463,7 @@ export const START_FAILED_WORDS = {
   head: "The engine didn't start", time: "Time: ", noFigure: "no figure",
   why: {
     job_expired: "the machine didn't pick up the start in time", job_silent: "the machine went quiet", job_overran: "the start took too long",
-    snapshot_failed: "the engine's state couldn't be restored", vm_admission_refused: "the machine had no room for a sandbox", vm_boot_failed: "the sandbox didn't start",
+    snapshot_failed: "the engine's state couldn't be restored", vm_admission_refused: "the machine had no room for a sandbox", vm_boot_failed: "the sandbox didn't start", apparmor_bwrap_profile: "Ubuntu's AppArmor profile for bubblewrap blocks the engine's sandbox on this machine; run fx-runner doctor there for the fix",
     vm_egress_unavailable: "the sandbox couldn't reach the network", vm_token_delivery_failed: "the sandbox couldn't be given access", vm_workspace_failed: "the project couldn't be copied into the sandbox",
   },
 };
@@ -474,7 +474,7 @@ export function startFailedFor(body, repoId) {
   if (!sf || typeof sf !== "object" || Array.isArray(sf)) return null;
   const word = (v) => (typeof v === "string" && /^[a-z][a-z0-9_]{0,63}$/.test(v) ? v : "");
   const code = word(sf.code), reason = word(sf.reason);
-  const key = Object.hasOwn(START_FAILED_WORDS.why, code) ? code : Object.hasOwn(START_FAILED_WORDS.why, reason) ? reason : "";
+  const key = Object.hasOwn(START_FAILED_WORDS.why, reason) ? reason : Object.hasOwn(START_FAILED_WORDS.why, code) ? code : "";
   const t = typeof sf.at === "string" ? Date.parse(sf.at) : NaN;
   const d = new Date(t), p = (n) => String(n).padStart(2, "0");
   return { text: START_FAILED_WORDS.head + (key ? " (" + START_FAILED_WORDS.why[key] + ")" : "") + ".", time: START_FAILED_WORDS.time + (Number.isFinite(t) ? p(d.getHours()) + ":" + p(d.getMinutes()) : START_FAILED_WORDS.noFigure) };

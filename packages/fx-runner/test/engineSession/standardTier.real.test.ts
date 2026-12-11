@@ -1,4 +1,4 @@
-import { withRootTrust } from "../helpers/fakeSandboxHost.js";
+import { ROOT_TRUST, withRootTrust } from "../helpers/fakeSandboxHost.js";
 import { execFile, spawn } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -15,10 +15,11 @@ import { createEngineSessionHandlers } from "../../src/engineSession/lifecycle.j
 import type { RepoTokenRefresher } from "../../src/engineSession/repoToken.js";
 import { createOperateMark } from "../../src/engineSession/operateMark.js";
 import { createStandardSessionParts, engineSessionUnit, onTmpfs, sessionHandlersFor } from "../../src/engineSession/standardTier.js";
-import { detectScopeSupport } from "../../src/sandbox/jobLimits.js";
+import { detectScopeSupport, trustIo } from "../../src/sandbox/jobLimits.js";
 import { createSandboxHost } from "../../src/sandbox/probeHost.js";
 import type { HostGuestDeps } from "../../src/setup/hostGuest.js";
-import { checkCanLaunch } from "../helpers/bwrapProbe.js";
+import { APPARMOR_BWRAP_PROFILE } from "../../src/sandbox/nestedProbe.js";
+import { checkCanLaunch, nestedBwrapBlocked } from "../helpers/bwrapProbe.js";
 import { JOB_KEYRING, RUNNER_ID, signedJob } from "../helpers/machineJobFixture.js";
 import { fixtureRepo, hostDeps } from "../vm/workspace/helpers.js";
 import { NAME, compactSession, del as delOf, start as startOf, stop as stopOf } from "./sessionRig.js";
@@ -34,7 +35,10 @@ const run: GitCapture = (command, args, env) =>
   new Promise((resolve) => execFile(command, [...args], { env, timeout: 10_000 }, (error, stdout) => resolve({ code: error === null ? 0 : typeof error.code === "number" ? error.code : null, stdout, timedOut: false })));
 const SCOPES = XDG === undefined ? undefined : await detectScopeSupport({ platform: "linux", uid: process.getuid?.(), runtimeDir: XDG, searchPath: "/run/current-system/sw/bin:/usr/bin:/bin", capture: run, isDir: (d) => existsSync(d), readText: (f) => (existsSync(f) ? readFileSync(f, "utf8") : undefined) });
 const tools = SCOPES?.ok === true ? SCOPES.tools : undefined;
-const usable = BWRAP !== undefined && checkCanLaunch(BWRAP) && tools !== undefined && XDG !== undefined && onTmpfs(XDG);
+const up = BWRAP !== undefined && checkCanLaunch(BWRAP, trustIo(ROOT_TRUST)) && tools !== undefined && XDG !== undefined && onTmpfs(XDG);
+/** Ubuntu's bubblewrap profile refuses the inner level here: the suite below cannot run, and the one at the end asserts the refusal in its place (D#587, 12-11). */
+const nestedBlocked = up && nestedBwrapBlocked(BWRAP);
+const usable = up && !nestedBlocked;
 
 const SENTINEL = "FX-ON13A3-SENTINEL";
 const PROGRAMS = ["sh", "env", "base64", "tar", "gzip", "git", "readlink", "cat", "sleep", "true", "mkdir", "rm", "chmod", "ls", "head", "grep", "bwrap", "socat"];
@@ -51,7 +55,7 @@ let privateBin: string;
 const spawnIn: InstallCapture = (command, args, env, cwd, timeoutMs, tailChars, signal, feed, onLine, onData) => runInstall(spawn, command, args, env, cwd, timeoutMs, tailChars, signal, feed, onLine, onData);
 
 beforeAll(() => {
-  if (!usable) return;
+  if (!up) return;
   base = mkdtempSync(path.join(realpathSync(homedir()), ".fxes-"));
   home = path.join(base, "home");
   stateDir = path.join(base, "state"); // beside the home directory, not in it: the state directory's own rule is what is tested
@@ -67,7 +71,7 @@ beforeAll(() => {
   buildSync({ entryPoints: [path.join(__dirname, "..", "..", "bin", "fx-runner.mjs")], bundle: true, platform: "node", format: "cjs", target: "node22", outfile: bundle, logLevel: "silent", define: { "import.meta.url": JSON.stringify(pathToFileURL(bundle).href), __FX_BUILD_EPOCH__: '"0"' } });
 }, 60_000);
 afterAll(() => {
-  if (usable) rmSync(base, { recursive: true, force: true });
+  if (up) rmSync(base, { recursive: true, force: true });
 });
 
 function world(options: { xdg?: string | undefined; isTmpfs?: (dir: string) => boolean; refresher?: RepoTokenRefresher } = {}) {
@@ -295,4 +299,19 @@ describe.skipIf(!usable)("an engine session on the standard tier (real bubblewra
     expect(w.last()).toContain("done:ok@fresh");
     await w.go(del());
   }, 60_000);
+});
+
+/**
+ * D#587, 12-11: on a machine where Ubuntu's AppArmor profile for bubblewrap refuses the inner sandbox level (the hosted ubuntu-26.04 runner is one), a start is refused at the sandbox step with the profile's own closed
+ * word as the reason the cloud is told, and nothing is left running. It replaces the suite above there, where its starts died as `holder_failed`. Without the profile (the local NixOS lane) it is skipped and the suite above runs the whole tier.
+ */
+describe.runIf(nestedBlocked)("an engine session on a machine whose AppArmor profile for bubblewrap refuses the inner sandbox level", () => {
+  it("start is refused at the sandbox boot with apparmor_bwrap_profile as the reason, not as a start that failed for no reason, and no unit is left", async () => {
+    const w = world();
+    const unit = engineSessionUnit(77);
+    await w.go(start(w.repo.commit, false));
+    expect(w.last()).toEqual(["admission:started", "admission:ok", "session_create:started", "session_create:ok", "seed:started", `seed:failed:vm_workspace_failed/${APPARMOR_BWRAP_PROFILE}`]);
+    expect(await procsOf(unit)).toEqual([]);
+    await w.go(del());
+  }, 120_000);
 });

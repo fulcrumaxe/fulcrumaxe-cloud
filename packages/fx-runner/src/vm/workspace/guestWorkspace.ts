@@ -13,6 +13,13 @@
  */
 import type { SdkSandbox } from "../sandboxd/sdkSlice.js";
 import type { TreeItem } from "./tree.js";
+import { APPARMOR_BWRAP_PROFILE } from "../../sandbox/nestedProbe.js";
+
+/** The one refusal that names its cause (Ubuntu's bubblewrap profile, D#587) goes on as it is, so the start reports it; any other failure of a guest command stays the plain `undefined` the callers read. */
+function passRefusal(error: unknown): undefined {
+  if ((error as { code?: unknown } | null)?.code === APPARMOR_BWRAP_PROFILE) throw error;
+  return undefined;
+}
 
 /** The guest's work directory (`/vercel/sandbox` is made for the agent user at every boot) and the staging directory beside it. */
 export const GUEST_WORKSPACE = "/vercel/sandbox/work";
@@ -156,7 +163,7 @@ export async function sendWorkspace(guest: SdkSandbox, archive: WorkspaceArchive
   const links = archive.items.filter((i) => i.mode === "120000").map((i) => i.path).join("\n");
   const index = archive.items.map((i) => `${i.mode} ${i.oid}\t${i.path}\0`).join("");
   // the staging directory is made by the agent user: the guest's file transfer would make a missing one as root, and the unpack then could not clean it
-  const made = await runInGuest(guest, { cmd: "sh", args: ["-c", 'mkdir -p -m 700 -- "$1"', "fx-stage", paths.stage] }, 60_000, undefined, undefined, signal).catch(() => undefined); // fx-swallow-ok: an unreachable guest is the closed code just below
+  const made = await runInGuest(guest, { cmd: "sh", args: ["-c", 'mkdir -p -m 700 -- "$1"', "fx-stage", paths.stage] }, 60_000, undefined, undefined, signal).catch((error: unknown) => passRefusal(error)); // fx-swallow-ok: an unreachable guest is the closed code just below
   if (made?.aborted === true || aborted()) return abandon();
   if (made?.exitCode !== 0) throw new GuestWorkspaceError("guest_unreachable");
   try {

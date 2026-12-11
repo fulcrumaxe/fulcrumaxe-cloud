@@ -8,7 +8,9 @@ import { baseToolNames, claudeArgv } from "../../../src/engines/claude/argv.js";
 import { settingsFor } from "../../../src/engines/claude/settingsFile.js";
 import { roleToolsFor } from "../../../src/job/roleTools.js";
 import { protectedPaths } from "../../../src/sandbox/sandboxSettings.js";
+import { trustIo } from "../../../src/sandbox/jobLimits.js";
 import { bwrapCanCreateNamespaces } from "../../helpers/bwrapProbe.js";
+import { ROOT_TRUST } from "../../helpers/fakeSandboxHost.js";
 import { tmpRoot } from "../../helpers/tmpRoot.js";
 
 /**
@@ -51,7 +53,7 @@ describe("the deploy verifier has no shell", () => {
         const r = spawnSync(file, [...args], { encoding: "utf8", timeout: 20_000 });
         return { code: r.status, stderr: r.stderr };
       };
-      expect(await bashSandboxUnusable(settings(), ws, { PATH: process.env["PATH"] ?? "" }, path.join(root, "scratch"), run)).toBe(false);
+      expect(await bashSandboxUnusable(settings(), ws, { PATH: process.env["PATH"] ?? "" }, path.join(root, "scratch"), run, trustIo(ROOT_TRUST))).toBe(false);
     });
 
     it("control: even a shell run under the role's sandbox block writes nothing outside the checkout", () => {

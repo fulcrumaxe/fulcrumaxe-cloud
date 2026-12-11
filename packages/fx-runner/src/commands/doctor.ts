@@ -23,9 +23,10 @@ import { BYPASS_ENV_NAME, bypassHeaders, bypassSecret, bypassRefusalText } from 
 import { MACOS_PREVIEW_NOTICE, platformRow } from "../platformSupport.js";
 import { JOBS_REFUSED_LINE, UNENFORCED_LINE, detectCloser, detectScopeSupport, type CloserSupport, type ScopeSupport } from "../sandbox/jobLimits.js";
 import { SandboxRefused, detectPlatform, wslFacts } from "../sandbox/platform.js";
+import { APPARMOR_BWRAP_PROFILE, APPARMOR_BWRAP_SENTENCE, probeNestedMachine } from "../sandbox/nestedProbe.js";
 import { probeMachine, type SandboxHost } from "../sandbox/probe.js";
 import { clearWsl } from "../sandbox/wslGate.js";
-import { detectDistro, readAppArmorFacts, sandboxFixLines } from "../sandbox/sandboxFix.js";
+import { detectDistro, nestedFixLines, readAppArmorFacts, sandboxFixLines } from "../sandbox/sandboxFix.js";
 import { checkJobShell } from "../sandbox/jobShellProbe.js";
 import { toolchainReport } from "../sandbox/toolchain.js";
 import { findCliStubs } from "../daemon/cliStubs.js";
@@ -114,6 +115,12 @@ async function sandboxCheck(ctx: CommandContext, host: DoctorHost, binaryPath: s
   }
   if (result.ok) {
     line("PASS", "Sandbox", `a test command ran inside the job's sandbox rules (${result.tool})`);
+    // The engine's sandbox is two levels deep; the first passing says nothing about the second. A WARN, not a FAIL: jobs run in one level and keep working, only the engine's sandbox does not start.
+    const nested = await probeNestedMachine({ platform: host.platform, home: host.home, stateDir: ctx.stateDir, binaryPath, xdgCacheHome: host.xdgCacheHome }, host.sandbox);
+    if (nested.verdict.kind === "blocked") {
+      line("WARN", "Engine sandbox", `${APPARMOR_BWRAP_PROFILE}: ${APPARMOR_BWRAP_SENTENCE}`);
+      for (const text of nestedFixLines(nested.bwrapPath, readAppArmorFacts(host.sandbox))) ctx.out(text === "" ? "" : `      ${text}`);
+    }
     return true;
   }
   line("FAIL", "Sandbox", `${result.reason}: ${result.detail}`);

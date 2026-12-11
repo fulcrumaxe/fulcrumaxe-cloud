@@ -2,6 +2,7 @@
 //
 // The Team app's "start failed" row. The cloud sends one fact per repo, `start_failed: {code, reason, at} | null`, from the repo's newest session job. The sentence is chosen
 // here by the closed code and reason (never the server's text), a missing time reads "no figure", and a list without the fact shows no row.
+import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 import { REPOS_URL, SETTINGS_URL, createTeam, createTeamApi, describe as describeState, readRepos } from "../apps/team/team-model.js";
 import { START_WORDS, readStartFailed, startFailedText } from "../apps/team/team-operate.js";
@@ -46,6 +47,27 @@ describe("the start_failed fact", () => {
     expect(startFailedText(readStartFailed(sf("engine_start_failed", "vm_boot_failed")))).toBe("The engine didn't start (the sandbox didn't start).");
     expect(startFailedText(readStartFailed(sf("something_new", "another_new")))).toBe("The engine didn't start.");
     expect(startFailedText(readStartFailed(sf(null)))).toBe("The engine didn't start.");
+  });
+});
+
+describe("a start refused because Ubuntu's bubblewrap profile blocks the sandbox (D#587)", () => {
+  // The runner's own word, read from the runner's source: the page must say what the runner reports, not a word it was told once.
+  const runnerWord = /export const APPARMOR_BWRAP_PROFILE = "([a-z_]+)";/.exec(readFileSync(new URL("../../../packages/fx-runner/src/sandbox/nestedProbe.ts", import.meta.url), "utf8"))?.[1];
+  const runnerStart = readFileSync(new URL("../../../packages/fx-runner/src/engineSession/lifecycle.ts", import.meta.url), "utf8");
+
+  it("is the runner's word, and it fits the closed pattern the cloud stores a failure reason under", () => {
+    expect(runnerWord).toBe("apparmor_bwrap_profile");
+    expect(runnerWord).toMatch(/^[a-z][a-z0-9_]{0,31}$/);
+    // the runner reports it as the reason of a failed sandbox boot
+    expect(runnerStart).toContain('"vm_boot_failed"');
+    expect(runnerStart).toContain("APPARMOR_BWRAP_PROFILE");
+  });
+
+  it("says the cause and the next step, not only that the sandbox did not start (the reason wins over the plain code)", () => {
+    const text = startFailedText(readStartFailed(sf("vm_boot_failed", runnerWord)));
+    expect(text).toBe("The engine didn't start (Ubuntu's AppArmor profile for bubblewrap blocks the engine's sandbox on this machine; run fx-runner doctor there for the fix).");
+    // any other reason of the same code keeps the plain sentence, as before
+    expect(startFailedText(readStartFailed(sf("vm_boot_failed", "guest")))).toBe("The engine didn't start (the sandbox didn't start).");
   });
 });
 
