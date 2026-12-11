@@ -368,6 +368,8 @@ export const NEXT_WORDS = {
   idleOperateOff: ["Operate is off, so the engine isn't running on ", ""], idle: ["The engine isn't running on ", ""], starting: ["Starting the engine on ", "…"], runner: ["Start the runner on ", ""],
   // The machine is up but its engine has gone quiet: a fact about the engine, apart from the machine's own liveness (the Machines list).
   engineQuiet: (m, at) => ["The engine on ", { bdi: m || "this machine" }, at ? " has not reported since " + at + ", though the machine is online. The cloud cannot tell whether the engine was stopped there or has stopped reporting. On the machine, run fx-runner engine-host status, and fx-runner engine-host resume if a person stopped it." : " has not reported yet."],
+  // D#587 bug 78: the runner's own refusal to connect the engine; the sentence that says why is in team-why.js (BRIDGE_REFUSED), behind the Why? link.
+  bridgeRefused: (m) => ["The runner on ", { bdi: m || "this machine" }, " won't start the engine."], bridgeBack: (at) => "The runner can use the engine again" + (at ? " (since " + at + ")." : "."),
   fresh: (at) => "Started fresh at " + at, quota: (inw) => "Today's event limit is reached. Updates resume at 00:00 UTC (" + inw + ")",
   ask: { carry: ASK("start without the memory"), turnOn: ASK("turn on operate"), start: ASK("start the engine"), setup: ASK("set up the engine"), renew: "Ask an owner to renew the plan", move: ASK("move it") },
   phases: { survey: "surveying the project", plan: "writing the plan", install: "installing the engine", await_merge: "waiting for the install pull request", finish: "finishing the install" },
@@ -408,6 +410,7 @@ function carryCard(c) {
   return { parts, acts, note: acts.length ? [{ bdi: c.from }, "'s copy of the project is deleted once ", { bdi: c.to }, " is running."] : null };
 }
 const FACT_STATES = ["never", "starting", "running", "stale", "stopped", "halted", "runner_removed"], FACT_MODES = ["created", "resumed", "fresh"], FACT_QUOTA = ["ok", "session_full", "repo_full"];
+const FACT_BRIDGE = ["refused", "recovered"], BRIDGE_BACK_MS = 3600000; // a recovery is news for an hour; after that the engine's own state says everything
 const FACT_REASONS = ["person", "halt", "move", "remove", "operate_off", "plan"], FACT_SETUP = ["none", "open", "done"], FACT_WORD = /^[a-z][a-z0-9_]{0,63}$/;
 /** The closed shape of a repo's session facts; a list without them (an older server) reads as null and shows no next step (fail closed). */
 export function readFacts(r) {
@@ -419,7 +422,9 @@ export function readFacts(r) {
   } : null;
   const quota = isObj(qu) && FACT_QUOTA.includes(qu.state) && stamp(qu.resets_at) !== null ? { state: qu.state, resetsAt: qu.resets_at } : null;
   const setup = isObj(su) && FACT_SETUP.includes(su.status) ? { status: su.status, phase: typeof su.phase === "string" && FACT_WORD.test(su.phase) ? su.phase : "", failed: su.state === "failed" } : { status: "none", phase: "", failed: false };
-  return session || quota ? { machine: typeof r.machine_name === "string" ? r.machine_name : "", setup, session, quota } : null;
+  const br = r.bridge;
+  const bridge = isObj(br) && FACT_BRIDGE.includes(br.state) && stamp(br.at) !== null ? { state: br.state, reason: typeof br.reason === "string" && FACT_WORD.test(br.reason) ? br.reason : "", at: br.at, runner: typeof br.runner_name === "string" ? br.runner_name : "" } : null;
+  return session || quota || bridge ? { machine: typeof r.machine_name === "string" ? r.machine_name : "", setup, session, quota, bridge } : null;
 }
 const clock = (iso) => { const t = stamp(iso); if (t === null) return ""; const d = new Date(t), p = (n) => String(n).padStart(2, "0"); return p(d.getHours()) + ":" + p(d.getMinutes()); };
 /** Under a minute "in under a minute", under an hour "in N min", else "in N h"; each rounded up. */
@@ -437,7 +442,7 @@ export const sessionChip = (repo) => {
 };
 
 /** The next-step card of the open repo, or null. `parts` is the sentence with a machine name in its own run ({bdi}); `action` is {id, label} or null; a member gets the sentence and the line that says who can act. */
-const NO_FACTS = { machine: "", setup: { status: "none", phase: "", failed: false }, session: null, quota: null };
+const NO_FACTS = { machine: "", setup: { status: "none", phase: "", failed: false }, session: null, quota: null, bridge: null };
 export function describeNext(st, repo, nowMs) {
   const carry = repo && repo.carry ? carryCard(repo.carry) : null;
   const f = repo && (repo.facts || (carry ? NO_FACTS : null));
@@ -449,10 +454,15 @@ export function describeNext(st, repo, nowMs) {
   const act = (id, label, askKey) => { if (id === "renew" ? can && owner : can) action = { id, label }; else ask = W.ask[askKey]; };
   // Operate is off while a cloud session (a listed sandbox) is still up or stopped: the engine is being or has been stopped, so a start or a runner start would only be refused (409 operate_off).
   const winding = s && s.at !== "" && repo.operate !== true && s.state !== "never" && !(s.state === "stopped" && s.reason === "plan");
-  let acts = [];
+  let acts = [], why = null;
+  // The runner refused the engine's files: nothing the engine would do next (start it, turn operate on, restart the runner) can work until that is mended, so the refusal is the next step. A halted or removed session keeps its own word.
+  const refused = f.bridge && f.bridge.state === "refused" && !(s && (s.state === "runner_removed" || s.state === "halted"));
   if (carry) {
     parts = carry.parts;
     if (can) acts = carry.acts; else if (carry.acts.length) ask = W.ask.carry;
+  } else if (refused) {
+    parts = W.bridgeRefused(f.bridge.runner || m); // the refusing runner's own name first: an unplaced repo with no live session has no machine name, and the generic words would not say which machine
+    why = { group: "bridge_refused", code: f.bridge.reason };
   } else if (winding) {
     if (s.state === "stale" && repo.machine === "online") parts = W.engineQuiet(m, clock(repo.lastHeard));
     else if (s.state === "stale") parts = m ? ["Stopping when ", { bdi: m }, " comes back"] : ["Stopping when the machine comes back"];
@@ -476,12 +486,14 @@ export function describeNext(st, repo, nowMs) {
   }
   const fresh = s && s.state === "running" && s.mode === "fresh" && clock(s.startAt) ? W.fresh(clock(s.startAt)) : "";
   const quota = f.quota && f.quota.state !== "ok" ? W.quota(untilWords(f.quota.resetsAt, nowMs)) : "";
-  if (!parts && !fresh && !quota) return null;
+  const backAt = f.bridge && f.bridge.state === "recovered" ? stamp(f.bridge.at) : null;
+  const back = backAt !== null && nowMs - backAt >= 0 && nowMs - backAt < BRIDGE_BACK_MS ? W.bridgeBack(clock(f.bridge.at)) : "";
+  if (!parts && !fresh && !quota && !back) return null;
   const carryNote = carry && acts.length ? carry.note : null;
   const mine = st.op.nextRepo === repo.id;
   const move = mine ? st.op.move : null;
   return {
-    id: repo.id, parts: parts || [], text: parts ? parts.map((p) => (typeof p === "string" ? p : p.bdi)).join("") : "", action: move ? null : action, acts, carryNote, ask, fresh, quota,
+    id: repo.id, parts: parts || [], text: parts ? parts.map((p) => (typeof p === "string" ? p : p.bdi)).join("") : "", action: move ? null : action, acts, carryNote, ask, fresh, quota, back, why,
     busy: st.op.nextBusy === true, note: mine ? st.op.nextNote : "", move,
   };
 }
@@ -494,7 +506,7 @@ export function nextFailure(e) {
   return st === 401 ? W.signedOut : st === 403 ? W.forbidden : st === 404 ? W.notFound : Object.hasOwn(W, code) && !["forbidden", "notFound", "signedOut", "other"].includes(code) ? W[code] : W.other;
 }
 /** The card's nodes. A button is aria-disabled (not disabled) while a call is out, so it keeps its place in the Tab order; a click calls `go(id)`, and the move picker calls `mv.pick(id)`, `mv.go()` and `mv.cancel()`. */
-export function nextNodes(v, go, mv) {
+export function nextNodes(v, go, mv, whyLink) {
   const btn = v.action ? h("button", { type: "button", class: "tm-btn", "data-testid": "tm-next-" + v.action.id, "data-focus": "next-" + v.action.id, "aria-disabled": v.busy ? "true" : "false", onClick: () => { if (btn.getAttribute("aria-disabled") !== "true") go(v.action.id); } }, v.action.label) : null;
   const mvs = v.move, none = mvs && (mvs.loading || mvs.choices.length === 0);
   const picker = mvs ? h("div", { class: "tm-move", role: "group", "aria-label": NEXT_WORDS.move, "data-testid": "tm-move" },
@@ -508,11 +520,12 @@ export function nextNodes(v, go, mv) {
     return b;
   });
   return [
-    v.parts.length ? h("p", { class: "tm-next-text", "data-testid": "tm-next-text" }, words(v.parts)) : null,
+    v.parts.length ? h("p", { class: "tm-next-text", "data-testid": "tm-next-text" }, words(v.parts), v.why && whyLink ? whyLink("next-" + v.id, v.why.code, v.why.group) : null) : null,
     btn, ...acts, v.carryNote ? h("p", { class: "tm-muted", "data-testid": "tm-carry-note" }, words(v.carryNote)) : null, picker,
     v.ask ? h("p", { class: "tm-muted", "data-testid": "tm-next-ask" }, v.ask) : null,
     v.fresh ? h("p", { class: "tm-next-text", "data-testid": "tm-fresh" }, v.fresh) : null,
     v.quota ? h("p", { class: "tm-next-text", "data-testid": "tm-quota" }, v.quota) : null,
+    v.back ? h("p", { class: "tm-next-text", "data-testid": "tm-bridge-back" }, v.back) : null,
     v.note ? h("p", { class: "tm-halt-note", role: "note", "data-testid": "tm-next-note" }, v.note) : null,
   ];
 }

@@ -49,6 +49,8 @@ const Origin = z.enum(ENGINE_ORIGINS);
 /** The closed reasons a `host_started` or `host_stopped` may carry. */
 export const HOST_REASONS = ["stopped_by_person", "halted", "crash_loop", "operate_off", "machine_shutdown"] as const;
 const HostReason = z.enum(HOST_REASONS).optional();
+/** The closed reasons a `bridge_refused` carries: why the runner will not start the bridge for a repo. Words only, never a path or a line of a file. */
+export const BRIDGE_REFUSAL_REASONS = ["no_manifest", "unsafe_manifest", "bad_version", "unexpected"] as const;
 /** The closed reasons a `spawn_blocked` carries, and the gates and results a `gate_receipt` names. Exported so the Console's "Why" table is checked against them. */
 export const SPAWN_BLOCKED_REASONS = ["circuit_breaker", "budget", "planned_prs", "no_spec", "halted", "cloud_denied", "cloud_unreachable", "other"] as const;
 export const GATE_NAMES = ["gate1", "code_review", "security_review", "acceptance", "browser", "ci_full"] as const;
@@ -105,13 +107,16 @@ const KIND_SCHEMAS = [
   kind("halt_applied", { halt_epoch: count, method: z.enum(["scope", "group_only"]), survivors: count }),
   BridgeEvent("bridge_heartbeat"),
   BridgeEvent("bridge_dropped"),
+  // D#587 bug 78: the runner refused to bridge a repo (its engine install record is unsafe, missing or unreadable) and, later, bridges it again. One event each, on the change only; the refusal carries a closed word.
+  kind("bridge_refused", { reason: z.enum(BRIDGE_REFUSAL_REASONS) }),
+  kind("bridge_recovered", {}),
   // D#845 ON-1: raw token counts for one window of an engine session's model use, from the in-guest supervisor. The cloud prices it, never the engine. `model_tier` has the shape of `machine_usage_daily.model_tier`.
   // D#845 ON-24a: while nobody watches the repo the runner sends this in place of the three heartbeats, at most once a minute. `age_s` is whole seconds since that source was last seen, null for never.
   kind("slim_status", { sources: z.object({ bridge: SlimAge, host: SlimAge, engine: SlimAge }).strict(), reason: z.enum(SLIM_STATUS_REASONS) }),
   kind("usage_tick", { model_tier: z.string().regex(MODEL_TIER_PATTERN), input_tokens: usageTokens, output_tokens: usageTokens, cache_read_tokens: usageTokens, cache_write_tokens: usageTokens, window_s: seconds }),
 ] as const;
 
-export const ENGINE_EVENT_KINDS = ["agent_started", "agent_linked", "agent_stopped", "spawn_blocked", "merge_lane", "merged", "gate_receipt", "team_log_line", "loop_tick", "checkin_tick", "engine_heartbeat", "plan_snapshot", "ask_raised", "ask_cleared", "host_started", "host_stopped", "host_resumed", "host_heartbeat", "tick_started", "tick_ended", "compaction_detected", "halt_applied", "bridge_heartbeat", "bridge_dropped", "usage_tick", "slim_status"] as const;
+export const ENGINE_EVENT_KINDS = ["agent_started", "agent_linked", "agent_stopped", "spawn_blocked", "merge_lane", "merged", "gate_receipt", "team_log_line", "loop_tick", "checkin_tick", "engine_heartbeat", "plan_snapshot", "ask_raised", "ask_cleared", "host_started", "host_stopped", "host_resumed", "host_heartbeat", "tick_started", "tick_ended", "compaction_detected", "halt_applied", "bridge_heartbeat", "bridge_dropped", "bridge_refused", "bridge_recovered", "usage_tick", "slim_status"] as const;
 export type EngineEventKind = (typeof ENGINE_EVENT_KINDS)[number];
 
 /**
@@ -119,7 +124,7 @@ export type EngineEventKind = (typeof ENGINE_EVENT_KINDS)[number];
  * only while someone watches the repo, and `replaced_by_slim` kinds are the three heartbeats a `slim_status` stands in for (they stay valid for runners below 23, which still send them).
  */
 export const ENGINE_EVENT_CLASSES = {
-  always_on: ["agent_started", "agent_linked", "agent_stopped", "spawn_blocked", "merge_lane", "merged", "gate_receipt", "ask_raised", "ask_cleared", "halt_applied", "host_started", "host_stopped", "host_resumed", "tick_ended", "bridge_dropped", "usage_tick", "slim_status"],
+  always_on: ["agent_started", "agent_linked", "agent_stopped", "spawn_blocked", "merge_lane", "merged", "gate_receipt", "ask_raised", "ask_cleared", "halt_applied", "host_started", "host_stopped", "host_resumed", "tick_ended", "bridge_dropped", "bridge_refused", "bridge_recovered", "usage_tick", "slim_status"],
   on_demand: ["team_log_line", "loop_tick", "checkin_tick", "plan_snapshot", "tick_started", "compaction_detected"],
   replaced_by_slim: ["bridge_heartbeat", "host_heartbeat", "engine_heartbeat"],
 } as const satisfies Record<string, readonly EngineEventKind[]>;

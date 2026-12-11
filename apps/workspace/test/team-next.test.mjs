@@ -57,7 +57,7 @@ describe("the session facts", () => {
     expect(readFacts({ session: { state: "later" } })).toBeNull();
     expect(readRepos([{ repo_id: REPO_A, full_name: "a/b" }])[0].facts).toBeNull();
     expect(readFacts({ machine_name: "M", setup: setup("open"), session: session("never", { last_start_mode: "weird", stopped_reason: "weird" }), quota: quota("session_full") }))
-      .toEqual({ machine: "M", setup: { status: "open", phase: "install", failed: false }, session: { state: "never", mode: "", startAt: AT, reason: "", at: AT }, quota: { state: "session_full", resetsAt: NEXT_RESET } });
+      .toEqual({ machine: "M", setup: { status: "open", phase: "install", failed: false }, session: { state: "never", mode: "", startAt: AT, reason: "", at: AT }, quota: { state: "session_full", resetsAt: NEXT_RESET }, bridge: null });
     expect(readFacts({ session: session("running"), quota: { state: "ok", resets_at: "not a time" } }).quota).toBeNull();
   });
   it("a repo whose facts are missing draws no card and keeps the old chip", async () => {
@@ -560,5 +560,70 @@ describe("the carry card", () => {
       expect(byId(waiting, "tm-next-carry-abandon")).toHaveLength(0);
       expect(byId(waiting, "tm-carry-note")).toHaveLength(0);
     });
+  });
+});
+
+// D#587 live bug 78: the runner refused the engine's files (and, later, bridged it again). The cloud sends `bridge`; the card says so instead of leaving "Engine silent" unexplained.
+describe("the runner's refusal of the engine", () => {
+  const bridge = (state, reason = null, at = AT, runner_name = null) => ({ state, reason, at, runner_name });
+  const silent = (b, over = {}) => item({ liveness: "stale", last_heard_at: AT, session: session("stale"), bridge: b, ...over });
+  it("is read as the closed shape: a state outside the list, or a time that is not one, is no fact", () => {
+    expect(readFacts(silent(bridge("refused", "unsafe_manifest"))).bridge).toEqual({ state: "refused", reason: "unsafe_manifest", at: AT, runner: "" });
+    expect(readFacts(silent(bridge("later", "unsafe_manifest"))).bridge).toBeNull();
+    expect(readFacts(silent(bridge("refused", "unsafe_manifest", "not a time"))).bridge).toBeNull();
+    expect(readFacts(silent(bridge("refused", "Not A Word!"))).bridge).toEqual({ state: "refused", reason: "", at: AT, runner: "" });
+    expect(readFacts(silent(null)).bridge).toBeNull();
+  });
+  it("a silent engine whose runner refused it says so, names the machine, asks for no button, and carries the reason for its Why link", async () => {
+    for (const s of [session("stale"), session("never"), session("running")]) {
+      const r = await rig(silent(bridge("refused", "unsafe_manifest"), { session: s }));
+      const nx = r.t.view().next;
+      expect(nx.text).toBe("The runner on Studio laptop won't start the engine.");
+      expect(nx.why).toEqual({ group: "bridge_refused", code: "unsafe_manifest" });
+      expect(nx.action).toBeNull();
+    }
+  });
+  it("an unplaced repo with no machine name still names the refusing runner, which wins over the machine name; with neither the words stay generic", async () => {
+    const r = await rig(silent(bridge("refused", "unsafe_manifest", AT, "Garage box"), { machine_name: null, session: session("never") }));
+    expect(r.t.view().next.text).toBe("The runner on Garage box won't start the engine.");
+    expect(readFacts(silent(bridge("refused", "unsafe_manifest", AT, "Garage box"))).bridge.runner).toBe("Garage box");
+    expect((await rig(silent(bridge("refused", "unsafe_manifest", AT, "Garage box")))).t.view().next.text).toBe("The runner on Garage box won't start the engine.");
+    expect((await rig(silent(bridge("refused", "unsafe_manifest"), { machine_name: null }))).t.view().next.text).toBe("The runner on this machine won't start the engine.");
+  });
+  it("a halted or removed session keeps its own word, and a repo with no refusal has no Why", async () => {
+    expect((await rig(silent(bridge("refused", "unsafe_manifest"), { halted: true, session: session("halted") }))).t.view().next.text).toBe("Stopped " + clock(AT));
+    expect((await rig(silent(bridge("refused", "unsafe_manifest"), { liveness: "runner_removed", session: session("runner_removed") }))).t.view().next.text).toBe("Its machine was removed");
+    expect((await rig(silent(null))).t.view().next.why).toBeNull();
+  });
+  it("the Why link is drawn beside the sentence with the reason's own code, and the name stays text", async () => {
+    vi.stubGlobal("Node", FakeNode);
+    vi.stubGlobal("document", { createElement: (t) => new FakeEl(t), createTextNode: (text) => ({ text }) });
+    try {
+      const r = await rig(silent(bridge("refused", "bad_version"), { machine_name: "<img src=x onerror=alert(1)>" }));
+      const whyLink = vi.fn(() => [" ", new FakeEl("button")]);
+      const nodes = nextNodes(r.t.view().next, vi.fn(), {}, whyLink);
+      expect(whyLink.mock.calls).toEqual([["next-" + REPO_A, "bad_version", "bridge_refused"]]);
+      const [text] = byId(nodes, "tm-next-text");
+      expect(text.textContent).toBe("The runner on <img src=x onerror=alert(1)> won't start the engine. ");
+      expect(findAll(text, (x) => x.tag === "img")).toHaveLength(0);
+      // no link when the caller gives none (an older page), and none for a repo that is not refused
+      expect(() => nextNodes(r.t.view().next, vi.fn(), {})).not.toThrow();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+  it("shows the recovery for an hour, with the time, and then no longer", async () => {
+    const soon = new Date(NOW - 10 * 60000).toISOString();
+    const r = await rig(item({ bridge: bridge("recovered", null, soon) }));
+    expect(r.t.view().next).toMatchObject({ back: "The runner can use the engine again (since " + clock(soon) + ").", why: null, parts: [] });
+    const old = new Date(NOW - 2 * 3600000).toISOString();
+    expect((await rig(item({ bridge: bridge("recovered", null, old) }))).t.view().next).toBeNull();
+    // a refusal that has been taken back shows no recovery beside the new refusal
+    const again = await rig(silent(bridge("refused", "no_manifest")));
+    expect(again.t.view().next.back).toBe("");
+  });
+  it("the words say what to do without a path, a tool the machine may lack, or the server's text", async () => {
+    const r = await rig(silent(bridge("refused", "unsafe_manifest")));
+    expect(strings(r.t.view().next).join(" ")).not.toMatch(/\/home|\\|fx-runner doctor/);
   });
 });

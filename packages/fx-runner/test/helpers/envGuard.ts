@@ -71,6 +71,7 @@ export const ALLOWED_BUILTINS: Readonly<Record<string, readonly string[]>> = {
   "src/engineBridge/channelInbox.ts": ["fs", "path"], // ON-14a: the session inbox's own directory (mkdir, 0700) and its outcomes-offset file, through cursor.ts's checked reads and atomic writes; no engine file
   "src/engineBridge/sessionUnit.ts": ["fs", "path"], // ON-14a: the runner's own cursor paths of a session repository, and the removal of them when a start made a new disk
   "src/engineBridge/loop.ts": ["crypto"], // a random id for the bridge's own session
+  "src/engineBridge/refusalReport.ts": ["crypto"], // D#587 bug 78: a random instance id for the runner's own session of refusal words, as loop.ts makes one for the bridge's
   "src/engineBridge/ceiling.ts": ["crypto", "fs", "path"], // the dial ceiling file: a random temp-file name, a no-follow exclusive 0600 create judged by lstat of the directory and name, one rename
   "src/engineBridge/inbox.ts": ["crypto", "fs", "path"], // the engine inbox: lstat on the directories, no-follow opens judged by the handle, a random temp-file name, an exclusive 0600 create, one rename
   "src/engineBridge/decideSocket.ts": ["fs", "http", "path"], // the decide socket: lstat on its 0700 directory, an http server on that Unix socket only, chmod 0600

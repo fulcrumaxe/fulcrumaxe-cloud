@@ -1,5 +1,5 @@
 import type { PoolClient } from 'pg';
-import { ENGINE_STOP_REASONS } from '@fulcrumaxe/runner-protocol';
+import { BRIDGE_REFUSAL_REASONS, ENGINE_STOP_REASONS } from '@fulcrumaxe/runner-protocol';
 
 /**
  * D#845 ON-14b: the session and setup facts of each repo of the engine list, and the derived quota state. Everything is derived on every read from the setup row, the sandbox view, the halt marker and the ingest counters;
@@ -43,12 +43,25 @@ export interface QuotaFacts {
   /** The next 00:00 UTC, when both counters start again. */
   resets_at: string;
 }
+export type BridgeRefusalReason = (typeof BRIDGE_REFUSAL_REASONS)[number];
+/**
+ * D#587 bug 78: what the runner last said about bridging this repo. `refused` says why (a closed word) and stays until the runner says it bridges again or its bridge is heard from after the refusal;
+ * `recovered` is the runner's word that it bridges again. Null when it never said either, or when a refusal was followed by the bridge's own heartbeat.
+ */
+export interface BridgeFacts {
+  state: 'refused' | 'recovered';
+  reason: BridgeRefusalReason | null;
+  at: string;
+  /** The runner that said it: the card names it even when the repo is not placed and no live session names a runner. Null when the session's runner is gone. */
+  runner_name: string | null;
+}
 export interface RepoSessionFacts {
   /** The placed machine's name, or the runner that served the newest session when the repo is not placed; null with neither. */
   machine_name: string | null;
   setup: SetupFacts;
   session: SessionFacts;
   quota: QuotaFacts;
+  bridge: BridgeFacts | null;
 }
 
 /** Pure. The sandbox states a runner reports: `creating`, `running`, `stopped`, `snapshotted` (read as stopped) and `error`, which says nothing about the engine and falls through to liveness. */
@@ -83,6 +96,15 @@ export function hostStopReasonOf(hostReason: string | null | undefined, operateO
   return null;
 }
 
+/** Pure. The runner's newest bridging word as a fact: a refusal that the bridge's own heartbeat has since outlived is no refusal, and a reason outside the closed list reads as `unexpected`, never as text. */
+export function bridgeFactsOf(i: { kind: string | null | undefined; reason: string | null | undefined; at: Date | string | null | undefined; beatAfter: boolean; runnerName?: string | null }): BridgeFacts | null {
+  if (i.at === null || i.at === undefined) return null;
+  if (i.kind === 'bridge_recovered') return { state: 'recovered', reason: null, at: new Date(i.at).toISOString(), runner_name: i.runnerName ?? null };
+  if (i.kind !== 'bridge_refused' || i.beatAfter) return null;
+  const known = (BRIDGE_REFUSAL_REASONS as readonly string[]).includes(i.reason ?? '');
+  return { state: 'refused', reason: known ? (i.reason as BridgeRefusalReason) : 'unexpected', at: new Date(i.at).toISOString(), runner_name: i.runnerName ?? null };
+}
+
 /** Pure. A counter from a day other than today's is 0: the ingest resets it on the first event of a new UTC day, and a read must not wait for that event. A repo at its cap shows before a session at its own. */
 export function quotaOf(i: { today: string; sessionDay: string | null; sessionCount: number; repoDay: string | null; repoCount: number; resetsAt: Date }): QuotaFacts {
   const session_used = i.sessionDay === i.today ? i.sessionCount : 0;
@@ -115,6 +137,8 @@ export async function readRepoSessionFacts(client: PoolClient, keys: SessionFact
             sb.state AS sandbox_state, sb.state_at AS sandbox_state_at, sb.stopped_reason, sb.last_start_mode, sb.last_start_at,
             pl.runner_id AS placed_runner, rs.name AS placed_name, COALESCE(NULLIF(ru.name, ''), NULLIF(ru.github_login, ''), $3) AS placed_registrant,
             he.kind AS host_kind, he.reason AS host_reason, he.received_at AS host_at,
+            br.kind AS bridge_kind, br.reason AS bridge_reason, br.received_at AS bridge_at, br.beat_after AS bridge_beat_after,
+            CASE WHEN br.runner_id IS NULL THEN NULL ELSE COALESCE(brs.name, 'Unnamed runner (' || COALESCE(NULLIF(bru.name, ''), NULLIF(bru.github_login, ''), $3) || ')') END AS bridge_runner_name,
             es.quota_count AS session_count, eq.quota_day::text AS repo_day, COALESCE(eq.quota_count, 0) AS repo_count,
             (now() AT TIME ZONE 'utc')::date::text AS today, (((now() AT TIME ZONE 'utc')::date + 1)::timestamp AT TIME ZONE 'utc') AS resets_at
        FROM unnest($1::uuid[], $2::uuid[]) WITH ORDINALITY AS k(account_id, repo_id, ord)
@@ -132,6 +156,17 @@ export async function readRepoSessionFacts(client: PoolClient, keys: SessionFact
        LEFT JOIN LATERAL (SELECT v.kind, v.body ->> 'reason' AS reason, v.received_at FROM engine_events v JOIN engine_sessions vs ON vs.id = v.session_id AND vs.account_id = v.account_id
                            WHERE vs.account_id = k.account_id AND vs.repo_id = k.repo_id AND v.kind IN ('host_started', 'host_stopped', 'host_resumed')
                            ORDER BY v.received_at DESC, v.seq DESC LIMIT 1) he ON true
+       -- D#587 bug 78: the runner's newest word on bridging this repo (bridge_refused with a closed reason, or bridge_recovered), from any bridge session of it: a few rows a repo, through engine_events_panel_recent (session_id, kind, received_at).
+       -- A refusal is over once a bridge session of the repo has heartbeat after it (a runner restarted in the meantime says nothing, but its bridge is heard from again); that is read here, so no state is kept.
+       LEFT JOIN LATERAL (SELECT v.kind, v.body ->> 'reason' AS reason, v.received_at, vs.runner_id,
+                                 EXISTS (SELECT 1 FROM engine_sessions hs WHERE hs.account_id = k.account_id AND hs.repo_id = k.repo_id AND hs.last_heartbeat_at > v.received_at) AS beat_after
+                            FROM engine_events v JOIN engine_sessions vs ON vs.id = v.session_id AND vs.account_id = v.account_id
+                           WHERE vs.account_id = k.account_id AND vs.repo_id = k.repo_id AND v.kind IN ('bridge_refused', 'bridge_recovered')
+                           ORDER BY v.received_at DESC, v.seq DESC LIMIT 1) br ON true
+       -- The refusing runner's name, resolved like the placed one and joined on both account and repo's account, so another account's runner never names itself here.
+       LEFT JOIN runners brn ON brn.account_id = k.account_id AND brn.id = br.runner_id
+       LEFT JOIN runner_settings brs ON brs.account_id = brn.account_id AND brs.runner_id = brn.id
+       LEFT JOIN users bru ON bru.id = brn.registered_by
        -- The counters that pause uploads: ingest caps every session kind (engine, bridge, detail) at its own 5000 a day and the runner holds the whole repo on any of them, so the binding count is the highest of the newest session of each kind.
        LEFT JOIN LATERAL (SELECT COALESCE(max(CASE WHEN n.quota_day = (now() AT TIME ZONE 'utc')::date THEN n.quota_count ELSE 0 END), 0) AS quota_count
                             FROM (SELECT DISTINCT ON (x.session_kind) x.quota_day, x.quota_count FROM engine_sessions x
@@ -159,6 +194,7 @@ export async function readRepoSessionFacts(client: PoolClient, keys: SessionFact
         state_at: hostStopped ? iso(r.host_at ?? null) : iso(r.sandbox_state_at ?? null),
       },
       quota: quotaOf({ today: r.today, sessionDay: r.today, sessionCount: Number(r.session_count), repoDay: r.repo_day, repoCount: Number(r.repo_count), resetsAt: new Date(r.resets_at) }),
+      bridge: bridgeFactsOf({ kind: r.bridge_kind, reason: r.bridge_reason, at: r.bridge_at, beatAfter: r.bridge_beat_after === true, runnerName: r.bridge_runner_name ?? null }),
     };
   });
 }

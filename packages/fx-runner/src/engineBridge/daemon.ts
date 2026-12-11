@@ -29,6 +29,7 @@ import { Inbox } from "./inbox.js";
 import { BridgeLoop, type BridgeStatus } from "./loop.js";
 import { loadBridgeSettings, type BridgedRepo } from "./settings.js";
 import { createSessionUnit, instanceGuard } from "./sessionUnit.js";
+import { createRefusalReporter } from "./refusalReport.js";
 import { EngineTail } from "./tail.js";
 import type { SessionRegistry, SessionEntry } from "../engineSession/registry.js";
 import type { SendOutcome } from "./upload.js";
@@ -196,6 +197,8 @@ export function startEngineBridge(deps: EngineBridgeDeps): EngineBridge {
   const uidNum = deps.uid ?? -1;
   const units = new Map<number, Unit>();
   const refused = new Map<number, string>();
+  /** D#587 bug 78: says to the cloud, once a change, why a repo is refused and when it is bridged again (a refused repo has no loop of its own to say it). */
+  const refusals = createRefusalReporter({ send: deps.send, clock, bridgeVersion: deps.runnerVersion });
   let swept = false;
   let settings: "ok" | "damaged" = "ok";
   let known: readonly BridgedRepo[] = [];
@@ -353,6 +356,7 @@ export function startEngineBridge(deps: EngineBridgeDeps): EngineBridge {
     const done = Promise.all([own("upload", () => loop.run(abort.signal)), own("command", () => puller.run(abort.signal)), own("dial", () => keeper.run(abort.signal))]);
     units.set(repo.repo_gh_id, { repo, abort, loop, puller, keeper, done });
     refused.delete(repo.repo_gh_id);
+    refusals.started(repo.repo_gh_id);
     log("engine-bridge: started for a repo");
   }
 
@@ -408,6 +412,7 @@ export function startEngineBridge(deps: EngineBridgeDeps): EngineBridge {
       const wanted = new Map(loaded.repos.map((r) => [r.repo_gh_id, r]));
       for (const [id, unit] of [...units]) if (unit.session === undefined && (!wanted.has(id) || !sameBinding(unit.repo, wanted.get(id)!))) await stopUnit(id, "disabled", !wanted.has(id));
       for (const id of [...refused.keys()]) if (!wanted.has(id)) refused.delete(id);
+      refusals.keepOnly(new Set(wanted.keys()));
       if (!deps.accepted()) {
         // A later hello that dropped `engine_bridge_v1` (or was not answered) stops every running repo: it waits for a hello that kept it.
         for (const id of [...units.keys()]) {
@@ -439,6 +444,7 @@ export function startEngineBridge(deps: EngineBridgeDeps): EngineBridge {
               if (version.ok) start(repo, version.version);
               else {
                 const why = `engine_${version.why}`;
+                refusals.refused(id, version.why);
                 // Said once per change in the journal, in plain words: the Team page can only show "engine silent" for a runner that refused the engine's files.
                 if (refused.get(id) !== why) deps.log(why === "engine_unsafe_manifest" ? "engine-bridge: the runner refused a repo's engine install files (engine-install.json, engine/manifest.json or .fulcrumaxe/engine/VERSION): one is a link, owned by another user, writable by others, or too large; with group-write it is mended on its own only in the user's own private group; fix it with chmod go-w on the file, and the bridge starts within seconds" : `engine-bridge: a repo's engine version could not be used (${why})`);
                 refused.set(id, why);
@@ -447,8 +453,10 @@ export function startEngineBridge(deps: EngineBridgeDeps): EngineBridge {
           } catch {
             // fx-swallow-ok: one repo that fails to be judged is refused with a closed word and the others' pass goes on; the error could name a path
             refused.set(id, "unexpected");
+            refusals.refused(id, "unexpected");
           }
         }
+        await refusals.flush();
       }
     }
     await superviseSessions();

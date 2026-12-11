@@ -6793,6 +6793,12 @@ export interface Operations {
           repo_limit: number;
           resets_at: string;
         };
+        bridge: ({
+          state: "refused" | "recovered";
+          reason: ("no_manifest" | "unsafe_manifest" | "bad_version" | "unexpected") | (null);
+          at: string;
+          runner_name: string | null;
+        }) | (null);
         engine_update: ({
           behind: ({
             from: string;
@@ -6896,6 +6902,12 @@ export interface Operations {
         repo_limit: number;
         resets_at: string;
       };
+      bridge: ({
+        state: "refused" | "recovered";
+        reason: ("no_manifest" | "unsafe_manifest" | "bad_version" | "unexpected") | (null);
+        at: string;
+        runner_name: string | null;
+      }) | (null);
       engine_update: ({
         behind: ({
           from: string;

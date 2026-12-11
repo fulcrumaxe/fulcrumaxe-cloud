@@ -158,6 +158,7 @@ describe('engine read routes and settings [pg]', () => {
       quota: { state: 'ok', session_limit: 5000, repo_limit: 20000 },
     });
     expect(r.body.items[0].quota.resets_at).toMatch(/T00:00:00\.000Z$/);
+    expect(r.body.items[0].bridge).toBeNull();
     const asMember = await call(member, 'GET', '/engine/repos');
     expect(asMember.body.items[0].session).toEqual(r.body.items[0].session);
     expect(asMember.body.items[0].quota).toEqual(r.body.items[0].quota);

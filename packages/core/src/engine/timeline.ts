@@ -33,6 +33,8 @@ export const TIMELINE_FIELDS: Readonly<Record<string, readonly string[]>> = {
   host_started: ['reason'],
   host_stopped: ['reason'],
   host_resumed: [],
+  bridge_refused: ['reason'],
+  bridge_recovered: [],
   loop_tick: ['origin', 'duration_s'],
   checkin_tick: ['name', 'origin'],
 };

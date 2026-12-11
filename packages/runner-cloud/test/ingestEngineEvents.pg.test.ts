@@ -211,6 +211,112 @@ describe("engine events ingest [pg]", () => {
     expect(await rows("engine_events")).toBe(3);
   });
 
+  it("takes a refusal and its recovery in the bridge session, and refuses an unknown reason, a field beyond the word, and a refusal mixed with the engine's own events", async () => {
+    const ev = (seq: number, kind: string, inst: string, f: object = {}) => ({ v: 1, seq, ts: T, kind, engine_instance_id: inst, ...f });
+    const bridge = randomUUID();
+    expect((await post(batch([ev(0, "bridge_refused", bridge, { reason: "unsafe_manifest" })], { instanceId: bridge }))).status).toBe(200);
+    expect((await post(batch([ev(1, "bridge_recovered", bridge)], { instanceId: bridge }))).status).toBe(200);
+    expect((await post(batch([ev(2, "bridge_refused", bridge, { reason: "engine_install_is_group_writable" })], { instanceId: bridge }))).status).toBe(400);
+    expect((await post(batch([ev(2, "bridge_refused", bridge, { reason: "unsafe_manifest", file: "engine-install.json" })], { instanceId: bridge }))).status).toBe(400);
+    expect((await post(batch([merged(0), ev(1, "bridge_refused", instance, { reason: "unsafe_manifest" })]))).status).toBe(400);
+    const sessions = (await h.admin.query(`SELECT engine_instance_id, session_kind FROM engine_sessions WHERE account_id = $1`, [A.accountId])).rows;
+    expect(sessions.map((k) => [k.engine_instance_id, k.session_kind])).toEqual([[bridge, "bridge"]]);
+    const stored = (await h.admin.query(`SELECT kind, body FROM engine_events WHERE account_id = $1 ORDER BY seq`, [A.accountId])).rows;
+    expect(stored).toEqual([{ kind: "bridge_refused", body: { reason: "unsafe_manifest" } }, { kind: "bridge_recovered", body: {} }]);
+  });
+
+  // D#587 bug 78: a refusal is the runner saying it did NOT bridge the repo; it is not hearing from the engine. Every row here is written by the real ingest route; the only direct write ages a session's clock.
+  describe("a refusal is not a word from the engine (liveness of the repo)", () => {
+    const ev = (seq: number, kind: string, inst: string, f: object = {}) => ({ v: 1, seq, ts: T, kind, engine_instance_id: inst, ...f });
+    const repoNow = async () => {
+      const { readEngineRepos } = await import("@fx/core/src/engine/panels.js");
+      const r = (await readEngineRepos(h.admin as never, A.accountId)).find((x) => x.repo_id === A.repoId)!;
+      return { liveness: r.liveness, state: r.session.state, heard: r.last_heard_at, bridge: r.bridge };
+    };
+    const refuse = async (inst = randomUUID()) => expect((await post(batch([ev(0, "bridge_refused", inst, { reason: "unsafe_manifest" })], { instanceId: inst }))).status).toBe(200);
+
+    it("a repo with no other session stays never (and not running) after a refusal, and the refusal still shows in the bridge fact", async () => {
+      expect(await repoNow()).toMatchObject({ liveness: "never", state: "never", heard: null, bridge: null });
+      await refuse();
+      const after = await repoNow();
+      expect(after).toMatchObject({ liveness: "never", state: "never", heard: null });
+      expect(after.bridge).toMatchObject({ state: "refused", reason: "unsafe_manifest" });
+      const row = (await h.admin.query(`SELECT last_heard_at, last_heartbeat_at FROM engine_sessions WHERE account_id = $1`, [A.accountId])).rows[0];
+      expect(row.last_heard_at).toBeNull();
+      expect(row.last_heartbeat_at).toBeNull();
+    });
+
+    it("a stale repo stays stale, with its last_heard_at untouched, after a refusal", async () => {
+      const hb = randomUUID();
+      expect((await post(batch([ev(0, "bridge_heartbeat", hb)], { instanceId: hb }))).status).toBe(200);
+      await h.admin.query(`UPDATE engine_sessions SET last_heard_at = now() - interval '1 hour', last_heartbeat_at = now() - interval '1 hour' WHERE account_id = $1`, [A.accountId]);
+      const before = await repoNow();
+      expect(before.liveness).toBe("stale");
+      await refuse();
+      const after = await repoNow();
+      expect(after.liveness).toBe("stale");
+      expect(after.heard).toBe(before.heard);
+      expect(after.bridge).toMatchObject({ state: "refused", reason: "unsafe_manifest" });
+    });
+
+    it("a live repo stays live after a refusal, and a recovery (alone) changes nothing about liveness either", async () => {
+      const hb = randomUUID();
+      expect((await post(batch([ev(0, "bridge_heartbeat", hb)], { instanceId: hb }))).status).toBe(200);
+      expect((await repoNow()).liveness).toBe("live");
+      await refuse();
+      expect((await repoNow()).liveness).toBe("live");
+      const other = randomUUID();
+      expect((await post(batch([ev(0, "bridge_recovered", other)], { instanceId: other }))).status).toBe(200);
+      expect((await repoNow()).liveness).toBe("live");
+    });
+
+    it("an unplaced repo whose only session is a refusal still names the refusing runner in the bridge fact, though no newest session names one", async () => {
+      await h.admin.query(`INSERT INTO runner_settings (runner_id, account_id, name) VALUES ($1, $2, 'Studio laptop')`, [runnerId, A.accountId]);
+      try {
+        await refuse();
+        const { readEngineRepos } = await import("@fx/core/src/engine/panels.js");
+        const r = (await readEngineRepos(h.admin as never, A.accountId)).find((x) => x.repo_id === A.repoId)!;
+        expect(r).toMatchObject({ liveness: "never", runner_id: null, machine_name: null });
+        expect(r.bridge).toMatchObject({ state: "refused", reason: "unsafe_manifest", runner_name: "Studio laptop" });
+      } finally {
+        await h.admin.query(`DELETE FROM runner_settings WHERE runner_id = $1 AND account_id = $2`, [runnerId, A.accountId]);
+      }
+    });
+
+    it("runner B refused and runner A is live on another repo: the refusal names B, never A", async () => {
+      const repo2 = randomUUID();
+      const gh2 = GH + 77;
+      await h.admin.query(`INSERT INTO repos (id, account_id, installation_id, gh_repo_id, product, gh_owner, gh_name, execution_mode) VALUES ($1, $2, $3, $4, 'team', 'acme', 'gadgets', 'runner_local')`, [repo2, A.accountId, A.installationId, gh2]);
+      await h.admin.query(`INSERT INTO engine_bridge_repos (account_id, repo_id) VALUES ($1, $2)`, [A.accountId, repo2]);
+      await h.admin.query(`UPDATE runners SET allowed_repo_ids = ARRAY[$2, $3]::uuid[] WHERE id = $1`, [runnerId, A.repoId, repo2]);
+      const keyB = newKey();
+      const runnerB = await registerKey(h.admin, A.accountId, A.userId, keyB);
+      await h.admin.query(`UPDATE runners SET allowed_repo_ids = ARRAY[$2]::uuid[] WHERE id = $1`, [runnerB, A.repoId]);
+      await h.admin.query(`INSERT INTO runner_settings (runner_id, account_id, name) VALUES ($1, $3, 'Studio laptop'), ($2, $3, 'Basement box')`, [runnerId, runnerB, A.accountId]);
+      try {
+        const hb = randomUUID();
+        expect((await post(batch([ev(0, "bridge_heartbeat", hb)], { instanceId: hb, gh: gh2 }))).status).toBe(200);
+        const bad = randomUUID();
+        expect((await post(batch([ev(0, "bridge_refused", bad, { reason: "unsafe_manifest" })], { instanceId: bad }), keyB)).status).toBe(200);
+        const { readEngineRepos } = await import("@fx/core/src/engine/panels.js");
+        const rows = await readEngineRepos(h.admin as never, A.accountId);
+        expect(rows.find((x) => x.repo_id === A.repoId)!.bridge).toMatchObject({ state: "refused", runner_name: "Basement box" });
+        expect(rows.find((x) => x.repo_id === repo2)!).toMatchObject({ liveness: "live", bridge: null });
+      } finally {
+        await h.admin.query(`DELETE FROM runner_settings WHERE account_id = $1`, [A.accountId]);
+        await h.admin.query(`DELETE FROM engine_sessions WHERE account_id = $1`, [A.accountId]);
+        await h.admin.query(`DELETE FROM engine_bridge_repos WHERE repo_id = $1`, [repo2]);
+        await h.admin.query(`DELETE FROM repos WHERE id = $1`, [repo2]);
+      }
+    });
+
+    it("a refusal-only session left by an older build (heard stamped, never a heartbeat) is ignored by the read: never stays never", async () => {
+      await refuse();
+      await h.admin.query(`UPDATE engine_sessions SET last_heard_at = now() WHERE account_id = $1`, [A.accountId]);
+      expect(await repoNow()).toMatchObject({ liveness: "never", state: "never", heard: null });
+    });
+  });
+
   it("writes exactly one engine.changed per batch that stored something, with no throttle, and none for a refused or replayed batch", async () => {
     const notes = async () => (await h.admin.query(`SELECT payload FROM domain_events WHERE account_id = $1 AND type = 'engine.changed' ORDER BY seq`, [A.accountId])).rows.map((r) => r.payload);
     for (let b = 0; b < 5; b++) expect((await post(batch([merged(b * 2), merged(b * 2 + 1)]))).status).toBe(200);

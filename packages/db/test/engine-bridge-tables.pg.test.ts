@@ -55,6 +55,8 @@ const VALID: Record<string, object> = {
   halt_applied: { halt_epoch: 2, method: 'scope', survivors: 0 },
   bridge_heartbeat: {},
   bridge_dropped: { count: 2, reason: 'redaction' },
+  bridge_refused: { reason: 'unsafe_manifest' },
+  bridge_recovered: {},
 };
 
 /** Engine bridge EB-4 (migration 1027): the closed event shape, row security on every table, the switches, the prune and the owner's delete. */
@@ -118,6 +120,12 @@ describe('engine bridge tables [pg]', () => {
       expect(await closed('agent_started', { spawn_id: 'toolu_1', role: 'executor', background: 'yes', isolation: 'none' })).toBe(false);
       expect(await closed('team_log_line', { line_id: '0123456789abcdef', actor_role: 'a person', category: 'merged' })).toBe(false);
       expect(await closed('merged', [1])).toBe(false);
+      // D#587 bug 78: a refusal carries one closed word, never a free one, a path or nothing; a recovery carries nothing.
+      expect(await closed('bridge_refused', { reason: 'engine_install_is_group_writable' })).toBe(false);
+      expect(await closed('bridge_refused', {})).toBe(false);
+      expect(await closed('bridge_refused', { reason: 'unsafe_manifest', file: 'engine-install.json' })).toBe(false);
+      expect(await closed('bridge_recovered', { reason: 'unsafe_manifest' })).toBe(false);
+      for (const reason of ['no_manifest', 'unsafe_manifest', 'bad_version', 'unexpected']) expect(await closed('bridge_refused', { reason }), reason).toBe(true);
     });
 
     it('refuses free-text and money-named keys at any depth, with the error naming neither a key nor a value', async () => {

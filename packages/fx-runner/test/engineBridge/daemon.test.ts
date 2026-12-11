@@ -253,7 +253,35 @@ describe("starting, per repo, from the cloud's list", () => {
     b = start({ runnerVersion: "0.1.1-rc1" });
     await advanceUntil(() => b.status().repos[0]?.run === "refused");
     expect(b.status().repos[0]!.reason).toBe("bridge_version");
-    expect(ingest.seen).toEqual([]);
+    // D#587 bug 78: the two refusals of the engine's files were told to the cloud (a closed word each); a runner version that is no dotted number has nothing to say it with, so the third says nothing
+    expect([...ingest.sessions.values()].flatMap((x) => x.stored).map((e) => [e.kind, "reason" in e ? e.reason : null])).toEqual([["bridge_refused", "bad_version"], ["bridge_refused", "unsafe_manifest"]]);
+    expect(ingest.seen).toHaveLength(2);
+  });
+
+  it("D#587 bug 78: tells the cloud once why a repo is refused (a closed word, no path) and once when it is bridged again", async () => {
+    saveBridgeSettings(runnerDir, [repoEntry()]);
+    rmSync(path.join(repoRoot, "engine", "manifest.json"));
+    writeFileSync(path.join(root, "elsewhere.json"), JSON.stringify({ engine_version: "1.2.3" }));
+    symlinkSync(path.join(root, "elsewhere.json"), path.join(repoRoot, "engine", "manifest.json"));
+    const words = (): Array<Record<string, unknown>> => [...ingest.sessions.values()].flatMap((x) => x.stored).filter((e) => e.kind === "bridge_refused" || e.kind === "bridge_recovered");
+    const b = start();
+    await advanceUntil(() => words().length === 1);
+    // many more passes, the same refusal: nothing more is said
+    await passTime(120_000);
+    expect(b.status().repos[0]).toMatchObject({ run: "refused", reason: "engine_unsafe_manifest" });
+    expect(words().map((e) => [e.kind, e.reason])).toEqual([["bridge_refused", "unsafe_manifest"]]);
+    expect(JSON.stringify(words())).not.toContain(root);
+    // the install record is mended: the bridge starts and says so, once
+    rmSync(path.join(repoRoot, "engine", "manifest.json"));
+    manifest("1.2.3");
+    await advanceUntil(() => running(b));
+    await advanceUntil(() => words().length === 2);
+    await passTime(60_000);
+    expect(words().map((e) => e.kind)).toEqual(["bridge_refused", "bridge_recovered"]);
+    // both ride in one session of their own, with the runner's own version
+    const own = [...ingest.sessions.entries()].filter(([, x]) => x.stored.some((e) => e.kind === "bridge_refused"));
+    expect(own).toHaveLength(1);
+    expect(own[0]![1].stored.map((e) => e.seq)).toEqual([0, 1]);
   });
 
   it("starts nothing from a settings file that lists one state directory twice", async () => {
