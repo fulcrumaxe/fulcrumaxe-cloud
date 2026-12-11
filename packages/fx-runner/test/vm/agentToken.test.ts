@@ -157,6 +157,22 @@ function agentMemoryHas(pid: number, secret: Buffer): boolean | undefined {
   }
 }
 
+/**
+ * The blindness control for agentMemoryHas: starts a streamed command whose unread stdin is `control` and returns the scan's answer once the
+ * agent holds those bytes. A plain put is not a control: its body is a freed block as soon as the agent has replied, and the agent's next
+ * allocation of that size (its own thread, the connection close) may reuse the block before the scan reads it, so under load it was sometimes
+ * gone. The body of a streamed command is held by the agent for as long as the command runs; the command announces itself once the agent has
+ * read the whole request, so the bytes are in the agent's memory from that moment until the holder is closed (at the end of the test).
+ */
+async function holdControl(a: Running, control: Buffer): Promise<boolean | undefined> {
+  const pidDir = mkdtempSync(path.join(socketTmpRoot(), "fx-pids-"));
+  cleanups.push(() => void rmSync(pidDir, { recursive: true, force: true }));
+  const holder = await ExecStream.open(a.connect, { id: "c1", argv: announcing(path.join(pidDir, "held"), [bin("sleep"), "60"]) }, control);
+  cleanups.push(() => holder.socket.destroy());
+  await pidOf(path.join(pidDir, "held"));
+  return agentMemoryHas(a.pid, control);
+}
+
 describe.skipIf(!hasPython)("reading another process's environment", () => {
   it("finds an entry, and leaves the agent's one read buffer all zero afterwards, whatever the entry held", () => {
     const code = [
@@ -333,17 +349,7 @@ describe.skipIf(!hasPython || unixSocketsRefusedHere || !shmIsTmpfs)("token_put 
     it(`the agent keeps no copy of ${label} in its own memory after a put (bytes the agent really holds are found, so the scan is not blind)`, async (ctx) => {
       const a = await startAgent();
       const control = make();
-      // The control must be bytes the agent is HOLDING while the scan runs. A plain put is not that: its body is a freed block as soon as the
-      // agent has replied, and the agent's next allocation of that size (its own thread, the connection close) may reuse the block before
-      // the scan reads it, so under load the control was sometimes gone. The body of a streamed command is held by the agent for as long as
-      // the command runs; the command announces itself once the agent has read the whole request, so the bytes are in the agent's memory
-      // from that moment to the end of the scan.
-      const pidDir = mkdtempSync(path.join(socketTmpRoot(), "fx-pids-"));
-      cleanups.push(() => void rmSync(pidDir, { recursive: true, force: true }));
-      const holder = await ExecStream.open(a.connect, { id: "c1", argv: announcing(path.join(pidDir, "held"), [bin("sleep"), "60"]) }, control);
-      cleanups.push(() => holder.socket.destroy());
-      await pidOf(path.join(pidDir, "held"));
-      const found = agentMemoryHas(a.pid, control);
+      const found = await holdControl(a, control);
       if (found === undefined) return ctx.skip(); // this host does not let the test read the agent's memory: the real-VM snapshot test covers the property
       expect(found, "the scan finds bytes the agent did hold").toBe(true);
       const token = make();
@@ -355,8 +361,9 @@ describe.skipIf(!hasPython || unixSocketsRefusedHere || !shmIsTmpfs)("token_put 
   it.skipIf(!cgroupOk)("after a launch, a wipe of a live holder, and a kill of a streamed command while a holder runs, the agent's memory still holds no token", async (ctx) => {
     const a = await startAgent();
     const control = bigToken();
-    await a.client.put(path.join(a.secretDir, "control.bin"), control);
-    if (agentMemoryHas(a.pid, control) === undefined) return ctx.skip();
+    const found = await holdControl(a, control);
+    if (found === undefined) return ctx.skip();
+    expect(found, "the scan finds bytes the agent did hold").toBe(true);
     const token = bigToken();
     await a.client.putToken(token);
     // the plain command starts first and the holder last, so the holder has the highest pid and is the last environment a /proc scan reads
