@@ -44,10 +44,10 @@ export function readHeadOrUndefined(target: string, length: number): Buffer | un
 }
 
 /** The file system's answer to `SupportDeps.stat` (job limits): the owner and mode of the file, links followed; a file that cannot be read has none, and the caller refuses it with a fixed reason. */
-export function statOrUndefined(target: string): { uid: number; mode: number } | undefined {
+export function statOrUndefined(target: string): { uid: number; mode: number; gid: number } | undefined {
   try {
     const facts = statSync(target);
-    return { uid: facts.uid, mode: facts.mode };
+    return { uid: facts.uid, mode: facts.mode, gid: facts.gid };
   } catch {
     // fx-swallow-ok: a file that cannot be read has no owner or mode to report
     return undefined;

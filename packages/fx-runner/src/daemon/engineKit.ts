@@ -8,6 +8,9 @@ import type { VerifyServerSpec } from "../verifyBrowser/spec.js";
 import type { InstructionCanaryResult } from "../instructionCanaryState.js";
 import type { GitCapture } from "./git.js";
 
+/** The detail of the `claude_binary_missing` refusal when no runnable copy of the CLI exists at all (as opposed to copies the user-owned rule refused, which carry their own sentence). */
+export const NO_CLAUDE_FOUND = "no runnable claude found on the search path";
+
 /** Runs a program in `cwd` with exactly this environment and no shell; ends its whole process group on the time limit or the signal; keeps the last `tailChars` of its output. */
 export type InstallCapture = (command: string, args: readonly string[], env: Record<string, string>, cwd: string, timeoutMs: number, tailChars: number, signal: AbortSignal | undefined, feed: Buffer | undefined, onLine?: (line: string) => void, onData?: (stream: "stdout" | "stderr", chunk: Buffer) => void) => Promise<{ code: number | null; tail: string; timedOut: boolean; aborted: boolean }>;
 

@@ -14,7 +14,7 @@ import { KEY_MAX_AGE_DAYS, loadRegistration, type Registration } from "../config
 import { CliError } from "../cliError.js";
 import { engineHostToolsWarning, missingEngineHostCommands } from "../engineHostTools.js";
 import type { CommandContext } from "../context.js";
-import type { EngineKit } from "../daemon/engineKit.js";
+import { NO_CLAUDE_FOUND, type EngineKit } from "../daemon/engineKit.js";
 import { ApiKeyError, readApiKey } from "../credentials.js";
 import { cleanEnv } from "../job/cleanEnv.js";
 import { isProtectedDeployment, readCapped } from "../cloud.js";
@@ -411,7 +411,10 @@ export async function doctorCommand(ctx: CommandContext, host: DoctorHost, optio
     line("PASS", "Claude CLI", binaryPath);
   } catch (error) {
     if (!(error instanceof Error) || error.name !== "EngineRefusal") throw error;
-    line("FAIL", "Claude CLI", "not found; install Claude Code, then run doctor again");
+    // A copy that exists but fails the user-owned rule is refused with its own path-free sentence (it says what to change); only "none at all" says to install.
+    const detail = error.message.startsWith("claude_binary_missing: ") ? error.message.slice("claude_binary_missing: ".length) : "";
+    if (detail === "" || detail === NO_CLAUDE_FOUND) line("FAIL", "Claude CLI", "not found; install Claude Code, then run doctor again");
+    else line("FAIL", "Claude CLI", `${detail}; fix that, then run doctor again`);
   }
 
   if (binaryPath !== undefined) {

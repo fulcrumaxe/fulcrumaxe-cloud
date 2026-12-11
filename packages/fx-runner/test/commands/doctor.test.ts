@@ -23,6 +23,7 @@ import { findOnPath } from "../helpers/findOnPath.js";
 import { VERCEL_PROTECTED_ROOT_BODY, ownCloud401Response, vercelProtectedResponse } from "../helpers/vercelProtected.js";
 import type { ScopeSupport } from "../../src/sandbox/jobLimits.js";
 import { testLaunch } from "../helpers/launch.js";
+import { closedDir, everyoneClosedTrust, plantTool, scratchTrust } from "../helpers/userTrust.js";
 
 const SCOPES_OK: ScopeSupport = { ok: true, tools: { systemdRun: "/x/systemd-run", systemctl: "/x/systemctl", env: "/x/env", python3: "/x/python3" }, runtimeDir: "/run/user/1000" };
 
@@ -70,7 +71,7 @@ interface Result {
 async function doctor(over: { host?: Partial<DoctorHost>; fetchFn?: typeof fetch; now?: () => Date; bypass?: CommandContext["bypass"]; sandboxOnly?: boolean } = {}): Promise<Result> {
   const lines: string[] = [];
   const ctx: CommandContext = { stateDir, uid: process.getuid?.(), out: (l) => lines.push(l), err: (l) => lines.push(l), now: over.now ?? (() => new Date()), fetchFn: over.fetchFn ?? ((async () => new Response("", { status: 200 })) as typeof fetch), ...(over.bypass === undefined ? {} : { bypass: over.bypass }) };
-  const host: DoctorHost = { platform: "linux", shellVars: [], engine: createClaudeKit(spawn, { launch: testLaunch() }), home: root, sandbox: fakeSandboxHost(), scopeSupport: SCOPES_OK, closerSupport: { ok: true, python3: "/usr/bin/python3" }, ...over.host };
+  const host: DoctorHost = { platform: "linux", shellVars: [], engine: createClaudeKit(spawn, { launch: testLaunch(), trust: everyoneClosedTrust() }), home: root, sandbox: fakeSandboxHost(), scopeSupport: SCOPES_OK, closerSupport: { ok: true, python3: "/usr/bin/python3" }, ...over.host };
   const code = await doctorCommand(ctx, host, over.sandboxOnly === undefined ? {} : { sandboxOnly: over.sandboxOnly });
   return { code, out: lines.join("\n") };
 }
@@ -193,6 +194,22 @@ describe("each check fails on its own", () => {
     vi.stubEnv("PATH", toolbin); // the host may have a real CLI of its own on its search path
     const result = await doctor();
     expect(levelOf(result.out, "Claude CLI")).toBe("FAIL");
+    expect(result.out).toContain("not found; install Claude Code");
+    expect(levelOf(result.out, "Claude version")).toBeUndefined();
+    expect(result.code).toBe(1);
+  });
+
+  it("a copy of the CLI that exists but fails the user-owned rule is refused with its own sentence, not told to install", async () => {
+    register();
+    const bad = closedDir(path.join(root, "planted-bin"));
+    chmodSync(plantTool(bad, "claude"), 0o775);
+    chmodSync(bad, 0o775);
+    vi.stubEnv("PATH", bad);
+    const result = await doctor({ host: { engine: createClaudeKit(spawn, { launch: testLaunch(), trust: scratchTrust(root) }) } });
+    expect(levelOf(result.out, "Claude CLI")).toBe("FAIL");
+    expect(result.out).toContain("chmod g-w,o-w");
+    expect(result.out).not.toContain("install Claude Code");
+    expect(result.out).not.toContain(root);
     expect(levelOf(result.out, "Claude version")).toBeUndefined();
     expect(result.code).toBe(1);
   });
@@ -448,7 +465,7 @@ describe("shell variables and secrets", () => {
       stdout: (t) => (out += t),
       stderr: (t) => (out += t),
       fetchFn: (async () => new Response("")) as typeof fetch,
-      doctorHost: { platform: "linux", shellVars: ["ANTHROPIC_API_KEY"], engine: createClaudeKit(spawn, { launch: testLaunch() }), home: root, sandbox: fakeSandboxHost(), scopeSupport: SCOPES_OK, closerSupport: { ok: true, python3: "/usr/bin/python3" } },
+      doctorHost: { platform: "linux", shellVars: ["ANTHROPIC_API_KEY"], engine: createClaudeKit(spawn, { launch: testLaunch(), trust: everyoneClosedTrust() }), home: root, sandbox: fakeSandboxHost(), scopeSupport: SCOPES_OK, closerSupport: { ok: true, python3: "/usr/bin/python3" } },
     });
     expect(code).toBe(0);
     expect(out).toContain("ANTHROPIC_API_KEY is set");

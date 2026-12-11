@@ -15,6 +15,7 @@ import type { ScopeSupport } from "../../src/sandbox/jobLimits.js";
 import { makeFake, type Fake } from "../engines/claude/harness.js";
 import { fakeSandboxHost } from "../helpers/fakeSandboxHost.js";
 import { testLaunch } from "../helpers/launch.js";
+import { everyoneClosedTrust } from "../helpers/userTrust.js";
 
 /** D#845 ON-21: the preflight lines of the real doctor over faked kernel readings and a faked network. No real host is asked. */
 const SCOPES_OK: ScopeSupport = { ok: true, tools: { systemdRun: "/x/systemd-run", systemctl: "/x/systemctl", env: "/x/env", python3: "/x/python3" }, runtimeDir: "/run/user/1000" };
@@ -75,7 +76,7 @@ async function doctor(kernel: Kernel | "throws" | "off", net: Net = {}, over: { 
   const host: DoctorHost = {
     platform: over.platform ?? "linux",
     shellVars: [],
-    engine: createClaudeKit(spawn, { launch: testLaunch() }),
+    engine: createClaudeKit(spawn, { launch: testLaunch(), trust: everyoneClosedTrust() }),
     home: root,
     uid: 1000,
     userName: "alex",
@@ -185,7 +186,7 @@ describe("doctor: preflight lines", () => {
     serviceCommand("install", { stateDir, uid: 1000, out: () => undefined, err: () => undefined, now: () => new Date(), fetchFn: fetch }, { home: root, platform: "linux", command: ["/opt/fxr/node", "/opt/fxr/cli.js", "run"], path: "/opt/fxr/bin" });
     const sandbox = fakeSandboxHost({ outcome: { code: 0, stdout: "Linger=no\n", stderr: "", timedOut: false } });
     const lines: string[] = [];
-    const host: DoctorHost = { platform: "linux", shellVars: [], engine: createClaudeKit(spawn, { launch: testLaunch() }), home: root, uid: 1000, userName: "alex", sandbox, scopeSupport: SCOPES_OK, closerSupport: { ok: true, python3: "/usr/bin/python3" }, preflight: { kernel: () => GOOD, lookup: async () => [{ address: "192.0.2.1", family: 4 }] } };
+    const host: DoctorHost = { platform: "linux", shellVars: [], engine: createClaudeKit(spawn, { launch: testLaunch(), trust: everyoneClosedTrust() }), home: root, uid: 1000, userName: "alex", sandbox, scopeSupport: SCOPES_OK, closerSupport: { ok: true, python3: "/usr/bin/python3" }, preflight: { kernel: () => GOOD, lookup: async () => [{ address: "192.0.2.1", family: 4 }] } };
     await doctorCommand({ stateDir, uid: 1000, out: (l) => lines.push(l), err: (l) => lines.push(l), now: () => new Date(), fetchFn: (async () => new Response("", { status: 200 })) as typeof fetch }, host);
     const text = lines.join("\n");
     expect(text).toContain("Stops when you log out: run loginctl enable-linger alex");

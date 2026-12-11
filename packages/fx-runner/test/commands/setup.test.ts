@@ -19,6 +19,7 @@ import { makeFake, type Fake } from "../engines/claude/harness.js";
 import { startFakeDeviceCloud, type FakeDeviceCloud } from "../helpers/fakeDeviceCloud.js";
 import { fakeSandboxHost } from "../helpers/fakeSandboxHost.js";
 import { testLaunch } from "../helpers/launch.js";
+import { everyoneClosedTrust } from "../helpers/userTrust.js";
 
 /** D#845 ON-3: `fx-runner setup` and the device flow, against a fake of the cloud's device routes over a real HTTP connection and the real doctor. */
 // Every key the CLI makes is kept here, so the secret-surface check can look for each one's private part (a failed flow saves none).
@@ -101,7 +102,7 @@ async function runSetup(argv: string[], vm: VmInstallFacts | undefined, over: Pa
       return rig.answers.shift();
     },
   };
-  const doctor: DoctorHost = { platform: "linux", shellVars: [], engine: createClaudeKit(spawn, { launch: testLaunch() }), home: root, sandbox: fakeSandboxHost(), scopeSupport: SCOPES_OK, closerSupport: { ok: true, python3: "/usr/bin/python3" }, ...(rig.preflight === undefined ? {} : { preflight: rig.preflight }), ...(vm === undefined ? {} : { vmInstall: async () => vm }) };
+  const doctor: DoctorHost = { platform: "linux", shellVars: [], engine: createClaudeKit(spawn, { launch: testLaunch(), trust: everyoneClosedTrust() }), home: root, sandbox: fakeSandboxHost(), scopeSupport: SCOPES_OK, closerSupport: { ok: true, python3: "/usr/bin/python3" }, ...(rig.preflight === undefined ? {} : { preflight: rig.preflight }), ...(vm === undefined ? {} : { vmInstall: async () => vm }) };
   const code = await runCli({
     argv,
     home: root,

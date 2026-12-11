@@ -13,6 +13,7 @@ import type { SpawnFn } from "./capture.js";
 import type { LaunchPlace } from "../../launchDir.js";
 import { MIN_CLAUDE_VERSION, versionSupported, type BinarySource } from "./pin.js";
 import { EngineRefusal } from "./refusal.js";
+import { realUserTrust, trustedInterpreters, withFrontPathDirs, type UserTrust } from "../../sandbox/userOwnedTools.js";
 import { DEFAULT_KILL_GRACE_MS, OWN_PROCESS_GROUP, terminateGroup } from "./processGroup.js";
 import { readSessionIndex, recordSession } from "./session.js";
 import { bashSandboxUnusableFor, type SettingsWithDeny } from "./bashSandboxProbe.js";
@@ -58,6 +59,8 @@ export interface EngineConfig {
    * code, and what the engine does with a true answer, are unchanged.
    */
   bashSandboxUnusable?: (settings: SettingsWithDeny, workspace: string, scratchParent: string, probe: { env: Record<string, string>; spawn: SpawnFn; launch: LaunchPlace; shimDirs?: readonly string[] }) => Promise<boolean>;
+  /** Test seam for the file facts the interpreter rule reads (`trustedInterpreters`); every real run leaves it out. */
+  trust?: () => UserTrust;
   /** Metadata-only events: the only run output meant for the cloud. */
   onLocalEvent?: (event: LocalOnlyEvent) => void | Promise<void>;
   /** The agent's near-limit warning (D#6 C43-6); `resetsAtMs` when it named a reset time. Nothing about it is uploaded. */
@@ -149,6 +152,14 @@ export function createClaudeEngine(config: EngineConfig): AgentRuntime & { inter
     const binary = await config.binary(env);
     // The minimum is enforced here too, so a BinarySource other than storedBinarySource cannot get a build below it past the engine.
     if (!versionSupported(binary.version)) throw new EngineRefusal("claude_version_unsupported", `version ${binary.version} is older than ${MIN_CLAUDE_VERSION}; upgrade Claude Code`);
+    // CWE-426: an npm-installed CLI is a script that starts its interpreter by NAME. `limits.wrap` below puts the descriptor closer (or `systemd-run`) first, so the guarded spawn sees only that wrapper and cannot judge the CLI; the
+    // job's own environment therefore carries the trusted interpreter's directory first, decided here from the CLI itself, before the wrap. One that cannot be trusted starts nothing, with the check's one path-free sentence.
+    let jobEnv = env;
+    if (env.PATH !== undefined) {
+      const interpreters = trustedInterpreters(path.basename(binary.path), binary.path, env.PATH, (config.trust ?? realUserTrust)());
+      if (!interpreters.ok) throw new EngineRefusal("claude_binary_missing", interpreters.reason);
+      jobEnv = withFrontPathDirs(env, interpreters.frontDirs, config.envOptions?.frontPathDirs ?? []);
+    }
     if (!(await authPresent(config.credentials.mode, { binaryPath: binary.path, env, spawn: spawnFn, launch: config.launch })).present) throw new EngineRefusal("auth_missing");
 
     const excludes = (opts as EngineStartOptions).excludes;
@@ -169,7 +180,7 @@ export function createClaudeEngine(config: EngineConfig): AgentRuntime & { inter
     // group, the signals and the exit code are the agent's. The agent's environment is the one built above.
     let launch: { command: string; args: string[]; env: Record<string, string> };
     try {
-      launch = config.limits?.wrap({ runId: opts.runId, role: opts.role }, binary.path, argv, env) ?? { command: binary.path, args: argv, env };
+      launch = config.limits?.wrap({ runId: opts.runId, role: opts.role }, binary.path, argv, jobEnv) ?? { command: binary.path, args: argv, env: jobEnv };
     } catch (error) {
       // A machine with no usable descriptor closer starts no job: the agent would inherit every descriptor the runner has open. The reason is the closer's own fixed sentence.
       if (error instanceof JobStartRefused) throw new EngineRefusal("sandbox_unusable", error.reason);

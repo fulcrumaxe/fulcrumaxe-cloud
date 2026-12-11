@@ -6,6 +6,8 @@ import type { LaunchPlace } from "../../launchDir.js";
 import { runCapture, type SpawnFn } from "./capture.js";
 import { shortQuestionEnv } from "../../daemon/cliStubs.js";
 import { EngineRefusal } from "./refusal.js";
+import { NO_CLAUDE_FOUND } from "../../daemon/engineKit.js";
+import { realUserTrust, resolveGuardedToolAmong, trustedInterpreters, withFrontPathDirs, type UserTrust } from "../../sandbox/userOwnedTools.js";
 
 /**
  * The lowest build the runner accepts: the greater of the oldest build the real-binary canary (`scripts/canary.sh`) has
@@ -53,22 +55,44 @@ function assertRunnable(file: string): void {
   }
 }
 
+/** `file` itself when it is a runnable absolute file (links followed), else undefined. A candidate for the trust rule, which judges the path it was found at. */
+export function runnableCandidate(file: string): string | undefined {
+  try {
+    assertRunnable(realpathSync(file));
+    return file;
+  } catch {
+    // fx-swallow-ok: a candidate that is missing or not executable is simply not the one
+    return undefined;
+  }
+}
+
 /**
- * Setup time only (`fx-runner login`): finds `claude` in the directories of `searchPath`, resolves links, and returns
- * its absolute real path to be stored. The search path is an argument, never read here, and nothing at job time calls this.
+ * The first of `candidates` (runnable `claude` files, in order) that passes the user-owned rule (`resolveUserOwnedToolAmong`): owned by the login user or root, not changeable by its group or others, in directories only they can
+ * change. The `claude` CLI is the user's own install (`~/.local/bin`, `~/.local/share/claude`, a version manager), so root-only is not the rule; an earlier copy another user could plant is skipped and a later trusted one is used.
+ * `refusal` is the one path-free sentence of the first refusal when every candidate was refused; undefined with no candidate at all.
  */
-export function resolveClaudePath(searchPath: string): string {
+export function trustedClaudeAmong(candidates: readonly string[], searchPath: string, trust: UserTrust = realUserTrust()): { ok: true; real: string } | { ok: false; refusal: string | undefined } {
+  if (candidates.length === 0) return { ok: false, refusal: undefined };
+  // A copy that is a script (an npm install) also needs an interpreter that passes the rule over `searchPath`; one that has none is skipped like an untrusted copy.
+  const found = resolveGuardedToolAmong("claude", candidates, searchPath, trust);
+  return found.ok ? { ok: true, real: found.real } : { ok: false, refusal: found.reason };
+}
+
+/**
+ * Finds `claude` in the directories of `searchPath` (absolute entries only) and returns its absolute real path. Run at the runner's own start (`run`, `doctor`, `login`), never per job, and never from a job's environment: the
+ * search path is an argument. Only a copy that passes the user-owned rule is returned (`trustedClaudeAmong`); with none runnable, "no runnable claude found"; with copies that all fail the rule, a refusal naming the check (never a path).
+ * Never falls back to an untrusted copy.
+ */
+export function resolveClaudePath(searchPath: string, trust: UserTrust = realUserTrust()): string {
+  const candidates: string[] = [];
   for (const dir of searchPath.split(path.delimiter)) {
     if (dir === "" || !path.isAbsolute(dir)) continue;
-    try {
-      const real = realpathSync(path.join(dir, "claude"));
-      assertRunnable(real);
-      return real;
-    } catch {
-      // fx-swallow-ok: a directory without a runnable claude is simply skipped; none found is refused below
-    }
+    const found = runnableCandidate(path.join(dir, "claude"));
+    if (found !== undefined) candidates.push(found);
   }
-  throw new EngineRefusal("claude_binary_missing", "no runnable claude found on the search path");
+  const picked = trustedClaudeAmong(candidates, searchPath, trust);
+  if (picked.ok) return picked.real;
+  throw new EngineRefusal("claude_binary_missing", picked.refusal ?? NO_CLAUDE_FOUND);
 }
 
 /** The flags `--help` lists, by version. Plain JSON of names, never help text. */

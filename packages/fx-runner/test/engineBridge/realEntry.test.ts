@@ -122,6 +122,14 @@ beforeAll(async () => {
             if (!text.includes(marker)) throw new Error("the pinned-keys table moved; update this test");
             return { contents: text.replace(marker, `${marker}\n  ${JSON.stringify(pin)}: ${JSON.stringify(cmds.keyring)},`), loader: "ts" };
           });
+          // The stand-in CLI lives under the sticky system temp directory, which the user-owned rule (rightly) does not call closed. The bundle's file facts are the one thing replaced: every file and directory is reported as the login's own and closed. The rule and its callers stay the shipped ones.
+          b.onLoad({ filter: /[\\/]src[\\/]sandbox[\\/]userOwnedTools\.ts$/ }, (args) => {
+            const text = readFileSync(args.path, "utf8");
+            const marker = "export function realUserTrust(): UserTrust {";
+            if (!text.includes(marker)) throw new Error("realUserTrust moved; update this test");
+            const closed = `${marker}\n  const base = realUserTrustFacts();\n  return { ...base, io: { ...base.io, stat: () => ({ uid: base.uid, mode: 0o040755 }) } };\n}\nfunction realUserTrustFacts(): UserTrust {`;
+            return { contents: text.replace(marker, closed), loader: "ts" };
+          });
         },
       },
     ],

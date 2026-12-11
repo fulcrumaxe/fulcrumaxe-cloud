@@ -16,8 +16,10 @@
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, rmSync, unlinkSync, writeSync } from "node:fs";
 import path from "node:path";
 import { CLAUDE_AUTH_ORIGINS, CLAUDE_AUTH_URL_PATTERN, type MachineCommandAck, type MachineLoginReport } from "@fulcrumaxe/runner-protocol";
+import { withFrontPathDirs } from "../sandbox/userOwnedTools.js";
+import { shellQuote, type TrustedLoginStart } from "./claudeLoginTrust.js";
 
-/** The name the CLI is resolved by, from the child's search path. Production always uses it; only a test hands the host another name (a stand-in whose name is not the real CLI's). */
+/** The name the CLI is resolved by, from the child's search path. Only a test host (a stand-in found by name) uses it as the command: production runs the trusted ABSOLUTE path (`ClaudeLoginHost.trustedStart`), never a name. */
 export const CLAUDE_CLI_NAME = "claude";
 /** The command for a CLI name: one string the caller controls, never the person's input. */
 export const loginCommandFor = (cliName: string = CLAUDE_CLI_NAME): string => `${cliName} auth login --claudeai`;
@@ -154,8 +156,16 @@ export interface ClaudeLoginHost {
   locateClaude(): string | undefined;
   /** D#845 ON-19c: the absolute path of the installed `gh`, or undefined when there is none. Absent: no GitHub sign-in can start. */
   locateGh?(): string | undefined;
-  /** The name the sign-in command runs the CLI by (looked up on the child's search path). Absent in production, where it is the CLI's own name; a test names a stand-in. */
+  /**
+   * The name the sign-in command runs a STAND-IN CLI by (looked up on the child's search path); only a test sets it. Absent (every real host): `trustedStart` is required, the sign-in runs `script` and the CLI by absolute path, and
+   * both start with the trusted interpreter's directory first on the child's PATH (CWE-426).
+   */
   cliName?: string;
+  /**
+   * CWE-426: for the located CLI, the directories to put first on the child's PATH (its trusted interpreter) and, when `needsScript`, the trusted absolute path of `script`. `{ ok: false }`: something cannot be trusted and
+   * nothing is started. Required unless `cliName` names a stand-in.
+   */
+  trustedStart?(claude: string, needsScript: boolean): TrustedLoginStart;
   /** The fixed-allowlist environment (no credential, no `BROWSER`, no `DISPLAY`); `PATH` is extended here with the CLI's own directory. */
   env(): Record<string, string>;
 }
@@ -193,6 +203,22 @@ interface Session {
   finished: boolean;
   cancel: Array<() => void>;
   settleStart: (outcome: Outcome) => void;
+}
+
+/**
+ * What a sign-in or sign-out starts, decided once from the host (CWE-426): the child's environment with the trusted interpreter's directories first on its PATH, and for a sign-in the absolute `script` path and the
+ * command's CLI word (the absolute CLI path as one shell-quoted word, so the shell inside `script` never looks `claude` up by name). A stand-in host (`cliName`) keeps the by-name start its test is about. `undefined`:
+ * nothing can be trusted (no `trustedStart`, an untrusted interpreter or `script`, or a path that cannot be quoted) and nothing is started.
+ */
+function launchPlan(host: ClaudeLoginHost, claude: string, signIn: boolean): { env: Record<string, string>; command: string; file: string | undefined } | undefined {
+  const base = { ...host.env(), PATH: `${path.dirname(claude)}:${host.env()["PATH"] ?? ""}` };
+  if (host.cliName !== undefined) return { env: base, command: host.cliName, file: undefined };
+  const trusted = host.trustedStart?.(claude, signIn);
+  if (trusted === undefined || !trusted.ok) return undefined;
+  if (!signIn) return { env: withFrontPathDirs(base, trusted.frontDirs), command: CLAUDE_CLI_NAME, file: undefined };
+  const quoted = shellQuote(claude);
+  if (quoted === undefined || trusted.script === undefined) return undefined;
+  return { env: withFrontPathDirs(base, trusted.frontDirs), command: quoted, file: trusted.script };
 }
 
 /** The text with terminal control sequences and carriage returns taken out, so a line can be matched. */
@@ -431,10 +457,14 @@ export function createClaudeLoginRunner(config: {
         if ((error as NodeJS.ErrnoException).code === "EEXIST") return { ok: false, refusal: "failed" };
         return await refuseStart(requestId, "log_unwritable", "failed");
       }
-      const env = { ...config.host.env(), PATH: `${path.dirname(claude)}:${config.host.env()["PATH"] ?? ""}` };
+      const plan = launchPlan(config.host, claude, true);
+      if (plan === undefined) {
+        closeSync(logFd);
+        return await refuseStart(requestId, "claude_missing", "failed");
+      }
       let child: LoginChild;
       try {
-        child = config.host.launch({ file: "script", args: [...loginArgsFor(config.host.cliName)], cwd: prepareWorkDir(workDir, config.uid), env });
+        child = config.host.launch({ file: plan.file ?? "script", args: [...loginArgsFor(plan.command)], cwd: prepareWorkDir(workDir, config.uid), env: plan.env });
       } catch {
         // fx-swallow-ok: a start that throws (or a working directory that is not safe) is reported in fixed words
         closeSync(logFd);
@@ -479,10 +509,11 @@ export function createClaudeLoginRunner(config: {
       if (claude === undefined) return { ok: false, refusal: "failed" };
       loggingOut = true;
       try {
-        const env = { ...config.host.env(), PATH: `${path.dirname(claude)}:${config.host.env()["PATH"] ?? ""}` };
+        const plan = launchPlan(config.host, claude, false);
+        if (plan === undefined) return { ok: false, refusal: "failed" };
         let child: LoginChild;
         try {
-          child = config.host.launch({ file: claude, args: [...CLAUDE_LOGOUT_ARGS], cwd: prepareWorkDir(workDir, config.uid), env });
+          child = config.host.launch({ file: claude, args: [...CLAUDE_LOGOUT_ARGS], cwd: prepareWorkDir(workDir, config.uid), env: plan.env });
         } catch {
           // fx-swallow-ok: a start that throws (or a working directory that is not safe) is a failed sign-out, in fixed words
           return { ok: false, refusal: "failed" };

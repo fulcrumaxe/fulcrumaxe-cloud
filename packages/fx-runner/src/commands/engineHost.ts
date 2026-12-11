@@ -30,6 +30,7 @@ import { REPROBE_INTERVAL_MS } from "../daemon/sandboxGate.js";
 import { updateEngineCheckout, updateLine } from "../engineHost/checkoutUpdate.js";
 import type { PermissionsDetail } from "../engineHost/hostPermissions.js";
 import type { ScopeTools } from "../sandbox/jobLimits.js";
+import { realUserTrust, trustedInterpreters, withFrontPathDirs, type UserTrust } from "../sandbox/userOwnedTools.js";
 import { createSupervisor, type HostChild, type HostEvent, type HostSpawnSpec, type RefusalReason, type StopReason, type TurnResult } from "../engineHost/supervisor.js";
 
 /** What `engine-host start` needs from the machine. Only `bin/fx-runner.mjs` supplies it. */
@@ -56,6 +57,8 @@ export interface EngineHostRuntime {
   launch: (spec: HostSpawnSpec) => HostChild;
   /** A fixed allowlist of variables, built by the caller. No credential is among them. */
   env: Record<string, string>;
+  /** Test seam for the file facts the interpreter check reads; the program's entry point leaves it out (the real file system). */
+  trust?: UserTrust;
   isAlive: (pid: number) => boolean;
   scopeAvailable: () => Promise<boolean>;
   /** The programs of the default launch (`SupervisorDeps.scopeTools`): left out, the supervisor refuses to start as `platform_kill_unverified`. Only `bin/fx-runner.mjs` supplies it. */
@@ -261,6 +264,9 @@ async function startHost(dir: string, ctx: CommandContext, deps: HaltDeps, rt: E
     // fx-swallow-ok: reported as one fixed sentence; the search path is not echoed
     throw new CliError(NO_CLAUDE);
   }
+  // The installed CLI may be a script (an npm install) that starts its interpreter by name; one that cannot be trusted ends the start with the check's one path-free sentence, before anything is spawned.
+  const interpreters = rt.env.PATH === undefined ? ({ ok: true, frontDirs: [] } as const) : trustedInterpreters("claude", claudePath, rt.env.PATH, rt.trust ?? realUserTrust());
+  if (!interpreters.ok) throw new CliError(interpreters.reason);
   const inspected = await rt.inspectClaude(claudePath, ctx.stateDir);
   if (inspected === "host_flags_missing") {
     // before any file is opened and before anything is spawned
@@ -320,8 +326,24 @@ async function startHost(dir: string, ctx: CommandContext, deps: HaltDeps, rt: E
   }
 }
 
+/**
+ * The directories that put the trusted interpreter of a script CLI first on the host child's search path (`trustedInterpreters`), or the refusal sentence when it cannot be trusted. Asked at EVERY cycle, not only the first
+ * start: a person who removes or loosens their node while the host runs must not get a restart that finds `node` by name again.
+ */
+function hostInterpreterDirs(claudePath: string, rt: EngineHostRuntime): { ok: true; dirs: string[] } | { ok: false; reason: string } {
+  if (rt.env.PATH === undefined) return { ok: true, dirs: [] };
+  const found = trustedInterpreters("claude", claudePath, rt.env.PATH, rt.trust ?? realUserTrust());
+  return found.ok ? { ok: true, dirs: found.frontDirs } : found;
+}
+
 /** One host, from its refusals to its end: everything a normal start does, in this order. */
 async function hostCycle(dir: string, ctx: CommandContext, deps: HaltDeps, rt: EngineHostRuntime, home: string, claudePath: string, ctl: RunControl): Promise<CycleResult> {
+  // The interpreter is judged again at each cycle, before any file is opened or anything is spawned; one that cannot be trusted any more ends the process with the check's one path-free sentence (code 1, no wait).
+  const interpreters = hostInterpreterDirs(claudePath, rt);
+  if (!interpreters.ok) {
+    ctx.out(interpreters.reason);
+    return { code: 1, survivors: 0 };
+  }
   const log = openHostLog(dir, deps.uid);
   // D#845 bugs 33 and 47: re-checked at every start, so a checkout an engine update or a person left without the engine's git identity or state files is made whole again. Never stops the start.
   try {
@@ -363,7 +385,7 @@ async function hostCycle(dir: string, ctx: CommandContext, deps: HaltDeps, rt: E
     claudePath,
     readBridgeState: () => readBridgeState(dir, deps.uid),
     launch: rt.launch,
-    env: rt.env,
+    env: withFrontPathDirs(rt.env, interpreters.dirs),
     log,
     emit:
       rt.emit ??

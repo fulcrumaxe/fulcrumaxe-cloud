@@ -17,6 +17,7 @@ import type { VmHostFacts } from "../../src/vm/limits.js";
 import { makeFake, type Fake } from "../engines/claude/harness.js";
 import { fakeSandboxHost } from "../helpers/fakeSandboxHost.js";
 import { testLaunch } from "../helpers/launch.js";
+import { everyoneClosedTrust } from "../helpers/userTrust.js";
 
 const SCOPES_OK: ScopeSupport = { ok: true, tools: { systemdRun: "/x/systemd-run", systemctl: "/x/systemctl", env: "/x/env", python3: "/x/python3" }, runtimeDir: "/run/user/1000" };
 const HOST_PATH = process.env.PATH ?? "";
@@ -55,7 +56,7 @@ const facts = (over: Partial<VmHostFacts> = {}): VmHostFacts => ({ kvm: "present
 async function doctor(vm: VmHostFacts | undefined, platform: NodeJS.Platform = "linux", wired: boolean | "absent" = true, extra: Partial<DoctorHost> = {}): Promise<{ code: number; out: string }> {
   const lines: string[] = [];
   const ctx: CommandContext = { stateDir, uid: process.getuid?.(), out: (l) => lines.push(l), err: (l) => lines.push(l), now: () => new Date(), fetchFn: (async () => new Response("", { status: 200 })) as typeof fetch };
-  const host: DoctorHost = { platform, shellVars: [], engine: createClaudeKit(spawn, { launch: testLaunch() }), home: root, sandbox: fakeSandboxHost(), scopeSupport: SCOPES_OK, closerSupport: { ok: true, python3: "/usr/bin/python3" }, vm, microvmWired: wired === "absent" ? undefined : wired, uid: process.getuid?.(), ...extra };
+  const host: DoctorHost = { platform, shellVars: [], engine: createClaudeKit(spawn, { launch: testLaunch(), trust: everyoneClosedTrust() }), home: root, sandbox: fakeSandboxHost(), scopeSupport: SCOPES_OK, closerSupport: { ok: true, python3: "/usr/bin/python3" }, vm, microvmWired: wired === "absent" ? undefined : wired, uid: process.getuid?.(), ...extra };
   const code = await doctorCommand(ctx, host);
   return { code, out: lines.join("\n") };
 }
@@ -301,7 +302,7 @@ describe("doctor: the VM model token line (D#587 B-6-VMTOKEN)", () => {
     const probeEnvs = async (): Promise<Array<Record<string, string>>> => {
       vi.stubEnv("CLAUDE_CODE_OAUTH_TOKEN", "dev-exported-value");
       const seen: Array<Record<string, string>> = [];
-      const real = createClaudeKit(spawn, { launch: testLaunch() });
+      const real = createClaudeKit(spawn, { launch: testLaunch(), trust: everyoneClosedTrust() });
       const engine = { ...real, inspect: (async (input: Parameters<typeof real.inspect>[0]) => { seen.push(cleanEnv({ mode: "subscription" }, input.envOptions)); return real.inspect(input); }) as typeof real.inspect };
       await doctor(facts(), "linux", true, { engine });
       return seen;
