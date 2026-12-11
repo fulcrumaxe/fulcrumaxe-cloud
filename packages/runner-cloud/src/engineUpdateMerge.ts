@@ -17,8 +17,10 @@ import { githubFailure } from "./setupJobs.js";
  * names the head commit it saw (`sha`), so GitHub itself refuses when it moved, and it uses the first merge method the repository allows (squash, then merge commit, then rebase). A refusal from GitHub is `blocked`, never retried
  * with another method.
  *
- * Nothing here moves the update on. The merge is a pull request event like a person's: the webhook's watch (`engine_update_pr_closed`) takes the update from `await_merge` to its restart. The audit row is written in the same
- * transaction as the call and rolls back with a refusal.
+ * The POST moves nothing on: the merge is a pull request event like a person's, and the webhook's watch (`engine_update_pr_closed`) takes the update from `await_merge` to its restart. The GET does settle the update when the webhook
+ * was lost: it asks GitHub (or, for an update the placed machine's engine already finished, the machine's own report), and when the pull request is merged or closed it moves the update on itself, behind the same fences as the
+ * webhook, and issues the restart. A GET may do this because the caller cannot choose the outcome: it only ever moves to what GitHub or the machine reports, and a second caller finds nothing waiting. The audit row of the POST is
+ * written in the same transaction as the call and rolls back with a refusal.
  */
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -113,6 +115,36 @@ export async function readAwaitingEngineUpdate(client: PoolClient, accountId: st
   return { updateId: u.id, repo: { id: repoId, owner: u.gh_owner, name: u.gh_name }, number: u.pr, head: u.head_sha, to: u.to_version };
 }
 
+/** What the pull request's state on GitHub says about the update: it is in (`merged`), or it was closed without merging (`closed`), or neither (`null`). The fences are the webhook's: this repository's own branch for this update's version, into the default branch. */
+export function pullRequestFate(f: Pick<EngineUpdateMergeFacts, "to">, s: EngineUpdateMergeState | null): "merged" | "closed" | null {
+  if (s === null || !s.sameRepository || s.defaultBranch === null || s.baseRef !== s.defaultBranch || s.headRef !== engineUpdateBranch(f.to)) return null;
+  if (s.merged || s.state === "MERGED") return "merged";
+  return s.state === "CLOSED" ? "closed" : null;
+}
+
+/**
+ * The one way an update leaves `await_merge`, for the webhook and for the card's read alike: `engine_update_pr_closed` (migration 1109) on a tenant session, fenced to the update that waits at this number and this branch. Merged moves the
+ * update to its restart and the installed version to the update's; closed unmerged fails it `pr_closed`. A second call (the late webhook after the read, or the read after the webhook) finds nothing waiting and answers `none`: a no-op.
+ */
+export async function advanceEngineUpdate(client: PoolClient, f: EngineUpdateMergeFacts, merged: boolean): Promise<"finished" | "failed" | "none"> {
+  const { rows } = await client.query<{ r: string }>("SELECT engine_update_pr_closed($1::uuid, $2::int, $3::boolean, $4) AS r", [f.repo.id, f.number, merged, engineUpdateBranch(f.to)]);
+  const r = rows[0]?.r;
+  return r === "finished" || r === "failed" ? r : "none";
+}
+
+/** True when the placed machine's own engine has reported a session, after this update began, at or above the update's version: the machine runs the update, so its pull request is in whatever GitHub's webhook said. */
+export async function engineReportsUpdate(client: PoolClient, accountId: string, f: Pick<EngineUpdateMergeFacts, "updateId" | "repo">): Promise<boolean> {
+  const { rows } = await client.query(
+    `SELECT 1 FROM engine_updates u
+       JOIN engine_sessions es ON es.account_id = u.account_id AND es.repo_id = u.repo_id AND es.session_kind = 'engine'
+       JOIN project_placements pl ON pl.account_id = es.account_id AND pl.repo_id = es.repo_id AND pl.runner_id = es.runner_id
+      WHERE u.account_id = $1 AND u.repo_id = $2 AND u.id = $3 AND u.phase = 'await_merge' AND es.created_at > u.created_at
+        AND es.engine_version ~ '^[0-9]{1,6}\\.[0-9]{1,6}\\.[0-9]{1,6}$' AND string_to_array(es.engine_version, '.')::int[] >= string_to_array(u.to_version, '.')::int[] LIMIT 1`,
+    [accountId, f.repo.id, f.updateId],
+  );
+  return rows.length > 0;
+}
+
 const need = (deps: RunnerCloudDeps, repoId: string): SetupInstallPort => {
   if (!UUID.test(repoId)) throw refuse(404, "not_found", "no such repository");
   return deps.setupInstall ?? (() => { throw refuse(503, "not_configured", "the cloud cannot read GitHub now"); })();
@@ -132,21 +164,48 @@ const MERGE_WORDS: Record<EngineMergeReason, string> = {
   no_checks: "this repository runs no checks on the update",
 };
 
-export interface EngineUpdateMergeRead { pr: number | null; can_merge: boolean; reason: EngineMergeReason | null }
+export interface EngineUpdateMergeRead { pr: number | null; can_merge: boolean; reason: EngineMergeReason | null; /** Present only when this read moved the update on (its webhook never came): `merged` (restarting) or `closed` (failed `pr_closed`). The card reads the list again. */ advanced?: "merged" | "closed" }
 
-/** GET /api/v1/engine/repos/:id/update/merge. An owner or admin, on a session, reads whether the update's pull request can be merged from the card now. Only reads. */
+/**
+ * GET /api/v1/engine/repos/:id/update/merge. An owner or admin, on a session, reads whether the update's pull request can be merged from the card now.
+ *
+ * D#587 bug 79: it is also the way out of a lost webhook. The card asks this on every read while the update waits at step 3, and the answer is already a read of the pull request, so the same answer settles the update: the machine's own engine
+ * reporting the update's version (no GitHub call), or GitHub saying the pull request is merged or closed, moves the update on through `advanceEngineUpdate`, the webhook's own function, so a late webhook is a no-op. It adds no GitHub call
+ * to the read. A merged update then has its restart issued at once (`afterEngineUpdateMerged`).
+ */
 export async function readEngineUpdateMerge(deps: RunnerCloudDeps, principal: SessionPrincipal, repoId: string): Promise<RunnerHttpResponse> {
   const port = need(deps, repoId);
   const id = repoId.toLowerCase();
-  const f = await withTenant(deps.appUserPool, principal.accountId, principal.userId, async (client) => {
+  const tenant = <T>(fn: (client: PoolClient) => Promise<T>) => withTenant(deps.appUserPool, principal.accountId, principal.userId, fn);
+  const f = await tenant(async (client) => {
     const role = await requireMemberRole(client);
     if (role !== "owner" && role !== "admin") throw refuse(403, "forbidden", "only an owner or admin can merge the engine update");
     return readAwaitingEngineUpdate(client, principal.accountId, id);
   });
+  if (f === null) return { status: 200, body: { pr: null, can_merge: false, reason: "not_waiting" } satisfies EngineUpdateMergeRead, headers: NO_STORE };
+  let advanced: "merged" | "closed" | null = null;
+  const settle = async (merged: boolean): Promise<void> => {
+    const out = await tenant((client) => advanceEngineUpdate(client, f, merged));
+    advanced = out === "finished" ? "merged" : out === "failed" ? "closed" : null;
+  };
+  if (await tenant((client) => engineReportsUpdate(client, principal.accountId, f))) await settle(true);
+  let seen: EngineUpdateMergeState | null = null;
+  if (advanced === null) {
+    seen = await github(() => port.engineUpdateMergeState({ repo: f.repo, number: f.number }));
+    const fate = pullRequestFate(f, seen);
+    if (fate !== null) await settle(fate === "merged");
+  }
+  if (advanced === "merged") {
+    try {
+      deps.afterEngineUpdateMerged?.(principal.accountId, id);
+    } catch (error) {
+      // fx-swallow-ok: the restart is the reconcile tick's to issue (it counts a waiting restart as work); the read is already settled and answered
+      (deps.log ?? console.warn)(JSON.stringify({ event: "engine_update.after_merged_failed", code: error instanceof Error ? error.name.slice(0, 64) : "unknown" }));
+    }
+  }
   let body: EngineUpdateMergeRead;
-  if (f === null) body = { pr: null, can_merge: false, reason: "not_waiting" };
+  if (advanced !== null) body = { pr: f.number, can_merge: false, reason: advanced === "merged" ? "merged" : "pr_changed", advanced };
   else {
-    const seen = await github(() => port.engineUpdateMergeState({ repo: f.repo, number: f.number }));
     const verdict = assessEngineUpdateMerge(f, seen);
     body = { pr: f.number, can_merge: verdict.ok, reason: verdict.ok ? null : verdict.reason };
   }

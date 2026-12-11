@@ -265,6 +265,8 @@ export const layoutKey = (repo) => {
 /** D#587: the closed shape of the merge read: whether the pull request can be merged now and, when not, the reason (one of the closed list, else `unknown`). Anything else cannot be merged (fail closed). */
 export function readMergeOffer(raw) {
   if (!isObj(raw)) return { can: false, reason: "unknown" };
+  // Bug 79: the cloud found the pull request merged or closed and moved the update on itself (its webhook was lost); the card reads the list again to show where the update is now.
+  if (raw.advanced === "merged" || raw.advanced === "closed") return { can: false, reason: "merged", advanced: true };
   if (raw.can_merge === true && raw.reason === null) return { can: true, reason: "" };
   return { can: false, reason: raw.can_merge === false && typeof raw.reason === "string" && Object.hasOwn(UPDATE_WORDS.mergeWhy, raw.reason) ? raw.reason : "unknown" };
 }
@@ -738,6 +740,7 @@ export function createOperate({ client, signal, get, set, refresh, aborted, assi
     return clearing === (repo.halted || repo.haltPending);
   };
   const send = (kind, args) => run((id) => client.issue(id, kind, args, signal), OP_WORDS.sent, sendFailure);
+  let advancedFor = ""; // the merge key the cloud last said it moved on: the list is read again once for it, never in a loop if the list still shows the update waiting
   const api = {
     async read(repoId, stale) {
       const st0 = get(), repo0 = st0.repos.find((r) => r.id === repoId), key = repo0 ? layoutKey(repo0) : "";
@@ -749,7 +752,9 @@ export function createOperate({ client, signal, get, set, refresh, aborted, assi
       const [c, d, l, m] = await Promise.allSettled([client.commands(repoId, signal), client.dials(repoId, signal), askLayout ? client.layoutOffer(repoId, signal) : Promise.resolve(null), askMerge ? client.mergeOffer(repoId, signal) : Promise.resolve(null)]);
       if (stale()) return;
       if (askLayout) patch({ layout: l.status === "fulfilled" ? { key, ...readLayoutOffer(l.value) } : null });
-      if (askMerge) patch({ mergeOffer: { key: mkey, ...(m.status === "fulfilled" ? readMergeOffer(m.value) : { can: false, reason: "unknown" }) } });
+      const offer = askMerge ? { key: mkey, ...(m.status === "fulfilled" ? readMergeOffer(m.value) : { can: false, reason: "unknown" }) } : null;
+      if (offer) patch({ mergeOffer: offer });
+      if (offer && offer.advanced === true) { patch({ mergeOffer: null }); if (advancedFor !== mkey) { advancedFor = mkey; void refresh(); } } // the update is no longer waiting: show what is true now (the key is then empty, so this is not asked again)
       const commands = c.status === "fulfilled" ? readCommands(c.value) : null;
       const dials = d.status === "fulfilled" ? readDials(d.value) : null;
       const now = new Date().toISOString();

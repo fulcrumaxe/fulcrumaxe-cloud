@@ -14,7 +14,8 @@ import { createAppRepoVisibility } from "./github/repoVisibility";
 import { createAppRepoIsNew } from "./github/repoIsNew";
 import { createInstallationAccountReader } from "./github/installationAccount";
 import { getWorker } from "./worker";
-import { finishNow, installPrNow } from "./onboardingHandoff";
+import { engineUpdateRestartNow, finishNow, installPrNow } from "./onboardingHandoff";
+import { markWorkPending } from "@fx/core/src/pendingWork";
 import { createAppRunPullRequestPort } from "./github/runnerPullRequest";
 import { openInstallationHttp, readRepoAppIdentity } from "./github/installationHttp";
 import { openForEngineRemoval } from "./github/localOnlyHttp";
@@ -173,6 +174,11 @@ export function runnerDeps(): RunnerCloudDeps {
     afterSetupPush: () => installPrNow(),
     // D#845 Ruling 122: the person's "Merge and continue" click starts the finish phase right after the answer; the webhook and the tick are the backstops.
     afterInstallMerge: (setupId) => finishNow(undefined, setupId),
+    // D#587 bug 79: a merged update found by the card's read (its webhook was lost) restarts the engine now, as the webhook's merge does; the reconcile tick is the backstop.
+    afterEngineUpdateMerged: (accountId, repoId) => {
+      void markWorkPending("reconcile");
+      engineUpdateRestartNow(undefined, accountId, repoId);
+    },
     planePush: (planePush ??= createLivePlanePushPort()),
     setupPush: (setupPush ??= createLiveSetupPushPort()),
     engineRepoToken: (engineRepoToken ??= createLiveEngineRepoTokenPort()),

@@ -147,6 +147,12 @@ export interface RunnerCloudDeps {
    * or the reconcile tick, for that setup alone. It runs after the request's transactions have committed; it must not wait, and one that throws is logged and the merge is still answered. The webhook and the tick stay as backstops.
    */
   afterInstallMerge?: ((setupId: string) => void) | null;
+  /**
+   * D#587 bug 79: called after the update card's merge read moved an engine update from `await_merge` to its restart because GitHub (or the machine's own engine) said the update is in, with no webhook having done it. It is the
+   * webhook's `afterEngineUpdateMerged`: apps/web issues the restart now. It runs after the request's transactions committed, must not wait, and one that throws is logged and the read is still answered; the reconcile tick, which counts a
+   * waiting restart as work, stays the backstop. Absent: only the tick acts.
+   */
+  afterEngineUpdateMerged?: ((accountId: string, repoId: string) => void) | null;
   /** D#845 ON-20a: the install pull request's summary and merge read and write GitHub through this port (the run port plus the install step's calls). Null while it is not configured; the two routes then answer 503 `not_configured`. */
   setupInstall?: SetupInstallPort | null;
   /** Engine bridge EB-4: prices the tokens an engine batch reports (the worker's `recordEngineUsage`). Absent: the tokens are kept and no figure is recorded. */

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { seedAccount, type SeedRefs } from "@fx/db/test/helpers/seed.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
@@ -83,15 +84,16 @@ describe("merging the engine update's pull request from the card [pg]", () => {
       expect(await update(r.updateId)).toMatchObject({ phase: "restart", sub_step: "pr_merged" });
     });
 
-    it("a second click, or a read, after the merge changes nothing: merged at the recorded head answers already, with no second merge call and no second audit row", async () => {
+    it("a second click after the merge changes nothing (merged at the recorded head answers already, no second merge call, no second audit row); the next read finds it merged and moves the update on, once", async () => {
       const r = await rig();
       await mergeEngineUpdate(r.deps, as(r), r.who.repoId);
-      expect(await read(r)).toEqual({ pr: r.number, can_merge: false, reason: "merged" });
       expect(await mergeEngineUpdate(r.deps, as(r), r.who.repoId)).toMatchObject({ status: 200, body: { merged: true, already: true } });
       expect(mergeCalls(r)).toBe(1);
       expect(await audits(r.who.accountId)).toHaveLength(2); // the attempt and its outcome, and nothing for the second click
-      // and once the update moved on, there is nothing waiting
-      await webhookMerged(r);
+      expect(await read(r)).toEqual({ pr: r.number, can_merge: false, reason: "merged", advanced: "merged" });
+      expect((await update(r.updateId)).phase).toBe("restart");
+      // and once the update moved on, there is nothing waiting, and the webhook that comes after finds nothing to do
+      expect(await webhookMerged(r)).toBe("none");
       expect(await read(r)).toEqual({ pr: null, can_merge: false, reason: "not_waiting" });
       expect(await refusal(mergeEngineUpdate(r.deps, as(r), r.who.repoId))).toEqual({ status: 409, code: "not_waiting" });
       expect(mergeCalls(r)).toBe(1);
@@ -143,7 +145,6 @@ describe("merging the engine update's pull request from the card [pg]", () => {
       ["the branch is behind the base", (r) => { r.pr.mergeState = "BEHIND"; }, "behind"],
       ["a review or rule blocks it", (r) => { r.pr.mergeState = "BLOCKED"; }, "blocked"],
       ["a hook gate is on (HAS_HOOKS)", (r) => { r.pr.mergeState = "HAS_HOOKS"; }, "blocked"],
-      ["the pull request was closed without merging", (r) => { r.pr.state = "closed"; }, "pr_changed"],
       ["somebody pushed to the update's branch", (r) => { r.repo.branches.get(BRANCH)!.oid = OTHER; }, "pr_changed"],
       ["its head is a fork's branch", (r) => { r.pr.fork = true; }, "pr_changed"],
       ["its base was changed to another branch", (r) => { r.pr.base = "release"; }, "pr_changed"],
@@ -296,6 +297,201 @@ describe("merging the engine update's pull request from the card [pg]", () => {
       expect(await refusal(mergeEngineUpdate(r.deps, as(r), r.who.repoId))).toEqual({ status: 503, code: "github_unavailable" });
       expect(mergeCalls(r)).toBe(0);
       expect(await audits(r.who.accountId)).toEqual([]);
+    });
+  });
+
+  /**
+   * Bug 79 (live): the pull request was merged while the project was paused, so GitHub's webhook was lost, and nothing else looks at the pull request (no cron, by ruling). The card's own read is the way out.
+   *
+   * State table of the engine update card (phase, the card's words, every way out):
+   *   push        "Step 1 of 4"   in: person's Update click. out: the runner's push report (to pr), the runner's failed report or the job lapsing (failed). Nobody acts: machine_job_expire fails it, never stuck.
+   *   pr          "Step 2 of 4"   in: the runner recorded the pushed commit. out: the reconcile pass opens the pull request (to await_merge), or fails it (pr_open_failed, update_head_changed, pr_scope_refused). Nobody acts: the pass retries on each tick.
+   *   await_merge "Step 3 of 4"   in: the pull request is open and ready. out: (a) the webhook, pull_request closed (merged to restart, closed unmerged to failed pr_closed); (b) THE CARD'S READ (this describe): GitHub says merged or
+   *                               closed, through the same function; (c) the same read, the machine's own engine reporting the update's version (merged and updated by hand on the machine), to restart; (d) the Merge button (the merge lands, then (a) or (b)).
+   *                               Nobody acts: it waits, shown with the pull request link; a person opening the card settles it by (b) or (c).
+   *   restart     "Step 4 of 4"   in: (a), (b) or (c). out: the system start (reconcile tick, or at once after (a) or (b)) sets restarted_at and phase done; or the engine's own session at the new version (derived `applied`). Nobody acts: the tick issues it.
+   *   done        nothing shown   terminal.
+   *   failed      "didn't finish" in: any of the above failing. out: a new Update click, while the project is still behind. Nobody acts: it stays shown with its reason.
+   */
+  describe("bug 79: the webhook was lost, so the card's read moves the update on", () => {
+    const hooks = () => {
+      const calls: Array<[string, string]> = [];
+      return { calls, deps: (r: Rig, over: Record<string, unknown> = {}) => h.deps({ setupInstall: r.deps.setupInstall ?? null, afterEngineUpdateMerged: (a: string, p: string) => { calls.push([a, p]); }, ...over }) };
+    };
+    const setup = async (r: Rig) => (await h.admin.query<{ engine_version: string }>("SELECT engine_version FROM project_setups WHERE account_id = $1 AND repo_id = $2", [r.who.accountId, r.who.repoId])).rows[0]!.engine_version;
+    const touched = async (r: Rig) => (await h.admin.query<{ updated_at: Date }>("SELECT updated_at FROM engine_updates WHERE id = $1", [r.updateId])).rows[0]!.updated_at.toISOString();
+    const gh = (r: Rig) => r.fake.calls.filter((c) => c.label === "A1 EngineUpdateMerge").length;
+    const merge = (r: Rig) => { r.pr.state = "closed"; r.pr.merged = true; r.pr.mergedBy = { login: "someone", type: "User" }; };
+    const placedRunner = async (r: Rig) => (await h.admin.query<{ runner_id: string }>("SELECT runner_id FROM project_placements WHERE account_id = $1 AND repo_id = $2", [r.who.accountId, r.who.repoId])).rows[0]!.runner_id;
+    const session = async (r: Rig, version: string, over: { runner?: string; at?: string } = {}) =>
+      h.admin.query("INSERT INTO engine_sessions (account_id, runner_id, repo_id, engine_instance_id, engine_version, session_kind, created_at) VALUES ($1, $2, $3, $4, $5, 'engine', COALESCE($6::timestamptz, now() + interval '1 minute'))",
+        [r.who.accountId, over.runner ?? (await placedRunner(r)), r.who.repoId, randomUUID(), version, over.at ?? null]);
+
+    it("merged on GitHub with no webhook: one read moves the update to its restart, the installed version to the update's, and issues the restart once", async () => {
+      const r = await rig();
+      const k = hooks();
+      const deps = k.deps(r);
+      merge(r);
+      expect(await setup(r)).toBe("1.0.0");
+      const res = await readEngineUpdateMerge(deps, as(r), r.who.repoId);
+      expect(res.body).toEqual({ pr: r.number, can_merge: false, reason: "merged", advanced: "merged" });
+      expect(await update(r.updateId)).toMatchObject({ phase: "restart", sub_step: "pr_merged", state: "ok" });
+      expect(await setup(r)).toBe("1.2.0");
+      expect(gh(r)).toBe(1);
+      expect(k.calls).toEqual([[r.who.accountId, r.who.repoId]]);
+      // the card read right after shows nothing waiting, asks GitHub nothing and issues nothing
+      expect((await readEngineUpdateMerge(deps, as(r), r.who.repoId)).body).toEqual({ pr: null, can_merge: false, reason: "not_waiting" });
+      expect(gh(r)).toBe(1);
+      expect(k.calls).toHaveLength(1);
+    });
+
+    it("a late webhook after the read is a no-op (merged or closed), and a read after the webhook is the same", async () => {
+      const r = await rig();
+      const k = hooks();
+      merge(r);
+      await readEngineUpdateMerge(k.deps(r), as(r), r.who.repoId);
+      const at = await touched(r);
+      expect(await webhookMerged(r)).toBe("none");
+      expect(await withTenant(h.appPool, r.who.accountId, r.who.userId, async (c) => (await c.query<{ r: string }>("SELECT engine_update_pr_closed($1::uuid, $2::int, false, $3) AS r", [r.who.repoId, r.number, BRANCH])).rows[0]!.r)).toBe("none"); // a late "closed" must not fail it
+      expect(await update(r.updateId)).toMatchObject({ phase: "restart", state: "ok" });
+      expect(await touched(r)).toBe(at);
+      expect(k.calls).toHaveLength(1);
+      // the other order: the webhook first, then a read
+      const r2 = await rig();
+      const k2 = hooks();
+      merge(r2);
+      expect(await webhookMerged(r2)).toBe("finished");
+      expect((await readEngineUpdateMerge(k2.deps(r2), as(r2), r2.who.repoId)).body).toEqual({ pr: null, can_merge: false, reason: "not_waiting" });
+      expect(gh(r2)).toBe(0);
+      expect(k2.calls).toEqual([]);
+    });
+
+    it("rate: a read adds no GitHub call to the one it already made, and a read of a pull request that is still open writes nothing and issues nothing", async () => {
+      const r = await rig();
+      const k = hooks();
+      const at = await touched(r);
+      for (let i = 1; i <= 3; i++) {
+        expect((await readEngineUpdateMerge(k.deps(r), as(r), r.who.repoId)).body).toEqual({ pr: r.number, can_merge: true, reason: null });
+        expect(gh(r)).toBe(i); // exactly one GitHub read per request, the same one that decides the button
+      }
+      expect(await touched(r)).toBe(at);
+      expect(await update(r.updateId)).toMatchObject({ phase: "await_merge" });
+      expect(k.calls).toEqual([]);
+      expect(r.fake.denied).toBe(0);
+    });
+
+    it("closed without merging: the update fails pr_closed (the webhook's own outcome), the installed version stays, nothing restarts, and a late merged delivery cannot revive it", async () => {
+      const r = await rig();
+      const k = hooks();
+      r.pr.state = "closed";
+      const res = await readEngineUpdateMerge(k.deps(r), as(r), r.who.repoId);
+      expect(res.body).toEqual({ pr: r.number, can_merge: false, reason: "pr_changed", advanced: "closed" });
+      expect((await h.admin.query("SELECT phase, state, failure_code FROM engine_updates WHERE id = $1", [r.updateId])).rows[0]).toEqual({ phase: "failed", state: "failed", failure_code: "pr_closed" });
+      expect(await setup(r)).toBe("1.0.0");
+      expect(k.calls).toEqual([]);
+      expect(await webhookMerged(r)).toBe("none");
+      expect(await update(r.updateId)).toMatchObject({ phase: "failed" });
+    });
+
+    it("the same fences as the webhook: another branch, a base that is not the default branch, a fork, or a pull request GitHub no longer has moves nothing", async () => {
+      for (const make of [(r: Rig) => { r.pr.head = "feature/other"; }, (r: Rig) => { r.pr.base = "release"; }, (r: Rig) => { r.pr.fork = true; }, (r: Rig) => { r.repo.pulls.length = 0; }]) {
+        const r = await rig();
+        const k = hooks();
+        merge(r);
+        make(r);
+        const res = await readEngineUpdateMerge(k.deps(r), as(r), r.who.repoId);
+        expect(res.body).toMatchObject({ pr: r.number, can_merge: false });
+        expect(["pr_changed", "merged"]).toContain((res.body as { reason: string }).reason); // never `advanced`: the update is not moved
+        expect((res.body as { advanced?: string }).advanced).toBeUndefined();
+        expect(await update(r.updateId)).toMatchObject({ phase: "await_merge" });
+        expect(k.calls).toEqual([]);
+      }
+    });
+
+    it("a GitHub that cannot be asked is a 503 and the update stays at await_merge for the next read; a restart hook that throws does not fail the read", async () => {
+      const r = await rig();
+      const k = hooks();
+      merge(r);
+      r.fake.inject = { label: /A1 EngineUpdateMerge/, reply: { status: 502, body: { message: "Bad Gateway" } } };
+      expect(await refusal(readEngineUpdateMerge(k.deps(r), as(r), r.who.repoId))).toEqual({ status: 503, code: "github_unavailable" });
+      expect(await update(r.updateId)).toMatchObject({ phase: "await_merge" });
+      const lines: string[] = [];
+      const res = await readEngineUpdateMerge(k.deps(r, { afterEngineUpdateMerged: () => { throw new Error("boom"); }, log: (l: string) => lines.push(l) }), as(r), r.who.repoId);
+      expect(res.body).toMatchObject({ advanced: "merged" });
+      expect(lines.map((l) => JSON.parse(l))).toEqual([{ event: "engine_update.after_merged_failed", code: "Error" }]);
+      expect(await update(r.updateId)).toMatchObject({ phase: "restart" });
+    });
+
+    it("a member is refused before anything is read or moved, and another account's person finds nothing waiting", async () => {
+      const r = await rig();
+      const k = hooks();
+      merge(r);
+      const member = await person(r.who.accountId, "member");
+      expect(await refusal(readEngineUpdateMerge(k.deps(r), as(r, member), r.who.repoId))).toEqual({ status: 403, code: "forbidden" });
+      const other = await seedAccount(h.admin, randomUUID());
+      expect((await readEngineUpdateMerge(k.deps(r), { accountId: other.accountId, userId: other.userId }, r.who.repoId)).body).toEqual({ pr: null, can_merge: false, reason: "not_waiting" });
+      expect(r.fake.calls).toHaveLength(0);
+      expect(await update(r.updateId)).toMatchObject({ phase: "await_merge" });
+    });
+
+    describe("the machine's own engine says the update is in", () => {
+      it("a session of the placed machine at the update's version (or newer, numerically) moves the update on with no GitHub call", async () => {
+        for (const version of ["1.2.0", "1.10.0", "2.0.0"]) {
+          const r = await rig();
+          const k = hooks();
+          await session(r, version);
+          const res = await readEngineUpdateMerge(k.deps(r), as(r), r.who.repoId);
+          expect(res.body, version).toEqual({ pr: r.number, can_merge: false, reason: "merged", advanced: "merged" });
+          expect(r.fake.calls).toHaveLength(0);
+          expect(await update(r.updateId)).toMatchObject({ phase: "restart" });
+          expect(await setup(r)).toBe("1.2.0");
+          expect(k.calls).toHaveLength(1);
+        }
+      });
+
+      it("an older version, a session from before the update began, a session of a machine the project is not placed on, and a detail session do not", async () => {
+        const r = await rig();
+        const k = hooks();
+        const otherRunner = await registerKey(h.admin, r.who.accountId, r.who.userId, newKey());
+        await session(r, "1.1.9");
+        await session(r, "1.2.0", { at: "2020-01-01T00:00:00Z" });
+        await session(r, "1.2.0", { runner: otherRunner });
+        await h.admin.query("INSERT INTO engine_sessions (account_id, runner_id, repo_id, engine_instance_id, engine_version, session_kind, created_at) VALUES ($1, $2, $3, $4, '1.2.0', 'detail', now() + interval '1 minute')", [r.who.accountId, await placedRunner(r), r.who.repoId, randomUUID()]);
+        const res = await readEngineUpdateMerge(k.deps(r), as(r), r.who.repoId);
+        expect(res.body).toEqual({ pr: r.number, can_merge: true, reason: null });
+        expect(gh(r)).toBe(1);
+        expect(await update(r.updateId)).toMatchObject({ phase: "await_merge" });
+        expect(k.calls).toEqual([]);
+      });
+    });
+
+    describe("the fake answers as GitHub does (recorded gh 2.101.0 answers of the same document)", () => {
+      const recorded = JSON.parse(readFileSync(new URL("./fixtures/github-engine-update-merge-gh-2.101.0.json", import.meta.url), "utf8")) as Record<string, { data: { repository: Record<string, unknown> } }>;
+      /** Every key path of a JSON value with the type of each leaf. */
+      const shape = (v: unknown, path = ""): string[] => (v === null ? [`${path}:null`] : Array.isArray(v) ? v.flatMap((x) => shape(x, `${path}[]`)) : typeof v === "object" ? Object.entries(v as object).flatMap(([k, x]) => shape(x, `${path}.${k}`)) : [`${path}:${typeof v}`]);
+
+      it.each([["merged", "merged"], ["closed_unmerged", "closed"]] as const)("a %s pull request: the fake's raw answer has the recorded answer's keys, types and enum values", async (key, how) => {
+        const r = await rig();
+        if (how === "merged") merge(r); else r.pr.state = "closed";
+        const answer = (r.fake as unknown as { gqlEngineUpdateMerge(v: Record<string, unknown>): { body: unknown } }).gqlEngineUpdateMerge({ owner: "acme", name: "widgets", number: r.number }).body as { data: { repository: { pullRequest: Record<string, unknown> } } };
+        const real = recorded[key]!;
+        expect(shape(answer).sort()).toEqual(shape(real).sort());
+        const [fp, rp] = [answer.data.repository.pullRequest, real.data.repository.pullRequest as Record<string, unknown>];
+        for (const k of ["state", "merged", "isDraft"]) expect(fp[k], k).toEqual(rp[k]);
+        if (key === "merged") for (const k of ["mergeable", "mergeStateStatus"]) expect(fp[k], k).toEqual(rp[k]);
+      });
+
+      it.each([["merged", "merged"], ["closed_unmerged", "closed"]] as const)("the recorded %s answer, through the real port, is read as GitHub's own words", async (key, how) => {
+        const r = await rig();
+        const k = hooks();
+        const body = structuredClone(recorded[key]!) as { data: { repository: { pullRequest: { number: number } } } };
+        body.data.repository.pullRequest.number = r.number; // the only value changed: the number of the pull request the rig opened
+        r.fake.inject = { label: /A1 EngineUpdateMerge/, reply: { status: 200, body } };
+        const res = await readEngineUpdateMerge(k.deps(r), as(r), r.who.repoId);
+        // the recorded closed pull request was into a stacked parent, not the default branch: the fences leave it alone; the merged one is into the default branch
+        if (how === "merged") expect(res.body).toMatchObject({ advanced: "merged" });
+        else expect((res.body as { advanced?: string }).advanced).toBeUndefined();
+      });
     });
   });
 });
