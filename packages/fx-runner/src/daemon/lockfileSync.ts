@@ -25,7 +25,7 @@
  *  - a time limit ends the whole process group; the output kept is a capped, redacted tail, and the closed code is all the caller records.
  * The frozen install in the check is not touched or weakened: it still runs frozen, offline, and now finds a lockfile that matches the manifests.
  */
-import { chmodSync, closeSync, constants, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, constants, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import path from "node:path";
 import { JSON_SCHEMA, load } from "js-yaml";
 import { redactShapes } from "@fulcrumaxe/runner-protocol";
@@ -33,6 +33,7 @@ import { MAX_LOCKFILE_BYTES, PM_ON_FAIL_FLAG, projectIsPlain, readRootFile, regi
 import type { InstallCapture } from "./engineKit.js";
 import { GitPathError } from "./git.js";
 import { findTool } from "./nixShell.js";
+import { realPathOrUndefined } from "../sandbox/probeHost.js";
 import { writePnpmUserSettings } from "../sandbox/checkHome.js";
 import { installEnv, type CleanEnvOptions } from "../job/cleanEnv.js";
 import { checkPnpmLock } from "../job/lockfileCheck.js";
@@ -313,12 +314,8 @@ export function createLockfileSync(deps: LockfileSyncDeps): LockfileSync {
         return { kind: "failed", why: "tool_missing" };
       }
       // A corepack shim would let the repo's `packageManager` field pick the pnpm that runs.
-      let real = binary;
-      try {
-        real = realpathSync(binary);
-      } catch {
-        // fx-swallow-ok: a binary that cannot be resolved is run as found; the start itself then fails closed
-      }
+      // The kernel's own resolution; a binary that does not resolve is run as found and the start itself then fails closed. No ownership rule: pnpm runs as the user on the user's own PATH.
+      const real = realPathOrUndefined(binary) ?? binary;
       if (/(^|\/)corepack(\/|$)/.test(real)) {
         clearScratch();
         return refuse("corepack_shim", "pnpm_binary");

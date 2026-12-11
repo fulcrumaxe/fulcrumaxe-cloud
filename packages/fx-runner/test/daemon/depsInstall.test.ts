@@ -293,6 +293,24 @@ describe("regression: the forms the security review used against a line scanner 
     expect(env.COREPACK_ENABLE_AUTO_PIN).toBe("0");
   });
 
+  it("a shim reached through a link whose target has `..` after a linked directory is judged by the kernel's own resolution, and a user-owned pnpm that is not a shim still runs", async () => {
+    // bin/pnpm -> bin/hop/../corepack/pnpm, where hop is a link to a deeper directory: the kernel applies `..` inside the directory hop led to
+    mkdirSync(path.join(bin, "deep", "inner"), { recursive: true });
+    mkdirSync(path.join(bin, "deep", "corepack"));
+    writeFileSync(path.join(bin, "deep", "corepack", "pnpm"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    symlinkSync("deep/inner", path.join(bin, "hop"));
+    symlinkSync("hop/../corepack/pnpm", path.join(bin, "pnpm"));
+    put("pnpm-lock.yaml", PNPM_LOCK);
+    put("package.json", JSON.stringify({ name: "x", packageManager: "pnpm@0.0.1+sha512.deadbeef" }));
+    const r = installer();
+    expect(await r.run()).toEqual({ kind: "refused", reason: "corepack_shim" });
+    expect(r.calls).toEqual([]);
+    // a plain user-owned pnpm (nvm, ~/.local/bin) is the user's own tool: no ownership rule applies to it
+    rmSync(path.join(bin, "pnpm"));
+    fakeManager("pnpm");
+    expect(await installer().run()).toEqual({ kind: "installed" });
+  });
+
   it("the command line pins the registry, store, cache, virtual store and modules directory", () => {
     const args = pnpmArgs({ registry: "https://registry.npmjs.org/", storeDir: "/s", cacheDir: "/c" });
     for (const pinned of ["--registry=https://registry.npmjs.org/", "--config.store-dir=/s", "--config.cache-dir=/c", "--config.virtual-store-dir=node_modules/.pnpm", "--config.modules-dir=node_modules", "--ignore-scripts", "--ignore-pnpmfile", "--frozen-lockfile"]) expect(args).toContain(pinned);

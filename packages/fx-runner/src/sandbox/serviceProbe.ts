@@ -9,11 +9,11 @@
  * Nothing here starts a process itself; every program runs through the injected capture. The probe script names `/proc` only through a join, as the cgroup root is named in jobLimits.ts.
  */
 import path from "node:path";
-import { closerLaunch, detectScopeSupport, type SupportDeps } from "./jobLimits.js";
-import { findTool } from "../daemon/nixShell.js";
+import { closerLaunch, detectScopeSupport, trustIo, type SupportDeps } from "./jobLimits.js";
+import { findTool, findTools } from "../daemon/nixShell.js";
 import type { InstallCapture } from "../daemon/engineKit.js";
 import { serviceFilter } from "./serviceSeccomp.js";
-import { JOB_KEEP_FD, expectedCgroupLimits, scopeProperties, serviceLaunch, serviceRuntime, serviceUnit, type RuntimeView, type ServiceLimits, type ServiceRuntime, type ServiceStartJob, type ServiceTools } from "./serviceSandbox.js";
+import { JOB_KEEP_FD, expectedCgroupLimits, resolveTrustedToolAmong, scopeProperties, serviceLaunch, serviceRuntime, serviceUnit, type RuntimeView, type ServiceLimits, type ServiceRuntime, type ServiceStartJob, type ServiceTools } from "./serviceSandbox.js";
 
 const PROBE_MS = 15_000;
 const SELF_PROBE_MS = 30_000;
@@ -70,17 +70,17 @@ export async function probeServiceLimits(deps: ServiceProbeDeps): Promise<Servic
   const controllers = deps.readText(`/sys/fs/cgroup/user.slice/user-${uid}.slice/user@${uid}.service/cgroup.controllers`)?.split(/\s+/) ?? [];
   for (const need of ["memory", "pids", "cpu"]) if (!controllers.includes(need)) return refuse(`the ${need} controller is not delegated to the user manager`);
   const search = [deps.searchPath, ...(deps.fallbackDirs ?? FALLBACK_DIRS)].join(path.delimiter);
-  // A program that may be one name of a multi-call binary (coreutils' `env`) keeps its own name: only its directory is resolved, so a link in the path cannot be swapped later.
-  const named = (found: string | undefined): string | undefined => {
-    const dir = found === undefined ? undefined : deps.realPath(path.dirname(found));
-    return found === undefined || dir === undefined ? undefined : path.join(dir, path.basename(found));
-  };
-  const prlimit = named(findTool("prlimit", search));
+  // `prlimit` and `bwrap` set up the sandbox, so each comes only from a place nobody but root can change (the scope tools' rule, `resolveTrustedToolAmong`): a copy a login controls earlier on the path is skipped, and when no trusted copy
+  // exists the refusal names the tool and the check. A multi-call name keeps its own name, and a copy reached through the system's own links stays that link, so a system rebuild is followed.
+  const io = trustIo(deps);
+  const prlimitFound = resolveTrustedToolAmong("prlimit", findTools("prlimit", search), io);
+  if (!prlimitFound.ok) return refuse(prlimitFound.missing ? "prlimit was not found" : prlimitFound.reason);
+  const prlimit = prlimitFound.tool;
   // detectScopeSupport found python3 and resolved it to a real ELF program (a wrapper script is refused there, with a fixed reason)
   const python3 = support.tools.python3;
-  const bwrapFound = findTool("bwrap", search);
-  const bwrap = bwrapFound === undefined ? undefined : deps.realPath(bwrapFound);
-  if (prlimit === undefined) return refuse("prlimit was not found");
+  const bwrapFound = resolveTrustedToolAmong("bwrap", findTools("bwrap", search), io);
+  if (!bwrapFound.ok) return refuse(bwrapFound.missing ? "bubblewrap was not found" : bwrapFound.reason);
+  const bwrap = deps.realPath(bwrapFound.tool);
   if (bwrap === undefined) return refuse("bubblewrap was not found");
   const node = await resolveNode22(deps);
   if (node === undefined) return refuse("no Node 22 binary was found");

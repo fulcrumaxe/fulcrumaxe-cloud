@@ -542,6 +542,18 @@ describe("what the update refuses or puts back", () => {
     expect(await subject().run()).toEqual({ kind: "refused", reason: "corepack_shim", check: "pnpm_binary" });
   });
 
+  it("a shim reached through a link with `..` after a linked directory is refused (the kernel's own resolution)", { timeout: REAL_PNPM_TEST_TIMEOUT }, async () => {
+    put("a/package.json", pkg("@x/a", { "@x/b": "workspace:*" }));
+    const dir = path.join(root, "hops");
+    mkdirSync(path.join(dir, "deep", "inner"), { recursive: true });
+    mkdirSync(path.join(dir, "deep", "corepack"));
+    writeFileSync(path.join(dir, "deep", "corepack", "pnpm"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    symlinkSync("deep/inner", path.join(dir, "hop"));
+    symlinkSync("hop/../corepack/pnpm", path.join(dir, "pnpm"));
+    vi.stubEnv("PATH", `${dir}:${process.env.PATH ?? ""}`);
+    expect(await subject().run()).toEqual({ kind: "refused", reason: "corepack_shim", check: "pnpm_binary" });
+  });
+
   it("a pnpm that would rewrite the lockfile in another format version is refused and the original is put back", { timeout: REAL_PNPM_TEST_TIMEOUT }, async () => {
     const original = read("pnpm-lock.yaml");
     put("a/package.json", pkg("@x/a", { "@x/b": "workspace:*" }));
