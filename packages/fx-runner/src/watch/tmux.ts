@@ -4,9 +4,10 @@
  * state directory, with an environment of five names (`tmuxEnv`): no credential is ever in a tmux environment, argument or pane command.
  * The agent is never started by tmux: a pane only renders the job's transcript (`__watch`), and after a take-over runs `__takeover`.
  */
-import { accessSync, constants } from "node:fs";
-import path from "node:path";
 import type { GitCapture } from "../daemon/git.js";
+import { findToolFiles } from "../sandbox/select.js";
+import { trustIo } from "../sandbox/jobLimits.js";
+import { resolveTrustedToolAmong, type CloserPythonIo } from "../sandbox/serviceSandbox.js";
 import { ensurePrivateDir, sessionName, shortId, socketPath, tmuxDir } from "./layout.js";
 
 const TIMEOUT_MS = 10_000;
@@ -19,19 +20,16 @@ export function tmuxEnv(input: { home: string; path: string; stateDir: string; t
 /** The longest socket path a Unix socket can take (sun_path is 104 bytes on macOS, 108 on Linux, with the terminating NUL). */
 export const MAX_SOCKET_PATH_BYTES = 100;
 
-/** The tmux binary on `searchPath`, as an absolute path, or undefined. */
-export function findTmux(searchPath: string): string | undefined {
-  for (const dir of searchPath.split(path.delimiter)) {
-    if (!path.isAbsolute(dir)) continue;
-    const candidate = path.join(dir, "tmux");
-    try {
-      accessSync(candidate, constants.X_OK);
-      return candidate;
-    } catch {
-      // fx-swallow-ok: not executable here; the next directory may hold it
-    }
-  }
-  return undefined;
+export type TrustedTmux = { ok: true; tmux: string } | { ok: false; missing: boolean; reason: string };
+
+/**
+ * D#587 (CWE-426): the runner starts tmux as itself, outside any sandbox, so it comes only from a place nobody but root can change (`resolveTrustedToolAmong`, the rule the scope tools and
+ * `bwrap` follow): a copy a login owns earlier on the path is skipped. Watch mode is a convenience, not a safety property, so with no trusted copy it is OFF (jobs run without a watch
+ * session, and `attach` says why) rather than refusing the runner or running an untrusted binary. `reason` is one fixed sentence naming the tool and the check, never a path.
+ */
+export function findTrustedTmux(searchPath: string, io: CloserPythonIo = trustIo({})): TrustedTmux {
+  const found = resolveTrustedToolAmong("tmux", findToolFiles("tmux", searchPath), io);
+  return found.ok ? { ok: true, tmux: found.tool } : found;
 }
 
 export interface TmuxConfig {

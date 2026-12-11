@@ -1,3 +1,4 @@
+import { withRootTrust } from "../helpers/fakeSandboxHost.js";
 import { execFile, spawn } from "node:child_process";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -186,7 +187,7 @@ export function world(options: { supervise?: boolean; filter?: HostGuestDeps["fi
   mkdirSync(path.dirname(jobsRoot), { recursive: true, mode: 0o700 });
   writeFileSync(path.join(cacheDir, "mirror.txt"), SENTINEL); // another job's file in the denied cache directory
   const guest: HostGuestDeps = {
-    start: spawnIn, host: createSandboxHost(async () => ({ code: null, stdout: "", stderr: "", timedOut: false })), platform: "linux", home, stateDir, binaryDir: engineBin, jobsRoot, cacheDir, searchPath: privateBin,
+    start: spawnIn, host: withRootTrust(createSandboxHost(async () => ({ code: null, stdout: "", stderr: "", timedOut: false }))), platform: "linux", home, stateDir, binaryDir: engineBin, jobsRoot, cacheDir, searchPath: privateBin,
     selfCommand: [process.execPath, bundle], uid: process.getuid?.(), closer: { ok: true, python3: (tools as NonNullable<typeof tools>).python3 }, scope: { tools: tools as NonNullable<typeof tools>, runtimeDir: XDG as string, budget: { memoryBytes: 2 * 1024 ** 3, tasks: 256 } },
     ...(options.filter === undefined ? {} : { filter: options.filter }),
   };

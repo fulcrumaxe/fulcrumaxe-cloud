@@ -1,7 +1,10 @@
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { LaunchPlace } from "../../launchDir.js";
-import { findExecutable } from "../../sandbox/select.js";
+import { findToolFiles } from "../../sandbox/select.js";
+import { shimTarget } from "../../sandbox/toolShims.js";
+import { trustIo } from "../../sandbox/jobLimits.js";
+import { resolveTrustedToolAmong, type CloserPythonIo } from "../../sandbox/serviceSandbox.js";
 import { runCapture, type SpawnFn } from "./capture.js";
 
 /**
@@ -68,14 +71,30 @@ export function makeProbeWorkspace(parent: string): string {
 /** Runs one program with no shell and a time limit; the engine passes its own capture, so the probe starts a process the way the engine does. */
 export type BashProbeRun = (file: string, args: readonly string[]) => Promise<{ code: number | null; stderr?: string }>;
 
+/** The copy of `name` a by-name lookup over `pathValue` finds first, judged by the trust rule: through the runner's own link directory when that comes first (its link target is what is judged), else the entry itself. */
+function judgeFirstOnPath(name: "bwrap" | "socat", pathValue: string, shimDirs: readonly string[], io: CloserPythonIo): "missing" | "untrusted" | { tool: string } {
+  const first = findToolFiles(name, pathValue)[0];
+  if (first === undefined) return "missing";
+  const dir = path.dirname(first);
+  const target = shimDirs.includes(dir) ? shimTarget(dir, name) : first;
+  if (target === undefined) return "untrusted";
+  const judged = resolveTrustedToolAmong(name, [target], io);
+  return judged.ok ? { tool: judged.tool } : "untrusted";
+}
+
 /**
  * Before the agent starts: run a no-op under the shape the CLI gives a Bash call, in a throwaway copy of the workspace layout. True when bubblewrap
  * refuses it with its own error (every Bash call of the job would fail the same way, so the run should end now and say so). Anything else, including no
  * bubblewrap on this machine (macOS), a probe that could not be set up, or a failure that is not bubblewrap's, is not this check's to judge: false.
  */
-export async function bashSandboxUnusable(settings: SettingsWithDeny, workspace: string, env: { PATH?: string }, scratchParent: string, run: BashProbeRun): Promise<boolean> {
-  const bwrap = findExecutable("bwrap", env.PATH ?? "");
-  if (bwrap === undefined) return false;
+export async function bashSandboxUnusable(settings: SettingsWithDeny, workspace: string, env: { PATH?: string }, scratchParent: string, run: BashProbeRun, io: CloserPythonIo = trustIo({}), shimDirs: readonly string[] = []): Promise<boolean> {
+  // D#587 (CWE-426): the CLI starts `bwrap` and `socat` BY NAME from the agent's PATH, so what is judged here is the FIRST copy of each on that final PATH (through the runner's own tool directory, `shimDirs`, when it is first),
+  // never a later trusted one. This starts `bwrap` outside any sandbox, as the runner user, so it must be a copy only root can change. No `bwrap` at all (macOS) is not this check's to judge; a first copy that is not trusted
+  // ends the run now (`sandbox_unusable`): the agent's own shell sandbox would start that very copy, so the job must not go on.
+  const bwrapJudged = judgeFirstOnPath("bwrap", env.PATH ?? "", shimDirs, io);
+  if (bwrapJudged === "missing") return false;
+  if (bwrapJudged === "untrusted" || judgeFirstOnPath("socat", env.PATH ?? "", shimDirs, io) === "untrusted") return true;
+  const bwrap = bwrapJudged.tool;
   try {
     const root = makeProbeWorkspace(scratchParent);
     const out = await run(bwrap, [...bashSandboxArgs(settings, path.resolve(workspace), root), "--", "true"]);
@@ -89,6 +108,6 @@ export async function bashSandboxUnusable(settings: SettingsWithDeny, workspace:
 }
 
 /** The probe as the engine runs it: the process goes through the engine capture (no shell, a time limit, a fresh launch directory), like the version and login questions. */
-export function bashSandboxUnusableFor(settings: SettingsWithDeny, workspace: string, scratchParent: string, opts: { env: Record<string, string>; spawn: SpawnFn; launch: LaunchPlace }): Promise<boolean> {
-  return bashSandboxUnusable(settings, workspace, opts.env, scratchParent, (file, args) => runCapture(opts.spawn, opts.launch, file, args, opts.env, 15_000, 1024, 2048));
+export function bashSandboxUnusableFor(settings: SettingsWithDeny, workspace: string, scratchParent: string, opts: { env: Record<string, string>; spawn: SpawnFn; launch: LaunchPlace; /** TEST ONLY (`trustIo`'s seam); the program's entry point never sets it. */ trust?: Parameters<typeof trustIo>[0]; /** The runner's own tool directory, first on the agent's PATH. */ shimDirs?: readonly string[] }): Promise<boolean> {
+  return bashSandboxUnusable(settings, workspace, opts.env, scratchParent, (file, args) => runCapture(opts.spawn, opts.launch, file, args, opts.env, 15_000, 1024, 2048), trustIo(opts.trust ?? {}), opts.shimDirs ?? []);
 }

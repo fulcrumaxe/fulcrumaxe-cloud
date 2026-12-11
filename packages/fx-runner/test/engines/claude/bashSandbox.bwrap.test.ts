@@ -6,6 +6,8 @@ import { createChangedFiles, createVcsState } from "../../../src/daemon/checkSte
 import { configEnv, guardConfigEnv, type Git, type GitCapture } from "../../../src/daemon/git.js";
 import { pinWorkspaceGit } from "../../../src/daemon/hostRead.js";
 import { bashSandboxArgs, bashSandboxUnusable, editDeniedPaths } from "../../../src/engines/claude/bashSandboxProbe.js";
+import { trustIo } from "../../../src/sandbox/jobLimits.js";
+import { ROOT_TRUST } from "../../helpers/fakeSandboxHost.js";
 import { settingsFor } from "../../../src/engines/claude/settingsFile.js";
 import { SANDBOX_PROTECTED_FILES } from "../../../src/daemon/sandboxStubs.js";
 import { protectedPaths } from "../../../src/sandbox/sandboxSettings.js";
@@ -22,6 +24,8 @@ const BWRAP = ["/run/current-system/sw/bin/bwrap", "/usr/bin/bwrap", "/bin/bwrap
 const usable = BWRAP !== undefined && bwrapCanCreateNamespaces(BWRAP);
 
 let root: string;
+/** The real bwrap is on this machine's PATH wherever it sits; the trust rule has its own tests (`sandbox/trustedJobTools.test.ts`). */
+const ROOT_IO = trustIo(ROOT_TRUST);
 const SANDBOX = { enabled: true, filesystem: { denyRead: ["~"] } };
 
 /** A fresh git workspace with one commit (the CLI's placeholders are made in it by the first bubblewrap run, so each scenario gets its own). */
@@ -205,8 +209,8 @@ describe.skipIf(!usable)("the agent's Bash starts under the job's own file rules
     const ws = newWorkspace("probe");
     const scratch = path.join(root, "probe-scratch");
     const env = { PATH: process.env["PATH"] ?? "" };
-    expect(await bashSandboxUnusable(shippedSettings(ws), ws, env, scratch, runReal)).toBe(true);
-    expect(await bashSandboxUnusable(settingsOf(ws), ws, env, scratch, runReal)).toBe(false);
+    expect(await bashSandboxUnusable(shippedSettings(ws), ws, env, scratch, runReal, ROOT_IO)).toBe(true);
+    expect(await bashSandboxUnusable(settingsOf(ws), ws, env, scratch, runReal, ROOT_IO)).toBe(false);
     expect(existsSync(path.join(ws, ".git", "config.lock"))).toBe(false);
   });
 });
@@ -218,7 +222,7 @@ describe("the start-up probe judgement of what it sees", () => {
   const withBwrap = BWRAP === undefined ? { PATH: "" } : { PATH: path.dirname(BWRAP) };
 
   it.skipIf(BWRAP === undefined)("only a bubblewrap error is an unusable sandbox; any other failure, or a run that could not start, is not", async () => {
-    const judged = (out: { code: number | null; stderr?: string }) => bashSandboxUnusable(settings, "/ws", withBwrap, scratch, async () => out);
+    const judged = (out: { code: number | null; stderr?: string }) => bashSandboxUnusable(settings, "/ws", withBwrap, scratch, async () => out, ROOT_IO);
     expect(await judged({ code: 1, stderr: "bwrap: Cannot create file x: Read-only file system" })).toBe(true);
     expect(await judged({ code: 1, stderr: "some other failure" })).toBe(false);
     expect(await judged({ code: null })).toBe(false);
@@ -227,6 +231,6 @@ describe("the start-up probe judgement of what it sees", () => {
   });
 
   it("a machine with no bubblewrap on the agent PATH (macOS) is never judged", async () => {
-    expect(await bashSandboxUnusable(settings, "/ws", { PATH: "/nonexistent-dir" }, scratch, async () => ({ code: 1, stderr: "bwrap: x" }))).toBe(false);
+    expect(await bashSandboxUnusable(settings, "/ws", { PATH: "/nonexistent-dir" }, scratch, async () => ({ code: 1, stderr: "bwrap: x" }), ROOT_IO)).toBe(false);
   });
 });

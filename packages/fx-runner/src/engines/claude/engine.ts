@@ -57,7 +57,7 @@ export interface EngineConfig {
    * machine's own bubblewrap. A test about engine behaviour on a host where bubblewrap cannot nest (inside the runner's own check sandbox) answers it itself; the refusal
    * code, and what the engine does with a true answer, are unchanged.
    */
-  bashSandboxUnusable?: (settings: SettingsWithDeny, workspace: string, scratchParent: string, probe: { env: Record<string, string>; spawn: SpawnFn; launch: LaunchPlace }) => Promise<boolean>;
+  bashSandboxUnusable?: (settings: SettingsWithDeny, workspace: string, scratchParent: string, probe: { env: Record<string, string>; spawn: SpawnFn; launch: LaunchPlace; shimDirs?: readonly string[] }) => Promise<boolean>;
   /** Metadata-only events: the only run output meant for the cloud. */
   onLocalEvent?: (event: LocalOnlyEvent) => void | Promise<void>;
   /** The agent's near-limit warning (D#6 C43-6); `resetsAtMs` when it named a reset time. Nothing about it is uploaded. */
@@ -160,7 +160,7 @@ export function createClaudeEngine(config: EngineConfig): AgentRuntime & { inter
     // A run id that is started again (a re-claim after a crash) must not read the last attempt's answer or trip over its browser folders.
     if (browserMethod === "playwright_runner") clearVerifyLeftovers(jobDir);
     // The shell sandbox must be able to start a Bash call under this job's own rules. If bubblewrap refuses, every Bash call would fail and the agent would loop to "incomplete", so the run ends now.
-    if (await (config.bashSandboxUnusable ?? bashSandboxUnusableFor)(files.settings, workdir, path.join(jobDir, "probe"), { env, spawn: spawnFn, launch: config.launch })) throw new EngineRefusal("sandbox_unusable");
+    if (await (config.bashSandboxUnusable ?? bashSandboxUnusableFor)(files.settings, workdir, path.join(jobDir, "probe"), { env, spawn: spawnFn, launch: config.launch, shimDirs: config.envOptions?.frontPathDirs ?? [] })) throw new EngineRefusal("sandbox_unusable");
     const argv = claudeArgv({ cliModel: opts.model, roleTools, allowRules: [...confineFileTools(roleTools, path.resolve(workdir)), ...((opts as EngineStartOptions).spillDir === undefined ? [] : readRulesFor((opts as EngineStartOptions).spillDir!))], ...files, chrome: chromeFlagFor(opts.role, (opts as EngineStartOptions).browserMethod), ...(structuredSchemaFor(opts.role) === undefined ? {} : { jsonSchema: structuredSchemaFor(opts.role)! }), ...(resumeSessionId === undefined ? {} : { resumeSessionId }) });
     const secrets = [env.ANTHROPIC_API_KEY, env[SUBSCRIPTION_TOKEN_VAR]].filter((value): value is string => typeof value === "string");
     const log = createRunLog(config.logDir, opts.runId, secrets);

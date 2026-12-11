@@ -15,7 +15,8 @@ import { cacheRootsFor } from "../daemon/mirror.js";
 import { cleanEnv } from "../job/cleanEnv.js";
 import { SandboxRefused, wslFacts, type WslMachine } from "./platform.js";
 import { sandboxSettings } from "./sandboxSettings.js";
-import { resolveSandboxTools } from "./select.js";
+import { resolveSandboxTools, type TrustSeam } from "./select.js";
+import { trustIo } from "./jobLimits.js";
 
 /** Why the sandbox cannot start. Closed set; the reason code is the only detail that may leave the machine. */
 export const SANDBOX_REASONS = ["bwrap_missing", "socat_missing", "userns_disabled", "apparmor_userns_restricted", "probe_failed_other"] as const;
@@ -39,6 +40,8 @@ export interface SandboxHost {
   sysctl(name: string): Promise<string | undefined>;
   /** What only the entry point can say about WSL2 (D#587 B-9). Absent in a host that has no way to ask: the interop entry then reads as absent. */
   wsl?: WslMachine | undefined;
+  /** TEST ONLY: made-up file owners and real paths for the tool trust rule (`trustIo`). The program's entry point never sets it, so the real file system always answers. */
+  testOnlyTrust?: TrustSeam | undefined;
 }
 
 export interface SandboxProbeInput {
@@ -220,7 +223,7 @@ export function sandboxLaunch(input: SandboxProbeInput, settings: Record<string,
   }
   try {
     // Absolute paths found on the search path, and a refusal for a missing tool, exactly as the tier check gives them.
-    const tools = resolveSandboxTools(searchPath, { platform: input.platform, ...wslFacts(host.wsl) });
+    const tools = resolveSandboxTools(searchPath, { platform: input.platform, ...wslFacts(host.wsl) }, trustIo(host.testOnlyTrust ?? {}));
     if (tools === undefined) return { ok: false, result: failure("probe_failed_other", "no sandbox tool is needed here") };
     const binds = readFiles.flatMap((file) => ["--ro-bind-try", file, file]);
     return { ok: true, tool: tools.bwrap, kind: "bubblewrap", args: [...bwrapArgs(settings, (target) => host.isDir(target), coverDeniedFiles ? (target) => host.isFile(target) : undefined, coverDeniedFiles), ...binds, "--", ...command] };
@@ -228,6 +231,8 @@ export function sandboxLaunch(input: SandboxProbeInput, settings: Record<string,
     if (!(error instanceof SandboxRefused)) throw error;
     if (error.code === "bubblewrap_missing") return { ok: false, result: failure("bwrap_missing") };
     if (error.code === "socat_missing") return { ok: false, result: failure("socat_missing") };
+    // The tool is there but no copy of it is one only root can change: nothing is started, and the sentence names the tool and the check, never a path.
+    if (error.code === "bubblewrap_untrusted" || error.code === "socat_untrusted") return { ok: false, result: failure("probe_failed_other", `the job sandbox is off: ${error.message.replace(/^[a-z_]+: /, "")}`) };
     return { ok: false, result: failure("probe_failed_other", `this platform is not supported (${error.code})`) };
   }
 }

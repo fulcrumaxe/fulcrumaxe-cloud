@@ -1,3 +1,4 @@
+import { withRootTrust } from "../helpers/fakeSandboxHost.js";
 import { spawn, spawnSync } from "node:child_process";
 import { closeSync, existsSync, lstatSync, mkdirSync, openSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import net from "node:net";
@@ -57,7 +58,7 @@ const start: InstallCapture = (command, args, env, cwd, timeoutMs, tailChars, si
 function depsFor(): HostGuestDeps {
   return {
     start,
-    host: createSandboxHost(async () => ({ code: null, stdout: "", stderr: "", timedOut: false })),
+    host: withRootTrust(createSandboxHost(async () => ({ code: null, stdout: "", stderr: "", timedOut: false }))),
     platform: "linux",
     home,
     stateDir,

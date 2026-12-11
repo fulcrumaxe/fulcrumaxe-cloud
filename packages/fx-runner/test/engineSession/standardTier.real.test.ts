@@ -1,3 +1,4 @@
+import { withRootTrust } from "../helpers/fakeSandboxHost.js";
 import { execFile, spawn } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -75,7 +76,7 @@ function world(options: { xdg?: string | undefined; isTmpfs?: (dir: string) => b
   const jobsRoot = path.join(cacheDir, "engine-sessions", "roots");
   mkdirSync(path.dirname(jobsRoot), { recursive: true, mode: 0o700 });
   const guest: HostGuestDeps = {
-    start: spawnIn, host: createSandboxHost(async () => ({ code: null, stdout: "", stderr: "", timedOut: false })), platform: "linux", home, stateDir, binaryDir: path.join(base, "engine-bin"), jobsRoot, cacheDir, searchPath: privateBin,
+    start: spawnIn, host: withRootTrust(createSandboxHost(async () => ({ code: null, stdout: "", stderr: "", timedOut: false }))), platform: "linux", home, stateDir, binaryDir: path.join(base, "engine-bin"), jobsRoot, cacheDir, searchPath: privateBin,
     selfCommand: [process.execPath, bundle], uid: process.getuid?.(), closer: { ok: true, python3: (tools as NonNullable<typeof tools>).python3 }, scope: { tools: tools as NonNullable<typeof tools>, runtimeDir: XDG as string, budget: { memoryBytes: 2 * 1024 ** 3, tasks: 256 } },
   };
   const parts = createStandardSessionParts({ guest, xdgRuntimeDir: "xdg" in options ? options.xdg : XDG, capture: run, ...(options.isTmpfs === undefined ? {} : { isTmpfs: options.isTmpfs }) });

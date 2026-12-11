@@ -68,13 +68,20 @@ describe("sandbox_unusable: the probe before the agent starts", () => {
     const seamed = createClaudeKit(spawn, { launch: testLaunch(), bashSandboxUnusable: async () => true }).makeRuntime(input);
     await expect(seamed.start(rig.startOptions())).rejects.toMatchObject({ code: "sandbox_unusable" });
 
-    // No seam: the machine's bubblewrap decides. A tool that refuses with bubblewrap's own words ends the run, so the real probe is what ran.
+    // No seam: the machine's bubblewrap decides, so the real probe is what ran. The script below is owned by the test user, so it is never a trusted copy: the machine's own trusted bwrap
+    // decides instead (the run goes on with it, or ends as sandbox_unusable where that bwrap cannot make namespaces), and the planted script never runs (the refusal itself is in `sandbox/trustedJobTools.test.ts`).
     const dir = path.join(rig.root, "tools");
+    const marker = path.join(rig.root, "planted-ran");
     mkdirSync(dir);
-    writeFileSync(path.join(dir, "bwrap"), `#!/bin/sh\necho "bwrap: refused" >&2; exit 1\n`);
+    writeFileSync(path.join(dir, "bwrap"), `#!/bin/sh\ntouch '${marker}'\necho "bwrap: refused" >&2; exit 1\n`);
     chmodSync(path.join(dir, "bwrap"), 0o755);
     vi.stubEnv("PATH", `${dir}:${process.env["PATH"] ?? ""}`);
     const plain = createClaudeKit(spawn, { launch: testLaunch() }).makeRuntime(input);
-    await expect(plain.start(rig.startOptions())).rejects.toMatchObject({ code: "sandbox_unusable" });
+    try {
+      await outcomeOf((await plain.start(rig.startOptions())).handle);
+    } catch (error) {
+      expect(error).toMatchObject({ code: "sandbox_unusable" });
+    }
+    expect(existsSync(marker)).toBe(false);
   });
 });

@@ -1,3 +1,4 @@
+import { statSync } from "node:fs";
 import { PROBE_MARKER, type SandboxHost } from "../../src/sandbox/probe.js";
 
 export interface RunCall {
@@ -12,6 +13,20 @@ type Outcome = { code: number | null; stdout: string; stderr: string; timedOut: 
 export const PASSING: Outcome = { code: 0, stdout: PROBE_MARKER, stderr: "", timedOut: false };
 export const failing = (stderr: string, code: number | null = 1): Outcome => ({ code, stdout: "", stderr, timedOut: false });
 
+/** Every made-up temp path is root's and closed, so a script standing in for bwrap or tmux counts as trusted (the tool trust rule has its own tests). TEST ONLY. */
+export const ROOT_TRUST: NonNullable<SandboxHost["testOnlyTrust"]> = {
+  testOnlyRealPath: (target) => target,
+  testOnlySkipLinkWalk: true,
+  // The real kind of file (a directory is not a program), root as the owner, closed to everyone else.
+  stat: (target) => {
+    try {
+      return { uid: 0, mode: (statSync(target).mode & 0o170000) | 0o755 };
+    } catch {
+      return undefined;
+    }
+  },
+};
+
 export interface FakeSandboxHost extends SandboxHost {
   calls: RunCall[];
 }
@@ -25,6 +40,7 @@ export function fakeSandboxHost(over: { files?: Record<string, string>; sysctls?
   return {
     calls,
     wsl,
+    testOnlyTrust: ROOT_TRUST,
     run: async (command, args, env, timeoutMs) => {
       calls.push({ command, args, env, timeoutMs });
       return over.outcome ?? PASSING;
@@ -34,4 +50,9 @@ export function fakeSandboxHost(over: { files?: Record<string, string>; sysctls?
     isFile: (target) => Object.hasOwn(files, target),
     readText: (target) => (Object.hasOwn(files, target) ? files[target] : undefined),
   };
+}
+
+/** A host with the tool trust rule answered as if every made-up temp tool were root's (a rig whose private tool directory holds copies or links the test user owns). TEST ONLY. */
+export function withRootTrust<T extends SandboxHost>(host: T): T {
+  return { ...host, testOnlyTrust: ROOT_TRUST };
 }

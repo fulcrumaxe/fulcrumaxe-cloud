@@ -220,6 +220,7 @@ export const ALLOWED_BUILTINS: Readonly<Record<string, readonly string[]>> = {
   "src/sandbox/hostSandbox.ts": ["fs", "path"],
   "src/sandbox/platform.ts": ["os"],
   "src/sandbox/select.ts": ["fs", "path"],
+  "src/sandbox/toolShims.ts": ["fs", "path"], // CWE-426: the runner's own directory of two links (bwrap, socat) under its private state directory, made and read with no-follow calls; it starts no program
   "src/sandbox/probe.ts": ["path"], // the sandbox probe (`doctor`): paths for the probe's rules; the machine itself is reached only through its host argument
   "src/sandbox/wslGate.ts": ["path"], // D#587 B-9b: path joins for the probe's settings; every process start goes through the injected SandboxHost
   "src/sandbox/wslChecks.ts": ["path"], // D#587 B-9: path normalisation for the WSL2 doctor checks (mount points, deny entries, runner directories); the machine is reached only through the injected reader and WslMachine

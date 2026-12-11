@@ -1,3 +1,4 @@
+import { withRootTrust } from "../helpers/fakeSandboxHost.js";
 import { spawn } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -71,7 +72,7 @@ const EXEC_RC = 'PATH="$HOME/default-bin" exec "$BASH" --noprofile --norc -c "${
 
 /** A host whose process start is the real shell-less capture. With `unwrap`, the sandbox tool is skipped and the command after `--` runs directly (the rc files are then read from HOME as they are). */
 function realHost(unwrap: boolean): SandboxHost & { calls: string[][] } {
-  const inner = createSandboxHost(createClaudeKit(spawn, { launch: testLaunch() }).captureWithStderr);
+  const inner = withRootTrust(createSandboxHost(createClaudeKit(spawn, { launch: testLaunch() }).captureWithStderr));
   const calls: string[][] = [];
   return {
     ...inner,

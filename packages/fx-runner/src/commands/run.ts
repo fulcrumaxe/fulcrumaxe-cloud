@@ -63,7 +63,7 @@ import { createRepoLookup } from "../engineSession/repoLookup.js";
 import { createSetupRepos } from "../setup/setupRepos.js";
 import { daemonInventorySource, daemonSandboxLifecycle } from "../vm/sandboxd/management.js";
 import { createMicrovmGate } from "../daemon/microvmGate.js";
-import { budgetsOf, capUnenforced, createCloserLimits, createLiveJobLimits, detectCloser, detectScopeSupport, findScopeToolPaths, JOBS_REFUSED_LINE, setUpJobLimits, UNENFORCED_LINE, type Budgets, type CloserSupport, type JobLimits } from "../sandbox/jobLimits.js";
+import { budgetsOf, capUnenforced, createCloserLimits, createLiveJobLimits, detectCloser, detectScopeSupport, findScopeToolPaths, JOBS_REFUSED_LINE, setUpJobLimits, trustIo, UNENFORCED_LINE, type Budgets, type CloserSupport, type JobLimits } from "../sandbox/jobLimits.js";
 import { createJobsInHand } from "../daemon/jobsInHand.js";
 import { readVerifyAnswer } from "../daemon/answerFile.js";
 import { createVerifyLocal } from "../daemon/verifyLocal.js";
@@ -128,12 +128,13 @@ import { createHostSandbox } from "../sandbox/hostSandbox.js";
 import { SandboxRefused, wslFacts } from "../sandbox/platform.js";
 import { MIRRORED_NETWORKING_COPY, clearWsl } from "../sandbox/wslGate.js";
 import { refusalNotice } from "../platformSupport.js";
-import { probeMachine, type SandboxHost } from "../sandbox/probe.js";
+import { probeMachine, type SandboxHost, type SandboxProbeResult } from "../sandbox/probe.js";
+import { prepareToolShims } from "../sandbox/toolShims.js";
 import { pathsOverlap } from "../sandbox/sandboxSettings.js";
-import { commandOnPath, resolveSandboxTools, sandboxToolDirs, selectTier } from "../sandbox/select.js";
+import { commandOnPath, isToolRefusal, resolveSandboxTools, sandboxToolDirs, selectTier } from "../sandbox/select.js";
 import { describeToolchain, resolveToolchain, toolchainPathDirs, toolchainReadPaths } from "../sandbox/toolchain.js";
 import { socketPath } from "../watch/layout.js";
-import { MAX_SOCKET_PATH_BYTES, findTmux, tmuxEnv } from "../watch/tmux.js";
+import { MAX_SOCKET_PATH_BYTES, findTrustedTmux, tmuxEnv } from "../watch/tmux.js";
 
 export const LEDGER_FILE = "jobs.ledger";
 const DEFAULT_MODEL = "sonnet";
@@ -290,12 +291,41 @@ export function readyOrCode(refresh: () => void, ctx: CommandContext): string | 
   }
 }
 
-/** Where bubblewrap and socat are, as the directories to put on the agent's PATH. Empty when a tool is missing: the probe says so, and the gate holds. */
+/** Where bubblewrap and socat are, as the directories to put on the agent's PATH. Empty when a tool is missing, or present with no copy only root can change: the probe says so (it takes the same trusted lookup), and the gate holds. */
 function sandboxDirs(host: RunHost, searchPath: string): string[] {
   try {
-    return sandboxToolDirs(resolveSandboxTools(searchPath, { platform: host.platform, ...wslFacts(host.sandbox.wsl) }));
+    return sandboxToolDirs(resolveSandboxTools(searchPath, { platform: host.platform, ...wslFacts(host.sandbox.wsl) }, trustIo(host.sandbox.testOnlyTrust ?? {})));
   } catch (error) {
-    if (error instanceof SandboxRefused && (error.code === "bubblewrap_missing" || error.code === "socat_missing")) return [];
+    if (isToolRefusal(error)) return [];
+    throw error;
+  }
+}
+
+/**
+ * The runner's own tool directory for the agent's PATH front (`sandbox/toolShims.ts`): `bwrap` and `socat` as links to the exact trusted copies `resolveSandboxTools` returned, so the CLI's by-name lookup cannot reach a
+ * copy planted earlier on the host PATH. Empty when a tool is missing or untrusted (the probe says so and the gate holds); `refusal` when the directory itself could not be made safely (the same closed gate).
+ */
+function sandboxShimDirs(host: RunHost, searchPath: string, stateDir: string): { dirs: string[]; refusal?: string } {
+  let tools: ReturnType<typeof resolveSandboxTools>;
+  try {
+    tools = resolveSandboxTools(searchPath, { platform: host.platform, ...wslFacts(host.sandbox.wsl) }, trustIo(host.sandbox.testOnlyTrust ?? {}));
+  } catch (error) {
+    if (isToolRefusal(error)) return { dirs: [] };
+    throw error;
+  }
+  if (tools === undefined) return { dirs: [] };
+  const made = prepareToolShims(stateDir, tools);
+  return made.ok ? { dirs: [made.dir] } : { dirs: [], refusal: made.reason };
+}
+
+/** The one sentence for a sandbox tool that exists but has no copy only root can change (never a path), or undefined (all fine, or a tool simply missing: the probe names that). */
+function untrustedToolLine(host: RunHost, searchPath: string): string | undefined {
+  try {
+    resolveSandboxTools(searchPath, { platform: host.platform, ...wslFacts(host.sandbox.wsl) }, trustIo(host.sandbox.testOnlyTrust ?? {}));
+    return undefined;
+  } catch (error) {
+    if (error instanceof SandboxRefused && (error.code === "bubblewrap_untrusted" || error.code === "socat_untrusted")) return `fx-runner: the job sandbox is off: ${error.message.replace(/^[a-z_]+: /, "")}; no job is started`;
+    if (isToolRefusal(error)) return undefined;
     throw error;
   }
 }
@@ -410,6 +440,11 @@ export async function runCommand(ctx: CommandContext, host: RunHost, hooks: RunH
   // An explicit refusal, not left to `detectPlatform` alone: a WSL2 machine that is not cleared starts nothing.
   if (wsl.wsl2 && !wsl.cleared) throw new CliError(`wsl2_unsupported: ${refusalNotice("wsl2")}; fx-runner cannot run jobs here`);
   const { binaryPath, toolDirs } = localTools(host, searchPath);
+  const untrusted = untrustedToolLine(host, searchPath);
+  if (untrusted !== undefined) ctx.out(untrusted);
+  const shimmed = sandboxShimDirs(host, searchPath, ctx.stateDir);
+  if (shimmed.refusal !== undefined) ctx.out(`fx-runner: the job sandbox is off: ${shimmed.refusal}; no job is started`);
+  const frontDirs = [...shimmed.dirs];
   // The minimum toolchain for a project's own tests (D#6 R4d-3): found once here, its directories at the end of the agent's PATH, and the
   // install prefixes under the home directory as read-only grants. A tool that is not found is skipped; one that may not be granted is left out.
   const { mirrorsRoot, workspaceRoot, tempRoot, spillRoot } = cacheRootsFor({ home, platform: host.platform, xdgCacheHome: host.xdgCacheHome });
@@ -417,7 +452,7 @@ export async function runCommand(ctx: CommandContext, host: RunHost, hooks: RunH
   const toolchainDirs = toolchainPathDirs(toolchain);
   toolDirs.push(...toolchainDirs.filter((dir) => !toolDirs.includes(dir)));
   // D#587 B-6-VMTOKEN: in `microvm` mode no host-side child (probe, canary, check, OS-sandbox job) is given the dev token variable; a getter, so a settings change is seen at once.
-  const envOptions = { extraPathDirs: toolDirs, get omitSubscriptionToken(): boolean { return omitsDevToken(ctx.stateDir); } };
+  const envOptions = { extraPathDirs: toolDirs, frontPathDirs: frontDirs, get omitSubscriptionToken(): boolean { return omitsDevToken(ctx.stateDir); } };
 
   // The runner's own directories. The state directory is private; the workspaces, temp directories and mirrors sit beside each other in the cache directory.
   const stateDir = ctx.stateDir;
@@ -615,9 +650,10 @@ export async function runCommand(ctx: CommandContext, host: RunHost, hooks: RunH
       makeRuntime: (sandboxSettings, protectedPaths, jobEnv, runId) => host.engine.makeRuntime({ binaryPath, credentials, envOptions, sandboxSettings, protectedPaths, stateDir, onLocalEvent: (event) => (usage.observe(event), relay.emit(runId, event)), onNearLimit: (info) => usage.warn(info), ...(jobEnv === undefined ? {} : { jobEnv }), ...(limits === undefined ? {} : { limits }), verifyServer: () => verifyLocal.verifyServer() }),
     }) });
     const socketTooLong = Buffer.byteLength(socketPath(stateDir)) > MAX_SOCKET_PATH_BYTES;
-    const tmuxBinary = host.selfCommand === undefined || socketTooLong ? undefined : findTmux(searchPath);
+    const tmuxFound = host.selfCommand === undefined || socketTooLong ? undefined : findTrustedTmux(searchPath, trustIo(host.sandbox.testOnlyTrust ?? {}));
+    const tmuxBinary = tmuxFound?.ok === true ? tmuxFound.tmux : undefined;
     if (host.selfCommand !== undefined && socketTooLong) ctx.out("fx-runner: the state directory path is too long for a tmux socket; jobs run without a watch session");
-    else if (host.selfCommand !== undefined && tmuxBinary === undefined) ctx.out("fx-runner: tmux not found; jobs run without a watch session");
+    else if (host.selfCommand !== undefined && tmuxFound?.ok === false) ctx.out(tmuxFound.missing ? "fx-runner: tmux not found; jobs run without a watch session" : `fx-runner: watch sessions are off: ${tmuxFound.reason}; jobs run without a watch session`);
     const watch =
       tmuxBinary === undefined || host.selfCommand === undefined
         ? undefined
@@ -715,6 +751,10 @@ export async function runCommand(ctx: CommandContext, host: RunHost, hooks: RunH
       probe: async () => {
         const found = sandboxDirs(host, searchPath);
         toolDirs.splice(0, toolDirs.length, ...found, ...toolchainDirs.filter((dir) => !found.includes(dir)));
+        // The runner's own tool directory is made again with each probe, and when it cannot be made safely the gate stays closed (no job runs on a PATH that could reach a planted copy).
+        const shim = sandboxShimDirs(host, searchPath, stateDir);
+        frontDirs.splice(0, frontDirs.length, ...shim.dirs);
+        if (shim.refusal !== undefined) return { ok: false, reason: "probe_failed_other", detail: `the job sandbox is off: ${shim.refusal}` } satisfies SandboxProbeResult;
         const probed = await probeMachine({ platform: host.platform, home, stateDir, binaryPath, xdgCacheHome: host.xdgCacheHome, searchPath }, host.sandbox);
         return probed;
       },

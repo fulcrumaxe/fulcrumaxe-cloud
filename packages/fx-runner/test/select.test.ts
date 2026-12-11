@@ -4,7 +4,12 @@ import { describe, expect, it, vi } from "vitest";
 import type { SandboxRefused } from "../src/sandbox/platform.js";
 import { cleanEnv } from "../src/job/cleanEnv.js";
 import { commandOnPath, resolveSandboxTools, sandboxToolDirs, selectTier } from "../src/sandbox/select.js";
+import { trustIo } from "../src/sandbox/jobLimits.js";
+import { ROOT_TRUST } from "./helpers/fakeSandboxHost.js";
 import { tempDir } from "./helpers/tempTree.js";
+
+/** Made-up temp tool directories count as root's here; the trust rule itself is in `sandbox/trustedJobTools.test.ts`. */
+const ROOT_IO = trustIo(ROOT_TRUST);
 
 const linux = { platform: "linux", osrelease: "6.8.0-45-generic" };
 const has = (...names: string[]) => (name: string) => names.includes(name);
@@ -53,28 +58,28 @@ describe("tier selection: host_sandbox or a refusal, never an unsandboxed run", 
     const search = (...dirs: string[]): string => dirs.join(path.delimiter);
 
     it("finds each tool in the directory that holds it, even when they are in different store paths", () => {
-      const tools = resolveSandboxTools(search("relative/bin", bwrapDir, socatDir), linux);
+      const tools = resolveSandboxTools(search("relative/bin", bwrapDir, socatDir), linux, ROOT_IO);
       expect(tools).toEqual({ bwrap: path.join(bwrapDir, "bwrap"), socat: path.join(socatDir, "socat") });
       expect(sandboxToolDirs(tools)).toEqual([bwrapDir, socatDir]);
     });
 
     it("one directory holding both is listed once, and the first directory on the path wins", () => {
-      const tools = resolveSandboxTools(search(both, bwrapDir, socatDir), linux);
+      const tools = resolveSandboxTools(search(both, bwrapDir, socatDir), linux, ROOT_IO);
       expect(sandboxToolDirs(tools)).toEqual([both]);
     });
 
     it("keeps refusing a machine where one is missing, naming it, like the tier check", () => {
-      expect(code(() => resolveSandboxTools(search(socatDir), linux))).toBe("bubblewrap_missing");
-      expect(code(() => resolveSandboxTools(search(bwrapDir), linux))).toBe("socat_missing");
-      expect(code(() => resolveSandboxTools("", linux))).toBe("bubblewrap_missing");
+      expect(code(() => resolveSandboxTools(search(socatDir), linux, ROOT_IO))).toBe("bubblewrap_missing");
+      expect(code(() => resolveSandboxTools(search(bwrapDir), linux, ROOT_IO))).toBe("socat_missing");
+      expect(code(() => resolveSandboxTools("", linux, ROOT_IO))).toBe("bubblewrap_missing");
     });
 
     it("a file that is not executable, or a directory called bwrap, is not a tool", () => {
       const odd = path.join(root, "odd", "bin");
       mkdirSync(path.join(odd, "bwrap"), { recursive: true });
       writeFileSync(path.join(odd, "socat"), "x", { mode: 0o644 });
-      expect(code(() => resolveSandboxTools(search(odd), linux))).toBe("bubblewrap_missing");
-      expect(code(() => resolveSandboxTools(search(bwrapDir, odd), linux))).toBe("socat_missing");
+      expect(code(() => resolveSandboxTools(search(odd), linux, ROOT_IO))).toBe("bubblewrap_missing");
+      expect(code(() => resolveSandboxTools(search(bwrapDir, odd), linux, ROOT_IO))).toBe("socat_missing");
     });
 
     it("macOS needs none and adds nothing to the path; Windows is still refused", () => {
@@ -86,7 +91,7 @@ describe("tier selection: host_sandbox or a refusal, never an unsandboxed run", 
     it("the directories it finds are what makes the tools visible on the agent's clean PATH", () => {
       vi.stubEnv("PATH", "/nowhere/bin");
       try {
-        const tools = resolveSandboxTools(search(bwrapDir, socatDir), linux);
+        const tools = resolveSandboxTools(search(bwrapDir, socatDir), linux, ROOT_IO);
         const pathValue = cleanEnv({ mode: "subscription" }, { extraPathDirs: sandboxToolDirs(tools) }).PATH ?? "";
         expect(commandOnPath("bwrap", pathValue)).toBe(true);
         expect(commandOnPath("socat", pathValue)).toBe(true);
