@@ -10,7 +10,7 @@ export interface ParsedMemory {
   body: string;
 }
 
-const KEYS = new Set(["name", "description", "type", "fx_kind", "fx_memory_id", "fx_sha256"]);
+const KEYS = new Set(["name", "description", "type", "fx_kind", "fx_memory_id", "fx_version", "fx_sha256"]);
 const FENCE = /^---[ \t]*$/;
 /** Claude Code's memory types, and the kind each becomes. Anything else is a `fact`. */
 const KIND_OF_TYPE: Readonly<Record<string, SyncKind>> = { feedback: "convention", user: "preference", project: "fact", reference: "fact" };

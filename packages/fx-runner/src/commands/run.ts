@@ -903,6 +903,7 @@ export async function runCommand(ctx: CommandContext, host: RunHost, hooks: RunH
         repos: () => loadBridgeSettings(stateDir),
         accepted: () => memSyncAccepted,
         send: (message) => client.memorySync(message),
+        fetchDown: () => client.memorySyncDown(),
         say: (line) => ctx.out(line),
       });
       const capabilityList = async () => [...RUNNER_BUILD_CAPABILITIES.filter((c) => ((c !== MACHINE_LOGIN_CAPABILITY && c !== GH_LOGIN_CAPABILITY) || host.managedServer?.() === true) && (c !== PROJECT_SETUP_CAPABILITY || setupJobsPossible) && (c !== ENGINE_SESSION_CAPABILITY || engineSessionArmed) && (c !== REPO_TOKEN_REFRESH_CAPABILITY || engineSessionArmed)), ...(setupJobsPossible ? [ENGINE_MIGRATE_LAYOUT_CAPABILITY] : []), MEM_SYNC_CAPABILITY, APP_PUBLISH_CAPABILITY, ...(carryCapabilityArmed(engineSessionArmed, stateCarry) ? [ENGINE_CARRY_CAPABILITY] : []), SANDBOX_COMMAND_CAPABILITY, ...(factsWithKvm?.kvm === undefined ? [] : [KVM_FACT_HELLO_CAPABILITY]), ...(platformFact === undefined ? [] : [PLATFORM_FACT_HELLO_CAPABILITY]), ...(preflightReporter === undefined ? [] : [PREFLIGHT_HELLO_CAPABILITY]), ...(inventoryReporter === undefined ? [] : [HEARTBEAT_INVENTORY_HELLO_CAPABILITY]), ...(engineLeaseArmed ? [ENGINE_LEASE_HELLO_CAPABILITY] : []), ...(await verifyLocal.capabilities())];
