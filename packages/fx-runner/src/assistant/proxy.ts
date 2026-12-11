@@ -8,6 +8,7 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { listenAtSocket } from "../unixSocketPath.js";
 import path from "node:path";
 import { assistantCall } from "./cloudCall.js";
 import { fenceJson } from "./fence.js";
@@ -132,10 +133,7 @@ export async function startProxy(o: ProxyOptions): Promise<Proxy> {
 
   const server = createServer((req, res) => void handle(req, res));
   try {
-    await new Promise<void>((resolve, reject) => {
-      server.once("error", reject);
-      server.listen(socketPath, resolve);
-    });
+    await listenAtSocket(server, socketPath);
   } catch (error) {
     rmSync(dir, { recursive: true, force: true });
     throw error;

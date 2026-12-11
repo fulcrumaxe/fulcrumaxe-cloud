@@ -12,6 +12,7 @@
  */
 import { chmodSync, lstatSync, mkdirSync, unlinkSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { listenAtSocket } from "../unixSocketPath.js";
 import path from "node:path";
 import { APP_PUBLISH_PATH, AppPublishMessage, AppPublishReply, COMMAND_REFUSALS, EngineDecideReply, EngineDecideRequest } from "@fulcrumaxe/runner-protocol";
 import type { CloudReply } from "../cloud.js";
@@ -169,10 +170,7 @@ export async function serveDecideSocket(deps: DecideSocketDeps): Promise<DecideS
   server.maxConnections = 16;
   server.requestTimeout = 15_000;
   server.headersTimeout = 5_000;
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(deps.socketPath, () => resolve());
-  });
+  await listenAtSocket(server, deps.socketPath);
   try {
     chmodSync(deps.socketPath, 0o600);
     if ((lstatSync(deps.socketPath).mode & 0o777) !== 0o600) throw new Error("engine-bridge socket: its mode is not 0600");

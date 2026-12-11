@@ -5,6 +5,7 @@ import path from "node:path";
 import { hostAddresses } from "./address.js";
 import { decideConnect, defaultLookup, parseAuthority, plainHost, reachValidated, resolvePublic, withTimeout, type Lookup, type Refusal } from "./connectCore.js";
 import { parseEgressPolicy, type EgressPolicy } from "./policy.js";
+import { listenAtSocket } from "../../unixSocketPath.js";
 
 /**
  * D#587 B-4a: the host-side egress proxy for one microVM. The guest has no network card; its only way out is the VM's vsock. Firecracker turns
@@ -88,10 +89,7 @@ export async function listenOnSocket(server: http.Server, socketPath: string, ui
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(socketPath, resolve);
-  });
+  await listenAtSocket(server, socketPath);
   try {
     const made = lstatSync(socketPath);
     if (!made.isSocket() || made.uid !== uid) throw new TypeError("egress proxy: the socket path is not a socket of this user");

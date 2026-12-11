@@ -16,6 +16,7 @@ import { hostArgsFor, type HostPermissionInput } from "../../src/engineHost/host
 import { unixSocketsRefused } from "../helpers/needsHostSockets.js";
 import { socketTmpRoot } from "../helpers/tmpRoot.js";
 import { tempDir } from "../helpers/tempTree.js";
+import { connectToSocket } from "../../src/unixSocketPath.js";
 
 /**
  * D#845 ON-13b1: the engine session's supervisor and its channel, with a stand-in for the model CLI (no model is ever called). The stand-in is a node script that speaks the stream-json contract; it runs with a PRIVATE PATH
@@ -552,7 +553,7 @@ const sockets = unixSocketsRefused();
 describe.skipIf(sockets)("the socket", () => {
   const ask = (file: string, parts: Buffer[]): Promise<ChannelReply | undefined> =>
     new Promise((resolve) => {
-      const c = net.connect(file);
+      const c = connectToSocket(file);
       const got: Buffer[] = [];
       c.on("error", () => resolve(undefined));
       c.on("data", (d) => got.push(d));
@@ -590,6 +591,23 @@ describe.skipIf(sockets)("the socket", () => {
     } finally {
       await listening.close();
     }
+  });
+
+  it("serves a channel whose name is over sun_path (a long home directory): the socket is at the real name, 0600, answers, and is removed on close", async () => {
+    const r = rig("ok");
+    let dir = tempDir("fxs-", socketTmpRoot());
+    while (Buffer.byteLength(path.join(dir, CHANNEL_SOCKET)) < 140) dir = path.join(dir, "a-long-home-directory-name");
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const file = path.join(dir, CHANNEL_SOCKET);
+    const listening = await r.session.serve(file);
+    try {
+      expect(lstatSync(file).isSocket()).toBe(true);
+      expect(statSync(file).mode & 0o777).toBe(0o600);
+      expect(await ask(file, [frame({ op: "events_read", after: 0 })])).toEqual({ ok: true, lines: [], ends: [], next: 0, reset: false });
+    } finally {
+      await listening.close();
+    }
+    expect(existsSync(file)).toBe(false);
   });
 
   it("replaces a socket a dead supervisor left, and refuses a name that is a file", async () => {

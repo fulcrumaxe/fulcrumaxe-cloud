@@ -4,6 +4,7 @@
  * which of them may travel on is the forwarder's job, in `appRelayForwarder.ts`.
  */
 import http from "node:http";
+import { SocketPathTooLong, socketAddress, type SocketAddress } from "../unixSocketPath.js";
 
 export interface UnixRequest {
   socketPath: string;
@@ -29,12 +30,15 @@ export const unixRequest: UnixRequester = (r) =>
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      address?.release();
       resolve(reply);
     };
     let req: http.ClientRequest | undefined;
+    let address: SocketAddress | undefined;
     const timer = setTimeout(() => (req?.destroy(), finish({ kind: "error", reason: "timeout" })), r.timeoutMs);
     try {
-      req = http.request({ socketPath: r.socketPath, method: r.method, path: r.path, headers: r.headers, agent: false, setHost: false }, (res) => {
+      address = socketAddress(r.socketPath); // a name over sun_path is reached through its directory; one that cannot be is refused, never cut
+      req = http.request({ socketPath: address.path, method: r.method, path: r.path, headers: r.headers, agent: false, setHost: false }, (res) => {
         const chunks: Buffer[] = [];
         let size = 0;
         res.on("data", (chunk: Buffer) => {
@@ -49,7 +53,8 @@ export const unixRequest: UnixRequester = (r) =>
         res.on("end", () => finish({ kind: "reply", status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks) }));
         res.on("error", () => finish({ kind: "error", reason: "protocol" }));
       });
-    } catch {
+    } catch (error) {
+      if (error instanceof SocketPathTooLong) return finish({ kind: "error", reason: "unreachable" });
       // fx-swallow-ok: a request the http module refuses to build (a character it will not send) is answered as a closed word; nothing of the error is kept
       return finish({ kind: "error", reason: "protocol" });
     }

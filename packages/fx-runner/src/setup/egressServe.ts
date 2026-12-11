@@ -11,6 +11,7 @@
 import net from "node:net";
 import path from "node:path";
 import { CliError } from "../cliError.js";
+import { connectToSocket } from "../unixSocketPath.js";
 import type { CommandContext } from "../context.js";
 
 export const EGRESS_FORWARD_PORT = 5253;
@@ -30,7 +31,14 @@ export function egressServeCommand(socket: string | undefined, port: string | un
   const listenOn = forwardPort(port);
   return new Promise<number>((resolve) => {
     const server = net.createServer((client) => {
-      const upstream = net.connect(socket);
+      let upstream: net.Socket;
+      try {
+        upstream = connectToSocket(socket);
+      } catch {
+        // fx-swallow-ok: a socket name that cannot be reached ends this one client, never the forwarder
+        client.destroy();
+        return;
+      }
       const end = (): void => void (client.destroy(), upstream.destroy());
       client.on("error", end).on("close", end);
       upstream.on("error", end).on("close", end);

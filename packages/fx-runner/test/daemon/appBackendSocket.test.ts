@@ -76,12 +76,13 @@ describe("the app backend socket module only takes a path inside the state direc
     });
   });
 
-  it("calls listen exactly once, and only with the validated path", () => {
+  it("listens exactly once, through listenAtSocket, and only with the validated path", () => {
     const text = readFileSync(path.join(PACKAGE_DIR, "src", "daemon", "appBackendSocket.ts"), "utf8");
-    const calls = [...text.matchAll(/\.listen\s*\(([^)]*)\)/g)];
+    const calls = [...text.matchAll(/\blistenAtSocket\s*\(([^)]*)\)/g)];
     expect(calls).toHaveLength(1);
-    expect(calls[0]?.[1]?.split(",")[0]?.trim()).toBe("validated");
+    expect(calls[0]?.[1]?.split(",").map((a) => a.trim())).toEqual(["server", "validated"]);
+    // no direct listen call that could bind a port, a host, a handle or an unvalidated path
+    expect(text).not.toMatch(/\.listen\s*\(/);
     expect(text).toMatch(/const validated = validateSocketPath\(socketPath, stateRoot\);\s*\n\s*const server = net\.createServer\(\)/);
-    expect(text).not.toMatch(/\.listen\s*\(\s*(?:\d|\{|port|host)/);
   });
 });

@@ -59,6 +59,8 @@ const cwd = process.cwd();
 const cfg = fs.existsSync(path.join(cwd, "probe.config.json")) ? JSON.parse(fs.readFileSync(path.join(cwd, "probe.config.json"), "utf8")) : {};
 const code = (f) => { try { f(); return null; } catch (e) { return e.code || "ERR"; } };
 const listed = (d) => { try { return fs.readdirSync(d); } catch (e) { return e.code || "ERR"; } };
+// a socket name over sun_path (107 bytes: a long home directory) is reached through its directory's descriptor, as the runner does, so the filter's EPERM is what the probe sees and not the length check's EINVAL
+const short = (full) => Buffer.byteLength(full) < 100 ? full : "/proc/self/fd/" + fs.openSync(path.dirname(full), "r") + "/" + path.basename(full);
 const probe = async () => {
   const target = cfg.targetPid ?? process.ppid;
   const out = { self: process.pid, target };
@@ -67,9 +69,9 @@ const probe = async () => {
   out.procHasTarget = fs.readdirSync("/proc").includes(String(target));
   out.kill0 = code(() => process.kill(target, 0));
   out.environ = code(() => fs.readFileSync("/proc/" + target + "/environ"));
-  out.unixListen = await new Promise((resolve) => { const s = net.createServer(); s.on("error", (e) => resolve(e.code || "ERR")); s.listen(path.join(cwd, "p.sock"), () => { s.close(); resolve("listening"); }); });
-  if (cfg.selfServe) { cfg.channel = path.join(cwd, "ctl.sock"); const srv = net.createServer((c) => c.end()); await new Promise((r) => srv.listen(cfg.channel, r)); }
-  if (cfg.channel) out.channelConnect = await new Promise((resolve) => { const c = net.connect({ path: cfg.channel }); c.on("error", (e) => resolve(e.code || "ERR")); c.on("connect", () => { c.destroy(); resolve("connected"); }); });
+  out.unixListen = await new Promise((resolve) => { const s = net.createServer(); s.on("error", (e) => resolve(e.code || "ERR")); s.listen(short(path.join(cwd, "p.sock")), () => { s.close(); resolve("listening"); }); });
+  if (cfg.selfServe) { cfg.channel = path.join(cwd, "ctl.sock"); const srv = net.createServer((c) => c.end()); await new Promise((r) => srv.listen(short(cfg.channel), r)); }
+  if (cfg.channel) out.channelConnect = await new Promise((resolve) => { const c = net.connect({ path: short(cfg.channel) }); c.on("error", (e) => resolve(e.code || "ERR")); c.on("connect", () => { c.destroy(); resolve("connected"); }); });
   out.read = {};
   for (const [name, p] of Object.entries(cfg.paths || {})) out.read[name] = { file: code(() => fs.readFileSync(p)), dir: listed(p) };
   out.links = {};
