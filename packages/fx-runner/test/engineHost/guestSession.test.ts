@@ -80,12 +80,19 @@ const alive = (pid: number): boolean => {
     return false;
   }
 };
-const until = async (cond: () => boolean | Promise<boolean>, what: string, tries = 400): Promise<void> => {
-  for (let i = 0; i < tries; i++) {
+/**
+ * Polls `cond` until it holds. The bound is wall time, not a count of sleeps: a loop of N sleeps stretches with a starved event loop, but the thing waited on (a stand-in
+ * host process booting node, the supervisor's async restart) is paced by the same starved CPU, so a count tuned on an idle host is not a bound at all under load.
+ * The default is the production restart's shortest back-off (`BACKOFF_MS[0]`, 60 s): a restart that has not been seen by then has not merely been slow, it is lost.
+ * A caller that passes `tries` keeps its own bound of `tries` x 25 ms.
+ */
+const until = async (cond: () => boolean | Promise<boolean>, what: string, tries?: number): Promise<void> => {
+  const deadline = Date.now() + (tries === undefined ? (BACKOFF_MS[0] as number) : tries * 25);
+  for (;;) {
     if (await cond()) return;
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
     await new Promise((r) => setTimeout(r, 25));
   }
-  throw new Error(`timed out waiting for ${what}`);
 };
 
 interface Rig {
@@ -524,7 +531,7 @@ describe("restarts and crash_loop", () => {
     const stopped = r.events().filter((e) => e["kind"] === "host_stopped");
     expect(stopped).toHaveLength(1);
     expect(stopped[0]?.["reason"]).toBe("crash_loop");
-  });
+  }, 600_000); // each of the 5 restarts may wait up to the `until` bound under load
 });
 
 describe("the 20 MB rotating guest log", () => {
@@ -699,7 +706,7 @@ describe("crash_loop wipes the credential and ends the program", () => {
     await until(() => r.session.ended() === "crash_loop", "crash_loop");
     await until(() => settled, "finished() to settle");
     expect(held.every(zeroed)).toBe(true);
-  });
+  }, 600_000);
 });
 
 describe("finished()", () => {
@@ -828,7 +835,7 @@ describe.skipIf(sockets)("the program exits", () => {
     const starts = (): number => (existsSync(record) ? readFileSync(record, "utf8").split("\n").filter((l) => l.includes('"start"')).length : 0);
     await crash.drive(starts);
     expect(await settled(p.done)).toBe(0);
-  }, 60_000);
+  }, 600_000);
 });
 
 /** ON-13b2: ticks and signed commands, with the stand-in host. Commands are signed with a key made here, pinned under a fictional cloud address through the session's `keyrings`. */
