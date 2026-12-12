@@ -10,6 +10,8 @@ import { createProjectSetupHandler, type ProjectSetupDeps, type SetupRepos } fro
 import { BOOTSTRAP, COLDSTART, FINALIZE } from "../../src/setup/guestScripts.js";
 import { PROJECT_SETUP_HOSTS, bundleReasonOf, projectSetupPolicy, workflowPolicy } from "../../src/setup/setupPolicy.js";
 import { pullBundle } from "../../src/vm/workspace/bundleOut.js";
+import { APPARMOR_BWRAP_PROFILE } from "../../src/sandbox/nestedProbe.js";
+import { HostGuestRefused } from "../../src/setup/hostGuest.js";
 import { sendWorkspace } from "../../src/vm/workspace/guestWorkspace.js";
 import { guestEnvOf } from "../../src/vm/sandboxd/guestEnv.js";
 import { VmRegistry, type VmPort } from "../../src/vm/jobLifecycle.js";
@@ -55,7 +57,7 @@ interface Run {
   push: PushWorld;
 }
 
-async function run(options: { engine?: FixtureEngineOptions; fx?: ReturnType<typeof fixtureRepo>; failCreate?: boolean; failPolicy?: boolean; limits?: Partial<typeof DEFAULT_PACK_LIMITS>; logDir?: string; stateHome?: string; usernsBlocked?: boolean; kind?: "existing" | "new"; bot?: { bot_account: string; bot_account_id: string }; pushWorld?: { token?: (n: number) => string | undefined } } = {}): Promise<Run> {
+async function run(options: { engine?: FixtureEngineOptions; fx?: ReturnType<typeof fixtureRepo>; failCreate?: boolean; refuseCommands?: unknown; failPolicy?: boolean; limits?: Partial<typeof DEFAULT_PACK_LIMITS>; logDir?: string; stateHome?: string; usernsBlocked?: boolean; kind?: "existing" | "new"; bot?: { bot_account: string; bot_account_id: string }; pushWorld?: { token?: (n: number) => string | undefined } } = {}): Promise<Run> {
   const fx = options.fx ?? fixtureRepo();
   const engine = fixtureEngineTgz(options.engine);
   const world = fakeCloud({ engine, baseSha: fx.commit, issuedAt: "2026-11-21T12:00:00.000Z", ...(options.kind === undefined ? {} : { kind: options.kind }), ...(options.bot === undefined ? {} : { bot: options.bot }) });
@@ -74,6 +76,7 @@ async function run(options: { engine?: FixtureEngineOptions; fx?: ReturnType<typ
       return realPolicy(policy);
     },
     runCommand: (params: Parameters<SdkSandbox["runCommand"]>[0]) => {
+      if (options.refuseCommands !== undefined) return Promise.reject(options.refuseCommands);
       const rest = Object.fromEntries(Object.entries(params.env ?? {}).filter(([name]) => name !== "PATH" && name !== "HOME"));
       return realRun({ ...params, env: rest });
     },
@@ -310,6 +313,15 @@ describe("each way a setup fails ends it with one closed code, and nothing is pu
     expect(compact(blocked.progress).at(-1)).toBe("sandbox_boot:failed:vm_boot_failed/apparmor_userns_restricted");
     const other = await run({ failCreate: true, usernsBlocked: false });
     expect(compact(other.progress).at(-1)).toBe("sandbox_boot:failed:vm_boot_failed/create");
+  }, 60_000);
+
+  it("a first guest command refused by Ubuntu's bubblewrap profile ends vm_workspace_failed with the reason apparmor_bwrap_profile; any other refusal keeps the plain reason", async () => {
+    const blocked = await run({ refuseCommands: new HostGuestRefused(APPARMOR_BWRAP_PROFILE) });
+    expect(last(blocked)).toBe("workspace_in:failed:vm_workspace_failed/apparmor_bwrap_profile");
+    const other = await run({ refuseCommands: new HostGuestRefused("sandbox_unavailable") });
+    expect(last(other)).toBe("workspace_in:failed:vm_workspace_failed/guest_unreachable");
+    const text = await run({ refuseCommands: new Error("apparmor_bwrap_profile") });
+    expect(last(text)).toBe("workspace_in:failed:vm_workspace_failed/guest_unreachable");
   }, 60_000);
 
   it("a VM that cannot be made ends vm_boot_failed on sandbox_boot, with no policy and nothing sent", async () => {

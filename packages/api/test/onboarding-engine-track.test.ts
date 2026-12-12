@@ -198,6 +198,13 @@ describe('D#845 ON-5: onboarding engine track routes', () => {
       expect(Object.keys((await failure()).failure!)).not.toContain('reason');
       await set('push_failed', 'branch');
       expect(Object.keys((await failure()).failure!)).not.toContain('reason');
+      // Ubuntu's bubblewrap profile (D#587): the word travels on vm_workspace_failed only; a word not in the list, or the word on another code, is left out
+      await set('vm_workspace_failed', 'apparmor_bwrap_profile');
+      expect((await failure()).failure).toMatchObject({ code: 'vm_workspace_failed', reason: 'apparmor_bwrap_profile' });
+      await set('vm_workspace_failed', 'apparmor_bwrap_profil');
+      expect(Object.keys((await failure()).failure!)).not.toContain('reason');
+      await set('push_failed', 'apparmor_bwrap_profile');
+      expect(Object.keys((await failure()).failure!)).not.toContain('reason');
     });
 
     it('the server list of bundle reasons is the runner\'s own list', () => {

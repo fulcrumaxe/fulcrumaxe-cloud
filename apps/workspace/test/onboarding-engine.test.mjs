@@ -1094,6 +1094,15 @@ describe("the failed install step names its code and cause (12-08 live install)"
     expect(lines("vm_boot_failed", "apparmor_userns_restricted")[0]).toContain("AppArmor on this server blocks the user namespaces");
     expect(lines("vm_boot_failed")[0]).toBe("The install's sandbox didn't start on box-1 (vm_boot_failed). Try again");
   });
+  it("vm_workspace_failed says Ubuntu's bubblewrap profile and the remedy command when the runner recorded apparmor_bwrap_profile, and stays generic otherwise", () => {
+    const sentence = "Ubuntu's AppArmor profile for bubblewrap blocks the engine's sandbox on box-1 (vm_workspace_failed: apparmor_bwrap_profile). Run this on it, then try again:";
+    const v = at(failed("vm_workspace_failed", { reason: "apparmor_bwrap_profile" }), "install", {});
+    expect(v.lines[0]).toBe(sentence);
+    expect(v.commands.map((c) => c.text)).toEqual(["fx-runner sandbox-copy install"]);
+    expect(lines("vm_workspace_failed")[0]).toBe("This step stopped. Try again.");
+    expect(lines("vm_workspace_failed", "apparmor_userns_restricted")[0]).toBe("This step stopped. Try again.");
+    expect(lines("vm_workspace_failed", "rm -rf")[0]).toBe("This step stopped. Try again.");
+  });
   it("deps_failed, bootstrap_failed and finalize_failed say their code and the reason in plain words", () => {
     expect(lines("deps_failed")[0]).toBe("The engine's Python packages couldn't be installed on box-1 (deps_failed). Try again");
     expect(lines("bootstrap_failed", "missing_venv")[0]).toContain("python3-venv and python3-pip");

@@ -15,6 +15,7 @@ import type { MachineJobHandler, StepReporter } from "../daemon/machineJobs.js";
 import type { AppliedBundle } from "../daemon/vmBundle.js";
 import type { SandboxHandle } from "../sandbox/port.js";
 import { runVmJob, StepRefusal, type VmJobOutcome } from "../vm/jobLifecycle.js";
+import { APPARMOR_BWRAP_PROFILE } from "../sandbox/nestedProbe.js";
 import { USERNS_RESTRICTED_REASON } from "./usernsDetect.js";
 import { ensureEngineStateDir } from "./engineStateDir.js";
 import { pullBundle } from "../vm/workspace/bundleOut.js";
@@ -90,6 +91,8 @@ export function openLog(dir: string, setupId: string | undefined): { write(text:
   };
 }
 
+/** The one refusal of the host guest that names its cause (Ubuntu's bubblewrap profile blocks the second sandbox level, D#587): its closed word, so the report says it. Any other error is not blamed on the profile. */
+export const profileRefusalOf = (error: unknown): string | undefined => ((error as { code?: unknown } | null)?.code === APPARMOR_BWRAP_PROFILE ? APPARMOR_BWRAP_PROFILE : undefined);
 export const reasonOf =(value: string | undefined): string | undefined => (value !== undefined && SETUP_FAILURE_REASON_PATTERN.test(value) ? value : undefined);
 export const handleOf =(name: string): SandboxHandle => ({ runId: "", sandboxName: name, sessionId: "" });
 
@@ -164,8 +167,8 @@ async function setUp(deps: ProjectSetupDeps, job: MachineJobOf<"project_setup">,
           // the closed template goes in force before a byte is sent in
           await guest.updateNetworkPolicy(projectSetupPolicy()).catch(() => fail("workspace_in", "vm_egress_unavailable", "policy"));
           copy = await deps.repos.open({ repoId: job.repo_gh_id, owner: setup.repo_owner, name: setup.repo_name, baseSha: job.args.base_sha, mode: job.args.mode, signal }).catch(() => fail("workspace_in", "vm_workspace_failed", "repo"));
-          await sendWorkspace(guest, copy.archive, paths).catch((error: unknown) => fail("workspace_in", "vm_workspace_failed", error instanceof GuestWorkspaceError ? error.code : "workspace"));
-          await sendSetupInputs(guest, { engineTar: prepared.engine.tar, answers: prepared.host.answers, files: prepared.files }, paths).catch((error: unknown) => fail("workspace_in", "vm_workspace_failed", error instanceof SetupGuestError ? error.code : "inputs"));
+          await sendWorkspace(guest, copy.archive, paths).catch((error: unknown) => fail("workspace_in", "vm_workspace_failed", error instanceof GuestWorkspaceError ? error.code : profileRefusalOf(error) ?? "workspace"));
+          await sendSetupInputs(guest, { engineTar: prepared.engine.tar, answers: prepared.host.answers, files: prepared.files }, paths).catch((error: unknown) => fail("workspace_in", "vm_workspace_failed", error instanceof SetupGuestError ? error.code : profileRefusalOf(error) ?? "inputs"));
           await step("workspace_in", "ok");
         },
         async runAgent(name) {

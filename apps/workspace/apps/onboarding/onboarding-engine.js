@@ -35,7 +35,7 @@ const FINISHING ="Finishing: creating your project's Discussions and team log";
 const FINISH_OUT = "Or remove the project in Repos.";
 const ENGINE_MEMORY_GB = 4; // the runner's own floor (its preflight line says "an engine needs 4 GB")
 // The closed words a failure can carry beside its code: the four a refused bundle names (the Spec's §4 `bundle_refused` row) and the install codes' own (the server's `INSTALL_FAILURE_REASONS`). Any other word is left out.
-const FAILURE_REASON = /^(?:size|symlink|path|workflow|apparmor_userns_restricted|missing_venv|missing_ensurepip|plan_path_exists|timeout|no_commit)$/;
+const FAILURE_REASON = /^(?:size|symlink|path|workflow|apparmor_userns_restricted|apparmor_bwrap_profile|missing_venv|missing_ensurepip|plan_path_exists|timeout|no_commit)$/;
 const GENERIC_FAIL = "This step stopped. Try again.";
 const CLAUDE_INSTALL = "curl -fsSL https://claude.ai/install.sh | bash";
 const SUB_STEPS = {
@@ -101,6 +101,10 @@ const FIXES = {
   vm_boot_failed: (nm, d) => [d.reason === "apparmor_userns_restricted"
     ? "The install's sandbox couldn't start on " + nm + " (vm_boot_failed: apparmor_userns_restricted). AppArmor on this server blocks the user namespaces it needs. Nothing was changed"
     : "The install's sandbox didn't start on " + nm + " (vm_boot_failed). Try again"],
+  // D#587: the host's bubblewrap profile refuses the second sandbox level (the runner's `apparmor_bwrap_profile`); the sentence is the one the engine start says, with the runner's own remedy.
+  vm_workspace_failed: (nm, d) => d.reason === "apparmor_bwrap_profile"
+    ? ["Ubuntu's AppArmor profile for bubblewrap blocks the engine's sandbox on " + nm + " (vm_workspace_failed: apparmor_bwrap_profile). Run this on it, then try again:", "fx-runner sandbox-copy install"]
+    : [GENERIC_FAIL],
   engine_release_unset: () => ["Setup isn't available right now."],
   engine_checksum: () => ["The engine download didn't match its checksum. Nothing was installed"],
   populate_failed: (nm, d) => ["Engine install stopped" + (d.sub_step ? " at " + d.sub_step : "") + ". Try again (it picks up where it stopped)"],

@@ -54,14 +54,15 @@ export type BundleRefusedReason = (typeof BUNDLE_REFUSED_REASONS)[number];
 /**
  * D#587 (12-08 live install): the closed reasons the runner records beside the install codes it names, so the install step can say what stopped and not only that it did. `vm_boot_failed` with
  * `apparmor_userns_restricted` is the stable, machine-readable cause a later consent flow keys off; `missing_venv` / `missing_ensurepip` are the python modules the engine's deps step needs; `plan_path_exists` is a
- * plan file the repository already holds. A test keeps these equal to the runner's own words.
+ * plan file the repository already holds; `vm_workspace_failed` with `apparmor_bwrap_profile` is Ubuntu's bubblewrap profile refusing the sandbox's second level at the first guest command. A test keeps these equal to the runner's own words.
  */
 export const INSTALL_FAILURE_REASONS = {
   vm_boot_failed: ['apparmor_userns_restricted'],
+  vm_workspace_failed: ['apparmor_bwrap_profile'],
   bootstrap_failed: ['missing_venv', 'missing_ensurepip', 'timeout'],
   finalize_failed: ['plan_path_exists', 'timeout', 'no_commit'],
 } as const;
-const ALL_INSTALL_REASONS = [...INSTALL_FAILURE_REASONS.vm_boot_failed, ...INSTALL_FAILURE_REASONS.bootstrap_failed, ...INSTALL_FAILURE_REASONS.finalize_failed] as const;
+const ALL_INSTALL_REASONS = [...INSTALL_FAILURE_REASONS.vm_boot_failed, ...INSTALL_FAILURE_REASONS.vm_workspace_failed, ...INSTALL_FAILURE_REASONS.bootstrap_failed, ...INSTALL_FAILURE_REASONS.finalize_failed] as const;
 /** Every reason the answer may carry, for the route's schema. */
 export const FAILURE_REASONS = [...new Set<string>([...BUNDLE_REFUSED_REASONS, ...ALL_INSTALL_REASONS])] as [string, ...string[]];
 export type FailureReason = string;
