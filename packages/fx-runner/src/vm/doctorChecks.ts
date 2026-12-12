@@ -56,6 +56,22 @@ function metaCheck(label: string, what: string, path: string, look: Look<PathMet
   return { level: "FAIL", label, detail: `${path} is ${m.kind === kind ? "" : `not a ${kind === "dir" ? "directory" : "plain file"}, and is `}owned by uid ${m.uid} gid ${m.gid}, mode ${octal(m.mode)}; ${why}. Fix: ${fix}` };
 }
 
+/**
+ * The "VM config" line. It applies the rule the helper applies when it loads the file (vmhelper config.Load): a regular file (not a symlink: the helper opens
+ * it with O_NOFOLLOW), owned by uid 0, with no group or other write bit. Install writes 0600, but a root-owned 0444 file (a read-only file written by a
+ * declarative system such as NixOS) is just as acceptable to the helper, so the mode is not compared for equality.
+ */
+function configCheck(look: Look<PathMeta>): VmCheck {
+  const label = "VM config";
+  const path = LAYOUT.configFile;
+  const fix = `sudo chown root:root ${path} && sudo chmod ${MODES.config.slice(1)} ${path}`;
+  if (look.state === "absent") return { level: "FAIL", label, detail: `the helper's config ${path} is missing; ${fix}` };
+  if (look.state === "unreadable") return { level: "WARN", label, detail: `${path} could not be examined by this user (${look.why}), so its owner and mode were not checked` };
+  const m = look.value;
+  if (m.kind === "file" && m.uid === 0 && (m.mode & 0o022) === 0) return { level: "PASS", label, detail: `${path} is owned by root and not writable by group or others, mode ${octal(m.mode)}` };
+  return { level: "FAIL", label, detail: `${path} is ${m.kind === "file" ? "" : "not a plain file, and is "}owned by uid ${m.uid} gid ${m.gid}, mode ${octal(m.mode)}; the helper refuses a config that anyone but root owns or can write. Fix: ${fix}` };
+}
+
 /** True when nothing of the install is there at all: then VM mode was never set up, which is not a fault. */
 function nothingInstalled(f: VmInstallFacts): boolean {
   return f.unit === "absent" && f.config.state === "absent" && f.binary.state === "absent" && f.group.exists === false;
@@ -92,7 +108,7 @@ export function vmInstallChecks(f: VmInstallFacts, options: { readonly microvm?:
   else if (f.binary.value === f.signed.value) out.push({ level: "PASS", label: binLabel, detail: `${LAYOUT.helperBinary} matches the signed record (sha256 ${f.binary.value.slice(0, 12)})` });
   else out.push({ level: "FAIL", label: binLabel, detail: `${LAYOUT.helperBinary} does not match the signed record (installed ${f.binary.value.slice(0, 12)}, signed ${f.signed.value.slice(0, 12)}); replace it with: fx-runner vm install` });
 
-  out.push(metaCheck("VM config", "the helper's config", LAYOUT.configFile, f.config, "file", MODES.config, "the helper refuses a config that anyone but root owns or can write", `sudo chown root:root ${LAYOUT.configFile} && sudo chmod ${MODES.config.slice(1)} ${LAYOUT.configFile}`));
+  out.push(configCheck(f.config));
   out.push(metaCheck("VM jail root", "the jail root", LAYOUT.jailRoot, f.jailRoot, "dir", MODES.jailRoot, "the helper needs it to be root's, and 0711 so sandbox users can pass through but not list it", `sudo chown root:root ${LAYOUT.jailRoot} && sudo chmod ${MODES.jailRoot.slice(1)} ${LAYOUT.jailRoot}`));
 
   const g = f.group;
