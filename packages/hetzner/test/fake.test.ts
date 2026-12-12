@@ -68,7 +68,7 @@ describe("the real client against the fake", () => {
   afterAll(() => new Promise<void>((resolve) => { server.close(() => resolve()); server.closeAllConnections?.(); }));
   const client = (token = TOKEN) => createHetznerClient({ token, timeoutMs: 3000, maxRetries: 0, sleep: async () => undefined, testTarget: { lookup: async () => [{ address: "127.0.0.1", family: 4 }], port, ca } });
   const thrown = async (p: Promise<unknown>): Promise<HetznerError> => { try { await p; } catch (e) { if (e instanceof HetznerError) return e; throw e; } throw new Error("did not throw"); };
-  const create = (key: string, name = `srv-${key}`) => ({ name, serverType: "cx22", location: "fsn1", image: "ubuntu-24.04", labels: { team: "a" }, idempotencyKey: key });
+  const create = (key: string, name = `srv-${key}`) => ({ name, serverType: "cx22", location: "fsn1", image: "debian-13", labels: { team: "a" }, idempotencyKey: key });
 
   it("reads the catalogue and prices as decimal strings", async () => {
     const c = client();
@@ -138,8 +138,8 @@ describe("the fake is bounded", () => {
 
   it("answers 403 resource_limit_exceeded past the cap of servers, firewalls, images and ssh keys", () => {
     const st = emptyFakeState();
-    for (let i = 0; i < FAKE_LIMITS.servers; i++) expect(call(st, "POST", "/v1/servers", { name: `s${i}`, server_type: "cx22", location: "fsn1", image: "ubuntu-24.04" }).status).toBe(201);
-    expect(call(st, "POST", "/v1/servers", { name: "over", server_type: "cx22", location: "fsn1", image: "ubuntu-24.04" })).toMatchObject({ status: 403 });
+    for (let i = 0; i < FAKE_LIMITS.servers; i++) expect(call(st, "POST", "/v1/servers", { name: `s${i}`, server_type: "cx22", location: "fsn1", image: "debian-13" }).status).toBe(201);
+    expect(call(st, "POST", "/v1/servers", { name: "over", server_type: "cx22", location: "fsn1", image: "debian-13" })).toMatchObject({ status: 403 });
     for (let i = 0; i < FAKE_LIMITS.firewalls; i++) expect(call(st, "POST", "/v1/firewalls", { name: `f${i}`, rules: [] }).status).toBe(201);
     expect(code(call(st, "POST", "/v1/firewalls", { name: "over", rules: [] }))).toBe("resource_limit_exceeded");
     const sid = (st.servers[0] as { id: number }).id;
@@ -158,7 +158,7 @@ describe("the fake is bounded", () => {
     expect(code(call(st, "POST", "/v1/firewalls", { name: "f", rules: [], labels: { "bad key": "x" } }))).toBe("invalid_input");
     expect(code(call(st, "POST", "/v1/firewalls", { name: "f", rules: Array.from({ length: FAKE_LIMITS.rules + 1 }, () => ({})) }))).toBe("invalid_input");
     expect(call(st, "POST", "/v1/firewalls", { name: "f", rules: Array.from({ length: FAKE_LIMITS.rules }, () => ({})) }).status).toBe(201);
-    const sid = (call(st, "POST", "/v1/servers", { name: "s", server_type: "cx22", location: "fsn1", image: "ubuntu-24.04" }).body as { server: { id: number } }).server.id;
+    const sid = (call(st, "POST", "/v1/servers", { name: "s", server_type: "cx22", location: "fsn1", image: "debian-13" }).body as { server: { id: number } }).server.id;
     const made = call(st, "POST", `/v1/servers/${sid}/actions/create_image`, { type: "snapshot" }).body as { image: { id: number }; action: { id: number } };
     call(st, "GET", `/v1/actions/${made.action.id}`);
     call(st, "GET", `/v1/actions/${made.action.id}`);

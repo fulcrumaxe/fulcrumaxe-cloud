@@ -22,7 +22,7 @@ const options = (o: Partial<HetznerOptions> = {}): HetznerOptions => ({
 });
 const make = (o: Partial<HetznerOptions> = {}) => createHetznerClient(options(o));
 const thrown = async (p: Promise<unknown>): Promise<HetznerError> => { try { await p; } catch (e) { if (e instanceof HetznerError) return e; throw e; } throw new Error("did not throw"); };
-const newServer = async (c = make(), key = "srv") => (await c.createServer({ name: `box-${key}`, serverType: "cx22", location: "fsn1", image: "ubuntu-24.04", idempotencyKey: key })).server;
+const newServer = async (c = make(), key = "srv") => (await c.createServer({ name: `box-${key}`, serverType: "cx22", location: "fsn1", image: "debian-13", idempotencyKey: key })).server;
 const snap = (key = "park-1") => ({ idempotencyKey: key, keyLabel: "fx-park-id", description: "park snapshot", labels: { "fx-server-id": "s1" } });
 const writes = (path: RegExp) => world.requests.filter((r) => r.method === "POST" && path.test(r.path));
 const ready = (id: number, size = 1.5) => { const im = world.images.find((x) => x.id === id)!; im.status = "available"; im.image_size = size; };
@@ -315,7 +315,7 @@ describe("the strict fake refuses what the real API refuses (P-5)", () => {
   });
   it("create server: an unknown field is refused, and an image id that is unknown or still creating", async () => {
     const id = await server();
-    expect((await raw("POST", "/servers", { name: "x", server_type: "cx22", location: "fsn1", image: "ubuntu-24.04", surprise: 1 })).status).toBe(422);
+    expect((await raw("POST", "/servers", { name: "x", server_type: "cx22", location: "fsn1", image: "debian-13", surprise: 1 })).status).toBe(422);
     expect((await raw("POST", "/servers", { name: "x", server_type: "cx22", location: "fsn1", image: 555 })).status).toBe(422);
     await raw("POST", `/servers/${id}/actions/create_image`, { type: "snapshot" });
     expect((await raw("POST", "/servers", { name: "x", server_type: "cx22", location: "fsn1", image: world.images[0]!.id as number })).status).toBe(422);
@@ -338,7 +338,7 @@ describe("the strict fake refuses what the real API refuses (P-5)", () => {
 
 describe("the parser and the neutral error (P-2, P-6)", () => {
   it("reads exactly the image fields the code uses, and ignores the rest (drift pin)", () => {
-    const wire = { id: 1, status: "available", type: "snapshot", image_size: 2.5, created: "2026-01-01T00:00:00+00:00", labels: { a: "b" }, bound_to: 9, description: "d", os_flavor: "ubuntu", created_from: { id: 7, name: "srv" }, protection: { delete: false }, root_password: "nope" };
+    const wire = { id: 1, status: "available", type: "snapshot", image_size: 2.5, created: "2026-01-01T00:00:00+00:00", labels: { a: "b" }, bound_to: 9, description: "d", os_flavor: "debian", created_from: { id: 7, name: "srv" }, protection: { delete: false }, root_password: "nope" };
     const parsed = parseImage(wire);
     expect(Object.keys(parsed).sort()).toEqual(["created", "createdFromId", "description", "id", "imageSize", "labels", "status", "type"]);
     expect(parsed).toEqual({ id: 1, status: "available", type: "snapshot", imageSize: 2.5, created: "2026-01-01T00:00:00+00:00", labels: { a: "b" }, createdFromId: 7, description: "d" });

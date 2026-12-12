@@ -2,9 +2,9 @@ import pathMod from "node:path";
 import { describe, expect, it } from "vitest";
 import { GH_PACKAGE, SERVER_PACKAGES } from "../src/userData.js";
 
-/** The package that provides each command on the server image. `curl` is installed by the first stage (iptables curl ca-certificates gnupg) and `flock` is util-linux and `rsync` ships too, both in every Ubuntu server image. */
+/** The package that provides each command on the server image. `curl` is installed by the first stage (iptables curl ca-certificates gnupg) and `flock` is util-linux, which every Debian and Ubuntu server image has. `rsync` is NOT in Debian's cloud image (Ubuntu's has it), so it is in SERVER_PACKAGES. */
 const PROVIDER: Record<string, string> = { git: "git", gh: GH_PACKAGE, python3: "python3", node: "nodejs", jq: "jq", flock: "util-linux", curl: "curl", rsync: "rsync" };
-const BASE_IMAGE = new Set(["util-linux", "curl", "rsync"]);
+const BASE_IMAGE = new Set(["util-linux", "curl"]);
 
 describe("server bootstrap: the engine's host commands (live bug 74)", () => {
   it("installs a package for every command in fx-runner's ENGINE_HOST_COMMANDS", async () => {

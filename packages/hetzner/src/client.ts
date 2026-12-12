@@ -66,7 +66,7 @@ type Query = Record<string, string | number | readonly string[] | undefined>;
 
 export interface CreateServerInput {
   name: string; serverType: string; location: string;
-  /** A name (`ubuntu-24.04`) or, for a snapshot, its numeric id. */
+  /** A name (`debian-13`) or, for a snapshot, its numeric id. */
   image: string | number;
   /** Ids go as numbers: Hetzner reads a string as a name. */
   sshKeys?: readonly (string | number)[]; firewalls?: readonly number[]; userData?: string; labels?: Record<string, string>; startAfterCreate?: boolean;

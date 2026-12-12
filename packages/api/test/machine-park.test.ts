@@ -443,7 +443,7 @@ describe('machine servers: park', () => {
     it('deletes an older snapshot of this machine only after the new one is verified, oldest first, and never an unrelated image', async () => {
       const who = await owner();
       const s = await ready(who, newKey());
-      const old = { id: 7001, status: 'available', type: 'snapshot', name: null, description: 'old', image_size: 1.5, disk_size: 40, created: '2026-01-01T00:00:00+00:00', created_from: { id: 1, name: 'x' }, bound_to: null, os_flavor: 'ubuntu', os_version: null, rapid_deploy: false, protection: { delete: false }, labels: { 'fx-server-id': s.id }, deprecated: null };
+      const old = { id: 7001, status: 'available', type: 'snapshot', name: null, description: 'old', image_size: 1.5, disk_size: 40, created: '2026-01-01T00:00:00+00:00', created_from: { id: 1, name: 'x' }, bound_to: null, os_flavor: 'debian', os_version: null, rapid_deploy: false, protection: { delete: false }, labels: { 'fx-server-id': s.id }, deprecated: null };
       const unrelated = { ...old, id: 7002, labels: { team: 'other' } };
       const relabelled = { ...old, id: 7004, labels: { team: 'moved-on' } }; // one of this machine's own rows whose image no longer carries the machine's label
       world.images.push(old, unrelated, relabelled);
@@ -468,7 +468,7 @@ describe('machine servers: park', () => {
       await admin.query('UPDATE managed_servers SET snapshots_to_keep = 2 WHERE id = $1', [s.id]);
       await expect(admin.query('UPDATE managed_servers SET snapshots_to_keep = 4 WHERE id = $1', [s.id])).rejects.toMatchObject({ code: '23514' });
       await expect(admin.query('UPDATE managed_servers SET snapshots_to_keep = 0 WHERE id = $1', [s.id])).rejects.toMatchObject({ code: '23514' });
-      world.images.push({ id: 7003, status: 'available', type: 'snapshot', name: null, description: 'old', image_size: 1, disk_size: 40, created: '2026-01-01T00:00:00+00:00', created_from: { id: 1, name: 'x' }, bound_to: null, os_flavor: 'ubuntu', os_version: null, rapid_deploy: false, protection: { delete: false }, labels: { 'fx-server-id': s.id }, deprecated: null });
+      world.images.push({ id: 7003, status: 'available', type: 'snapshot', name: null, description: 'old', image_size: 1, disk_size: 40, created: '2026-01-01T00:00:00+00:00', created_from: { id: 1, name: 'x' }, bound_to: null, os_flavor: 'debian', os_version: null, rapid_deploy: false, protection: { delete: false }, labels: { 'fx-server-id': s.id }, deprecated: null });
       await admin.query('INSERT INTO machine_snapshots (account_id, server_id, park_id, provider_image_id, size_bytes) VALUES ($1, $2, $3, $4, 1000000000)', [who.accountId, s.id, randomUUID(), '7003']);
       await park(who, s.id);
       expect(await drive(who, s.id)).toBe('parked');
@@ -906,7 +906,7 @@ describe('machine servers: park', () => {
   });
 
   describe('snapshots in Delete, the sweep and the status worker (MC-6a2, P-13 and P-14)', () => {
-    const image = (id: number, labels: Record<string, string>) => ({ id, status: 'available', type: 'snapshot', name: null, description: 'x', image_size: 1.5, disk_size: 40, created: '2026-01-01T00:00:00+00:00', created_from: { id: 1, name: 'x' }, bound_to: null, os_flavor: 'ubuntu', os_version: null, rapid_deploy: false, protection: { delete: false }, labels, deprecated: null });
+    const image = (id: number, labels: Record<string, string>) => ({ id, status: 'available', type: 'snapshot', name: null, description: 'x', image_size: 1.5, disk_size: 40, created: '2026-01-01T00:00:00+00:00', created_from: { id: 1, name: 'x' }, bound_to: null, os_flavor: 'debian', os_version: null, rapid_deploy: false, protection: { delete: false }, labels, deprecated: null });
     const parked = async (who: Who): Promise<{ id: string; imageId: number }> => {
       const s = await ready(who, newKey());
       await park(who, s.id);

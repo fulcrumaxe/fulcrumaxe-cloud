@@ -21,9 +21,9 @@ const probe = (): HetznerTokenProbe =>
 describe("Hetzner credential probe", () => {
   it("reads, makes and deletes one fx-probe key, and counts the servers that do not carry our label", async () => {
     const c = createHetznerClient({ token: TOKEN, maxRetries: 0, testTarget: { lookup: fake.lookup, port: fake.port, ca: fake.ca } });
-    await c.createServer({ name: "ours", serverType: "cx22", location: "fsn1", image: "ubuntu-24.04", idempotencyKey: "a1", labels: { "fx-managed": "1" } });
-    await c.createServer({ name: "foreign-1", serverType: "cx22", location: "fsn1", image: "ubuntu-24.04", idempotencyKey: "a2" });
-    await c.createServer({ name: "foreign-2", serverType: "cx22", location: "fsn1", image: "ubuntu-24.04", idempotencyKey: "a3", labels: { "fx-managed": "0" } });
+    await c.createServer({ name: "ours", serverType: "cx22", location: "fsn1", image: "debian-13", idempotencyKey: "a1", labels: { "fx-managed": "1" } });
+    await c.createServer({ name: "foreign-1", serverType: "cx22", location: "fsn1", image: "debian-13", idempotencyKey: "a2" });
+    await c.createServer({ name: "foreign-2", serverType: "cx22", location: "fsn1", image: "debian-13", idempotencyKey: "a3", labels: { "fx-managed": "0" } });
     expect(world.servers).toHaveLength(3);
     world.requests.length = 0;
     const result = await probe().check(TOKEN);
