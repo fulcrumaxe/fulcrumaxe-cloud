@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { appBackendDesiredDigest, type AppBackendJob, type AppBackendStateReport } from "@fulcrumaxe/runner-protocol";
 import { installDir, removeTree, writeRunnerRecord } from "../src/daemon/appBackendFiles.js";
 import { createAppBackendRuntime, engineBusyForApps, type AppBackendRuntimeDeps, type LimitsOk } from "../src/daemon/appBackendRun.js";
@@ -204,17 +204,21 @@ describe("shutdown order", () => {
 
 describe("the offline lease", () => {
   it("stops every service when no verified reply has come for the lease, and a verified reply keeps it", async () => {
-    const r = rig({ timing: { leaseMs: 150, leaseCheckMs: 10 } });
+    // The lease reads the runtime's own clock, so the test drives that clock: how long a real sleep takes on a loaded
+    // machine (a 40 ms sleep has been seen to run past the whole 150 ms lease) must not decide whether the lease ran out.
+    let clock = Date.now();
+    const r = rig({ now: () => clock, timing: { leaseMs: 150, leaseCheckMs: 10 } });
     const id = randomUUID();
     r.desire({ install_id: id, generation: 1 });
     await r.runtime.host.handle(startJob(id));
     for (let i = 0; i < 6; i++) {
-      await sleep(40);
+      clock += 40;
+      await sleep(15); // the check runs at least once between replies, however late
       r.runtime.onReply(undefined);
     }
     expect(r.seen.stops).toEqual([]);
-    await sleep(400);
-    expect(r.seen.stops).toEqual([id]);
+    clock += 400;
+    await vi.waitFor(() => expect(r.seen.stops).toEqual([id]), { timeout: 5000 });
     r.runtime.close();
   });
 });
