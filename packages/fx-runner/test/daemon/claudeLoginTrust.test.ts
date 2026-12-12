@@ -92,6 +92,20 @@ describe("sign-out", () => {
     expect(seen[0]!.env.PATH!.split(":")[0]).toBe(l.goodDir);
   });
 
+  it("the sign-out child's PATH keeps no untrusted directory: the planted writable one is dropped, the trusted ones stay in order (CWE-426)", async () => {
+    const l = npmLayout();
+    const seen: LoginSpawnSpec[] = [];
+    const host = hostFor(l, spawn, seen);
+    const later = closedDir(path.join(l.root, "later-bin"));
+    host.trust = scratchTrust(l.root);
+    host.env = () => ({ HOME: l.root, PATH: `${l.evilDir}:${l.goodDir}:${later}`, TERM: "xterm" });
+    host.trustedStart = (claude, needsScript) => trustedLoginStart({ claude, searchPath: `${l.evilDir}:${l.goodDir}:${later}`, needsScript, trust: scratchTrust(l.root) });
+    expect(await runnerFor(l.root, host).logout()).toEqual({ ok: true });
+    // the trusted interpreter's directory, then the CLI's own directory (trusted), then the rest; the planted one is gone
+    expect(seen[0]!.env.PATH!.split(":")).toEqual([l.goodDir, path.dirname(l.cli), later]);
+    expect(ran(l.marker)).toEqual(["GOOD-NODE"]);
+  });
+
   it("the entry point's guarded spawn judges the same start again", async () => {
     const l = npmLayout();
     const seen: LoginSpawnSpec[] = [];
@@ -148,6 +162,19 @@ describe.skipIf(!SCRIPT_HERE)("sign-in", () => {
     // `script` is an absolute, trusted path, and the command inside it names the CLI by absolute path in single quotes
     expect(path.isAbsolute(seen[0]!.file)).toBe(true);
     expect(seen[0]!.args).toEqual(["-q", "-e", "-c", `'${l.native}' auth login --claudeai`, "/dev/null"]);
+  });
+
+  it("the sign-in child's PATH keeps no untrusted directory: the planted writable one is dropped, the trusted ones stay in order (CWE-426)", async () => {
+    const l = nativeLayout();
+    const later = closedDir(path.join(l.root, "later-bin"));
+    const searchPath = `${l.evilDir}:${l.goodDir}:${later}:${process.env.PATH ?? ""}`;
+    const seen: LoginSpawnSpec[] = [];
+    await runnerFor(l.root, { ...hostFor(l, seen, searchPath), trust: scratchTrust(l.root) }).start(REQ);
+    const kept = seen[0]!.env.PATH!.split(":");
+    // the CLI's own directory is the good one (once), then the later trusted one
+    expect(kept.slice(0, 2)).toEqual([l.goodDir, later]);
+    expect(kept).not.toContain(l.evilDir);
+    expect(ran(l.marker)).toEqual(["GOOD-CLAUDE"]);
   });
 
   it("a path with a single quote in it is quoted safely and still runs the right file", async () => {

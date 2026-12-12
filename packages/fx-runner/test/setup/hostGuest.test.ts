@@ -20,6 +20,7 @@ import { socketTmpRoot } from "../helpers/tmpRoot.js";
 import { COPY_DIR, COPY_PATH } from "../../src/setup/bwrapCopy.js";
 import { RECORD_PATH } from "../../src/setup/bwrapCopyApply.js";
 import { sha, World } from "../helpers/bwrapCopyWorld.js";
+import { closedDir, scratchTrust } from "../helpers/userTrust.js";
 
 /**
  * D#845 ON-8e, the host guest without a real sandbox: what it asks the process start to run (the rules, the environment, the wrapper), what it refuses, and how it keeps files below its root. The real bubblewrap
@@ -651,6 +652,26 @@ describe("D#587 the descriptor closer in front of a guest command that is not he
     now = { ok: false, reason: "python3 is not owned by root" };
     await expect(g.guest.runCommand({ cmd: "true", detached: true })).rejects.toMatchObject({ code: "sandbox_unavailable" });
     expect(w.started).toHaveLength(1);
+  });
+
+  it("a held supervisor's PATH keeps no untrusted directory (CWE-426): the planted writable directory is dropped, the trusted ones stay in order; a plain command keeps the search path as it was", async () => {
+    const w = world();
+    const tools = { systemdRun: "/new/fictional/systemd-run", systemctl: "/new/fictional/systemctl", env: "/new/fictional/env", python3: "/new/fictional/python3" };
+    w.deps.scope = { tools, runtimeDir: "/run/user/1000", budget: { memoryBytes: 1 << 30, tasks: 64 } };
+    const good = closedDir(path.join(w.base, "good-bin"));
+    const planted = closedDir(path.join(w.base, "planted-bin"));
+    chmodSync(planted, 0o775);
+    const later = closedDir(path.join(w.base, "later-bin"));
+    const bin = w.deps.searchPath;
+    w.deps.searchPath = [bin, good, planted, later].join(":");
+    w.deps.trust = scratchTrust(w.base);
+    const g = guestOf(w);
+    await g.guest.hold({ cmd: "true", args: [], unit: "fx-engine-session-1", limitMs: 1000, mode: "supervisor" });
+    expect(w.started).toHaveLength(1);
+    expect((w.started[0] as Started).env.PATH!.split(":")).toEqual([bin, good, later]);
+    // a command that is not held is not the supervisor: its PATH is the machine's search path, unchanged
+    await g.guest.runCommand({ cmd: "true", detached: true });
+    expect((w.started[1] as Started).env.PATH).toBe([bin, good, planted, later].join(":"));
   });
 
   it("a held command's scope given as a function is read for every command: none refuses, and the tools it later names are the ones the start uses", async () => {

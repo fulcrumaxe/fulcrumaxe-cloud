@@ -2,9 +2,10 @@ import { spawn } from "node:child_process";
 import { chmodSync, existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { createGhLoginRunner, ghLaunchPlan, GH_UNTRUSTED_LINE } from "../../src/daemon/ghLogin.js";
+import { createGhLoginRunner, ghLaunchPlan, ghRefusedLine, GH_UNTRUSTED_LINE } from "../../src/daemon/ghLogin.js";
 import type { ClaudeLoginHost, LoginChild, LoginSpawnSpec } from "../../src/daemon/claudeLogin.js";
-import { locateTrustedGh, trustedGhStart } from "../../src/daemon/ghLoginTrust.js";
+import { ghTrustRefusal, locateTrustedGh, trustedGhStart } from "../../src/daemon/ghLoginTrust.js";
+import { userOwnedRefusal } from "../../src/sandbox/userOwnedTools.js";
 import { tempDir } from "../helpers/tempTree.js";
 import { closedDir, plantInterpreterCase, plantTool, scratchTrust } from "../helpers/userTrust.js";
 
@@ -74,6 +75,8 @@ function hostFor(l: Layout, seen: LoginSpawnSpec[], gh?: string): ClaudeLoginHos
   return {
     locateClaude: () => undefined,
     locateGh: () => gh ?? locateTrustedGh(l.searchPath, trust),
+    ghRefusal: () => ghTrustRefusal(l.searchPath, trust),
+    trust,
     trustedGhStart: (path_, needsScript) => trustedGhStart({ gh: path_, searchPath: l.searchPath, needsScript, trust }),
     env: () => ({ HOME: l.root, PATH: l.searchPath, TERM: "xterm" }),
     launch: launchReal(seen),
@@ -107,13 +110,16 @@ describe("sign-in start", () => {
     expect(login.args[3]).toBe(`'${path.join(l.goodDir, "gh")}' auth login --hostname github.com --web --git-protocol https --skip-ssh-key`);
   });
 
-  it("a planted gh alone (no trusted gh anywhere) is not run: gh_missing and nothing starts", async () => {
+  it("a planted gh alone (no trusted gh anywhere) is not run: it is reported as refused (gh_untrusted), not as not installed, with a path-free log line that says why, and nothing starts", async () => {
     const l = layout({ evilGh: true, goodGh: false });
     const seen: LoginSpawnSpec[] = [];
     const reports: string[] = [];
-    const out = await runnerFor(l, hostFor(l, seen), reports, []).start(REQ);
+    const logs: string[] = [];
+    const out = await runnerFor(l, hostFor(l, seen), reports, logs).start(REQ);
     expect(out).toEqual({ ok: false, refusal: "failed" });
-    expect(reports).toEqual(["failed:gh_missing"]);
+    expect(reports).toEqual(["failed:gh_untrusted"]);
+    expect(logs).toEqual([ghRefusedLine(userOwnedRefusal("gh", "parent"))]);
+    expect(logs.join("\n")).not.toContain(l.root);
     expect(seen).toEqual([]);
     expect(ran(l.marker)).toEqual([]);
   });
@@ -194,7 +200,8 @@ describe("sign-in start", () => {
     expect(out.ok).toBeDefined();
     expect(ran(c.marker)).toContain("GOOD-NODE");
     expect(ran(c.marker)).not.toContain("EVIL-NODE");
-    expect(seen[0]!.env["PATH"]!.startsWith(`${goodDir}:`)).toBe(true);
+    // the trusted interpreter's directory first, and the planted directory no longer on the PATH at all
+    expect(seen[0]!.env["PATH"]).toBe(goodDir);
   });
 });
 
@@ -267,5 +274,54 @@ describe("the trust functions", () => {
     const host: Pick<ClaudeLoginHost, "env" | "trustedGhStart"> = { env: () => ({ PATH: "/evil:/usr/bin" }), trustedGhStart: () => ({ ok: true, script: undefined, frontDirs: ["/trusted-node"] }) };
     const plan = ghLaunchPlan(host, "/opt/gh/bin/gh", false)!;
     expect(plan.env["PATH"]!.split(":").slice(0, 2)).toEqual(["/trusted-node", "/opt/gh/bin"]);
+  });
+});
+
+describe("a gh that is missing is told apart from one that was refused", () => {
+  it("no gh anywhere on the search path: no refusal, so the sign-in reports gh_missing and logs nothing", async () => {
+    const l = layout({ goodGh: false });
+    expect(ghTrustRefusal(l.searchPath, scratchTrust(l.root))).toBeUndefined();
+    const reports: string[] = [];
+    const logs: string[] = [];
+    await runnerFor(l, hostFor(l, []), reports, logs).start(REQ);
+    expect(reports).toEqual(["failed:gh_missing"]);
+    expect(logs).toEqual([]);
+  });
+
+  it("a trusted gh later on the path: no refusal at all (the planted copy is skipped, not reported)", () => {
+    const l = layout({ evilGh: true });
+    expect(ghTrustRefusal(l.searchPath, scratchTrust(l.root))).toBeUndefined();
+  });
+
+  it("the refusal sentence names the tool and the check and never a path", () => {
+    const l = layout({ evilGh: true, goodGh: false });
+    const sentence = ghTrustRefusal(l.searchPath, scratchTrust(l.root))!;
+    expect(sentence).toBe(userOwnedRefusal("gh", "parent"));
+    expect(sentence).not.toMatch(/\//);
+    expect(ghRefusedLine(sentence)).not.toMatch(/\//);
+  });
+});
+
+describe("the child's PATH keeps no untrusted directory (CWE-426)", () => {
+  it("the gh sign-in's child gets the trusted directories only: the planted writable directory is gone, the order of the rest is kept", async () => {
+    const l = layout({ evilScript: true, evilGh: true });
+    const seen: LoginSpawnSpec[] = [];
+    const host = hostFor(l, seen);
+    const later = closedDir(path.join(l.root, "later-bin"));
+    host.env = () => ({ HOME: l.root, PATH: `${l.evilDir}:${l.goodDir}:${later}`, TERM: "xterm" });
+    const runner = runnerFor(l, host, [], []);
+    await runner.start(REQ);
+    await runner.idle();
+    const login = seen.find((s) => s.args[0] === "-q")!;
+    expect(login.env["PATH"]!.split(":")).toEqual([l.goodDir, later]);
+  });
+
+  it("a gh that only reads (the token read, the sign-out) gets the same filtered PATH", () => {
+    const l = layout({ evilGh: true });
+    const host = hostFor(l, []);
+    const later = closedDir(path.join(l.root, "later-bin"));
+    host.env = () => ({ HOME: l.root, PATH: `${l.evilDir}:${later}`, TERM: "xterm" });
+    const plan = ghLaunchPlan(host, path.join(l.goodDir, "gh"), false)!;
+    expect(plan.env["PATH"]!.split(":")).toEqual([l.goodDir, later]);
   });
 });

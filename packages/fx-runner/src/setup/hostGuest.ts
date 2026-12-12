@@ -28,6 +28,7 @@ import { USER_RUNTIME_ROOT } from "../sandbox/hostSandbox.js";
 import { APPARMOR_BWRAP_PROFILE, APPARMOR_BWRAP_SENTENCE, probeNestedBwrap } from "../sandbox/nestedProbe.js";
 import { chooseStandardBwrap } from "./bwrapCopyUse.js";
 import { quoted, sandboxLaunch, type SandboxHost, type SandboxProbeInput } from "../sandbox/probe.js";
+import { realUserTrust, withoutUntrustedPathDirs, type UserTrust } from "../sandbox/userOwnedTools.js";
 import { closerLaunch, scopedLaunch, type Budget, type CloserSupport, type ScopeTools } from "../sandbox/jobLimits.js";
 import { JOB_KEEP_FD } from "../sandbox/serviceSandbox.js";
 import { assertEnabledSandbox, sandboxSettings } from "../sandbox/sandboxSettings.js";
@@ -76,6 +77,8 @@ export interface HostGuestDeps {
   cacheDir: string;
   /** Where bubblewrap and socat are looked for, and the guest commands' own PATH. */
   searchPath: string;
+  /** CWE-426: the user-owned rule's answers for the PATH a held engine-session supervisor gets (its untrusted entries are dropped). Left out: the real machine's. A seam for tests. */
+  trust?: UserTrust | undefined;
   /** This program's own command (`host.selfCommand`): `<words> __egress-serve <socket>` is the forwarder. */
   selfCommand: readonly string[];
   /** The runner's own uid: the egress directory and its socket must belong to it. */
@@ -325,7 +328,9 @@ export function createHostGuest(deps: HostGuestDeps, name: string, root: string)
       if (hold !== undefined && (scope === undefined || deps.platform !== "linux")) throw new HostGuestRefused("sandbox_unavailable");
       // A command that is not held has no scope chain to close the runner's descriptors for it: without a usable closer it does not start.
       if (hold === undefined && closer?.ok !== true) throw new HostGuestRefused("sandbox_unavailable");
-      const env = { ...envOf(params.env), ...(hold?.env ?? {}) };
+      // CWE-426: a held supervisor starts the engine's host from this PATH, so a directory another user could write to is not on it (the same helper the sign-in children use)
+      const baseEnv = hold?.mode === "supervisor" ? withoutUntrustedPathDirs(envOf(params.env), deps.trust ?? realUserTrust()) : envOf(params.env);
+      const env = { ...baseEnv, ...(hold?.env ?? {}) };
       const files = deps.selfCommand.filter((word) => path.isAbsolute(word) && deps.host.isFile(word));
       const settings = settingsNow();
       // which tool this machine uses is asked first (the command is only a placeholder): a bubblewrap one gets the filtered wrapper with the tool's own path as an argument

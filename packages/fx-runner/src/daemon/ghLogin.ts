@@ -8,7 +8,7 @@
  */
 import path from "node:path";
 import { GH_DEVICE_URL, GH_DEVICE_URL_PATTERN, GH_USER_CODE_PATTERN, type GhLoginReport } from "@fulcrumaxe/runner-protocol";
-import { prepareWorkDir, type ClaudeLoginHost, type LoginChild, type Outcome, type ReportResult } from "./claudeLogin.js";
+import { childEnv, prepareWorkDir, type ClaudeLoginHost, type LoginChild, type Outcome, type ReportResult } from "./claudeLogin.js";
 import { shellQuote } from "./claudeLoginTrust.js";
 import { withFrontPathDirs } from "../sandbox/userOwnedTools.js";
 
@@ -30,11 +30,13 @@ export const GH_LOGIN_CWD_DIR = "gh-login-cwd";
 /** What the CLI is told, over the host's fixed environment: no prompt, no update notice, no colour. */
 export const GH_LOGIN_ENV = Object.freeze({ GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1", NO_COLOR: "1" });
 /** The environment every `gh` child is started with: the host's fixed allowlist, the prompt-off words, and the CLI's own directory first on the search path. No token variable is ever in it. */
-export function ghEnvFor(host: Pick<ClaudeLoginHost, "env">, gh: string, frontDirs: readonly string[] = []): Record<string, string> {
-  return withFrontPathDirs({ ...host.env(), ...GH_LOGIN_ENV, PATH: `${path.dirname(gh)}:${host.env()["PATH"] ?? ""}` }, frontDirs);
+export function ghEnvFor(host: Pick<ClaudeLoginHost, "env" | "trust">, gh: string, frontDirs: readonly string[] = []): Record<string, string> {
+  return childEnv(host, withFrontPathDirs({ ...host.env(), ...GH_LOGIN_ENV, PATH: `${path.dirname(gh)}:${host.env()["PATH"] ?? ""}` }, frontDirs));
 }
 
 /** The one path-free line for a start that was not made because `gh`, its interpreter or `script` cannot be trusted. */
+/** The one path-free line for a gh that was found on the search path and refused, with the check's own sentence (`reason`) so the log says why, never a path. */
+export const ghRefusedLine = (reason: string): string => `fx-runner: the GitHub CLI was not started: it was found but refused (${reason})`;
 export const GH_UNTRUSTED_LINE = "fx-runner: the GitHub CLI was not started: gh or script cannot be trusted (it, or a directory above it, is not owned by the login user or root, or others can change it)";
 
 /**
@@ -42,7 +44,7 @@ export const GH_UNTRUSTED_LINE = "fx-runner: the GitHub CLI was not started: gh 
  * `script` and the command's `gh` word (the absolute path as one quoted word, so the shell inside `script` never looks `gh` up by name). `undefined`: no `trustedGhStart`, an untrusted `gh`, interpreter or `script`, or a path that
  * cannot be quoted safely (newline, CR, NUL) - nothing is started.
  */
-export function ghLaunchPlan(host: Pick<ClaudeLoginHost, "env" | "trustedGhStart">, gh: string, signIn: boolean): { env: Record<string, string>; file: string | undefined; ghWord: string | undefined } | undefined {
+export function ghLaunchPlan(host: Pick<ClaudeLoginHost, "env" | "trustedGhStart" | "trust">, gh: string, signIn: boolean): { env: Record<string, string>; file: string | undefined; ghWord: string | undefined } | undefined {
   const trusted = host.trustedGhStart?.(gh, signIn);
   if (trusted === undefined || !trusted.ok) return undefined;
   const env = ghEnvFor(host, gh, trusted.frontDirs);
@@ -224,7 +226,13 @@ export function createGhLoginRunner(config: {
       if (!config.managed()) return await refuse("not_managed", "unsupported");
       if (busy) return await refuse("busy", "busy");
       const gh = host.locateGh?.();
-      if (gh === undefined) return await refuse("gh_missing", "failed");
+      if (gh === undefined) {
+        // CWE-426: a gh that was found and refused is not "not installed"; say so in the log and to the person.
+        const refused = host.ghRefusal?.();
+        if (refused === undefined) return await refuse("gh_missing", "failed");
+        config.log(ghRefusedLine(refused));
+        return await refuse("gh_untrusted", "failed");
+      }
       // One account per machine: a second sign-in would add an account, and a sign-out that names none cannot tell two apart. The check holds the busy flag so nothing else starts meanwhile.
       busy = true;
       const known = await accountState(gh);

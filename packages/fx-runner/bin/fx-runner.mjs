@@ -38,7 +38,8 @@ import { interopEntryPresent } from "../src/sandbox/platform.js";
 import { cacheRootsFor } from "../src/daemon/mirror.js";
 import { killLoginTree, readProcessTable } from "../src/daemon/claudeLogin.js";
 import { trustedLoginStart } from "../src/daemon/claudeLoginTrust.js";
-import { locateTrustedGh, trustedGhStart } from "../src/daemon/ghLoginTrust.js";
+import { ghTrustRefusal, locateTrustedGh, trustedGhStart } from "../src/daemon/ghLoginTrust.js";
+import { realUserTrust } from "../src/sandbox/userOwnedTools.js";
 import { isManagedServer } from "../src/daemon/managedServer.js";
 import { openLaunchDir } from "../src/launchDir.js";
 import { vmBuildHost } from "../scripts/vm-host.mjs";
@@ -303,6 +304,10 @@ const claudeLogin = {
   },
   // CWE-426: the first copy of `gh` on the clean search path that the user-owned rule trusts (the login user or root owns it and every directory above it, nobody else can change it); none trusted means no GitHub sign-in can start.
   locateGh: () => locateTrustedGh(cleanEnv({ mode: "subscription" }).PATH ?? ""),
+  // A gh that was found and refused is reported as such (gh_untrusted), not as missing.
+  ghRefusal: () => ghTrustRefusal(cleanEnv({ mode: "subscription" }).PATH ?? ""),
+  // CWE-426: every sign-in child (gh, the Claude CLI) gets only the PATH entries this rule trusts.
+  trust: realUserTrust(),
   // The trusted directories for the front of a `gh` child's PATH and, for the sign-in, the trusted absolute `script`, judged again at the moment of each start.
   trustedGhStart: (gh, needsScript) => trustedGhStart({ gh, searchPath: cleanEnv({ mode: "subscription" }).PATH ?? "", needsScript }),
   env: () => ({ ...claudeLoginEnv(), PATH: cleanEnv({ mode: "subscription" }).PATH ?? "" }),

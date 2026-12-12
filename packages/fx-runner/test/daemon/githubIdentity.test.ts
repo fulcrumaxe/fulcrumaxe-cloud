@@ -1,3 +1,4 @@
+import { GH_UNTRUSTED_LINE } from "../../src/daemon/ghLogin.js";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -130,6 +131,8 @@ describe("the report states", () => {
     await m.identity.report();
     expect(fake.launched).toEqual([]);
     expect(m.cloud.seen.map((c) => JSON.parse(c.raw).state)).not.toContain("ok");
+    // the refusal is in the log, in the one fixed path-free line the sign-in uses
+    expect(m.logs).toContain(GH_UNTRUSTED_LINE);
   });
 
   it("a machine with no gh installed is signed out too", async () => {
