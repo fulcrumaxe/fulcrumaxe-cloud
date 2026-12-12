@@ -25,9 +25,11 @@ const read = (file) => {
     return "";
   }
 };
+/** The child's environment: the process's PATH when there is one, and no PATH key when there is none (an empty PATH searches the working directory). */
+const pathEnv = () => (process.env.PATH === undefined ? {} : { PATH: process.env.PATH });
 const getent = (db) =>
   new Promise((resolve) => {
-    execFile("getent", [db], { env: { PATH: process.env.PATH ?? "" }, encoding: "utf8", maxBuffer: 64 << 20 }, (error, stdout) => resolve(error === null ? stdout : ""));
+    execFile("getent", [db], { env: pathEnv(), encoding: "utf8", maxBuffer: 64 << 20 }, (error, stdout) => resolve(error === null ? stdout : ""));
   });
 
 /** One `{first, count}` per line of `name:x:id:...` (passwd, group) or `name:first:count` (subuid, subgid). */
@@ -44,7 +46,7 @@ const runRoot = (build, selfCommand, request) =>
     const sudo = SUDO_PLACES.find((p) => existsSync(p));
     if (sudo === undefined) return reject(new Error("sudo was not found on this machine"));
     const [file, ...args] = build(sudo, selfCommand);
-    const child = spawn(file, args, { env: { PATH: process.env.PATH ?? "" }, shell: false, stdio: ["pipe", "pipe", "inherit"] });
+    const child = spawn(file, args, { env: pathEnv(), shell: false, stdio: ["pipe", "pipe", "inherit"] });
     let stdout = "";
     child.stdout.on("data", (d) => (stdout += d.toString("utf8")));
     child.on("error", reject);

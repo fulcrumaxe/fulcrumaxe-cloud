@@ -328,8 +328,8 @@ export function createHostGuest(deps: HostGuestDeps, name: string, root: string)
       if (hold !== undefined && (scope === undefined || deps.platform !== "linux")) throw new HostGuestRefused("sandbox_unavailable");
       // A command that is not held has no scope chain to close the runner's descriptors for it: without a usable closer it does not start.
       if (hold === undefined && closer?.ok !== true) throw new HostGuestRefused("sandbox_unavailable");
-      // CWE-426: a held supervisor starts the engine's host from this PATH, so a directory another user could write to is not on it (the same helper the sign-in children use)
-      const baseEnv = hold?.mode === "supervisor" ? withoutUntrustedPathDirs(envOf(params.env), deps.trust ?? realUserTrust()) : envOf(params.env);
+      // CWE-426: every guest command, held or not, starts programs by name from this PATH, so a directory another user could write to is not on it (the same helper the sign-in children use)
+      const baseEnv = withoutUntrustedPathDirs(envOf(params.env), deps.trust ?? realUserTrust());
       const env = { ...baseEnv, ...(hold?.env ?? {}) };
       const files = deps.selfCommand.filter((word) => path.isAbsolute(word) && deps.host.isFile(word));
       const settings = settingsNow();

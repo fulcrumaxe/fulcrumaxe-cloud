@@ -25,7 +25,12 @@ export interface UserTrust {
    * could not be read) means no group-write passes.
    */
   privateGid?: number | undefined;
+  /** macOS only: the gid of the `admin` group (80). Its members are sudoers, so its group-write bit adds no one beyond root; the owner must still be root or the login. Undefined everywhere else. */
+  adminGid?: number | undefined;
 }
+
+/** The gid of macOS's `admin` group, whose members are root-equivalent by default (Homebrew's prefix is `ug=rwx` with it). */
+export const DARWIN_ADMIN_GID = 80;
 
 /** The user this program runs as; `os.userInfo()` answers -1 where the platform has no uid, which counts as none. */
 function loginUid(): number | undefined {
@@ -83,7 +88,22 @@ function loginPrivateGid(): number | undefined {
 
 /** The real machine's answers. Tests pass their own `UserTrust` (host facts injected, or the real file system under a scratch root). */
 export function realUserTrust(): UserTrust {
-  return { io: { realPath: realPathOrUndefined, head: readHeadOrUndefined, stat: statOrUndefined, readLink: readLinkOrUndefined }, uid: loginUid(), privateGid: loginPrivateGid() };
+  return {
+    io: { realPath: realPathOrUndefined, head: readHeadOrUndefined, stat: statOrUndefined, readLink: readLinkOrUndefined },
+    uid: loginUid(),
+    privateGid: loginPrivateGid(),
+    ...(os.platform() === "darwin" ? { adminGid: DARWIN_ADMIN_GID } : {}),
+  };
+}
+
+/** The options both user-owned judgements (`resolveUserOwnedToolAmong`, `filterPathDirs`) hand to the rule: the owners, the store exemption, and the groups whose write bit counts as closed. */
+function userOwnedOptions(trust: UserTrust): { owners: number[]; anyStorePath: true; privateGid?: number; adminGid?: number } {
+  return {
+    owners: trust.uid === undefined ? [0] : [0, trust.uid],
+    anyStorePath: true,
+    ...(trust.privateGid === undefined ? {} : { privateGid: trust.privateGid }),
+    ...(trust.adminGid === undefined ? {} : { adminGid: trust.adminGid }),
+  };
 }
 
 const REFUSAL: Record<TrustRefusal, string> = {
@@ -108,10 +128,9 @@ export function userOwnedRefusal(name: string, why: TrustRefusal): string {
  * its real file. A script is accepted (`pnpm` and `npm` are scripts); only who can change it matters. None found: `missing`; all refused: the first refusal's sentence.
  */
 export function resolveUserOwnedToolAmong(name: string, candidates: readonly string[], trust: UserTrust): UserOwnedTool {
-  const owners = trust.uid === undefined ? [0] : [0, trust.uid];
   let first: TrustRefusal | undefined;
   for (const candidate of candidates) {
-    const judged = judgeTrustedTool(candidate, trust.io, "file", { owners, anyStorePath: true, ...(trust.privateGid === undefined ? {} : { privateGid: trust.privateGid }) });
+    const judged = judgeTrustedTool(candidate, trust.io, "file", userOwnedOptions(trust));
     if (judged.ok) return { ok: true, tool: path.join(judged.dir, path.basename(candidate)), real: judged.real };
     first ??= judged.why;
   }
@@ -198,11 +217,52 @@ export function withFrontPathDirs(env: Record<string, string>, dirs: readonly st
  * opener, a helper) is never taken from a directory another user could have planted it in. An environment with no PATH is returned as it is. One helper for every such child.
  */
 export function withoutUntrustedPathDirs(env: Record<string, string>, trust: UserTrust): Record<string, string> {
-  if (env.PATH === undefined) return env;
-  const owners = trust.uid === undefined ? [0] : [0, trust.uid];
-  const options = { owners, anyStorePath: true as const, ...(trust.privateGid === undefined ? {} : { privateGid: trust.privateGid }) };
-  const kept = env.PATH.split(path.delimiter).filter((entry, at, all) => entry !== "" && all.indexOf(entry) === at && judgeTrustedDir(entry, trust.io, options));
-  return { ...env, PATH: kept.join(path.delimiter) };
+  return filterPathDirs(env, trust).env;
+}
+
+/**
+ * `withoutUntrustedPathDirs`, and how many distinct entries it dropped that exist and fail the rule (`dropped`; the count is for `leftOffPathLine` and never carries a path). An entry that does not exist is dropped silently and is
+ * not counted: nobody can write to it (a NixOS host lists several profile folders that are absent), so a line about "other accounts" for it would name a false cause. `dropped` includes the entries the entry-point filter
+ * (`filterProcessPath`) already took off the process's own search path, since a child built from that path no longer shows them.
+ */
+export function filterPathDirs(env: Record<string, string>, trust: UserTrust): { env: Record<string, string>; dropped: number } {
+  // no PATH left (the entry filter may have removed all of it): the count it took off still reaches the notice
+  if (env.PATH === undefined) return { env, dropped: droppedAtEntry };
+  const { kept, refused } = judgePathEntries(env.PATH, trust);
+  return { env: { ...env, PATH: kept.join(path.delimiter) }, dropped: refused + droppedAtEntry };
+}
+
+/** Sorts the distinct non-empty entries of `searchPath`: the trusted ones in order, and how many exist but fail the rule (an entry that does not resolve is neither kept nor counted). */
+function judgePathEntries(searchPath: string, trust: UserTrust): { kept: string[]; refused: number } {
+  const options = userOwnedOptions(trust);
+  const entries = searchPath.split(path.delimiter).filter((entry, at, all) => entry !== "" && all.indexOf(entry) === at);
+  const kept = entries.filter((entry) => judgeTrustedDir(entry, trust.io, options));
+  const refused = entries.filter((entry) => !kept.includes(entry) && path.isAbsolute(entry) && trust.io.realPath(entry) !== undefined).length;
+  return { kept, refused };
+}
+
+let droppedAtEntry = 0;
+
+/**
+ * CWE-426, at the root: replace `env.PATH` (the process's own environment, from `bin/fx-runner.mjs`, once, before any child's environment is built) with only the entries the user-owned rule trusts. Every host-side child that
+ * looks a program up by name (git, ssh, a credential helper, bash, ps) then inherits a path no other account can plant a program on, whichever code builds its environment. The per-child filters stay as a second layer. A PATH
+ * that is missing is left missing; one that ends up empty is removed (an empty PATH means the current directory to some lookups, and the env builders already treat a missing PATH as none). Returns the count of entries
+ * left off that exist and fail the rule, which `filterPathDirs` adds to its own so the notice still reaches the person.
+ */
+export function filterProcessPath(env: { PATH?: string | undefined }, trust: UserTrust): number {
+  droppedAtEntry = 0;
+  if (env.PATH === undefined) return 0;
+  const { kept, refused } = judgePathEntries(env.PATH, trust);
+  if (kept.length === 0) delete env.PATH;
+  else env.PATH = kept.join(path.delimiter);
+  droppedAtEntry = refused;
+  return refused;
+}
+
+/** The one runner line for a child whose search path lost entries (CWE-778: the person would otherwise see only `command not found`). It names a count, never a folder; null when nothing was dropped. */
+export function leftOffPathLine(dropped: number): string | null {
+  if (dropped <= 0) return null;
+  return `fx-runner: left ${String(dropped)} ${dropped === 1 ? "folder" : "folders"} off the tool search path because other accounts can write to ${dropped === 1 ? "it" : "them"}`;
 }
 
 /**

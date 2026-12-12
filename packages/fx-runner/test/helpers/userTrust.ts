@@ -85,3 +85,12 @@ export function plantInterpreterCase(root: string, name: string, form: "env" | "
   plantTool(goodDir, name, `#!${form === "env" ? "/usr/bin/env node" : realpathSync(goodNode)}\nexit 0\n`);
   return { searchPath: `${evilDir}:${goodDir}`, marker, goodDir, evilDir };
 }
+
+/**
+ * For a test whose PATH names directories that do not exist on this machine (`/opt/fake/bin`): every directory resolves to itself and is reported as the login's own and closed, so the PATH filter keeps every
+ * entry and the test is about something else. The filter's own behaviour is tested with `scratchTrust` over a real tree and with the real default (`childEnv`).
+ */
+export function acceptAllTrust(): UserTrust {
+  const uid = os.userInfo().uid;
+  return { uid, io: { realPath: (target) => target, head: () => undefined, stat: () => ({ uid, mode: 0o040755 }), readLink: () => undefined } };
+}

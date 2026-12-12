@@ -13,7 +13,7 @@ import type { SpawnFn } from "./capture.js";
 import type { LaunchPlace } from "../../launchDir.js";
 import { MIN_CLAUDE_VERSION, versionSupported, type BinarySource } from "./pin.js";
 import { EngineRefusal } from "./refusal.js";
-import { realUserTrust, trustedInterpreters, withFrontPathDirs, type UserTrust } from "../../sandbox/userOwnedTools.js";
+import { realUserTrust, trustedInterpreters, filterPathDirs, leftOffPathLine, withFrontPathDirs, type UserTrust } from "../../sandbox/userOwnedTools.js";
 import { DEFAULT_KILL_GRACE_MS, OWN_PROCESS_GROUP, terminateGroup } from "./processGroup.js";
 import { readSessionIndex, recordSession } from "./session.js";
 import { bashSandboxUnusableFor, type SettingsWithDeny } from "./bashSandboxProbe.js";
@@ -155,10 +155,18 @@ export function createClaudeEngine(config: EngineConfig): AgentRuntime & { inter
     // CWE-426: an npm-installed CLI is a script that starts its interpreter by NAME. `limits.wrap` below puts the descriptor closer (or `systemd-run`) first, so the guarded spawn sees only that wrapper and cannot judge the CLI; the
     // job's own environment therefore carries the trusted interpreter's directory first, decided here from the CLI itself, before the wrap. One that cannot be trusted starts nothing, with the check's one path-free sentence.
     let jobEnv = env;
+    let leftOff: string | null = null;
     if (env.PATH !== undefined) {
-      const interpreters = trustedInterpreters(path.basename(binary.path), binary.path, env.PATH, (config.trust ?? realUserTrust)());
+      const trust = (config.trust ?? realUserTrust)();
+      const interpreters = trustedInterpreters(path.basename(binary.path), binary.path, env.PATH, trust);
       if (!interpreters.ok) throw new EngineRefusal("claude_binary_missing", interpreters.reason);
-      jobEnv = withFrontPathDirs(env, interpreters.frontDirs, config.envOptions?.frontPathDirs ?? []);
+      // CWE-426: the rest of the PATH is judged too, so a program the CLI or its tools start by name is never taken from a directory another user could have planted it in
+      const filtered = filterPathDirs(withFrontPathDirs(env, interpreters.frontDirs, config.envOptions?.frontPathDirs ?? []), trust);
+      jobEnv = filtered.env;
+      leftOff = leftOffPathLine(filtered.dropped); // CWE-778: a tool that vanished with a folder would otherwise show only as "command not found" inside the job
+    } else {
+      // every folder was left off at process entry: say so too (the line carries a count only)
+      leftOff = leftOffPathLine(filterPathDirs(env, (config.trust ?? realUserTrust)()).dropped);
     }
     if (!(await authPresent(config.credentials.mode, { binaryPath: binary.path, env, spawn: spawnFn, launch: config.launch })).present) throw new EngineRefusal("auth_missing");
 
@@ -175,6 +183,7 @@ export function createClaudeEngine(config: EngineConfig): AgentRuntime & { inter
     const argv = claudeArgv({ cliModel: opts.model, roleTools, allowRules: [...confineFileTools(roleTools, path.resolve(workdir)), ...((opts as EngineStartOptions).spillDir === undefined ? [] : readRulesFor((opts as EngineStartOptions).spillDir!))], ...files, chrome: chromeFlagFor(opts.role, (opts as EngineStartOptions).browserMethod), ...(structuredSchemaFor(opts.role) === undefined ? {} : { jsonSchema: structuredSchemaFor(opts.role)! }), ...(resumeSessionId === undefined ? {} : { resumeSessionId }) });
     const secrets = [env.ANTHROPIC_API_KEY, env[SUBSCRIPTION_TOKEN_VAR]].filter((value): value is string => typeof value === "string");
     const log = createRunLog(config.logDir, opts.runId, secrets);
+    if (leftOff !== null) log.write("meta", leftOff);
 
     // Under a scope the agent is still this child's own program (systemd-run moves itself into the scope and then runs it), so the
     // group, the signals and the exit code are the agent's. The agent's environment is the one built above.

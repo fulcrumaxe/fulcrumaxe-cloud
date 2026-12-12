@@ -1,3 +1,4 @@
+import { acceptAllTrust } from "../../helpers/userTrust.js";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import type { StartOptions } from "@fulcrumaxe/runner-protocol";
@@ -41,6 +42,8 @@ export function makeRig(over: { fake?: Fake; credentials?: EngineConfig["credent
     logDir: path.join(root, "logs"),
     sessionsFile: path.join(root, "sessions.json"),
     spawn: counting,
+    // the sandbox tools' directories in these tests are fictional store paths: every directory counts as trusted here (the PATH filter is tested in jobInterpreter.test.ts)
+    trust: acceptAllTrust,
     // The start-up bubblewrap probe is answered here (the shell sandbox is usable) so these tests need no nested sandbox: inside the runner's own check sandbox
     // bubblewrap cannot create namespaces and the real probe would end every run as sandbox_unusable. The probe itself is tested with `realSandboxProbe`.
     ...(over.realSandboxProbe === true ? { bashSandboxUnusable: (settings, workspace, scratch, probe) => bashSandboxUnusableFor(settings, workspace, scratch, { ...probe, trust: ROOT_TRUST }) } : { bashSandboxUnusable: async () => false }),

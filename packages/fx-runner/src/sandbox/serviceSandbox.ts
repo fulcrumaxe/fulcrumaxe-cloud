@@ -127,11 +127,13 @@ const GROUP_WRITE = 0o020;
  * Whether a file or directory can be changed by anyone besides its owner: any other-write, or group-write unless the group is the login's own private group (`privateGid`: a group only that login belongs to, so a group-write bit
  * adds no one; user-private-group systems with umask 002 make home directories 0775 this way).
  */
-const changeableByOthers = (facts: { mode: number; gid?: number }, privateGid: number | undefined): boolean =>
-  (facts.mode & OTHER_WRITE) !== 0 || ((facts.mode & GROUP_WRITE) !== 0 && !(privateGid !== undefined && facts.gid === privateGid));
+const changeableByOthers = (facts: { mode: number; gid?: number }, closedGids: readonly number[]): boolean =>
+  (facts.mode & OTHER_WRITE) !== 0 || ((facts.mode & GROUP_WRITE) !== 0 && !(facts.gid !== undefined && closedGids.includes(facts.gid)));
+/** The groups whose write bit adds no one: the login's own private group, and (macOS) the `admin` group the options name. Empty when neither is given. */
+const closedGidsOf = (options: { privateGid?: number; adminGid?: number }): readonly number[] => [options.privateGid, options.adminGid].filter((gid): gid is number => gid !== undefined);
 /** A directory is closed when root owns it and group and others cannot change it. The one exception is the multi-user Nix store itself (root, sticky, writable by its group but never by others: mode 1775, the group of the build users can add entries, and nobody can rename or remove another's); a user-owned store (single-user Nix) and a store anyone can write to (1777) are not it. */
-const dirClosed = (dir: string, facts: { uid: number; mode: number; gid?: number }, owners: readonly number[] = ROOT_ONLY, privateGid?: number): boolean =>
-  owners.includes(facts.uid) && (!changeableByOthers(facts, privateGid) || (dir === STORE_DIR && (facts.mode & STICKY) !== 0 && (facts.mode & OTHER_WRITE) === 0));
+const dirClosed = (dir: string, facts: { uid: number; mode: number; gid?: number }, owners: readonly number[] = ROOT_ONLY, closedGids: readonly number[] = []): boolean =>
+  owners.includes(facts.uid) && (!changeableByOthers(facts, closedGids) || (dir === STORE_DIR && (facts.mode & STICKY) !== 0 && (facts.mode & OTHER_WRITE) === 0));
 /** The default owner set of the trust rule: root alone. The user-owned rule (`userOwnedTools.ts`) adds the login user. */
 const ROOT_ONLY: readonly number[] = [0];
 const MAX_LINK_HOPS = 40;
@@ -174,11 +176,11 @@ function linkHolders(found: string, io: Pick<CloserPythonIo, "readLink">): strin
 export type TrustRefusal = "missing" | "script" | "owner" | "writable" | "parent" | "unchecked" | "store";
 
 /** Every directory above and including `start`, up to the root, as the file system reports it (links followed): root-owned and closed, or the check that failed. */
-function directoriesClosed(start: string, io: Pick<CloserPythonIo, "stat">, owners: readonly number[], privateGid?: number): "parent" | "unchecked" | undefined {
+function directoriesClosed(start: string, io: Pick<CloserPythonIo, "stat">, owners: readonly number[], closedGids: readonly number[]): "parent" | "unchecked" | undefined {
   for (let dir = start; ; dir = path.dirname(dir)) {
     const above = io.stat(dir);
     if (above === undefined) return "unchecked";
-    if (!dirClosed(dir, above, owners, privateGid)) return "parent";
+    if (!dirClosed(dir, above, owners, closedGids)) return "parent";
     if (dir === path.dirname(dir)) return undefined;
   }
 }
@@ -189,6 +191,10 @@ export interface JudgeOptions {
   anyStorePath?: true;
   /** The login's own primary group when no one else is in it (`privateGroupOf`): group-write by that group alone does not count as changeable by others. Other-write and any other group's write still do. */
   privateGid?: number;
+  /**
+   * macOS only (`userOwnedTools.ts` sets it on darwin): the gid of the `admin` group. Group-write by it does not count as changeable by others, because its members are sudoers (root-equivalent) by default and Homebrew's prefix is `ug=rwx` with that group. The owner must still be one of `owners`; other groups still count.
+   */
+  adminGid?: number;
 }
 
 /**
@@ -211,11 +217,11 @@ export function judgeTrustedTool(found: string, io: CloserPythonIo, kind: "progr
   if (facts === undefined) return { ok: false, why: "unchecked" };
   const owners = options.owners ?? ROOT_ONLY;
   if (!owners.includes(facts.uid)) return { ok: false, why: "owner" };
-  if (changeableByOthers(facts, options.privateGid)) return { ok: false, why: "writable" };
+  if (changeableByOthers(facts, closedGidsOf(options))) return { ok: false, why: "writable" };
   if (options.anyStorePath !== true && underStore(real) && !viaTrustedStoreLink(found, io.trustedStoreDirs ?? TRUSTED_STORE_LINK_DIRS)) return { ok: false, why: "store" };
   let above: "parent" | "unchecked" | undefined;
   for (const start of [path.dirname(real), dir, path.dirname(path.normalize(found)), ...linkHolders(found, io)]) {
-    above = directoriesClosed(start, io, owners, options.privateGid);
+    above = directoriesClosed(start, io, owners, closedGidsOf(options));
     if (above !== undefined) return { ok: false, why: above };
   }
   return { ok: true, real, dir };
@@ -229,7 +235,7 @@ export function judgeTrustedDir(dir: string, io: CloserPythonIo, options: JudgeO
   const real = io.realPath(dir);
   if (real === undefined || !path.isAbsolute(real)) return false;
   const owners = options.owners ?? ROOT_ONLY;
-  for (const start of [real, path.dirname(path.normalize(dir)), ...linkHolders(dir, io)]) if (directoriesClosed(start, io, owners, options.privateGid) !== undefined) return false;
+  for (const start of [real, path.dirname(path.normalize(dir)), ...linkHolders(dir, io)]) if (directoriesClosed(start, io, owners, closedGidsOf(options)) !== undefined) return false;
   return true;
 }
 const PYTHON_REASON: Record<TrustRefusal, string> = { missing: CLOSER_PYTHON_MISSING, script: CLOSER_PYTHON_SCRIPT, owner: CLOSER_PYTHON_OWNER, writable: CLOSER_PYTHON_WRITABLE, parent: CLOSER_PYTHON_PARENT, unchecked: CLOSER_PYTHON_UNCHECKED, store: CLOSER_PYTHON_STORE };

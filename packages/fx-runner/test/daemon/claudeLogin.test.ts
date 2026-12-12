@@ -1,3 +1,4 @@
+import { acceptAllTrust } from "../helpers/userTrust.js";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -79,6 +80,7 @@ let nowMs: number;
 function strictHost(): ClaudeLoginHost {
   return {
     locateClaude: () => claudePath,
+    trust: acceptAllTrust(),
     env: () => ({ HOME: "/home/fx", PATH: "/usr/bin", TERM: "xterm" }),
     // CWE-426: the real host decides the trusted `script` and interpreter dirs; here a fixed answer, so the runner's own part (absolute paths, the quoted command) is what is checked
     trustedStart: (_claude, needsScript) => ({ ok: true, script: needsScript ? "/usr/bin/script" : undefined, frontDirs: [] }),

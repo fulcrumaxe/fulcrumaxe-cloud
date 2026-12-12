@@ -30,7 +30,7 @@ import { REPROBE_INTERVAL_MS } from "../daemon/sandboxGate.js";
 import { updateEngineCheckout, updateLine } from "../engineHost/checkoutUpdate.js";
 import type { PermissionsDetail } from "../engineHost/hostPermissions.js";
 import type { ScopeTools } from "../sandbox/jobLimits.js";
-import { realUserTrust, trustedInterpreters, withFrontPathDirs, type UserTrust } from "../sandbox/userOwnedTools.js";
+import { filterPathDirs, leftOffPathLine, realUserTrust, trustedInterpreters, withFrontPathDirs, type UserTrust } from "../sandbox/userOwnedTools.js";
 import { createSupervisor, type HostChild, type HostEvent, type HostSpawnSpec, type RefusalReason, type StopReason, type TurnResult } from "../engineHost/supervisor.js";
 
 /** What `engine-host start` needs from the machine. Only `bin/fx-runner.mjs` supplies it. */
@@ -336,6 +336,20 @@ function hostInterpreterDirs(claudePath: string, rt: EngineHostRuntime): { ok: t
   return found.ok ? { ok: true, dirs: found.frontDirs } : found;
 }
 
+/** The engine's own team-log script, run in the checkout as a short child of the host with the filtered environment (no credential). `done` gets true only for exit code 0. */
+export function runAskScript(rt: Pick<EngineHostRuntime, "launch" | "after">, env: Record<string, string>, checkout: string, line: string, done: (ok: boolean) => void): void {
+  const child = rt.launch({ file: "bash", args: ["scripts/rotate-team-log.sh", "comment", line], cwd: checkout, env });
+  child.onStdout(() => undefined); // read and dropped, so the pipe never fills
+  child.onStderr(() => undefined);
+  child.closeStdin();
+  if (child.onExitCode === undefined) return done(true); // a launcher that cannot report an exit code: nothing better is known
+  const cancel = rt.after(ASK_SCRIPT_MAX_MS, () => child.kill?.());
+  child.onExitCode((code) => {
+    cancel();
+    done(code === 0);
+  });
+}
+
 /** One host, from its refusals to its end: everything a normal start does, in this order. */
 async function hostCycle(dir: string, ctx: CommandContext, deps: HaltDeps, rt: EngineHostRuntime, home: string, claudePath: string, ctl: RunControl): Promise<CycleResult> {
   // The interpreter is judged again at each cycle, before any file is opened or anything is spawned; one that cannot be trusted any more ends the process with the check's one path-free sentence (code 1, no wait).
@@ -345,6 +359,11 @@ async function hostCycle(dir: string, ctx: CommandContext, deps: HaltDeps, rt: E
     return { code: 1, survivors: 0 };
   }
   const log = openHostLog(dir, deps.uid);
+  // CWE-426: every child this host starts (the Claude supervisor, the team-log script, the inbox reader, the team-log poller) looks programs up by name on this PATH, so a folder another account can write to is left off it. The interpreter folders go in front after.
+  const filtered = filterPathDirs(rt.env, rt.trust ?? realUserTrust());
+  const hostEnv = filtered.env;
+  const leftOff = leftOffPathLine(filtered.dropped);
+  if (leftOff !== null) ctx.out(leftOff);
   // D#845 bugs 33 and 47: re-checked at every start, so a checkout an engine update or a person left without the engine's git identity or state files is made whole again. Never stops the start.
   try {
     const bridged = readBridgeState(dir, deps.uid, rt.now());
@@ -385,7 +404,7 @@ async function hostCycle(dir: string, ctx: CommandContext, deps: HaltDeps, rt: E
     claudePath,
     readBridgeState: () => readBridgeState(dir, deps.uid),
     launch: rt.launch,
-    env: withFrontPathDirs(rt.env, interpreters.dirs),
+    env: withFrontPathDirs(hostEnv, interpreters.dirs),
     log,
     emit:
       rt.emit ??
@@ -479,19 +498,10 @@ async function hostCycle(dir: string, ctx: CommandContext, deps: HaltDeps, rt: E
       const checkout = bridge?.repo_checkout ?? "";
       if (checkout === "") throw new Error("no checkout");
       const hhmm = (rt.localClock ?? (() => ({ date: "", hhmm: new Date().toTimeString().slice(0, 5) })))().hhmm;
-      const child = rt.launch({ file: "bash", args: ["scripts/rotate-team-log.sh", "comment", askLine(hhmm, excerpt)], cwd: checkout, env: rt.env });
-      child.onStdout(() => undefined); // read and dropped, so the pipe never fills
-      child.onStderr(() => undefined);
-      child.closeStdin();
-      if (child.onExitCode === undefined) return done(true); // a launcher that cannot report an exit code: nothing better is known
-      const cancel = rt.after(ASK_SCRIPT_MAX_MS, () => child.kill?.());
-      child.onExitCode((code) => {
-        cancel();
-        done(code === 0);
-      });
+      runAskScript(rt, hostEnv, checkout, askLine(hhmm, excerpt), done);
     },
-    reader: rt.inboxReader ?? createInboxReader({ stateDir: dir, checkout: bridge?.repo_checkout ?? "", uid: deps.uid, env: rt.env, runProcess: rt.runProcess, log: (line) => void log.write(`engine host inbox reader: ${line}\n`) }),
-    teamLogPoller: rt.teamLogPoller ?? createTeamLogPoller({ stateDir: dir, checkout: bridge?.repo_checkout ?? "", env: rt.env, runProcess: rt.runProcess, log: (line) => void log.write(`engine host team-log poll: ${line}\n`) }),
+    reader: rt.inboxReader ?? createInboxReader({ stateDir: dir, checkout: bridge?.repo_checkout ?? "", uid: deps.uid, env: hostEnv, runProcess: rt.runProcess, log: (line) => void log.write(`engine host inbox reader: ${line}\n`) }),
+    teamLogPoller: rt.teamLogPoller ?? createTeamLogPoller({ stateDir: dir, checkout: bridge?.repo_checkout ?? "", env: hostEnv, runProcess: rt.runProcess, log: (line) => void log.write(`engine host team-log poll: ${line}\n`) }),
   });
   live.ticker = ticker;
   ticker.start();

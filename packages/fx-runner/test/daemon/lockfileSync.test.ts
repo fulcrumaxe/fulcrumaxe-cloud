@@ -219,7 +219,7 @@ describe("a dependency that needs the registry", () => {
     expect(await r.run()).toEqual({ kind: "failed", why: "needs_network" });
     expect(Date.now() - started).toBeLessThan(30_000);
     expect(read("pnpm-lock.yaml")).toBe(original);
-    expect(r.said).toHaveLength(1);
+    expect(r.said.filter((l) => !l.includes("off the tool search path"))).toHaveLength(1);
     expect(r.said[0]).toMatch(/^fx-runner: lockfile update failed \(lockfile_sync_failed: needs_network, exit \d+\)/);
     expect(r.said[0]).not.toContain(ws);
     expect(readdirSync(scratch).filter((n) => n.startsWith("fx-locksync-"))).toEqual([]);
@@ -683,6 +683,34 @@ describe("what the update refuses or puts back", () => {
       expect(calls).toEqual([]);
       expect(said).toEqual(["fx-runner: lockfile update did not run (lockfile_sync_failed: pnpm can be changed by its group or by other users: remove group and other write permission from it and the directories above it (chmod g-w,o-w), or install it under your own account or system-wide)"]);
       expect(said.join("\n")).not.toContain(root);
+    });
+
+    it("the child's whole PATH is filtered: the planted writable directory is dropped, the trusted ones stay in order, and one path-free line says how many (CWE-426)", async () => {
+      const planted = closedDir(path.join(root, "planted-bin"));
+      chmodSync(planted, 0o775);
+      const good = path.join(root, "good-bin");
+      plantTool(good, "pnpm");
+      const later = closedDir(path.join(root, "later-bin"));
+      put("a/package.json", pkg("@x/a", { "@x/b": "workspace:*" }));
+      vi.stubEnv("PATH", [planted, good, later].join(":"));
+      const seen: string[] = [];
+      const r = subject({ capture: async (_command, _args, env) => (seen.push(env.PATH ?? ""), { code: 127, tail: "git: command not found", timedOut: false, aborted: false }), changedFiles: async () => ["a/package.json"], trust: scratchTrust(root) });
+      await r.run();
+      expect(seen).toHaveLength(1);
+      const entries = seen[0]!.split(":");
+      expect(entries).not.toContain(planted);
+      const at = (dir: string): number => entries.findIndex((entry) => entry === dir || entry === realpathSync(dir));
+      expect(at(good)).toBeGreaterThanOrEqual(0);
+      expect(at(later)).toBeGreaterThan(at(good));
+      expect(r.said.filter((line) => line.includes("off the tool search path"))).toEqual(["fx-runner: left 1 folder off the tool search path because other accounts can write to it"]);
+      expect(r.said.join("\n")).not.toContain(root);
+    });
+
+    it("with nothing to drop, no line is said", async () => {
+      const good = path.join(root, "good-bin");
+      plantTool(good, "pnpm");
+      const { said } = await run(good, scratchTrust(root));
+      expect(said.filter((line) => line.includes("off the tool search path"))).toEqual([]);
     });
   });
 
