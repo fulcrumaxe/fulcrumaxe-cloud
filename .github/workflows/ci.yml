@@ -54,8 +54,8 @@ env:
 # OVERLAY-ONLY PULL REQUESTS (private repository only). The private repository is the public code plane plus a
 # few overlay paths (the list in scripts/ci/publish-denylist.local); its product code is always identical to the
 # code plane's main, where the full product suite already runs on GitHub-hosted runners. When EVERY file a
-# pull request changes is an overlay path, the classifier answers `overlay` (CI_SCOPE_OVERLAY=true): `check`
-# skips "Run checks" and the Node 22 step and runs scripts/ci/overlay-checks.sh instead, and `e2e-runner` skips
+# pull request changes is an overlay path, the classifier answers `overlay` (CI_SCOPE_OVERLAY=true): `check-static`
+# and the check-tests shards skip "Run checks" and the Node 22 step and runs scripts/ci/overlay-checks.sh instead, and `e2e-runner` skips
 # its test. The jobs still run and finish `success` under their real names, because the merge gate refuses a
 # required check that concluded `skipped`. The secret scan, the migration lint and the CI script tests still
 # run. The list is read from the base commit; `ci:full` and CI_FORCE_FULL still force a full run. The public
@@ -63,7 +63,7 @@ env:
 #
 # PUSHES TO MAIN ON THE PRIVATE REPOSITORY. Each merge on the public code plane is followed by a sync push that
 # lands the same product tree plus the overlay on private main. The public repository already ran the full
-# suite and the e2e on that tree, so repeating it here only spends the owner's machine. On such a push `check`
+# suite and the e2e on that tree, so repeating it here only spends the owner's machine. On such a push `check-static`
 # runs the secret scan, the migration lint and the CI script tests, then scripts/ci/overlay-checks.sh (limited
 # to overlay files by OVERLAY_CHECKS_ONLY_OVERLAY, so product files in the sync never pick product tests); it
 # skips "Run checks" and the Node 22 step, and `e2e-runner` skips its test. The jobs still finish `success`
@@ -75,10 +75,10 @@ env:
 # request (head fx/<run>-g1, from the same repository, authored by the cloud's GitHub App) beside its public pull
 # request; the merge gate and the CI wait judge the PUBLIC pull request's CI, and the private copy is closed after the
 # public merge. Running its full CI here only duplicates the public run and holds the one runner. The `Paired copy`
-# step in `check`, `workspace-e2e` and `e2e-runner` recognises such a pull request from facts GitHub supplies
+# step in `check-static`, `check-tests`, `workspace-e2e` and `e2e-runner` recognises such a pull request from facts GitHub supplies
 # and an outside contributor cannot forge: the head repository is this repository (not a fork), the author is the App's
 # bot account (its login is the repository variable FX_APP_BOT_LOGIN; unset means no pull request is ever a copy), and the head
-# branch is fx/...-g1. It then sets CI_PAIRED_COPY: `check` skips "Run checks" (the Node 22
+# branch is fx/...-g1. It then sets CI_PAIRED_COPY: `check-static` and the check-tests shards skip "Run checks" (the Node 22
 # step by setting CI_SCOPE_RUNNER_PROTOCOL=false after the scope step: it needs the install "Run checks" does, and its test guard allows only the scope condition), `e2e-runner` skips its test, `workspace-e2e` skips its scope step (so every later step skips). The secret scan,
 # the migration lint and the CI script tests still run, and every job finishes `success` under its real name (none is
 # skipped at job level). The `ci:full` label (read from the API at that step), CI_PAIRED_COPY_FULL=true and CI_FORCE_FULL=true each turn this off, e.g.
@@ -103,7 +103,7 @@ env:
 # The steps marked "(hosted)" run when the runner is GitHub-hosted OR CI_RUNS_ON names something other than
 # the owner's machine: Ubicloud runners register with GitHub as SELF-HOSTED, so `runner.environment` is
 # 'self-hosted' on them, and `self-hosted` itself (or unset) is our machine, which already has Nix.
-# Job names are the same on either path: `check` is required by .autonomous-team/config.json
+# Job names are the same on either path: `check` (the summary job of check-static and the check-tests shards) is required by .autonomous-team/config.json
 # ci.required_checks, and `workspace-e2e (desktop|phone|tablet)` keep their names.
 #
 # CI_DISABLED. Every job starts with `vars.CI_DISABLED != 'true'`: when that repository variable is the
@@ -173,12 +173,14 @@ jobs:
           BASE_REF: ${{ github.event.pull_request.base.ref }}
         run: bash scripts/ci/publish-denylist.sh "origin/${BASE_REF}"
 
-  check:
+  check-static:
     if: vars.CI_DISABLED != 'true'
     runs-on: ${{ github.event.repository.private && (vars.CI_RUNS_ON || 'self-hosted') || 'ubuntu-latest' }}
     permissions:
       contents: read
       pull-requests: read
+    # Everything the required `check` used to run in one job except the vitest suite, which the check-tests shards
+    # below run beside it (see "THE REQUIRED `check`" below). Same conditions, steps and environment as before.
     # Backstop so a hung step cannot hold the single runner indefinitely. 90, not 60: a full-scope run in the merge queue
     # has passed 60 minutes and been dropped from the queue on a healthy head.
     timeout-minutes: ${{ github.event_name == 'merge_group' && vars.ROLLUP_ENABLED == 'true' && 175 || 90 }}
@@ -439,6 +441,8 @@ jobs:
           # prior main commit) -- either way HEAD^1 is "the base at merge
           # time", which is what check-migration-order.sh's R1 check needs.
           MIGRATION_ORDER_BASE: HEAD^1
+          # Everything but the vitest suite, which the check-tests shards run (scripts/check.sh, "Parts").
+          FX_CHECK_PART: static
         run: |
           if [ "$GITHUB_EVENT_NAME" != pull_request ]; then unset FX_CHECK_AFFECTED; fi
           nix develop .#ci --command bash scripts/check.sh
@@ -471,6 +475,172 @@ jobs:
           nix shell --inputs-from . nixpkgs#nodejs_22 --command node -e 'const [major, minor, patch] = process.versions.node.split(".").map(Number); if (major !== 22 || minor < 22 || (minor === 22 && patch < 2)) { console.error("need Node 22.22.2 or newer, got " + process.versions.node); process.exit(1); }'
           nix develop .#ci --command sh -c 'cd packages/runner-protocol && nix shell --inputs-from ../.. nixpkgs#nodejs_22 --command node node_modules/vitest/vitest.mjs run'
           nix develop .#ci --command sh -c 'cd packages/fx-runner && nix shell --inputs-from ../.. nixpkgs#nodejs_22 --command node node_modules/vitest/vitest.mjs run'
+
+  # The vitest suite of `check`, as four shards (`vitest run --shard=<n>/4`, chosen by vitest from a hash of each
+  # file's path). scripts/check.sh's static part proves on every run that the four shards together are exactly the
+  # unsharded file list (scripts/ci/vitest-shard-union.mjs). Each shard repeats the scope, paired-copy, rollup and
+  # same-tree steps of check-static with the same conditions, so it narrows or skips exactly when check-static does
+  # and still ends `success` under its real name. The secret scan, the migration lint, the CI script tests, the
+  # overlay checks and the Node 22 step run once, in check-static.
+  check-tests:
+    name: check-tests (${{ matrix.shard }}/4)
+    if: vars.CI_DISABLED != 'true'
+    runs-on: ${{ github.event.repository.private && (vars.CI_RUNS_ON || 'self-hosted') || 'ubuntu-latest' }}
+    permissions:
+      contents: read
+      pull-requests: read
+    timeout-minutes: ${{ github.event_name == 'merge_group' && vars.ROLLUP_ENABLED == 'true' && 175 || 90 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # HEAD^1 is the base tip for the scope step and for scripts/ci/same-tree.mjs, as in check-static.
+          fetch-depth: 2
+
+      # The setup, scope, paired-copy, rollup and same-tree steps are check-static's, byte for byte (comments there).
+      - name: Install Nix (hosted)
+        if: (runner.environment == 'github-hosted' || (vars.CI_RUNS_ON != '' && vars.CI_RUNS_ON != 'self-hosted'))
+        timeout-minutes: 10
+        uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
+        with:
+          # If the Actions-cache substituter is throttled (HTTP 418) and disables itself, build or fetch
+          # from cache.nixos.org instead of failing with 'no substituter that can build it'.
+          extra-conf: |
+            fallback = true
+
+      - name: Nix store cache (hosted)
+        if: runner.environment == 'github-hosted' && !startsWith(vars.CI_RUNS_ON, 'ubicloud')
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: DeterminateSystems/magic-nix-cache-action@84c0677f58dcedf3b91f8223ce36a9ea5b3c84b7 # v15
+        with:
+          # We have no FlakeHub account; skip the login attempt and its error annotation.
+          use-flakehub: false
+
+      - name: pnpm store cache (hosted)
+        if: (runner.environment == 'github-hosted' || (vars.CI_RUNS_ON != '' && vars.CI_RUNS_ON != 'self-hosted'))
+        timeout-minutes: 5
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.local/share/pnpm/store
+          key: pnpm-store-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: pnpm-store-${{ runner.os }}-
+
+      - name: Allow Chromium's user-namespace sandbox (hosted)
+        if: (runner.environment == 'github-hosted' || (vars.CI_RUNS_ON != '' && vars.CI_RUNS_ON != 'self-hosted'))
+        timeout-minutes: 5
+        run: |
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          else
+            echo "kernel.apparmor_restrict_unprivileged_userns is absent; leaving it alone"
+          fi
+
+      - name: CI scope
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        env:
+          CI_FORCE_FULL: ${{ vars.CI_FORCE_FULL }}
+          # Empty on the public repository, so the classifier cannot answer `overlay` there.
+          CI_OVERLAY_LIST: ${{ github.event_name == 'pull_request' && github.event.repository.private && 'scripts/ci/publish-denylist.local' || '' }}
+          CI_PR_NUMBER: ${{ github.event.pull_request.number }}
+          # A merge queue group is the range base_sha..head_sha; a pull request is HEAD^1..HEAD, as before.
+          CI_SCOPE_BASE: ${{ github.event_name == 'merge_group' && github.event.merge_group.base_sha || 'HEAD^1' }}
+          CI_SCOPE_HEAD: ${{ github.event_name == 'merge_group' && github.event.merge_group.head_sha || 'HEAD' }}
+          CI_EVENT_NAME: ${{ github.event_name }}
+          GH_TOKEN: ${{ github.token }}
+        run: nix develop .#ci --command node scripts/ci/affected.mjs --base "$CI_SCOPE_BASE" --head "$CI_SCOPE_HEAD" --force-full "$CI_FORCE_FULL" --labels-api --github --event "$CI_EVENT_NAME"
+
+      - name: CI scope (push to main)
+        if: github.event_name != 'pull_request' && !github.event.repository.private
+        run: |
+          echo "CI scope: full (push to main)" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: CI scope (push to private main)
+        if: github.event_name == 'push' && github.event.repository.private
+        run: |
+          echo "CI scope: overlay checks only (push to private main; the public repository ran the full suite on this tree)" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Paired copy
+        if: github.event_name == 'pull_request' && github.event.repository.private && vars.CI_PAIRED_COPY_FULL != 'true' && vars.CI_FORCE_FULL != 'true' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type == 'Bot' && vars.FX_APP_BOT_LOGIN != '' && github.event.pull_request.user.login == vars.FX_APP_BOT_LOGIN && startsWith(github.event.pull_request.head.ref, 'fx/') && endsWith(github.event.pull_request.head.ref, '-g1')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          # A person who asked for full CI (the `ci:full` label) gets it. The label is read from the API now, never
+          # from the event payload (a re-run replays the payload as it was). If the read fails the answer is full.
+          verdict="$(nix develop .#ci --command node -e '
+            const url = (process.env.GITHUB_API_URL || "https://api.github.com") + "/repos/" + process.env.REPO + "/issues/" + process.env.PR_NUMBER + "/labels?per_page=100";
+            fetch(url, { headers: { authorization: "Bearer " + process.env.GH_TOKEN, accept: "application/vnd.github+json", "user-agent": "ci" } })
+              .then(async (r) => { if (!r.ok) throw new Error(String(r.status)); const l = await r.json(); process.stdout.write(l.some((x) => x.name === "ci:full") ? "full" : "copy"); })
+              .catch(() => process.stdout.write("full"));
+          ')"
+          if [ "$verdict" != copy ]; then
+            echo "CI scope: full (ci:full label, or the labels could not be read) on a paired copy" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          echo "CI_PAIRED_COPY=true" >> "$GITHUB_ENV"
+          # Written after the CI scope step, so it wins: the Node 22 step (which needs the install "Run checks" would have done) skips by its own scope condition.
+          echo "CI_SCOPE_RUNNER_PROTOCOL=false" >> "$GITHUB_ENV"
+          echo "CI scope: paired copy of a cloud-built item (the public pull request ran the full suite; only the secret scan, the migration lint and the CI script tests run here)" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Rollup
+        if: github.event_name == 'merge_group' && vars.ROLLUP_ENABLED == 'true'
+        env:
+          CI_EVENT_NAME: ${{ github.event_name }}
+          MG_HEAD_REF: ${{ github.event.merge_group.head_ref }}
+          MG_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          ROLLUP_SETTLE_SECONDS: ${{ vars.ROLLUP_SETTLE_SECONDS }}
+          GH_TOKEN: ${{ github.token }}
+        run: nix develop .#ci --command node scripts/ci/rollup-position.mjs
+
+      - name: Same tree
+        if: github.event_name == 'merge_group'
+        env:
+          CI_EVENT_NAME: ${{ github.event_name }}
+          MG_HEAD_REF: ${{ github.event.merge_group.head_ref }}
+          MG_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
+          MG_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          FX_APP_BOT_LOGIN: ${{ vars.FX_APP_BOT_LOGIN }}
+          GH_TOKEN: ${{ github.token }}
+        run: nix develop .#ci --command node scripts/ci/same-tree.mjs
+
+      - name: Run checks
+        if: env.CI_PAIRED_COPY != 'true' && env.CI_SCOPE_OVERLAY != 'true' && !(github.event_name == 'push' && github.event.repository.private) && env.CI_SAME_TREE != 'true'
+        env:
+          # The vitest suite only, this job's shard of it (scripts/check.sh, "Parts"). The header it prints is
+          # `==> pnpm test (shard <n>/4)`; packages/db's vitest globalSetup starts its own throwaway Postgres in
+          # this job, as it does in a whole run.
+          FX_CHECK_PART: tests
+          FX_CHECK_SHARD: ${{ matrix.shard }}/4
+        run: |
+          if [ "$GITHUB_EVENT_NAME" != pull_request ]; then unset FX_CHECK_AFFECTED; fi
+          nix develop .#ci --command bash scripts/check.sh
+
+  # THE REQUIRED `check`. The name the rulesets and the merge tooling require; it runs nothing itself. It passes
+  # only when check-static and every check-tests shard succeeded: `needs.check-tests.result` is `success` only if
+  # all four shards were. always() makes a failed, cancelled or skipped part report a FAILURE here instead of
+  # leaving `check` skipped (the merge gate refuses `skipped`). The job-level `if` is the parts' own, so with
+  # CI_DISABLED it is skipped with them, as the single job was.
+  check:
+    needs: [check-static, check-tests]
+    if: vars.CI_DISABLED != 'true' && always()
+    runs-on: ${{ github.event.repository.private && (vars.CI_RUNS_ON || 'self-hosted') || 'ubuntu-latest' }}
+    permissions: {}
+    timeout-minutes: 5
+    steps:
+      - name: All check parts succeeded
+        env:
+          STATIC_RESULT: ${{ needs.check-static.result }}
+          TESTS_RESULT: ${{ needs.check-tests.result }}
+        run: |
+          echo "check-static: $STATIC_RESULT; check-tests (all four shards): $TESTS_RESULT"
+          [ "$STATIC_RESULT" = success ] && [ "$TESTS_RESULT" = success ]
 
   # The workspace shell's Playwright specs (apps/workspace/e2e, all three
   # projects). check.sh does not run them, so a broken spec reached main

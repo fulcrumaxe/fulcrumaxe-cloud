@@ -1,7 +1,7 @@
 /**
  * The runner protocol package supports Node 22.22.2 and up on customer machines while the repository builds on
  * Node 24. Two things keep that honest and are checked here as text, because the first runs only in CI:
- *   - `.github/workflows/ci.yml` has one step, in the existing `check` job, that runs the package's tests under the
+ *   - `.github/workflows/ci.yml` has one step, in the `check-static` job (a part of the required `check`), that runs the package's tests under the
  *     flake's Node 22, and fails when that Node is older than 22.22.2;
  *   - `.autonomous-team/project.json` records the repository's real toolchain, Node 24.
  */
@@ -28,14 +28,17 @@ function stepText(name: string): string {
 }
 
 describe("the Node 22 step in CI", () => {
-  const checkJob = ci.slice(ci.indexOf("\n  check:"), ci.indexOf("\n  workspace-e2e:"));
+  const checkJob = ci.slice(ci.indexOf("\n  check-static:"), ci.indexOf("\n  check-tests:"));
   const step = stepText(STEP);
 
-  it("is a step of the existing check job, after the checks, with no job, matrix or hosted runner of its own", () => {
+  it("is a step of the check-static job, after the checks, with no job, matrix or hosted runner of its own", () => {
     expect(checkJob).toContain(`- name: ${STEP}`);
     expect(ci.indexOf(`- name: ${STEP}`)).toBeGreaterThan(ci.indexOf("- name: Run checks"));
-    // The jobs are the public-PR gates, the check job, the e2e shard job, its required-check summary job and the runner end-to-end job; the Node 22 step adds no job to them.
-    expect(ci.slice(ci.indexOf("\njobs:")).match(/^ {2}[a-z][a-z0-9-]*:\s*$/gm)).toEqual(["  pr-gates:", "  check:", "  workspace-e2e:", "  workspace-e2e-required:", "  e2e-runner:"]);
+    // The jobs are the public-PR gates, the two parts of `check` (check-static and the check-tests shards) and its
+    // required-name summary job, the e2e shard job, its required-check summary job and the runner end-to-end job;
+    // the Node 22 step adds no job to them, and it runs once, in check-static, not in every shard.
+    expect(ci.slice(ci.indexOf("\njobs:")).match(/^ {2}[a-z][a-z0-9-]*:\s*$/gm)).toEqual(["  pr-gates:", "  check-static:", "  check-tests:", "  check:", "  workspace-e2e:", "  workspace-e2e-required:", "  e2e-runner:"]);
+    expect(ci.split(`- name: ${STEP}`).length - 1).toBe(1);
     // The check job's runner is the repository-wide guarded expression, not something the step chose.
     expect(checkJob).toContain("runs-on: ${{ github.event.repository.private && (vars.CI_RUNS_ON || 'self-hosted') || 'ubuntu-latest' }}");
     expect(step).not.toMatch(/^\s*(continue-on-error|runs-on|strategy):/m);

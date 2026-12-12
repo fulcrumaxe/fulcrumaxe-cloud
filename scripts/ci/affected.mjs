@@ -338,9 +338,9 @@ const escapeRe = (t) => t.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&");
  * What a change to ci.yml means, from its content at base and head: { exempt, e2e }.
  *   exempt  the only difference is the `run:` line of the node-test step, and both sides are a plain
  *           `nix develop .#ci --command node --test <files>`: neither a full-run trigger nor an e2e one.
- *   e2e     the difference reaches outside the `check` job (triggers, env, the e2e job, the comments above
- *           `jobs:`). The e2e job is a separate job with its own checkout, so a change inside the check job
- *           cannot alter it. Anything unreadable answers { exempt: false, e2e: true }.
+ *   e2e     the difference reaches outside the jobs named by unit_job (check-static, check-tests and the summary
+ *           `check`: triggers, env, the e2e job, the comments above `jobs:`). The e2e job is a separate job with
+ *           its own checkout, so a change inside those jobs cannot alter it. Anything unreadable answers { exempt: false, e2e: true }.
  */
 export function ciWorkflowEffect(repoRoot, base, head, cw) {
   const unsure = { exempt: false, e2e: true };
@@ -370,11 +370,24 @@ export function ciWorkflowEffect(repoRoot, base, head, cw) {
     sb.rest === sa.rest &&
     sb.block.length === sa.block.length &&
     sb.block.every((l, i) => l === sa.block[i] || (runLine.test(l) && runLine.test(sa.block[i]) && keepsEveryTest(l, sa.block[i])));
-  const job = new RegExp(`^ {2}${escapeRe(cw.unit_job)}:\\s*$`);
+  // unit_job is one job key, or several separated by commas (the required `check` is check-static, the check-tests
+  // shards and the summary job `check`): every one is cut out of both sides, and what is left must be identical.
   const jobEnd = /^( {2}[A-Za-z0-9_-]+:\s*$|\S)/;
-  const jb = cutBlock(before, job, jobEnd);
-  const ja = cutBlock(after, job, jobEnd);
-  const e2e = !(jb !== null && ja !== null && jb.rest === ja.rest);
+  let rb = before;
+  let ra = after;
+  let cutAll = true;
+  for (const name of cw.unit_job.split(",")) {
+    const job = new RegExp(`^ {2}${escapeRe(name.trim())}:\\s*$`);
+    const jb = cutBlock(rb, job, jobEnd);
+    const ja = cutBlock(ra, job, jobEnd);
+    if (jb === null || ja === null) {
+      cutAll = false;
+      break;
+    }
+    rb = jb.rest;
+    ra = ja.rest;
+  }
+  const e2e = !(cutAll && rb === ra);
   return { exempt, e2e: exempt ? false : e2e };
 }
 
