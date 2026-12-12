@@ -92,6 +92,11 @@ export interface UserDataInput {
   protectionBypass?: string;
   /** FU-471: the per-server boot-report secret (`fxbr_...`). Absent: the user_data is exactly what it was without this field. */
   bootReportSecret?: string;
+  /**
+   * D#587: the customer's explicit consent to relax the server's AppArmor user-namespace restriction for the runner's own copy of bubblewrap (one root-owned binary). Absent or false: the user_data has no copy step and
+   * no staged profile, exactly as before the step existed. Nothing in the product sets it yet; the consent step that does is a later change.
+   */
+  bwrapCopyConsent?: boolean;
 }
 
 const ORIGIN = /^https:\/\/[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?(:[0-9]{1,5})?$/;
@@ -110,6 +115,28 @@ export const BWRAP_APPARMOR_UBUNTU_FILE = "/etc/apparmor.d/bwrap-userns-restrict
 export const BWRAP_PROBE = "runuser -u fx -- bwrap --ro-bind / / --unshare-user --unshare-net true >/dev/null 2>&1";
 export const BWRAP_APPARMOR_STAGING_FILE = "/root/.fx-bwrap-apparmor";
 export const BWRAP_APPARMOR_PROFILE = ["abi <abi/4.0>,", "", "profile bwrap /usr/bin/bwrap flags=(unconfined) {", "  userns,", "", "  include if exists <local/bwrap>", "}"];
+/**
+ * D#587 (standard tier on Ubuntu 24.04+, build plan item 4): the runner's own root-owned copy of bubblewrap and the `fx-runner-bwrap` profile that lets only that copy make nested user namespaces. A rented server
+ * gets both here, before the runner starts, so it never asks for a sudo prompt. These restate COPY_PARENT_DIR, COPY_DIR, COPY_PATH, COPY_MODE, COPY_PROFILE_PATH, `renderCopyProfile()` and `copyProbeArgv()` in
+ * fx-runner's setup/bwrapCopy.ts (this package does not depend on fx-runner at build time); a test pins every one equal to the source, so they cannot drift.
+ */
+export const BWRAP_COPY_PARENT_DIR = "/usr/local/libexec";
+export const BWRAP_COPY_DIR = "/usr/local/libexec/fx-runner";
+export const BWRAP_COPY_PATH = "/usr/local/libexec/fx-runner/bwrap";
+export const BWRAP_COPY_SOURCE = "/usr/bin/bwrap";
+export const BWRAP_COPY_PROFILE_PATH = "/etc/apparmor.d/fx-runner-bwrap";
+export const BWRAP_COPY_PROFILE_STAGING_FILE = "/root/.fx-bwrap-copy-profile";
+export const BWRAP_COPY_PROFILE = [
+  "abi <abi/4.0>,",
+  "",
+  `profile fx-runner-bwrap ${BWRAP_COPY_PATH} flags=(unconfined) {`,
+  "  userns,",
+  "",
+  "  include if exists <local/fx-runner-bwrap>",
+  "}",
+];
+/** The nested test of the copy as the runtime user (the copy as the outer level starting the copy as the inner level), the same argv as copyProbeArgv() in fx-runner. */
+export const BWRAP_COPY_PROBE = `runuser -u fx -- ${BWRAP_COPY_PATH} --unshare-user --dev-bind / / --proc /proc -- ${BWRAP_COPY_PATH} --die-with-parent --new-session --unshare-pid --dev-bind / / --proc /proc -- true >/dev/null 2>&1`;
 const TOKEN = new RegExp(`^${PROVISIONING_TOKEN_PREFIX}[A-Za-z0-9]{40}$`);
 
 const sh = (lines: string[]): string => lines.join("\n") + "\n";
@@ -160,7 +187,27 @@ function reportHelper(origin: string, bypass: boolean): string[] {
   ];
 }
 
-function bootstrapScript(origin: string, credentialMode: string, bypass: boolean, report: boolean): string {
+function bwrapCopyStep(): string[] {
+  return [
+    // D#587 item 4, only with the customer's consent (the caller passes bwrapCopyConsent). Only where the kernel restricts user namespaces. The copy is made from the distribution's bubblewrap, root-owned, rwxr-xr-x, in a root-owned directory; the profile text is the staged file. A profile file at our path that holds
+    // anything else is never written over (the stage fails and names it). Running it again gives the same result: install replaces the copy, the same profile is reloaded. The staged copy is removed afterwards in every case.
+    "s_bwrapcopy_run() {",
+    '  [ "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null)" = 1 ] || return 0',
+    `  [ -f ${BWRAP_COPY_PROFILE_STAGING_FILE} ] || { echo "the staged profile ${BWRAP_COPY_PROFILE_STAGING_FILE} is missing (it is removed after a run); there is nothing to install or compare"; return 1; }`,
+    `  [ -f ${BWRAP_COPY_SOURCE} ] && [ ! -L ${BWRAP_COPY_SOURCE} ] || { echo "no regular ${BWRAP_COPY_SOURCE} to copy"; return 1; }`,
+    `  if [ -e ${BWRAP_COPY_PROFILE_PATH} ] || [ -L ${BWRAP_COPY_PROFILE_PATH} ]; then`,
+    `    cmp -s ${BWRAP_COPY_PROFILE_PATH} ${BWRAP_COPY_PROFILE_STAGING_FILE} || { echo "${BWRAP_COPY_PROFILE_PATH} already exists with other content; not replacing it"; return 1; }`,
+    "  fi",
+    `  install -d -m 0755 -o root -g root ${BWRAP_COPY_PARENT_DIR} ${BWRAP_COPY_DIR} || return 1`,
+    `  install -m 0755 -o root -g root ${BWRAP_COPY_SOURCE} ${BWRAP_COPY_PATH} || return 1`,
+    `  install -m 0644 -o root -g root ${BWRAP_COPY_PROFILE_STAGING_FILE} ${BWRAP_COPY_PROFILE_PATH} && apparmor_parser -r ${BWRAP_COPY_PROFILE_PATH} || return 1`,
+    `  ${BWRAP_COPY_PROBE} || { echo "the runner's bubblewrap copy cannot create nested user namespaces after loading ${BWRAP_COPY_PROFILE_PATH}"; return 1; }`,
+    "}",
+    `s_bwrapcopy() { s_bwrapcopy_run; rc=$?; rm -f ${BWRAP_COPY_PROFILE_STAGING_FILE}; return $rc; }`,
+  ];
+}
+
+function bootstrapScript(origin: string, credentialMode: string, bypass: boolean, report: boolean, copyConsent: boolean): string {
   const fx = "/home/fx/.local/bin/fx-runner";
   // Every runner command that calls the cloud gets the bypass file's PATH (never its content) as an assignment; absent, it is empty and the lines are the old ones.
   const env = bypass ? `${BYPASS_ENV_NAME}=${BYPASS_FILE} ` : "";
@@ -215,10 +262,11 @@ function bootstrapScript(origin: string, credentialMode: string, bypass: boolean
     `s_apparmor() { s_apparmor_run; rc=$?; rm -f ${BWRAP_APPARMOR_STAGING_FILE}; return $rc; }`,
     // The NodeSource key is fetched to a file and checked BEFORE it is trusted: exactly one primary key, and its fingerprint is the pinned one. Only then does it become apt's keyring.
     // The GitHub CLI's key is checked exactly like NodeSource's, before it is trusted. It is served as a binary keyring (what apt reads as is), so once checked it is installed as it is; the sources entry is signed-by that file only.
+    ...(copyConsent ? bwrapCopyStep() : []),
     's_ghrepo() { d=$(mktemp -d) && { mkdir -m 700 "$d/h" && curl --proto =https --tlsv1.2 -fsSL -o "$d/in" https://cli.github.com/packages/githubcli-archive-keyring.gpg && gpg --homedir "$d/h" --batch --quiet --import "$d/in" && [ "$(gpg --homedir "$d/h" --with-colons --list-keys "$GH_FPR" | awk -F: -v want="$GH_FPR" \'$1=="pub"{v=$2} $1=="fpr"&&!s{s=1;f=$(NF-1)} END{if(f==want&&v!=""&&v!~/^[edri]$/)print "ok";else print "no"}\')" = ok ] && gpg --homedir "$d/h" --batch --export "$GH_FPR" >"$d/out" && [ "$(gpg --homedir "$d/h" --show-keys --with-colons "$d/out" | grep -c \'^pub:\')" = 1 ] && [ "$(gpg --homedir "$d/h" --show-keys --with-colons "$d/out" | awk -F: \'$1=="fpr"&&!s{print $(NF-1); s=1}\')" = "$GH_FPR" ] && install -d -m u=rwx,go=rx /etc/apt/keyrings && install -m u=rw,go=r "$d/out" /etc/apt/keyrings/githubcli-archive-keyring.gpg && echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" >/etc/apt/sources.list.d/github-cli.list; }; r=$?; rm -rf "$d"; return $r; }',
     's_packages() { s_ghrepo && k=$(mktemp) && curl --proto =https --tlsv1.2 -fsSL -o "$k" https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key && [ "$(gpg --show-keys --with-colons "$k" | grep -c \'^pub:\')" = 1 ] && [ "$(gpg --show-keys --with-colons "$k" | awk -F: \'$1=="fpr" && !s{print $(NF-1); s=1}\')" = "$NODESOURCE_FPR" ] && install -d -m u=rwx,go=rx /etc/apt/keyrings && gpg --batch --yes --dearmor -o /etc/apt/keyrings/nodesource.gpg "$k" && rm -f "$k" && echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_22.x nodistro main" >/etc/apt/sources.list.d/nodesource.list && apt-get update -y && apt-get install -y ' +
       [...SERVER_PACKAGES, GH_PACKAGE, "nodejs"].join(" ") +
-      " && s_apparmor; }",
+      (copyConsent ? " && s_bwrapcopy" : "") + " && s_apparmor; }",
     "s_claude() { runuser -l fx -c 'set -o pipefail; curl -fsSL https://claude.ai/install.sh | bash'; }",
     // Download to a file, then run it: a refusing install script answers 200 and exits 1, and a pipe would hide that exit. Any non-zero exit fails the stage.
     bypass
@@ -257,6 +305,7 @@ export function renderUserData(input: UserDataInput): string {
   // The refusal never names the value.
   if (input.bootReportSecret !== undefined && !BOOT_REPORT_SECRET.test(input.bootReportSecret)) throw new Error("renderUserData: the boot report secret is not in the expected form");
   const report = input.bootReportSecret !== undefined;
+  const copyConsent = input.bwrapCopyConsent === true;
 
   const config = {
     ssh_pwauth: false,
@@ -266,7 +315,8 @@ export function renderUserData(input: UserDataInput): string {
       { path: "/etc/apt/apt.conf.d/20auto-upgrades", owner: "root:root", permissions: "0644", content: sh(['APT::Periodic::Update-Package-Lists "1";', 'APT::Periodic::Unattended-Upgrade "1";']) },
       { path: "/etc/ssh/sshd_config.d/00-fx.conf", owner: "root:root", permissions: "0644", content: sh(["PasswordAuthentication no", "KbdInteractiveAuthentication no", "PermitRootLogin prohibit-password"]) },
       { path: BWRAP_APPARMOR_STAGING_FILE, owner: "root:root", permissions: "0644", content: sh(BWRAP_APPARMOR_PROFILE) },
-      { path: BOOTSTRAP_SCRIPT, owner: "root:root", permissions: "0700", content: bootstrapScript(input.origin, input.credentialMode, bypass, report) },
+      ...(copyConsent ? [{ path: BWRAP_COPY_PROFILE_STAGING_FILE, owner: "root:root", permissions: "0644", content: sh(BWRAP_COPY_PROFILE) }] : []),
+      { path: BOOTSTRAP_SCRIPT, owner: "root:root", permissions: "0700", content: bootstrapScript(input.origin, input.credentialMode, bypass, report, copyConsent) },
       ...(input.bootReportSecret !== undefined ? [{ path: BOOT_REPORT_FILE, owner: "root:root", permissions: "0600", content: input.bootReportSecret }] : []),
       ...(input.protectionBypass !== undefined ? [{ path: BYPASS_STAGING_FILE, owner: "root:root", permissions: "0600", content: input.protectionBypass }] : []),
     ],

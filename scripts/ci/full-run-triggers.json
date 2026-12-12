@@ -97,6 +97,7 @@
     {"from":"packages/pipeline","to":"packages/worker","kind":"test","reason":"relative import in packages/pipeline/test/helpers/runActionsWorld.ts"},
     {"from":"packages/runner","to":"packages/github","kind":"test","reason":"relative import in packages/runner/test/helpers/policyFirewall.ts"},
     {"from":"packages/runner-cloud","to":"packages/github","kind":"test","reason":"relative import in packages/runner-cloud/test/localOnlyGithub.test.ts"},
+    {"from":"packages/runner-cloud","to":"packages/fx-runner","kind":"test","reason":"test/userDataBwrapCopy.test.ts imports packages/fx-runner/src/setup/bwrapCopy.ts by path to pin the server's copy path, profile text and probe equal to it"},
     {"from":"packages/spend","to":"packages/billing","kind":"test","reason":"relative import in packages/spend/test/unavailable.test.ts"},
     {"from":"packages/spend","to":"packages/runner","kind":"test","reason":"relative import in packages/spend/test/unavailable.test.ts"},
     {"from":"packages/sitekit-checks","to":"packages/sitekit-template","kind":"test","reason":"relative import in packages/sitekit-checks/test/browser/motion-degrade.test.ts"},
