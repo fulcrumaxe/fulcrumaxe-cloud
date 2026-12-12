@@ -44,6 +44,7 @@ import { createLiveMicrovm, liveMicrovmComplete, type LiveMicrovm, type LiveMicr
 import { createSetupVmParts, createVmClaimGuard, createVmJobDeps, runEventHooks, type VmRunBlock } from "../daemon/vmJobDeps.js";
 import { createEngineUpdateHandler } from "../setup/engineUpdate.js";
 import { createTwinSeedHandler } from "../setup/twinSeed.js";
+import { createTwinCreateHandler } from "../setup/twinCreate.js";
 import { createTwinPublishHandler } from "../setup/twinPublish.js";
 import { createTwinSyncHandler } from "../setup/twinSync.js";
 import { appArmorBlocksUserns } from "../setup/usernsDetect.js";
@@ -1107,6 +1108,8 @@ export async function runCommand(ctx: CommandContext, host: RunHost, hooks: RunH
       // D#845 TR-8b: a twin in two-repo mode takes the direct variant (one commit on its default branch); every other twin keeps the sync branch.
       const [twinSyncBranchHandler, twinSyncDirectHandler] = [createTwinSyncHandler(twinSyncDeps), createTwinSyncDirectHandler(twinSyncDeps)];
       const twinSyncHandler: typeof twinSyncBranchHandler = (ctx) => (ctx.job.args.mode === "direct" ? twinSyncDirectHandler(ctx) : twinSyncBranchHandler(ctx));
+      // D#845: `twin_create` makes the private twin with the person's own GitHub sign-in (the trusted `gh` of this machine), never the App's token, and copies the public default branch into it. Offered under `twin_v1`.
+      const twinCreateHandler = createTwinCreateHandler({ host: host.claudeLogin, git: setupParts.git, fetchFn: ctx.fetchFn, stateDir: ctx.stateDir, uid: ctx.uid, scratchRoot: path.join(stateDir, "twin-create"), after: (ms, fn) => { const timer = setTimeout(fn, ms); return () => clearTimeout(timer); } });
       const sessionLock = createSessionLock();
       const leaseOn = sessionHandlers !== undefined && inventoryListed();
       leaseGuard.bind(leaseOn ? sessionStopperOf(sessionHandlers.engine_session_stop, sessionLock) : undefined);
@@ -1129,7 +1132,7 @@ export async function runCommand(ctx: CommandContext, host: RunHost, hooks: RunH
         jwksLoop: APP_BACKEND_RUNNER_COMPLETE,
         relay: { client, request: unixRequest, wakeCheck: relayWakeCheck(client, () => wake.mode()), routeCaps: RELAY_ROUTE_CAPS },
       }));
-      const machineJobs = (machineJobDispatcher = createMachineJobDispatcher({ appBackend: { generations: appBackendRuntime.generations, engineBusy: appBackendRuntime.engineBusy, host: appBackendRuntime.host }, client, keyring, runnerId: registration.runner_id, now: ctx.now, handlers: { ...(setupHandler === undefined ? {} : { project_setup: setupHandler }), ...(updateHandler === undefined ? {} : { engine_update: updateHandler }), twin_seed: twinSeedHandler, twin_publish: twinPublishHandler, twin_sync: twinSyncHandler, ...(sessionHandlers === undefined ? {} : lockSessionHandlers(sessionHandlers, sessionLock)) },sandboxEngine: () => effectiveEngine(engine, loadSettings(stateDir).sandboxEngine), signal: stopped.signal, log: (event) => {
+      const machineJobs = (machineJobDispatcher = createMachineJobDispatcher({ appBackend: { generations: appBackendRuntime.generations, engineBusy: appBackendRuntime.engineBusy, host: appBackendRuntime.host }, client, keyring, runnerId: registration.runner_id, now: ctx.now, handlers: { ...(setupHandler === undefined ? {} : { project_setup: setupHandler }), ...(updateHandler === undefined ? {} : { engine_update: updateHandler }), twin_seed: twinSeedHandler, twin_publish: twinPublishHandler, twin_sync: twinSyncHandler, twin_create: twinCreateHandler, ...(sessionHandlers === undefined ? {} : lockSessionHandlers(sessionHandlers, sessionLock)) },sandboxEngine: () => effectiveEngine(engine, loadSettings(stateDir).sandboxEngine), signal: stopped.signal, log: (event) => {
           ctx.out(`fx-runner: machine job ${event.event}`);
           // A setup or an engine update seeds the engine's memories into the directory: they are the engine's, not Claude's, and are not sent.
           if (event.event === "ended" && (event.kind === "project_setup" || event.kind === "engine_update")) void memorySync.baselineNow();

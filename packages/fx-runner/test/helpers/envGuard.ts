@@ -200,6 +200,7 @@ export const ALLOWED_BUILTINS: Readonly<Record<string, readonly string[]>> = {
   "src/commands/run.ts": ["path"], // the composition root: the runner's own directory layout; the process start and the pid check arrive through its host argument
   "src/engines/claude/kit.ts": ["path"], // the engine's file layout under the state directory
   "src/setup/twinSeed.ts": ["crypto", "fs", "path"], // D#845 ON-27b: the per-job scratch repository is named from random bytes under the runner's own workspace root, and removed after the job
+  "src/setup/twinCreate.ts": ["crypto", "fs", "path"], // D#845: the per-job scratch repository is named from random bytes under the runner's own workspace root, and removed after the job; the gh working directory is made under the state directory
   "src/setup/twinPublish.ts": ["fs", "path"], // D#845 ON-27c2: the per-job throwaway repository is made under the runner's own state directory (a real 0700 directory, never a link) and removed after the job
   "src/setup/twinSyncDirect.ts": ["crypto", "fs", "path"], // D#845 TR-8b: the direct sync makes the same per-job scratch repository as the branch sync (twinSync.ts), under the runner's own state directory, and nothing else.
   "src/setup/twinSync.ts": ["crypto", "fs", "path"], // D#845 ON-27d2: the per-job scratch repository is made 0700 under the runner's own state directory (a real directory, never a link), holds the mirror's object path and is removed after the job

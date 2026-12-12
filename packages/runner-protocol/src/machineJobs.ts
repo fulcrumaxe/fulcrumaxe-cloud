@@ -14,12 +14,13 @@ import { canonicalJson, JobSignatureError, type JobKeyring } from "./jobSignatur
 import { DEVICE_REGISTER_CAPABILITY, ENGINE_SESSION_CAPABILITY, MACHINE_LOGIN_CAPABILITY, MEM_RESTORE_CAPABILITY, PROJECT_SETUP_CAPABILITY, TASK_KIND_CAPABILITY, TWIN_CAPABILITY, type RunnerCapability, type TASK_KINDS } from "./job.js";
 import { MACHINE_ONBOARDING_MIN_PROTOCOL } from "./messages.js";
 import { ColdstartCode, ColdstartState } from "./coldstartStatus.js";
+import { GITHUB_LOGIN_PATTERN } from "./githubIdentity.js";
 import { StartCarryArgs, StopCarryArgs } from "./stateCarry.js";
 
 const safeInt = z.number().int().safe();
 const sha256Hex = z.string().regex(/^[0-9a-f]{64}$/);
 
-export const MACHINE_JOB_KINDS = ["project_setup", "engine_update", "engine_session_start", "engine_session_stop", "engine_session_delete", "project_remove", "twin_seed", "twin_publish", "twin_sync", "memory_restore"] as const;
+export const MACHINE_JOB_KINDS = ["project_setup", "engine_update", "engine_session_start", "engine_session_stop", "engine_session_delete", "project_remove", "twin_seed", "twin_publish", "twin_sync", "memory_restore", "twin_create"] as const;
 export type MachineJobKind = (typeof MACHINE_JOB_KINDS)[number];
 /** The longest a machine job lives after it was issued, in seconds. */
 export const MACHINE_JOB_MAX_LIFE_S = 1800;
@@ -137,6 +138,14 @@ export const MachineJob = z
       synced: z.string().regex(SHA40_PATTERN).optional(),
       private_set: TwinPrivateSet,
     })),
+    // D#845 (private twin, made on the person's machine): `gh repo create <owner>/<name> --private` as the person's OWN GitHub sign-in, then the public repository's default branch pushed into it. The job is bound to the PUBLIC repository
+    // (`repo_gh_id`, the one our rows know; the private repository does not exist yet) and has no setup. It names the GitHub account the person chose, by login and numeric id, so the runner can refuse a machine signed in as anyone else.
+    job("twin_create", strict({
+      twin_request_id: z.string().uuid(),
+      public: strict({ owner: GH_OWNER, name: GH_NAME, gh_id: safeInt.min(1), default_branch: GH_BRANCH, head_sha: z.string().regex(SHA40_PATTERN) }),
+      private: strict({ owner: GH_OWNER, name: GH_NAME }),
+      account: strict({ login: z.string().regex(GITHUB_LOGIN_PATTERN), github_user_id: safeInt.min(1) }),
+    })),
   ])
   .superRefine((j, ctx) => {
     const life = Date.parse(j.expires_at) - Date.parse(j.issued_at);
@@ -144,6 +153,10 @@ export const MachineJob = z
     // D#845 MC-9b2: a stop carries a carry only on a move; a start only when it does not resume (the new machine has no kept disk to resume).
     if (j.kind === "engine_session_stop" && j.args.carry !== undefined && j.args.reason !== "move") ctx.addIssue({ code: z.ZodIssueCode.custom, message: "a carry rides on a move stop only", path: ["args", "carry"] });
     if (j.kind === "engine_session_start" && j.args.carry !== undefined && j.args.resume) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "a carry rides on a start that does not resume", path: ["args", "carry"] });
+    // A twin create is homed on the public repository, has no setup, and creates a repository other than the public one, on the account it names or in an organization of it.
+    if (j.kind === "twin_create" && (j.args.public.gh_id !== j.repo_gh_id || j.setup_id !== undefined || j.requires_engine !== "any" || (j.args.private.owner.toLowerCase() === j.args.public.owner.toLowerCase() && j.args.private.name.toLowerCase() === j.args.public.name.toLowerCase()))) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: "a twin create is homed on the public repository, with no setup, and makes a different repository", path: ["args"] });
+    }
     // A seed names the twin as its one target and has the twin's setup; one that names the public repository as its target is refused here and again at issue.
     if (j.kind === "twin_seed" && (j.args.private.gh_id !== j.repo_gh_id || j.args.public.gh_id === j.repo_gh_id || j.setup_id === undefined || j.requires_engine !== "any")) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, message: "a twin seed targets the private twin only, through its setup", path: ["args"] });
@@ -313,6 +326,35 @@ export type SessionJobProgressBody = z.infer<typeof SessionJobProgressBody>;
 export const machineJobProgressPath = (jobId: string): string => `/api/runner/machine-job/${jobId}/progress`;
 
 /**
+ * D#845 (private twin, made on the person's machine): the report of a `twin_create` job, keyed by the signed `job_id` (the job has no setup). Steps in order, never back, one may be skipped: `gh_check` (the machine's `gh` and its
+ * sign-in against the account the job names), `clone` (the public default branch into a scratch repository, before anything is created, so a copy that cannot be made leaves no empty repository), `create` (`gh repo create`), `push` (into the new private repository), `done`. The job ends on a `failed` report or on
+ * `done` `ok`. `failure_code` is one of `TWIN_CREATE_FAILURE_CODES`, never GitHub's or git's text; `repo_created` says the private repository EXISTS on GitHub when the job stopped (it is never deleted by us).
+ */
+export const TWIN_CREATE_STEPS = ["gh_check", "clone", "create", "push", "done"] as const;
+export type TwinCreateStep = (typeof TWIN_CREATE_STEPS)[number];
+/** Why a twin create stopped. `gh_missing`: no `gh` on the machine. `gh_untrusted`: a `gh` that fails the user-owned rule. `gh_failed`: `gh` or GitHub answered nothing usable while the sign-in was read. `not_signed_in`: `gh` holds no account. `owner_mismatch`: the signed-in account is not the one the job names. `no_org_permission`: GitHub refused the create in the organization. `name_taken`: the name exists. `create_failed`: any other refusal. `clone_failed`, `head_moved`, `too_large`: the copy of the public repository. `push_failed`: the repository exists and holds nothing (or part) of the copy. */
+export const TWIN_CREATE_FAILURE_CODES = ["gh_missing", "gh_untrusted", "gh_failed", "not_signed_in", "owner_mismatch", "no_org_permission", "name_taken", "create_failed", "clone_failed", "head_moved", "too_large", "push_failed", "kind_unsupported", "job_expired", "job_silent", "job_overran"] as const;
+export type TwinCreateFailureCode = (typeof TWIN_CREATE_FAILURE_CODES)[number];
+export const TwinCreateProgressBody = strict({
+  seq: safeInt.min(0),
+  step: z.enum(TWIN_CREATE_STEPS),
+  state: z.enum(["started", "ok", "failed"]),
+  failure_code: z.enum(TWIN_CREATE_FAILURE_CODES).optional(),
+  /** True when the private repository existed on GitHub at the moment of this report (set from the `create` step's ok on; a failure after it says so, so the person is told the repository is there). */
+  repo_created: z.boolean().optional(),
+  /** The numeric id GitHub gave the new repository; only with `create` `ok`. */
+  private_gh_id: safeInt.min(1).optional(),
+  /** The commit pushed; only with `push` `ok`. */
+  head_sha: z.string().regex(SHA40_PATTERN).optional(),
+}).superRefine((body, ctx) => {
+  if ((body.state === "failed") !== (body.failure_code !== undefined)) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "a failed step names its code and no other step does", path: ["failure_code"] });
+  if (body.private_gh_id !== undefined && !(body.step === "create" && body.state === "ok")) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "the new repository's id rides on the create step ok only", path: ["private_gh_id"] });
+  if (body.head_sha !== undefined && !(body.step === "push" && body.state === "ok")) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "a head rides on the push step ok only", path: ["head_sha"] });
+});
+export type TwinCreateProgressBody = z.infer<typeof TwinCreateProgressBody>;
+export const twinCreateProgressPath = (jobId: string): string => `/api/runner/machine-job/${jobId}/twin-create-progress`;
+
+/**
  * D#845 ON-8f: the empty-tree commit a direct-mode setup starts from (the default branch has no commit yet). Its bytes are fixed (an empty tree, one fixed identity, epoch date), so every runner makes the same id.
  * The runner writes it into its own scratch repository with `hash-object -t commit -w` and never pushes it.
  */
@@ -386,6 +428,8 @@ export const MACHINE_JOB_CAPABILITY: Readonly<Record<MachineJobKind, RunnerCapab
   twin_sync: TWIN_CAPABILITY,
   // D#601 memory sync: a runner without `mem_restore_v1` is never offered it, and a runner built before the kind refuses it at parse (the discriminated union is closed).
   memory_restore: MEM_RESTORE_CAPABILITY,
+  // D#845: the twin create on the person's machine. A build lists `twin_v1` only when it registers every twin handler, this one included (run.ts).
+  twin_create: TWIN_CAPABILITY,
 });
 
 /** What the claim knows about a runner when it decides what to offer: its stored protocol version, the capabilities of its latest hello and the sandbox engine of its facts (absent when it sent none). */

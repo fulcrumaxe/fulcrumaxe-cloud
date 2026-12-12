@@ -10,7 +10,7 @@
  * never back, and the job ends when its last step is reported `ok` (the cloud closes it as `done`) or any step is reported `failed`. After that, or when the cloud says the job is no longer
  * running, `report` sends nothing and says `closed`, and the job's `signal` aborts so a handler stops working for a job the cloud has already ended.
  */
-import { JobSignatureError, SESSION_JOB_STEP_ORDER, verifyAppBackendJob, type AppBackendJob, SETUP_FAILURE_REASON_PATTERN, SETUP_RUNNER_STEPS, verifyMachineJob, type ColdstartState, type JobKeyring, type MachineJob, type MachineJobKind, type MachineJobOf, type SessionJobKind, type SessionJobProgressBody, type SetupProgressBody } from "@fulcrumaxe/runner-protocol";
+import { JobSignatureError, SESSION_JOB_STEP_ORDER, verifyAppBackendJob, type AppBackendJob, SETUP_FAILURE_REASON_PATTERN, SETUP_RUNNER_STEPS, verifyMachineJob, type ColdstartState, type JobKeyring, type MachineJob, type MachineJobKind, TWIN_CREATE_STEPS, type TwinCreateProgressBody, type MachineJobOf, type SessionJobKind, type SessionJobProgressBody, type SetupProgressBody } from "@fulcrumaxe/runner-protocol";
 import type { RunnerClient, SetupProgressResult } from "./client.js";
 import { engineRefusal } from "../vm/engineGate.js";
 import type { SandboxEngine } from "../vm/limits.js";
@@ -56,13 +56,27 @@ export interface SessionReporter {
   readonly closed: boolean;
 }
 
+/** D#845: one report of a twin create (`TwinCreateProgressBody` without its `seq`, which the reporter numbers). */
+export interface TwinCreateStep {
+  step: TwinCreateProgressBody["step"];
+  state: TwinCreateProgressBody["state"];
+  failure_code?: TwinCreateProgressBody["failure_code"];
+  repo_created?: boolean;
+  private_gh_id?: number;
+  head_sha?: string;
+}
+export interface TwinCreateReporter {
+  report(step: TwinCreateStep): Promise<ReportResult>;
+  readonly closed: boolean;
+}
+
 export const SESSION_KINDS: readonly SessionJobKind[] = ["engine_session_start", "engine_session_stop", "engine_session_delete"];
 export const isSessionKind = (kind: MachineJobKind): kind is SessionJobKind => (SESSION_KINDS as readonly string[]).includes(kind);
 
 export interface MachineJobContext<K extends MachineJobKind> {
   job: MachineJobOf<K>;
   /** A session kind reports through the machine-job route by its own steps; every other kind through its setup. */
-  reporter: K extends SessionJobKind ? SessionReporter : StepReporter;
+  reporter: K extends SessionJobKind ? SessionReporter : K extends "twin_create" ? TwinCreateReporter : StepReporter;
   /** Aborts when the daemon is stopping or the cloud ended this job. */
   signal: AbortSignal;
 }
@@ -72,7 +86,7 @@ export type MachineJobHandlers = { [K in MachineJobKind]?: MachineJobHandler<K> 
 export type MachineJobEvent = { event: "dropped"; code: string } | { event: "app_backend"; kind: AppBackendJob["kind"]; outcome: "stale" | "refused" | "unsupported" | "handled" } | { event: "unsupported"; kind: MachineJobKind } | { event: "ended"; kind: MachineJobKind } | { event: "handler_error"; kind: MachineJobKind } | { event: "engine_mismatch"; kind: MachineJobKind };
 
 export interface MachineJobDeps {
-  client: Pick<RunnerClient, "machineJobClaim" | "setupProgress" | "machineJobProgress"> & Partial<Pick<RunnerClient, "appBackendState">>;
+  client: Pick<RunnerClient, "machineJobClaim" | "setupProgress" | "machineJobProgress"> & Partial<Pick<RunnerClient, "appBackendState" | "twinCreateProgress">>;
   /** Forge FA-11c. The generation memory (one per runner process) and whether this machine holds an engine session or project now; a caller that cannot tell leaves `engineBusy` out and a marketplace start is refused whatever the sandbox engine (a microVM host gets no exemption until a microVM service runtime exists). */
   appBackend?: {
     generations?: AppBackendGenerations;
@@ -189,6 +203,40 @@ export function createSessionReporter(deps: { client: Pick<RunnerClient, "machin
   };
 }
 
+/**
+ * D#845: the reporter of a `twin_create` job. Like the session reporter it sends by the signed `job_id` (the job has no setup), numbers from 0 and keeps the order `TWIN_CREATE_STEPS` (a step may be skipped, never gone back to). The job
+ * ends on a `failed` report or on `done` `ok`.
+ */
+export function createTwinCreateReporter(deps: { client: Pick<RunnerClient, "twinCreateProgress"> }, job: MachineJobOf<"twin_create">, ended: AbortController): TwinCreateReporter {
+  const order = TWIN_CREATE_STEPS as readonly string[];
+  let seq = 0;
+  let highest = -1;
+  let closed = false;
+  const end = (): void => {
+    closed = true;
+    ended.abort();
+  };
+  return {
+    get closed() {
+      return closed;
+    },
+    async report(step) {
+      if (closed) return "closed";
+      const at = order.indexOf(step.step);
+      if (at < 0 || at < highest) throw new Error("step_order");
+      highest = at;
+      const body: TwinCreateProgressBody = { seq: seq++, step: step.step, state: step.state, ...(step.failure_code === undefined ? {} : { failure_code: step.failure_code }), ...(step.repo_created === undefined ? {} : { repo_created: step.repo_created }), ...(step.private_gh_id === undefined ? {} : { private_gh_id: step.private_gh_id }), ...(step.head_sha === undefined ? {} : { head_sha: step.head_sha }) };
+      const result = await sendWithRetry(() => deps.client.twinCreateProgress(job.job_id, body));
+      if (result === "refused") {
+        end();
+        return "closed";
+      }
+      if (body.state === "failed" || (body.step === "done" && body.state === "ok")) end();
+      return result;
+    },
+  };
+}
+
 export function createMachineJobDispatcher(deps: MachineJobDeps): MachineJobDispatcher {
   const log = deps.log ?? (() => undefined);
   let active: MachineJobKind | undefined;
@@ -247,11 +295,13 @@ export function createMachineJobDispatcher(deps: MachineJobDeps): MachineJobDisp
         }
         active = job.kind;
         const ended = new AbortController();
-        const reporter = isSessionKind(job.kind) ? createSessionReporter(deps, job as MachineJobOf<SessionJobKind>, ended) : createStepReporter(deps, job, ended);
+        const reporter = isSessionKind(job.kind) ? createSessionReporter(deps, job as MachineJobOf<SessionJobKind>, ended) : job.kind === "twin_create" ? createTwinCreateReporter({ client: { twinCreateProgress: (jobId, body) => (deps.client.twinCreateProgress ? deps.client.twinCreateProgress(jobId, body) : Promise.resolve({ kind: "error" as const, status: 0 })) } }, job, ended) : createStepReporter(deps, job, ended);
         const handler = deps.handlers[job.kind] as MachineJobHandler<MachineJobKind> | undefined;
         /** The dispatcher's own refusals go on the kind's first step: `admission` for a session kind, the first runner step of a setup. */
         const refuse = (failure_code: "engine_unsupported" | "kind_unsupported", failure_reason?: string): Promise<ReportResult> =>
-          isSessionKind(job.kind)
+          job.kind === "twin_create"
+            ? (reporter as TwinCreateReporter).report({ step: "gh_check", state: "failed", failure_code: "kind_unsupported" })
+            : isSessionKind(job.kind)
             ? (reporter as SessionReporter).report({ step: SESSION_JOB_STEP_ORDER[job.kind][0], state: "failed", failure_code, ...(failure_reason === undefined ? {} : { failure_reason }) })
             : (reporter as StepReporter).report({ sub_step: SETUP_RUNNER_STEPS[0], state: "failed", failure_code, ...(failure_reason === undefined ? {} : { failure_reason }) });
         try {

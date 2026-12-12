@@ -94,7 +94,8 @@ describe("machine job claim and setup progress [pg]", () => {
     const gh = Number((await h.admin.query<{ gh_repo_id: string }>("SELECT gh_repo_id FROM repos WHERE id = $1", [r.who.repoId])).rows[0]!.gh_repo_id);
     // a twin seed is bound to its setup and to the twin's own repository (`private`); the public side is another repository
     const seed = { twin_id: randomUUID(), public: { owner: "acme", name: "widgets", gh_id: gh + 1, default_branch: "main", head_sha: "a".repeat(40) }, private: { owner: "acme", name: "widgets-private", gh_id: gh } };
-    for (const kind of MACHINE_JOB_KINDS) {
+    // `twin_create` has no row kind yet: the machine_jobs kind check and its issue path arrive with the cloud half of the private twin create, whose own tests carry it.
+    for (const kind of MACHINE_JOB_KINDS.filter((k) => k !== "twin_create")) {
       const setupId = kind === "project_setup" || kind === "twin_seed" || kind === "twin_publish" || kind === "twin_sync" ? r.setupId : null;
       const publish = { twin_id: randomUUID(), public: { owner: "acme", name: "widgets", gh_id: gh + 1, tip: "a".repeat(40) }, private: { owner: "acme", name: "widgets-private", gh_id: gh, base: "a".repeat(40), head: "c".repeat(40) }, branch: `fx/publish-${"c".repeat(12)}`, private_set: { overlay_globs: [], install_paths: [], blob_globs: [], identifier_rules_path: null, plan_data_rules_path: null } };
       const sync = { twin_id: randomUUID(), public: { owner: "acme", name: "widgets", gh_id: gh + 1, tip: "a".repeat(40) }, private: { owner: "acme", name: "widgets-private", gh_id: gh, base: "a".repeat(40) }, branch: `fx/twin-sync-${"a".repeat(12)}`, paths: ["src/a.ts"], private_set: { overlay_globs: [], install_paths: [], blob_globs: [], identifier_rules_path: null, plan_data_rules_path: null } };

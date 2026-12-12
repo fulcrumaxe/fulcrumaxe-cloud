@@ -30,6 +30,8 @@ const ARGS: Record<MachineJobKind, Record<string, unknown>> = {
   twin_sync: { twin_id: randomUUID(), public: { owner: "acme", name: "widgets", gh_id: 1, tip: SHA }, private: { owner: "acme", name: "widgets-private", gh_id: 2, base: SHA }, branch: `fx/twin-sync-${SHA.slice(0, 12)}`, paths: ["src/a.ts"], private_set: { overlay_globs: [], install_paths: [], blob_globs: [], identifier_rules_path: null, plan_data_rules_path: null } },
   // D#601 memory sync: no arguments; the runner reads what to write from the signed memory-sync route.
   memory_restore: {},
+  // a twin create is bound to the PUBLIC repository (`public.gh_id` is the job's own) and has no setup: a test that issues one passes the real ids through `args`
+  twin_create: { twin_request_id: randomUUID(), public: { owner: "acme", name: "widgets", gh_id: 1, default_branch: "main", head_sha: SHA }, private: { owner: "acme", name: "widgets-private" }, account: { login: "acme", github_user_id: 4242 } },
 };
 
 export interface IssueOptions {
