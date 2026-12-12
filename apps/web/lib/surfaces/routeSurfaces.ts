@@ -43,6 +43,7 @@ export const WEB_ROUTE_SURFACES: Readonly<Record<string, Target>> = {
   "runner/machine-job/[job_id]/carry/imported/route.ts": "engine",
   "runner/machine-job/[job_id]/carry/seal/route.ts": "engine",
   "runner/machine-job/[job_id]/progress/route.ts": "engine",
+  "runner/machine-job/[job_id]/twin-create-progress/route.ts": "engine",
   "runner/machine-job/claim/route.ts": "engine",
   "runner/machine-login/[request_id]/code/route.ts": "engine",
   "runner/machine-login/[request_id]/gh-report/route.ts": "engine",

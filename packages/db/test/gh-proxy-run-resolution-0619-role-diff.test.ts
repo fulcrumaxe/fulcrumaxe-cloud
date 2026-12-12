@@ -107,6 +107,8 @@ describe('migration 0619: app_user and partner_user column privileges are unchan
     NEEDS_0619_COLUMNS.push('1200_account_wallpapers.sql', '1206_engine_update_auto_apply.sql');
     // 1213 (D#601 memory sync) restates memory_validate over 0793/0880's role, 1185's account_purge_tables() and grants account_purger on its two new tables, so it runs after them here too.
     NEEDS_0619_COLUMNS.push('1213_memory_sync_additions.sql');
+    // 1215 (D#845 twin create) restates 1213's account_purge_tables() and grants account_purger on its new table, so it runs after them here too.
+    NEEDS_0619_COLUMNS.push('1215_twin_create_requests.sql');
     beforeMigrationsDir = mkdtempSync(path.join(tmpdir(), 'fx-614-diff-migrations-'));
     const files = readdirSync(DEFAULT_MIGRATIONS_DIR).filter((f) => f.endsWith('.sql') && f !== '0619_gh_proxy_run_resolution.sql' && !NEEDS_0619_COLUMNS.includes(f));
     for (const f of files) {
