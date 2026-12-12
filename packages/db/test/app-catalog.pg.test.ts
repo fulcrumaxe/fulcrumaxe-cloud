@@ -386,7 +386,9 @@ describe('app catalogue [pg]', () => {
       const backend = pol.rows.filter((p) => p.roles.includes('app_backend_definer'));
       expect(backend.map((p) => p.roles)).toEqual(Array(backend.length).fill(['app_backend_definer']));
       expect(backend.map((p) => p.tbl).sort()).toHaveLength(4);
-      const catalogue = pol.rows.filter((p) => !p.roles.includes('app_bridge_definer') && !p.roles.includes('app_backend_definer') && !p.roles.includes('account_purger')); // 1185's purge policies are pinned in account-purge-inventory.pg.test.ts
+      const catalogue = pol.rows.filter((p) => !p.roles.includes('app_bridge_definer') && !p.roles.includes('app_backend_definer') && !p.roles.includes('account_purger') && !p.roles.includes('app_market_definer'));
+      // 1217 (FA-17): app_market_definer reads two of these tables (apps, app_versions) by column and in the session's account (neon-shape entry 1217).
+      expect(pol.rows.filter((p) => p.roles.includes('app_market_definer')).map((p) => [p.tbl, p.roles, p.cmd]).sort()).toEqual([['app_versions', ['app_market_definer'], 'r'], ['apps', ['app_market_definer'], 'r']]); // 1185's purge policies are pinned in account-purge-inventory.pg.test.ts
       expect(catalogue.map((p) => p.roles)).toEqual(Array(5).fill(['app_catalog_definer']));
       expect(catalogue.map((p) => p.tbl).sort()).toEqual(['app_audit', 'app_install_scopes', 'app_installs', 'app_versions', 'apps']);
     });
