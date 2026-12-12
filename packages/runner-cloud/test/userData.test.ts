@@ -341,7 +341,7 @@ describe("renderUserData: protection bypass (staging only)", () => {
 
   it("absent: the user_data is byte-for-byte what it was before the option existed", () => {
     const text = renderUserData(input());
-    // The digest was taken from the unchanged function (the version before this option) on this exact input; re-taken when socat and the AppArmor step were added to the bootstrap, when gh (from GitHub's signed apt repository) and its verify check were added, and again when python3-venv and python3-pip joined the package list (D#587), with the option absent.
+    // The digest was taken from the unchanged function (the version before this option) on this exact input; re-taken when socat and the AppArmor step were added to the bootstrap, when gh (from GitHub's signed apt repository) and its verify check were added, and when python3-venv and python3-pip joined the package list (D#587), with the option absent; the opt-in bubblewrap copy step does not change it.
     expect(createHash("sha256").update(text).digest("hex")).toBe("68d8b604d5437fd59b631b5acafcd005699249cc7a6d7dba09fd1674519b813f");
     expect(Buffer.byteLength(text)).toBe(8069);
     expect(renderUserData(input({ protectionBypass: undefined }))).toBe(text);
