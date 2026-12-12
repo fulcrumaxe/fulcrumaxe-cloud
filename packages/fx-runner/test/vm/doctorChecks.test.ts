@@ -45,8 +45,12 @@ describe("vm install checks", () => {
     ["VM binary", { signed: unreadable }, "WARN", /signed release record could not be read \(EACCES\).*not compared/],
     ["VM binary", { signed: { state: "absent" } }, "WARN", /signed release record could not be read, so/],
     ["VM config", { config: { state: "ok", value: meta({ uid: 1000 }) } }, "FAIL", /owned by uid 1000 gid 0, mode 0600.*sudo chown root:root \/etc\/fx-vmhelper\/config\.json && sudo chmod 600/],
-    ["VM config", { config: { state: "ok", value: meta({ mode: 0o644 }) } }, "FAIL", /mode 0644/],
-    ["VM config", { config: { state: "ok", value: meta({ gid: 100 }) } }, "FAIL", /gid 100/],
+    ["VM config", { config: { state: "ok", value: meta({ mode: 0o664 }) } }, "FAIL", /mode 0664/],
+    ["VM config", { config: { state: "ok", value: meta({ mode: 0o622 }) } }, "FAIL", /mode 0622/],
+    ["VM config", { config: { state: "ok", value: meta({ mode: 0o602 }) } }, "FAIL", /mode 0602/],
+    ["VM config", { config: { state: "ok", value: meta({ mode: 0o444, uid: 1000, gid: 1000 }) } }, "FAIL", /uid 1000 gid 1000, mode 0444/],
+    ["VM config", { config: { state: "ok", value: meta({ mode: 0o666, gid: 100 }) } }, "FAIL", /mode 0666/],
+    ["VM config", { config: { state: "ok", value: meta({ kind: "other" }) } }, "FAIL", /not a plain file/],
     ["VM config", { config: { state: "ok", value: meta({ kind: "dir" }) } }, "FAIL", /not a plain file/],
     ["VM config", { config: { state: "absent" } }, "FAIL", /is missing/],
     ["VM config", { config: unreadable }, "WARN", /could not be examined by this user \(EACCES\)/],
@@ -67,6 +71,25 @@ describe("vm install checks", () => {
     expect(c.detail).toMatch(text);
     // every other check is unaffected: one fault, one line
     expect(vmInstallChecks({ ...GOOD, ...broken }).filter((x) => x.level !== "PASS" && x.label !== label)).toEqual([]);
+  });
+
+  // The live 12-12 report: root:root 0444 was failed although the helper accepts it (config.Load: a regular file, uid 0, no group or other write bit).
+  it.each([
+    [0o600, 0],
+    [0o444, 0],
+    [0o400, 0],
+    [0o644, 0],
+    [0o440, 100],
+  ])("VM config: root-owned mode %o (gid %i) passes, as the helper accepts it", (mode, gid) => {
+    const c = check({ ...GOOD, config: { state: "ok", value: meta({ mode, gid }) } }, "VM config");
+    expect(c.level).toBe("PASS");
+    expect(c.detail).toMatch(/owned by root/);
+  });
+
+  it("VM config: a symlinked file (a declarative-system link into the store) is not a plain file; the helper opens with O_NOFOLLOW and refuses it", () => {
+    const c = check({ ...GOOD, config: { state: "ok", value: meta({ kind: "other", mode: 0o777 }) } }, "VM config");
+    expect(c.level).toBe("FAIL");
+    expect(c.detail).toMatch(/not a plain file/);
   });
 
   it("every check has a PASS, a WARN and a FAIL case, and no line prints null or undefined", () => {
