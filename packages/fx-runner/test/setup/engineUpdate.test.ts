@@ -10,6 +10,8 @@ import { buildWorkspaceArchive } from "../../src/daemon/vmArchive.js";
 import { createEngineUpdateHandler } from "../../src/setup/engineUpdate.js";
 import { BOOTSTRAP, BOOTSTRAP_MIGRATE, COLDSTART, FINALIZE, UPDATE_COMMIT } from "../../src/setup/guestScripts.js";
 import type { SetupRepos } from "../../src/setup/projectSetup.js";
+import { APPARMOR_BWRAP_PROFILE } from "../../src/sandbox/nestedProbe.js";
+import { HostGuestRefused } from "../../src/setup/hostGuest.js";
 import { workflowPolicy } from "../../src/setup/setupPolicy.js";
 import { VmRegistry, type VmPort } from "../../src/vm/jobLifecycle.js";
 import type { SdkSandbox } from "../../src/vm/sandboxd/sdkSlice.js";
@@ -30,7 +32,7 @@ afterEach(async () => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-async function run(options: { engine?: FixtureEngineOptions; branch?: string; migrate?: boolean; knownRepo?: boolean; token?: (n: number) => string | undefined } = {}) {
+async function run(options: { engine?: FixtureEngineOptions; branch?: string; migrate?: boolean; knownRepo?: boolean; refuseCommands?: unknown; token?: (n: number) => string | undefined } = {}) {
   const fx = fixtureRepo();
   const engine = fixtureEngineTgz(options.engine);
   const job = MachineJob.parse({
@@ -61,7 +63,7 @@ async function run(options: { engine?: FixtureEngineOptions; branch?: string; mi
   const guest = localGuest();
   const realRun = guest.guest.runCommand.bind(guest.guest);
   // the local guest is this machine: its PATH and HOME would hide git and python here, so they are not applied (see projectSetup.test.ts)
-  const wrapped = { ...guest.guest, runCommand: (params: Parameters<SdkSandbox["runCommand"]>[0]) => realRun({ ...params, env: Object.fromEntries(Object.entries(params.env ?? {}).filter(([name]) => name !== "PATH" && name !== "HOME")) }) } as unknown as SdkSandbox;
+  const wrapped = { ...guest.guest, runCommand: (params: Parameters<SdkSandbox["runCommand"]>[0]) => options.refuseCommands !== undefined ? Promise.reject(options.refuseCommands) : realRun({ ...params, env: Object.fromEntries(Object.entries(params.env ?? {}).filter(([name]) => name !== "PATH" && name !== "HOME")) }) } as unknown as SdkSandbox;
   const vmCalls: string[] = [];
   const port: VmPort = { create: async (_id, kind) => void vmCalls.push(`create:${kind}`), startEgress: async () => undefined, waitGuest: async () => undefined, releaseEgress: async () => undefined, stop: async () => undefined, destroy: async () => undefined, delete: async () => void vmCalls.push("delete") };
   const deps = hostDeps();
@@ -185,5 +187,13 @@ describe("engine_update", () => {
     expect(compact(r.progress).at(-1)).toBe("workspace_in:failed:vm_workspace_failed/repo");
     expect(r.guest.sent.commands).toEqual([]);
     expect(r.push.asked).toHaveLength(0);
+  }, 60_000);
+
+  it("a first guest command refused by Ubuntu's bubblewrap profile ends vm_workspace_failed with the reason apparmor_bwrap_profile, and nothing is pushed", async () => {
+    const r = await run({ refuseCommands: new HostGuestRefused(APPARMOR_BWRAP_PROFILE) });
+    expect(compact(r.progress).at(-1)).toBe("workspace_in:failed:vm_workspace_failed/apparmor_bwrap_profile");
+    expect(r.push.asked).toHaveLength(0);
+    const other = await run({ refuseCommands: new HostGuestRefused("sandbox_unavailable") });
+    expect(compact(other.progress).at(-1)).toBe("workspace_in:failed:vm_workspace_failed/guest_unreachable");
   }, 60_000);
 });

@@ -42850,6 +42850,7 @@
                                               "path",
                                               "workflow",
                                               "apparmor_userns_restricted",
+                                              "apparmor_bwrap_profile",
                                               "missing_venv",
                                               "missing_ensurepip",
                                               "timeout",

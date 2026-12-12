@@ -308,6 +308,9 @@ describe("setup progress body", () => {
   it("takes every setup failure code, with a closed reason", () => {
     for (const failure_code of SETUP_FAILURE_CODES) expect(good(body({ state: "failed", failure_code })), failure_code).toBe(true);
     expect(good(body({ state: "failed", failure_code: "bundle_refused", failure_reason: "workflow" }))).toBe(true);
+    // D#587: Ubuntu's bubblewrap profile word is a closed lower-case word the report takes; free text is not
+    expect(good(body({ state: "failed", failure_code: "vm_workspace_failed", failure_reason: "apparmor_bwrap_profile" }))).toBe(true);
+    for (const failure_reason of ["AppArmor profile", "apparmor-bwrap-profile", "apparmor_bwrap_profile_and_a_much_longer_tail"]) expect(good(body({ state: "failed", failure_code: "vm_workspace_failed", failure_reason })), failure_reason).toBe(false);
     expect(SETUP_FAILURE_CODES).toEqual(expect.arrayContaining(["engine_checksum", "engine_unsupported", "job_silent", "job_overran", "job_expired", "vm_boot_failed", "kind_unsupported"]));
   });
   it("names the job, and only a sub-step of the closed list that keeps the runner's names apart from the engine's", () => {

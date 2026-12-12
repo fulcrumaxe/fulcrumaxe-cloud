@@ -16,7 +16,7 @@ import { pullBundle } from "../vm/workspace/bundleOut.js";
 import { DEFAULT_GUEST_PATHS, GuestWorkspaceError, sendWorkspace } from "../vm/workspace/guestWorkspace.js";
 import { EngineArchiveRefused, fetchEngineArchive, type FetchedEngine } from "./engineArchive.js";
 import { BOOTSTRAP, BOOTSTRAP_MIGRATE, bootstrapArgs, runSetupCommand, sendSetupInputs, SetupGuestError, UPDATE_COMMIT } from "./guestScripts.js";
-import { handleOf, openLog, reasonOf, type ProjectSetupDeps, type RunnerStep, type SetupRepoCopy } from "./projectSetup.js";
+import { handleOf, openLog, profileRefusalOf, reasonOf, type ProjectSetupDeps, type RunnerStep, type SetupRepoCopy } from "./projectSetup.js";
 import { bundleReasonOf, projectSetupPolicy } from "./setupPolicy.js";
 import { pushSetup } from "./setupPush.js";
 
@@ -95,8 +95,8 @@ export function createEngineUpdateHandler(deps: EngineUpdateDeps): MachineJobHan
             const repo = { id: String(job.repo_gh_id), owner: (who as { owner: string }).owner, name: (who as { name: string }).name };
             base = await deps.baseOf(repo).catch(() => fail("workspace_in", "vm_workspace_failed", "repo"));
             copy = await deps.repos.open({ repoId: job.repo_gh_id, owner: repo.owner, name: repo.name, baseSha: base, mode: "pr", signal }).catch(() => fail("workspace_in", "vm_workspace_failed", "repo"));
-            await sendWorkspace(guest, copy.archive, paths).catch((error: unknown) => fail("workspace_in", "vm_workspace_failed", error instanceof GuestWorkspaceError ? error.code : "workspace"));
-            await sendSetupInputs(guest, { engineTar: engine.tar, answers: {}, files: [] }, paths).catch((error: unknown) => fail("workspace_in", "vm_workspace_failed", error instanceof SetupGuestError ? error.code : "inputs"));
+            await sendWorkspace(guest, copy.archive, paths).catch((error: unknown) => fail("workspace_in", "vm_workspace_failed", error instanceof GuestWorkspaceError ? error.code : profileRefusalOf(error) ?? "workspace"));
+            await sendSetupInputs(guest, { engineTar: engine.tar, answers: {}, files: [] }, paths).catch((error: unknown) => fail("workspace_in", "vm_workspace_failed", error instanceof SetupGuestError ? error.code : profileRefusalOf(error) ?? "inputs"));
             await step("workspace_in", "ok");
           },
           async runAgent(name) {
