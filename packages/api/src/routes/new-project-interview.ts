@@ -53,6 +53,10 @@ async function readFacts(ctx: RouteContext, repoId: string): Promise<Facts> {
   return withTenant(ctx.pool, accountId, userId, async (c) => {
     const repo = (await c.query<{ gh_owner: string | null; gh_name: string | null }>("SELECT gh_owner, gh_name FROM repos WHERE account_id = $1 AND id = $2", [accountId, repoId])).rows[0];
     if (!repo) throw new ApiError(404, "not_found", "No such repository.");
+    // The placement is read BEFORE the setups. Each statement here sees its own snapshot (read committed), and a confirm commits its setup and its placement together: reading the
+    // setups first could miss a setup that a racing Start commits and then see its placement, which refused the loser as `project_placed` instead of `interview_exists`. In this order a
+    // placement that is seen always has its setup seen too.
+    const placed = (await c.query("SELECT 1 FROM project_placements WHERE account_id = $1 AND repo_id = $2", [accountId, repoId])).rowCount ?? 0;
     const { rows } = await c.query<{ id: string; repo_id: string; kind: string; phase: string; gh_owner: string | null; gh_name: string | null }>(
       "SELECT s.id, s.repo_id, s.kind, s.phase, r.gh_owner, r.gh_name FROM project_setups s LEFT JOIN repos r ON r.account_id = s.account_id AND r.id = s.repo_id WHERE s.account_id = $1 AND s.phase <> 'removed' ORDER BY s.created_at DESC",
       [accountId],
@@ -60,7 +64,6 @@ async function readFacts(ctx: RouteContext, repoId: string): Promise<Facts> {
     const name = (r: { gh_owner: string | null; gh_name: string | null }): string | null => (r.gh_owner && r.gh_name ? `${r.gh_owner}/${r.gh_name}` : null);
     const live = rows.filter((r) => r.phase !== "done");
     const mine = live.filter((r) => r.repo_id === repoId).at(-1);
-    const placed = (await c.query("SELECT 1 FROM project_placements WHERE account_id = $1 AND repo_id = $2", [accountId, repoId])).rowCount ?? 0;
     const drafts = mine ? (await c.query<{ status: string }>("SELECT status FROM project_drafts WHERE account_id = $1 AND setup_id = $2", [accountId, mine.id])).rows.map((d) => d.status) : [];
     return {
       repoName: name(repo),
