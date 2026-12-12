@@ -665,6 +665,7 @@ export async function runCommand(ctx: CommandContext, host: RunHost, hooks: RunH
     // The view's `bwrap` comes only from a place root alone can change; with none, the step skips each job (`nix_view_unavailable`) and this line says why.
     const nixTools = nixShellTools(searchPath);
     if (host.engine.captureLarge !== undefined && nixTools.refusal !== undefined) ctx.out(nixTools.refusal);
+    if (host.engine.captureLarge !== undefined && nixTools.gitRefusal !== undefined) ctx.out(nixTools.gitRefusal);
     const nix =
       host.engine.captureLarge === undefined
         ? undefined

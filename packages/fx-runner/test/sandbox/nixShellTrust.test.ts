@@ -1,5 +1,5 @@
 /**
- * D#587 follow-up: the dev-shell view's `bwrap` comes only from a place root alone can change. `nix` and `git` run inside the view and keep the plain path lookup.
+ * D#587 follow-up: the dev-shell view's `bwrap` comes only from a place root alone can change. `git` follows the same rule outside the Nix store and also accepts a store copy through the login's own profile links (behaviour pinned in `userOwnedTools.test.ts`); `nix` runs inside the view and keeps the plain path lookup.
  * Host facts are injected for made-up temp paths; the wiring test reads the source of `commands/run.ts`, because the daemon cannot be started here.
  */
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -68,10 +68,9 @@ describe("the dev-shell view's bwrap", () => {
     expect(await step.prepare({ approved: true, sha: "a".repeat(40), source: { kind: "flake", mirrorDir: "/cache/mirrors/abc.git", lock } })).toEqual({ ok: false, skip: "nix_view_unavailable" });
     expect(started).toEqual([]);
   });
-  it("nix and git keep the plain lookup: they run only inside the view", () => {
+  it("nix keeps the plain lookup: it runs only inside the view", () => {
     const tools = nixShellTools(search(bad, good), ioWith(loginOwned));
     expect(tools.nixBin).toBe(path.join(bad, "nix"));
-    expect(tools.gitBin).toBe(path.join(bad, "git"));
   });
   it("the NixOS system profile is accepted, and the same store program from anywhere else is not", () => {
     const profile = toolDir(["bwrap"]);
@@ -89,5 +88,6 @@ describe("the dev-shell view's bwrap", () => {
     expect(source).toMatch(/appArmorBlocksUserns\(host\.sandbox, searchPath\)/);
     expect(source).toContain("createNixShell({ ...nixTools,");
     expect(source).toContain("ctx.out(nixTools.refusal)");
+    expect(source).toContain("ctx.out(nixTools.gitRefusal)");
   });
 });
