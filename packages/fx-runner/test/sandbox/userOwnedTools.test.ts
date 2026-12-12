@@ -3,11 +3,13 @@
  * group or others, in directories only they can change. The sites that use it have their own tests next to their code (depsInstall, lockfileSync, serviceProbe, locateHost); this file is the rule itself and the classification
  * of which sites are host-side (guarded) and which run only inside the job sandbox (plain lookup, documented).
  */
-import { chmodSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
+import { trustIo } from "../../src/sandbox/jobLimits.js";
 import { judgeTrustedTool, type CloserPythonIo } from "../../src/sandbox/serviceSandbox.js";
+import { findTrustedGit, nixShellTools, type LoginFacts } from "../../src/sandbox/trustedBwrap.js";
 import { privateGroupOf, resolveGuardedToolAmong, resolveUserOwnedToolAmong, trustedInterpreters, userOwnedRefusal, withFrontPathDirs } from "../../src/sandbox/userOwnedTools.js";
 import { PACKAGE_DIR } from "../helpers/srcFiles.js";
 import { closedDir, plantInterpreterCase, plantTool, scratchTrust, scratchTrustWithPrivateGroup } from "../helpers/userTrust.js";
@@ -256,4 +258,110 @@ describe("which host-side starts are guarded and which are inside the sandbox (p
     expect(read("daemon/nixShell.ts")).toMatch(/Deliberately a plain lookup[\s\S]*INSIDE the dev-shell view/);
     expect(read("sandbox/toolchain.ts")).toMatch(/Deliberately a plain lookup[\s\S]*INSIDE the job sandbox/);
   });
+});
+
+describe("the dev-shell view's git: root-only outside the Nix store, and a store git through the login's own profile links (the view binds the directory a non-store git sits in and puts it on the view's PATH)", () => {
+  type Facts = { uid: number; mode: number };
+  const LOGIN: LoginFacts = { uid: 1000, privateGid: undefined };
+  const store = ["", "nix", "store"].join("/");
+  const storeGit = `${store}/abc-git/bin/git`;
+  const dirWith = (names: readonly string[], ...under: string[]): string => {
+    const dir = path.join(scratch(), ...under);
+    mkdirSync(dir, { recursive: true });
+    for (const name of names) writeFileSync(path.join(dir, name), "#!/bin/sh\n", { mode: 0o755 });
+    return dir;
+  };
+  const withFacts = (stat: (target: string) => Facts | undefined) =>
+    trustIo({ testOnlyRealPath: (target) => target, testOnlySkipLinkWalk: true, stat: (target) => stat(target) ?? { uid: 0, mode: 0o100755 } });
+  const ownedBy = (dir: string) => (target: string): Facts | undefined => (target === dir || target.startsWith(`${dir}/`) ? { uid: 1000, mode: 0o100755 } : undefined);
+  /** The real file of every `git` is the store's; the file and the store are root's (the store directory is sticky), every other directory is `dirs`' answer or root's. */
+  const storeIo = (dirs: (target: string) => Facts | undefined = () => undefined) => {
+    const stat = (target: string): Facts => (target === store ? { uid: 0, mode: 0o041775 } : target === storeGit ? { uid: 0, mode: 0o100555 } : (dirs(target) ?? { uid: 0, mode: 0o040755 }));
+    return trustIo({ testOnlyRealPath: (target) => (path.basename(target) === "git" ? storeGit : target), testOnlySkipLinkWalk: true, stat });
+  };
+
+  it("a user-owned git earlier on the path is skipped and the trusted one later is used", () => {
+    const planted = dirWith(["git"]);
+    const trusted = dirWith(["git"]);
+    const search = [planted, trusted].join(path.delimiter);
+    expect(findTrustedGit(search, withFacts(ownedBy(planted)), LOGIN)).toEqual({ ok: true, git: path.join(trusted, "git") });
+    const tools = nixShellTools(search, withFacts(ownedBy(planted)), LOGIN);
+    expect(tools.gitBin).toBe(path.join(trusted, "git"));
+    expect(tools.gitRefusal).toBeUndefined();
+  });
+
+  it("a git in a directory others can write is refused as well", () => {
+    const open = dirWith(["git"]);
+    const stat = (target: string): Facts | undefined => (target === open ? { uid: 0, mode: 0o040777 } : undefined);
+    expect(findTrustedGit(open, withFacts(stat), LOGIN)).toMatchObject({ ok: false, missing: false, reason: "git sits in a directory that is not owned by root or that other users can change: install the system package for it" });
+  });
+
+  it("a non-store git the login owns is refused (its directory would be bound into the view), even in a directory only the login can write", () => {
+    const planted = dirWith(["git"], ".local", "bin");
+    const stat = (target: string): Facts | undefined => (target === planted || target.startsWith(`${planted}/`) ? { uid: 1000, mode: target === planted ? 0o040755 : 0o100755 } : undefined);
+    expect(findTrustedGit(planted, withFacts(stat), LOGIN)).toEqual({ ok: false, missing: false, reason: "git is not owned by root: install the system package for it" });
+  });
+
+  it("when the only git is user-owned, with nix and bwrap usable, there is no git for the view and one path-free sentence says why", () => {
+    const planted = dirWith(["git"]);
+    const system = dirWith(["bwrap", "nix"]);
+    const tools = nixShellTools([system, planted].join(path.delimiter), withFacts(ownedBy(planted)), LOGIN);
+    expect(tools.bwrapBin).toBe(path.join(system, "bwrap"));
+    expect(tools.gitBin).toBeUndefined();
+    expect(tools.gitRefusal).toBe("fx-runner: dev shells run without git: git is not owned by root: install the system package for it");
+    expect(tools.gitRefusal).not.toContain(planted);
+  });
+
+  it("no git at all is not a refusal (nothing was refused)", () => {
+    expect(nixShellTools(dirWith([]), withFacts(() => undefined), LOGIN).gitRefusal).toBeUndefined();
+  });
+
+  it("no refusal line when there is no nix, or no usable bwrap: dev shells cannot run anyway", () => {
+    const planted = dirWith(["git"]);
+    const noNix = dirWith(["bwrap"]);
+    expect(nixShellTools([noNix, planted].join(path.delimiter), withFacts(ownedBy(planted)), LOGIN).gitRefusal).toBeUndefined();
+    const noBwrap = dirWith(["nix"]);
+    expect(nixShellTools([noBwrap, planted].join(path.delimiter), withFacts(ownedBy(planted)), LOGIN).gitRefusal).toBeUndefined();
+    const plantedBwrap = dirWith(["bwrap", "nix", "git"]);
+    expect(nixShellTools(plantedBwrap, withFacts(ownedBy(plantedBwrap)), LOGIN).gitRefusal).toBeUndefined();
+  });
+
+  it("a root-owned store git reached through the system profile is accepted", () => {
+    const profile = dirWith(["git"]);
+    const io = trustIo({ ...storeIoDeps(), trustedStoreDirs: [profile], readHead: () => Buffer.from("#!/bi") });
+    expect(findTrustedGit(profile, io, LOGIN)).toEqual({ ok: true, git: path.join(profile, "git") });
+  });
+
+  // Each way a login's own profile reaches a store git: a system-built per-user profile (root's), the login's own profile links (the login's), and a dev shell's store path on PATH.
+  it.each([
+    ["/etc/profiles/per-user/<login>/bin (root-managed)", ["etc", "profiles", "per-user", "jp", "bin"], 0],
+    ["~/.nix-profile/bin", ["home", "jp", ".nix-profile", "bin"], 1000],
+    ["home-manager's profile (~/.local/state/nix/profiles/profile-3-link/bin)", ["home", "jp", ".local", "state", "nix", "profiles", "profile-3-link", "bin"], 1000],
+    ["a dev shell's store path on PATH", ["nix-shell-env", "bin"], 0],
+  ])("a store git reached through %s is accepted", (_name, under, uid) => {
+    const dir = dirWith(["git"], ...under);
+    const io = storeIo((target) => (target === dir ? { uid, mode: 0o040755 } : undefined));
+    expect(findTrustedGit(dir, io, LOGIN)).toEqual({ ok: true, git: path.join(dir, "git") });
+    const system = dirWith(["bwrap", "nix"]);
+    const tools = nixShellTools([system, dir].join(path.delimiter), io, LOGIN);
+    expect(tools.gitBin).toBe(path.join(dir, "git"));
+    expect(tools.gitRefusal).toBeUndefined();
+  });
+
+  it("a store git through a link directory others can write, or another user owns, is refused", () => {
+    const open = dirWith(["git"], "home", "jp", ".nix-profile", "bin");
+    expect(findTrustedGit(open, storeIo((target) => (target === open ? { uid: 1000, mode: 0o040777 } : undefined)), LOGIN)).toMatchObject({ ok: false, missing: false });
+    const grouped = dirWith(["git"], "home", "jp", "group", "bin");
+    expect(findTrustedGit(grouped, storeIo((target) => (target === grouped ? { uid: 1000, mode: 0o040775 } : undefined)), LOGIN)).toMatchObject({ ok: false, missing: false });
+    const foreign = dirWith(["git"], "home", "other", ".nix-profile", "bin");
+    expect(findTrustedGit(foreign, storeIo((target) => (target === foreign ? { uid: 4242, mode: 0o040755 } : undefined)), LOGIN)).toMatchObject({ ok: false, missing: false });
+    const above = dirWith(["git"], "home", "jp", "wide", "bin");
+    const wide = path.dirname(above);
+    expect(findTrustedGit(above, storeIo((target) => (target === wide ? { uid: 0, mode: 0o040777 } : undefined)), LOGIN)).toMatchObject({ ok: false, missing: false });
+  });
+
+  function storeIoDeps() {
+    const stat = (target: string): Facts => (target === store ? { uid: 0, mode: 0o041775 } : target === storeGit ? { uid: 0, mode: 0o100555 } : { uid: 0, mode: 0o040755 });
+    return { testOnlyRealPath: (target: string) => (path.basename(target) === "git" ? storeGit : target), testOnlySkipLinkWalk: true as const, stat };
+  }
 });
