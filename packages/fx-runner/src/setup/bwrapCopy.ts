@@ -275,7 +275,12 @@ const INNER_ARGS = ["--die-with-parent", "--new-session", "--unshare-pid", "--de
 
 /** The nested test for the copy: the copy as the outer level starts the copy as the inner level, with a trivial command. */
 export function copyProbeArgv(): string[] {
-  return [COPY_PATH, "--unshare-user", "--dev-bind", "/", "/", "--proc", "/proc", "--", COPY_PATH, ...INNER_ARGS, "--", "true"];
+  return nestedProbeArgv(COPY_PATH);
+}
+
+/** The same nested test for any one bubblewrap program (the setup check runs it with the system one). */
+export function nestedProbeArgv(bwrap: string): string[] {
+  return [bwrap, "--unshare-user", "--dev-bind", "/", "/", "--proc", "/proc", "--", bwrap, ...INNER_ARGS, "--", "true"];
 }
 
 export type CopyProbeVerdict = { kind: "ok" } | { kind: "blocked" } | { kind: "unknown"; detail: string };

@@ -3,7 +3,8 @@ import os from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { trustIo } from "../../src/sandbox/jobLimits.js";
-import { appArmorBlocksUserns as probe } from "../../src/setup/usernsDetect.js";
+import { appArmorBlocksUserns as probe, bwrapCopyRestricted } from "../../src/setup/usernsDetect.js";
+import { levelsHost, NESTED_DENIED, RUN_OK, UID_MAP_DENIED } from "../helpers/bwrapCopyWorld.js";
 
 type Run = { code: number | null; stdout: string; stderr: string; timedOut: boolean };
 type Facts = { uid: number; mode: number };
@@ -89,5 +90,50 @@ describe("appArmorBlocksUserns: bubblewrap only from a place root alone can chan
     const h2 = host("1", DENIED);
     expect(await probe(h2.host, bad, trustIo({ testOnlyRealPath: io.realPath, testOnlySkipLinkWalk: true, stat, trustedStoreDirs: [profile], readHead: () => Buffer.from("#!/bi") }))).toBe(false);
     expect(h2.calls).toEqual([]);
+  });
+});
+
+describe("bwrapCopyRestricted: the nested check of the trusted system bubblewrap (stock Ubuntu 24.04+ refuses only the inner level)", () => {
+  const check = (h: ReturnType<typeof levelsHost>["host"], searchPath = good) => bwrapCopyRestricted(h, searchPath, ioWith(() => undefined));
+  it("one level runs and the nested one is refused a namespace: restricted; both levels run the system bubblewrap by its trusted path, with no shell", async () => {
+    const h = levelsHost({ single: RUN_OK, nested: NESTED_DENIED });
+    expect(await check(h.host)).toEqual({ restricted: true });
+    expect(h.calls).toHaveLength(2);
+    for (const c of h.calls) expect(c.command).toBe(path.join(good, "bwrap"));
+    expect(h.calls[1]!.args).toEqual(["--unshare-user", "--dev-bind", "/", "/", "--proc", "/proc", "--", path.join(good, "bwrap"), "--die-with-parent", "--new-session", "--unshare-pid", "--dev-bind", "/", "/", "--proc", "/proc", "--", "true"]);
+  });
+  it("both levels run: not restricted, and no reason", async () => {
+    expect(await check(levelsHost({ single: RUN_OK, nested: RUN_OK }).host)).toEqual({ restricted: false });
+  });
+  it("one level refused with the uid-map line: restricted, as before, and the nested level is not tried", async () => {
+    const h = levelsHost({ single: UID_MAP_DENIED, nested: RUN_OK });
+    expect(await check(h.host)).toEqual({ restricted: true });
+    expect(h.calls).toHaveLength(1);
+  });
+  it("a probe that cannot be told is not restricted (no install is offered) and says why, naming no path", async () => {
+    const cases = [
+      levelsHost({ single: "throw", nested: RUN_OK }),
+      levelsHost({ single: RUN_OK, nested: "throw" }),
+      levelsHost({ single: { ...RUN_OK, timedOut: true }, nested: RUN_OK }),
+      levelsHost({ single: RUN_OK, nested: { ...NESTED_DENIED, timedOut: true } }),
+      levelsHost({ single: { ...UID_MAP_DENIED, stderr: "bwrap: No such file or directory" }, nested: RUN_OK }),
+      levelsHost({ single: RUN_OK, nested: { code: 1, stdout: "", stderr: "bwrap: execvp: No such file or directory", timedOut: false } }),
+    ];
+    for (const c of cases) {
+      const verdict = await check(c.host);
+      expect(verdict.restricted).toBe(false);
+      expect(verdict.reason).toBe("AppArmor's restriction of nested sandboxes could not be checked on this machine");
+    }
+    expect(await bwrapCopyRestricted(levelsHost({ single: RUN_OK, nested: NESTED_DENIED }).host, path.join(good, "nowhere"), ioWith(() => undefined))).toMatchObject({ restricted: false });
+  });
+  it("the switch off or absent: not restricted, nothing is run; a bubblewrap a login could have planted is never started", async () => {
+    for (const sysctl of ["0", ""]) {
+      const h = levelsHost({ sysctl, single: RUN_OK, nested: NESTED_DENIED });
+      expect(await check(h.host)).toEqual({ restricted: false });
+      expect(h.calls).toEqual([]);
+    }
+    const h = levelsHost({ single: RUN_OK, nested: NESTED_DENIED });
+    expect((await bwrapCopyRestricted(h.host, bad, ioWith(loginOwned))).restricted).toBe(false);
+    expect(h.calls).toEqual([]);
   });
 });
