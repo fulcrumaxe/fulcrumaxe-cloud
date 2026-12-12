@@ -106,6 +106,9 @@ const DB_ONLY_GET_HANDLERS = new Set([
   "listTokensHandler",
   "claudeLoginReadHandler",
   "ghLoginReadHandler",
+  "appSecretStatusHandler",
+  "appMachinesHandler",
+  "appBackendStatusHandler",
 ]);
 
 function walk(dir: string, out: string[] = []): string[] {

@@ -609,6 +609,8 @@ describe('audit_write / audit_write_system: append-only, unforgeable audit_log (
         '1206_engine_update_auto_apply.sql',
         // 1213 (D#601 memory sync) restates memory_validate over 0793's role and 1185's account_purge_tables() and grants account_purger, so it goes with them.
         '1213_memory_sync_additions.sql',
+        // 1216 (Forge FA-16a) adds functions, grants and policies over 1170's app_install_secrets and 1164's app_audit to 1170's role, so it goes with them.
+        '1216_app_install_secrets_write.sql',
       ];
       const AUDIT_WRITE_MIGRATIONS = allFiles.filter(
         (f) => BUILDS_ON_HELD_BACK.includes(f) || isAuditWriteMigration(readFileSync(path.join(DEFAULT_MIGRATIONS_DIR, f), 'utf8')),
