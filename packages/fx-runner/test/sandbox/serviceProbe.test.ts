@@ -95,7 +95,8 @@ describe("probeServiceLimits", () => {
     } finally {
       rmSync(without, { recursive: true, force: true });
     }
-    expect((await probeServiceLimits(deps({}, { realPath: (f) => (path.basename(f) === "bwrap" ? undefined : f) }))).ok).toBe(false);
+    // bwrap is judged by the trust rule (testOnlyRealPath), then kept as the resolver returned it, like prlimit: no second resolution that could fail separately.
+    expect((await probeServiceLimits(deps({}, { realPath: (f) => (path.basename(f) === "bwrap" ? undefined : f) }))).ok).toBe(true);
     expect((await probeServiceLimits(deps({ nodeVersion: "v24.1.0" }))).ok).toBe(false);
     expect((await probeServiceLimits(deps({}, { platform: "darwin" }))).ok).toBe(false);
   });

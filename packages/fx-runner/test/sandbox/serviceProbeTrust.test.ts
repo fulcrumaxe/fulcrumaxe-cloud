@@ -77,6 +77,22 @@ describe("probeServiceLimits trusts prlimit and bwrap only from root-controlled 
     expect(!b.ok && b.reason).not.toContain(only);
   });
 
+  it("bwrap and prlimit come back in the same form: a copy reached through the system profile's link stays that link for both (neither is resolved to its store path)", async () => {
+    const store = ["", "nix", "store"].join("/");
+    const storeOf = (t: string): string => `${store}/abc-${path.basename(t)}/bin/${path.basename(t)}`;
+    const probe = await probeServiceLimits({
+      ...deps(good, () => undefined),
+      trustedStoreDirs: [good],
+      testOnlyRealPath: (t) => (["bwrap", "prlimit"].includes(path.basename(t)) && path.dirname(t) === good ? storeOf(t) : t),
+      realPath: (t) => (path.basename(t) === "bwrap" ? storeOf(t) : t),
+    });
+    expect(probe.ok).toBe(true);
+    if (probe.ok) {
+      expect(probe.tools.bwrap).toBe(path.join(good, "bwrap"));
+      expect(probe.tools.prlimit).toBe(path.join(good, "prlimit"));
+    }
+  });
+
   it("a link from a root-owned directory into a login-owned target is refused (kernel resolution, no test-only stand-ins)", async () => {
     const holder = toolDir(["systemd-run", "systemctl", "env", "python3", "node"]);
     for (const name of ["prlimit", "bwrap"]) symlinkSync(path.join(bad, name), path.join(holder, name));

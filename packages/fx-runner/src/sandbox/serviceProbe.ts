@@ -101,8 +101,8 @@ export async function probeServiceLimits(deps: ServiceProbeDeps): Promise<Servic
   const python3 = support.tools.python3;
   const bwrapFound = resolveTrustedToolAmong("bwrap", findTools("bwrap", search), io);
   if (!bwrapFound.ok) return refuse(bwrapFound.missing ? "bubblewrap was not found" : bwrapFound.reason);
-  const bwrap = deps.realPath(bwrapFound.tool);
-  if (bwrap === undefined) return refuse("bubblewrap was not found");
+  // Kept in the form the resolver returned, like `prlimit` above: the system profile's own link stays the link (a system rebuild is followed), any other trusted copy is its checked path.
+  const bwrap = bwrapFound.tool;
   const nodeFound = await findNode22({ ...deps, trust: { io, uid: deps.uid } });
   if (!nodeFound.ok) return refuse(nodeFound.reason);
   const node = nodeFound.node;

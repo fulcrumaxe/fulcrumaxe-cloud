@@ -69,6 +69,15 @@ describe("which bubblewrap the standard tier starts", () => {
     expect(untrusted.program).toBeUndefined();
     expect(untrusted.use.state).toBe("not_used");
   });
+
+  it("says 'not found' only when there is no system bubblewrap, and says it is not a trusted tool when one exists that is not root's", () => {
+    const w = world();
+    const untrusted = chooseStandardBwrap({ copyIo: w.io, readText: (t) => w.readText(t), testOnlyTrust: { ...ROOT_TRUST, stat: () => ({ uid: 1000, mode: 0o100755 }) } }, BIN);
+    expect(untrusted.use).toEqual({ state: "not_used", why: expect.stringContaining("not a trusted tool") });
+    const absent = chooseStandardBwrap({ copyIo: w.io, readText: (t) => w.readText(t), testOnlyTrust: ROOT_TRUST }, path.join(scratch, "nowhere"));
+    expect(absent.use).toEqual({ state: "not_used", why: "the system bubblewrap it was copied from is not found" });
+    expect(choose(w).use).toEqual({ state: "used" });
+  });
 });
 
 describe("what doctor tells a person whose nested level is refused", () => {
