@@ -16,7 +16,7 @@
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, rmSync, unlinkSync, writeSync } from "node:fs";
 import path from "node:path";
 import { CLAUDE_AUTH_ORIGINS, CLAUDE_AUTH_URL_PATTERN, type MachineCommandAck, type MachineLoginReport } from "@fulcrumaxe/runner-protocol";
-import { withFrontPathDirs, withoutUntrustedPathDirs, type UserTrust } from "../sandbox/userOwnedTools.js";
+import { realUserTrust, withFrontPathDirs, withoutUntrustedPathDirs, type UserTrust } from "../sandbox/userOwnedTools.js";
 import { shellQuote, type TrustedLoginStart } from "./claudeLoginTrust.js";
 
 /** The name the CLI is resolved by, from the child's search path. Only a test host (a stand-in found by name) uses it as the command: production runs the trusted ABSOLUTE path (`ClaudeLoginHost.trustedStart`), never a name. */
@@ -164,8 +164,8 @@ export interface ClaudeLoginHost {
   /** CWE-426: when `locateGh` found nothing because a `gh` WAS found and every copy was refused, the fixed path-free sentence of why; undefined when there is simply none (or a trusted one). Absent: a missing `gh` is all that is ever reported. */
   ghRefusal?(): string | undefined;
   /**
-   * CWE-426: the user-owned rule's answers. Given, every sign-in child (gh, the Claude CLI) is started with only the PATH entries it trusts (`withoutUntrustedPathDirs`), so a program the CLI starts by name (git, a browser
-   * opener) is never taken from a directory another user could write to. Only a test host leaves it out (its fake search path is its own); the production host (`bin/fx-runner.mjs`) always supplies it.
+   * CWE-426: the user-owned rule's answers. Every sign-in child (gh, the Claude CLI) is started with only the PATH entries it trusts (`withoutUntrustedPathDirs`), so a program the CLI starts by name (git, a browser
+   * opener) is never taken from a directory another user could write to. Left out, the real machine's answers (`realUserTrust()`) apply: it fails closed. A test passes its own.
    */
   trust?: UserTrust;
   /**
@@ -218,7 +218,7 @@ interface Session {
 }
 
 /** The child's environment with the untrusted directories dropped from its PATH (CWE-426), when the host supplies the rule's answers. The one place both sign-ins (and gh) do it. */
-export const childEnv = (host: Pick<ClaudeLoginHost, "trust">, env: Record<string, string>): Record<string, string> => (host.trust === undefined ? env : withoutUntrustedPathDirs(env, host.trust));
+export const childEnv = (host: Pick<ClaudeLoginHost, "trust">, env: Record<string, string>): Record<string, string> => withoutUntrustedPathDirs(env, host.trust ?? realUserTrust());
 
 /**
  * What a sign-in or sign-out starts, decided once from the host (CWE-426): the child's environment with the trusted interpreter's directories first on its PATH, and for a sign-in the absolute `script` path and the

@@ -33,7 +33,7 @@ import { MAX_LOCKFILE_BYTES, PM_ON_FAIL_FLAG, projectIsPlain, readRootFile, regi
 import type { InstallCapture } from "./engineKit.js";
 import { GitPathError } from "./git.js";
 import { findTools } from "./nixShell.js";
-import { realUserTrust, resolveGuardedToolAmong, withFrontPathDirs, type UserTrust } from "../sandbox/userOwnedTools.js";
+import { filterPathDirs, leftOffPathLine, realUserTrust, resolveGuardedToolAmong, withFrontPathDirs, type UserTrust } from "../sandbox/userOwnedTools.js";
 import { realPathOrUndefined } from "../sandbox/probeHost.js";
 import { writePnpmUserSettings } from "../sandbox/checkHome.js";
 import { installEnv, type CleanEnvOptions } from "../job/cleanEnv.js";
@@ -332,8 +332,11 @@ export function createLockfileSync(deps: LockfileSyncDeps): LockfileSync {
         return putBack(lockPath, original, originalMode);
       };
       let out: Awaited<ReturnType<InstallCapture>>;
+      // CWE-426: the child's whole PATH is judged, as for the dependency install (it is the same host-side pnpm).
+      const filtered = filterPathDirs(withFrontPathDirs(env, found.ok ? found.frontDirs : []), deps.trust ?? realUserTrust());
+      const left = leftOffPathLine(filtered.dropped);
       try {
-        out = await deps.capture(binary, lockSyncArgs({ registry, storeDir: path.join(scratch, "store"), cacheDir: path.join(scratch, "cache") }), withFrontPathDirs(env, found.ok ? found.frontDirs : []), workspace, timeoutMs, OUTPUT_KEPT_CHARS, signal, undefined);
+        out = await deps.capture(binary, lockSyncArgs({ registry, storeDir: path.join(scratch, "store"), cacheDir: path.join(scratch, "cache") }), filtered.env, workspace, timeoutMs, OUTPUT_KEPT_CHARS, signal, undefined);
       } catch {
         // fx-swallow-ok: a capture that threw did not finish; the lockfile is put back and the closed code says it failed (the error text could hold a path)
         clearScratch();
@@ -347,6 +350,8 @@ export function createLockfileSync(deps: LockfileSyncDeps): LockfileSync {
         const restored = restore();
         const shown = redactShapes(out.tail).split(workspace).join("<workspace>").replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, " ").trim().slice(-TAIL_SHOWN_CHARS);
         deps.say(`fx-runner: lockfile update failed (lockfile_sync_failed: ${why}${out.code === null ? "" : `, exit ${String(out.code)}`}${restored ? "" : ", lockfile not restored"})${shown === "" ? "" : `: ${shown}`}`);
+        // a tool that vanished with a folder shows up only as "command not found" in the tail: the true cause goes next to it
+        if (left !== null) deps.say(left);
         return { kind: "failed", why };
       }
 

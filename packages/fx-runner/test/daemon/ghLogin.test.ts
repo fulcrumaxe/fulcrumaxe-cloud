@@ -1,3 +1,4 @@
+import { acceptAllTrust } from "../helpers/userTrust.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -36,6 +37,7 @@ let doneAnswer: "recorded" | "refused" | "error";
 const host = (over: Partial<ClaudeLoginHost> = {}): ClaudeLoginHost => ({
   locateClaude: () => "/opt/fake/bin/claude",
   locateGh: () => "/opt/fake/bin/gh",
+  trust: acceptAllTrust(),
   trustedGhStart: (_gh, needsScript) => ({ ok: true, script: needsScript ? "/opt/fake/tools/script" : undefined, frontDirs: [] }),
   env: () => ({ HOME: "/home/fake", PATH: "/opt/fake/tools", TERM: "xterm" }),
   launch: (spec) => {

@@ -6,6 +6,7 @@ import { createClaudeEngine, outcomeOf } from "../../../src/engines/claude/engin
 import { interpreterGuardedSpawn } from "../../../src/engines/claude/interpreterGuard.js";
 import { storedBinarySource } from "../../../src/engines/claude/pin.js";
 import type { SpawnFn } from "../../../src/engines/claude/capture.js";
+import { filterProcessPath } from "../../../src/sandbox/userOwnedTools.js";
 import { createCloserLimits, detectCloser, type JobLimits } from "../../../src/sandbox/jobLimits.js";
 import { testLaunch } from "../../helpers/launch.js";
 import { tempDir } from "../../helpers/tempTree.js";
@@ -142,3 +143,79 @@ async function refusedWithoutTrustedNode(l: Layout): Promise<void> {
   expect(ran(l.marker)).toEqual([]);
   expect(readdirSync(l.root)).not.toContain("marker.txt");
 }
+
+describe("the job's whole PATH is filtered, not only the interpreter's directory (CWE-426)", () => {
+  it("a planted group-writable directory is dropped from the environment the job starts with, the trusted directories stay in order, the interpreter's directory is first", async () => {
+    const l = layout();
+    const { rig } = rigFor(l);
+    const later = closedDir(path.join(l.root, "later-bin"));
+    const seenEnv: Array<Record<string, string>> = [];
+    rig.config.limits = {
+      wrap(_job, command, args, env) {
+        seenEnv.push(env);
+        return { command, args: [...args], env };
+      },
+      exceeded: async () => false,
+    };
+    const status = await withHostPath([l.evilDir, l.goodDir, later, process.env.PATH ?? ""].join(":"), async () => {
+      const { handle } = await createClaudeEngine(rig.config).start(rig.startOptions());
+      return (await outcomeOf(handle)).status;
+    });
+    expect(status).toBe("ok");
+    expect(seenEnv).toHaveLength(1);
+    expect(seenEnv[0]!.PATH!.split(":").slice(0, 2)).toEqual([l.goodDir, later]);
+    expect(seenEnv[0]!.PATH!.split(":")).not.toContain(l.evilDir);
+    expect(ran(l.marker).length).toBeGreaterThan(0);
+    expect(ran(l.marker).filter((word) => word !== "GOOD-NODE")).toEqual([]);
+  });
+  it("the job's own log carries one path-free line saying folders were left off; with nothing dropped it carries none", async () => {
+    const l = layout();
+    const { rig } = rigFor(l);
+    const options = rig.startOptions();
+    const logText = (): string => readFileSync(path.join(rig.config.logDir, `${options.runId}.jsonl`), "utf8");
+    await withHostPath([l.evilDir, l.goodDir, path.join(l.root, "absent-bin"), process.env.PATH ?? ""].join(":"), async () => {
+      const { handle } = await createClaudeEngine(rig.config).start(options);
+      await outcomeOf(handle);
+    });
+    const metaLines = logText().split("\n").filter((line) => line.includes("off the tool search path"));
+    expect(metaLines).toHaveLength(1);
+    expect(metaLines[0]).toContain("left 1 folder off the tool search path");
+    expect(metaLines[0]).not.toContain(l.root);
+    expect(metaLines[0]).not.toContain(l.evilDir);
+    // a missing folder is not a cause the line may name: with the planted one gone, no line is written
+    const clean = rigFor(l);
+    const cleanOptions = clean.rig.startOptions();
+    await withHostPath([l.goodDir, path.join(l.root, "absent-bin"), process.env.PATH ?? ""].join(":"), async () => {
+      const { handle } = await createClaudeEngine(clean.rig.config).start(cleanOptions);
+      await outcomeOf(handle);
+    });
+    expect(readFileSync(path.join(clean.rig.config.logDir, `${cleanOptions.runId}.jsonl`), "utf8")).not.toContain("off the tool search path");
+  });
+  it("when the entry filter took off EVERY folder (no PATH is left), the job's log still says how many, with a count and no folder", async () => {
+    const l = layout();
+    const rig = makeRig({ fake: l.fake }); // the plain stand-in CLI is a shell script that needs no PATH to run
+    rig.config.binary = async () => ({ path: l.fake.binary, version: DEFAULT_VERSION }); // the version and help questions run external tools by name, which needs a PATH: answered directly here
+    // the stand-in CLI runs external tools (cat, sleep) by name, so each spawn gets the test machine's real PATH; what is under test is the notice, which is decided before any spawn
+    const realSpawn = rig.config.spawn as SpawnFn;
+    const hostPath = process.env.PATH;
+    const withHostPathEnv = (file: string, args: readonly string[], spawnOptions: { env?: Record<string, string> }): unknown =>
+      (realSpawn as unknown as (f: string, a: readonly string[], o: object) => unknown)(file, args, { ...spawnOptions, env: { ...spawnOptions.env, PATH: hostPath } });
+    rig.config.spawn = withHostPathEnv as unknown as SpawnFn;
+    const options = rig.startOptions();
+    const entry = { PATH: l.evilDir }; // what bin/entryPath.mjs does with the process's own PATH: only the planted folder, so none is left
+    expect(filterProcessPath(entry, scratchTrust(l.root))).toBe(1);
+    expect(entry.PATH).toBeUndefined();
+    const before = process.env.PATH;
+    delete process.env.PATH;
+    try {
+      const { handle } = await createClaudeEngine(rig.config).start(options);
+      await outcomeOf(handle);
+    } finally {
+      process.env.PATH = before;
+      filterProcessPath({ PATH: undefined }, scratchTrust(l.root)); // resets the entry count
+    }
+    const text = readFileSync(path.join(rig.config.logDir, `${options.runId}.jsonl`), "utf8");
+    expect(text).toContain("left 1 folder off the tool search path");
+    expect(text).not.toContain(l.evilDir);
+  });
+});

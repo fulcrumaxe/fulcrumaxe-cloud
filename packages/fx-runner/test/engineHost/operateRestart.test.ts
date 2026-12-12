@@ -3,11 +3,11 @@
  * `engineHostCommand(["start"])` with a fake CLI process (no model call): off then on, on while a host runs, a restart the machine's gate refuses (and the re-probe that clears it), a crash loop, a halt,
  * and a rapid off, on, off. What cannot be faked here (the real systemd scope and the real toggle on a box) is said in the PR.
  */
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { engineHostCommand, GATE_REPROBE_MS, OPERATE_POLL_MS, type EngineHostRuntime } from "../../src/commands/engineHost.js";
+import { engineHostCommand, GATE_REPROBE_MS, OPERATE_POLL_MS, runAskScript, type EngineHostRuntime } from "../../src/commands/engineHost.js";
 import { REPROBE_INTERVAL_MS } from "../../src/daemon/sandboxGate.js";
 import { ENGINE_HOST_FILE, writeHaltFile } from "../../src/engineBridge/halt.js";
 import { BRIDGE_STATE_FILE } from "../../src/engineHost/hostFiles.js";
@@ -15,6 +15,8 @@ import { BACKOFF_MS, CRASH_LIMIT, HEARTBEAT_MS, type HostChild, type HostEvent }
 import { SCOPE_TOOLS } from "./fakeSpawnArgs.js";
 import { plantInterpreterCase, scratchTrust } from "../helpers/userTrust.js";
 import type { HostSpawnSpec } from "../../src/engineHost/supervisor.js";
+import type { ProcessSpec } from "../../src/engineHost/inboxReader.js";
+import { POLL_MS } from "../../src/engineHost/ticks.js";
 
 const uid = process.getuid?.() ?? -1;
 const until = async (cond: () => boolean, what: string): Promise<void> => {
@@ -391,5 +393,85 @@ describe("CWE-426: a script CLI's interpreter is the trusted one, first on the h
     expect(said).toHaveLength(1);
     expect(said[0]).not.toContain(w.dir);
     expect(existsSync(planted.marker)).toBe(false);
+  });
+});
+
+describe("CWE-426: host mode starts every child with a PATH that leaves out folders other accounts can write to", () => {
+  const SAID = "fx-runner: left 1 folder off the tool search path because other accounts can write to it";
+  const startWith = (rt: EngineHostRuntime): Promise<number> =>
+    engineHostCommand(["start"], { out: (t: string) => w.out.push(t), err: () => undefined, stateDir: path.join(w.dir, "runner") } as never, { engineStateDirOverride: w.state, home: w.dir, deps: { platform: "linux", uid } as never, runtime: rt });
+  const hostWith = (searchPath: string, claude: string, extra: Partial<EngineHostRuntime>, specs: HostSpawnSpec[]): EngineHostRuntime => ({
+    ...runtime(),
+    locateClaude: () => claude,
+    env: { PATH: searchPath },
+    trust: scratchTrust(w.dir),
+    launch: (spec) => (specs.push(spec), runtime().launch(spec)),
+    ...extra,
+  });
+  const plantScripts = (): void => {
+    mkdirSync(path.join(w.checkout, "scripts"));
+    writeFileSync(path.join(w.checkout, "scripts", "engine-inbox.py"), "# engine-inbox.lock\n");
+    writeFileSync(path.join(w.checkout, "scripts", "engine-team-log-poll.py"), "");
+    writeFileSync(path.join(w.checkout, "scripts", "engine-plan-snapshot.py"), "");
+  };
+  const checkChild = (env: Record<string, string>, planted: { evilDir: string; goodDir: string }): void => {
+    const entries = env.PATH!.split(":");
+    expect(entries).not.toContain(planted.evilDir);
+    expect(entries[0]).toBe(realpathSync(planted.goodDir));
+  };
+
+  it("the Claude supervisor child: the planted folder is dropped, the trusted interpreter folder stays first, and one path-free line says so", async () => {
+    const planted = plantInterpreterCase(w.dir, "claude", "env");
+    const specs: HostSpawnSpec[] = [];
+    const done = startWith(hostWith(planted.searchPath, path.join(planted.goodDir, "claude"), {}, specs));
+    await until(() => starts() === 1, "the host");
+    checkChild(specs[0]!.env, planted);
+    expect(w.out.filter((l) => l.includes("off the tool search path"))).toEqual([SAID]);
+    expect(w.out.join("\n")).not.toContain(w.dir);
+    w.shutdown?.("stopped_by_person");
+    expect(await done).toBe(0);
+  });
+
+  it("the inbox reader child gets the filtered PATH", async () => {
+    const planted = plantInterpreterCase(w.dir, "claude", "env");
+    plantScripts();
+    const inbox = path.join(w.state, "engine-inbox");
+    mkdirSync(inbox, { mode: 0o700 });
+    chmodSync(inbox, 0o700);
+    writeFileSync(path.join(inbox, "1-00000000-0000-4000-8000-000000000000.json"), "{}");
+    const ran: ProcessSpec[] = [];
+    const done = startWith(hostWith(planted.searchPath, path.join(planted.goodDir, "claude"), { runProcess: async (spec) => (ran.push(spec), true) }, []));
+    await until(() => starts() === 1, "the host");
+    fire(POLL_MS);
+    await until(() => ran.length > 0, "the inbox reader");
+    expect(ran[0]!.args[0]).toContain("engine-inbox.py");
+    expect(ran[0]!.env.PATH!.split(":")).not.toContain(planted.evilDir);
+    expect(ran[0]!.env.PATH!.split(":")).toContain(realpathSync(planted.goodDir));
+    w.shutdown?.("stopped_by_person");
+    expect(await done).toBe(0);
+  });
+
+  it("the team-log poller child gets the filtered PATH", async () => {
+    const planted = plantInterpreterCase(w.dir, "claude", "env");
+    plantScripts();
+    const ran: ProcessSpec[] = [];
+    const done = startWith(hostWith(planted.searchPath, path.join(planted.goodDir, "claude"), { runProcess: async (spec) => (ran.push(spec), true) }, []));
+    await until(() => starts() === 1, "the host");
+    fire(POLL_MS);
+    await until(() => ran.length > 0, "the team-log poller");
+    expect(ran[0]!.args[0]).toContain("engine-team-log-poll.py");
+    expect(ran[0]!.env.PATH!.split(":")).not.toContain(planted.evilDir);
+    expect(ran[0]!.env.PATH!.split(":")).toContain(realpathSync(planted.goodDir));
+    w.shutdown?.("stopped_by_person");
+    expect(await done).toBe(0);
+  });
+
+  it("the rotate-team-log child starts `bash` with the environment it is given (the host passes the filtered one)", () => {
+    const specs: HostSpawnSpec[] = [];
+    const rt = { ...runtime(), launch: (spec: HostSpawnSpec) => (specs.push(spec), runtime().launch(spec)) };
+    const done: boolean[] = [];
+    runAskScript(rt, { PATH: "/trusted/bin" }, w.checkout, "[10:00] line", (ok) => done.push(ok));
+    expect(specs).toHaveLength(1);
+    expect(specs[0]).toMatchObject({ file: "bash", args: ["scripts/rotate-team-log.sh", "comment", "[10:00] line"], cwd: w.checkout, env: { PATH: "/trusted/bin" } });
   });
 });
