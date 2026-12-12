@@ -4,7 +4,7 @@
 //
 //   node scripts/ci/compare-ci-workflow.mjs <before> <after>      exit 0 = only the allowed lines changed
 //
-// The two steps are `CI scope` (job `check`) and `E2E scope (${{ matrix.project }})` (job `workspace-e2e`). Each is
+// The steps are `CI scope` (job `check-static`, and the same step in the `check-tests` shard job) and `E2E scope (${{ matrix.project }})` (job `workspace-e2e`). Each is
 // cut out of both files; everything left (every trigger, permission, concurrency, secret, runs-on, timeout, and
 // every other step, comments included) must be byte-identical. Inside the cut blocks:
 //   CI scope           may change its `if:`, the CI_OVERLAY_LIST line, the `run:` line, and add the scope env lines
@@ -16,7 +16,13 @@ import path from "node:path";
 
 const STEPS = [
   {
-    job: "check",
+    job: "check-static",
+    name: "CI scope",
+    removable: [/^ {8}if: /, /^ {10}CI_OVERLAY_LIST: /, /^ {8}run: /],
+    addable: [/^ {8}if: /, /^ {10}CI_OVERLAY_LIST: /, /^ {8}run: /, /^ {10}CI_SCOPE_BASE: /, /^ {10}CI_SCOPE_HEAD: /, /^ {10}CI_EVENT_NAME: /, /^ {10}# A merge queue group is the range/],
+  },
+  {
+    job: "check-tests",
     name: "CI scope",
     removable: [/^ {8}if: /, /^ {10}CI_OVERLAY_LIST: /, /^ {8}run: /],
     addable: [/^ {8}if: /, /^ {10}CI_OVERLAY_LIST: /, /^ {8}run: /, /^ {10}CI_SCOPE_BASE: /, /^ {10}CI_SCOPE_HEAD: /, /^ {10}CI_EVENT_NAME: /, /^ {10}# A merge queue group is the range/],

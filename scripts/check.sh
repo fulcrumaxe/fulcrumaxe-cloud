@@ -14,6 +14,15 @@
 #             scripts/ci/affected.mjs on pull requests; a push to main never sets it.
 # An empty or unset FX_CHECK_AFFECTED means full: a variable that failed to populate must widen, not narrow.
 #
+# Parts (CI runs the suite as several jobs; a developer leaves this unset):
+#   FX_CHECK_PART unset    everything, as above.
+#   FX_CHECK_PART=static   everything except the vitest suite (no `==> pnpm test` header at all), plus the check that
+#                          the vitest shards cover the suite exactly (scripts/ci/vitest-shard-union.mjs).
+#   FX_CHECK_PART=tests    the install and the vitest suite only, as one shard: FX_CHECK_SHARD=i/n is required and the
+#                          step header is `==> pnpm test (shard i/n)`. Nothing else runs and nothing else is printed
+#                          as skipped. The two parts together run exactly what an unset FX_CHECK_PART runs.
+# Both parts honour FX_CHECK_AFFECTED the same way. A misspelt part, or a shard without the tests part, is an error.
+#
 # FX_CHECK_DRY_RUN=1 prints each step's header and the command it would run without running it (used by
 # scripts/ci/ci-workflow.test.mjs to pin the step headers).
 set -euo pipefail
@@ -41,6 +50,28 @@ fi
 
 mode=full
 pkgs=()
+
+part="${FX_CHECK_PART:-all}"
+shard=""
+case "$part" in
+  all | static)
+    if [ -n "${FX_CHECK_SHARD:-}" ]; then
+      echo "check.sh: FX_CHECK_SHARD is set but FX_CHECK_PART is not 'tests'" >&2
+      exit 2
+    fi
+    ;;
+  tests)
+    shard="${FX_CHECK_SHARD:-}"
+    if ! [[ "$shard" =~ ^([1-9][0-9]*)/([1-9][0-9]*)$ ]] || [ "${BASH_REMATCH[1]}" -gt "${BASH_REMATCH[2]}" ]; then
+      echo "check.sh: FX_CHECK_PART=tests needs FX_CHECK_SHARD=i/n with 1 <= i <= n, got '${shard}'" >&2
+      exit 2
+    fi
+    ;;
+  *)
+    echo "check.sh: FX_CHECK_PART must be unset, 'static' or 'tests', got '${part}'" >&2
+    exit 2
+    ;;
+esac
 if [ -n "${FX_CHECK_AFFECTED:-}" ]; then
   mode=affected
   if [ "$FX_CHECK_AFFECTED" != "none" ]; then
@@ -72,12 +103,25 @@ skipped() {
   echo "==> $1 -- skipped, $2"
 }
 
+# static_part: does this run include the steps other than the vitest suite?
+static_part() { [ "$part" != tests ]; }
+
 if [ "$mode" = affected ]; then
   echo "check.sh: affected mode, ${#pkgs[@]} package(s): ${FX_CHECK_AFFECTED}"
+fi
+if [ "$part" != all ]; then
+  echo "check.sh: part ${part}${shard:+, shard $shard}"
 fi
 
 echo "==> pnpm install"
 run pnpm install --frozen-lockfile
+
+if [ "$part" = static ]; then
+  echo "==> vitest shard coverage"
+  run node scripts/ci/vitest-shard-union.mjs
+fi
+
+if static_part; then
 
 echo "==> declared cross-package imports"
 run node --test scripts/ci/declared-imports.test.mjs
@@ -116,6 +160,7 @@ run bash scripts/check-globalsetup-env.sh
 
 echo "==> scripts/check-agent-run-columns.sh"
 run bash scripts/check-agent-run-columns.sh
+fi # static_part
 
 # Vitest worker cap (memory). The self-hosted runner's cgroup has memory.high = 4.5 GB and vitest's default
 # (one worker per core) went past it, which froze the job. FX_VITEST_MAX_WORKERS sets the cap; unset on a
@@ -128,11 +173,16 @@ if [ -n "$vitest_workers" ]; then
   echo "==> vitest workers: $vitest_workers (FX_VITEST_MAX_WORKERS or self-hosted default)"
 fi
 
-if [ "$mode" = full ]; then
+if [ "$part" = static ]; then
+  : # the vitest suite runs in the tests part, one shard per job; nothing is printed for it here
+elif [ "$mode" = full ] && [ "$part" = tests ]; then
+  echo "==> pnpm test (shard $shard)"
+  run env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN -u CLAUDE_CODE_OAUTH_TOKEN FX_FORBID_MODEL_CALLS=1 pnpm exec vitest run ${vitest_cap[@]+"${vitest_cap[@]}"} --shard="$shard"
+elif [ "$mode" = full ]; then
   echo "==> pnpm test"
   run env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN -u CLAUDE_CODE_OAUTH_TOKEN FX_FORBID_MODEL_CALLS=1 pnpm test ${vitest_cap[@]+"${vitest_cap[@]}"}
 elif [ "${#pkgs[@]}" -gt 0 ] && [ -z "${FX_CHECK_DRY_RUN:-}" ]; then
-  echo "==> pnpm test (affected projects)"
+  echo "==> pnpm test (affected projects${shard:+, shard $shard})"
   # The vitest project names for those directories, as vitest itself reports them.
   project_names="$(node scripts/ci/vitest-projects.mjs "${pkgs[@]}")"
   project_args=()
@@ -140,15 +190,21 @@ elif [ "${#pkgs[@]}" -gt 0 ] && [ -z "${FX_CHECK_DRY_RUN:-}" ]; then
     [ -n "$name" ] && project_args+=(--project "$name")
   done <<< "$project_names"
   if [ "${#project_args[@]}" -gt 0 ]; then
+    if [ -n "$shard" ]; then project_args+=(--shard="$shard"); fi
     env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN -u CLAUDE_CODE_OAUTH_TOKEN FX_FORBID_MODEL_CALLS=1 pnpm exec vitest run ${vitest_cap[@]+"${vitest_cap[@]}"} "${project_args[@]}"
   else
     echo "no vitest project under the affected packages"
   fi
 elif [ "${#pkgs[@]}" -gt 0 ]; then
-  echo "==> pnpm test (affected projects)"
-  run env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN -u CLAUDE_CODE_OAUTH_TOKEN FX_FORBID_MODEL_CALLS=1 pnpm exec vitest run ${vitest_cap[@]+"${vitest_cap[@]}"} --project NAMES
+  echo "==> pnpm test (affected projects${shard:+, shard $shard})"
+  run env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN -u CLAUDE_CODE_OAUTH_TOKEN FX_FORBID_MODEL_CALLS=1 pnpm exec vitest run ${vitest_cap[@]+"${vitest_cap[@]}"} --project NAMES${shard:+ --shard=$shard}
 else
   skipped "pnpm test" "no affected package"
+fi
+
+if [ "$part" = tests ]; then
+  echo "check.sh: all checks passed"
+  exit 0
 fi
 
 # fx-vmhelper is Go, standard library only (D#587 C7); GOTOOLCHAIN=local keeps go from fetching another toolchain.
