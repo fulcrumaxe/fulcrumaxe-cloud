@@ -14,6 +14,7 @@ import { findOnPath } from "../helpers/findOnPath.js";
 import { tmpRoot } from "../helpers/tmpRoot.js";
 import { testLaunch } from "../helpers/launch.js";
 import { NESTED_INNER_ARGS } from "../../src/sandbox/nestedProbe.js";
+import { everyoneClosedTrust } from "../helpers/userTrust.js";
 
 /**
  * D#6 C44-2: doctor's "Job shell" lines. Every shell here is the real bash -l, started with the clean environment in a throwaway HOME made with mkdtemp.
@@ -73,7 +74,7 @@ const EXEC_RC = 'PATH="$HOME/default-bin" exec "$BASH" --noprofile --norc -c "${
 
 /** A host whose process start is the real shell-less capture. With `unwrap`, the sandbox tool is skipped and the command after `--` runs directly (the rc files are then read from HOME as they are). */
 function realHost(unwrap: boolean): SandboxHost & { calls: string[][] } {
-  const inner = withRootTrust(createSandboxHost(createClaudeKit(spawn, { launch: testLaunch() }).captureWithStderr));
+  const inner = withRootTrust(createSandboxHost(createClaudeKit(spawn, { launch: testLaunch(), trust: everyoneClosedTrust() }).captureWithStderr));
   const calls: string[][] = [];
   return {
     ...inner,
@@ -93,7 +94,7 @@ function realHost(unwrap: boolean): SandboxHost & { calls: string[][] } {
  * model-call guard knows by name and refuses to start. A fixed, supported report keeps every case off the real CLI.
  */
 function engineKit(): DoctorHost["engine"] {
-  const kit = createClaudeKit(spawn, { launch: testLaunch() });
+  const kit = createClaudeKit(spawn, { launch: testLaunch(), trust: everyoneClosedTrust() });
   return { locate: kit.locate, inspect: async () => ({ version: MIN_CLAUDE_VERSION, minimumVersion: MIN_CLAUDE_VERSION, versionSupported: true, missingFlags: [], login: "unknown" }) };
 }
 

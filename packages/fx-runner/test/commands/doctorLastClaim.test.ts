@@ -14,6 +14,7 @@ import type { ScopeSupport } from "../../src/sandbox/jobLimits.js";
 import { makeFake, type Fake } from "../engines/claude/harness.js";
 import { fakeSandboxHost } from "../helpers/fakeSandboxHost.js";
 import { testLaunch } from "../helpers/launch.js";
+import { everyoneClosedTrust } from "../helpers/userTrust.js";
 
 /** D#587 live E2E bug 20: the doctor's "Last wake" and "Last claim" lines over a record the claim journal wrote. */
 const SCOPES_OK: ScopeSupport = { ok: true, tools: { systemdRun: "/x/systemd-run", systemctl: "/x/systemctl", env: "/x/env", python3: "/x/python3" }, runtimeDir: "/run/user/1000" };
@@ -54,7 +55,7 @@ async function doctor(): Promise<string[]> {
   const host: DoctorHost = {
     platform: "linux",
     shellVars: [],
-    engine: createClaudeKit(spawn, { launch: testLaunch() }),
+    engine: createClaudeKit(spawn, { launch: testLaunch(), trust: everyoneClosedTrust() }),
     home: root,
     uid: 1000,
     userName: "alex",

@@ -159,7 +159,7 @@ describe("the kit", () => {
     expect(createClaudeKit(spawn, { launch: testLaunch() }).instructionCanary).toBeUndefined();
     expect(createClaudeKit(spawn, { instructionCanary: true, launch: testLaunch() }).instructionCanary).toBeTypeOf("function");
     expect(createClaudeKit(spawn, { instructionCanary: true, launch: testLaunch() }).instructionCanaryKey!()).toBe(canaryArgvFingerprint());
-    expect(readFileSync(path.join(import.meta.dirname, "../../../bin/fx-runner.mjs"), "utf8")).toContain("createClaudeKit(spawn, { instructionCanary: true, launch })");
+    expect(readFileSync(path.join(import.meta.dirname, "../../../bin/fx-runner.mjs"), "utf8")).toContain("createClaudeKit(guardedSpawn, { instructionCanary: true, launch })");
   });
 });
 

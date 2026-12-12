@@ -9,8 +9,13 @@
 import path from "node:path";
 import { GH_DEVICE_URL, GH_DEVICE_URL_PATTERN, GH_USER_CODE_PATTERN, type GhLoginReport } from "@fulcrumaxe/runner-protocol";
 import { prepareWorkDir, type ClaudeLoginHost, type LoginChild, type Outcome, type ReportResult } from "./claudeLogin.js";
+import { shellQuote } from "./claudeLoginTrust.js";
+import { withFrontPathDirs } from "../sandbox/userOwnedTools.js";
 
-export const GH_LOGIN_ARGS: readonly string[] = Object.freeze(["-q", "-e", "-c", "gh auth login --hostname github.com --web --git-protocol https --skip-ssh-key", "/dev/null"]);
+/** The sign-in's `script` argument vector for `ghWord`, the one shell word the command runs the CLI by (CWE-426: production passes the trusted absolute path, quoted; never a name looked up on a search path). */
+export const ghLoginArgsFor = (ghWord: string): readonly string[] => Object.freeze(["-q", "-e", "-c", `${ghWord} auth login --hostname github.com --web --git-protocol https --skip-ssh-key`, "/dev/null"]);
+/** The by-name vector, kept as the shape reference; the runner itself never starts it. */
+export const GH_LOGIN_ARGS: readonly string[] = ghLoginArgsFor("gh");
 export const GH_LOGOUT_ARGS: readonly string[] = Object.freeze(["auth", "logout", "--hostname", "github.com"]);
 export const GH_TOKEN_ARGS: readonly string[] = Object.freeze(["auth", "token", "--hostname", "github.com"]);
 /** After a sign-in: wires git's credential helper to the CLI for github.com, so the runner's own `git clone` of a private repository is authenticated. */
@@ -25,8 +30,26 @@ export const GH_LOGIN_CWD_DIR = "gh-login-cwd";
 /** What the CLI is told, over the host's fixed environment: no prompt, no update notice, no colour. */
 export const GH_LOGIN_ENV = Object.freeze({ GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1", NO_COLOR: "1" });
 /** The environment every `gh` child is started with: the host's fixed allowlist, the prompt-off words, and the CLI's own directory first on the search path. No token variable is ever in it. */
-export function ghEnvFor(host: Pick<ClaudeLoginHost, "env">, gh: string): Record<string, string> {
-  return { ...host.env(), ...GH_LOGIN_ENV, PATH: `${path.dirname(gh)}:${host.env()["PATH"] ?? ""}` };
+export function ghEnvFor(host: Pick<ClaudeLoginHost, "env">, gh: string, frontDirs: readonly string[] = []): Record<string, string> {
+  return withFrontPathDirs({ ...host.env(), ...GH_LOGIN_ENV, PATH: `${path.dirname(gh)}:${host.env()["PATH"] ?? ""}` }, frontDirs);
+}
+
+/** The one path-free line for a start that was not made because `gh`, its interpreter or `script` cannot be trusted. */
+export const GH_UNTRUSTED_LINE = "fx-runner: the GitHub CLI was not started: gh or script cannot be trusted (it, or a directory above it, is not owned by the login user or root, or others can change it)";
+
+/**
+ * What one start of `gh` (or, for the sign-in, of `script` running `gh`) needs, decided once from the host (CWE-426): the child's environment with the trusted directories first on its PATH and, for the sign-in, the absolute
+ * `script` and the command's `gh` word (the absolute path as one quoted word, so the shell inside `script` never looks `gh` up by name). `undefined`: no `trustedGhStart`, an untrusted `gh`, interpreter or `script`, or a path that
+ * cannot be quoted safely (newline, CR, NUL) - nothing is started.
+ */
+export function ghLaunchPlan(host: Pick<ClaudeLoginHost, "env" | "trustedGhStart">, gh: string, signIn: boolean): { env: Record<string, string>; file: string | undefined; ghWord: string | undefined } | undefined {
+  const trusted = host.trustedGhStart?.(gh, signIn);
+  if (trusted === undefined || !trusted.ok) return undefined;
+  const env = ghEnvFor(host, gh, trusted.frontDirs);
+  if (!signIn) return { env, file: undefined, ghWord: undefined };
+  const ghWord = shellQuote(gh);
+  if (ghWord === undefined || trusted.script === undefined) return undefined;
+  return { env, file: trusted.script, ghWord };
 }
 const UUID_LOWER = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const CONTROL = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]|\r/g;
@@ -89,17 +112,21 @@ export function createGhLoginRunner(config: {
     }
     return last;
   };
-  const envFor = (gh: string): Record<string, string> => ghEnvFor(config.host!, gh);
   /** `gh auth logout` for github.com, fixed arguments, the caller holds nothing: it takes the busy flag itself. */
   const signOut = async (): Promise<Outcome> => {
     const host = config.host;
     const gh = host?.locateGh?.();
     if (host === undefined || gh === undefined) return { ok: false, refusal: "failed" };
+    const plan = ghLaunchPlan(host, gh, false);
+    if (plan === undefined) {
+      config.log(GH_UNTRUSTED_LINE);
+      return { ok: false, refusal: "failed" };
+    }
     busy = true;
     try {
       let child: LoginChild;
       try {
-        child = host.launch({ file: gh, args: [...GH_LOGOUT_ARGS], cwd: prepareWorkDir(workDir, config.uid), env: envFor(gh) });
+        child = host.launch({ file: gh, args: [...GH_LOGOUT_ARGS], cwd: prepareWorkDir(workDir, config.uid), env: plan.env });
       } catch {
         // fx-swallow-ok: a start that throws is a failed sign-out, in fixed words
         return { ok: false, refusal: "failed" };
@@ -124,9 +151,14 @@ export function createGhLoginRunner(config: {
   const accountState = async (gh: string): Promise<"present" | "absent" | "error"> => {
     const host = config.host;
     if (host === undefined) return "error";
+    const plan = ghLaunchPlan(host, gh, false);
+    if (plan === undefined) {
+      config.log(GH_UNTRUSTED_LINE);
+      return "error";
+    }
     let child: LoginChild;
     try {
-      child = host.launch({ file: gh, args: [...GH_TOKEN_ARGS], cwd: prepareWorkDir(workDir, config.uid), env: envFor(gh), ignoreStdio: true });
+      child = host.launch({ file: gh, args: [...GH_TOKEN_ARGS], cwd: prepareWorkDir(workDir, config.uid), env: plan.env, ignoreStdio: true });
     } catch {
       // fx-swallow-ok: a check that cannot start is "could not be asked", which refuses the sign-in
       return "error";
@@ -147,9 +179,14 @@ export function createGhLoginRunner(config: {
   const setupGit = async (gh: string): Promise<boolean> => {
     const host = config.host;
     if (host === undefined) return false;
+    const plan = ghLaunchPlan(host, gh, false);
+    if (plan === undefined) {
+      config.log(GH_UNTRUSTED_LINE);
+      return false;
+    }
     let child: LoginChild;
     try {
-      child = host.launch({ file: gh, args: [...GH_SETUP_GIT_ARGS], cwd: prepareWorkDir(workDir, config.uid), env: envFor(gh), ignoreStdio: true });
+      child = host.launch({ file: gh, args: [...GH_SETUP_GIT_ARGS], cwd: prepareWorkDir(workDir, config.uid), env: plan.env, ignoreStdio: true });
     } catch {
       // fx-swallow-ok: a start that throws is reported as the named failure setup_git_failed, not swallowed
       return false;
@@ -195,9 +232,15 @@ export function createGhLoginRunner(config: {
         busy = false;
         return await refuse(known === "present" ? "already_signed_in" : "start_failed", "failed");
       }
+      const plan = ghLaunchPlan(host, gh, true);
+      if (plan === undefined || plan.file === undefined || plan.ghWord === undefined) {
+        busy = false;
+        config.log(GH_UNTRUSTED_LINE);
+        return await refuse("start_failed", "failed");
+      }
       let child: LoginChild;
       try {
-        child = host.launch({ file: "script", args: [...GH_LOGIN_ARGS], cwd: prepareWorkDir(workDir, config.uid), env: envFor(gh) });
+        child = host.launch({ file: plan.file, args: [...ghLoginArgsFor(plan.ghWord)], cwd: prepareWorkDir(workDir, config.uid), env: plan.env });
       } catch {
         // fx-swallow-ok: a start that throws (or a working directory that is not safe) is reported in fixed words
         busy = false;

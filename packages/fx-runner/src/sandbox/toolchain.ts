@@ -6,6 +6,9 @@
  * Nothing here starts a process. A tool that is not found is skipped (a repository may not need node); a tool whose install prefix may not
  * be granted (it reaches a credential location, the runner's own state, the agent binary's directory, or is the home directory or a broad
  * directory like `~/.local`) is refused: it is neither granted nor put on the PATH, and `doctor` says so. There is no write grant.
+ *
+ * Deliberately a plain lookup (D#587 CWE-426 follow-up): nothing here starts a program. The tools found are only named on the agent's PATH INSIDE the job sandbox, where a copy anyone planted has no more reach than
+ * the job already has; the programs the runner starts on the host go through `resolveTrustedToolAmong` (root-owned) or `resolveUserOwnedToolAmong` (the login's own install). `test/sandbox/userOwnedTools.test.ts` pins this classification.
  */
 import { accessSync, constants, realpathSync, statSync } from "node:fs";
 import path from "node:path";

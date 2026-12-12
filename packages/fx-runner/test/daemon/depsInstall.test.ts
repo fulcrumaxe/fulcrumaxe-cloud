@@ -1,11 +1,13 @@
 import { execFileSync, spawn } from "node:child_process";
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDepsInstaller, LOCKFILE_OTHER_PNPM_LINE, PM_ON_FAIL_FLAG, pnpmArgs, type DepsOutcome } from "../../src/daemon/depsInstall.js";
 import type { InstallCapture } from "../../src/daemon/engineKit.js";
 import { runInstall } from "../../src/engines/claude/capture.js";
+import { closedDir, plantInterpreterCase, plantTool, scratchTrust } from "../helpers/userTrust.js";
+import type { UserTrust } from "../../src/sandbox/userOwnedTools.js";
 
 /**
  * D#6 C44-4 (G-C44-7): the host-side install against a hostile repo. The package manager is a real executable (a small shell script standing in for
@@ -44,11 +46,11 @@ function fakeManager(name: "pnpm" | "npm", body = "mkdir -p node_modules/.bin &&
   chmodSync(file, 0o755);
 }
 
-function installer(opts: { capture?: InstallCapture; timeoutMs?: number } = {}) {
+function installer(opts: { capture?: InstallCapture; timeoutMs?: number; trust?: UserTrust } = {}) {
   const said: string[] = [];
   const calls: string[] = [];
   const real: InstallCapture = (command, args, env, cwd, timeoutMs, tail, signal) => (calls.push(command), runInstall(spawn, command, args, env, cwd, timeoutMs, tail, signal));
-  const subject = createDepsInstaller({ capture: opts.capture ?? real, envOptions: { extraPathDirs: [bin] }, say: (line) => said.push(line), ...(opts.timeoutMs === undefined ? {} : { timeoutMs: opts.timeoutMs }) });
+  const subject = createDepsInstaller({ capture: opts.capture ?? real, envOptions: { extraPathDirs: [bin] }, say: (line) => said.push(line), trust: opts.trust ?? scratchTrust(root), ...(opts.timeoutMs === undefined ? {} : { timeoutMs: opts.timeoutMs }) });
   return { said, calls, run: (signal?: AbortSignal): Promise<DepsOutcome> => subject.run({ workspace, registryHost: HOST, storeDir: STORE, ...(signal === undefined ? {} : { signal }) }) };
 }
 
@@ -426,7 +428,7 @@ describe("failures never throw and never leave a process behind", () => {
     vi.stubEnv("PATH", path.join(root, "nowhere"));
     put("pnpm-lock.yaml", PNPM_LOCK);
     const said: string[] = [];
-    const subject = createDepsInstaller({ capture: async () => { throw new Error("must not be called"); }, envOptions: { extraPathDirs: [path.join(root, "empty-bin")] }, say: (line) => said.push(line) });
+    const subject = createDepsInstaller({ capture: async () => { throw new Error("must not be called"); }, envOptions: { extraPathDirs: [path.join(root, "empty-bin")] }, say: (line) => said.push(line), trust: scratchTrust(root) });
     expect(await subject.run({ workspace, registryHost: HOST, storeDir: STORE })).toEqual({ kind: "failed", why: "tool_missing" });
     expect(said).toEqual(["fx-runner: dependency install did not run (deps_install_failed: pnpm not found)"]);
     expect(existsSync(path.join(workspace, "node_modules", ".fx-install"))).toBe(false);
@@ -501,5 +503,103 @@ describe("a repository's packageManager field does not switch pnpm", () => {
     const r = installer();
     expect(await r.run()).toEqual({ kind: "failed", why: "exit" });
     expect(r.said).toEqual([`fx-runner: dependency install failed (deps_install_failed: exit, exit 1): ${LOCKFILE_OTHER_PNPM_LINE}`]);
+  });
+});
+
+describe("D#587 CWE-426: the package manager is started only from a copy the login or root owns and nobody else can change", () => {
+  const spy = (): { calls: string[]; capture: InstallCapture } => {
+    const calls: string[] = [];
+    return { calls, capture: async (command) => (calls.push(command), { code: 0, tail: "", timedOut: false, aborted: false }) };
+  };
+  const run = async (manager: "pnpm" | "npm", searchPath: string, trust: UserTrust) => {
+    put(manager === "pnpm" ? "pnpm-lock.yaml" : "package-lock.json", manager === "pnpm" ? PNPM_LOCK : NPM_LOCK);
+    vi.stubEnv("PATH", searchPath);
+    const { calls, capture } = spy();
+    const r = installer({ capture, trust });
+    const outcome = await r.run();
+    return { outcome, calls, said: r.said };
+  };
+
+  for (const manager of ["pnpm", "npm"] as const) {
+    it(`${manager}: a group-writable earlier copy is skipped and the trusted later copy is the one started`, async () => {
+      const bad = path.join(root, "bad-bin");
+      plantTool(bad, manager);
+      chmodSync(path.join(bad, manager), 0o775);
+      const good = path.join(root, "good-bin");
+      plantTool(good, manager);
+      const { outcome, calls } = await run(manager, `${bad}:${good}`, scratchTrust(root));
+      expect(outcome).toEqual({ kind: "installed" });
+      expect(calls).toEqual([path.join(realpathSync(good), manager)]);
+    });
+
+    it(`${manager}: a copy another user owns is skipped, and a login-owned later copy (an nvm or profile install) is used`, async () => {
+      const bad = path.join(root, "other-bin");
+      plantTool(bad, manager);
+      const good = path.join(root, "nvm", "v22", "bin");
+      plantTool(good, manager);
+      const { calls } = await run(manager, `${bad}:${good}`, scratchTrust(root, { [path.join(realpathSync(root), "other-bin")]: 4242 }));
+      expect(calls).toEqual([path.join(realpathSync(good), manager)]);
+    });
+  }
+
+  describe("the trusted script's interpreter is not looked up on the untrusted path (a planted `node` earlier on PATH)", () => {
+    for (const manager of ["pnpm", "npm"] as const) {
+      for (const form of ["env", "absolute"] as const) {
+        it(`${manager} (${form} interpreter line): the planted node never runs, the trusted one does`, async () => {
+          const planted = plantInterpreterCase(root, manager, form);
+          put(manager === "pnpm" ? "pnpm-lock.yaml" : "package-lock.json", manager === "pnpm" ? PNPM_LOCK : NPM_LOCK);
+          vi.stubEnv("PATH", planted.searchPath);
+          const r = installer({ trust: scratchTrust(root) });
+          expect(await r.run()).toEqual({ kind: "installed" });
+          expect(readFileSync(planted.marker, "utf8")).toBe("GOOD-NODE\n");
+          expect(r.calls).toEqual([path.join(realpathSync(planted.goodDir), manager)]);
+        });
+      }
+    }
+
+    it("with no trusted node (env form), or an untrusted absolute one, nothing is started and one path-free sentence says why", async () => {
+      const planted = plantInterpreterCase(root, "pnpm", "env");
+      put("pnpm-lock.yaml", PNPM_LOCK);
+      vi.stubEnv("PATH", `${planted.evilDir}:${planted.goodDir}`);
+      const noGoodNode = installer({ trust: scratchTrust(root) });
+      rmSync(path.join(planted.goodDir, "node"));
+      expect(await noGoodNode.run()).toEqual({ kind: "failed", why: "tool_missing" });
+      expect(noGoodNode.said).toEqual(["fx-runner: dependency install did not run (deps_install_failed: pnpm is a script that needs node, which cannot be trusted: node can be changed by its group or by other users: remove group and other write permission from it and the directories above it (chmod g-w,o-w), or install it under your own account or system-wide)"]);
+      expect(noGoodNode.calls).toEqual([]);
+      const absolute = plantInterpreterCase(path.join(root, "abs"), "pnpm", "absolute");
+      writeFileSync(path.join(absolute.goodDir, "pnpm"), `#!${path.join(absolute.evilDir, "node")}\nexit 0\n`);
+      vi.stubEnv("PATH", absolute.searchPath);
+      const evilAbsolute = installer({ trust: scratchTrust(path.join(root, "abs")) });
+      expect(await evilAbsolute.run()).toEqual({ kind: "failed", why: "tool_missing" });
+      expect(evilAbsolute.calls).toEqual([]);
+      for (const line of [...noGoodNode.said, ...evilAbsolute.said]) expect(line).not.toContain(root);
+      expect(existsSync(planted.marker) || existsSync(absolute.marker)).toBe(false);
+    });
+  });
+
+  it("a copy in a group-writable directory, and one linked into such a directory, are refused", async () => {
+    const open = closedDir(path.join(root, "open"));
+    plantTool(open, "pnpm");
+    chmodSync(open, 0o775);
+    const linkDir = closedDir(path.join(root, "links"));
+    const target = plantTool(path.join(root, "real"), "pnpm");
+    symlinkSync(target, path.join(linkDir, "pnpm"));
+    chmodSync(linkDir, 0o775);
+    for (const dir of [open, linkDir]) {
+      const { outcome, calls } = await run("pnpm", dir, scratchTrust(root));
+      expect(outcome, dir).toEqual({ kind: "failed", why: "tool_missing" });
+      expect(calls).toEqual([]);
+    }
+  });
+
+  it("with no trusted copy nothing is started, one path-free sentence says why, and no untrusted copy is used", async () => {
+    const bad = path.join(root, "bad-bin");
+    plantTool(bad, "pnpm");
+    chmodSync(path.join(bad, "pnpm"), 0o777);
+    const { outcome, calls, said } = await run("pnpm", bad, scratchTrust(root));
+    expect(outcome).toEqual({ kind: "failed", why: "tool_missing" });
+    expect(calls).toEqual([]);
+    expect(said).toEqual(["fx-runner: dependency install did not run (deps_install_failed: pnpm can be changed by its group or by other users: remove group and other write permission from it and the directories above it (chmod g-w,o-w), or install it under your own account or system-wide)"]);
+    expect(said.join("\n")).not.toContain(root);
   });
 });

@@ -11,6 +11,8 @@ import { GH_DEVICE_URL, type GhLoginReport } from "@fulcrumaxe/runner-protocol";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { killLoginTree, readProcessTable, type ClaudeLoginHost, type LoginChild } from "../../src/daemon/claudeLogin.js";
 import { createGhLoginRunner } from "../../src/daemon/ghLogin.js";
+import { trustedGhStart } from "../../src/daemon/ghLoginTrust.js";
+import { scratchTrust } from "../helpers/userTrust.js";
 import { findOnPath } from "../helpers/findOnPath.js";
 import { PTY_SKIP_REASON, ptyUnavailable } from "../helpers/needsPty.js";
 
@@ -82,6 +84,7 @@ function host(): ClaudeLoginHost {
   return {
     locateClaude: () => undefined,
     locateGh: () => path.join(dir, "bin", "gh"),
+    trustedGhStart: (gh, needsScript) => trustedGhStart({ gh, searchPath: search(), needsScript, trust: scratchTrust(dir) }),
     env: () => ({ HOME: dir, PATH: search(), TERM: "xterm" }),
     launch: (spec) => {
       specs.push(spec);

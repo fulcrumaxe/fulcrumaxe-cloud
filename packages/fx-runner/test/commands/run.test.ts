@@ -44,6 +44,7 @@ import { GuestBindings, GuestRunHooks } from "../../src/vm/sandboxd/guestBinding
 import type { VmHostFacts } from "../../src/vm/limits.js";
 import { idOfRunner, runnerIdPrefix } from "../../src/vm/sandboxd/sdkAdapter.js";
 import { RESTART_LINE, UNWIRED_LINE } from "../../src/vm/engineGate.js";
+import { everyoneClosedTrust } from "../helpers/userTrust.js";
 
 let root: string;
 let home: string;
@@ -108,7 +109,7 @@ const newSignals = (): Signals => new EventEmitter() as unknown as Signals;
 const quietInspect = (kit: RunHost["engine"]): RunHost["engine"] => ({ ...kit, inspect: async () => ({ version: "2.1.0", minimumVersion: "2.0.0", versionSupported: true, login: "yes" }) as Awaited<ReturnType<RunHost["engine"]["inspect"]>> });
 /** A machine that knows its own command line: the setup and update handlers are built from it, so its hello lists `project_setup_v1`. */
 const SELF_COMMAND = ["fx-node", "fx-runner.mjs"];
-const hostWith = (signals: RunHost["signals"]): RunHost => ({ home, platform: "linux", signals, pid: process.pid, kill: (pid, signal) => process.kill(pid, signal), chdir: () => undefined, engine: quietInspect(createClaudeKit(spawn, { launch: testLaunch(), bashSandboxUnusable: shellSandboxUsable })), sandbox: fakeSandboxHost(), managedServer: () => true, selfCommand: SELF_COMMAND });
+const hostWith = (signals: RunHost["signals"]): RunHost => ({ home, platform: "linux", signals, pid: process.pid, kill: (pid, signal) => process.kill(pid, signal), chdir: () => undefined, engine: quietInspect(createClaudeKit(spawn, { launch: testLaunch(), bashSandboxUnusable: shellSandboxUsable, trust: everyoneClosedTrust() })), sandbox: fakeSandboxHost(), managedServer: () => true, selfCommand: SELF_COMMAND });
 
 /** A machine with room for everything: the composed-daemon tests are about other things than this machine's free memory. */
 const GB = 1024 ** 3;
@@ -893,7 +894,7 @@ describe("1-hello. the machine's facts are sent once on start (D#605 FL-2)", () 
   describe("model_auth_present follows the doctor's Claude check in subscription mode", () => {
     type Report = Awaited<ReturnType<RunHost["engine"]["inspect"]>>;
     const reportOf = (over: Partial<Report>): Report => ({ version: "2.1.0", minimumVersion: "2.0.0", versionSupported: true, login: "yes", ...over }) as Report;
-    const withInspect = (inspect: () => Promise<Report>): { host: Partial<RunHost> } => ({ host: { engine: { ...createClaudeKit(spawn, { launch: testLaunch(), bashSandboxUnusable: shellSandboxUsable }), inspect } } });
+    const withInspect = (inspect: () => Promise<Report>): { host: Partial<RunHost> } => ({ host: { engine: { ...createClaudeKit(spawn, { launch: testLaunch(), bashSandboxUnusable: shellSandboxUsable, trust: everyoneClosedTrust() }), inspect } } });
     const authOf = (i: number): unknown => (hellos()[i]!.body as { model_auth_present: boolean }).model_auth_present;
     const firstHelloWith = async (inspect: () => Promise<Report>): Promise<unknown> => {
       const run = start(withInspect(inspect));
@@ -992,7 +993,7 @@ describe("1-hello. the machine's facts are sent once on start (D#605 FL-2)", () 
           seen.push(cleanEnv(input.credentials, input.envOptions));
           return { ok: true };
         };
-        const kit = (): RunHost["engine"] => ({ ...createClaudeKit(spawn, { launch: testLaunch(), bashSandboxUnusable: shellSandboxUsable }), inspect: spy as never, instructionCanary: canary as never, instructionCanaryKey: () => `k-${randomUUID()}` });
+        const kit = (): RunHost["engine"] => ({ ...createClaudeKit(spawn, { launch: testLaunch(), bashSandboxUnusable: shellSandboxUsable, trust: everyoneClosedTrust() }), inspect: spy as never, instructionCanary: canary as never, instructionCanaryKey: () => `k-${randomUUID()}` });
         microvmSettings();
         const microvm = start({ host: { engine: kit() }, ctx: { uid: uid() } });
         await until(() => claims() >= 1);
@@ -1019,7 +1020,7 @@ describe("1-hello. the machine's facts are sent once on start (D#605 FL-2)", () 
           seen.push(cleanEnv({ mode: "subscription" }, input.envOptions));
           return reportOf({});
         };
-        const kit: RunHost["engine"] = { ...createClaudeKit(spawn, { launch: testLaunch(), bashSandboxUnusable: shellSandboxUsable }), inspect: inspect as never, instructionCanary: canary as never, instructionCanaryKey: () => `k-${randomUUID()}` };
+        const kit: RunHost["engine"] = { ...createClaudeKit(spawn, { launch: testLaunch(), bashSandboxUnusable: shellSandboxUsable, trust: everyoneClosedTrust() }), inspect: inspect as never, instructionCanary: canary as never, instructionCanaryKey: () => `k-${randomUUID()}` };
         const run = start({ host: { engine: kit }, ctx: { uid: uid() } });
         await until(() => seen.length >= 1);
         await stop(run);
@@ -1069,7 +1070,7 @@ describe("1-cwd. the daemon leaves the directory it was started in before it sta
       order.push(`spawn ${path.basename(command)}`);
       return (spawn as unknown as (...args: unknown[]) => ReturnType<typeof spawn>)(command, ...rest);
     }) as typeof spawn;
-    const run = start({ host: { chdir: (dir) => order.push(`chdir ${dir}`), engine: createClaudeKit(counting, { launch: testLaunch(), bashSandboxUnusable: shellSandboxUsable }) } });
+    const run = start({ host: { chdir: (dir) => order.push(`chdir ${dir}`), engine: createClaudeKit(counting, { launch: testLaunch(), bashSandboxUnusable: shellSandboxUsable, trust: everyoneClosedTrust() }) } });
     await until(() => claims() >= 1);
     const daemonDir = path.join(home, ".cache", "fx-runner", "launch", "daemon");
     expect(order[0]).toBe(`chdir ${realpathSync(daemonDir)}`);
@@ -1462,7 +1463,7 @@ describe("6b. the instruction-file canary holds claiming (D#601 MEM-7)", () => {
   // These tests drive the loop on a manual clock, which runs a minute's worth of sign-in readings in an instant. A real reading starts the fake CLI, and a reading the loop has already stopped waiting for still has its child writing into the fake's folder when the test ends, so teardown's removal of that folder raced it (ENOTEMPTY). None of these tests is about the sign-in reading, so the kit answers it without a spawn, as every other composed-daemon test does.
   const claimBodies = (): unknown[] => cloud.seen.filter((s) => s.path === "/api/runner/claim").map((s) => s.body);
   const withCanary = (result: { ok: true } | { ok: false; reason: "instruction_file_loaded" }): Partial<RunHost> => ({
-    engine: { ...quietInspect(createClaudeKit(spawn, { launch: testLaunch(), bashSandboxUnusable: shellSandboxUsable })), instructionCanary: async () => result, instructionCanaryKey: () => "test-key" },
+    engine: { ...quietInspect(createClaudeKit(spawn, { launch: testLaunch(), bashSandboxUnusable: shellSandboxUsable, trust: everyoneClosedTrust() })), instructionCanary: async () => result, instructionCanaryKey: () => "test-key" },
   });
 
   it("a build that loads the file: the claim declares no room, a job the cloud hands over anyway is refused unstarted, the named reason is said and stored for `status`", async () => {
@@ -1495,7 +1496,7 @@ describe("6b. the instruction-file canary holds claiming (D#601 MEM-7)", () => {
     let n = 0;
     return {
       engine: {
-        ...quietInspect(createClaudeKit(spawn, { launch: testLaunch(), bashSandboxUnusable: shellSandboxUsable })),
+        ...quietInspect(createClaudeKit(spawn, { launch: testLaunch(), bashSandboxUnusable: shellSandboxUsable, trust: everyoneClosedTrust() })),
         instructionCanary: (async (input: { signal?: AbortSignal }) => {
           if (input.signal !== undefined) seen.push(input.signal);
           return answers[Math.min(n++, answers.length - 1)];
@@ -1806,7 +1807,7 @@ describe("6. the claim gate in the composed daemon (D#6 R4a-6, C16 section 1.3)"
         dir,
         python: realpathSync(path.join(dir, "python3")),
         owner,
-        host: (spawnFn) => ({ closerStat: () => ({ uid: owner.uid, mode: 0o100755 }), engine: quietInspect(createClaudeKit(spawnFn, { launch: testLaunch(), bashSandboxUnusable: shellSandboxUsable })) }),
+        host: (spawnFn) => ({ closerStat: () => ({ uid: owner.uid, mode: 0o100755 }), engine: quietInspect(createClaudeKit(spawnFn, { launch: testLaunch(), bashSandboxUnusable: shellSandboxUsable, trust: everyoneClosedTrust() })) }),
       };
     };
     const realSetup = (dir: string, clock: ReturnType<typeof manualClock>): { hooks: RunHooks; ctx: Partial<CommandContext> } => ({

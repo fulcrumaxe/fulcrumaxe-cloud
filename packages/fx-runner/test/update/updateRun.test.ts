@@ -8,6 +8,7 @@ import { pathToFileURL } from "node:url";
 import { saveRegistration } from "../../src/config.js";
 import type { CommandContext } from "../../src/context.js";
 import { createClaudeKit } from "../../src/engines/claude/kit.js";
+import { everyoneClosedTrust } from "../helpers/userTrust.js";
 import { generateRunnerKey, saveRunnerKey } from "../../src/keys.js";
 import { originHash } from "../../src/keyring.js";
 import { EXIT_RESTART_FOR_UPDATE, runCommand, type RunHooks, type RunHost } from "../../src/commands/run.js";
@@ -68,7 +69,7 @@ function start(hostOver: Partial<UpdateWorld["host"]> = {}, hooks: Partial<RunHo
   const signals = new EventEmitter() as unknown as RunHost["signals"] & EventEmitter;
   const out: string[] = [];
   const ctx: CommandContext = { stateDir: w.stateDir, out: (l) => out.push(l), err: (l) => out.push(l), now: () => new Date(), fetchFn: fetch };
-  const host: RunHost = { home, platform: "linux", signals, pid: process.pid, kill: (pid, signal) => process.kill(pid, signal), chdir: () => undefined, engine: createClaudeKit(spawn, { launch: testLaunch(), bashSandboxUnusable: shellSandboxUsable }), sandbox: fakeSandboxHost() };
+  const host: RunHost = { home, platform: "linux", signals, pid: process.pid, kill: (pid, signal) => process.kill(pid, signal), chdir: () => undefined, engine: createClaudeKit(spawn, { launch: testLaunch(), bashSandboxUnusable: shellSandboxUsable, trust: everyoneClosedTrust() }), sandbox: fakeSandboxHost() };
   const done = runCommand(ctx, host, { keyrings: { [originHash(cloud.origin)!]: KEYRING }, searchPath: toolbin, updateTuf: w.tuf, jobLimits: { enforced: true }, ...hooks }, { ...w.host, ...hostOver });
   return { signals, out, done };
 }

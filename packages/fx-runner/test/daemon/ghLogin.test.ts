@@ -4,7 +4,7 @@ import path from "node:path";
 import { GH_DEVICE_URL, type GhLoginReport } from "@fulcrumaxe/runner-protocol";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { ClaudeLoginHost, LoginChild, LoginSpawnSpec } from "../../src/daemon/claudeLogin.js";
-import { GH_LINK_LIMIT_MS, GH_LOGIN_ARGS, GH_TOKEN_ARGS, GH_STATUS_LIMIT_MS, GH_LOGIN_CWD_DIR, GH_LOGIN_LIMIT_MS, GH_LOGOUT_ARGS, GH_SETUP_GIT_ARGS, createGhLoginRunner, ghRelayOf } from "../../src/daemon/ghLogin.js";
+import { GH_LINK_LIMIT_MS, ghLoginArgsFor, GH_TOKEN_ARGS, GH_STATUS_LIMIT_MS, GH_LOGIN_CWD_DIR, GH_LOGIN_LIMIT_MS, GH_LOGOUT_ARGS, GH_SETUP_GIT_ARGS, createGhLoginRunner, ghRelayOf } from "../../src/daemon/ghLogin.js";
 
 /**
  * D#845 ON-19c: the GitHub sign-in relay, against a stand-in host (no process is started). SPIKE is what the real `gh` 2.101.0 printed in a throwaway container on a pty, byte for byte, with a fresh unusable device code
@@ -36,6 +36,7 @@ let doneAnswer: "recorded" | "refused" | "error";
 const host = (over: Partial<ClaudeLoginHost> = {}): ClaudeLoginHost => ({
   locateClaude: () => "/opt/fake/bin/claude",
   locateGh: () => "/opt/fake/bin/gh",
+  trustedGhStart: (_gh, needsScript) => ({ ok: true, script: needsScript ? "/opt/fake/tools/script" : undefined, frontDirs: [] }),
   env: () => ({ HOME: "/home/fake", PATH: "/opt/fake/tools", TERM: "xterm" }),
   launch: (spec) => {
     if (spec.args.join(" ") === GH_TOKEN_ARGS.join(" ")) {
@@ -142,8 +143,8 @@ describe("gh_login_start", () => {
     const started = r.start(REQ);
     await tick();
     expect(spawned).toHaveLength(1);
-    expect(spawned[0]).toMatchObject({ file: "script", args: [...GH_LOGIN_ARGS], cwd: path.join(dir, GH_LOGIN_CWD_DIR) });
-    expect(spawned[0]!.args).toEqual(["-q", "-e", "-c", "gh auth login --hostname github.com --web --git-protocol https --skip-ssh-key", "/dev/null"]);
+    expect(spawned[0]).toMatchObject({ file: "/opt/fake/tools/script", args: [...ghLoginArgsFor("'/opt/fake/bin/gh'")], cwd: path.join(dir, GH_LOGIN_CWD_DIR) });
+    expect(spawned[0]!.args).toEqual(["-q", "-e", "-c", "'/opt/fake/bin/gh' auth login --hostname github.com --web --git-protocol https --skip-ssh-key", "/dev/null"]);
     const env = spawned[0]!.env;
     expect(env).toMatchObject({ GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1", NO_COLOR: "1" });
     expect(env["PATH"]!.startsWith("/opt/fake/bin:")).toBe(true);

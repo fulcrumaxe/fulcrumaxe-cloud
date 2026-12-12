@@ -8,6 +8,7 @@ import { createClaudeEngine, type EngineConfig } from "./engine.js";
 import { type InstructionCanaryResult, guardJobBuild } from "../../instructionCanaryState.js";
 import { canaryArgvFingerprint, runInstructionCanary } from "./instructionCanary.js";
 import { EngineRefusal } from "./refusal.js";
+import type { UserTrust } from "../../sandbox/userOwnedTools.js";
 import { type BinarySource, MIN_CLAUDE_VERSION, inspectBinary, resolveClaudePath, storedBinarySource, versionSupported } from "./pin.js";
 import { planSession, readSessionIndex, recordSession } from "./session.js";
 import { runHeldTakeover, sessionOfRun, takeoverCommand } from "./takeover.js";
@@ -38,7 +39,7 @@ export function canaryGuardedSource(input: { binaryPath: string; stateDir: strin
  * the runner's launch root with the two places a launch may never be (D#6 RUNNER-CWD-1): every program this kit starts that has no directory of
  * its own (the CLI's short questions, git, the sandbox probe, the tmux client) starts in a fresh empty directory under it.
  */
-export function createClaudeKit(spawnFn: SpawnFn, options: { instructionCanary?: boolean; launch: LaunchPlace; /** Test seam, handed to every engine this kit makes (`EngineConfig.bashSandboxUnusable`); the program's entry point never sets it. */ bashSandboxUnusable?: EngineConfig["bashSandboxUnusable"] }): EngineKit {
+export function createClaudeKit(spawnFn: SpawnFn, options: { instructionCanary?: boolean; launch: LaunchPlace; /** Test seam for the file facts the user-owned rule reads when `locate` looks for the CLI (a stand-in CLI lives under the system temp directory, which is not a closed directory); the program's entry point leaves it out. */ trust?: UserTrust; /** Test seam, handed to every engine this kit makes (`EngineConfig.bashSandboxUnusable`); the program's entry point never sets it. */ bashSandboxUnusable?: EngineConfig["bashSandboxUnusable"] }): EngineKit {
   const starter = { spawn: spawnFn };
   const launch = options.launch;
   // The instruction canary's model turn runs in its own scratch directory (holding the canary file), made under the launch root too; no launch root, no check (inconclusive).
@@ -54,7 +55,7 @@ export function createClaudeKit(spawnFn: SpawnFn, options: { instructionCanary?:
   };
   const sessionsFile = (stateDir: string): string => path.join(stateDir, "sessions.json");
   return {
-    locate: resolveClaudePath,
+    locate: (searchPath) => resolveClaudePath(searchPath, options.trust),
     inspect: async (input) => {
       const env = cleanEnv({ mode: "subscription" }, input.envOptions);
       const binary = await inspectBinary({ storedPath: input.binaryPath, cacheDir: input.stateDir, spawn: spawnFn, launch, ...(input.signal === undefined ? {} : { signal: input.signal }) }, env);
@@ -90,6 +91,7 @@ export function createClaudeKit(spawnFn: SpawnFn, options: { instructionCanary?:
         sessionsFile: sessionsFile(input.stateDir),
         spawn: spawnFn,
         launch,
+        ...(options.trust === undefined ? {} : { trust: () => options.trust! }),
         ...(options.bashSandboxUnusable === undefined ? {} : { bashSandboxUnusable: options.bashSandboxUnusable }),
         ...(input.limits === undefined ? {} : { limits: input.limits }),
         ...(input.verifyServer === undefined ? {} : { verifyServer: input.verifyServer }),

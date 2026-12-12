@@ -30,6 +30,7 @@ function fakeHost(answer: { out?: string; status?: number | null; throws?: boole
   const host: ClaudeLoginHost = {
     locateClaude: () => undefined,
     locateGh: () => GH_PATH,
+    trustedGhStart: (_gh, needsScript) => ({ ok: true, script: needsScript ? "/opt/fake/tools/script" : undefined, frontDirs: [] }),
     env: () => ({ PATH: "/fake/bin", HOME: "/fake/home" }),
     launch: (spec) => {
       launched.push(spec);
@@ -121,6 +122,14 @@ describe("the report states", () => {
     expect(await m.identity.report()).toBe("recorded");
     expect(JSON.parse(m.cloud.seen[0]!.raw)).toEqual({ state: "signed_out" });
     expect(m.api.calls).toHaveLength(0);
+  });
+
+  it("a gh that cannot be trusted is never started (CWE-426): the token is not asked for and nothing is reported as signed in", async () => {
+    const fake = fakeHost({ out: "gho_x" });
+    const m = make({ host: { host: { ...fake.host, trustedGhStart: () => ({ ok: false }) }, launched: fake.launched }, api: fakeApi(OK_USER) });
+    await m.identity.report();
+    expect(fake.launched).toEqual([]);
+    expect(m.cloud.seen.map((c) => JSON.parse(c.raw).state)).not.toContain("ok");
   });
 
   it("a machine with no gh installed is signed out too", async () => {

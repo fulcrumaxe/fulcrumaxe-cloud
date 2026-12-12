@@ -15,6 +15,7 @@ import type { VmInstallFacts } from "../../src/vm/doctorChecks.js";
 import { makeFake, type Fake } from "../engines/claude/harness.js";
 import { fakeSandboxHost } from "../helpers/fakeSandboxHost.js";
 import { testLaunch } from "../helpers/launch.js";
+import { everyoneClosedTrust } from "../helpers/userTrust.js";
 
 /** D#587 B-2a-2 PR-4: how `doctor` prints the VM install checks. The checks themselves are in test/vm/doctorChecks.test.ts. */
 const SCOPES_OK: ScopeSupport = { ok: true, tools: { systemdRun: "/x/systemd-run", systemctl: "/x/systemctl", env: "/x/env", python3: "/x/python3" }, runtimeDir: "/run/user/1000" };
@@ -55,7 +56,7 @@ describe("doctor: the installed helper's checks", () => {
   async function withInstall(vmInstall: DoctorHost["vmInstall"]): Promise<{ code: number; out: string }> {
     const lines: string[] = [];
     const ctx: CommandContext = { stateDir, uid: process.getuid?.(), out: (l) => lines.push(l), err: (l) => lines.push(l), now: () => new Date(), fetchFn: (async () => new Response("", { status: 200 })) as typeof fetch };
-    const host: DoctorHost = { platform: "linux", shellVars: [], engine: createClaudeKit(spawn, { launch: testLaunch() }), home: root, sandbox: fakeSandboxHost(), scopeSupport: SCOPES_OK, closerSupport: { ok: true, python3: "/usr/bin/python3" }, vmInstall };
+    const host: DoctorHost = { platform: "linux", shellVars: [], engine: createClaudeKit(spawn, { launch: testLaunch(), trust: everyoneClosedTrust() }), home: root, sandbox: fakeSandboxHost(), scopeSupport: SCOPES_OK, closerSupport: { ok: true, python3: "/usr/bin/python3" }, vmInstall };
     return { code: await doctorCommand(ctx, host), out: lines.join("\n") };
   }
 

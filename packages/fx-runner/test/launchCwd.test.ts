@@ -21,6 +21,7 @@ import { FULL_HELP } from "./engines/claude/harness.js";
 import { fakeSandboxHost } from "./helpers/fakeSandboxHost.js";
 import { fakeBwrapDir, makeStubbingClaude, treeOf } from "./helpers/stubbingClaude.js";
 import { tmpRoot } from "./helpers/tmpRoot.js";
+import { everyoneClosedTrust } from "./helpers/userTrust.js";
 
 let root: string;
 let home: string;
@@ -151,7 +152,7 @@ describe("the launch directory and its refusals", () => {
 describe("every start the engine kit makes for itself is in a fresh empty runner-owned directory (fake spawn)", () => {
   it("doctor's inspect (--version, --help, auth status), git's captures, the probe's capture and the tmux client", async () => {
     const { spawn: fn, starts } = recordingSpawn();
-    const kit = createClaudeKit(fn, { launch: place });
+    const kit = createClaudeKit(fn, { launch: place, trust: everyoneClosedTrust() });
     const report = await kit.inspect({ binaryPath: "/opt/claude", envOptions: {}, stateDir: path.join(root, "state"), loginMode: "subscription" });
     expect(report).toMatchObject({ version: "2.1.309", login: "yes" });
     await kit.capture("git", ["--version"], {}, 5000);
@@ -200,13 +201,13 @@ describe("every start the engine kit makes for itself is in a fresh empty runner
       setImmediate(() => child.emit("close", 1));
       return child;
     }) as unknown as SpawnFn;
-    const kit = createClaudeKit(fn, { instructionCanary: true, launch: place });
+    const kit = createClaudeKit(fn, { instructionCanary: true, launch: place, trust: everyoneClosedTrust() });
     expect(await kit.instructionCanary!({ binaryPath: "/opt/claude", credentials: { mode: "subscription" }, envOptions: {} })).toEqual({ ok: false, reason: "instruction_canary_inconclusive" });
     expect(seen).toHaveLength(1);
     expect(strictlyUnder(ensureLaunchRoot(place), seen[0]!)).toBe(true);
     expect(readdirSync(ensureLaunchRoot(place))).toEqual([]);
     // no launch root: no model turn at all
-    const none = createClaudeKit(fn, { instructionCanary: true, launch: { ...place, root: undefined } });
+    const none = createClaudeKit(fn, { instructionCanary: true, launch: { ...place, root: undefined }, trust: everyoneClosedTrust() });
     expect(await none.instructionCanary!({ binaryPath: "/opt/claude", credentials: { mode: "subscription" }, envOptions: {} })).toEqual({ ok: false, reason: "instruction_canary_inconclusive" });
     expect(seen).toHaveLength(1);
   });
@@ -256,7 +257,7 @@ describe("a real-contract fake CLI that makes the 2.1.309 start-up placeholders"
     const callerBefore = treeOf(caller);
     const lines: string[] = [];
     const ctx: CommandContext = { stateDir: path.join(root, "state"), uid: process.getuid?.(), out: (l) => lines.push(l), err: (l) => lines.push(l), now: () => new Date(), fetchFn: (async () => new Response("", { status: 200 })) as typeof fetch };
-    const host: DoctorHost = { platform: "linux", shellVars: [], engine: createClaudeKit(spawn, { launch: place }), home, cwd: caller, sandbox: fakeSandboxHost(), scopeSupport: { ok: true, tools: { systemdRun: "/x/systemd-run", systemctl: "/x/systemctl", env: "/x/env", python3: "/x/python3" }, runtimeDir: "/run/user/1000" } };
+    const host: DoctorHost = { platform: "linux", shellVars: [], engine: createClaudeKit(spawn, { launch: place, trust: everyoneClosedTrust() }), home, cwd: caller, sandbox: fakeSandboxHost(), scopeSupport: { ok: true, tools: { systemdRun: "/x/systemd-run", systemctl: "/x/systemctl", env: "/x/env", python3: "/x/python3" }, runtimeDir: "/run/user/1000" } };
     await doctorCommand(ctx, host);
     expect(lines.join("\n")).toContain("Claude version:    2.1.309");
     expect(lines.some((l) => l.includes("CLI stubs"))).toBe(false);

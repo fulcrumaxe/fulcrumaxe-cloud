@@ -25,6 +25,7 @@ import { createClaudeKit } from "../src/engines/claude/kit.js";
 import { terminateGroup } from "../src/engines/claude/processGroup.js";
 import { resolveClaudePath } from "../src/engines/claude/pin.js";
 import { locateHostClaude } from "../src/engines/claude/locateHost.js";
+import { interpreterGuardedSpawn } from "../src/engines/claude/interpreterGuard.js";
 import { SUBSCRIPTION_TOKEN_VAR, cleanEnv } from "../src/job/cleanEnv.js";
 import { haltDepsFrom, killEngineHost } from "../src/engineBridge/halt.js";
 import { createEngineBridgePorts } from "../src/engineBridge/ports.js";
@@ -36,6 +37,8 @@ import { bwrapCopyRestricted } from "../src/setup/usernsDetect.js";
 import { interopEntryPresent } from "../src/sandbox/platform.js";
 import { cacheRootsFor } from "../src/daemon/mirror.js";
 import { killLoginTree, readProcessTable } from "../src/daemon/claudeLogin.js";
+import { trustedLoginStart } from "../src/daemon/claudeLoginTrust.js";
+import { locateTrustedGh, trustedGhStart } from "../src/daemon/ghLoginTrust.js";
 import { isManagedServer } from "../src/daemon/managedServer.js";
 import { openLaunchDir } from "../src/launchDir.js";
 import { vmBuildHost } from "../scripts/vm-host.mjs";
@@ -79,7 +82,9 @@ const launchRoot = (() => {
   }
 })();
 const launch = { root: launchRoot, home: process.env.HOME, processCwd: () => process.cwd(), uid: process.getuid?.() };
-const engine = createClaudeKit(spawn, { instructionCanary: true, launch });
+// CWE-426: every start the kit makes (version and help reads, login, the held takeover, the canary, jobs) is checked for a script CLI's interpreter, which is resolved by the user-owned rule and put first on the child's PATH, or nothing starts.
+const guardedSpawn = interpreterGuardedSpawn(spawn);
+const engine = createClaudeKit(guardedSpawn, { instructionCanary: true, launch });
 // D#587 B-9: the two things about WSL2 that only the kernel's own files can say. This is the one place that names them (src/ may not build a path into the process table).
 const wslMachine = {
   // Either entry name means WSL2 with interop on; only a missing entry means absent, any other error counts as present (src/sandbox/platform.ts).
@@ -296,25 +301,16 @@ const claudeLogin = {
       return undefined;
     }
   },
-  // D#845 ON-19c: the installed `gh`, found on the same clean search path (an absolute directory, a real file the runner may execute); none found means no GitHub sign-in can start.
-  locateGh: () => {
-    for (const dir of (cleanEnv({ mode: "subscription" }).PATH ?? "").split(path.delimiter)) {
-      if (dir === "" || !path.isAbsolute(dir)) continue;
-      try {
-        const real = realpathSync(path.join(dir, "gh"));
-        if (lstatSync(real).isFile()) {
-          accessSync(real, fsConstants.X_OK);
-          return real;
-        }
-      } catch {
-        // a directory without a runnable gh is skipped
-      }
-    }
-    return undefined;
-  },
+  // CWE-426: the first copy of `gh` on the clean search path that the user-owned rule trusts (the login user or root owns it and every directory above it, nobody else can change it); none trusted means no GitHub sign-in can start.
+  locateGh: () => locateTrustedGh(cleanEnv({ mode: "subscription" }).PATH ?? ""),
+  // The trusted directories for the front of a `gh` child's PATH and, for the sign-in, the trusted absolute `script`, judged again at the moment of each start.
+  trustedGhStart: (gh, needsScript) => trustedGhStart({ gh, searchPath: cleanEnv({ mode: "subscription" }).PATH ?? "", needsScript }),
   env: () => ({ ...claudeLoginEnv(), PATH: cleanEnv({ mode: "subscription" }).PATH ?? "" }),
+  // CWE-426: the trusted interpreter's directories and the trusted absolute `script`, decided here once per start (the runner puts them first on the child's PATH and quotes the absolute CLI path into the sign-in command).
+  trustedStart: (claude, needsScript) => trustedLoginStart({ claude, searchPath: cleanEnv({ mode: "subscription" }).PATH ?? "", needsScript }),
   launch: (spec) => {
-    const child = spawn(spec.file, spec.args, { cwd: spec.cwd, env: spec.env, detached: true, stdio: spec.ignoreStdio === true ? ["ignore", "ignore", "ignore"] : ["pipe", "pipe", "pipe"] });
+    // The guarded start judges a script CLI's interpreter again at the moment of the start (the sign-out starts the CLI's own path), on top of the front directories the runner already put in `spec.env`.
+    const child = guardedSpawn(spec.file, spec.args, { cwd: spec.cwd, env: spec.env, detached: true, stdio: spec.ignoreStdio === true ? ["ignore", "ignore", "ignore"] : ["pipe", "pipe", "pipe"] });
     child.stdout?.setEncoding("utf8");
     child.stderr?.setEncoding("utf8");
     child.stdin?.on("error", () => undefined); // the CLI may exit before it has read everything
