@@ -16,6 +16,7 @@ import { createSupervisor, RESUME_FAIL_WITHIN_MS, type HostEvent, type HostSpawn
 import { createTicker, POLL_MS, TURN_MAX_MS, type TickEvent, type Ticker } from "../../src/engineHost/ticks.js";
 import { ENGINE_LOOP_MINUTES_KEY, ENGINE_START_DAY_KEY, ENGINE_MODEL_KEY, loadSettings, SETTING_KEYS, SETTINGS_FILE, setSetting, unsetSetting } from "../../src/runnerSettings.js";
 import { tempDir } from "../helpers/tempTree.js";
+import { readCompleteJsonl } from "../completeJsonl.js";
 
 const uid = process.getuid?.() ?? -1;
 const SID = "5a7c1d0e-3b2f-4c8a-9d41-6e0b7f2a9c13";
@@ -99,7 +100,7 @@ function setup(): World {
   const world: World = {
     dir, state, runnerState, checkout, claude, record, pids: [], specs: [], timers: [], now: { t: START },
     fakeEnv: { PATH: process.env.PATH ?? "", FAKE_RECORD: record, FAKE_SESSION: SID },
-    records: () => (existsSync(record) ? readFileSync(record, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l) as Record<string, unknown>) : []),
+    records: () => readCompleteJsonl(record),
     users: () => world.records().filter((r) => r.event === "user").map((r) => String(r.text)),
   };
   return world;

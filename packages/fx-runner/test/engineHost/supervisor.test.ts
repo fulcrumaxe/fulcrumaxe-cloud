@@ -1,4 +1,5 @@
 import { CLOSE_EXTRA_FDS } from "../../src/sandbox/serviceSandbox.js";
+import { readCompleteJsonl } from "../completeJsonl.js";
 import { fakeSpawnArgs, programStart, SCOPE_TOOLS } from "./fakeSpawnArgs.js";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -128,7 +129,7 @@ function setup(): World {
   const writeGate = (g: BridgeState): void => writeFileSync(path.join(state, BRIDGE_STATE_FILE), JSON.stringify(g), { mode: 0o600 });
   writeGate(gate);
   world.setState = (s) => writeGate({ ...gate, ...s });
-  world.records = () => (existsSync(world.record) ? readFileSync(world.record, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l) as Record<string, unknown>) : []);
+  world.records = () => readCompleteJsonl(world.record);
   world.fire = (ms) => {
     const t = [...world.timers].reverse().find((x) => x.live && x.ms === ms);
     if (t === undefined) throw new Error(`no timer of ${ms} ms`);
