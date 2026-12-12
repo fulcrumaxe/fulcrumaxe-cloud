@@ -3,8 +3,8 @@
 import type { ReactNode } from "react";
 import { hasLegalPlaceholders } from "../../lib/legal";
 
-/** One shell for both legal pages. A draft banner shows while the owner's details are still placeholders. */
-export function LegalPage({ title, updated, children }: { title: string; updated: string; children: ReactNode }) {
+/** One shell for the legal pages. A draft banner shows while the owner's details are still placeholders; a versioned page prints its id. */
+export function LegalPage({ title, updated, version, children }: { title: string; updated: string; version?: string; children: ReactNode }) {
   return (
     <main>
       {hasLegalPlaceholders() ? (
@@ -14,6 +14,7 @@ export function LegalPage({ title, updated, children }: { title: string; updated
       ) : null}
       <h1>{title}</h1>
       <p>Last updated {updated}.</p>
+      {version ? <p data-testid="legal-version">Version {version}, in effect from {updated}.</p> : null}
       {children}
     </main>
   );
