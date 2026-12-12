@@ -5,6 +5,7 @@ import { JobSignatureError, canonicalJson } from "../src/jobSignature.js";
 import { HelloMessage, MACHINE_ONBOARDING_MIN_PROTOCOL, MIN_SUPPORTED_PROTOCOL_VERSION } from "../src/messages.js";
 import { COLDSTART_STEPS } from "../src/coldstartStatus.js";
 import { PLANE_REFUSAL_CODES } from "../src/planePush/planePushRoute.js";
+import { TWIN_CREATE_STEPS, TwinCreateProgressBody, twinCreateProgressPath } from "../src/machineJobs.js";
 import { MACHINE_JOB_CAPABILITY, MACHINE_JOB_KINDS, MACHINE_JOB_MAX_LIFE_S, ENGINE_TARBALL_HOSTS, MachineJob, MachineJobClaimMessage, MachineJobClaimReply, MACHINE_JOB_FINAL_STEP, SETUP_FAILURE_CODES, SETUP_RUNNER_STEPS, SETUP_SUB_STEPS, SetupProgressBody, ENGINE_STOP_REASONS, SESSION_FAILURE_CODES, SESSION_JOB_KINDS, SESSION_JOB_STEPS, SESSION_JOB_STEP_ORDER, SESSION_START_MODES, SessionJobProgressBody, machineJobProgressPath, deviceFlowOffered, isEngineTarballUrl, loginCommandOffered, machineJobOffered, signMachineJob, taskKindOffered, verifyMachineJob, type MachineJob as Job, type RunnerOffer } from "../src/machineJobs.js";
 import { DEVICE_REGISTER_CAPABILITY, ENGINE_MIGRATE_LAYOUT_CAPABILITY, ENGINE_SESSION_CAPABILITY, MACHINE_LOGIN_CAPABILITY, PROJECT_SETUP_CAPABILITY, REPO_TOKEN_REFRESH_CAPABILITY, RUNNER_CAPABILITIES, SURVEY_CAPABILITY, TASK_KINDS, TASK_KIND_CAPABILITY } from "../src/job.js";
 
@@ -29,6 +30,7 @@ const ARGS: Record<string, unknown> = {
   twin_seed: { twin_id: ID, public: { owner: "acme", name: "widgets", gh_id: 78, default_branch: "main", head_sha: SHA }, private: { owner: "acme", name: "widgets-private", gh_id: 77 } },
   twin_publish: { twin_id: ID, public: { owner: "acme", name: "widgets", gh_id: 78, tip: SHA }, private: { owner: "acme", name: "widgets-private", gh_id: 77, base: SHA, head: "c".repeat(40) }, branch: `fx/publish-${"c".repeat(12)}`, private_set: { overlay_globs: ["docs/private/**"], install_paths: [".github/workflows/engine.yml"], blob_globs: ["assets/**"], identifier_rules_path: ".autonomous-team/ids.json", plan_data_rules_path: null } },
   memory_restore: {},
+  twin_create: { twin_request_id: ID, public: { owner: "acme", name: "widgets", gh_id: 77, default_branch: "main", head_sha: SHA }, private: { owner: "acme", name: "widgets-private" }, account: { login: "acme", github_user_id: 4242 } },
   twin_sync: { twin_id: ID, public: { owner: "acme", name: "widgets", gh_id: 78, tip: SHA }, private: { owner: "acme", name: "widgets-private", gh_id: 77, base: "c".repeat(40) }, branch: `fx/twin-sync-${SHA.slice(0, 12)}`, paths: ["src/a.ts", "docs/readme.md"], private_set: { overlay_globs: ["docs/private/**"], install_paths: [".github/workflows/engine.yml"], blob_globs: ["assets/**"], identifier_rules_path: ".autonomous-team/ids.json", plan_data_rules_path: null } },
 };
 const jobOf = (kind: string, over: Record<string, unknown> = {}): Job => ({ ...base, ...(kind === "twin_seed" || kind === "twin_publish" || kind === "twin_sync" ? { setup_id: ID } : {}), kind, args: ARGS[kind], ...over }) as Job;
@@ -245,7 +247,7 @@ describe("what a runner is offered", () => {
     const six = [DEVICE_REGISTER_CAPABILITY, PROJECT_SETUP_CAPABILITY, SURVEY_CAPABILITY, ENGINE_SESSION_CAPABILITY, MACHINE_LOGIN_CAPABILITY, REPO_TOKEN_REFRESH_CAPABILITY];
     expect(six).toEqual(["device_register_v1", "project_setup_v1", "survey_v1", "engine_session_v1", "machine_login_v1", "repo_token_refresh_v1"]);
     for (const capability of six) expect(RUNNER_CAPABILITIES).toContain(capability);
-    expect(MACHINE_JOB_CAPABILITY).toEqual({ project_setup: "project_setup_v1", engine_update: "project_setup_v1", project_remove: "project_setup_v1", engine_session_start: "engine_session_v1", engine_session_stop: "engine_session_v1", engine_session_delete: "engine_session_v1", twin_seed: "twin_v1", twin_publish: "twin_v1", twin_sync: "twin_v1", memory_restore: "mem_restore_v1" });
+    expect(MACHINE_JOB_CAPABILITY).toEqual({ project_setup: "project_setup_v1", engine_update: "project_setup_v1", project_remove: "project_setup_v1", engine_session_start: "engine_session_v1", engine_session_stop: "engine_session_v1", engine_session_delete: "engine_session_v1", twin_seed: "twin_v1", twin_publish: "twin_v1", twin_sync: "twin_v1", memory_restore: "mem_restore_v1", twin_create: "twin_v1" });
     expect(TASK_KIND_CAPABILITY).toEqual({ survey: "survey_v1" });
   });
   it("offers each kind of work to a runner with its capability and to no other", () => {
@@ -473,5 +475,50 @@ describe("D#601 memory_restore", () => {
     const old = MACHINE_JOB_KINDS.filter((k) => k !== "memory_restore");
     expect(old).not.toContain("memory_restore");
     expect(ok({ ...jobOf("memory_restore"), kind: "memory_restore_v2" })).toBe(false);
+  });
+});
+
+describe("twin_create (the private twin made on the person's machine)", () => {
+  const job = (args: Record<string, unknown> = {}, over: Record<string, unknown> = {}): Job => jobOf("twin_create", { args: { ...(ARGS["twin_create"] as object), ...args }, ...over });
+  it("is homed on the public repository, has no setup and names the account the person chose", () => {
+    expect(ok(job())).toBe(true);
+    expect(ok(job({}, { setup_id: ID }))).toBe(false);
+    expect(ok(job({ public: { ...(ARGS["twin_create"] as { public: object }).public, gh_id: 78 } }))).toBe(false);
+    expect(ok(job({}, { requires_engine: "microvm" }))).toBe(false);
+  });
+  it("never makes the public repository again, whatever the letter case", () => {
+    expect(ok(job({ private: { owner: "ACME", name: "Widgets" } }))).toBe(false);
+    expect(ok(job({ private: { owner: "acme", name: "widgets-private" } }))).toBe(true);
+  });
+  it("refuses a name that is not a repository name, an owner that is not a login, and an extra key at any depth", () => {
+    expect(ok(job({ private: { owner: "acme", name: ".." } }))).toBe(false);
+    expect(ok(job({ private: { owner: "a/b", name: "x" } }))).toBe(false);
+    expect(ok(job({ account: { login: "-bad", github_user_id: 1 } }))).toBe(false);
+    expect(ok(job({ account: { login: "acme", github_user_id: 0 } }))).toBe(false);
+    expect(ok(job({ private: { owner: "acme", name: "x", visibility: "public" } }))).toBe(false);
+  });
+  it("signs and verifies like any other machine job", () => {
+    expect(verifyMachineJob(signMachineJob(job(), "job-key-1", privateKey), keyring, RUNNER, NOW).kind).toBe("twin_create");
+  });
+});
+
+describe("TwinCreateProgressBody", () => {
+  const body = (over: Record<string, unknown>): boolean => TwinCreateProgressBody.safeParse({ seq: 0, step: "gh_check", state: "started", ...over }).success;
+  it("a failed step names its code, one of the closed list, and no other step does", () => {
+    expect(body({ state: "failed" })).toBe(false);
+    expect(body({ state: "failed", failure_code: "owner_mismatch" })).toBe(true);
+    expect(body({ state: "failed", failure_code: "git said no" })).toBe(false);
+    expect(body({ failure_code: "name_taken" })).toBe(false);
+  });
+  it("the new repository's id rides on the create step ok only and the pushed head on the push step ok only", () => {
+    expect(body({ step: "create", state: "ok", private_gh_id: 9, repo_created: true })).toBe(true);
+    expect(body({ step: "push", state: "ok", private_gh_id: 9 })).toBe(false);
+    expect(body({ step: "push", state: "ok", head_sha: SHA })).toBe(true);
+    expect(body({ step: "clone", state: "ok", head_sha: SHA })).toBe(false);
+    expect(body({ step: "create", state: "ok", extra: 1 })).toBe(false);
+  });
+  it("the steps run gh_check, clone, create, push, done and the path is keyed by the job", () => {
+    expect([...TWIN_CREATE_STEPS]).toEqual(["gh_check", "clone", "create", "push", "done"]);
+    expect(twinCreateProgressPath(ID)).toBe(`/api/runner/machine-job/${ID}/twin-create-progress`);
   });
 });

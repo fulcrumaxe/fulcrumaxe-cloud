@@ -37,7 +37,7 @@ export interface TwinSeedDeps {
 }
 
 const FULL = /^[0-9a-f]{40}$/;
-const LOCAL = "refs/fx-twin/head";
+export const LOCAL = "refs/fx-twin/head";
 class Stop extends Error {
   constructor(readonly sub: "twin_fetch" | "push", readonly code: "twin_head_moved" | "twin_too_large" | "twin_not_empty" | "twin_fetch_failed" | "push_failed", readonly reason: string) {
     super(code);
@@ -45,7 +45,7 @@ class Stop extends Error {
 }
 
 /** The bytes of every object in the scratch repository (loose and packed), as `count-objects -v` counts them in KiB. */
-async function storedBytes(git: Git, repo: string): Promise<number> {
+export async function storedBytes(git: Git, repo: string): Promise<number> {
   const out = await git.run("mirror_failed", ["-C", repo, "count-objects", "-v"]);
   const kib = (key: string): number => Number(out.match(new RegExp(`^${key}: (\\d+)$`, "m"))?.[1] ?? Number.NaN);
   const total = (kib("size") + kib("size-pack") + kib("size-garbage")) * 1024;
@@ -53,7 +53,7 @@ async function storedBytes(git: Git, repo: string): Promise<number> {
   return total;
 }
 
-function targetOf(deps: TwinSeedDeps, repo: { id: string; owner: string; name: string }): { url: string; target: URL } {
+export function targetOf(deps: Pick<TwinSeedDeps, "remoteUrl">, repo: { id: string; owner: string; name: string }): { url: string; target: URL } {
   const url = (deps.remoteUrl ?? githubUrl)(repo);
   const target = new URL(url);
   // https only; plain http is for a test server on loopback (a replaced `remoteUrl`)

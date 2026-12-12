@@ -10,7 +10,7 @@ import {
   APP_PUBLISH_CAPABILITY, CONFLICT_FACTS_CAPABILITY, DISCOVERY_ANALYST_CAPABILITY, ENGINE_BRIDGE_CAPABILITY, ENGINE_MIGRATE_LAYOUT_CAPABILITY, ENGINE_SESSION_CAPABILITY, REPO_TOKEN_REFRESH_CAPABILITY, PROJECT_SETUP_CAPABILITY, TWIN_CAPABILITY, PLATFORM_FACT_HELLO_CAPABILITY, PLATFORM_FACT_CAPABILITY, ENGINE_CARRY_CAPABILITY, SURVEY_CAPABILITY, SURVEY_PUBLIC_CAPABILITY, KVM_FACT_HELLO_CAPABILITY, PREFLIGHT_HELLO_CAPABILITY, HEARTBEAT_INVENTORY_HELLO_CAPABILITY, ENGINE_LEASE_HELLO_CAPABILITY, ENGINE_LEASE_CAPABILITY, type EngineLease, WATCH_MODE_HELLO_CAPABILITY, ORDERED_FACTS_CAPABILITY, OVERLAP_FACTS_CAPABILITY, TIP_PUBLISH_CAPABILITY, MEM_PROPOSAL_CAPABILITY, MEM_SYNC_CAPABILITY, MEMORY_SYNC_PATH, MemorySyncMessage, MemorySyncReply, MemorySyncDownReply, MEMORY_PROPOSALS_PATH, MemoryProposalsMessage, MemoryProposalsReply, MEMORY_LIMIT_CAPABILITY, PLANE_MERGE_CAPABILITY, PLANE_MERGE_QUEUE_CAPABILITY, PLANE_MERGE_CLAIM_PATH, PLANE_MERGE_REPORT_PATH, PLANE_MERGE_VERIFY_PATH, PlaneMergeClaimMessage, PlaneMergeClaimReply, PlaneMergeReportMessage, PlaneMergeReportReply, PlaneMergeRetryReply, PlaneMergeVerifyMessage, PlaneMergeVerifyReply,
   BROWSER_CHROME_CAPABILITY, BROWSER_PLAYWRIGHT_CAPABILITY, DEPLOY_ORDER_CAPABILITY, DEPLOY_ORDER_CLAIM_PATH, DEPLOY_ORDER_REPORT_PATH, DeployOrderClaimMessage, DeployOrderClaimReply, DeployOrderReportMessage, DeployOrderReportReply,
   PLANE_PUSH_PAIRING_PATH, PLANE_PUSH_REPORT_PATH, PLANE_PUSH_TOKEN_PATH, PlanePushPairingMessage, PlanePushPairingReply, PlanePushReportMessage, PlanePushReportReply, PlanePushTokenMessage, PlanePushTokenReply, type ClaimCapacity, type ContextLedgerWire, type DoneCheck, type LocalOnlyEvent, type SandboxUnavailableReason, type SignedJob, type StopReason,
-  APP_BACKEND_DESIRED_PATH, APP_BACKEND_FILE_PATH, APP_BACKEND_SECRETS_PATH, APP_BACKEND_STATE_PATH, AppBackendClaimReply, AppBackendFileRequest, AppBackendStateReply, AppBackendStateReport, type SignedAppBackendJob, MACHINE_JOB_CLAIM_PATH, MachineJobClaimMessage, MachineJobClaimReply, MAX_PLAN_BYTES, SessionJobProgressBody, SetupProgressBody, SetupProgressReply, SetupPushTokenMessage, SetupPushTokenReply, REPO_TOKEN_PATH, REPO_TOKEN_STOP_PATH, RepoTokenMessage, RepoTokenReply, RepoTokenStopReply, machineJobProgressPath, setupPlanPath, setupProgressPath, setupPushTokenPath, type SignedMachineJob,
+  APP_BACKEND_DESIRED_PATH, APP_BACKEND_FILE_PATH, APP_BACKEND_SECRETS_PATH, APP_BACKEND_STATE_PATH, AppBackendClaimReply, AppBackendFileRequest, AppBackendStateReply, AppBackendStateReport, type SignedAppBackendJob, MACHINE_JOB_CLAIM_PATH, MachineJobClaimMessage, MachineJobClaimReply, MAX_PLAN_BYTES, SessionJobProgressBody, SetupProgressBody, SetupProgressReply, SetupPushTokenMessage, SetupPushTokenReply, REPO_TOKEN_PATH, REPO_TOKEN_STOP_PATH, RepoTokenMessage, RepoTokenReply, RepoTokenStopReply, machineJobProgressPath, twinCreateProgressPath, TwinCreateProgressBody, setupPlanPath, setupProgressPath, setupPushTokenPath, type SignedMachineJob,
   GITHUB_IDENTITY_PATH, GithubIdentityMessage, GithubIdentityReply,
   APP_RELAY_ANSWER_PATH, APP_RELAY_CLAIM_PATH, AppRelayAnswerReply, AppRelayAnswerRequest, AppRelayClaimReply, type AppRelayClaimedCall,
 } from "@fulcrumaxe/runner-protocol";
@@ -181,6 +181,8 @@ export interface RunnerClient {
   setupProgress(setupId: string, body: SetupProgressBody): Promise<SetupProgressResult>;
   /** D#845 ON-13a1: a session job's report, keyed by its own job id (the cloud's machine-job route); the replies are `setupProgress`'s. */
   machineJobProgress(jobId: string, body: SessionJobProgressBody): Promise<MachineJobProgressResult>;
+  /** D#845: the report of a twin create, keyed by its job (it has no setup). */
+  twinCreateProgress(jobId: string, body: TwinCreateProgressBody): Promise<MachineJobProgressResult>;
   setupPlan(setupId: string, version: number): Promise<SetupPlanResult>;
   /** D#845 MC-8b. The two signed calls of one Claude sign-in request: report the link or the end, and take the person's code (once). */
   machineLoginReport(requestId: string, report: MachineLoginReport): Promise<MachineLoginReportResult>;
@@ -626,6 +628,18 @@ export function createRunnerClient(config: RunnerClientConfig): RunnerClient {
       const parsed = SessionJobProgressBody.safeParse(body);
       if (!parsed.success || !UUID_TEXT.test(jobId)) return fail(undefined, "invalid_message");
       const reply = await send(machineJobProgressPath(jobId), parsed.data);
+      if (reply?.status === 200) return SetupProgressReply.safeParse(reply.body).success ? { kind: "recorded" } : fail(reply, "invalid_reply");
+      if (reply?.status === 404 || reply?.status === 409) {
+        const code = errorCodeOf(reply.body);
+        return { kind: "refused", status: reply.status, ...(code === undefined ? {} : { code }) };
+      }
+      return fail(reply);
+    },
+
+    async twinCreateProgress(jobId, body) {
+      const parsed = TwinCreateProgressBody.safeParse(body);
+      if (!parsed.success || !UUID_TEXT.test(jobId)) return fail(undefined, "invalid_message");
+      const reply = await send(twinCreateProgressPath(jobId), parsed.data);
       if (reply?.status === 200) return SetupProgressReply.safeParse(reply.body).success ? { kind: "recorded" } : fail(reply, "invalid_reply");
       if (reply?.status === 404 || reply?.status === 409) {
         const code = errorCodeOf(reply.body);

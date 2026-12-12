@@ -34,9 +34,9 @@ describe("twin_v1 on the build and on the hello", () => {
     expect(HelloMessage.safeParse({ ...base, capabilities: [...RUNNER_BUILD_CAPABILITIES] }).success).toBe(true);
   });
 
-  it("is listed only while run.ts registers a handler for every job kind it gates (seed, publish and sync)", () => {
+  it("is listed only while run.ts registers a handler for every job kind it gates (seed, publish, sync and create)", () => {
     const kinds = Object.entries(MACHINE_JOB_CAPABILITY).filter(([, cap]) => cap === TWIN_CAPABILITY).map(([kind]) => kind).sort();
-    expect(kinds).toEqual(["twin_publish", "twin_seed", "twin_sync"]);
+    expect(kinds).toEqual(["twin_create", "twin_publish", "twin_seed", "twin_sync"]);
     const run = readFileSync(new URL("../../src/commands/run.ts", import.meta.url), "utf8");
     const registered = /handlers: \{([^\n]*)\}/.exec(run.slice(run.indexOf("createMachineJobDispatcher({")))?.[1] ?? "";
     for (const kind of kinds) expect(registered, `run.ts registers no handler for ${kind}`).toContain(`${kind}: `);
