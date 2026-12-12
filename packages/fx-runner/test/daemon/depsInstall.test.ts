@@ -374,7 +374,7 @@ describe("failures never throw and never leave a process behind", () => {
     put("pnpm-lock.yaml", PNPM_LOCK);
     const r = installer();
     expect(await r.run()).toEqual({ kind: "failed", why: "exit" });
-    expect(r.said).toHaveLength(1);
+    expect(r.said.filter((l) => !l.includes("off the tool search path"))).toHaveLength(1);
     expect(r.said[0]).toMatch(/^fx-runner: dependency install failed \(deps_install_failed: exit, exit 3\)/);
     expect(r.said[0]!.length).toBeLessThan(700);
     expect(r.said[0]).not.toContain("ghp_");
@@ -502,7 +502,7 @@ describe("a repository's packageManager field does not switch pnpm", () => {
     put("pnpm-lock.yaml", PNPM_LOCK);
     const r = installer();
     expect(await r.run()).toEqual({ kind: "failed", why: "exit" });
-    expect(r.said).toEqual([`fx-runner: dependency install failed (deps_install_failed: exit, exit 1): ${LOCKFILE_OTHER_PNPM_LINE}`]);
+    expect(r.said.filter((l) => !l.includes("off the tool search path"))).toEqual([`fx-runner: dependency install failed (deps_install_failed: exit, exit 1): ${LOCKFILE_OTHER_PNPM_LINE}`]);
   });
 });
 
@@ -539,6 +539,28 @@ describe("D#587 CWE-426: the package manager is started only from a copy the log
       plantTool(good, manager);
       const { calls } = await run(manager, `${bad}:${good}`, scratchTrust(root, { [path.join(realpathSync(root), "other-bin")]: 4242 }));
       expect(calls).toEqual([path.join(realpathSync(good), manager)]);
+    });
+  }
+
+  for (const manager of ["pnpm", "npm"] as const) {
+    it(`${manager}: the install child's whole PATH is filtered: the planted writable directory is dropped, the trusted ones stay in order (CWE-426)`, async () => {
+      const planted = closedDir(path.join(root, "planted-bin"));
+      chmodSync(planted, 0o775);
+      const good = path.join(root, "good-bin");
+      plantTool(good, manager);
+      const later = closedDir(path.join(root, "later-bin"));
+      put(manager === "pnpm" ? "pnpm-lock.yaml" : "package-lock.json", manager === "pnpm" ? PNPM_LOCK : NPM_LOCK);
+      vi.stubEnv("PATH", [planted, good, later].join(":"));
+      const seen: string[] = [];
+      const r = installer({ capture: async (_command, _args, env) => (seen.push(env.PATH ?? ""), { code: 127, tail: "git: command not found", timedOut: false, aborted: false }), trust: scratchTrust(root) });
+      expect(await r.run()).toEqual({ kind: "failed", why: "exit" });
+      expect(seen).toHaveLength(1);
+      const entries = seen[0]!.split(":");
+      expect(entries).not.toContain(planted);
+      expect(entries.filter((entry) => entry === realpathSync(good) || entry === good || entry === later)).toEqual([...entries.filter((entry) => entry === good || entry === realpathSync(good)), later]);
+      expect(entries.indexOf(later)).toBeGreaterThan(entries.findIndex((entry) => entry === good || entry === realpathSync(good)));
+      expect(r.said.filter((line) => line.includes("off the tool search path"))).toEqual(["fx-runner: left 1 folder off the tool search path because other accounts can write to it"]);
+      expect(r.said.join("\n")).not.toContain(root);
     });
   }
 

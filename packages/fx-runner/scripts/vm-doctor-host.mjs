@@ -12,10 +12,11 @@ import { createHash } from "node:crypto";
 import { socketPath } from "../src/vm/unitRender.js";
 import { createHostBootFacts } from "./vm-boot-host.mjs";
 
-const ENV = { PATH: process.env.PATH ?? "", LC_ALL: "C" };
+// read when a child starts, never at load: bin/entryPath.mjs filters process.env.PATH, and a load-time copy would keep the raw one (CWE-426)
+const childEnv = () => ({ ...(process.env.PATH === undefined ? {} : { PATH: process.env.PATH }), LC_ALL: "C" });
 const run = (file, args) =>
   new Promise((resolve) => {
-    execFile(file, args, { env: ENV, encoding: "utf8", timeout: 5000, maxBuffer: 1 << 20 }, (error, stdout) => resolve({ code: error === null ? 0 : (typeof error.code === "number" ? error.code : -1), stdout }));
+    execFile(file, args, { env: childEnv(), encoding: "utf8", timeout: 5000, maxBuffer: 1 << 20 }, (error, stdout) => resolve({ code: error === null ? 0 : (typeof error.code === "number" ? error.code : -1), stdout }));
   });
 
 const gone = (e) => e?.code === "ENOENT" || e?.code === "ENOTDIR";

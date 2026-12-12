@@ -7,7 +7,7 @@ import type { ClaudeLoginHost, LoginChild, LoginSpawnSpec } from "../../src/daem
 import { ghTrustRefusal, locateTrustedGh, trustedGhStart } from "../../src/daemon/ghLoginTrust.js";
 import { userOwnedRefusal } from "../../src/sandbox/userOwnedTools.js";
 import { tempDir } from "../helpers/tempTree.js";
-import { closedDir, plantInterpreterCase, plantTool, scratchTrust } from "../helpers/userTrust.js";
+import { acceptAllTrust, closedDir, plantInterpreterCase, plantTool, scratchTrust } from "../helpers/userTrust.js";
 
 /**
  * D#587 follow-up (CWE-426), the GitHub sign-in. REAL spawns over a real scratch tree: an earlier directory on the search path that its group can write holds a planted `script` and a planted `gh`, a later closed directory
@@ -271,7 +271,7 @@ describe("the trust functions", () => {
   });
 
   it("only trusted directories are put in front of the PATH", () => {
-    const host: Pick<ClaudeLoginHost, "env" | "trustedGhStart"> = { env: () => ({ PATH: "/evil:/usr/bin" }), trustedGhStart: () => ({ ok: true, script: undefined, frontDirs: ["/trusted-node"] }) };
+    const host: Pick<ClaudeLoginHost, "env" | "trustedGhStart" | "trust"> = { trust: acceptAllTrust(), env: () => ({ PATH: "/evil:/usr/bin" }), trustedGhStart: () => ({ ok: true, script: undefined, frontDirs: ["/trusted-node"] }) };
     const plan = ghLaunchPlan(host, "/opt/gh/bin/gh", false)!;
     expect(plan.env["PATH"]!.split(":").slice(0, 2)).toEqual(["/trusted-node", "/opt/gh/bin"]);
   });

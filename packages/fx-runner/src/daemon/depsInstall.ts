@@ -23,7 +23,7 @@ import path from "node:path";
 import { redactShapes } from "@fulcrumaxe/runner-protocol";
 import type { InstallCapture } from "./engineKit.js";
 import { findTools } from "./nixShell.js";
-import { realUserTrust, resolveGuardedToolAmong, withFrontPathDirs, type UserTrust } from "../sandbox/userOwnedTools.js";
+import { realUserTrust, resolveGuardedToolAmong, filterPathDirs, leftOffPathLine, withFrontPathDirs, type UserTrust } from "../sandbox/userOwnedTools.js";
 import { realPathOrUndefined } from "../sandbox/probeHost.js";
 import { installEnv, type CleanEnvOptions } from "../job/cleanEnv.js";
 import { checkNpmLock, checkNpmrc, checkPnpmLock, checkWorkspaceYaml, type LockRefusal } from "../job/lockfileCheck.js";
@@ -295,7 +295,8 @@ export function createDepsInstaller(deps: DepsInstallerDeps): DepsInstaller {
       });
       // Host side: this runs outside any sandbox, as the login user. The package manager comes only from a copy the login user or root owns, in directories only they can change (`resolveUserOwnedToolAmong`, the rule for a
       // user-owned install such as nvm or a Nix profile, not root-only): a copy another user can plant earlier on the PATH is skipped, and when no trusted copy exists nothing is started.
-      const found = resolveGuardedToolAmong(manager, findTools(manager, env.PATH ?? ""), env.PATH ?? "", deps.trust ?? realUserTrust());
+      const trust = deps.trust ?? realUserTrust();
+      const found = resolveGuardedToolAmong(manager, findTools(manager, env.PATH ?? ""), env.PATH ?? "", trust);
       const binary = found.ok ? found.tool : undefined;
       const clearScratch = (): void => {
         try {
@@ -331,7 +332,9 @@ export function createDepsInstaller(deps: DepsInstallerDeps): DepsInstaller {
         }
       }
       const args = manager === "pnpm" ? pnpmArgs({ registry, storeDir, cacheDir: pnpmCache }) : ["ci", "--ignore-scripts", `--registry=${registry}`, `--cache=${npmCache}`, `--userconfig=${empty}`, `--globalconfig=${empty}`, "--no-fund", "--no-audit", "--no-update-notifier"];
-      const out = await deps.capture(binary, args, withFrontPathDirs(env, found.ok ? found.frontDirs : []), workspace, timeoutMs, OUTPUT_KEPT_CHARS, signal, undefined);
+      const filtered = filterPathDirs(withFrontPathDirs(env, found.ok ? found.frontDirs : []), trust);
+      const left = leftOffPathLine(filtered.dropped);
+      const out = await deps.capture(binary, args, filtered.env, workspace, timeoutMs, OUTPUT_KEPT_CHARS, signal, undefined);
       clearScratch();
       if (out.code === 0 && !out.timedOut && !out.aborted) {
         if (manager === "pnpm") recordNoPnpmfiles(modules);
@@ -341,6 +344,8 @@ export function createDepsInstaller(deps: DepsInstallerDeps): DepsInstaller {
       const shown = redactShapes(out.tail).split(workspace).join("<workspace>").replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, " ").trim().slice(-TAIL_SHOWN_CHARS);
       const detail = LOCKFILE_OTHER_PNPM.test(out.tail) ? LOCKFILE_OTHER_PNPM_LINE : shown;
       deps.say(`fx-runner: dependency install failed (deps_install_failed: ${why}${out.code === null ? "" : `, exit ${String(out.code)}`})${detail === "" ? "" : `: ${detail}`}`);
+      // a tool that vanished with a folder shows up only as "command not found" in the tail: the true cause goes next to it
+      if (left !== null) deps.say(left);
       return { kind: "failed", why };
     },
   };

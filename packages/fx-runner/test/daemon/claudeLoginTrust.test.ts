@@ -2,10 +2,11 @@ import { execFileSync, spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { createClaudeLoginRunner, type ClaudeLoginHost, type LoginChild, type LoginSpawnSpec } from "../../src/daemon/claudeLogin.js";
+import { childEnv, createClaudeLoginRunner, type ClaudeLoginHost, type LoginChild, type LoginSpawnSpec } from "../../src/daemon/claudeLogin.js";
 import { shellQuote, trustedLoginStart } from "../../src/daemon/claudeLoginTrust.js";
 import { findTools } from "../../src/daemon/nixShell.js";
 import { interpreterGuardedSpawn } from "../../src/engines/claude/interpreterGuard.js";
+import { realUserTrust } from "../../src/sandbox/userOwnedTools.js";
 import { tempDir } from "../helpers/tempTree.js";
 import { closedDir, plantTool, scratchTrust } from "../helpers/userTrust.js";
 
@@ -78,6 +79,7 @@ describe("sign-out", () => {
 
   const hostFor = (l: ReturnType<typeof npmLayout>, start: typeof spawn, seen: LoginSpawnSpec[]): ClaudeLoginHost => ({
     locateClaude: () => l.cli,
+    trust: scratchTrust(l.root),
     env: () => ({ HOME: l.root, PATH: `${l.evilDir}:${l.goodDir}:${process.env.PATH ?? ""}`, TERM: "xterm" }),
     trustedStart: (claude, needsScript) => trustedLoginStart({ claude, searchPath: `${l.evilDir}:${l.goodDir}:${process.env.PATH ?? ""}`, needsScript, trust: scratchTrust(l.root) }),
     launch: launchWith(start, seen),
@@ -149,6 +151,7 @@ describe.skipIf(!SCRIPT_HERE)("sign-in", () => {
   }
   const hostFor = (l: { root: string; evilDir: string; native: string }, seen: LoginSpawnSpec[], searchPath = `${l.evilDir}:${process.env.PATH ?? ""}`): ClaudeLoginHost => ({
     locateClaude: () => l.native,
+    trust: scratchTrust(l.root),
     env: () => ({ HOME: l.root, PATH: searchPath, TERM: "xterm" }),
     trustedStart: (claude, needsScript) => trustedLoginStart({ claude, searchPath, needsScript, trust: scratchTrust(l.root) }),
     launch: launchWith(spawn, seen),
@@ -233,5 +236,30 @@ describe("the pieces", () => {
     const file = plantTool(dir, "tool", "#!/bin/sh\necho \"$1\"\n");
     const out = execFileSync("sh", ["-c", `${shellQuote(file)} hi`], { encoding: "utf8" });
     expect(out.trim()).toBe("hi");
+  });
+});
+
+describe("the sign-in host's default trust (CWE-426, fail closed)", () => {
+  it("a host that gives no trust is judged by the real machine's answers: a planted group-writable directory is dropped, and so is a relative or missing one", () => {
+    const root = tempDir("fxlogintrust-default-");
+    const planted = closedDir(path.join(root, "planted"));
+    chmodSync(planted, 0o775);
+    const env = { HOME: "/h", PATH: [planted, "relative/bin", path.join(root, "absent")].join(":") };
+    const out = childEnv({}, env);
+    expect(out.PATH).toBe("");
+    expect(out).toEqual(childEnv({ trust: realUserTrust() }, env));
+    // the input is not changed, and an environment with no PATH is returned as it is
+    expect(env.PATH).toContain(planted);
+    const bare = { HOME: "/h" };
+    expect(childEnv({}, bare)).toBe(bare);
+  });
+
+  it("a host that gives its own trust keeps that answer: the trusted directory stays, the planted one goes, in order", () => {
+    const root = tempDir("fxlogintrust-given-");
+    const good = closedDir(path.join(root, "good"));
+    const planted = closedDir(path.join(root, "planted"));
+    chmodSync(planted, 0o775);
+    const later = closedDir(path.join(root, "later"));
+    expect(childEnv({ trust: scratchTrust(root) }, { PATH: [good, planted, later].join(":") }).PATH).toBe([good, later].join(":"));
   });
 });

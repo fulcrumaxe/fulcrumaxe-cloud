@@ -3,6 +3,7 @@
 // The environment is never copied, listed or passed on (test/cli/cli.test.ts checks this file). It is also where the real process
 // start, the real signal source and this program's own path are handed to `run`, `doctor` and `service`, so that nothing under
 // src/ has to name them. The two Anthropic variables reach `doctor` as names only, never as values.
+import "./entryPath.mjs"; // FIRST: filters process.env.PATH before any other module body runs (CWE-426)
 import { execFile, spawn, spawnSync } from "node:child_process";
 import { accessSync, constants as fsConstants, lstatSync, readdirSync, readFileSync, realpathSync, statfsSync } from "node:fs";
 import { userInfo } from "node:os";
@@ -71,7 +72,6 @@ import { findChromium, openHeadedBrowser } from "../src/verifyBrowser/driver.js"
 import { setPlaywrightLoader, sidecarFor } from "../src/verifyBrowser/loadPlaywright.js";
 import { sidecarLibrary } from "./sidecarLibrary.mjs";
 import { swapSidecar, unpackSidecar, verifySidecar } from "../scripts/sidecar.mjs";
-
 
 // D#6 RUNNER-CWD-1: where every program the kit starts without a directory of its own is started (a fresh empty directory under it each time),
 // and the two places such a start may never be: the home directory and this process's working directory (read at each start). No home, no launches.
@@ -290,6 +290,7 @@ const loginKillPorts = {
   },
   after: (ms, fn) => void setTimeout(fn, ms),
 };
+const pathOf = (env) => (env.PATH === undefined ? {} : { PATH: env.PATH });
 const claudeLoginEnv = () =>
   Object.fromEntries(
     Object.entries({ HOME: process.env.HOME, USER: process.env.USER, LOGNAME: process.env.LOGNAME, LANG: process.env.LANG, LC_ALL: process.env.LC_ALL, TMPDIR: process.env.TMPDIR, TERM: "xterm", COLUMNS: "200" }).filter(([, v]) => v !== undefined),
@@ -310,7 +311,8 @@ const claudeLogin = {
   trust: realUserTrust(),
   // The trusted directories for the front of a `gh` child's PATH and, for the sign-in, the trusted absolute `script`, judged again at the moment of each start.
   trustedGhStart: (gh, needsScript) => trustedGhStart({ gh, searchPath: cleanEnv({ mode: "subscription" }).PATH ?? "", needsScript }),
-  env: () => ({ ...claudeLoginEnv(), PATH: cleanEnv({ mode: "subscription" }).PATH ?? "" }),
+  // no PATH key when there is none: an empty PATH searches the working directory
+  env: () => ({ ...claudeLoginEnv(), ...pathOf(cleanEnv({ mode: "subscription" })) }),
   // CWE-426: the trusted interpreter's directories and the trusted absolute `script`, decided here once per start (the runner puts them first on the child's PATH and quotes the absolute CLI path into the sign-in command).
   trustedStart: (claude, needsScript) => trustedLoginStart({ claude, searchPath: cleanEnv({ mode: "subscription" }).PATH ?? "", needsScript }),
   launch: (spec) => {

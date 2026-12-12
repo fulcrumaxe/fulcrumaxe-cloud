@@ -29,7 +29,7 @@ export const vmBuildHost = {
     new Promise((resolve) => {
       // PATH, and LD_LIBRARY_PATH for a machine (NixOS) where mke2fs finds libarchive, which it loads at run time, outside the system paths
       const loader = process.env.LD_LIBRARY_PATH === undefined ? {} : { LD_LIBRARY_PATH: process.env.LD_LIBRARY_PATH };
-      execFile(file, [...args], { env: { PATH: process.env.PATH ?? "", ...loader, ...env }, maxBuffer: 256 * 1024 * 1024, encoding: "utf8" }, (error, stdout, stderr) => {
+      execFile(file, [...args], { env: { ...(process.env.PATH === undefined ? {} : { PATH: process.env.PATH }), ...loader, ...env }, maxBuffer: 256 * 1024 * 1024, encoding: "utf8" }, (error, stdout, stderr) => {
         resolve({ code: error === null ? 0 : typeof error.code === "number" ? error.code : null, output: `${stdout}${stderr}` });
       });
     }),
