@@ -395,7 +395,8 @@ export const SHIP_FORBIDDEN_SIGNIN_RULES = [
 // build classified as first-party. This list grows only by a D#37
 // Correction (the Vercel app's entry was added with D#598 P8d-3b).
 // The Machines app's Hetzner token box joined by D#37 Correction (D#845 Ruling 86): a provider token pasted once, masked, never shown back.
-export const SHIP_PASSWORD_INPUT_ALLOWED_PATHS = Object.freeze(["apps/model-key/model-key-app.js", "apps/vercel/vercel-app.js", "apps/runners/runners-app.js"]);
+// The Custom Apps window's backend secret fields joined by D#37 Correction (owner ruling 2026-12-12, D#473 FA-16b): write-only masked fields for an app's own secrets, cleared after save, set or not set shown only, no reveal or copy, sent straight to the sealing route, never a sign-in surface.
+export const SHIP_PASSWORD_INPUT_ALLOWED_PATHS = Object.freeze(["apps/model-key/model-key-app.js", "apps/vercel/vercel-app.js", "apps/runners/runners-app.js", "apps/custom-apps/custom-apps-app.js"]);
 
 /**
  * Runs SHIP_FORBIDDEN_SIGNIN_RULES against a file's raw bytes, decoded
