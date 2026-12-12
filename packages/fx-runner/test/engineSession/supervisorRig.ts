@@ -1,4 +1,4 @@
-import { withRootTrust } from "../helpers/fakeSandboxHost.js";
+import { ROOT_TRUST, withRootTrust } from "../helpers/fakeSandboxHost.js";
 import { execFile, spawn } from "node:child_process";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -18,11 +18,12 @@ import { sessionNameOf } from "../../src/engineSession/lifecycle.js";
 import { engineSessionPolicy } from "../../src/engineSession/sessionPolicy.js";
 import { createStandardSessionParts, engineSessionUnit, onTmpfs, type StandardSessionParts } from "../../src/engineSession/standardTier.js";
 import { unixSocketFilter } from "../../src/sandbox/checkSeccomp.js";
-import { detectScopeSupport } from "../../src/sandbox/jobLimits.js";
+import { detectScopeSupport, trustIo } from "../../src/sandbox/jobLimits.js";
 import { createSandboxHost } from "../../src/sandbox/probeHost.js";
 import { egressSocketPath } from "../../src/vm/egress/proxy.js";
 import { ENGINE_FILTER_FILE, rootNameOf, type HostGuest, type HostGuestDeps } from "../../src/setup/hostGuest.js";
-import { checkCanLaunch } from "../helpers/bwrapProbe.js";
+import { APPARMOR_BWRAP_PROFILE, APPARMOR_BWRAP_SENTENCE } from "../../src/sandbox/nestedProbe.js";
+import { checkCanLaunch, nestedBwrapBlocked } from "../helpers/bwrapProbe.js";
 
 /**
  * D#587 bug 21 (the Ruling 115 proof), with REAL bubblewrap and a REAL systemd user scope: the supervisor is the held program at the OUTER, unfiltered level and every host it starts runs in an INNER bubblewrap (an AF_INET-only filter read from a
@@ -35,12 +36,29 @@ export const run: GitCapture = (command, args, env) =>
   new Promise((resolve) => execFile(command, [...args], { env, timeout: 10_000 }, (error, stdout) => resolve({ code: error === null ? 0 : typeof error.code === "number" ? error.code : null, stdout, timedOut: false })));
 const SCOPES = XDG === undefined ? undefined : await detectScopeSupport({ platform: "linux", uid: process.getuid?.(), runtimeDir: XDG, searchPath: "/run/current-system/sw/bin:/usr/bin:/bin", capture: run, isDir: (d) => existsSync(d), readText: (f) => (existsSync(f) ? readFileSync(f, "utf8") : undefined) });
 export const tools = SCOPES?.ok === true ? SCOPES.tools : undefined;
-const bwrapOk = BWRAP !== undefined && checkCanLaunch(BWRAP);
-export const usable = bwrapOk && tools !== undefined && XDG !== undefined && onTmpfs(XDG);
+const bwrapOk = BWRAP !== undefined && checkCanLaunch(BWRAP, trustIo(ROOT_TRUST));
+/** The rig can be set up: a bubblewrap that makes namespaces, a systemd user scope, a tmpfs runtime directory. */
+const up = bwrapOk && tools !== undefined && XDG !== undefined && onTmpfs(XDG);
+/** Ubuntu's bubblewrap profile refuses the standard tier's inner level here (D#587, 12-11): the suites cannot run, and each registers one case that asserts the refusal in its place. */
+const nestedBlocked = up && nestedBwrapBlocked(BWRAP);
+export const usable = up && !nestedBlocked;
 /** `FX_REQUIRE_REAL_BWRAP=1` (the local gate): a machine where these suites cannot run FAILS them instead of skipping, so a receipt can never come from a run where everything skipped. */
 const required = process.env["FX_REQUIRE_REAL_BWRAP"] === "1";
 export const describeReal = (name: string, fn: () => void): void => {
   if (usable) describe(name, fn);
+  // A machine whose AppArmor profile refuses the inner level cannot run the tier, and says so: the start is refused up front with the profile's own word (never a holder that failed). Under the local gate
+  // (FX_REQUIRE_REAL_BWRAP=1) a refusal is not a run of the whole tier, so it fails there like any other machine that cannot run these.
+  else if (nestedBlocked && !required) describe(name, () => it("on this machine Ubuntu's bubblewrap profile refuses the inner sandbox level: the start is refused up front as apparmor_bwrap_profile, with its sentence, and nothing is left running", async () => {
+    const w = world();
+    try {
+      const refused = await begin(w).then(() => undefined, (error: unknown) => error);
+      expect(refused).toMatchObject({ name: "StandardSessionRefused", code: APPARMOR_BWRAP_PROFILE });
+      expect((refused as Error).message).toBe(`${APPARMOR_BWRAP_PROFILE}: ${APPARMOR_BWRAP_SENTENCE}`);
+      expect(await procs(w.unit)).toEqual([]);
+    } finally {
+      await finish(w).catch(() => undefined); // fx-swallow-ok: the session may not exist after a refused start
+    }
+  }, 60_000));
   else if (required) describe(name, () => it("needs a usable bubblewrap and a systemd user scope on a tmpfs runtime directory (FX_REQUIRE_REAL_BWRAP=1)", () => { throw new Error("real bubblewrap or the user scope is not usable here"); }));
   else describe.skip(name, fn);
 };
@@ -153,7 +171,7 @@ export async function until<T>(what: string, f: () => T | undefined | false | Pr
 
 export function useRig(): void {
 beforeAll(() => {
-  if (!usable) return;
+  if (!up) return;
   base = mkdtempSync(path.join(realpathSync(homedir()), ".b21p2-"));
   home = path.join(base, "home");
   stateDir = path.join(base, "state");
@@ -177,7 +195,7 @@ beforeAll(() => {
   buildSync({ entryPoints: [path.join(__dirname, "..", "..", "bin", "fx-runner.mjs")], bundle: true, platform: "node", format: "cjs", target: "node22", outfile: bundle, logLevel: "silent", define: { "import.meta.url": JSON.stringify(pathToFileURL(bundle).href), __FX_BUILD_EPOCH__: '"0"' } });
 }, 60_000);
 afterAll(() => {
-  if (usable) rmSync(base, { recursive: true, force: true });
+  if (up) rmSync(base, { recursive: true, force: true });
 });
 }
 

@@ -1,5 +1,11 @@
 import { spawnSync } from "node:child_process";
-import { accessSync, constants, existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { trustIo } from "../../src/sandbox/jobLimits.js";
+import { SandboxRefused } from "../../src/sandbox/platform.js";
+import { resolveSandboxTools } from "../../src/sandbox/select.js";
+import type { CloserPythonIo } from "../../src/sandbox/serviceSandbox.js";
+import { NESTED_INNER_ARGS, classifyNested } from "../../src/sandbox/nestedProbe.js";
+import { APPARMOR_LOADED_PATH, UBUNTU_PROFILE_PATH, loadedProfileNames } from "../../src/sandbox/sandboxFix.js";
 
 /**
  * Whether bubblewrap can really create the namespaces the runner's own views ask for, here. Finding a `bwrap` binary is not enough: a host that has one but
@@ -68,34 +74,50 @@ export function bwrapCanCreateNamespaces(bwrap: string | undefined): boolean {
   return ok;
 }
 
+const OUTER_LEVEL = ["--die-with-parent", "--new-session", "--unshare-user", "--unshare-pid", "--unshare-net", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"];
+
+/**
+ * Whether Ubuntu's AppArmor profile for bubblewrap (`bwrap-userns-restrict`) is what stops the second sandbox level here (D#587, 12-11): the outer bubblewrap works, the inner one the standard tier starts
+ * inside it is refused a namespace. This is the test side's own oracle, written from the facts and not from the product's probe: it runs the two levels directly with the runner's flags and reads the same two facts
+ * the product reads (the kernel's profile list when it can be read, Ubuntu's profile file otherwise), through `classifyNested`, which the unit test pins over captured output. A suite that needs the inner level asserts the refusal
+ * on a machine where this is true, instead of failing with `holder_failed` or skipping.
+ */
+export function nestedBwrapBlocked(bwrap: string | undefined): boolean {
+  if (bwrap === undefined || insideRunnerJob()) return false;
+  const out = spawnSync(bwrap, [...OUTER_LEVEL, "--", bwrap, ...NESTED_INNER_ARGS, "--", "true"], { encoding: "utf8", timeout: 20_000 });
+  const profiles = (): string | undefined => {
+    try {
+      return readFileSync(APPARMOR_LOADED_PATH, "utf8");
+    } catch {
+      // fx-swallow-ok: the kernel's list is root-only on most machines; unreadable is the answer the classifier is given
+      return undefined;
+    }
+  };
+  return classifyNested({ code: out.status, output: `${out.stdout}\n${out.stderr}`, loaded: loadedProfileNames(profiles()), ubuntuProfileFile: existsSync(UBUNTU_PROFILE_PATH) }).kind === "blocked";
+}
+
 /** Why a suite skipped, printed when the probe fails. */
 export const BWRAP_SKIP_REASON = "bwrap cannot create namespaces here";
 
 /** Why a suite skipped inside a runner job. */
 export const JOB_SKIP_REASON = "inside a runner job (FX_RUNNER_JOB=1): the nested bubblewrap view fails here";
 
-/** Why a suite that starts the runner's check skipped without socat. */
-export const SOCAT_SKIP_REASON = "socat is not on PATH here: the runner refuses a check without it (socat_missing), as it must";
-
 /**
  * Whether the machine can start the runner's check at all. `bwrapCanCreateNamespaces` is not enough: `host.checkLaunch` resolves bubblewrap AND socat on the search path
- * (`resolveSandboxTools`) and refuses a check when either is missing, which is the product working as designed. The hosted ubuntu-26.04 image ships bubblewrap but not
- * socat, and the suites that call `checkLaunch` then failed with "no launch". They skip with a named reason instead.
+ * (`resolveSandboxTools`, the trust rule included) and refuses a check when either is missing or has no copy only root can change, which is the product working as designed.
+ * The hosted ubuntu-26.04 image ships bubblewrap (/usr/bin) but not socat, and the CI dev shell's socat is a Nix store path that is not reached through the system's own links,
+ * so the runner refuses it (`socat_untrusted`) and the suites that call `checkLaunch` failed with "no launch". They skip with the refusal's own sentence instead.
+ * `io` is the trust the suite's own host answers with: the real one by default; `trustIo(ROOT_TRUST)` for a suite that builds its host with `withRootTrust`.
  */
-export function checkCanLaunch(bwrap: string | undefined): boolean {
+export function checkCanLaunch(bwrap: string | undefined, io: CloserPythonIo = trustIo({})): boolean {
   if (!bwrapCanCreateNamespaces(bwrap)) return false;
-  const found = (process.env["PATH"] ?? "").split(":").some((dir) => {
-    if (dir === "") return false;
-    try {
-      accessSync(`${dir}/socat`, constants.X_OK);
-      return true;
-    } catch {
-      return false;
-    }
-  });
-  if (!found) {
-    console.info(`[skip] ${SOCAT_SKIP_REASON}`);
-    return unusableBwrap(SOCAT_SKIP_REASON);
+  try {
+    resolveSandboxTools(process.env["PATH"] ?? "", {}, io);
+    return true;
+  } catch (error) {
+    if (!(error instanceof SandboxRefused)) throw error;
+    const reason = `the runner refuses the sandbox tools on this PATH (${error.code}): ${error.message.replace(/^[a-z_]+: /, "")}`;
+    console.info(`[skip] ${reason}`);
+    return unusableBwrap(reason);
   }
-  return found;
 }

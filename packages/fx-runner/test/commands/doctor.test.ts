@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { CLOSER_PYTHON_MISSING, CLOSER_PYTHON_OWNER, CLOSER_PYTHON_PARENT, CLOSER_PYTHON_SCRIPT, CLOSER_PYTHON_UNCHECKED, CLOSER_PYTHON_WRITABLE } from "../../src/sandbox/serviceSandbox.js";
 import { randomUUID } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -17,6 +17,7 @@ import type { VmHostFacts } from "../../src/vm/limits.js";
 import { runCli } from "../../src/cli.js";
 import { MACOS_PREVIEW_NOTICE, WSL1_CONVERT_NOTICE, WSL2_NOT_CLEARED_NOTICE } from "../../src/platformSupport.js";
 import { FULL_HELP, authText, helpWithout, makeFake, type Fake } from "../engines/claude/harness.js";
+import { NESTED_INNER_ARGS } from "../../src/sandbox/nestedProbe.js";
 import { failing, fakeSandboxHost } from "../helpers/fakeSandboxHost.js";
 import { fakeWslMachine } from "../helpers/fakeWslMachine.js";
 import { findOnPath } from "../helpers/findOnPath.js";
@@ -486,7 +487,8 @@ describe("the sandbox check", () => {
     const host = fakeSandboxHost();
     const result = await doctor({ host: { sandbox: host } });
     expect(sandboxLines(result.out)).toEqual(["PASS  Sandbox:           a test command ran inside the job's sandbox rules (bubblewrap)"]);
-    expect(host.calls).toHaveLength(1);
+    // the job-level test command, then the engine tier's nested layer once (D#587)
+    expect(host.calls).toHaveLength(2);
     expect(fake.calls()).toEqual(["--version ", "--help ", "auth status"]);
   });
 
@@ -694,6 +696,47 @@ describe("the sandbox check", () => {
     const files = { ...OS("ID=ubuntu"), "/etc/apparmor.d/bwrap-userns-restrict": "", "/etc/apparmor.d/fx-runner-bwrap": "" };
     const result = await doctor({ host: { sandbox: fakeSandboxHost({ files, sysctls: restricted, outcome: denied() }) } });
     expect(result.out).toContain("delete it so it cannot shadow Ubuntu's profile");
+  });
+
+  describe("D#587 the engine's second sandbox level (Ubuntu's bwrap-userns-restrict profile)", () => {
+    /** What bubblewrap 0.11.1 said for the inner level on Ubuntu 26.04 with the stock profile loaded, as captured. */
+    const DENIED_NESTED = readFileSync(path.join(__dirname, "..", "fixtures", "bwrap-0.11.1-nested-denied.stderr.txt"), "utf8");
+    /** The sandbox probe passes (the outer level alone), the nested run is refused: every other call is answered as the host's default does. */
+    const nestedHost = (files: Record<string, string>, nested: ReturnType<typeof failing>) => {
+      const host = fakeSandboxHost({ files });
+      const plain = host.run;
+      host.run = async (command, args, env, timeoutMs) => (args.join("\0").includes(NESTED_INNER_ARGS.join("\0")) ? nested : plain(command, args, env, timeoutMs));
+      return host;
+    };
+    const ubuntu = { ...OS("ID=ubuntu"), "/etc/apparmor.d/bwrap-userns-restrict": "" };
+
+    it("a passing Sandbox line is followed by a WARN line naming the cause, the commands and the profile, and the exit code is unchanged", async () => {
+      register();
+      const result = await doctor({ host: { sandbox: nestedHost(ubuntu, failing(DENIED_NESTED)) } });
+      expect(levelOf(result.out, "Sandbox")).toBe("PASS");
+      expect(levelOf(result.out, "Engine sandbox")).toBe("WARN");
+      expect(result.out).toContain("apparmor_bwrap_profile: AppArmor's profile for bubblewrap stops the second sandbox level");
+      for (const line of ["sudo mkdir -p /etc/apparmor.d/disable", "sudo ln -sf /etc/apparmor.d/bwrap-userns-restrict /etc/apparmor.d/disable/", "sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict", "sudo apparmor_parser -r /etc/apparmor.d/fx-runner-bwrap", "userns,"]) expect(result.out).toContain(line);
+      expect(result.out).toContain("kernel.apparmor_restrict_unprivileged_userns=0 does not help");
+      expect(result.out).not.toContain("sudo sysctl");
+      expect(result.out).not.toMatch(/checks? failed/);
+    });
+
+    it("a machine that passes both levels prints no Engine sandbox line, and neither does one whose nested failure is anything else", async () => {
+      register();
+      expect(levelOf((await doctor({ host: { sandbox: fakeSandboxHost({ files: ubuntu }) } })).out, "Engine sandbox")).toBeUndefined();
+      expect(levelOf((await doctor({ host: { sandbox: nestedHost(ubuntu, failing("bwrap: Can't mount proc on /newroot/proc: Operation not permitted\n")) } })).out, "Engine sandbox")).toBeUndefined();
+      expect(levelOf((await doctor({ host: { sandbox: nestedHost(OS("ID=ubuntu"), failing(DENIED_NESTED)) } })).out, "Engine sandbox")).toBeUndefined();
+    });
+
+    it("with the kernel's list readable and naming the profile the line is certain, and without it the line says why it is likely", async () => {
+      register();
+      const readable = { ...ubuntu, "/sys/kernel/security/apparmor/profiles": "unpriv_bwrap (enforce)\nbwrap (enforce)\n" };
+      const certain = (await doctor({ host: { sandbox: nestedHost(readable, failing(DENIED_NESTED)) } })).out;
+      expect(certain).toContain("apparmor_bwrap_profile");
+      expect(certain).not.toContain("could not read the kernel's loaded-profile list");
+      expect((await doctor({ host: { sandbox: nestedHost(ubuntu, failing(DENIED_NESTED)) } })).out).toContain("could not read the kernel's loaded-profile list");
+    });
   });
 
   it("a missing bubblewrap is bwrap_missing with the install line for the distro, and nothing is started", async () => {

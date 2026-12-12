@@ -13,6 +13,7 @@ import { bwrapCanCreateNamespaces } from "../helpers/bwrapProbe.js";
 import { findOnPath } from "../helpers/findOnPath.js";
 import { tmpRoot } from "../helpers/tmpRoot.js";
 import { testLaunch } from "../helpers/launch.js";
+import { NESTED_INNER_ARGS } from "../../src/sandbox/nestedProbe.js";
 
 /**
  * D#6 C44-2: doctor's "Job shell" lines. Every shell here is the real bash -l, started with the clean environment in a throwaway HOME made with mkdtemp.
@@ -146,10 +147,13 @@ describe.skipIf(bash === undefined)("C44-2: the Job shell lines, with the real b
     vi.stubEnv("ANTHROPIC_API_KEY", "sk-ant-fake-key-0123456789");
     cleanRc();
     const seen: Array<Record<string, string>> = [];
+    const nestedRuns = new Set<number>();
     const inner = realHost(true);
-    const lines = await doctorLines({ ...inner, run: (command, args, env, timeoutMs) => (seen.push(env), inner.run(command, args, env, timeoutMs)) });
+    const lines = await doctorLines({ ...inner, run: (command, args, env, timeoutMs) => (args.join("\0").includes(NESTED_INNER_ARGS.join("\0")) ? nestedRuns.add(seen.length) : undefined, seen.push(env), inner.run(command, args, env, timeoutMs)) });
     expect(seen.length).toBeGreaterThanOrEqual(3);
-    for (const env of seen.slice(1)) {
+    // the engine tier's nested-layer test (D#587) is not a job shell: it is told apart by its arguments
+    const shells = seen.filter((_, i) => !nestedRuns.has(i));
+    for (const env of shells.slice(1)) {
       expect(env.FX_RUNNER_JOB).toBe("1");
       expect(env.HOME).toBe(home);
       expect(Object.keys(env)).not.toContain("CLAUDE_CODE_OAUTH_TOKEN");

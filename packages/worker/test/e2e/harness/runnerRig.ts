@@ -73,7 +73,10 @@ export function createRunnerRig(input: RunnerRigInput): RunnerRig {
   const binaryDir = path.dirname(input.binary);
   // Where the kit starts a program that has no directory of its own, given as the program's entry point (bin/fx-runner.mjs) gives it.
   const launch = { root: launchRoot, home, processCwd: () => process.cwd(), uid: process.getuid?.() };
-  const kit = createClaudeKit(modelNeutralSpawn, { launch });
+  // The agent here is a stand-in program that never starts a Bash call, so the engine's start-up question "can the shell sandbox start under this job's rules?" has nothing to
+  // answer about, and on a machine whose only socat is a Nix store path (the CI dev shell) the real question is refused by the tool trust rule, ending every job `sandbox_unusable`.
+  // The probe and that rule have their own tests in the runner package (`engines/claude/sandboxUnusable.test.ts`, `sandbox/trustedJobTools.test.ts`).
+  const kit = createClaudeKit(modelNeutralSpawn, { launch, bashSandboxUnusable: async () => false });
   const credentials = { mode: "subscription" } as const;
   const envOptions = { extraPathDirs: [] as string[] };
   const keepClear = mirrorKeepClear({ home, stateDir, binaryDir, workspaceRoot, tempRoot });

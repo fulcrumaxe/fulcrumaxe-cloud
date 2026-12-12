@@ -12,6 +12,8 @@ import { unixSocketFilter } from "../../src/sandbox/checkSeccomp.js";
 import { USER_RUNTIME_ROOT } from "../../src/sandbox/hostSandbox.js";
 import { createSandboxHost } from "../../src/sandbox/probeHost.js";
 import { CLOSE_EXTRA_FDS } from "../../src/sandbox/serviceSandbox.js";
+import { APPARMOR_BWRAP_PROFILE, APPARMOR_BWRAP_SENTENCE, NESTED_INNER_ARGS } from "../../src/sandbox/nestedProbe.js";
+import { UBUNTU_PROFILE_PATH } from "../../src/sandbox/sandboxFix.js";
 import { createHostGuest, createHostSetupVm, HostGuestRefused, type HostGuestDeps } from "../../src/setup/hostGuest.js";
 import { guestEnvOf } from "../../src/vm/sandboxd/guestEnv.js";
 import { socketTmpRoot } from "../helpers/tmpRoot.js";
@@ -38,7 +40,7 @@ interface Started {
 /** The closer's python3 the world hands in; `start` takes the closer's words off again so a test reads the command it started. */
 const CLOSER_PYTHON = "/opt/fictional/python3";
 
-function world(options: { code?: number | null; chunks?: Array<["stdout" | "stderr", Buffer]>; platform?: NodeJS.Platform; selfCommand?: string[] } = {}) {
+function world(options: { code?: number | null; chunks?: Array<["stdout" | "stderr", Buffer]>; platform?: NodeJS.Platform; selfCommand?: string[]; nested?: { code: number | null; tail: string } } = {}) {
   const base = mkdtempSync(path.join(socketTmpRoot(), "fxhgu-"));
   roots.push(base);
   const home = path.join(base, "home");
@@ -54,7 +56,13 @@ function world(options: { code?: number | null; chunks?: Array<["stdout" | "stde
     chmodSync(tool, 0o755);
   }
   const started: Started[] = [];
+  /** The runs of the nested-layer test (outer bubblewrap, inner bubblewrap, `true`): the guest asks it once before it starts a command, and it is kept apart from what a command is started with. */
+  const probes: Array<{ tool: string; args: string[]; env: Record<string, string> }> = [];
   const start: InstallCapture = async (tool, args, env, cwd, _limit, _tail, _signal, feed, _onLine, onData) => {
+    if (args.join("\0").includes(NESTED_INNER_ARGS.join("\0"))) {
+      probes.push({ tool, args: [...args], env });
+      return { code: options.nested?.code ?? 0, tail: options.nested?.tail ?? "", timedOut: false, aborted: false };
+    }
     // every command that is not held starts through the descriptor closer: python3 -I -S -c <closer> <keep> -- <program> <args>
     const closed = tool === CLOSER_PYTHON && args[0] === "-I" && args[1] === "-S" && args[2] === "-c" && args[3] === CLOSE_EXTRA_FDS && args[5] === "--";
     started.push({ tool: closed ? (args[6] as string) : tool, args: closed ? args.slice(7) : [...args], env, cwd, ...(closed ? { keep: Number(args[4]) } : {}), ...(feed === undefined ? {} : { feed }) });
@@ -75,7 +83,7 @@ function world(options: { code?: number | null; chunks?: Array<["stdout" | "stde
     uid: process.getuid?.(),
     closer: { ok: true, python3: CLOSER_PYTHON },
   };
-  return { deps, started, base, home, stateDir, jobsRoot, egressRoot: path.join(base, "setup-egress") };
+  return { deps, started, probes, base, home, stateDir, jobsRoot, egressRoot: path.join(base, "setup-egress") };
 }
 
 function guestOf(w: ReturnType<typeof world>) {
@@ -103,6 +111,54 @@ describe("D#587 B-9d: WSL2 networking mode", () => {
     allowed.deps.wsl = machine(true);
     await guestOf(allowed).guest.runCommand({ cmd: "true", detached: true });
     expect(allowed.started).toHaveLength(1);
+  });
+});
+
+describe("D#587 the nested sandbox level, asked once before a command starts", () => {
+  /** What bubblewrap 0.11.1 said for the inner level on Ubuntu 26.04 with the stock profile loaded, as captured. */
+  const DENIED = readFileSync(path.join(__dirname, "..", "fixtures", "bwrap-0.11.1-nested-denied.stderr.txt"), "utf8");
+  const withProfileFile = (w: ReturnType<typeof world>): void => {
+    const real = w.deps.host;
+    w.deps.host = { ...real, isFile: (target) => target === UBUNTU_PROFILE_PATH || real.isFile(target), readText: () => undefined };
+  };
+
+  it("runs the outer bubblewrap with the inner one inside, with the tier's flags and a clean environment, once for the guest", async () => {
+    const w = world();
+    const g = guestOf(w);
+    await g.guest.runCommand({ cmd: "true", detached: true });
+    await g.guest.runCommand({ cmd: "true", detached: true });
+    expect(w.probes).toHaveLength(1);
+    const probe = w.probes[0]!;
+    expect(path.basename(probe.tool)).toBe("bwrap");
+    expect(probe.args.slice(probe.args.indexOf("--") + 1).slice(1)).toEqual([...NESTED_INNER_ARGS, "--", "true"]);
+    expect(Object.keys(probe.env).sort()).toEqual(["LC_ALL", "PATH"]);
+    expect(w.started).toHaveLength(2);
+  });
+
+  it("refuses the command up front as apparmor_bwrap_profile, with the sentence, when the inner level is refused a namespace and Ubuntu's profile file is there; nothing is started", async () => {
+    const w = world({ nested: { code: 1, tail: DENIED } });
+    withProfileFile(w);
+    const g = guestOf(w);
+    const refused = await g.guest.runCommand({ cmd: "true", detached: true }).then(() => undefined, (error: unknown) => error);
+    expect(refused).toBeInstanceOf(HostGuestRefused);
+    expect(refused).toMatchObject({ code: APPARMOR_BWRAP_PROFILE, message: `${APPARMOR_BWRAP_PROFILE}: ${APPARMOR_BWRAP_SENTENCE}` });
+    expect(w.started).toEqual([]);
+    // a block is not remembered as a pass: the next command asks again
+    await expect(g.guest.runCommand({ cmd: "true", detached: true })).rejects.toMatchObject({ code: APPARMOR_BWRAP_PROFILE });
+    expect(w.probes).toHaveLength(2);
+  });
+
+  it("does not refuse for another failure of the inner level, or when Ubuntu's profile is not on the machine: the command starts as it always did", async () => {
+    const other = world({ nested: { code: 1, tail: "bwrap: Can't mount proc on /newroot/proc: Operation not permitted\n" } });
+    withProfileFile(other);
+    await guestOf(other).guest.runCommand({ cmd: "true", detached: true });
+    expect(other.started).toHaveLength(1);
+    const noFile = world({ nested: { code: 1, tail: DENIED } });
+    // a machine that has the profile file (the hosted Ubuntu runner) is made one that has not
+    const realHost = noFile.deps.host;
+    noFile.deps.host = { ...realHost, isFile: (target) => target !== UBUNTU_PROFILE_PATH && realHost.isFile(target), readText: () => undefined };
+    await guestOf(noFile).guest.runCommand({ cmd: "true", detached: true });
+    expect(noFile.started).toHaveLength(1);
   });
 });
 
@@ -361,7 +417,9 @@ describe("the job roots", () => {
     const w = world();
     let ended = false;
     let release: (() => void) | undefined;
-    w.deps.start = async (_tool, _args, _env, _cwd, _limit, _tail, signal) => {
+    w.deps.start = async (_tool, args, _env, _cwd, _limit, _tail, signal) => {
+      // the nested-layer test (D#587) is not the command: it answers at once
+      if (args.join("\0").includes(NESTED_INNER_ARGS.join("\0"))) return { code: 0, tail: "", timedOut: false, aborted: false };
       await new Promise<void>((resolve) => {
         release = resolve;
         signal?.addEventListener("abort", () => setTimeout(resolve, 300), { once: true });

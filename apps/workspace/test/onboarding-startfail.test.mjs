@@ -28,6 +28,13 @@ describe("startFailedFor", () => {
   });
 });
 
+describe("startFailedFor: a start the runner refused because Ubuntu's bubblewrap profile blocks the sandbox (D#587)", () => {
+  it("says the cause and the next step, and the reason wins over the plain code", () => {
+    expect(startFailedFor(list({ code: "vm_boot_failed", reason: "apparmor_bwrap_profile", at: "" }), REPO).text).toBe("The engine didn't start (Ubuntu's AppArmor profile for bubblewrap blocks the engine's sandbox on this machine; run fx-runner doctor there for the fix).");
+    expect(startFailedFor(list({ code: "vm_boot_failed", reason: "guest", at: "" }), REPO).text).toBe("The engine didn't start (the sandbox didn't start).");
+  });
+});
+
 describe("the live step", () => {
   const startFailed = startFailedFor(list({ code: "job_expired", reason: null, at: "" }), REPO);
   it("carries the line while the step is not done, beside whatever else it says", () => {

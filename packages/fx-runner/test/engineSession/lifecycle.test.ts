@@ -4,6 +4,7 @@ import { SESSION_FAILURE_CODES, SESSION_JOB_STEPS, SESSION_START_MODES, SessionJ
 import { describe, expect, it } from "vitest";
 import { sessionNameOf, SESSION_VM_LIMIT_MS } from "../../src/engineSession/lifecycle.js";
 import { engineSessionPolicy } from "../../src/engineSession/sessionPolicy.js";
+import { StandardSessionRefused } from "../../src/engineSession/standardTier.js";
 import { git } from "../vm/workspace/helpers.js";
 import { NAME, SESSION_REPO, compactSession, del, inventoryOk, sessionRig, start, stop, GIB } from "./sessionRig.js";
 
@@ -150,6 +151,23 @@ describe("a start that cannot finish leaves nothing running", () => {
     await r.run(start(r.repo.commit, false));
     expect(compactSession(r.reports).at(-1)).toBe("session_create:failed:vm_boot_failed");
     expect(r.registry.ids()).toEqual([]);
+  });
+
+  it("a sandbox that refuses to start because Ubuntu's bubblewrap profile blocks its inner level says so as the reason (D#587), with the real refusal the standard tier throws", async () => {
+    const r = sessionRig();
+    r.fail.waitGuest = new StandardSessionRefused("apparmor_bwrap_profile");
+    await r.run(start(r.repo.commit, false));
+    expect(compactSession(r.reports).at(-1)).toBe("session_boot:failed:vm_boot_failed/apparmor_bwrap_profile");
+    expect(r.registry.ids()).toEqual([]);
+  });
+
+  it("any other failure of the sandbox boot keeps the plain reason: another refusal of the tier, or an error whose text could hold a path", async () => {
+    for (const error of [new StandardSessionRefused("holder_failed"), new Error("/home/someone/secret failed")]) {
+      const r = sessionRig();
+      r.fail.waitGuest = error;
+      await r.run(start(r.repo.commit, false));
+      expect(compactSession(r.reports).at(-1)).toBe("session_boot:failed:vm_boot_failed/guest");
+    }
   });
 });
 

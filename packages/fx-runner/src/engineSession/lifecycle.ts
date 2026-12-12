@@ -34,6 +34,7 @@ import type { SessionRegistry } from "./registry.js";
 import type { RepoTokenRefresher } from "./repoToken.js";
 import type { ModelRelay } from "./modelRelay.js";
 import { engineSessionPolicy } from "./sessionPolicy.js";
+import { APPARMOR_BWRAP_PROFILE } from "../sandbox/nestedProbe.js";
 
 type FailureCode = NonNullable<SessionJobProgressBody["failure_code"]>;
 type StartMode = NonNullable<SessionJobProgressBody["start_mode"]>;
@@ -451,13 +452,14 @@ export function createEngineSessionHandlers(deps: EngineSessionDeps): { engine_s
           const who = await deps.repoOf(job.repo_gh_id);
           if (who === undefined) await p.fail("seed", "vm_workspace_failed", "repo");
           copy = await deps.repos.open({ repoId: job.repo_gh_id, owner: (who as { owner: string }).owner, name: (who as { name: string }).name, baseSha: job.args.at_sha, mode: "pr", signal }).catch(() => p.fail("seed", "vm_workspace_failed", "repo"));
-          await sendWorkspace(guest, (copy as SetupRepoCopy).archive, deps.paths ?? DEFAULT_GUEST_PATHS).catch((error: unknown) => p.fail("seed", "vm_workspace_failed", error instanceof GuestWorkspaceError ? error.code : "workspace"));
+          await sendWorkspace(guest, (copy as SetupRepoCopy).archive, deps.paths ?? DEFAULT_GUEST_PATHS).catch((error: unknown) => p.fail("seed", "vm_workspace_failed", error instanceof GuestWorkspaceError ? error.code : (error as { code?: unknown } | null)?.code === APPARMOR_BWRAP_PROFILE ? APPARMOR_BWRAP_PROFILE : "workspace"));
           await importCarry(p, guest, job);
           await p.say("seed", "ok");
         }
 
         await p.say("session_boot", "started");
-        await port.waitGuest(name, signal).catch(() => p.fail("session_boot", "vm_boot_failed", "guest"));
+        // A refusal that names its cause (Ubuntu's bubblewrap profile) is told in that closed word; any other failure keeps the plain one (neither carries a path or the error's text).
+        await port.waitGuest(name, signal).catch((error: unknown) => p.fail("session_boot", "vm_boot_failed", (error as { code?: unknown } | null)?.code === APPARMOR_BWRAP_PROFILE ? APPARMOR_BWRAP_PROFILE : "guest"));
         await p.say("session_boot", "ok");
         if (viaChannel(p)) {
           // the sudo drop and its disk stamp are the microVM's: a unit has no guest sudo. The model credential path of a unit is the standard relay's (`standardRelay`).

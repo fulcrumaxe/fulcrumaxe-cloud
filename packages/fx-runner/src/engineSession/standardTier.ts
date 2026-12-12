@@ -21,7 +21,8 @@ import { SESSION_READY_LINE } from "../engineHost/guestSession.js";
 import { engineHostUnit } from "../engineHost/supervisor.js";
 import { USER_RUNTIME_ROOT } from "../sandbox/hostSandbox.js";
 import { SandboxNotFoundError, type SandboxComputeState } from "../sandbox/port.js";
-import { createHostGuest, ensureRunnerDir, pathsOfRoot, removeRoot, rootNameOf, type HostGuest, type HostGuestDeps, type HostGuestScope } from "../setup/hostGuest.js";
+import { APPARMOR_BWRAP_PROFILE, APPARMOR_BWRAP_SENTENCE } from "../sandbox/nestedProbe.js";
+import { createHostGuest, ensureRunnerDir, HostGuestRefused, pathsOfRoot, removeRoot, rootNameOf, type HostGuest, type HostGuestDeps, type HostGuestScope } from "../setup/hostGuest.js";
 import { VmRegistry } from "../vm/jobLifecycle.js";
 import type { ResumableVmPort } from "../vm/sandboxd/vmPort.js";
 import type { GuestPaths } from "../vm/workspace/guestWorkspace.js";
@@ -32,8 +33,8 @@ import { writeTokenFile } from "./tokenFile.js";
 
 /** A refusal of the standard tier. Closed set; the lifecycle reports every one as the failed step's own word. */
 export class StandardSessionRefused extends Error {
-  constructor(readonly code: "runtime_dir_unusable" | "session_name" | "holder_failed" | "not_running" | "scope_not_ended" | "scope_state_unknown" | "scope_unavailable") {
-    super(code);
+  constructor(readonly code: "runtime_dir_unusable" | "session_name" | "holder_failed" | "not_running" | "scope_not_ended" | "scope_state_unknown" | "scope_unavailable" | typeof APPARMOR_BWRAP_PROFILE) {
+    super(code === APPARMOR_BWRAP_PROFILE ? `${code}: ${APPARMOR_BWRAP_SENTENCE}` : code);
     this.name = "StandardSessionRefused";
   }
 }
@@ -298,6 +299,8 @@ export function createStandardSessionParts(deps: StandardSessionDeps): StandardS
       try {
         command = held.command = await held.guest.hold({ cmd: program.cmd, args: program.args, unit: unitOf(name), env: { ...program.env, FX_ENGINE_REPO_TOKEN_FILE: path.join(tokenDirOf(name), TOKEN_FILE) }, readPaths: [tokenDirOf(name), ...program.readPaths], limitMs: deps.holderLimitMs ?? SESSION_VM_LIMIT_MS, ...(program.mode === undefined ? {} : { mode: program.mode }) });
       } catch (error) {
+        // Ubuntu's bubblewrap profile refuses the inner sandbox level: its own word, for either held program, so nothing reads it as a holder that failed for no reason
+        if (error instanceof HostGuestRefused && error.code === APPARMOR_BWRAP_PROFILE) throw new StandardSessionRefused(APPARMOR_BWRAP_PROFILE);
         // a supervisor that cannot be held (no bubblewrap, no filter for this architecture) is never held some other way: no one-level supervisor, no unfiltered host
         if (program.mode === undefined) throw error;
         throw new StandardSessionRefused("holder_failed");

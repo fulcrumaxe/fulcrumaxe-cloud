@@ -1,4 +1,4 @@
-import { withRootTrust } from "../helpers/fakeSandboxHost.js";
+import { ROOT_TRUST, withRootTrust } from "../helpers/fakeSandboxHost.js";
 import { spawn, spawnSync } from "node:child_process";
 import { closeSync, existsSync, lstatSync, mkdirSync, openSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import net from "node:net";
@@ -11,7 +11,7 @@ import { buildWorkspaceArchive } from "../../src/daemon/vmArchive.js";
 import { applyBundle } from "../../src/daemon/vmBundle.js";
 import { runInstall } from "../../src/engines/claude/capture.js";
 import type { InstallCapture } from "../../src/daemon/engineKit.js";
-import { detectCloser } from "../../src/sandbox/jobLimits.js";
+import { detectCloser, trustIo } from "../../src/sandbox/jobLimits.js";
 import { createSandboxHost } from "../../src/sandbox/probeHost.js";
 import { CLOSE_EXTRA_FDS } from "../../src/sandbox/serviceSandbox.js";
 import { createHostGuest, createHostSetupVm, type HostGuestDeps } from "../../src/setup/hostGuest.js";
@@ -20,7 +20,8 @@ import { projectSetupPolicy, workflowPolicy } from "../../src/setup/setupPolicy.
 import { VmRegistry, type VmPort } from "../../src/vm/jobLifecycle.js";
 import { MICROVM_ENV_NAMES, guestEnvOf } from "../../src/vm/sandboxd/guestEnv.js";
 import { runInGuest } from "../../src/vm/workspace/guestWorkspace.js";
-import { checkCanLaunch } from "../helpers/bwrapProbe.js";
+import { APPARMOR_BWRAP_PROFILE, APPARMOR_BWRAP_SENTENCE } from "../../src/sandbox/nestedProbe.js";
+import { checkCanLaunch, nestedBwrapBlocked } from "../helpers/bwrapProbe.js";
 import { fixtureEngineTgz } from "../helpers/fixtureEngine.js";
 import { pushWorld } from "../helpers/pushWorld.js";
 import { compact, fakeCloud, serveBytes } from "../helpers/setupWorld.js";
@@ -35,7 +36,10 @@ import { fixtureRepo, git, hostDeps, hostWorkspace, localGuest } from "../vm/wor
  * The suite builds its directories below the real home directory when it can (so the home-directory rules are tested apart from the shared temp directories' own), and removes them.
  */
 const BWRAP = ["/run/current-system/sw/bin/bwrap", "/usr/bin/bwrap", "/bin/bwrap"].find((candidate) => existsSync(candidate));
-const usable = BWRAP !== undefined && checkCanLaunch(BWRAP);
+const bwrapUp = BWRAP !== undefined && checkCanLaunch(BWRAP, trustIo(ROOT_TRUST));
+/** Ubuntu's bubblewrap profile refuses the standard tier's inner level here: the suites below that start a command cannot run, and the one suite at the end asserts the refusal in their place. */
+const nestedBlocked = bwrapUp && nestedBwrapBlocked(BWRAP);
+const usable = bwrapUp && !nestedBlocked;
 // A development machine's python3 may be a shell's store path, which the rule trusts only through the system's links: the PATH entries are named as the trusted ones here, as in the other real-contract files.
 const pathDirs = (process.env["PATH"] ?? "").split(":").filter((dir) => dir !== "");
 const closerHere = detectCloser({ searchPath: process.env["PATH"] ?? "", trustedStoreDirs: pathDirs });
@@ -99,7 +103,7 @@ const CONNECT_CLIENT = [
 ].join("\n");
 
 beforeAll(() => {
-  if (!usable) return;
+  if (!bwrapUp) return;
   let made: string | undefined;
   try {
     made = mkdtempSync(path.join(realpathSync(homedir()), ".fxhg-"));
@@ -120,7 +124,7 @@ beforeAll(() => {
   return new Promise<void>((resolve) => void upstream.listen(0, "127.0.0.1", () => ((upstreamPort = (upstream.address() as net.AddressInfo).port), resolve())));
 }, 60_000);
 afterAll(() => {
-  if (!usable) return;
+  if (!bwrapUp) return;
   upstream.close();
   rmSync(base, { recursive: true, force: true });
 });
@@ -676,7 +680,8 @@ describe.skipIf(!usable || !closerHere.ok)("D#587 the closer in front of a guest
       // `ls` holds its own directory handle on the lowest free number, 4 (3 is the filter); nothing the runner side opened (4 to 15) is left
       expect(inside.filter((n) => n > 4)).toEqual([]);
       // the same start with the closer's words taken off: the sandbox hands every descriptor on, so the rig does leak, and the test above proves something
-      const chain = seen[0]!;
+      // the first start is the nested-layer test (D#587, no closer); the command is the one after it
+      const chain = seen.find((run) => run.args[0] === "-I")!;
       expect(chain.args.slice(0, 6)).toEqual(["-I", "-S", "-c", CLOSE_EXTRA_FDS, "3", "--"]);
       let out = "";
       await leakyStart(chain.args[6]!, chain.args.slice(7), chain.env, chain.cwd, 30_000, 4_000, undefined, chain.feed, undefined, (stream, chunk) => void (stream === "stdout" && (out += chunk.toString("utf8"))));
@@ -695,4 +700,29 @@ describe.skipIf(!usable || !closerHere.ok)("D#587 the closer in front of a guest
     })());
     await expect(g.guest.runCommand({ cmd: "true", detached: true })).rejects.toMatchObject({ code: "sandbox_unavailable" });
   });
+});
+
+/**
+ * D#587, 12-11: on a machine where Ubuntu's AppArmor profile for bubblewrap (`bwrap-userns-restrict`) lets the outer level start and refuses the inner one, the guest says so up front, in its own word and sentence. These
+ * run in place of the suites above on such a machine (the hosted ubuntu-26.04 runner is one), where those used to fail with a start that died inside; on a machine without that profile (the local NixOS lane) they are
+ * skipped, and the suites above run the whole tier.
+ */
+describe.runIf(nestedBlocked)("a machine whose AppArmor profile for bubblewrap refuses the inner sandbox level", () => {
+  it("refuses every command up front as apparmor_bwrap_profile, with the plain sentence, and starts nothing", async () => {
+    const g = newGuest();
+    const refused = await g.guest.runCommand({ cmd: "sh", args: ["-c", "echo ran >w.txt"], detached: true }).then(() => undefined, (error: unknown) => error);
+    expect(refused).toMatchObject({ name: "HostGuestRefused", code: APPARMOR_BWRAP_PROFILE });
+    expect((refused as Error).message).toBe(`${APPARMOR_BWRAP_PROFILE}: ${APPARMOR_BWRAP_SENTENCE}`);
+    expect(existsSync(path.join(g.root, "w.txt"))).toBe(false);
+    // asked again it is refused again (a block is never remembered as a pass)
+    await expect(g.guest.runCommand({ cmd: "true", detached: true })).rejects.toMatchObject({ code: APPARMOR_BWRAP_PROFILE });
+    await g.guest.close();
+  }, 60_000);
+
+  it("the helper every setup and engine step starts its commands through passes the refusal on unchanged", async () => {
+    const g = newGuest();
+    const out = await g.run("true", []).then(() => "ran", (error: unknown) => (error as { code?: string }).code);
+    expect(out).toBe(APPARMOR_BWRAP_PROFILE);
+    await g.guest.close();
+  }, 60_000);
 });

@@ -81,6 +81,7 @@ function apparmorLines(bwrapPath: string | undefined, facts: AppArmorFacts | und
       `Ubuntu ships a profile for bubblewrap (${UBUNTU_PROFILE_PATH}) and it ${notLoaded}. Load it first: sudo apparmor_parser -r ${UBUNTU_PROFILE_PATH}`,
       ...(files.ours ? [SHADOW_LINE] : []),
       "Then run this check again. It is tighter than a profile this tool could offer: it lets bubblewrap make the namespace and keeps what runs inside it restricted.",
+      "That is enough for a job's one sandbox level. The engine's sandbox is two levels deep and this profile refuses the second: if this check then reports apparmor_bwrap_profile, it prints the profile that serves both.",
       weaker,
       ...links,
     ];
@@ -156,4 +157,38 @@ export function sandboxFixLines(distro: Distro, reason: SandboxReason, bwrapPath
     return [...installLines(distro), `Check that unprivileged user namespaces are allowed. Claude Code sandboxing: ${CLAUDE_SANDBOX_DOC_URL}`];
   }
   return [...installLines(distro), ...(distro === "macos" ? [] : [`Claude Code sandboxing: ${CLAUDE_SANDBOX_DOC_URL}`])];
+}
+
+/** The folder AppArmor reads at boot: a profile file linked here is not loaded then. */
+export const APPARMOR_DISABLE_DIR = "/etc/apparmor.d/disable";
+
+/**
+ * What `doctor` tells a person whose nested sandbox level is refused by Ubuntu's bubblewrap profile (D#587, 12-11). Not the sysctl: the profile is attached to the program, so
+ * `kernel.apparmor_restrict_unprivileged_userns=0` changes nothing for it. The remedy takes Ubuntu's profile out for bubblewrap and puts one in its place that lets bubblewrap make namespaces
+ * and does not stack what it starts under `unpriv_bwrap` (the profile this tool already offers when none is loaded, under its own name so it cannot replace a distribution's file).
+ * Two profiles for one program cannot both be loaded, so the removal comes first. A file this tool would write that is already there is never written over.
+ */
+export function nestedFixLines(bwrapPath: string | undefined, facts: AppArmorFacts | undefined): string[] {
+  const ours = facts?.files.ours === true;
+  const confirmed = facts?.loaded !== undefined;
+  return [
+    `Cause: Ubuntu's AppArmor profile for bubblewrap (${UBUNTU_PROFILE_PATH}) lets the first sandbox level start and puts everything that level starts under unpriv_bwrap, which has no capabilities. The engine's sandbox is two levels, and the second is refused.${confirmed ? "" : " (This check could not read the kernel's loaded-profile list, which needs root; the profile file is on disk, so it is the likely cause.)"}`,
+    "kernel.apparmor_restrict_unprivileged_userns=0 does not help here: the profile is attached to the program, not to that switch.",
+    "Fix, in this order. First stop Ubuntu's profile from being loaded, now and at boot:",
+    `  sudo mkdir -p ${APPARMOR_DISABLE_DIR}`,
+    `  sudo ln -sf ${UBUNTU_PROFILE_PATH} ${APPARMOR_DISABLE_DIR}/`,
+    `  sudo apparmor_parser -R ${UBUNTU_PROFILE_PATH}`,
+    "  (the last one answers that the profile does not exist when it was not loaded; that is fine)",
+    ...(ours
+      ? [`${DOCTOR_PROFILE_PATH} is already on disk. Read it, then load it: sudo apparmor_parser -r ${DOCTOR_PROFILE_PATH}`]
+      : [
+          `Then save this as a new file, ${DOCTOR_PROFILE_PATH}:`,
+          ...apparmorProfile(bwrapPath, DOCTOR_PROFILE_NAME).map((text) => (text === "" ? "" : `  ${text}`)),
+          `Then load it: sudo apparmor_parser -r ${DOCTOR_PROFILE_PATH}`,
+        ]),
+    "The profile names the bubblewrap that was tested; if that path is a link, name the file it points to.",
+    `Trade-off: with this profile any local program can create user namespaces by running that bubblewrap, which Ubuntu's own profile limits. To undo it: sudo apparmor_parser -R ${DOCTOR_PROFILE_PATH}; sudo rm ${DOCTOR_PROFILE_PATH} ${APPARMOR_DISABLE_DIR}/bwrap-userns-restrict; sudo apparmor_parser -r ${UBUNTU_PROFILE_PATH}`,
+    "Then run this check again.",
+    `Why Ubuntu does this: ${UBUNTU_USERNS_URL}`,
+  ];
 }
