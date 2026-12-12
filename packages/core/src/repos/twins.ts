@@ -190,32 +190,6 @@ export async function checkRepoTwinAgain(ctx: RepoTwinCtx, twinId: string): Prom
   });
 }
 
-export interface TwinCreateFacts {
-  /** `owner/name` of the public repo from the last sync, or null before one. */
-  fullName: string | null;
-  hasTwin: boolean;
-  hasPairing: boolean;
-}
-
-/** Owner or admin. What the create needs to know about one of the caller's own repos before GitHub is asked anything. Another tenant's repo is a NotFoundError. */
-export async function getTwinCreateFacts(ctx: RepoTwinCtx, publicRepoId: string): Promise<TwinCreateFacts> {
-  assertRepoIdShape(publicRepoId);
-  const { accountId, userId } = ctx.principal;
-  return withTenant(ctx.pool, accountId, userId, async (client) => {
-    await assertActiveMembership(client, accountId, userId);
-    const { rows } = await client.query<{ gh_owner: string | null; gh_name: string | null; has_twin: boolean; has_pairing: boolean }>(
-      `SELECT r.gh_owner, r.gh_name,
-              EXISTS (SELECT 1 FROM repo_twins t WHERE t.account_id = r.account_id AND t.state <> 'removed' AND (t.public_repo_id = r.id OR t.private_repo_id = r.id)) AS has_twin,
-              EXISTS (SELECT 1 FROM repo_pairing p WHERE p.account_id = r.account_id AND p.repo_id = r.id) AS has_pairing
-         FROM repos r WHERE r.account_id = $1 AND r.id = $2`,
-      [accountId, publicRepoId],
-    );
-    const r = rows[0];
-    if (!r) throw new NotFoundError(`repos ${publicRepoId} not found`);
-    return { fullName: r.gh_owner && r.gh_name ? `${r.gh_owner}/${r.gh_name}` : null, hasTwin: r.has_twin, hasPairing: r.has_pairing };
-  });
-}
-
 /** FU-413: the shas a person approved did not match the pending change (a newer one arrived, or the rule file's path moved). Nothing was written; the card reads the twin again. */
 export class TwinRuleChangedError extends Error {
   constructor() {

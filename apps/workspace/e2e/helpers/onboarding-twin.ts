@@ -14,6 +14,10 @@ const err = (status: number, code: string): Reply => ({ status, json: { error: {
 export const PUBLIC = { id: "99999999-9999-4999-8999-999999999994", name: "acme/site", ghId: 812345690 };
 /** The private twin is the repo the base mock places, so the survey, plan, install and finish are MockOnboarding's own. */
 export const PRIVATE = { id: REPO.id, name: "acme/site-private", ghId: REPO.ghId };
+export const MACHINE_A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1";
+export const MACHINE_B = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2";
+const REQUEST_ID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1";
+const JOB_ID = "cccccccc-cccc-4ccc-8ccc-ccccccccccc1";
 export const TWIN_ID = "55555555-5555-4555-8555-555555555555";
 export const PUBLISH_PR = 31;
 export const SYNC_PR = 41;
@@ -42,12 +46,60 @@ export class MockTwin extends Checked {
   publicPending = 0;
   privateIsPublic = false;
   publicIsPrivate = false;
-  twinDelays = { create: 600, seed: 1500, job: 800 };
+  twinDelays = { create: 600, seed: 1500, job: 800, step: 250 };
   /** `manual`: the transitions wait for flush() (unit tests); a browser run lets the timers do them. */
   constructor(manual = false) {
     super(manual);
     this.paid = true;
     this.stage = "linked";
+  }
+  /** The person's machines: two, so the page has a choice to make. Signed in as the owner, the most recently heard first. */
+  machines = [
+    { runner_id: MACHINE_A, name: "build-box-1", github_login: "acme", fits: "login" as const, last_seen_at: "2026-12-12T09:00:00.000000Z" },
+    { runner_id: MACHINE_B, name: "laptop", github_login: "acme", fits: "login" as const, last_seen_at: "2026-12-12T10:00:00.000000Z" },
+  ];
+  /** The newest create (the cloud's request row, as GET /twin-create tells it); `failWith` makes it end at that step with that code. */
+  createRequest: Obj | null = null;
+  failWith: { code: string; step: "gh_check" | "clone" | "create" | "push"; repoCreated: boolean } | null = null;
+  /** How the create ends when it does not fail: `done`, or `needs_install` (the repo is made and recorded, the App cannot see it yet). */
+  endsAs: "done" | "needs_install" = "done";
+  createdBy: { runner_id: string; owner: string; name: string } | null = null;
+  private setRequest(over: Obj) {
+    this.createRequest = { ...this.createRequest, ...over, updated_at: "2026-12-12T10:00:05.000000Z" };
+  }
+  private handleCreate(method: string, id: string, body: Obj): Reply {
+    if (id !== PUBLIC.id) return err(404, "not_found");
+    if (method === "GET") return this.answer(method, "/api/v1/repos/{id}/twin-create", { request: this.createRequest, owner: "acme", machines: this.twinState ? [] : this.machines });
+    const machine = this.machines.find((m) => m.runner_id === body.runner_id);
+    if (!machine) return err(404, "runner_not_found");
+    if (this.twinState) return err(409, "twin_exists");
+    if (this.createRequest && (this.createRequest.phase === "waiting" || this.createRequest.phase === "working")) return err(409, "twin_create_live");
+    if (body.owner !== "acme" || !/^[A-Za-z0-9._-]{1,100}$/.test(String(body.name))) return err(422, "validation_failed");
+    this.createdBy = { runner_id: machine.runner_id, owner: body.owner, name: body.name };
+    this.createRequest = {
+      id: REQUEST_ID, phase: "waiting", step: null, machine: { runner_id: machine.runner_id, name: machine.name }, github_account: { login: machine.github_login, id: 77 }, target: { owner: body.owner, name: body.name },
+      failure_code: null, failure_message: null, repo_created: false, private_full_name: null, twin_id: null, record_result: null, created_at: "2026-12-12T10:00:00.000000Z", updated_at: "2026-12-12T10:00:00.000000Z",
+    };
+    const steps = ["gh_check", "clone", "create", "push"] as const;
+    const d = this.twinDelays.step;
+    steps.forEach((step, i) => {
+      this.later(d * (i + 1), () => {
+        if (this.createRequest && this.createRequest.phase === "failed") return;
+        if (this.failWith && this.failWith.step === step) {
+          this.setRequest({ phase: "failed", step, failure_code: this.failWith.code, failure_message: "server text that must never be shown", repo_created: this.failWith.repoCreated, private_full_name: this.failWith.repoCreated ? `acme/${body.name}` : null });
+          return;
+        }
+        this.setRequest({ phase: "working", step, repo_created: i >= 3, private_full_name: i >= 3 ? `acme/${body.name}` : null });
+      });
+    });
+    this.later(d * 5, () => {
+      if (this.createRequest && this.createRequest.phase === "failed") return;
+      this.twinState = "seeding";
+      this.offer("twin_seed");
+      this.later(this.twinDelays.seed, () => { this.twinState = "ready"; this.publishedSha = sha(1); this.syncedSha = sha(1); });
+      this.setRequest({ phase: this.endsAs, step: "done", repo_created: true, private_full_name: `acme/${body.name}`, twin_id: TWIN_ID, record_result: "ok" });
+    });
+    return this.answer(method, "/api/v1/repos/{id}/twin-create", { request_id: REQUEST_ID, job_id: JOB_ID });
   }
   private offer(kind: TwinJob) {
     if (this.capabilities.includes("twin_v1")) this.jobs.push(kind); else this.withheld++;
@@ -88,6 +140,7 @@ export class MockTwin extends Checked {
   }
   handle(method: string, path: string, search = "", body: Obj = {}): Reply | null {
     const twinOf = path.match(/^\/api\/v1\/repos\/([^/]+)\/twin$/);
+    const createOf = path.match(/^\/api\/v1\/repos\/([^/]+)\/twin-create$/);
     const on = path.match(/^\/api\/v1\/twins\/([^/]+)(?:\/([a-z-]+))?$/);
     if (path === "/api/runners/repos/picker" && this.stage === "linked") {
       this.requests.push(`${method} ${path}`);
@@ -99,18 +152,14 @@ export class MockTwin extends Checked {
       this.requests.push(`${method} ${path}`);
       return this.answer(method, path, { data: this.reposList(), next_cursor: null });
     }
+    if (createOf) {
+      this.requests.push(`${method} ${path}`);
+      return this.handleCreate(method, createOf[1], body);
+    }
     if (twinOf) {
       this.requests.push(`${method} ${path}`);
       const [, id] = twinOf;
-      if (method === "POST") {
-        if (id !== PUBLIC.id) return err(404, "not_found");
-        if (this.twinState) return err(409, "twin_exists");
-        if (body.name !== "site-private") return err(422, "validation_failed");
-        this.twinState = "creating";
-        this.later(this.twinDelays.create, () => { this.twinState = "seeding"; this.offer("twin_seed"); });
-        this.later(this.twinDelays.create + this.twinDelays.seed, () => { this.twinState = "ready"; this.publishedSha = sha(1); this.syncedSha = sha(1); });
-        return this.answer(method, "/api/v1/repos/{id}/twin", { authorize_url: "https://github.com/login/oauth/authorize?state=jtw" });
-      }
+      if (method !== "GET") return err(404, "not_found"); // the OAuth create is gone: only the read is left on this path
       if (id !== PUBLIC.id && id !== PRIVATE.id) return err(404, "not_found");
       return this.answer(method, "/api/v1/repos/{id}/twin", { twin: this.twinState ? this.row() : null });
     }

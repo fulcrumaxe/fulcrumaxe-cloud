@@ -3,7 +3,7 @@
 // every click is made with a real handler call, so what a button passes is checked. The same screens on the built page, with real clicks, are in e2e/onboarding-twin.spec.ts.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  ADOPT_COPY, TWIN_COST, TWIN_NOT_PRIVATE, adoptWords, droppedPaths, narrowWarning, parsePathLines, pathLines, readTwin, twinCanAdopt, twinChoice, twinDetail, twinRefusal, twinRows,
+  ADOPT_COPY, TWIN_COST, TWIN_CREATE_LABELS, TWIN_NOT_PRIVATE, adoptWords, defaultTwinMachine, droppedPaths, narrowWarning, parsePathLines, pathLines, readTwin, readTwinCreate, twinCanAdopt, twinChoice, twinCreateFailureWords, twinCreateRows, twinCreateTarget, twinDetail, twinRecordWords, twinRefusal, twinRepoExistsWords, twinRows,
 } from "../apps/_lib/dom.js";
 import { mountPublicTwinOffer, mountTwinOffer, mountTwinPlanChoice } from "../apps/onboarding/onboarding-engine.js";
 import { MEMBER_TEXT, REMOVE_EVERYTHING, TWIN_ENDS_LINE, TWIN_SHEETS, createRemoveFlow, createTwinCard, createTwinController, endsTwinAfter } from "../apps/repos/repos-runners.js";
@@ -16,6 +16,11 @@ const SHA = "a".repeat(40);
 const fail = (status, code) => Object.assign(new Error("server text that must never be shown"), { status, code });
 const flush = () => new Promise((r) => setTimeout(r, 0));
 const item = (over = {}) => ({ id: TWIN, public_repo_id: PUB, private_repo_id: PRIV, private_name: "site-private", state: "ready", overlay_globs: [], published_private_sha: SHA, synced_public_sha: null, publish_pr: null, sync_pr: null, failure_code: null, merged_count: null, new_changes_count: null, note: null, created_at: "x", updated_at: "x", ...over });
+const M1 = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1", M2 = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2", M3 = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa3";
+const REQID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1", JOBID = "cccccccc-cccc-4ccc-8ccc-ccccccccccc1";
+const machine = (over = {}) => ({ runner_id: M1, name: "build-box-1", github_login: "acme", fits: "login", last_seen_at: "2026-12-12T10:00:00.000Z", ...over });
+const req = (over = {}) => ({ id: REQID, phase: "waiting", step: null, machine: { runner_id: M1, name: "build-box-1" }, github_account: { login: "acme", id: 77 }, target: { owner: "acme", name: "site-private" }, failure_code: null, failure_message: null, repo_created: false, private_full_name: null, twin_id: null, record_result: null, created_at: "2026-12-12T10:00:00.000Z", updated_at: "2026-12-12T10:00:00.000Z", ...over });
+const createRead = (over = {}) => ({ request: null, owner: "acme", machines: [machine()], ...over });
 const PATHS = (over = {}) => ({ overlay_globs: ["internal/**", "notes/**"], binary_globs: [], install_paths: ["tools/x.sh"], fixed_roots: [".env"], identifier_rules_path: ".autonomous-team/ids.txt", plan_data_rules_path: null, revision: "r1", ...over });
 
 /** A server answering by "METHOD path"; a function value is called each time, an Error is thrown. Every call is logged with its arguments. */
@@ -115,7 +120,7 @@ describe("the twin's words and view-model", () => {
   });
 
   it("every refusal is a fixed sentence by its closed code; the server's own words never show", () => {
-    for (const code of ["twin_exists", "pairing_exists", "install_first", "twin_repo_not_public", "rate_limited", "validation_failed", "twin_state", "twin_not_ready", "twin_paths_changed"]) {
+    for (const code of ["twin_exists", "pairing_exists", "twin_repo_not_public", "rate_limited", "validation_failed", "twin_state", "twin_not_ready", "twin_paths_changed", "runner_not_found", "runner_offline", "runner_cannot_create", "github_account_unknown", "github_account_mismatch", "runner_not_yours", "twin_create_live", "repo_unnamed", "default_branch_empty", "not_configured"]) {
       expect(twinRefusal(fail(409, code))).not.toMatch(/server text|undefined|null|_/);
     }
     expect(twinRefusal(fail(403, "forbidden"))).toBe("Only an owner or admin can change this.");
@@ -144,25 +149,27 @@ describe("the install step's twin offer (mountPublicTwinOffer)", () => {
     const host = new FakeEl("div");
     const call = fakeCall(routes);
     const announce = vi.fn();
-    return { host, call, announce, offer: mountPublicTwinOffer(host, { repoId, call, announce }) };
+    return { host, call, announce, offer: mountPublicTwinOffer(host, { repoId, call, announce, wait: () => new Promise(() => {}) }) };
   };
 
-  it("draws the choice card the picker draws, and makes the twin through the existing route only when asked", async () => {
+  it("draws the choice card the picker draws, and makes the twin on a machine only when asked: one create, no GitHub page", async () => {
     const { host, call } = mountIt({
       "GET /api/runners/repos/picker": PICKER("public"),
       [`GET /api/v1/repos/${PUB}/twin`]: { twin: null },
-      [`POST /api/v1/repos/${PUB}/twin`]: { authorize_url: "https://github.com/login/oauth/authorize?state=s" },
+      [`GET /api/v1/repos/${PUB}/twin-create?owner=acme`]: createRead(),
+      [`POST /api/v1/repos/${PUB}/twin-create`]: { request_id: REQID, job_id: JOBID },
     });
     await flush(); await flush();
     const c = twinChoice("acme", "site");
     expect(text(byId(host, "ob-twin-make"))).toBe(c.make);
     expect(text(byId(host, "ob-twin-make-text"))).toBe(c.makeText);
-    expect(call.log.map((l) => l[0])).toEqual(["GET", "GET"]);
+    expect(call.log.map((l) => l[0] + " " + l[1])).toEqual(["GET /api/runners/repos/picker", `GET /api/v1/repos/${PUB}/twin`, `GET /api/v1/repos/${PUB}/twin-create?owner=acme`]);
     click(byId(host, "ob-twin-make"));
-    click(byId(host, "ob-twin-continue"));
     await flush();
-    expect(call.log.filter((l) => l[0] === "POST")).toEqual([["POST", `/api/v1/repos/${PUB}/twin`, { name: "site-private" }]]);
-    expect(assigned).toEqual(["https://github.com/login/oauth/authorize?state=s"]);
+    click(byId(host, "ob-twin-create"));
+    await flush();
+    expect(call.log.filter((l) => l[0] === "POST")).toEqual([["POST", `/api/v1/repos/${PUB}/twin-create`, { runner_id: M1, owner: "acme", name: "site-private" }]]);
+    expect(assigned).toEqual([]);
   });
 
   it("draws nothing for a private repo, a repo the list does not hold, or a list that cannot be read, and never reads the twin then", async () => {
@@ -196,7 +203,7 @@ describe("the picker's twin card (mountTwinOffer)", () => {
   const mount = (repo, routes, over = {}) => {
     const host = new FakeEl("div");
     const call = fakeCall(routes);
-    const env = { repo, call, announce: vi.fn(), redraw: vi.fn(), pick: vi.fn(), install: vi.fn(), ...over };
+    const env = { repo, call, announce: vi.fn(), redraw: vi.fn(), pick: vi.fn(), install: vi.fn(), wait: () => new Promise(() => {}), ...over };
     return { host, call, env, offer: mountTwinOffer(host, env) };
   };
 
@@ -222,7 +229,7 @@ describe("the picker's twin card (mountTwinOffer)", () => {
     expect(text(byId(host, "ob-twin-cost"))).toBe(TWIN_COST);
     click(byId(host, "ob-twin-stay"));
     expect(host.kids).toEqual([]);
-    expect(call.log.map((l) => l[0])).toEqual(["GET"]);
+    expect(call.log.map((l) => l[0])).toEqual(["GET", "GET"]); // the twin, and the newest create (a reload shows one that is running)
   });
 
   it("a private repo that is not half of a twin gets no card", async () => {
@@ -231,49 +238,157 @@ describe("the picker's twin card (mountTwinOffer)", () => {
     expect(host.kids).toEqual([]);
   });
 
-  it("Make a private twin asks for the name (default <name>-private), then sends it once and goes to GitHub's own page", async () => {
-    const { host, call } = mount(SITE, {
+  it("Make a private twin lists the machines, defaults to the newest one signed in as the owner, shows machine, account and target, and sends one create with the name the person typed", async () => {
+    const { host, call, env } = mount(SITE, {
       [`GET /api/v1/repos/${PUB}/twin`]: { twin: null },
-      [`POST /api/v1/repos/${PUB}/twin`]: { authorize_url: "https://github.com/login/oauth/authorize?state=s" },
+      [`GET /api/v1/repos/${PUB}/twin-create?owner=acme`]: createRead({ machines: [machine({ runner_id: M3, name: "org-box", github_login: "jp", fits: "org", last_seen_at: "2026-12-12T12:00:00.000Z" }), machine({ runner_id: M2, name: "old-box", last_seen_at: "2026-12-12T08:00:00.000Z" }), machine({})] }),
+      [`POST /api/v1/repos/${PUB}/twin-create`]: { request_id: REQID, job_id: JOBID },
     });
     await flush();
     click(byId(host, "ob-twin-make"));
+    await flush();
+    expect(env.announce).not.toHaveBeenCalled();
+    expect(byId(host, "ob-twin-heading").focused).toBe(1); // the person moved to a new stage: its heading has focus
+    const rows = allById(host, "ob-twin-machine-row").map((r) => text(r).trim());
+    expect(rows).toEqual(["org-box GitHub account jp (can create under acme)", "old-box GitHub account acme (the owner)", "build-box-1 GitHub account acme (the owner)"]);
+    expect(allById(host, "ob-twin-machine").map((r) => [r.getAttribute("data-machine"), r.getAttribute("checked")])).toEqual([[M3, null], [M2, null], [M1, "true"]]); // newest of the owner's own: build-box-1
+    expect(text(byId(host, "ob-twin-target"))).toBe("build-box-1 will make the private repo acme/site-private as the GitHub account acme.");
     expect(byId(host, "ob-twin-name").value).toBe("site-private");
     byId(host, "ob-twin-name").on.input({ target: { value: " widgets-private " } });
-    click(byId(host, "ob-twin-continue"));
+    expect(text(byId(host, "ob-twin-target"))).toBe("build-box-1 will make the private repo acme/widgets-private as the GitHub account acme."); // the target follows the name as it is typed
+    click(byId(host, "ob-twin-create"));
     await flush();
-    expect(call.log.filter((l) => l[0] === "POST")).toEqual([["POST", `/api/v1/repos/${PUB}/twin`, { name: "widgets-private" }]]);
-    expect(assigned).toEqual(["https://github.com/login/oauth/authorize?state=s"]);
+    expect(call.log.filter((l) => l[0] === "POST")).toEqual([["POST", `/api/v1/repos/${PUB}/twin-create`, { runner_id: M1, owner: "acme", name: "widgets-private" }]]);
+    expect(assigned).toEqual([]);
+    expect(env.announce).toHaveBeenCalledWith(expect.stringContaining("Making acme/widgets-private on build-box-1."));
   });
 
-  it("a name that is not a repo name is refused on the page, and an address that is not GitHub's is never followed", async () => {
+  it("choosing another machine changes the line that says who will make it, keeps focus on that machine, and the create goes to it", async () => {
     const { host, call } = mount(SITE, {
       [`GET /api/v1/repos/${PUB}/twin`]: { twin: null },
-      [`POST /api/v1/repos/${PUB}/twin`]: { authorize_url: "https://evil.example/x" },
+      [`GET /api/v1/repos/${PUB}/twin-create?owner=acme`]: createRead({ machines: [machine({}), machine({ runner_id: M2, name: "laptop", github_login: "acme-ci", fits: "org", last_seen_at: "2026-12-12T09:00:00.000Z" })] }),
+      [`POST /api/v1/repos/${PUB}/twin-create`]: { request_id: REQID, job_id: JOBID },
     });
     await flush();
     click(byId(host, "ob-twin-make"));
+    await flush();
+    const second = allById(host, "ob-twin-machine")[1];
+    second.on.change();
+    expect(text(byId(host, "ob-twin-target"))).toBe("laptop will make the private repo acme/site-private as the GitHub account acme-ci.");
+    expect(allById(host, "ob-twin-machine").map((r) => r.getAttribute("checked"))).toEqual([null, "true"]);
+    expect(allById(host, "ob-twin-machine")[1].focused).toBe(1);
+    click(byId(host, "ob-twin-create"));
+    await flush();
+    expect(call.log.find((l) => l[0] === "POST")[2].runner_id).toBe(M2);
+  });
+
+  it("with no machine signed in as the owner nothing is chosen for the person: Create waits for a choice, and says so", async () => {
+    const { host, call } = mount(SITE, {
+      [`GET /api/v1/repos/${PUB}/twin`]: { twin: null },
+      [`GET /api/v1/repos/${PUB}/twin-create?owner=acme`]: createRead({ machines: [machine({ fits: "org", github_login: "jp" })] }),
+    });
+    await flush();
+    click(byId(host, "ob-twin-make"));
+    await flush();
+    expect(text(byId(host, "ob-twin-owner-note"))).toContain("None of your machines is signed in to GitHub as acme");
+    expect(allById(host, "ob-twin-machine")[0].getAttribute("checked")).toBeNull();
+    expect(byId(host, "ob-twin-create").disabled).toBe(true);
+    expect(text(byId(host, "ob-twin-target"))).toBe("Choose a machine to make acme/site-private.");
+    byId(host, "ob-twin-create").on.click();
+    expect(call.log.filter((l) => l[0] === "POST")).toEqual([]);
+  });
+
+  it("with no eligible machine the plain steps are shown, there is no Create button, and Check again finds a machine that has come online", async () => {
+    let answer = createRead({ machines: [] });
+    const { host, call } = mount(SITE, { [`GET /api/v1/repos/${PUB}/twin`]: { twin: null }, [`GET /api/v1/repos/${PUB}/twin-create?owner=acme`]: () => answer });
+    await flush();
+    click(byId(host, "ob-twin-make"));
+    await flush();
+    expect(text(byId(host, "ob-twin-heading"))).toBe("Connect a machine to make the private twin");
+    expect(allById(host, "ob-twin-no-machine-steps")[0].kids.map((li) => text(li))).toEqual([
+      "Connect a machine: run the install and setup commands from the Machines step on the computer you use with GitHub, and leave it running.",
+      "Sign in to GitHub on it as acme: run gh auth login there.",
+      "Come back here and press Check again.",
+    ]);
+    expect(byId(host, "ob-twin-create")).toBeUndefined();
+    expect(byId(host, "ob-twin-name")).toBeUndefined();
+    answer = createRead({});
+    click(byId(host, "ob-twin-recheck"));
+    await flush();
+    expect(byId(host, "ob-twin-create")).toBeTruthy();
+    expect(call.log.filter((l) => l[0] === "POST")).toEqual([]);
+  });
+
+  it("a name that is not a repo name is refused on the page and nothing is sent", async () => {
+    const { host, call } = mount(SITE, { [`GET /api/v1/repos/${PUB}/twin`]: { twin: null }, [`GET /api/v1/repos/${PUB}/twin-create?owner=acme`]: createRead() });
+    await flush();
+    click(byId(host, "ob-twin-make"));
+    await flush();
     byId(host, "ob-twin-name").on.input({ target: { value: "bad name!" } });
-    click(byId(host, "ob-twin-continue"));
+    click(byId(host, "ob-twin-create"));
     await flush();
     expect(text(byId(host, "ob-twin-error"))).toBe(twinRefusal({ code: "validation_failed" }));
     expect(call.log.filter((l) => l[0] === "POST")).toEqual([]);
-    byId(host, "ob-twin-name").on.input({ target: { value: "ok-name" } });
-    click(byId(host, "ob-twin-continue"));
-    await flush();
-    expect(assigned).toEqual([]);
-    expect(text(byId(host, "ob-twin-error"))).toBe("That didn't go through. Try again.");
   });
 
-  it("a refused create says why in fixed words, and an existing twin shows its card instead", async () => {
+  it("every refusal of the create is its own fixed sentence, never the server's words; a stale machine list is read again", async () => {
+    const codes = { runner_not_found: 404, runner_offline: 409, runner_cannot_create: 409, github_account_unknown: 409, github_account_mismatch: 409, runner_not_yours: 409, repo_unnamed: 409, default_branch_empty: 409, validation_failed: 422, github_unavailable: 503, not_configured: 503 };
+    const seen = new Set();
+    for (const [code, status] of Object.entries(codes)) {
+      let reads = 0;
+      const { host, call } = mount(SITE, {
+        [`GET /api/v1/repos/${PUB}/twin`]: { twin: null },
+        [`GET /api/v1/repos/${PUB}/twin-create?owner=acme`]: () => { reads++; return createRead(); },
+        [`POST /api/v1/repos/${PUB}/twin-create`]: fail(status, code),
+      });
+      await flush();
+      click(byId(host, "ob-twin-make"));
+      await flush();
+      click(byId(host, "ob-twin-create"));
+      await flush();
+      const said = text(byId(host, "ob-twin-error"));
+      expect(said, code).toBe(twinRefusal({ code }));
+      expect(said).not.toMatch(/server text|undefined|null|_/);
+      seen.add(said);
+      expect(byId(host, "ob-twin-create"), code).toBeTruthy(); // still on the setup: the person can change the machine and try again
+      expect(call.log.filter((l) => l[0] === "POST")).toHaveLength(1);
+      if (code.startsWith("runner_") || code.startsWith("github_account")) expect(reads, code).toBe(3); // the list the refusal found stale is read again
+    }
+    expect(seen.size).toBe(Object.keys(codes).length);
+  });
+
+  it("when the refusal leaves no machine, the plain steps replace the setup; when another window's create is running its progress is followed", async () => {
+    let list = createRead();
+    const a = mount(SITE, { [`GET /api/v1/repos/${PUB}/twin`]: { twin: null }, [`GET /api/v1/repos/${PUB}/twin-create?owner=acme`]: () => list, [`POST /api/v1/repos/${PUB}/twin-create`]: () => { list = createRead({ machines: [] }); return Promise.reject(fail(409, "runner_offline")); } });
+    await flush();
+    click(byId(a.host, "ob-twin-make"));
+    await flush();
+    click(byId(a.host, "ob-twin-create"));
+    await flush();
+    expect(byId(a.host, "ob-twin-no-machine-steps")).toBeTruthy();
+    expect(byId(a.host, "ob-twin-create")).toBeUndefined();
+    let live = createRead();
+    const b = mount(SITE, { [`GET /api/v1/repos/${PUB}/twin`]: { twin: null }, [`GET /api/v1/repos/${PUB}/twin-create?owner=acme`]: () => live, [`POST /api/v1/repos/${PUB}/twin-create`]: () => { live = createRead({ request: req({ phase: "working", step: "clone" }) }); return Promise.reject(fail(409, "twin_create_live")); } });
+    await flush();
+    click(byId(b.host, "ob-twin-make"));
+    await flush();
+    click(byId(b.host, "ob-twin-create"));
+    await flush();
+    expect(allById(b.host, "ob-twin-step").map((r) => r.getAttribute("data-state"))).toEqual(["done", "active", "pending", "pending"]);
+    expect(byId(b.host, "ob-twin-error")).toBeUndefined();
+  });
+
+  it("an existing twin (twin_exists) shows its card instead of the setup", async () => {
     let twin = null;
     const { host } = mount(SITE, {
       [`GET /api/v1/repos/${PUB}/twin`]: () => ({ twin }),
-      [`POST /api/v1/repos/${PUB}/twin`]: () => { twin = item({ state: "seeding", published_private_sha: null }); return Promise.reject(fail(409, "twin_exists")); },
+      [`GET /api/v1/repos/${PUB}/twin-create?owner=acme`]: createRead(),
+      [`POST /api/v1/repos/${PUB}/twin-create`]: () => { twin = item({ state: "seeding", published_private_sha: null }); return Promise.reject(fail(409, "twin_exists")); },
     });
     await flush();
     click(byId(host, "ob-twin-make"));
-    click(byId(host, "ob-twin-continue"));
+    await flush();
+    click(byId(host, "ob-twin-create"));
     await flush();
     expect(text(byId(host, "ob-twin-line"))).toContain("Copying your code");
     expect(text(host)).toContain("This repo has a private twin: site-private");
@@ -355,6 +470,291 @@ describe("the picker's twin card (mountTwinOffer)", () => {
         expect(text(byId(host, "ob-twin-adopted"))).toMatch(re);
       }
     });
+  });
+});
+
+// D#845 (private twin made on the person's machine): the progress and the end of a create, state by state and code by code. The server is a strict fake call(); each answer of GET /twin-create is shaped like the route's.
+describe("a create on a machine: progress, failure, retry (mountTwinOffer)", () => {
+  const SITE = { id: PUB, name: "acme/site", visibility: "public" };
+  const CREATE = `GET /api/v1/repos/${PUB}/twin-create?owner=acme`;
+  /** Answers one after the other; the last one stays. */
+  const seq = (...answers) => { let i = 0; return () => answers[Math.min(i++, answers.length - 1)]; };
+  const mount = (routes, over = {}) => {
+    const host = new FakeEl("div");
+    const call = fakeCall({ [`GET /api/v1/repos/${PUB}/twin`]: { twin: null }, ...routes });
+    const waits = [];
+    const env = { repo: SITE, call, announce: vi.fn(), redraw: vi.fn(), pick: vi.fn(), install: vi.fn(), wait: vi.fn((ms) => { waits.push(ms); return Promise.resolve(); }), ...over };
+    return { host, call, env, waits, offer: mountTwinOffer(host, env) };
+  };
+  const states = (host) => allById(host, "ob-twin-step").map((r) => r.getAttribute("data-state"));
+  const make = async (m) => { await flush(); click(byId(m.host, "ob-twin-make")); await flush(); click(byId(m.host, "ob-twin-create")); await flush(); await flush(); };
+
+  it("waiting, then each step working and done, row by row; every change is said once to the live region and a done create becomes the twin's own card", async () => {
+    let made = false;
+    const m = mount({
+      [CREATE]: seq(createRead(), createRead({ request: req({ phase: "waiting" }) }), createRead({ request: req({ phase: "working", step: "gh_check" }) }), createRead({ request: req({ phase: "working", step: "gh_check" }) }), createRead({ request: req({ phase: "working", step: "clone" }) }),
+        createRead({ request: req({ phase: "working", step: "create" }) }), createRead({ request: req({ phase: "working", step: "push" }) }), createRead({ request: req({ phase: "done", step: "done", twin_id: TWIN, repo_created: true, private_full_name: "acme/site-private" }) })),
+      [`POST /api/v1/repos/${PUB}/twin-create`]: () => { made = true; return { request_id: REQID, job_id: JOBID }; },
+      [`GET /api/v1/repos/${PUB}/twin`]: () => ({ twin: made ? item({ state: "seeding", published_private_sha: null }) : null }),
+    });
+    await make(m);
+    expect(m.env.announce.mock.calls.map((c) => c[0])).toEqual([
+      "Making acme/site-private on build-box-1. Waiting for build-box-1 to pick this up.",
+      "build-box-1 is working: check the github sign-in.",
+      "build-box-1 is working: copy your public code.",
+      "build-box-1 is working: create the private repo.",
+      "build-box-1 is working: put your code in it.",
+      "The private repo is made.",
+      "Your private twin is ready.",
+    ]);
+    expect(m.waits.every((ms) => ms === 3000)).toBe(true); // the loop's pace: no timer of its own beyond the wait it is given
+    expect(text(host(m))).toContain("This repo has a private twin: site-private"); // done: the card is the twin's own
+  });
+  const host = (m) => m.host;
+
+  it("each phase draws its rows: waiting is all pending, working marks the step, and a step is never drawn done before the machine reports it", async () => {
+    expect(twinCreateRows(req0({ phase: "waiting" })).map((r) => r.state)).toEqual(["pending", "pending", "pending", "pending"]);
+    expect(twinCreateRows(req0({ phase: "working", step: null })).map((r) => r.state)).toEqual(["active", "pending", "pending", "pending"]);
+    for (const [step, want] of [["gh_check", ["active", "pending", "pending", "pending"]], ["clone", ["done", "active", "pending", "pending"]], ["create", ["done", "done", "active", "pending"]], ["push", ["done", "done", "done", "active"]]]) {
+      expect(twinCreateRows(req0({ phase: "working", step })).map((r) => r.state), step).toEqual(want);
+    }
+    expect(twinCreateRows(req0({ phase: "failed", step: "create" })).map((r) => r.state)).toEqual(["done", "done", "failed", "pending"]);
+    expect(twinCreateRows(req0({ phase: "failed", step: null })).map((r) => r.state)).toEqual(["failed", "pending", "pending", "pending"]);
+    for (const phase of ["done", "needs_install", "not_recorded"]) expect(twinCreateRows(req0({ phase, step: "done" })).map((r) => r.state), phase).toEqual(["done", "done", "done", "done"]);
+    expect(Object.keys(TWIN_CREATE_LABELS)).toEqual(["gh_check", "clone", "create", "push"]);
+  });
+  const req0 = (over) => readTwinCreate(createRead({ request: req(over) })).request;
+
+  it("a poll that finds nothing new redraws nothing, so focus and the live region are left alone", async () => {
+    const m = mount({
+      [CREATE]: seq(createRead(), createRead({ request: req({ phase: "working", step: "clone" }) })),
+      [`POST /api/v1/repos/${PUB}/twin-create`]: { request_id: REQID, job_id: JOBID },
+    });
+    await flush();
+    click(byId(m.host, "ob-twin-make"));
+    await flush();
+    click(byId(m.host, "ob-twin-create"));
+    await flush();
+    const list = byId(m.host, "ob-twin-steps");
+    for (let i = 0; i < 5; i++) await flush();
+    expect(byId(m.host, "ob-twin-steps")).toBe(list);
+    expect(byId(m.host, "ob-twin-heading").focused).toBe(1);
+  });
+
+  it("each failure code is its own sentence that names the machine, and none shows the server's words, a code name or a placeholder", async () => {
+    const codes = ["gh_missing", "gh_untrusted", "gh_failed", "not_signed_in", "owner_mismatch", "no_org_permission", "name_taken", "create_failed", "clone_failed", "head_moved", "too_large", "push_failed", "kind_unsupported", "job_expired", "job_silent", "job_overran"];
+    const said = new Set();
+    for (const code of codes) {
+      const m = mount({ [CREATE]: createRead({ request: req({ phase: "failed", step: "clone", failure_code: code, failure_message: "SERVER WORDS", repo_created: code === "push_failed" }) }) });
+      await flush();
+      const w = text(byId(m.host, "ob-twin-failure"));
+      expect(w, code).toBe(twinCreateFailureWords(code, req0({ phase: "failed", failure_code: code })));
+      expect(w).not.toMatch(/SERVER WORDS|undefined|null|NaN|_/);
+      expect(byId(m.host, "ob-twin-failure").getAttribute("role")).toBe("alert");
+      said.add(w);
+    }
+    expect(said.size).toBe(codes.length);
+    expect(twinCreateFailureWords("owner_mismatch", req0({ login: "acme" }))).toContain("different account than acme");
+    expect(twinCreateFailureWords("gh_missing", req0({}))).toContain("build-box-1");
+  });
+
+  it("a failure before the repo was made offers Try again with the same name; it goes back to the setup with the machines read again", async () => {
+    let reads = 0;
+    const m = mount({
+      [CREATE]: () => (++reads === 1 ? createRead({ request: req({ phase: "failed", step: "clone", failure_code: "clone_failed" }) }) : createRead()),
+      [`POST /api/v1/repos/${PUB}/twin-create`]: { request_id: REQID, job_id: JOBID },
+    });
+    await flush();
+    expect(text(byId(m.host, "ob-twin-heading"))).toBe("The private twin wasn't made");
+    expect(states(m.host)).toEqual(["done", "failed", "pending", "pending"]);
+    expect(byId(m.host, "ob-twin-another-name")).toBeUndefined();
+    click(byId(m.host, "ob-twin-retry"));
+    await flush();
+    expect(byId(m.host, "ob-twin-name").value).toBe("site-private");
+    expect(byId(m.host, "ob-twin-heading").focused).toBe(1);
+    click(byId(m.host, "ob-twin-create"));
+    await flush();
+    expect(m.call.log.filter((l) => l[0] === "POST")).toEqual([["POST", `/api/v1/repos/${PUB}/twin-create`, { runner_id: M1, owner: "acme", name: "site-private" }]]);
+  });
+
+  it("name_taken, and a repo that was made, never offer the same name again: the page refuses it and the sentence says the repo exists", async () => {
+    for (const request of [req({ phase: "failed", step: "create", failure_code: "name_taken" }), req({ phase: "failed", step: "push", failure_code: "push_failed", repo_created: true, private_full_name: "acme/site-private" }),
+      req({ phase: "failed", step: "push", failure_code: "job_silent", repo_created: true, private_full_name: "acme/site-private" })]) {
+      const m = mount({ [CREATE]: createRead({ request }), [`POST /api/v1/repos/${PUB}/twin-create`]: { request_id: REQID, job_id: JOBID } });
+      await flush();
+      expect(byId(m.host, "ob-twin-retry"), request.failure_code).toBeUndefined();
+      if (request.repo_created) {
+        expect(text(byId(m.host, "ob-twin-repo-exists"))).toBe(twinRepoExistsWords(req0({ repo_created: true, private_full_name: "acme/site-private" })));
+        expect(text(byId(m.host, "ob-twin-repo-exists"))).toContain("we never delete a repo");
+      }
+      click(byId(m.host, "ob-twin-another-name"));
+      await flush();
+      expect(byId(m.host, "ob-twin-name").value).toBe("site-private-2");
+      byId(m.host, "ob-twin-name").on.input({ target: { value: "SITE-private" } }); // GitHub names are not case-sensitive
+      click(byId(m.host, "ob-twin-create"));
+      await flush();
+      expect(text(byId(m.host, "ob-twin-error"))).toBe("A repo called site-private already exists on GitHub. Choose a different name.");
+      expect(m.call.log.filter((l) => l[0] === "POST")).toEqual([]);
+      byId(m.host, "ob-twin-name").on.input({ target: { value: "site-twin" } });
+      click(byId(m.host, "ob-twin-create"));
+      await flush();
+      expect(m.call.log.filter((l) => l[0] === "POST")).toEqual([["POST", `/api/v1/repos/${PUB}/twin-create`, { runner_id: M1, owner: "acme", name: "site-twin" }]]);
+    }
+  });
+
+  it("too_large has no retry (the same copy would be refused); a failure and an expiry that did not make the repo are retried", async () => {
+    const big = mount({ [CREATE]: createRead({ request: req({ phase: "failed", step: "clone", failure_code: "too_large" }) }) });
+    await flush();
+    expect(byId(big.host, "ob-twin-retry")).toBeUndefined();
+    expect(byId(big.host, "ob-twin-another-name")).toBeUndefined();
+    for (const code of ["job_expired", "job_silent", "job_overran", "gh_missing", "not_signed_in", "owner_mismatch", "no_org_permission", "create_failed", "head_moved", "kind_unsupported"]) {
+      const m = mount({ [CREATE]: createRead({ request: req({ phase: "failed", step: "gh_check", failure_code: code }) }) });
+      await flush();
+      expect(byId(m.host, "ob-twin-retry"), code).toBeTruthy();
+    }
+  });
+
+  it("not_recorded says why in words (never the server's code), keeps the repo and offers only another name", async () => {
+    for (const record_result of ["twin_exists", "pairing_exists", "not_found", "refused"]) {
+      const m = mount({ [CREATE]: createRead({ request: req({ phase: "not_recorded", step: "done", repo_created: true, private_full_name: "acme/site-private", record_result }) }) });
+      await flush();
+      const w = text(byId(m.host, "ob-twin-failure"));
+      expect(w, record_result).toBe(twinRecordWords(req0({ phase: "not_recorded", private_full_name: "acme/site-private", repo_created: true, record_result })));
+      expect(w).toContain("acme/site-private was made and holds your code");
+      expect(w).not.toMatch(/twin_exists|pairing_exists|not_found|refused|_/);
+      expect(states(m.host)).toEqual(["done", "done", "done", "done"]);
+      expect(byId(m.host, "ob-twin-retry")).toBeUndefined();
+      expect(byId(m.host, "ob-twin-another-name")).toBeTruthy();
+      expect(text(byId(m.host, "ob-twin-repo-exists"))).toContain("we never delete a repo");
+    }
+  });
+
+  it("needs_install: the repo is made and recorded; Add <name> to the GitHub app uses the install-url helper, and 'I have added it' reads the twin", async () => {
+    let twin = null;
+    const m = mount({ [CREATE]: createRead({ request: req({ phase: "working", step: "push" }) }), [`GET /api/v1/repos/${PUB}/twin`]: () => ({ twin }), [`POST /api/v1/repos/${PUB}/twin-create`]: { request_id: REQID, job_id: JOBID } });
+    // the reload path: a create that is working is followed to its end
+    await flush();
+    expect(states(m.host)).toEqual(["done", "done", "done", "active"]);
+    const n = mount({ [CREATE]: createRead({ request: req({ phase: "needs_install", step: "done", twin_id: TWIN, repo_created: true, private_full_name: "acme/site-private", record_result: "ok" }) }) }, { install: undefined, repo: SITE });
+    await flush();
+    // a twin that is recorded shows the twin's own card on the read of the twin; a card drawn from the create alone keeps the explicit step
+    const o = mount({
+      [CREATE]: seq(createRead(), createRead({ request: req({ phase: "needs_install", step: "done", twin_id: TWIN, repo_created: true, private_full_name: "acme/site-private" }) })),
+      [`POST /api/v1/repos/${PUB}/twin-create`]: { request_id: REQID, job_id: JOBID },
+      [`GET /api/v1/repos/${PUB}/twin`]: () => ({ twin }),
+      "GET /api/v1/github/install-url?app_kind=team": { url: "https://github.com/apps/fx/installations/new" },
+    }, { install: undefined });
+    await make(o);
+    expect(text(byId(o.host, "ob-twin-heading"))).toBe("Your private repo is made");
+    expect(text(byId(o.host, "ob-twin-status"))).toBe("acme/site-private was made and recorded as your twin. One step is left: add it to the GitHub app so the engine can use it.");
+    expect(text(byId(o.host, "ob-twin-add-to-app"))).toBe("Add site-private to the GitHub app");
+    click(byId(o.host, "ob-twin-add-to-app"));
+    await flush();
+    expect(assigned).toEqual(["https://github.com/apps/fx/installations/new"]);
+    twin = item({ state: "not_connected", published_private_sha: null });
+    click(byId(o.host, "ob-twin-continue"));
+    await flush();
+    expect(text(host(o))).toContain("This repo has a private twin: site-private");
+    // with the picker's own install, that is what the button calls
+    const p = mount({ [CREATE]: seq(createRead(), createRead({ request: req({ phase: "needs_install", step: "done", twin_id: TWIN, repo_created: true, private_full_name: "acme/site-private" }) })), [`POST /api/v1/repos/${PUB}/twin-create`]: { request_id: REQID, job_id: JOBID } });
+    await make(p);
+    click(byId(p.host, "ob-twin-add-to-app"));
+    expect(p.env.install).toHaveBeenCalledTimes(1);
+    void n;
+  });
+
+  it("an install-url that is not GitHub's is never followed, and a refusal is a sentence", async () => {
+    const o = mount({
+      [CREATE]: seq(createRead(), createRead({ request: req({ phase: "needs_install", step: "done", twin_id: TWIN, repo_created: true, private_full_name: "acme/site-private" }) })),
+      [`POST /api/v1/repos/${PUB}/twin-create`]: { request_id: REQID, job_id: JOBID },
+      "GET /api/v1/github/install-url?app_kind=team": { url: "https://evil.example/x" },
+    }, { install: undefined });
+    await make(o);
+    click(byId(o.host, "ob-twin-add-to-app"));
+    await flush();
+    expect(assigned).toEqual([]);
+    expect(text(byId(o.host, "ob-twin-error"))).toBe("Installing the GitHub App isn't available right now.");
+  });
+
+  it("a reload while a create runs (or after it stopped) draws it again with no click, and a create that is done or was never made draws the choice card", async () => {
+    const running = mount({ [CREATE]: createRead({ request: req({ phase: "working", step: "create" }) }) });
+    await flush();
+    expect(states(running.host)).toEqual(["done", "done", "active", "pending"]);
+    expect(byId(running.host, "ob-twin-make")).toBeUndefined();
+    expect(text(byId(running.host, "ob-twin-account"))).toBe("Running on build-box-1, signed in to GitHub as acme.");
+    expect(allById(running.host, "ob-twin-step").map((r) => text(r))).toEqual(["Check the GitHub sign-inDone", "Copy your public codeDone", "Create the private repoWorking", "Put your code in itWaiting"]);
+    const failed = mount({ [CREATE]: createRead({ request: req({ phase: "failed", step: "clone", failure_code: "head_moved" }) }) });
+    await flush();
+    expect(text(byId(failed.host, "ob-twin-failure"))).toContain("changed while it was being copied");
+    for (const request of [null, req({ phase: "done", step: "done", twin_id: TWIN })]) {
+      const m = mount({ [CREATE]: createRead({ request }) });
+      await flush();
+      expect(byId(m.host, "ob-twin-make")).toBeTruthy();
+    }
+  });
+
+  it("a create that goes on for ever says it is still waiting and offers Check again; the loop stops asking, and Check again starts it again", async () => {
+    const m = mount({ [CREATE]: seq(createRead(), createRead({ request: req({ phase: "waiting" }) })), [`POST /api/v1/repos/${PUB}/twin-create`]: { request_id: REQID, job_id: JOBID } }, { wait: () => Promise.resolve() });
+    await flush();
+    click(byId(m.host, "ob-twin-make"));
+    await flush();
+    click(byId(m.host, "ob-twin-create"));
+    for (let i = 0; i < 30; i++) await flush();
+    expect(byId(m.host, "ob-twin-check")).toBeTruthy();
+    const reads = m.call.log.length;
+    await flush(); await flush();
+    expect(m.call.log.length).toBe(reads);
+    click(byId(m.host, "ob-twin-check"));
+    await flush();
+    expect(m.call.log.length).toBeGreaterThan(reads);
+  });
+
+  it("destroy ends the loop: no read is made after it, even when a wait is still pending", async () => {
+    let release;
+    const m = mount({ [CREATE]: seq(createRead(), createRead({ request: req({ phase: "waiting" }) })), [`POST /api/v1/repos/${PUB}/twin-create`]: { request_id: REQID, job_id: JOBID } }, { wait: () => new Promise((r) => { release = r; }) });
+    await flush();
+    click(byId(m.host, "ob-twin-make"));
+    await flush();
+    click(byId(m.host, "ob-twin-create"));
+    await flush(); await flush();
+    const reads = m.call.log.length;
+    m.offer.destroy();
+    release();
+    await flush(); await flush();
+    expect(m.call.log.length).toBe(reads);
+    expect(m.host.kids).toEqual([]);
+  });
+
+  it("nothing is ever sent to the retired OAuth route or to GitHub's authorize page", async () => {
+    const m = mount({ [CREATE]: seq(createRead(), createRead({ request: req({ phase: "failed", step: "create", failure_code: "create_failed" }) })), [`POST /api/v1/repos/${PUB}/twin-create`]: { request_id: REQID, job_id: JOBID } });
+    await make(m);
+    click(byId(m.host, "ob-twin-retry"));
+    await flush();
+    click(byId(m.host, "ob-twin-create"));
+    await flush();
+    expect(m.call.log.filter((l) => l[1] === `/api/v1/repos/${PUB}/twin` && l[0] !== "GET")).toEqual([]);
+    expect(assigned).toEqual([]);
+  });
+});
+
+describe("the twin create's words and view-model", () => {
+  it("readTwinCreate keeps what fits and drops the rest: a request outside the closed phases, steps and codes is no request, a machine with a bad id or account is dropped, and ids are lowercased", () => {
+    const got = readTwinCreate(createRead({ machines: [machine({ runner_id: M1.toUpperCase() }), machine({ runner_id: "nope" }), machine({ runner_id: M2, github_login: "bad login" }), machine({ runner_id: M3, fits: "x" }), machine({ runner_id: M3, name: "" }), null, 4] }));
+    expect(got.machines.map((m) => m.runner_id)).toEqual([M1]);
+    for (const bad of [{ phase: "queued" }, { step: "unzip" }, { failure_code: "SERVER_CODE" }, { target: { owner: "a/b", name: "x" } }, { target: { owner: "acme", name: "../x" } }, { github_account: { login: "bad login", id: 1 } }, { machine: null }]) {
+      expect(readTwinCreate(createRead({ request: { ...req({}), ...bad } })).request, JSON.stringify(bad)).toBeNull();
+    }
+    for (const bad of [null, {}, { owner: "acme" }, { owner: "a/b", machines: [] }, { owner: "acme", machines: "x" }, "x"]) expect(readTwinCreate(bad)).toBeNull();
+    expect(readTwinCreate(createRead({ request: req({ private_full_name: "../x" }) })).request.full).toBeNull();
+  });
+
+  it("the default machine is the most recently heard one signed in as the owner; one that can only create under the owner is never chosen for the person", () => {
+    const m = (id, last, fits = "login") => ({ runner_id: id, name: id, github_login: "acme", fits, last_seen_at: last });
+    expect(defaultTwinMachine([m("a", "2026-12-12T08:00:00Z"), m("b", "2026-12-12T10:00:00Z"), m("c", "2026-12-12T09:00:00Z")]).runner_id).toBe("b");
+    expect(defaultTwinMachine([m("a", "2026-12-12T08:00:00Z"), m("n", "2026-12-12T11:00:00Z", "org")]).runner_id).toBe("a");
+    expect(defaultTwinMachine([m("n", "2026-12-12T11:00:00Z", "org")])).toBeNull();
+    expect(defaultTwinMachine([])).toBeNull();
+    expect(twinCreateTarget(null, "acme", "x")).toBe("Choose a machine to make acme/x.");
   });
 });
 
@@ -953,20 +1353,25 @@ describe("hardening from review", () => {
 
   it("the offer's error is an alert, and the already-exists answers are announced", async () => {
     const host = new FakeEl("div");
-    const env = { repo: { id: PUB, name: "acme/site", visibility: "public" }, announce: vi.fn(), redraw: vi.fn(), call: fakeCall({ [`GET /api/v1/repos/${PUB}/twin`]: { twin: null }, [`POST /api/v1/repos/${PUB}/twin`]: fail(409, "twin_exists") }) };
+    const wait = () => new Promise(() => {});
+    const create = { [`GET /api/v1/repos/${PUB}/twin-create?owner=acme`]: createRead() };
+    const env = { repo: { id: PUB, name: "acme/site", visibility: "public" }, announce: vi.fn(), redraw: vi.fn(), wait, call: fakeCall({ [`GET /api/v1/repos/${PUB}/twin`]: { twin: null }, ...create, [`POST /api/v1/repos/${PUB}/twin-create`]: fail(409, "twin_exists") }) };
     mountTwinOffer(host, env);
     await flush();
     click(byId(host, "ob-twin-make"));
-    click(byId(host, "ob-twin-continue"));
+    await flush();
+    click(byId(host, "ob-twin-create"));
     await flush();
     expect(env.announce).toHaveBeenCalledWith(twinRefusal({ code: "twin_exists" }));
     const bad = new FakeEl("div");
-    mountTwinOffer(bad, { ...env, announce: vi.fn(), call: fakeCall({ [`GET /api/v1/repos/${PUB}/twin`]: { twin: null }, [`POST /api/v1/repos/${PUB}/twin`]: fail(500, "boom") }) });
+    mountTwinOffer(bad, { ...env, announce: vi.fn(), call: fakeCall({ [`GET /api/v1/repos/${PUB}/twin`]: { twin: null }, ...create, [`POST /api/v1/repos/${PUB}/twin-create`]: fail(500, "boom") }) });
     await flush();
     click(byId(bad, "ob-twin-make"));
-    click(byId(bad, "ob-twin-continue"));
+    await flush();
+    click(byId(bad, "ob-twin-create"));
     await flush();
     expect(byId(bad, "ob-twin-error").getAttribute("role")).toBe("alert");
+    expect(text(byId(bad, "ob-twin-error"))).toBe("That didn't go through. Try again.");
   });
 });
 

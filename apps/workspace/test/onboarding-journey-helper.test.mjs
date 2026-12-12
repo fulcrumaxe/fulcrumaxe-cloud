@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { MockIdentity, MockPublic, PERSON, BOT, SENTINELS, leaks } from "../e2e/helpers/onboarding-b.ts";
 import { FAMILIES, MockFailures } from "../e2e/helpers/onboarding-failures.ts";
-import { MockTwin, PRIVATE, PUBLIC, PUBLISH_PR, SYNC_PR, TWIN_ID } from "../e2e/helpers/onboarding-twin.ts";
+import { MACHINE_A, MACHINE_B, MockTwin, PRIVATE, PUBLIC, PUBLISH_PR, SYNC_PR, TWIN_ID } from "../e2e/helpers/onboarding-twin.ts";
 import { LINK_CODE, MockOnboarding, contractError, gate, liveSettings, machineNumber } from "../e2e/helpers/onboarding-journey.ts";
 
 const STAGING = "https://cloud-staging.vercel.app";
@@ -180,12 +180,20 @@ describe("J-TW: MockTwin", () => {
     const get = (p) => m.handle("GET", p);
     const post = (p, body = {}) => m.handle("POST", p, "", body);
     expect(get(`/api/v1/repos/${PUBLIC.id}/twin`).json.twin).toBeNull();
-    expect(post(`/api/v1/repos/${PUBLIC.id}/twin`, { name: "nope" }).status).toBe(422);
-    expect(post(`/api/v1/repos/${PRIVATE.id}/twin`, { name: "site-private" }).status).toBe(404);
-    expect(post(`/api/v1/repos/${PUBLIC.id}/twin`, { name: "site-private" }).json.authorize_url).toMatch(/^https:\/\/github\.com\//);
-    expect(post(`/api/v1/repos/${PUBLIC.id}/twin`, { name: "site-private" }).status).toBe(409);
-    expect(get(`/api/v1/repos/${PUBLIC.id}/twin`).json.twin.state).toBe("creating");
+    const create = `/api/v1/repos/${PUBLIC.id}/twin-create`;
+    const read = get(create).json;
+    expect(read.request).toBeNull();
+    expect(read.machines.map((x) => x.name)).toEqual(["build-box-1", "laptop"]); // two machines: the page has a choice to make
+    expect(post(create, { runner_id: MACHINE_A, owner: "acme", name: "nope!" }).status).toBe(422);
+    expect(post(create, { runner_id: "99999999-9999-4999-8999-999999999999", owner: "acme", name: "site-private" }).status).toBe(404);
+    expect(post(`/api/v1/repos/${PRIVATE.id}/twin-create`, { runner_id: MACHINE_A, owner: "acme", name: "site-private" }).status).toBe(404);
+    expect(post(`/api/v1/repos/${PUBLIC.id}/twin`, { name: "site-private" }).status).toBe(404); // the OAuth create is gone
+    expect(post(create, { runner_id: MACHINE_B, owner: "acme", name: "site-private" }).json).toMatchObject({ request_id: expect.any(String) });
+    expect(post(create, { runner_id: MACHINE_B, owner: "acme", name: "site-private" }).status).toBe(409); // twin_create_live
+    expect(get(create).json.request).toMatchObject({ phase: "waiting", machine: { name: "laptop" } });
     m.flush();
+    expect(get(create).json.request).toMatchObject({ phase: "done", repo_created: true, private_full_name: "acme/site-private" });
+    expect(post(create, { runner_id: MACHINE_B, owner: "acme", name: "other" }).status).toBe(409); // twin_exists
     expect(twin(m).state).toBe("ready");
     expect(get("/api/runners/repos/picker").json.repos.map((r) => r.name)).toEqual([PUBLIC.name, PRIVATE.name]);
     expect(get("/api/v1/repos").json.data.map((r) => r.full_name)).toEqual([PUBLIC.name, PRIVATE.name]);
@@ -227,7 +235,7 @@ describe("J-TW: MockTwin", () => {
   it("a runner that does not list twin_v1 is never offered a twin job", () => {
     const m = new MockTwin(true);
     m.capabilities = [];
-    m.handle("POST", `/api/v1/repos/${PUBLIC.id}/twin`, "", { name: "site-private" });
+    m.handle("POST", `/api/v1/repos/${PUBLIC.id}/twin-create`, "", { runner_id: MACHINE_B, owner: "acme", name: "site-private" });
     m.flush();
     expect(m.jobs).toEqual([]);
     expect(m.withheld).toBe(1);

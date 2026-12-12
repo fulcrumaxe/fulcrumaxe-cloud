@@ -21,7 +21,15 @@ const DRAFT = "66666666-6666-4666-8666-666666666666";
 const MAKE_TEXT = "We'll create acme/site-private, copy your code into it, and run the engine there. Plans, Discussions and work stay private. Merged work comes back to acme/site as a pull request you merge.";
 const REFUSAL = "This repo is public, so the engine installs into its private repo instead. Set that up first, then start the install again.";
 
-interface Mock { retryOk: boolean; path: "approve" | "retry"; log: string[]; picker: "public" | "private"; twinsOff: boolean }
+interface Mock { retryOk: boolean; path: "approve" | "retry"; log: string[]; picker: "public" | "private"; twinsOff: boolean; created: boolean; steps: Json[] }
+type Json = Record<string, unknown>
+const RUNNER_A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1";
+const RUNNER_B = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2";
+const MACHINES = [
+  { runner_id: RUNNER_A, name: "build-box-1", github_login: "acme", fits: "login", last_seen_at: "2026-12-12T09:00:00.000000Z" },
+  { runner_id: RUNNER_B, name: "laptop", github_login: "acme", fits: "login", last_seen_at: "2026-12-12T10:00:00.000000Z" },
+];
+const request = (over: Json = {}): Json => ({ id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1", phase: "waiting", step: null, machine: { runner_id: RUNNER_B, name: "laptop" }, github_account: { login: "acme", id: 77 }, target: { owner: "acme", name: "site-private" }, failure_code: null, failure_message: null, repo_created: false, private_full_name: null, twin_id: null, record_result: null, created_at: "2026-12-12T10:00:00.000000Z", updated_at: "2026-12-12T10:00:00.000000Z", ...over });
 const json = (route: import("@playwright/test").Route, body: unknown, status = 200) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
 
 async function setup(page: Page, m: Mock) {
@@ -43,9 +51,11 @@ async function setup(page: Page, m: Mock) {
   await page.route((u) => u.pathname === "/api/runners", (route) => json(route, { runners: [] }));
   await page.route((u) => u.pathname === "/api/machines", (route) => json(route, { machines: [] }));
   await page.route((u) => u.pathname === "/api/runners/repos/picker", (route) => json(route, { repos: [{ id: PUB, name: "acme/site", visibility: m.picker, active_preset: null }], owners: [{ gh_id: 77, login: "acme" }] }));
-  await page.route((u) => u.pathname === `/api/v1/repos/${PUB}/twin`, (route) => {
-    if (route.request().method() === "GET") return m.twinsOff ? json(route, { error: { code: "not_configured", message: "SERVER WORDS", request_id: "r" } }, 503) : json(route, { twin: null });
-    return json(route, { authorize_url: "https://github.com/login/oauth/authorize?state=x" });
+  await page.route((u) => u.pathname === `/api/v1/repos/${PUB}/twin`, (route) => (m.twinsOff ? json(route, { error: { code: "not_configured", message: "SERVER WORDS", request_id: "r" } }, 503) : json(route, { twin: null })));
+  await page.route((u) => u.pathname === `/api/v1/repos/${PUB}/twin-create`, (route) => {
+    if (route.request().method() === "POST") { m.created = true; return json(route, { request_id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1", job_id: "cccccccc-cccc-4ccc-8ccc-ccccccccccc1" }); }
+    const next = m.created ? (m.steps.length > 1 ? m.steps.shift()! : m.steps[0]) : null;
+    return json(route, { request: next, owner: "acme", machines: MACHINES });
   });
   await page.route("https://github.com/**", (route) => route.fulfill({ status: 200, contentType: "text/html", body: "<title>github</title>" }));
   await page.route((u) => u.pathname === `/api/v1/setups/${SETUP}/install/retry`, (route) => (m.retryOk ? json(route, { job_id: "j2", attempt: 2 }) : json(route, { error: { code: "public_repo", message: "SERVER WORDS", request_id: "r" } }, 409)));
@@ -63,10 +73,10 @@ const noOverflow = async (page: Page) => {
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
   expect(await ob(page).locator('[data-testid="ob-app"]').evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
 };
-const mock = (o: Partial<Mock> = {}): Mock => ({ retryOk: false, path: "approve", log: [], picker: "public", twinsOff: false, ...o });
+const mock = (o: Partial<Mock> = {}): Mock => ({ retryOk: false, path: "approve", log: [], picker: "public", twinsOff: false, created: false, steps: [request({ phase: "working", step: "clone" }), request({ phase: "failed", step: "push", failure_code: "push_failed", repo_created: true, private_full_name: "acme/site-private" })], ...o });
 
 test.describe("a public repo's install offers the private twin (D#845 FU-479)", () => {
-  test("Approve refused with public_repo: the Install-the-engine step shows the twin offer; Make a private twin names it and sends one create", async ({ page }) => {
+  test("Approve refused with public_repo: the Install-the-engine step shows the twin offer; two machines are listed, the newest is chosen, one create goes to it and its failure is explained", async ({ page }) => {
     const m = mock();
     const problems = await boot(page, m);
     await expect(install(page).locator('[data-testid="ob-twin-make"]')).toHaveCount(0); // nothing before the refusal
@@ -78,14 +88,42 @@ test.describe("a public repo's install offers the private twin (D#845 FU-479)", 
     expect(await install(page).innerText()).not.toMatch(PLACEHOLDER);
     expect(await install(page).innerText()).not.toContain("SERVER WORDS");
     await tw(page, "make").click();
+    await expect(tw(page, "heading")).toBeFocused();
     await expect(tw(page, "name")).toHaveValue("site-private");
+    await expect(tw(page, "machine")).toHaveCount(2);
+    await expect(tw(page, "machine").nth(1)).toBeChecked(); // laptop was heard most recently
+    await expect(tw(page, "target")).toHaveText("laptop will make the private repo acme/site-private as the GitHub account acme.");
+    await tw(page, "machine").nth(0).check();
+    await expect(tw(page, "target")).toHaveText("build-box-1 will make the private repo acme/site-private as the GitHub account acme.");
+    await tw(page, "machine").nth(1).check();
     expect(m.log.filter((l) => l.includes("/twin"))).toEqual([]);
-    await noOverflow(page); // before Continue: after it the page has left for GitHub's own page
-    const github = page.waitForRequest((r) => r.url().startsWith("https://github.com/login/oauth/authorize"));
-    await tw(page, "continue").click();
-    await github;
-    expect(m.log.filter((l) => l.includes("/twin"))).toEqual([`POST /api/v1/repos/${PUB}/twin {"name":"site-private"}`]);
+    await noOverflow(page);
+    await tw(page, "create").click();
+    expect(m.log.filter((l) => l.includes("/twin"))).toEqual([`POST /api/v1/repos/${PUB}/twin-create {"runner_id":"${RUNNER_B}","owner":"acme","name":"site-private"}`]);
+    await expect(tw(page, "heading")).toHaveText("The private twin wasn't made", { timeout: 20_000 });
+    await expect(tw(page, "step")).toHaveText(["Check the GitHub sign-inDone", "Copy your public codeDone", "Create the private repoDone", "Put your code in itStopped"]);
+    await expect(tw(page, "failure")).toContainText("The private repo acme/site-private was created, but copying your code into it stopped.");
+    await expect(tw(page, "repo-exists")).toContainText("we never delete a repo");
+    await expect(tw(page, "retry")).toHaveCount(0); // the repo exists: the same name would be refused
+    expect(await install(page).innerText()).not.toMatch(PLACEHOLDER);
+    expect(await install(page).innerText()).not.toContain("SERVER WORDS");
+    await noOverflow(page);
+    await tw(page, "another-name").click();
+    await expect(tw(page, "name")).toHaveValue("site-private-2");
     expect(problems).toEqual([]);
+  });
+
+  test("with no eligible machine the offer shows the plain steps and no Create button", async ({ page }) => {
+    const m = mock({ path: "retry" });
+    await boot(page, m);
+    await page.route((u) => u.pathname === `/api/v1/repos/${PUB}/twin-create`, (route) => json(route, { request: null, owner: "acme", machines: [] }));
+    await install(page).locator('[data-testid="ob-engine-retry_install"]').click();
+    await tw(page, "make").click();
+    await expect(tw(page, "heading")).toHaveText("Connect a machine to make the private twin");
+    await expect(tw(page, "no-machine-steps").locator("li")).toHaveCount(3);
+    await expect(tw(page, "create")).toHaveCount(0);
+    await expect(tw(page, "name")).toHaveCount(0);
+    await noOverflow(page);
   });
 
   test("a failed install step's Try again refused with public_repo shows the same offer in that step, with the refusal in words", async ({ page }) => {

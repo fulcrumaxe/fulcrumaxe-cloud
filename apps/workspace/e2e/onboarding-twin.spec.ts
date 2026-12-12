@@ -21,6 +21,15 @@ const PRIV = "11111111-1111-4111-8111-111111111111";
 const TWIN = "33333333-3333-4333-8333-333333333333";
 const SETUP = "44444444-4444-4444-8444-444444444444";
 const M1 = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const RUNNER_A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1";
+const RUNNER_B = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2";
+const REQ_ID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1";
+// Two machines of the person's own, signed in as the owner; the laptop was heard most recently.
+const MACHINES = [
+  { runner_id: RUNNER_A, name: "build-box-1", github_login: "acme", fits: "login", last_seen_at: "2026-12-12T09:00:00.000000Z" },
+  { runner_id: RUNNER_B, name: "laptop", github_login: "acme", fits: "login", last_seen_at: "2026-12-12T10:00:00.000000Z" },
+];
+const request = (over: Record<string, unknown> = {}) => ({ id: REQ_ID, phase: "waiting", step: null, machine: { runner_id: RUNNER_B, name: "laptop" }, github_account: { login: "acme", id: 77 }, target: { owner: "acme", name: "site-private" }, failure_code: null, failure_message: null, repo_created: false, private_full_name: null, twin_id: null, record_result: null, created_at: "2026-12-12T10:00:00.000000Z", updated_at: "2026-12-12T10:00:00.000000Z", ...over });
 const MAKE_TEXT = "We'll create acme/site-private, copy your code into it, and run the engine there. Plans, Discussions and work stay private. Merged work comes back to acme/site as a pull request you merge.";
 const STAY_TEXT = "The engine surveys this public repo and drafts a plan you review item by item. It can't run here yet.";
 const COST = "CI on the private repo uses your GitHub Actions minutes (GitHub Free includes 2,000 a month). Public repos run Actions free.";
@@ -40,9 +49,13 @@ async function admin(page: Page) {
 test.describe("the private twin in the project picker (D#845 ON-27e)", () => {
   const ob = (page: Page) => page.locator('.fulc-window[data-app-id="onboarding"]');
   const tw = (page: Page, id: string) => ob(page).locator(`[data-testid="ob-twin-${id}"]`);
+  /** What GET /twin-create answers next (the last one stays); a POST of it is logged by boot. */
+  let steps: Array<Record<string, unknown> | null> = [null];
+  let machines: unknown[] = MACHINES;
+  test.beforeEach(() => { steps = [null]; machines = MACHINES; });
   async function boot(page: Page, twinFor: (id: string, route: Route) => Promise<void>, log: string[] = []) {
     await admin(page);
-    page.on("request", (r) => { const u = new URL(r.url()); if (/\/(twins?|place)\b/.test(u.pathname) && r.method() !== "GET") log.push(`${r.method()} ${u.pathname} ${r.postData() ?? ""}`); });
+    page.on("request", (r) => { const u = new URL(r.url()); if (/\/(twins?|twin-create|place)\b/.test(u.pathname) && r.method() !== "GET") log.push(`${r.method()} ${u.pathname} ${r.postData() ?? ""}`); });
     const body = withEngine(fx("getOnboarding", "200-new.json"), engineTrack({ machine: "done", claude: "done", github_app: "done", project: "active" }, { tier: "microvm" }));
     await page.route((u) => u.pathname === "/api/v1/onboarding", (route) => route.fulfill({ json: body }));
     await page.route("**/api/plans", (route) => route.fulfill({ json: { ...PLANS, viewer: { is_owner: true, partner_billed: false } } }));
@@ -54,7 +67,11 @@ test.describe("the private twin in the project picker (D#845 ON-27e)", () => {
     await page.route((u) => /^\/api\/v1\/repos\/[^/]+\/twin$/.test(u.pathname) && true, async (route) => {
       const id = new URL(route.request().url()).pathname.split("/")[4];
       if (route.request().method() === "GET") return twinFor(id, route);
-      return json(route, { authorize_url: "https://github.com/login/oauth/authorize?state=x" });
+      return json(route, { error: { code: "not_found", message: "the OAuth create is gone", request_id: "r" } }, 404);
+    });
+    await page.route((u) => /^\/api\/v1\/repos\/[^/]+\/twin-create$/.test(u.pathname), (route) => {
+      if (route.request().method() === "POST") return json(route, { request_id: REQ_ID, job_id: "cccccccc-cccc-4ccc-8ccc-ccccccccccc1" });
+      return json(route, { request: steps.length > 1 ? steps.shift() : steps[0], owner: "acme", machines });
     });
     await page.route((u) => /^\/api\/runners\/repos\/[^/]+\/place$/.test(u.pathname), (route) => json(route, { setup_id: SETUP, repo_id: PRIV, runner_id: M1, kind: "existing", phase: "survey", operate_enabled: true }, 201));
     await page.route("https://github.com/**", (route) => route.fulfill({ status: 200, contentType: "text/html", body: "<title>github</title>" }));
@@ -70,9 +87,16 @@ test.describe("the private twin in the project picker (D#845 ON-27e)", () => {
     await expect(ob(page).locator('[data-testid="ob-pick-confirm"]')).toBeEnabled();
   });
 
-  test("a public repo with no twin gets the choice card in the Spec's words; Make a private twin names it, then sends one create and goes to GitHub", async ({ page }) => {
+  const noOverflow = async (page: Page) => {
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+    expect(await ob(page).locator('[data-testid="ob-app"]').evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  };
+
+  test("a public repo with no twin gets the choice card in the Spec's words; Make a private twin lists two machines, shows machine and account, and one create goes to the chosen one", async ({ page }) => {
     const log: string[] = [];
-    await boot(page, (_id, route) => json(route, { twin: null }), log);
+    let made = false;
+    await boot(page, (_id, route) => json(route, { twin: made ? twin({ state: "seeding", published_private_sha: null }) : null }), log);
+    steps = [null, null, request({ phase: "waiting" }), request({ phase: "working", step: "gh_check" }), request({ phase: "working", step: "create", repo_created: false }), request({ phase: "done", step: "done", twin_id: TWIN, repo_created: true, private_full_name: "acme/site-private", record_result: "ok" })];
     await pick(page, PUB);
     await expect(tw(page, "make")).toHaveText("Make a private twin (recommended)");
     await expect(tw(page, "make-text")).toHaveText(MAKE_TEXT);
@@ -81,12 +105,77 @@ test.describe("the private twin in the project picker (D#845 ON-27e)", () => {
     await expect(tw(page, "cost")).toHaveText(COST);
     expect(await ob(page).locator('[data-testid="ob-picker"]').innerText()).not.toMatch(PLACEHOLDER);
     await tw(page, "make").click();
+    await expect(tw(page, "heading")).toBeFocused();
     await expect(tw(page, "name")).toHaveValue("site-private");
+    await expect(tw(page, "machine-row")).toHaveCount(2);
+    await expect(tw(page, "machine-row").nth(0)).toContainText("build-box-1");
+    await expect(tw(page, "machine-row").nth(1)).toContainText("laptop");
+    await expect(tw(page, "machine-row").nth(1)).toContainText("GitHub account acme");
+    await expect(tw(page, "machine").nth(1)).toBeChecked();
+    await expect(tw(page, "target")).toHaveText("laptop will make the private repo acme/site-private as the GitHub account acme.");
+    await tw(page, "machine").nth(0).check();
+    await expect(tw(page, "target")).toHaveText("build-box-1 will make the private repo acme/site-private as the GitHub account acme.");
+    await expect(tw(page, "machine").nth(0)).toBeFocused();
+    await tw(page, "machine").nth(1).check();
+    await noOverflow(page);
     expect(log.filter((l) => l.startsWith("POST"))).toEqual([]);
-    const github = page.waitForRequest((r) => r.url().startsWith("https://github.com/login/oauth/authorize"));
-    await tw(page, "continue").click();
-    await github;
-    expect(log.filter((l) => l.startsWith("POST"))).toEqual([`POST /api/v1/repos/${PUB}/twin {"name":"site-private"}`]);
+    await tw(page, "create").click();
+    expect(log.filter((l) => l.startsWith("POST"))).toEqual([`POST /api/v1/repos/${PUB}/twin-create {"runner_id":"${RUNNER_B}","owner":"acme","name":"site-private"}`]);
+    await expect(tw(page, "heading")).toHaveText("Making your private twin");
+    await expect(tw(page, "account")).toHaveText("Running on laptop, signed in to GitHub as acme.");
+    await expect(tw(page, "step").first()).toHaveAttribute("data-state", /pending|active/);
+    await noOverflow(page);
+    made = true;
+    await expect(tw(page, "line").first()).toBeVisible({ timeout: 25_000 }); // done: the card is the twin's own, with no navigation
+    await expect(ob(page).locator('[data-testid="ob-twin-host"]')).toContainText("This repo has a private twin: site-private");
+    expect(await ob(page).locator('[data-testid="ob-picker"]').innerText()).not.toMatch(PLACEHOLDER);
+  });
+
+  test("a failed create says its own cause, shows the repo that exists and never offers the same name; another name goes back to the setup", async ({ page }) => {
+    const log: string[] = [];
+    await boot(page, (_id, route) => json(route, { twin: null }), log);
+    steps = [request({ phase: "failed", step: "push", failure_code: "push_failed", failure_message: "SERVER WORDS", repo_created: true, private_full_name: "acme/site-private" })];
+    await pick(page, PUB);
+    await expect(tw(page, "heading")).toHaveText("The private twin wasn't made"); // the reload path: a create that stopped is drawn again
+    await expect(tw(page, "failure")).toHaveText("The private repo acme/site-private was created, but copying your code into it stopped.");
+    await expect(tw(page, "repo-exists")).toContainText("we never delete a repo");
+    await expect(tw(page, "step")).toHaveText(["Check the GitHub sign-inDone", "Copy your public codeDone", "Create the private repoDone", "Put your code in itStopped"]);
+    await expect(tw(page, "retry")).toHaveCount(0);
+    expect(await ob(page).locator('[data-testid="ob-picker"]').innerText()).not.toContain("SERVER WORDS");
+    await noOverflow(page);
+    await tw(page, "another-name").click();
+    await expect(tw(page, "name")).toHaveValue("site-private-2");
+    await tw(page, "name").fill("site-private");
+    await tw(page, "create").click();
+    await expect(tw(page, "error")).toHaveText("A repo called site-private already exists on GitHub. Choose a different name.");
+    expect(log.filter((l) => l.startsWith("POST"))).toEqual([]);
+  });
+
+  test("a failure before the repo was made offers Try again with the same name", async ({ page }) => {
+    const log: string[] = [];
+    await boot(page, (_id, route) => json(route, { twin: null }), log);
+    steps = [request({ phase: "failed", step: "gh_check", failure_code: "not_signed_in" })];
+    await pick(page, PUB);
+    await expect(tw(page, "failure")).toHaveText("laptop isn't signed in to GitHub any more. Run gh auth login there, then try again.");
+    await tw(page, "retry").click();
+    await expect(tw(page, "name")).toHaveValue("site-private");
+    await tw(page, "create").click();
+    expect(log.filter((l) => l.startsWith("POST"))).toEqual([`POST /api/v1/repos/${PUB}/twin-create {"runner_id":"${RUNNER_B}","owner":"acme","name":"site-private"}`]);
+  });
+
+  test("with no machine that can make it the plain steps show and there is no Create button", async ({ page }) => {
+    await boot(page, (_id, route) => json(route, { twin: null }));
+    machines = [];
+    await pick(page, PUB);
+    await tw(page, "make").click();
+    await expect(tw(page, "heading")).toHaveText("Connect a machine to make the private twin");
+    await expect(tw(page, "no-machine-steps").locator("li")).toHaveCount(3);
+    await expect(tw(page, "create")).toHaveCount(0);
+    await expect(tw(page, "name")).toHaveCount(0);
+    await noOverflow(page);
+    machines = MACHINES;
+    await tw(page, "recheck").click();
+    await expect(tw(page, "create")).toBeVisible();
   });
 
   test("Stay public-only takes the card away and sends nothing", async ({ page }) => {

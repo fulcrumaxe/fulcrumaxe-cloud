@@ -49,6 +49,8 @@ AFTER_MIGRATION.push('1205_engine_update_completes.sql');
 AFTER_MIGRATION.push('1206_engine_update_auto_apply.sql');
 // 1213 (D#601 memory sync) restates memory_validate over 0793/0880's role, 1185's account_purge_tables() and grants account_purger on its two new tables, so it runs after them here too.
 AFTER_MIGRATION.push('1213_memory_sync_additions.sql');
+// 1215 (D#845 twin create) restates 1213's account_purge_tables() and grants account_purger on its new table, so it runs after them here too.
+AFTER_MIGRATION.push('1215_twin_create_requests.sql');
 
 describe('accounts subscription schema (D#69 migration 0660)', () => {
   let adminPool: Pool;

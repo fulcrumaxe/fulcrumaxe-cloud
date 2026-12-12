@@ -15,7 +15,7 @@ const routesDir = join(here, "..", "src", "routes");
  * earlier commit; the registry has grown since. Adding or removing a route changes this number on purpose:
  * the person doing it must classify the operation in `routeSurfaces.ts` and bump it here.
  */
-const EXPECTED_OPERATION_COUNT = 302;
+const EXPECTED_OPERATION_COUNT = 303;
 
 const registryIds = ROUTES.map((r) => r.operationId);
 
