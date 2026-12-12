@@ -18603,12 +18603,71 @@
                                 "items": {
                                   "type": "string"
                                 }
+                              },
+                              "impliedEgress": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string"
+                                }
+                              },
+                              "connections": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "provider": {
+                                      "type": "string"
+                                    },
+                                    "providerName": {
+                                      "type": "string"
+                                    },
+                                    "client": {
+                                      "type": "string"
+                                    },
+                                    "restricted": {
+                                      "type": "boolean"
+                                    },
+                                    "scopes": {
+                                      "type": "array",
+                                      "items": {
+                                        "type": "object",
+                                        "properties": {
+                                          "id": {
+                                            "type": "string"
+                                          },
+                                          "label": {
+                                            "type": "string"
+                                          },
+                                          "restricted": {
+                                            "type": "boolean"
+                                          }
+                                        },
+                                        "required": [
+                                          "id",
+                                          "label",
+                                          "restricted"
+                                        ],
+                                        "additionalProperties": false
+                                      }
+                                    }
+                                  },
+                                  "required": [
+                                    "provider",
+                                    "providerName",
+                                    "client",
+                                    "restricted",
+                                    "scopes"
+                                  ],
+                                  "additionalProperties": false
+                                }
                               }
                             },
                             "required": [
                               "declared",
                               "egress",
-                              "egressFromSecret"
+                              "egressFromSecret",
+                              "impliedEgress",
+                              "connections"
                             ],
                             "additionalProperties": false
                           }

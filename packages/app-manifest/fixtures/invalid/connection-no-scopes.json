@@ -1,0 +1,1 @@
+{"manifest_version":1,"name":"Mail helper","version":"1.0.0","entry":"dist/index.html","scopes":["backend:call"],"backend":{"runtime":"node22","entry":"server-dist/main.js","secrets":[],"egress":["api.example.com"],"egress_from_secret":[],"data_mb":100},"connections":[{"provider":"google","scopes":[],"client":"publisher"}]}

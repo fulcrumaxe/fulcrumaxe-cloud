@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { effectiveEgress, providerById, summarize, type ConnectionSummary } from "@fx/app-connections";
 import { PATH_MAX_LENGTH, PATH_PATTERN, manifestSchema, type AppManifest } from "./manifest.js";
 
 /** Caps per stored version: front end 5 MB, backend 20 MB, 200 files, 2 MB per file. */
@@ -17,6 +18,9 @@ export type BundleErrorCode =
   | "manifest_unknown_field"
   | "manifest_unknown_scope"
   | "manifest_name_missing"
+  | "connections_need_backend"
+  | "manifest_unknown_provider"
+  | "manifest_unknown_connection_scope"
   | "path_traversal"
   | "path_absolute"
   | "path_invalid"
@@ -41,7 +45,7 @@ export interface BundleFile {
   contentType: string;
 }
 export type BundleResult =
-  | { ok: true; manifest: AppManifest; files: BundleFile[]; versionHash: string }
+  | { ok: true; manifest: AppManifest; files: BundleFile[]; versionHash: string; effectiveEgress: string[]; connections: ConnectionSummary[] }
   | { ok: false; code: BundleErrorCode; detail: string };
 
 export const sha256Hex = (b: Uint8Array | string): string => createHash("sha256").update(b).digest("hex");
@@ -113,6 +117,13 @@ function checkManifest(raw: unknown): { manifest: AppManifest } | { code: Bundle
   const at = issue.path.join(".");
   if (issue.code === "unrecognized_keys") return { code: "manifest_unknown_field", detail: `unknown field ${issue.keys.join(", ")}${at ? ` in ${at}` : ""}` };
   if (issue.path[0] === "scopes" && issue.path.length === 2) return { code: "manifest_unknown_scope", detail: "a requested scope is not one this system offers" };
+  if (issue.path[0] === "connections" && issue.message === "connections_need_backend") return { code: "connections_need_backend", detail: "connections need a backend block: tokens are only given to a backend" };
+  if (issue.path[0] === "connections" && issue.path.length >= 2 && Array.isArray((raw as { connections?: unknown })?.connections)) {
+    const c = (raw as { connections: unknown[] }).connections[Number(issue.path[1])] as { provider?: unknown; scopes?: unknown } | undefined;
+    const p = typeof c?.provider === "string" ? providerById(c.provider) : undefined;
+    if (c && typeof c === "object" && !p) return { code: "manifest_unknown_provider", detail: "a connection names a service this system does not offer" };
+    if (p && Array.isArray(c?.scopes) && c.scopes.some((x) => typeof x !== "string" || !p.scopes.some((y) => y.id === x))) return { code: "manifest_unknown_connection_scope", detail: `a connection asks ${p.name} for a permission this system does not offer` };
+  }
   if (issue.path[0] === "name" && issue.path.length === 1 && issue.code === "invalid_type") return { code: "manifest_name_missing", detail: "the manifest has no name" };
   return { code: "manifest_invalid", detail: `${at || "manifest"}: ${issue.message}` };
 }
@@ -152,5 +163,8 @@ export function validateBundle(rawManifest: unknown, inputs: readonly BundleFile
     return { ok: false, code: "backend_entry_missing", detail: `the backend entry must be a file under ${BACKEND_DIR}` };
 
   files.sort(byPath);
-  return { ok: true, manifest, files, versionHash: versionHashOf(manifest, files) };
+  // The implied API hosts are the catalogue's, never the author's. Without a backend there is nothing to reach them from, so the list is empty.
+  const connections = manifest.connections ?? [];
+  const egress = manifest.backend ? effectiveEgress(manifest.backend.egress, connections) : [];
+  return { ok: true, manifest, files, versionHash: versionHashOf(manifest, files), effectiveEgress: egress, connections: connections.map(summarize) };
 }
