@@ -89,7 +89,7 @@ describe('machine servers: quote and create', () => {
     return handleApiRequest(new Request(`${BASE}${path}`, { method, headers: h, body: body === undefined ? undefined : JSON.stringify(body) }), appUserPool, platformOpsPool, ROUTES);
   }
   const create = (who: { accountId: string; userId: string } | null, key: string, extra: Record<string, unknown> = {}, quoted: PriceTriple = LIVE) =>
-    call(who, 'POST', '', { ...SIZE, quoted, ssh_key_id: KEY_ID, ...extra }, { 'idempotency-key': key });
+    call(who, 'POST', '', { ...SIZE, quoted, ssh_key_id: KEY_ID, bwrap_copy_consent: true, ...extra }, { 'idempotency-key': key });
   const serversOf = async (accountId: string) => (await admin.query(`SELECT * FROM managed_servers WHERE account_id = $1 ORDER BY created_at`, [accountId])).rows;
   const tokenRows = async (accountId: string) => (await admin.query(`SELECT id, used_at, revoked_at FROM runner_provisioning_tokens WHERE account_id = $1`, [accountId])).rows;
   const auditCount = async (accountId: string, action: string) => Number((await admin.query(`SELECT count(*) AS n FROM audit_log WHERE account_id = $1 AND action = $2`, [accountId, action])).rows[0].n);
@@ -273,7 +273,7 @@ describe('machine servers: quote and create', () => {
 
     it('opens SSH on the firewall, hands Hetzner the chosen key and stamps its id on the row', async () => {
       const who = await owner();
-      const res = await create(who, 'k-ssh', { ssh_key_id: KEY_ID, name: 'build-box' });
+      const res = await create(who, 'k-ssh', { ssh_key_id: KEY_ID, bwrap_copy_consent: true, name: 'build-box' });
       expect(res.status).toBe(201);
       expect(await res.json()).toMatchObject({ name: 'build-box', ssh_key_id: KEY_ID });
       expect((world.firewalls[0] as unknown as Wall).rules).toEqual([expect.objectContaining({ direction: 'in', protocol: 'tcp', port: '22' })]);
@@ -298,7 +298,7 @@ describe('machine servers: quote and create', () => {
       world.sshKeys.push({ ...SSH_KEY, id: 9001, fingerprint: 'fp:throwaway0000001', labels: { 'fx-managed': '1', 'fx-ephemeral-key': '1' } });
       world.requests.length = 0;
       for (const [k, id] of [['k-unknown', 777777], ['k-eph', 9001]] as const) {
-        const res = await create(who, k, { ssh_key_id: id });
+        const res = await create(who, k, { ssh_key_id: id, bwrap_copy_consent: true });
         expect(res.status, k).toBe(422);
         expect(await res.json()).toMatchObject({ error: { code: 'ssh_key_not_found' } });
       }
@@ -406,13 +406,53 @@ describe('machine servers: quote and create', () => {
       expect(again).not.toBe(secret);
     });
 
+    it('D#587: an agreed sandbox helper makes the server from the default image with the helper step, and the choice is stored and read back', async () => {
+      const who = await owner();
+      const res = await create(who, 'k-helper-yes', { bwrap_copy_consent: true });
+      expect(res.status).toBe(201);
+      const body = (await res.json()) as { id: string; bwrap_copy_consent: boolean | null };
+      expect(body.bwrap_copy_consent).toBe(true);
+      const post = JSON.parse(postsTo('/servers')[0]!.body) as Reply;
+      expect(post.image).toBe('ubuntu-26.04');
+      expect(post.user_data).toContain('s_bwrapcopy_run');
+      expect((await admin.query(`SELECT bwrap_copy_consent FROM managed_servers WHERE id = $1`, [body.id])).rows).toEqual([{ bwrap_copy_consent: true }]);
+      const read = await call(who, 'GET', `/${body.id}`);
+      expect(((await read.json()) as { bwrap_copy_consent: unknown }).bwrap_copy_consent).toBe(true);
+      const list = await call(who, 'GET', '');
+      expect(((await list.json()) as { servers: Array<{ bwrap_copy_consent: unknown }> }).servers.map((x) => x.bwrap_copy_consent)).toEqual([true]);
+    });
+
+    it('D#587: a declined sandbox helper makes the server from Ubuntu 24.04 with no helper step, and the choice is stored and read back', async () => {
+      const who = await owner();
+      const res = await create(who, 'k-helper-no', { bwrap_copy_consent: false });
+      expect(res.status).toBe(201);
+      const body = (await res.json()) as { id: string; bwrap_copy_consent: boolean | null };
+      expect(body.bwrap_copy_consent).toBe(false);
+      const post = JSON.parse(postsTo('/servers')[0]!.body) as Reply;
+      expect(post.image).toBe('ubuntu-24.04');
+      expect(post.user_data).not.toContain('s_bwrapcopy_run');
+      expect((await admin.query(`SELECT bwrap_copy_consent FROM managed_servers WHERE id = $1`, [body.id])).rows).toEqual([{ bwrap_copy_consent: false }]);
+      const read = await call(who, 'GET', `/${body.id}`);
+      expect(((await read.json()) as { bwrap_copy_consent: unknown }).bwrap_copy_consent).toBe(false);
+    });
+
+    it('D#587: a create with no answer about the sandbox helper, or one that is not true or false, is refused with 422 before anything is made', async () => {
+      const who = await owner();
+      const none = await call(who, 'POST', '', { ...SIZE, quoted: LIVE, ssh_key_id: KEY_ID }, { 'idempotency-key': 'k-helper-none' });
+      expect(none.status).toBe(422);
+      for (const [k, v] of [['k-helper-str', 'yes'], ['k-helper-null', null], ['k-helper-num', 1]] as const) expect((await create(who, k, { bwrap_copy_consent: v })).status).toBe(422);
+      expect(await serversOf(who.accountId)).toEqual([]);
+      expect(postsTo('/servers')).toEqual([]);
+      expect(postsTo('/firewalls')).toEqual([]);
+    });
+
     it('refuses a malformed body with 422 and creates nothing: an extra field, a bad name, a price that is not a decimal, a missing key', async () => {
       const who = await owner();
       expect((await create(who, 'k-extra', { password: 'x' })).status).toBe(422);
       expect((await create(who, 'k-name', { name: 'Not A Host Name' })).status).toBe(422);
       expect((await create(who, 'k-money', {}, { ...LIVE, monthly_gross: '4,51' })).status).toBe(422);
       expect((await create(who, 'k-ssh0', { ssh_key_id: 0 })).status).toBe(422);
-      const noKey = await call(who, 'POST', '', { ...SIZE, quoted: LIVE, ssh_key_id: KEY_ID });
+      const noKey = await call(who, 'POST', '', { ...SIZE, quoted: LIVE, ssh_key_id: KEY_ID, bwrap_copy_consent: true });
       expect(noKey.status).toBe(400);
       expect(await serversOf(who.accountId)).toEqual([]);
       expect(postsTo('/servers')).toEqual([]);
@@ -769,7 +809,7 @@ describe('machine servers: quote and create', () => {
 
     it('the service answers the first row for a repeated key, calling nothing at Hetzner, even after the HTTP replay window', async () => {
       const who = await owner();
-      const input = { idempotencyKey: 'k-service', serverType: 'cx22', location: 'fsn1', quoted: LIVE, sshKeyId: KEY_ID };
+      const input = { idempotencyKey: 'k-service', serverType: 'cx22', location: 'fsn1', quoted: LIVE, sshKeyId: KEY_ID, bwrapCopyConsent: true };
       const ctx = { pool: appUserPool, principal: who };
       const a = await createServer(ctx, input);
       const seen = world.requests.length;
@@ -785,7 +825,7 @@ describe('machine servers: quote and create', () => {
     it('RACE: eight requests with one key at once make one server, one firewall, one token, one row and one audit row, and all eight answer it', async () => {
       const who = await owner();
       const ctx = { pool: appUserPool, principal: who };
-      const results = await Promise.all(Array.from({ length: 8 }, () => createServer(ctx, { idempotencyKey: 'k-race', serverType: 'cx22', location: 'fsn1', quoted: LIVE, sshKeyId: KEY_ID })));
+      const results = await Promise.all(Array.from({ length: 8 }, () => createServer(ctx, { idempotencyKey: 'k-race', serverType: 'cx22', location: 'fsn1', quoted: LIVE, sshKeyId: KEY_ID, bwrapCopyConsent: true })));
       expect(new Set(results.map((r) => r.server.id)).size).toBe(1);
       expect(results.filter((r) => !r.reused)).toHaveLength(1);
       expect(world.servers).toHaveLength(1);
@@ -804,7 +844,7 @@ describe('machine servers: quote and create', () => {
       try {
         // Five accounts: one account makes one server at a time, so the pool is loaded by different accounts.
         const whos = [who, ...(await Promise.all(Array.from({ length: 4 }, () => owner())))];
-        const results = await Promise.all(whos.map((w, i) => createServer({ pool: small, principal: w }, { idempotencyKey: `k-pool-${i}`, serverType: 'cx22', location: 'fsn1', name: `pool-box-${i}`, quoted: LIVE, sshKeyId: KEY_ID })));
+        const results = await Promise.all(whos.map((w, i) => createServer({ pool: small, principal: w }, { idempotencyKey: `k-pool-${i}`, serverType: 'cx22', location: 'fsn1', name: `pool-box-${i}`, quoted: LIVE, sshKeyId: KEY_ID, bwrapCopyConsent: true })));
         expect(results.every((r) => !r.reused && r.server.status === 'creating')).toBe(true);
         expect(world.servers).toHaveLength(5);
         expect(await serversOf(who.accountId)).toHaveLength(1);
@@ -817,7 +857,7 @@ describe('machine servers: quote and create', () => {
       const who = await owner();
       await admin.query("DELETE FROM rate_limit_windows WHERE bucket_key LIKE 'session%'");
       const h = { cookie: `${SESSION_COOKIE_NAME}=${await signSession(who)}`, 'content-type': 'application/json', 'idempotency-key': 'k-click' };
-      const send = () => handleApiRequest(new Request(BASE, { method: 'POST', headers: h, body: JSON.stringify({ ...SIZE, quoted: LIVE, ssh_key_id: KEY_ID }) }), appUserPool, platformOpsPool, ROUTES);
+      const send = () => handleApiRequest(new Request(BASE, { method: 'POST', headers: h, body: JSON.stringify({ ...SIZE, quoted: LIVE, ssh_key_id: KEY_ID, bwrap_copy_consent: true }) }), appUserPool, platformOpsPool, ROUTES);
       const responses = await Promise.all(Array.from({ length: 4 }, send));
       for (const r of responses) expect([201, 409, 429], `status ${r.status}`).toContain(r.status);
       expect(responses.some((r) => r.status === 201)).toBe(true);
@@ -827,7 +867,7 @@ describe('machine servers: quote and create', () => {
     });
 
     describe('one create at a time per account (FU-238)', () => {
-      const input = (key: string, name: string) => ({ idempotencyKey: key, serverType: 'cx22', location: 'fsn1', quoted: LIVE, sshKeyId: KEY_ID, name });
+      const input = (key: string, name: string) => ({ idempotencyKey: key, serverType: 'cx22', location: 'fsn1', quoted: LIVE, sshKeyId: KEY_ID, bwrapCopyConsent: true, name });
       /** Runs `during` once the first create has reached the Hetzner server step, with its locks held, then lets it finish. */
       async function whileCreating(who: { accountId: string; userId: string }, key: string, during: () => Promise<void>): Promise<Awaited<ReturnType<typeof createServer>>> {
         let reached!: () => void;
@@ -931,7 +971,7 @@ describe('machine servers: quote and create', () => {
       world.serverLimit = 10;
       const seen = world.requests.length;
       const ctx = { pool: appUserPool, principal: who };
-      const again = await createServer(ctx, { idempotencyKey: 'k-fail', serverType: 'cx22', location: 'fsn1', quoted: LIVE, sshKeyId: KEY_ID });
+      const again = await createServer(ctx, { idempotencyKey: 'k-fail', serverType: 'cx22', location: 'fsn1', quoted: LIVE, sshKeyId: KEY_ID, bwrapCopyConsent: true });
       expect(again.reused).toBe(true);
       expect(again.server).toMatchObject({ status: 'failed', failure_code: 'hetzner_resource_limit_exceeded' });
       expect(world.requests.length).toBe(seen);
@@ -966,11 +1006,11 @@ describe('machine servers: quote and create', () => {
     it('reads and keys are per account even on a connection that bypasses row security: another account\'s id is not found, and its key is not reused', async () => {
       const a = await owner();
       const b = await owner();
-      const made = await createServer({ pool: appUserPool, principal: a }, { idempotencyKey: 'k-bypass', serverType: 'cx22', location: 'fsn1', quoted: LIVE, sshKeyId: KEY_ID, name: 'box-a' });
+      const made = await createServer({ pool: appUserPool, principal: a }, { idempotencyKey: 'k-bypass', serverType: 'cx22', location: 'fsn1', quoted: LIVE, sshKeyId: KEY_ID, bwrapCopyConsent: true, name: 'box-a' });
       // The admin pool owns the tables, so row security does not apply to it: only the queries' own `account_id = ...` keeps the accounts apart.
       const bypass = { pool: adminPool, principal: b };
       expect(await getServer(bypass, made.server.id)).toBeNull();
-      const mine = await createServer(bypass, { idempotencyKey: 'k-bypass', serverType: 'cx22', location: 'fsn1', quoted: LIVE, sshKeyId: KEY_ID, name: 'box-b' });
+      const mine = await createServer(bypass, { idempotencyKey: 'k-bypass', serverType: 'cx22', location: 'fsn1', quoted: LIVE, sshKeyId: KEY_ID, bwrapCopyConsent: true, name: 'box-b' });
       expect(mine.reused).toBe(false);
       expect(mine.server.id).not.toBe(made.server.id);
       expect(world.servers).toHaveLength(2);

@@ -80,7 +80,7 @@ describe('machine servers: lifecycle, orphans and delete', () => {
   }
   const ctxOf = (who: Who): ServerCtx => ({ pool: appUserPool, principal: who });
   const create = async (who: Who, key: string): Promise<string> => {
-    const res = await call(who, 'POST', '', { server_type: 'cx22', location: 'fsn1', ssh_key_id: TEST_SSH_KEY_ID, quoted: LIVE }, { 'idempotency-key': key });
+    const res = await call(who, 'POST', '', { server_type: 'cx22', location: 'fsn1', ssh_key_id: TEST_SSH_KEY_ID, bwrap_copy_consent: true, quoted: LIVE }, { 'idempotency-key': key });
     expect(res.status).toBe(201);
     return ((await res.json()) as Reply).id;
   };
@@ -110,7 +110,7 @@ describe('machine servers: lifecycle, orphans and delete', () => {
         const id = (await admin.query<{ id: string }>(`SELECT id FROM managed_servers WHERE account_id = $1 ORDER BY created_at DESC LIMIT 1`, [who.accountId])).rows[0]!.id;
         await hook(id);
       };
-      const res = await call(who, 'POST', '', { server_type: 'cx22', location: 'fsn1', ssh_key_id: TEST_SSH_KEY_ID, quoted: LIVE }, { 'idempotency-key': key });
+      const res = await call(who, 'POST', '', { server_type: 'cx22', location: 'fsn1', ssh_key_id: TEST_SSH_KEY_ID, bwrap_copy_consent: true, quoted: LIVE }, { 'idempotency-key': key });
       delete machineServerDeps.checkpoint;
       return res;
     };

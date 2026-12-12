@@ -10,7 +10,7 @@ import { on, onRefresh } from "../../core/cloud-live.js";
 import {
   CHECK_READ_FAILED, SANDBOX_ACTION, MODE_WORDS, ONLY_ADMINS, TTL_CHOICES, FLEET_REFRESH_MS, accountText, agoText, capacityText, controlList, createAdder, createFleet, factsText, NO_PREFLIGHT, PREFLIGHT_OK, preflightLines, heldBackText, loadRepoChoices, provText, runnerLimitText, sandboxCommandText, sandboxConfirm, sandboxControls, sandboxLine, sandboxQuotaLines, sandboxStatusText, stateParts, versionText,
   KVM_NOTE, MACHINES_UNAVAILABLE, NO_MACHINES, ONLY_ADMINS_ADD, TABS, addSteps, createMachines, tierText, needsVmInstall, vmInstallNodes, VM_INSTALL_COMMAND, needsVmToken, VM_TOKEN_COMMAND, VM_TOKEN_LINE, VM_TOKEN_STAYS,
-  BILLED_BY, CONNECT_FIRST, HETZNER_REFUSED, HETZNER_STEPS, ONLY_ADMINS_CREATE, ONLY_ADMINS_HETZNER, ONLY_ADMINS_SEE, PRICES_FAILED, SLOW_DOWN, TIER_NOTICE, availableIn, connectedText, createCreator, createSentence, createServers, offeredIn, priceLine, specsText, totalText, unlabelledText,
+  BILLED_BY, CONNECT_FIRST, HELPER_ALLOW, HELPER_ALLOW_MORE, HELPER_CHOOSE, HELPER_DECLINE, HELPER_DECLINE_MORE, HELPER_EXPLAIN, HELPER_LATER, HELPER_LEGEND, HETZNER_REFUSED, HETZNER_STEPS, helperLine, ONLY_ADMINS_CREATE, ONLY_ADMINS_HETZNER, ONLY_ADMINS_SEE, PRICES_FAILED, SLOW_DOWN, TIER_NOTICE, availableIn, connectedText, createCreator, createSentence, createServers, offeredIn, priceLine, specsText, totalText, unlabelledText,
 } from "./runners-fleet.js";
 import { LOGOUT_SENTENCE, ONLY_ADMINS_ACT, REBOOT_SENTENCE, SERVER_WORDS, SLOW_WORDS, BOOT_STALLED_WORDS, bootFailedLine, createGhSignIn, GH_LOGOUT_SENTENCE, createSignIn, cancelSentence, deleteSentence, isStuck, nameMatches, moveProject, moveTargets, SWITCH_ACTION, loadSwitchTargets, switchProject, switchSentence, notConnectedYet, orphanSentence, serverAct, serverActions, serverLines, ADD_ENGINE, ENGINE_FULL, ENGINE_NO_PRICE, ENGINE_ONLY_OWNER, START_SENTENCE, STOP_SENTENCE, addEngine, engineSheetLine, readEnginePlan, stopStartAct, stopStartLines, createdNoticeOver } from "./runners-fleet.js";
 import { retryWords } from "../_lib/api.js";
@@ -590,6 +590,12 @@ function mountApp(contentEl, launchArg) {
     focusId("runners-create-loc");
   }
 
+  function helperOption(id, value, words, more, c) {
+    return h("label", { class: "runners-choice", for: "runners-helper-" + id },
+      h("input", { type: "radio", name: "runners-helper", id: "runners-helper-" + id, value: id, checked: c.consent === value, disabled: c.locked, onChange: () => creator.chooseConsent(value) }),
+      h("span", null, words, h("br"), h("span", { class: "runners-muted" }, more)));
+  }
+
   function paintCreate() {
     const c = creator.state;
     if (!createEl || !c) return;
@@ -611,7 +617,7 @@ function mountApp(contentEl, launchArg) {
     const items = keys.list.items;
     const wantKey = items.some((x) => x.id === c.keyId) ? c.keyId : items.length > 0 ? items[0].id : 0;
     if (!c.locked && keys.list.status === "ready" && c.keyId !== wantKey) return void creator.chooseKey(wantKey);
-    const ready = !loading && q.status === "ready" && q.available && c.type !== "" && c.keyId > 0;
+    const ready = !loading && q.status === "ready" && q.available && c.type !== "" && c.keyId > 0 && typeof c.consent === "boolean";
     const price =
       loading ? "Loading price…"
       : q.status === "error" ? [PRICES_FAILED, " ", button("Retry", { id: "runners-create-requote", "data-testid": "runners-create-requote" }, () => creator.requote())]
@@ -646,6 +652,12 @@ function mountApp(contentEl, launchArg) {
         ? h("div", null, h("p", { class: "runners-error", role: "alert", "data-testid": "runners-create-error" }, "Locations couldn't be loaded"), button("Retry", { id: "runners-create-retry", "data-testid": "runners-create-retry" }, () => creator.retry()))
         : h("div", null,
           keyBox,
+          h("fieldset", { class: "runners-fieldset", "data-testid": "runners-create-helper" }, h("legend", null, HELPER_LEGEND),
+            h("p", { class: "runners-muted", "data-testid": "runners-create-helper-explain" }, HELPER_EXPLAIN),
+            helperOption("allow", true, HELPER_ALLOW, HELPER_ALLOW_MORE, c),
+            helperOption("decline", false, HELPER_DECLINE, HELPER_DECLINE_MORE, c),
+            typeof c.consent === "boolean" ? null : h("p", { class: "runners-error", role: "status", "data-testid": "runners-create-helper-choose" }, HELPER_CHOOSE),
+            h("p", { class: "runners-muted", "data-testid": "runners-create-helper-later" }, HELPER_LATER)),
           h("label", { for: "runners-create-loc" }, "Location"),
           h("select", { id: "runners-create-loc", class: "runners-input", "data-testid": "runners-create-loc", disabled: c.locked, onChange: (e) => creator.pick(e.target.value) }, cat.locations.map((l) => h("option", { value: l.name, selected: l.name === c.location }, l.label))),
           h("fieldset", { class: "runners-fieldset" }, h("legend", null, "Size"), preset("Small", cat.presets.small), preset("Medium", cat.presets.medium),
@@ -900,6 +912,7 @@ function mountApp(contentEl, launchArg) {
       h("p", { class: "runners-state", "data-testid": "runners-server-status" }, rowStatus(s)),
       s.why ? h("p", { class: "runners-error", "data-testid": "runners-server-why" }, s.why) : null,
       h("p", { class: "runners-muted" }, [s.size, s.location].filter(Boolean).join(" in "), s.created ? [" · created ", timeNode(s.created, true)] : ""),
+      s.helper ? h("p", { class: "runners-muted", "data-testid": "runners-server-helper" }, helperLine(s.helper)) : null,
       s.state === "orphaned" || !K ? null : h("p", { class: "runners-muted", style: "overflow-wrap: anywhere", "data-testid": "runners-server-key" }, K.serverKeyLine(keys.list.items, s)),
       ...serverExtras(s));
   }

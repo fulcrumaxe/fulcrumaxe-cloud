@@ -34,6 +34,10 @@ export const STANDARD_TIER_NOTICE =
   "Hetzner Cloud servers can't run microVMs (Hetzner doesn't offer nested virtualization on cloud servers). This server will use Standard isolation and host one project. For microVM isolation, add a server you already have that has KVM (see 'A computer or server I have').";
 export const BILLED_BY_NOTICE = "Hetzner bills you directly";
 export const SERVER_IMAGE = "ubuntu-26.04";
+/** D#587: the image of a server whose owner chose not to change the AppArmor setting. */
+export const SERVER_IMAGE_NO_CONSENT = "ubuntu-24.04";
+/** D#587: the image a server is made from, by the person's choice about the sandbox helper. One place, so the create and the tests read the same rule. */
+export const serverImageFor = (bwrapCopyConsent: boolean): string => (bwrapCopyConsent ? SERVER_IMAGE : SERVER_IMAGE_NO_CONSENT);
 
 const MONEY = /^[0-9]{1,6}(\.[0-9]{1,6})?$/;
 const trimMoney = (s: string): string => (s.includes(".") ? s.replace(/0+$/, "").replace(/\.$/, "") : s);
@@ -61,6 +65,8 @@ export interface ServerView {
   public_ipv4: string | null;
   /** D#587: the id of the person's Hetzner SSH key the server was made with (the key the card names), or null for a server made before every server had one. */
   ssh_key_id: number | null;
+  /** D#587: the person's choice about the sandbox helper when the server was made. True: they agreed (the default image, the helper installed). False: they declined (Ubuntu 24.04, no change). Null: made before the choice was asked, nothing recorded. */
+  bwrap_copy_consent: boolean | null;
   failure_code: string | null;
   price: PriceTriple | null;
   /** Derived on each read from the linked runner's own hello (`runners.model_auth_present`), never stamped on the row: true or false once the machine has said, null when no live runner is linked or it has not said. */
@@ -230,7 +236,7 @@ export async function quoteServer(ctx: ServerCtx, input: { serverType: string; l
 interface Row {
   id: string; name: string; status: string; server_type: string | null; location: string | null; public_ipv4: string | null; failure_code: string | null;
   price_hourly_gross: string | null; price_monthly_gross: string | null; ipv4_monthly_gross: string | null; currency: string; claude_signed_in: boolean | null; gh_login: boolean; gh_signed_in_login: string | null; created_at: Date;
-  runner_id: string | null; status_at: Date; kept: boolean; last_seen_at: Date | null; job: ParkJobView | null; ssh_key_id: string | null;
+  runner_id: string | null; status_at: Date; kept: boolean; last_seen_at: Date | null; job: ParkJobView | null; ssh_key_id: string | null; bwrap_copy_consent: boolean | null;
   boot_stage: string | null; boot_stage_status: "started" | "failed" | null; boot_error_class: "stage_failed" | null; boot_stage_at: Date | null; boot_stalled: boolean;
 }
 const COLUMNS = `id, name, status, server_type, location, host(public_ipv4) AS public_ipv4, failure_code, price_hourly_gross::text, price_monthly_gross::text, ipv4_monthly_gross::text, currency,
@@ -238,11 +244,11 @@ const COLUMNS = `id, name, status, server_type, location, host(public_ipv4) AS p
   COALESCE((SELECT 'gh_login_v1' = ANY (c.capabilities) FROM runner_capabilities c JOIN runners r ON r.id = c.runner_id AND r.account_id = c.account_id WHERE c.account_id = managed_servers.account_id AND c.runner_id = managed_servers.runner_id AND r.revoked_at IS NULL), false) AS gh_login,
   (SELECT f.github_login FROM runner_facts f JOIN runners r ON r.id = f.runner_id AND r.account_id = f.account_id WHERE f.account_id = managed_servers.account_id AND f.runner_id = managed_servers.runner_id AND r.revoked_at IS NULL AND f.github_state = 'ok') AS gh_signed_in_login, created_at,
   runner_id, status_at, (kept_at IS NOT NULL) AS kept, (SELECT r.last_seen_at FROM runners r WHERE r.account_id = managed_servers.account_id AND r.id = managed_servers.runner_id AND r.revoked_at IS NULL) AS last_seen_at,
-  (SELECT json_build_object('direction', j.direction, 'step', j.step, 'failed_step', j.failed_step, 'cancel_requested', j.cancel_requested_at IS NOT NULL) FROM machine_park_jobs j WHERE j.account_id = managed_servers.account_id AND j.server_id = managed_servers.id AND j.finished_at IS NULL) AS job, provider_ssh_key_id AS ssh_key_id,
+  (SELECT json_build_object('direction', j.direction, 'step', j.step, 'failed_step', j.failed_step, 'cancel_requested', j.cancel_requested_at IS NOT NULL) FROM machine_park_jobs j WHERE j.account_id = managed_servers.account_id AND j.server_id = managed_servers.id AND j.finished_at IS NULL) AS job, provider_ssh_key_id AS ssh_key_id, bwrap_copy_consent,
   boot_stage, boot_stage_status, boot_error_class, boot_stage_at,
   COALESCE(boot_stage_status = 'started' AND boot_stage_at < now() - interval '${BOOT_STALL_MINUTES} minutes' AND status IN ('creating', 'booting', 'installing', 'registering'), false) AS boot_stalled`;
 const viewOf = (r: Row): ServerView => ({
-  id: r.id, name: r.name, kind: "hetzner_cloud", status: r.status, server_type: r.server_type, location: r.location, public_ipv4: r.public_ipv4, ssh_key_id: r.ssh_key_id === null || !/^[0-9]{1,15}$/.test(r.ssh_key_id) ? null : Number(r.ssh_key_id), failure_code: r.failure_code,
+  id: r.id, name: r.name, kind: "hetzner_cloud", status: r.status, server_type: r.server_type, location: r.location, public_ipv4: r.public_ipv4, ssh_key_id: r.ssh_key_id === null || !/^[0-9]{1,15}$/.test(r.ssh_key_id) ? null : Number(r.ssh_key_id), bwrap_copy_consent: r.bwrap_copy_consent, failure_code: r.failure_code,
   // A server found by the orphan sweep was not made through a create, so no price was stamped: it has none, and says so.
   price: r.price_hourly_gross === null || r.price_monthly_gross === null || r.ipv4_monthly_gross === null ? null : { currency: r.currency, hourly_gross: r.price_hourly_gross, monthly_gross: r.price_monthly_gross, ipv4_monthly_gross: r.ipv4_monthly_gross }, claude_signed_in: r.claude_signed_in, gh_login: r.gh_login, gh_signed_in_login: r.gh_signed_in_login, created_at: r.created_at.toISOString(),
   runner_id: r.runner_id, status_at: r.status_at.toISOString(), kept: r.kept, last_seen_at: r.last_seen_at === null ? null : r.last_seen_at.toISOString(), job: r.job,
@@ -312,6 +318,8 @@ export interface CreateInput {
   name?: string;
   /** D#587: a Hetzner SSH key id in the person's project (one of the keys they manage here). Every server is made with one, so the person is never locked out and Hetzner never emails a root password; port 22 is open on the server's firewall. */
   sshKeyId: number;
+  /** D#587: the person's explicit answer to "allow the sandbox helper". True makes the server from the default image with the helper installed; false makes it from Ubuntu 24.04 and changes no security setting. Required: a create without an answer is refused before anything is made. */
+  bwrapCopyConsent: boolean;
   /** The price the person was shown. Any difference from the live price is 409 `price_changed`. */
   quoted: PriceTriple;
 }
@@ -522,15 +530,15 @@ async function createLocked(ctx: ServerCtx, input: CreateInput, lock: PoolClient
         const bootReportSecret = newBootReportSecret();
         const bootReportSha256 = hashBootReportSecret(bootReportSecret);
         if (bootReportSha256 === null) throw new Error("the boot report secret is not in its own form");
-        const userData = renderUserData({ origin, credentialMode: "subscription", token: issued, bootReportSecret, ...bypassInput() });
+        const userData = renderUserData({ origin, credentialMode: "subscription", token: issued, bootReportSecret, ...(input.bwrapCopyConsent ? { bwrapCopyConsent: true } : {}), ...bypassInput() });
         // 4. The row, with the price stamped (its price columns cannot be changed afterwards). It exists before the server so the server's label names it.
         await checkpoint("insert");
         await withTenant(ctx.pool, accountId, userId, (cl) =>
           cl.query(
-            `INSERT INTO managed_servers (id, account_id, kind, credential_id, name, server_type, location, status, price_hourly_gross, price_monthly_gross, ipv4_monthly_gross, ipv4_hourly_gross, currency, provisioning_token_id, created_by, idempotency_key, provider_ssh_key_id, boot_report_sha256)
-             VALUES ($1, $2, 'hetzner_cloud', (SELECT id FROM machine_provider_credentials WHERE account_id = $2 AND provider = 'hetzner_cloud' AND removed_at IS NULL), $3, $4, $5, 'creating', $6, $7, $8, $13, $9, $10, $11, $12, $14, $15)`,
+            `INSERT INTO managed_servers (id, account_id, kind, credential_id, name, server_type, location, status, price_hourly_gross, price_monthly_gross, ipv4_monthly_gross, ipv4_hourly_gross, currency, provisioning_token_id, created_by, idempotency_key, provider_ssh_key_id, boot_report_sha256, bwrap_copy_consent)
+             VALUES ($1, $2, 'hetzner_cloud', (SELECT id FROM machine_provider_credentials WHERE account_id = $2 AND provider = 'hetzner_cloud' AND removed_at IS NULL), $3, $4, $5, 'creating', $6, $7, $8, $13, $9, $10, $11, $12, $14, $15, $16)`,
             // The SSH key the server is made with is kept on its row, so an unpark adds the same one.
-            [serverId, accountId, name, input.serverType, input.location, live.hourly_gross, live.monthly_gross, live.ipv4_monthly_gross, live.currency, issued.id, userId, input.idempotencyKey, live.ipv4_hourly_gross, String(input.sshKeyId), bootReportSha256],
+            [serverId, accountId, name, input.serverType, input.location, live.hourly_gross, live.monthly_gross, live.ipv4_monthly_gross, live.currency, issued.id, userId, input.idempotencyKey, live.ipv4_hourly_gross, String(input.sshKeyId), bootReportSha256, input.bwrapCopyConsent],
           ),
         );
         made.serverRowId = serverId;
@@ -540,7 +548,7 @@ async function createLocked(ctx: ServerCtx, input: CreateInput, lock: PoolClient
         await assertLockAlive(lock);
         made.serverSent = true;
         const created = await c.createServer({
-          name, serverType: input.serverType, location: input.location, image: SERVER_IMAGE, userData, firewalls: [fw.id], sshKeys: [input.sshKeyId],
+          name, serverType: input.serverType, location: input.location, image: serverImageFor(input.bwrapCopyConsent), userData, firewalls: [fw.id], sshKeys: [input.sshKeyId],
           labels: { [MANAGED_LABEL]: MANAGED_LABEL_VALUE, "fx-server": serverId, [ACCOUNT_LABEL]: accountId }, publicNet: { enableIpv4: true, enableIpv6: false }, idempotencyKey: serverId,
         });
         made.hetznerServerId = created.server.id;

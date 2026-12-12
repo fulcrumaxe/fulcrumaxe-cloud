@@ -220,8 +220,10 @@ export class MockHz {
       if (p === "/api/v1/machine-servers" && m === "GET") return json(route, 200, { servers: this.view() });
       if (p === "/api/v1/machine-servers" && m === "POST") {
         const body = JSON.parse(req.postData() ?? "{}") as Obj;
+        // The real create has no default for the sandbox helper answer: a body without true or false is a 422 and nothing is made.
+        if (typeof body.bwrap_copy_consent !== "boolean") return json(route, 422, { error: { code: "invalid_request", message: "bwrap_copy_consent is required" } });
         const id = ID(++this.n);
-        const s = this.row({ id, name: `fx-${id.slice(-8)}`, status: "creating", server_type: body.server_type, location: body.location, price: body.quoted, public_ipv4: `203.0.113.${10 + this.n}`, ssh_key_id: body.ssh_key_id, created_at: new Date().toISOString(), status_at: new Date().toISOString() });
+        const s = this.row({ id, name: `fx-${id.slice(-8)}`, status: "creating", server_type: body.server_type, location: body.location, price: body.quoted, public_ipv4: `203.0.113.${10 + this.n}`, ssh_key_id: body.ssh_key_id, bwrap_copy_consent: body.bwrap_copy_consent, created_at: new Date().toISOString(), status_at: new Date().toISOString() });
         this.servers = [s, ...this.servers];
         this.boot(id);
         return json(route, 201, s);

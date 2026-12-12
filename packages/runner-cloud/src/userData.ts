@@ -94,7 +94,7 @@ export interface UserDataInput {
   bootReportSecret?: string;
   /**
    * D#587: the customer's explicit consent to relax the server's AppArmor user-namespace restriction for the runner's own copy of bubblewrap (one root-owned binary). Absent or false: the user_data has no copy step and
-   * no staged profile, exactly as before the step existed. Nothing in the product sets it yet; the consent step that does is a later change.
+   * no staged profile, and the older `s_apparmor` stage (which installs and loads a profile for the distribution's own bwrap) is check-only: it fails with the cause when bubblewrap cannot make a user namespace, and installs and loads nothing.
    */
   bwrapCopyConsent?: boolean;
 }
@@ -237,6 +237,8 @@ function bootstrapScript(origin: string, credentialMode: string, bypass: boolean
       ? `s_user() { { id fx >/dev/null 2>&1 || useradd --create-home --shell /bin/bash fx; } && install -d -m u=rwx,go= -o fx -g fx ${BYPASS_DIR} && install -m u=rw,go= -o fx -g fx "$BYPASS_SRC" ${BYPASS_FILE} && rm -f "$BYPASS_SRC"; }`
       : "s_user() { id fx >/dev/null 2>&1 || useradd --create-home --shell /bin/bash fx; }",
     "s_upgrades() { apt-get install -y unattended-upgrades; }",
+    // With the customer's consent (D#587) the stage may relax the restriction for the distribution's bubblewrap, as follows.
+    ...(copyConsent ? [
     // Only when it is needed: the kernel restricts user namespaces AND bubblewrap does not already work as the runtime user. A bwrap profile already on the host (Ubuntu 26.04 ships its own,
     // tighter one) is never replaced: with one present and the probe still failing, the stage fails and names it. Otherwise our profile is installed, loaded and probed again.
     // The staged copy is removed afterwards in every case.
@@ -260,6 +262,16 @@ function bootstrapScript(origin: string, credentialMode: string, bypass: boolean
     `  ${BWRAP_PROBE} || { echo "bubblewrap still cannot create a user namespace after loading ${BWRAP_APPARMOR_PATH}"; return 1; }`,
     "}",
     `s_apparmor() { s_apparmor_run; rc=$?; rm -f ${BWRAP_APPARMOR_STAGING_FILE}; return $rc; }`,
+    ] : [
+    // Without the customer's consent (D#587) this stage only checks: the kernel restriction is never relaxed. It fails, with the true cause, when the restriction is on and bubblewrap cannot make a user namespace as the runtime user.
+    // It installs nothing, loads nothing and never touches the profile directory.
+    "s_apparmor_run() {",
+    '  [ "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null)" = 1 ] || return 0',
+    `  ${BWRAP_PROBE} && return 0`,
+    `  echo "bubblewrap cannot create a user namespace under this kernel's AppArmor restriction, and the customer did not allow changing it"; return 1`,
+    "}",
+    "s_apparmor() { s_apparmor_run; }",
+    ]),
     // The NodeSource key is fetched to a file and checked BEFORE it is trusted: exactly one primary key, and its fingerprint is the pinned one. Only then does it become apt's keyring.
     // The GitHub CLI's key is checked exactly like NodeSource's, before it is trusted. It is served as a binary keyring (what apt reads as is), so once checked it is installed as it is; the sources entry is signed-by that file only.
     ...(copyConsent ? bwrapCopyStep() : []),
@@ -314,7 +326,7 @@ export function renderUserData(input: UserDataInput): string {
       { path: "/etc/systemd/system/fx-metadata-drop.service", owner: "root:root", permissions: "0644", content: metadataDropUnit() },
       { path: "/etc/apt/apt.conf.d/20auto-upgrades", owner: "root:root", permissions: "0644", content: sh(['APT::Periodic::Update-Package-Lists "1";', 'APT::Periodic::Unattended-Upgrade "1";']) },
       { path: "/etc/ssh/sshd_config.d/00-fx.conf", owner: "root:root", permissions: "0644", content: sh(["PasswordAuthentication no", "KbdInteractiveAuthentication no", "PermitRootLogin prohibit-password"]) },
-      { path: BWRAP_APPARMOR_STAGING_FILE, owner: "root:root", permissions: "0644", content: sh(BWRAP_APPARMOR_PROFILE) },
+      ...(copyConsent ? [{ path: BWRAP_APPARMOR_STAGING_FILE, owner: "root:root", permissions: "0644", content: sh(BWRAP_APPARMOR_PROFILE) }] : []),
       ...(copyConsent ? [{ path: BWRAP_COPY_PROFILE_STAGING_FILE, owner: "root:root", permissions: "0644", content: sh(BWRAP_COPY_PROFILE) }] : []),
       { path: BOOTSTRAP_SCRIPT, owner: "root:root", permissions: "0700", content: bootstrapScript(input.origin, input.credentialMode, bypass, report, copyConsent) },
       ...(input.bootReportSecret !== undefined ? [{ path: BOOT_REPORT_FILE, owner: "root:root", permissions: "0600", content: input.bootReportSecret }] : []),

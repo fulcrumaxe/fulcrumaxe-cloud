@@ -119,7 +119,7 @@ describe('machine servers: a Hetzner client never outlives the unsealed token', 
     return handleApiRequest(new Request(`${BASE}${path}`, { method, headers: h, body: body === undefined ? undefined : JSON.stringify(body) }), appUserPool, platformOpsPool, ROUTES);
   }
   const create = (who: { accountId: string; userId: string }, key: string) =>
-    call(who, 'POST', '', { server_type: 'cx22', location: 'fsn1', ssh_key_id: TEST_SSH_KEY_ID, quoted: LIVE }, { 'idempotency-key': key });
+    call(who, 'POST', '', { server_type: 'cx22', location: 'fsn1', ssh_key_id: TEST_SSH_KEY_ID, bwrap_copy_consent: true, quoted: LIVE }, { 'idempotency-key': key });
 
   it('the guard itself works: a client used after its scope closed is refused and recorded', async () => {
     const who = await owner();

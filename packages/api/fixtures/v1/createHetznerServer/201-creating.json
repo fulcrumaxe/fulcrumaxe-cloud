@@ -7,6 +7,7 @@
   "location": "fsn1",
   "public_ipv4": null,
   "ssh_key_id": 4242,
+  "bwrap_copy_consent": true,
   "failure_code": null,
   "price": {
     "currency": "EUR",

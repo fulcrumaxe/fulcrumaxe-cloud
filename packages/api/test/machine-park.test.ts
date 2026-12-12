@@ -106,7 +106,7 @@ describe('machine servers: park', () => {
   /** A server made through the real create, running at Hetzner, with its runner registered under `key` and heard from just now. */
   async function ready(who: Who, k: TestKey, o: { seen?: boolean } = {}): Promise<{ id: string; runnerId: string; providerId: number }> {
     await admin.query("DELETE FROM rate_limit_windows WHERE bucket_key LIKE 'session%'");
-    const res = await handleApiRequest(new Request(BASE, { method: 'POST', headers: new Headers({ cookie: `${SESSION_COOKIE_NAME}=${await signSession(who)}`, 'content-type': 'application/json', 'idempotency-key': randomUUID() }), body: JSON.stringify({ server_type: 'cx22', location: 'fsn1', ssh_key_id: TEST_SSH_KEY_ID, quoted: LIVE }) }), appUserPool, platformOpsPool, ROUTES);
+    const res = await handleApiRequest(new Request(BASE, { method: 'POST', headers: new Headers({ cookie: `${SESSION_COOKIE_NAME}=${await signSession(who)}`, 'content-type': 'application/json', 'idempotency-key': randomUUID() }), body: JSON.stringify({ server_type: 'cx22', location: 'fsn1', ssh_key_id: TEST_SSH_KEY_ID, bwrap_copy_consent: true, quoted: LIVE }) }), appUserPool, platformOpsPool, ROUTES);
     expect(res.status).toBe(201);
     const id = ((await res.json()) as Reply).id;
     const runnerId = randomUUID();

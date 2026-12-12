@@ -133,7 +133,7 @@ describe('machine servers: unpark', () => {
   /** A machine made through the real create and parked through the real park, so its snapshot, firewall and rows are what a park leaves. */
   async function parked(who: Who, o: { sshKey?: string | null; placed?: boolean } = {}): Promise<Machine & { repoId: string | null }> {
     await admin.query("DELETE FROM rate_limit_windows WHERE bucket_key LIKE 'session%'");
-    const res = await handleApiRequest(new Request(BASE, { method: 'POST', headers: new Headers({ cookie: `${SESSION_COOKIE_NAME}=${await signSession(who)}`, 'content-type': 'application/json', 'idempotency-key': randomUUID() }), body: JSON.stringify({ server_type: 'cx22', location: 'fsn1', ssh_key_id: TEST_SSH_KEY_ID, quoted: LIVE }) }), appUserPool, platformOpsPool, ROUTES);
+    const res = await handleApiRequest(new Request(BASE, { method: 'POST', headers: new Headers({ cookie: `${SESSION_COOKIE_NAME}=${await signSession(who)}`, 'content-type': 'application/json', 'idempotency-key': randomUUID() }), body: JSON.stringify({ server_type: 'cx22', location: 'fsn1', ssh_key_id: TEST_SSH_KEY_ID, bwrap_copy_consent: true, quoted: LIVE }) }), appUserPool, platformOpsPool, ROUTES);
     expect(res.status).toBe(201);
     const id = ((await res.json()) as Reply).id;
     const k = newKey();

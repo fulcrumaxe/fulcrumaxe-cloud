@@ -522,6 +522,7 @@ describe("the create dialog sends a key, and nothing without one", () => {
     const w = world({ create: () => fail(503, "unavailable") });
     const c = createCreator({ call: w.call, uuid });
     await c.open();
+    c.chooseConsent(true);
     c.chooseKey(4243);
     expect((await c.submit()).unknown).toBe(true);
     expect(w.posts()[0].body).toMatchObject({ server_type: "cx32", location: "fsn1", ssh_key_id: 4243 });
@@ -538,6 +539,7 @@ describe("the create dialog sends a key, and nothing without one", () => {
     const w = world({ create: () => fail(422, "ssh_key_not_found") });
     const c = createCreator({ call: w.call, uuid });
     await c.open();
+    c.chooseConsent(true);
     c.chooseKey(4243);
     expect(await c.submit()).toEqual({ ok: false, code: "ssh_key_not_found", unknown: false, stale: false });
     expect(c.state.error).toBe("That SSH key isn't in your Hetzner project any more. Choose another key");

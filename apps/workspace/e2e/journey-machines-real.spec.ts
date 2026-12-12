@@ -120,6 +120,7 @@ async function createServer(page: Page, j: string): Promise<{ id: string; name: 
   await t(page, "runners-srv-create").click();
   const d = dlg(page);
   const go = d.locator('[data-testid="runners-create-go"]');
+  await d.locator("#runners-helper-allow").click(); // D#587: nothing is created until the sandbox helper question is answered
   await expect(go).toHaveText(/^Create server, /);
   const loc = await d.locator("#runners-create-loc").inputValue();
   const cat = (await call(page, "GET", `/api/v1/machine-servers/catalog?location=${loc}`)).body as { server_types: Array<Record<string, any>> }; // eslint-disable-line @typescript-eslint/no-explicit-any

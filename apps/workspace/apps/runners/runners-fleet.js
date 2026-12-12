@@ -595,6 +595,19 @@ export const quoteUrl = (type, location) => SERVERS_URL + "/quote?server_type=" 
 export const TIER_NOTICE =
   "Hetzner Cloud servers can't run microVMs (Hetzner doesn't offer nested virtualization on cloud servers). This server will use Standard isolation and host one project. For microVM isolation, add a server you already have that has KVM (see 'A computer or server I have').";
 export const BILLED_BY = "Hetzner bills you directly";
+/**
+ * D#587: the choice about the sandbox helper, made before a server is created. No option is chosen when the dialog opens, and Create stays off until one is. The words are fixed here: the legend, the one sentence that says what the
+ * helper is and what it is not, the two options, the line that says what the choice does to the image, and the line about changing it later.
+ */
+export const HELPER_LEGEND = "Sandbox helper";
+export const HELPER_EXPLAIN = "The sandbox helper lets the runner's own sandbox create user namespaces on this server. Ubuntu's restriction on user namespaces still applies to every other program.";
+export const HELPER_ALLOW = "Allow the sandbox helper (recommended)";
+export const HELPER_DECLINE = "Don't change the security setting";
+export const HELPER_ALLOW_MORE = "The server is made from the standard image and the runner's sandbox works.";
+export const HELPER_DECLINE_MORE = "The server is made from Ubuntu 24.04 instead of the standard image, and nothing is changed on it. If the server's sandbox cannot start without the change, setup stops at the prepare step and says why.";
+export const HELPER_CHOOSE = "Choose whether to allow the sandbox helper.";
+export const HELPER_LATER = "Your choice is used when the server is created. To change it, make a new server: a server restored from a parked copy keeps the choice it was made with.";
+export const helperLine = (consent) => (consent === "yes" ? "Sandbox helper: allowed" : consent === "no" ? "Sandbox helper: not allowed, made from Ubuntu 24.04" : "");
 export const HETZNER_STEPS = [
   "Create a project named fulcrumaxe in the Hetzner Cloud Console.",
   "Open Security, then API tokens, and generate a token with Read & Write access.",
@@ -899,7 +912,7 @@ export function createCreator({ call = api, signal, onChange = () => {}, uuid = 
     seq++;
     gen++;
     gate.cancel();
-    st = { catalog: noCatalog("loading"), location: attempt ? attempt.body.location : "", type: "", keyId: attempt ? attempt.body.ssh_key_id : 0, all: false, quote: { status: "idle" }, error: "", wait: 0 };
+    st = { catalog: noCatalog("loading"), location: attempt ? attempt.body.location : "", type: "", keyId: attempt ? attempt.body.ssh_key_id : 0, consent: attempt ? attempt.body.bwrap_copy_consent : null, all: false, quote: { status: "idle" }, error: "", wait: 0 };
     onChange();
     return start();
   }
@@ -918,9 +931,9 @@ export function createCreator({ call = api, signal, onChange = () => {}, uuid = 
     if (!s || s.wait > 0 || (attempt && (attempt.inflight || attempt.reused))) return { ok: false, code: "", unknown: false, stale: false };
     if (!attempt) {
       // D#587: a server is always made with one of the person's SSH keys, so nothing is sent without one.
-      if (s.quote.status !== "ready" || !s.quote.available || !s.type || !Number.isSafeInteger(s.keyId) || s.keyId < 1) return { ok: false, code: "", unknown: false, stale: false };
+      if (s.quote.status !== "ready" || !s.quote.available || !s.type || !Number.isSafeInteger(s.keyId) || s.keyId < 1 || typeof s.consent !== "boolean") return { ok: false, code: "", unknown: false, stale: false };
       const where = (s.catalog.locations.find((l) => l.name === s.location) || { label: s.location }).label;
-      attempt = { key: uuid(), body: { server_type: s.type, location: s.location, ssh_key_id: s.keyId, quoted: s.quote.price }, where, inflight: false, unknown: false, reused: false, everUnknown: false, note: "" };
+      attempt = { key: uuid(), body: { server_type: s.type, location: s.location, ssh_key_id: s.keyId, bwrap_copy_consent: s.consent, quoted: s.quote.price }, where, inflight: false, unknown: false, reused: false, everUnknown: false, note: "" };
     }
     const mine = attempt;
     const sentIn = gen;
@@ -984,6 +997,8 @@ export function createCreator({ call = api, signal, onChange = () => {}, uuid = 
     pick: (location) => (st && !locked() && location !== st.location ? pick(location) : undefined),
     choose: (type) => (st && !locked() && type !== st.type ? (set({ type, error: "" }), quote()) : undefined),
     toggleAll: () => st && set({ all: !st.all }),
+    /** D#587: the answer about the sandbox helper (true to allow, false to decline). Not changed while an attempt is locked to the answer it sent. */
+    chooseConsent: (consent) => (st && !locked() && typeof consent === "boolean" && consent !== st.consent ? set({ consent, error: "" }) : undefined),
     /** D#587: the SSH key the server will accept. Not changed while an attempt is locked to the key it sent. */
     chooseKey: (keyId) => (st && !locked() && keyId !== st.keyId ? set({ keyId, error: "" }) : undefined),
     /** The dialog's state, with what the attempt says laid over it: sending, locked to the attempt, and the sentence for an unknown outcome. */
@@ -1056,7 +1071,7 @@ export function readServerMore(s) {
   const t = (v) => (typeof v === "string" ? v : "");
   const known = Array.isArray(s.placed_projects);
   const placed = known ? s.placed_projects.filter((p) => p && typeof p.repo_id === "string" && UUID.test(p.repo_id)).map((p) => ({ id: p.repo_id, name: t(p.name).trim() || "Unnamed project" })) : [];
-  return { state: Object.hasOwn(SERVER_WORDS, s.status) ? s.status : "", runnerId: typeof s.runner_id === "string" && UUID.test(s.runner_id) ? s.runner_id : "", statusAt: t(s.status_at), lastSeen: t(s.last_seen_at), kept: s.kept === true, ...jobField(s.job), failureCode: t(s.failure_code), ...bootField(s.boot), ghLogin: s.gh_login === true, ghSignedIn: typeof s.gh_signed_in_login === "string" && /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/.test(s.gh_signed_in_login) ? s.gh_signed_in_login : "", claudeIn: s.claude_signed_in === true ? "yes" : s.claude_signed_in === false ? "no" : "", placed, placedKnown: known, cost: costOf(s.price), keyId: Number.isSafeInteger(s.ssh_key_id) && s.ssh_key_id > 0 ? s.ssh_key_id : 0, ipv4: /^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$/.test(t(s.public_ipv4)) ? s.public_ipv4 : "" };
+  return { state: Object.hasOwn(SERVER_WORDS, s.status) ? s.status : "", runnerId: typeof s.runner_id === "string" && UUID.test(s.runner_id) ? s.runner_id : "", statusAt: t(s.status_at), lastSeen: t(s.last_seen_at), kept: s.kept === true, ...jobField(s.job), failureCode: t(s.failure_code), ...bootField(s.boot), ghLogin: s.gh_login === true, ghSignedIn: typeof s.gh_signed_in_login === "string" && /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/.test(s.gh_signed_in_login) ? s.gh_signed_in_login : "", claudeIn: s.claude_signed_in === true ? "yes" : s.claude_signed_in === false ? "no" : "", placed, placedKnown: known, cost: costOf(s.price), keyId: Number.isSafeInteger(s.ssh_key_id) && s.ssh_key_id > 0 ? s.ssh_key_id : 0, helper: s.bwrap_copy_consent === true ? "yes" : s.bwrap_copy_consent === false ? "no" : "", ipv4: /^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$/.test(t(s.public_ipv4)) ? s.public_ipv4 : "" };
 }
 const minutesSince = (iso, nowMs) => {
   const t = Date.parse(iso);

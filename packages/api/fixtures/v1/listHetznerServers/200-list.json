@@ -9,6 +9,7 @@
       "location": "fsn1",
       "public_ipv4": "203.0.113.7",
       "ssh_key_id": 4242,
+      "bwrap_copy_consent": true,
       "failure_code": null,
       "price": {
         "currency": "EUR",
@@ -43,6 +44,7 @@
       "location": "nbg1",
       "public_ipv4": "203.0.113.8",
       "ssh_key_id": 4242,
+      "bwrap_copy_consent": false,
       "failure_code": null,
       "price": null,
       "claude_signed_in": true,

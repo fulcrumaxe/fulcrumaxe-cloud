@@ -894,9 +894,12 @@ const openServers = async (page: Page) => {
 };
 const dlgOf = (page: Page) => page.locator("dialog[open]");
 const go = (page: Page) => dlgOf(page).locator('[data-testid="runners-create-go"]');
-const openCreate = async (page: Page) => {
+/** D#587: the dialog opens with no answer about the sandbox helper. Most tests answer it ("allow" unless told) so the price shows on the button; "none" leaves it for the test that checks it. */
+const openCreate = async (page: Page, helper: "allow" | "decline" | "none" = "allow") => {
   await press(t(page, "runners-srv-create"));
-  await expect(go(page)).toHaveText(/^Create server, /);
+  const radio = dlgOf(page).locator(`#runners-helper-${helper}`);
+  if (helper !== "none" && !(await radio.isChecked())) await press(radio); // a reopened, locked dialog already holds the answer that was sent
+  await expect(go(page)).toHaveText(helper === "none" ? /^(Loading price…|Create server)$/ : /^Create server, /);
 };
 
 test.describe("D#845 MC-10b1: the Hetzner credential", () => {
@@ -1083,11 +1086,55 @@ test.describe("D#845 MC-10b1: the server list and the create dialog", () => {
     await press(go(page));
     await expect(dlg).toHaveCount(0);
     expect(mock.hz.created).toHaveLength(1);
-    expect(mock.hz.created[0]!.body).toEqual({ server_type: "cx32", location: "fsn1", ssh_key_id: 4242, quoted: { currency: "EUR", hourly_gross: "0.0070", monthly_gross: "4.5101", ipv4_monthly_gross: "0.5950" } });
+    expect(mock.hz.created[0]!.body).toEqual({ server_type: "cx32", location: "fsn1", ssh_key_id: 4242, bwrap_copy_consent: true, quoted: { currency: "EUR", hourly_gross: "0.0070", monthly_gross: "4.5101", ipv4_monthly_gross: "0.5950" } });
     expect(mock.hz.created[0]!.key).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
     await expect(t(page, "runners-server").first().locator('[data-testid="runners-server-status"]')).toHaveText("Creating");
     await expect(t(page, "runners-servers-created")).toHaveCount(0); // the notice ends once the new server is in the list
     await expect(t(page, "runners-srv-create")).toBeFocused();
+    await clean(page, errors);
+  });
+
+  test("D#587: the sandbox helper choice shows both options and the explanation, starts with neither chosen, blocks Create until one is, and sends exactly the one chosen", async ({ page }) => {
+    const { mock, errors } = await setup(page, { hz: { credential: CONNECTED, servers: [] } });
+    await openServers(page);
+    await openCreate(page, "none");
+    const dlg = dlgOf(page);
+    await expect(dlg.locator('[data-testid="runners-create-helper"] legend')).toHaveText("Sandbox helper");
+    await expect(dlg.locator('[data-testid="runners-create-helper-explain"]')).toHaveText("The sandbox helper lets the runner's own sandbox create user namespaces on this server. Ubuntu's restriction on user namespaces still applies to every other program.");
+    await expect(dlg.locator('label[for="runners-helper-allow"]')).toContainText("Allow the sandbox helper (recommended)");
+    await expect(dlg.locator('label[for="runners-helper-decline"]')).toContainText("Don't change the security setting");
+    await expect(dlg.locator('label[for="runners-helper-decline"]')).toContainText("made from Ubuntu 24.04");
+    await expect(dlg.locator('[data-testid="runners-create-helper-later"]')).toContainText("To change it, make a new server");
+    await expect(dlg.locator("#runners-helper-allow")).not.toBeChecked();
+    await expect(dlg.locator("#runners-helper-decline")).not.toBeChecked();
+    await expect(dlg.locator('[data-testid="runners-create-helper-choose"]')).toHaveText("Choose whether to allow the sandbox helper.");
+    await expect(go(page)).toHaveAttribute("aria-disabled", "true"); // Continue is blocked, price or no price
+    await go(page).dispatchEvent("click");
+    await expect(dlg.locator('[data-testid="runners-create-price"]')).toContainText("a month");
+    await go(page).dispatchEvent("click");
+    expect(mock.hz.created).toHaveLength(0);
+    await press(dlg.locator("#runners-helper-decline"));
+    await expect(dlg.locator("#runners-helper-decline")).toBeChecked();
+    await expect(dlg.locator('[data-testid="runners-create-helper-choose"]')).toHaveCount(0);
+    await expect(go(page)).toHaveAttribute("aria-disabled", "false");
+    await press(dlg.locator("#runners-helper-allow")); // a changed mind before Create is free
+    await press(dlg.locator("#runners-helper-decline"));
+    await press(go(page));
+    await expect(dlg).toHaveCount(0);
+    expect(mock.hz.created.map((c) => c.body.bwrap_copy_consent)).toEqual([false]);
+    await clean(page, errors);
+  });
+
+  test("D#587: the server list says what was chosen about the sandbox helper, and nothing for a server made before the choice", async ({ page }) => {
+    const list = fx("listHetznerServers", "200-list.json").servers as Array<Record<string, unknown>>;
+    const old = { ...list[1]!, id: "9c3b2a10-5d4e-4f6a-8b7c-1d2e3f4a5b6c", name: "fx-old00001", bwrap_copy_consent: null };
+    const { errors } = await setup(page, { hz: { credential: CONNECTED, servers: [...list, old] } });
+    await openServers(page);
+    const rows = t(page, "runners-server");
+    await expect(rows).toHaveCount(3);
+    await expect(rows.nth(0).locator('[data-testid="runners-server-helper"]')).toHaveText("Sandbox helper: allowed");
+    await expect(rows.nth(1).locator('[data-testid="runners-server-helper"]')).toHaveText("Sandbox helper: not allowed, made from Ubuntu 24.04");
+    await expect(rows.nth(2).locator('[data-testid="runners-server-helper"]')).toHaveCount(0);
     await clean(page, errors);
   });
 
@@ -1099,6 +1146,7 @@ test.describe("D#845 MC-10b1: the server list and the create dialog", () => {
     await expect(go(page)).toHaveAttribute("aria-disabled", "true");
     await go(page).dispatchEvent("click"); // a press while the price is still loading
     expect(mock.hz.created).toHaveLength(0);
+    await press(dlgOf(page).locator("#runners-helper-allow"));
     await expect(go(page)).toHaveText(/^Create server, €/);
     await press(dlgOf(page).locator('[data-testid="runners-create-cancel"]'));
     mock.hz.quoteDelay = 0;
@@ -1110,6 +1158,7 @@ test.describe("D#845 MC-10b1: the server list and the create dialog", () => {
     expect(await dlgOf(page).innerText()).not.toContain("€");
     mock.hz.quoteFail = false;
     await press(dlgOf(page).locator('[data-testid="runners-create-requote"]'));
+    await press(dlgOf(page).locator("#runners-helper-allow")); // a closed dialog forgets the answer: it is asked again each time, never remembered
     await expect(go(page)).toHaveAttribute("aria-disabled", "false");
     mock.hz.quotePatch = { available: false };
     await press(dlgOf(page).locator("#runners-size-cx42"));
@@ -1127,6 +1176,7 @@ test.describe("D#845 MC-10b1: the server list and the create dialog", () => {
     await expect(go(page)).toHaveAttribute("aria-disabled", "true");
     mock.hz.catalogFail = false;
     await press(dlgOf(page).locator('[data-testid="runners-create-retry"]'));
+    await press(dlgOf(page).locator("#runners-helper-allow"));
     await expect(go(page)).toHaveText(/^Create server, €/);
     await clean(page, errors);
   });
@@ -1211,6 +1261,9 @@ test.describe("D#845 MC-10b1: the server list and the create dialog", () => {
     for (const theme of ["classic-crt", "nord"]) {
       await applyTheme(page, theme);
       await press(t(page, "runners-srv-create"));
+      await expect(dlgOf(page).locator('[data-testid="runners-create-helper-choose"]')).toBeVisible(); // the unanswered state is in the axe pass too
+      expect(await axeSeriousOrCritical(page, "dialog[open]"), `create, helper unanswered ${theme}`).toEqual([]);
+      await press(dlgOf(page).locator("#runners-helper-allow"));
       await expect(go(page)).toHaveText(/^Create server, €/);
       await press(dlgOf(page).locator('[data-testid="runners-create-all"]'));
       expect(await axeSeriousOrCritical(page, "dialog[open]"), `create ${theme}`).toEqual([]);

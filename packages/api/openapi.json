@@ -15769,6 +15769,12 @@
                               }
                             ]
                           },
+                          "bwrap_copy_consent": {
+                            "type": [
+                              "boolean",
+                              "null"
+                            ]
+                          },
                           "failure_code": {
                             "type": [
                               "string",
@@ -15998,6 +16004,7 @@
                           "location",
                           "public_ipv4",
                           "ssh_key_id",
+                          "bwrap_copy_consent",
                           "failure_code",
                           "price",
                           "claude_signed_in",
@@ -16078,7 +16085,7 @@
       "post": {
         "operationId": "createHetznerServer",
         "summary": "Create a Hetzner Cloud server with the stored token, at the price the person was shown",
-        "description": "Session only, owner or admin. Needs an `Idempotency-Key`: the same key answers the server the first request made and creates nothing more (the answer carries `Idempotent-Replayed: true`). `quoted` must equal the live price; any difference is 409 `price_changed` and nothing is created. `ssh_key_id` is required and must be one of the account's own SSH keys at Hetzner (422 `ssh_key_not_found`, nothing created); port 22 is open on the server's firewall. A failure part way undoes what was made (firewall, token, server) and leaves the row `failed`.",
+        "description": "Session only, owner or admin. Needs an `Idempotency-Key`: the same key answers the server the first request made and creates nothing more (the answer carries `Idempotent-Replayed: true`). `quoted` must equal the live price; any difference is 409 `price_changed` and nothing is created. `ssh_key_id` is required and must be one of the account's own SSH keys at Hetzner (422 `ssh_key_not_found`, nothing created); port 22 is open on the server's firewall. `bwrap_copy_consent` is required (422 when missing): true means the person agreed to relax the server's AppArmor user-namespace restriction for the runner's own bubblewrap copy, and the server is made from the default image with that step; false means they declined, and the server is made from Ubuntu 24.04 with no such step. The answer is kept on the server and returned as `bwrap_copy_consent` (null on a server made before the choice existed). A failure part way undoes what was made (firewall, token, server) and leaves the row `failed`.",
         "security": [
           {
             "session": []
@@ -16109,6 +16116,9 @@
                     "type": "integer",
                     "exclusiveMinimum": 0,
                     "maximum": 9007199254740991
+                  },
+                  "bwrap_copy_consent": {
+                    "type": "boolean"
                   },
                   "quoted": {
                     "type": "object",
@@ -16143,6 +16153,7 @@
                   "server_type",
                   "location",
                   "ssh_key_id",
+                  "bwrap_copy_consent",
                   "quoted"
                 ],
                 "additionalProperties": false
@@ -16202,6 +16213,12 @@
                         {
                           "type": "null"
                         }
+                      ]
+                    },
+                    "bwrap_copy_consent": {
+                      "type": [
+                        "boolean",
+                        "null"
                       ]
                     },
                     "failure_code": {
@@ -16433,6 +16450,7 @@
                     "location",
                     "public_ipv4",
                     "ssh_key_id",
+                    "bwrap_copy_consent",
                     "failure_code",
                     "price",
                     "claude_signed_in",
@@ -17069,6 +17087,12 @@
                         }
                       ]
                     },
+                    "bwrap_copy_consent": {
+                      "type": [
+                        "boolean",
+                        "null"
+                      ]
+                    },
                     "failure_code": {
                       "type": [
                         "string",
@@ -17298,6 +17322,7 @@
                     "location",
                     "public_ipv4",
                     "ssh_key_id",
+                    "bwrap_copy_consent",
                     "failure_code",
                     "price",
                     "claude_signed_in",

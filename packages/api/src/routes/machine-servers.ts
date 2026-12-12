@@ -26,6 +26,8 @@ const createBody = z.strictObject({
   location: z.string().regex(LOCATION),
   name: z.string().regex(NAME).optional(),
   ssh_key_id: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+  /** D#587: required. True: the person agreed to the sandbox helper. False: they declined and the server is made from Ubuntu 24.04. There is no default, so nothing is made on a guess. */
+  bwrap_copy_consent: z.boolean(),
   quoted: priceSchema,
 });
 const quoteQuery = z.strictObject({ server_type: z.string().regex(TYPE), location: z.string().regex(LOCATION) });
@@ -56,6 +58,7 @@ export const serverSchema = z.object({
   location: z.string().nullable(),
   public_ipv4: z.string().nullable(),
   ssh_key_id: z.number().int().nullable(),
+  bwrap_copy_consent: z.boolean().nullable(),
   failure_code: z.string().nullable(),
   price: priceSchema.nullable(),
   claude_signed_in: z.boolean().nullable(),
@@ -164,7 +167,7 @@ export const machineServerRoutes: RouteEntry[] = [
     summary: "Create a Hetzner Cloud server with the stored token, at the price the person was shown",
     description:
       "Session only, owner or admin. Needs an `Idempotency-Key`: the same key answers the server the first request made and creates nothing more (the answer carries `Idempotent-Replayed: true`). " +
-      "`quoted` must equal the live price; any difference is 409 `price_changed` and nothing is created. `ssh_key_id` is required and must be one of the account's own SSH keys at Hetzner (422 `ssh_key_not_found`, nothing created); port 22 is open on the server's firewall. A failure part way undoes what was made (firewall, token, server) and leaves the row `failed`.",
+      "`quoted` must equal the live price; any difference is 409 `price_changed` and nothing is created. `ssh_key_id` is required and must be one of the account's own SSH keys at Hetzner (422 `ssh_key_not_found`, nothing created); port 22 is open on the server's firewall. `bwrap_copy_consent` is required (422 when missing): true means the person agreed to relax the server's AppArmor user-namespace restriction for the runner's own bubblewrap copy, and the server is made from the default image with that step; false means they declined, and the server is made from Ubuntu 24.04 with no such step. The answer is kept on the server and returned as `bwrap_copy_consent` (null on a server made before the choice existed). A failure part way undoes what was made (firewall, token, server) and leaves the row `failed`.",
     minRole: "admin",
     idempotency: "required",
     rateClass: "write",
@@ -179,7 +182,7 @@ export const machineServerRoutes: RouteEntry[] = [
       try {
         const out = await createServer(serverCtx(ctx), {
           idempotencyKey: ctx.idempotencyKey, serverType: b.server_type, location: b.location, quoted: b.quoted,
-          sshKeyId: b.ssh_key_id, ...(b.name === undefined ? {} : { name: b.name }),
+          sshKeyId: b.ssh_key_id, bwrapCopyConsent: b.bwrap_copy_consent, ...(b.name === undefined ? {} : { name: b.name }),
         });
         if (out.reused) ctx.markReplayed?.();
         return out.server;

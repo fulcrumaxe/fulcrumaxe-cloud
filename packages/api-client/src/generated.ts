@@ -1772,6 +1772,7 @@ export interface Operations {
         location: string | null;
         public_ipv4: string | null;
         ssh_key_id: (number) | (null);
+        bwrap_copy_consent: boolean | null;
         failure_code: string | null;
         price: ({
           currency: string;
@@ -1819,6 +1820,7 @@ export interface Operations {
       location: string;
       name?: string;
       ssh_key_id: number;
+      bwrap_copy_consent: boolean;
       quoted: {
         currency: string;
         hourly_gross: string;
@@ -1835,6 +1837,7 @@ export interface Operations {
       location: string | null;
       public_ipv4: string | null;
       ssh_key_id: (number) | (null);
+      bwrap_copy_consent: boolean | null;
       failure_code: string | null;
       price: ({
         currency: string;
@@ -1946,6 +1949,7 @@ export interface Operations {
       location: string | null;
       public_ipv4: string | null;
       ssh_key_id: (number) | (null);
+      bwrap_copy_consent: boolean | null;
       failure_code: string | null;
       price: ({
         currency: string;

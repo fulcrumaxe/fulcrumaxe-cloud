@@ -6,7 +6,7 @@
 import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  CLEAN_REFUSALS, SERVER_BEING_CREATED, SIGN_IN_AGAIN, TIER_NOTICE, TOO_MANY_TRIES, UNKNOWN_OUTCOME, availableIn, catalogUrl, connectSentence, connectedText, createCreator as createCreatorRaw, createSentence, createServers, moneyText, offeredIn, priceLine, quoteUrl, readCatalog,
+  CLEAN_REFUSALS, helperLine, SERVER_BEING_CREATED, SIGN_IN_AGAIN, TIER_NOTICE, TOO_MANY_TRIES, UNKNOWN_OUTCOME, availableIn, catalogUrl, connectSentence, connectedText, createCreator as createCreatorRaw, createSentence, createServers, moneyText, offeredIn, priceLine, quoteUrl, readCatalog,
   readCredential, readQuote, readServers, createdNoticeOver, removeSentence, specsText, totalText, unlabelledText, SERVER_WORDS, HETZNER_STEPS, FAILED_BY_CODE, FAILED_OTHER, failedWords,
 } from "../apps/runners/runners-fleet.js";
 
@@ -24,7 +24,7 @@ const clean = (v) => expect(JSON.stringify(v)).not.toMatch(/null|undefined|NaN/)
 const KEY_ID = 4242;
 const createCreator = (opts) => {
   const c = createCreatorRaw(opts);
-  return { ...c, open: () => { const p = c.open(); c.chooseKey(KEY_ID); return p; }, get state() { return c.state; } };
+  return { ...c, open: () => { const p = c.open(); c.chooseKey(KEY_ID); c.chooseConsent(true); return p; }, get state() { return c.state; } };
 };
 
 describe("the Hetzner credential", () => {
@@ -316,9 +316,50 @@ describe("the create dialog", () => {
     const [a, b] = await Promise.all([c.submit(), c.submit()]);
     expect([a.ok, b.ok].sort()).toEqual([false, true]);
     expect(posts(log)).toHaveLength(1);
-    expect(posts(log)[0]).toMatchObject({ url: "/api/v1/machine-servers", body: { server_type: "cx32", location: "fsn1", ssh_key_id: KEY_ID, quoted: { currency: "EUR", hourly_gross: "0.0070", monthly_gross: "4.5101", ipv4_monthly_gross: "0.5950" } } });
+    expect(posts(log)[0]).toMatchObject({ url: "/api/v1/machine-servers", body: { server_type: "cx32", location: "fsn1", ssh_key_id: KEY_ID, bwrap_copy_consent: true, quoted: { currency: "EUR", hourly_gross: "0.0070", monthly_gross: "4.5101", ipv4_monthly_gross: "0.5950" } } });
     expect(posts(log)[0].key).toMatch(/^00000000-0000-4000-8000-\d{12}$/);
-    expect(Object.keys(posts(log)[0].body).sort()).toEqual(["location", "quoted", "server_type", "ssh_key_id"]); // the person's key is sent; no name is
+    expect(Object.keys(posts(log)[0].body).sort()).toEqual(["bwrap_copy_consent", "location", "quoted", "server_type", "ssh_key_id"]); // the person's key is sent; no name is
+  });
+
+  it("D#587: nothing is chosen when the dialog opens, no create is sent until the sandbox helper is answered, and the answer goes in the body as sent", async () => {
+    for (const answer of [true, false]) {
+      const { call, log } = cloud();
+      const c = createCreatorRaw({ call, uuid });
+      await c.open();
+      c.chooseKey(KEY_ID);
+      expect(c.state.consent).toBeNull();
+      expect(await c.submit()).toEqual({ ok: false, code: "", unknown: false, stale: false }); // a price, a size and a key, but no answer: nothing is sent
+      expect(posts(log)).toHaveLength(0);
+      for (const bad of ["yes", 1, null, undefined]) c.chooseConsent(bad);
+      expect(c.state.consent).toBeNull(); // only true or false is an answer
+      c.chooseConsent(answer);
+      expect(c.state.consent).toBe(answer);
+      expect((await c.submit()).ok).toBe(true);
+      expect(posts(log)[0].body.bwrap_copy_consent).toBe(answer);
+    }
+  });
+
+  it("D#587: after an unknown outcome the sandbox helper answer is locked to the one that was sent", async () => {
+    const { call, log } = cloud({ create: () => fail(503, "unavailable") });
+    const c = createCreatorRaw({ call, uuid });
+    await c.open();
+    c.chooseKey(KEY_ID);
+    c.chooseConsent(false);
+    await c.submit();
+    expect(c.state.locked).toBe(true);
+    expect(c.chooseConsent(true)).toBeUndefined();
+    expect(c.state.consent).toBe(false);
+    await c.submit();
+    expect(posts(log).map((p) => p.body.bwrap_copy_consent)).toEqual([false, false]);
+  });
+
+  it("D#587: a server row says what was chosen about the sandbox helper, and says nothing for a server made before the choice", () => {
+    const one = (over) => readServers({ servers: [{ id: "5d1e7a32-9b64-4c0f-8e21-3a7c6b9d0f42", name: "box", status: "ready", ...over }] })[0];
+    expect(helperLine(one({ bwrap_copy_consent: true }).helper)).toBe("Sandbox helper: allowed");
+    expect(helperLine(one({ bwrap_copy_consent: false }).helper)).toBe("Sandbox helper: not allowed, made from Ubuntu 24.04");
+    expect(helperLine(one({ bwrap_copy_consent: null }).helper)).toBe("");
+    expect(helperLine(one({}).helper)).toBe("");
+    expect(helperLine(one({ bwrap_copy_consent: "true" }).helper)).toBe("");
   });
 
   it("after a price change nothing is created, the new live price shows, and the next press is the second click", async () => {
