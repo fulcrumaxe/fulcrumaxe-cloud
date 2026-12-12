@@ -5,7 +5,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
-  ADD_ENGINE, DELETE_WAITS, ENGINE_FULL, ONLY_ADMINS_ACT, PARK_STEPS, RETAIN_NOTE, START_STEPS, STEP_WORDS, STOP_SENTENCE, actionSentence, addEngine, readEnginePlan, ENGINE_NO_PRICE, ENGINE_ONLY_OWNER, engineSheetLine, readServers, serverActions, stopStartAct, stopStartActions, stopStartLines,
+  ADD_ENGINE, DELETE_WAITS, PAUSE_WAY_ON, ENGINE_FULL, ONLY_ADMINS_ACT, PARK_STEPS, RETAIN_NOTE, START_STEPS, STEP_WORDS, STOP_SENTENCE, actionSentence, addEngine, readEnginePlan, ENGINE_NO_PRICE, ENGINE_ONLY_OWNER, engineSheetLine, readServers, serverActions, stopStartAct, stopStartActions, stopStartLines,
 } from "../apps/runners/runners-fleet.js";
 
 const LIST = JSON.parse(readFileSync(new URL("../../../packages/api/fixtures/v1/listHetznerServers/200-list.json", import.meta.url), "utf8"));
@@ -62,6 +62,13 @@ describe("the words of each state", () => {
     const late = stopStartLines(one({ status: "park_failed", job: job("park", "deleting", { failed_step: "deleting" }) }), "delete_timed_out");
     expect(late[0]).toBe("Stopping failed while deleting the server. The server wasn't deleted in time.");
     expect(late[1]).toBe("Your snapshot is safe. The server may still exist, and Hetzner keeps billing for it until you press Retry.");
+  });
+  it("BUG 83: a pause that timed out names its cause and the two ways on, and offers Retry and Cancel", () => {
+    const s = one({ status: "park_failed", failure_code: "halt_not_applied", job: job("park", "pausing", { failed_step: "pausing" }) });
+    expect(stopStartLines(s, "halt_not_applied")).toEqual(["Stopping failed while pausing the engine at a safe point. The engine didn't stop in time.", "Your server still exists and is still billed.", PAUSE_WAY_ON, DELETE_WAITS]);
+    expect(stopStartActions(s)).toEqual(["park-retry", "park-cancel"]);
+    expect(stopStartLines(one({ status: "park_failed", job: job("park", "pausing", { failed_step: "pausing" }) }), "park_timed_out")[0]).toBe("Stopping failed while pausing the engine at a safe point. The stop took too long.");
+    expect(stopStartLines(one({ status: "park_failed", job: job("park", "snapshotting", { failed_step: "snapshotting" }) }), "snapshot_empty")).not.toContain(PAUSE_WAY_ON);
   });
   it("shows a failed start from Stopped, with the failed step, the safe snapshot and the still-billed server", () => {
     const lines = stopStartLines(one({ status: "parked", failure_code: "boot_timed_out", job: job("unpark", "booting", { failed_step: "booting" }) }), "boot_timed_out");

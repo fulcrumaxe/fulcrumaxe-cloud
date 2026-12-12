@@ -108,6 +108,8 @@ interface Hz {
   /** D#845 MC-10b2: every server action, sign-in step and move the app sent; the refusals the next ones get (one each); what a runner's sign-in read answers. */
   acts: Array<{ method: string; path: string; body: unknown }>;
   actRefusals: Answer[];
+  /** BUG 84: how long the next server action takes to answer after it is recorded (a real delete answers when Hetzner is done). */
+  actDelayMs: number;
   login: Record<string, unknown>;
   ghLogin: Record<string, unknown>;
 }
@@ -115,7 +117,7 @@ const json = (route: Route, status: number, body: unknown) => route.fulfill({ st
 
 const hzDefaults = (): Hz => ({
   credential: fx("getHetznerCredential", "200-none.json"), credentialFail: 0, servers: (fx("listHetznerServers", "200-list.json").servers as unknown[]).slice(1), serversFail: false, catalogFail: false, quoteFail: false, quoteDelay: 0, createDelay: 0, listReads: 0, quotePatch: {},
-  connect: null, creates: [], removeFail: 0, connects: [], created: [], removes: 0, quotes: [], acts: [], actRefusals: [], login: {}, ghLogin: {},
+  connect: null, creates: [], removeFail: 0, connects: [], created: [], removes: 0, quotes: [], acts: [], actRefusals: [], actDelayMs: 0, login: {}, ghLogin: {},
 });
 const refusal = (route: Route, status: number, code: string, retryAfter?: number, reason?: string) =>
   route.fulfill({ status, contentType: "application/json", headers: retryAfter ? { "Retry-After": String(retryAfter) } : {}, body: JSON.stringify({ error: { code, message: SERVER_TEXT, request_id: "r" }, ...(reason ? { reason } : {}) }) });
@@ -209,8 +211,10 @@ async function setup(page: Page, tweak: Omit<Partial<Mock>, "hz"> & { hz?: Parti
     if ((sa && req.method() !== "GET") || ra || /^\/api\/runners\/repos\/[^/]+\/move$/.test(p)) {
       hz.acts.push({ method: req.method(), path: p + new URL(req.url()).search, body: req.postData() ? JSON.parse(req.postData()!) : undefined });
       const no = hz.actRefusals.shift();
+      if (no && hz.actDelayMs > 0) await new Promise((r) => setTimeout(r, hz.actDelayMs)); // a slow refusal, as a real delete that Hetzner then refuses
       if (no) return refusal(route, no.status, no.code, no.retryAfter, no.reason);
       if (sa) hz.servers = hz.servers.map((s) => ((s as { id: string }).id !== sa[1] ? s : sa[2] === "keep" ? { ...(s as object), kept: true } : sa[2] === "delete-orphan" || !sa[2] ? { ...(s as object), status: "deleting" } : s));
+      if (hz.actDelayMs > 0) await new Promise((r) => setTimeout(r, hz.actDelayMs));
       if (ra && ra[2] !== "claude-logout") hz.login[ra[1]!] = { request: { request_id: "66666666-6666-4666-8666-666666666666", status: ra[2] === "claude-login" ? "pending" : "code_ready", expires_at: "2099-01-01T00:00:00.000Z", auth_url: null, failure_code: null } };
       return json(route, 200, {});
     }
@@ -1439,9 +1443,41 @@ test.describe("D#845 MC-10b2: the elapsed-time states", () => {
     await press(yes(page));
     await expect(dlg).toHaveCount(0);
     expect(mock.hz.acts).toEqual([{ method: "DELETE", path: "/api/v1/machine-servers/aaaaaaaa-0000-4000-8000-000000000002", body: undefined }]);
-    await expect(row(page, 1).locator('[data-testid="runners-server-note"]')).toHaveText("Deleted. Press Create server to try again.");
+    await expect(row(page, 1).locator('[data-testid="runners-server-note"]')).toHaveText("Deleting… Press Create server to try again once it is gone.");
     await expect(row(page, 1).locator('[data-testid="runners-server-status"]')).toHaveText("Deleting…");
     await expect(t(page, "runners-srv-create")).toBeFocused();
+    await clean(page, errors);
+  });
+
+  // BUG 84: a real delete answers only when Hetzner is done, so the sheet must not wait for that answer; and a refusal that comes late is told on the card.
+  test("the Delete dialog closes once the delete is accepted, though the answer is slow, and a slow refusal is shown on the card", async ({ page }) => {
+    const { mock, errors } = await setup(page, { hz: { credential: CONNECTED, servers: [sv(1), sv(2)] } });
+    await openServers(page);
+    mock.hz.actDelayMs = 6000;
+    await press(row(page, 0).locator('[data-testid="runners-srv-delete"]'));
+    const dlg = dlgOf(page);
+    await dlg.locator('[data-testid="runners-del-name"]').fill("fx-s1");
+    await press(yes(page));
+    await expect(dlg).toHaveCount(0, { timeout: 5000 }); // well before the 6 s answer
+    await expect(row(page, 0).locator('[data-testid="runners-server-status"]')).toHaveText("Deleting…");
+    expect(mock.hz.acts).toEqual([{ method: "DELETE", path: "/api/v1/machine-servers/aaaaaaaa-0000-4000-8000-000000000001", body: undefined }]);
+    await clean(page, errors);
+  });
+
+  test("a slow Delete that is then refused closes the dialog, shows the refusal on the card and keeps the server listed", async ({ page }) => {
+    const { mock, errors } = await setup(page, { hz: { credential: CONNECTED, servers: [sv(1), sv(2)] } });
+    await openServers(page);
+    mock.hz.actDelayMs = 6000;
+    mock.hz.actRefusals = [{ status: 409, code: "hetzner_locked" }];
+    await press(row(page, 0).locator('[data-testid="runners-srv-delete"]'));
+    const dlg = dlgOf(page);
+    await dlg.locator('[data-testid="runners-del-name"]').fill("fx-s1");
+    await press(yes(page));
+    await expect(dlg).toHaveCount(0, { timeout: 5000 }); // well before the 6 s refusal
+    await expect(row(page, 0).locator('[data-testid="runners-server-note"]')).toHaveText(/Hetzner reports the item is busy/, { timeout: 10000 });
+    await expect(page.locator('[data-testid="runners-server-status"]')).toHaveCount(2); // the server stays listed
+    await expect(row(page, 0).locator('[data-testid="runners-server-status"]')).toHaveText("Ready");
+    expect(mock.hz.acts).toEqual([{ method: "DELETE", path: "/api/v1/machine-servers/aaaaaaaa-0000-4000-8000-000000000001", body: undefined }]);
     await clean(page, errors);
   });
 

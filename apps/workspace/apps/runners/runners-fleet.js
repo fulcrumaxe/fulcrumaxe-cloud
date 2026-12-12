@@ -1093,6 +1093,8 @@ export const STEP_WORDS = {
 export const STOP_START_LABELS = { stop: "Stop (keeps your engine, stops server billing)", "park-cancel": "Cancel", "park-retry": "Retry", start: "Start", "start-cancel": "Cancel", "start-retry": "Retry" };
 export const STOP_SENTENCE = ["The engine stops at a safe point.", "A snapshot of this server is taken and checked.", "The server is deleted, so Hetzner stops billing for it. The snapshot stays in your Hetzner project and is billed to you by Hetzner.", "Press Start later to bring the server and your engine back."];
 export const START_SENTENCE = "A new server is made from your snapshot in your Hetzner project, and your engine comes back on it. This needs a free engine on your plan.";
+/** BUG 83: a pause that truly timed out is not a dead end: the two ways on are named. */
+export const PAUSE_WAY_ON = "Press Retry to ask the engine to stop again, or Cancel to leave the server running as it was.";
 export const DELETE_WAITS = "Delete isn't available while a stop or start is open. Cancel it or let it finish first.";
 export const RETAIN_NOTE = "A server this start made may still exist. Hetzner keeps billing your Hetzner project for it until you press Retry or Cancel.";
 export const ENGINE_FULL = "Every engine on your plan is in use";
@@ -1117,6 +1119,7 @@ export function stopStartActions(s) {
 }
 const FAILURE_WORDS = {
   snapshot_missing: "The snapshot is missing at Hetzner.", snapshot_unavailable: "The snapshot isn't ready at Hetzner.", snapshot_mismatch: "The snapshot doesn't belong to this server.", snapshot_empty: "The snapshot was empty.", snapshot_not_ready: "The snapshot wasn't ready in time.",
+  halt_not_applied: "The engine didn't stop in time.", park_timed_out: "The stop took too long.",
   boot_timed_out: "The new server didn't boot in time.", registration_timeout: "The new server didn't register in time.", engine_not_heard: "The engine didn't report back in time.", power_off_failed: "The server wouldn't power off.", delete_timed_out: "The server wasn't deleted in time.",
   credential_changed: "The Hetzner token that made this server isn't the connected one.", server_missing: "Hetzner no longer has the server.", server_gone: "Hetzner no longer has the server.", placement_conflict: "A project was placed on the machine meanwhile.",
 };
@@ -1131,7 +1134,7 @@ export function stopStartLines(s, failureCode) {
   if (s.state === "park_failed") {
     const step = (j && (j.failedStep || j.step)) || "";
     const verified = PARK_STEPS.indexOf(step) >= PARK_STEPS.indexOf("revoking");
-    return ["Stopping failed" + (STEP_WORDS[step] ? " while " + STEP_WORDS[step] : "") + ". " + failureLine(failureCode), verified ? "Your snapshot is safe. The server may still exist, and Hetzner keeps billing for it until you press Retry." : "Your server still exists and is still billed.", DELETE_WAITS];
+    return ["Stopping failed" + (STEP_WORDS[step] ? " while " + STEP_WORDS[step] : "") + ". " + failureLine(failureCode), verified ? "Your snapshot is safe. The server may still exist, and Hetzner keeps billing for it until you press Retry." : "Your server still exists and is still billed.", ...(step === "pausing" ? [PAUSE_WAY_ON] : []), DELETE_WAITS];
   }
   if (s.state === "parked" && j && j.direction === "unpark" && j.failedStep) return ["Starting failed while " + STEP_WORDS[j.failedStep] + ". " + failureLine(failureCode), "Your snapshot is safe.", RETAIN_NOTE, DELETE_WAITS];
   if (keylessParked(s)) return [KEYLESS_WORDS, "Hetzner no longer bills for this server. Your snapshot stays in your Hetzner project and is billed to you by Hetzner."];
@@ -1265,6 +1268,20 @@ export async function serverAct(kind, id, { call = api, signal, removeProjects =
     return "";
   } catch (e) {
     return cancelled(e) ? "" : actionSentence(e);
+  }
+}
+/** BUG 84: a delete of a real server answers only when Hetzner has finished (a minute or more), but a refusal comes back at once. Until a refusal could have come, the sheet waits. */
+export const ACCEPT_GRACE_MS = 2500;
+/** Runs `run` (it resolves to "" when done, else the sentence). Resolves to { said } when it answered within `graceMs`; when it did not, to { said: "", late: <promise of its answer> }, so the caller can close the sheet now and report a late refusal on the card. */
+export async function answeredOrAccepted(run, graceMs = ACCEPT_GRACE_MS) {
+  let timer;
+  const call = Promise.resolve().then(run);
+  const waited = new Promise((resolve) => { timer = setTimeout(() => resolve(null), graceMs); });
+  try {
+    const said = await Promise.race([call, waited]);
+    return said === null ? { said: "", late: call } : { said };
+  } finally {
+    clearTimeout(timer);
   }
 }
 /** Moves a project to another machine; `carry` also brings the team's memory along (the start then waits for it). Resolves to "" when done, else the sentence. */

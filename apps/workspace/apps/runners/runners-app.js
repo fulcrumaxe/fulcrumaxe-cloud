@@ -12,7 +12,7 @@ import {
   KVM_NOTE, MACHINES_UNAVAILABLE, NO_MACHINES, ONLY_ADMINS_ADD, TABS, addSteps, createMachines, tierText, needsVmInstall, vmInstallNodes, VM_INSTALL_COMMAND, needsVmToken, VM_TOKEN_COMMAND, VM_TOKEN_LINE, VM_TOKEN_STAYS,
   BILLED_BY, CONNECT_FIRST, HETZNER_REFUSED, HETZNER_STEPS, ONLY_ADMINS_CREATE, ONLY_ADMINS_HETZNER, ONLY_ADMINS_SEE, PRICES_FAILED, SLOW_DOWN, TIER_NOTICE, availableIn, connectedText, createCreator, createSentence, createServers, offeredIn, priceLine, specsText, totalText, unlabelledText,
 } from "./runners-fleet.js";
-import { LOGOUT_SENTENCE, ONLY_ADMINS_ACT, REBOOT_SENTENCE, SERVER_WORDS, SLOW_WORDS, BOOT_STALLED_WORDS, bootFailedLine, createGhSignIn, GH_LOGOUT_SENTENCE, createSignIn, cancelSentence, deleteSentence, isStuck, nameMatches, moveProject, moveTargets, SWITCH_ACTION, loadSwitchTargets, switchProject, switchSentence, notConnectedYet, orphanSentence, serverAct, serverActions, serverLines, ADD_ENGINE, ENGINE_FULL, ENGINE_NO_PRICE, ENGINE_ONLY_OWNER, START_SENTENCE, STOP_SENTENCE, addEngine, engineSheetLine, readEnginePlan, stopStartAct, stopStartLines, createdNoticeOver } from "./runners-fleet.js";
+import { LOGOUT_SENTENCE, ONLY_ADMINS_ACT, REBOOT_SENTENCE, SERVER_WORDS, SLOW_WORDS, BOOT_STALLED_WORDS, bootFailedLine, createGhSignIn, GH_LOGOUT_SENTENCE, createSignIn, cancelSentence, deleteSentence, isStuck, nameMatches, moveProject, moveTargets, SWITCH_ACTION, loadSwitchTargets, switchProject, switchSentence, notConnectedYet, orphanSentence, serverAct, serverActions, serverLines, ADD_ENGINE, ENGINE_FULL, ENGINE_NO_PRICE, ENGINE_ONLY_OWNER, START_SENTENCE, STOP_SENTENCE, addEngine, engineSheetLine, readEnginePlan, stopStartAct, stopStartLines, createdNoticeOver, answeredOrAccepted } from "./runners-fleet.js";
 import { retryWords } from "../_lib/api.js";
 import { PLACE_ACTION, REMOVE_ACTION, placeState, readLaunch } from "./runners-fleet.js";
 
@@ -682,13 +682,18 @@ function mountApp(contentEl, launchArg) {
   const note = (s, text, bad) => (notes.set(s.id, { text, bad: !!bad }), paint());
 
   /** A sheet that says in a plain sentence what pressing the button does and costs. `run` resolves to "" when done, else the sentence to show. */
-  function confirmSheet({ from, back, title, body, label, run, done, off }) {
+  function confirmSheet({ from, back, title, body, label, run, done, off, accept, late }) {
     const err = h("p", { class: "runners-error", role: "alert", tabindex: "-1", "data-testid": "runners-confirm-error" });
     const yes = button(label, { id: "runners-confirm-yes", "aria-disabled": off ? "true" : "false", "data-testid": "runners-confirm-yes" }, async () => {
       if (yes.getAttribute("aria-disabled") === "true") return;
       yes.setAttribute("aria-disabled", "true");
-      const said = await run();
-      if (said === "") return (returnTo = back || from), closeDialog(), done();
+      // `accept`: a call that outlasts its grace is taken as accepted (a refusal comes back at once), so the sheet closes now and a late refusal is shown on the card by `late`.
+      const got = accept ? await answeredOrAccepted(run) : { said: await run() };
+      const said = got.said;
+      if (said === "") {
+        if (got.late) void got.late.then((later) => later !== "" && late && late(later), () => undefined); // fx-swallow-ok: run() never rejects; its failure is its sentence
+        return (returnTo = back || from), closeDialog(), done();
+      }
       yes.setAttribute("aria-disabled", "false");
       err.textContent = said;
       err.focus();
@@ -726,7 +731,8 @@ function mountApp(contentEl, launchArg) {
           h("label", { class: "runners-choice", for: "runners-del-projects" }, tick, h("span", null, "Also remove these projects. Their work on this server is lost."))) : null,
         h("label", { for: "runners-del-name" }, "Type " + s.name + " to confirm"), typed, why),
       run: () => serverAct(orphan ? "delete-orphan" : "delete", s.id, { signal: ac.signal, removeProjects: !!(tick && tick.checked) }),
-      done: afterAction(s, kind === "retry" ? "Deleted. Press Create server to try again." : kind === "cancel" ? "Cancelled. Deleting…" : "Deleting…"),
+      done: afterAction(s, kind === "retry" ? "Deleting… Press Create server to try again once it is gone." : kind === "cancel" ? "Cancelled. Deleting…" : "Deleting…"),
+      accept: true, late: (said) => (note(s, said, true), servers.loadList()),
     });
     sync();
     focusId("runners-del-name");
