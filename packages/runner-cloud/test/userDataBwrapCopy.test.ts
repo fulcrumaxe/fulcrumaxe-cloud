@@ -69,7 +69,7 @@ describe("server bootstrap: the runner's bubblewrap copy (D#587 item 4)", () => 
       expect(script).not.toContain("s_bwrapcopy");
       expect(script).not.toContain("fx-runner-bwrap");
       expect(script).not.toContain(BWRAP_COPY_PATH);
-      expect(script.split("\n").find((l) => l.startsWith("s_packages()"))).toMatch(/ && s_apparmor; \}$/);
+      expect(script.split("\n").find((l) => l.startsWith("s_packages()"))).toMatch(/ && s_apparmor && s_userns; \}$/);
     }
     expect(render("absent")).toEqual(render(false));
   });
@@ -78,7 +78,7 @@ describe("server bootstrap: the runner's bubblewrap copy (D#587 item 4)", () => 
     const { script, files } = render();
     const staged = files.find((f) => f.path === BWRAP_COPY_PROFILE_STAGING_FILE)!;
     expect(staged).toMatchObject({ permissions: "0644", content: `${BWRAP_COPY_PROFILE.join("\n")}\n` });
-    expect(script.split("\n").find((l) => l.startsWith("s_packages()"))).toMatch(/ && s_bwrapcopy && s_apparmor; \}$/);
+    expect(script.split("\n").find((l) => l.startsWith("s_packages()"))).toMatch(/ && s_bwrapcopy && s_apparmor && s_userns; \}$/);
     expect(script).not.toContain("sysctl -w");
   });
 

@@ -129,7 +129,7 @@ export function handleFake(s: FakeState, method: string, url: URL, body: R, auth
         const bl = badLabels(body.labels);
         if (bl) return bl;
         if (s.images.length >= FAKE_LIMITS.images) return full("image");
-        const image = { id: ++s.n, status: "creating", type: "snapshot", name: null, description: body.description ?? null, image_size: null, disk_size: 40, created: NOW, created_from: { id: srv.id, name: srv.name }, bound_to: null, os_flavor: "ubuntu", os_version: null, rapid_deploy: false, protection: { delete: false }, deprecated: null, deleted: null, architecture: "x86", labels: body.labels ?? {} };
+        const image = { id: ++s.n, status: "creating", type: "snapshot", name: null, description: body.description ?? null, image_size: null, disk_size: 40, created: NOW, created_from: { id: srv.id, name: srv.name }, bound_to: null, os_flavor: "debian", os_version: null, rapid_deploy: false, protection: { delete: false }, deprecated: null, deleted: null, architecture: "x86", labels: body.labels ?? {} };
         s.images.push(image);
         const aid = ++s.n;
         s.polls[String(aid)] = { imageId: image.id, serverId: srv.id as number, polls: 0 };

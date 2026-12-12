@@ -80,8 +80,8 @@ describe('D#845 MC-2: the sealed Hetzner token and its reader [pg]', () => {
   it('POST: checks read and write, counts servers without our label, seals the token under account:row:hetzner_token, keeps a four-character hint, and audits ids only', async () => {
     const t = await seedAccountWithMember(admin, 'owner');
     const hz = createHetznerClient({ token, testTarget: { lookup: fake.lookup, port: fake.port, ca: fake.ca } });
-    await hz.createServer({ name: 'ours', serverType: 'cx22', location: 'fsn1', image: 'ubuntu-24.04', idempotencyKey: 'k1', labels: { 'fx-managed': '1' } });
-    await hz.createServer({ name: 'theirs', serverType: 'cx22', location: 'fsn1', image: 'ubuntu-24.04', idempotencyKey: 'k2' });
+    await hz.createServer({ name: 'ours', serverType: 'cx22', location: 'fsn1', image: 'debian-13', idempotencyKey: 'k1', labels: { 'fx-managed': '1' } });
+    await hz.createServer({ name: 'theirs', serverType: 'cx22', location: 'fsn1', image: 'debian-13', idempotencyKey: 'k2' });
     const view = await connectHetznerCredential(ctxOf(t), { token });
     expect(view).toMatchObject({ status: 'ok', token_hint: token.slice(-4), unlabelled_server_count: 1 });
     expect(Object.keys(view).sort()).toEqual(['created_at', 'id', 'status', 'token_hint', 'unlabelled_server_count']);

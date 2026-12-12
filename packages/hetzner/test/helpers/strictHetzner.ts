@@ -228,7 +228,7 @@ export async function startStrictHetzner(world: FakeWorld): Promise<StrictHetzne
           if (body.description !== undefined && typeof body.description !== "string") return err(422, "invalid_input", "invalid input in field 'description'", { fields: [{ name: "description", messages: ["is not a string"] }] });
           const bl = badLabels(body.labels);
           if (bl) return bl;
-          const image = { id: ++nextId, status: "creating", type: "snapshot", name: null, description: body.description ?? null, image_size: null, disk_size: 40, created: "2026-01-01T00:00:00+00:00", created_from: { id: s.id, name: s.name }, bound_to: null, os_flavor: "ubuntu", os_version: null, rapid_deploy: false, protection: { delete: false }, deprecated: null, deleted: null, architecture: "x86", labels: body.labels ?? {} };
+          const image = { id: ++nextId, status: "creating", type: "snapshot", name: null, description: body.description ?? null, image_size: null, disk_size: 40, created: "2026-01-01T00:00:00+00:00", created_from: { id: s.id, name: s.name }, bound_to: null, os_flavor: "debian", os_version: null, rapid_deploy: false, protection: { delete: false }, deprecated: null, deleted: null, architecture: "x86", labels: body.labels ?? {} };
           world.images.push(image);
           const a = { imageId: image.id, polls: 0 };
           const aid = ++nextId;

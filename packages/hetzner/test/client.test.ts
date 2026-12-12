@@ -24,7 +24,7 @@ const make = (o: Partial<HetznerOptions> = {}) =>
     ...o,
   });
 const thrown = async (p: Promise<unknown>): Promise<HetznerError> => { try { await p; } catch (e) { if (e instanceof HetznerError) return e; throw e; } throw new Error("did not throw"); };
-const create = (key: string, name = `srv-${key}`) => ({ name, serverType: "cx22", location: "fsn1", image: "ubuntu-24.04", idempotencyKey: key });
+const create = (key: string, name = `srv-${key}`) => ({ name, serverType: "cx22", location: "fsn1", image: "debian-13", idempotencyKey: key });
 beforeEach(() => { sleeps.length = 0; });
 
 describe("typed calls", () => {

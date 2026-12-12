@@ -29,7 +29,7 @@ describe("/api/_fake/hetzner (D#845 MC-13a)", () => {
 
   it("serves the contract when allowed: create, list by label, error bodies, auth", async () => {
     const deps = store({ FX_MACHINE_PROVIDER_FAKE: "1", FX_DEPLOY_KIND: "staging", VERCEL_ENV: "production" });
-    const body = { name: "s1", server_type: "cx22", location: "fsn1", image: "ubuntu-24.04", labels: { a: "b" } };
+    const body = { name: "s1", server_type: "cx22", location: "fsn1", image: "debian-13", labels: { a: "b" } };
     const made = await post(deps, "/servers", body);
     expect(made.status).toBe(201);
     expect((await (await call(deps, "/servers?label_selector=a%3Db")).json() as { servers: unknown[] }).servers).toHaveLength(1);
@@ -64,12 +64,12 @@ describe("/api/_fake/hetzner: bounds", () => {
     const declared = await call(deps, "/servers", { method: "POST", headers: { ...AUTH, "content-type": "application/json", "content-length": String(MAX_BODY_BYTES + 1) }, body: "{}" });
     expect(declared.status).toBe(413);
     expect(deps.calls).toBe(0);
-    expect((await post(deps, "/servers", { name: "ok", server_type: "cx22", location: "fsn1", image: "ubuntu-24.04" })).status).toBe(201);
+    expect((await post(deps, "/servers", { name: "ok", server_type: "cx22", location: "fsn1", image: "debian-13" })).status).toBe(201);
   });
 
   it("answers 403 resource_limit_exceeded, not 500, when the stored document is at its size limit", async () => {
     const deps = { ...store(ON), run: async () => { throw new FakeProviderStateFull("full"); } };
-    const res = await post(deps, "/servers", { name: "x", server_type: "cx22", location: "fsn1", image: "ubuntu-24.04" });
+    const res = await post(deps, "/servers", { name: "x", server_type: "cx22", location: "fsn1", image: "debian-13" });
     expect([res.status, ((await res.json()) as { error: { code: string } }).error.code]).toEqual([403, "resource_limit_exceeded"]);
     const broken = { ...store(ON), run: async () => { throw new Error("db down"); } };
     expect((await call(broken, "/servers")).status).toBe(500);

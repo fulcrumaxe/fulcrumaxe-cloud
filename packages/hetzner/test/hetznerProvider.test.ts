@@ -13,7 +13,7 @@ beforeEach(async () => { world = newWorld([TOKEN]); fake = await startStrictHetz
 afterEach(async () => { await fake.close(); });
 
 const provider = () => createHetznerProvider(createHetznerClient({ token: TOKEN, timeoutMs: 2000, sleep: async (ms) => { world.clock.t += ms; }, now: () => world.clock.t, testTarget: { lookup: fake.lookup, port: fake.port, ca: fake.ca } }));
-const spec = { name: "box-1", type: "cx22", location: "fsn1", image: "ubuntu-24.04", key: "key-1" };
+const spec = { name: "box-1", type: "cx22", location: "fsn1", image: "debian-13", key: "key-1" };
 
 describe("the Hetzner implementation of the provider interface", () => {
   it("runs the same create flow, with provider-neutral shapes and no Hetzner field names", async () => {
@@ -26,7 +26,7 @@ describe("the Hetzner implementation of the provider interface", () => {
     expect(typeof r.machine.id).toBe("string");
     expect((await p.listByLabel("owner=acct1")).map((m) => m.id)).toEqual([r.machine.id]);
     expect((await p.listFirewalls("owner=acct1")).map((f) => f.id)).toEqual([r.firewall.id]);
-    const again = await p.create({ name: "box-1", type: "cx22", location: "fsn1", image: "ubuntu-24.04", labels: { owner: "acct1" }, firewallIds: [r.firewall.id], idempotencyKey: "key-1" });
+    const again = await p.create({ name: "box-1", type: "cx22", location: "fsn1", image: "debian-13", labels: { owner: "acct1" }, firewallIds: [r.firewall.id], idempotencyKey: "key-1" });
     expect(again).toMatchObject({ reused: true, settled: false, machine: { id: r.machine.id } });
     expect(world.servers).toHaveLength(1);
   });
@@ -52,7 +52,7 @@ describe("the Hetzner implementation of the provider interface", () => {
 
   it("reports a machine as not settled while the create action is still running", async () => {
     world.actionStatus = "running";
-    const made = await provider().create({ name: "slow", type: "cx22", location: "fsn1", image: "ubuntu-24.04", idempotencyKey: "slow-1" });
+    const made = await provider().create({ name: "slow", type: "cx22", location: "fsn1", image: "debian-13", idempotencyKey: "slow-1" });
     expect(made).toMatchObject({ reused: false, settled: false });
   });
 

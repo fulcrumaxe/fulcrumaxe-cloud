@@ -28,7 +28,7 @@ describe("server bootstrap: sandbox prerequisites (D#587 PH-2.26)", () => {
     expect(SERVER_PACKAGES).toContain("socat");
     // the engine's bootstrap-deps step builds a venv and pip-installs into it
     expect(SERVER_PACKAGES).toEqual(expect.arrayContaining(["python3-venv", "python3-pip"]));
-    expect(render().script).toContain("apt-get install -y git python3 python3-venv python3-pip bubblewrap socat build-essential jq gh nodejs");
+    expect(render().script).toContain("apt-get install -y git python3 python3-venv python3-pip bubblewrap socat build-essential jq rsync gh nodejs");
   });
 
   it("keeps the AppArmor profile equal to the runner's own preferred one, at the same path", async () => {
@@ -51,7 +51,7 @@ describe("server bootstrap: sandbox prerequisites (D#587 PH-2.26)", () => {
     expect(body).toContain(BWRAP_PROBE);
     expect(body).toContain(BWRAP_APPARMOR_UBUNTU_FILE);
     expect(body).toContain(`apparmor_parser -r ${BWRAP_APPARMOR_PATH}`);
-    expect(lines.find((l) => l.startsWith("s_packages()"))).toMatch(/ && s_apparmor; \}$/);
+    expect(lines.find((l) => l.startsWith("s_packages()"))).toMatch(/ && s_apparmor && s_userns; \}$/);
     expect(script).not.toContain("sysctl -w");
   });
 

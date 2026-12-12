@@ -63,7 +63,7 @@ export const NODESOURCE_KEY_FINGERPRINT = "6F71F525282841EEDAF851B42F59B5F99B1BE
  * cli.github.com/packages holds TWO primary keys, this one and the older 2C6106201985B60E6C7AC87323F3D4EA75716059, which expired on 2026-09-05. GitHub's install
  * guide (cli/cli docs/install_linux.md) lists both. The stage imports the served file into a throwaway gpg home, requires this fingerprint to be present and not
  * expired or revoked, and installs ONLY an export of this key as the apt keyring, so apt trusts exactly this key whatever else the served file carries.
- * Pinned the way the NodeSource key is. The distribution's own gh (2.46 on Ubuntu 26.04) is too old: it has no `--skip-ssh-key`, which the runner's GitHub sign-in passes.
+ * Pinned the way the NodeSource key is. The distribution's own gh (2.46 on Debian 13 and Ubuntu 26.04) is too old: it has no `--skip-ssh-key`, which the runner's GitHub sign-in passes.
  */
 export const GH_KEY_FINGERPRINT = "7F38BBB59D064DBCB3D84D725612B36462313325"; // gitleaks:allow (public apt signing-key fingerprint, not a secret)
 /** The GitHub CLI comes from GitHub's own signed apt repository, not the distribution (see GH_KEY_FINGERPRINT). */
@@ -72,7 +72,7 @@ export const GH_PACKAGE = "gh";
  * Packages the stage installs from the distribution (node 22 comes from its own apt repository, below). Together with gh and nodejs they must provide every command
  * the engine's host needs (`ENGINE_HOST_COMMANDS` in fx-runner's engineHostTools.ts); a test pins that, so a command added there cannot silently miss the server.
  */
-export const SERVER_PACKAGES = ["git", "python3", "python3-venv", "python3-pip", "bubblewrap", "socat", "build-essential", "jq"] as const;
+export const SERVER_PACKAGES = ["git", "python3", "python3-venv", "python3-pip", "bubblewrap", "socat", "build-essential", "jq", "rsync"] as const;
 /** The stages in order; each is a marker file `<STAGE_DIR>/<name>`, and `done` is written last. */
 export const STAGE_NAMES = ["01-metadata-drop", "02-user", "03-upgrades", "04-packages", "05-claude", "06-runner", "07-register", "08-service", "09-ssh", "10-verify", "done"] as const;
 
@@ -111,8 +111,17 @@ export const RUNNER_UNIT = "fx-runner.service";
 export const BWRAP_APPARMOR_DIR = "/etc/apparmor.d";
 export const BWRAP_APPARMOR_LOADED = "/sys/kernel/security/apparmor/profiles";
 export const BWRAP_APPARMOR_UBUNTU_FILE = "/etc/apparmor.d/bwrap-userns-restrict";
+/**
+ * The managed server runs Debian 13. Ubuntu's `kernel.apparmor_restrict_unprivileged_userns` restriction is not on by default there (the sysctl may be missing, or present and set to 0), so `s_apparmor` and `s_bwrapcopy`
+ * return 0 at once. What Debian does have is `kernel.unprivileged_userns_clone` (1 by default; absent on kernels without the patch) and the generic `user.max_user_namespaces`. `s_userns` fails the boot, with the cause on the
+ * log, when either turns user namespaces off for the `fx` user, or when bubblewrap cannot make one as `fx`, alone or nested (the standard tier runs a bubblewrap inside a bubblewrap). Read through the procfs files, so it needs no sysctl binary.
+ */
+export const USERNS_CLONE_FILE = "/proc/sys/kernel/unprivileged_userns_clone";
+export const USERNS_MAX_FILE = "/proc/sys/user/max_user_namespaces";
 /** Can the runtime user make a user and network namespace with bubblewrap. Run before anything is installed and again after the load. */
 export const BWRAP_PROBE = "runuser -u fx -- bwrap --ro-bind / / --unshare-user --unshare-net true >/dev/null 2>&1";
+/** The nested test as the runtime user, with the system bubblewrap at both levels: the same argv as nestedProbeArgv("bwrap") in fx-runner's setup/bwrapCopy.ts (a test pins the two equal). */
+export const BWRAP_NESTED_PROBE = "runuser -u fx -- bwrap --unshare-user --dev-bind / / --proc /proc -- bwrap --die-with-parent --new-session --unshare-pid --dev-bind / / --proc /proc -- true >/dev/null 2>&1";
 export const BWRAP_APPARMOR_STAGING_FILE = "/root/.fx-bwrap-apparmor";
 export const BWRAP_APPARMOR_PROFILE = ["abi <abi/4.0>,", "", "profile bwrap /usr/bin/bwrap flags=(unconfined) {", "  userns,", "", "  include if exists <local/bwrap>", "}"];
 /**
@@ -236,7 +245,8 @@ function bootstrapScript(origin: string, credentialMode: string, bypass: boolean
     bypass
       ? `s_user() { { id fx >/dev/null 2>&1 || useradd --create-home --shell /bin/bash fx; } && install -d -m u=rwx,go= -o fx -g fx ${BYPASS_DIR} && install -m u=rw,go= -o fx -g fx "$BYPASS_SRC" ${BYPASS_FILE} && rm -f "$BYPASS_SRC"; }`
       : "s_user() { id fx >/dev/null 2>&1 || useradd --create-home --shell /bin/bash fx; }",
-    "s_upgrades() { apt-get install -y unattended-upgrades; }",
+    // dbus-user-session pulls in libpam-systemd, which gives `fx` a user manager (user@UID.service and its runtime directory) that the service stage needs; a minimal Debian image may lack it.
+    "s_upgrades() { apt-get install -y unattended-upgrades dbus-user-session; }",
     // Only when it is needed: the kernel restricts user namespaces AND bubblewrap does not already work as the runtime user. A bwrap profile already on the host (Ubuntu 26.04 ships its own,
     // tighter one) is never replaced: with one present and the probe still failing, the stage fails and names it. Otherwise our profile is installed, loaded and probed again.
     // The staged copy is removed afterwards in every case.
@@ -260,13 +270,20 @@ function bootstrapScript(origin: string, credentialMode: string, bypass: boolean
     `  ${BWRAP_PROBE} || { echo "bubblewrap still cannot create a user namespace after loading ${BWRAP_APPARMOR_PATH}"; return 1; }`,
     "}",
     `s_apparmor() { s_apparmor_run; rc=$?; rm -f ${BWRAP_APPARMOR_STAGING_FILE}; return $rc; }`,
+    // Debian (the managed server's image) has no AppArmor restriction to relax, but the boot must fail honestly when user namespaces are off or bubblewrap cannot make one as fx.
+    "s_userns() {",
+    `  v=$(cat ${USERNS_CLONE_FILE} 2>/dev/null); if [ -n "$v" ] && [ "$v" != 1 ]; then echo "kernel.unprivileged_userns_clone is $v: unprivileged user namespaces are off, so bubblewrap cannot run"; return 1; fi`,
+    `  m=$(cat ${USERNS_MAX_FILE} 2>/dev/null); if [ "$m" = 0 ]; then echo "user.max_user_namespaces is 0: user namespaces are off, so bubblewrap cannot run"; return 1; fi`,
+    `  ${BWRAP_PROBE} || { echo "bubblewrap cannot create a user namespace as the fx user"; return 1; }`,
+    `  ${BWRAP_NESTED_PROBE} || { echo "bubblewrap cannot start a second sandbox level inside the first as the fx user, which the standard tier needs"; return 1; }`,
+    "}",
     // The NodeSource key is fetched to a file and checked BEFORE it is trusted: exactly one primary key, and its fingerprint is the pinned one. Only then does it become apt's keyring.
     // The GitHub CLI's key is checked exactly like NodeSource's, before it is trusted. It is served as a binary keyring (what apt reads as is), so once checked it is installed as it is; the sources entry is signed-by that file only.
     ...(copyConsent ? bwrapCopyStep() : []),
     's_ghrepo() { d=$(mktemp -d) && { mkdir -m 700 "$d/h" && curl --proto =https --tlsv1.2 -fsSL -o "$d/in" https://cli.github.com/packages/githubcli-archive-keyring.gpg && gpg --homedir "$d/h" --batch --quiet --import "$d/in" && [ "$(gpg --homedir "$d/h" --with-colons --list-keys "$GH_FPR" | awk -F: -v want="$GH_FPR" \'$1=="pub"{v=$2} $1=="fpr"&&!s{s=1;f=$(NF-1)} END{if(f==want&&v!=""&&v!~/^[edri]$/)print "ok";else print "no"}\')" = ok ] && gpg --homedir "$d/h" --batch --export "$GH_FPR" >"$d/out" && [ "$(gpg --homedir "$d/h" --show-keys --with-colons "$d/out" | grep -c \'^pub:\')" = 1 ] && [ "$(gpg --homedir "$d/h" --show-keys --with-colons "$d/out" | awk -F: \'$1=="fpr"&&!s{print $(NF-1); s=1}\')" = "$GH_FPR" ] && install -d -m u=rwx,go=rx /etc/apt/keyrings && install -m u=rw,go=r "$d/out" /etc/apt/keyrings/githubcli-archive-keyring.gpg && echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" >/etc/apt/sources.list.d/github-cli.list; }; r=$?; rm -rf "$d"; return $r; }',
     's_packages() { s_ghrepo && k=$(mktemp) && curl --proto =https --tlsv1.2 -fsSL -o "$k" https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key && [ "$(gpg --show-keys --with-colons "$k" | grep -c \'^pub:\')" = 1 ] && [ "$(gpg --show-keys --with-colons "$k" | awk -F: \'$1=="fpr" && !s{print $(NF-1); s=1}\')" = "$NODESOURCE_FPR" ] && install -d -m u=rwx,go=rx /etc/apt/keyrings && gpg --batch --yes --dearmor -o /etc/apt/keyrings/nodesource.gpg "$k" && rm -f "$k" && echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_22.x nodistro main" >/etc/apt/sources.list.d/nodesource.list && apt-get update -y && apt-get install -y ' +
       [...SERVER_PACKAGES, GH_PACKAGE, "nodejs"].join(" ") +
-      (copyConsent ? " && s_bwrapcopy" : "") + " && s_apparmor; }",
+      (copyConsent ? " && s_bwrapcopy" : "") + " && s_apparmor && s_userns; }",
     "s_claude() { runuser -l fx -c 'set -o pipefail; curl -fsSL https://claude.ai/install.sh | bash'; }",
     // Download to a file, then run it: a refusing install script answers 200 and exits 1, and a pipe would hide that exit. Any non-zero exit fails the stage.
     bypass
