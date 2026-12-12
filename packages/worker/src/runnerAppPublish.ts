@@ -4,6 +4,7 @@ import { AppCatalog, appCatalogCode } from "@fx/db/src/appCatalog.js";
 import { PgBundleStore } from "@fx/db/src/appBlobs.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { readAppBundleAtCommit, type RepoTreeSource } from "@fx/github";
+import { readAppLimitAccount } from "@fx/core/src/onboarding/engineBilling.js";
 import { customAppLimitFor } from "@fx/spend";
 
 /**
@@ -33,15 +34,15 @@ export interface RunnerAppPublishDeps {
   resolveRepo(accountId: string, repoId: string): Promise<{ owner: string; name: string } | null>;
   /** A `repo_map` tree source for that repository (contents:read, one repository). */
   openTree(repo: { accountId: string; repoId: string; owner: string; name: string }): Promise<Pick<RepoTreeSource, "treeChecked" | "blobBytes">>;
-  /** The plan limit on apps. The one seam over `customAppLimitFor`; FU-571 (the Engine-only app limit) is the owner's open decision and changes only this function. */
+  /** The plan limit on apps. The one seam over `customAppLimitFor`; it reads the account through `readAppLimitAccount`, the same read the backend routes use (FU-571: an Engine-only account reads the entry tier's figure). */
   limitFor(accountId: string): Promise<number>;
 }
 
-/** The default limit: the account's plan figure, 0 unless it carries a paid hosted plan (`customAppLimitFor`). */
+/** The default limit: the account's plan figure, 0 unless it carries a paid hosted plan or a paying Engine plan (`customAppLimitFor`). */
 export const appLimitFromAccount = (pool: Pick<Pool, "connect">) => async (accountId: string): Promise<number> =>
   withTenant(pool as Pool, accountId, async (client) => {
-    const { rows } = await client.query<{ plan: string; hosted_plan_paid: boolean | null }>("SELECT plan, hosted_plan_paid FROM accounts WHERE id = $1", [accountId]);
-    return rows[0] ? customAppLimitFor(rows[0]) : 0;
+    const account = await readAppLimitAccount(client, accountId);
+    return account ? customAppLimitFor(account) : 0;
   });
 
 export async function publishAppFromRunner(deps: RunnerAppPublishDeps, input: RunnerAppPublishInput): Promise<RunnerAppPublishResult> {

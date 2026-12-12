@@ -13,7 +13,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 let shown = null; // { appId, host }: what the app window holds now
 export const RESIDUAL = "This app can see the data its permissions allow, and could send it elsewhere.";
 export const SURFACE_OFF = "This feature is not part of your workspace yet.";
-export const NOT_IN_PLAN = "Your plan doesn't include custom apps yet";
+export const NOT_IN_PLAN = "Your plan has no room for another custom app";
 
 /** Each permission in plain words. A scope that has no words here is never offered (usage:read maps to no operation). */
 export const SCOPE_WORDS = Object.freeze({

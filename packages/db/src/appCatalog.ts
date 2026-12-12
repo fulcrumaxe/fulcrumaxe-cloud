@@ -11,7 +11,7 @@ type Queryable = Pick<Pool, "query">;
  *  - hash the stored bytes server-side; never trust a client-supplied sha256 or bundle hash.
  *  - map the foreign-key error for a blob that was never stored to one generic refusal, so the response is not an existence test.
  *  - app_name is user text: render it escaped everywhere it is shown (lists, audit).
- *  - the limit given to create() comes from plan data with the paid check, customAppLimitFor({ plan, hosted_plan_paid }) (#1534), never from the request.
+ *  - the limit given to create() comes from plan data with the paid check, customAppLimitFor(account), the account read through readAppLimitAccount in @fx/core (#1534), never from the request.
  */
 
 export interface CatalogRow {

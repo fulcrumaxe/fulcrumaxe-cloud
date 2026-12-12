@@ -1,8 +1,11 @@
 import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { resetPlanDataCache } from "@fx/plan-data";
 import { AppBackendClaimReply, AppBackendJob, MACHINE_JOB_CLAIM_PATH, signAppBackendJob } from "@fulcrumaxe/runner-protocol";
 import { seedAccount, type SeedRefs } from "@fx/db/test/helpers/seed.js";
 import { HELLO_PATH, issueAppBackendJob, machineJobClaimRun, runnerHello, type AppBackendAction } from "../src/index.js";
+import { appBackendLimitFor } from "@fx/spend";
 import { harness, newKey, registerKey, respond, signed, type Harness, type TestKey } from "./helpers.js";
 
 /**
@@ -213,6 +216,36 @@ describe("app backend jobs [pg]", () => {
     it("refuses at a limit of 0, which is the plan data's reading of a missing or unpaid figure", async () => {
       const r = await rig({ limit: 0 });
       expect(code(await call(r, "start"))).toBe("backend_not_in_plan");
+    });
+  });
+
+  // FU-571 (owner ruling 12-12): the limit is read from the account's own rows through the real figure function, not injected.
+  describe("FU-571: an account paying for the Engine plan with no hosted plan", () => {
+    const saved = process.env.FX_PLAN_DATA;
+    afterAll(() => {
+      if (saved === undefined) delete process.env.FX_PLAN_DATA;
+      else process.env.FX_PLAN_DATA = saved;
+      resetPlanDataCache();
+    });
+    const realCall = (r: Rig, o: { appId?: string } = {}) =>
+      respond(() => issueAppBackendJob(h.deps({ engineCommandSigner: signer, appBackendLimit: appBackendLimitFor }), { accountId: r.who.accountId, userId: r.who.userId }, o.appId ?? r.appId, "start", { runner_id: r.runnerId }));
+    const billing = (r: Rig, set: string) => h.admin.query(`UPDATE accounts SET ${set} WHERE id = $1`, [r.who.accountId]);
+    it("starts a backend up to the entry tier's figure from the plan data, refuses past it, and reads 0 once the subscription ends", async () => {
+      const d = JSON.parse(readFileSync(new URL("../../plan-data/fixtures/plan-data.fixture.json", import.meta.url), "utf8"));
+      d.plans.starter.appBackendLimit = 1;
+      process.env.FX_PLAN_DATA = JSON.stringify(d);
+      resetPlanDataCache();
+      const a = await rig();
+      const b = await rig({ join: a });
+      await billing(a, `hosted_plan_paid = false, plan = 'team', engine_quantity = 1, stripe_subscription_status = 'active', stripe_subscription_id = 'sub_${randomUUID()}', stripe_customer_id = 'cus_${randomUUID()}'`);
+      expect((await realCall(a)).status).toBe(202);
+      const over = await realCall(a, { appId: b.appId });
+      expect([over.status, code(over)]).toEqual([402, "backend_not_in_plan"]);
+      expect((await realCall(a)).status).toBe(202); // a restart of the running one is counted once
+      await billing(a, "stripe_subscription_status = 'canceled', subscription_ended_at = now()");
+      expect(code(await realCall(a))).toBe("backend_not_in_plan");
+      await billing(a, "stripe_subscription_status = 'active', subscription_ended_at = NULL, engine_quantity = 0");
+      expect(code(await realCall(a))).toBe("backend_not_in_plan"); // no engine item, or never synced
     });
   });
 

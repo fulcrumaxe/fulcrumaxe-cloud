@@ -1,6 +1,7 @@
 import type { PoolClient } from "pg";
 import { APP_BACKEND_DESIRED_PATH, APP_BACKEND_FILE_PATH, AppBackendDesiredReply, AppBackendDesiredRequest, AppBackendFileRequest, appBackendDesiredDigest, appBackendJobOffered, type AppBackendDesiredReply as Desired } from "@fulcrumaxe/runner-protocol";
 import { PgBundleStore, sha256Of } from "@fx/db/src/appBlobs.js";
+import { readAppLimitAccount } from "@fx/core/src/onboarding/engineBilling.js";
 import { reportError } from "@fx/telemetry";
 import { RunnerHttpError, asRunner, parseJsonBody, parseMessage, pgCode, type RunnerCloudDeps, type RunnerHttpRequest, type RunnerHttpResponse } from "./http.js";
 import { offerOf } from "./machineJob.js";
@@ -32,7 +33,7 @@ export async function appBackendDesiredFor(client: PoolClient, deps: RunnerCloud
   if (!appBackendJobOffered(await offerOf(client, runner))) return null;
   let installs: Desired["installs"] = [];
   if (await runnerSurfaceOn(deps, runner.accountId, "apps")) {
-    const account = (await client.query<{ plan: string; hosted_plan_paid: boolean | null }>("SELECT plan, hosted_plan_paid FROM accounts WHERE id = $1", [runner.accountId])).rows[0];
+    const account = await readAppLimitAccount(client, runner.accountId);
     const limit = account === undefined ? 0 : (deps.appBackendLimit?.(account) ?? 0);
     installs = (await client.query<{ o_install: string; o_generation: number }>("SELECT o_install, o_generation FROM app_backend_desired($1::integer)", [limit])).rows.map((r) => ({ install_id: r.o_install, generation: r.o_generation }));
   }
