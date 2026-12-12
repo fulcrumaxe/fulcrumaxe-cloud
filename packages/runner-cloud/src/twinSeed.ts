@@ -46,7 +46,7 @@ async function readFacts(client: PoolClient, accountId: string, twinId: string):
 }
 
 /** The tip of a repository's default branch (and the branch's name), or why it could not be read. */
-async function readTip(port: RunPullRequestPort, repo: { id: string; owner: string; name: string }): Promise<{ branch: string; tip: string | null }> {
+export async function readTip(port: RunPullRequestPort, repo: { id: string; owner: string; name: string }): Promise<{ branch: string; tip: string | null }> {
   const branch = await port.defaultBranch(repo);
   const state = await port.branchState({ repo, branch, base: branch });
   return { branch, tip: state.exists && state.headOid !== null && SHA40.test(state.headOid) ? state.headOid : null };
@@ -62,7 +62,12 @@ export async function issueTwinSeed(deps: RunnerCloudDeps, principal: SessionPri
   const facts = await tenant(async (client) => {
     const role = await requireMemberRole(client);
     if (role !== "owner" && role !== "admin") throw refuse(403, "forbidden", "only an owner or admin can start the copy");
-    return readFacts(client, principal.accountId, twinId.toLowerCase());
+    const found = await readFacts(client, principal.accountId, twinId.toLowerCase());
+    // A twin a machine made already holds the public commit (the machine pushed it): the seed path is never used for it.
+    if (found !== null && ((await client.query("SELECT 1 FROM twin_create_requests WHERE account_id = $1 AND public_repo_id = $2 AND private_gh_id = $3 AND state = 'created'", [principal.accountId, found.publicRepoId, found.private.ghId])).rowCount ?? 0) >= 1) {
+      throw refuse(409, "twin_state", "this private twin was created with its copy; nothing is left to copy");
+    }
+    return found;
   });
   if (facts === null) throw refuse(404, "not_found", "no such private twin");
   if (facts.public.owner === null || facts.public.name === null || facts.private.owner === null || facts.private.name === null) throw refuse(409, "repo_unnamed", "a repository has no name on record");
