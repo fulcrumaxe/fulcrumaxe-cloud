@@ -1,5 +1,6 @@
 /** @jsxRuntime automatic */
 /** @jsxImportSource react */
+import { PUBLISHER_TERMS_PATH } from "@fx/app-manifest";
 import { NO_REFUNDS_STATEMENT } from "@fx/billing";
 import { legalDetails } from "../../lib/legal";
 import { LegalPage } from "../_legal/LegalPage";
@@ -11,7 +12,7 @@ export const metadata = { title: "Terms of Service" };
 export default function TermsPage() {
   const d = legalDetails();
   return (
-    <LegalPage title="Terms of Service" updated="5 December 2026">
+    <LegalPage title="Terms of Service" updated="12 December 2026">
       <h2>1. Who we are</h2>
       <p>
         These terms are between you and {d.entityName}, {d.postalAddress} (&quot;we&quot;, &quot;us&quot;). They cover your use of the Forge
@@ -22,6 +23,9 @@ export default function TermsPage() {
       <p>
         The service runs software agents against your GitHub repositories, on machines you connect or rent, and shows you their work so you can
         review and approve it. Agents can make mistakes: you are responsible for reviewing what they propose before it is merged or deployed.
+      </p>
+      <p>
+        If you submit an app to the Forge app marketplace, our <a href={PUBLISHER_TERMS_PATH}>Publisher Terms</a> also apply.
       </p>
 
       <h2>3. Your account</h2>
