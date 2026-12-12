@@ -123,7 +123,10 @@ system/mode/route.ts
 v1/[...path]/route.ts
 v1/account/export/route.ts
 v1/account/wallpapers/generate/route.ts
+v1/apps/[id]/backend/route.ts
 v1/apps/[id]/backend/delete/route.ts
+v1/apps/[id]/backend/machines/route.ts
+v1/apps/[id]/backend/secrets/route.ts
 v1/apps/[id]/backend/start/route.ts
 v1/apps/[id]/backend/stop/route.ts
 v1/assistant/messages/route.ts

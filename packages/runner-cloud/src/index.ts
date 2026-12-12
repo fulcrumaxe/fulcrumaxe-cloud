@@ -275,6 +275,7 @@ export {
 } from "./engineSession.js";
 export { issueMemoryRestore, restoreMemories, type IssuedMemoryRestore } from "./memoryRestore.js";
 export { issueAppBackendJob, type AppBackendAction } from "./appBackendJobs.js";
+export { appBackendMachines, appBackendStatus, appInstallSecretStatus, setAppInstallSecret } from "./appInstallSecrets.js";
 export { cancelGhLogin, ghLoginReportRun, readGhLogin, signOutOfGh, startGhLogin } from "./ghLogin.js";
 export {
   cancelClaudeLogin,
