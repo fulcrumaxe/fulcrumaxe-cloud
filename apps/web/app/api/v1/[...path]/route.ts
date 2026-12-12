@@ -9,7 +9,7 @@ import { setupRequestDeps } from "@fx/api/src/routes/setupRequests.js";
 import { repoPairingDeps } from "@fx/api/src/routes/repoPairing.js";
 import { interviewSignalsDeps } from "@fx/api/src/routes/interview-signals.js";
 import { twinRouteDeps } from "@fx/api/src/routes/repoTwins.js";
-import { bringTwinIssue, closeTwinPublishPr, closeTwinSyncPr, listTwinIssues, mergeTwinPr } from "@fx/runner-cloud";
+import { bringTwinIssue, closeTwinPublishPr, closeTwinSyncPr, issueTwinCreate, listTwinIssues, mergeTwinPr, readTwinCreate } from "@fx/runner-cloud";
 import { createLivePlanePushPort } from "../../../../lib/github/planePushHosted";
 import { mergeQueueModeDeps } from "@fx/api/src/routes/mergeQueueMode.js";
 import { createMergeQueueModeReader } from "../../../../lib/mergeQueueMode";
@@ -114,6 +114,9 @@ twinRouteDeps.closeSyncPr = ({ accountId, userId, twinId }) => closeTwinSyncPr({
 twinRouteDeps.mergePr = ({ accountId, userId, twinId }) => mergeTwinPr({ appUserPool: appUserPool(), setupInstall: createAppRunPullRequestPort() }, { accountId, userId }, twinId);
 // D#845 ON-27f: the card's list of the public repo's open issues, and Bring into the private repo (the App's issues write on the twin's private repo; the visibility is read live before the write).
 twinRouteDeps.listIssues = ({ accountId, userId, twinId }) => listTwinIssues(runnerDeps(), { accountId, userId }, twinId);
+// D#845 (private twin made on the person's machine): the create is a signed job for the person's own machine, and the read shows its progress and the machines that could take one; neither holds a GitHub permission of ours.
+twinRouteDeps.createOnMachine = ({ accountId, userId, repoId, runnerId, owner, name }) => issueTwinCreate(runnerDeps(), { accountId, userId }, repoId, { runner_id: runnerId, owner, name });
+twinRouteDeps.readCreate = ({ accountId, userId, repoId, owner }) => readTwinCreate(runnerDeps(), { accountId, userId }, repoId, owner);
 twinRouteDeps.bringIssue = ({ accountId, userId, twinId, issue }) => bringTwinIssue(runnerDeps(), { accountId, userId }, twinId, issue);
 // FU-387: Refresh from GitHub runs the same repo sync the webhook and the install callback run, one installation at a time.
 let resyncRepos: SyncRepos | undefined;

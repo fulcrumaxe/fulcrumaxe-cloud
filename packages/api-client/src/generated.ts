@@ -2478,6 +2478,65 @@ export interface Operations {
       truncated: boolean;
     };
   };
+  getRepoTwinCreate: {
+    path: {
+      id: string;
+    };
+    query: {
+      owner?: string;
+    };
+    body: undefined;
+    response: {
+      request: ({
+        id: string;
+        phase: "waiting" | "working" | "failed" | "needs_install" | "done" | "not_recorded";
+        step: ("gh_check" | "clone" | "create" | "push" | "done") | (null);
+        machine: {
+          runner_id: string;
+          name: string;
+        };
+        github_account: {
+          login: string;
+          id: number;
+        };
+        target: {
+          owner: string;
+          name: string;
+        };
+        failure_code: ("gh_missing" | "gh_untrusted" | "gh_failed" | "not_signed_in" | "owner_mismatch" | "no_org_permission" | "name_taken" | "create_failed" | "clone_failed" | "head_moved" | "too_large" | "push_failed" | "kind_unsupported" | "job_expired" | "job_silent" | "job_overran") | (null);
+        failure_message: string | null;
+        repo_created: boolean;
+        private_full_name: string | null;
+        twin_id: (string) | (null);
+        record_result: string | null;
+        created_at: string;
+        updated_at: string;
+      }) | (null);
+      owner: string;
+      machines: Array<{
+        runner_id: string;
+        name: string;
+        github_login: string;
+        fits: "login" | "org";
+        last_seen_at: string;
+      }>;
+    };
+  };
+  createRepoTwinOnMachine: {
+    path: {
+      id: string;
+    };
+    query: undefined;
+    body: {
+      runner_id: string;
+      owner: string;
+      name: string;
+    };
+    response: {
+      request_id: string;
+      job_id: string;
+    };
+  };
   getRepoTwin: {
     path: {
       id: string;
@@ -2513,18 +2572,6 @@ export interface Operations {
         created_at: string;
         updated_at: string;
       }) | (null);
-    };
-  };
-  createRepoTwinIntent: {
-    path: {
-      id: string;
-    };
-    query: undefined;
-    body: {
-      name?: string;
-    };
-    response: {
-      authorize_url: string;
     };
   };
   getRepoTwinPaths: {
@@ -9373,6 +9420,28 @@ export const operations = {
     queryParams: [],
     hasBody: false,
   },
+  getRepoTwinCreate: {
+    method: "GET",
+    path: "/api/v1/repos/{id}/twin-create",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: ["id"],
+    queryParams: ["owner"],
+    hasBody: false,
+  },
+  createRepoTwinOnMachine: {
+    method: "POST",
+    path: "/api/v1/repos/{id}/twin-create",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: ["id"],
+    queryParams: [],
+    hasBody: true,
+  },
   getRepoTwin: {
     method: "GET",
     path: "/api/v1/repos/{id}/twin",
@@ -9383,17 +9452,6 @@ export const operations = {
     pathParams: ["id"],
     queryParams: [],
     hasBody: false,
-  },
-  createRepoTwinIntent: {
-    method: "POST",
-    path: "/api/v1/repos/{id}/twin",
-    tokenAccess: false,
-    scope: null,
-    tokenSelfOnly: false,
-    idempotency: "never",
-    pathParams: ["id"],
-    queryParams: [],
-    hasBody: true,
   },
   getRepoTwinPaths: {
     method: "GET",
