@@ -20,3 +20,19 @@ describe("the sample bundle", () => {
     expect(html).not.toMatch(/https?:\/\/|<script>[^<]|style=|on[a-z]+=/);
   });
 });
+
+describe("the engine timeline sample bundle (FA-08b)", () => {
+  const dir = "examples/forge-apps/engine-timeline/";
+  it("is a valid bundle that asks for the two engine read permissions and declares no backend", () => {
+    const manifest = JSON.parse(read(dir + "manifest.json"));
+    const r = validateBundle(manifest, ["index.html", "app.js"].map((p) => ({ path: p, bytes: new Uint8Array(readFileSync(new URL("../" + dir + p, import.meta.url))) })));
+    expect(r.ok, JSON.stringify(r)).toBe(true);
+    expect(manifest.scopes).toEqual(["engine:repos:read", "engine:timeline:read"]);
+    expect(manifest.backend).toBeUndefined();
+  });
+  it("loads no outside address and uses no inline script, and asks only for ops its scopes cover", () => {
+    expect(read(dir + "index.html")).not.toMatch(/https?:\/\/|<script>[^<]|style=|on[a-z]+=/);
+    const ops = [...read(dir + "app.js").matchAll(/ask\("\d", "([a-zA-Z.]+)"/g)].map((m) => m[1]);
+    expect(ops.sort()).toEqual(["engine.listRepos", "engine.timeline"]);
+  });
+});
