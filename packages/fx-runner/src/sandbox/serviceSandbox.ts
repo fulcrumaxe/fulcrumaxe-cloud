@@ -103,15 +103,13 @@ export interface CloserPythonIo {
   /** The first `length` bytes of a file, or undefined when it cannot be read. */
   head(target: string, length: number): Buffer | undefined;
   /** The owner and the mode of a file (the real one, links followed), or undefined when it cannot be read. */
-  stat(target: string): { uid: number; mode: number } | undefined;
+  stat(target: string): { uid: number; mode: number; gid?: number } | undefined;
   /** The target of a symbolic link as written, or undefined when the path is not one; absent: the links a program was reached through are not walked. */
   readLink?(target: string): string | undefined;
   /** Test seam: the directories a Nix store program may be reached from, instead of `TRUSTED_STORE_LINK_DIRS` (a development machine whose python3 lives in a shell's store path). The runner never passes it. */
   trustedStoreDirs?: readonly string[] | undefined;
 }
 const ELF_MAGIC = Buffer.from([0x7f, 0x45, 0x4c, 0x46]);
-/** Group-write and other-write: a program anyone but its owner can change is not one to start every job through. */
-const GROUP_OTHER_WRITE = 0o022;
 /** The sticky bit: in a directory that has it only the owner of an entry (or of the directory) can rename or remove the entry. */
 const STICKY = 0o1000;
 const STORE_DIR = ["", "nix", "store"].join("/");
@@ -124,9 +122,18 @@ export const TRUSTED_STORE_LINK_DIRS = ["/run/current-system/sw/bin", "/nix/var/
 const viaTrustedStoreLink = (found: string, dirs: readonly string[]): boolean => dirs.some((dir) => path.dirname(path.normalize(found)) === dir);
 const underStore = (real: string): boolean => real.startsWith(`${STORE_DIR}/`);
 const OTHER_WRITE = 0o002;
+const GROUP_WRITE = 0o020;
+/**
+ * Whether a file or directory can be changed by anyone besides its owner: any other-write, or group-write unless the group is the login's own private group (`privateGid`: a group only that login belongs to, so a group-write bit
+ * adds no one; user-private-group systems with umask 002 make home directories 0775 this way).
+ */
+const changeableByOthers = (facts: { mode: number; gid?: number }, privateGid: number | undefined): boolean =>
+  (facts.mode & OTHER_WRITE) !== 0 || ((facts.mode & GROUP_WRITE) !== 0 && !(privateGid !== undefined && facts.gid === privateGid));
 /** A directory is closed when root owns it and group and others cannot change it. The one exception is the multi-user Nix store itself (root, sticky, writable by its group but never by others: mode 1775, the group of the build users can add entries, and nobody can rename or remove another's); a user-owned store (single-user Nix) and a store anyone can write to (1777) are not it. */
-const dirClosed = (dir: string, facts: { uid: number; mode: number }): boolean =>
-  facts.uid === 0 && ((facts.mode & GROUP_OTHER_WRITE) === 0 || (dir === STORE_DIR && (facts.mode & STICKY) !== 0 && (facts.mode & OTHER_WRITE) === 0));
+const dirClosed = (dir: string, facts: { uid: number; mode: number; gid?: number }, owners: readonly number[] = ROOT_ONLY, privateGid?: number): boolean =>
+  owners.includes(facts.uid) && (!changeableByOthers(facts, privateGid) || (dir === STORE_DIR && (facts.mode & STICKY) !== 0 && (facts.mode & OTHER_WRITE) === 0));
+/** The default owner set of the trust rule: root alone. The user-owned rule (`userOwnedTools.ts`) adds the login user. */
+const ROOT_ONLY: readonly number[] = [0];
 const MAX_LINK_HOPS = 40;
 /**
  * The directory that holds each symbolic link met on the way between `found` and the real file, component by component: every link in any part of the path (a directory component as well as the last one), and
@@ -167,13 +174,21 @@ function linkHolders(found: string, io: Pick<CloserPythonIo, "readLink">): strin
 export type TrustRefusal = "missing" | "script" | "owner" | "writable" | "parent" | "unchecked" | "store";
 
 /** Every directory above and including `start`, up to the root, as the file system reports it (links followed): root-owned and closed, or the check that failed. */
-function directoriesClosed(start: string, io: Pick<CloserPythonIo, "stat">): "parent" | "unchecked" | undefined {
+function directoriesClosed(start: string, io: Pick<CloserPythonIo, "stat">, owners: readonly number[], privateGid?: number): "parent" | "unchecked" | undefined {
   for (let dir = start; ; dir = path.dirname(dir)) {
     const above = io.stat(dir);
     if (above === undefined) return "unchecked";
-    if (!dirClosed(dir, above)) return "parent";
+    if (!dirClosed(dir, above, owners, privateGid)) return "parent";
     if (dir === path.dirname(dir)) return undefined;
   }
+}
+
+/** The user-owned variant of the rule (`userOwnedTools.ts`): `owners` are the uids that may own the file and every directory on the way; `anyStorePath` drops the Nix-store link rule (a login's own profile is a legitimate way to a store program). */
+export interface JudgeOptions {
+  owners?: readonly number[];
+  anyStorePath?: true;
+  /** The login's own primary group when no one else is in it (`privateGroupOf`): group-write by that group alone does not count as changeable by others. Other-write and any other group's write still do. */
+  privateGid?: number;
 }
 
 /**
@@ -184,7 +199,7 @@ function directoriesClosed(start: string, io: Pick<CloserPythonIo, "stat">): "pa
  *  - under the Nix store, only when it was reached through the system's own links (`TRUSTED_STORE_LINK_DIRS`).
  * `real` is the real path of the file, `dir` the real path of the directory it was found in.
  */
-export function judgeTrustedTool(found: string, io: CloserPythonIo, kind: "program" | "file" = "program"): { ok: true; real: string; dir: string } | { ok: false; why: TrustRefusal } {
+export function judgeTrustedTool(found: string, io: CloserPythonIo, kind: "program" | "file" = "program", options: JudgeOptions = {}): { ok: true; real: string; dir: string } | { ok: false; why: TrustRefusal } {
   const real = io.realPath(found);
   const dir = io.realPath(path.dirname(found));
   if (real === undefined || dir === undefined || !path.isAbsolute(real) || !path.isAbsolute(dir)) return { ok: false, why: "missing" };
@@ -194,12 +209,13 @@ export function judgeTrustedTool(found: string, io: CloserPythonIo, kind: "progr
   }
   const facts = io.stat(real);
   if (facts === undefined) return { ok: false, why: "unchecked" };
-  if (facts.uid !== 0) return { ok: false, why: "owner" };
-  if ((facts.mode & GROUP_OTHER_WRITE) !== 0) return { ok: false, why: "writable" };
-  if (underStore(real) && !viaTrustedStoreLink(found, io.trustedStoreDirs ?? TRUSTED_STORE_LINK_DIRS)) return { ok: false, why: "store" };
+  const owners = options.owners ?? ROOT_ONLY;
+  if (!owners.includes(facts.uid)) return { ok: false, why: "owner" };
+  if (changeableByOthers(facts, options.privateGid)) return { ok: false, why: "writable" };
+  if (options.anyStorePath !== true && underStore(real) && !viaTrustedStoreLink(found, io.trustedStoreDirs ?? TRUSTED_STORE_LINK_DIRS)) return { ok: false, why: "store" };
   let above: "parent" | "unchecked" | undefined;
   for (const start of [path.dirname(real), dir, path.dirname(path.normalize(found)), ...linkHolders(found, io)]) {
-    above = directoriesClosed(start, io);
+    above = directoriesClosed(start, io, owners, options.privateGid);
     if (above !== undefined) return { ok: false, why: above };
   }
   return { ok: true, real, dir };

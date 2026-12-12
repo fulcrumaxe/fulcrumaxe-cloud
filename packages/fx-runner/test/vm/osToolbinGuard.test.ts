@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { installModelCallGuard, type InstalledGuard } from "../../../test-guard/src/guard.js";
 import { resolveClaudePath } from "../../src/engines/claude/pin.js";
 import { tempDir } from "../helpers/tempTree.js";
+import { everyoneClosedTrust } from "../helpers/userTrust.js";
 import { osToolbin, STAND_IN } from "./helpers/scriptedCli.js";
 
 /**
@@ -29,7 +30,7 @@ describe("the OS-sandbox tool directory under the model-call guard", () => {
   it("the stand-in the runner locates is not named for the CLI, so the guard lets it start", async () => {
     const dir = osToolbin(root, '#!/usr/bin/env python3\nprint("2.1.295 (stand-in)")\n', "/bin/true");
     if (dir === undefined) return; // a machine without bwrap, socat, git, sh, env or python3 has no such directory; the control below still runs
-    const located = resolveClaudePath(dir);
+    const located = resolveClaudePath(dir, everyoneClosedTrust());
     expect(path.basename(located)).toBe(STAND_IN);
     expect(located).toBe(realpathSync(path.join(dir, STAND_IN)));
     expect(await started(located, ["--version"])).toContain("stand-in");
@@ -41,7 +42,7 @@ describe("the OS-sandbox tool directory under the model-call guard", () => {
     const file = path.join(dir, "claude");
     writeFileSync(file, "#!/bin/sh\necho started\n");
     chmodSync(file, 0o755);
-    expect(resolveClaudePath(dir)).toBe(realpathSync(file));
+    expect(resolveClaudePath(dir, everyoneClosedTrust())).toBe(realpathSync(file));
     await expect(started(realpathSync(file), ["--version"])).rejects.toThrow(/test-guard: blocked child_process spawn/);
   });
 });

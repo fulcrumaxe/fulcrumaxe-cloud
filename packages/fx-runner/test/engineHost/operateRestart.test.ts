@@ -3,7 +3,7 @@
  * `engineHostCommand(["start"])` with a fake CLI process (no model call): off then on, on while a host runs, a restart the machine's gate refuses (and the re-probe that clears it), a crash loop, a halt,
  * and a rapid off, on, off. What cannot be faked here (the real systemd scope and the real toggle on a box) is said in the PR.
  */
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -13,6 +13,8 @@ import { ENGINE_HOST_FILE, writeHaltFile } from "../../src/engineBridge/halt.js"
 import { BRIDGE_STATE_FILE } from "../../src/engineHost/hostFiles.js";
 import { BACKOFF_MS, CRASH_LIMIT, HEARTBEAT_MS, type HostChild, type HostEvent } from "../../src/engineHost/supervisor.js";
 import { SCOPE_TOOLS } from "./fakeSpawnArgs.js";
+import { plantInterpreterCase, scratchTrust } from "../helpers/userTrust.js";
+import type { HostSpawnSpec } from "../../src/engineHost/supervisor.js";
 
 const uid = process.getuid?.() ?? -1;
 const until = async (cond: () => boolean, what: string): Promise<void> => {
@@ -341,5 +343,53 @@ describe("D#587 bug 65: operate back on starts the engine host again", () => {
     expect(w.out.some((l) => l.startsWith("Engine host waiting"))).toBe(false);
     gate({ operate_enabled: true });
     expect(w.launches).toHaveLength(1);
+  });
+});
+
+describe("CWE-426: a script CLI's interpreter is the trusted one, first on the host child's search path", () => {
+  const withScriptClaude = (searchPath: string, trust: ReturnType<typeof scratchTrust>, claude: string, specs: HostSpawnSpec[]): EngineHostRuntime => ({
+    ...runtime(),
+    locateClaude: () => claude,
+    env: { PATH: searchPath },
+    trust,
+    launch: (spec) => (specs.push(spec), runtime().launch(spec)),
+  });
+  const startWith = (rt: EngineHostRuntime): Promise<number> =>
+    engineHostCommand(["start"], { out: (t: string) => w.out.push(t), err: () => undefined, stateDir: path.join(w.dir, "runner") } as never, { engineStateDirOverride: w.state, home: w.dir, deps: { platform: "linux", uid } as never, runtime: rt });
+
+  it("the host child's PATH starts with the trusted node's directory, past a planted one", async () => {
+    const planted = plantInterpreterCase(w.dir, "claude", "env");
+    const specs: HostSpawnSpec[] = [];
+    const done = startWith(withScriptClaude(planted.searchPath, scratchTrust(w.dir), path.join(planted.goodDir, "claude"), specs));
+    await until(() => starts() === 1, "the host");
+    expect(specs[0]!.env.PATH!.split(":")[0]).toBe(realpathSync(planted.goodDir));
+    w.shutdown?.("stopped_by_person");
+    expect(await done).toBe(0);
+  });
+
+  it("with no trusted node nothing is launched and the start ends with one path-free sentence", async () => {
+    const planted = plantInterpreterCase(w.dir, "claude", "env");
+    rmSync(path.join(planted.goodDir, "node"));
+    const specs: HostSpawnSpec[] = [];
+    await expect(startWith(withScriptClaude(planted.evilDir, scratchTrust(w.dir), path.join(planted.goodDir, "claude"), specs))).rejects.toThrow(/^claude is a script that needs node, which cannot be trusted: /);
+    expect(specs).toEqual([]);
+  });
+  it("a node that stops being trusted while the host runs: the RESTART launches nothing and ends with the same path-free sentence", async () => {
+    const planted = plantInterpreterCase(w.dir, "claude", "env");
+    const specs: HostSpawnSpec[] = [];
+    const done = startWith(withScriptClaude(planted.searchPath, scratchTrust(w.dir), path.join(planted.goodDir, "claude"), specs));
+    await until(() => starts() === 1, "the first host");
+    await operateOffAndEnded(1);
+    // the person removes their node while operate is off; the evil copy earlier on the path is all that is left
+    rmSync(path.join(planted.goodDir, "node"));
+    gate({ operate_enabled: true });
+    fire(OPERATE_POLL_MS);
+    expect(await done).toBe(1);
+    expect(specs).toHaveLength(1);
+    expect(w.launches).toHaveLength(1);
+    const said = w.out.filter((l) => l.startsWith("claude is a script that needs node, which cannot be trusted: "));
+    expect(said).toHaveLength(1);
+    expect(said[0]).not.toContain(w.dir);
+    expect(existsSync(planted.marker)).toBe(false);
   });
 });

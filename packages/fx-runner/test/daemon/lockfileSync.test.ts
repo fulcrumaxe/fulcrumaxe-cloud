@@ -1,6 +1,6 @@
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { pinFixture } from "../helpers/pinFixture.js";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -14,6 +14,8 @@ import { createLockfileSync, LOCK_SYNC_SETTINGS, lockSyncArgs, type LockSyncOutc
 import { prepareCheckHome } from "../../src/sandbox/checkHome.js";
 import { runCapture, runInstall } from "../../src/engines/claude/capture.js";
 import { testLaunch } from "../helpers/launch.js";
+import { closedDir, plantInterpreterCase, plantTool, scratchTrust } from "../helpers/userTrust.js";
+import type { UserTrust } from "../../src/sandbox/userOwnedTools.js";
 
 /**
  * D#6 BUILD-LOCKFILE-ON-DEP-ADD: the runner's offline lockfile update, on a real pnpm, a real git repository and the real process-group capture. The fixture is a
@@ -72,11 +74,11 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
-function subject(over: { calls?: string[]; said?: string[]; timeoutMs?: number; capture?: Parameters<typeof createLockfileSync>[0]["capture"]; changedFiles?: () => Promise<string[] | null> } = {}) {
+function subject(over: { calls?: string[]; said?: string[]; timeoutMs?: number; capture?: Parameters<typeof createLockfileSync>[0]["capture"]; changedFiles?: () => Promise<string[] | null>; trust?: UserTrust } = {}) {
   const said = over.said ?? [];
   const gitCapture = (command: string, args: readonly string[], env: Record<string, string>, timeoutMs: number) => runCapture(spawn, testLaunch(), command, args, env, timeoutMs, 1024 * 1024, 2048);
   const real: typeof runInstall extends (s: never, ...rest: infer R) => infer T ? (...a: R) => T : never = (command, args, env, cwd, timeoutMs, tail, signal, feed) => (over.calls?.push(command), runInstall(spawn, command, args, env, cwd, timeoutMs, tail, signal, feed));
-  const sync = createLockfileSync({ capture: over.capture ?? real, envOptions: {}, changedFiles: over.changedFiles ?? createChangedFiles(gitCapture, {}), say: (line) => said.push(line), scratchRoot: scratch, ...(over.timeoutMs === undefined ? {} : { timeoutMs: over.timeoutMs }) });
+  const sync = createLockfileSync({ capture: over.capture ?? real, envOptions: {}, changedFiles: over.changedFiles ?? createChangedFiles(gitCapture, {}), say: (line) => said.push(line), scratchRoot: scratch, trust: over.trust ?? scratchTrust(root),...(over.timeoutMs === undefined ? {} : { timeoutMs: over.timeoutMs }) });
   return { said, run: (signal?: AbortSignal): Promise<LockSyncOutcome> => sync.run({ workspace: ws, base, ...(signal === undefined ? {} : { signal }) }) };
 }
 
@@ -611,6 +613,79 @@ describe("what the update refuses or puts back", () => {
     expect(r.said[0]).toContain("pnpm not found");
   });
 
+  describe("D#587 CWE-426: pnpm is started only from a copy the login or root owns and nobody else can change", () => {
+    const spy = (): { calls: string[]; capture: Parameters<typeof createLockfileSync>[0]["capture"] } => {
+      const calls: string[] = [];
+      return { calls, capture: async (command) => (calls.push(command), { code: 0, tail: "", timedOut: false, aborted: false }) };
+    };
+    const run = async (searchPath: string, trust: UserTrust) => {
+      put("a/package.json", pkg("@x/a", { "@x/b": "workspace:*" }));
+      vi.stubEnv("PATH", searchPath);
+      const { calls, capture } = spy();
+      const r = subject({ capture, changedFiles: async () => ["a/package.json"], trust });
+      const outcome = await r.run();
+      return { outcome, calls, said: r.said };
+    };
+
+    it("a group-writable earlier copy is skipped and the trusted later copy is the one started", async () => {
+      const bad = closedDir(path.join(root, "bad-bin"));
+      plantTool(bad, "pnpm");
+      chmodSync(path.join(bad, "pnpm"), 0o775);
+      const good = path.join(root, "good-bin");
+      plantTool(good, "pnpm");
+      const { calls } = await run(`${bad}:${good}`, scratchTrust(root));
+      expect(calls).toEqual([path.join(realpathSync(good), "pnpm")]);
+    });
+
+    it("a copy another user owns is skipped the same way", async () => {
+      const bad = path.join(root, "other-bin");
+      plantTool(bad, "pnpm");
+      const good = path.join(root, "good-bin");
+      plantTool(good, "pnpm");
+      const { calls } = await run(`${bad}:${good}`, scratchTrust(root, { [path.join(realpathSync(root), "other-bin")]: 4242 }));
+      expect(calls).toEqual([path.join(realpathSync(good), "pnpm")]);
+    });
+
+    for (const form of ["env", "absolute"] as const) {
+      it(`${form} interpreter line: a planted group-writable node earlier on PATH never runs; the trusted one does`, async () => {
+        const planted = plantInterpreterCase(root, "pnpm", form);
+        put("a/package.json", pkg("@x/a", { "@x/b": "workspace:*" }));
+        vi.stubEnv("PATH", planted.searchPath);
+        const calls: string[] = [];
+        const capture: Parameters<typeof createLockfileSync>[0]["capture"] = async (command, args, env, cwd) => {
+          calls.push(command);
+          spawnSync(command, [...args], { env, cwd });
+          return { code: 0, tail: "", timedOut: false, aborted: false };
+        };
+        await subject({ capture, changedFiles: async () => ["a/package.json"], trust: scratchTrust(root) }).run();
+        expect(calls).toEqual([path.join(realpathSync(planted.goodDir), "pnpm")]);
+        expect(readFileSync(planted.marker, "utf8")).toBe("GOOD-NODE\n");
+      });
+    }
+
+    it("with no trusted node nothing is started and one path-free sentence says why", async () => {
+      const planted = plantInterpreterCase(root, "pnpm", "env");
+      rmSync(path.join(planted.goodDir, "node"));
+      const { outcome, calls, said } = await run(`${planted.evilDir}:${planted.goodDir}`, scratchTrust(root));
+      expect(outcome).toEqual({ kind: "failed", why: "tool_missing" });
+      expect(calls).toEqual([]);
+      expect(said[0]).toContain("pnpm is a script that needs node, which cannot be trusted");
+      expect(said.join("\n")).not.toContain(root);
+      expect(existsSync(planted.marker)).toBe(false);
+    });
+
+    it("with no trusted copy nothing is started, one path-free sentence says why, and no untrusted copy is used", async () => {
+      const bad = path.join(root, "bad-bin");
+      plantTool(bad, "pnpm");
+      chmodSync(path.join(bad, "pnpm"), 0o777);
+      const { outcome, calls, said } = await run(bad, scratchTrust(root));
+      expect(outcome).toEqual({ kind: "failed", why: "tool_missing" });
+      expect(calls).toEqual([]);
+      expect(said).toEqual(["fx-runner: lockfile update did not run (lockfile_sync_failed: pnpm can be changed by its group or by other users: remove group and other write permission from it and the directories above it (chmod g-w,o-w), or install it under your own account or system-wide)"]);
+      expect(said.join("\n")).not.toContain(root);
+    });
+  });
+
   it("when git cannot name the changed files (the listing answers null) the lockfile is left alone, and a line says why", { timeout: REAL_PNPM_TEST_TIMEOUT }, async () => {
     put("a/package.json", pkg("@x/a", { "@x/b": "workspace:*" }));
     const r = subject({ changedFiles: async () => null });
@@ -738,7 +813,7 @@ describe("a monorepo shaped like this repository, with the sandbox's stubs in pl
     put("packages/core/package.json", pkg("@x/core", {}, { description: "changed" }));
     writeFileSync(path.join(root, "not-a-dir"), "");
     const said: string[] = [];
-    const sync = createLockfileSync({ capture: async () => ({ code: 0, tail: "", timedOut: false, aborted: false }), envOptions: {}, changedFiles: async () => ["packages/core/package.json"], say: (l) => said.push(l), scratchRoot: path.join(root, "not-a-dir", "inner") });
+    const sync = createLockfileSync({ capture: async () => ({ code: 0, tail: "", timedOut: false, aborted: false }), envOptions: {}, changedFiles: async () => ["packages/core/package.json"], say: (l) => said.push(l), scratchRoot: path.join(root, "not-a-dir", "inner"), trust: scratchTrust(root) });
     expect(await sync.run({ workspace: ws, base })).toEqual({ kind: "refused", reason: "workspace_unsafe", check: "scratch_dir" });
     expect(said).toEqual(["fx-runner: lockfile update refused (lockfile_sync_refused: workspace_unsafe, check: scratch_dir)"]);
   });

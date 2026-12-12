@@ -22,6 +22,7 @@ import { startStrictRunnerCloud, type StrictRunnerCloud } from "../helpers/stric
 import { KEYRING } from "../helpers/signedJob.js";
 import { shellSandboxUsable, testLaunch } from "../helpers/launch.js";
 import { socketTmpRoot } from "../helpers/tmpRoot.js";
+import { everyoneClosedTrust } from "../helpers/userTrust.js";
 
 let root: string;
 let home: string;
@@ -74,7 +75,7 @@ const newSignals = (): Signals => new EventEmitter() as unknown as Signals;
 /** What the program's entry point hands `run`: the real pid, the real kill and the real process start. */
 /** A machine that knows its own command line: the setup and update handlers are built from it, so its hello lists `project_setup_v1`. */
 const SELF_COMMAND = ["fx-node", "fx-runner.mjs"];
-const hostWith = (signals: RunHost["signals"]): RunHost => ({ home, platform: "linux", signals, pid: process.pid, kill: (pid, signal) => process.kill(pid, signal), chdir: () => undefined, engine: createClaudeKit(spawn, { launch: testLaunch(), bashSandboxUnusable: shellSandboxUsable }), sandbox: fakeSandboxHost(), managedServer: () => true, selfCommand: SELF_COMMAND });
+const hostWith = (signals: RunHost["signals"]): RunHost => ({ home, platform: "linux", signals, pid: process.pid, kill: (pid, signal) => process.kill(pid, signal), chdir: () => undefined, engine: createClaudeKit(spawn, { launch: testLaunch(), bashSandboxUnusable: shellSandboxUsable, trust: everyoneClosedTrust() }), sandbox: fakeSandboxHost(), managedServer: () => true, selfCommand: SELF_COMMAND });
 
 /** A machine with room for everything: the composed-daemon tests are about other things than this machine's free memory. */
 const GB = 1024 ** 3;

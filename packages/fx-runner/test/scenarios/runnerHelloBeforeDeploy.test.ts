@@ -20,6 +20,7 @@ import { startStrictRunnerCloud, type StrictRunnerCloud } from "../helpers/stric
 import { KEYRING } from "../helpers/signedJob.js";
 import { shellSandboxUsable, testLaunch } from "../helpers/launch.js";
 import { socketTmpRoot } from "../helpers/tmpRoot.js";
+import { everyoneClosedTrust } from "../helpers/userTrust.js";
 
 /**
  * PIPELINE-SCENARIO-HARNESS, scenario 5: a runner said hello to a cloud that did not yet know a capability, and the cloud was then deployed with it.
@@ -80,7 +81,7 @@ describe("scenario: a runner's hello predates a cloud deploy that added a capabi
     const signals = new EventEmitter() as Signals;
     const out: string[] = [];
     const ctx: CommandContext = { stateDir, out: (l) => out.push(l), err: (l) => out.push(l), now: () => new Date(), fetchFn: fetch };
-    const host: RunHost = { home, platform: "linux", signals, pid: process.pid, kill: (pid, signal) => process.kill(pid, signal), chdir: () => undefined, engine: createClaudeKit(spawn, { launch: testLaunch(), bashSandboxUnusable: shellSandboxUsable }), sandbox: fakeSandboxHost(), managedServer: () => true, selfCommand: ["fx-node", "fx-runner.mjs"] };
+    const host: RunHost = { home, platform: "linux", signals, pid: process.pid, kill: (pid, signal) => process.kill(pid, signal), chdir: () => undefined, engine: createClaudeKit(spawn, { launch: testLaunch(), bashSandboxUnusable: shellSandboxUsable, trust: everyoneClosedTrust() }), sandbox: fakeSandboxHost(), managedServer: () => true, selfCommand: ["fx-node", "fx-runner.mjs"] };
     const done = runCommand(ctx, host, { keyrings: { [originHash(cloud.origin)!]: KEYRING }, searchPath: toolbin, probe: ROOMY, jobLimits: { enforced: true }, ...hooks }).then(
       (code) => ({ code }),
       (error: unknown) => {

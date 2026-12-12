@@ -32,7 +32,8 @@ import { redactShapes } from "@fulcrumaxe/runner-protocol";
 import { MAX_LOCKFILE_BYTES, PM_ON_FAIL_FLAG, projectIsPlain, readRootFile, registryUrlOf, settingsRefusal, TAIL_SHOWN_CHARS, type DepsRefusal } from "./depsInstall.js";
 import type { InstallCapture } from "./engineKit.js";
 import { GitPathError } from "./git.js";
-import { findTool } from "./nixShell.js";
+import { findTools } from "./nixShell.js";
+import { realUserTrust, resolveGuardedToolAmong, withFrontPathDirs, type UserTrust } from "../sandbox/userOwnedTools.js";
 import { realPathOrUndefined } from "../sandbox/probeHost.js";
 import { writePnpmUserSettings } from "../sandbox/checkHome.js";
 import { installEnv, type CleanEnvOptions } from "../job/cleanEnv.js";
@@ -83,6 +84,8 @@ export interface LockfileSyncDeps {
   timeoutMs?: number;
   /** Where each run's throwaway scratch directory is made (the daemon passes a directory under its own state directory; made here when missing). Never taken from a job. */
   scratchRoot: string;
+  /** Test seam for the file facts the user-owned rule reads; the runner leaves it out (the real file system and the login's uid). */
+  trust?: UserTrust;
 }
 
 /** The pnpm command line. Registry, store and cache are set here, where they outrank any repo setting. */
@@ -307,14 +310,16 @@ export function createLockfileSync(deps: LockfileSyncDeps): LockfileSync {
         npm_config_manage_package_manager_versions: "false",
         pnpm_config_pm_on_fail: "ignore",
       });
-      const binary = findTool("pnpm", env.PATH ?? "");
+      // Host side (outside any sandbox, as the login user): pnpm comes only from a copy the login user or root owns, in directories only they can change (`resolveUserOwnedToolAmong`); an earlier copy anyone else could plant is skipped.
+      const found = resolveGuardedToolAmong("pnpm", findTools("pnpm", env.PATH ?? ""), env.PATH ?? "", deps.trust ?? realUserTrust());
+      const binary = found.ok ? found.tool : undefined;
       if (binary === undefined) {
         clearScratch();
-        deps.say("fx-runner: lockfile update did not run (lockfile_sync_failed: pnpm not found)");
+        deps.say(`fx-runner: lockfile update did not run (lockfile_sync_failed: ${found.ok || found.missing ? "pnpm not found" : found.reason})`);
         return { kind: "failed", why: "tool_missing" };
       }
       // A corepack shim would let the repo's `packageManager` field pick the pnpm that runs.
-      // The kernel's own resolution; a binary that does not resolve is run as found and the start itself then fails closed. No ownership rule: pnpm runs as the user on the user's own PATH.
+      // The kernel's own resolution; a binary that does not resolve is run as found and the start itself then fails closed. The owner rule was applied above.
       const real = realPathOrUndefined(binary) ?? binary;
       if (/(^|\/)corepack(\/|$)/.test(real)) {
         clearScratch();
@@ -328,7 +333,7 @@ export function createLockfileSync(deps: LockfileSyncDeps): LockfileSync {
       };
       let out: Awaited<ReturnType<InstallCapture>>;
       try {
-        out = await deps.capture(binary, lockSyncArgs({ registry, storeDir: path.join(scratch, "store"), cacheDir: path.join(scratch, "cache") }), env, workspace, timeoutMs, OUTPUT_KEPT_CHARS, signal, undefined);
+        out = await deps.capture(binary, lockSyncArgs({ registry, storeDir: path.join(scratch, "store"), cacheDir: path.join(scratch, "cache") }), withFrontPathDirs(env, found.ok ? found.frontDirs : []), workspace, timeoutMs, OUTPUT_KEPT_CHARS, signal, undefined);
       } catch {
         // fx-swallow-ok: a capture that threw did not finish; the lockfile is put back and the closed code says it failed (the error text could hold a path)
         clearScratch();

@@ -80,10 +80,11 @@ function strictHost(): ClaudeLoginHost {
   return {
     locateClaude: () => claudePath,
     env: () => ({ HOME: "/home/fx", PATH: "/usr/bin", TERM: "xterm" }),
+    // CWE-426: the real host decides the trusted `script` and interpreter dirs; here a fixed answer, so the runner's own part (absolute paths, the quoted command) is what is checked
+    trustedStart: (_claude, needsScript) => ({ ok: true, script: needsScript ? "/usr/bin/script" : undefined, frontDirs: [] }),
     launch: (spec) => {
-      if (spec.file === "script") {
-        expect(spec.args).toEqual(["-q", "-e", "-c", "claude auth login --claudeai", "/dev/null"]);
-        expect(spec.args).toEqual([...CLAUDE_LOGIN_ARGS]);
+      if (spec.file === "/usr/bin/script") {
+        expect(spec.args).toEqual(["-q", "-e", "-c", "'/opt/claude/bin/claude' auth login --claudeai", "/dev/null"]);
       } else {
         expect(spec.file).toBe("/opt/claude/bin/claude");
         expect(spec.args).toEqual([...CLAUDE_LOGOUT_ARGS]);
@@ -161,7 +162,7 @@ async function startToLink(runner = make()) {
 }
 
 describe("the command is fixed", () => {
-  it("is one constant string behind script, with no interpolation", () => {
+  it("is one constant string behind script, with no interpolation (the stand-in name form; a real host runs the quoted absolute path)", () => {
     expect(CLAUDE_LOGIN_COMMAND).toBe("claude auth login --claudeai");
     expect([...CLAUDE_LOGIN_ARGS]).toEqual(["-q", "-e", "-c", CLAUDE_LOGIN_COMMAND, "/dev/null"]);
   });

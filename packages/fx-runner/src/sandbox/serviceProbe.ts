@@ -10,8 +10,9 @@
  */
 import path from "node:path";
 import { closerLaunch, detectScopeSupport, trustIo, type SupportDeps } from "./jobLimits.js";
-import { findTool, findTools } from "../daemon/nixShell.js";
+import { findTools } from "../daemon/nixShell.js";
 import type { InstallCapture } from "../daemon/engineKit.js";
+import { realUserTrust, resolveUserOwnedToolAmong, type UserTrust } from "./userOwnedTools.js";
 import { serviceFilter } from "./serviceSeccomp.js";
 import { JOB_KEEP_FD, expectedCgroupLimits, resolveTrustedToolAmong, scopeProperties, serviceLaunch, serviceRuntime, serviceUnit, type RuntimeView, type ServiceLimits, type ServiceRuntime, type ServiceStartJob, type ServiceTools } from "./serviceSandbox.js";
 
@@ -42,19 +43,39 @@ const refuse = (reason: string): ServiceLimitProbe => ({ ok: false, code: "limit
 /** The script a probe scope runs: it prints its own cgroup's four limit files as one JSON line. The `/proc` path is joined, not written. */
 const READBACK = `const fs=process.getBuiltinModule("fs");const own=fs.readFileSync(["","proc","self","cgroup"].join("/"),"utf8").trim().split("\\n").map(l=>l.split("::")[1]).find(Boolean);const out={};for(const f of ["memory.max","memory.swap.max","pids.max","cpu.max"])out[f]=fs.readFileSync("/sys/fs/cgroup"+own+"/"+f,"utf8").trim();process.stdout.write(JSON.stringify(out));`;
 
-/** The first `node` on the search path (then the extra directories) whose own `--version` says 22.x, as an absolute real path. */
-export async function resolveNode22(deps: Pick<ServiceProbeDeps, "searchPath" | "fallbackDirs" | "nodeDirs" | "realPath" | "capture">): Promise<string | undefined> {
+export type Node22 = { ok: true; node: string } | { ok: false; reason: string };
+
+/**
+ * The first `node` on the search path (then the extra directories) that passes the user-owned rule (`resolveUserOwnedToolAmong`: owned by the login user or root, not changeable by its group or others, in directories only they
+ * can change; a version manager's own install qualifies) and whose own `--version` says 22.x, as an absolute real path. This runs on the host, outside any sandbox, so a copy another user could plant earlier on the path
+ * is skipped, never run. Nothing found: "no Node 22 binary was found", or, when every copy that exists was refused by the rule, the one path-free sentence of the first refusal.
+ */
+export async function findNode22(deps: Pick<ServiceProbeDeps, "searchPath" | "fallbackDirs" | "nodeDirs" | "realPath" | "capture"> & { trust?: UserTrust }): Promise<Node22> {
   const dirs = [deps.searchPath, ...(deps.nodeDirs ?? []), ...(deps.fallbackDirs ?? FALLBACK_DIRS)].join(path.delimiter).split(path.delimiter);
+  const trust = deps.trust ?? realUserTrust();
   const seen = new Set<string>();
+  let refused: string | undefined;
   for (const dir of dirs) {
-    const found = path.isAbsolute(dir) ? findTool("node", dir) : undefined;
-    const real = found === undefined ? undefined : deps.realPath(found);
+    const found = path.isAbsolute(dir) ? findTools("node", dir) : [];
+    if (found.length === 0) continue;
+    const judged = resolveUserOwnedToolAmong("node", found, trust);
+    if (!judged.ok) {
+      refused ??= judged.reason;
+      continue;
+    }
+    const real = deps.realPath(found[0]!);
     if (real === undefined || !path.isAbsolute(real) || seen.has(real)) continue;
     seen.add(real);
     const said = await deps.capture(real, ["--version"], {}, PROBE_MS).catch(() => undefined);
-    if (said?.code === 0 && NODE_MAJOR.test(said.stdout.trim())) return real;
+    if (said?.code === 0 && NODE_MAJOR.test(said.stdout.trim())) return { ok: true, node: real };
   }
-  return undefined;
+  return { ok: false, reason: refused ?? "no Node 22 binary was found" };
+}
+
+/** `findNode22` without the reason: the path, or undefined. */
+export async function resolveNode22(deps: Parameters<typeof findNode22>[0]): Promise<string | undefined> {
+  const found = await findNode22(deps);
+  return found.ok ? found.node : undefined;
 }
 
 /** Whether the bubblewrap at this path lists `--disable-userns` in its help. */
@@ -82,8 +103,9 @@ export async function probeServiceLimits(deps: ServiceProbeDeps): Promise<Servic
   if (!bwrapFound.ok) return refuse(bwrapFound.missing ? "bubblewrap was not found" : bwrapFound.reason);
   const bwrap = deps.realPath(bwrapFound.tool);
   if (bwrap === undefined) return refuse("bubblewrap was not found");
-  const node = await resolveNode22(deps);
-  if (node === undefined) return refuse("no Node 22 binary was found");
+  const nodeFound = await findNode22({ ...deps, trust: { io, uid: deps.uid } });
+  if (!nodeFound.ok) return refuse(nodeFound.reason);
+  const node = nodeFound.node;
   const protectedReal = [...new Set(deps.protectedPaths.map((p) => deps.realPath(p) ?? p))];
   let runtime: ServiceRuntime;
   try {

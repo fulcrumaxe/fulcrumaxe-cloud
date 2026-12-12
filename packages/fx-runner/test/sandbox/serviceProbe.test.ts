@@ -1,11 +1,13 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { GitCapture } from "../../src/daemon/git.js";
-import { SELF_PROBE_SCRIPT, probeServiceLimits, resolveNode22, selfProbeService, type SelfProbeDeps, type ServiceProbeDeps } from "../../src/sandbox/serviceProbe.js";
+import { SELF_PROBE_SCRIPT, findNode22, probeServiceLimits, resolveNode22, selfProbeService, type SelfProbeDeps, type ServiceProbeDeps } from "../../src/sandbox/serviceProbe.js";
 import { realPathOrUndefined } from "../../src/sandbox/probeHost.js";
+import { everyoneClosedTrust, plantTool, scratchTrust } from "../helpers/userTrust.js";
+import { PACKAGE_DIR } from "../helpers/srcFiles.js";
 import { expectedCgroupLimits } from "../../src/sandbox/serviceSandbox.js";
 import { serviceFilter } from "../../src/sandbox/serviceSeccomp.js";
 
@@ -103,10 +105,70 @@ describe("resolveNode22", () => {
   it("skips a node whose own version is not 22, and answers the first that is", async () => {
     const seen: string[] = [];
     const capture: GitCapture = async (command) => (seen.push(command), { code: 0, stdout: command.includes("v24") ? "v24.2.0\n" : "v22.9.1\n", timedOut: false });
-    const found = await resolveNode22({ searchPath: path.join(bin, "v24"), nodeDirs: [bin], fallbackDirs: [], realPath: (f) => f, capture });
+    const found = await resolveNode22({ searchPath: path.join(bin, "v24"), nodeDirs: [bin], fallbackDirs: [], realPath: (f) => f, capture, trust: everyoneClosedTrust() });
     expect(found).toBe(path.join(bin, "node"));
     expect(seen[0]).toBe(path.join(bin, "v24", "node"));
-    expect(await resolveNode22({ searchPath: path.join(bin, "v24"), fallbackDirs: [], realPath: (f) => f, capture })).toBeUndefined();
+    expect(await resolveNode22({ searchPath: path.join(bin, "v24"), fallbackDirs: [], realPath: (f) => f, capture, trust: everyoneClosedTrust() })).toBeUndefined();
+  });
+
+  describe("D#587 CWE-426: node is run only from a copy the login or root owns and nobody else can change", () => {
+    const say22: GitCapture = async () => ({ code: 0, stdout: "v22.9.1\n", timedOut: false });
+    const mine = (): string => mkdtempSync(path.join(os.tmpdir(), "fxnode-"));
+
+    it("a group-writable earlier copy is skipped and its --version is never run; the trusted later copy is chosen", async () => {
+      const scratch = mine();
+      try {
+        const bad = plantTool(path.join(scratch, "bad"), "node");
+        chmodSync(bad, 0o775);
+        const good = plantTool(path.join(scratch, "nvm", "bin"), "node");
+        const ran: string[] = [];
+        const capture: GitCapture = async (command, args, env, ms) => (ran.push(command), say22(command, args, env, ms));
+        const found = await findNode22({ searchPath: [path.dirname(bad), path.dirname(good)].join(path.delimiter), fallbackDirs: [], realPath: realPathOrUndefined, capture, trust: scratchTrust(scratch) });
+        expect(found).toEqual({ ok: true, node: realpathSync(good) });
+        expect(ran).toEqual([realpathSync(good)]);
+      } finally {
+        rmSync(scratch, { recursive: true, force: true });
+      }
+    });
+
+    it("a copy another user owns is skipped the same way", async () => {
+      const scratch = mine();
+      try {
+        const bad = plantTool(path.join(scratch, "other"), "node");
+        const good = plantTool(path.join(scratch, "mine"), "node");
+        const trust = scratchTrust(scratch, { [path.join(realpathSync(scratch), "other")]: 4242 });
+        const found = await findNode22({ searchPath: [path.dirname(bad), path.dirname(good)].join(path.delimiter), fallbackDirs: [], realPath: realPathOrUndefined, capture: say22, trust });
+        expect(found).toEqual({ ok: true, node: realpathSync(good) });
+      } finally {
+        rmSync(scratch, { recursive: true, force: true });
+      }
+    });
+
+    it("with no trusted copy nothing is run and one path-free sentence says why", async () => {
+      const scratch = mine();
+      try {
+        const bad = plantTool(path.join(scratch, "bad"), "node");
+        chmodSync(bad, 0o777);
+        const ran: string[] = [];
+        const capture: GitCapture = async (command, args, env, ms) => (ran.push(command), say22(command, args, env, ms));
+        const found = await findNode22({ searchPath: path.dirname(bad), fallbackDirs: [], realPath: realPathOrUndefined, capture, trust: scratchTrust(scratch) });
+        expect(found).toEqual({ ok: false, reason: "node can be changed by its group or by other users: remove group and other write permission from it and the directories above it (chmod g-w,o-w), or install it under your own account or system-wide" });
+        expect(ran).toEqual([]);
+      } finally {
+        rmSync(scratch, { recursive: true, force: true });
+      }
+    });
+
+    it("probeServiceLimits judges node with the same facts as the other tools: another user's copy refuses with the sentence, a root-owned one passes", async () => {
+      const refused = await probeServiceLimits(deps({}, { stat: (t) => (path.basename(t) === "node" || t.endsWith("/node") ? { uid: 4242, mode: 0o100755 } : { uid: 0, mode: 0o100755 }) }));
+      expect(refused).toEqual({ ok: false, code: "limits_not_enforced", reason: "node is not owned by the login user or root: remove group and other write permission from it and the directories above it (chmod g-w,o-w), or install it under your own account or system-wide" });
+      expect((await probeServiceLimits(deps())).ok).toBe(true);
+    });
+
+    it("no plain lookup of node remains in the probe", () => {
+      const text = readFileSync(path.join(PACKAGE_DIR, "src", "sandbox", "serviceProbe.ts"), "utf8");
+      expect(text).toContain("resolveUserOwnedToolAmong(\"node\"");
+    });
   });
 });
 

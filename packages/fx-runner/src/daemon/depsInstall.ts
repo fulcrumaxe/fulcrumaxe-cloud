@@ -22,7 +22,8 @@ import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdi
 import path from "node:path";
 import { redactShapes } from "@fulcrumaxe/runner-protocol";
 import type { InstallCapture } from "./engineKit.js";
-import { findTool } from "./nixShell.js";
+import { findTools } from "./nixShell.js";
+import { realUserTrust, resolveGuardedToolAmong, withFrontPathDirs, type UserTrust } from "../sandbox/userOwnedTools.js";
 import { realPathOrUndefined } from "../sandbox/probeHost.js";
 import { installEnv, type CleanEnvOptions } from "../job/cleanEnv.js";
 import { checkNpmLock, checkNpmrc, checkPnpmLock, checkWorkspaceYaml, type LockRefusal } from "../job/lockfileCheck.js";
@@ -64,6 +65,8 @@ export interface DepsInstallerDeps {
   /** One line for the runner's terminal. Fixed words, a closed code and a redacted, capped output tail; never a path from the repo. */
   say: (line: string) => void;
   timeoutMs?: number;
+  /** Test seam for the file facts the user-owned rule reads; the runner leaves it out (the real file system and the login's uid). */
+  trust?: UserTrust;
 }
 
 export type Read = { kind: "absent" } | { kind: "refused"; reason: "lockfile_not_regular" | "lockfile_too_big" } | { kind: "text"; text: string };
@@ -290,7 +293,10 @@ export function createDepsInstaller(deps: DepsInstallerDeps): DepsInstaller {
         npm_config_manage_package_manager_versions: "false",
         pnpm_config_pm_on_fail: "ignore",
       });
-      const binary = findTool(manager, env.PATH ?? "");
+      // Host side: this runs outside any sandbox, as the login user. The package manager comes only from a copy the login user or root owns, in directories only they can change (`resolveUserOwnedToolAmong`, the rule for a
+      // user-owned install such as nvm or a Nix profile, not root-only): a copy another user can plant earlier on the PATH is skipped, and when no trusted copy exists nothing is started.
+      const found = resolveGuardedToolAmong(manager, findTools(manager, env.PATH ?? ""), env.PATH ?? "", deps.trust ?? realUserTrust());
+      const binary = found.ok ? found.tool : undefined;
       const clearScratch = (): void => {
         try {
           rmSync(scratch, { recursive: true, force: true });
@@ -300,12 +306,12 @@ export function createDepsInstaller(deps: DepsInstallerDeps): DepsInstaller {
       };
       if (binary === undefined) {
         clearScratch();
-        deps.say(`fx-runner: dependency install did not run (deps_install_failed: ${manager} not found)`);
+        deps.say(`fx-runner: dependency install did not run (deps_install_failed: ${found.ok || found.missing ? `${manager} not found` : found.reason})`);
         return { kind: "failed", why: "tool_missing" };
       }
       // The program must be the real package manager. If it resolves to a corepack shim, the repo's `packageManager` field would choose which pnpm runs.
       // The kernel's own resolution (a `..` in a link target is applied to the directory the link led to). A binary that does not resolve is run as found; the start itself then fails closed.
-      // No ownership rule here: the package manager runs as the user on the user's own PATH (nvm, ~/.local/bin), unlike the tools that set up the sandbox.
+      // The owner rule was applied above (login user or root, not root alone: the package manager legitimately lives in the user's nvm or profile, unlike the tools that set up the sandbox).
       const real = realPathOrUndefined(binary) ?? binary;
       if (/(^|\/)corepack(\/|$)/.test(real)) {
         const manifest = readRootFile(workspace, "package.json", MAX_SETTINGS_BYTES * 4);
@@ -325,7 +331,7 @@ export function createDepsInstaller(deps: DepsInstallerDeps): DepsInstaller {
         }
       }
       const args = manager === "pnpm" ? pnpmArgs({ registry, storeDir, cacheDir: pnpmCache }) : ["ci", "--ignore-scripts", `--registry=${registry}`, `--cache=${npmCache}`, `--userconfig=${empty}`, `--globalconfig=${empty}`, "--no-fund", "--no-audit", "--no-update-notifier"];
-      const out = await deps.capture(binary, args, env, workspace, timeoutMs, OUTPUT_KEPT_CHARS, signal, undefined);
+      const out = await deps.capture(binary, args, withFrontPathDirs(env, found.ok ? found.frontDirs : []), workspace, timeoutMs, OUTPUT_KEPT_CHARS, signal, undefined);
       clearScratch();
       if (out.code === 0 && !out.timedOut && !out.aborted) {
         if (manager === "pnpm") recordNoPnpmfiles(modules);

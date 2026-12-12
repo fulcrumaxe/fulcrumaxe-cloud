@@ -322,7 +322,11 @@ const realViewFs: NixViewFs = {
   },
 };
 
-/** The first executable `nix` on `searchPath` (absolute entries only), or undefined. Found once at setup. */
+/**
+ * The first executable `nix` on `searchPath` (absolute entries only), or undefined. Found once at setup. Deliberately a plain lookup (D#587 CWE-426 follow-up): `nix` is only ever started INSIDE the dev-shell view
+ * `bwrap` builds (an allowlisted file system, a cleared environment; `viewedArgv`), never by the runner on the host, so a copy planted for it has less reach than the user already has. The program the runner does
+ * start on the host there, `bwrap`, goes through `findTrustedBwrap`. `test/sandbox/userOwnedTools.test.ts` pins this classification.
+ */
 export function findNix(searchPath: string): string | undefined {
   return findTool("nix", searchPath);
 }

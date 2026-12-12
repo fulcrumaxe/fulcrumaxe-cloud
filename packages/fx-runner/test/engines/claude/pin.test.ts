@@ -7,6 +7,7 @@ import { cleanEnv } from "../../../src/job/cleanEnv.js";
 import { PACKAGE_DIR } from "../../helpers/srcFiles.js";
 import { DEFAULT_VERSION, FULL_HELP, countingSpawn, helpWithout, makeFake, type Fake } from "./harness.js";
 import { testLaunch } from "../../helpers/launch.js";
+import { everyoneClosedTrust } from "../../helpers/userTrust.js";
 import { tempDir as trackedDir } from "../../helpers/tempTree.js";
 
 afterEach(() => vi.unstubAllEnvs());
@@ -58,7 +59,7 @@ describe("resolve once, at setup", () => {
     const real = makeFake().binary;
     const dir = tempDir();
     symlinkSync(real, path.join(dir, "claude"));
-    expect(resolveClaudePath(["relative/dir", dir].join(path.delimiter))).toBe(real);
+    expect(resolveClaudePath(["relative/dir", dir].join(path.delimiter), everyoneClosedTrust())).toBe(real);
   });
 
   it("refuses with claude_binary_missing when nothing runnable is found, or the file is not executable", () => {
