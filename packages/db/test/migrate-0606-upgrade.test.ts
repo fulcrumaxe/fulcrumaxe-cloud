@@ -50,6 +50,8 @@ AFTER_0606.push('1206_engine_update_auto_apply.sql');
 AFTER_0606.push('1213_memory_sync_additions.sql');
 // 1215 (D#845 twin create) restates 1213's account_purge_tables() and grants account_purger on its new table, so it runs after them here too.
 AFTER_0606.push('1215_twin_create_requests.sql');
+// 1217 (D#473 FA-17) restates 1215's account_purge_tables() and grants account_purger on its three new tables, so it goes with 1185.
+AFTER_0606.push('1217_app_marketplace_submissions.sql');
 const UPGRADE_APPLIED = ['0606_derived_account_status.sql', ...AFTER_0606];
 
 describe('migrate: the 0606 upgrade path (D#69 fail-closed backfill)', () => {

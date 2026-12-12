@@ -613,6 +613,8 @@ describe('audit_write / audit_write_system: append-only, unforgeable audit_log (
         '1215_twin_create_requests.sql',
         // 1216 (Forge FA-16a) adds functions, grants and policies over 1170's app_install_secrets and 1164's app_audit to 1170's role, so it goes with them.
         '1216_app_install_secrets_write.sql',
+        // 1217 (D#473 FA-17) restates 1215's account_purge_tables() and grants account_purger on its three new tables, so it goes with 1185.
+        '1217_app_marketplace_submissions.sql',
       ];
       const AUDIT_WRITE_MIGRATIONS = allFiles.filter(
         (f) => BUILDS_ON_HELD_BACK.includes(f) || isAuditWriteMigration(readFileSync(path.join(DEFAULT_MIGRATIONS_DIR, f), 'utf8')),
