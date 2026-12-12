@@ -72,7 +72,7 @@ describe.skipIf(!REACHABLE)("the Linux x64 single-executable build", () => {
   it("runs --version", async () => {
     const result = await runner(["--version"]);
     expect(result.code).toBe(0);
-    expect(result.stdout).toBe("fx-runner 0.1.5 (2026-05-28)\n");
+    expect(result.stdout).toBe("fx-runner 0.1.6 (2026-05-28)\n");
   });
 
   it("runs doctor --sandbox-only and answers as the probe does: 0 on a pass, 1 with the failed line on a fail", async () => {
@@ -114,8 +114,8 @@ describe.skipIf(!REACHABLE)("the Linux x64 single-executable build", () => {
     const manifest = JSON.parse(readFileSync(path.join(a, "release-manifest.json"), "utf8"));
     // D#749 V2c-2c: the Playwright sidecar archive is one more entry (no platform: the same bytes everywhere).
     expect(manifest).toEqual([
-      { version: "0.1.5", platform: "linux-x64", sha256: sha(file(a)), size: readFileSync(file(a)).length },
-      { version: "0.1.5", artifact: "playwright-sidecar", sha256: sha(path.join(a, SIDECAR_ARCHIVE)), size: readFileSync(path.join(a, SIDECAR_ARCHIVE)).length },
+      { version: "0.1.6", platform: "linux-x64", sha256: sha(file(a)), size: readFileSync(file(a)).length },
+      { version: "0.1.6", artifact: "playwright-sidecar", sha256: sha(path.join(a, SIDECAR_ARCHIVE)), size: readFileSync(path.join(a, SIDECAR_ARCHIVE)).length },
     ]);
     expect(readFileSync(path.join(a, "release-manifest.json"), "utf8")).toBe(readFileSync(path.join(b, "release-manifest.json"), "utf8"));
   });
