@@ -5,6 +5,7 @@ import { withTenant } from "@fx/db/src/withTenant.js";
 import { clearEngineHalt, setEngineHalt } from "@fx/db/src/engineHalt.js";
 import { writeEngineAudit } from "@fx/db/src/engineAudit.js";
 import { LIVE_WITHIN_S } from "@fx/core/src/engine/panels.js";
+import { hostStoppedOf } from "@fx/core/src/engine/sessionFacts.js";
 import { markRunnerWork } from "@fx/core/src/pendingWork.js";
 import { reportError } from "@fx/telemetry";
 import { ApiError } from "../errors.js";
@@ -83,8 +84,40 @@ const again: Result = { wait: 0 };
 const onServer = <T>(ctx: ServerCtx, j: Job, f: (c: HetznerClient, id: number) => Promise<T>): Promise<T> =>
   j.provider_server_id === null ? Promise.reject(new ApiError(409, "server_gone", "the server is not at Hetzner")) : withHetznerServerClient(ctx, j.provider_server_id, (c) => f(c, Number(j.provider_server_id)));
 
+/**
+ * How long the runner may be silent before a host's own last word stops counting. Which session a live idle host's traffic lands in depends on the mode: an unwatched runner in watch mode sends the engine session only the always-on kinds
+ * (`host_started`, `host_stopped`, `host_resumed`, `tick_ended`, agent events) and a `slim_status` to the bridge session every 300 s; a WATCHED one spools `host_heartbeat` and `engine_heartbeat` into a DETAIL session (and its
+ * accepted uploads then keep a `bridge_heartbeat` from being due at all); a non-watch or older runner sends everything to the engine session. So no one session kind is the sign of life. This is three slim periods, and a dead runner is not waited on.
+ */
+const HOST_HEARD_WITHIN_S = 900;
+/**
+ * BUG 83: whether the engine of a placed repo is running on this server now: its sandbox is up, or the host's own newest word for the repo (`host_started` or `host_heartbeat`; `host_resumed` counts as stopped) is not "stopped" (`hostStoppedOf`) and the
+ * runner was heard for the repo within `HOST_HEARD_WITHIN_S`. "Heard" is a session of ANY kind (engine, detail or bridge) for this repo and runner whose `last_heard_at` is that recent: the ingest function stamps it on every accepted batch
+ * except one made only of `bridge_refused`/`bridge_recovered` (the runner saying it did NOT bridge), and the bridge session's `slim_status` and `bridge_heartbeat` are such batches, so they need no row check of their own. Nothing else can
+ * acknowledge a stop or apply a halt, so a repo with no host word (or a stopped one) has nothing to pause: waiting for an answer only a running engine sends is what held Stop for ten minutes and then failed it.
+ */
+async function engineRunning(ctx: ServerCtx, j: Job, repo: string): Promise<boolean> {
+  return tenant(ctx, async (c) => {
+    const r = (await c.query(
+      `SELECT EXISTS (SELECT 1 FROM engine_session_sandboxes e WHERE e.account_id = $1 AND e.repo_id = $2 AND e.state IN ('creating', 'running')) AS sandbox_up,
+              EXISTS (SELECT 1 FROM engine_sessions x WHERE x.account_id = $1 AND x.repo_id = $2 AND x.runner_id = $3 AND x.last_heard_at > now() - make_interval(secs => $4)) AS heard,
+              (SELECT v.kind FROM engine_events v JOIN engine_sessions vs ON vs.id = v.session_id AND vs.account_id = v.account_id
+                WHERE vs.account_id = $1 AND vs.repo_id = $2 AND v.kind IN ('host_started', 'host_heartbeat', 'host_stopped', 'host_resumed')
+                ORDER BY v.received_at DESC, v.seq DESC LIMIT 1) AS host_kind`,
+      [acct(ctx), repo, j.runner_id, HOST_HEARD_WITHIN_S])).rows[0] as { sandbox_up: boolean; heard: boolean; host_kind: string | null } | undefined;
+    if (r === undefined) return false;
+    return r.sandbox_up || (r.host_kind !== null && !hostStoppedOf(r.host_kind) && r.heard);
+  });
+}
+/** The placed repos that have an engine to pause: the others are skipped at once, every look (an engine that stopped on its own since the last look needs no answer either). */
+async function toPause(ctx: ServerCtx, j: Job): Promise<string[]> {
+  const out: string[] = [];
+  for (const repo of await placed(ctx, j)) if (await engineRunning(ctx, j, repo)) out.push(repo);
+  return out;
+}
+
 async function pausing(ctx: ServerCtx, deps: RunnerCloudDeps, j: Job): Promise<Result> {
-  const repos = await placed(ctx, j);
+  const repos = await toPause(ctx, j);
   if (j.substep === null) {
     await sub(ctx, j, "stop");
     return again;
