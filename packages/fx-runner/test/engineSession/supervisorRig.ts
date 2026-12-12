@@ -24,6 +24,7 @@ import { egressSocketPath } from "../../src/vm/egress/proxy.js";
 import { ENGINE_FILTER_FILE, rootNameOf, type HostGuest, type HostGuestDeps } from "../../src/setup/hostGuest.js";
 import { APPARMOR_BWRAP_PROFILE, APPARMOR_BWRAP_SENTENCE } from "../../src/sandbox/nestedProbe.js";
 import { checkCanLaunch, nestedBwrapBlocked } from "../helpers/bwrapProbe.js";
+import { readCompleteJsonl } from "../completeJsonl.js";
 
 /**
  * D#587 bug 21 (the Ruling 115 proof), with REAL bubblewrap and a REAL systemd user scope: the supervisor is the held program at the OUTER, unfiltered level and every host it starts runs in an INNER bubblewrap (an AF_INET-only filter read from a
@@ -234,10 +235,7 @@ export const configure = (w: World, probe: Record<string, unknown>): void => {
   writeFileSync(path.join(w.engineDir, SESSION_CONFIG_FILE), JSON.stringify({ repo_gh_id: String(w.id), repo_checkout: w.work }), { mode: 0o600 });
   writeFileSync(path.join(w.work, "probe.config.json"), JSON.stringify(probe));
 };
-export const records = (dir: string): Array<Record<string, unknown>> => {
-  const file = path.join(dir, "record.jsonl");
-  return existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as Record<string, unknown>) : [];
-};
+export const records = (dir: string): Array<Record<string, unknown>> => readCompleteJsonl(path.join(dir, "record.jsonl"));
 
 /** The pids in the scope with their argument vectors. */
 export async function procs(unit: string): Promise<Array<{ pid: number; argv: string[] }>> {
