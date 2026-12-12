@@ -1,18 +1,15 @@
 import { z } from "zod";
 import { reportError } from "@fx/telemetry";
 import type { Pool } from "pg";
-import { descriptionHash } from "@fx/core/src/github/createRepoState.js";
-import { validateNewRepo } from "@fx/core/src/github/repoName.js";
 import { assertRepoIdShape } from "@fx/core/src/repos/read.js";
-import { approveTwinRules, changeRepoTwin, checkRepoTwinAgain, getRepoTwin, getTwinCreateFacts, TWIN_ENABLED, TwinRuleChangedError, TwinStateError, type RepoTwin, type TwinAction } from "@fx/core/src/repos/twins.js";
+import { approveTwinRules, changeRepoTwin, checkRepoTwinAgain, getRepoTwin, TWIN_ENABLED, TwinRuleChangedError, TwinStateError, type RepoTwin, type TwinAction } from "@fx/core/src/repos/twins.js";
 import { setTwinMode, TWO_REPO_ENABLED, TwoRepoRefusedError, type TwoRepoDeps } from "@fx/core/src/repos/twinTwoRepo.js";
 import { adoptTwinPlanWhenReady } from "@fx/core/src/repos/twinAdopt.js";
 import { getTwinPaths, setTwinPaths, TwinPathsConflictError, TwinRemovedError, TWIN_FIXED_PRIVATE, type TwinPaths } from "@fx/core/src/repos/twinPaths.js";
 import type { RouteEntry } from "../registry.js";
+import { RunnerHttpError } from "@fx/runner-cloud";
 import { ApiError } from "../errors.js";
 import { SESSION_LIMITS } from "../ratelimit/session.js";
-import { authorizeCreate } from "./github.js";
-import { repoPairingDeps } from "./repoPairing.js";
 
 /**
  * The kill switch. Production never sets it: it is the constant (on since ON-27d4c). Tests flip it.
@@ -32,7 +29,11 @@ export const twinRouteDeps: {
   twoRepo: TwoRepoDeps | null;
   /** D#845 TR-1: the kill switch for two-repo mode. A server constant, off; tests flip it. */
   twoRepoEnabled: boolean;
-} = { enabled: TWIN_ENABLED, closePublishPr: null, closeSyncPr: null, mergePr: null, listIssues: null, bringIssue: null, twoRepo: null, twoRepoEnabled: TWO_REPO_ENABLED };
+  /** D#845 (private twin made on the person's machine): signs and issues the `twin_create` job (set by the app). With none, the route answers 503 `not_configured`. */
+  createOnMachine: ((input: { accountId: string; userId: string; repoId: string; runnerId: string; owner: string; name: string }) => Promise<{ request_id: string; job_id: string }>) | null;
+  /** D#845: the newest create of a public repo and the machines that could make one (set by the app). With none, the route answers 503 `not_configured`. */
+  readCreate: ((input: { accountId: string; userId: string; repoId: string; owner?: string }) => Promise<z.infer<typeof twinCreateReadSchema>>) | null;
+} = { enabled: TWIN_ENABLED, closePublishPr: null, closeSyncPr: null, mergePr: null, listIssues: null, bringIssue: null, twoRepo: null, twoRepoEnabled: TWO_REPO_ENABLED, createOnMachine: null, readCreate: null };
 
 /** The answers `listIssues` and `bringIssue` give (the shapes of runner-cloud's `TwinIssueList` and `TwinIssueBring`, which this package cannot import). */
 export type TwinIssuesAnswer =
@@ -55,7 +56,42 @@ const enabled = (): void => {
 };
 
 const idParams = z.object({ id: z.string() });
-const createBody = z.object({ name: z.string().optional() }).strict();
+const createBody = z.object({ runner_id: z.string().uuid(), owner: z.string().min(1).max(39), name: z.string().min(1).max(100) }).strict();
+const failureCodes = z.enum(["gh_missing", "gh_untrusted", "gh_failed", "not_signed_in", "owner_mismatch", "no_org_permission", "name_taken", "create_failed", "clone_failed", "head_moved", "too_large", "push_failed", "kind_unsupported", "job_expired", "job_silent", "job_overran"]);
+const twinCreateReadSchema = z.object({
+  request: z
+    .object({
+      id: z.string().uuid(),
+      phase: z.enum(["waiting", "working", "failed", "needs_install", "done", "not_recorded"]),
+      step: z.enum(["gh_check", "clone", "create", "push", "done"]).nullable(),
+      machine: z.object({ runner_id: z.string().uuid(), name: z.string() }),
+      github_account: z.object({ login: z.string(), id: z.number().int() }),
+      target: z.object({ owner: z.string(), name: z.string() }),
+      failure_code: failureCodes.nullable(),
+      failure_message: z.string().nullable(),
+      /** True when a repository by that name exists on GitHub (it is never deleted by us, even when a later step failed). It is NOT a claim that this request made it: the twin is only ever trusted by owner, name, privacy and the commit the App reads. */
+      repo_created: z.boolean(),
+      private_full_name: z.string().nullable(),
+      twin_id: z.string().uuid().nullable(),
+      /** What recording the twin answered once the repository was made: `ok`, or why not (`twin_exists`, `pairing_exists`, `not_found`, `refused`). */
+      record_result: z.string().nullable(),
+      created_at: z.string(),
+      updated_at: z.string(),
+    })
+    .nullable(),
+  owner: z.string(),
+  machines: z.array(z.object({ runner_id: z.string().uuid(), name: z.string(), github_login: z.string(), fits: z.enum(["login", "org"]), last_seen_at: z.string() })),
+});
+
+/** The runner-cloud issuer and reader speak `RunnerHttpError`; the dispatcher speaks `ApiError`. The refusal's fixed code and sentence pass through. */
+async function fromRunnerRefusal<T>(run: () => Promise<T>): Promise<T> {
+  try {
+    return await run();
+  } catch (error) {
+    if (error instanceof RunnerHttpError) throw new ApiError(error.status, error.code, error.message);
+    throw error;
+  }
+}
 const mergeBody = z.object({ pr: z.literal("publish") }).strict();
 const modeBody = z
   .object({
@@ -158,56 +194,56 @@ const stateExtra = { "409": "`twin_state`: the twin's state does not allow this 
 export const repoTwinRoutes: RouteEntry[] = [
   {
     method: "POST",
-    path: "/api/v1/repos/{id}/twin",
-    operationId: "createRepoTwinIntent",
-    summary: "Start making the private twin of a public repo with the caller's own GitHub authority",
+    path: "/api/v1/repos/{id}/twin-create",
+    operationId: "createRepoTwinOnMachine",
+    summary: "Ask one of the person's own machines to make the private twin of a public repo",
     description:
-      "Session only, owner or admin; `{id}` is the public repo. Returns GitHub's user-authorization URL with a signed state. The twin's repo is created (private, empty, Discussions on, under the public repo's owner) only when the browser comes back through the web callback. `name` defaults to `<name>-private`.",
+      "Session only, owner or admin; `{id}` is the public repo. The machine named by `runner_id` makes the private repository `owner/name` with its own GitHub sign-in (`gh repo create --private`) and copies the public default branch into it; the cloud holds no GitHub permission to do it. " +
+      "Checked before anything is signed: the machine is the requester's own (registered by them, or reporting the GitHub account they linked; another member's machine is never used, because the job acts with that host's own GitHub sign-in), is online, lists the twin capability and is signed in to GitHub as `owner` or under an owner the account already uses, and the name is one GitHub accepts. " +
+      "Answers `{request_id, job_id}`; read the progress with `GET /api/v1/repos/{id}/twin-create`. Never deletes a repository.",
     extraResponses: {
-      "409": "`twin_exists`, `pairing_exists`, `account_not_active` or `install_first`.",
-      "422": "`validation_failed` for a bad name, or `twin_repo_not_public` when the repo is not public.",
-      "429": "`rate_limited`: the account's repo creations for the hour or day are used.",
-      "503": "`not_configured` (private twins are not on yet), `github_app_not_configured` or `github_unavailable`.",
+      "403": "`forbidden` (not an owner or admin) or `runner_not_yours` (the machine belongs to another member).",
+      "404": "`not_found` (no such repo) or `runner_not_found` (no such machine in this account).",
+      "409": "`runner_offline`, `runner_cannot_create` (the runner is too old), `github_account_unknown` (the machine is not signed in to GitHub), `github_account_mismatch`, `twin_exists`, `pairing_exists`, `twin_create_live` (one is already running), `repo_unnamed` or `default_branch_empty`.",
+      "422": "`validation_failed`: the owner or name is not one GitHub accepts, or names the public repo itself.",
+      "503": "`not_configured` (private twins are not on yet, or the cloud cannot sign a job now) or `github_unavailable`.",
     },
-    sessionLimit: SESSION_LIMITS.githubCreateIntent,
     minRole: "admin",
     idempotency: "never",
     rateClass: "write",
     paramsSchema: idParams,
     bodySchema: createBody,
-    responseSchema: z.object({ authorize_url: z.string().url() }),
+    responseSchema: z.object({ request_id: z.string().uuid(), job_id: z.string().uuid() }),
     async handler(ctx, input) {
       enabled();
-      const svc = { pool: ctx.pool, principal: ctx.principal };
-      const facts = await getTwinCreateFacts(svc, input.params.id!);
-      if (facts.hasTwin) throw new ApiError(409, "twin_exists", "this repo already has a private twin");
-      if (facts.hasPairing) throw new ApiError(409, "pairing_exists", "this repo is paired with a public code repo; remove the pairing first");
-      const inspector = repoPairingDeps.getInspector();
-      if (!inspector) throw new ApiError(503, "github_app_not_configured", "the GitHub App is not configured");
-      if (facts.fullName === null) throw new ApiError(503, "github_unavailable", "this repo has not been read from GitHub yet; try again");
-      const fallback = `${facts.fullName.split("/")[1]}-private`;
+      assertRepoIdShape(input.params.id!);
+      if (twinRouteDeps.createOnMachine === null) throw new ApiError(503, "not_configured", "private twins are not available yet");
       const body = input.body as z.infer<typeof createBody>;
-      const valid = validateNewRepo({ name: body.name ?? fallback, visibility: "private", description: undefined, autoInit: false });
-      if (!valid.ok) throw new ApiError(422, "validation_failed", "request failed validation", [{ path: valid.path, code: "invalid" }]);
-      // Visibility is read again from GitHub, never from what the page said; the owner is the public repo's own.
-      let read;
-      try {
-        read = await inspector.inspect(facts.fullName, ctx.principal.accountId);
-      } catch {
-        // fx-swallow-ok: the reader's own text is never passed on; any failure is one fixed 503
-        throw new ApiError(503, "github_unavailable", "GitHub could not be reached; try again");
-      }
-      if (read.visibility !== "public") throw new ApiError(422, "twin_repo_not_public", "a private twin is made for a public repo", [{ path: "id", code: "not_public" }]);
-      if (typeof read.ownerGhId !== "number") throw new ApiError(503, "github_unavailable", "GitHub could not be reached; try again");
-      return authorizeCreate(ctx.principal, {
-        owner_gh_id: read.ownerGhId,
-        name: valid.value.name,
-        visibility: "private",
-        description_sha256: descriptionHash(null),
-        auto_init: false,
-        purpose: "twin",
-        twin_of: input.params.id!,
-      });
+      return fromRunnerRefusal(() => twinRouteDeps.createOnMachine!({ accountId: ctx.principal.accountId, userId: ctx.principal.userId, repoId: input.params.id!, runnerId: body.runner_id, owner: body.owner, name: body.name }));
+    },
+  },
+  {
+    method: "GET",
+    path: "/api/v1/repos/{id}/twin-create",
+    operationId: "getRepoTwinCreate",
+    summary: "The newest private-twin create of a public repo, and the machines that could make one now",
+    description:
+      "Session only, owner or admin; `{id}` is the public repo. `request` is null before any create, else its `phase` (`waiting`, `working`, `failed`, `needs_install`, `done`, `not_recorded`), the machine and the GitHub account it ran as, the owner and name asked, the step, and for a failure its closed `failure_code` and a sentence. " +
+      "`needs_install` means the repository was made and the twin recorded, but the GitHub App cannot see it yet: the person installs the App on it (the install link is `GET /api/v1/github/install-url`). `waiting` also covers a twin that is recorded and connected but whose default branch the App has not yet read at the commit the machine pushed; `done` means the twin itself is ready, and `failed` with `head_moved` or `push_failed` that the App read another commit or none. `not_recorded` covers a twin the cloud refused to attach (a twin or pairing appeared meanwhile, or the machine's reported repository id was another repository's or a public one). A request whose job went quiet or ran out of time reads `failed` with `job_expired`, `job_silent` or `job_overran`. " +
+      "`machines` lists the requester's own machines online now that list the twin capability and are signed in to GitHub as `owner` (query; default the newest request's owner, else the public repo's) or under an owner the account already uses, signed-in-as-owner first.",
+    extraResponses: { "403": "`forbidden`: not an owner or admin.", "404": "`not_found`.", "422": "`validation_failed`: the owner is not one GitHub accepts.", "503": "`not_configured`: private twins are not on yet." },
+    minRole: "admin",
+    idempotency: "never",
+    rateClass: "read",
+    paramsSchema: idParams,
+    querySchema: z.object({ owner: z.string().optional() }),
+    responseSchema: twinCreateReadSchema,
+    async handler(ctx, input) {
+      enabled();
+      assertRepoIdShape(input.params.id!);
+      if (twinRouteDeps.readCreate === null) throw new ApiError(503, "not_configured", "private twins are not available yet");
+      const query = (input.query ?? {}) as { owner?: string };
+      return fromRunnerRefusal(() => twinRouteDeps.readCreate!({ accountId: ctx.principal.accountId, userId: ctx.principal.userId, repoId: input.params.id!, owner: query.owner }));
     },
   },
   {

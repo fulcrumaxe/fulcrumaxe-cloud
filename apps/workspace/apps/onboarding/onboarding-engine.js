@@ -7,7 +7,7 @@
 //
 // Commands are fixed templates filled with the page's own origin. A Copy button copies exactly the text drawn beside it.
 // onboarding-app.js loads this file with import() when the engine track is on screen, so it is not a boot request (the boot budget is full).
-import { h, timeNode, usd, confirmAction, ADOPT_COPY, TWIN_COST, TWIN_RETURN, adoptWords, readTwin, twinCanAdopt, twinChoice, twinDetail, twinRefusal } from "../_lib/dom.js";
+import { h, timeNode, usd, confirmAction, ADOPT_COPY, TWIN_COST, TWIN_CREATE_LABELS, TWIN_CREATE_STATE_WORDS, adoptWords, defaultTwinMachine, readTwin, readTwinCreate, twinCanAdopt, twinChoice, twinCreateFailureWords, twinCreateRows, twinCreateTarget, twinDetail, twinRecordWords, twinRefusal, twinRepoExistsWords } from "../_lib/dom.js";
 import { api, retryWords } from "../_lib/api.js";
 import { MAX_MARKDOWN_BYTES, renderMarkdown } from "../_lib/markdown.js";
 
@@ -689,10 +689,9 @@ export const createReturnText = (back) => (back && back.outcome === "refused" &&
 export function parseReturn(search) {
   const p = new URLSearchParams(typeof search === "string" ? search : "");
   const outcome = p.get("create");
-  const twin = Object.hasOwn(TWIN_RETURN, p.get("twin") || "") ? { twin: p.get("twin") } : {}; // D#845 ON-27e: the word a twin's create adds
-  if (outcome === "ok") return { outcome, repo: UUID_RE.test(p.get("repo") || "") ? p.get("repo").toLowerCase() : "", ...twin };
+  if (outcome === "ok") return { outcome, repo: UUID_RE.test(p.get("repo") || "") ? p.get("repo").toLowerCase() : "" };
   const reason = outcome === "refused" && Object.hasOwn(REFUSED_REASON_TEXT, p.get("reason") || "") ? { reason: p.get("reason") } : {};
-  return Object.hasOwn(CREATE_OUTCOMES, outcome || "") ? { outcome, repo: "", ...reason, ...twin } : null;
+  return Object.hasOwn(CREATE_OUTCOMES, outcome || "") ? { outcome, repo: "", ...reason } : null;
 }
 
 /**
@@ -760,7 +759,6 @@ export function mountProjectPicker(host, env) {
       }
       S.note = back.outcome === "ok" ? "The new repo isn't in your list yet. Reload the list to see it." : createReturnText(back);
     }
-    if (back && back.twin && back.twin !== "ok") S.note = (S.note ? S.note + " " : "") + TWIN_RETURN[back.twin];
     if (preselect()) return;
     S.stage = S.loadFailed ? "failed" : "pick";
     draw();
@@ -939,29 +937,103 @@ export function mountProjectPicker(host, env) {
   return { preselect() { if (!S.busy && (S.stage === "pick" || S.stage === "failed")) preselect(); }, destroy() { dead = true; if (offer) offer.destroy(); host.replaceChildren(); } };
 }
 
+const WATCH_TURNS = 300; // about twenty minutes at the loop's pace: past it the card says it is still waiting and offers Check again (the server ends every create on its own: expired, silent, overran)
+/** What the live region says when a create moves on. A failure is not here: it is drawn as an alert. */
+const progressWords = (r) => (r.phase === "waiting" ? "Waiting for " + r.machine + " to pick this up."
+  : r.phase === "working" ? r.machine + " is working: " + TWIN_CREATE_LABELS[r.step === "done" || r.step === null ? "gh_check" : r.step].toLowerCase() + "."
+    : r.phase === "needs_install" ? "The private repo is made. Add it to the GitHub app to go on."
+      : r.phase === "done" ? "The private repo is made." : "");
+const SAME_NAME = (n) => "A repo called " + n + " already exists on GitHub. Choose a different name.";
+const LIST_STALE = ["runner_not_found", "runner_offline", "runner_cannot_create", "github_account_unknown", "github_account_mismatch", "runner_not_yours"];
+
 /**
- * D#845 ON-27e: the private twin's part of the picker, drawn into `host` for one chosen repo. A public repo with no twin gets the choice card (4.1); a repo that is one half of a live twin gets
- * the twin's rows and lines; once a twin's repo is placed and the twin is ready (or paused), "Use my approved plan" or "Survey again". Any answer but a read of the twin (the kill switch's 503
- * included) draws nothing: with twins off there is no card. `env`: { repo, signal, announce, redraw(), pick(repoId), install(), call? }. Nothing is sent until a button is pressed.
+ * D#845 ON-27e: the private twin's part of the picker, drawn into `host` for one chosen repo. A public repo with no twin gets the choice card (4.1); "Make a private twin" lists the machines of
+ * the person that can make it (GET /twin-create), shows which machine and which GitHub account will do it and the repo it will make, and sends one POST /twin-create on Create. The progress follows
+ * by asking the same route every few seconds (the placing loop's wait), row by row, until the create ends; a failure is its own sentence, and a repo that was made is never offered the same name again.
+ * A repo that is one half of a live twin gets the twin's rows and lines; once a twin's repo is placed and the twin is ready (or paused), "Use my approved plan" or "Survey again". Any answer but a read
+ * of the twin (the kill switch's 503 included) draws nothing: with twins off there is no card. `env`: { repo, signal, announce, redraw(), pick(repoId), install(), call?, wait? }. Nothing is sent until a button is pressed.
  */
 export function mountTwinOffer(host, env) {
   const call = env.call || api;
-  const T = { stage: "loading", row: null, name: "", busy: false, err: "", setup: "", done: "" };
+  const T = { stage: "loading", row: null, name: "", busy: false, err: "", setup: "", done: "", machines: [], owner: "", pick: "", avoid: "", req: null, watching: 0, stalled: false, focus: "", target: null };
   let dead = false;
+  let reg = {};
   const parts = env.repo.name.includes("/") ? env.repo.name.split("/") : null;
-  const btn = (id, label, fn, o = {}) => h("button", { type: "button", class: "ob-btn" + (o.primary ? " ob-btn-primary" : ""), "data-testid": "ob-twin-" + id, disabled: T.busy, onClick: () => fn() }, label);
+  const owner = () => T.owner || (parts ? parts[0] : "");
+  const sleep = (ms) => (env.wait ? env.wait(ms) : new Promise((resolve) => setTimeout(resolve, ms)));
+  const btn = (id, label, fn, o = {}) => (reg[id] = h("button", { type: "button", class: "ob-btn" + (o.primary ? " ob-btn-primary" : ""), "data-testid": "ob-twin-" + id, disabled: T.busy || o.off === true, onClick: () => fn() }, label));
   const line = (t, id, cls) => h("p", { class: cls || "ob-muted", "data-testid": "ob-twin-" + id }, t);
   const mine = () => !!T.row && T.row.private_repo_id === env.repo.id;
+  const chosen = () => T.machines.find((m) => m.runner_id === T.pick) || null;
+  /** A stage's heading takes the focus when the person moved to it (tabindex -1: reachable by script only). */
+  const heading = (text) => (reg.heading = h("h3", { class: "ob-sub", tabindex: -1, "data-testid": "ob-twin-heading" }, text));
+  function goTo(stage, focus) { T.stage = stage; T.err = ""; T.focus = focus || "heading"; draw(); }
+  /** Plain steps for a person with no machine that can make the twin: no Create button until one can. */
+  function noMachineView() {
+    const o = owner();
+    return [
+      heading("Connect a machine to make the private twin"),
+      line("The private repo is made by a machine of yours, with its own GitHub sign-in. None of your machines is online and signed in to GitHub as " + o + " (or able to create repos under it).", "no-machine"),
+      h("ol", { class: "ob-steps", "aria-label": "Steps to make the private twin", "data-testid": "ob-twin-no-machine-steps" }, [
+        h("li", { class: "ob-step" }, "Connect a machine: run the install and setup commands from the Machines step on the computer you use with GitHub, and leave it running."),
+        h("li", { class: "ob-step" }, ["Sign in to GitHub on it as ", h("bdi", null, o), ": run ", h("code", null, "gh auth login"), " there."]),
+        h("li", { class: "ob-step" }, "Come back here and press Check again."),
+      ]),
+      btn("recheck", "Check again", () => machines("setup"), { primary: true }), btn("back", "Back", () => goTo("none", "make")),
+      T.err ? h("p", { class: "ob-error", role: "alert", "data-testid": "ob-twin-error" }, T.err) : "",
+    ];
+  }
+  function retarget() { if (T.target) T.target.replaceChildren(h("span", null, twinCreateTarget(chosen(), owner(), T.name))); }
+  /** The machine and account picker, the target and Create. */
+  function setupView(err) {
+    const o = owner();
+    const input = h("input", { class: "ob-input", type: "text", value: T.name, maxLength: 100, autocomplete: "off", "data-testid": "ob-twin-name", onInput: (ev) => { T.name = ev.target.value.trim(); retarget(); } });
+    T.target = h("p", { class: "ob-muted", "data-testid": "ob-twin-target" }, twinCreateTarget(chosen(), o, T.name));
+    const radio = (m) => (reg["machine:" + m.runner_id] = h("input", { type: "radio", name: "ob-twin-machine", value: m.runner_id, checked: m.runner_id === T.pick, "data-testid": "ob-twin-machine", "data-machine": m.runner_id, disabled: T.busy, onChange: () => { T.pick = m.runner_id; T.focus = "machine:" + m.runner_id; draw(); } }));
+    return [
+      heading("Make a private twin"),
+      T.machines.some((m) => m.fits === "login") ? "" : line("None of your machines is signed in to GitHub as " + o + ". Pick one that can create repos under " + o + ".", "owner-note"),
+      h("fieldset", { class: "ob-machines", "data-testid": "ob-twin-machines" }, [
+        h("legend", { class: "ob-label" }, "Machine that makes the private repo"),
+        T.machines.map((m) => h("label", { class: "ob-machine", "data-testid": "ob-twin-machine-row" }, [radio(m), " ", h("strong", null, m.name), " ", h("span", { class: "ob-muted" }, ["GitHub account ", h("bdi", null, m.github_login), m.fits === "login" ? " (the owner)" : " (can create under " + o + ")"])])),
+      ]),
+      h("label", { class: "ob-label" }, "Name of the private repo", input),
+      T.target,
+      line("The machine makes the private repo on GitHub with its own GitHub sign-in. It stays on GitHub if you stop here.", "make-note"),
+      btn("create", "Create the private repo", create, { primary: true, off: !chosen() }), btn("back", "Back", () => goTo("none", "make")), err,
+    ];
+  }
+  /** The create's progress and its end, row by row. A failure says its own cause; a repo that was made is never offered the same name again. */
+  function progressView(err) {
+    const r = T.req;
+    if (!r) return [heading("Making your private twin"), line("Reading where it stands…", "status")];
+    const full = r.full || r.owner + "/" + r.name;
+    const rows = h("ol", { class: "ob-steps", "aria-label": "Private twin steps", "data-testid": "ob-twin-steps" }, twinCreateRows(r).map((x) => h("li", { class: "ob-step" + (x.state === "done" ? " ob-done" : ""), "data-testid": "ob-twin-step", "data-step": x.id, "data-state": x.state }, h("strong", null, x.label), h("span", { class: "ob-state" }, TWIN_CREATE_STATE_WORDS[x.state]))));
+    const who = line("Running on " + r.machine + ", signed in to GitHub as " + r.login + ".", "account");
+    const status = (t, bad) => h("p", { class: bad ? "ob-error" : "ob-muted", role: bad ? "alert" : null, "data-testid": bad ? "ob-twin-failure" : "ob-twin-status" }, t);
+    const exists = r.created ? line(twinRepoExistsWords(r), "repo-exists") : "";
+    const check = T.stalled ? btn("check", "Check again", () => watch(), { primary: true }) : "";
+    if (r.phase === "waiting") return [heading("Making your private twin"), who, rows, status(progressWords(r) + " It has to be online."), check, err];
+    if (r.phase === "working") return [heading("Making your private twin"), who, rows, status(progressWords(r).replace(r.machine + " is working: ", r.machine + " is making " + full + ": ")), check, err];
+    if (r.phase === "needs_install") return [heading("Your private repo is made"), who, rows, status(full + " was made and recorded as your twin. One step is left: add it to the GitHub app so the engine can use it."), btn("add-to-app", "Add " + r.name + " to the GitHub app", installApp, { primary: true }), btn("continue", "I have added it", () => finish()), err];
+    if (r.phase === "not_recorded") return [heading("The private repo couldn't be recorded"), who, rows, status(twinRecordWords(r), true), exists, btn("another-name", "Make it under another name", () => again(true), { primary: true }), err];
+    if (r.phase === "failed") {
+      const nothing = r.created ? btn("another-name", "Make it under another name", () => again(true), { primary: true })
+        : r.code === "name_taken" ? btn("another-name", "Choose another name", () => again(true), { primary: true })
+          : r.code === "too_large" ? "" : btn("retry", "Try again", () => again(false), { primary: true });
+      return [heading("The private twin wasn't made"), who, rows, status(twinCreateFailureWords(r.code, r), true), exists, nothing, err];
+    }
+    return [heading("Your private twin is ready"), who, rows, line("Reading the twin…", "status"), err];
+  }
   function view() {
     const err = T.err ? h("p", { class: "ob-error", role: "alert", "data-testid": "ob-twin-error" }, T.err) : "";
     if (T.stage === "none" && parts) {
       const c = twinChoice(parts[0], parts[1]);
-      return [h("h3", { class: "ob-sub" }, "Run the engine on a private twin"), line(c.makeText, "make-text"), line(TWIN_COST, "cost"), btn("make", c.make, () => { T.stage = "name"; T.name = parts[1] + "-private"; T.err = ""; draw(); }, { primary: true }), line(c.stayText, "stay-text"), btn("stay", c.stay, () => { T.stage = "stay"; draw(); }), err];
+      return [h("h3", { class: "ob-sub" }, "Run the engine on a private twin"), line(c.makeText, "make-text"), line(TWIN_COST, "cost"), btn("make", c.make, start, { primary: true }), line(c.stayText, "stay-text"), btn("stay", c.stay, () => { T.stage = "stay"; draw(); }), err];
     }
-    if (T.stage === "name") {
-      const input = h("input", { class: "ob-input", type: "text", value: T.name, maxLength: 100, autocomplete: "off", "data-testid": "ob-twin-name", onInput: (ev) => { T.name = ev.target.value.trim(); } });
-      return [h("label", { class: "ob-label" }, "Name of the private repo", input), line("GitHub asks you to approve this. The private repo is created under your own GitHub authority and stays on GitHub if you stop here.", "authorize-note"), btn("continue", "Continue to GitHub", create, { primary: true }), btn("back", "Back", () => { T.stage = "none"; T.err = ""; draw(); }), err];
-    }
+    if (T.stage === "setup") return setupView(err);
+    if (T.stage === "no-machine") return noMachineView();
+    if (T.stage === "progress") return progressView(err);
     if (T.stage === "row" && T.row) {
       const v = twinDetail(T.row, parts ? parts[0] : "", env.repo.name).twin;
       if (!v) return [];
@@ -970,7 +1042,7 @@ export function mountTwinOffer(host, env) {
         h("h3", { class: "ob-sub" }, own ? "Your private twin" : ["This repo has a private twin: ", h("bdi", null, T.row.private_name)]),
         own && v.rows.length ? h("ol", { class: "ob-steps", "aria-label": "Private twin steps" }, v.rows.map((r) => h("li", { class: "ob-step" + (r.state === "done" ? " ob-done" : ""), "data-testid": "ob-twin-row", "data-state": r.state }, h("strong", null, r.label), h("span", { class: "ob-state" }, STATE_WORDS[r.state])))) : "",
         v.lines.map((t) => line(t, "line")),
-        env.install && v.actions.some((a) => a.id === "add_to_app") ? btn("add-to-app", v.actions.find((a) => a.id === "add_to_app").label, env.install) : "",
+        v.actions.some((a) => a.id === "add_to_app") ? btn("add-to-app", v.actions.find((a) => a.id === "add_to_app").label, installApp) : "",
         !own && T.row.private_repo_id && env.pick ? btn("setup", "Set up the private twin", () => env.pick(T.row.private_repo_id), { primary: true }) : "",
         T.setup && own && twinCanAdopt(T.row) && !T.done ? [line("Your public repo may have a plan you already approved.", "adopt-note"), btn("adopt", ADOPT_COPY.use, adopt, { primary: true }), btn("again", ADOPT_COPY.again, () => { T.done = "again"; draw(); })] : "",
         T.done && T.done !== "again" ? line(T.done, "adopted") : "", err,
@@ -978,30 +1050,143 @@ export function mountTwinOffer(host, env) {
     }
     return err ? [err] : [];
   }
-  function draw() { if (dead) return; host.replaceChildren(...view().flat(2).filter(Boolean)); env.redraw(); } // dom-insert-ok: view() builds every entry with h(), and the empty ones are dropped
+  function draw() {
+    if (dead) return;
+    const had = typeof document !== "undefined" && typeof host.contains === "function" && host.contains(document.activeElement);
+    reg = {};
+    host.replaceChildren(...view().flat(2).filter(Boolean)); // dom-insert-ok: view() builds every entry with h(), and the empty ones are dropped
+    env.redraw();
+    // The person moved to a new stage: its heading (or the control they used) takes the focus. A stage the clock changed (a poll) only gives focus back when the control that held it was replaced.
+    const want = T.focus || (had ? "heading" : "");
+    T.focus = "";
+    const el = want ? reg[want] || reg.heading : null;
+    if (el && typeof el.focus === "function") el.focus();
+  }
   async function read() {
     try {
       const body = await call("GET", "/api/v1/repos/" + env.repo.id + "/twin", undefined, env.signal);
       if (!body || typeof body !== "object" || !("twin" in body)) throw new Error("shape");
       T.row = readTwin(body);
       T.stage = T.row ? "row" : env.repo.visibility === "public" ? "none" : "off";
+      if (!T.row && T.stage === "none") await resume();
     } catch (e) {
       if (e && e.name === "AbortError") return;
       T.stage = "off"; // twins are off (503), or the read failed: no card
     }
     draw();
   }
-  async function create() {
-    if (!/^[A-Za-z0-9._-]{1,100}$/.test(T.name)) { T.err = twinRefusal({ code: "validation_failed" }); draw(); return; }
+  /** The newest create of this public repo and the machines that could make one, for the owner the repo is under. Throws when the read fails or is not what the route answers. */
+  async function readCreate() {
+    const got = readTwinCreate(await call("GET", "/api/v1/repos/" + env.repo.id + "/twin-create?owner=" + encodeURIComponent(owner()), undefined, env.signal));
+    if (!got) throw new Error("shape");
+    T.owner = got.owner; T.machines = got.machines;
+    return got;
+  }
+  /** A create already under way, or one that stopped, is shown again on a reload; with none (or a read that fails) the choice card is the page. */
+  async function resume() {
+    try {
+      const r = (await readCreate()).request;
+      if (!r || r.phase === "done" || r.phase === "needs_install") return;
+      T.req = r; T.stage = "progress";
+      if (r.phase === "waiting" || r.phase === "working") watch();
+    } catch (e) { if (e && e.name === "AbortError") throw e; } // fx-swallow-ok: a failed read of the create leaves the choice card, whose Make button reads it again and says why when that fails
+  }
+  /** "Make a private twin": read the machines, then the setup (or the plain steps when none can make it). */
+  function start() { T.name = (parts ? parts[1] : "") + "-private"; T.avoid = ""; T.pick = ""; machines("setup"); }
+  async function machines(next) {
     T.busy = true; T.err = ""; draw();
     try {
-      const res = await call("POST", "/api/v1/repos/" + env.repo.id + "/twin", { name: T.name }, env.signal);
-      if (res && typeof res.authorize_url === "string" && res.authorize_url.startsWith("https://github.com/")) { window.location.assign(res.authorize_url); return; } // GitHub's own page; it returns here with ?create=ok&twin=ok
+      await readCreate();
+      T.busy = false;
+      if (!T.machines.some((m) => m.runner_id === T.pick)) T.pick = (defaultTwinMachine(T.machines) || {}).runner_id || "";
+      goTo(T.machines.length === 0 ? "no-machine" : next);
+    } catch (e) {
+      if (e && e.name === "AbortError") return;
+      T.busy = false; T.err = twinRefusal(e); draw(); env.announce(T.err);
+    }
+  }
+  /** Retry after a failure: the setup again, with the same name. A repo that exists needs another name, so the page refuses the old one. */
+  function again(another) {
+    const was = T.req;
+    T.watching++; T.req = null; T.stalled = false; T.pick = "";
+    T.avoid = another && was ? was.name : "";
+    T.name = was ? (another ? was.name + "-2" : was.name) : T.name;
+    machines("setup");
+  }
+  async function create() {
+    const m = chosen();
+    if (!m) { T.err = "Choose a machine first."; draw(); return; }
+    if (!/^[A-Za-z0-9._-]{1,100}$/.test(T.name)) { T.err = twinRefusal({ code: "validation_failed" }); draw(); return; }
+    if (T.avoid && T.name.toLowerCase() === T.avoid.toLowerCase()) { T.err = SAME_NAME(T.avoid); draw(); return; }
+    const o = owner();
+    T.busy = true; T.err = ""; draw();
+    try {
+      const res = await call("POST", "/api/v1/repos/" + env.repo.id + "/twin-create", { runner_id: m.runner_id, owner: o, name: T.name }, env.signal);
+      if (!res || typeof res.request_id !== "string") throw new Error("shape");
+      T.busy = false;
+      T.req = { id: res.request_id, phase: "waiting", step: null, machine: m.name, login: m.github_login, owner: o, name: T.name, code: null, created: false, full: null, record: null };
+      env.announce("Making " + o + "/" + T.name + " on " + m.name + ". " + progressWords(T.req));
+      goTo("progress");
+      watch();
+      return;
+    } catch (e) {
+      if (e && e.name === "AbortError") return;
+      T.busy = false;
+      T.err = twinRefusal(e);
+      if (e && (e.code === "twin_exists" || e.code === "pairing_exists")) { env.announce(T.err); await read(); return; }
+      if (e && e.code === "twin_create_live") { // another create of this repo is running (another window): follow it
+        const said = T.err; T.err = "";
+        const r = await refresh();
+        if (r && (r.phase === "waiting" || r.phase === "working")) { watch(); return; }
+        T.err = said;
+      }
+      if (e && LIST_STALE.includes(e.code)) { // the machine list was stale: read it again, and the person picks from what is true now
+        try { await readCreate(); if (!T.machines.some((x) => x.runner_id === T.pick)) T.pick = (defaultTwinMachine(T.machines) || {}).runner_id || ""; } catch { /* fx-swallow-ok: the refusal's own sentence stays on screen; Back and Make read the list again */ }
+        if (T.machines.length === 0) { T.stage = "no-machine"; T.err = ""; }
+      }
+    }
+    draw(); env.announce(T.err);
+  }
+  /** One read of the newest create; a change of phase or step is drawn and said once (an unchanged read draws nothing, so the live region and focus are not disturbed). */
+  async function refresh() {
+    let got;
+    try { got = await readCreate(); } catch { return null; } // fx-swallow-ok: a read that fails keeps what is on screen; the next turn of the loop asks again
+    const r = got.request;
+    if (!r || dead) return null;
+    const changed = !T.req || T.req.phase !== r.phase || T.req.step !== r.step || T.req.id !== r.id || T.stage !== "progress";
+    T.req = r; T.stage = "progress";
+    if (changed) { draw(); if (r.phase !== "failed" && r.phase !== "not_recorded") env.announce(progressWords(r)); }
+    return r;
+  }
+  /** The loop that follows a create: ask every few seconds while it waits or works (the same wait the placing loop uses), and stop at the phase that ends it. No timer outlives the card. */
+  async function watch() {
+    const loop = ++T.watching;
+    T.stalled = false;
+    for (let n = 0; !dead && T.watching === loop; n++) {
+      if (n >= WATCH_TURNS) { T.stalled = true; draw(); return; }
+      const r = await refresh();
+      if (dead || T.watching !== loop) return;
+      if (r && r.phase === "done") return finish();
+      if (r && r.phase !== "waiting" && r.phase !== "working") return;
+      await sleep(n < 20 ? 3000 : 6000);
+    }
+  }
+  /** The twin is recorded: read it, and the card becomes the twin's own. */
+  async function finish() {
+    T.watching++;
+    await read();
+    if (T.stage === "row") env.announce("Your private twin is ready.");
+  }
+  async function installApp() {
+    if (typeof env.install === "function") return env.install();
+    T.busy = true; T.err = ""; draw();
+    try {
+      const res = await call("GET", "/api/v1/github/install-url?app_kind=team", undefined, env.signal);
+      if (res && typeof res.url === "string" && res.url.startsWith("https://github.com/")) { window.location.assign(res.url); return; }
       throw new Error("link");
     } catch (e) {
       if (e && e.name === "AbortError") return;
-      T.err = twinRefusal(e);
-      if (e && (e.code === "twin_exists" || e.code === "pairing_exists")) { T.busy = false; env.announce(T.err); await read(); return; }
+      T.err = e && e.status === 403 ? "Only an owner or admin can install the GitHub App." : "Installing the GitHub App isn't available right now.";
     }
     T.busy = false; draw(); env.announce(T.err);
   }
@@ -1018,7 +1203,7 @@ export function mountTwinOffer(host, env) {
   }
   read();
   return {
-    destroy() { dead = true; host.replaceChildren(); },
+    destroy() { dead = true; T.watching++; host.replaceChildren(); },
     /** A live twin on this very repo: the twin is where the project is placed, not this repo. */
     holdsPlace: () => T.stage === "row" && !!T.row && !mine() && T.row.state !== "removed",
     /** The repo was placed and its setup is `setupId`: read the twin again, then offer the plan if it is ready. */
@@ -1039,7 +1224,7 @@ export function mountPublicTwinOffer(host, env) {
       const repo = picked && picked.repos.find((r) => r.id === String(env.repoId).toLowerCase());
       if (dead || !repo || repo.visibility !== "public") return;
       host.replaceChildren(inner); // dom-insert-ok: an element built above with h()
-      offer = mountTwinOffer(inner, { repo, signal: env.signal, announce: env.announce, redraw() {}, call: env.call });
+      offer = mountTwinOffer(inner, { repo, signal: env.signal, announce: env.announce, redraw() {}, call: env.call, wait: env.wait });
     } catch { /* fx-swallow-ok: an aborted or failed read draws no offer; the refusal's own words stay on screen */ }
   })();
   return { destroy() { dead = true; if (offer) offer.destroy(); host.replaceChildren(); } };

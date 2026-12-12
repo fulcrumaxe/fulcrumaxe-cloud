@@ -22448,11 +22448,11 @@
         }
       }
     },
-    "/api/v1/repos/{id}/twin": {
+    "/api/v1/repos/{id}/twin-create": {
       "post": {
-        "operationId": "createRepoTwinIntent",
-        "summary": "Start making the private twin of a public repo with the caller's own GitHub authority",
-        "description": "Session only, owner or admin; `{id}` is the public repo. Returns GitHub's user-authorization URL with a signed state. The twin's repo is created (private, empty, Discussions on, under the public repo's owner) only when the browser comes back through the web callback. `name` defaults to `<name>-private`.",
+        "operationId": "createRepoTwinOnMachine",
+        "summary": "Ask one of the person's own machines to make the private twin of a public repo",
+        "description": "Session only, owner or admin; `{id}` is the public repo. The machine named by `runner_id` makes the private repository `owner/name` with its own GitHub sign-in (`gh repo create --private`) and copies the public default branch into it; the cloud holds no GitHub permission to do it. Checked before anything is signed: the machine is the requester's own (registered by them, or reporting the GitHub account they linked; another member's machine is never used, because the job acts with that host's own GitHub sign-in), is online, lists the twin capability and is signed in to GitHub as `owner` or under an owner the account already uses, and the name is one GitHub accepts. Answers `{request_id, job_id}`; read the progress with `GET /api/v1/repos/{id}/twin-create`. Never deletes a repository.",
         "security": [
           {
             "session": []
@@ -22476,10 +22476,27 @@
                 "$schema": "https://json-schema.org/draft/2020-12/schema",
                 "type": "object",
                 "properties": {
+                  "runner_id": {
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  },
+                  "owner": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 39
+                  },
                   "name": {
-                    "type": "string"
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 100
                   }
                 },
+                "required": [
+                  "runner_id",
+                  "owner",
+                  "name"
+                ],
                 "additionalProperties": false
               }
             }
@@ -22487,20 +22504,27 @@
         },
         "responses": {
           "200": {
-            "description": "Start making the private twin of a public repo with the caller's own GitHub authority",
+            "description": "Ask one of the person's own machines to make the private twin of a public repo",
             "content": {
               "application/json": {
                 "schema": {
                   "$schema": "https://json-schema.org/draft/2020-12/schema",
                   "type": "object",
                   "properties": {
-                    "authorize_url": {
+                    "request_id": {
                       "type": "string",
-                      "format": "uri"
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                    },
+                    "job_id": {
+                      "type": "string",
+                      "format": "uuid",
+                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                     }
                   },
                   "required": [
-                    "authorize_url"
+                    "request_id",
+                    "job_id"
                   ],
                   "additionalProperties": false
                 }
@@ -22518,7 +22542,7 @@
             }
           },
           "403": {
-            "description": "Error",
+            "description": "`forbidden` (not an owner or admin) or `runner_not_yours` (the machine belongs to another member).",
             "content": {
               "application/json": {
                 "schema": {
@@ -22528,7 +22552,7 @@
             }
           },
           "404": {
-            "description": "Error",
+            "description": "`not_found` (no such repo) or `runner_not_found` (no such machine in this account).",
             "content": {
               "application/json": {
                 "schema": {
@@ -22538,7 +22562,7 @@
             }
           },
           "409": {
-            "description": "`twin_exists`, `pairing_exists`, `account_not_active` or `install_first`.",
+            "description": "`runner_offline`, `runner_cannot_create` (the runner is too old), `github_account_unknown` (the machine is not signed in to GitHub), `github_account_mismatch`, `twin_exists`, `pairing_exists`, `twin_create_live` (one is already running), `repo_unnamed` or `default_branch_empty`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -22548,7 +22572,7 @@
             }
           },
           "422": {
-            "description": "`validation_failed` for a bad name, or `twin_repo_not_public` when the repo is not public.",
+            "description": "`validation_failed`: the owner or name is not one GitHub accepts, or names the public repo itself.",
             "content": {
               "application/json": {
                 "schema": {
@@ -22558,7 +22582,7 @@
             }
           },
           "429": {
-            "description": "`rate_limited`: the account's repo creations for the hour or day are used.",
+            "description": "Error `rate_limited`: this account or user made too many calls to this operation in a short time. Carries an integer `Retry-After` in seconds; nothing was done.",
             "content": {
               "application/json": {
                 "schema": {
@@ -22587,7 +22611,7 @@
             }
           },
           "503": {
-            "description": "`not_configured` (private twins are not on yet), `github_app_not_configured` or `github_unavailable`.",
+            "description": "`not_configured` (private twins are not on yet, or the cloud cannot sign a job now) or `github_unavailable`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -22598,6 +22622,338 @@
           }
         }
       },
+      "get": {
+        "operationId": "getRepoTwinCreate",
+        "summary": "The newest private-twin create of a public repo, and the machines that could make one now",
+        "description": "Session only, owner or admin; `{id}` is the public repo. `request` is null before any create, else its `phase` (`waiting`, `working`, `failed`, `needs_install`, `done`, `not_recorded`), the machine and the GitHub account it ran as, the owner and name asked, the step, and for a failure its closed `failure_code` and a sentence. `needs_install` means the repository was made and the twin recorded, but the GitHub App cannot see it yet: the person installs the App on it (the install link is `GET /api/v1/github/install-url`). `waiting` also covers a twin that is recorded and connected but whose default branch the App has not yet read at the commit the machine pushed; `done` means the twin itself is ready, and `failed` with `head_moved` or `push_failed` that the App read another commit or none. `not_recorded` covers a twin the cloud refused to attach (a twin or pairing appeared meanwhile, or the machine's reported repository id was another repository's or a public one). A request whose job went quiet or ran out of time reads `failed` with `job_expired`, `job_silent` or `job_overran`. `machines` lists the requester's own machines online now that list the twin capability and are signed in to GitHub as `owner` (query; default the newest request's owner, else the public repo's) or under an owner the account already uses, signed-in-as-owner first.",
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "owner",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The newest private-twin create of a public repo, and the machines that could make one now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "type": "object",
+                  "properties": {
+                    "request": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": "string",
+                              "format": "uuid",
+                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                            },
+                            "phase": {
+                              "type": "string",
+                              "enum": [
+                                "waiting",
+                                "working",
+                                "failed",
+                                "needs_install",
+                                "done",
+                                "not_recorded"
+                              ]
+                            },
+                            "step": {
+                              "anyOf": [
+                                {
+                                  "type": "string",
+                                  "enum": [
+                                    "gh_check",
+                                    "clone",
+                                    "create",
+                                    "push",
+                                    "done"
+                                  ]
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "machine": {
+                              "type": "object",
+                              "properties": {
+                                "runner_id": {
+                                  "type": "string",
+                                  "format": "uuid",
+                                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                },
+                                "name": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "runner_id",
+                                "name"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "github_account": {
+                              "type": "object",
+                              "properties": {
+                                "login": {
+                                  "type": "string"
+                                },
+                                "id": {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991
+                                }
+                              },
+                              "required": [
+                                "login",
+                                "id"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "target": {
+                              "type": "object",
+                              "properties": {
+                                "owner": {
+                                  "type": "string"
+                                },
+                                "name": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "owner",
+                                "name"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "failure_code": {
+                              "anyOf": [
+                                {
+                                  "type": "string",
+                                  "enum": [
+                                    "gh_missing",
+                                    "gh_untrusted",
+                                    "gh_failed",
+                                    "not_signed_in",
+                                    "owner_mismatch",
+                                    "no_org_permission",
+                                    "name_taken",
+                                    "create_failed",
+                                    "clone_failed",
+                                    "head_moved",
+                                    "too_large",
+                                    "push_failed",
+                                    "kind_unsupported",
+                                    "job_expired",
+                                    "job_silent",
+                                    "job_overran"
+                                  ]
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "failure_message": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "repo_created": {
+                              "type": "boolean"
+                            },
+                            "private_full_name": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "twin_id": {
+                              "anyOf": [
+                                {
+                                  "type": "string",
+                                  "format": "uuid",
+                                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "record_result": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "created_at": {
+                              "type": "string"
+                            },
+                            "updated_at": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "phase",
+                            "step",
+                            "machine",
+                            "github_account",
+                            "target",
+                            "failure_code",
+                            "failure_message",
+                            "repo_created",
+                            "private_full_name",
+                            "twin_id",
+                            "record_result",
+                            "created_at",
+                            "updated_at"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "owner": {
+                      "type": "string"
+                    },
+                    "machines": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "runner_id": {
+                            "type": "string",
+                            "format": "uuid",
+                            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "github_login": {
+                            "type": "string"
+                          },
+                          "fits": {
+                            "type": "string",
+                            "enum": [
+                              "login",
+                              "org"
+                            ]
+                          },
+                          "last_seen_at": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "runner_id",
+                          "name",
+                          "github_login",
+                          "fits",
+                          "last_seen_at"
+                        ],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": [
+                    "request",
+                    "owner",
+                    "machines"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "`forbidden`: not an owner or admin.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`not_found`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`validation_failed`: the owner is not one GitHub accepts.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "`not_configured`: private twins are not on yet.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/repos/{id}/twin": {
       "get": {
         "operationId": "getRepoTwin",
         "summary": "The live private twin that has this repo as either half (the public repo or the private twin), or null",

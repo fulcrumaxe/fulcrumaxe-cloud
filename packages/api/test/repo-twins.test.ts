@@ -3,14 +3,13 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import type { Pool, PoolClient } from 'pg';
 import { createPool } from '@fx/db/src/pool.js';
 import { SESSION_COOKIE_NAME, signSession } from '@fx/core/src/auth/session.js';
-import { verifyCreateRepoState } from '@fx/core/src/github/createRepoState.js';
 import { handleApiRequest } from '../src/handler.js';
 import type { RateLimitStore } from '../src/ratelimit/store.js';
 import { ROUTES } from '../src/routes/index.js';
 import { githubRouteDeps } from '../src/routes/github.js';
 import { repoPairingDeps, type PairingRepoInspector } from '../src/routes/repoPairing.js';
 import { TWIN_ENABLED } from '@fx/core/src/repos/twins.js';
-import { bringTwinIssue, mergeTwinPr } from '@fx/runner-cloud';
+import { RunnerHttpError, bringTwinIssue, mergeTwinPr } from '@fx/runner-cloud';
 import { evaluateTwoRepo, type TwoRepoDeps } from '@fx/core/src/repos/twinTwoRepo.js';
 import { twinRouteDeps, type TwinBringAnswer, type TwinIssuesAnswer, type TwinMergeAnswer } from '../src/routes/repoTwins.js';
 import { seedAccountWithMember, seedUser } from './helpers/seed.js';
@@ -68,6 +67,8 @@ describe('repo twins API', () => {
     twinRouteDeps.bringIssue = null;
     twinRouteDeps.twoRepo = null;
     twinRouteDeps.twoRepoEnabled = false;
+    twinRouteDeps.createOnMachine = null;
+    twinRouteDeps.readCreate = null;
   });
   afterAll(async () => {
     repoPairingDeps.getInspector = () => null;
@@ -111,11 +112,6 @@ describe('repo twins API', () => {
     return rows[0]!.id;
   }
   const stateOf = async (id: string) => (await admin.query<{ state: string }>('SELECT state FROM repo_twins WHERE id = $1', [id])).rows[0]?.state;
-  const authorize = async (res: Response) => {
-    const { authorize_url } = (await res.json()) as { authorize_url: string };
-    const url = new URL(authorize_url);
-    return { url, claims: verifyCreateRepoState(url.searchParams.get('state')!, SECRET) };
-  };
   /** Creates the twin through a real create: the callback's own function (`twin_record`) under the person's session, as `createCustomerRepo` calls it. */
   const makeTwin = async (who: Identity, pub: string, priv: string | null = null): Promise<string> => {
     const c = await appUserPool.connect();
@@ -135,7 +131,7 @@ describe('repo twins API', () => {
     twinRouteDeps.enabled = false;
     const owner = await account();
     const repo = await seedRepo(owner.accountId);
-    for (const [method, path, body] of [['POST', `/repos/${repo}/twin`, {}], ['GET', `/repos/${repo}/twin`, undefined], ['POST', `/twins/${randomUUID()}/pause`, undefined], ['POST', `/twins/${randomUUID()}/resume`, undefined], ['DELETE', `/twins/${randomUUID()}`, undefined], ['POST', `/twins/${randomUUID()}/check`, undefined], ['POST', `/twins/${randomUUID()}/merge`, { pr: 'publish' }]] as const) {
+    for (const [method, path, body] of [['POST', `/repos/${repo}/twin-create`, { runner_id: randomUUID(), owner: 'acme', name: 'x-private' }], ['GET', `/repos/${repo}/twin-create`, undefined], ['GET', `/repos/${repo}/twin`, undefined], ['POST', `/twins/${randomUUID()}/pause`, undefined], ['POST', `/twins/${randomUUID()}/resume`, undefined], ['DELETE', `/twins/${randomUUID()}`, undefined], ['POST', `/twins/${randomUUID()}/check`, undefined], ['POST', `/twins/${randomUUID()}/merge`, { pr: 'publish' }]] as const) {
       const res = await call(owner, method, path, body);
       expect(res.status).toBe(503);
       expect(((await res.json()) as { error: { code: string } }).error.code).toBe('not_configured');
@@ -375,67 +371,86 @@ describe('repo twins API', () => {
     expect(await rows()).toEqual([{ actor: owner.userId, payload: { twin_id: t.id, public_issue: 12, private_issue: 31 } }]);
   });
 
-  it('the create asks for a state naming the public repo, its owner, private, no auto-init and Discussions only by the twin purpose', async () => {
-    const owner = await account();
-    const repo = await seedRepo(owner.accountId);
-    const res = await call(owner, 'POST', `/repos/${repo}/twin`, {});
-    expect(res.status).toBe(200);
-    const { url, claims } = await authorize(res);
-    expect(url.origin + url.pathname).toBe('https://github.com/login/oauth/authorize');
-    expect(url.searchParams.get('redirect_uri')).toBe('https://cloud.example.test/api/github/create-repo/callback');
-    expect(claims).toMatchObject({ account_id: owner.accountId, user_id: owner.userId, owner_gh_id: 4242, name: 'widgets-private', visibility: 'private', auto_init: false, purpose: 'twin', twin_of: repo });
-    expect(asked).toEqual(['acme/widgets']);
-    const named = await authorize(await call(owner, 'POST', `/repos/${repo}/twin`, { name: 'my.twin_1' }));
-    expect(named.claims?.name).toBe('my.twin_1');
-    // Nothing is recorded by the intent itself.
-    expect((await admin.query('SELECT 1 FROM repo_twins WHERE account_id = $1', [owner.accountId])).rows).toHaveLength(0);
-  });
+  describe('D#845: the create is a job for the person\'s own machine', () => {
+    type Created = Parameters<NonNullable<typeof twinRouteDeps.createOnMachine>>[0];
+    const RUNNER = '0f8a4c2e-9d1b-4e7a-8c35-6a1f2b3c4d5e';
+    const body = { runner_id: RUNNER, owner: 'acme', name: 'widgets-private' };
+    const created: Created[] = [];
+    const answer = { request_id: randomUUID(), job_id: randomUUID() };
+    const asRefusal = (status: number, code: string) => async (): Promise<never> => { throw new RunnerHttpError(status, code, 'fixed sentence'); };
+    const code = async (res: Response) => ((await res.json()) as { error: { code: string } }).error.code;
 
-  it('refuses a bad name with 422 before GitHub is asked, and a repo that is not public with the same answer for every non-public case', async () => {
-    const owner = await account();
-    const repo = await seedRepo(owner.accountId);
-    for (const name of ['', 'a b', '../x', '.', 'x'.repeat(101), 'acme/x']) {
-      const res = await call(owner, 'POST', `/repos/${repo}/twin`, { name });
-      expect(res.status).toBe(422);
-    }
-    expect((await call(owner, 'POST', `/repos/${repo}/twin`, { name: 'ok', extra: 1 })).status).toBe(422);
-    expect(asked).toEqual([]);
-    world = { visibility: 'not_public', defaultBranch: null, appInstalled: false, ownerGhId: null };
-    const res = await call(owner, 'POST', `/repos/${repo}/twin`, {});
-    expect(res.status).toBe(422);
-    expect(((await res.json()) as { error: { code: string } }).error.code).toBe('twin_repo_not_public');
-    world = 'down';
-    expect((await call(owner, 'POST', `/repos/${repo}/twin`, {})).status).toBe(503);
-    world = { ...PUBLIC, ownerGhId: null };
-    expect((await call(owner, 'POST', `/repos/${repo}/twin`, {})).status).toBe(503);
-  });
+    it('the old OAuth create route is gone: POST /repos/{id}/twin answers 404 or 405 and asks GitHub nothing', async () => {
+      const owner = await account();
+      const repo = await seedRepo(owner.accountId);
+      expect([404, 405]).toContain((await call(owner, 'POST', `/repos/${repo}/twin`, {})).status);
+      expect(ROUTES.map((r) => r.operationId)).not.toContain('createRepoTwinIntent');
+      expect(asked).toEqual([]);
+    });
 
-  it('only an owner or admin creates; a member is refused, a stranger sees a 404, and neither reaches GitHub', async () => {
-    const owner = await account();
-    const other = await account();
-    const repo = await seedRepo(owner.accountId);
-    const member = await addMember(owner.accountId, 'member');
-    expect((await call(member, 'POST', `/repos/${repo}/twin`, {})).status).toBe(403);
-    expect((await call(other, 'POST', `/repos/${repo}/twin`, {})).status).toBe(404);
-    expect((await call(other, 'GET', `/repos/${repo}/twin`)).status).toBe(404);
-    expect(asked).toEqual([]);
-    const admin2 = await addMember(owner.accountId, 'admin');
-    expect((await call(admin2, 'POST', `/repos/${repo}/twin`, {})).status).toBe(200);
-  });
+    it('hands the machine, owner and name to the app for an owner or admin and answers the request and job ids', async () => {
+      const owner = await account();
+      const repo = await seedRepo(owner.accountId);
+      twinRouteDeps.createOnMachine = async (input) => { created.push(input); return answer; };
+      const res = await call(owner, 'POST', `/repos/${repo}/twin-create`, body);
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual(answer);
+      expect(created.at(-1)).toEqual({ accountId: owner.accountId, userId: owner.userId, repoId: repo, runnerId: RUNNER, owner: 'acme', name: 'widgets-private' });
+      expect((await call(await addMember(owner.accountId, 'admin'), 'POST', `/repos/${repo}/twin-create`, body)).status).toBe(200);
+    });
 
-  it('refuses a repo that already has a twin or a pairing, 409, before GitHub is asked', async () => {
-    const owner = await account();
-    const repo = await seedRepo(owner.accountId);
-    const paired = await seedRepo(owner.accountId, 'paired');
-    await admin.query(`INSERT INTO repo_pairing (repo_id, account_id, code_repo, overlay_globs) VALUES ($1, $2, 'acme/x', ARRAY['p/**'])`, [paired, owner.accountId]);
-    const res = await call(owner, 'POST', `/repos/${paired}/twin`, {});
-    expect(res.status).toBe(409);
-    expect(((await res.json()) as { error: { code: string } }).error.code).toBe('pairing_exists');
-    await makeTwin(owner, repo);
-    const dup = await call(owner, 'POST', `/repos/${repo}/twin`, {});
-    expect(dup.status).toBe(409);
-    expect(((await dup.json()) as { error: { code: string } }).error.code).toBe('twin_exists');
-    expect(asked).toEqual([]);
+    it('a member is 403 before the app is asked (the issuer owns the 404, tested with the real one); a body outside the schema is 422; with no app hook it is 503 not_configured', async () => {
+      const owner = await account();
+      const repo = await seedRepo(owner.accountId);
+      twinRouteDeps.createOnMachine = async (input) => { created.push(input); return answer; };
+      const before = created.length;
+      expect((await call(await addMember(owner.accountId, 'member'), 'POST', `/repos/${repo}/twin-create`, body)).status).toBe(403);
+      for (const bad of [{}, { ...body, runner_id: 'not-a-uuid' }, { ...body, name: '' }, { ...body, owner: 'x'.repeat(40) }, { ...body, extra: 1 }]) expect((await call(owner, 'POST', `/repos/${repo}/twin-create`, bad)).status).toBe(422);
+      expect(created.length).toBe(before);
+      twinRouteDeps.createOnMachine = null;
+      const res = await call(owner, 'POST', `/repos/${repo}/twin-create`, body);
+      expect([res.status, await code(res)]).toEqual([503, 'not_configured']);
+    });
+
+    it('every refusal of the issuer keeps its fixed status and code', async () => {
+      const owner = await account();
+      const repo = await seedRepo(owner.accountId);
+      const refusals: Array<[number, string]> = [
+        [403, 'runner_not_yours'], [404, 'runner_not_found'], [409, 'runner_offline'], [409, 'runner_cannot_create'], [409, 'github_account_unknown'], [409, 'github_account_mismatch'], [409, 'twin_exists'], [409, 'pairing_exists'],
+        [409, 'twin_create_live'], [409, 'repo_unnamed'], [409, 'default_branch_empty'], [422, 'validation_failed'], [503, 'github_unavailable'], [503, 'not_configured'],
+      ];
+      for (const [status, c] of refusals) {
+        twinRouteDeps.createOnMachine = asRefusal(status, c);
+        const res = await call(owner, 'POST', `/repos/${repo}/twin-create`, body);
+        expect([res.status, await code(res)]).toEqual([status, c]);
+      }
+      twinRouteDeps.createOnMachine = async () => { throw new Error('boom'); };
+      expect((await call(owner, 'POST', `/repos/${repo}/twin-create`, body)).status).toBe(500);
+    });
+
+    it('the read answers the app\'s view with the owner asked about, for an owner or admin only', async () => {
+      const owner = await account();
+      const repo = await seedRepo(owner.accountId);
+      const view = { request: null, owner: 'acme', machines: [{ runner_id: RUNNER, name: 'Laptop', github_login: 'acme', fits: 'login' as const, last_seen_at: new Date().toISOString() }] };
+      const seen: Array<string | undefined> = [];
+      twinRouteDeps.readCreate = async (input) => { seen.push(input.owner); return view; };
+      expect(await (await call(owner, 'GET', `/repos/${repo}/twin-create`)).json()).toEqual(view);
+      expect((await call(owner, 'GET', `/repos/${repo}/twin-create?owner=other-org`)).status).toBe(200);
+      expect(seen).toEqual([undefined, 'other-org']);
+      expect((await call(await addMember(owner.accountId, 'member'), 'GET', `/repos/${repo}/twin-create`)).status).toBe(403);
+      twinRouteDeps.readCreate = asRefusal(422, 'validation_failed');
+      expect((await call(owner, 'GET', `/repos/${repo}/twin-create?owner=--bad`)).status).toBe(422);
+      twinRouteDeps.readCreate = null;
+      expect((await call(owner, 'GET', `/repos/${repo}/twin-create`)).status).toBe(503);
+    });
+
+    it('the kill switch answers 503 for both routes', async () => {
+      const owner = await account();
+      const repo = await seedRepo(owner.accountId);
+      twinRouteDeps.enabled = false;
+      expect((await call(owner, 'POST', `/repos/${repo}/twin-create`, body)).status).toBe(503);
+      expect((await call(owner, 'GET', `/repos/${repo}/twin-create`)).status).toBe(503);
+    });
   });
 
   it('reads the live twin as the card needs it, and a removed twin reads as none', async () => {

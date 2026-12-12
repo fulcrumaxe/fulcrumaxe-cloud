@@ -630,10 +630,20 @@ export const twinChoice = (owner, name) => {
 export const TWIN_COST = "CI on the private repo uses your GitHub Actions minutes (GitHub Free includes 2,000 a month). Public repos run Actions free.";
 export const ADOPT_COPY = { use: "Use my approved plan", again: "Survey again" };
 const TWIN_BY_CODE = {
-  twin_exists: "This repo already has a private twin.", pairing_exists: "This repo is paired with a public code repo. Remove the pairing first.", install_first: "Install the GitHub app first.",
+  twin_exists: "This repo already has a private twin.", pairing_exists: "This repo is paired with a public code repo. Remove the pairing first.",
   twin_repo_not_public: "A private twin is made for a public repo.", rate_limited: "You've created a lot of repos lately. Try again later.", github_unavailable: "GitHub couldn't be reached. Try again in a minute.",
-  github_app_not_configured: "Creating a repo isn't available right now.", account_not_active: "This account isn't active, so a repo can't be created right now.",
+  not_configured: "Private twins aren't available right now.",
   validation_failed: "That name isn't a valid repo name. Use letters, numbers, dots, dashes and underscores.", twin_state: "The twin's state changed. Read it again.", twin_not_ready: "The private repo isn't ready yet. Try again when it is.",
+  // The refusals of POST /api/v1/repos/{id}/twin-create: each is checked before anything is signed, so nothing was started.
+  runner_not_found: "That machine isn't connected to this account any more. Pick another one.",
+  runner_offline: "That machine is offline. Start it, or pick another one.",
+  runner_cannot_create: "That machine's runner is too old to make a twin. Update it with fx-runner update, then try again.",
+  github_account_unknown: "That machine hasn't told us which GitHub account it is signed in to. On it, run gh auth login, then try again.",
+  github_account_mismatch: "That machine's GitHub account can't create the repo under this owner. Pick a machine signed in to that account.",
+  runner_not_yours: "Only your own machine can make your private repo, and that machine isn't yours. Pick one of your own machines.",
+  twin_create_live: "A private twin is already being made for this repo. Its progress is shown here.",
+  repo_unnamed: "This repo has no name we can read yet. Reload the list and try again.",
+  default_branch_empty: "The public repo has no code on its default branch yet, so there is nothing to copy. Push something to it first.",
   twin_paths_changed: "The private paths changed in another window. They were read again; make your change again.",
   twin_no_pr: "That pull request isn't open any more. The card was read again.",
   twin_pr_changed: "The pull request was closed or changed on GitHub. The card was read again; look it over, then merge.",
@@ -650,8 +660,84 @@ export function twinRefusal(e) {
   if (e && e.status === 403) return "Only an owner or admin can change this.";
   return "That didn't go through. Try again.";
 }
-/** What the page's address says about a twin create that just returned (`?twin=`): a sentence, or "" for ok and for anything unknown. */
-export const TWIN_RETURN = { not_found: "The repo wasn't found.", pairing_exists: TWIN_BY_CODE.pairing_exists, twin_exists: TWIN_BY_CODE.twin_exists, failed: "The private twin couldn't be recorded. Try again." };
+// D#845 (private twin made on the person's own machine): the words and view-model of POST/GET /api/v1/repos/{id}/twin-create. Pure; every name the server sends is checked here and joined as text by the caller's h().
+const TWIN_CREATE_PHASES = ["waiting", "working", "failed", "needs_install", "done", "not_recorded"];
+const TWIN_CREATE_STEPS = ["gh_check", "clone", "create", "push"];
+/** The rows of a create's progress, in the order the machine does them. */
+export const TWIN_CREATE_LABELS = { gh_check: "Check the GitHub sign-in", clone: "Copy your public code", create: "Create the private repo", push: "Put your code in it" };
+/** What a row says: the state it is in, in words (a step is waiting, working or done; a stopped one says so). */
+export const TWIN_CREATE_STATE_WORDS = { pending: "Waiting", active: "Working", done: "Done", failed: "Stopped" };
+const TWIN_CREATE_CODES = ["gh_missing", "gh_untrusted", "gh_failed", "not_signed_in", "owner_mismatch", "no_org_permission", "name_taken", "create_failed", "clone_failed", "head_moved", "too_large", "push_failed", "kind_unsupported", "job_expired", "job_silent", "job_overran"];
+const TWIN_FULL_RE = /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/;
+const TWIN_SHORT = (t, n) => (typeof t === "string" ? t.slice(0, n) : "");
+const twinMachineOk = (m) => !!m && typeof m === "object" && typeof m.runner_id === "string" && TWIN_UUID_RE.test(m.runner_id) && typeof m.name === "string" && m.name !== "" && typeof m.github_login === "string" && TWIN_OWNER_RE.test(m.github_login) && (m.fits === "login" || m.fits === "org") && typeof m.last_seen_at === "string";
+/**
+ * The newest create and the machines that could make one, read from GET /twin-create: { request, owner, machines }, or null when the answer is not that shape. A machine that does not fit the shape is dropped;
+ * a request with a phase, step or failure code outside the closed lists is read as no request (nothing is guessed). `request` is null before any create.
+ */
+export function readTwinCreate(body) {
+  if (!body || typeof body !== "object" || typeof body.owner !== "string" || !TWIN_OWNER_RE.test(body.owner) || !Array.isArray(body.machines)) return null;
+  const machines = body.machines.filter(twinMachineOk).map((m) => ({ runner_id: m.runner_id.toLowerCase(), name: TWIN_SHORT(m.name, 80), github_login: m.github_login, fits: m.fits, last_seen_at: m.last_seen_at }));
+  let request = null;
+  const r = body.request;
+  if (r && typeof r === "object") {
+    const ok = TWIN_CREATE_PHASES.includes(r.phase) && (r.step === null || TWIN_CREATE_STEPS.includes(r.step) || r.step === "done") && (r.failure_code === null || TWIN_CREATE_CODES.includes(r.failure_code))
+      && !!r.machine && typeof r.machine.name === "string" && !!r.github_account && typeof r.github_account.login === "string" && TWIN_OWNER_RE.test(r.github_account.login)
+      && !!r.target && TWIN_OWNER_RE.test(String(r.target.owner)) && TWIN_NAME_RE.test(String(r.target.name));
+    if (ok) {
+      request = {
+        id: String(r.id), phase: r.phase, step: r.step, machine: TWIN_SHORT(r.machine.name, 80), login: r.github_account.login, owner: r.target.owner, name: r.target.name, code: r.failure_code,
+        created: r.repo_created === true, full: typeof r.private_full_name === "string" && TWIN_FULL_RE.test(r.private_full_name) ? r.private_full_name : null,
+        record: typeof r.record_result === "string" ? r.record_result : null,
+      };
+    }
+  }
+  return { request, owner: body.owner, machines };
+}
+/** The machine a create starts on when the person has not chosen: the most recently heard of the machines signed in to GitHub as the owner. None signed in as the owner means no default (the person chooses). */
+export function defaultTwinMachine(machines) {
+  const mine = (machines || []).filter((m) => m.fits === "login");
+  return mine.reduce((best, m) => (best === null || Date.parse(m.last_seen_at) > Date.parse(best.last_seen_at) ? m : best), null);
+}
+/** The line that says who will make what, shown before Create: the machine, the GitHub account it is signed in as, and the repo it makes. */
+export const twinCreateTarget = (machine, owner, name) => (machine ? machine.name + " will make the private repo " + owner + "/" + name + " as the GitHub account " + machine.github_login + "." : "Choose a machine to make " + owner + "/" + name + ".");
+/** One row per step: pending until the machine reaches it, active while it works, done after it, failed at the step the failure names (the first when none is named). */
+export function twinCreateRows(request) {
+  const all = request.step === "done" || request.phase === "needs_install" || request.phase === "not_recorded" || request.phase === "done";
+  const at = request.phase === "waiting" ? -1 : all ? TWIN_CREATE_STEPS.length : Math.max(0, TWIN_CREATE_STEPS.indexOf(request.step));
+  return TWIN_CREATE_STEPS.map((id, i) => ({ id, label: TWIN_CREATE_LABELS[id], state: i < at ? "done" : i > at ? "pending" : request.phase === "failed" ? "failed" : "active" }));
+}
+/** One closed code's sentence for the machine and account it ran on and the repo it was asked for; never the server's own text. */
+export function twinCreateFailureWords(code, r) {
+  const m = r.machine, who = r.login, to = r.owner + "/" + r.name;
+  switch (code) {
+    case "gh_missing": return "The GitHub command-line app (gh) isn't installed on " + m + ". Install it there and run gh auth login, then try again.";
+    case "gh_untrusted": return "The gh on " + m + " isn't one the runner trusts to act for you. Install GitHub's own gh there, then try again.";
+    case "gh_failed": return "gh on " + m + " didn't answer. Run gh auth status there, then try again.";
+    case "not_signed_in": return m + " isn't signed in to GitHub any more. Run gh auth login there, then try again.";
+    case "owner_mismatch": return m + " is signed in to GitHub as a different account than " + who + " now. Sign in as " + who + " again, or pick another machine. Nothing was created.";
+    case "no_org_permission": return who + " isn't allowed to create repos under " + r.owner + ". Ask an owner of " + r.owner + " to let you, or pick a machine signed in as another account. Nothing was created.";
+    case "name_taken": return "A repo named " + to + " already exists on GitHub. Nothing was changed. Choose another name.";
+    case "create_failed": return "GitHub refused to create " + to + ". Nothing was created. Try again in a minute.";
+    case "clone_failed": return m + " couldn't copy your public repo from GitHub. Nothing was created. Try again.";
+    case "head_moved": return "Your public repo changed while it was being copied, so nothing was created. Try again.";
+    case "too_large": return "Your public repo is too large to copy this way. Nothing was created.";
+    case "push_failed": return "The private repo " + to + " was created, but copying your code into it stopped.";
+    case "kind_unsupported": return m + "'s runner is too old to make a twin. Update it with fx-runner update, then try again.";
+    case "job_expired": return m + " didn't take this up in time. Make sure it is online, then try again.";
+    case "job_silent": return m + " stopped answering while it worked. Check that it is online, then try again.";
+    case "job_overran": return "This took too long on " + m + " and was stopped. Try again.";
+    default: return "The private repo couldn't be made. Try again.";
+  }
+}
+/** Why a repo that was made could not be recorded as the twin (`record_result`), in words. */
+export function twinRecordWords(r) {
+  const to = r.full || r.owner + "/" + r.name;
+  const why = r.record === "twin_exists" ? "This repo already has a private twin." : r.record === "pairing_exists" ? "This repo is paired with a public code repo." : r.record === "not_found" ? "The public repo wasn't found." : "";
+  return "The private repo " + to + " was made and holds your code, but it couldn't be recorded as this repo's twin." + (why ? " " + why : "");
+}
+/** What to do when the private repo exists but the twin is not done: it is never deleted by us, so the same name would be taken. */
+export const twinRepoExistsWords = (r) => "The repo " + (r.full || r.owner + "/" + r.name) + " exists on GitHub and we never delete a repo. To go on, delete it on GitHub if you don't want it, then make the twin again, or make the twin under another name.";
 /** The adopt answer ({ adopted, reason }) in words. */
 export const adoptWords = (res) => (res && res.adopted === true ? "Your approved plan was carried over. Review it in the plan step."
   : res && res.reason === "no_draft" ? "Your public repo has no plan to carry over, so the survey drafts one." : "This project's survey has already started, so the plan can't be carried over.");

@@ -274,6 +274,7 @@ export {
   type PersonStopReason,
 } from "./engineSession.js";
 export { issueMemoryRestore, restoreMemories, type IssuedMemoryRestore } from "./memoryRestore.js";
+export { TWIN_CREATE_FAILURE_WORDS, checkTwinCreateReady, eligibleTwinMachines, issueTwinCreate, readTwinCreate, twinCreatePhase, twinCreateProgressRun, type IssuedTwinCreate, type TwinCreateInput, type TwinCreateMachine, type TwinCreateRead, type TwinCreateReady } from "./twinCreate.js";
 export { issueAppBackendJob, type AppBackendAction } from "./appBackendJobs.js";
 export { cancelGhLogin, ghLoginReportRun, readGhLogin, signOutOfGh, startGhLogin } from "./ghLogin.js";
 export {

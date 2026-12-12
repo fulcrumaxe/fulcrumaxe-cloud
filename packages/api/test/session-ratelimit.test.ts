@@ -354,7 +354,6 @@ describe('session rate limits', () => {
         getInterviewRepoSignals: 'interview-signals',
         acceptInterviewSignal: 'interview-signals-accept',
         createRepoIntent: 'github-create-intent',
-        createRepoTwinIntent: 'github-create-intent',
         putModelConnection: 'model-key-put',
         testModelConnection: 'model-key-test',
         connectVercel: 'vercel-token-put',
