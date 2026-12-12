@@ -39,7 +39,7 @@ const NOT_KNOWN = "AppArmor's restriction of nested sandboxes could not be check
  * D#587: is this a host where only a NESTED bubblewrap is refused (stock Ubuntu 24.04+: the system bubblewrap's profile lets one level start, the inner level is denied)? Fixed trusted system bubblewrap,
  * never PATH. True when one level is refused with the uid-map line (as before), or when one level runs and the same program started inside itself is refused a namespace. Everything else, including a
  * probe that cannot run, is false, and an unclear case says so in `reason`.
- * TODO(D#587, #1789): converge on #1789's `nestedProbe.ts` once it merges; this is the minimal check until then.
+ * The nested refusal text is the same as `nestedProbe.ts` reads (`NAMESPACE_REFUSED`); this check asks only whether the stock program is refused, before any copy exists, so it stays on the system bubblewrap.
  */
 export async function bwrapCopyRestricted(host: Pick<SandboxHost, "run" | "sysctl">, searchPath: string, io?: CloserPythonIo): Promise<RestrictedVerdict> {
   const found = io === undefined ? findTrustedBwrap(searchPath) : findTrustedBwrap(searchPath, io);

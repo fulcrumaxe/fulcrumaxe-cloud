@@ -26,6 +26,7 @@ import type { JobHandlerDeps } from "../daemon/jobHandler.js";
 import { unixSocketFilter } from "../sandbox/checkSeccomp.js";
 import { USER_RUNTIME_ROOT } from "../sandbox/hostSandbox.js";
 import { APPARMOR_BWRAP_PROFILE, APPARMOR_BWRAP_SENTENCE, probeNestedBwrap } from "../sandbox/nestedProbe.js";
+import { chooseStandardBwrap } from "./bwrapCopyUse.js";
 import { quoted, sandboxLaunch, type SandboxHost, type SandboxProbeInput } from "../sandbox/probe.js";
 import { closerLaunch, scopedLaunch, type Budget, type CloserSupport, type ScopeTools } from "../sandbox/jobLimits.js";
 import { JOB_KEEP_FD } from "../sandbox/serviceSandbox.js";
@@ -273,11 +274,11 @@ export function createHostGuest(deps: HostGuestDeps, name: string, root: string)
   };
 
   /** The nested layer is run once for this guest. An answer that is not "blocked" is kept (a start that fails later fails as it always did); a block is asked again, so a machine whose profile was fixed starts without a restart. */
-  let nestedChecked = false;
-  const nestedGate = async (settings: Record<string, unknown>, files: string[], bwrap: string): Promise<void> => {
-    if (nestedChecked) return;
+  let nestedCheckedFor: string | undefined;
+  const nestedGate = async (from: SandboxProbeInput, settings: Record<string, unknown>, files: string[], bwrap: string): Promise<void> => {
+    if (nestedCheckedFor === bwrap) return;
     const verdict = await probeNestedBwrap({
-      launch: (command) => sandboxLaunch(input, settings, deps.searchPath, command, deps.host, files),
+      launch: (command) => sandboxLaunch(from, settings, deps.searchPath, command, deps.host, files),
       bwrap,
       searchPath: deps.searchPath,
       run: async (command, args, env, timeoutMs) => {
@@ -288,7 +289,7 @@ export function createHostGuest(deps: HostGuestDeps, name: string, root: string)
       isFile: (target) => deps.host.isFile(target),
     });
     if (verdict.kind === "blocked") throw new HostGuestRefused(APPARMOR_BWRAP_PROFILE);
-    nestedChecked = true;
+    nestedCheckedFor = bwrap;
   };
 
   const guest = {
@@ -328,14 +329,17 @@ export function createHostGuest(deps: HostGuestDeps, name: string, root: string)
       const files = deps.selfCommand.filter((word) => path.isAbsolute(word) && deps.host.isFile(word));
       const settings = settingsNow();
       // which tool this machine uses is asked first (the command is only a placeholder): a bubblewrap one gets the filtered wrapper with the tool's own path as an argument
-      const probe = sandboxLaunch(input, settings, deps.searchPath, ["true"], deps.host, files);
+      // D#587: both levels start the runner's own verified bubblewrap copy when it is installed (and never the system one then); otherwise the system one, as before. One choice per command, used for the probe, the nested test and the launch.
+      const standard = chooseStandardBwrap(deps.host, deps.searchPath);
+      const inputNow: SandboxProbeInput = standard.program === undefined ? input : { ...input, bwrapProgram: standard.program };
+      const probe = sandboxLaunch(inputNow, settings, deps.searchPath, ["true"], deps.host, files);
       if (!probe.ok) throw new HostGuestRefused("sandbox_unavailable");
       const bubblewrap = probe.kind === "bubblewrap";
       // a machine with no filter program for its architecture fails closed: the command never runs without the filter
       const filter = bubblewrap ? (deps.filter ?? unixSocketFilter)() : undefined;
       if (bubblewrap && filter === undefined) throw new HostGuestRefused("sandbox_unavailable");
       // The standard tier is two bubblewraps. Ubuntu's own bubblewrap profile lets the outer one work and refuses the inner one: said up front, in its own word, never as a start that dies later.
-      if (bubblewrap) await nestedGate(settings, files, probe.tool);
+      if (bubblewrap) await nestedGate(inputNow, settings, files, probe.tool);
       const supervisor = hold?.mode === "supervisor";
       // a supervisor is held only where both bubblewrap levels exist: no other sandbox gets a one-level version of it
       if (supervisor && !bubblewrap) throw new HostGuestRefused("sandbox_unavailable");
@@ -349,7 +353,7 @@ export function createHostGuest(deps: HostGuestDeps, name: string, root: string)
         const sha = (bytes: Buffer): string => createHash("sha256").update(bytes).digest("hex");
         Object.assign(env, { FX_ENGINE_LAUNCH_BW: program, FX_ENGINE_LAUNCH_FILTER: filterFile, FX_ENGINE_LAUNCH_BW_SHA256: sha(readFileSync(program)), FX_ENGINE_LAUNCH_FILTER_SHA256: sha(filter) });
       }
-      const launch = sandboxLaunch(input, settings, deps.searchPath, ["sh", "-c", supervisor ? supervisorProgram : bubblewrap ? filteredProgram : plainProgram, "fx-egress", socket, ...(bubblewrap ? [probe.tool] : []), ...(filterFile === undefined ? [] : [filterFile]), ...(supervisor && deps.modelRelay !== undefined ? [reverseSocketPath(egressDir)] : []), params.cmd, ...(params.args ?? [])], deps.host, files);
+      const launch = sandboxLaunch(inputNow, settings, deps.searchPath, ["sh", "-c", supervisor ? supervisorProgram : bubblewrap ? filteredProgram : plainProgram, "fx-egress", socket, ...(bubblewrap ? [probe.tool] : []), ...(filterFile === undefined ? [] : [filterFile]), ...(supervisor && deps.modelRelay !== undefined ? [reverseSocketPath(egressDir)] : []), params.cmd, ...(params.args ?? [])], deps.host, files);
       if (!launch.ok) throw new HostGuestRefused("sandbox_unavailable");
       let argv: string[];
       if (launch.kind === "seatbelt") {
