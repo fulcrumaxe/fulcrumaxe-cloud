@@ -23,6 +23,8 @@ Sources:
 
 `flake.nix` defines the one dev environment every developer, CI job and worktree uses (`nix develop`). Its `devShells.${system}.default` provides Node 24, `pnpm`, PostgreSQL (`initdb`/`pg_ctl` for the throwaway test clusters `packages/db` provisions), `git`, `jq`, `procps` (so `ps` is on the minimal `PATH` of the NixOS CI runner, #985), `go` (for the VM helper in `packages/fx-runner/vmhelper`, which is Go with the standard library only; it is in the shared package list, so the CI shell has it too, #986), `sqlite`, `duckdb`, and a pinned Python 3.12 closure (`pythonEnv`) covering `requirements.txt` for the autonomous-team backend tooling. It also vendors Playwright's Chromium browser binaries through the Nix binary cache (`playwrightBrowsers`) rather than letting `@playwright/test` download them over the network at install time, and sets `LD_LIBRARY_PATH` so compiled Python wheels (`duckdb`, etc.) link correctly on NixOS. No Python virtualenv is built on shell entry — `scripts/check.sh` never touches Python, so that cost would be paid on every CI job for no benefit there; a developer who needs the Python-side team tooling runs `scripts/setup-deps.sh --venv` separately.
 
+The lean `ci` shell (`nix develop .#ci`, which the workflow uses; D#507) takes the shared package list and adds only what CI's tests need: Python 3 with PyYAML, `actionlint`, `dash`, `shellcheck`, `curl`, `gawk`, `diffutils`, `perl` and `socat`. `socat` is there because the runner's real-host tests skip with "socat is not on PATH here" without it; about 85 of them never ran in public CI before it was added (#1789).
+
 ## Local setup
 
 `nix develop` opens the dev shell described above; `bash scripts/check.sh` from inside it runs the same checks CI runs (below).
