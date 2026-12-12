@@ -77,3 +77,33 @@ export async function readEngineBilling(client: PoolClient, accountId: string): 
     as_of: a.synced_at ? a.synced_at.toISOString() : null,
   };
 }
+
+/**
+ * FU-571 (owner ruling 12-12): the account row the custom-app limits read, in the caller's tenant transaction. `engine_plan_paid` is derived on every read from the synced rows (the billing
+ * sync writes them alone): an engine quantity above 0 and a subscription that is paying (`active` or `trialing`, or `past_due` inside its 7-day grace; the same states `hosted_plan_paid` counts). The grace SQL below
+ * is the same expression as in `readEngineBilling` above: change one, change both (the worker pg truth table covers the window). A missing
+ * row, a never-synced account (quantity 0), an ended or not-paying subscription reads false. Every caller of `customAppLimitFor` / `appBackendLimitFor` reads the account through here,
+ * so install, publish and backend start cannot disagree.
+ */
+export interface AppLimitAccountRow {
+  plan: string;
+  hosted_plan_paid: boolean | null;
+  engine_plan_paid: boolean;
+}
+
+export async function readAppLimitAccount(client: Pick<PoolClient, 'query'>, accountId: string): Promise<AppLimitAccountRow | undefined> {
+  const { rows } = await client.query<Row & { plan: string; hosted_plan_paid: boolean | null }>(
+    `SELECT plan, hosted_plan_paid, engine_quantity, stripe_subscription_status AS status,
+            (stripe_customer_id IS NOT NULL AND stripe_subscription_id IS NOT NULL) AS has_ids,
+            subscription_ended_at AS ended_at,
+            (past_due_since IS NOT NULL AND NOT (past_due_since > now() - interval '7 days')) AS grace_over,
+            (past_due_since IS NOT NULL) AS has_past_due_since
+       FROM accounts WHERE id = $1 AND deleted_at IS NULL`,
+    [accountId],
+  );
+  const a = rows[0];
+  if (!a) return undefined;
+  const quantity = Number.isInteger(a.engine_quantity) && (a.engine_quantity ?? 0) > 0 ? (a.engine_quantity as number) : 0;
+  const state = engineBillingState({ quantity, status: a.status, hasIds: a.has_ids, endedAt: a.ended_at !== null, graceOver: a.grace_over, hasPastDueSince: a.has_past_due_since });
+  return { plan: a.plan, hosted_plan_paid: a.hosted_plan_paid, engine_plan_paid: quantity > 0 && (state === 'active' || state === 'past_due') };
+}

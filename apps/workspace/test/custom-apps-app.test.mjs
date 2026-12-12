@@ -96,7 +96,7 @@ describe("the list", () => {
 
 describe("failures are said in the window's own words", () => {
   it("never shows what the server wrote", () => {
-    expect(app.failureText({ status: 409, code: "app_limit_reached", message: "SELECT secret FROM x" })).toBe("Your plan doesn't include custom apps yet");
+    expect(app.failureText({ status: 409, code: "app_limit_reached", message: "SELECT secret FROM x" })).toBe(app.NOT_IN_PLAN);
     expect(app.failureText({ status: 404, code: "surface_off" })).toBe("This feature is not part of your workspace yet.");
     expect(app.failureText({ status: 403, code: "forbidden_role" })).toBe("Only an owner or an admin can manage apps.");
     expect(app.failureText({ status: 0, code: "offline" })).toContain("offline");

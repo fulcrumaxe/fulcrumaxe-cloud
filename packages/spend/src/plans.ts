@@ -92,13 +92,21 @@ export function webhookEndpointLimitFor(plan: PlanId): number {
 /**
  * D#473 FA-01: how many custom workspace apps an account may keep, and how many of them may run a backend. The one place the app routes read the caps from.
  * Only an account that carries a paid hosted plan (`hosted_plan_paid === true`, written by the billing sync alone) reads its plan's figure; every other account
- * reads 0, whatever its recorded plan says, because `accounts.plan` is the last hosted plan and not an entitlement. A missing figure, a plan the data does not
- * define, a malformed figure, or plan data that is not available at all also reads 0: no custom apps, never unlimited. There is no plan-id-only reader.
+ * reads the Engine-only figure or 0, whatever its recorded plan says, because `accounts.plan` is the last hosted plan and not an entitlement. A missing figure, a plan the data
+ * does not define, a malformed figure, or plan data that is not available at all also reads 0: no custom apps, never unlimited. There is no plan-id-only reader.
+ *
+ * FU-571 (owner ruling 12-12): an account paying for the Engine plan with no hosted plan (`engine_plan_paid === true`, derived from the billing sync's rows by
+ * `readAppLimitAccount` in @fx/core) can install, publish and run custom apps, at the entry hosted tier's figures (`ENGINE_ONLY_APP_PLAN`, read from the plan data, nothing
+ * hardcoded). An account with both reads its hosted plan's figure. A missing `engine_plan_paid` reads as not paid.
  */
 export interface AppLimitAccount {
   plan: string;
   hosted_plan_paid: boolean | null | undefined;
+  engine_plan_paid?: boolean | null | undefined;
 }
+
+/** The hosted tier whose app figures an Engine-only account reads: the entry tier. */
+export const ENGINE_ONLY_APP_PLAN: PlanId = 'starter';
 
 export function customAppLimitFor(account: AppLimitAccount): number {
   return appFigure(account, 'customAppLimit');
@@ -109,11 +117,13 @@ export function appBackendLimitFor(account: AppLimitAccount): number {
 }
 
 function appFigure(account: AppLimitAccount, field: 'customAppLimit' | 'appBackendLimit'): number {
-  if (account.hosted_plan_paid !== true) return 0;
+  const hosted = account.hosted_plan_paid === true;
+  if (!hosted && account.engine_plan_paid !== true) return 0;
+  const plan = hosted ? account.plan : ENGINE_ONLY_APP_PLAN;
   try {
     const data = loadPlanData().plans;
-    if (!Object.hasOwn(data, account.plan)) return 0;
-    return data[account.plan as PlanId][field] ?? 0;
+    if (!Object.hasOwn(data, plan)) return 0;
+    return data[plan as PlanId][field] ?? 0;
   } catch (e) {
     if (e instanceof PlanDataMissingError) return 0;
     throw e;

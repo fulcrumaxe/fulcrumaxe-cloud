@@ -203,7 +203,7 @@ test.describe("D#473 FA-08a: the Apps window", () => {
     await tid(page, "ca-install").click();
     await expect(tid(page, "ca-backend")).toHaveText("This app has no backend of its own.");
     await tid(page, "ca-approve").click();
-    await expect(tid(page, "ca-notice")).toHaveText("Your plan doesn't include custom apps yet");
+    await expect(tid(page, "ca-notice")).toHaveText("Your plan has no room for another custom app");
     await expect(tid(page, "ca-state")).toHaveText("Not installed");
   });
 

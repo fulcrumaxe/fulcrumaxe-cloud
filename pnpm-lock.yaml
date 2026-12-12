@@ -1518,6 +1518,9 @@ importers:
         specifier: ^8.13.1
         version: 8.23.0
     devDependencies:
+      '@fx/spend':
+        specifier: workspace:*
+        version: link:../spend
       '@types/node':
         specifier: ^24.19.0
         version: 24.19.0

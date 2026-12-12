@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Pool, PoolClient } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { resetPlanDataCache } from "@fx/plan-data";
 import { createPool } from "@fx/db/src/pool.js";
 import { PgBundleStore, sha256Of } from "@fx/db/src/appBlobs.js";
 import { insertRunner } from "@fx/db/test/helpers/runnerFixtures.js";
@@ -197,6 +198,84 @@ describe("publishing an app from a runner [pg]", { timeout: 120_000 }, () => {
     it("reads the plan limit from the account (a paid seeded account on the starter plan)", async () => {
       expect(typeof (await appLimitFromAccount(userPool)(a.accountId))).toBe("number");
       expect(await appLimitFromAccount(userPool)(randomUUID())).toBe(0);
+    });
+
+    // FU-571 (owner ruling 12-12): an account paying for the Engine plan with no hosted plan publishes up to the entry tier's figure from the plan data, and no further.
+    describe("an Engine-only account", () => {
+      const saved = process.env.FX_PLAN_DATA;
+      afterAll(() => {
+        if (saved === undefined) delete process.env.FX_PLAN_DATA;
+        else process.env.FX_PLAN_DATA = saved;
+        resetPlanDataCache();
+      });
+      const planData = (starter: number) => {
+        const d = JSON.parse(readFileSync(new URL("../../plan-data/fixtures/plan-data.fixture.json", import.meta.url), "utf8"));
+        d.plans.starter.customAppLimit = starter;
+        d.plans.team.customAppLimit = 9;
+        process.env.FX_PLAN_DATA = JSON.stringify(d);
+        resetPlanDataCache();
+      };
+      const setBilling = (acct: string, set: string) => admin.query(`UPDATE accounts SET ${set} WHERE id = $1`, [acct]);
+      const engineOnly = async () => {
+        const e = await seedAccount(admin, randomUUID());
+        const runner = await insertRunner(admin, e.accountId, e.userId);
+        await setBilling(e.accountId, `hosted_plan_paid = false, plan = 'team', engine_quantity = 1, stripe_subscription_status = 'active', stripe_subscription_id = 'sub_${randomUUID()}', stripe_customer_id = 'cus_${randomUUID()}'`);
+        return { e, runner };
+      };
+
+      it("reads the entry tier's figure and publishes up to it; the app past it is refused as the limit, and a new version of an existing app is not", async () => {
+        planData(2);
+        const { e, runner } = await engineOnly();
+        const limitFor = appLimitFromAccount(userPool);
+        expect(await limitFor(e.accountId)).toBe(2);
+        const deps = (): RunnerAppPublishDeps => ({
+          pool: userPool,
+          resolveRepo: async () => ({ owner: "acme", name: "widgets" }),
+          openTree: async () => ({ treeChecked: async () => ({ ...tree(), dropped: 0 }), blobBytes: async (s: string) => blobs[s] ?? null }),
+          limitFor,
+        });
+        const at = (appPath: string) => ({ accountId: e.accountId, runnerId: runner, repoId: e.repoId, commitSha: COMMIT, appPath });
+        const withPath = (p: string): RepoTreeEntry[] => [entry(`${p}/manifest.json`, 1, blobs[(1).toString(16).padStart(40, "0")]!.length), entry(`${p}/index.html`, 2, HTML.length)];
+        const treeFor = (...paths: string[]) => ({ truncated: false, entries: paths.flatMap(withPath) });
+        const publish = (p: string) => publishAppFromRunner({ ...deps(), openTree: async () => ({ treeChecked: async () => ({ ...treeFor(p), dropped: 0 }), blobBytes: async (s: string) => blobs[s] ?? null }) }, at(p));
+        expect(await publish("apps/one")).toMatchObject({ kind: "published", created: true });
+        expect(await publish("apps/two")).toMatchObject({ kind: "published", created: true });
+        expect(await publish("apps/three")).toEqual({ kind: "refused", code: "app_limit_reached" });
+        expect(await publish("apps/one")).toMatchObject({ kind: "published", created: false });
+      });
+
+      it("the truth table through the real account row: unpaid 0, hosted only its plan, both the hosted plan, Engine ended or never synced 0", async () => {
+        planData(2);
+        const { e } = await engineOnly();
+        const limit = appLimitFromAccount(userPool);
+        await setBilling(e.accountId, "hosted_plan_paid = true");
+        expect(await limit(e.accountId)).toBe(9); // both: the hosted plan (team) figure
+        await setBilling(e.accountId, "hosted_plan_paid = false, engine_quantity = 0");
+        expect(await limit(e.accountId)).toBe(0); // never synced / no engine item
+        await setBilling(e.accountId, "engine_quantity = 1, stripe_subscription_status = 'canceled', subscription_ended_at = now()");
+        expect(await limit(e.accountId)).toBe(0); // ended: the quantity survives, the entitlement does not
+        await setBilling(e.accountId, "engine_quantity = 1, stripe_subscription_status = 'unpaid', subscription_ended_at = NULL");
+        expect(await limit(e.accountId)).toBe(0);
+        await setBilling(e.accountId, "stripe_subscription_status = 'trialing'");
+        expect(await limit(e.accountId)).toBe(2);
+        await setBilling(e.accountId, "hosted_plan_paid = true, engine_quantity = 0");
+        expect(await limit(e.accountId)).toBe(9); // hosted only
+        await setBilling(e.accountId, "hosted_plan_paid = false");
+        expect(await limit(e.accountId)).toBe(0); // unpaid, whatever plan is recorded
+      });
+
+      // The 7-day past_due grace, through the real account row (the same window `readEngineBilling` and the hosted runtime gates use).
+      it("past_due keeps the figure inside 7 days, and reads 0 after 7 days or with no past_due_since", async () => {
+        planData(2);
+        const { e } = await engineOnly();
+        const limit = appLimitFromAccount(userPool);
+        await setBilling(e.accountId, "stripe_subscription_status = 'past_due', past_due_since = now() - interval '2 days'");
+        expect(await limit(e.accountId)).toBe(2); // inside the grace
+        await setBilling(e.accountId, "past_due_since = now() - interval '8 days'");
+        expect(await limit(e.accountId)).toBe(0); // grace over
+        await setBilling(e.accountId, "past_due_since = NULL");
+        expect(await limit(e.accountId)).toBe(0); // past_due with no start time: not paying
+      });
     });
   });
 });

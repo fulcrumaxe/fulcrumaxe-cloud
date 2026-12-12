@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { APP_BACKEND_CEILINGS, APP_BACKEND_JOB_TOO_LARGE, AppBackendRequest, MACHINE_JOB_MAX_LIFE_S, type AppBackendJob, type AppBackendJobKind, type SignedAppBackendJob } from "@fulcrumaxe/runner-protocol";
 import { withTenant } from "@fx/db/src/withTenant.js";
+import { readAppLimitAccount } from "@fx/core/src/onboarding/engineBilling.js";
 import { RunnerHttpError, parseMessage, type RunnerCloudDeps, type RunnerHttpResponse, type SessionPrincipal } from "./http.js";
 import { requireRunnerSurface } from "./verifyRunnerRequest.js";
 
@@ -62,7 +63,7 @@ export async function issueAppBackendJob(deps: RunnerCloudDeps, principal: Sessi
   const expires = new Date(issued.getTime() + MACHINE_JOB_MAX_LIFE_S * 1000);
   try {
     const generation = await withTenant(deps.appUserPool, principal.accountId, principal.userId, async (client) => {
-      const account = (await client.query<{ plan: string; hosted_plan_paid: boolean | null }>("SELECT plan, hosted_plan_paid FROM accounts WHERE id = $1", [principal.accountId])).rows[0];
+      const account = await readAppLimitAccount(client, principal.accountId);
       const limit = account === undefined ? 0 : (deps.appBackendLimit?.(account) ?? 0);
       // FU-573: where the backend runs now, read before the start replaces the assignment (null when it runs nowhere).
       const holder = kind === "app_backend_start" ? ((await client.query<{ h: string | null }>("SELECT app_backend_holder($1::uuid) AS h", [appId.toLowerCase()])).rows[0]?.h ?? null) : null;
