@@ -85,7 +85,7 @@ test.beforeEach(async ({ page }) => {
 });
 test.afterAll(() => mock.dispose());
 
-test("J-TW.1 a public repo gets the twin choice; making the twin sends one create, goes to GitHub and comes back with the twin listed", async ({ page }) => {
+test("J-TW.1 a public repo gets the twin choice; the person's machine makes the twin, the page follows its progress and the twin is listed", async ({ page }) => {
   await openApp(page, "onboarding");
   await expect(eng(page, "project")).toHaveAttribute("data-state", "active");
   await pick(page, pubName);
@@ -95,16 +95,19 @@ test("J-TW.1 a public repo gets the twin choice; making the twin sends one creat
   ledger(J, "twin_choice_card_shown", 1);
   await ob(page, "ob-twin-make").click();
   await expect(ob(page, "ob-twin-name")).toHaveValue(`${pubName.split("/")[1]}-private`);
+  // The machines the person owns are listed (two in a dry run); the newest one signed in as the owner is chosen, and the line says which machine and which GitHub account will make which repo.
+  const machines = ob(page, "ob-twin-machine");
+  expect(await machines.count()).toBeGreaterThanOrEqual(LIVE ? 1 : 2);
+  await expect(ob(page, "ob-twin-target")).toContainText(`will make the private repo ${privName} as the GitHub account`);
   const from = Date.now();
-  const back = page.waitForRequest((r) => r.isNavigationRequest() && new URL(r.url()).searchParams.get("twin") === "ok", { timeout: WAIT });
-  await ob(page, "ob-twin-continue").click();
-  if (LIVE) say(J, "MANUAL STEP: approve the private repo's creation on GitHub (the test account); this run waits for the return to the app");
-  await back;
-  await waitForDesktop(page);
-  // The browser came back with the new repo named: the picker has chosen it (its twin card shows the rows), and the address is cleared once it has.
-  await openApp(page, "onboarding");
-  await expect(ob(page, "ob-pick-heading")).toContainText(privName);
-  await expect.poll(() => page.url()).not.toContain("twin=ok");
+  const posted = page.waitForRequest((r) => r.method() === "POST" && new URL(r.url()).pathname.endsWith("/twin-create"), { timeout: WAIT });
+  await ob(page, "ob-twin-create").click();
+  const sent = JSON.parse((await posted).postData() ?? "{}");
+  expect(sent).toMatchObject({ owner: privName.split("/")[0], name: privName.split("/")[1] });
+  // Progress is shown as it happens and ends with the twin recorded: the card becomes the twin's own, with no page change.
+  await expect(ob(page, "ob-twin-step").first()).toBeVisible();
+  await expect(ob(page, "ob-twin-host")).toContainText("private twin", { timeout: WAIT });
+  await expect(ob(page, "ob-twin-line").first()).toBeVisible({ timeout: WAIT });
   // The twin was recorded: after a reload the public repo says it has one, and the private repo shows the three rows until the copy is done.
   await reload(page);
   await pick(page, pubName);
