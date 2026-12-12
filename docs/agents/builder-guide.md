@@ -52,7 +52,7 @@ Sources:
 
 - Work inside the Nix dev shell. `nix develop` gives Node 24, pnpm, the Postgres binaries
   (`initdb`, `pg_ctl`) the database tests start, `ps` (from `procps`, because an `fx-runner` test reads the real process list and the NixOS runner's service `PATH` is minimal, #985), and the Playwright browsers. CI runs every step
-  inside `nix develop .#ci`; use that shell when you need to reproduce a CI result exactly.
+  inside `nix develop .#ci`; use that shell when you need to reproduce a CI result exactly. It also carries `socat`, which the runner's real-host tests need and otherwise skip (#1789).
 - Install with `pnpm install --frozen-lockfile`. Never change `pnpm-lock.yaml` unless the task adds
   or removes a dependency, and never symlink `node_modules` from another checkout: an install then
   writes through the link into the other tree.
