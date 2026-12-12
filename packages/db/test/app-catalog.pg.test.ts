@@ -368,7 +368,7 @@ describe('app catalogue [pg]', () => {
         await expect(db.query(`SELECT app_version_drop($1)`, [randomUUID()])).rejects.toMatchObject({ code: PG_ERROR.INSUFFICIENT_PRIVILEGE });
       });
       const { rows } = await db.query<{ owner: string; prosecdef: boolean; proconfig: string[] }>(
-        `SELECT pg_get_userbyid(proowner) AS owner, prosecdef, proconfig FROM pg_proc WHERE proname ~ '^app_(create|version_|install|scope_|uninstall|delete|catalog_list|audit_list)'`,
+        `SELECT pg_get_userbyid(proowner) AS owner, prosecdef, proconfig FROM pg_proc WHERE proname ~ '^app_(create|version_|install(?!_secret)|scope_|uninstall|delete|catalog_list|audit_list)'`,
       );
       expect(rows).toHaveLength(11);
       for (const r of rows) expect([r.owner, r.prosecdef, r.proconfig]).toEqual(['app_catalog_definer', true, ['search_path=pg_catalog, public, pg_temp']]);
@@ -381,11 +381,11 @@ describe('app catalogue [pg]', () => {
       expect(bridge.map((p) => [p.tbl, p.roles, p.cmd]).sort()).toEqual(
         ['app_install_scopes', 'app_installs', 'app_versions', 'apps'].map((t) => [t, ['app_bridge_definer'], 'r']).sort(),
       );
-      // 1170 (FA-11a): app_backend_definer reads four of these tables, by column and in the session's account (neon-shape entry 1170).
+      // 1170 (FA-11a): app_backend_definer reads four of these tables, by column and in the session's account (neon-shape entry 1170). 1216 (FA-16a) adds one INSERT policy on app_audit for the secret-set audit row.
       // Each of those policies names exactly one role, so an extra grantee on a bridge or backend policy still fails here.
       const backend = pol.rows.filter((p) => p.roles.includes('app_backend_definer'));
       expect(backend.map((p) => p.roles)).toEqual(Array(backend.length).fill(['app_backend_definer']));
-      expect(backend.map((p) => p.tbl).sort()).toHaveLength(4);
+      expect(backend.map((p) => p.tbl).sort()).toEqual(['app_audit', 'app_install_scopes', 'app_installs', 'app_versions', 'apps']);
       const catalogue = pol.rows.filter((p) => !p.roles.includes('app_bridge_definer') && !p.roles.includes('app_backend_definer') && !p.roles.includes('account_purger')); // 1185's purge policies are pinned in account-purge-inventory.pg.test.ts
       expect(catalogue.map((p) => p.roles)).toEqual(Array(5).fill(['app_catalog_definer']));
       expect(catalogue.map((p) => p.tbl).sort()).toEqual(['app_audit', 'app_install_scopes', 'app_installs', 'app_versions', 'apps']);
