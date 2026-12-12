@@ -1,4 +1,4 @@
-import type { AppManifest } from "@fx/app-manifest";
+import { connectionSchema, impliedHosts, summarizeConnection, type AppManifest, type ConnectionSummary } from "@fx/app-manifest";
 import type { Pool } from "pg";
 import { assertValidFilePaths } from "./appBlobs.js";
 
@@ -132,17 +132,32 @@ export async function installRecords(db: Queryable): Promise<Map<string, { insta
   return new Map(rows.filter((r) => typeof r.entry === "string").map((r) => [r.app_id as string, { installId: r.install_id as string, entry: r.entry as string }]));
 }
 
+export interface BackendSummary {
+  declared: boolean;
+  /** Hosts the author wrote. */
+  egress: string[];
+  egressFromSecret: string[];
+  /** Hosts the catalogue adds for the connections, not repeated from `egress`. */
+  impliedEgress: string[];
+  connections: ConnectionSummary[];
+}
+
 /**
  * What each version's manifest says about its backend, by version id: whether it declares one, the hosts it may reach and the secrets whose own host is also allowed.
  * The consent screen shows all three, so an owner never approves a host they were not shown. Read through the same account-scoped export function as above.
  */
-export async function versionBackends(db: Queryable): Promise<Map<string, { declared: boolean; egress: string[]; egressFromSecret: string[] }>> {
-  const { rows } = await db.query(`SELECT id, manifest -> 'backend' AS backend FROM app_export_versions()`);
+export async function versionBackends(db: Queryable): Promise<Map<string, BackendSummary>> {
+  const { rows } = await db.query(`SELECT id, manifest -> 'backend' AS backend, manifest -> 'connections' AS connections FROM app_export_versions()`);
   const names = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
   return new Map(
     rows.map((r) => {
       const b = r.backend && typeof r.backend === "object" ? (r.backend as Record<string, unknown>) : null;
-      return [r.id as string, { declared: b !== null, egress: names(b?.egress), egressFromSecret: names(b?.egress_from_secret) }];
+      // A stored manifest passed validateBundle when it was published; a row that no longer parses shows no connections rather than failing the list.
+      const parsed = connectionSchema.array().safeParse(r.connections ?? []);
+      const conns = parsed.success ? parsed.data : [];
+      // Implied hosts are the catalogue's, listed apart from the author's; they only count when there is a backend to reach them from.
+      const implied = b === null ? [] : impliedHosts(conns).filter((h) => !names(b.egress).includes(h));
+      return [r.id as string, { declared: b !== null, egress: names(b?.egress), egressFromSecret: names(b?.egress_from_secret), impliedEgress: implied, connections: conns.map(summarizeConnection) }];
     }),
   );
 }

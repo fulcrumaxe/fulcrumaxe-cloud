@@ -13,6 +13,7 @@
     "gen": "tsx scripts/gen-schema.ts"
   },
   "dependencies": {
+    "@fx/app-connections": "workspace:*",
     "zod": "^4.6.5"
   },
   "devDependencies": {

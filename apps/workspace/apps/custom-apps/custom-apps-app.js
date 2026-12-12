@@ -69,7 +69,14 @@ export function consentModel(row, approvedBefore = [], update = false) {
   else {
     backend.push("This app has a backend. It runs on one of your machines, chosen when you install it.");
     backend.push(b.egress.length > 0 ? `Its backend can reach these hosts: ${b.egress.join(", ")}.` : "Its backend can reach no hosts outside your workspace.");
+    const implied = b.impliedEgress || [];
+    if (implied.length > 0) backend.push(`Its connections let it reach these service hosts: ${implied.join(", ")}.`);
     if (b.egressFromSecret.length > 0) backend.push(`It can also reach the host inside each of these secrets you supply: ${b.egressFromSecret.join(", ")}.`);
+    for (const c of b.connections || []) {
+      const what = c.scopes.map((s) => s.label).join(", ");
+      backend.push(`Connects to your ${c.providerName} account: ${what}. ${c.client === "installer" ? "Uses a sign-in you set up yourself." : "Signed in through the app publisher's own app."}`);
+      if (c.restricted) backend.push(`${c.providerName} treats these permissions as restricted: the publisher may need ${c.providerName}'s review.`);
+    }
   }
   return {
     scopes: asked.map((scope) => ({ scope, words: SCOPE_WORDS[scope], isNew: update === true && !approvedBefore.includes(scope) })),

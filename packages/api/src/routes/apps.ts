@@ -53,7 +53,14 @@ const rowSchema = z.object({
   /** When the version was uploaded (ISO). With the name, version and uploader it tells two uploads of one name apart. */
   uploadedAt: z.string(),
   /** What the manifest says about the app's backend, for the consent screen: no backend means `declared` false and no hosts. */
-  backend: z.object({ declared: z.boolean(), egress: z.array(z.string()), egressFromSecret: z.array(z.string()) }),
+  backend: z.object({
+    declared: z.boolean(),
+    egress: z.array(z.string()),
+    egressFromSecret: z.array(z.string()),
+    /** Hosts the catalogue adds for the connections, apart from `egress` (the author's own). */
+    impliedEgress: z.array(z.string()),
+    connections: z.array(z.object({ provider: z.string(), providerName: z.string(), client: z.string(), restricted: z.boolean(), scopes: z.array(z.object({ id: z.string(), label: z.string(), restricted: z.boolean() })) })),
+  }),
 });
 const listResponse = z.object({ items: z.array(rowSchema) });
 const auditSchema = z.object({
@@ -185,7 +192,7 @@ export const appRoutes: RouteEntry[] = [
             entry: rec?.entry ?? null,
             usercontentOrigin: rec ? usercontentOriginFor(rec.installId) : null,
             uploadedAt: r.createdAt.toISOString(),
-            backend: backends.get(r.versionId) ?? { declared: false, egress: [], egressFromSecret: [] },
+            backend: backends.get(r.versionId) ?? { declared: false, egress: [], egressFromSecret: [], impliedEgress: [], connections: [] },
             };
           }),
         };

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { PROVIDER_IDS, scopeIdsOf, type ProviderId } from "@fx/app-connections";
 
 /**
  * The workspace app manifest (manifest.json at the root of an app's folder). This file is the source of the emitted
@@ -63,6 +64,21 @@ export const backendSchema = z
     path: ["egress_from_secret"],
   });
 
+/** Who owns the OAuth client for a connection: the publisher (one client for every installer) or the installer (a private app). */
+export const CONNECTION_CLIENTS = ["publisher", "installer"] as const;
+
+/** One object per catalogue provider, so a scope is checked against the provider it is listed under. An unknown provider matches none. */
+const connectionFor = (provider: ProviderId) =>
+  z
+    .object({
+      provider: z.literal(provider),
+      scopes: z.array(z.enum(scopeIdsOf(provider))).min(1).refine(unique, "scopes must be unique"),
+      client: z.enum(CONNECTION_CLIENTS),
+    })
+    .strict();
+export const connectionSchema = z.union(PROVIDER_IDS.map(connectionFor) as unknown as [ReturnType<typeof connectionFor>, ReturnType<typeof connectionFor>]);
+export type AppConnection = z.infer<typeof connectionSchema>;
+
 export const manifestSchema = z
   .object({
     manifest_version: z.literal(1),
@@ -72,7 +88,15 @@ export const manifestSchema = z
     entry: path,
     scopes: z.array(z.enum(APP_SCOPES)).max(APP_SCOPES.length).refine(unique, "scopes must be unique"),
     backend: backendSchema.optional(),
+    /** Services the app asks to be connected to. One entry per provider; the catalogue (not the manifest) decides every address. */
+    connections: z
+      .array(connectionSchema)
+      .max(PROVIDER_IDS.length)
+      .refine((l) => unique(l.map((c) => c.provider)), "a provider may appear once")
+      .optional(),
   })
-  .strict();
+  .strict()
+  // Tokens are only ever handed to a backend, so a connection on a front-end-only app would show a consent line nothing can use.
+  .refine((m) => (m.connections?.length ?? 0) === 0 || m.backend !== undefined, { message: "connections_need_backend", path: ["connections"] });
 
 export type AppManifest = z.infer<typeof manifestSchema>;

@@ -2112,6 +2112,18 @@ export interface Operations {
           declared: boolean;
           egress: Array<string>;
           egressFromSecret: Array<string>;
+          impliedEgress: Array<string>;
+          connections: Array<{
+            provider: string;
+            providerName: string;
+            client: string;
+            restricted: boolean;
+            scopes: Array<{
+              id: string;
+              label: string;
+              restricted: boolean;
+            }>;
+          }>;
         };
       }>;
     };

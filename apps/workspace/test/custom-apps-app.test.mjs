@@ -30,6 +30,15 @@ describe("the consent says everything the owner is agreeing to", () => {
     expect(app.consentModel(row()).backend).toEqual(["This app has no backend of its own."]);
   });
 
+  it("FA-21.2: shows the connections in words and the hosts the catalogue adds, apart from the author's", () => {
+    const connections = [{ provider: "google", providerName: "Google", client: "publisher", restricted: true, scopes: [{ id: "gmail.readonly", label: "read your email", restricted: true }] }];
+    const text = app.consentModel(row({ backend: { declared: true, egress: ["api.example.com"], egressFromSecret: [], impliedEgress: ["gmail.googleapis.com"], connections } })).backend.join(" ");
+    expect(text).toContain("service hosts: gmail.googleapis.com");
+    expect(text).toContain("Connects to your Google account: read your email.");
+    expect(text).toContain("restricted");
+    expect(text).not.toMatch(/undefined|null/);
+  });
+
   it("always carries the line that an app can send on what it can read", () => {
     expect(app.consentModel(row()).residual).toBe("This app can see the data its permissions allow, and could send it elsewhere.");
   });

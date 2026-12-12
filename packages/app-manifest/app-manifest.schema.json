@@ -120,6 +120,219 @@
         "data_mb"
       ],
       "additionalProperties": false
+    },
+    "connections": {
+      "maxItems": 4,
+      "type": "array",
+      "items": {
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "provider": {
+                "type": "string",
+                "const": "google"
+              },
+              "scopes": {
+                "minItems": 1,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "gmail.readonly",
+                    "gmail.send",
+                    "gmail.modify",
+                    "calendar.readonly",
+                    "calendar.events",
+                    "drive.file"
+                  ]
+                },
+                "uniqueItems": true
+              },
+              "client": {
+                "type": "string",
+                "enum": [
+                  "publisher",
+                  "installer"
+                ]
+              }
+            },
+            "required": [
+              "provider",
+              "scopes",
+              "client"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "provider": {
+                "type": "string",
+                "const": "microsoft"
+              },
+              "scopes": {
+                "minItems": 1,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "mail.read",
+                    "mail.send",
+                    "calendars.readwrite"
+                  ]
+                },
+                "uniqueItems": true
+              },
+              "client": {
+                "type": "string",
+                "enum": [
+                  "publisher",
+                  "installer"
+                ]
+              }
+            },
+            "required": [
+              "provider",
+              "scopes",
+              "client"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "provider": {
+                "type": "string",
+                "const": "github"
+              },
+              "scopes": {
+                "minItems": 1,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "read:user",
+                    "repo",
+                    "notifications"
+                  ]
+                },
+                "uniqueItems": true
+              },
+              "client": {
+                "type": "string",
+                "enum": [
+                  "publisher",
+                  "installer"
+                ]
+              }
+            },
+            "required": [
+              "provider",
+              "scopes",
+              "client"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "provider": {
+                "type": "string",
+                "const": "slack"
+              },
+              "scopes": {
+                "minItems": 1,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "chat:write",
+                    "channels:history",
+                    "channels:read"
+                  ]
+                },
+                "uniqueItems": true
+              },
+              "client": {
+                "type": "string",
+                "enum": [
+                  "publisher",
+                  "installer"
+                ]
+              }
+            },
+            "required": [
+              "provider",
+              "scopes",
+              "client"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "allOf": [
+        {
+          "contains": {
+            "type": "object",
+            "properties": {
+              "provider": {
+                "const": "google"
+              }
+            },
+            "required": [
+              "provider"
+            ]
+          },
+          "minContains": 0,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "type": "object",
+            "properties": {
+              "provider": {
+                "const": "microsoft"
+              }
+            },
+            "required": [
+              "provider"
+            ]
+          },
+          "minContains": 0,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "type": "object",
+            "properties": {
+              "provider": {
+                "const": "github"
+              }
+            },
+            "required": [
+              "provider"
+            ]
+          },
+          "minContains": 0,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "type": "object",
+            "properties": {
+              "provider": {
+                "const": "slack"
+              }
+            },
+            "required": [
+              "provider"
+            ]
+          },
+          "minContains": 0,
+          "maxContains": 1
+        }
+      ]
     }
   },
   "required": [
@@ -130,5 +343,20 @@
     "scopes"
   ],
   "additionalProperties": false,
+  "if": {
+    "required": [
+      "connections"
+    ],
+    "properties": {
+      "connections": {
+        "minItems": 1
+      }
+    }
+  },
+  "then": {
+    "required": [
+      "backend"
+    ]
+  },
   "title": "Workspace app manifest"
 }
