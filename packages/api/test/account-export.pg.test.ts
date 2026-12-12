@@ -66,6 +66,13 @@ describe('PH-3.13 H6a: account export', () => {
       [randomUUID(), who.accountId, app, JSON.stringify({ manifest_version: 1, name: `app-${tag}`, version: '1.0.0', entry: 'index.html', scopes: [] }), createHash('sha256').update(`bundle-${tag}`).digest('hex'), JSON.stringify([{ path: 'index.html', sha256: createHash('sha256').update(tag).digest('hex'), size: 4 }]), who.userId],
     )).rows[0].id;
     await admin.query(`INSERT INTO app_installs (account_id, app_id, version_id, installed_by) VALUES ($1, $2, $3, $4)`, [who.accountId, app, ver, who.userId]);
+    // The marketplace records (migration 1217): the check report is machine output and carries a marker that must never reach the file.
+    const listing = (await admin.query(`INSERT INTO app_listings (account_id, app_id, name, backend_kind) VALUES ($1, $2, $3, 'none') RETURNING id`, [who.accountId, app, `listing-${tag}`])).rows[0].id;
+    await admin.query(`INSERT INTO publisher_terms_acceptances (account_id, terms_version, accepted_by) VALUES ($1, $2, $3)`, [who.accountId, `terms-${tag}`, who.userId]);
+    await admin.query(
+      `INSERT INTO app_submissions (account_id, listing_id, version_id, bundle_sha256, terms_version, publisher_domains, check_report, submitted_by) VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8)`,
+      [who.accountId, listing, ver, createHash('sha256').update(`bundle-${tag}`).digest('hex'), `terms-${tag}`, [`${tag}.example.org`], JSON.stringify({ marker: `CHECKREPORT-${tag}` }), who.userId],
+    );
     await admin.query(`INSERT INTO app_install_secrets (install_id, account_id, name, sealed) SELECT id, account_id, 'API_KEY', $2 FROM app_installs WHERE app_id = $1`, [app, Buffer.from(`SEALED-${tag}`)]);
     await admin.query(`UPDATE users SET github_login = $2 WHERE id = $1`, [who.userId, `login-${tag}`]);
   }
@@ -91,7 +98,7 @@ describe('PH-3.13 H6a: account export', () => {
     expect(Object.keys(APP_EXCLUDED_REASONS).sort()).toEqual(['app_audit', 'app_backends', 'app_blob_refs', 'app_bridge_calls', 'app_install_secrets', 'app_model_limits']);
     for (const t of Object.keys(APP_EXCLUDED_REASONS)) expect(excluded.has(t), t).toBe(true);
     // Entries read through a function name a function call, never a bare table.
-    for (const e of EXPORT_MANIFEST.filter((x) => x.viaFunction)) expect(e.from, e.key).toMatch(/^app_export_[a-z]+\(\)$/);
+    for (const e of EXPORT_MANIFEST.filter((x) => x.viaFunction)) expect(e.from, e.key).toMatch(/^app_export_[a-z_]+\(\)$/);
     expect(new Set(EXPORT_MANIFEST.map((e) => e.key)).size).toBe(EXPORT_MANIFEST.length);
   });
 
@@ -135,6 +142,12 @@ describe('PH-3.13 H6a: account export', () => {
     expect(file.tables.apps).toMatchObject([{ name: 'app-alpha', created_by: a.userId }]);
     expect(file.tables.app_versions).toMatchObject([{ app_id: file.tables.apps![0]!.id, version: '1.0.0', status: 'approved', manifest: { name: 'app-alpha' }, bundle_sha256: createHash('sha256').update('bundle-alpha').digest('hex') }]);
     expect(file.tables.app_installs).toMatchObject([{ app_id: file.tables.apps![0]!.id, version_id: file.tables.app_versions![0]!.id, installed_by: a.userId }]);
+    // A's marketplace records are there (the submission, its terms acceptance and its listing), without the check report, and none of B's.
+    expect(file.tables.app_listings).toMatchObject([{ app_id: file.tables.apps![0]!.id, name: 'listing-alpha', backend_kind: 'none' }]);
+    expect(file.tables.publisher_terms_acceptances).toMatchObject([{ terms_version: 'terms-alpha', accepted_by: a.userId }]);
+    expect(file.tables.app_submissions).toMatchObject([{ listing_id: file.tables.app_listings![0]!.id, version_id: file.tables.app_versions![0]!.id, state: 'pending', terms_version: 'terms-alpha', publisher_domains: ['alpha.example.org'], submitted_by: a.userId }]);
+    for (const row of file.tables.app_submissions!) expect(Object.keys(row)).not.toContain('check_report');
+    for (const needle of ['CHECKREPORT', 'listing-bravo', 'terms-bravo', 'bravo.example.org']) expect(text, needle).not.toContain(needle);
     for (const needle of ['SEALED', 'app-bravo', createHash('sha256').update('bundle-bravo').digest('hex')]) expect(text, needle).not.toContain(needle);
   });
 
