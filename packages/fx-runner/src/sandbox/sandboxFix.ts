@@ -159,6 +159,13 @@ export function sandboxFixLines(distro: Distro, reason: SandboxReason, bwrapPath
   return [...installLines(distro), ...(distro === "macos" ? [] : [`Claude Code sandboxing: ${CLAUDE_SANDBOX_DOC_URL}`])];
 }
 
+/** The one closed word, shared by the tier's refusal, the failure reason the cloud is told and `doctor`. */
+export const APPARMOR_BWRAP_PROFILE = "apparmor_bwrap_profile";
+/** The plain sentence for it. The same words are on the Team page (`apps/workspace/apps/team/team-operate.js`). */
+export const APPARMOR_BWRAP_SENTENCE = "AppArmor's profile for bubblewrap stops the second sandbox level the engine's sandbox needs, so the engine cannot start on this machine";
+/** The command that installs the runner's own bubblewrap copy and its profile (the fix `doctor` and a refused setup name first). */
+export const COPY_INSTALL_COMMAND = "fx-runner sandbox-copy install";
+
 /** The folder AppArmor reads at boot: a profile file linked here is not loaded then. */
 export const APPARMOR_DISABLE_DIR = "/etc/apparmor.d/disable";
 
@@ -168,10 +175,10 @@ export const APPARMOR_DISABLE_DIR = "/etc/apparmor.d/disable";
  * and does not stack what it starts under `unpriv_bwrap` (the profile this tool already offers when none is loaded, under its own name so it cannot replace a distribution's file).
  * Two profiles for one program cannot both be loaded, so the removal comes first. A file this tool would write that is already there is never written over.
  */
-export function nestedFixLines(bwrapPath: string | undefined, facts: AppArmorFacts | undefined): string[] {
+export function nestedFixLines(bwrapPath: string | undefined, facts: AppArmorFacts | undefined, copy: { state: "absent" } | { state: "used" } | { state: "not_used"; why: string } = { state: "absent" }): string[] {
   const ours = facts?.files.ours === true;
   const confirmed = facts?.loaded !== undefined;
-  return [
+  const byHand = [
     `Cause: Ubuntu's AppArmor profile for bubblewrap (${UBUNTU_PROFILE_PATH}) lets the first sandbox level start and puts everything that level starts under unpriv_bwrap, which has no capabilities. The engine's sandbox is two levels, and the second is refused.${confirmed ? "" : " (This check could not read the kernel's loaded-profile list, which needs root; the profile file is on disk, so it is the likely cause.)"}`,
     "kernel.apparmor_restrict_unprivileged_userns=0 does not help here: the profile is attached to the program, not to that switch.",
     "Fix, in this order. First stop Ubuntu's profile from being loaded, now and at boot:",
@@ -191,4 +198,24 @@ export function nestedFixLines(bwrapPath: string | undefined, facts: AppArmorFac
     "Then run this check again.",
     `Why Ubuntu does this: ${UBUNTU_USERNS_URL}`,
   ];
+  if (copy.state === "used") {
+    return [
+      `Cause: the runner's own bubblewrap copy is in use, and AppArmor still refuses its second level. The profile for the copy (${DOCTOR_PROFILE_PATH}) is probably not loaded.`,
+      `Fix: ${COPY_INSTALL_COMMAND} (it loads the profile; running it again changes nothing that is already in place). Then run this check again.`,
+    ];
+  }
+  const handIntro = "By hand instead (this changes Ubuntu's profile for every program that uses bubblewrap, and uses the same profile file as the copy, so do not do both):";
+  const lead =
+    copy.state === "absent"
+      ? [
+          `Fix: run ${COPY_INSTALL_COMMAND} (fx-runner setup offers the same step). It asks once for administrator rights (sudo), puts a root-owned copy of bubblewrap with its own AppArmor profile in place, and leaves Ubuntu's profile for the system bubblewrap as it is. Then run this check again.`,
+          "Without administrator rights the engine's sandbox cannot start on this machine, and nothing here changes that.",
+          handIntro,
+        ]
+      : [
+          `The runner's own bubblewrap copy is there but is not used: ${copy.why}.`,
+          `Fix: run ${COPY_INSTALL_COMMAND}; it refreshes a copy it made and says what is wrong with one it did not make. Then run this check again.`,
+          handIntro,
+        ];
+  return [...lead, ...byHand.map((text) => (text === "" ? "" : `  ${text}`))];
 }

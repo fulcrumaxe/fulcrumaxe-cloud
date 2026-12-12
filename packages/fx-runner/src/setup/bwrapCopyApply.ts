@@ -11,6 +11,7 @@
 import { copyRefusalSentence, COPY_DIR, COPY_PATH, findPlanTools, findSourceBwrap, observe, planInstall, planUninstall, probeBwrapCopy, verifyCopy, type CopyIo, type CopyProbeRun, type InstallRecord, type Plan, type PlanStep } from "./bwrapCopy.js";
 import { findTools } from "../daemon/nixShell.js";
 import type { RestrictedVerdict } from "./usernsDetect.js";
+import { APPARMOR_BWRAP_PROFILE, APPARMOR_BWRAP_SENTENCE } from "../sandbox/sandboxFix.js";
 import { resolveTrustedToolAmong, type CloserPythonIo } from "../sandbox/serviceSandbox.js";
 
 /** Where install's record is kept: inside the runner's own directory, written by root, so it goes away with it. */
@@ -46,7 +47,8 @@ export const TRADEOFF_LINE = "Trade-off: afterwards any local user or program ca
 
 /** Why the standard tier cannot start here when nothing is installed: the one cause (AppArmor's restriction) and the copy's own "not there" sentence. */
 export const noCopyHere = (because: string): string => `The standard tier cannot start on this machine: AppArmor restricts nested sandboxes, and ${copyRefusalSentence("missing")}. Installing it needs administrator rights, and ${because}.`;
-// TODO(D#587, #1789): when #1789 merges, print its `apparmor_bwrap_profile` remedy text on the next line here, and have doctor call the same text.
+/** The closed word and its sentence the tier's refusal and `doctor` use, printed after every "nothing was installed" so the person sees the same words in setup, in doctor and on the Team page. */
+export const REFUSAL_WORD_LINE = `${APPARMOR_BWRAP_PROFILE}: ${APPARMOR_BWRAP_SENTENCE}`;
 
 const RECORD_KEYS = ["createdParent", "createdDir", "createdCopy", "createdProfile"] as const;
 const SHA = /^[0-9a-f]{64}$/;
@@ -84,7 +86,7 @@ function recordSteps(tools: { install: string; tee: string }, record: InstallRec
 /**
  * Which bubblewrap the nested probe starts. The runner's copy, only when it is recorded, passes every check (`verifyCopy`: owner, mode, directories, no link, hash of what install wrote) AND is still
  * the system's current bubblewrap (a copy of a bubblewrap that has since been upgraded is stale and not used). Anything else: the system one, as before. `systemSha256` is the hash of that one.
- * (#1789's `nestedProbe.ts` calls this for the program it starts; see the TODO there when it lands.)
+ * (`setup/bwrapCopyUse.ts` calls this for the standard tier's two levels and for `doctor`'s nested test.)
  */
 export function chooseNestedProbeBwrap(i: { io: CopyIo; readText: (t: string) => string | undefined; system: string; systemSha256: string | undefined }): { bwrap: string; copy: boolean; stale: boolean } {
   const rec = readRecord(i.io, i.readText);
@@ -166,16 +168,19 @@ export async function installBwrapCopy(host: BwrapCopyHost, out: (line: string) 
   }
   if (prep.sudo === undefined) {
     out(noCopyHere(NO_SUDO_REASON));
+    out(REFUSAL_WORD_LINE);
     return "unavailable";
   }
   const steps = [...plan.steps, ...recordSteps(prep.tools, plan.record)];
   const ran = await runSteps(host, prep.sudo, steps, "Setup will install the runner's own copy of bubblewrap and an AppArmor profile for that copy. Ubuntu's profile for the system bubblewrap is not changed. These run as root, in this order:", out, TRADEOFF_LINE);
   if (ran === "no_terminal") {
     out(noCopyHere(NO_TERMINAL_REASON));
+    out(REFUSAL_WORD_LINE);
     return "no_terminal";
   }
   if (ran === "declined") {
     out(noCopyHere(DECLINED_REASON));
+    out(REFUSAL_WORD_LINE);
     return "declined";
   }
   if (ran === "failed") return "failed";

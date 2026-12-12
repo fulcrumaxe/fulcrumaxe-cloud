@@ -51,8 +51,8 @@ describe("the start_failed fact", () => {
 });
 
 describe("a start refused because Ubuntu's bubblewrap profile blocks the sandbox (D#587)", () => {
-  // The runner's own word, read from the runner's source: the page must say what the runner reports, not a word it was told once.
-  const runnerWord = /export const APPARMOR_BWRAP_PROFILE = "([a-z_]+)";/.exec(readFileSync(new URL("../../../packages/fx-runner/src/sandbox/nestedProbe.ts", import.meta.url), "utf8"))?.[1];
+  // The runner's own word, read from where the runner defines it (sandboxFix.ts; nestedProbe.ts re-exports it): the page must say what the runner reports, not a word it was told once.
+  const runnerWord = /export const APPARMOR_BWRAP_PROFILE = "([a-z_]+)";/.exec(readFileSync(new URL("../../../packages/fx-runner/src/sandbox/sandboxFix.ts", import.meta.url), "utf8"))?.[1];
   const runnerStart = readFileSync(new URL("../../../packages/fx-runner/src/engineSession/lifecycle.ts", import.meta.url), "utf8");
 
   it("is the runner's word, and it fits the closed pattern the cloud stores a failure reason under", () => {

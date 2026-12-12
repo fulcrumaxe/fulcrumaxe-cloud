@@ -17,6 +17,7 @@ import { SandboxRefused, wslFacts, type WslMachine } from "./platform.js";
 import { sandboxSettings } from "./sandboxSettings.js";
 import { resolveSandboxTools, type TrustSeam } from "./select.js";
 import { trustIo } from "./jobLimits.js";
+import type { CopyIo } from "../setup/bwrapCopy.js";
 
 /** Why the sandbox cannot start. Closed set; the reason code is the only detail that may leave the machine. */
 export const SANDBOX_REASONS = ["bwrap_missing", "socat_missing", "userns_disabled", "apparmor_userns_restricted", "probe_failed_other"] as const;
@@ -42,6 +43,8 @@ export interface SandboxHost {
   wsl?: WslMachine | undefined;
   /** TEST ONLY: made-up file owners and real paths for the tool trust rule (`trustIo`). The program's entry point never sets it, so the real file system always answers. */
   testOnlyTrust?: TrustSeam | undefined;
+  /** D#587: the file questions the runner's own bubblewrap copy needs (`lstat` without following links, a content hash). Set by the entry point; absent in a fake host, which then has no copy. */
+  copyIo?: CopyIo | undefined;
 }
 
 export interface SandboxProbeInput {
@@ -53,6 +56,8 @@ export interface SandboxProbeInput {
   xdgCacheHome?: string | undefined;
   /** D#587 B-9b: the Windows-side paths a job on WSL2 is denied (`wslDenyPaths` in wslChecks.ts); left out everywhere else. */
   wslDenyPaths?: readonly string[] | undefined;
+  /** D#587: the bubblewrap program the standard tier's two levels start (the runner's verified copy), instead of the one found on the search path. Only the standard tier and `doctor`'s nested test set it; jobs never do. */
+  bwrapProgram?: string | undefined;
   /** Where bubblewrap and socat are looked for. Default: the search path of the clean environment (what `run` uses too, unless a test sets one). */
   searchPath?: string | undefined;
 }
@@ -226,7 +231,7 @@ export function sandboxLaunch(input: SandboxProbeInput, settings: Record<string,
     const tools = resolveSandboxTools(searchPath, { platform: input.platform, ...wslFacts(host.wsl) }, trustIo(host.testOnlyTrust ?? {}));
     if (tools === undefined) return { ok: false, result: failure("probe_failed_other", "no sandbox tool is needed here") };
     const binds = readFiles.flatMap((file) => ["--ro-bind-try", file, file]);
-    return { ok: true, tool: tools.bwrap, kind: "bubblewrap", args: [...bwrapArgs(settings, (target) => host.isDir(target), coverDeniedFiles ? (target) => host.isFile(target) : undefined, coverDeniedFiles), ...binds, "--", ...command] };
+    return { ok: true, tool: input.bwrapProgram ?? tools.bwrap, kind: "bubblewrap", args: [...bwrapArgs(settings, (target) => host.isDir(target), coverDeniedFiles ? (target) => host.isFile(target) : undefined, coverDeniedFiles), ...binds, "--", ...command] };
   } catch (error) {
     if (!(error instanceof SandboxRefused)) throw error;
     if (error.code === "bubblewrap_missing") return { ok: false, result: failure("bwrap_missing") };

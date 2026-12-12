@@ -118,7 +118,7 @@
     {"from":"apps/workspace","to":"packages/roles","kind":"test","reason":"test/roles-modes.test.mjs reads packages/roles/src/manifest.ts by path"},
     {"from":"apps/workspace","to":"packages/fx-runner","kind":"test","reason":"test/engine-memory-floor.test.mjs imports packages/fx-runner/src/daemon/preflight.ts by relative path"},
     {"from":"apps/workspace","to":"packages/runner","kind":"test","reason":"test/repos-allowances.test.mjs reads packages/runner/src/runnerModes.ts by path"},
-    {"from":"apps/workspace","to":"packages/fx-runner","kind":"test","reason":"test/team-startfail.test.mjs reads packages/fx-runner/src/sandbox/nestedProbe.ts and src/engineSession/lifecycle.ts by path"},
+    {"from":"apps/workspace","to":"packages/fx-runner","kind":"test","reason":"test/team-startfail.test.mjs reads packages/fx-runner/src/sandbox/sandboxFix.ts and src/engineSession/lifecycle.ts by path"},
     {"from":"apps/workspace","to":"packages/app-manifest","kind":"test","reason":"test/custom-apps-app.test.mjs and test/custom-apps-sample.test.mjs import packages/app-manifest/src by relative path"},
     {"from":"packages/api","to":"apps/web","kind":"test","reason":"test/assistantMessages.importGraph.test.ts reads apps/web by path"},
     {"from":"packages/api","to":"packages/worker","kind":"test","reason":"test/run-actions-approve.test.ts reads packages/worker/src/advance.ts by path"},

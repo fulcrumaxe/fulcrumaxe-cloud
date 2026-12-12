@@ -14,12 +14,11 @@ import path from "node:path";
 import { printable } from "../commands/logs.js";
 import { cleanEnv } from "../job/cleanEnv.js";
 import { probeSettings, sandboxLaunch, type MachineFacts, type SandboxHost, type SandboxLaunch, type SandboxProbeInput } from "./probe.js";
-import { APPARMOR_LOADED_PATH, loadedProfileNames, UBUNTU_PROFILE_PATH } from "./sandboxFix.js";
+import { APPARMOR_BWRAP_PROFILE, APPARMOR_BWRAP_SENTENCE, APPARMOR_LOADED_PATH, loadedProfileNames, UBUNTU_PROFILE_PATH } from "./sandboxFix.js";
+import { chooseStandardBwrap, type CopyUse } from "../setup/bwrapCopyUse.js";
 
-/** The one closed word, shared by the tier's refusal, the failure reason the cloud is told and `doctor`. */
-export const APPARMOR_BWRAP_PROFILE = "apparmor_bwrap_profile";
-/** The plain sentence for it. The same words are on the Team page (`apps/workspace/apps/team/team-operate.js`). */
-export const APPARMOR_BWRAP_SENTENCE = "AppArmor's profile for bubblewrap stops the second sandbox level the engine's sandbox needs, so the engine cannot start on this machine";
+/** The one closed word and its plain sentence are defined in `sandboxFix.ts` (the setup code reads them too, and this file must not be imported from there); they are re-exported here, where the tier and `doctor` have always read them. */
+export { APPARMOR_BWRAP_PROFILE, APPARMOR_BWRAP_SENTENCE };
 
 /** What bubblewrap prints when it is refused a namespace; the only failure of the nested layer that is blamed on the profile. Captured from bubblewrap 0.11.1 on Ubuntu 26.04 (`test/fixtures/bwrap-0.11.1-nested-denied.stderr.txt`): once on the hosted ubuntu-26.04 runner, once on a Hetzner box with the stock profile loaded for a copy of bwrap. */
 export const NAMESPACE_REFUSED = /No permissions to create a new namespace/i;
@@ -83,14 +82,16 @@ export async function probeNestedBwrap(i: NestedProbeInput): Promise<NestedVerdi
 }
 
 /** `doctor`'s nested test for the facts it has: the same outer rules as the sandbox probe (`probeSettings`), run through the sandbox host. Linux only; every other platform has one sandbox level and answers `ok`. */
-export async function probeNestedMachine(facts: MachineFacts, host: SandboxHost): Promise<{ verdict: NestedVerdict; bwrapPath: string | undefined }> {
-  if (facts.platform !== "linux" || facts.home === undefined || !path.isAbsolute(facts.home)) return { verdict: { kind: "ok" }, bwrapPath: undefined };
+export async function probeNestedMachine(facts: MachineFacts, host: SandboxHost): Promise<{ verdict: NestedVerdict; bwrapPath: string | undefined; copy: CopyUse }> {
+  if (facts.platform !== "linux" || facts.home === undefined || !path.isAbsolute(facts.home)) return { verdict: { kind: "ok" }, bwrapPath: undefined, copy: { state: "absent" } };
   const binaryDir = facts.binaryPath === undefined ? path.join(facts.stateDir, "engine") : path.dirname(facts.binaryPath);
-  const input: SandboxProbeInput = { platform: facts.platform, home: facts.home, stateDir: facts.stateDir, binaryDir, xdgCacheHome: facts.xdgCacheHome, searchPath: facts.searchPath };
-  const searchPath = input.searchPath ?? cleanEnv({ mode: "subscription" }).PATH ?? "";
+  const searchPath = facts.searchPath ?? cleanEnv({ mode: "subscription" }).PATH ?? "";
+  // The same choice the standard tier makes: the runner's verified copy for both levels when it is installed, the system program otherwise.
+  const standard = chooseStandardBwrap(host, searchPath);
+  const input: SandboxProbeInput = { platform: facts.platform, home: facts.home, stateDir: facts.stateDir, binaryDir, xdgCacheHome: facts.xdgCacheHome, searchPath: facts.searchPath, ...(standard.program === undefined ? {} : { bwrapProgram: standard.program }) };
   const settings = probeSettings(input);
   const outer = sandboxLaunch(input, settings, searchPath, ["true"], host);
-  if (!outer.ok || outer.kind !== "bubblewrap") return { verdict: { kind: "unknown", detail: "no bubblewrap launch for the nested test" }, bwrapPath: undefined };
+  if (!outer.ok || outer.kind !== "bubblewrap") return { verdict: { kind: "unknown", detail: "no bubblewrap launch for the nested test" }, bwrapPath: undefined, copy: standard.use };
   const verdict = await probeNestedBwrap({
     launch: (command) => sandboxLaunch(input, settings, searchPath, command, host),
     bwrap: outer.tool,
@@ -102,5 +103,5 @@ export async function probeNestedMachine(facts: MachineFacts, host: SandboxHost)
     readText: (target) => host.readText(target),
     isFile: (target) => host.isFile(target),
   });
-  return { verdict, bwrapPath: outer.tool };
+  return { verdict, bwrapPath: outer.tool, copy: standard.use };
 }

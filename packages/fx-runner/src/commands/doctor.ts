@@ -119,7 +119,7 @@ async function sandboxCheck(ctx: CommandContext, host: DoctorHost, binaryPath: s
     const nested = await probeNestedMachine({ platform: host.platform, home: host.home, stateDir: ctx.stateDir, binaryPath, xdgCacheHome: host.xdgCacheHome }, host.sandbox);
     if (nested.verdict.kind === "blocked") {
       line("WARN", "Engine sandbox", `${APPARMOR_BWRAP_PROFILE}: ${APPARMOR_BWRAP_SENTENCE}`);
-      for (const text of nestedFixLines(nested.bwrapPath, readAppArmorFacts(host.sandbox))) ctx.out(text === "" ? "" : `      ${text}`);
+      for (const text of nestedFixLines(nested.bwrapPath, readAppArmorFacts(host.sandbox), nested.copy)) ctx.out(text === "" ? "" : `      ${text}`);
     }
     return true;
   }

@@ -2,6 +2,7 @@
  * The real machine behind the sandbox probe (D#6 R4a-5): the process start is the engine kit's bounded, shell-less capture (this file
  * starts no process of its own), and the file reads are small and bounded. Only `bin/fx-runner.mjs` calls this.
  */
+import { fsCopyIo } from "../setup/bwrapCopy.js";
 import { closeSync, openSync, readFileSync, readlinkSync, readSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import type { SandboxHost } from "./probe.js";
@@ -84,6 +85,7 @@ export function createSandboxHost(run: SandboxHost["run"], wsl?: SandboxHost["ws
   return {
     run,
     wsl,
+    copyIo: fsCopyIo(),
     sysctl: async (name) => {
       if (!/^[a-z_]{1,32}(?:\.[a-z_]{1,48}){1,3}$/.test(name)) return undefined;
       // The settings are read with the system's own `sysctl` (never a path into the process table), from the directories it lives in.

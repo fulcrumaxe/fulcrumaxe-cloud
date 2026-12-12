@@ -17,6 +17,9 @@ import { UBUNTU_PROFILE_PATH } from "../../src/sandbox/sandboxFix.js";
 import { createHostGuest, createHostSetupVm, HostGuestRefused, type HostGuestDeps } from "../../src/setup/hostGuest.js";
 import { guestEnvOf } from "../../src/vm/sandboxd/guestEnv.js";
 import { socketTmpRoot } from "../helpers/tmpRoot.js";
+import { COPY_DIR, COPY_PATH } from "../../src/setup/bwrapCopy.js";
+import { RECORD_PATH } from "../../src/setup/bwrapCopyApply.js";
+import { sha, World } from "../helpers/bwrapCopyWorld.js";
 
 /**
  * D#845 ON-8e, the host guest without a real sandbox: what it asks the process start to run (the rules, the environment, the wrapper), what it refuses, and how it keeps files below its root. The real bubblewrap
@@ -111,6 +114,103 @@ describe("D#587 B-9d: WSL2 networking mode", () => {
     allowed.deps.wsl = machine(true);
     await guestOf(allowed).guest.runCommand({ cmd: "true", detached: true });
     expect(allowed.started).toHaveLength(1);
+  });
+});
+
+describe("D#587 the standard tier's two levels start the runner's own bubblewrap copy", () => {
+  const DENIED = readFileSync(path.join(__dirname, "..", "fixtures", "bwrap-0.11.1-nested-denied.stderr.txt"), "utf8");
+  const SYSTEM_TEXT = "ELF-bwrap-1";
+  /** A host whose file system also answers the copy's questions from a modelled root file system: the real directory of a test stays real for everything else. */
+  const withCopyWorld = (w: ReturnType<typeof world>, tweak: (copy: World) => void = () => undefined, install = true): World => {
+    const copy = new World(path.join(w.base, "bin", "bwrap"), SYSTEM_TEXT);
+    if (install) {
+      copy.placeCopy();
+      copy.nodes.set(RECORD_PATH, { kind: "file", uid: 0, gid: 0, mode: 0o644, text: JSON.stringify({ createdParent: true, createdDir: true, createdCopy: true, createdProfile: true, copySha256: sha(SYSTEM_TEXT) }) });
+    }
+    tweak(copy);
+    const real = w.deps.host;
+    w.deps.host = { ...real, copyIo: copy.io, readText: (target) => (copy.nodes.has(target) ? copy.readText(target) : undefined), isFile: (target) => target === UBUNTU_PROFILE_PATH || real.isFile(target) };
+    return copy;
+  };
+  /** Every program a run named: the tool of each start and each probe, and every word of its arguments. */
+  const named = (w: ReturnType<typeof world>): string[] => [...w.started, ...w.probes].flatMap((run) => [run.tool, ...run.args]);
+  const stockOf = (w: ReturnType<typeof world>): string => path.join(w.base, "bin", "bwrap");
+
+  it("with the copy installed and believed, the outer level, the inner level and the nested test all start the copy, and the system program is never named", async () => {
+    const w = world();
+    withCopyWorld(w);
+    const g = guestOf(w);
+    await g.guest.runCommand({ cmd: "echo", args: ["a"], detached: true });
+    const run = w.started[0] as Started;
+    expect(run.tool).toBe(COPY_PATH);
+    // the filtered wrapper is given the inner level's program as its argument: the same copy
+    expect(run.args).toContain(COPY_PATH);
+    expect(run.args[run.args.indexOf("fx-egress") + 2]).toBe(COPY_PATH);
+    const probe = w.probes[0] as (typeof w.probes)[number];
+    expect(probe.tool).toBe(COPY_PATH);
+    expect(probe.args.slice(probe.args.indexOf("--") + 1)).toEqual([COPY_PATH, ...NESTED_INNER_ARGS, "--", "true"]);
+    expect(named(w)).not.toContain(stockOf(w));
+  });
+
+  it("with no copy, both levels and the nested test start the system program, as before", async () => {
+    const w = world();
+    withCopyWorld(w, () => undefined, false);
+    await guestOf(w).guest.runCommand({ cmd: "echo", args: ["a"], detached: true });
+    const run = w.started[0] as Started;
+    expect(run.tool).toBe(stockOf(w));
+    expect(run.args[run.args.indexOf("fx-egress") + 2]).toBe(stockOf(w));
+    expect((w.probes[0] as (typeof w.probes)[number]).tool).toBe(stockOf(w));
+    expect(named(w)).not.toContain(COPY_PATH);
+  });
+
+  /** A copy that is there but must not be believed, and what makes each so. */
+  const BAD: Array<[string, (copy: World) => void]> = [
+    ["owned by a user", (c) => c.nodes.set(COPY_PATH, { kind: "file", uid: 1000, gid: 1000, mode: 0o755, text: SYSTEM_TEXT })],
+    ["owned by root but group-writable", (c) => c.nodes.set(COPY_PATH, { kind: "file", uid: 0, gid: 0, mode: 0o775, text: SYSTEM_TEXT })],
+    ["set-user-id", (c) => c.nodes.set(COPY_PATH, { kind: "file", uid: 0, gid: 0, mode: 0o4755, text: SYSTEM_TEXT })],
+    ["with changed content", (c) => c.nodes.set(COPY_PATH, { kind: "file", uid: 0, gid: 0, mode: 0o755, text: "ELF-tampered" })],
+    ["a link", (c) => c.nodes.set(COPY_PATH, { kind: "symlink", uid: 0, gid: 0, mode: 0o777 })],
+    ["in a directory a user can write", (c) => c.nodes.set(COPY_DIR, { kind: "dir", uid: 1000, gid: 1000, mode: 0o755 })],
+    ["with an install record a user wrote", (c) => c.nodes.set(RECORD_PATH, { kind: "file", uid: 1000, gid: 1000, mode: 0o644, text: c.nodes.get(RECORD_PATH)!.text! })],
+    ["with an install record for other content", (c) => c.nodes.set(RECORD_PATH, { kind: "file", uid: 0, gid: 0, mode: 0o644, text: JSON.stringify({ createdParent: true, createdDir: true, createdCopy: true, createdProfile: true, copySha256: sha("other") }) })],
+    ["left over after the system bubblewrap changed", (c) => c.upgradeSource("ELF-bwrap-2")],
+  ];
+  for (const [what, tweak] of BAD) {
+    it(`a copy ${what} is never started: both levels use the system program, and on a host that refuses the nested level the run is refused, not run`, async () => {
+      const ok = world();
+      withCopyWorld(ok, tweak);
+      await guestOf(ok).guest.runCommand({ cmd: "true", detached: true });
+      expect(named(ok)).not.toContain(COPY_PATH);
+      expect((ok.started[0] as Started).tool).toBe(stockOf(ok));
+      const blocked = world({ nested: { code: 1, tail: DENIED } });
+      withCopyWorld(blocked, tweak);
+      await expect(guestOf(blocked).guest.runCommand({ cmd: "true", detached: true })).rejects.toMatchObject({ code: APPARMOR_BWRAP_PROFILE });
+      expect(blocked.started).toEqual([]);
+      expect(named(blocked)).not.toContain(COPY_PATH);
+    });
+  }
+
+  it("a copy that is believed but whose profile is not loaded is still the program asked, and its refusal is the honest one (the stock program is not tried instead)", async () => {
+    const w = world({ nested: { code: 1, tail: DENIED } });
+    withCopyWorld(w);
+    await expect(guestOf(w).guest.runCommand({ cmd: "true", detached: true })).rejects.toMatchObject({ code: APPARMOR_BWRAP_PROFILE });
+    expect(w.started).toEqual([]);
+    expect(w.probes.map((p) => p.tool)).toEqual([COPY_PATH]);
+    expect(named(w)).not.toContain(stockOf(w));
+  });
+
+  it("the nested test is asked again when the program changes between commands (a copy installed or taken out while the runner runs)", async () => {
+    const w = world();
+    const copy = withCopyWorld(w, () => undefined, false);
+    const g = guestOf(w);
+    await g.guest.runCommand({ cmd: "true", detached: true });
+    await g.guest.runCommand({ cmd: "true", detached: true });
+    expect(w.probes.map((p) => p.tool)).toEqual([stockOf(w)]);
+    copy.placeCopy();
+    copy.nodes.set(RECORD_PATH, { kind: "file", uid: 0, gid: 0, mode: 0o644, text: JSON.stringify({ createdParent: true, createdDir: true, createdCopy: true, createdProfile: true, copySha256: sha(SYSTEM_TEXT) }) });
+    await g.guest.runCommand({ cmd: "true", detached: true });
+    expect(w.probes.map((p) => p.tool)).toEqual([stockOf(w), COPY_PATH]);
+    expect((w.started[2] as Started).tool).toBe(COPY_PATH);
   });
 });
 

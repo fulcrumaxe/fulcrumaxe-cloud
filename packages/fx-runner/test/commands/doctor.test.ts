@@ -18,6 +18,9 @@ import { runCli } from "../../src/cli.js";
 import { MACOS_PREVIEW_NOTICE, WSL1_CONVERT_NOTICE, WSL2_NOT_CLEARED_NOTICE } from "../../src/platformSupport.js";
 import { FULL_HELP, authText, helpWithout, makeFake, type Fake } from "../engines/claude/harness.js";
 import { NESTED_INNER_ARGS } from "../../src/sandbox/nestedProbe.js";
+import { COPY_PATH } from "../../src/setup/bwrapCopy.js";
+import { RECORD_PATH } from "../../src/setup/bwrapCopyApply.js";
+import { sha, World } from "../helpers/bwrapCopyWorld.js";
 import { failing, fakeSandboxHost } from "../helpers/fakeSandboxHost.js";
 import { fakeWslMachine } from "../helpers/fakeWslMachine.js";
 import { findOnPath } from "../helpers/findOnPath.js";
@@ -737,6 +740,68 @@ describe("the sandbox check", () => {
       expect(result.out).toContain("kernel.apparmor_restrict_unprivileged_userns=0 does not help");
       expect(result.out).not.toContain("sudo sysctl");
       expect(result.out).not.toMatch(/checks? failed/);
+    });
+
+    describe("with the runner's own bubblewrap copy (D#587 PR 3)", () => {
+      /** A host that also answers the copy's questions from a modelled file system; every hash is the same, so the copy matches whichever system bubblewrap this machine has. */
+      const seen: Array<{ command: string; args: readonly string[] }> = [];
+      beforeEach(() => void (seen.length = 0));
+      const copyHost = (nested: ReturnType<typeof failing> | undefined, tweak: (w: World) => void = () => undefined, install = true) => {
+        const w = new World("/nowhere/bwrap", "ELF-bwrap-1");
+        if (install) {
+          w.placeCopy();
+          w.nodes.set(RECORD_PATH, { kind: "file", uid: 0, gid: 0, mode: 0o644, text: JSON.stringify({ createdParent: true, createdDir: true, createdCopy: true, createdProfile: true, copySha256: sha("ELF-bwrap-1") }) });
+        }
+        tweak(w);
+        const host = nested === undefined ? fakeSandboxHost({ files: ubuntu }) : nestedHost(ubuntu, nested);
+        const files = host.readText;
+        const answer = host.run;
+        host.run = async (command, args, env, timeoutMs) => (seen.push({ command, args }), answer(command, args, env, timeoutMs));
+        host.copyIo = { lstat: w.io.lstat, sha256: () => sha("ELF-bwrap-1") };
+        host.readText = (target) => (w.nodes.has(target) ? w.readText(target) : files(target));
+        return host;
+      };
+      const nestedCalls = (_host: ReturnType<typeof copyHost>) => seen.filter((c) => c.args.join("\0").includes(NESTED_INNER_ARGS.join("\0")));
+
+      it("runs the nested test through the copy, for both levels, when it is installed and believed", async () => {
+        register();
+        const host = copyHost(undefined);
+        const result = await doctor({ host: { sandbox: host } });
+        expect(levelOf(result.out, "Engine sandbox")).toBeUndefined();
+        const calls = nestedCalls(host);
+        expect(calls).toHaveLength(1);
+        expect(calls[0]?.command).toBe(COPY_PATH);
+        expect(calls[0]?.args.slice((calls[0]?.args.indexOf("--") ?? 0) + 1)[0]).toBe(COPY_PATH);
+        // the one-level job check is the job's own, and still starts the system program
+        expect(seen.filter((c) => !c.args.join("\0").includes(NESTED_INNER_ARGS.join("\0"))).some((c) => c.command === COPY_PATH)).toBe(false);
+      });
+
+      it("a restricted machine with no copy is told to run the copy install first, and the by-hand route second", async () => {
+        register();
+        const result = await doctor({ host: { sandbox: copyHost(failing(DENIED_NESTED), () => undefined, false) } });
+        expect(levelOf(result.out, "Engine sandbox")).toBe("WARN");
+        expect(result.out).toContain("Fix: run fx-runner sandbox-copy install");
+        expect(result.out.indexOf("fx-runner sandbox-copy install")).toBeLessThan(result.out.indexOf("sudo mkdir -p"));
+      });
+
+      it("a tampered copy is not run: the nested test uses the system program, still refuses, and the text says the copy is not used and why", async () => {
+        register();
+        const host = copyHost(failing(DENIED_NESTED), (w) => w.nodes.set(COPY_PATH, { kind: "file", uid: 1000, gid: 1000, mode: 0o755, text: "ELF-bwrap-1" }));
+        const result = await doctor({ host: { sandbox: host } });
+        expect(levelOf(result.out, "Engine sandbox")).toBe("WARN");
+        expect(nestedCalls(host).map((c) => c.command)).not.toContain(COPY_PATH);
+        expect(result.out).toContain("copy is there but is not used: the runner's bubblewrap copy is not owned by root");
+        expect(result.out).toContain("Fix: run fx-runner sandbox-copy install");
+      });
+
+      it("a copy in use that is still refused says its profile is probably not loaded and does not send the person to Ubuntu's profile", async () => {
+        register();
+        const host = copyHost(failing(DENIED_NESTED));
+        const result = await doctor({ host: { sandbox: host } });
+        expect(nestedCalls(host)[0]?.command).toBe(COPY_PATH);
+        expect(result.out).toContain("the runner's own bubblewrap copy is in use, and AppArmor still refuses its second level");
+        expect(result.out).not.toContain("sudo ln -sf");
+      });
     });
 
     it("a machine that passes both levels prints no Engine sandbox line, and neither does one whose nested failure is anything else", async () => {
