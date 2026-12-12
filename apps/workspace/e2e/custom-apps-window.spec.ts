@@ -71,6 +71,9 @@ async function setup(page: Page, s: State): Promise<void> {
       for (const r of items) expect(Object.keys(r).sort()).toEqual(ROW_KEYS);
       return json(200, { items });
     }
+    // FA-16b: an installed app that declares a backend reads its backend panel; these specs are about the window around it (e2e/custom-apps-backend.spec.ts covers the panel), so the reads answer "nothing yet".
+    const read = /^\/api\/v1\/apps\/[^/]+\/backend(\/machines|\/secrets)?$/.exec(path);
+    if (read && method === "GET") return json(200, read[1] === "/machines" ? { machines: [] } : read[1] === "/secrets" ? { secrets: [] } : { backend: null });
     const body = req.postData() ? JSON.parse(req.postData()!) : {};
     // the routes with no body schema refuse any body (400 invalid_request), as the real ones do
     if (!/\/(install|versions\/approve|scopes\/revoke)$/.test(path) && req.postData()) return err(400, "invalid_request");
