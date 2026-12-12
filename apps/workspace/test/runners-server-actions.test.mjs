@@ -8,7 +8,7 @@ import { describe, expect, it } from "vitest";
 import { CLAUDE_AUTH_URL_PATTERN } from "../../../packages/runner-protocol/src/machineCommands.ts";
 import {
   CODE_REFUSED, LINK_EXPIRED, ONLY_ADMINS_ACT, SIGNIN_FAILED, SLOW_WORDS, STUCK_MINS, CLAUDE_AUTH_URL, actionSentence, createSignIn, deleteSentence, isStuck, moveProject, moveTargets, SWITCH_ACTION, loadSwitchTargets, switchProject, switchSentence, switchTargets, readMachine,
-  cancelSentence, nameMatches, orphanSentence, readLogin, readServers, serverAct, serverActions, serverLines,
+  answeredOrAccepted, cancelSentence, nameMatches, orphanSentence, readLogin, readServers, serverAct, serverActions, serverLines,
 } from "../apps/runners/runners-fleet.js";
 
 const fixture = (op, name) => JSON.parse(readFileSync(new URL(`../../../packages/api/fixtures/v1/${op}/${name}`, import.meta.url), "utf8"));
@@ -329,5 +329,23 @@ describe("the Claude sign-in", () => {
     const s = createSignIn({ call: refused.call });
     expect(await s.logout(RUNNER)).toBe(false);
     expect(s.get(RUNNER).error).toContain("We can only sign in to Claude for servers we made");
+  });
+});
+
+describe("BUG 84: a slow delete is accepted, a quick answer is taken as it is", () => {
+  it("returns a quick answer as it came, a quick refusal included", async () => {
+    expect(await answeredOrAccepted(async () => "", 50)).toEqual({ said: "" });
+    expect(await answeredOrAccepted(async () => "That didn't work. Try again.", 50)).toEqual({ said: "That didn't work. Try again." });
+  });
+  it("returns at the grace for a call that has not answered, and hands back its late answer, a late refusal included", async () => {
+    let finish;
+    const slow = () => new Promise((resolve) => { finish = resolve; });
+    const got = await answeredOrAccepted(slow, 10);
+    expect(got.said).toBe("");
+    finish("That didn't work. Try again.");
+    expect(await got.late).toBe("That didn't work. Try again.");
+  });
+  it("a call that throws is the caller's sentence, never lost: run rejects through", async () => {
+    await expect(answeredOrAccepted(async () => { throw new Error("x"); }, 50)).rejects.toThrow("x");
   });
 });

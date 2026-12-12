@@ -131,12 +131,37 @@ describe('machine servers: park', () => {
   /** Moves the job's current wait into the past, as if that long had gone by. */
   const age = (id: string, seconds: number) => admin.query(`UPDATE machine_park_jobs SET step_at = now() - make_interval(secs => $2) WHERE server_id = $1 AND finished_at IS NULL`, [id, seconds]);
   const park = (who: Who, id: string) => call(who, 'POST', `/${id}/park`);
-  /** A repo placed on the server's runner, with the bridge switches on. */
-  async function placedOn(who: Who, runnerId: string): Promise<string> {
+  /**
+   * An engine session of the repo on this runner, heard from `ageS` seconds ago, with the host's newest word `host` (default `host_heartbeat`, `null` for none): the engine is running (BUG 83: a stop is only waited for while it is).
+   * `kind: 'bridge'` is the runner's own heartbeat, which is not the engine; `kind: 'detail'` is the session a watched runner spools its heartbeats into.
+   */
+  const engineHeard = async (who: Who, runnerId: string, repoId: string, o: { ageS?: number; kind?: 'engine' | 'bridge' | 'detail'; host?: string | null } = {}) => {
+    const id = randomUUID();
+    await admin.query(
+      `INSERT INTO engine_sessions (id, account_id, runner_id, repo_id, engine_instance_id, engine_version, session_kind, last_heard_at, last_heartbeat_at) VALUES ($1, $2, $3, $4, $5, '1.2.3', $6, now() - make_interval(secs => $7), now() - make_interval(secs => $7))`,
+      [id, who.accountId, runnerId, repoId, randomUUID(), o.kind ?? 'engine', o.ageS ?? 0]);
+    // The real unwatched runner's engine session carries only always-on kinds: `host_started` is the newest host word of a live idle host, never a `host_heartbeat` (replaced by the slim status in the bridge session).
+    const host = o.host === undefined ? (o.kind === 'bridge' ? null : o.kind === 'detail' ? 'host_heartbeat' : 'host_started') : o.host;
+    if (host !== null) await admin.query(`INSERT INTO engine_events (session_id, seq, account_id, ts, kind, body) VALUES ($1, 1, $2, now(), $3, '{}'::jsonb)`, [id, who.accountId, host]);
+  };
+  /** The runner's own bridge session for a repo, with the one event an unwatched runner sends there every 300 s (`slim_status`, body as the protocol has it) or a watched one (`bridge_heartbeat`), received `ageS` ago. */
+  const bridgeHeard = async (who: Who, runnerId: string, repoId: string, o: { ageS?: number; kind?: 'slim_status' | 'bridge_heartbeat' } = {}) => {
+    const id = randomUUID();
+    const ageS = o.ageS ?? 0;
+    await admin.query(
+      `INSERT INTO engine_sessions (id, account_id, runner_id, repo_id, engine_instance_id, engine_version, session_kind, last_heard_at, last_heartbeat_at) VALUES ($1, $2, $3, $4, $5, '1.2.3', 'bridge', now() - make_interval(secs => $6), now() - make_interval(secs => $6))`,
+      [id, who.accountId, runnerId, repoId, randomUUID(), ageS]);
+    const kind = o.kind ?? 'slim_status';
+    const body = kind === 'slim_status' ? { sources: { bridge: 0, host: 12, engine: 40 }, reason: 'unwatched' } : {};
+    await admin.query(`INSERT INTO engine_events (session_id, seq, account_id, ts, kind, body, received_at) VALUES ($1, 1, $2, now(), $3, $4::jsonb, now() - make_interval(secs => $5))`, [id, who.accountId, kind, JSON.stringify(body), ageS]);
+  };
+  /** A repo placed on the server's runner, with the bridge switches on and (unless `engine: false`) its engine running. */
+  async function placedOn(who: Who, runnerId: string, o: { engine?: boolean } = {}): Promise<string> {
     const repoId = randomUUID();
     await admin.query(`INSERT INTO repos (id, account_id, gh_repo_id, product, gh_owner, gh_name) VALUES ($1, $2, floor(random() * 2000000000)::bigint + 1, 'team', 'Acme', 'r1')`, [repoId, who.accountId]);
     await admin.query(`INSERT INTO project_placements (repo_id, account_id, runner_id, placed_by) VALUES ($1, $2, $3, 'person')`, [repoId, who.accountId, runnerId]);
     await admin.query(`INSERT INTO engine_bridge_settings (account_id, watch_enabled, operate_enabled) VALUES ($1, true, true) ON CONFLICT DO NOTHING`, [who.accountId]);
+    if (o.engine !== false) await engineHeard(who, runnerId, repoId);
     return repoId;
   }
 
@@ -478,13 +503,7 @@ describe('machine servers: park', () => {
 
   describe('pausing the engine', () => {
     /** A repo placed on the server's runner, with the signer's real stop issuer behind it. */
-    async function placed(who: Who, runnerId: string): Promise<string> {
-      const repoId = randomUUID();
-      await admin.query(`INSERT INTO repos (id, account_id, gh_repo_id, product, gh_owner, gh_name) VALUES ($1, $2, floor(random() * 2000000000)::bigint + 1, 'team', 'Acme', 'r1')`, [repoId, who.accountId]);
-      await admin.query(`INSERT INTO project_placements (repo_id, account_id, runner_id, placed_by) VALUES ($1, $2, $3, 'person')`, [repoId, who.accountId, runnerId]);
-      await admin.query(`INSERT INTO engine_bridge_settings (account_id, watch_enabled, operate_enabled) VALUES ($1, true, true) ON CONFLICT DO NOTHING`, [who.accountId]);
-      return repoId;
-    }
+    const placed = (who: Who, runnerId: string, o: { engine?: boolean } = {}): Promise<string> => placedOn(who, runnerId, o);
     const stops = (repoId: string) => admin.query(`SELECT id, state, stop_reason FROM machine_jobs WHERE repo_id = $1 AND kind = 'engine_session_stop' ORDER BY issued_at`, [repoId]);
 
     it('signs one stop with the reason park per placed repo, waits for it, and moves on when it is done', async () => {
@@ -543,6 +562,252 @@ describe('machine servers: park', () => {
       expect(await jobOf(s.id)).toMatchObject({ failed_step: 'pausing', failure_code: 'halt_not_applied' });
       expect(await row(s.id)).toMatchObject({ status: 'park_failed' });
       expect(world.servers).toHaveLength(1);
+    });
+
+    // BUG 83: Stop on a server whose engine host is not running sat at "pausing" for ten minutes and then failed. Nothing that is not running can acknowledge a stop or apply a halt.
+    describe('an engine that is not running has nothing to pause (BUG 83)', () => {
+      const stopsAndHalts = async (repoId: string) => ({
+        stops: (await stops(repoId)).rowCount,
+        halted: (await admin.query('SELECT halted_at FROM engine_repo_controls WHERE repo_id = $1', [repoId])).rows[0]?.halted_at ?? null,
+      });
+
+      it('no engine session at all: the pause is done at once, no stop and no halt is made, and the stop reaches the snapshot step with no waiting', async () => {
+        const who = await owner();
+        const s = await ready(who, newKey());
+        const repoId = await placed(who, s.runnerId, { engine: false });
+        await park(who, s.id);
+        for (let i = 0; i < 3; i++) await lookAt(who, s.id);
+        expect((await jobOf(s.id)).step).not.toBe('pausing'); // no age() was needed: nothing waited for an answer
+        expect(await stopsAndHalts(repoId)).toEqual({ stops: 0, halted: null });
+        expect(await drive(who, s.id)).toBe('parked');
+        expect(writes(/actions\/create_image$/)).toHaveLength(1);
+        expect(await stopsAndHalts(repoId)).toEqual({ stops: 0, halted: null });
+        expect(await row(s.id)).toMatchObject({ status: 'parked' });
+      });
+
+      it('no project at all: the pause is done at once', async () => {
+        const who = await owner();
+        const s = await ready(who, newKey());
+        await park(who, s.id);
+        expect(await drive(who, s.id)).toBe('parked');
+        expect((await admin.query(`SELECT count(*)::int AS n FROM machine_jobs WHERE account_id = $1 AND kind = 'engine_session_stop'`, [who.accountId])).rows[0].n).toBe(0);
+      });
+
+      it('the runner\'s own bridge heartbeat is not a running engine', async () => {
+        const who = await owner();
+        const s = await ready(who, newKey());
+        const bridgeOnly = await placed(who, s.runnerId, { engine: false });
+        await engineHeard(who, s.runnerId, bridgeOnly, { kind: 'bridge' });
+        await park(who, s.id);
+        expect(await drive(who, s.id)).toBe('parked');
+        expect(await stopsAndHalts(bridgeOnly)).toEqual({ stops: 0, halted: null });
+      });
+
+      it('an engine session last heard long ago is not a running engine', async () => {
+        const who = await owner();
+        const s = await ready(who, newKey());
+        const silent = await placed(who, s.runnerId, { engine: false });
+        await engineHeard(who, s.runnerId, silent, { ageS: 3600 });
+        await park(who, s.id);
+        expect(await drive(who, s.id)).toBe('parked');
+        expect(await stopsAndHalts(silent)).toEqual({ stops: 0, halted: null });
+      });
+
+      it('the real unwatched shape: newest host word host_started, engine session silent for 1800 s, a fresh slim_status in the bridge session: the host is asked to stop', async () => {
+        const who = await owner();
+        const s = await ready(who, newKey());
+        const idle = await placed(who, s.runnerId, { engine: false });
+        await engineHeard(who, s.runnerId, idle, { ageS: 1800, host: 'host_started' });
+        await bridgeHeard(who, s.runnerId, idle, { ageS: 60, kind: 'slim_status' });
+        await park(who, s.id);
+        for (let i = 0; i < 4; i++) await lookAt(who, s.id);
+        expect((await stops(idle)).rows).toMatchObject([{ state: 'issued', stop_reason: 'park' }]);
+      });
+
+      // A live idle host is fresh only in the session its runner's mode really sends to; every mode must still be asked to stop.
+      const modes: { mode: string; build: (who: Who, runnerId: string, repoId: string) => Promise<void> }[] = [
+        { mode: 'unwatched (watch mode, nobody watching): engine silent 1800 s, fresh slim_status in the bridge session', build: async (who, r, repo) => {
+          await engineHeard(who, r, repo, { ageS: 1800, host: 'host_started' });
+          await bridgeHeard(who, r, repo, { ageS: 60, kind: 'slim_status' });
+        } },
+        { mode: 'watched: engine silent 1800 s, bridge silent 1800 s, host_heartbeat only in a detail session heard 60 s ago', build: async (who, r, repo) => {
+          await engineHeard(who, r, repo, { ageS: 1800, host: 'host_started' });
+          await bridgeHeard(who, r, repo, { ageS: 1800, kind: 'slim_status' });
+          await engineHeard(who, r, repo, { ageS: 60, kind: 'detail' });
+        } },
+        { mode: 'non-watch runner: host_heartbeat in the engine session heard 60 s ago, no bridge or detail traffic', build: async (who, r, repo) => {
+          await engineHeard(who, r, repo, { ageS: 60, host: 'host_heartbeat' });
+        } },
+        { mode: 'older runner: host_heartbeat in the engine session 250 s ago, nothing else', build: async (who, r, repo) => {
+          await engineHeard(who, r, repo, { ageS: 250, host: 'host_heartbeat' });
+        } },
+      ];
+      for (const m of modes) {
+        it(`a live idle host is asked to stop, ${m.mode}`, async () => {
+          const who = await owner();
+          const s = await ready(who, newKey());
+          const repo = await placed(who, s.runnerId, { engine: false });
+          await m.build(who, s.runnerId, repo);
+          await park(who, s.id);
+          for (let i = 0; i < 4; i++) await lookAt(who, s.id);
+          expect((await stops(repo)).rows).toMatchObject([{ state: 'issued', stop_reason: 'park' }]);
+        });
+      }
+
+      it('a bridge_heartbeat only in the bridge session also counts as the runner heard', async () => {
+        const who = await owner();
+        const s = await ready(who, newKey());
+        const watched = await placed(who, s.runnerId, { engine: false });
+        await engineHeard(who, s.runnerId, watched, { ageS: 1800, host: 'host_heartbeat' });
+        await bridgeHeard(who, s.runnerId, watched, { ageS: 30, kind: 'bridge_heartbeat' });
+        await park(who, s.id);
+        for (let i = 0; i < 4; i++) await lookAt(who, s.id);
+        expect((await stops(watched)).rows).toMatchObject([{ state: 'issued', stop_reason: 'park' }]);
+      });
+
+      it('a detail session of ANOTHER runner for the same repo is not this runner heard', async () => {
+        const who = await owner();
+        const s = await ready(who, newKey());
+        const moved = await placed(who, s.runnerId, { engine: false });
+        await engineHeard(who, s.runnerId, moved, { ageS: 1800, host: 'host_started' });
+        const other = (await ready(who, newKey())).runnerId;
+        await engineHeard(who, other, moved, { ageS: 10, kind: 'detail' });
+        await park(who, s.id);
+        expect(await drive(who, s.id)).toBe('parked');
+        expect(await stopsAndHalts(moved)).toEqual({ stops: 0, halted: null });
+      });
+
+      it('dead runner: every session of every kind silent for 1800 s is released, not waited on', async () => {
+        const who = await owner();
+        const s = await ready(who, newKey());
+        const dead = await placed(who, s.runnerId, { engine: false });
+        await engineHeard(who, s.runnerId, dead, { ageS: 1800, host: 'host_started' });
+        await bridgeHeard(who, s.runnerId, dead, { ageS: 1800 });
+        await engineHeard(who, s.runnerId, dead, { ageS: 1800, kind: 'detail' });
+        await park(who, s.id);
+        expect(await drive(who, s.id)).toBe('parked');
+        expect(await stopsAndHalts(dead)).toEqual({ stops: 0, halted: null });
+      });
+
+      it('host_started but no word from the runner within the bound (engine session 1800 s, bridge slim_status 1800 s): a dead runner is not waited on', async () => {
+        const who = await owner();
+        const s = await ready(who, newKey());
+        const dead = await placed(who, s.runnerId, { engine: false });
+        await engineHeard(who, s.runnerId, dead, { ageS: 1800, host: 'host_started' });
+        await bridgeHeard(who, s.runnerId, dead, { ageS: 1800, kind: 'slim_status' });
+        await park(who, s.id);
+        expect(await drive(who, s.id)).toBe('parked');
+        expect(await stopsAndHalts(dead)).toEqual({ stops: 0, halted: null });
+      });
+
+      it('a fresh bridge session of ANOTHER runner for the same repo is not this runner heard', async () => {
+        const who = await owner();
+        const s = await ready(who, newKey());
+        const moved = await placed(who, s.runnerId, { engine: false });
+        await engineHeard(who, s.runnerId, moved, { ageS: 1800, host: 'host_started' });
+        const other = (await ready(who, newKey())).runnerId;
+        await bridgeHeard(who, other, moved, { ageS: 10 });
+        await park(who, s.id);
+        expect(await drive(who, s.id)).toBe('parked');
+        expect(await stopsAndHalts(moved)).toEqual({ stops: 0, halted: null });
+      });
+
+      it('newest host word host_stopped with a fresh bridge slim_status is not running', async () => {
+        const who = await owner();
+        const s = await ready(who, newKey());
+        const stopped = await placed(who, s.runnerId, { engine: false });
+        await engineHeard(who, s.runnerId, stopped, { ageS: 1800, host: 'host_stopped' });
+        await bridgeHeard(who, s.runnerId, stopped, { ageS: 10 });
+        await park(who, s.id);
+        expect(await drive(who, s.id)).toBe('parked');
+        expect(await stopsAndHalts(stopped)).toEqual({ stops: 0, halted: null });
+      });
+
+      it('no host event at all, even with a fresh bridge slim_status: nothing to pause (BUG 83)', async () => {
+        const who = await owner();
+        const s = await ready(who, newKey());
+        const none = await placed(who, s.runnerId, { engine: false });
+        await bridgeHeard(who, s.runnerId, none, { ageS: 10 });
+        await park(who, s.id);
+        expect(await drive(who, s.id)).toBe('parked');
+        expect(await stopsAndHalts(none)).toEqual({ stops: 0, halted: null });
+      });
+
+      it('a host whose newest word is host_stopped is not running, however recently it was heard', async () => {
+        const who = await owner();
+        const s = await ready(who, newKey());
+        const gone = await placed(who, s.runnerId, { engine: false });
+        await engineHeard(who, s.runnerId, gone, { ageS: 5, host: 'host_stopped' });
+        await park(who, s.id);
+        expect(await drive(who, s.id)).toBe('parked');
+        expect(await stopsAndHalts(gone)).toEqual({ stops: 0, halted: null });
+      });
+
+      it('an engine session with no host word at all has nothing to pause', async () => {
+        const who = await owner();
+        const s = await ready(who, newKey());
+        const none = await placed(who, s.runnerId, { engine: false });
+        await engineHeard(who, s.runnerId, none, { ageS: 5, host: null });
+        await park(who, s.id);
+        expect(await drive(who, s.id)).toBe('parked');
+        expect(await stopsAndHalts(none)).toEqual({ stops: 0, halted: null });
+      });
+
+      it('a heard engine is still asked to stop and waited for', async () => {
+        const who = await owner();
+        const s = await ready(who, newKey());
+        const running = await placed(who, s.runnerId);
+        await park(who, s.id);
+        for (let i = 0; i < 4; i++) await lookAt(who, s.id);
+        expect((await stops(running)).rows).toMatchObject([{ state: 'issued', stop_reason: 'park' }]);
+        expect((await jobOf(s.id)).step).toBe('pausing');
+      });
+
+      it('an engine that stops answering while its stop is waited for is let go at the next look, instead of waiting out the ten minutes', async () => {
+        const who = await owner();
+        const s = await ready(who, newKey());
+        const repoId = await placed(who, s.runnerId);
+        await park(who, s.id);
+        for (let i = 0; i < 4; i++) await lookAt(who, s.id);
+        expect((await jobOf(s.id)).step).toBe('pausing');
+        await admin.query(`UPDATE engine_sessions SET last_heard_at = now() - interval '1 hour', last_heartbeat_at = now() - interval '1 hour' WHERE repo_id = $1`, [repoId]);
+        await lookAt(who, s.id);
+        expect((await jobOf(s.id)).step).toBe('powering_off');
+        expect(await stopsAndHalts(repoId)).toMatchObject({ stops: 1, halted: null });
+      });
+
+      it('undo, Cancel: a stop of a server with no engine can be cancelled; the server is as it was, no halt was raised, and Stop works again', async () => {
+        const who = await owner();
+        const s = await ready(who, newKey());
+        const repoId = await placed(who, s.runnerId, { engine: false });
+        await park(who, s.id);
+        for (let i = 0; i < 3; i++) await lookAt(who, s.id);
+        expect((await call(who, 'POST', `/${s.id}/park/cancel`)).status).toBe(202);
+        expect(await drive(who, s.id)).toBe('cancelled');
+        expect(await row(s.id)).toMatchObject({ status: 'ready' });
+        expect(world.servers[0]!.status).toBe('running');
+        expect(await stopsAndHalts(repoId)).toMatchObject({ halted: null });
+        expect((await park(who, s.id)).status).toBe(202);
+      });
+
+      it('every state: a pause that truly times out (an engine that is heard but never answers) is park_failed at pausing; Retry after the engine has gone quiet goes on to parked and lifts the halt it raised', async () => {
+        const who = await owner();
+        const s = await ready(who, newKey());
+        const repoId = await placed(who, s.runnerId);
+        await park(who, s.id);
+        for (let i = 0; i < 3; i++) await lookAt(who, s.id);
+        await age(s.id, PARK_WAITS.stop + 1);
+        await lookAt(who, s.id);
+        await lookAt(who, s.id);
+        await age(s.id, PARK_WAITS.halt + 1);
+        expect(await drive(who, s.id)).toBe('pausing');
+        expect(await jobOf(s.id)).toMatchObject({ failed_step: 'pausing', failure_code: 'halt_not_applied' });
+        expect(await row(s.id)).toMatchObject({ status: 'park_failed' });
+        await admin.query(`UPDATE engine_sessions SET last_heard_at = now() - interval '1 hour', last_heartbeat_at = now() - interval '1 hour' WHERE repo_id = $1`, [repoId]);
+        expect((await call(who, 'POST', `/${s.id}/park/retry`)).status).toBe(202);
+        expect(await drive(who, s.id)).toBe('parked');
+        expect((await admin.query('SELECT halted_at FROM engine_repo_controls WHERE repo_id = $1', [repoId])).rows[0].halted_at).toBeNull();
+      });
     });
   });
 
