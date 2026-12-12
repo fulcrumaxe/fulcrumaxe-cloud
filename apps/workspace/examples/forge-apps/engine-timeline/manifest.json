@@ -1,0 +1,8 @@
+{
+  "manifest_version": 1,
+  "name": "Engine timeline",
+  "version": "1.0.0",
+  "description": "A sample app: shows what your engine has been doing, newest first.",
+  "entry": "index.html",
+  "scopes": ["engine:repos:read", "engine:timeline:read"]
+}
