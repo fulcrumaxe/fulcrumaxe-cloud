@@ -35,7 +35,7 @@ export function chooseStandardBwrap(host: Pick<SandboxHost, "readText" | "copyIo
   const checked = verifyCopy(io, rec.record.copySha256);
   if (!checked.ok) return { program: undefined, use: { state: "not_used", why: copyRefusalSentence(checked.why) } };
   const system = findTrustedBwrap(searchPath, trustIo(host.testOnlyTrust ?? {}));
-  if (!system.ok) return { program: undefined, use: { state: "not_used", why: "the system bubblewrap it was copied from is not found" } };
+  if (!system.ok) return { program: undefined, use: { state: "not_used", why: system.missing ? "the system bubblewrap it was copied from is not found" : "the system bubblewrap it was copied from is not a trusted tool (not owned by root, or in a place others can change)" } };
   const picked = chooseNestedProbeBwrap({ io, readText: host.readText, system: system.bwrap, systemSha256: io.sha256(system.bwrap) });
   if (picked.copy) return { program: picked.bwrap, use: { state: "used" } };
   return { program: undefined, use: { state: "not_used", why: picked.stale ? "the system bubblewrap has changed since the copy was made" : "the copy does not match its install record" } };
