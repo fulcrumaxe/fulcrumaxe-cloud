@@ -151,7 +151,7 @@ describe("the GitHub sign-in relay", () => {
   it.each(["ab12-cd34", "AB12CD34", "AB12-CD345", "AB1-CD34", "AB12-CD3 ", "AB12-CD3!", "AB12_CD34", "AB12-CD34\n", ["gho", "16C7e42F292c6912E7710c838347Ae178B4a"].join("_"), "", "A".repeat(500)])("refuses the code %j", (user_code) => expect(GhLoginReport.safeParse({ ...ok, user_code }).success).toBe(false));
   it("fails only with a word from the closed list, already_signed_in and signout_failed among them", () => {
     for (const failure_code of GH_LOGIN_FAILURE_CODES) expect(GhLoginReport.safeParse({ state: "failed", failure_code }).success, failure_code).toBe(true);
-    expect(GH_LOGIN_FAILURE_CODES).toEqual(expect.arrayContaining(["already_signed_in", "signout_failed"]));
+    expect(GH_LOGIN_FAILURE_CODES).toEqual(expect.arrayContaining(["already_signed_in", "signout_failed", "gh_untrusted"]));
     for (const bad of ["", "x", "Already_Signed_In", "already signed in", "login_failed ", "gho_x", "unable_to_determine_which_account_to_log_out_of_xxxxxxxx"]) expect(GhLoginReport.safeParse({ state: "failed", failure_code: bad }).success, bad).toBe(false);
   });
   it("has its own report path, under the request", () => expect(ghLoginReportPath(ID)).toBe(`/api/runner/machine-login/${ID}/gh-report`));

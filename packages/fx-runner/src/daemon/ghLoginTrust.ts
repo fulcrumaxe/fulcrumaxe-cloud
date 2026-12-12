@@ -9,10 +9,19 @@ import { realUserTrust, resolveGuardedToolAmong, resolveUserOwnedToolAmong, trus
 
 export type TrustedGhStart = { ok: true; script: string | undefined; frontDirs: string[] } | { ok: false };
 
-/** The real file of the first copy of `gh` on `searchPath` that passes the user-owned rule (and whose interpreter, for a script, can be trusted); undefined when there is none. Never a refusal text: the caller reports `gh_missing`. */
+/** The real file of the first copy of `gh` on `searchPath` that passes the user-owned rule (and whose interpreter, for a script, can be trusted); undefined when there is none. Never a refusal text: the caller asks `ghTrustRefusal` and reports `gh_untrusted` when a copy was found and refused, `gh_missing` otherwise. */
 export function locateTrustedGh(searchPath: string, trust: UserTrust = realUserTrust()): string | undefined {
   const found = resolveGuardedToolAmong("gh", findTools("gh", searchPath), searchPath, trust);
   return found.ok ? found.real : undefined;
+}
+
+/**
+ * Why no `gh` can be started from `searchPath`: undefined when a trusted copy exists or none exists at all (the CLI is simply not installed); otherwise the fixed, path-free sentence of the first refused copy (a `gh` was found
+ * and refused). The caller reports `gh_untrusted` and logs it, so a refusal is never taken for a missing CLI.
+ */
+export function ghTrustRefusal(searchPath: string, trust: UserTrust = realUserTrust()): string | undefined {
+  const found = resolveGuardedToolAmong("gh", findTools("gh", searchPath), searchPath, trust);
+  return found.ok || found.missing ? undefined : found.reason;
 }
 
 /**

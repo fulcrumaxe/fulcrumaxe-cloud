@@ -220,6 +220,18 @@ export function judgeTrustedTool(found: string, io: CloserPythonIo, kind: "progr
   }
   return { ok: true, real, dir };
 }
+/**
+ * Whether a DIRECTORY on a search path can be left on a child's PATH under the same rule `judgeTrustedTool` applies to a file: its real path and every directory above it (the real one, and the one as named, and every directory that
+ * holds a link on the way) is owned by one of `owners` and closed (not changeable by its group or by others). A directory that is relative, does not resolve or cannot be read is not trusted. Nothing is started by this.
+ */
+export function judgeTrustedDir(dir: string, io: CloserPythonIo, options: JudgeOptions = {}): boolean {
+  if (!path.isAbsolute(dir)) return false;
+  const real = io.realPath(dir);
+  if (real === undefined || !path.isAbsolute(real)) return false;
+  const owners = options.owners ?? ROOT_ONLY;
+  for (const start of [real, path.dirname(path.normalize(dir)), ...linkHolders(dir, io)]) if (directoriesClosed(start, io, owners, options.privateGid) !== undefined) return false;
+  return true;
+}
 const PYTHON_REASON: Record<TrustRefusal, string> = { missing: CLOSER_PYTHON_MISSING, script: CLOSER_PYTHON_SCRIPT, owner: CLOSER_PYTHON_OWNER, writable: CLOSER_PYTHON_WRITABLE, parent: CLOSER_PYTHON_PARENT, unchecked: CLOSER_PYTHON_UNCHECKED, store: CLOSER_PYTHON_STORE };
 /**
  * The python3 the closer runs as: the real file behind the one the search found, and only when it passes `judgeTrustedTool`. There is no exemption for a path under the Nix store beyond that rule: the store's own owner and

@@ -1396,6 +1396,7 @@ export const GH_FAILURE_WORDS = {
   start_failed: "GitHub sign-in couldn't start on this server. Try again.",
   busy: "This server is already working on a sign-in. Try again in a minute.",
   gh_missing: "GitHub's command line isn't installed on this server.",
+  gh_untrusted: "GitHub's command line was found on this server but was not started, because it or a folder above it can be changed by other users. Remove group and other write permission from it and its folders (chmod g-w,o-w), or install it system-wide, then try again.",
   unsupported_platform: "GitHub sign-in isn't available on this server.",
   not_managed: "GitHub sign-in isn't available on this server.",
   bad_link: GH_LINK_LOST, no_link: GH_LINK_LOST, link_refused: GH_LINK_LOST, link_unsent: GH_LINK_LOST, invalid_relay: GH_LINK_LOST,

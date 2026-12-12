@@ -9,7 +9,7 @@
  * user owns, in directories only that user (or root) can change, adds no reach: that user's own processes could already do the same. A store program (Nix) is root-owned inside the multi-user store (mode 1775, the one exempt directory);
  * it is reached through the login's own profile links, which only that user can change, so the system-profile-only rule of the root rule is not applied here.
  */
-import { judgeTrustedTool, type CloserPythonIo, type TrustRefusal } from "./serviceSandbox.js";
+import { judgeTrustedDir, judgeTrustedTool, type CloserPythonIo, type TrustRefusal } from "./serviceSandbox.js";
 import { readHeadOrUndefined, readLinkOrUndefined, realPathOrUndefined, statOrUndefined } from "./probeHost.js";
 import { findTools } from "../daemon/nixShell.js";
 import { readFileSync } from "node:fs";
@@ -190,6 +190,19 @@ export function withFrontPathDirs(env: Record<string, string>, dirs: readonly st
   const lead = behind.filter((dir) => entries.includes(dir) && !dirs.includes(dir));
   const rest = entries.filter((entry) => !dirs.includes(entry) && !lead.includes(entry));
   return { ...env, PATH: [...lead, ...dirs, ...rest].join(path.delimiter) };
+}
+
+/**
+ * `env` with every PATH entry dropped that the user-owned rule does not trust (CWE-426): a directory that is relative, empty, owned by someone besides root or the login user, changeable by its group or by others, or under such a
+ * directory. The trusted entries keep their order (a repeated entry is kept once, at its first place). Used for the child of a program that was chosen as trusted (the `gh` and Claude sign-ins, the standard-tier supervisor), so a program that child starts by name (git, a browser
+ * opener, a helper) is never taken from a directory another user could have planted it in. An environment with no PATH is returned as it is. One helper for every such child.
+ */
+export function withoutUntrustedPathDirs(env: Record<string, string>, trust: UserTrust): Record<string, string> {
+  if (env.PATH === undefined) return env;
+  const owners = trust.uid === undefined ? [0] : [0, trust.uid];
+  const options = { owners, anyStorePath: true as const, ...(trust.privateGid === undefined ? {} : { privateGid: trust.privateGid }) };
+  const kept = env.PATH.split(path.delimiter).filter((entry, at, all) => entry !== "" && all.indexOf(entry) === at && judgeTrustedDir(entry, trust.io, options));
+  return { ...env, PATH: kept.join(path.delimiter) };
 }
 
 /**

@@ -11,7 +11,7 @@ import path from "node:path";
 import { GITHUB_LOGIN_PATTERN, GITHUB_SCOPE_NAMES, type GithubIdentityMessage } from "@fulcrumaxe/runner-protocol";
 import type { RunnerClient } from "./client.js";
 import { prepareWorkDir, type ClaudeLoginHost, type LoginChild } from "./claudeLogin.js";
-import { GH_TOKEN_ARGS, ghLaunchPlan } from "./ghLogin.js";
+import { GH_TOKEN_ARGS, GH_UNTRUSTED_LINE, ghLaunchPlan } from "./ghLogin.js";
 
 export const GITHUB_USER_URL = "https://api.github.com/user";
 export const GH_TOKEN_READ_LIMIT_MS = 30_000;
@@ -63,7 +63,10 @@ export function createGithubIdentity(config: {
     if (host === undefined || gh === undefined) return { kind: "absent" };
     // CWE-426: the CLI that is asked for the token is the trusted one, started with only trusted directories in front of its PATH; anything else is "could not be asked" and nothing is started.
     const plan = ghLaunchPlan(host, gh, false);
-    if (plan === undefined) return { kind: "error" };
+    if (plan === undefined) {
+      config.log(GH_UNTRUSTED_LINE);
+      return { kind: "error" };
+    }
     let child: LoginChild;
     try {
       child = host.launch({ file: gh, args: [...GH_TOKEN_ARGS], cwd: prepareWorkDir(path.join(config.stateDir, GH_WORK_DIR), config.uid), env: plan.env });
