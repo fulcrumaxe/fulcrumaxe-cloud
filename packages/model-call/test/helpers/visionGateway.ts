@@ -162,7 +162,7 @@ export const NO_TRAINING_PROVIDER_400: VisionReply = {
 export const WALLPAPER_BODY_FIELDS: ReadonlySet<string> = new Set(['model', 'messages', 'max_tokens', 'modalities', 'stream', 'providerOptions']);
 
 /** The body fields the prompt-writer request may carry (no modalities; a structured-output `response_format`). */
-export const WALLPAPER_PROMPT_BODY_FIELDS: ReadonlySet<string> = new Set(['model', 'messages', 'max_tokens', 'stream', 'response_format', 'providerOptions']);
+export const WALLPAPER_PROMPT_BODY_FIELDS: ReadonlySet<string> = new Set(['model', 'messages', 'max_tokens', 'stream', 'response_format', 'reasoning', 'providerOptions']);
 /** Both wallpaper calls through one gateway: the union of the two field sets (the fake checks the field set, not which call). */
 export const WALLPAPER_ALL_BODY_FIELDS: ReadonlySet<string> = new Set([...WALLPAPER_BODY_FIELDS, ...WALLPAPER_PROMPT_BODY_FIELDS]);
 

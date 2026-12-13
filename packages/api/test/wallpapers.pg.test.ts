@@ -760,6 +760,11 @@ describe('desktop wallpapers [pg]', () => {
           gw.replies.push(r);
         }, 'prompt_null', { finish_reason: 'length', text_length: 24 }],
         ['normalize_rejected:empty', () => gw.replies.push(idea('  ')), 'normalize_rejected:empty', { finish_reason: 'stop', text_length: 15 }],
+        ['prompt_null (all tokens spent on reasoning: empty content, finish_reason length)', () => {
+          const r = museReply({ content: '' });
+          (r.json as { choices: Array<{ finish_reason: string }> }).choices[0]!.finish_reason = 'length';
+          gw.replies.push(r);
+        }, 'prompt_null', { finish_reason: 'length', text_length: 0 }],
         ['normalize_rejected:empty (control characters only)', () => gw.replies.push(idea('\u0007\u0001')), 'normalize_rejected:empty', { finish_reason: 'stop' }],
         ['normalize_rejected:too_long', () => gw.replies.push(idea('SECRET-IDEA '.repeat(60))), 'normalize_rejected:too_long', { finish_reason: 'stop' }],
       ];
@@ -783,6 +788,16 @@ describe('desktop wallpapers [pg]', () => {
           out.mockRestore();
         }
       });
+    });
+
+    it('the prompt step asks the gateway for the lowest reasoning effort', async () => {
+      widen();
+      pricedMuse('row');
+      const p = await person();
+      gw.replies.push(idea(), wallpaperReply({ urls: [PNG_URL] }));
+      expect((await surprise(p)).status).toBe(201);
+      expect((gw.calls[0]!.body as { reasoning?: unknown }).reasoning).toEqual({ effort: 'minimal' });
+      expect((gw.calls[1]!.body as { reasoning?: unknown }).reasoning).toBeUndefined();
     });
 
     it('a fenced JSON reply (a model that ignores the schema) still yields the idea and the image', async () => {
