@@ -43,8 +43,15 @@ const procRead = {
 };
 /** Alive means there is a process that is not a zombie (a killed child waits to be reaped as `Z`). */
 const alive = (pid: number): boolean => {
-  const text = procRead.stat(pid);
-  return text !== undefined && text.slice(text.lastIndexOf(")") + 2, text.lastIndexOf(")") + 3) !== "Z";
+  let text: string;
+  try {
+    text = readFileSync(`/proc/${pid}/stat`, "utf8");
+  } catch (e) {
+    // Only "no such process" means gone. Any other failure to read (a busy host) tells us nothing, so it is not taken for a death.
+    const code = (e as NodeJS.ErrnoException).code;
+    return !(code === "ENOENT" || code === "ESRCH");
+  }
+  return text.slice(text.lastIndexOf(")") + 2, text.lastIndexOf(")") + 3) !== "Z";
 };
 const killPorts = {
   ...readProcessTable(procRead),
@@ -180,6 +187,17 @@ const until = async (cond: () => boolean, ms = 15_000): Promise<void> => {
   }
 };
 
+/** Waits until every pid is gone, then looks again after a short pause and accepts it only if they are still gone (one lone read that says "dead" is not trusted on a loaded host). */
+const gone = async (...pids: number[]): Promise<void> => {
+  const end = Date.now() + 10_000;
+  for (;;) {
+    await until(() => pids.every((p) => !alive(p)), Math.max(1, end - Date.now()));
+    await new Promise((r) => setTimeout(r, 50));
+    if (pids.every((p) => !alive(p))) return;
+    if (Date.now() > end) throw new Error("a process came back");
+  }
+};
+
 beforeEach(() => {
   dir = mkdtempSync(path.join(tmpdir(), "fx-fake-cli-pty-"));
   mkdirSync(path.join(dir, "bin"));
@@ -300,7 +318,7 @@ describe.skipIf(script === undefined || rm === undefined || sleep === undefined 
       expect(alive(cli) && alive(helper)).toBe(true);
       fire(CLAUDE_LOGIN_LIMIT_MS);
       await until(() => reports.some((x) => x.state === "failed" && x.failure_code === "timeout"));
-      await until(() => !alive(cli) && !alive(helper), 10_000);
+      await gone(cli, helper);
       expect([alive(cli), alive(helper)]).toEqual([false, false]);
     });
 
@@ -314,7 +332,7 @@ describe.skipIf(script === undefined || rm === undefined || sleep === undefined 
       nextCode = "junk-code-0000";
       expect(await r.code(REQ)).toEqual({ ok: true });
       await until(() => reports.some((x) => x.state === "failed" && x.failure_code === "invalid_code"));
-      await until(() => !alive(cli) && !alive(helper), 10_000);
+      await gone(cli, helper);
       expect([alive(cli), alive(helper)]).toEqual([false, false]);
     });
   }
@@ -328,6 +346,7 @@ describe.skipIf(script === undefined || rm === undefined || sleep === undefined 
     const [cli, helper] = [pidOf("cli.pid"), pidOf("child.pid")];
     fire(60_000);
     expect(await out).toEqual({ ok: false, refusal: "failed" });
-    await until(() => !alive(cli) && !alive(helper), 10_000);
+    await gone(cli, helper);
+    expect([alive(cli), alive(helper)]).toEqual([false, false]);
   });
 });
