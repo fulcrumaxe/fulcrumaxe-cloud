@@ -2,7 +2,7 @@ import { createCipheriv, createDecipheriv, generateKeyPairSync, randomBytes, ran
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { seedF2, type F2Fixture } from "@fx/db/test/helpers/members.js";
 import { sha256Hex } from "@fx/db/test/helpers/runnerFixtures.js";
-import { MACHINE_LOGIN_CAPABILITY, MACHINE_ONBOARDING_MIN_PROTOCOL, machineLoginCodePath, machineLoginReportPath, verifyMachineCommand, type MachineCommand } from "@fulcrumaxe/runner-protocol";
+import { ENGINE_TOKEN_LOGIN_CAPABILITY, MACHINE_LOGIN_CAPABILITY, MACHINE_ONBOARDING_MIN_PROTOCOL, machineLoginCodePath, machineLoginReportPath, verifyMachineCommand, type MachineCommand } from "@fulcrumaxe/runner-protocol";
 import { createJobSigner } from "@fx/runner";
 import {
   CLAIM_PATH, cancelClaudeLogin, claimRun, machineLoginCodeRun, machineLoginReportRun, readClaudeLogin, signOutOfClaude, startClaudeLogin, submitClaudeLoginCode,
@@ -69,11 +69,11 @@ describe("machine login: start, link, code, report, sign out [pg]", () => {
 
   interface Rn { id: string; key: TestKey; serverId: string | null }
   /** A runner of the account that lists machine_login_v1 at protocol 22, linked to a managed server in `needs_claude_login` unless `managed` is false. */
-  async function runner(f: F2Fixture, o: { managed?: boolean; capable?: boolean; protocol?: number } = {}): Promise<Rn> {
+  async function runner(f: F2Fixture, o: { managed?: boolean; capable?: boolean; engineToken?: boolean; protocol?: number } = {}): Promise<Rn> {
     const key = newKey();
     const id = await registerKey(h.admin, f.accountId, f.m1, key);
     await h.admin.query("UPDATE runners SET protocol_version = $2 WHERE id = $1", [id, o.protocol ?? MACHINE_ONBOARDING_MIN_PROTOCOL]);
-    await h.admin.query("INSERT INTO runner_capabilities (runner_id, account_id, capabilities) VALUES ($1, $2, $3::text[])", [id, f.accountId, o.capable === false ? [] : [MACHINE_LOGIN_CAPABILITY]]);
+    await h.admin.query("INSERT INTO runner_capabilities (runner_id, account_id, capabilities) VALUES ($1, $2, $3::text[])", [id, f.accountId, o.capable === false ? [] : o.engineToken === true ? [MACHINE_LOGIN_CAPABILITY, ENGINE_TOKEN_LOGIN_CAPABILITY] : [MACHINE_LOGIN_CAPABILITY]]);
     let serverId: string | null = null;
     if (o.managed !== false) {
       const cred = (await h.admin.query<{ id: string }>(`SELECT id FROM machine_provider_credentials WHERE account_id = $1 AND removed_at IS NULL`, [f.accountId])).rows[0]?.id
@@ -219,6 +219,59 @@ describe("machine login: start, link, code, report, sign out [pg]", () => {
     await h.admin.query("UPDATE machine_commands SET issued_at = now() - interval '20 minutes', expires_at = now() - interval '10 minutes' WHERE runner_id = $1", [lone.id]);
     expect(commandsOf(await claim(lone))).toEqual([]);
     expect((await cmds(lone.id))[0]!.state).toBe("expired");
+  });
+
+  it("bug 93: an engine_token start is stored with its purpose, delivered signed WITH the purpose, read back with it, and a host start is delivered exactly as before", async () => {
+    const f = await seedF2(h.admin);
+    const r = await runner(f, { engineToken: true });
+    const engine = await respond(() => startClaudeLogin(deps(), principal(f, f.o1), r.id, { purpose: "engine_token" }));
+    expect(engine).toMatchObject({ status: 200, body: { status: "pending", purpose: "engine_token" } });
+    const id = requestIdOf(engine);
+    expect((await h.admin.query<{ purpose: string }>("SELECT purpose FROM machine_login_requests WHERE id = $1", [id])).rows[0]!.purpose).toBe("engine_token");
+    expect((await h.admin.query<{ purpose: string }>("SELECT purpose FROM machine_commands WHERE request_id = $1", [id])).rows[0]!.purpose).toBe("engine_token");
+    expect(await read(f, f.o1, r)).toMatchObject({ body: { request: { request_id: id, purpose: "engine_token" } } });
+    // The same word again is the same live request; the other word is refused while it lives.
+    expect(requestIdOf(await respond(() => startClaudeLogin(deps(), principal(f, f.o1), r.id, { purpose: "engine_token" })))).toBe(id);
+    expect(await start(f, f.o1, r)).toMatchObject({ status: 409, body: { error: { code: "login_in_progress" } } });
+    // What the runner receives: the cloud's own signed command, checked with the runner's own verifier, names the purpose.
+    const delivered = commandsOf(await claim(r));
+    expect(delivered).toHaveLength(1);
+    expect(delivered[0]).toMatchObject({ kind: "claude_login_start", args: { request_id: id, purpose: "engine_token" } });
+    // A host start (no body, as the old client sends it) is the old command: no purpose in it.
+    await respond(() => cancelClaudeLogin(deps(), principal(f, f.o1), r.id));
+    const host = requestIdOf(await start(f, f.o1, r));
+    expect((await h.admin.query<{ purpose: string }>("SELECT purpose FROM machine_login_requests WHERE id = $1", [host])).rows[0]!.purpose).toBe("host");
+    const hostDelivered = commandsOf(await claim(r));
+    expect(hostDelivered[0]).toMatchObject({ kind: "claude_login_start", args: { request_id: host } });
+    expect(JSON.stringify(hostDelivered[0])).not.toContain("purpose\":\"engine_token");
+    expect(Object.keys((hostDelivered[0] as { args: object }).args)).toEqual(["request_id"]);
+  });
+
+  it("bug 93: an engine_token start needs the runner's latest hello to list engine_token_login_v1: a runner without it (an older build, a microVM machine, a machine lacking another part, a token already stored) gets 409 not_supported and nothing is queued, while a host start still works", async () => {
+    const f = await seedF2(h.admin);
+    const r = await runner(f); // lists machine_login_v1 only
+    expect(await respond(() => startClaudeLogin(deps(), principal(f, f.o1), r.id, { purpose: "engine_token" }))).toMatchObject({ status: 409, body: { error: { code: "not_supported" } } });
+    expect(await cmds(r.id)).toEqual([]);
+    expect((await h.admin.query("SELECT 1 FROM machine_login_requests WHERE runner_id = $1", [r.id])).rowCount).toBe(0);
+    expect(await respond(() => startClaudeLogin(deps(), principal(f, f.o1), r.id, { purpose: "host" }))).toMatchObject({ status: 200, body: { purpose: "host" } });
+    await respond(() => cancelClaudeLogin(deps(), principal(f, f.o1), r.id));
+    // The capability alone is not enough either: the machine-login relay must be listed too.
+    await h.admin.query("UPDATE runner_capabilities SET capabilities = ARRAY[$2]::text[] WHERE runner_id = $1", [r.id, ENGINE_TOKEN_LOGIN_CAPABILITY]);
+    expect(await respond(() => startClaudeLogin(deps(), principal(f, f.o1), r.id, { purpose: "engine_token" }))).toMatchObject({ status: 409, body: { error: { code: "not_supported" } } });
+    // Both listed: the start is accepted; the runner then drops the capability once the token is stored (a later hello), and a fresh start is refused again.
+    await h.admin.query("UPDATE runner_capabilities SET capabilities = ARRAY[$2, $3]::text[] WHERE runner_id = $1", [r.id, MACHINE_LOGIN_CAPABILITY, ENGINE_TOKEN_LOGIN_CAPABILITY]);
+    expect(await respond(() => startClaudeLogin(deps(), principal(f, f.o1), r.id, { purpose: "engine_token" }))).toMatchObject({ status: 200, body: { purpose: "engine_token" } });
+    await respond(() => cancelClaudeLogin(deps(), principal(f, f.o1), r.id));
+    await h.admin.query("UPDATE runner_capabilities SET capabilities = ARRAY[$2]::text[] WHERE runner_id = $1", [r.id, MACHINE_LOGIN_CAPABILITY]);
+    expect(await respond(() => startClaudeLogin(deps(), principal(f, f.o1), r.id, { purpose: "engine_token" }))).toMatchObject({ status: 409, body: { error: { code: "not_supported" } } });
+  });
+
+  it("bug 93: a purpose that is not one of the two words is 400 and queues nothing; no body at all is a host start", async () => {
+    const f = await seedF2(h.admin);
+    const r = await runner(f);
+    for (const bad of [{ purpose: "other" }, { purpose: "host", extra: 1 }, { purpose: 1 }, {}, [], "engine_token"]) expect(await respond(() => startClaudeLogin(deps(), principal(f, f.o1), r.id, bad)), JSON.stringify(bad)).toMatchObject({ status: 400 });
+    expect(await cmds(r.id)).toEqual([]);
+    expect(await respond(() => startClaudeLogin(deps(), principal(f, f.o1), r.id, null))).toMatchObject({ status: 200, body: { purpose: "host" } });
   });
 
   it("the link: only the claude.com origin is accepted and sealed; the owner reads it, a member cannot, and the sealed column is no plaintext", async () => {

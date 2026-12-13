@@ -12,7 +12,7 @@ import {
   KVM_NOTE, MACHINES_UNAVAILABLE, NO_MACHINES, ONLY_ADMINS_ADD, TABS, addSteps, createMachines, tierText, needsVmInstall, vmInstallNodes, VM_INSTALL_COMMAND, needsVmToken, VM_TOKEN_COMMAND, VM_TOKEN_LINE, VM_TOKEN_STAYS,
   BILLED_BY, CONNECT_FIRST, HETZNER_REFUSED, HETZNER_STEPS, ONLY_ADMINS_CREATE, ONLY_ADMINS_HETZNER, ONLY_ADMINS_SEE, PRICES_FAILED, SLOW_DOWN, TIER_NOTICE, availableIn, connectedText, createCreator, createSentence, createServers, offeredIn, priceLine, specsText, totalText, unlabelledText,
 } from "./runners-fleet.js";
-import { LOGOUT_SENTENCE, ONLY_ADMINS_ACT, REBOOT_SENTENCE, SERVER_WORDS, SLOW_WORDS, BOOT_STALLED_WORDS, bootFailedLine, createGhSignIn, GH_LOGOUT_SENTENCE, createSignIn, cancelSentence, deleteSentence, isStuck, nameMatches, moveProject, moveTargets, SWITCH_ACTION, loadSwitchTargets, switchProject, switchSentence, notConnectedYet, orphanSentence, serverAct, serverActions, serverLines, ADD_ENGINE, ENGINE_FULL, ENGINE_NO_PRICE, ENGINE_ONLY_OWNER, START_SENTENCE, STOP_SENTENCE, addEngine, engineSheetLine, readEnginePlan, stopStartAct, stopStartLines, createdNoticeOver, answeredOrAccepted } from "./runners-fleet.js";
+import { ENGINE_TOKEN_ACTION, ENGINE_TOKEN_WORDS, LOGOUT_SENTENCE, SIGNIN_ENABLES, ONLY_ADMINS_ACT, REBOOT_SENTENCE, SERVER_WORDS, SLOW_WORDS, BOOT_STALLED_WORDS, bootFailedLine, createGhSignIn, GH_LOGOUT_SENTENCE, createSignIn, cancelSentence, deleteSentence, isStuck, nameMatches, moveProject, moveTargets, SWITCH_ACTION, loadSwitchTargets, switchProject, switchSentence, notConnectedYet, orphanSentence, serverAct, serverActions, serverLines, ADD_ENGINE, ENGINE_FULL, ENGINE_NO_PRICE, ENGINE_ONLY_OWNER, START_SENTENCE, STOP_SENTENCE, addEngine, engineSheetLine, readEnginePlan, stopStartAct, stopStartLines, createdNoticeOver, answeredOrAccepted } from "./runners-fleet.js";
 import { retryWords } from "../_lib/api.js";
 import { PLACE_ACTION, REMOVE_ACTION, placeState, readLaunch } from "./runners-fleet.js";
 
@@ -338,7 +338,7 @@ function mountApp(contentEl, launchArg) {
     if (!f || !f.isAdmin) return;
     servers.loadCredential();
     // A server that waits for a Claude sign-in has its request read once, so a page opened mid-sign-in shows where it is; a live one is then followed by the panel itself.
-    servers.loadList().then(() => servers.list.items.filter((s) => s.runnerId).forEach((s) => (needsSignIn(s) && signin.load(s.runnerId, s.statusAt), s.ghLogin && gh.load(s.runnerId, s.statusAt))));
+    servers.loadList().then(() => servers.list.items.filter((s) => s.runnerId).forEach((s) => ((needsSignIn(s) || s.engineToken) && signin.load(s.runnerId, s.statusAt), s.ghLogin && gh.load(s.runnerId, s.statusAt))));
   }
   // D#893 PR-8b: the Fleet tab serves hosted pipeline runs, so it is there only for an account that has the pipeline. The Machines and Servers tabs always are.
   const visibleTabs = () => TABS.filter(([id]) => id !== "fleet" || surfaceOn("pipeline"));
@@ -768,11 +768,11 @@ function mountApp(contentEl, launchArg) {
   }
   function signInPanel(s, admin) {
     const id = s.runnerId;
-    const box = (...kids) => h("div", { class: "runners-signin", "data-testid": "runners-signin" }, ...kids);
+    const box = (...kids) => h("div", { class: "runners-signin", "data-testid": "runners-signin" }, ...kids, h("p", { class: "runners-muted", "data-testid": "runners-signin-enables" }, SIGNIN_ENABLES));
     if (!id) return box(h("p", { "data-testid": "runners-signin-wait" }, notConnectedYet(s.name)));
     const v = signin.get(id);
     const off = !admin || v.busy;
-    const start = (label) => h("span", { class: "runners-control" }, button(label, { id: sid(s, "signin"), "aria-disabled": off ? "true" : "false", "aria-describedby": admin ? null : sid(s, "signin-why"), "data-testid": "runners-signin-start" }, () => !off && signin.start(id)),
+    const start = (label, purpose) => h("span", { class: "runners-control" }, button(label, { id: sid(s, purpose ? "engine-token" : "signin"), "aria-disabled": off ? "true" : "false", "aria-describedby": admin ? null : sid(s, "signin-why"), "data-testid": purpose ? "runners-engine-token-start" : "runners-signin-start" }, () => !off && signin.start(id, purpose)),
       admin ? null : h("span", { id: sid(s, "signin-why"), class: "runners-reason runners-muted", "data-testid": "runners-reason" }, ONLY_ADMINS_ACT));
     const send = async () => {
       const code = input.value.trim();
@@ -794,7 +794,10 @@ function mountApp(contentEl, launchArg) {
       return box(v.authUrl ? h("a", { href: v.authUrl, target: "_blank", rel: "noopener noreferrer", class: "runners-link", "data-testid": "runners-signin-open" }, "Open Claude sign-in") : h("p", { "data-testid": "runners-signin-nolink" }, "Waiting for the link…"),
         h("label", { for: sid(s, "code") }, "Code from the sign-in page"), input, h("span", { class: "runners-actions" }, button("Send code", { id: sid(s, "send"), "aria-disabled": off ? "true" : "false", "data-testid": "runners-signin-send" }, send)), said);
     }
-    return box(v.words ? h("p", { class: "runners-error", role: "alert", "data-testid": "runners-signin-words" }, v.words) : null, start(v.words ? "Start again" : "Sign in to Claude on " + s.name), said);
+    const words = v.words ? h("p", { class: "runners-error", role: "alert", "data-testid": "runners-signin-words" }, v.words) : null;
+    // Bug 93: signed in for jobs but the engine is not connected: the second sign-in, in its own words. A server that still needs the first sign-in is offered that one only.
+    if (!needsSignIn(s) && s.engineToken) return box(words, h("p", { "data-testid": "runners-engine-token-words" }, ENGINE_TOKEN_WORDS), start(v.words ? "Start again" : ENGINE_TOKEN_ACTION(s.name), "engine_token"), said);
+    return box(words, start(v.words ? "Start again" : "Sign in to Claude on " + s.name), said);
   }
   function ghSignOut(s, from) {
     confirmSheet({ from, title: "Sign " + s.name + " out of GitHub?", body: h("p", null, GH_LOGOUT_SENTENCE), label: "Sign out", run: async () => ((await gh.logout(s.runnerId)) ? "" : gh.get(s.runnerId).error || "That didn't work. Try again."), done: afterAction(s, "Sign-out sent. This updates when the server next reports.") });
@@ -860,7 +863,7 @@ function mountApp(contentEl, launchArg) {
   }
   function serverExtras(s) {
     const admin = isAdmin();
-    if (s.runnerId && s.state === "ready" && s.claudeIn === "yes") signin.forget(s.runnerId); // the list shows it signed in: what was seen of its request is spent
+    if (s.runnerId && s.state === "ready" && s.claudeIn === "yes" && !s.engineToken) signin.forget(s.runnerId); // the list shows it signed in: what was seen of its request is spent
     const stuck = isStuck(s, Date.now());
     const n = notes.get(s.id);
     const acts = serverActions(s, { stuck, isAdmin: admin }).map((a) => {
@@ -894,7 +897,7 @@ function mountApp(contentEl, launchArg) {
     return [
       ...stopStartLines(s, s.failureCode).map((t, i) => h("p", { class: i === 0 && ["park_failed", "parked"].includes(s.state) && s.job ? "runners-error" : i === 0 && ["parking", "starting"].includes(s.state) ? "runners-note" : "runners-muted", "data-testid": "runners-stopstart-line" }, t)),
       ...serverLines(s, offlineOf(s), Date.now()).map((t) => h("p", { class: bootFailedLine(t) ? "runners-error" : t === SLOW_WORDS || t === BOOT_STALLED_WORDS ? "runners-note" : "runners-muted", "data-testid": "runners-server-line" }, t)),
-      hosted, needsSignIn(s) ? signInPanel(s, admin) : null, ghOn ? ghPanel(s, admin) : null,
+      hosted, (needsSignIn(s) || s.engineToken) ? signInPanel(s, admin) : null, ghOn ? ghPanel(s, admin) : null,
       acts.length ? h("div", { class: "runners-controls" }, acts) : null,
       n ? h("p", { class: n.bad ? "runners-error" : "runners-muted", role: n.bad ? "alert" : "status", "data-testid": "runners-server-note" }, n.text) : null,
     ];

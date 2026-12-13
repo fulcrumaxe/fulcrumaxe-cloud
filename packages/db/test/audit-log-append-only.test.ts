@@ -615,6 +615,8 @@ describe('audit_write / audit_write_system: append-only, unforgeable audit_log (
         '1216_app_install_secrets_write.sql',
         // 1217 (D#473 FA-17) restates 1215's account_purge_tables() and grants account_purger on its three new tables, so it goes with 1185.
         '1217_app_marketplace_submissions.sql',
+        // 1218 (bug 93) adds a column and a column grant to 1035's machine_login_requests and 1070's machine_commands, so it goes with them.
+        '1218_machine_login_purpose.sql',
       ];
       const AUDIT_WRITE_MIGRATIONS = allFiles.filter(
         (f) => BUILDS_ON_HELD_BACK.includes(f) || isAuditWriteMigration(readFileSync(path.join(DEFAULT_MIGRATIONS_DIR, f), 'utf8')),

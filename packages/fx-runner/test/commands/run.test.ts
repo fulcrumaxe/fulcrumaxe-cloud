@@ -2376,8 +2376,8 @@ describe("D#587 B-5b-3a: the microVM engine in the composed daemon", () => {
 
     // D#587 bug 21 PR4: the capability table. A standard-tier machine lists the pair only with a user scope, the supervisor switch and a readable model token; each missing part alone keeps it off.
     const FAKE_VM_TOKEN = ["sk-ant-", "oat01-", "RUNTABLEFAKE0123456789abcd"].join("");
-    const listedWith = async (host: Partial<RunHost>, controllers = "cpu memory pids", outcome?: Parameters<typeof scopedHost>[1]): Promise<{ session: boolean; refresh: boolean; line: string | undefined }> => {
-      enableMicrovm("os_sandbox");
+    const listedWith = async (host: Partial<RunHost>, controllers = "cpu memory pids", outcome?: Parameters<typeof scopedHost>[1], engineKind: "microvm" | "os_sandbox" = "os_sandbox"): Promise<{ session: boolean; refresh: boolean; tokenLogin: boolean; line: string | undefined }> => {
+      enableMicrovm(engineKind);
       const clock = manualClock();
       cloud.seen.length = 0;
       // The throw-away scope the probe starts needs a real python3 and systemd; here only that one probe is answered (exit 0), every other call goes to the real capture. Faked: systemd-run (see the PR's "Not run for real").
@@ -2391,7 +2391,7 @@ describe("D#587 B-5b-3a: the microVM engine in the composed daemon", () => {
         await new Promise((resolve) => setTimeout(resolve, 10));
       }
       const all = hellos().flatMap((h) => h.capabilities ?? []);
-      const result = { session: all.includes("engine_session_v1"), refresh: all.includes("repo_token_refresh_v1"), line: run.out.find((l) => l.includes("engine sessions are not listed")) };
+      const result = { session: all.includes("engine_session_v1"), refresh: all.includes("repo_token_refresh_v1"), tokenLogin: all.includes("engine_token_login_v1"), line: run.out.find((l) => l.includes("engine sessions are not listed")) };
       expect((await stop(run)).code).toBe(0);
       return result;
     };
@@ -2411,6 +2411,17 @@ describe("D#587 B-5b-3a: the microVM engine in the composed daemon", () => {
       const noScope = await listedWith({ engineSupervise: true, vmEnvToken: () => FAKE_VM_TOKEN }, "cpu");
       expect(noScope).toMatchObject({ session: false, refresh: false });
     }, 120_000);
+
+    // D#587 bug 93: engine_token_login_v1 (the cloud's offer of the separate "Allow engine sessions" sign-in) is listed only when the token is the ONLY missing part, on a managed standard-tier machine.
+    it("engine_token_login_v1: listed on a managed standard-tier machine whose only missing part is the token; with the token present (session listed), a part besides the token missing, an unmanaged machine, or the microVM engine it is not", async () => {
+      const managed = { managedServer: () => true };
+      expect(await listedWith({ ...managed, engineSupervise: true })).toMatchObject({ session: false, tokenLogin: true });
+      expect(await listedWith({ ...managed, engineSupervise: true, vmEnvToken: () => FAKE_VM_TOKEN })).toMatchObject({ session: true, tokenLogin: false });
+      expect(await listedWith({ ...managed, engineSupervise: false })).toMatchObject({ tokenLogin: false }); // supervisor and token missing
+      expect(await listedWith({ ...managed, engineSupervise: true }, "cpu")).toMatchObject({ tokenLogin: false }); // scope and token missing
+      expect(await listedWith({ managedServer: () => false, engineSupervise: true })).toMatchObject({ tokenLogin: false }); // not a managed server
+      expect(await listedWith({ ...managed, engineSupervise: true }, "cpu memory pids", undefined, "microvm")).toMatchObject({ tokenLogin: false }); // the microVM sign-in stores the token itself
+    }, 240_000);
 
     it("the capability follows the token with no restart: stored after start-up it is listed on a later hello, removed it is dropped", async () => {
       let tok: string | undefined;

@@ -1781,6 +1781,7 @@ export interface Operations {
         }) | (null);
         claude_signed_in: boolean | null;
         gh_login: boolean;
+        engine_token_login: boolean;
         gh_signed_in_login: string | null;
         created_at: string;
         runner_id: (string) | (null);
@@ -1844,6 +1845,7 @@ export interface Operations {
       }) | (null);
       claude_signed_in: boolean | null;
       gh_login: boolean;
+      engine_token_login: boolean;
       gh_signed_in_login: string | null;
       created_at: string;
       runner_id: (string) | (null);
@@ -1955,6 +1957,7 @@ export interface Operations {
       }) | (null);
       claude_signed_in: boolean | null;
       gh_login: boolean;
+      engine_token_login: boolean;
       gh_signed_in_login: string | null;
       created_at: string;
       runner_id: (string) | (null);

@@ -1044,8 +1044,15 @@ export const notConnectedYet = (name) => name + " has not connected yet. Sign-in
 export const CODE_REFUSED = "Claude didn't accept that code. Start again";
 export const LINK_EXPIRED = "That sign-in link expired. Start again";
 export const SIGNIN_FAILED = "The sign-in didn't finish. Start again";
+/** Bug 93: the sign-in finished in Claude but the server could not keep the result (no token came back, it was the wrong shape, or its file could not be written). */
+export const TOKEN_NOT_SAVED = "Claude accepted the sign-in but the server couldn't keep the result. Start again";
+/** Bug 93: what signing a server in to Claude enables, said beside the sign-in and the sign-out. */
+export const SIGNIN_ENABLES = "Signing in lets this server run your jobs on your Claude subscription. The sign-in stays on the server and is never sent to us.";
+/** Bug 93: a Standard server's engine runs on a second, separate Claude credential, made by a second sign-in. Shown only while the server is signed in for jobs and does not yet list the engine. */
+export const ENGINE_TOKEN_ACTION = (name) => "Connect the engine to Claude on " + name;
+export const ENGINE_TOKEN_WORDS = "This server is signed in to Claude for jobs, but its engine is not connected yet. Connecting is one more Claude sign-in that gives only the engine its own token. The token stays on the server and is never sent to us.";
 export const REBOOT_SENTENCE = "Hetzner restarts this server now. Work running on it stops and starts again when it is back, usually within a few minutes. Nothing is deleted and the price doesn't change.";
-export const LOGOUT_SENTENCE = "Claude is signed out on this server when it next checks in. Work that needs Claude waits until you sign in again.";
+export const LOGOUT_SENTENCE = "Claude is signed out on this server when it next checks in. Work that needs Claude waits until you sign in again. The Claude token the server kept for your project's engine is removed too.";
 const COSTS = (cost) => (cost ? " It stops costing " + cost + "." : "");
 export const deleteSentence = (cost) => "This deletes the server and its firewall at Hetzner, and everything on its disk. It can't be undone." + COSTS(cost);
 export const orphanSentence = (cost) => "This deletes the server and its firewall at Hetzner, and everything on its disk. It can't be undone." + COSTS(cost);
@@ -1056,7 +1063,7 @@ export function readServerMore(s) {
   const t = (v) => (typeof v === "string" ? v : "");
   const known = Array.isArray(s.placed_projects);
   const placed = known ? s.placed_projects.filter((p) => p && typeof p.repo_id === "string" && UUID.test(p.repo_id)).map((p) => ({ id: p.repo_id, name: t(p.name).trim() || "Unnamed project" })) : [];
-  return { state: Object.hasOwn(SERVER_WORDS, s.status) ? s.status : "", runnerId: typeof s.runner_id === "string" && UUID.test(s.runner_id) ? s.runner_id : "", statusAt: t(s.status_at), lastSeen: t(s.last_seen_at), kept: s.kept === true, ...jobField(s.job), failureCode: t(s.failure_code), ...bootField(s.boot), ghLogin: s.gh_login === true, ghSignedIn: typeof s.gh_signed_in_login === "string" && /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/.test(s.gh_signed_in_login) ? s.gh_signed_in_login : "", claudeIn: s.claude_signed_in === true ? "yes" : s.claude_signed_in === false ? "no" : "", placed, placedKnown: known, cost: costOf(s.price), keyId: Number.isSafeInteger(s.ssh_key_id) && s.ssh_key_id > 0 ? s.ssh_key_id : 0, ipv4: /^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$/.test(t(s.public_ipv4)) ? s.public_ipv4 : "" };
+  return { state: Object.hasOwn(SERVER_WORDS, s.status) ? s.status : "", runnerId: typeof s.runner_id === "string" && UUID.test(s.runner_id) ? s.runner_id : "", statusAt: t(s.status_at), lastSeen: t(s.last_seen_at), kept: s.kept === true, ...jobField(s.job), failureCode: t(s.failure_code), ...bootField(s.boot), ghLogin: s.gh_login === true, engineToken: s.engine_token_login === true, ghSignedIn: typeof s.gh_signed_in_login === "string" && /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/.test(s.gh_signed_in_login) ? s.gh_signed_in_login : "", claudeIn: s.claude_signed_in === true ? "yes" : s.claude_signed_in === false ? "no" : "", placed, placedKnown: known, cost: costOf(s.price), keyId: Number.isSafeInteger(s.ssh_key_id) && s.ssh_key_id > 0 ? s.ssh_key_id : 0, ipv4: /^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$/.test(t(s.public_ipv4)) ? s.public_ipv4 : "" };
 }
 const minutesSince = (iso, nowMs) => {
   const t = Date.parse(iso);
@@ -1229,6 +1236,7 @@ const ACTION_BY_CODE = {
   not_configured: SERVERS_UNAVAILABLE,
   machine_kek_unset: SERVERS_UNAVAILABLE,
   not_managed_server: "We can only sign in to Claude for servers we made. Sign in in this machine's own terminal",
+  login_in_progress: "Another Claude sign-in is already running on this server. Finish or cancel it first",
   not_supported: "This server's runner can't sign in to Claude from here yet. Update it first",
   runner_revoked: "This server's runner was removed",
   no_login_waiting: "No sign-in is waiting for a code. Start again",
@@ -1340,7 +1348,7 @@ export function readLogin(b, statusAt, watched = false) {
   if (!r || typeof r !== "object" || ![...LIVE_LOGIN, "done", "failed", "expired"].includes(r.status)) return NO_LOGIN;
   if (r.status === "done" && !watched) return NO_LOGIN;
   if (!LIVE_LOGIN.includes(r.status) && Date.parse(r.expires_at) <= Date.parse(statusAt)) return NO_LOGIN; // an outcome older than the server's current state is history
-  const words = r.status === "expired" || r.failure_code === "timeout" ? LINK_EXPIRED : r.failure_code === "invalid_code" ? CODE_REFUSED : r.status === "failed" ? SIGNIN_FAILED : "";
+  const words = r.status === "expired" || r.failure_code === "timeout" ? LINK_EXPIRED : r.failure_code === "invalid_code" ? CODE_REFUSED : ["no_token", "token_format", "token_unsaved"].includes(r.failure_code) ? TOKEN_NOT_SAVED : r.status === "failed" ? SIGNIN_FAILED : "";
   return { status: r.status, authUrl: r.status === "awaiting_code" && typeof r.auth_url === "string" && CLAUDE_AUTH_URL.test(r.auth_url) ? r.auth_url : "", words };
 }
 /**
@@ -1392,7 +1400,7 @@ export function createSignIn({ call = api, signal, onChange = () => {}, every = 
     get, load,
     /** The server list shows this runner signed in, so what this page saw of its request is spent: a later sign-out starts clean. Repaints nothing. */
     forget(id) { by.delete(id); since.delete(id); },
-    async start(id) { if (await step(id, "login")) await load(id); },
+    async start(id, purpose) { if (await step(id, "login", purpose === undefined ? undefined : { purpose })) await load(id); },
     async sendCode(id, code) { if (await step(id, "login/code", { code })) await load(id); },
     logout: (id) => step(id, "logout"),
     stop() { if (timer !== null) clearTimer(timer); timer = null; },

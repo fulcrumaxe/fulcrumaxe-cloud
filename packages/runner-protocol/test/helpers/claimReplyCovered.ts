@@ -49,6 +49,7 @@ export const COVERED: Record<string, string> = {
   "machine_commands.command.kind": ENVELOPE,
   "machine_commands.command.args": CONTAINER,
   "machine_commands.command.args.request_id": ENVELOPE,
+  "machine_commands.command.args.purpose": ENVELOPE, // D#587 bug 93: the one word `engine_token`, a fixed short string
   "machine_commands.key_id": ENVELOPE,
   "machine_commands.signature": ENVELOPE,
   retry_after: ENVELOPE,

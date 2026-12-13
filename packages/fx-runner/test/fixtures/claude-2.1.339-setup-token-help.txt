@@ -1,0 +1,8 @@
+# Recorded 12-13 by the owner on their machine: claude --version -> "2.1.339 (Claude Code)"
+# claude setup-token --help (stdout, verbatim):
+Usage: claude setup-token [options]
+
+Set up a long-lived authentication token (requires Claude subscription)
+
+Options:
+  -h, --help  Display help for command
