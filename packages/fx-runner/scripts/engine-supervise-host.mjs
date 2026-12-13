@@ -6,6 +6,9 @@ import { createHash } from "node:crypto";
 import { readdirSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { createGuestSession, CHANNEL_SOCKET, SESSION_READY_LINE } from "../src/engineHost/guestSession.ts";
+import { trustBelowJudgedRoot } from "../src/engineHost/venvPath.ts";
+import { realUserTrust } from "../src/sandbox/userOwnedTools.ts";
+import { MICROVM_ENV_NAMES } from "../src/vm/sandboxd/guestEnv.ts";
 
 const statFields = (pid) => {
   try {
@@ -121,10 +124,41 @@ export function runInGuest(spec, inner) {
   });
 }
 
+/**
+ * D#587 bug 99: two names the runner sets for the standard-tier supervisor, read by `__engine-supervise` only and never passed on to a host. `FX_ENGINE_HOST_PATH` is the PATH the runner built for it, already judged with the
+ * user-owned rule OUTSIDE the sandbox (`setup/hostGuest.ts`); `FX_ENGINE_TRUSTED_ROOT` is the session root's real path, judged there the same way. They exist because the supervisor cannot judge either itself: it runs in the
+ * outer bubblewrap's user namespace, where every root-owned directory shows as the overflow uid, so the program's own entry filter (`bin/entryPath.mjs`) drops every PATH entry and deletes PATH, and no `.venv/bin` passes.
+ */
+export const HOST_PATH_VAR = "FX_ENGINE_HOST_PATH";
+export const TRUSTED_ROOT_VAR = "FX_ENGINE_TRUSTED_ROOT";
+const CONTROL = /[\u0000-\u001f\u007f]/;
+
+/**
+ * The host environment `__engine-supervise` hands the supervisor: the microVM table's names, each read by name through `lookup`, with PATH replaced by `hostPath` (the value of `FX_ENGINE_HOST_PATH`) when the runner set it
+ * (the entry filter may have removed the process's own PATH, see above). Without it the process's own PATH is used, if any is left. A value with a control character is not taken.
+ * @param {(name: string) => string | undefined} lookup
+ * @param {string | undefined} hostPath
+ * @returns {Record<string, string>}
+ */
+export function engineSuperviseEnv(lookup, hostPath) {
+  const env = Object.fromEntries([...MICROVM_ENV_NAMES].map((name) => [name, lookup(name)]).filter(([, value]) => typeof value === "string"));
+  if (typeof hostPath === "string" && hostPath !== "" && !CONTROL.test(hostPath)) env.PATH = hostPath;
+  return env;
+}
+
+/**
+ * The trust rule the supervisor judges the checkout's `.venv/bin` with: the real one, with the directories above the runner-judged session root (`trustedRoot`, the value of `FX_ENGINE_TRUSTED_ROOT`) taken as checked (`trustBelowJudgedRoot`).
+ * @param {string | undefined} trustedRoot
+ */
+export function engineSuperviseTrust(trustedRoot, trust = realUserTrust()) {
+  return trustBelowJudgedRoot(trust, trustedRoot);
+}
+
 /** @returns {import("../src/engineHost/guestSession.ts").GuestRuntime} */
-export function guestRuntime({ claudePath, env, repoTokenFile = undefined, inner = loadInnerLaunch(innerLaunchOf()) }) {
+export function guestRuntime({ claudePath, env, repoTokenFile = undefined, trust = undefined, inner = loadInnerLaunch(innerLaunchOf()) }) {
   return {
     repoTokenFile,
+    ...(trust === undefined ? {} : { trust }),
     runProcess: (spec) => runInGuest(spec, inner),
     uid: process.getuid?.() ?? -1,
     ownPid: process.pid,
@@ -190,9 +224,9 @@ export function guestRuntime({ claudePath, env, repoTokenFile = undefined, inner
  * Runs the supervisor until then: the state directory (0700, made when missing) holds the log, the spool, the handle and `session.json`; the channel socket is `socket` or `<dir>/channel.sock`.
  * Prints `SESSION_READY_LINE` once it listens. A SIGTERM is a `machine_shutdown` stop (the credential is wiped, then the host ends).
  */
-export async function runEngineSupervise({ dir, claudePath, env, socket, out = (line) => process.stdout.write(`${line}\n`), tune = (runtime) => runtime }) {
+export async function runEngineSupervise({ dir, claudePath, env, socket, trust = undefined, out = (line) => process.stdout.write(`${line}\n`), tune = (runtime) => runtime }) {
   // ON-18: the repository token lives in one file on a tmpfs: the unit's own (standard tier) or the guest's shared memory directory
-  const session = createGuestSession({ dir, runtime: tune(guestRuntime({ claudePath, env, repoTokenFile: process.env.FX_ENGINE_REPO_TOKEN_FILE ?? "/dev/shm/fx-engine-repo-token" })) });
+  const session = createGuestSession({ dir, runtime: tune(guestRuntime({ claudePath, env, trust, repoTokenFile: process.env.FX_ENGINE_REPO_TOKEN_FILE ?? "/dev/shm/fx-engine-repo-token" })) });
   const listening = await session.serve(socket ?? path.join(dir, CHANNEL_SOCKET));
   out(SESSION_READY_LINE);
   const signals = ["SIGTERM", "SIGINT", "SIGHUP"];

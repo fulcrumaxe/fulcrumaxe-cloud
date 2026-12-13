@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, writeFileSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, symlinkSync, writeFileSync, rmSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { expect, it } from "vitest";
@@ -279,6 +279,37 @@ describeReal("the engine session's supervisor on the standard tier (real bubblew
       await finish(ok);
     }
   }, 120_000);
+
+  it("10 (D#587 bug 99): the host the real __engine-supervise starts gets a PATH of the checkout's .venv/bin, then the gh shim, then the runner's PATH; a plain gh resolves to the shim and runs with the token file's token", async () => {
+    // a PATH of its own for this case: the private programs plus a gh STAND-IN (the rig never reaches a real gh); the stand-in says only whether GH_TOKEN was set, never a value
+    const ghBin = mkdtempSync(path.join(base, "gh-bin-"));
+    for (const name of readdirSync(privateBin)) symlinkSync(readlinkSync(path.join(privateBin, name)), path.join(ghBin, name));
+    writeFileSync(path.join(ghBin, "gh"), '#!/bin/sh\nif [ -n "${GH_TOKEN:-}" ]; then echo "gh-standin token"; else echo "gh-standin no-token"; fi\n', { mode: 0o755 });
+    const w = world({ searchPath: ghBin });
+    try {
+      await begin(w);
+      configure(w, { mode: "ok", whichGh: true });
+      mkdirSync(path.join(w.work, ".venv", "bin"), { recursive: true });
+      await w.parts.putToken(w.name, Buffer.from("rig-fake-repo-token"));
+      await expect(w.client().tick("loop")).resolves.toEqual({ started: true });
+      const gh = await until("the gh record", () => records(w.work).find((r) => r["event"] === "gh"));
+      const start = records(w.work).find((r) => r["event"] === "start");
+      const shimDir = path.join(w.engineDir, "gh-shim");
+      // the order the host needs: the checkout's venv (trusted: the runner judged the session root), then the shim, then the runner's own PATH
+      expect(start?.["path"]).toBe([path.join(w.work, ".venv", "bin"), shimDir, ghBin].join(":"));
+      expect(gh["which"]).toBe(path.join(shimDir, "gh"));
+      expect(gh["version"]).toBe("gh-standin token");
+      // the shim exists in the supervisor's own directory and runs the gh found on the runner's PATH
+      expect(lstatSync(path.join(shimDir, "gh")).isFile()).toBe(true);
+      expect(readFileSync(path.join(shimDir, "gh"), "utf8")).toContain(`exec '${path.join(ghBin, "gh")}' "$@"`);
+      // the runner's two judged names stop at the supervisor; the token stays out of the environment
+      const names = gh["names"] as string[];
+      expect(names).toContain("FX_ENGINE_REPO_TOKEN_FILE");
+      for (const name of ["FX_ENGINE_HOST_PATH", "FX_ENGINE_TRUSTED_ROOT", "GH_TOKEN", "FX_ENGINE_LAUNCH_BW"]) expect(names).not.toContain(name);
+    } finally {
+      await finish(w);
+    }
+  }, 90_000);
 
   it("runs on a private PATH: no real claude, gh or credential helper is reachable", () => {
     for (const name of ["claude", "gh", "git-credential-store"]) expect(existsSync(path.join(privateBin, name))).toBe(false);

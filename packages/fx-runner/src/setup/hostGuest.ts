@@ -189,6 +189,20 @@ const supervisorWrapper = (self: readonly string[], relay: boolean): string => {
   ].join("\n");
 };
 
+/**
+ * D#587 bug 99: what the runner judges for a held supervisor, here where owners read true, and hands it by name (read by `__engine-supervise` only, `scripts/engine-supervise-host.mjs`). Inside the outer bubblewrap's user
+ * namespace every root-owned directory shows as the overflow uid, so the supervisor's own entry filter drops its whole PATH and no `.venv/bin` can pass the trust rule there.
+ *  - `FX_ENGINE_HOST_PATH`: the PATH this command already carries, filtered by the user-owned rule (`withoutUntrustedPathDirs` above); none when it has none.
+ *  - `FX_ENGINE_TRUSTED_ROOT`: the session root's real path, only when it and every directory above it pass the same rule (another account cannot plant a `.venv` there).
+ */
+export function supervisorJudgedEnv(env: Record<string, string>, root: string, trust: UserTrust): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (env["PATH"] !== undefined && env["PATH"] !== "") out["FX_ENGINE_HOST_PATH"] = env["PATH"];
+  const real = trust.io.realPath(root);
+  if (real !== undefined && withoutUntrustedPathDirs({ PATH: real }, trust)["PATH"] === real) out["FX_ENGINE_TRUSTED_ROOT"] = real;
+  return out;
+}
+
 const lstatOrUndefined =(target: string): ReturnType<typeof lstatSync> | undefined => {
   try {
     return lstatSync(target);
@@ -357,7 +371,7 @@ export function createHostGuest(deps: HostGuestDeps, name: string, root: string)
         const program = realpathSync(probe.tool);
         const sha = (bytes: Buffer): string => createHash("sha256").update(bytes).digest("hex");
         Object.assign(env, { FX_ENGINE_LAUNCH_BW: program, FX_ENGINE_LAUNCH_FILTER: filterFile, FX_ENGINE_LAUNCH_BW_SHA256: sha(readFileSync(program)), FX_ENGINE_LAUNCH_FILTER_SHA256: sha(filter) });
-      }
+        Object.assign(env, supervisorJudgedEnv(baseEnv, root, deps.trust ?? realUserTrust()));      }
       const launch = sandboxLaunch(inputNow, settings, deps.searchPath, ["sh", "-c", supervisor ? supervisorProgram : bubblewrap ? filteredProgram : plainProgram, "fx-egress", socket, ...(bubblewrap ? [probe.tool] : []), ...(filterFile === undefined ? [] : [filterFile]), ...(supervisor && deps.modelRelay !== undefined ? [reverseSocketPath(egressDir)] : []), params.cmd, ...(params.args ?? [])], deps.host, files);
       if (!launch.ok) throw new HostGuestRefused("sandbox_unavailable");
       let argv: string[];

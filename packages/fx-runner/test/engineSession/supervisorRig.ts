@@ -129,7 +129,12 @@ if (cfg.ignoreTerm) process.on("SIGTERM", () => {});
 const rec = (o) => fs.appendFileSync(path.join(process.cwd(), "record.jsonl"), JSON.stringify(o) + "\\n");
 const out = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
 (async () => {
-  rec({ event: "start", pid: process.pid, pidns: fs.readlinkSync("/proc/self/ns/pid"), seccomp: (fs.readFileSync("/proc/self/status", "utf8").match(/^Seccomp:\\s*(\\d)/m) || [])[1] });
+  rec({ event: "start", pid: process.pid, pidns: fs.readlinkSync("/proc/self/ns/pid"), seccomp: (fs.readFileSync("/proc/self/status", "utf8").match(/^Seccomp:\\s*(\\d)/m) || [])[1], path: process.env.PATH ?? null });
+  // D#587 bug 99: what a plain \`gh\` resolves to from the host's PATH, and whether it runs (the shell is looked up by name too, as the engine's scripts do)
+  if (cfg.whichGh) {
+    const sh = (line) => { try { return require("child_process").execFileSync("sh", ["-c", line], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim(); } catch (e) { return "ERR:" + (e.status ?? e.code); } };
+    rec({ event: "gh", which: sh("command -v gh"), version: sh("gh --version"), names: Object.keys(process.env).sort() });
+  }
   if (cfg.mode === "probe") await probe();
   out({ type: "system", subtype: "init", session_id: "${SID}", permissionMode: "auto", apiKeySource: "none" });
   if (cfg.mode === "crash") process.exit(3);
@@ -201,14 +206,14 @@ afterAll(() => {
 }
 
 /** One session's world: its own cache directory and jobs root, the host guest's deps and the session's parts. */
-export function world(options: { supervise?: boolean; filter?: HostGuestDeps["filter"] } = {}) {
+export function world(options: { supervise?: boolean; filter?: HostGuestDeps["filter"]; searchPath?: string } = {}) {
   const id = process.pid * 100 + counter++; // the repository id of this session: its scope is `fx-engine-session-<id>`
   const cacheDir = path.join(base, "sessions", `r${String(id)}`);
   const jobsRoot = path.join(cacheDir, "engine-sessions", "roots");
   mkdirSync(path.dirname(jobsRoot), { recursive: true, mode: 0o700 });
   writeFileSync(path.join(cacheDir, "mirror.txt"), SENTINEL); // another job's file in the denied cache directory
   const guest: HostGuestDeps = {
-    start: spawnIn, host: withRootTrust(createSandboxHost(async () => ({ code: null, stdout: "", stderr: "", timedOut: false }))), platform: "linux", home, stateDir, binaryDir: engineBin, jobsRoot, cacheDir, searchPath: privateBin,
+    start: spawnIn, host: withRootTrust(createSandboxHost(async () => ({ code: null, stdout: "", stderr: "", timedOut: false }))), platform: "linux", home, stateDir, binaryDir: engineBin, jobsRoot, cacheDir, searchPath: options.searchPath ?? privateBin,
     selfCommand: [process.execPath, bundle], uid: process.getuid?.(), closer: { ok: true, python3: (tools as NonNullable<typeof tools>).python3 }, scope: { tools: tools as NonNullable<typeof tools>, runtimeDir: XDG as string, budget: { memoryBytes: 2 * 1024 ** 3, tasks: 256 } },
     ...(options.filter === undefined ? {} : { filter: options.filter }),
   };
