@@ -44,8 +44,7 @@ import { realUserTrust } from "../src/sandbox/userOwnedTools.js";
 import { isManagedServer } from "../src/daemon/managedServer.js";
 import { openLaunchDir } from "../src/launchDir.js";
 import { vmBuildHost } from "../scripts/vm-host.mjs";
-import { runEngineSupervise } from "../scripts/engine-supervise-host.mjs";
-import { MICROVM_ENV_NAMES } from "../src/vm/sandboxd/guestEnv.js";
+import { engineSuperviseEnv, engineSuperviseTrust, runEngineSupervise } from "../scripts/engine-supervise-host.mjs";
 import { readMemAvailableBytes, vmHostFacts, vmHostFactsWithHelper } from "../scripts/vm-facts.mjs";
 import { kernelFacts, resolver } from "../scripts/preflight-facts.mjs";
 import { createVmInstallHosts } from "../scripts/vm-install-host.mjs";
@@ -559,7 +558,10 @@ runCli({
       : runEngineSupervise({
           dir: process.env.FX_ENGINE_DIR ?? path.join(process.cwd(), ".fx-engine"),
           claudePath: process.env.FX_ENGINE_CLAUDE,
-          env: Object.fromEntries([...MICROVM_ENV_NAMES].map((name) => [name, process.env[name]]).filter(([, value]) => value !== undefined)),
+          // D#587 bug 99: PATH comes from the runner's FX_ENGINE_HOST_PATH (this program's own PATH was emptied by the entry filter, which cannot judge owners in the sandbox's user namespace), and the `.venv/bin` trust from FX_ENGINE_TRUSTED_ROOT
+          // every variable is read by name (test/cli/cli.test.ts): the table's names through the lookup, the two judged names directly
+          env: engineSuperviseEnv((name) => process.env[name], process.env.FX_ENGINE_HOST_PATH),
+          trust: engineSuperviseTrust(process.env.FX_ENGINE_TRUSTED_ROOT),
         }).then((code) => process.exit(code)), // the program ENDS after a stop or crash_loop (no credential copy may outlive it), open handles or not
   // A file holding the Vercel protection bypass secret, for a staging or protected-preview cloud. Only the path is read here; src/protectionBypass.ts reads the file.
   protectionBypassFile: process.env.FX_RUNNER_PROTECTION_BYPASS_FILE,

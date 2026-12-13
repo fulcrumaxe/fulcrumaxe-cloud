@@ -332,6 +332,19 @@ describe("token_put github (the repository token file)", () => {
     expect(readFileSync(path.join(r.dir, HOST_LOG_FILE), "latin1")).not.toContain(REPO_TOKEN);
   });
 
+  it("D#587 bug 99: a session given no PATH makes no shim and says so in its log (the skip was silent, and a live session ran on a gh with no login)", async () => {
+    const dir = tempDir("fx-gs-nopath-");
+    const r = rig("ok", (rt) => {
+      const { PATH: _gone, ...env } = rt.env;
+      return { ...rt, env, repoTokenFile: path.join(dir, "repo-token") };
+    });
+    await r.ask({ op: "token_put", name: "claude", size: TOKEN.length }, tokenBody());
+    await r.ask({ op: "tick", kind: "loop" });
+    await until(() => r.starts().length === 1, "the host to start");
+    expect(existsSync(path.join(r.dir, "gh-shim"))).toBe(false);
+    expect(readFileSync(path.join(r.dir, HOST_LOG_FILE), "latin1")).toContain("gh_shim_skipped (the session has no PATH)");
+  });
+
   it("refuses a bad body (size mismatch, a space, too long) and leaves the file as it was", async () => {
     const { file, r } = withFile();
     await r.ask(...github());

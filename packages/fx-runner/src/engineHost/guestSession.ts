@@ -226,7 +226,7 @@ export function createGuestSession(options: GuestSessionOptions): GuestSession {
     const shim = prepareGhShim(dir, rt.env["PATH"]);
     if (shim === undefined) void log.write("fx-engine-supervisor: gh_shim_skipped (no gh on the session PATH)\n");
     else ghEnv["PATH"] = `${shim.shimDir}:${rt.env["PATH"]}`;
-  }
+  } else if (rt.repoTokenFile !== undefined) void log.write("fx-engine-supervisor: gh_shim_skipped (the session has no PATH)\n"); // D#587 bug 99: this skip was silent, and a live session ran 19 ticks on a gh with no login
   // The host's environment, also the poll's and the ask script's: the `gh` they call is the shim (PATH first), so it signs in with the repository token file at each call.
   const baseEnv: Record<string, string> = { ...rt.env, AUTONOMOUS_TEAM_STATE_DIR: stateDir, ...(rt.repoTokenFile === undefined ? {} : { FX_ENGINE_REPO_TOKEN_FILE: rt.repoTokenFile, ...ghEnv }) };
   // D#587 bug 90, as on the machine host: the engine checkout's `.venv/bin` goes first on the PATH of the host and of the engine scripts it runs (the poll, the ask), when it exists, is trusted and lies inside the checkout.
