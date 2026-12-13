@@ -50,9 +50,9 @@ describe("line shape (criterion 2)", () => {
     expect(parsed().map((p) => p.level)).toEqual(["info", "warn", "error"]);
   });
 
-  it("the allowlist is exactly the fifteen fields", () => {
+  it("the allowlist is exactly the eighteen fields", () => {
     expect([...ALLOWED_FIELDS].sort()).toEqual(
-      ["account_id", "run_id", "wf_run_id", "trace_id", "request_id", "route", "stage", "status", "duration_ms", "error_code", "error_name", "error_message", "gateway_message", "gateway_type", "count"].sort(),
+      ["account_id", "run_id", "wf_run_id", "trace_id", "request_id", "route", "stage", "status", "duration_ms", "error_code", "error_name", "error_message", "gateway_message", "gateway_type", "count", "branch", "finish_reason", "text_length"].sort(),
     );
   });
 

@@ -6,7 +6,7 @@ import { assistantDeps } from '../src/routes/assistant.js';
 import { wallpaperDeps, normalizeWallpaperPrompt, wallpaperLabel } from '../src/routes/wallpapers.js';
 import { surfaceGateDeps } from '../src/surfaceGate.js';
 import { startVisionGateway, wallpaperReply, museReply, NO_ZDR_PROVIDER_400, WALLPAPER_BODY_FIELDS, WALLPAPER_ALL_BODY_FIELDS, type VisionGateway } from '../../model-call/test/helpers/visionGateway.js';
-import { WALLPAPER_PROMPT_SYSTEM_PROMPT, WALLPAPER_STYLES, WALLPAPER_SYSTEM_PROMPT, WALLPAPER_THEMES, wallpaperPromptRequestBody, wallpaperPromptUserMessage } from '@fx/model-call';
+import { WALLPAPER_PROMPT_MAX_TOKENS, WALLPAPER_PROMPT_SYSTEM_PROMPT, WALLPAPER_STYLES, WALLPAPER_SYSTEM_PROMPT, WALLPAPER_THEMES, wallpaperPromptRequestBody, wallpaperPromptUserMessage } from '@fx/model-call';
 import { worstCaseMicroUsd } from '@fx/core/src/assistant/conversations.js';
 import { dataUrl, pngBytes, webpBytes } from '../../model-call/test/helpers/wallpaperImages.js';
 import { planData, startWorld, usePlanData, type Person } from './helpers/assistantWorld.js';
@@ -653,7 +653,7 @@ describe('desktop wallpapers [pg]', () => {
     const worstCases = () => ({
       image: worstCaseMicroUsd('gemini-nano-banana-3', Buffer.byteLength(WALLPAPER_SYSTEM_PROMPT) + 2000, 8000)!,
       muse: (seed = { theme: WALLPAPER_THEMES[0]!, style: WALLPAPER_STYLES[0]! }) =>
-        worstCaseMicroUsd('muse-ember-1.1', Buffer.byteLength(WALLPAPER_PROMPT_SYSTEM_PROMPT) + Buffer.byteLength(wallpaperPromptUserMessage(seed.theme, seed.style)), 300)!,
+        worstCaseMicroUsd('muse-ember-1.1', Buffer.byteLength(WALLPAPER_PROMPT_SYSTEM_PROMPT) + Buffer.byteLength(wallpaperPromptUserMessage(seed.theme, seed.style)), WALLPAPER_PROMPT_MAX_TOKENS)!,
     });
     // A fixed random source: the first theme and the first style, so the prompt writer's request is known.
     beforeAll(() => {
@@ -748,6 +748,50 @@ describe('desktop wallpapers [pg]', () => {
       expect(a[0]).toMatchObject({ outcome: 'failed' });
       expect(a[0]!.finished_at).not.toBeNull();
       expect(Number(a[0]!.est_cost_micro_usd)).toBeGreaterThan(0);
+    });
+
+    describe('each prompt_step_failed branch writes one line naming it', () => {
+      const cases: Array<[string, () => unknown, string, Record<string, unknown>]> = [
+        ['empty_reply', () => gw.replies.push({ status: 200, text: 'not json at all' }), 'empty_reply', {}],
+        ['prompt_null (text, not the JSON object)', () => gw.replies.push(museReply({ content: 'A lovely lake at dawn' })), 'prompt_null', { finish_reason: 'stop', text_length: 21 }],
+        ['prompt_null (cut off by the token limit)', () => {
+          const r = museReply({ content: '{"prompt": "a lake at da' });
+          (r.json as { choices: Array<{ finish_reason: string }> }).choices[0]!.finish_reason = 'length';
+          gw.replies.push(r);
+        }, 'prompt_null', { finish_reason: 'length', text_length: 24 }],
+        ['normalize_rejected:empty', () => gw.replies.push(idea('  ')), 'normalize_rejected:empty', { finish_reason: 'stop', text_length: 15 }],
+        ['normalize_rejected:empty (control characters only)', () => gw.replies.push(idea('\u0007\u0001')), 'normalize_rejected:empty', { finish_reason: 'stop' }],
+        ['normalize_rejected:too_long', () => gw.replies.push(idea('SECRET-IDEA '.repeat(60))), 'normalize_rejected:too_long', { finish_reason: 'stop' }],
+      ];
+      it.each(cases)('%s', async (_n, script, branch, extra) => {
+        widen();
+        pricedMuse('row');
+        const p = await person();
+        const err = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+        const out = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+        try {
+          script();
+          const r = await surprise(p);
+          expect([r.status, r.json.error.code]).toEqual([502, 'prompt_step_failed']);
+          const lines = out.mock.calls.map((c) => String(c[0])).filter((l) => l.includes('"stage":"wallpaper.prompt_step"'));
+          expect(lines).toHaveLength(1);
+          expect(JSON.parse(lines[0]!)).toMatchObject({ level: 'error', event: 'error.reported', error_code: 'prompt_step_failed', branch, ...extra });
+          const all = [...err.mock.calls, ...out.mock.calls].map((c) => String(c[0])).join('');
+          for (const secret of ['SECRET-IDEA', 'lovely lake', p.key]) expect(all).not.toContain(secret);
+        } finally {
+          err.mockRestore();
+          out.mockRestore();
+        }
+      });
+    });
+
+    it('a fenced JSON reply (a model that ignores the schema) still yields the idea and the image', async () => {
+      widen();
+      pricedMuse('row');
+      const p = await person();
+      gw.replies.push(museReply({ content: '```json\n' + JSON.stringify({ prompt: IDEA }) + '\n```' }), wallpaperReply({ urls: [PNG_URL] }));
+      const r = await surprise(p);
+      expect([r.status, r.json.prompt]).toEqual([201, IDEA]);
     });
 
     it.each([

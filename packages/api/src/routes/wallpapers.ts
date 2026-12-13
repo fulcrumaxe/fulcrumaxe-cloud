@@ -85,13 +85,16 @@ export const wallpaperDeps: {
   randomInt?: (maxExclusive: number) => number;
 } = {};
 
-/** A typed prompt as it is stored and sent: NFC, control characters removed (tabs and line breaks become one space), trimmed, 1 to 500 characters; else null. */
-export function normalizeWallpaperPrompt(raw: string): string | null {
-  const s = raw
+/** The cleaning step of `normalizeWallpaperPrompt`, without the length check. */
+const prompt0 = (raw: string): string =>
+  raw
     .normalize("NFC")
     .replace(/[\t\n\r]+/g, " ")
     .replace(/[\u0000-\u001f\u007f-\u009f]/g, "")
     .trim();
+/** A typed prompt as it is stored and sent: NFC, control characters removed (tabs and line breaks become one space), trimmed, 1 to 500 characters; else null. */
+export function normalizeWallpaperPrompt(raw: string): string | null {
+  const s = prompt0(raw);
   const n = Array.from(s).length;
   return n >= 1 && n <= 500 ? s : null;
 }
@@ -284,7 +287,10 @@ export const wallpaperRoutes: RouteEntry[] = [
             return refuse("timeout", billed, null, 504, "wallpaper_timeout", WORDS.timeout);
           default: {
             // A reply the prompt step could not read at all: nothing goes to the image model.
-            if (err.code === "empty_reply" && step === "prompt") return refuse("failed", billed, null, 502, "prompt_step_failed", WORDS.promptStep);
+            if (err.code === "empty_reply" && step === "prompt") {
+              reportError(new Error("wallpaper.prompt_step_failed: empty_reply"), { stage: "wallpaper.prompt_step", code: "prompt_step_failed", branch: "empty_reply", ...(err.status !== undefined ? { status: err.status } : {}) });
+              return refuse("failed", billed, null, 502, "prompt_step_failed", WORDS.promptStep);
+            }
             // One log line with the ModelCallError's own code and the HTTP status, never its text (that can hold the provider's words, which can hold the prompt).
             reportError(err, { stage: "wallpaper.generate", code: err.code, ...(err.status !== undefined ? { status: err.status } : {}) });
             const [code, words] = gatewayFailure(err.code, err.status);
@@ -307,7 +313,12 @@ export const wallpaperRoutes: RouteEntry[] = [
         baseUsage = written.usage;
         // The same check a typed prompt gets. What the model wrote is data: it becomes the image call's user message and the stored prompt, nothing else.
         prompt = written.prompt === null ? null : normalizeWallpaperPrompt(written.prompt);
-        if (prompt === null) return refuse("failed", 0, null, 502, "prompt_step_failed", WORDS.promptStep);
+        if (prompt === null) {
+          // One line naming the branch, the reply's finish reason and text length; never the text itself.
+          const branch = written.prompt === null ? "prompt_null" : `normalize_rejected:${Array.from(prompt0(written.prompt)).length === 0 ? "empty" : "too_long"}`;
+          reportError(new Error(`wallpaper.prompt_step_failed: ${branch}`), { stage: "wallpaper.prompt_step", code: "prompt_step_failed", branch, finishReason: written.finishReason, textLength: written.textLength });
+          return refuse("failed", 0, null, 502, "prompt_step_failed", WORDS.promptStep);
+        }
       }
       const finalPrompt: string = prompt!;
 
