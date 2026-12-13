@@ -99,6 +99,18 @@ export const EXPORT_MANIFEST: readonly ExportEntry[] = [
     orderBy: "id",
   },
   { key: "app_installs", table: "app_installs", from: "app_export_installs()", columns: ["id", "app_id", "version_id", "installed_by", "installed_at"], accountColumn: "account_id", viaFunction: true, orderBy: "id" },
+  // The marketplace records the person made (migration 1217), read through definer functions. `check_report` is machine output staff triage from and is not exported.
+  { key: "publisher_terms_acceptances", table: "publisher_terms_acceptances", from: "app_export_publisher_terms()", columns: ["terms_version", "accepted_by", "accepted_at"], accountColumn: "account_id", viaFunction: true, orderBy: "terms_version" },
+  { key: "app_listings", table: "app_listings", from: "app_export_listings()", columns: ["id", "app_id", "name", "backend_kind", "created_at"], accountColumn: "account_id", viaFunction: true, orderBy: "id" },
+  {
+    key: "app_submissions",
+    table: "app_submissions",
+    from: "app_export_submissions()",
+    columns: ["id", "listing_id", "version_id", "state", "terms_version", "publisher_domains", "submitted_by", "created_at", "decided_at"],
+    accountColumn: "account_id",
+    viaFunction: true,
+    orderBy: "id",
+  },
   // Generated wallpapers (D#955): the prompt and size of each saved image. The bytes (a bytea column) and their digest are never listed; the export file says so in its `notes`.
   own("account_wallpapers", ["id", "prompt", "prompt_source", "width", "height", "created_at"], "wallpapers"),
   { key: "audit_trail", table: "", from: "", columns: [], accountColumn: "", orderBy: "", audit: true },
