@@ -29,6 +29,7 @@ import type { EngineHostHandle } from "../engineBridge/halt.js";
 import { ensurePrivateDir, readJsonNoFollow } from "../engineBridge/stateFiles.js";
 import { keyringFor, type PinnedKeyrings } from "../keyring.js";
 import { openAnsweredStore } from "./answered.js";
+import { prepareGhShim } from "./ghShim.js";
 import { credentialModeOf, tickSettingsOf } from "./hostConfig.js";
 import { createAgentFeed, createEventSpool, ENGINE_EVENTS_FILE, SPOOL_FILE, SPOOL_MAX_BYTES } from "./hostFeeds.js";
 import { acquireHostLock, isRepoGhId, openHostLog, type BridgeState } from "./hostFiles.js";
@@ -210,6 +211,13 @@ export function createGuestSession(options: GuestSessionOptions): GuestSession {
     const tier = turn.model !== undefined && MODEL_TIER_PATTERN.test(turn.model) ? turn.model : "unknown";
     spool.write({ kind: "usage_tick", model_tier: tier, input_tokens: turn.usage.input, output_tokens: turn.usage.output, cache_read_tokens: turn.usage.cache_read, cache_write_tokens: turn.usage.cache_write, window_s: seconds });
   };
+  // D#587 bug 98: a `gh` in front of the host's PATH that signs in with the repository token file at every call (ghShim.ts). With no token file, or no `gh` on the PATH, the host runs as before.
+  const ghEnv: Record<string, string> = {};
+  if (rt.repoTokenFile !== undefined && rt.env["PATH"] !== undefined) {
+    const shim = prepareGhShim(dir, rt.env["PATH"]);
+    if (shim === undefined) void log.write("fx-engine-supervisor: gh_shim_skipped (no gh on the session PATH)\n");
+    else ghEnv["PATH"] = `${shim.shimDir}:${rt.env["PATH"]}`;
+  }
   const supervisor: Supervisor = createSupervisor({
     stateDir: dir,
     // D#587 bug 23: the host's `--add-dir` and the files it may not edit are the engine's own directory, not the supervisor's `dir` (the engine state is `<dir>/team`).
@@ -226,7 +234,7 @@ export function createGuestSession(options: GuestSessionOptions): GuestSession {
       return c === undefined ? undefined : { ...c, bridge_enabled: true, operate_enabled: operating, written_at: rt.now() };
     },
     launch: rt.launch,
-    env: { ...rt.env, AUTONOMOUS_TEAM_STATE_DIR: stateDir, ...(rt.repoTokenFile === undefined ? {} : { FX_ENGINE_REPO_TOKEN_FILE: rt.repoTokenFile }) },
+    env: { ...rt.env, AUTONOMOUS_TEAM_STATE_DIR: stateDir, ...(rt.repoTokenFile === undefined ? {} : { FX_ENGINE_REPO_TOKEN_FILE: rt.repoTokenFile, ...ghEnv }) },
     redactValues: () => repoTokensSeen,
     secretEnv: () => (secret === undefined ? undefined : { [SUBSCRIPTION_TOKEN_VAR]: secret.toString("latin1") }),
     log,

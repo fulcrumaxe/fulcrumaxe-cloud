@@ -113,6 +113,10 @@ describe("D#587 bug 23: the deny list", () => {
         expect(deny).toContain(`Write(//${dir.slice(1)}/${file})`);
       }
     }
+    // D#587 bug 98: the gh script the runner puts first on the host's PATH, in the supervisor's own directory only
+    expect(deny).toContain("Edit(//var/sup/gh-shim/gh)");
+    expect(deny).toContain("Write(//var/sup/gh-shim/gh)");
+    expect(deny).not.toContain("Edit(//var/team/state/gh-shim/gh)");
   });
 
   it("denies the runner's own state, the settings and credential files, .mcp.json, scripts and hooks, and the tools that ask or search", () => {

@@ -161,6 +161,8 @@ export function hostDenyRules(i: HostPermissionInput): string[] {
     ...editAndWrite(`${C}/hooks/**`),
   );
   for (const d of dirs) for (const file of HOST_STATE_FILES) rules.push(...editAndWrite(`${d}/${file}`));
+  // D#587 bug 98: the `gh` script the runner puts first on the host's PATH is the runner's, not the host's to rewrite (it runs with the repository token)
+  if (i.supervisorStateDir !== undefined) rules.push(...editAndWrite(`${anchored(i.supervisorStateDir)}/gh-shim/gh`));
   rules.push("NotebookEdit", "AskUserQuestion", "ExitPlanMode", "WebSearch");
   return rules;
 }

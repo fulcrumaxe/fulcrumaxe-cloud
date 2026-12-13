@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import net from "node:net";
@@ -33,7 +34,7 @@ const out = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
 const token = process.env.CLAUDE_CODE_OAUTH_TOKEN;
 const repoFile = process.env.FX_ENGINE_REPO_TOKEN_FILE;
 const repoText = repoFile && fs.existsSync(repoFile) ? fs.readFileSync(repoFile, "utf8") : null;
-log({ event: "start", stateDir: process.env.AUTONOMOUS_TEAM_STATE_DIR || null, repoFile: repoFile || null, repoText, repoInEnv: Object.values(process.env).some((v) => typeof v === "string" && v.includes("ghs_sentinel_repo")), pid: process.pid, argv: process.argv.slice(2), cwd: process.cwd(), tokenSeen: token === ${JSON.stringify(TOKEN)}, tokenEnvSet: token !== undefined });
+log({ event: "start", pathEnv: process.env.PATH || null, stateDir: process.env.AUTONOMOUS_TEAM_STATE_DIR || null, repoFile: repoFile || null, repoText, repoInEnv: Object.values(process.env).some((v) => typeof v === "string" && v.includes("ghs_sentinel_repo")), pid: process.pid, argv: process.argv.slice(2), cwd: process.cwd(), tokenSeen: token === ${JSON.stringify(TOKEN)}, tokenEnvSet: token !== undefined });
 out({ type: "system", subtype: "init", session_id: "${SID}", permissionMode: "auto", apiKeySource: "none" });
 if (mode === "echo") {
   // a tool output that echoes the credential: whole on stdout, split across two writes, and on stderr
@@ -304,6 +305,29 @@ describe("token_put github (the repository token file)", () => {
     expect(readFileSync(file, "utf8")).toBe("ghs_sentinel_repo_second");
     expect(statSync(file).mode & 0o777).toBe(0o600);
     expect(readdirSync(dir)).toEqual(["repo-token"]);
+  });
+
+  it("D#587 bug 98: the host's PATH starts with a gh that signs in with the file, and the token is not in the host's environment", async () => {
+    const dir = tempDir("fx-gs-ghshim-");
+    const file = path.join(dir, "repo-token");
+    const r = rig("ok", (rt) => {
+      writeFileSync(path.join(rt.env["PATH"] as string, "gh"), '#!/bin/sh\nprintf "%s" "${GH_TOKEN-unset}"\n', { mode: 0o755 });
+      return { ...rt, repoTokenFile: file };
+    });
+    await r.ask({ op: "token_put", name: "claude", size: TOKEN.length }, tokenBody());
+    await r.ask(...github());
+    await r.ask({ op: "tick", kind: "loop" });
+    await until(() => r.starts().length === 1, "the host to start");
+    const started = r.starts()[0] as unknown as { pathEnv: string; repoInEnv: boolean };
+    expect(started.repoInEnv).toBe(false);
+    expect(started.pathEnv.split(":")[0]).toBe(path.join(r.dir, "gh-shim"));
+    const env = { PATH: started.pathEnv, FX_ENGINE_REPO_TOKEN_FILE: file };
+    expect(execFileSync("gh", [], { env, encoding: "utf8" })).toBe(REPO_TOKEN);
+    await r.ask(...github("ghs_sentinel_repo_second"));
+    expect(execFileSync("gh", [], { env, encoding: "utf8" })).toBe("ghs_sentinel_repo_second");
+    await r.ask({ op: "stop" });
+    expect(execFileSync("gh", [], { env, encoding: "utf8" })).toBe("unset"); // a stopped session's file is gone: no login
+    expect(readFileSync(path.join(r.dir, HOST_LOG_FILE), "latin1")).not.toContain(REPO_TOKEN);
   });
 
   it("refuses a bad body (size mismatch, a space, too long) and leaves the file as it was", async () => {
