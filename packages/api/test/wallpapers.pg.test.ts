@@ -6,7 +6,7 @@ import { assistantDeps } from '../src/routes/assistant.js';
 import { wallpaperDeps, normalizeWallpaperPrompt, wallpaperLabel } from '../src/routes/wallpapers.js';
 import { surfaceGateDeps } from '../src/surfaceGate.js';
 import { startVisionGateway, wallpaperReply, museReply, NO_ZDR_PROVIDER_400, WALLPAPER_BODY_FIELDS, WALLPAPER_ALL_BODY_FIELDS, type VisionGateway } from '../../model-call/test/helpers/visionGateway.js';
-import { WALLPAPER_PROMPT_MAX_TOKENS, WALLPAPER_PROMPT_SYSTEM_PROMPT, WALLPAPER_STYLES, WALLPAPER_SYSTEM_PROMPT, WALLPAPER_THEMES, wallpaperPromptRequestBody, wallpaperPromptUserMessage } from '@fx/model-call';
+import { WALLPAPER_PROMPT_MAX_TOKENS, WALLPAPER_NONCE_LENGTH, WALLPAPER_PROMPT_SYSTEM_PROMPT, WALLPAPER_SYSTEM_PROMPT, wallpaperPromptRequestBody, wallpaperPromptUserMessage } from '@fx/model-call';
 import { worstCaseMicroUsd } from '@fx/core/src/assistant/conversations.js';
 import { dataUrl, pngBytes, webpBytes } from '../../model-call/test/helpers/wallpaperImages.js';
 import { planData, startWorld, usePlanData, type Person } from './helpers/assistantWorld.js';
@@ -652,15 +652,10 @@ describe('desktop wallpapers [pg]', () => {
     /** The worst case the guard holds for each step of a Surprise: the image call (prompt assumed at its 2000-byte maximum) and the prompt writer. */
     const worstCases = () => ({
       image: worstCaseMicroUsd('gemini-nano-banana-3', Buffer.byteLength(WALLPAPER_SYSTEM_PROMPT) + 2000, 8000)!,
-      muse: (seed = { theme: WALLPAPER_THEMES[0]!, style: WALLPAPER_STYLES[0]! }) =>
-        worstCaseMicroUsd('muse-ember-1.1', Buffer.byteLength(WALLPAPER_PROMPT_SYSTEM_PROMPT) + Buffer.byteLength(wallpaperPromptUserMessage(seed.theme, seed.style)), WALLPAPER_PROMPT_MAX_TOKENS)!,
-    });
-    // A fixed random source: the first theme and the first style, so the prompt writer's request is known.
-    beforeAll(() => {
-      wallpaperDeps.randomInt = () => 0;
+      muse: () =>
+        worstCaseMicroUsd('muse-ember-1.1', Buffer.byteLength(WALLPAPER_PROMPT_SYSTEM_PROMPT) + Buffer.byteLength(wallpaperPromptUserMessage('0'.repeat(WALLPAPER_NONCE_LENGTH))), WALLPAPER_PROMPT_MAX_TOKENS)!,
     });
     afterAll(() => {
-      delete wallpaperDeps.randomInt;
       delete wallpaperDeps.promptTimeoutMs;
     });
     const widen = () => {
@@ -681,7 +676,10 @@ describe('desktop wallpapers [pg]', () => {
       expect(r.json).toMatchObject({ prompt: IDEA, prompt_source: 'surprise', width: 256, height: 256 });
       expect(r.text).not.toContain(PNG_URL.slice(30));
       expect(gw.calls).toHaveLength(2);
-      expect(gw.calls[0]!.body).toEqual(wallpaperPromptRequestBody({ theme: WALLPAPER_THEMES[0]!, style: WALLPAPER_STYLES[0]! }));
+      const nonce = (gw.calls[0]!.body as { messages: Array<{ content: string }> }).messages[1]!.content.slice(-WALLPAPER_NONCE_LENGTH);
+      expect(nonce).toMatch(/^[0-9a-f]{16}$/);
+      expect(gw.calls[0]!.body).toEqual(wallpaperPromptRequestBody({ nonce }));
+      expect(gw.calls[0]!.body).toMatchObject({ temperature: 1, reasoning: { effort: 'minimal' }, max_tokens: 1000 });
       expect(gw.calls[0]!.body).toMatchObject({ model: 'meta/muse-ember-1.1', providerOptions: { gateway: { only: ['meta'], zeroDataRetention: true, disallowPromptTraining: true } } });
       const image = gw.calls[1]!.body as { model: string; messages: Array<{ role: string; content: string }>; providerOptions: unknown };
       expect(image.model).toBe('google/gemini-nano-banana-3');

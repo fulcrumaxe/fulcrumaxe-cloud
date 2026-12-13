@@ -7,7 +7,7 @@ import { reportError } from "@fx/telemetry";
 import { envKekSource, getStatus, NotFoundError as KeyNotFoundError, type KekSource } from "@fx/model-connection";
 import {
   ModelCallError, WALLPAPER_IMAGE_MODEL, WALLPAPER_MAX_TOKENS, WALLPAPER_PROMPT_MAX_TOKENS, WALLPAPER_PROMPT_MODEL, WALLPAPER_PROMPT_PROVIDER, WALLPAPER_PROMPT_SYSTEM_PROMPT, WALLPAPER_PROMPT_TIMEOUT_MS,
-  WALLPAPER_PROVIDER, WALLPAPER_SYSTEM_PROMPT, WALLPAPER_TIMEOUT_MS, WRONG_PROVIDER, ZDR_NOT_CONFIRMED, pickWallpaperSeed, pricedModelOf, validateWallpaperDataUrl, wallpaperPromptTurn, wallpaperPromptUserMessage, wallpaperTurn,
+  WALLPAPER_PROVIDER, WALLPAPER_SYSTEM_PROMPT, WALLPAPER_TIMEOUT_MS, WRONG_PROVIDER, ZDR_NOT_CONFIRMED, WALLPAPER_NONCE_LENGTH, pricedModelOf, validateWallpaperDataUrl, wallpaperPromptTurn, wallpaperPromptUserMessage, wallpaperTurn,
   type ModelCallCtx,
 } from "@fx/model-call";
 import { ApiError, RateLimitedError } from "../errors.js";
@@ -81,8 +81,6 @@ export const wallpaperDeps: {
   timeoutMs?: number;
   /** A shorter timeout for the "Surprise me" prompt step. */
   promptTimeoutMs?: number;
-  /** The integer source of the Surprise theme and style (default `crypto.randomInt`), so a test can seed it. */
-  randomInt?: (maxExclusive: number) => number;
 } = {};
 
 /** The cleaning step of `normalizeWallpaperPrompt`, without the length check. */
@@ -186,15 +184,14 @@ export const wallpaperRoutes: RouteEntry[] = [
       const worst = worstCaseMicroUsd(priced, Buffer.byteLength(WALLPAPER_SYSTEM_PROMPT) + (prompt === null ? 2000 : Buffer.byteLength(prompt)), WALLPAPER_MAX_TOKENS);
       if (worst === undefined) throw new ApiError(409, "unpriced_model", WORDS.unpriced);
       // The Surprise path also needs the prompt writer priced, with a CEILING that is not zero on either side: the catalog's $0 is promotional and is never read as a price. Typed prompts do not depend on it.
-      const seed = surprise ? pickWallpaperSeed(wallpaperDeps.randomInt) : null;
       let musePriced = "";
       let museWorst = 0;
-      if (seed !== null) {
+      if (surprise) {
         const mp = pricedModelOf(conn.provider, WALLPAPER_PROMPT_MODEL);
         const mw =
           mp === null || !isPriced("claude-code", mp)
             ? undefined
-            : worstCaseMicroUsd(mp, Buffer.byteLength(WALLPAPER_PROMPT_SYSTEM_PROMPT) + Buffer.byteLength(wallpaperPromptUserMessage(seed.theme, seed.style)), WALLPAPER_PROMPT_MAX_TOKENS);
+            : worstCaseMicroUsd(mp, Buffer.byteLength(WALLPAPER_PROMPT_SYSTEM_PROMPT) + Buffer.byteLength(wallpaperPromptUserMessage("0".repeat(WALLPAPER_NONCE_LENGTH))), WALLPAPER_PROMPT_MAX_TOKENS);
         const hasCeiling = mp !== null && (priceUsageMicroUsd(mp, { inputTokens: 1_000_000, outputTokens: 0 }) ?? 0) > 0 && (priceUsageMicroUsd(mp, { inputTokens: 0, outputTokens: 1_000_000 }) ?? 0) > 0;
         if (mp === null || mw === undefined || mw <= 0 || !hasCeiling) throw new ApiError(409, "unpriced_model", WORDS.unpriced);
         musePriced = mp;
@@ -301,10 +298,10 @@ export const wallpaperRoutes: RouteEntry[] = [
 
       const mc: ModelCallCtx = { pool: ctx.pool, platformOpsPool: pops, principal: { accountId, userId }, kek, ...(wallpaperDeps.fetchImpl ? { fetchImpl: wallpaperDeps.fetchImpl } : {}) };
       // Surprise: the prompt step first (one attempt row covers both calls). If it fails nothing goes to the image model and there is no canned fallback prompt.
-      if (seed !== null) {
+      if (surprise) {
         let written: Awaited<ReturnType<typeof wallpaperPromptTurn>>;
         try {
-          written = await wallpaperPromptTurn(mc, { role: "wallpaper-prompt", theme: seed.theme, style: seed.style, timeoutMs: wallpaperDeps.promptTimeoutMs ?? WALLPAPER_PROMPT_TIMEOUT_MS });
+          written = await wallpaperPromptTurn(mc, { role: "wallpaper-prompt", timeoutMs: wallpaperDeps.promptTimeoutMs ?? WALLPAPER_PROMPT_TIMEOUT_MS });
         } catch (err) {
           // fx-swallow-ok: failWith closes the attempt, reports an unexpected error and answers by code
           return failWith(err, museWorst, "prompt");

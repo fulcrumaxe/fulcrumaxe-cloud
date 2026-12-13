@@ -1,4 +1,4 @@
-import { randomInt } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { hostFor, gatewayPricedModel } from './hosts.js';
 import { callWithKeyBuilt, ModelCallError } from './keyUse.js';
 import { failOnStatus } from './providerStatus.js';
@@ -22,9 +22,11 @@ export const WALLPAPER_PROMPT_MAX_TOKENS = 1000;
  * seen live 12-13). Reasoning is billed as completion tokens, so the output cap above remains the spend guard's worst case.
  */
 export const WALLPAPER_PROMPT_REASONING = Object.freeze({ effort: 'minimal' as const });
+/** Sampling temperature of the prompt step: high, so two taps differ. The only variety source besides the nonce; there is no list of subjects, styles or palettes anywhere. */
+export const WALLPAPER_PROMPT_TEMPERATURE = 1.0;
 export const WALLPAPER_PROMPT_TIMEOUT_MS = 30_000;
 export const WALLPAPER_PROMPT_SYSTEM_PROMPT =
-  'You write one short description of a desktop wallpaper for an image model. Use the theme and the style the user gives. Answer with one scene in at most 400 characters. Describe only what the picture shows. No text, no letters, no logos, no people by name.';
+  'You invent one desktop wallpaper for an image model, completely freely: choose the subject, the setting, the visual style and the mood yourself, and make it unlike the obvious first idea. The user message holds a random entropy nonce; let it inspire you however you like, it has no other meaning. Answer with the idea as a scene description in at most 400 characters. Describe only what the picture shows. No text, no letters, no logos, no people by name.';
 /** The strict JSON schema of the reply: one string field, nothing else. */
 export const WALLPAPER_PROMPT_SCHEMA = Object.freeze({
   type: 'object',
@@ -33,30 +35,11 @@ export const WALLPAPER_PROMPT_SCHEMA = Object.freeze({
   additionalProperties: false,
 });
 
-/** The themes and style words a Surprise draws from (server side, so two taps differ without relying on the model's temperature). Every entry is at most 40 characters. */
-export const WALLPAPER_THEMES: readonly string[] = Object.freeze([
-  'a misty mountain lake', 'a neon city in the rain', 'a quiet desert at dusk', 'a deep ocean reef', 'a snowy pine forest', 'a floating island sky',
-  'an old library at night', 'a lantern-lit harbour', 'a field of wildflowers', 'a stormy coastline', 'a lonely lighthouse', 'a bamboo grove at dawn',
-  'a canyon after rain', 'a starry night above a farm', 'an autumn river valley', 'a hot-air balloon festival', 'a glass greenhouse', 'a volcanic island',
-  'a rooftop garden in the city', 'a calm tidal marsh', 'a northern lights sky', 'a mossy forest stream', 'an abstract wave of colour', 'a cosy cabin in the hills',
-]);
-export const WALLPAPER_STYLES: readonly string[] = Object.freeze([
-  'soft watercolour', 'cinematic and moody', 'flat geometric shapes', 'dreamy pastel', 'high-contrast ink and wash', 'warm golden hour', 'low-poly 3D',
-  'hazy film photograph', 'minimal line art', 'rich oil painting', 'vaporwave colours', 'paper cut layers', 'misty and muted', 'bold gouache', 'dark and quiet',
-  'bright and airy',
-]);
-
-/** One theme and one style from the lists, drawn with the given integer source (default: `crypto.randomInt`). */
-export function pickWallpaperSeed(rand: (maxExclusive: number) => number = (n) => randomInt(n)): { theme: string; style: string } {
-  return { theme: WALLPAPER_THEMES[rand(WALLPAPER_THEMES.length)]!, style: WALLPAPER_STYLES[rand(WALLPAPER_STYLES.length)]! };
-}
-
 export interface WallpaperPromptTurnParams {
   /** The caller's role; appears in error text only. */
   role: string;
-  /** From `pickWallpaperSeed`: fixed-list words, never user text. */
-  theme: string;
-  style: string;
+  /** The entropy nonce for this call; default a fresh `wallpaperNonce()`. Random hex, never user text. A test may pass one to pin the body. */
+  nonce?: string;
   timeoutMs?: number;
 }
 export interface WallpaperPromptTurnResult {
@@ -75,20 +58,26 @@ const UA = 'fulcrumaxe-cloud/model-call 0.1';
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const count = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null);
 
-/** The user message of the prompt step: the two fixed-list words and nothing else. */
-export const wallpaperPromptUserMessage = (theme: string, style: string): string => `Theme: ${theme}\nStyle: ${style}`;
+/** A fresh entropy nonce: 16 random hex characters. Randomness only, not a preset. */
+export const wallpaperNonce = (): string => randomBytes(8).toString('hex');
+/** Length in characters of every nonce; the spend guard sizes the user message with it. */
+export const WALLPAPER_NONCE_LENGTH = 16;
+
+/** The user message of the prompt step: the nonce and nothing else. Always the same byte length for a 16-hex nonce. */
+export const wallpaperPromptUserMessage = (nonce: string): string => `Entropy nonce (be inspired by it freely, invent any wallpaper idea): ${nonce}`;
 
 /** The ONE place a prompt-writer request body is built; the retention, training and provider requirements are checked on it before it can leave. */
-export function wallpaperPromptRequestBody(p: Pick<WallpaperPromptTurnParams, 'theme' | 'style'>, providerOptions: unknown = WALLPAPER_PROMPT_PROVIDER_OPTIONS): Record<string, unknown> {
+export function wallpaperPromptRequestBody(p: Pick<WallpaperPromptTurnParams, 'nonce'> = {}, providerOptions: unknown = WALLPAPER_PROMPT_PROVIDER_OPTIONS): Record<string, unknown> {
   const body = {
     model: WALLPAPER_PROMPT_MODEL,
     max_tokens: WALLPAPER_PROMPT_MAX_TOKENS,
     stream: false,
     messages: [
       { role: 'system', content: WALLPAPER_PROMPT_SYSTEM_PROMPT },
-      { role: 'user', content: wallpaperPromptUserMessage(p.theme, p.style) },
+      { role: 'user', content: wallpaperPromptUserMessage(p.nonce ?? wallpaperNonce()) },
     ],
     response_format: { type: 'json_schema', json_schema: { name: 'wallpaper_prompt', strict: true, schema: WALLPAPER_PROMPT_SCHEMA } },
+    temperature: WALLPAPER_PROMPT_TEMPERATURE,
     reasoning: WALLPAPER_PROMPT_REASONING,
     providerOptions,
   };
