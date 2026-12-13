@@ -303,6 +303,11 @@ describe("each way a setup fails ends it with one closed code, and nothing is pu
     expect(compact(r.progress)).toEqual([...BEFORE.slice(0, -2), "bootstrap:started", "bootstrap:failed:bootstrap_failed/missing_ensurepip"]);
   }, 60_000);
 
+  it("engine packages that cannot be installed fail the bootstrap as engine_deps_failed, before the engine's own bootstrap starts", async () => {
+    const r = await run({ engine: { requirements: "/nonexistent/fx-test-package\n" } });
+    expect(compact(r.progress)).toEqual([...BEFORE.slice(0, -2), "bootstrap:started", "bootstrap:failed:bootstrap_failed/engine_deps_failed"]);
+  }, 60_000);
+
   it("a bootstrap that fails is bootstrap_failed and coldstart never starts", async () => {
     const r = await run({ engine: { bootstrapExit: 1 } });
     expect(compact(r.progress)).toEqual([...BEFORE.slice(0, -2), "bootstrap:started", "bootstrap:failed:bootstrap_failed/exit"]);

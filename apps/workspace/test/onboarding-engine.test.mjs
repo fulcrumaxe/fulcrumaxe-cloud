@@ -1108,6 +1108,8 @@ describe("the failed install step names its code and cause (12-08 live install)"
     expect(lines("bootstrap_failed", "missing_venv")[0]).toContain("python3-venv and python3-pip");
     expect(lines("bootstrap_failed", "missing_venv")[0]).toContain("(bootstrap_failed: missing_venv)");
     expect(lines("bootstrap_failed", "missing_ensurepip")[0]).toContain("python3-pip");
+    expect(lines("bootstrap_failed", "engine_deps_failed")[0]).toContain("(bootstrap_failed: engine_deps_failed)");
+    expect(lines("bootstrap_failed", "engine_deps_failed")[0]).toContain("pypi.org");
     expect(lines("bootstrap_failed", "timeout")[0]).toContain("too long");
     expect(lines("bootstrap_failed")[0]).toBe("The engine's setup stopped on box-1 (bootstrap_failed). Try again");
     expect(lines("finalize_failed")[0]).toBe("Writing the install commit stopped on box-1 (finalize_failed). Try again");

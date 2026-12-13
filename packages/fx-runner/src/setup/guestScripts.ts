@@ -59,6 +59,8 @@ const PRELUDE = [
   String.raw`printf '#!/bin/sh\nprintf "%%s\\n" "$*" >>"%s/gh.log"\necho "gh: not logged in" >&2\nexit 1\n' "$S" >"$S/shim/gh"`,
   'chmod 755 "$S/shim/gh"',
   'PATH="$S/shim:$PATH"; export PATH',
+  // The engine's Python dependencies live in the setup's own virtual environment (made by `ENGINE_DEPS` in BOOTSTRAP); once it exists every later command (the engine's coldstart, finalize) finds its python3 first.
+  'if [ -x "$S/venv/bin/python3" ]; then PATH="$S/venv/bin:$PATH"; export PATH; fi',
 ];
 
 /** The engine commit the job pinned: a 40-character lowercase hex value, or nothing. Anything else is dropped, never passed on. */
@@ -85,10 +87,28 @@ const PYTHON_MODULE_CHECK = [
   `python3 -I -c "import ensurepip" 2>/dev/null || { echo "fx-setup: python3 cannot create a virtual environment with pip (the ensurepip module is missing; install python3-venv)" >&2; exit ${String(BOOTSTRAP_MISSING_ENSUREPIP_EXIT)}; }`,
 ];
 
+/**
+ * The exit status `BOOTSTRAP` ends with when the engine's Python dependencies cannot be installed into the setup's virtual environment (no requirements file in the unpacked engine, the venv cannot be made, or `pip install`
+ * fails); reported as the reason `engine_deps_failed`.
+ * Why before the engine's bootstrap: its last step imports `fx_engine.server` with the python3 on PATH, and the engine installs its own dependencies only later (coldstart), so on a clean server the check could never pass.
+ * The environment is below the setup's own directory (`$S/venv`, never the system's packages) and its `bin` goes first on PATH for this and every later command (see PRELUDE).
+ * The engine's root `requirements.txt` is the list that covers what `fx_engine/server.py` imports (the template the engine installs into a project does not); `fx_engine/requirements.txt` is the same fallback the engine's own deps step uses.
+ */
+export const BOOTSTRAP_ENGINE_DEPS_EXIT = 76;
+const ENGINE_DEPS = [
+  `fx_deps_fail() { echo "fx-setup: engine_deps_failed: $1" >&2; exit ${String(BOOTSTRAP_ENGINE_DEPS_EXIT)}; }`,
+  'REQ=""; for f in "$E/requirements.txt" "$E/fx_engine/requirements.txt"; do if [ -f "$f" ]; then REQ=$f; break; fi; done',
+  '[ -n "$REQ" ] || fx_deps_fail "the engine has no requirements file"',
+  'rm -rf "$S/venv"',
+  'python3 -m venv "$S/venv" || fx_deps_fail "the virtual environment could not be made"',
+  '"$S/venv/bin/python3" -m pip install --disable-pip-version-check --no-input -r "$REQ" || fx_deps_fail "pip install of the engine requirements failed"',
+  'PATH="$S/venv/bin:$PATH"; export PATH',
+];
+
 /** args: branch, owner/name. */
-export const BOOTSTRAP = [...PRELUDE, "BRANCH=$1; REPO=$2", ...ENGINE_COMMIT_LINES, ...PYTHON_MODULE_CHECK, 'cd "$W"', 'git checkout -q -b "$BRANCH"', 'bash "$E/loop-bootstrap/bootstrap.sh" --repo "$REPO" --branch "$BRANCH" "$W"'].join("\n");
+export const BOOTSTRAP = [...PRELUDE, "BRANCH=$1; REPO=$2", ...ENGINE_COMMIT_LINES, ...PYTHON_MODULE_CHECK, ...ENGINE_DEPS, 'cd "$W"', 'git checkout -q -b "$BRANCH"', 'bash "$E/loop-bootstrap/bootstrap.sh" --repo "$REPO" --branch "$BRANCH" "$W"'].join("\n");
 /** D#893 NS-C-B3: the same command with the engine's `--migrate-layout` (the move to the new layout), run only for a signed job that says `migrate_layout: true`. */
-export const BOOTSTRAP_MIGRATE = [...PRELUDE, "BRANCH=$1; REPO=$2", ...ENGINE_COMMIT_LINES, ...PYTHON_MODULE_CHECK, 'cd "$W"', 'git checkout -q -b "$BRANCH"', 'bash "$E/loop-bootstrap/bootstrap.sh" --repo "$REPO" --branch "$BRANCH" --migrate-layout "$W"'].join("\n");
+export const BOOTSTRAP_MIGRATE = [...PRELUDE, "BRANCH=$1; REPO=$2", ...ENGINE_COMMIT_LINES, ...PYTHON_MODULE_CHECK, ...ENGINE_DEPS, 'cd "$W"', 'git checkout -q -b "$BRANCH"', 'bash "$E/loop-bootstrap/bootstrap.sh" --repo "$REPO" --branch "$BRANCH" --migrate-layout "$W"'].join("\n");
 
 /** The host's answers plus the engine's scan of the repo, as the answers file the engine reads. Prints the `--language` it settled on. */
 const MERGE = [

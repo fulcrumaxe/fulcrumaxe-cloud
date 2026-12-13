@@ -43268,6 +43268,7 @@
                                               "apparmor_bwrap_profile",
                                               "missing_venv",
                                               "missing_ensurepip",
+                                              "engine_deps_failed",
                                               "timeout",
                                               "plan_path_exists",
                                               "no_commit"

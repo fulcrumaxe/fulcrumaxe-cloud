@@ -35,7 +35,7 @@ const FINISHING ="Finishing: creating your project's Discussions and team log";
 const FINISH_OUT = "Or remove the project in Repos.";
 const ENGINE_MEMORY_GB = 4; // the runner's own floor (its preflight line says "an engine needs 4 GB")
 // The closed words a failure can carry beside its code: the four a refused bundle names (the Spec's §4 `bundle_refused` row) and the install codes' own (the server's `INSTALL_FAILURE_REASONS`). Any other word is left out.
-const FAILURE_REASON = /^(?:size|symlink|path|workflow|apparmor_userns_restricted|apparmor_bwrap_profile|missing_venv|missing_ensurepip|plan_path_exists|timeout|no_commit)$/;
+const FAILURE_REASON = /^(?:size|symlink|path|workflow|apparmor_userns_restricted|apparmor_bwrap_profile|missing_venv|missing_ensurepip|engine_deps_failed|plan_path_exists|timeout|no_commit)$/;
 const GENERIC_FAIL = "This step stopped. Try again.";
 const CLAUDE_INSTALL = "curl -fsSL https://claude.ai/install.sh | bash";
 const SUB_STEPS = {
@@ -112,6 +112,7 @@ const FIXES = {
   deps_failed: (nm) => ["The engine's Python packages couldn't be installed on " + nm + " (deps_failed). Try again"],
   bootstrap_failed: (nm, d) => [d.reason === "missing_venv" ? nm + " has no Python venv module, which the engine's setup needs (bootstrap_failed: missing_venv). Install python3-venv and python3-pip on it, then try again"
     : d.reason === "missing_ensurepip" ? nm + " has no pip for Python, which the engine's setup needs (bootstrap_failed: missing_ensurepip). Install python3-pip on it, then try again"
+    : d.reason === "engine_deps_failed" ? "The engine's Python packages couldn't be installed while setting up " + nm + " (bootstrap_failed: engine_deps_failed). Check that " + nm + " can reach pypi.org, then try again"
     : d.reason === "timeout" ? "The engine's setup took too long on " + nm + " (bootstrap_failed: timeout). Try again"
     : "The engine's setup stopped on " + nm + " (bootstrap_failed). Try again"],
   finalize_failed: (nm, d) => {

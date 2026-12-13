@@ -22,7 +22,9 @@ function run(script: string, args: readonly string[]) {
   const S = path.join(root, "stage");
   const bin = path.join(root, "bin");
   for (const d of [W, bin, path.join(S, "engine", "loop-bootstrap")]) mkdirSync(d, { recursive: true });
-  writeFileSync(path.join(bin, "python3"), "#!/bin/sh\nexit 0\n");
+  // a venv is made by writing a python3 of its own; the engine's requirements file is present (BOOTSTRAP installs it before the engine's bootstrap)
+  writeFileSync(path.join(bin, "python3"), `#!/bin/sh\ncase "$*" in *"-m venv "*) for last; do :; done; mkdir -p "$last/bin"; printf '#!/bin/sh\\nexit 0\\n' >"$last/bin/python3"; chmod 755 "$last/bin/python3" ;; esac\nexit 0\n`);
+  writeFileSync(path.join(S, "engine", "requirements.txt"), "x\n");
   chmodSync(path.join(bin, "python3"), 0o755);
   writeFileSync(path.join(S, "engine", "loop-bootstrap", "bootstrap.sh"), '#!/bin/sh\nif [ "${LOOP_BOOTSTRAP_ENGINE_COMMIT+set}" = set ]; then echo "commit=[$LOOP_BOOTSTRAP_ENGINE_COMMIT]"; else echo "commit=unset"; fi\n');
   const env = { PATH: `${bin}:${process.env["PATH"] ?? ""}`, HOME: root, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" };
