@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import type { MachineLoginReport } from "@fulcrumaxe/runner-protocol";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { CLAUDE_CLI_NAME, CLAUDE_LOGIN_ARGS, createClaudeLoginRunner, killLoginTree, loginArgsFor, readProcessTable, CLAUDE_LOGIN_LIMIT_MS, type ClaudeLoginHost, type LoginChild } from "../../src/daemon/claudeLogin.js";
+import { CLAUDE_CLI_NAME, CLAUDE_LOGIN_ARGS, createClaudeLoginRunner, killLoginTree, loginArgsFor, readProcessTable, CLAUDE_LOGIN_LIMIT_MS, CLAUDE_SUBMIT_DELAY_MS, type ClaudeLoginHost, type LoginChild } from "../../src/daemon/claudeLogin.js";
 import { findOnPath } from "../helpers/findOnPath.js";
 import { PTY_SKIP_REASON, ptyUnavailable } from "../helpers/needsPty.js";
 
@@ -331,6 +331,7 @@ describe.skipIf(script === undefined || rm === undefined || sleep === undefined 
       const [cli, helper] = [pidOf("cli.pid"), pidOf("child.pid")];
       nextCode = "junk-code-0000";
       expect(await r.code(REQ)).toEqual({ ok: true });
+      fire(CLAUDE_SUBMIT_DELAY_MS);
       await until(() => reports.some((x) => x.state === "failed" && x.failure_code === "invalid_code"));
       await gone(cli, helper);
       expect([alive(cli), alive(helper)]).toEqual([false, false]);

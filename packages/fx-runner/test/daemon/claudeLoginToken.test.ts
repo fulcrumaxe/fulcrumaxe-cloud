@@ -48,6 +48,14 @@ let dir: string;
 let children: FakeCli[];
 let reports: Array<{ id: string; report: MachineLoginReport }>;
 let logLines: string[];
+let timers: Array<{ ms: number; fn: () => void; live: boolean }>;
+/** Fires the live timers set for `ms`. */
+const fire = (ms: number): void => {
+  for (const t of [...timers]) if (t.live && t.ms === ms) {
+    t.live = false;
+    t.fn();
+  }
+};
 /** The machine's own model credential is the stored token (the microVM engine): a host sign-in there also produces the token. */
 let tokenMachine: boolean;
 const UID = process.getuid!();
@@ -74,7 +82,11 @@ function make(tokens: TokenStore | "none" = realStore()) {
     uid: UID,
     managed: () => true,
     log: (l) => logLines.push(l),
-    after: () => () => undefined,
+    after: (ms, fn) => {
+      const t = { ms, fn, live: true };
+      timers.push(t);
+      return () => void (t.live = false);
+    },
     cloud: {
       report: async (id, report) => {
         reports.push({ id, report });
@@ -104,6 +116,7 @@ async function toCode(runner = make(), purpose: "engine_token" | undefined = "en
   expect(await runner.code(REQ)).toEqual({ ok: true });
   return runner;
 }
+const statSyncOrNull = (f: string): ReturnType<typeof statSync> | null => statSync(f, { throwIfNoEntry: false }) ?? null;
 const allFiles = (root: string): string[] => readdirSync(root, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => path.join(e.parentPath, e.name));
 
 beforeEach(() => {
@@ -112,6 +125,7 @@ beforeEach(() => {
   children = [];
   reports = [];
   logLines = [];
+  timers = [];
   tokenMachine = false;
 });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
@@ -199,13 +213,123 @@ describe("a token that may have been wrapped is never stored", () => {
   });
 });
 
+describe("the code's Enter and a CLI that lingers after the token", () => {
+  const afterToken = async (): Promise<ReturnType<typeof make>> => {
+    const runner = await toCode();
+    children[0]!.print(`${CODE}\r\n${TOKEN}\r\n`);
+    return runner;
+  };
+  it("the code is written alone and its Enter is a separate write 300 ms later", async () => {
+    await toCode();
+    expect(children[0]!.written).toEqual([CODE]);
+    fire(300);
+    expect(children[0]!.written).toEqual([CODE, "\r"]);
+  });
+  it("a finished sign-in sends no late Enter", async () => {
+    await toCode();
+    children[0]!.end(1);
+    await settle();
+    fire(300);
+    expect(children[0]!.written).toEqual([CODE]);
+  });
+  it("a token held and the CLI exiting by itself: stored, no extra Enter sent", async () => {
+    await afterToken();
+    children[0]!.print("Login successful.\r\n");
+    children[0]!.end(0);
+    await settle();
+    expect(reports.at(-1)!.report).toEqual({ state: "done" });
+    expect(stored()).toBe(TOKEN);
+    fire(20_000);
+    expect(children[0]!.written).toEqual([CODE]);
+  });
+  it("a token held and the CLI still running after 20 s: one Enter; it then exits and the token is stored", async () => {
+    await afterToken();
+    fire(20_000);
+    expect(children[0]!.written).toEqual([CODE, "\r"]);
+    children[0]!.end(0);
+    await settle();
+    expect(reports.at(-1)!.report).toEqual({ state: "done" });
+    expect(stored()).toBe(TOKEN);
+  });
+  it("still running 20 s after that, with the success phrase seen: the CLI is ended and the token stored", async () => {
+    await afterToken();
+    children[0]!.print("Login successful.\r\n");
+    fire(20_000);
+    fire(20_000);
+    await settle();
+    expect(children[0]!.killed).toBe(1);
+    expect(children[0]!.written.filter((w) => w === "\r")).toHaveLength(1);
+    expect(reports.at(-1)!.report).toEqual({ state: "done" });
+    expect(stored()).toBe(TOKEN);
+  });
+  it("still running with NO success phrase: no_exit, nothing stored, the CLI ended", async () => {
+    await afterToken();
+    fire(20_000);
+    fire(20_000);
+    await settle();
+    expect(children[0]!.killed).toBe(1);
+    expect(reports.at(-1)!.report).toEqual({ state: "failed", failure_code: "no_exit" });
+    expect(statSyncOrNull(path.join(dir, VM_TOKEN_DIR, VM_TOKEN_FILE))).toBeNull();
+  });
+  it("still running with the success phrase but an ambiguous token (a wrapped second line): no_exit, nothing stored", async () => {
+    await toCode();
+    children[0]!.print(`${CODE}\r\n${TOKEN}\r\n${"B".repeat(28)}\r\nLogin successful.\r\n`);
+    fire(20_000);
+    fire(20_000);
+    await settle();
+    expect(reports.at(-1)!.report).toEqual({ state: "failed", failure_code: "no_exit" });
+    expect(statSyncOrNull(path.join(dir, VM_TOKEN_DIR, VM_TOKEN_FILE))).toBeNull();
+  });
+  it("the forced end flushes the unfinished last line: a token with no final newline and the success phrase is stored", async () => {
+    await toCode();
+    children[0]!.print(`${CODE}\r\nLogin successful.\r\n${TOKEN}`);
+    fire(20_000);
+    fire(20_000);
+    await settle();
+    expect(reports.at(-1)!.report).toEqual({ state: "done" });
+    expect(stored()).toBe(TOKEN);
+  });
+  it("the forced end flushes the unfinished last line: an unfinished continuation after the token makes it ambiguous, so no_exit and nothing stored", async () => {
+    await toCode();
+    children[0]!.print(`${CODE}\r\nLogin successful.\r\n${TOKEN}\r\n${"B".repeat(28)}`);
+    fire(20_000);
+    fire(20_000);
+    await settle();
+    expect(reports.at(-1)!.report).toEqual({ state: "failed", failure_code: "no_exit" });
+    expect(statSyncOrNull(path.join(dir, VM_TOKEN_DIR, VM_TOKEN_FILE))).toBeNull();
+  });
+  it("no token printed: no grace timer starts, so a silent CLI is left to the ten-minute limit", async () => {
+    await toCode();
+    children[0]!.print(`${CODE}\r\nWorking...\r\n`);
+    expect(timers.filter((t) => t.live && t.ms === 20_000)).toHaveLength(0);
+  });
+  it("an invalid code is refused at once as invalid_code, and the lingering watch never starts", async () => {
+    await toCode();
+    children[0]!.print(`${CODE}\r\nInvalid code. Please make sure the full code was copied.\r\n`);
+    await settle();
+    expect(reports.at(-1)!.report).toEqual({ state: "failed", failure_code: "invalid_code" });
+    expect(timers.filter((t) => t.live && t.ms === 20_000)).toHaveLength(0);
+    expect(statSyncOrNull(path.join(dir, VM_TOKEN_DIR, VM_TOKEN_FILE))).toBeNull();
+  });
+  it("neither the token nor the code reaches a report or the journal on the linger paths", async () => {
+    await afterToken();
+    children[0]!.print("Login successful.\r\n");
+    fire(20_000);
+    fire(20_000);
+    await settle();
+    const everything = JSON.stringify({ reports, logLines });
+    expect(everything).not.toContain(TOKEN);
+    expect(everything).not.toContain(CODE);
+  });
+});
+
 describe("the token flow on a machine whose credential is the stored token", () => {
   it("runs the token command (one bare argument, behind script, by absolute path) and relays its link", async () => {
     await toCode();
     expect(children[0]!.spec.file).toBe("/usr/bin/script");
     expect(children[0]!.spec.args).toEqual(["-q", "-e", "-c", "stty cols 1000 rows 50; '/opt/claude/bin/claude' setup-token", "/dev/null"]);
     expect(reports).toEqual([{ id: REQ, report: { state: "awaiting_code", auth_url: LINK } }]);
-    expect(children[0]!.written).toEqual([`${CODE}\r`]);
+    expect(children[0]!.written).toEqual([CODE]);
   });
 
   it("stores the printed token through the real writer (0600 file, 0700 directory), reports done, and the doctor's engine-session condition is met", async () => {
@@ -245,7 +369,7 @@ describe("the token flow on a machine whose credential is the stored token", () 
     expect(everything).not.toContain(TOKEN);
     expect(everything).not.toContain(CODE);
     // The code goes to the CLI's input and nowhere else; the token is never written to it.
-    expect(children[0]!.written).toEqual([`${CODE}\r`]);
+    expect(children[0]!.written).toEqual([CODE]);
     for (const f of allFiles(dir)) {
       const text = readFileSync(f, "utf8");
       if (f.endsWith(path.join(VM_TOKEN_DIR, VM_TOKEN_FILE))) continue;
