@@ -32,6 +32,7 @@ import { toolchainReport } from "../sandbox/toolchain.js";
 import { findCliStubs } from "../daemon/cliStubs.js";
 import { ENGINE_LINES, engineLineOf, missingCaps, type SandboxEngine, type VmHostFacts } from "../vm/limits.js";
 import { vmTokenLine, vmTokenStatus } from "../credentials/vmToken.js";
+import { standardSessionStatus, standardSessionUnsupportedText, supervisorSandboxUsable } from "../engineSession/standardCapability.js";
 import { loadSettings, omitsDevToken } from "../runnerSettings.js";
 import { chooseEngine } from "../vm/engineGate.js";
 import { vmInstallChecks, type VmInstallFacts } from "../vm/doctorChecks.js";
@@ -82,6 +83,8 @@ export interface DoctorHost {
   userName?: string | undefined;
   /** D#587 B-6a: what the machine says about KVM, the VM helper's socket and memory. Left out means every one of them is unreadable, which never reads as available. */
   vm?: VmHostFacts | undefined;
+  /** D#587 bug 21 PR4: whether the engine supervisor switch is on (`FX_ENGINE_SUPERVISE` is not `0`; the entry point reads it). Left out is off. */
+  engineSupervise?: boolean | undefined;
   /** D#587 B-6-VMTOKEN: whether the dev token variable (the subscription token's name, looked up by the entry point) is set in this shell (a boolean; the value never enters the command). It counts only while the token file is missing. */
   vmEnvToken?: boolean | undefined;
   /** D#587 B-5b-3a: whether this build composed a live microVM stack (`liveMicrovmComplete`). Anything but `true` is "not wired", which fails a runner set to `microvm`, never passes it. */
@@ -97,7 +100,7 @@ export interface DoctorHost {
 type Level = "PASS" | "WARN" | "FAIL" | "INFO";
 
 /** The sandbox line, and under a failure the fix for this machine. A probe that cannot be set up is a failure too: there is no unsandboxed way to run. */
-async function sandboxCheck(ctx: CommandContext, host: DoctorHost, binaryPath: string | undefined, line: (level: Level, label: string, detail: string) => void): Promise<boolean> {
+async function sandboxCheck(ctx: CommandContext, host: DoctorHost, binaryPath: string | undefined, line: (level: Level, label: string, detail: string) => void, supervisorUsable?: { value: boolean }): Promise<boolean> {
   try {
     detectPlatform({ platform: host.platform, osrelease: host.osrelease, ...wslFacts(host.sandbox.wsl) });
   } catch (error) {
@@ -117,6 +120,7 @@ async function sandboxCheck(ctx: CommandContext, host: DoctorHost, binaryPath: s
     line("PASS", "Sandbox", `a test command ran inside the job's sandbox rules (${result.tool})`);
     // The engine's sandbox is two levels deep; the first passing says nothing about the second. A WARN, not a FAIL: jobs run in one level and keep working, only the engine's sandbox does not start.
     const nested = await probeNestedMachine({ platform: host.platform, home: host.home, stateDir: ctx.stateDir, binaryPath, xdgCacheHome: host.xdgCacheHome }, host.sandbox);
+    if (supervisorUsable !== undefined) supervisorUsable.value = supervisorSandboxUsable(true, nested.verdict);
     if (nested.verdict.kind === "blocked") {
       line("WARN", "Engine sandbox", `${APPARMOR_BWRAP_PROFILE}: ${APPARMOR_BWRAP_SENTENCE}`);
       for (const text of nestedFixLines(nested.bwrapPath, readAppArmorFacts(host.sandbox), nested.copy)) ctx.out(text === "" ? "" : `      ${text}`);
@@ -152,7 +156,7 @@ async function wslCheck(ctx: CommandContext, host: DoctorHost, binaryPath: strin
 }
 
 /** Whether each job can run under hard memory and process limits here (D#6 C43-5), tried with a real throw-away scope. When it cannot, the runner holds back and this says so. */
-async function limitsCheck(host: DoctorHost, line: (level: Level, label: string, detail: string) => void): Promise<void> {
+async function limitsCheck(host: DoctorHost, line: (level: Level, label: string, detail: string) => void): Promise<boolean> {
   const support = host.scopeSupport ?? await detectScopeSupport({
     platform: host.platform,
     uid: host.uid,
@@ -168,6 +172,20 @@ async function limitsCheck(host: DoctorHost, line: (level: Level, label: string,
   else if (closer?.ok === true) line("PASS", "Job start", "each job and each guest command starts through a descriptor closer, so it inherits only its own descriptors");
   if (support.ok) line("PASS", "Job limits", "each job runs in its own systemd scope with a memory and a process limit");
   else line("WARN", "Job limits", `${UNENFORCED_LINE} (${support.reason})`);
+  return support.ok;
+}
+
+/**
+ * D#587 bug 21 PR4: whether this machine lists a cloud engine session (the standard tier's three parts: a scope, the supervisor with a sandbox that passes, a stored model token).
+ * The same decision as the hello (`standardSessionStatus`). A machine set to the microVM engine is judged by the microVM lines instead, so this prints for the other machines only.
+ */
+function standardSessionCheck(ctx: CommandContext, host: DoctorHost, parts: { scopeOk: boolean; supervisorUsable: boolean }, line: (level: Level, label: string, detail: string) => void): void {
+  if (host.platform !== "linux" || loadSettings(ctx.stateDir).sandboxEngine === "microvm") return;
+  const stored = vmTokenStatus(ctx.stateDir, host.uid).state;
+  const token = stored === "present" || (stored === "missing" && host.vmEnvToken === true);
+  const status = standardSessionStatus({ platform: host.platform, uid: host.uid, scopeOk: parts.scopeOk, supervise: host.engineSupervise === true && parts.supervisorUsable, tokenReadable: token });
+  if (status.armed) line("PASS", "Engine session", "this machine lists a cloud engine session (a scope, the supervisor and a stored model token)");
+  else line("INFO", "Engine session", standardSessionUnsupportedText(status.missing)); // INFO, not WARN: an ordinary machine that never runs a cloud engine is not unhealthy for lacking a token
 }
 
 const MIB = 1024 ** 2;
@@ -448,12 +466,14 @@ export async function doctorCommand(ctx: CommandContext, host: DoctorHost, optio
   cliStubsCheck(host, line);
 
   await wslCheck(ctx, host, binaryPath, line);
-  const sandboxOk = await sandboxCheck(ctx, host, binaryPath, line);
-  await limitsCheck(host, line);
+  const supervisorUsable = { value: false };
+  const sandboxOk = await sandboxCheck(ctx, host, binaryPath, line, supervisorUsable);
+  const scopeOk = await limitsCheck(host, line);
   vmEngineCheck(ctx, host, mode, line);
   const readLinger = lingerReader(host);
   await preflightCheck(ctx, host, registration?.cloud_origin ?? host.cloudOrigin, readLinger, line);
   await lingerCheck(host, readLinger, line);
+  standardSessionCheck(ctx, host, { scopeOk, supervisorUsable: supervisorUsable.value }, line);
   if (host.vmInstall !== undefined) for (const c of vmInstallChecks(await host.vmInstall(), { microvm: loadSettings(ctx.stateDir).sandboxEngine === "microvm" })) line(c.level, c.label, c.detail);
 
   // What a job's agent can run for a project's own tests (D#6 R4d-3), on the runner's own PATH. Missing node is a warning, not a failure: not every repository needs it.

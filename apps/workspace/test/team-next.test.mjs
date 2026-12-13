@@ -320,6 +320,21 @@ describe("the buttons", () => {
     }
     expect(nextFailure(undefined)).toBe("That didn't go through. Try again.");
   });
+  // D#587 bug 21 PR4: the one 409 whose sentence the cloud wrote (fixed text, never a runner string) is shown, because it names what is missing.
+  it("a machine_cannot_start refusal shows the cloud's named reason, not the generic line", async () => {
+    // the cloud's real sentence, recorded from startRefusalFor (packages/runner-cloud/test/startRefusal.test.ts pins it and its length)
+    const reason = "this machine can't start the engine: its runner does not offer an engine session yet: it needs a systemd user scope, the engine supervisor with a passing sandbox test and a stored model token, or it needs a newer runner. Run fx-runner doctor on the machine to see which; a fix on the machine is picked up without a restart";
+    const r = await rig(stopped(), { routes: { ["POST " + START]: Object.assign(e(409, "machine_cannot_start"), { message: reason }) } });
+    expect(await r.t.operate.startEngine()).toBe(false);
+    expect(r.t.view().next.note).toBe("This machine can't start the engine: its runner does not offer an engine session yet: it needs a systemd user scope, the engine supervisor with a passing sandbox test and a stored model token, or it needs a newer runner. Run fx-runner doctor on the machine to see which; a fix on the machine is picked up without a restart.");
+    expect(r.t.view().next.note).not.toBe("That didn't go through. Try again.");
+    // no usable message (empty, or over 400 characters): a fixed sentence that still names the next step, never the generic line
+    for (const message of ["", "x".repeat(401)]) {
+      const q = await rig(stopped(), { routes: { ["POST " + START]: Object.assign(e(409, "machine_cannot_start"), { message }) } });
+      await q.t.operate.startEngine();
+      expect(q.t.view().next.note).toBe("This machine can't start the engine yet. Run fx-runner doctor on it to see what is missing.");
+    }
+  });
   it("a member's press sends nothing, and a second press while a call is out is ignored", async () => {
     const m = await rig(stopped(), { canEdit: false });
     expect(await m.t.operate.startEngine()).toBe(false);

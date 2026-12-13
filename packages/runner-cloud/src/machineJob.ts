@@ -76,7 +76,8 @@ export function startRefusalFor(offer: RunnerOffer): string | null {
   // A machine that has said no hello at all (no protocol, no capabilities) has said nothing to judge: the pickup's own rule still decides, and this refusal is only about what a machine DID say.
   if (offer.protocol_version === 0 && offer.capabilities.length === 0) return null;
   if (offer.protocol_version < MACHINE_ONBOARDING_MIN_PROTOCOL) return "the runner on it is out of date; update it and try again";
-  return "it cannot run the engine in a cloud session yet: only a machine on the microVM engine can hold one, and this machine (the standard tier) cannot";
+  // D#587 bug 21 PR4: any machine may hold a session now, so the tier is never the reason given. The cloud only knows the runner did not list the capability; which part the runner lacks (a user scope, the engine supervisor and its sandbox test, a stored model token, or a runner build too old to list a session on a standard machine) is what `fx-runner doctor` prints on the machine, under the closed code `engine_session_unsupported`.
+  return "its runner does not offer an engine session yet: it needs a systemd user scope, the engine supervisor with a passing sandbox test and a stored model token, or it needs a newer runner. Run fx-runner doctor on the machine to see which; a fix on the machine is picked up without a restart";
 }
 
 /** The same refusal from `machine_runner_lists`' row: the runner's stored protocol and whether its latest hello lists `ENGINE_START_CAPABILITY`. */

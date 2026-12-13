@@ -88,6 +88,8 @@ interface Mock {
   carries: string[];
   startStatus: number;
   startCode: string;
+  /** The refusal's own message, for a code whose cloud sentence is shown as sent (`machine_cannot_start`); absent: the server text a screen must never show. */
+  startMessage?: string;
   /** Every POST to a repo's move route (the body sent), and its answer: 200 (the repo then reports its session as starting), or an error status with `moveCode`. */
   moves: Obj[];
   moveStatus: number;
@@ -268,7 +270,7 @@ async function setup(page: Page, mock: Mock, opts: { clock?: boolean; stream?: b
     if (sm) {
       mock.starts.push(decodeURIComponent(sm[1]));
       expect(req.postData()).toBeNull(); // no body
-      if (mock.startStatus !== 200) return json(route, mock.startStatus, { error: { code: mock.startCode, message: SERVER_TEXT, request_id: "r" } });
+      if (mock.startStatus !== 200) return json(route, mock.startStatus, { error: { code: mock.startCode, message: mock.startMessage ?? SERVER_TEXT, request_id: "r" } });
       mock.repos = mock.repos.map((r) => (r.repo_id === decodeURIComponent(sm[1]) ? { ...r, session: { ...r.session, state: "starting", stopped_reason: null } } : r));
       return json(route, 200, { job_id: "j0000000-0000-4000-8000-000000000002", kind: "engine_session_start", operate_epoch: 1, already_issued: false });
     }
@@ -3000,6 +3002,21 @@ test.describe("Team app", () => {
     await open(page);
     await press(t(page, "tm-next-start"));
     await expect(t(page, "tm-next-note")).toHaveText("The engine needs the Engine plan. Choose it in Budget & billing.");
+    await expect(t(page, "tm-next-start")).toBeVisible();
+    await clean(page, errors);
+  });
+
+  // D#587 bug 21 PR4: the one refusal whose cloud sentence names what is missing; the cold-start click path (two machines in the fleet), the sentence shown as sent, no generic line.
+  test("a start refused with machine_cannot_start shows the named reason, not the generic line", async ({ page }) => {
+    const mock = stepRepo({ session: sess("stopped", { stopped_reason: "person" }) });
+    mock.startStatus = 409;
+    mock.startCode = "machine_cannot_start";
+    mock.startMessage = "this machine can't start the engine: its runner does not offer an engine session yet: it needs a systemd user scope, the engine supervisor with a passing sandbox test and a stored model token, or it needs a newer runner. Run fx-runner doctor on the machine to see which; a fix on the machine is picked up without a restart"; // recorded from the cloud's startRefusalFor (pinned in packages/runner-cloud/test/startRefusal.test.ts)
+    const { errors } = await setup(page, mock);
+    await open(page);
+    await press(t(page, "tm-next-start"));
+    await expect(t(page, "tm-next-note")).toHaveText("This machine can't start the engine: its runner does not offer an engine session yet: it needs a systemd user scope, the engine supervisor with a passing sandbox test and a stored model token, or it needs a newer runner. Run fx-runner doctor on the machine to see which; a fix on the machine is picked up without a restart.");
+    await expect(t(page, "tm-next-note")).not.toContainText("That didn't go through");
     await expect(t(page, "tm-next-start")).toBeVisible();
     await clean(page, errors);
   });

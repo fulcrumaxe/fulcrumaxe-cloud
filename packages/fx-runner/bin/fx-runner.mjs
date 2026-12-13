@@ -597,8 +597,8 @@ runCli({
     term: process.env.TERM,
     uid: process.getuid?.(),
     xdgRuntimeDir: process.env.XDG_RUNTIME_DIR,
-    // D#845 ON-13b1 (Ruling 115): the held supervisor on the standard tier is opt-in until a real bwrap run proves it can start the CLI; the idle holder is the default.
-    engineSupervise: process.env.FX_ENGINE_SUPERVISE === "1",
+    // D#845 ON-13b1 (Ruling 115) and D#587 bug 21 PR4: the held supervisor on the standard tier is ON by default now that a real bwrap run proves it can start the CLI (PR2). FX_ENGINE_SUPERVISE=0 is the off switch (the idle holder, and no session is listed); a machine whose sandbox fails refuses the start, never runs an unfiltered host.
+    engineSupervise: process.env.FX_ENGINE_SUPERVISE !== "0",
     // The processes of one cgroup, as argument vectors (the cgroup mount and the process table are named here only, like `readPidCgroup` above).
     scopeArgvs: (controlGroup) => {
       try {
@@ -644,7 +644,7 @@ runCli({
       }
     },
   },
-  doctorHost: { platform: process.platform, hasCommand: (name) => (process.env.PATH ?? "").split(":").some((d) => { if (!path.isAbsolute(d)) return false; try { accessSync(`${d}/${name}`, fsConstants.X_OK); return true; } catch { return false; } }), vmEnvToken: (devVmToken() ?? "") !== "", shellVars, engine, home: process.env.HOME, cwd: process.cwd(), shell: process.env.SHELL, xdgCacheHome: process.env.XDG_CACHE_HOME, uid: process.getuid?.(), xdgRuntimeDir: process.env.XDG_RUNTIME_DIR, xdgConfigHome: process.env.XDG_CONFIG_HOME, userName: accountName(), sandbox: createSandboxHost(engine.captureWithStderr, wslMachine), update: { version: RUNNER_VERSION, execPath }, vm: vmHostFacts(), microvmWired: liveMicrovmComplete(microvmParts), vmInstall: createVmInstallFacts({ tuf: vmTufPort }), preflight: preflightReaders },
+  doctorHost: { platform: process.platform, engineSupervise: process.env.FX_ENGINE_SUPERVISE !== "0", hasCommand: (name) => (process.env.PATH ?? "").split(":").some((d) => { if (!path.isAbsolute(d)) return false; try { accessSync(`${d}/${name}`, fsConstants.X_OK); return true; } catch { return false; } }), vmEnvToken: (devVmToken() ?? "") !== "", shellVars, engine, home: process.env.HOME, cwd: process.cwd(), shell: process.env.SHELL, xdgCacheHome: process.env.XDG_CACHE_HOME, uid: process.getuid?.(), xdgRuntimeDir: process.env.XDG_RUNTIME_DIR, xdgConfigHome: process.env.XDG_CONFIG_HOME, userName: accountName(), sandbox: createSandboxHost(engine.captureWithStderr, wslMachine), update: { version: RUNNER_VERSION, execPath }, vm: vmHostFacts(), microvmWired: liveMicrovmComplete(microvmParts), vmInstall: createVmInstallFacts({ tuf: vmTufPort }), preflight: preflightReaders },
   vmHost: vmBuildHost,
   ...(bwrapCopyHost === undefined ? {} : { bwrapCopyHost }),
   // D#845 ON-3: `setup` and a code-less `register`. Ctrl-C is listened for only once one of them asks (every other command keeps the default), the one question is read from the

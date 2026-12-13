@@ -136,7 +136,7 @@ describe("engine session issuers and gates [pg]", () => {
       const out = await start(r).then(() => null, (e: { status: number; code: string; message: string }) => e);
       expect(out).toMatchObject({ status: 409, code: "machine_cannot_start" });
       expect(out?.message).toContain("this machine can't start the engine");
-      expect(out?.message).toContain("cannot run the engine in a cloud session yet");
+      expect(out?.message).toContain("does not offer an engine session yet");
       expect(await jobsOf(r.who.accountId, "engine_session_start")).toEqual([]);
       // a runner below the protocol that has machine jobs says so in its own words
       await h.admin.query("UPDATE runners SET protocol_version = 21 WHERE id = $1", [r.runnerId]);

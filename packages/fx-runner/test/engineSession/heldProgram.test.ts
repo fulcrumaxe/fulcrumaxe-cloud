@@ -78,9 +78,10 @@ describe("the program a standard-tier session's unit holds", () => {
     expect(run).toMatch(/createStandardSessionParts\(\{[^\n]*supervise: host\.engineSupervise === true \? \{ claudePath: binaryPath \} : undefined \}\)/);
   });
 
-  it("is OFF by default: the supervisor is held only when the host sets engineSupervise, which bin/fx-runner.mjs does from FX_ENGINE_SUPERVISE=1 (Ruling 115: the idle holder stays until a real bwrap run proves the CLI can start there)", () => {
+  it("is ON by default now (D#587 bug 21 PR4): bin/fx-runner.mjs turns the supervisor on unless FX_ENGINE_SUPERVISE is 0, and run.ts holds it only when the host says so (a start whose sandbox fails refuses, never an unfiltered host)", () => {
     const bin = readFileSync(path.join(PACKAGE_DIR, "bin", "fx-runner.mjs"), "utf8");
-    expect(bin).toContain('engineSupervise: process.env.FX_ENGINE_SUPERVISE === "1"');
+    expect(bin).toContain('engineSupervise: process.env.FX_ENGINE_SUPERVISE !== "0"');
+    expect(bin).not.toContain('FX_ENGINE_SUPERVISE === "1"');
     const run = readFileSync(path.join(PACKAGE_DIR, "src", "commands", "run.ts"), "utf8");
     expect(run).not.toMatch(/supervise: \{ claudePath: binaryPath \} \}\)/);
   });

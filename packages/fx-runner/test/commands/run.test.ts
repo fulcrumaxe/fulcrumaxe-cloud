@@ -29,7 +29,7 @@ import { localTools, pidIsAlive, runCommand, type RunHooks, type RunHost } from 
 import { readEntries, requestTakeover, takeoverState } from "../../src/watch/layout.js";
 import { authText, countingSpawn, fixtureText, makeFake, type Fake } from "../engines/claude/harness.js";
 import { manualClock, until } from "../helpers/manualClock.js";
-import { fakeSandboxHost } from "../helpers/fakeSandboxHost.js";
+import { failing, fakeSandboxHost } from "../helpers/fakeSandboxHost.js";
 import { WSL2_KERNEL, fakeWslMachine, type WslMachineOptions } from "../helpers/fakeWslMachine.js";
 import { startStrictRunnerCloud, type StrictRunnerCloud } from "../helpers/strictRunnerCloud.js";
 import { KEY_ID, KEYRING, OTHER_KEYRING, boundJob, jobFor, signedJob, signedSandboxCommand } from "../helpers/signedJob.js";
@@ -2366,29 +2366,95 @@ describe("D#587 B-5b-3a: the microVM engine in the composed daemon", () => {
       chmodSync(path.join(dir, "python3"), 0o755);
       return dir;
     };
-    const scopedHost = (controllers: string): Partial<RunHost> => ({
+    const scopedHost = (controllers: string, outcome?: Parameters<typeof fakeSandboxHost>[0] extends infer O ? (O extends { outcome?: infer X } ? X : never) : never): Partial<RunHost> => ({
       uid,
       closerStat: () => ({ uid: 0, mode: 0o100755 }), // the python3 above is a file this test wrote: it stands in for a root-owned one
       xdgRuntimeDir: runtimeDir,
-      sandbox: fakeSandboxHost({ dirs: [runtimeDir], files: { [["", "sys", "fs", "cgroup", "user.slice", `user-${uid}.slice`, `user@${uid}.service`, "cgroup.controllers"].join("/")]: controllers } }),
+      sandbox: fakeSandboxHost({ ...(outcome === undefined ? {} : { outcome }), dirs: [runtimeDir], files: { [["", "sys", "fs", "cgroup", "user.slice", `user-${uid}.slice`, `user@${uid}.service`, "cgroup.controllers"].join("/")]: controllers } }),
     });
     const hellos = () => cloud.seen.filter((s) => s.path === "/api/runner/hello").map((s) => HelloMessage.parse(s.body));
 
-    it("a standard-tier machine whose session parts exist still never lists engine_session_v1 or repo_token_refresh_v1 (its session is an idle holder with no channel yet); the cloud refuses a start for it by name", async () => {
+    // D#587 bug 21 PR4: the capability table. A standard-tier machine lists the pair only with a user scope, the supervisor switch and a readable model token; each missing part alone keeps it off.
+    const FAKE_VM_TOKEN = ["sk-ant-", "oat01-", "RUNTABLEFAKE0123456789abcd"].join("");
+    const listedWith = async (host: Partial<RunHost>, controllers = "cpu memory pids", outcome?: Parameters<typeof scopedHost>[1]): Promise<{ session: boolean; refresh: boolean; line: string | undefined }> => {
       enableMicrovm("os_sandbox");
       const clock = manualClock();
-      const run = start({ host: scopedHost("cpu memory pids"), hooks: { clock, searchPath: `${toolbin}${path.delimiter}${scopeTools()}` } });
+      cloud.seen.length = 0;
+      // The throw-away scope the probe starts needs a real python3 and systemd; here only that one probe is answered (exit 0), every other call goes to the real capture. Faked: systemd-run (see the PR's "Not run for real").
+      const base = hostWith(newSignals()).engine;
+      const engine = { ...base, capture: (command: string, args: readonly string[], env: Record<string, string>, timeoutMs: number) => (args.some((a) => a.startsWith("--unit=fxr-probe-")) ? Promise.resolve({ code: 0, stdout: "", timedOut: false }) : base.capture(command, args, env, timeoutMs)) } as RunHost["engine"];
+      const run = start({ host: { ...scopedHost(controllers, outcome), engine, ...host }, ctx: { uid }, hooks: { clock, searchPath: `${toolbin}${path.delimiter}${scopeTools()}` } });
       await until(() => claims() >= 1);
       // the parts are built once a later hello lists the inventory source they bring: drive the clock until it does
+      for (let i = 0; i < 200 && !hellos().some((h) => (h.capabilities ?? []).includes("heartbeat_inventory_v1")) && controllers.includes("pids"); i++) {
+        await clock.advance(5000);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      const all = hellos().flatMap((h) => h.capabilities ?? []);
+      const result = { session: all.includes("engine_session_v1"), refresh: all.includes("repo_token_refresh_v1"), line: run.out.find((l) => l.includes("engine sessions are not listed")) };
+      expect((await stop(run)).code).toBe(0);
+      return result;
+    };
+
+    it("capability table: a user scope + the supervisor switch + a model token lists engine_session_v1 and repo_token_refresh_v1 together", async () => {
+      const r = await listedWith({ engineSupervise: true, vmEnvToken: () => FAKE_VM_TOKEN });
+      expect(r).toMatchObject({ session: true, refresh: true });
+    }, 60_000);
+
+    it("capability table: each of the three missing alone keeps the pair off, and the runner names what is missing", async () => {
+      const noSupervisor = await listedWith({ engineSupervise: false, vmEnvToken: () => FAKE_VM_TOKEN });
+      expect(noSupervisor).toMatchObject({ session: false, refresh: false });
+      expect(noSupervisor.line).toBe("fx-runner: engine sessions are not listed on this machine as of start-up (missing supervisor); run: fx-runner doctor (a fix is picked up without a restart)");
+      const noToken = await listedWith({ engineSupervise: true });
+      expect(noToken).toMatchObject({ session: false, refresh: false });
+      expect(noToken.line).toBe("fx-runner: engine sessions are not listed on this machine as of start-up (missing token); run: fx-runner doctor (a fix is picked up without a restart)");
+      const noScope = await listedWith({ engineSupervise: true, vmEnvToken: () => FAKE_VM_TOKEN }, "cpu");
+      expect(noScope).toMatchObject({ session: false, refresh: false });
+    }, 120_000);
+
+    it("the capability follows the token with no restart: stored after start-up it is listed on a later hello, removed it is dropped", async () => {
+      let tok: string | undefined;
+      enableMicrovm("os_sandbox");
+      const clock = manualClock();
+      cloud.seen.length = 0;
+      const base = hostWith(newSignals()).engine;
+      const engine = { ...base, capture: (command: string, args: readonly string[], env: Record<string, string>, timeoutMs: number) => (args.some((a) => a.startsWith("--unit=fxr-probe-")) ? Promise.resolve({ code: 0, stdout: "", timedOut: false }) : base.capture(command, args, env, timeoutMs)) } as RunHost["engine"];
+      const run = start({ host: { ...scopedHost("cpu memory pids"), engine, engineSupervise: true, vmEnvToken: () => tok }, ctx: { uid }, hooks: { clock, searchPath: `${toolbin}${path.delimiter}${scopeTools()}` } });
+      await until(() => claims() >= 1);
       for (let i = 0; i < 200 && !hellos().some((h) => (h.capabilities ?? []).includes("heartbeat_inventory_v1")); i++) {
         await clock.advance(5000);
         await new Promise((resolve) => setTimeout(resolve, 10));
       }
-      expect(hellos().some((h) => (h.capabilities ?? []).includes("heartbeat_inventory_v1"))).toBe(true);
-      for (const hello of hellos()) {
-        expect(hello.capabilities ?? []).not.toContain("engine_session_v1");
-        expect(hello.capabilities ?? []).not.toContain("repo_token_refresh_v1");
+      expect(hellos().flatMap((h) => h.capabilities ?? [])).not.toContain("engine_session_v1");
+      tok = FAKE_VM_TOKEN;
+      for (let i = 0; i < 100 && !(hellos().at(-1)?.capabilities ?? []).includes("engine_session_v1"); i++) {
+        await clock.advance(70_000);
+        await new Promise((resolve) => setTimeout(resolve, 10));
       }
+      expect(hellos().at(-1)?.capabilities ?? []).toContain("engine_session_v1");
+      expect(hellos().at(-1)?.capabilities ?? []).toContain("repo_token_refresh_v1");
+      tok = undefined;
+      for (let i = 0; i < 100 && (hellos().at(-1)?.capabilities ?? []).includes("engine_session_v1"); i++) {
+        await clock.advance(70_000);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(hellos().at(-1)?.capabilities ?? []).not.toContain("engine_session_v1");
+      expect(hellos().at(-1)?.capabilities ?? []).not.toContain("repo_token_refresh_v1");
+      expect((await stop(run)).code).toBe(0);
+    }, 120_000);
+
+    it("a machine whose sandbox test fails (AppArmor refusing bubblewrap) does not list the session even with scope, supervisor and token: the same answer doctor gives", async () => {
+      const r = await listedWith({ engineSupervise: true, vmEnvToken: () => FAKE_VM_TOKEN }, "cpu memory pids", failing("bwrap: setting up uid map: Permission denied"));
+      expect(r).toMatchObject({ session: false, refresh: false });
+      expect(r.line).toBe("fx-runner: engine sessions are not listed on this machine as of start-up (missing supervisor); run: fx-runner doctor (a fix is picked up without a restart)");
+    }, 60_000);
+
+    it("a standard-tier machine's model_auth_present stays the host login's answer: with the supervisor on and no stored token a signed-in machine still says yes (jobs keep being placed on it)", async () => {
+      enableMicrovm("os_sandbox");
+      cloud.seen.length = 0;
+      const run = start({ host: { ...scopedHost("cpu memory pids"), engineSupervise: true }, hooks: { searchPath: `${toolbin}${path.delimiter}${scopeTools()}` } });
+      await until(() => claims() >= 1);
+      expect(sentHello().model_auth_present).toBe(true);
       expect((await stop(run)).code).toBe(0);
     }, 60_000);
 
