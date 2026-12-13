@@ -16,6 +16,12 @@ export const WALLPAPER_PROMPT_PROVIDER_OPTIONS = Object.freeze({
 });
 /** The output cap, which is also the worst case the spend guard holds for this step. Room for a model that spends part of it on hidden reasoning: at 300 such a reply can end (finish_reason length) before any text is written. */
 export const WALLPAPER_PROMPT_MAX_TOKENS = 1000;
+/**
+ * The gateway's reasoning control (its `reasoning` extension of the chat-completions body, https://vercel.com/docs/ai-gateway/sdks-and-apis/openai-chat-completions/reasoning):
+ * the lowest effort. muse-ember-1.1 is a reasoning model; without this it spent the whole token cap on hidden reasoning and returned no text (finish_reason length, text length 0,
+ * seen live 12-13). Reasoning is billed as completion tokens, so the output cap above remains the spend guard's worst case.
+ */
+export const WALLPAPER_PROMPT_REASONING = Object.freeze({ effort: 'minimal' as const });
 export const WALLPAPER_PROMPT_TIMEOUT_MS = 30_000;
 export const WALLPAPER_PROMPT_SYSTEM_PROMPT =
   'You write one short description of a desktop wallpaper for an image model. Use the theme and the style the user gives. Answer with one scene in at most 400 characters. Describe only what the picture shows. No text, no letters, no logos, no people by name.';
@@ -83,6 +89,7 @@ export function wallpaperPromptRequestBody(p: Pick<WallpaperPromptTurnParams, 't
       { role: 'user', content: wallpaperPromptUserMessage(p.theme, p.style) },
     ],
     response_format: { type: 'json_schema', json_schema: { name: 'wallpaper_prompt', strict: true, schema: WALLPAPER_PROMPT_SCHEMA } },
+    reasoning: WALLPAPER_PROMPT_REASONING,
     providerOptions,
   };
   assertDisallowsTraining(body);

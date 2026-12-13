@@ -29,6 +29,7 @@ describe('wallpaperPromptRequestBody / assertZeroDataRetention for the prompt wr
         type: 'json_schema',
         json_schema: { name: 'wallpaper_prompt', strict: true, schema: { type: 'object', properties: { prompt: { type: 'string' } }, required: ['prompt'], additionalProperties: false } },
       },
+      reasoning: { effort: 'minimal' },
       providerOptions: { gateway: { only: ['meta'], zeroDataRetention: true, disallowPromptTraining: true } },
     });
     expect(WALLPAPER_PROMPT_MODEL).toBe('meta/muse-ember-1.1');
