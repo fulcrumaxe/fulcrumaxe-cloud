@@ -381,6 +381,7 @@ export const NEXT_WORDS = {
     signedOut: "Your session has ended. Sign in again.", other: "That didn't go through. Try again.", forbidden: "Only an owner or admin can do that.", notFound: "That repository or machine no longer exists.",
     plan_required: "The engine needs the Engine plan. Choose it in Budget & billing.", engine_quantity: "Every engine on your plan is in use. Add an engine in Budget & billing.", plan_ended: "The Engine plan ended. Renew it first.",
     account_held: "This account is on hold.", operate_off: "Operate is off. Turn it on first.", start_pending: "A start is already waiting for the machine.", not_placed: "This project isn't on a machine.",
+    machine_cannot_start: "This machine can't start the engine yet. Run fx-runner doctor on it to see what is missing.",
     machine_not_eligible: "That machine can't take the project right now. Pick another.", machine_single_project: "One project per machine: that machine is already running a project. Pick another.",
     carry_pending: "The team's memory is still being moved. Wait for it, or start without it.", no_carry: "That was already settled. Reload the page.", carry_not_failed: "The team's memory is still on its way.",
     nothing_to_retry: "The old machine can't hand the memory over again. Start without it.",
@@ -499,11 +500,20 @@ export function describeNext(st, repo, nowMs) {
     busy: st.op.nextBusy === true, note: mine ? st.op.nextNote : "", move,
   };
 }
-/** Every refusal of Start engine, Renew and Move in words, chosen by the status and the closed code; never the server's text. */
+/** The named reason of a `machine_cannot_start` refusal: the cloud's own sentence, capitalised and ended with a full stop, or "" when there is none worth showing. */
+function machineRefusal(e) {
+  const m = e && typeof e.message === "string" ? e.message.trim() : "";
+  if (m.length < 10 || m.length > 400) return "";
+  const t = m[0].toUpperCase() + m.slice(1);
+  return /[.!?]$/.test(t) ? t : t + ".";
+}
+/** Every refusal of Start engine, Renew and Move in words, chosen by the status and the closed code (the cloud's sentence is shown only for `machine_cannot_start`, whose text is fixed on the cloud side). */
 export function nextFailure(e) {
   if (isRateLimited(e)) return retryWords(waitSeconds(e));
   const st = e && Number.isInteger(e.status) ? e.status : 0, W = NEXT_WORDS.errors;
   const code = e && typeof e.code === "string" ? NEXT_WORDS.alias[e.code] || e.code : "";
+  // D#587 bug 21 PR4: this one 409 carries a fixed sentence the cloud wrote (never a runner string) that names what is missing, so it is shown as sent (bounded, as text); a reply without it falls back to the fixed line.
+  if (code === "machine_cannot_start") return machineRefusal(e) || W.machine_cannot_start;
   if (code === "state_carry_unavailable") return Object.hasOwn(NEXT_WORDS.carryRefusals, e.reason) ? NEXT_WORDS.carryRefusals[e.reason] : W.other;
   return st === 401 ? W.signedOut : st === 403 ? W.forbidden : st === 404 ? W.notFound : Object.hasOwn(W, code) && !["forbidden", "notFound", "signedOut", "other"].includes(code) ? W[code] : W.other;
 }

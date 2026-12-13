@@ -54,6 +54,7 @@ import { createHostSetupVm, type HostGuestDeps, type HostGuestScope } from "../s
 import { carryCapabilityArmed, createStateCarryClient } from "../engineSession/carryClient.js";
 import { createEngineLeaseGuard, createEngineSessionHandlers, createSessionLock, lockSessionHandlers, sessionStopperOf, type SessionStopper } from "../engineSession/lifecycle.js";
 import { createRepoTokenRefresher } from "../engineSession/repoToken.js";
+import { probeSupervisorSandbox, standardSessionStatus } from "../engineSession/standardCapability.js";
 import { createStandardRelay } from "../engineSession/standardRelay.js";
 import { createStandardSessionParts, sessionHandlersFor } from "../engineSession/standardTier.js";
 import { hostMayUseUnit } from "../engineSession/legacyScope.js";
@@ -182,7 +183,7 @@ export interface RunHost {
   xdgRuntimeDir?: string | undefined;
   /** The owner and mode of the closer's python3 (`SupportDeps.stat`); left out, the file system's. A seam for a test whose python3 is a file it wrote itself. */
   closerStat?: ((target: string) => { uid: number; mode: number } | undefined) | undefined;
-  /** D#845 ON-13b1 (Ruling 115): hold the engine session's supervisor in the standard tier's unit (`FX_ENGINE_SUPERVISE=1`). Off by default: the idle holder stays until a real bwrap run proves the supervisor can start the CLI inside the host guest's sandbox (`dirname(binaryPath)` is no-access there). */
+  /** D#845 ON-13b1 (Ruling 115), D#587 bug 21 PR4: hold the engine session's supervisor in the standard tier's unit. The program entry sets it unless `FX_ENGINE_SUPERVISE=0` (the real bwrap proof exists since PR2); `undefined` here is off, which is what a test that sets nothing gets. A start whose sandbox cannot run it refuses (`holder_failed`); it never falls back to an unfiltered host. */
   engineSupervise?: boolean | undefined;
   /** The argument vectors of the processes in one cgroup, read by the entry point. The standard tier uses it to tell a session holder an earlier build left in the host mode's scope name from a host; absent, such a scope is left alone. */
   scopeArgvs?: ((controlGroup: string) => string[][] | undefined) | undefined;
@@ -893,8 +894,8 @@ export async function runCommand(ctx: CommandContext, host: RunHost, hooks: RunH
         if (credentials.mode === "api_key") return true;
         // D#587 B-6-VMTOKEN: a microVM job never uses the host's login, so "holds model credentials" means a VM-usable token is there (the file, or the dev variable only
         // while the file is missing; an unsafe or malformed file reads as none). Derived from the file on every call, a cheap local read, so it is never stale. The host login is not consulted.
-        // D#587 bug 21: a machine that runs engine sessions on the standard tier (the supervise switch) holds their model credential in the same stored file: its sessions never use the host's login.
-        if (settingsAtStart.sandboxEngine === "microvm" || (host.engineSupervise === true && host.platform === "linux")) {
+        // The standard tier's sessions read the same stored file through their own relay (`standardTokenReadable` below), but a standard machine's JOBS use the host's login: this answer (it feeds placement) must not become "a token file exists" for them.
+        if (settingsAtStart.sandboxEngine === "microvm") {
           const token = readVmToken(stateDir, ctx.uid, host.vmEnvToken ?? (() => undefined));
           try {
             return token.length > 0;
@@ -937,7 +938,37 @@ export async function runCommand(ctx: CommandContext, host: RunHost, hooks: RunH
       // D#845 ON-13b2: `engine_session_v1` is listed only by a host that has what a session needs: the live microVM stack (its channel dial, its credential source and its snapshot deps, without which no session VM can be persistent) and a user id. The same condition builds `microvmSessions` below, so the first hello already says it.
       // D#845 MC-9b2: the signed calls of a state carry, from this runner's own key (the same origin, clock, fetch and bypass as `client`).
       const stateCarry = createStateCarryClient({ origin: registration.cloud_origin, key, now: ctx.now, fetchFn: ctx.fetchFn, bypass: requireUsable(ctx.bypass) });
-      const engineSessionArmed = vm !== undefined && vmDeps !== undefined && host.uid !== undefined && host.microvm?.deps?.snapshots !== undefined;
+      const microvmSessionArmed = vm !== undefined && vmDeps !== undefined && host.uid !== undefined && host.microvm?.deps?.snapshots !== undefined;
+      // D#587 bug 21 PR4: the standard tier lists the session too, once the machine has a user scope (and the host guest the session handlers are built over), the supervisor switch and a readable model token (`standardSessionStatus`, the same answer `doctor` gives).
+      // Each part is read live on every hello (the token file, the scope tools): never a startup value, so a token stored later is listed on the next check.
+      // The scope reading: what the session handlers' own scoped start will use (`scopeNow` below). A fixed setup (a test's) keeps the one startup probe; a real one follows the live limits, so a machine fixed later lists the session on a later hello.
+      const fixedSetup = hooks.jobLimits !== undefined || host.platform !== "linux";
+      const scopesAtStart = host.engine.installCapture === undefined || host.selfCommand === undefined || host.uid === undefined ? undefined : await detectScopeSupport(limitDeps);
+      const standardScopeOk = (): boolean => (fixedSetup ? scopesAtStart?.ok === true : liveLimits.scope() !== undefined && scopesAtStart !== undefined);
+      const standardTokenReadable = (): boolean => {
+        const token = readVmToken(stateDir, ctx.uid, host.vmEnvToken ?? (() => undefined));
+        try {
+          return token.length > 0;
+        } finally {
+          token.fill(0);
+        }
+      };
+      // The sandbox part of the "supervisor" check is the same probe `doctor` prints (outer sandbox plus the nested layer, `supervisorSandboxUsable`): on a machine whose AppArmor refuses nested bubblewrap neither lists a session. It spawns a throw-away sandbox, so the answer is kept for 10 minutes (a fix on the machine is seen within that, without a restart).
+      let sandboxProbeAt = Number.NEGATIVE_INFINITY;
+      let sandboxProbeOk = false;
+      const standardSandboxOk = async (): Promise<boolean> => {
+        const nowMs = clock.now().getTime();
+        if (nowMs - sandboxProbeAt < 600_000) return sandboxProbeOk;
+        sandboxProbeAt = nowMs;
+        sandboxProbeOk = await probeSupervisorSandbox({ platform: host.platform, home, stateDir, binaryPath, xdgCacheHome: host.xdgCacheHome }, host.sandbox);
+        return sandboxProbeOk;
+      };
+      const standardStatus = async () => {
+        const supervise = host.engineSupervise === true && host.platform === "linux" && host.uid !== undefined ? await standardSandboxOk() : host.engineSupervise === true;
+        return standardSessionStatus({ platform: host.platform, uid: host.uid, scopeOk: standardScopeOk(), supervise, tokenReadable: standardTokenReadable() });
+      };
+      // Read on every hello (`capabilityList`, and `betweenJobs` compares it with what was last said): a token stored later is listed without a restart, a removed one is dropped.
+      const engineSessionArmedNow = async (): Promise<boolean> => microvmSessionArmed || (await standardStatus()).armed;
       // D#601 memory sync: built here so the capability below says what is wired; its loop starts beside the engine bridge (further down) and ends in `finally`. It reads only the memory directory of the one project the bridge settings name.
       const memorySync = createMemorySync({
         stateDir,
@@ -951,7 +982,7 @@ export async function runCommand(ctx: CommandContext, host: RunHost, hooks: RunH
         fetchDown: () => client.memorySyncDown(),
         say: (line) => ctx.out(line),
       });
-      const capabilityList = async () => [...RUNNER_BUILD_CAPABILITIES.filter((c) => ((c !== MACHINE_LOGIN_CAPABILITY && c !== GH_LOGIN_CAPABILITY) || host.managedServer?.() === true) && (c !== PROJECT_SETUP_CAPABILITY || setupJobsPossible) && (c !== ENGINE_SESSION_CAPABILITY || engineSessionArmed) && (c !== REPO_TOKEN_REFRESH_CAPABILITY || engineSessionArmed)), ...(setupJobsPossible ? [ENGINE_MIGRATE_LAYOUT_CAPABILITY] : []), MEM_SYNC_CAPABILITY, APP_PUBLISH_CAPABILITY, ...(carryCapabilityArmed(engineSessionArmed, stateCarry) ? [ENGINE_CARRY_CAPABILITY] : []), SANDBOX_COMMAND_CAPABILITY, ...(factsWithKvm?.kvm === undefined ? [] : [KVM_FACT_HELLO_CAPABILITY]), ...(platformFact === undefined ? [] : [PLATFORM_FACT_HELLO_CAPABILITY]), ...(preflightReporter === undefined ? [] : [PREFLIGHT_HELLO_CAPABILITY]), ...(inventoryReporter === undefined ? [] : [HEARTBEAT_INVENTORY_HELLO_CAPABILITY]), ...(engineLeaseArmed ? [ENGINE_LEASE_HELLO_CAPABILITY] : []), ...(await verifyLocal.capabilities())];
+      const capabilityList = async () => { const engineSessionArmed = await engineSessionArmedNow(); return [...RUNNER_BUILD_CAPABILITIES.filter((c) => ((c !== MACHINE_LOGIN_CAPABILITY && c !== GH_LOGIN_CAPABILITY) || host.managedServer?.() === true) && (c !== PROJECT_SETUP_CAPABILITY || setupJobsPossible) && (c !== ENGINE_SESSION_CAPABILITY || engineSessionArmed) && (c !== REPO_TOKEN_REFRESH_CAPABILITY || engineSessionArmed)), ...(setupJobsPossible ? [ENGINE_MIGRATE_LAYOUT_CAPABILITY] : []), MEM_SYNC_CAPABILITY, APP_PUBLISH_CAPABILITY, ...(carryCapabilityArmed(engineSessionArmed, stateCarry) ? [ENGINE_CARRY_CAPABILITY] : []), SANDBOX_COMMAND_CAPABILITY, ...(factsWithKvm?.kvm === undefined ? [] : [KVM_FACT_HELLO_CAPABILITY]), ...(platformFact === undefined ? [] : [PLATFORM_FACT_HELLO_CAPABILITY]), ...(preflightReporter === undefined ? [] : [PREFLIGHT_HELLO_CAPABILITY]), ...(inventoryReporter === undefined ? [] : [HEARTBEAT_INVENTORY_HELLO_CAPABILITY]), ...(engineLeaseArmed ? [ENGINE_LEASE_HELLO_CAPABILITY] : []), ...(await verifyLocal.capabilities())]; };
       // The heartbeat-inventory capability is advertised only once a source is wired (a standard-tier machine lists none until its session parts exist).
       const advertisedCapabilities = async () => (await capabilityList()).filter((c) => c !== HEARTBEAT_INVENTORY_HELLO_CAPABILITY || inventoryListed());
       const helloBody = async (facts: typeof factsPlain) => ({ protocol_version: RUNNER_PROTOCOL_VERSION, binary_version: RUNNER_VERSION, model_auth_present: await modelAuth(), isolation: "host_sandbox" as const, ...(facts === undefined ? {} : { facts }), capabilities: await advertisedCapabilities() });
@@ -1077,15 +1108,16 @@ export async function runCommand(ctx: CommandContext, host: RunHost, hooks: RunH
               state: async (name) => (await vm.port.sandboxState?.({ runId: "", sandboxName: name, sessionId: "" })) ?? "unknown",
               ...sessionCommon,
             });
-      const scopes = guestDeps === undefined || sessionCommon === undefined ? undefined : await detectScopeSupport({ platform: host.platform, uid: host.uid, runtimeDir: host.xdgRuntimeDir, searchPath, capture: host.engine.capture, isDir: host.sandbox.isDir, readText: host.sandbox.readText, ...(host.closerStat === undefined ? {} : { stat: host.closerStat }) });
+      const scopes = guestDeps === undefined || sessionCommon === undefined ? undefined : scopesAtStart;
       // An engine session's scoped start reads the live scope tools for every call (`HostGuestDeps.scope` as a function). A runner with a fixed set-up from a test has no rebuild, so it keeps what was detected here.
-      const fixedSetup = hooks.jobLimits !== undefined || host.platform !== "linux";
       const scopeNow = (): HostGuestScope | undefined => {
         const found = fixedSetup ? (scopes?.ok === true ? { tools: scopes.tools, runtimeDir: scopes.runtimeDir } : undefined) : liveLimits.scope();
         return found === undefined ? undefined : { ...found, budget: budgets().heavy };
       };
-      // A standard-tier machine whose user manager cannot hold a scope says why, once, in a fixed sentence. The standard tier never lists the session capability yet (its session is an idle holder with no channel), and the cloud refuses a start for it by name.
+      // A standard-tier machine whose user manager cannot hold a scope says why, once, in a fixed sentence. The hello lists the session only when `standardSessionStatus` is armed (read live on every hello), and the cloud refuses a start for a machine that does not list it.
       if (scopes?.ok === false && sessionCommon !== undefined && vm === undefined) ctx.out(`fx-runner: engine sessions are not available on this machine as of start-up (${scopes.reason}); this is checked once, so restart the runner after the machine is fixed`);
+      // D#587 bug 21 PR4: the other missing parts are said once too (the token is read live, so storing it later lists the session without a restart; `fx-runner doctor` prints the same closed code).
+      if (vm === undefined && sessionCommon !== undefined && scopes?.ok !== false && !(await standardStatus()).armed) ctx.out(`fx-runner: engine sessions are not listed on this machine as of start-up (missing ${(await standardStatus()).missing.join(", ")}); run: fx-runner doctor (a fix is picked up without a restart)`);
       // D#587 bug 21: the standard tier's model relay (host-side token, placeholder in the sandbox), only where the supervisor is on
       const standardRelay = host.engineSupervise === true ? createStandardRelay({ readToken: () => readVmToken(stateDir, ctx.uid, host.vmEnvToken ?? (() => undefined)) }) : undefined;
       const standardSessions =
