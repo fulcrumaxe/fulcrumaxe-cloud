@@ -282,7 +282,9 @@ describe.skipIf(!usable)("the supervisor on the real launch path", () => {
   }, 90_000);
 
   it("FU-637: a descriptor cannot be sent over a socket: sendmsg with SCM_RIGHTS answers EPERM under the service filter, so none is ever in flight", async () => {
-    const run = start("hold", { HOLD: "scm" }, { limits: { ...LIMITS, disk_mb: HOLD_MIB } });
+    // The default 64 MiB limit, not HOLD_MIB: this holder closes its descriptor as soon as the send fails, so under an 8 MiB limit a disk poll landing between the write and the close (the fsync of 8 MiB is slow on a loaded disk)
+    // ends the app with disk_full before it reports. The claim here is the EPERM, which does not depend on the limit; the evasion tests above are the ones that need the file counted.
+    const run = start("hold", { HOLD: "scm" });
     await until("the holder to report", () => said(run, "H:") !== undefined);
     expect(JSON.parse((said(run, "H:") as string).slice(2))).toEqual({ sent: false, errno: 1 });
     await run.supervisor.stop();
