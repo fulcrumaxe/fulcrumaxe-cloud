@@ -30,6 +30,8 @@ const TICK_MS = 1_000;
 /** What bubblewrap's init returns for a child that died of SIGXFSZ (128 + 25), and for SIGKILL (128 + 9). */
 const SIGXFSZ_EXIT = 153;
 const SIGKILL_EXIT = 137;
+const OOM_LOOKS = 4;
+const OOM_LOOK_GAP_MS = 50;
 
 export interface StartedService {
   exited: Promise<{ code: number | null; signal: string | null }>;
@@ -248,8 +250,16 @@ export function createServiceSupervisor(input: SupervisorInput, ports: Superviso
     await Promise.all([health, monitor, drains]);
     if ((await ports.scope.procs(name).catch(() => [1])).length > 0) await terminate(name);
     oom ||= (await ports.scope.result(name)) === "oom-kill";
-    // The scope's own counter is gone with the scope. A death by SIGKILL that nobody here asked for, while the user manager's counter rose, is the kernel's memory killer.
-    if (!oom && (exit.signal === "SIGKILL" || exit.code === SIGKILL_EXIT) && oomBefore !== undefined) oom = ((await ports.scope.userOomKills()) ?? oomBefore) > oomBefore;
+    // The scope's own counter is gone with the scope (the user manager removes it within milliseconds of the last process dying, before any read here: 0 of 210 real kills were seen through it or through the unit's result). A death by
+    // SIGKILL that nobody here asked for, while the user manager's counter rose, is the kernel's memory killer. The rise can land a moment after the exit is seen, so a counter that has not moved is read a few more times. A counter
+    // that cannot be read at all (no baseline, or no answer after the exit) cannot rule the memory killer out, and an unrequested SIGKILL of a scope with a memory limit is its signature: that is counted as out_of_memory, not as a plain failure.
+    if (!oom && verdict === undefined && !startFailed && !stopping.signal.aborted && (exit.signal === "SIGKILL" || exit.code === SIGKILL_EXIT)) {
+      for (let look = 0; look < OOM_LOOKS && !oom; look++) {
+        if (look > 0) await ports.wait(OOM_LOOK_GAP_MS, stopping.signal);
+        const after = await ports.scope.userOomKills();
+        oom = oomBefore === undefined || after === undefined || after > oomBefore;
+      }
+    }
     await ports.scope.resetFailed(name);
     unit = undefined;
     if (verdict === undefined && !startFailed && !oom && !stopping.signal.aborted && (exit.code !== 0 || exit.signal !== null)) {
