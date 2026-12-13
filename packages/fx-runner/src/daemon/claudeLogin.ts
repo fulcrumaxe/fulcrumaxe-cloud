@@ -4,7 +4,7 @@
  * One sign-in at a time. The CLI's own sign-in command is started inside util-linux `script` (a pty) with a fixed argument vector: the command line is one constant string, nothing is interpolated into
  * it, and the code the person types never goes anywhere near an argument vector. The CLI prints a link and then waits at a prompt. The runner reports the link, once it passes the protocol's pattern, and
  * the cloud shows it to the person. When the person types the code on the cloud, the cloud sends `claude_login_code`; the runner takes the code from the cloud once (a second fetch is 410), writes it to the
- * CLI's standard input and waits for the CLI to say it signed in. It then reports `done` or `failed`. The credential the CLI saves stays on this machine and is never read here.
+ * CLI's standard input (the code, then its Enter as a separate write 300 ms later) and waits for the CLI to say it signed in. It then reports `done` or `failed`. The credential the CLI saves stays on this machine and is never read here.
  *
  * What is kept: everything the CLI prints up to the moment the code is written goes to a 0600 log (at most 1 MiB) under the state directory, and only a link that passes the pattern leaves the machine.
  * A pty echoes what is typed into it, so once the code is written the CLI's output is only matched in memory against two fixed phrases and is never written to the log, to a report or to the journal. The code is
@@ -49,6 +49,10 @@ export const CLAUDE_LOGIN_LOG_DIR = "login";
 export const CLAUDE_LOGIN_LOG_KEEP_MS = 7 * 24 * 60 * 60 * 1000;
 /** The directory under the state directory the CLI is started in: fixed, 0700, and emptied before each start. */
 export const CLAUDE_LOGIN_CWD_DIR = "login-cwd";
+/** The code and its Enter are two writes this far apart: the CLI's terminal UI may read one chunk "code\r" as a paste, in which the carriage return is text and not a submit. */
+export const CLAUDE_SUBMIT_DELAY_MS = 300;
+/** Token flow: how long a CLI that has printed a token line may keep running before one Enter is sent (it may wait for a key), and how long after that before it is ended. */
+export const CLAUDE_TOKEN_LINGER_MS = 20 * 1000;
 /** After the first signal the child's tree has this long to go before everything left is killed. */
 export const CLAUDE_KILL_GRACE_MS = 1500;
 /** The token command prints a long token: besides the `stty` in its command (`WIDE_TERMINAL_STTY`, which sets the pty width), the environment asks for the same width (`COLUMNS`/`LINES`, in case the CLI reads them). The stored token is also refused when a wrap is suspected (`tokenAmbiguous`). */
@@ -246,6 +250,8 @@ interface Session {
   tokenAmbiguous: boolean;
   /** True from the token line until a blank line or a line with a space ends what could still be its continuation. */
   tokenOpen: boolean;
+  /** The token flow's linger watch has been started (once, at the first sign of a token line). */
+  lingerArmed: boolean;
   finished: boolean;
   cancel: Array<() => void>;
   settleStart: (outcome: Outcome) => void;
@@ -475,6 +481,29 @@ export function createClaudeLoginRunner(config: {
     s.tail = (s.tail + clean(text)).slice(-TAIL_MAX);
     if (s.tail.includes(SUCCESS_PHRASE)) s.sawSuccess = true;
     else if (s.tail.includes(REFUSED_PHRASE)) void finish(s, { state: "failed", code: "invalid_code" });
+    if (s.useToken && !s.finished && !s.lingerArmed && (s.token !== undefined || s.lineBuf.includes(VM_TOKEN_PREFIX))) armLinger(s);
+  };
+
+  /**
+   * The token flow, once a token line has been seen: the CLI should exit by itself. If it is still running after the grace, one Enter is sent (in case it waits for a key); if it is still running after a second grace,
+   * it is ended, and the held token is stored only when it is unambiguous AND the CLI said it succeeded. Any other case is `no_exit`. Nothing the CLI printed is kept.
+   */
+  const armLinger = (s: Session): void => {
+    s.lingerArmed = true;
+    s.cancel.push(
+      config.after(CLAUDE_TOKEN_LINGER_MS, () => {
+        if (s.finished) return;
+        s.child.write("\r");
+        s.cancel.push(
+          config.after(CLAUDE_TOKEN_LINGER_MS, () => {
+            if (s.finished) return;
+            takeTokenLines(s, "", true);
+            if (!s.sawSuccess || s.token === undefined || s.tokenAmbiguous) void finish(s, { state: "failed", code: "no_exit" });
+            else void finish(s, storeToken(s));
+          }),
+        );
+      }),
+    );
   };
 
   /** The token flow: complete lines of cleaned output (and the unfinished last one when `last`) are tested for a line of its own that starts with the token prefix and is printable without spaces. Held in memory only. */
@@ -575,7 +604,7 @@ export function createClaudeLoginRunner(config: {
         return await refuseStart(requestId, "start_failed", "failed");
       }
       return await new Promise<Outcome>((settleStart) => {
-        const s: Session = { requestId, child, logFd, logBytes: 0, pending: "", tail: "", linkReported: false, codeWritten: false, sawSuccess: false, useToken, lineBuf: "", token: undefined, tokenAmbiguous: false, tokenOpen: false, finished: false, cancel: [], settleStart };
+        const s: Session = { requestId, child, logFd, logBytes: 0, pending: "", tail: "", linkReported: false, codeWritten: false, sawSuccess: false, useToken, lineBuf: "", token: undefined, tokenAmbiguous: false, tokenOpen: false, lingerArmed: false, finished: false, cancel: [], settleStart };
         active = s;
         s.cancel.push(
           config.after(CLAUDE_LINK_LIMIT_MS, () => {
@@ -602,7 +631,13 @@ export function createClaudeLoginRunner(config: {
       }
       if (s.finished) return { ok: false, refusal: "failed" };
       logLine(s, "\n[fx-runner] the code was written; the CLI's output is no longer kept\n");
-      s.child.write(`${taken.code}\r`);
+      // The code first, its Enter apart and later: one chunk "code\r" may be read as a paste, whose carriage return is not a submit.
+      s.child.write(taken.code);
+      s.cancel.push(
+        config.after(CLAUDE_SUBMIT_DELAY_MS, () => {
+          if (!s.finished) s.child.write("\r");
+        }),
+      );
       return { ok: true };
     },
 

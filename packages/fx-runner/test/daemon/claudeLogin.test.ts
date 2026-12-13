@@ -39,11 +39,15 @@ class FakeCli implements LoginChild {
   private out: Array<(t: string) => void> = [];
   private exit: Array<(c: number | null) => void> = [];
   exited = false;
+  typed = "";
+  submitted = false;
   constructor(readonly spec: LoginSpawnSpec) {}
   write(text: string): void {
     if (this.exited) throw new Error("write after exit");
-    if (!text.endsWith("\r")) throw new Error("the CLI reads a line: the code must end in a carriage return");
     this.written.push(text);
+    // Like the real terminal UI: a chunk that holds the code AND its Enter is read as a paste (the Enter is text, not a submit); only an Enter that arrives alone, after text, submits.
+    if (text === "\r" && this.typed.length > 0) this.submitted = true;
+    else if (text !== "\r") this.typed += text.replace(/\r$/, "");
   }
   onOutput(cb: (t: string) => void): void {
     this.out.push(cb);
@@ -178,7 +182,12 @@ describe("a sign-in that works", () => {
     const cli = children[0]!;
     expect(await runner.code(REQ)).toEqual({ ok: true });
     expect(takeCalls).toEqual([REQ]);
-    expect(cli.written).toEqual([`${SENTINEL}\r`]);
+    // The code goes alone; its Enter follows as a separate write 300 ms later, and only then does the CLI see a submit.
+    expect(cli.written).toEqual([SENTINEL]);
+    expect(cli.submitted).toBe(false);
+    fire(300);
+    expect(cli.written).toEqual([SENTINEL, "\r"]);
+    expect(cli.submitted).toBe(true);
     // A pty echoes what was typed, then the CLI says it is signed in.
     cli.print(`${SENTINEL}\r\nLogin successful.\r\n`);
     cli.end(0);
@@ -224,7 +233,7 @@ describe("the code never goes anywhere but the CLI's input", () => {
     expect(everything).not.toContain(SENTINEL);
     expect(everything).not.toContain("9f3a7c1e");
     // The one place it went.
-    expect(cli.written).toEqual([`${SENTINEL}\r`]);
+    expect(cli.written).toEqual([SENTINEL]);
     for (const spec of children.map((c) => c.spec)) expect([spec.file, ...spec.args, ...Object.values(spec.env)].join(" ")).not.toContain("SENTINEL");
   });
 
