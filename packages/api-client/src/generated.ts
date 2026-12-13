@@ -4858,7 +4858,7 @@ export interface Operations {
           failure: ({
             code: string;
             at: string;
-            reason?: "size" | "symlink" | "path" | "workflow" | "apparmor_userns_restricted" | "apparmor_bwrap_profile" | "missing_venv" | "missing_ensurepip" | "timeout" | "plan_path_exists" | "no_commit";
+            reason?: "size" | "symlink" | "path" | "workflow" | "apparmor_userns_restricted" | "apparmor_bwrap_profile" | "missing_venv" | "missing_ensurepip" | "engine_deps_failed" | "timeout" | "plan_path_exists" | "no_commit";
             path?: string;
           }) | (null);
         }>;

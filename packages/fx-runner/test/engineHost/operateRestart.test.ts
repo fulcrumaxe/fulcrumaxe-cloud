@@ -475,3 +475,78 @@ describe("CWE-426: host mode starts every child with a PATH that leaves out fold
     expect(specs[0]).toMatchObject({ file: "bash", args: ["scripts/rotate-team-log.sh", "comment", "[10:00] line"], cwd: w.checkout, env: { PATH: "/trusted/bin" } });
   });
 });
+
+describe("D#587 bug 90: the engine checkout's .venv is first on the host children's PATH, so the engine's own python3 calls see its packages", () => {
+  const startWith = (rt: EngineHostRuntime): Promise<number> =>
+    engineHostCommand(["start"], { out: (t: string) => w.out.push(t), err: () => undefined, stateDir: path.join(w.dir, "runner") } as never, { engineStateDirOverride: w.state, home: w.dir, deps: { platform: "linux", uid } as never, runtime: rt });
+  const hostIn = (planted: { searchPath: string; goodDir: string }, specs: HostSpawnSpec[]): EngineHostRuntime => ({
+    ...runtime(),
+    locateClaude: () => path.join(planted.goodDir, "claude"),
+    env: { PATH: planted.searchPath },
+    trust: scratchTrust(w.dir),
+    launch: (spec) => (specs.push(spec), runtime().launch(spec)),
+  });
+  const makeVenv = (): string => {
+    const bin = path.join(w.checkout, ".venv", "bin");
+    mkdirSync(bin, { recursive: true });
+    for (const d of [path.join(w.checkout, ".venv"), bin]) chmodSync(d, 0o755);
+    return realpathSync(bin);
+  };
+
+  it("with a trusted .venv the Claude child's PATH starts with its bin, ahead of the interpreter folder and the system's python3", async () => {
+    const planted = plantInterpreterCase(w.dir, "claude", "env");
+    const venvBin = makeVenv();
+    const specs: HostSpawnSpec[] = [];
+    const done = startWith(hostIn(planted, specs));
+    await until(() => starts() === 1, "the host");
+    const entries = specs[0]!.env.PATH!.split(":");
+    expect(entries[0]).toBe(venvBin);
+    expect(entries).toContain(realpathSync(planted.goodDir));
+    w.shutdown?.("stopped_by_person");
+    expect(await done).toBe(0);
+  });
+
+  it("the inbox reader and the team-log poller (python3 children of the host) get the same PATH", async () => {
+    const planted = plantInterpreterCase(w.dir, "claude", "env");
+    const venvBin = makeVenv();
+    mkdirSync(path.join(w.checkout, "scripts"));
+    writeFileSync(path.join(w.checkout, "scripts", "engine-inbox.py"), "# engine-inbox.lock\n");
+    writeFileSync(path.join(w.checkout, "scripts", "engine-team-log-poll.py"), "");
+    writeFileSync(path.join(w.checkout, "scripts", "engine-plan-snapshot.py"), "");
+    const inbox = path.join(w.state, "engine-inbox");
+    mkdirSync(inbox, { mode: 0o700 });
+    chmodSync(inbox, 0o700);
+    writeFileSync(path.join(inbox, "1-00000000-0000-4000-8000-000000000000.json"), "{}");
+    const ran: ProcessSpec[] = [];
+    const specs: HostSpawnSpec[] = [];
+    const done = startWith({ ...hostIn(planted, specs), runProcess: async (spec) => (ran.push(spec), true) });
+    await until(() => starts() === 1, "the host");
+    fire(POLL_MS);
+    await until(() => ran.length > 0, "a python child");
+    for (const spec of ran) expect(spec.env.PATH!.split(":")[0]).toBe(venvBin);
+    w.shutdown?.("stopped_by_person");
+    expect(await done).toBe(0);
+  });
+
+  it("a .venv another account can write to is not put on the PATH, and a checkout with no .venv changes nothing", async () => {
+    const planted = plantInterpreterCase(w.dir, "claude", "env");
+    const venvBin = makeVenv();
+    chmodSync(venvBin, 0o777);
+    const specs: HostSpawnSpec[] = [];
+    const done = startWith(hostIn(planted, specs));
+    await until(() => starts() === 1, "the host");
+    expect(specs[0]!.env.PATH!.split(":")).not.toContain(venvBin);
+    expect(specs[0]!.env.PATH!.split(":")[0]).toBe(realpathSync(planted.goodDir));
+    w.shutdown?.("stopped_by_person");
+    expect(await done).toBe(0);
+    rmSync(path.join(w.checkout, ".venv"), { recursive: true, force: true });
+    const second: HostSpawnSpec[] = [];
+    w.events.length = 0;
+    shutdownP = undefined;
+    const again = startWith(hostIn(planted, second));
+    await until(() => starts() === 1, "the second host");
+    expect(second[0]!.env.PATH!.split(":")).not.toContain(venvBin);
+    w.shutdown?.("stopped_by_person");
+    expect(await again).toBe(0);
+  });
+});

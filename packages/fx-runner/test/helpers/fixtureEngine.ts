@@ -15,6 +15,8 @@ export interface FixtureEngineOptions {
   /** Exit with this code after the normal status lines but without the final `done` line. */
   exitWithoutDone?: number;
   bootstrapExit?: number;
+  /** The engine's root `requirements.txt` (the guest installs it before the engine's bootstrap); default: no packages, so the install needs no network. A requirement that cannot be met (a local path that is not there) fails pip at once. */
+  requirements?: string;
   /** Reject a flag the fixture does not know as the real bootstrap does (`Unknown flag: <flag>` on stderr, exit 1) instead of skipping it; `--repo` and `--branch` are known. */
   strictFlags?: boolean;
   /** The real bootstrap installs hooks in the repository; this one installs a pre-commit that always fails and a post-commit that leaves a marker file, neither of which the install commit may run. */
@@ -89,6 +91,7 @@ export function fixtureEngineFiles(options: FixtureEngineOptions = {}): TarSpec[
   return [
     { name: `${FIXTURE_TOP}/`, type: "5", mode: 0o755 },
     file("scripts/coldstart-templates/epic/epic.md", EPIC_TEMPLATE),
+    file("requirements.txt", options.requirements ?? "# no packages: the fixture engine needs none\n"),
     file("loop-bootstrap/bootstrap.sh", bootstrap, 0o755),
     file("scripts/coldstart.sh", coldstart, 0o755),
     file("scripts/coldstart-interview/generate.py", generate, 0o755),

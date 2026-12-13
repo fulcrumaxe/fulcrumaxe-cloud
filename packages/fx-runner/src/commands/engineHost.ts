@@ -30,6 +30,7 @@ import { REPROBE_INTERVAL_MS } from "../daemon/sandboxGate.js";
 import { updateEngineCheckout, updateLine } from "../engineHost/checkoutUpdate.js";
 import type { PermissionsDetail } from "../engineHost/hostPermissions.js";
 import type { ScopeTools } from "../sandbox/jobLimits.js";
+import { engineVenvDirs } from "../engineHost/venvPath.js";
 import { filterPathDirs, leftOffPathLine, realUserTrust, trustedInterpreters, withFrontPathDirs, type UserTrust } from "../sandbox/userOwnedTools.js";
 import { createSupervisor, type HostChild, type HostEvent, type HostSpawnSpec, type RefusalReason, type StopReason, type TurnResult } from "../engineHost/supervisor.js";
 
@@ -361,7 +362,14 @@ async function hostCycle(dir: string, ctx: CommandContext, deps: HaltDeps, rt: E
   const log = openHostLog(dir, deps.uid);
   // CWE-426: every child this host starts (the Claude supervisor, the team-log script, the inbox reader, the team-log poller) looks programs up by name on this PATH, so a folder another account can write to is left off it. The interpreter folders go in front after.
   const filtered = filterPathDirs(rt.env, rt.trust ?? realUserTrust());
-  const hostEnv = filtered.env;
+  // D#587 bug 90: the engine checkout's `.venv` (made by the engine's own deps step) comes first, so `python3` in every child of this host sees the engine's packages. A checkout without one, or one that is not trusted, adds nothing.
+  let venvDirs: string[] = [];
+  try {
+    venvDirs = engineVenvDirs(readBridgeState(dir, deps.uid, rt.now())?.repo_checkout, rt.trust ?? realUserTrust());
+  } catch {
+    // fx-swallow-ok: a bridge state that cannot be read is refused by the supervisor below with its own reason; no venv is added meanwhile
+  }
+  const hostEnv = withFrontPathDirs(filtered.env, venvDirs);
   const leftOff = leftOffPathLine(filtered.dropped);
   if (leftOff !== null) ctx.out(leftOff);
   // D#845 bugs 33 and 47: re-checked at every start, so a checkout an engine update or a person left without the engine's git identity or state files is made whole again. Never stops the start.
@@ -404,7 +412,8 @@ async function hostCycle(dir: string, ctx: CommandContext, deps: HaltDeps, rt: E
     claudePath,
     readBridgeState: () => readBridgeState(dir, deps.uid),
     launch: rt.launch,
-    env: withFrontPathDirs(hostEnv, interpreters.dirs),
+    // the engine's venv stays ahead of the interpreter's own folder: that folder (`/usr/bin` for a system node) often holds a python3 that must not win
+    env: withFrontPathDirs(withFrontPathDirs(hostEnv, interpreters.dirs), venvDirs),
     log,
     emit:
       rt.emit ??
