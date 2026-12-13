@@ -22,7 +22,8 @@ export interface FakeGuest {
   append(stream: "events" | "engine" | "outcomes", text: string | Buffer): void;
 }
 
-export function fakeGuest(): FakeGuest {
+/** `other` answers the ops the stream contract does not cover (a session start's `token_put` and `tick`, and `stop`); undefined falls through to a refusal. */
+export function fakeGuest(other?: (header: Record<string, unknown>) => unknown): FakeGuest {
   const guest: FakeGuest = {
     channel: undefined as unknown as SessionChannel,
     far: undefined as unknown as FakeChannel,
@@ -40,7 +41,7 @@ export function fakeGuest(): FakeGuest {
       const c = (header["command"] as { command: { command_seq: number; command_id: string } }).command;
       return { ok: true, name: guest.nameFor?.(c) ?? `${c.command_seq}-${c.command_id.toLowerCase()}` };
     }
-    if (header["op"] !== "events_read") return { ok: false, code: "bad_request" };
+    if (header["op"] !== "events_read") return other?.(header) ?? { ok: false, code: "bad_request" };
     const stream = (header["stream"] ?? "events") as "events" | "engine" | "outcomes";
     const after = header["after"] as number;
     guest.reads.push({ after, stream });
