@@ -6,36 +6,39 @@ import { connect } from '@fx/model-connection';
 import { fakeKekSource } from '../../model-connection/test/helpers/fakeKek.js';
 import { seedAccountWithMember } from '../../model-connection/test/helpers/seed.js';
 import {
-  ModelCallError, WALLPAPER_PROMPT_MAX_TOKENS, WALLPAPER_PROMPT_MODEL, WALLPAPER_PROMPT_PROVIDER_OPTIONS, WALLPAPER_PROMPT_SCHEMA, WALLPAPER_PROMPT_SYSTEM_PROMPT, WALLPAPER_STYLES, WALLPAPER_THEMES,
-  assertZeroDataRetention, pickWallpaperSeed, pricedModelOf, wallpaperPromptRequestBody, wallpaperPromptTurn, wallpaperPromptUserMessage, type ModelCallCtx,
+  ModelCallError, WALLPAPER_PROMPT_MAX_TOKENS, WALLPAPER_PROMPT_MODEL, WALLPAPER_PROMPT_PROVIDER_OPTIONS, WALLPAPER_PROMPT_SCHEMA, WALLPAPER_PROMPT_SYSTEM_PROMPT, WALLPAPER_NONCE_LENGTH, WALLPAPER_PROMPT_TEMPERATURE,
+  assertZeroDataRetention, pricedModelOf, wallpaperPromptRequestBody, wallpaperPromptTurn, wallpaperPromptUserMessage, type ModelCallCtx,
 } from '../src/index.js';
+import * as modelCall from '../src/index.js';
 import { NO_ZDR_PROVIDER_400, WALLPAPER_PROMPT_BODY_FIELDS, museReply, startVisionGateway, type VisionGateway } from './helpers/visionGateway.js';
 
 const KEY = ['vck', 'sentinel', '2'.repeat(16)].join('_');
-const SEED = { theme: 'a misty mountain lake', style: 'soft watercolour' };
+const SEED = { nonce: '0123456789abcdef' };
 
 describe('wallpaperPromptRequestBody / assertZeroDataRetention for the prompt writer', () => {
   it('builds the one body: the fixed model, the strict JSON-schema response format, no tools, the fixed system message, and exactly the meta pin', () => {
-    const body = wallpaperPromptRequestBody(SEED);
+    const body = wallpaperPromptRequestBody({ nonce: SEED.nonce });
     expect(body).toEqual({
       model: 'meta/muse-ember-1.1',
       max_tokens: WALLPAPER_PROMPT_MAX_TOKENS,
       stream: false,
       messages: [
         { role: 'system', content: WALLPAPER_PROMPT_SYSTEM_PROMPT },
-        { role: 'user', content: 'Theme: a misty mountain lake\nStyle: soft watercolour' },
+        { role: 'user', content: wallpaperPromptUserMessage('0123456789abcdef') },
       ],
       response_format: {
         type: 'json_schema',
         json_schema: { name: 'wallpaper_prompt', strict: true, schema: { type: 'object', properties: { prompt: { type: 'string' } }, required: ['prompt'], additionalProperties: false } },
       },
+      temperature: 1,
       reasoning: { effort: 'minimal' },
       providerOptions: { gateway: { only: ['meta'], zeroDataRetention: true, disallowPromptTraining: true } },
     });
+    expect(WALLPAPER_PROMPT_TEMPERATURE).toBe(1);
     expect(WALLPAPER_PROMPT_MODEL).toBe('meta/muse-ember-1.1');
     expect(WALLPAPER_PROMPT_MAX_TOKENS).toBe(1000);
     expect(JSON.stringify(body)).not.toContain('tools');
-    expect(wallpaperPromptUserMessage(SEED.theme, SEED.style)).toBe('Theme: a misty mountain lake\nStyle: soft watercolour');
+    expect(wallpaperPromptUserMessage(SEED.nonce)).toContain('0123456789abcdef');
   });
   it('the options and the schema cannot be changed at run time', () => {
     expect(Object.isFrozen(WALLPAPER_PROMPT_PROVIDER_OPTIONS.gateway)).toBe(true);
@@ -62,8 +65,8 @@ describe('wallpaperPromptRequestBody / assertZeroDataRetention for the prompt wr
     expect(() => assertZeroDataRetention({ providerOptions: opts }, 'meta')).toThrowError(expect.objectContaining({ name: 'ModelCallError', code: 'zdr_unavailable' }));
   });
   it('one assertion, two pins: the body of the prompt writer passes for meta and is refused for vertex, and the image pin is refused for meta', () => {
-    expect(() => assertZeroDataRetention(wallpaperPromptRequestBody(SEED), 'meta')).not.toThrow();
-    expect(() => assertZeroDataRetention(wallpaperPromptRequestBody(SEED), 'vertex')).toThrow(ModelCallError);
+    expect(() => assertZeroDataRetention(wallpaperPromptRequestBody({ nonce: SEED.nonce }), 'meta')).not.toThrow();
+    expect(() => assertZeroDataRetention(wallpaperPromptRequestBody({ nonce: SEED.nonce }), 'vertex')).toThrow(ModelCallError);
     expect(() => assertZeroDataRetention({ providerOptions: { gateway: { ...good, only: ['vertex'] } } }, 'meta')).toThrow(ModelCallError);
   });
   it('prices the model under its own plan-data key only', () => {
@@ -73,35 +76,29 @@ describe('wallpaperPromptRequestBody / assertZeroDataRetention for the prompt wr
   });
 });
 
-describe('the Surprise theme and style lists', () => {
-  it('are non-empty, every entry is at most 40 characters, and there are no duplicates', () => {
-    for (const list of [WALLPAPER_THEMES, WALLPAPER_STYLES]) {
-      expect(list.length).toBeGreaterThan(5);
-      expect(new Set(list).size).toBe(list.length);
-      for (const e of list) expect(e.length > 0 && e.length <= 40).toBe(true);
-    }
+describe('Surprise has no presets: randomness only', () => {
+  it('exports no theme, style or seed list and no seed picker', () => {
+    const names = Object.keys(modelCall);
+    expect(names.filter((n) => /THEMES|STYLES|PALETTE|SUBJECTS|pickWallpaperSeed/i.test(n))).toEqual([]);
   });
-  it('two differently seeded random sources give different theme and style pairs; the same seed gives the same pair', () => {
-    const seeded = (start: number) => {
-      let n = start;
-      return (max: number) => (n++ * 7 + 3) % max;
-    };
-    const a = pickWallpaperSeed(seeded(1));
-    const b = pickWallpaperSeed(seeded(2));
-    expect(a).not.toEqual(b);
-    expect(pickWallpaperSeed(seeded(1))).toEqual(a);
-    expect(WALLPAPER_THEMES).toContain(a.theme);
-    expect(WALLPAPER_STYLES).toContain(a.style);
+  it('the prompt text and the source file name no subjects, styles or palettes', () => {
+    const src = readFileSync(new URL('../src/wallpaperPromptTurn.ts', import.meta.url), 'utf8');
+    expect(src).not.toMatch(/WALLPAPER_THEMES|WALLPAPER_STYLES|pickWallpaperSeed|watercolour|vaporwave|low-poly/i);
   });
-  it('the default source (crypto.randomInt) stays inside both lists and does not always return the same pair', () => {
-    const seen = new Set<string>();
-    for (let i = 0; i < 60; i++) {
-      const s = pickWallpaperSeed();
-      expect(WALLPAPER_THEMES).toContain(s.theme);
-      expect(WALLPAPER_STYLES).toContain(s.style);
-      seen.add(`${s.theme}|${s.style}`);
-    }
-    expect(seen.size).toBeGreaterThan(1);
+  it('the nonce is 16 hex characters and differs between two calls', () => {
+    const a = modelCall.wallpaperNonce();
+    const b = modelCall.wallpaperNonce();
+    expect(a).toMatch(/^[0-9a-f]{16}$/);
+    expect(a).toHaveLength(WALLPAPER_NONCE_LENGTH);
+    expect(a).not.toBe(b);
+  });
+  it('two request bodies built without a nonce carry different user messages and the same temperature', () => {
+    const x = wallpaperPromptRequestBody() as { messages: Array<{ content: string }>; temperature: number };
+    const y = wallpaperPromptRequestBody() as { messages: Array<{ content: string }>; temperature: number };
+    expect(x.messages[1]!.content).not.toBe(y.messages[1]!.content);
+    expect(x.messages[1]!.content).toMatch(/[0-9a-f]{16}$/);
+    expect(Buffer.byteLength(x.messages[1]!.content)).toBe(Buffer.byteLength(wallpaperPromptUserMessage('0'.repeat(WALLPAPER_NONCE_LENGTH))));
+    expect([x.temperature, y.temperature]).toEqual([1, 1]);
   });
 });
 
@@ -134,7 +131,7 @@ describe('wallpaperPromptTurn (strict local TLS gateway only; no real network)',
     const ctx: ModelCallCtx = { pool, platformOpsPool: opsPool, principal: t, kek, fetchImpl: gw.transport };
     return { ...t, ctx };
   }
-  const p = { role: 'wallpaper-prompt', ...SEED };
+  const p = { role: 'wallpaper-prompt' };
   const GOOD = JSON.stringify({ prompt: 'A misty alpine lake at first light, painted in soft washes of blue and grey.' });
 
   it('sends one strict request (Bearer key, user-agent, JSON, only known fields, the exact body) and returns the prompt, usage and the serving provider', async () => {
@@ -147,7 +144,20 @@ describe('wallpaperPromptTurn (strict local TLS gateway only; no real network)',
     expect([c.method, c.path, c.headers.authorization]).toEqual(['POST', '/v1/chat/completions', `Bearer ${KEY}`]);
     expect(c.headers['user-agent']).toBeTruthy();
     expect(c.headers['content-type']).toContain('application/json');
-    expect(c.body).toEqual(wallpaperPromptRequestBody(SEED));
+    const sent = c.body as { temperature: number; messages: Array<{ content: string }> };
+    expect(sent.temperature).toBe(1);
+    expect(sent.messages[1]!.content).toMatch(/[0-9a-f]{16}$/);
+    expect(c.body).toEqual(wallpaperPromptRequestBody({ nonce: sent.messages[1]!.content.slice(-16) }));
+  });
+
+  it('two real calls send different nonces', async () => {
+    const t = await tenant();
+    gw.replies.push(museReply({ content: GOOD }), museReply({ content: GOOD }));
+    await wallpaperPromptTurn(t.ctx, p);
+    await wallpaperPromptTurn(t.ctx, p);
+    const users = gw.calls.map((c) => (c.body as { messages: Array<{ content: string }> }).messages[1]!.content);
+    expect(users).toHaveLength(2);
+    expect(users[0]).not.toBe(users[1]);
   });
 
   it('the strict fake refuses a body field it does not know (modalities is the image call\'s, not this one\'s)', async () => {
@@ -155,7 +165,7 @@ describe('wallpaperPromptTurn (strict local TLS gateway only; no real network)',
     const res = await t.ctx.fetchImpl!('https://ai-gateway.vercel.sh/v1/chat/completions', {
       method: 'POST',
       headers: { Authorization: `Bearer ${KEY}`, 'content-type': 'application/json', 'user-agent': 'test' },
-      body: JSON.stringify({ ...wallpaperPromptRequestBody(SEED), modalities: ['text', 'image'] }),
+      body: JSON.stringify({ ...wallpaperPromptRequestBody({ nonce: SEED.nonce }), modalities: ['text', 'image'] }),
       redirect: 'error',
     });
     expect(res.status).toBe(400);
