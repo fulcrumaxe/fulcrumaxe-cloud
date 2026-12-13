@@ -31,7 +31,10 @@ export function routeTemplate(value: unknown): string | undefined {
 }
 
 const ID_FIELDS = ["account_id", "run_id", "wf_run_id", "request_id"] as const;
-const NUMBER_FIELDS = ["status", "duration_ms", "count"] as const;
+const NUMBER_FIELDS = ["status", "duration_ms", "count", "text_length"] as const;
+/** Closed labels a failure line may carry: which branch failed (a fixed code word, `:` allowed) and the upstream reply's finish_reason. Never free text. */
+const BRANCH_PATTERN = /^[a-z][a-z0-9_.:]{0,59}$/;
+const FINISH_PATTERN = /^[a-z][a-z0-9_]{0,29}$/;
 
 /** The fields a telemetry line may carry besides ts/level/service/event. `error_name` and `error_message`
  * are emitted keys sourced ONLY from an Error passed as `error` (the constructor name, or a class's own
@@ -48,6 +51,8 @@ export const ALLOWED_FIELDS: readonly string[] = [
   // The gateway's own refusal text and type (reporter-supplied, see ReportContext.gateway): redacted like every string and cut to GATEWAY_WORDS_MAX; accepted only on the stages in GATEWAY_FIELDS_STAGES.
   "gateway_message",
   "gateway_type",
+  "branch",
+  "finish_reason",
   ...NUMBER_FIELDS,
 ];
 
@@ -126,6 +131,8 @@ export function pickFields(input: Readonly<Record<string, unknown>> | undefined)
   take("trace_id", (v) => matching(v, UUID) ?? matching(v, TRACE_ID));
   take("route", routeTemplate);
   take("stage", (v) => matching(v, LABEL_PATTERN));
+  take("branch", (v) => matching(v, BRANCH_PATTERN));
+  take("finish_reason", (v) => matching(v, FINISH_PATTERN));
   for (const key of NUMBER_FIELDS) take(key, numberValue);
   try {
     if (Object.hasOwn(input, "error")) Object.assign(out, errorFields(input.error));

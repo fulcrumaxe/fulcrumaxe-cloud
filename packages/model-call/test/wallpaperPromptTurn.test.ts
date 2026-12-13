@@ -19,7 +19,7 @@ describe('wallpaperPromptRequestBody / assertZeroDataRetention for the prompt wr
     const body = wallpaperPromptRequestBody(SEED);
     expect(body).toEqual({
       model: 'meta/muse-ember-1.1',
-      max_tokens: 300,
+      max_tokens: WALLPAPER_PROMPT_MAX_TOKENS,
       stream: false,
       messages: [
         { role: 'system', content: WALLPAPER_PROMPT_SYSTEM_PROMPT },
@@ -32,7 +32,7 @@ describe('wallpaperPromptRequestBody / assertZeroDataRetention for the prompt wr
       providerOptions: { gateway: { only: ['meta'], zeroDataRetention: true, disallowPromptTraining: true } },
     });
     expect(WALLPAPER_PROMPT_MODEL).toBe('meta/muse-ember-1.1');
-    expect(WALLPAPER_PROMPT_MAX_TOKENS).toBe(300);
+    expect(WALLPAPER_PROMPT_MAX_TOKENS).toBe(1000);
     expect(JSON.stringify(body)).not.toContain('tools');
     expect(wallpaperPromptUserMessage(SEED.theme, SEED.style)).toBe('Theme: a misty mountain lake\nStyle: soft watercolour');
   });
@@ -140,7 +140,7 @@ describe('wallpaperPromptTurn (strict local TLS gateway only; no real network)',
     const t = await tenant();
     gw.replies.push(museReply({ content: GOOD }));
     const out = await wallpaperPromptTurn(t.ctx, p);
-    expect(out).toEqual({ prompt: 'A misty alpine lake at first light, painted in soft washes of blue and grey.', usage: { inputTokens: 90, outputTokens: 60 }, servedBy: 'meta' });
+    expect(out).toEqual({ prompt: 'A misty alpine lake at first light, painted in soft washes of blue and grey.', usage: { inputTokens: 90, outputTokens: 60 }, servedBy: 'meta', finishReason: 'stop', textLength: JSON.stringify({ prompt: out.prompt }).length });
     expect(gw.calls).toHaveLength(1);
     const c = gw.calls[0]!;
     expect([c.method, c.path, c.headers.authorization]).toEqual(['POST', '/v1/chat/completions', `Bearer ${KEY}`]);
@@ -174,6 +174,51 @@ describe('wallpaperPromptTurn (strict local TLS gateway only; no real network)',
     gw.replies.push(museReply({ content }));
     expect((await wallpaperPromptTurn(t.ctx, p)).prompt).toBe(expected);
     expect(gw.calls).toHaveLength(1);
+  });
+
+  it.each([
+    ['a JSON object in a markdown code fence', '```json\n{"prompt": "a lake at dawn"}\n```', 'a lake at dawn'],
+    ['a JSON object after a line of prose', 'Here you go: {"prompt": "a lake at dawn"}', 'a lake at dawn'],
+    ['an object wrapped in an array', '[{"prompt":"x"}]', null],
+    ['an array with the object and more', '[{"prompt":"x"}, 1]', null],
+    ['prose then an array holding the object', 'Sure: [{"prompt":"x"}]', null],
+    ['a fenced object with extra keys is still refused', '```json\n{"prompt": "a lake", "x": 1}\n```', null],
+  ])('%s', async (_n, content, expected) => {
+    const t = await tenant();
+    gw.replies.push(museReply({ content }));
+    expect((await wallpaperPromptTurn(t.ctx, p)).prompt).toBe(expected);
+  });
+
+  it('reads the text from a content-part list, and reports the finish reason and the text length (never the text)', async () => {
+    const t = await tenant();
+    const r = museReply({ content: '' });
+    const choice = (r.json as { choices: Array<{ message: { content: unknown }; finish_reason: string }> }).choices[0]!;
+    choice.message.content = [{ type: 'text', text: '{"prompt":"a lake' }, { type: 'text', text: ' at dawn"}' }];
+    gw.replies.push(r);
+    const out = await wallpaperPromptTurn(t.ctx, p);
+    expect(out.prompt).toBe('a lake at dawn');
+    expect(out.finishReason).toBe('stop');
+    expect(out.textLength).toBe('{"prompt":"a lake at dawn"}'.length);
+  });
+
+  it('a reply cut off by the token limit carries no prompt and says why', async () => {
+    const t = await tenant();
+    const r = museReply({ content: '{"prompt": "a lake at da' });
+    (r.json as { choices: Array<{ finish_reason: string }> }).choices[0]!.finish_reason = 'length';
+    gw.replies.push(r);
+    const out = await wallpaperPromptTurn(t.ctx, p);
+    expect([out.prompt, out.finishReason, out.textLength]).toEqual([null, 'length', 24]);
+  });
+
+  it('a reply with null content (all tokens spent on reasoning) has text length 0', async () => {
+    const t = await tenant();
+    const r = museReply({ content: '' });
+    const choice = (r.json as { choices: Array<{ message: { content: unknown }; finish_reason: string }> }).choices[0]!;
+    choice.message.content = null;
+    choice.finish_reason = 'length';
+    gw.replies.push(r);
+    const out = await wallpaperPromptTurn(t.ctx, p);
+    expect([out.prompt, out.finishReason, out.textLength]).toEqual([null, 'length', 0]);
   });
 
   it('a tool-call shaped reply (no text, a tool call) carries no prompt', async () => {

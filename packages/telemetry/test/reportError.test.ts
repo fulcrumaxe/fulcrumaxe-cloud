@@ -169,3 +169,13 @@ describe("the process-wide reporter", () => {
     }
   });
 });
+
+describe("reportError: the failed-branch fields", () => {
+  it("writes a branch label, a finish reason and a text length, and drops anything that is not one", () => {
+    const { reporter, parsed } = harness();
+    reporter.reportError(new Error("x"), { stage: "s", branch: "normalize_rejected:too_long", finishReason: "length", textLength: 42 });
+    reporter.reportError(new Error("x"), { stage: "s", branch: "Some free text!", finishReason: "has spaces", textLength: -1 });
+    expect(parsed()[0]).toMatchObject({ branch: "normalize_rejected:too_long", finish_reason: "length", text_length: 42 });
+    for (const k of ["branch", "finish_reason", "text_length"]) expect(parsed()[1]).not.toHaveProperty(k);
+  });
+});

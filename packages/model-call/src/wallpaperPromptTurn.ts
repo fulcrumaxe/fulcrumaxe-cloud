@@ -14,8 +14,8 @@ export const WALLPAPER_PROMPT_PROVIDER = 'meta';
 export const WALLPAPER_PROMPT_PROVIDER_OPTIONS = Object.freeze({
   gateway: Object.freeze({ only: Object.freeze([WALLPAPER_PROMPT_PROVIDER]) as readonly string[], zeroDataRetention: true as const, disallowPromptTraining: true as const }),
 });
-/** The output cap, which is also the worst case the spend guard holds for this step. */
-export const WALLPAPER_PROMPT_MAX_TOKENS = 300;
+/** The output cap, which is also the worst case the spend guard holds for this step. Room for a model that spends part of it on hidden reasoning: at 300 such a reply can end (finish_reason length) before any text is written. */
+export const WALLPAPER_PROMPT_MAX_TOKENS = 1000;
 export const WALLPAPER_PROMPT_TIMEOUT_MS = 30_000;
 export const WALLPAPER_PROMPT_SYSTEM_PROMPT =
   'You write one short description of a desktop wallpaper for an image model. Use the theme and the style the user gives. Answer with one scene in at most 400 characters. Describe only what the picture shows. No text, no letters, no logos, no people by name.';
@@ -59,6 +59,10 @@ export interface WallpaperPromptTurnResult {
   /** Token counts the gateway reported; null when it reported none (the cost is then unknown, never zero). */
   usage: { inputTokens: number; outputTokens: number } | null;
   servedBy: string | null;
+  /** The reply's `finish_reason` (e.g. stop, length), null when absent. For the failure log only. */
+  finishReason: string | null;
+  /** Length in characters of the reply text the parser saw (0 when there was none). For the failure log only; the text itself is never kept. */
+  textLength: number;
 }
 
 const UA = 'fulcrumaxe-cloud/model-call 0.1';
@@ -86,16 +90,42 @@ export function wallpaperPromptRequestBody(p: Pick<WallpaperPromptTurnParams, 't
   return body;
 }
 
-/** Reads the reply text as the strict `{ "prompt": string }` object; anything else is null. */
-function promptOf(content: unknown): string | null {
-  if (typeof content !== 'string') return null;
-  let j: unknown;
+/** The reply text: a string, or a list of content parts (`{type:'text', text}`) joined; anything else is null. */
+function textOf(content: unknown): string | null {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return null;
+  const parts = content.filter((x): x is Record<string, unknown> => isObj(x) && typeof x.text === 'string' && (x.type === undefined || x.type === 'text' || x.type === 'output_text'));
+  return parts.length === 0 ? null : parts.map((x) => x.text as string).join('');
+}
+
+/** The strict `{ "prompt": string }` object out of the text; a markdown code fence around it, or prose around the braces, is tolerated. Anything else is null. */
+function promptOf(text: string | null): string | null {
+  if (text === null) return null;
+  const trimmed = text.trim();
+  const fenced = /^```[a-zA-Z]*\s*([\s\S]*?)\s*```$/.exec(trimmed);
+  const body = fenced ? fenced[1]! : trimmed;
+  const whole = parseJson(body);
+  // Text that is valid JSON is judged on that parse alone: an array, or an object with other keys, is refused, never searched for an inner object.
+  if (whole.ok) return strictPrompt(whole.value);
+  // Not JSON: an object in the middle of prose. The prose around it may not contain any bracket or brace.
+  const a = body.indexOf('{');
+  const b = body.lastIndexOf('}');
+  if (a === -1 || b < a) return null;
+  if (/[\[\]{}]/.test(body.slice(0, a) + body.slice(b + 1))) return null;
+  const inner = parseJson(body.slice(a, b + 1));
+  return inner.ok ? strictPrompt(inner.value) : null;
+}
+
+function parseJson(s: string): { ok: true; value: unknown } | { ok: false } {
   try {
-    j = JSON.parse(content);
+    return { ok: true, value: JSON.parse(s) };
   } catch {
     // fx-swallow-ok: text that is not JSON is the "unparsable" answer, reported as a null prompt
-    return null;
+    return { ok: false };
   }
+}
+
+function strictPrompt(j: unknown): string | null {
   if (!isObj(j)) return null;
   const keys = Object.keys(j);
   return keys.length === 1 && keys[0] === 'prompt' && typeof j.prompt === 'string' ? j.prompt : null;
@@ -130,5 +160,7 @@ export async function wallpaperPromptTurn(ctx: ModelCallCtx, p: WallpaperPromptT
   const u = isObj(json.usage) ? json.usage : {};
   const inTok = count(u.prompt_tokens);
   const outTok = count(u.completion_tokens);
-  return { prompt: promptOf(message.content), usage: inTok === null || outTok === null ? null : { inputTokens: inTok, outputTokens: outTok }, servedBy };
+  const text = textOf(message.content);
+  const finishReason = isObj(first) && typeof first.finish_reason === 'string' ? first.finish_reason : null;
+  return { prompt: promptOf(text), usage: inTok === null || outTok === null ? null : { inputTokens: inTok, outputTokens: outTok }, servedBy, finishReason, textLength: text === null ? 0 : Array.from(text).length };
 }
