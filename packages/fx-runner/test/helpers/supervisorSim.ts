@@ -17,6 +17,8 @@ export interface Life {
   /** Whether SIGTERM ends it (default true). */
   obeysTerm?: boolean;
   oom?: boolean;
+  /** How the user manager's kill counter answers once the service is dead: `unreadable` (no answer), `late` (still the old value for 60 virtual ms after the exit, then it has risen). Default: it has risen at once when `oom` is set. */
+  counter?: "unreadable" | "late";
   /** CPU microseconds per virtual second the scope reports. */
   cpuUsecPerSec?: number;
   /** Whether the app-level health probe succeeds (default true). */
@@ -59,12 +61,18 @@ export function simulate(lives: Life[], secrets: Array<{ name: string; value: st
   let alive = false;
   let life: Life = {};
   let started = 0;
+  let kills = 0;
+  let laggingUntil = 0;
   let registeredAt = 0;
   let finish: (exit: { code: number | null; signal: string | null }) => void = () => undefined;
   const at = (ms: number, fire: () => void): void => void timers.push({ at: sim.now + ms, fire });
   const end = (code: number | null, signal: string | null): void => {
     if (!alive) return;
     alive = false;
+    if (life.oom === true) {
+      kills++;
+      laggingUntil = life.counter === "late" ? sim.now + 60 : 0;
+    }
     finish({ code, signal });
   };
   const ports: SupervisorPorts = {
@@ -114,7 +122,12 @@ export function simulate(lives: Life[], secrets: Array<{ name: string; value: st
         }
       },
       cpuUsec: async () => (life.cpuUsecPerSec === undefined ? 0 : Math.floor(((sim.now - 1_000_000) / 1000) * life.cpuUsecPerSec)),
-      userOomKills: async () => (await gates.oomRead, life.oom === true && !alive ? 1 : 0),
+      userOomKills: async () => {
+        await gates.oomRead;
+        if (!alive && life.counter === "unreadable") return undefined;
+        // A counter only ever rises. `late`: for the first 60 virtual ms after the death it still shows the old value.
+        return sim.now < laggingUntil ? kills - 1 : kills;
+      },
       oomKills: async () => (life.oom === true ? 1 : 0),
       result: async () => undefined,
       resetFailed: async () => undefined,

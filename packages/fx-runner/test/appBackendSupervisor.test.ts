@@ -45,6 +45,24 @@ describe("the supervisor under a virtual clock", () => {
     await sim.settle();
     expect(sim.reports.at(-1)).toEqual({ state: "crashed", code: "out_of_memory" });
   });
+  it("reports out_of_memory when the kernel's counter rises a moment after the exit is seen (the kill is counted by the killer, the exit by the parent)", async () => {
+    const sim = simulate([{ afterMs: 500, code: 137, signal: "SIGKILL", oom: true, counter: "late" }]);
+    await sim.settle();
+    expect(sim.reports.at(-1)).toEqual({ state: "crashed", code: "out_of_memory" });
+  });
+  it("reports out_of_memory for a SIGKILL nobody here asked for when the user manager's counter cannot be read after the exit", async () => {
+    const sim = simulate([{ afterMs: 2500, code: 137, signal: "SIGKILL", counter: "unreadable" }]);
+    await sim.settle();
+    expect(sim.reports.at(-1)).toEqual({ state: "crashed", code: "out_of_memory" });
+  });
+  it("keeps a SIGKILL with a readable, unmoved counter as a plain failure, and an exit that is not SIGKILL too", async () => {
+    const quiet = simulate([{ afterMs: 2500, code: 137, signal: "SIGKILL" }]);
+    await quiet.settle();
+    expect(quiet.reports.at(-1)).toEqual({ state: "crashed", code: "exit_nonzero" });
+    const other = simulate([{ afterMs: 2500, code: 1, counter: "unreadable" }]);
+    await other.settle();
+    expect(other.reports.at(-1)).toEqual({ state: "crashed", code: "exit_nonzero" });
+  });
   it("reports disk_full for a file past the size limit (SIGXFSZ)", async () => {
     const sim = simulate([{ afterMs: 100, code: 153 }]);
     await sim.settle();
