@@ -23,7 +23,7 @@ describe("command line", () => {
     for (const flag of ["--version", "-V"]) {
       const result = await run([flag]);
       expect(result.code).toBe(0);
-      expect(result.out).toBe("fx-runner 0.1.7 (from source)\n");
+      expect(result.out).toBe("fx-runner 0.1.8 (from source)\n");
     }
   });
 
