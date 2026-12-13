@@ -13,5 +13,9 @@ export function engineVenvDirs(checkout: string | undefined, trust: UserTrust): 
   if (checkout === undefined || !checkout.startsWith("/")) return [];
   const bin = `${checkout.replace(/\/+$/, "")}/.venv/bin`;
   // `filterPathDirs` drops an entry that does not exist or is not trusted, so what survives is exactly the trusted, present folder
-  return filterPathDirs({ PATH: bin }, trust).env.PATH === bin ? [bin] : [];
+  if (filterPathDirs({ PATH: bin }, trust).env.PATH !== bin) return [];
+  // a `.venv/bin` (or a `.venv`) that is a link out of the checkout is not the checkout's own: its real path must lie inside the checkout's real path
+  const real = trust.io.realPath(bin);
+  const root = trust.io.realPath(checkout);
+  return real !== undefined && root !== undefined && real.startsWith(`${root.replace(/\/+$/, "")}/`) ? [bin] : [];
 }

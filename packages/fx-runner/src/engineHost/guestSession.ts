@@ -29,7 +29,12 @@ import type { EngineHostHandle } from "../engineBridge/halt.js";
 import { ensurePrivateDir, readJsonNoFollow } from "../engineBridge/stateFiles.js";
 import { keyringFor, type PinnedKeyrings } from "../keyring.js";
 import { openAnsweredStore } from "./answered.js";
+import { askLine } from "./askNet.js";
 import { prepareGhShim } from "./ghShim.js";
+import type { ProcessSpec } from "./inboxReader.js";
+import { createTeamLogPoller, type TeamLogPoller } from "./teamLogPoller.js";
+import { engineVenvDirs } from "./venvPath.js";
+import { realUserTrust, withFrontPathDirs, type UserTrust } from "../sandbox/userOwnedTools.js";
 import { credentialModeOf, tickSettingsOf } from "./hostConfig.js";
 import { createAgentFeed, createEventSpool, ENGINE_EVENTS_FILE, SPOOL_FILE, SPOOL_MAX_BYTES } from "./hostFeeds.js";
 import { acquireHostLock, isRepoGhId, openHostLog, type BridgeState } from "./hostFiles.js";
@@ -72,6 +77,10 @@ export interface GuestRuntime {
   /** ON-18: where the repository token (`token_put github`) is kept: ONE file on a tmpfs, 0600, replaced whole and zeroed at every stop. Its path is the host's `FX_ENGINE_REPO_TOKEN_FILE`; left out, the guest takes no repository token. */
   repoTokenFile?: string;
   launch: (spec: HostSpawnSpec) => HostChild;
+  /** D#587 bug 98b: runs one short process to its end (killed at the spec's timeout; true only for exit 0), for the engine's team-log poll and the ask script. Left out, neither runs. */
+  runProcess?: ((spec: ProcessSpec) => Promise<boolean>) | undefined;
+  /** D#587 bug 90 (session): the user-owned rule that decides whether the checkout's `.venv/bin` may go on the host's PATH. Left out, the real one. */
+  trust?: UserTrust | undefined;
   isAlive: (pid: number) => boolean;
   startOf: (pid: number) => string | undefined;
   killHost: (handle: EngineHostHandle) => Promise<unknown>;
@@ -218,6 +227,19 @@ export function createGuestSession(options: GuestSessionOptions): GuestSession {
     if (shim === undefined) void log.write("fx-engine-supervisor: gh_shim_skipped (no gh on the session PATH)\n");
     else ghEnv["PATH"] = `${shim.shimDir}:${rt.env["PATH"]}`;
   }
+  // The host's environment, also the poll's and the ask script's: the `gh` they call is the shim (PATH first), so it signs in with the repository token file at each call.
+  const baseEnv: Record<string, string> = { ...rt.env, AUTONOMOUS_TEAM_STATE_DIR: stateDir, ...(rt.repoTokenFile === undefined ? {} : { FX_ENGINE_REPO_TOKEN_FILE: rt.repoTokenFile, ...ghEnv }) };
+  // D#587 bug 90, as on the machine host: the engine checkout's `.venv/bin` goes first on the PATH of the host and of the engine scripts it runs (the poll, the ask), when it exists, is trusted and lies inside the checkout.
+  // Looked up at each use: the checkout's own deps step may make it after the session starts.
+  const hostEnv = (): Record<string, string> => {
+    let checkout: string | undefined;
+    try {
+      checkout = config()?.repo_checkout;
+    } catch {
+      // fx-swallow-ok: a config that cannot be read adds no venv; the tick answers `no_session_config` on its own
+    }
+    return withFrontPathDirs(baseEnv, engineVenvDirs(checkout, rt.trust ?? realUserTrust()));
+  };
   const supervisor: Supervisor = createSupervisor({
     stateDir: dir,
     // D#587 bug 23: the host's `--add-dir` and the files it may not edit are the engine's own directory, not the supervisor's `dir` (the engine state is `<dir>/team`).
@@ -234,7 +256,9 @@ export function createGuestSession(options: GuestSessionOptions): GuestSession {
       return c === undefined ? undefined : { ...c, bridge_enabled: true, operate_enabled: operating, written_at: rt.now() };
     },
     launch: rt.launch,
-    env: { ...rt.env, AUTONOMOUS_TEAM_STATE_DIR: stateDir, ...(rt.repoTokenFile === undefined ? {} : { FX_ENGINE_REPO_TOKEN_FILE: rt.repoTokenFile, ...ghEnv }) },
+    get env() {
+      return hostEnv();
+    },
     redactValues: () => repoTokensSeen,
     secretEnv: () => (secret === undefined ? undefined : { [SUBSCRIPTION_TOKEN_VAR]: secret.toString("latin1") }),
     log,
@@ -266,6 +290,17 @@ export function createGuestSession(options: GuestSessionOptions): GuestSession {
     finish();
   });
   /** The ticker, made once the host is up: it needs the repository id the config names. */
+  /** The poll over the PATH as it is now: made again only when the PATH changed (a venv appeared), so its one-time log lines stay one-time. */
+  function sessionPoller(checkout: string, runProcess: NonNullable<GuestRuntime["runProcess"]>): TeamLogPoller {
+    let made: { path: string | undefined; poller: TeamLogPoller } | undefined;
+    return {
+      run: () => {
+        const env = hostEnv();
+        if (made === undefined || made.path !== env["PATH"]) made = { path: env["PATH"], poller: createTeamLogPoller({ stateDir, checkout, env, runProcess, log: (line) => void log.write(`engine session team-log poll: ${line}\n`) }) };
+        return made.poller.run();
+      },
+    };
+  }
   function startTicks(repoGhId: number, checkout: string): GuestTicks {
     const feed = createAgentFeed({ dir, uid: rt.uid });
     const made = createGuestTicks({
@@ -283,6 +318,16 @@ export function createGuestSession(options: GuestSessionOptions): GuestSession {
       agentEvents: feed.poll,
       log: (line) => void log.write(`${line}\n`),
       outcome: (name, ack: EngineCommandAck) => outcomes.write(`${JSON.stringify({ name, ack })}\n`),
+      ...(rt.runProcess === undefined
+        ? {}
+        : {
+            // D#587 bug 98b: the same two routes the machine engine host has (commands/engineHost.ts), run in the session's checkout with the host's environment.
+            teamLogPoller: sessionPoller(checkout, rt.runProcess),
+            raiseHostAsk: (excerpt: string, done: (ok: boolean) => void): void => {
+              const hhmm = new Date(rt.now()).toTimeString().slice(0, 5);
+              void (rt.runProcess as NonNullable<typeof rt.runProcess>)({ file: "bash", args: ["scripts/rotate-team-log.sh", "comment", askLine(hhmm, excerpt)], cwd: checkout, env: hostEnv(), timeoutMs: 60_000 }).then(done, () => done(false));
+            },
+          }),
     });
     made.ticker.start();
     return made;

@@ -17,6 +17,7 @@ import { hostArgsFor, type HostPermissionInput } from "../../src/engineHost/host
 import { unixSocketsRefused } from "../helpers/needsHostSockets.js";
 import { socketTmpRoot } from "../helpers/tmpRoot.js";
 import { tempDir } from "../helpers/tempTree.js";
+import { scratchTrust } from "../helpers/userTrust.js";
 import { connectToSocket } from "../../src/unixSocketPath.js";
 
 /**
@@ -68,6 +69,7 @@ process.stdin.on("data", (d) => {
     if (mode === "hold") continue; // a turn that never ends (single flight)
     if (mode === "nousage") out({ type: "result", subtype: "error_max_turns", is_error: true });
     else if (mode === "echo") setTimeout(result, 400); // after the split write has completed its line
+    else if (mode === "askreply") result({ result: "needs-boss: Should the Team Lead merge PR 5, yes or no?" });
     else result();
   }
 });
@@ -1017,5 +1019,80 @@ describe("D#587 bug 23: the guest's host runs under the runner's permission sett
     const settings = JSON.parse(argv[argv.indexOf("--settings") + 1] ?? "{}") as { permissions: { deny: string[] } };
     expect(argv.filter((a) => a === "--add-dir")).toHaveLength(1);
     for (const dir of [path.join(r.dir, "team"), r.dir]) expect(settings.permissions.deny).toContain(`Edit(/${dir}/${SPOOL_FILE})`);
+  });
+});
+
+/** D#587 bug 98b: a session has the same two ways to an Inbox ask the machine engine host has: the engine's team-log poll, and the host's net for a question left in a reply. The process runner is a recorder here (the engine's real scripts are not run). */
+describe("needs-boss asks in an engine session", () => {
+  type Spec = { file: string; args: string[]; cwd: string; env: Record<string, string>; timeoutMs: number };
+  const withRunner = (mode: string) => {
+    const specs: Spec[] = [];
+    const r = rig(mode, (rt) => {
+      writeFileSync(path.join(rt.env["PATH"] as string, "gh"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+      return { ...rt, trust: scratchTrust(path.dirname(rt.env["PATH"] as string)), repoTokenFile: path.join(tempDir("fx-gs-ask-"), "repo-token"), runProcess: (spec: Spec) => (specs.push(spec), Promise.resolve(true)) };
+    });
+    mkdirSync(path.join(r.scratch, "checkout", "scripts"), { recursive: true });
+    writeFileSync(path.join(r.scratch, "checkout", "scripts", "engine-team-log-poll.py"), "# stand-in\n");
+    return { r, specs };
+  };
+
+  it("runs the engine's team-log poll in the session's checkout with the state directory and the gh shim's PATH", async () => {
+    const { r, specs } = withRunner("ok");
+    await r.ask({ op: "token_put", name: "claude", size: TOKEN.length }, tokenBody());
+    await r.ask({ op: "tick", kind: "loop" });
+    await until(() => specs.some((s) => s.args[0]?.endsWith("engine-team-log-poll.py")), "the team-log poll");
+    const poll = specs.find((s) => s.args[0]?.endsWith("engine-team-log-poll.py")) as Spec;
+    expect(poll.file).toBe("python3");
+    expect(poll.cwd).toBe(path.join(r.scratch, "checkout"));
+    expect(poll.env["AUTONOMOUS_TEAM_STATE_DIR"]).toBe(path.join(r.dir, "team"));
+    expect(poll.env["PATH"]?.split(":")[0]).toBe(path.join(r.dir, "gh-shim"));
+    expect(poll.env["GH_TOKEN"]).toBeUndefined(); // the token is read by the shim at the call, never put in an environment
+  });
+
+  it("raises an ask through the engine's own script for a reply that holds a needs-boss question and posted none", async () => {
+    const { r, specs } = withRunner("askreply");
+    await r.ask({ op: "token_put", name: "claude", size: TOKEN.length }, tokenBody());
+    await r.ask({ op: "tick", kind: "loop" });
+    await until(() => specs.some((s) => s.args[0] === "scripts/rotate-team-log.sh"), "the host's ask");
+    const ask = specs.find((s) => s.args[0] === "scripts/rotate-team-log.sh") as Spec;
+    expect(ask.file).toBe("bash");
+    expect(ask.args[1]).toBe("comment");
+    expect(ask.args[2]).toMatch(/needs-boss .*merge PR 5/);
+    expect(ask.cwd).toBe(path.join(r.scratch, "checkout"));
+  });
+
+  it("puts the checkout's .venv/bin first on the PATH of the poll and the ask, and leaves the PATH alone with no venv or a link out of the checkout", async () => {
+    const venvFirst = async (prepare: (checkout: string, outside: string) => void) => {
+      const { r, specs } = withRunner("askreply");
+      const checkout = path.join(r.scratch, "checkout");
+      prepare(checkout, path.join(r.scratch, "outside"));
+      await r.ask({ op: "token_put", name: "claude", size: TOKEN.length }, tokenBody());
+      await r.ask({ op: "tick", kind: "loop" });
+      await until(() => specs.some((s) => s.args[0] === "scripts/rotate-team-log.sh") && specs.some((s) => s.args[0]?.endsWith("engine-team-log-poll.py")), "the poll and the ask");
+      const poll = specs.find((s) => s.args[0]?.endsWith("engine-team-log-poll.py")) as Spec;
+      const ask = specs.find((s) => s.args[0] === "scripts/rotate-team-log.sh") as Spec;
+      expect(poll.env["PATH"]).toBe(ask.env["PATH"]);
+      return { path: poll.env["PATH"] as string, shim: path.join(r.dir, "gh-shim"), checkout };
+    };
+    const withVenv = await venvFirst((checkout) => mkdirSync(path.join(checkout, ".venv", "bin"), { recursive: true }));
+    expect(withVenv.path.split(":").slice(0, 2)).toEqual([path.join(withVenv.checkout, ".venv", "bin"), withVenv.shim]);
+    const none = await venvFirst(() => undefined);
+    expect(none.path.split(":")[0]).toBe(none.shim);
+    expect(none.path).not.toContain(".venv");
+    const linked = await venvFirst((checkout, outside) => {
+      mkdirSync(path.join(outside, "bin"), { recursive: true });
+      mkdirSync(path.join(checkout, ".venv"), { recursive: true });
+      symlinkSync(path.join(outside, "bin"), path.join(checkout, ".venv", "bin"));
+    });
+    expect(linked.path).not.toContain(".venv");
+  });
+
+  it("guestTicks passes both routes to the ticker, and the session builds both", () => {
+    const ticks = readFileSync(path.join(__dirname, "../../src/engineHost/guestTicks.ts"), "utf8");
+    expect(ticks).toMatch(/createTicker\(\{[^\n]*teamLogPoller: deps\.teamLogPoller[^\n]*raiseHostAsk: deps\.raiseHostAsk/);
+    const session = readFileSync(path.join(__dirname, "../../src/engineHost/guestSession.ts"), "utf8");
+    expect(session).toMatch(/teamLogPoller: sessionPoller\(/);
+    expect(session).toMatch(/createTeamLogPoller\(/);
+    expect(session).toMatch(/raiseHostAsk: \(excerpt/);
   });
 });

@@ -84,10 +84,48 @@ export function loadInnerLaunch(desc) {
 // `--new-session` gives the sandboxed host (the inner bubblewrap and below) a session of its own, so a terminal's input cannot be aimed at the supervisor's. The OUTER bubblewrap, the process started here, is `detached` like a direct host: it leads its own group, and `killHost` signals that group
 const INNER_ARGS = ["--seccomp", "3", "--die-with-parent", "--new-session", "--unshare-pid", "--dev-bind", "/", "/", "--proc", "/proc", "--"];
 
+/**
+ * D#587 bug 98b: runs one short process to its end and answers true only for exit code 0 (the engine's team-log poll and ask script: scripts and a `.venv` the ENGINE can rewrite). It starts the way a host does: where this program is in
+ * the outer sandbox level (`inner` set), through the same second bubblewrap (seccomp filter fed on a fresh fd 3, a process-id namespace of its own, the program's bytes checked again right before), so the engine's own code gets no
+ * more than the host has (no Unix sockets: it cannot reach the channel socket, the model relay or this program). A program whose check fails is not started (false), never started unfiltered. In the microVM (`inner` undefined) it is
+ * started directly. At the timeout the group is killed, and in the inner case the tree below it too (read first: a killed parent hands its children to init, as in `killHost`). Output is not read.
+ */
+export function runInGuest(spec, inner) {
+  return new Promise((resolve) => {
+    let child;
+    let timer;
+    const finish = (ok) => {
+      clearTimeout(timer);
+      resolve(ok);
+    };
+    try {
+      if (inner === undefined) child = spawn(spec.file, spec.args, { cwd: spec.cwd, env: spec.env, detached: true, stdio: "ignore", windowsHide: true });
+      else {
+        if (sha256(readFileSync(inner.bw)) !== inner.bwSha) throw new Error("engine launch: the inner sandbox program changed");
+        child = spawn(inner.bw, [...INNER_ARGS, spec.file, ...spec.args], { cwd: spec.cwd, env: spec.env, detached: true, stdio: ["ignore", "ignore", "ignore", "pipe"], windowsHide: true });
+        child.stdio[3].on("error", () => undefined);
+        child.stdio[3].end(inner.filter);
+      }
+    } catch {
+      // fx-swallow-ok: a program that could not be started (or whose sandbox check failed) is the answer false; the poll and the ask treat it as a failed run
+      resolve(false);
+      return;
+    }
+    child.on("error", () => finish(false));
+    child.on("close", (code) => finish(code === 0));
+    timer = setTimeout(() => {
+      const tree = inner === undefined ? [] : descendantsOf(child.pid);
+      signalGroup(child.pid, "SIGKILL");
+      for (const pid of tree) signalPid(pid, "SIGKILL");
+    }, spec.timeoutMs);
+  });
+}
+
 /** @returns {import("../src/engineHost/guestSession.ts").GuestRuntime} */
 export function guestRuntime({ claudePath, env, repoTokenFile = undefined, inner = loadInnerLaunch(innerLaunchOf()) }) {
   return {
     repoTokenFile,
+    runProcess: (spec) => runInGuest(spec, inner),
     uid: process.getuid?.() ?? -1,
     ownPid: process.pid,
     claudePath,
