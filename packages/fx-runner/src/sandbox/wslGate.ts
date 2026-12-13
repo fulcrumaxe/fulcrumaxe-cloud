@@ -93,7 +93,8 @@ export async function clearWsl(facts: WslGateFacts): Promise<WslGateResult> {
   const denyPaths = wslDenyPaths(wsl);
   const binaryDir = facts.binaryPath === undefined ? path.join(facts.stateDir, "engine") : path.dirname(facts.binaryPath);
   const input: SandboxProbeInput = { platform: facts.platform, home: facts.home, stateDir: facts.stateDir, binaryDir, xdgCacheHome: facts.xdgCacheHome, searchPath: facts.searchPath, wslDenyPaths: denyPaths };
-  const env: Record<string, string> = { PATH: facts.searchPath || (cleanEnv({ mode: "subscription" }).PATH ?? ""), LC_ALL: "C" };
+  const searchPath = facts.searchPath || cleanEnv({ mode: "subscription" }).PATH;
+  const env: Record<string, string> = { ...(searchPath === undefined || searchPath === "" ? {} : { PATH: searchPath }), LC_ALL: "C" }; // no PATH key when there is none, never an empty one
   const settings = probeSettings(input);
   // The probes need the sandbox tool, which `detectPlatform` hands out for WSL2 only when cleared. They get a copy of the host that carries a trial clearance;
   // the shared machine object is never touched until every check and probe has passed, so a failure of any kind leaves no clearance behind.
