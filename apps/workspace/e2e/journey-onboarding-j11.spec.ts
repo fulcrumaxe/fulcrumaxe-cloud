@@ -61,6 +61,9 @@ async function tab(page: Page, counts: string[]): Promise<void> {
     // The panels the fake does not model answer empty: the app asks for them all the same, and the count is of the asking.
     await page.route((u) => u.pathname.startsWith("/api/v1/engine/"), (route: Route) => (route.request().method() === "GET" && !KNOWN.has(new URL(route.request().url()).pathname.split("/").pop()!) ? route.fulfill({ json: fake.F.envelope([]) }) : route.fallback()));
   }
+  // Reduced motion on a dry run: the shell's canvas effects re-arm a frame callback on every frame, and under the fake clock each virtual second then runs ~60 of them. They made the 15 virtual minutes cost
+  // ~110 s of real time on a fast machine, about 240 s (the whole test timeout) on a CI runner. With them off the same 15 minutes take under 2 s, and the test no longer races its own timeout.
+  if (!LIVE) await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/");
   await waitForDesktop(page);
   if (!LIVE) await page.clock.install();
