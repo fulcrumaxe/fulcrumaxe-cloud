@@ -202,7 +202,7 @@ export async function probeSandbox(input: SandboxProbeInput, host: SandboxHost):
   const settings = probeSettings(input);
   // Only the search path goes into the test: no credential, no token, nothing else of this shell.
   const searchPath = input.searchPath ?? cleanEnv({ mode: "subscription" }).PATH;
-  const env: Record<string, string> = { ...(searchPath === undefined ? {} : { PATH: searchPath }), LC_ALL: "C" }; // no PATH key when there is none, never an empty one
+  const env: Record<string, string> = { ...(searchPath === undefined || searchPath === "" ? {} : { PATH: searchPath }), LC_ALL: "C" }; // no PATH key when there is none, never an empty one
   const launch = sandboxLaunch(input, settings, env.PATH ?? "", ["/bin/sh", "-c", `printf %s ${PROBE_MARKER}`], host);
   if (!launch.ok) return launch.result;
   const outcome = await host.run(launch.tool, launch.args, env, PROBE_TIMEOUT_MS);

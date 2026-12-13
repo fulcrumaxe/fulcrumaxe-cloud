@@ -271,6 +271,13 @@ describe("macOS", () => {
     expect(reasonOf(await probeSandbox(MAC, none))).toBe("probe_failed_other");
     expect(none.calls).toEqual([]);
   });
+
+  it("an empty search path starts the seatbelt tool with no PATH key at all, never PATH=''", async () => {
+    const host = fakeSandboxHost({ files: { "/usr/bin/sandbox-exec": "" } });
+    await probeSandbox({ ...MAC, searchPath: "" }, host);
+    expect(host.calls).toHaveLength(1);
+    expect(Object.keys(host.calls[0]!.env).sort()).toEqual(["LC_ALL"]);
+  });
 });
 
 describe("no fallback, no network, no secret", () => {
@@ -297,5 +304,13 @@ describe("no fallback, no network, no secret", () => {
     await probeSandbox(INPUT, host);
     expect(Object.keys(host.calls[0]!.env).sort()).toEqual(["LC_ALL", "PATH"]);
     expect(JSON.stringify(host.calls[0])).not.toContain(FAKE_TOKEN);
+  });
+
+  it("an empty search path fails closed with bwrap_missing on Linux and starts no process at all", async () => {
+    install("bwrap", "socat");
+    const host = fakeSandboxHost();
+    const result = await probeSandbox({ ...INPUT, searchPath: "" }, host);
+    expect(reasonOf(result)).toBe("bwrap_missing");
+    expect(host.calls).toEqual([]);
   });
 });

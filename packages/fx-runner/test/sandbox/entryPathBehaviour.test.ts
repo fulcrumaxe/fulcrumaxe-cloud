@@ -54,14 +54,21 @@ process.env = new Proxy(process.env, {
 });
 `;
 
-/** `// <path>` lines esbuild writes ahead of each module: [line number, module path], in file order. */
-function moduleStarts(bundle: string): Array<[number, string]> {
+/**
+ * `// <path>` lines esbuild writes ahead of each module: [line number, module path], in file order, plus every column-0 `// ` line that did not parse as a module path.
+ * Paths hold `+` (pnpm store names such as `@tufjs+models@5.0.0`) and end in `.json` as well as in code extensions. A line that does not parse is returned, never skipped:
+ * the caller fails on it, because a module missing from the table would hand its PATH reads to the module before it.
+ */
+function moduleStarts(bundle: string): { starts: Array<[number, string]>; unparsed: string[] } {
   const starts: Array<[number, string]> = [];
+  const unparsed: string[] = [];
   bundle.split("\n").forEach((line, index) => {
-    const m = /^\/\/ ((?:\.\.\/)*[\w@./-]+\.(?:mjs|cjs|js|ts|tsx))$/.exec(line);
-    if (m !== null) starts.push([index + 1, m[1]!]);
+    if (!line.startsWith("// ")) return;
+    const m = /^\/\/ ((?:\.\.\/)*[\w@+./-]+\.(?:mjs|cjs|js|ts|tsx|json))$/.exec(line);
+    if (m === null) unparsed.push(line);
+    else starts.push([index + 1, m[1]!]);
   });
-  return starts;
+  return { starts, unparsed };
 }
 
 interface PathTouch {
@@ -87,7 +94,8 @@ function runAndTracePath(bundleText: string): { touches: PathTouch[]; status: nu
       timeout: 30_000,
       env: { PATH: process.env.PATH ?? "", HOME: dir, FX_FORBID_MODEL_CALLS: "1", FX_PATH_TRACE_FILE: logFile },
     });
-    const starts = moduleStarts(bundleText);
+    const { starts, unparsed } = moduleStarts(bundleText);
+    expect(unparsed, "every `// ` line in the bundle must parse as a module marker").toEqual([]);
     const touches: PathTouch[] = [];
     for (const raw of readFileSync(logFile, "utf8").split("\n")) {
       if (raw === "") continue;
@@ -121,6 +129,15 @@ describe("the entry filter is the first code to touch PATH when the real bundle 
     expect(firstWrite).toBeGreaterThan(0);
     expect(run.touches.slice(0, firstWrite + 1).map((t) => t.module)).toEqual(Array(firstWrite + 1).fill("bin/entryPath.mjs"));
   }, 90_000);
+
+  it("module markers with a plus in the path or a .json module parse, and an unrecognised marker is reported", () => {
+    const parsed = moduleStarts(
+      ["// ../../node_modules/.pnpm/@tufjs+models@5.0.0/node_modules/@tufjs/models/dist/base.js", "x;", "// package.json", "y;", "// vmhelper/internal/hardening/hardening.json"].join("\n"),
+    );
+    expect(parsed.unparsed).toEqual([]);
+    expect(parsed.starts.map(([, name]) => name)).toEqual(["../../node_modules/.pnpm/@tufjs+models@5.0.0/node_modules/@tufjs/models/dist/base.js", "package.json", "vmhelper/internal/hardening/hardening.json"]);
+    expect(moduleStarts("// some future format <stdin>").unparsed).toEqual(["// some future format <stdin>"]);
+  });
 
   it("the recorder sees the forms the static guard misses: an aliased read and a module-scope IIFE are attributed to their own module", () => {
     const bundle = [
