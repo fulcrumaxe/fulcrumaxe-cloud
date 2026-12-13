@@ -34,12 +34,19 @@ const BASE = {
   issued_at: z.string().datetime(),
   expires_at: z.string().datetime(),
 };
+/**
+ * Bug 93: what a Claude sign-in request is for. `host` (the default, and what an older cloud or runner means by a start with no purpose) signs the CLI in for the machine's jobs. `engine_token` runs the CLI's long-lived
+ * token command and stores the result as the engine sessions' own credential on the machine. The start command carries `purpose` only for `engine_token`: a `host` start is byte-for-byte what it always was.
+ */
+export const MACHINE_LOGIN_PURPOSES = ["host", "engine_token"] as const;
+export type MachineLoginPurpose = (typeof MACHINE_LOGIN_PURPOSES)[number];
+const loginStart = strict({ ...BASE, kind: z.literal("claude_login_start"), args: strict({ request_id: z.string().uuid(), purpose: z.literal("engine_token").optional() }) });
 const command = <K extends MachineCommandKind>(kind: K) => strict({ ...BASE, kind: z.literal(kind), args: strict({ request_id: z.string().uuid() }) });
 
 /** `claude_logout` names no request: it signs the machine out of Claude, whatever request signed it in. */
 const logout = (kind: "claude_logout" | "gh_logout") => strict({ ...BASE, kind: z.literal(kind), args: strict({}) });
 
-export const MachineCommand = z.discriminatedUnion("kind", [command("claude_login_start"), command("claude_login_code"), logout("claude_logout"), command("gh_login_start"), logout("gh_logout")]).superRefine((cmd, ctx) => {
+export const MachineCommand = z.discriminatedUnion("kind", [loginStart, command("claude_login_code"), logout("claude_logout"), command("gh_login_start"), logout("gh_logout")]).superRefine((cmd, ctx) => {
   const life = Date.parse(cmd.expires_at) - Date.parse(cmd.issued_at);
   if (!(life > 0 && life <= MACHINE_COMMAND_MAX_LIFE_S * 1000)) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "a command lives 1 ms to 600 s", path: ["expires_at"] });
 });

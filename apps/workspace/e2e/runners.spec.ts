@@ -1629,6 +1629,7 @@ test.describe("D#845 MC-10b2: the Claude sign-in", () => {
     mock.hz.servers = [sv(1, { status: "needs_claude_login", runner_id: RUN, name: "A name that is not the runner's" })];
     await refresh(page);
     await expect(t(page, "runners-signin-start")).toHaveText("Sign in to Claude on A name that is not the runner's");
+    await expect(t(page, "runners-signin-enables")).toContainText("Signing in lets this server run your jobs on your Claude subscription.");
     await press(t(page, "runners-signin-start"));
     await expect(t(page, "runners-signin-status")).toHaveText("Starting the sign-in on A name that is not the runner's…");
     expect(mock.hz.acts).toEqual([{ method: "POST", path: `/api/runners/${RUN}/claude-login`, body: undefined }]); // the runner's id, never a name

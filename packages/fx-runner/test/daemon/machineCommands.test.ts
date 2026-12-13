@@ -28,7 +28,7 @@ const dropped = (reason: string): string => `fx-runner: a machine command was dr
 function fake(answer: (call: string) => Outcome = () => ({ ok: true })) {
   const calls: string[] = [];
   const login: ClaudeLoginRunner = {
-    start: async (r) => (calls.push(`start ${r}`), answer("start")),
+    start: async (r, purpose) => (calls.push(purpose === undefined ? `start ${r}` : `start ${r} ${purpose}`), answer("start")),
     code: async (r) => (calls.push(`code ${r}`), answer("code")),
     logout: async () => (calls.push("logout"), answer("logout")),
     idle: async () => undefined,
@@ -45,6 +45,14 @@ describe("the runner's machine command receive path", () => {
     await r.idle();
     expect(calls).toEqual([`start ${REQ}`, `code ${REQ}`, "logout"]);
     expect(r.pendingAcks()).toEqual([1, 2, 3].map((n) => ({ command_id: id(n), outcome: "applied" })));
+  });
+
+  it("bug 93: a signed start that names purpose engine_token reaches the sign-in with it; one that does not, without", async () => {
+    const { login, calls } = fake();
+    const r = receiver(login);
+    r.receive([signed(start(1, { args: { request_id: REQ, purpose: "engine_token" } } as Partial<MachineCommand>)), signed(start(2))]);
+    await r.idle();
+    expect(calls).toEqual([`start ${REQ} engine_token`, `start ${REQ}`]);
   });
 
   it("acks a refusal with its fixed reason, and a handler that throws as failed with none of its text", async () => {

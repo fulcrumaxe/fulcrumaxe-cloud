@@ -26,6 +26,21 @@ const failsWith = (run: () => unknown, code: string): void => {
   throw new Error(`expected ${code}`);
 };
 
+describe("bug 93: the sign-in purpose", () => {
+  it("only a claude_login_start may carry purpose engine_token; host is the absence of the field", () => {
+    expect(MachineCommand.safeParse(cmd({ args: { request_id: ID, purpose: "engine_token" } })).success).toBe(true);
+    for (const purpose of ["host", "other", "", 1, null]) expect(MachineCommand.safeParse(cmd({ args: { request_id: ID, purpose } })).success, String(purpose)).toBe(false);
+    expect(MachineCommand.safeParse(cmd({ kind: "claude_login_code", args: { request_id: ID, purpose: "engine_token" } })).success).toBe(false);
+    expect(MachineCommand.safeParse(cmd({ kind: "gh_login_start", args: { request_id: ID, purpose: "engine_token" } })).success).toBe(false);
+    expect(MachineCommand.safeParse(cmd()).success).toBe(true);
+  });
+  it("the purpose is signed: changing it breaks the signature", () => {
+    const signed = signMachineCommand(cmd({ args: { request_id: ID } }), "job-key-1", privateKey);
+    const tampered = { ...signed, command: { ...signed.command, args: { request_id: ID, purpose: "engine_token" } } };
+    failsWith(() => verifyMachineCommand(tampered, keyring, RUNNER, NOW), "bad_signature");
+  });
+});
+
 describe("machine command schema", () => {
   it("has the two sign-in commands, each with a request id and nothing else, the logout with none, and no repo", () => {
     expect([...MACHINE_COMMAND_KINDS]).toEqual(["claude_login_start", "claude_login_code", "claude_logout", "gh_login_start", "gh_logout"]);

@@ -15819,6 +15819,9 @@
                           "gh_login": {
                             "type": "boolean"
                           },
+                          "engine_token_login": {
+                            "type": "boolean"
+                          },
                           "gh_signed_in_login": {
                             "type": [
                               "string",
@@ -16002,6 +16005,7 @@
                           "price",
                           "claude_signed_in",
                           "gh_login",
+                          "engine_token_login",
                           "gh_signed_in_login",
                           "created_at",
                           "runner_id",
@@ -16254,6 +16258,9 @@
                     "gh_login": {
                       "type": "boolean"
                     },
+                    "engine_token_login": {
+                      "type": "boolean"
+                    },
                     "gh_signed_in_login": {
                       "type": [
                         "string",
@@ -16437,6 +16444,7 @@
                     "price",
                     "claude_signed_in",
                     "gh_login",
+                    "engine_token_login",
                     "gh_signed_in_login",
                     "created_at",
                     "runner_id",
@@ -17119,6 +17127,9 @@
                     "gh_login": {
                       "type": "boolean"
                     },
+                    "engine_token_login": {
+                      "type": "boolean"
+                    },
                     "gh_signed_in_login": {
                       "type": [
                         "string",
@@ -17302,6 +17313,7 @@
                     "price",
                     "claude_signed_in",
                     "gh_login",
+                    "engine_token_login",
                     "gh_signed_in_login",
                     "created_at",
                     "runner_id",

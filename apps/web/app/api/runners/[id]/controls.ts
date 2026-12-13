@@ -32,7 +32,7 @@ export const fleetSandboxCommandHandler = (req: NextRequest, runnerId: string) =
  * D#845 MC-8a: the Claude sign-in link for a managed server. All five are session routes for an owner or admin (a runner signature gets 401; the database decides the rest).
  * POST claude-login starts one, GET claude-login reads it (with its link while it waits), POST claude-login/code takes the person's code, POST claude-login/cancel ends it, POST claude-logout signs the machine out.
  */
-export const claudeLoginStartHandler = (req: NextRequest, runnerId: string) => handleSessionRequest(req, (deps, principal) => startClaudeLogin(deps, principal, runnerId));
+export const claudeLoginStartHandler = (req: NextRequest, runnerId: string) => handleSessionRequest(req, (deps, principal, body) => startClaudeLogin(deps, principal, runnerId, body), { json: true });
 export const claudeLoginReadHandler = (req: NextRequest, runnerId: string) => handleSessionRequest(req, (deps, principal) => readClaudeLogin(deps, principal, runnerId));
 export const claudeLoginCodeHandler = (req: NextRequest, runnerId: string) => handleSessionRequest(req, (deps, principal, body) => submitClaudeLoginCode(deps, principal, runnerId, body), { json: true });
 export const claudeLoginCancelHandler = (req: NextRequest, runnerId: string) => handleSessionRequest(req, (deps, principal) => cancelClaudeLogin(deps, principal, runnerId));

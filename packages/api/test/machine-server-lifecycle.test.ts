@@ -806,6 +806,35 @@ describe('machine servers: lifecycle, orphans and delete', () => {
       expect(await listed(a)).toBe(false);
     });
 
+    it('lists engine_token_login only when the latest hello lists machine_login_v1 and engine_token_login_v1 and the machine is signed in for its jobs: an older runner (no capability), a microVM or supervisor-off runner (the runner never lists it), a stored token (the runner drops it) and a removed runner are derived on every read', async () => {
+      const who = await owner();
+      const listed = async (id: string) => (await getServer(ctxOf(who), id))!.engine_token_login;
+      const runnerOf = (id: string) => `(SELECT runner_id FROM managed_servers WHERE id = '${id}')`;
+      const caps = (id: string, list: string) => admin.query(`INSERT INTO runner_capabilities (account_id, runner_id, capabilities) SELECT account_id, runner_id, ARRAY[${list}] FROM managed_servers WHERE id = $1 ON CONFLICT (runner_id) DO UPDATE SET capabilities = EXCLUDED.capabilities`, [id]);
+      const a = await create(who, 's3et');
+      expect(await listed(a)).toBe(false); // no runner
+      await admin.query(`UPDATE managed_servers SET status = 'registering' WHERE id = $1`, [a]);
+      await link(who, a, false);
+      await caps(a, `'machine_login_v1', 'engine_token_login_v1'`);
+      await admin.query(`UPDATE runners SET isolation = 'host_sandbox', model_auth_present = false WHERE id = ${runnerOf(a)}`);
+      expect(await listed(a)).toBe(false); // not signed in for jobs yet: the host sign-in comes first
+      await admin.query(`UPDATE runners SET model_auth_present = true WHERE id = ${runnerOf(a)}`);
+      expect(await listed(a)).toBe(true);
+      // A runner built before the capability (even one that lists the session part, or nothing but the sign-in relay) never gets the offer.
+      await caps(a, `'machine_login_v1'`);
+      expect(await listed(a)).toBe(false);
+      await caps(a, `'machine_login_v1', 'engine_session_v1'`);
+      expect(await listed(a)).toBe(false);
+      // The runner drops the capability by itself on a microVM machine, with the supervisor off, or once the token is stored: the hello then lists no `engine_token_login_v1`, so the offer is gone on the next read.
+      await caps(a, `'machine_login_v1', 'engine_token_login_v1'`);
+      expect(await listed(a)).toBe(true);
+      await caps(a, `'engine_token_login_v1'`);
+      expect(await listed(a)).toBe(false); // the sign-in relay itself is not listed
+      await caps(a, `'machine_login_v1', 'engine_token_login_v1'`);
+      await admin.query(`UPDATE runners SET revoked_at = now() WHERE id = ${runnerOf(a)}`);
+      expect(await listed(a)).toBe(false);
+    });
+
     it('gh_signed_in_login is derived on each read from the linked runner\'s reported GitHub account: ok shows the login, invalid, signed out, no facts and a removed runner read null, and another account\'s runner never leaks', async () => {
       const who = await owner();
       const other = await owner();

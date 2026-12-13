@@ -72,7 +72,10 @@ describe('RUNNER_CAPABILITIES against the database lists [pg]', () => {
     const latest = listsOf('1213_memory_sync_additions.sql');
     expect(latest).toHaveLength(2);
     for (const l of latest) expect(l).toEqual([...sync[0]!, 'mem_restore_v1']);
-    expect([...latest[0]!].sort()).toEqual([...RUNNER_CAPABILITIES].sort());
+    const tokenLogin = listsOf('1219_engine_token_login_capability.sql');
+    expect(tokenLogin).toHaveLength(2);
+    for (const l of tokenLogin) expect(l).toEqual([...latest[0]!, 'engine_token_login_v1']);
+    expect([...tokenLogin[0]!].sort()).toEqual([...RUNNER_CAPABILITIES].sort());
   });
 
   it('names app_publish_v1, engine_migrate_layout_v1 (1184) and engine_two_repo_v1 (1194), and still refuses a value the protocol does not have', async () => {
@@ -81,6 +84,7 @@ describe('RUNNER_CAPABILITIES against the database lists [pg]', () => {
     expect(RUNNER_CAPABILITIES).toContain('engine_two_repo_v1');
     expect(RUNNER_CAPABILITIES).toContain('mem_sync_v1');
     expect(RUNNER_CAPABILITIES).toContain('mem_restore_v1');
+    expect(RUNNER_CAPABILITIES).toContain('engine_token_login_v1');
     await expect(record(['not_a_capability'])).rejects.toMatchObject({ code: '22023' });
   });
 });

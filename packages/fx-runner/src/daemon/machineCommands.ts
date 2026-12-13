@@ -103,7 +103,7 @@ export function createMachineCommandReceiver(config: {
 
   const run = async (cmd: MachineCommand): Promise<Outcome> => {
     try {
-      if (cmd.kind === "claude_login_start") return await config.login.start(cmd.args.request_id);
+      if (cmd.kind === "claude_login_start") return await config.login.start(cmd.args.request_id, cmd.args.purpose);
       if (cmd.kind === "claude_login_code") return await config.login.code(cmd.args.request_id);
       if (cmd.kind === "gh_login_start") return config.gh === undefined ? { ok: false, refusal: "unsupported" } : await config.gh.start(cmd.args.request_id);
       if (cmd.kind === "gh_logout") return config.gh === undefined ? { ok: false, refusal: "unsupported" } : await config.gh.logout();

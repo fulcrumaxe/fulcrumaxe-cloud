@@ -25,7 +25,7 @@ import { loadRegistration, type Registration } from "../config.js";
 import type { CommandContext } from "../context.js";
 import { ApiKeyError, perJobApiKey, readApiKey } from "../credentials.js";
 import { createGithubPatHostToken } from "../credentials/githubPat.js";
-import { readVmToken } from "../credentials/vmToken.js";
+import { clearVmToken, readVmToken, writeVmToken } from "../credentials/vmToken.js";
 import { createAdmission } from "../daemon/admission.js";
 import { createUsageGate } from "../daemon/usageGate.js";
 import { createFootprintStore } from "../daemon/footprints.js";
@@ -97,7 +97,8 @@ import { computeConflictAttestation } from "../daemon/conflictAttest.js";
 import { createPlaneBaseLedger, createPlanePushHook, type PlaneBaseLedger } from "../daemon/planePush.js";
 import { createPlanePushGithub } from "../daemon/planePushGithub.js";
 import { createPlaneMergeHandler } from "../daemon/planeMerge.js";
-import { APP_PUBLISH_CAPABILITY, MEM_SYNC_CAPABILITY, CONFLICT_FACTS_CAPABILITY, ENGINE_BRIDGE_CAPABILITY, ENGINE_CARRY_CAPABILITY, ENGINE_LEASE_HELLO_CAPABILITY, ENGINE_MIGRATE_LAYOUT_CAPABILITY, ENGINE_SESSION_CAPABILITY, REPO_TOKEN_REFRESH_CAPABILITY, HEARTBEAT_INVENTORY_HELLO_CAPABILITY, GH_LOGIN_CAPABILITY, KVM_FACT_HELLO_CAPABILITY, PLATFORM_FACT_HELLO_CAPABILITY, MACHINE_LOGIN_CAPABILITY, PREFLIGHT_HELLO_CAPABILITY, MEMORY_LIMIT_CAPABILITY, ORDERED_FACTS_CAPABILITY, OVERLAP_FACTS_CAPABILITY, PROJECT_SETUP_CAPABILITY, SANDBOX_COMMAND_CAPABILITY, TIP_PUBLISH_CAPABILITY, MEM_PROPOSAL_CAPABILITY, type LimitedBy, type PreflightCode } from "@fulcrumaxe/runner-protocol";
+import { engineTokenLoginOffered } from "../daemon/engineTokenLogin.js";
+import { APP_PUBLISH_CAPABILITY, ENGINE_TOKEN_LOGIN_CAPABILITY, MEM_SYNC_CAPABILITY, CONFLICT_FACTS_CAPABILITY, ENGINE_BRIDGE_CAPABILITY, ENGINE_CARRY_CAPABILITY, ENGINE_LEASE_HELLO_CAPABILITY, ENGINE_MIGRATE_LAYOUT_CAPABILITY, ENGINE_SESSION_CAPABILITY, REPO_TOKEN_REFRESH_CAPABILITY, HEARTBEAT_INVENTORY_HELLO_CAPABILITY, GH_LOGIN_CAPABILITY, KVM_FACT_HELLO_CAPABILITY, PLATFORM_FACT_HELLO_CAPABILITY, MACHINE_LOGIN_CAPABILITY, PREFLIGHT_HELLO_CAPABILITY, MEMORY_LIMIT_CAPABILITY, ORDERED_FACTS_CAPABILITY, OVERLAP_FACTS_CAPABILITY, PROJECT_SETUP_CAPABILITY, SANDBOX_COMMAND_CAPABILITY, TIP_PUBLISH_CAPABILITY, MEM_PROPOSAL_CAPABILITY, type LimitedBy, type PreflightCode } from "@fulcrumaxe/runner-protocol";
 import { createGitTransport, createPublicHeadsReader } from "@fulcrumaxe/runner-protocol/planePush";
 import { createNixShell, identityVia } from "../daemon/nixShell.js";
 import { nixShellTools } from "../sandbox/trustedBwrap.js";
@@ -580,6 +581,8 @@ export async function runCommand(ctx: CommandContext, host: RunHost, hooks: RunH
     const inventoryListed = (): boolean => inventoryReporter !== undefined && (microvmReporter !== undefined || standardInventory.source !== undefined);
     // D#845 MC-8b: the Claude sign-in link. The receiver and the runner it drives are built before the client, and reach it only through these two calls (made later, from a claim).
     const claudeLogin = createClaudeLoginRunner({
+      // Bug 93: the stored relay token. A sign-in whose request purpose is engine_token (or a microVM machine, whose model credential is that token) runs the token command and stores the result here.
+      tokens: { active: () => settingsAtStart.sandboxEngine === "microvm", write: (token) => writeVmToken(ctx.stateDir, ctx.uid, token), clear: () => clearVmToken(ctx.stateDir, ctx.uid) },
       host: host.claudeLogin,
       managed: () => host.managedServer?.() === true,
       now: () => ctx.now().getTime(),
@@ -982,7 +985,7 @@ export async function runCommand(ctx: CommandContext, host: RunHost, hooks: RunH
         fetchDown: () => client.memorySyncDown(),
         say: (line) => ctx.out(line),
       });
-      const capabilityList = async () => { const engineSessionArmed = await engineSessionArmedNow(); return [...RUNNER_BUILD_CAPABILITIES.filter((c) => ((c !== MACHINE_LOGIN_CAPABILITY && c !== GH_LOGIN_CAPABILITY) || host.managedServer?.() === true) && (c !== PROJECT_SETUP_CAPABILITY || setupJobsPossible) && (c !== ENGINE_SESSION_CAPABILITY || engineSessionArmed) && (c !== REPO_TOKEN_REFRESH_CAPABILITY || engineSessionArmed)), ...(setupJobsPossible ? [ENGINE_MIGRATE_LAYOUT_CAPABILITY] : []), MEM_SYNC_CAPABILITY, APP_PUBLISH_CAPABILITY, ...(carryCapabilityArmed(engineSessionArmed, stateCarry) ? [ENGINE_CARRY_CAPABILITY] : []), SANDBOX_COMMAND_CAPABILITY, ...(factsWithKvm?.kvm === undefined ? [] : [KVM_FACT_HELLO_CAPABILITY]), ...(platformFact === undefined ? [] : [PLATFORM_FACT_HELLO_CAPABILITY]), ...(preflightReporter === undefined ? [] : [PREFLIGHT_HELLO_CAPABILITY]), ...(inventoryReporter === undefined ? [] : [HEARTBEAT_INVENTORY_HELLO_CAPABILITY]), ...(engineLeaseArmed ? [ENGINE_LEASE_HELLO_CAPABILITY] : []), ...(await verifyLocal.capabilities())]; };
+      const capabilityList = async () => { const engineSessionArmed = await engineSessionArmedNow(); return [...RUNNER_BUILD_CAPABILITIES.filter((c) => ((c !== MACHINE_LOGIN_CAPABILITY && c !== GH_LOGIN_CAPABILITY) || host.managedServer?.() === true) && (c !== PROJECT_SETUP_CAPABILITY || setupJobsPossible) && (c !== ENGINE_SESSION_CAPABILITY || engineSessionArmed) && (c !== REPO_TOKEN_REFRESH_CAPABILITY || engineSessionArmed)), ...(setupJobsPossible ? [ENGINE_MIGRATE_LAYOUT_CAPABILITY] : []), MEM_SYNC_CAPABILITY, APP_PUBLISH_CAPABILITY, ...(carryCapabilityArmed(engineSessionArmed, stateCarry) ? [ENGINE_CARRY_CAPABILITY] : []), SANDBOX_COMMAND_CAPABILITY, ...(factsWithKvm?.kvm === undefined ? [] : [KVM_FACT_HELLO_CAPABILITY]), ...(platformFact === undefined ? [] : [PLATFORM_FACT_HELLO_CAPABILITY]), ...(preflightReporter === undefined ? [] : [PREFLIGHT_HELLO_CAPABILITY]), ...(inventoryReporter === undefined ? [] : [HEARTBEAT_INVENTORY_HELLO_CAPABILITY]), ...(engineLeaseArmed ? [ENGINE_LEASE_HELLO_CAPABILITY] : []), ...(await verifyLocal.capabilities()), ...(engineTokenLoginOffered({ managed: host.managedServer?.() === true, microvm: settingsAtStart.sandboxEngine === "microvm", missing: (await standardStatus()).missing }) ? [ENGINE_TOKEN_LOGIN_CAPABILITY] : [])]; };
       // The heartbeat-inventory capability is advertised only once a source is wired (a standard-tier machine lists none until its session parts exist).
       const advertisedCapabilities = async () => (await capabilityList()).filter((c) => c !== HEARTBEAT_INVENTORY_HELLO_CAPABILITY || inventoryListed());
       const helloBody = async (facts: typeof factsPlain) => ({ protocol_version: RUNNER_PROTOCOL_VERSION, binary_version: RUNNER_VERSION, model_auth_present: await modelAuth(), isolation: "host_sandbox" as const, ...(facts === undefined ? {} : { facts }), capabilities: await advertisedCapabilities() });

@@ -23,6 +23,12 @@ export const VM_TOKEN_PREFIX = "sk-ant-oat";
 export const VM_TOKEN_MIN = 20;
 export const VM_TOKEN_MAX = 512;
 
+/**
+ * Bug 93: the CLI subcommand that mints the token, as a bare word. The app's sign-in relay (`daemon/claudeLogin.ts`) runs it behind a pty with this as its only argument (the CLI's help names no option for it
+ * besides `-h`, recorded for 2.1.339 in `test/fixtures/claude-2.1.339-setup-token-help.txt`). This file stays the one place the word is written; it still starts no process.
+ */
+export const SETUP_TOKEN_SUBCOMMAND = "setup-token";
+
 export type VmTokenProblem = "vm_token_missing" | "vm_token_format" | "vm_token_unsafe";
 
 const TEXT: Readonly<Record<VmTokenProblem, string>> = {

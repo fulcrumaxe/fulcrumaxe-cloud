@@ -18,13 +18,20 @@ import path from "node:path";
 import { CLAUDE_AUTH_ORIGINS, CLAUDE_AUTH_URL_PATTERN, type MachineCommandAck, type MachineLoginReport } from "@fulcrumaxe/runner-protocol";
 import { realUserTrust, withFrontPathDirs, withoutUntrustedPathDirs, type UserTrust } from "../sandbox/userOwnedTools.js";
 import { shellQuote, type TrustedLoginStart } from "./claudeLoginTrust.js";
+import { SETUP_TOKEN_SUBCOMMAND, VM_TOKEN_PREFIX, VmTokenError } from "../credentials/vmToken.js";
 
 /** The name the CLI is resolved by, from the child's search path. Only a test host (a stand-in found by name) uses it as the command: production runs the trusted ABSOLUTE path (`ClaudeLoginHost.trustedStart`), never a name. */
 export const CLAUDE_CLI_NAME = "claude";
+/**
+ * The token command prints a long token, and a hard wrap at the terminal's width would split it. The pty `script` makes is 80 columns by default and the CLI reads the width from the pty (the `COLUMNS` variable does not
+ * move it), so the shell inside `script` sets the pty's size first: this statement runs before the CLI. `;` not `&&`: a machine without `stty` still runs the CLI, and the stored token is then refused when a wrap is suspected
+ * (`tokenAmbiguous`) instead of the sign-in failing outright. `stty` is looked up on the child's PATH, which has had its untrusted directories removed (`childEnv`); it is on the declared server tool list (`ENGINE_HOST_COMMANDS`).
+ */
+export const WIDE_TERMINAL_STTY = "stty cols 1000 rows 50;";
 /** The command for a CLI name: one string the caller controls, never the person's input. */
-export const loginCommandFor = (cliName: string = CLAUDE_CLI_NAME): string => `${cliName} auth login --claudeai`;
-/** The pty arguments for a CLI name: `script -q -e -c <command> /dev/null` (`-e` returns the command's exit status). */
-export const loginArgsFor = (cliName: string = CLAUDE_CLI_NAME): readonly string[] => Object.freeze(["-q", "-e", "-c", loginCommandFor(cliName), "/dev/null"]);
+export const loginCommandFor = (cliName: string = CLAUDE_CLI_NAME, token = false): string => (token ? `${WIDE_TERMINAL_STTY} ${cliName} ${SETUP_TOKEN_SUBCOMMAND}` : `${cliName} auth login --claudeai`);
+/** The pty arguments for a CLI name: `script -q -e -c <command> /dev/null` (`-e` returns the command's exit status). `token`: the long-lived token command instead of the sign-in command (bug 93). */
+export const loginArgsFor = (cliName: string = CLAUDE_CLI_NAME, token = false): readonly string[] => Object.freeze(["-q", "-e", "-c", loginCommandFor(cliName, token), "/dev/null"]);
 /** The one command, as one constant string (the spike's command, Ruling 52.10). */
 export const CLAUDE_LOGIN_COMMAND = loginCommandFor();
 /** The pty arguments for the production name. */
@@ -44,6 +51,8 @@ export const CLAUDE_LOGIN_LOG_KEEP_MS = 7 * 24 * 60 * 60 * 1000;
 export const CLAUDE_LOGIN_CWD_DIR = "login-cwd";
 /** After the first signal the child's tree has this long to go before everything left is killed. */
 export const CLAUDE_KILL_GRACE_MS = 1500;
+/** The token command prints a long token: besides the `stty` in its command (`WIDE_TERMINAL_STTY`, which sets the pty width), the environment asks for the same width (`COLUMNS`/`LINES`, in case the CLI reads them). The stored token is also refused when a wrap is suspected (`tokenAmbiguous`). */
+const WIDE_TERMINAL: Readonly<Record<string, string>> = Object.freeze({ COLUMNS: "1000", LINES: "50" });
 const REPORT_ATTEMPTS = 3;
 const REPORT_RETRY_MS = 2000;
 const TAIL_MAX = 8192;
@@ -190,15 +199,32 @@ export interface LoginCloud {
   takeCode(requestId: string): Promise<CodeResult>;
 }
 
+/**
+ * Bug 93: the stored relay token (the engine sessions' own credential). A sign-in runs the CLI's token command and stores what it prints when the request's purpose is `engine_token`, or when the machine's own model
+ * credential IS that token (`active`: the microVM engine, the same condition as the hello's `model_auth_present`; a plain host sign-in there would produce nothing the machine uses). `write` stores a token the CLI printed
+ * (it throws `VmTokenError` for a wrong shape or an unsafe file) and `clear` removes the stored token (true when there was one). The token goes nowhere else: not to the log, a report, the journal, an argument or the cloud.
+ */
+export interface TokenStore {
+  active(): boolean;
+  write(token: string): void;
+  clear(): boolean;
+}
+
 export type Refusal = NonNullable<MachineCommandAck["refusal"]>;
 export type Outcome = { ok: true } | { ok: false; refusal: Refusal };
 
 export interface ClaudeLoginRunner {
-  start(requestId: string): Promise<Outcome>;
+  /** `purpose` is the signed start command's: `engine_token` runs the token command and stores the engine's credential; absent is the host sign-in. */
+  start(requestId: string, purpose?: "engine_token"): Promise<Outcome>;
   code(requestId: string): Promise<Outcome>;
   logout(): Promise<Outcome>;
   /** Resolves when no sign-in is running (tests, and a stopping daemon). */
   idle(): Promise<void>;
+  /**
+   * For the leak test: how much text the most recently ended sign-in still holds in memory, as LENGTHS only (never the text): the token, the line buffer, the output tail and the pending line. All zero once `finish` ran; a
+   * sign-in that has not ended, or none yet, answers `undefined`.
+   */
+  endedHeld?(): { token: number; lineBuf: number; tail: number; pending: number } | undefined;
 }
 
 interface Session {
@@ -212,6 +238,14 @@ interface Session {
   linkReported: boolean;
   codeWritten: boolean;
   sawSuccess: boolean;
+  /** The token flow (bug 93): the CLI's output after the code is read line by line for the one token line, in memory only. */
+  useToken: boolean;
+  lineBuf: string;
+  token: string | undefined;
+  /** The token line was followed by another line made only of token characters: it may have been wrapped, so nothing is stored. */
+  tokenAmbiguous: boolean;
+  /** True from the token line until a blank line or a line with a space ends what could still be its continuation. */
+  tokenOpen: boolean;
   finished: boolean;
   cancel: Array<() => void>;
   settleStart: (outcome: Outcome) => void;
@@ -329,11 +363,15 @@ export function createClaudeLoginRunner(config: {
   managed: () => boolean;
   /** The clock, in ms (the log prune). */
   now?: () => number;
+  /** Bug 93: where the stored relay token lives. Absent: the sign-in only ever runs the CLI's own login. */
+  tokens?: TokenStore;
   /** Calls `fn` after `ms`; returns a function that cancels it. */
   after: (ms: number, fn: () => void) => () => void;
   log: (line: string) => void;
 }): ClaudeLoginRunner {
   let active: Session | undefined;
+  /** The session that ended last (`endedHeld` only measures it; it is replaced by the next one). */
+  let lastEnded: Session | undefined;
   let ending: Promise<void> = Promise.resolve();
   let loggingOut = false;
   const logDir = path.join(config.stateDir, CLAUDE_LOGIN_LOG_DIR);
@@ -376,6 +414,11 @@ export function createClaudeLoginRunner(config: {
   const finish = (s: Session, how: { state: "done" } | { state: "failed"; code: string }): Promise<void> => {
     if (s.finished) return Promise.resolve();
     s.finished = true;
+    s.token = undefined;
+    s.lineBuf = "";
+    s.tail = "";
+    s.pending = "";
+    lastEnded = s;
     for (const cancel of s.cancel) cancel();
     s.child.kill();
     logLine(s, `\n[fx-runner] sign-in ended: ${how.state}${how.state === "failed" ? ` (${how.code})` : ""}\n`);
@@ -427,10 +470,49 @@ export function createClaudeLoginRunner(config: {
       if (s.pending.length > TAIL_MAX) s.pending = s.pending.slice(-TAIL_MAX);
       return;
     }
-    // After the code: only two fixed phrases are looked for, in memory, and nothing the CLI prints is kept.
+    // After the code: only two fixed phrases (and, in the token flow, the one token line) are looked for, in memory, and nothing the CLI prints is kept.
+    if (s.useToken) takeTokenLines(s, clean(text), false);
     s.tail = (s.tail + clean(text)).slice(-TAIL_MAX);
     if (s.tail.includes(SUCCESS_PHRASE)) s.sawSuccess = true;
     else if (s.tail.includes(REFUSED_PHRASE)) void finish(s, { state: "failed", code: "invalid_code" });
+  };
+
+  /** The token flow: complete lines of cleaned output (and the unfinished last one when `last`) are tested for a line of its own that starts with the token prefix and is printable without spaces. Held in memory only. */
+  const takeTokenLines = (s: Session, text: string, last: boolean): void => {
+    s.lineBuf = (s.lineBuf + text).slice(-TAIL_MAX);
+    const lines = s.lineBuf.split("\n");
+    s.lineBuf = last ? "" : (lines.pop() ?? "");
+    for (const line of lines) {
+      const t = line.trim();
+      const bare = /^[\x21-\x7e]+$/.test(t);
+      // The prefix twice in one line (two tokens run together, or a token and a wrapped copy of it) is not one token: refused whole, never a guessed half. A second prefix line after the token is the same.
+      if (t.split(VM_TOKEN_PREFIX).length > 2 || (s.token !== undefined && t.includes(VM_TOKEN_PREFIX))) s.tokenAmbiguous = true;
+      if (s.token === undefined) {
+        if (t.startsWith(VM_TOKEN_PREFIX) && bare) {
+          s.token = t;
+          s.tokenOpen = true;
+        }
+      } else if (s.tokenOpen) {
+        // A line of token characters right after the token line may be its wrapped continuation: the token is then not known whole. A blank line or a line with a space (a sentence) ends the question.
+        if (bare) s.tokenAmbiguous = true;
+        else s.tokenOpen = false;
+      }
+    }
+  };
+
+  /** The token flow's end: the CLI exited 0 and printed a token line; it is stored through the one writer. Fixed words for every way it can fail. */
+  const storeToken = (s: Session): { state: "done" } | { state: "failed"; code: string } => {
+    const token = s.token;
+    s.token = undefined;
+    if (token === undefined) return { state: "failed", code: "no_token" };
+    if (s.tokenAmbiguous) return { state: "failed", code: "token_format" };
+    try {
+      config.tokens!.write(token);
+      return { state: "done" };
+    } catch (error) {
+      // fx-swallow-ok: reported in fixed words (a token of the wrong shape, or a file that could not be written); the error's own text may name a path and is never kept
+      return { state: "failed", code: error instanceof VmTokenError && error.code === "vm_token_format" ? "token_format" : "token_unsaved" };
+    }
   };
 
   const reportLink = async (s: Session, url: string): Promise<void> => {
@@ -447,7 +529,10 @@ export function createClaudeLoginRunner(config: {
     if (s.finished) return;
     if (!s.linkReported) void finish(s, { state: "failed", code: "no_link" });
     else if (!s.codeWritten) void finish(s, { state: "failed", code: "exited_early" });
-    else if (code === 0 && s.sawSuccess) void finish(s, { state: "done" });
+    else if (s.useToken && code === 0) {
+      takeTokenLines(s, "", true);
+      void finish(s, storeToken(s));
+    } else if (code === 0 && s.sawSuccess) void finish(s, { state: "done" });
     else void finish(s, { state: "failed", code: s.tail.includes(REFUSED_PHRASE) ? "invalid_code" : "login_failed" });
   };
 
@@ -458,7 +543,7 @@ export function createClaudeLoginRunner(config: {
   };
 
   return {
-    async start(requestId) {
+    async start(requestId, purpose) {
       if (!UUID_LOWER.test(requestId)) return { ok: false, refusal: "failed" };
       if (config.platform !== "linux" || config.host === undefined) return await refuseStart(requestId, "unsupported_platform", "unsupported");
       if (!config.managed()) return await refuseStart(requestId, "not_managed", "unsupported");
@@ -473,6 +558,9 @@ export function createClaudeLoginRunner(config: {
         if ((error as NodeJS.ErrnoException).code === "EEXIST") return { ok: false, refusal: "failed" };
         return await refuseStart(requestId, "log_unwritable", "failed");
       }
+      // Decided once per start, from the machine as it is now: the token flow, or the CLI's own login.
+      const useToken = purpose === "engine_token" || config.tokens?.active() === true;
+      if (useToken && config.tokens === undefined) return await refuseStart(requestId, "token_unavailable", "unsupported");
       const plan = launchPlan(config.host, claude, true);
       if (plan === undefined) {
         closeSync(logFd);
@@ -480,14 +568,14 @@ export function createClaudeLoginRunner(config: {
       }
       let child: LoginChild;
       try {
-        child = config.host.launch({ file: plan.file ?? "script", args: [...loginArgsFor(plan.command)], cwd: prepareWorkDir(workDir, config.uid), env: plan.env });
+        child = config.host.launch({ file: plan.file ?? "script", args: [...loginArgsFor(plan.command, useToken)], cwd: prepareWorkDir(workDir, config.uid), env: useToken ? { ...plan.env, ...WIDE_TERMINAL } : plan.env });
       } catch {
         // fx-swallow-ok: a start that throws (or a working directory that is not safe) is reported in fixed words
         closeSync(logFd);
         return await refuseStart(requestId, "start_failed", "failed");
       }
       return await new Promise<Outcome>((settleStart) => {
-        const s: Session = { requestId, child, logFd, logBytes: 0, pending: "", tail: "", linkReported: false, codeWritten: false, sawSuccess: false, finished: false, cancel: [], settleStart };
+        const s: Session = { requestId, child, logFd, logBytes: 0, pending: "", tail: "", linkReported: false, codeWritten: false, sawSuccess: false, useToken, lineBuf: "", token: undefined, tokenAmbiguous: false, tokenOpen: false, finished: false, cancel: [], settleStart };
         active = s;
         s.cancel.push(
           config.after(CLAUDE_LINK_LIMIT_MS, () => {
@@ -522,7 +610,19 @@ export function createClaudeLoginRunner(config: {
       if (config.platform !== "linux" || config.host === undefined || !config.managed()) return { ok: false, refusal: "unsupported" };
       if (active !== undefined || loggingOut) return { ok: false, refusal: "busy" };
       const claude = config.host.locateClaude();
-      if (claude === undefined) return { ok: false, refusal: "failed" };
+      // Bug 93: the stored relay token goes first (removing it is what signs a token machine out; a machine that never had one is already without it).
+      const tokenMachine = config.tokens?.active() === true;
+      if (config.tokens !== undefined) {
+        try {
+          config.tokens.clear();
+        } catch {
+          // fx-swallow-ok: a token file that cannot be removed is a failed sign-out, in fixed words; the error's own text may name a path
+          config.log("fx-runner: the stored Claude token could not be removed");
+          return { ok: false, refusal: "failed" };
+        }
+      }
+      // No CLI to ask: on a token machine the token was all there was to remove.
+      if (claude === undefined) return tokenMachine ? { ok: true } : { ok: false, refusal: "failed" };
       loggingOut = true;
       try {
         const plan = launchPlan(config.host, claude, false);
@@ -538,11 +638,13 @@ export function createClaudeLoginRunner(config: {
         return await new Promise<Outcome>((resolve) => {
           const cancel = config.after(CLAUDE_LOGOUT_LIMIT_MS, () => {
             child.kill();
-            resolve({ ok: false, refusal: "failed" });
+            resolve(tokenMachine ? { ok: true } : { ok: false, refusal: "failed" });
           });
           child.onExit((code) => {
             cancel();
-            resolve(code === 0 ? { ok: true } : { ok: false, refusal: "failed" });
+            // On a token machine the CLI's own login may never have existed (its exit status for "not signed in" is not recorded), so the token's removal decides; the status is still named in the journal.
+            if (code !== 0 && tokenMachine) config.log("fx-runner: the Claude CLI's sign-out did not succeed; the stored token is removed");
+            resolve(code === 0 || tokenMachine ? { ok: true } : { ok: false, refusal: "failed" });
           });
         });
       } finally {
@@ -552,6 +654,10 @@ export function createClaudeLoginRunner(config: {
 
     async idle() {
       await ending;
+    },
+
+    endedHeld() {
+      return lastEnded === undefined ? undefined : { token: lastEnded.token?.length ?? 0, lineBuf: lastEnded.lineBuf.length, tail: lastEnded.tail.length, pending: lastEnded.pending.length };
     },
   };
 }

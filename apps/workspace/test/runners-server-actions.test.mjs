@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { CLAUDE_AUTH_URL_PATTERN } from "../../../packages/runner-protocol/src/machineCommands.ts";
 import {
-  CODE_REFUSED, LINK_EXPIRED, ONLY_ADMINS_ACT, SIGNIN_FAILED, SLOW_WORDS, STUCK_MINS, CLAUDE_AUTH_URL, actionSentence, createSignIn, deleteSentence, isStuck, moveProject, moveTargets, SWITCH_ACTION, loadSwitchTargets, switchProject, switchSentence, switchTargets, readMachine,
+  CODE_REFUSED, LINK_EXPIRED, LOGOUT_SENTENCE, ONLY_ADMINS_ACT, ENGINE_TOKEN_ACTION, ENGINE_TOKEN_WORDS, SIGNIN_ENABLES, SIGNIN_FAILED, TOKEN_NOT_SAVED, SLOW_WORDS, STUCK_MINS, CLAUDE_AUTH_URL, actionSentence, createSignIn, deleteSentence, isStuck, moveProject, moveTargets, SWITCH_ACTION, loadSwitchTargets, switchProject, switchSentence, switchTargets, readMachine,
   answeredOrAccepted, cancelSentence, nameMatches, orphanSentence, readLogin, readServers, serverAct, serverActions, serverLines,
 } from "../apps/runners/runners-fleet.js";
 
@@ -230,6 +230,28 @@ describe("the Claude sign-in", () => {
     for (const bad of ["https://console.anthropic.com/oauth/authorize?a=b", "https://console.anthropic.com/cai/oauth/authorize?a=b"]) expect(CLAUDE_AUTH_URL.test(bad), bad).toBe(false);
     for (const bad of ["javascript:alert(1)", "http://claude.com/cai/oauth/authorize?a=b", "https://evil.example/cai/oauth/authorize?a=b", "https://claude.com.evil.example/cai/oauth/authorize?a=b", "https://claude.com/other?a=b", LINK + " x", LINK + "<"]) expect(CLAUDE_AUTH_URL.test(bad), bad).toBe(false);
   });
+  it("readMachine carries the engine-token offer per server (two servers, each on its own): only the one the cloud marks", () => {
+    const row = (id, runner, over) => ({ id, name: "fx-" + id, kind: "hetzner_cloud", status: "ready", runner_id: runner, status_at: "2026-11-24T10:00:00.000Z", claude_signed_in: true, gh_login: false, ...over });
+    const two = readServers({ servers: [row("a", RUNNER, { engine_token_login: true }), row("b", "7e2b4d90-1a3c-4f58-9b6d-2c8e1f0a4b77", { engine_token_login: false })] });
+    expect(two.map((m) => m.engineToken)).toEqual([true, false]);
+    for (const v of [undefined, null, "yes", 1]) expect(readServers({ servers: [row("c", RUNNER, { engine_token_login: v })] })[0].engineToken).toBe(false);
+  });
+  it("a start with a purpose sends it; a start without sends no body (the host sign-in is unchanged)", async () => {
+    const calls = [];
+    const signin = createSignIn({ call: async (method, url, body) => (calls.push([method, url, body]), method === "GET" ? { request: null } : {}), onChange: () => {} });
+    await signin.start(RUNNER);
+    await signin.start(RUNNER, "engine_token");
+    expect(calls.filter((c) => c[0] === "POST").map((c) => c[2])).toEqual([undefined, { purpose: "engine_token" }]);
+  });
+  it("says what the sign-in enables, and that sign-out removes the engine's token too (bug 93)", () => {
+    expect(SIGNIN_ENABLES).toBe("Signing in lets this server run your jobs on your Claude subscription. The sign-in stays on the server and is never sent to us.");
+    expect(ENGINE_TOKEN_ACTION("fx-a")).toBe("Connect the engine to Claude on fx-a");
+    expect(ENGINE_TOKEN_WORDS).toContain("its engine is not connected yet");
+    expect(ENGINE_TOKEN_WORDS).toContain("never sent to us");
+    expect(ENGINE_TOKEN_WORDS).not.toMatch(/engine_token|undefined|null/);
+    expect(LOGOUT_SENTENCE).toContain("The Claude token the server kept for your project's engine is removed too.");
+    expect(LOGOUT_SENTENCE.startsWith("Claude is signed out on this server when it next checks in.")).toBe(true);
+  });
   it("reads the newest request: live states, the link only while it waits for a code, and a failure older than the server's state is history", () => {
     const at = "2026-11-24T09:00:00.000Z";
     const r = (status, extra = {}, watched = false) => readLogin({ request: { request_id: "x", status, expires_at: "2026-11-24T09:30:00.000Z", auth_url: null, failure_code: null, ...extra } }, at, watched);
@@ -241,6 +263,8 @@ describe("the Claude sign-in", () => {
     expect(r("failed", { failure_code: "timeout" }).words).toBe(LINK_EXPIRED);
     expect(r("expired").words).toBe(LINK_EXPIRED);
     expect(r("failed", { failure_code: "no_link" }).words).toBe(SIGNIN_FAILED);
+    for (const code of ["no_token", "token_format", "token_unsaved"]) expect(r("failed", { failure_code: code }).words).toBe(TOKEN_NOT_SAVED);
+    expect(TOKEN_NOT_SAVED).not.toMatch(/undefined|null|token_/);
     expect(r("done", {}, true)).toMatchObject({ status: "done" }); // watched go live to done
     expect(r("done").status).toBe("idle"); // a first read that finds done is history, however late it expires
     expect(r("failed", { failure_code: "invalid_code", expires_at: "2026-11-24T08:00:00.000Z" }).status).toBe("idle");
