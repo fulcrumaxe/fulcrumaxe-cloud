@@ -1,4 +1,5 @@
 {
+  "provider": "hetzner_cloud",
   "currency": "EUR",
   "locations": [
     {

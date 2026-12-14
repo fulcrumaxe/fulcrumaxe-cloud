@@ -1,0 +1,17 @@
+{
+  "tier": "kvm_unconfirmed",
+  "tier_notice": "Real bare metal. Whether it can run microVMs is confirmed when the server first starts",
+  "billed_by": "Scaleway bills you directly, by the started hour",
+  "server_type": "EM-A115X-SSD",
+  "location": "fr-par-2",
+  "available": true,
+  "currency": "EUR",
+  "hourly_gross": "0.091",
+  "monthly_gross": "66.43",
+  "ipv4_monthly_gross": "0.00",
+  "provider": "scaleway_elastic_metal",
+  "price_period": "hourly",
+  "price_basis": "unverified",
+  "price_note": "Hourly list price, billed per started hour, no monthly commitment. Scaleway's list price: whether it includes VAT is unverified. A powered-off server still costs this until you delete it",
+  "setup_fee": "0.00"
+}

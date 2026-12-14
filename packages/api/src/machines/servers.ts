@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
-import { ACCOUNT_LABEL, HetznerError, MANAGED_LABEL, MANAGED_LABEL_VALUE, createHetznerClient, type HetznerClient, type HetznerCode, type HetznerOptions } from "@fx/hetzner";
+import { ACCOUNT_LABEL, HetznerError, MachineProviderError, MANAGED_LABEL, MANAGED_LABEL_VALUE, createHetznerClient, type HetznerClient, type HetznerCode, type HetznerOptions } from "@fx/hetzner";
+import { ScalewayError, createScalewayClient, createScalewayProvider, mulDecimal, type ScalewayClient, type ScalewayCode, type ScalewayOptions } from "@fx/scaleway";
 import { hetznerFakeOptions } from "./hetznerFake.js";
+import { scalewayFakeOptions } from "./scalewayFake.js";
 import { EPHEMERAL_KEY_LABEL } from "./ephemeralKey.js";
-import { MachineOpsError, machineKekSource, withHetznerToken, withManagedServer, type KekSource } from "@fx/model-connection";
+import { MachineOpsError, machineKekSource, withHetznerToken, withManagedServer, withScalewayCredential, type KekSource } from "@fx/model-connection";
 import { reportError } from "@fx/telemetry";
 import { RunnerHttpError, hashBootReportSecret, mintServerProvisioningToken, newBootReportSecret, removeProjectsOnRunner, renderUserData, revokeProvisioningToken, type RunnerCloudDeps } from "@fx/runner-cloud";
 import { withTenant } from "@fx/db/src/withTenant.js";
@@ -43,13 +45,19 @@ export const sameMoney = (a: string, b: string): boolean => MONEY.test(a) && MON
 
 export interface PriceTriple { currency: string; hourly_gross: string; monthly_gross: string; ipv4_monthly_gross: string }
 export interface ServerQuote extends PriceTriple {
-  /** First on purpose: the tier is read before the price. */
-  tier: "standard";
+  /** First on purpose: the tier is read before the price. `kvm_unconfirmed` is Scaleway bare metal: KVM is expected, and proven by the server's first boot. */
+  tier: "standard" | "kvm_unconfirmed";
   tier_notice: string;
   billed_by: string;
   server_type: string;
   location: string;
   available: boolean;
+  /** Scaleway only (absent for Hetzner): the billing basis the price is for, always hourly; the VAT basis of the list price, `unverified` until recorded live; the caveat in words; the one-time fee, once. */
+  provider?: "scaleway_elastic_metal";
+  price_period?: "hourly";
+  price_basis?: "unverified";
+  price_note?: string;
+  setup_fee?: string;
 }
 export interface ParkJobView { direction: "park" | "unpark"; step: string; failed_step: string | null; cancel_requested: boolean }
 export interface ServerView {
@@ -117,6 +125,8 @@ export const machineServerDeps: {
   /** D#587: the separate staging-only secret that lets a rented server pass Vercel Deployment Protection. Undefined (the default everywhere but staging): no bypass is rendered. */
   getProtectionBypass?: () => string | undefined;
   hetznerOptions: () => Omit<HetznerOptions, "token">;
+  /** D#587 S3a: the Scaleway client's options (the staging fake's address, or a test's local TLS target). Production: none, so the client talks to Scaleway. */
+  scalewayOptions: () => Omit<ScalewayOptions, "secretKey">;
   /** Called at the named step of a create, tests only (ignored unless NODE_ENV is "test"): a throw there is a failure at that point. */
   checkpoint?: (step: CreateStep) => void | Promise<void>;
   /** MC-7: starts the queued status worker of a new server (a Workflow in production, wired by the web app). Absent: nothing is started, and the row stays as the create left it. */
@@ -138,6 +148,7 @@ export const machineServerDeps: {
   getOrigin: () => process.env.FX_APP_ORIGIN,
   getProtectionBypass: () => protectionBypassFromEnv(),
   hetznerOptions: () => hetznerFakeOptions(),
+  scalewayOptions: () => scalewayFakeOptions(),
   removeProjects: removeProjectsOfServer,
 };
 /** The bypass as a spread for `renderUserData`: nothing at all when there is none, so the input (and the output) is the old one. */
@@ -165,11 +176,28 @@ const HETZNER_ANSWER: Record<HetznerCode, { status: number; message: string }> =
   not_found: { status: 409, message: "Hetzner doesn't have something this request names (an SSH key, for one)" },
   locked: { status: 409, message: "Hetzner reports the item is busy. Try again in a minute" },
 };
+/** D#587 S3a: Scaleway's own words are never passed on either. The code is `scaleway_<code>`; the quota and stock answers are the ones a create returns. */
+export const SCALEWAY_ANSWER: Record<ScalewayCode, { status: number; message: string }> = {
+  unauthorized: { status: 409, message: "Scaleway refused the stored key. It may have been revoked. Remove it and add a new one" },
+  forbidden: { status: 409, message: "This Scaleway key can't do that in that project. Check the key's policy allows Elastic Metal" },
+  not_found: { status: 409, message: "Scaleway doesn't have something this request names" },
+  conflict: { status: 409, message: "Scaleway reports a conflict. Try again in a minute" },
+  rate_limited: { status: 429, message: "Scaleway asked us to slow down. Try again in a minute" },
+  quota: { status: 409, message: "Your Scaleway quota for that server is used up. Ask Scaleway to raise it, or choose another" },
+  out_of_stock: { status: 409, message: "That server isn't in stock right now. Choose another size or location" },
+  invalid_input: { status: 422, message: "Scaleway refused the request as invalid" },
+  unavailable: { status: 503, message: "Scaleway didn't answer. Try again in a minute" },
+  outcome_unknown: { status: 503, message: "Scaleway didn't answer, so it isn't known whether the server was made. Check your Scaleway console before trying again" },
+};
 export const failureCodeOf = (e: unknown): string => (e instanceof HetznerError ? `hetzner_${e.code}` : "create_failed");
 /** A Hetzner error as the API error a caller sees; anything else passes through. */
 export function toApiError(e: unknown): unknown {
   // The token service speaks RunnerHttpError (fixed text and a closed code, such as 409 `token_limit`); this API speaks ApiError.
   if (e instanceof RunnerHttpError) return new ApiError(e.status, e.code, e.message);
+  if (e instanceof ScalewayError) {
+    const a = SCALEWAY_ANSWER[e.code];
+    return new ApiError(a.status, `scaleway_${e.code}`, a.message, undefined, e.retryAfter === undefined ? undefined : { retry_after: e.retryAfter });
+  }
   if (!(e instanceof HetznerError)) return e;
   const a = HETZNER_ANSWER[e.code];
   return new ApiError(a.status, `hetzner_${e.code}`, a.message, undefined, e.retryAfter === undefined ? undefined : { retry_after: e.retryAfter });
@@ -203,6 +231,54 @@ export const withHetznerClient = <T>(ctx: ServerCtx, f: (client: HetznerClient) 
  */
 export const withHetznerServerClient = <T>(ctx: ServerCtx, providerServerId: string, f: (client: HetznerClient) => Promise<T>): Promise<T> =>
   withManagedServer(opsCtx(ctx), providerServerId, (token) => f(clientFor(token)));
+
+export const scalewayClientFor = (secretKey: string): ScalewayClient => {
+  try {
+    return createScalewayClient({ ...machineServerDeps.scalewayOptions(), secretKey });
+  } catch (e) {
+    // fx-swallow-ok: a key the client refuses to hold is one Scaleway does not issue; the error names no value
+    if (e instanceof ScalewayError) throw new MachineOpsError("credential_invalid");
+    throw e;
+  }
+};
+/** The one door to the stored Scaleway key for the machines code, as `withHetznerClient` is for Hetzner's: the key and project id are opened through machine-ops (audited) and `f` gets a client and the project id, never the key. */
+export const withScalewayClient = <T>(ctx: ServerCtx, f: (client: ScalewayClient, projectId: string) => Promise<T>): Promise<T> =>
+  withScalewayCredential(opsCtx(ctx), ({ secretKey, projectId }) => f(scalewayClientFor(secretKey), projectId));
+
+/**
+ * THE HOURLY SEAM (owner: never monthly). The live hourly quote of one Scaleway offer in one zone, or null when no HOURLY offer of that name is listed there (a monthly-only offer is null,
+ * however it is priced), or it has no hourly price. Read from Scaleway on every call, never cached. The quote route calls this; the create (the next slice) calls it AGAIN right before
+ * ordering and refuses on null or on any difference from what the person was shown, so the quote and the order can never disagree about the billing period.
+ */
+export async function scalewayHourlyQuote(ctx: ServerCtx, input: { serverType: string; location: string }) {
+  return withScalewayClient(ctx, (client, projectId) => createScalewayProvider(client, { projectId }).quote(input.serverType, input.location));
+}
+export const SCALEWAY_QUOTE_NOTICE = "Real bare metal. Whether it can run microVMs is confirmed when the server first starts";
+export const SCALEWAY_BILLED_BY_NOTICE = "Scaleway bills you directly, by the started hour";
+export const SCALEWAY_PRICE_NOTE = "Hourly list price, billed per started hour, no monthly commitment. Scaleway's list price: whether it includes VAT is unverified. A powered-off server still costs this until you delete it";
+
+/** GET quote for Scaleway: hourly only. A Scaleway failure of any kind but a refused key is 503 with no price. */
+export async function quoteScalewayServer(ctx: ServerCtx, input: { serverType: string; location: string }): Promise<ServerQuote> {
+  try {
+    const q = await scalewayHourlyQuote(ctx, input);
+    if (q === null) throw new ApiError(422, "unknown_size", "Scaleway doesn't sell that server by the hour in that location");
+    return {
+      tier: "kvm_unconfirmed", tier_notice: SCALEWAY_QUOTE_NOTICE, billed_by: SCALEWAY_BILLED_BY_NOTICE, server_type: input.serverType, location: input.location, available: q.available,
+      currency: q.currency, hourly_gross: q.hourlyGross,
+      // The monthly figure is an estimate from the hourly price (730 hours), never Scaleway's monthly-plan price; the IPv4 address is part of the server (unverified).
+      monthly_gross: mulDecimal(q.hourlyGross, 730), ipv4_monthly_gross: "0.00",
+      provider: "scaleway_elastic_metal", price_period: "hourly", price_basis: q.priceBasis, price_note: SCALEWAY_PRICE_NOTE, setup_fee: q.setupFee,
+    };
+  } catch (raw) {
+    // The provider wraps every Scaleway error as a MachineProviderError that keeps Scaleway's code in `extra.providerCode`; turn it back so one table answers both the catalog and the quote.
+    const e = raw instanceof MachineProviderError && raw.extra.providerCode !== undefined && raw.extra.providerCode in SCALEWAY_ANSWER
+      ? new ScalewayError(raw.extra.providerCode as ScalewayCode, raw.message, { ...(raw.extra.status === undefined ? {} : { status: raw.extra.status }), ...(raw.extra.retryAfter === undefined ? {} : { retryAfter: raw.extra.retryAfter }) })
+      : raw;
+    if (e instanceof ScalewayError && (e.code === "invalid_input" || e.code === "not_found")) throw new ApiError(422, "unknown_size", "Scaleway doesn't sell that server by the hour in that location");
+    if (e instanceof ScalewayError && e.code !== "unauthorized" && e.code !== "forbidden" && e.code !== "rate_limited") throw noPrice();
+    throw toApiError(e);
+  }
+}
 
 /** The live prices of one size in one location, or null when Hetzner does not list a price there. Reads nothing but Hetzner. */
 async function livePrice(client: HetznerClient, serverType: string, location: string): Promise<(PriceTriple & { available: boolean; ipv4_hourly_gross: string }) | null> {

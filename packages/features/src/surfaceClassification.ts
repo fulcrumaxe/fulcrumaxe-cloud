@@ -116,6 +116,7 @@ export const API_MODULES: Readonly<Record<string, ApiModuleClass>> = {
   repoPreflight: eng,
   repoTwins: eng,
   "machine-credential": eng,
+  "machine-credential-scaleway": eng,
   "machine-servers": eng,
   "machine-ssh-keys": eng,
   apps: { surface: "apps" },
@@ -309,6 +310,7 @@ export const WEB_ROUTE_RULES: readonly WebRouteRule[] = [
   { match: "v1/[...path]/", surface: "always", gate: "content", note: "The dispatcher; each operationId has its own surface." },
   // engine
   { match: "%5Ffake/hetzner/", surface: "engine", note: "Test fake of the machine provider." },
+  { match: "%5Ffake/scaleway/", surface: "engine", note: "Test fake of the Scaleway machine provider." },
   { match: "machines/", surface: "engine" },
   { match: "machine-boot/", surface: "engine" },
   { match: "github/create-repo/", surface: "engine" },

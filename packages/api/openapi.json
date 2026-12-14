@@ -15689,6 +15689,364 @@
         }
       }
     },
+    "/api/v1/machine-credentials/scaleway": {
+      "get": {
+        "operationId": "getScalewayCredential",
+        "summary": "Whether a Scaleway key is connected: its status, its last four characters and the project, never the key",
+        "description": "Session only, owner or admin. Never 404: with no key the answer is 200 `status: none`. Reads the account's own row only; it does not open the key and does not call Scaleway.",
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Whether a Scaleway key is connected: its status, its last four characters and the project, never the key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "connected",
+                        "invalid",
+                        "none"
+                      ]
+                    },
+                    "token_hint": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "project_id": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "unlabelled_server_count": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "status",
+                    "token_hint",
+                    "project_id",
+                    "unlabelled_server_count"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "connectScalewayCredential",
+        "summary": "Connect Scaleway Elastic Metal with a secret key and project ID (checked for read and for SSH-key write; the key is sealed and never returned)",
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object",
+                "properties": {
+                  "secret_key": {
+                    "type": "string"
+                  },
+                  "project_id": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "secret_key",
+                  "project_id"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Connect Scaleway Elastic Metal with a secret key and project ID (checked for read and for SSH-key write; the key is sealed and never returned)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "ok",
+                        "invalid"
+                      ]
+                    },
+                    "token_hint": {
+                      "type": "string"
+                    },
+                    "project_id": {
+                      "type": "string"
+                    },
+                    "unlabelled_server_count": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "created_at": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "status",
+                    "token_hint",
+                    "project_id",
+                    "unlabelled_server_count",
+                    "created_at"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Error `rate_limited`: this account or user made too many calls to this operation in a short time. Carries an integer `Retry-After` in seconds; nothing was done.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before trying again.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "removeScalewayCredential",
+        "summary": "Remove the stored Scaleway key (its servers stay)",
+        "description": "Refused with 409 `credential_in_use` while a server of the account is being deleted: wait for the delete to finish, then remove the key.",
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Remove the stored Scaleway key (its servers stay)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "type": "null"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Error `rate_limited`: this account or user made too many calls to this operation in a short time. Carries an integer `Retry-After` in seconds; nothing was done.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before trying again.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/machine-servers": {
       "get": {
         "operationId": "listHetznerServers",
@@ -16570,6 +16928,18 @@
               "type": "string",
               "pattern": "^[a-z0-9][a-z0-9._-]{0,15}$"
             }
+          },
+          {
+            "name": "provider",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "hetzner_cloud",
+                "scaleway_elastic_metal"
+              ]
+            }
           }
         ],
         "responses": {
@@ -16581,6 +16951,17 @@
                   "$schema": "https://json-schema.org/draft/2020-12/schema",
                   "type": "object",
                   "properties": {
+                    "provider": {
+                      "type": "string",
+                      "enum": [
+                        "hetzner_cloud",
+                        "scaleway_elastic_metal"
+                      ]
+                    },
+                    "price_basis": {
+                      "type": "string",
+                      "const": "unverified"
+                    },
                     "currency": {
                       "type": "string"
                     },
@@ -16684,6 +17065,16 @@
                                 },
                                 "ipv4_monthly_gross": {
                                   "type": "string"
+                                },
+                                "stock": {
+                                  "type": "string",
+                                  "enum": [
+                                    "low",
+                                    "available"
+                                  ]
+                                },
+                                "setup_fee": {
+                                  "type": "string"
                                 }
                               },
                               "required": [
@@ -16715,6 +17106,7 @@
                     }
                   },
                   "required": [
+                    "provider",
                     "currency",
                     "location",
                     "presets",
@@ -16835,8 +17227,7 @@
             "in": "query",
             "required": true,
             "schema": {
-              "type": "string",
-              "pattern": "^[a-z0-9][a-z0-9._-]{0,31}$"
+              "type": "string"
             }
           },
           {
@@ -16846,6 +17237,18 @@
             "schema": {
               "type": "string",
               "pattern": "^[a-z0-9][a-z0-9._-]{0,15}$"
+            }
+          },
+          {
+            "name": "provider",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "hetzner_cloud",
+                "scaleway_elastic_metal"
+              ]
             }
           }
         ],
@@ -16864,11 +17267,11 @@
                     },
                     "hourly_gross": {
                       "type": "string",
-                      "pattern": "^[0-9]{1,6}(\\.[0-9]{1,6})?$"
+                      "pattern": "^[0-9]{1,6}(\\.[0-9]{1,9})?$"
                     },
                     "monthly_gross": {
                       "type": "string",
-                      "pattern": "^[0-9]{1,6}(\\.[0-9]{1,6})?$"
+                      "pattern": "^[0-9]{1,6}(\\.[0-9]{1,9})?$"
                     },
                     "ipv4_monthly_gross": {
                       "type": "string",
@@ -16876,7 +17279,10 @@
                     },
                     "tier": {
                       "type": "string",
-                      "const": "standard"
+                      "enum": [
+                        "standard",
+                        "kvm_unconfirmed"
+                      ]
                     },
                     "tier_notice": {
                       "type": "string"
@@ -16892,6 +17298,25 @@
                     },
                     "available": {
                       "type": "boolean"
+                    },
+                    "provider": {
+                      "type": "string",
+                      "const": "scaleway_elastic_metal"
+                    },
+                    "price_period": {
+                      "type": "string",
+                      "const": "hourly"
+                    },
+                    "price_basis": {
+                      "type": "string",
+                      "const": "unverified"
+                    },
+                    "price_note": {
+                      "type": "string"
+                    },
+                    "setup_fee": {
+                      "type": "string",
+                      "pattern": "^[0-9]{1,6}(\\.[0-9]{1,9})?$"
                     }
                   },
                   "required": [

@@ -17,6 +17,12 @@ import { buildAad, type Principal } from './types.js';
  */
 export const HETZNER_TOKEN_PURPOSE = 'hetzner_token';
 const PROVIDER = 'hetzner_cloud';
+/** D#587 S3a: Scaleway's secret key is sealed under its own purpose string, so a Hetzner ciphertext can never be opened as a Scaleway one (and the reverse): the purpose is in the AAD. */
+export const SCALEWAY_SECRET_PURPOSE = 'scaleway_secret';
+const SCALEWAY = 'scaleway_elastic_metal';
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+/** Printable, no spaces, 8 to 128 characters. Not Scaleway's UUID shape on purpose: the staging fake refuses a UUID-shaped key (so a real key can never reach it), and whether a key is real is the probe's answer (401), not a regex's. */
+const SCALEWAY_KEY_RE = /^[\x21-\x7e]{8,128}$/;
 /** Hetzner issues 64 letters and digits. */
 const TOKEN_RE = /^[A-Za-z0-9]{64}$/;
 
@@ -215,7 +221,7 @@ export interface HetznerCredentialView {
 }
 
 const authorize = async (ctx: MachineOpsCtx): Promise<void> => requireOwnerOrAdmin(await getMemberRole(ctx.pool, ctx.principal.accountId, ctx.principal.userId));
-const aadFor = (accountId: string, rowId: string): Buffer => buildAad(accountId, rowId, HETZNER_TOKEN_PURPOSE);
+const aadFor = (accountId: string, rowId: string, purpose: string = HETZNER_TOKEN_PURPOSE): Buffer => buildAad(accountId, rowId, purpose);
 const keyOrThrow = (kek: KekSource, version: number): Buffer => {
   try {
     return kek.keyFor(version);
@@ -275,6 +281,8 @@ export async function removeHetznerCredential(ctx: MachineOpsCtx): Promise<void>
 }
 
 interface Target {
+  /** Which provider's credential a call with no server names; Hetzner when absent. A server-targeted call is Hetzner only (the Scaleway server paths are a later slice). */
+  provider?: typeof SCALEWAY;
   /** Hetzner's own server id; refused unless it is one of this account's managed servers. */
   providerServerId?: string;
 }
@@ -289,7 +297,9 @@ export interface ManagedServerRef {
  * `server.unsealed` is written here, before the sealed columns are read, so no caller can skip it and none writes it; a failure to write it, to read the
  * row or to open the seal rolls the whole transaction back and `use` is never called. The row holds ids and enums only.
  */
-async function withToken<T>(ctx: MachineOpsCtx, target: Target, use: (token: string, server: ManagedServerRef | null) => Promise<T>): Promise<T> {
+async function withToken<T>(ctx: MachineOpsCtx, target: Target, use: (token: string, server: ManagedServerRef | null, scope: string | null) => Promise<T>): Promise<T> {
+  const provider = target.provider ?? PROVIDER;
+  const purpose = provider === SCALEWAY ? SCALEWAY_SECRET_PURPOSE : HETZNER_TOKEN_PURPOSE;
   const { accountId, userId } = ctx.principal;
   await authorize(ctx);
   keyOrThrow(ctx.kek, ctx.kek.currentVersion());
@@ -309,20 +319,20 @@ async function withToken<T>(ctx: MachineOpsCtx, target: Target, use: (token: str
       server = { serverId: rows[0].id, providerServerId: target.providerServerId };
       credentialId = rows[0].credential_id;
     } else {
-      const { rows } = await client.query<{ id: string }>(`SELECT id FROM machine_provider_credentials WHERE account_id = $1 AND provider = $2 AND removed_at IS NULL`, [accountId, PROVIDER]);
+      const { rows } = await client.query<{ id: string }>(`SELECT id FROM machine_provider_credentials WHERE account_id = $1 AND provider = $2 AND removed_at IS NULL`, [accountId, provider]);
       if (!rows[0]) throw new MachineOpsError('not_connected');
       credentialId = rows[0].id;
     }
-    const state = await client.query<{ status: string }>(`SELECT status FROM machine_provider_credentials WHERE account_id = $1 AND id = $2 AND removed_at IS NULL`, [accountId, credentialId]);
+    const state = await client.query<{ status: string; provider_scope: string | null }>(`SELECT status, provider_scope FROM machine_provider_credentials WHERE account_id = $1 AND id = $2 AND removed_at IS NULL`, [accountId, credentialId]);
     if (!state.rows[0]) throw new MachineOpsError('not_connected');
     if (state.rows[0].status !== 'ok') throw new MachineOpsError('credential_invalid');
-    await client.query(`SELECT audit_write('server.unsealed', $1::jsonb)`, [JSON.stringify({ credential_id: credentialId, purpose: HETZNER_TOKEN_PURPOSE, ...(server ? { server_id: server.serverId } : {}) })]);
+    await client.query(`SELECT audit_write('server.unsealed', $1::jsonb)`, [JSON.stringify({ credential_id: credentialId, purpose, ...(server ? { server_id: server.serverId } : {}) })]);
     const sealed = await client.query<{ o_ciphertext: Buffer; o_nonce: Buffer; o_wrapped_dek: Buffer; o_kek_version: number }>(`SELECT o_ciphertext, o_nonce, o_wrapped_dek, o_kek_version FROM machine_credential_use($1)`, [credentialId]);
     if (!sealed.rows[0]) throw new MachineOpsError('not_connected');
     const row = sealed.rows[0];
     try {
-      const token = open({ kek: keyOrThrow(ctx.kek, row.o_kek_version), aad: aadFor(accountId, credentialId) }, { ciphertext: row.o_ciphertext, nonce: row.o_nonce, wrappedDek: row.o_wrapped_dek });
-      return { token, credentialId, server };
+      const token = open({ kek: keyOrThrow(ctx.kek, row.o_kek_version), aad: aadFor(accountId, credentialId, purpose) }, { ciphertext: row.o_ciphertext, nonce: row.o_nonce, wrappedDek: row.o_wrapped_dek });
+      return { token, credentialId, server, scope: state.rows[0].provider_scope };
     } catch (err) {
       if (err instanceof MachineOpsError) throw err;
       // fx-swallow-ok: a seal that does not open (tampered, moved to another row or account, wrong key) fails closed; the cipher error names key material, so only a fixed code is kept
@@ -330,7 +340,7 @@ async function withToken<T>(ctx: MachineOpsCtx, target: Target, use: (token: str
     }
   });
   try {
-    return await use(opened.token, opened.server);
+    return await use(opened.token, opened.server, opened.scope);
   } catch (err) {
     if (isTokenRefused(err)) await markInvalid(ctx, opened.credentialId);
     throw err;
@@ -358,4 +368,75 @@ export function withHetznerToken<T>(ctx: MachineOpsCtx, use: (token: string) => 
 /** For a call on a server id: refused with `server_not_managed`, before the seal is read and before any Hetzner call, unless the id is one of this account's `managed_servers`. */
 export function withManagedServer<T>(ctx: MachineOpsCtx, providerServerId: string, use: (token: string, server: ManagedServerRef) => Promise<T>): Promise<T> {
   return withToken(ctx, { providerServerId }, (token, server) => use(token, server!));
+}
+
+export type ScalewayProbeResult = HetznerProbeResult;
+/** Asks Scaleway what a key can do in a project (read, write an SSH key, count servers not ours). Production: `createScalewayCredentialProbe` from `@fx/scaleway`. */
+export interface ScalewayKeyProbe {
+  check(c: { secretKey: string; projectId: string }): Promise<ScalewayProbeResult>;
+}
+export interface ScalewayConnectCtx extends MachineOpsCtx {
+  probe: ScalewayKeyProbe;
+}
+/** The only shape a caller sees: the key's four-character tail and the project id (not a secret), never the key or a sealed column. */
+export interface ScalewayCredentialView extends HetznerCredentialView {
+  project_id: string;
+}
+
+/**
+ * D#587 S3a: connects the Scaleway secret key and project id, the same order as Hetzner's: machine key set; format of both fields; no active Scaleway credential; then the probe
+ * BEFORE anything is sealed or written. The key is sealed under purpose `scaleway_secret`; the project id goes in `provider_scope`. Verdicts keep the Hetzner codes
+ * (`token_invalid`, `token_read_only`, `provider_unreachable`); the route words them for Scaleway.
+ */
+export async function connectScalewayCredential(ctx: ScalewayConnectCtx, input: { secretKey: string; projectId: string }): Promise<ScalewayCredentialView> {
+  const { accountId, userId } = ctx.principal;
+  await authorize(ctx);
+  const kekVersion = ctx.kek.currentVersion();
+  const kek = keyOrThrow(ctx.kek, kekVersion);
+  const projectId = input.projectId.toLowerCase();
+  if (!SCALEWAY_KEY_RE.test(input.secretKey) || !UUID_RE.test(projectId)) throw new MachineOpsError('invalid_token_format');
+  const active = () => withTenant(ctx.pool, accountId, userId, async (c) => (await c.query(`SELECT 1 FROM machine_provider_credentials WHERE account_id = $1 AND provider = $2 AND removed_at IS NULL`, [accountId, SCALEWAY])).rowCount ?? 0);
+  if (await active()) throw new MachineOpsError('already_connected');
+  const result = await ctx.probe.check({ secretKey: input.secretKey, projectId });
+  if (result.verdict === 'invalid') throw new MachineOpsError('token_invalid');
+  if (result.verdict === 'read_only') throw new MachineOpsError('token_read_only');
+  if (result.verdict !== 'ok') throw new MachineOpsError('provider_unreachable');
+
+  const id = randomUUID();
+  const sealed = seal({ kek, aad: aadFor(accountId, id, SCALEWAY_SECRET_PURPOSE) }, input.secretKey);
+  return withTenant(ctx.pool, accountId, userId, async (client) => {
+    const { rows } = await client.query<{ id: string; status: 'ok' | 'invalid'; token_hint: string; created_at: Date }>(
+      `INSERT INTO machine_provider_credentials (id, account_id, provider, ciphertext, nonce, wrapped_dek, kek_version, token_hint, provider_scope, last_checked_at, created_by)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now(), $10)
+       ON CONFLICT (account_id, provider) WHERE removed_at IS NULL DO NOTHING RETURNING id, status, token_hint, created_at`,
+      [id, accountId, SCALEWAY, sealed.ciphertext, sealed.nonce, sealed.wrappedDek, kekVersion, input.secretKey.slice(-4), projectId, userId],
+    );
+    if (!rows[0]) throw new MachineOpsError('already_connected');
+    await client.query(`SELECT audit_write('machine_credential.added', $1::jsonb)`, [JSON.stringify({ credential_id: id, provider: SCALEWAY })]);
+    return { ...rows[0], project_id: projectId, unlabelled_server_count: result.unlabelledServers };
+  });
+}
+
+/** Removes the stored Scaleway key (ciphertext, nonce and wrapped key become NULL). The project id stays on the row as history. */
+export async function removeScalewayCredential(ctx: MachineOpsCtx): Promise<void> {
+  const { accountId, userId } = ctx.principal;
+  await authorize(ctx);
+  await withTenant(ctx.pool, accountId, userId, async (client) => {
+    const { rows } = await client.query<{ id: string }>(
+      `UPDATE machine_provider_credentials SET ciphertext = NULL, nonce = NULL, wrapped_dek = NULL, removed_at = now(), removed_by = $3
+        WHERE account_id = $1 AND provider = $2 AND removed_at IS NULL RETURNING id`,
+      [accountId, SCALEWAY, userId],
+    );
+    if (!rows[0]) throw new MachineOpsError('not_connected');
+    await client.query(`SELECT audit_write('machine_credential.removed', $1::jsonb)`, [JSON.stringify({ credential_id: rows[0].id, provider: SCALEWAY })]);
+    await emitDomainEvent(client, { type: 'machine_credential.changed', accountId, payload: { state: 'removed' } });
+  });
+}
+
+/** For a call that names no server (catalog, quote, later create): the account's Scaleway secret key and project id, for the callback only. Audited as `server.unsealed` with purpose `scaleway_secret`. */
+export function withScalewayCredential<T>(ctx: MachineOpsCtx, use: (c: { secretKey: string; projectId: string }) => Promise<T>): Promise<T> {
+  return withToken(ctx, { provider: SCALEWAY }, (token, _server, scope) => {
+    if (scope === null) throw new MachineOpsError('credential_invalid');
+    return use({ secretKey: token, projectId: scope });
+  });
 }

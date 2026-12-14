@@ -101,6 +101,10 @@ export const OPERATION_SURFACES: Readonly<Record<string, Target>> = {
   connectHetznerCredential: "engine",
   getHetznerCredential: "engine",
   removeHetznerCredential: "engine",
+  // machine-credential-scaleway (engine)
+  connectScalewayCredential: "engine",
+  getScalewayCredential: "engine",
+  removeScalewayCredential: "engine",
   // machine-park (engine)
   cancelHetznerServerPark: "engine",
   parkHetznerServer: "engine",
