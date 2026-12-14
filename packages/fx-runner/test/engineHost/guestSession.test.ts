@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { LOOP_PAUSED_FILE } from "../../src/engineHost/loopPause.js";
 import net from "node:net";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -104,6 +105,8 @@ interface Rig {
   scratch: string;
   record: string;
   session: GuestSession;
+  /** D#587 bug 102: a second supervisor over the same state directory and runtime, as after a runner restart and a resumed start (the first must have stopped). */
+  restart: () => Rig;
   ask: (header: unknown, body?: Buffer) => Promise<ChannelReply>;
   starts: () => Array<{ pid: number; argv: string[]; cwd: string; tokenSeen: boolean; tokenEnvSet: boolean }>;
   users: () => string[];
@@ -127,7 +130,8 @@ function rig(mode: string, tune: (rt: GuestRuntime) => GuestRuntime = (rt) => rt
   mkdirSync(priv);
   // the child's whole PATH is this empty directory: the real claude, gh and a credential helper are unreachable (asserted in the first test)
   const runtime = tune(fakeLaunchRuntime(guestRuntime({ claudePath: claude, env: { PATH: priv, HOME: scratch, FAKE_MODE: mode, FAKE_RECORD: record, ...(model === undefined ? {} : { FAKE_MODEL: model }) } })));
-  const session = createGuestSession({ dir, runtime, ...(extra.keyrings === undefined ? {} : { keyrings: extra.keyrings }) });
+  const make = (): GuestSession => createGuestSession({ dir, runtime, ...(extra.keyrings === undefined ? {} : { keyrings: extra.keyrings }) });
+  const session = make();
   if (config) {
     writeFileSync(path.join(dir, SESSION_CONFIG_FILE), JSON.stringify({ repo_gh_id: "424242", repo_checkout: checkout, ...extra.session }), { mode: 0o600 });
   }
@@ -137,6 +141,12 @@ function rig(mode: string, tune: (rt: GuestRuntime) => GuestRuntime = (rt) => rt
     scratch,
     record,
     session,
+    restart: () => {
+      const next = make();
+      const again: Rig = { ...r, session: next, ask: (header, body) => next.request(header, body) };
+      rigs.push(again);
+      return again;
+    },
     ask: (header, body) => session.request(header, body),
     starts: () => read(record).split("\n").filter(Boolean).map((l) => JSON.parse(l) as Record<string, unknown>).filter((o) => o["event"] === "start") as ReturnType<Rig["starts"]>,
     users: () => read(record).split("\n").filter(Boolean).map((l) => JSON.parse(l) as Record<string, unknown>).filter((o) => o["event"] === "user").map((o) => String(o["content"])),
@@ -1026,6 +1036,28 @@ describe("ticks (EB-12b's rules over the channel)", () => {
     expect(await r.ask({ op: "command", command: signedCommand({ kind: "resume_loop", command_seq: 2 }) })).toMatchObject({ ok: true });
     await r.ask({ op: "tick", kind: "loop" });
     await until(() => r.users().length === 2, "the loop tick after resume");
+  });
+
+  it("D#587 bug 102: a pause outlives the supervisor: a new one over the same session directory (a runner restart, then a resumed start) keeps the loop paused until resume_loop", async () => {
+    const r = rig("ok", (rt) => rt, true, undefined, sessionExtra);
+    await r.ask({ op: "tick", kind: "loop" });
+    await until(() => r.users().length === 1, "the first tick");
+    expect(await r.ask({ op: "command", command: signedCommand({ kind: "pause_loop", command_seq: 1 }) })).toMatchObject({ ok: true });
+    await until(async () => (await outcomes(r)).some((o) => o.ack.outcome === "applied"), "pause_loop applied");
+    expect(JSON.parse(readFileSync(path.join(r.dir, LOOP_PAUSED_FILE), "utf8"))).toEqual({ paused: true });
+    expect(statSync(path.join(r.dir, LOOP_PAUSED_FILE)).mode & 0o777).toBe(0o600);
+    expect(await r.ask({ op: "stop" })).toMatchObject({ ok: true });
+
+    const again = r.restart();
+    await again.ask({ op: "tick", kind: "start_day" }); // starts the host; a start_day is never held by a pause
+    await until(() => again.users().length === 2, "the host after the restart");
+    await again.ask({ op: "tick", kind: "loop" });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(again.users()).toHaveLength(2); // the loop tick was not sent: still paused
+    expect(await again.ask({ op: "command", command: signedCommand({ kind: "resume_loop", command_seq: 2 }) })).toMatchObject({ ok: true });
+    await until(() => JSON.parse(readFileSync(path.join(r.dir, LOOP_PAUSED_FILE), "utf8")).paused === false, "the resume saved");
+    await again.ask({ op: "tick", kind: "loop" });
+    await until(() => again.users().length === 3, "the loop tick after resume");
   });
 });
 

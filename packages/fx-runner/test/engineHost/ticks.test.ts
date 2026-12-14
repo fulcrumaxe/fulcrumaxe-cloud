@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { SETTABLE_DIAL_CLASSES, SPAWNABLE_ROLES } from "@fulcrumaxe/runner-protocol";
 import { ANSWERED_FILE, ANSWERED_KEEP_MS, ANSWERED_MAX_ENTRIES, openAnsweredStore } from "../../src/engineHost/answered.js";
+import { LOOP_PAUSE_UNREADABLE, LOOP_PAUSE_UNWRITABLE, LOOP_PAUSED_FILE, openLoopPauseStore } from "../../src/engineHost/loopPause.js";
 import { CLAIMED_DIR, HOST_INBOX_DIR, openHostInbox } from "../../src/engineHost/hostInbox.js";
 import { ASK, cleanNote, PROMPT_KINDS, PromptError, renderPrompt, TEMPLATES } from "../../src/engineHost/prompts.js";
 import { CONFIRM_MS, createTicker, TURN_MAX_MS, LOOP_MIN_BOUNDS, POLL_MS, type AgentEvent, type TickEvent, type TickerDeps, type TickSettings, type Ticker } from "../../src/engineHost/ticks.js";
@@ -42,11 +43,13 @@ let w: World;
 const START = Date.parse("2026-11-16T12:00:00.000Z");
 let seq = 0;
 
-function setup(): World {
-  const dir = mkdtempSync(path.join(os.tmpdir(), "fx-eb12b-"));
-  const state = path.join(dir, "state");
-  mkdirSync(path.join(state, "engine-inbox", "done"), { recursive: true, mode: 0o700 });
-  mkdirSync(path.join(state, HOST_INBOX_DIR), { mode: 0o700 });
+function setup(over: (state: string) => Partial<TickerDeps> = () => ({}), reuse?: { dir: string; state: string }): World {
+  const dir = reuse?.dir ?? mkdtempSync(path.join(os.tmpdir(), "fx-eb12b-"));
+  const state = reuse?.state ?? path.join(dir, "state");
+  if (reuse === undefined) {
+    mkdirSync(path.join(state, "engine-inbox", "done"), { recursive: true, mode: 0o700 });
+    mkdirSync(path.join(state, HOST_INBOX_DIR), { mode: 0o700 });
+  }
   const world = { dir, state, sent: [], raised: [], askOutcome: { v: true }, finish: [], events: [], timers: [], t: { now: START, date: "2026-11-16", hhmm: "10:00" }, host: { up: true, touches: 0 }, gate: { v: undefined }, settings: {} } as unknown as World;
   const deps: TickerDeps = {
     send: (text) => (world.host.up ? (world.sent.push(text), true) : false),
@@ -72,6 +75,7 @@ function setup(): World {
       if (world.askOutcome.v === "hold") world.finish.push(done);
       else done(world.askOutcome.v);
     },
+    ...over(state),
   };
   world.ticker = createTicker(deps);
   world.put = (kind, args = {}, over = {}) => {
@@ -1244,5 +1248,107 @@ describe("bug 28 and 31: asks reach the cloud Inbox and the owner's answer reach
     expect(prompt).toContain("act on it now");
     expect(prompt).not.toContain("rotate-team-log");
     expect(prompt).toContain("go with A");
+  });
+});
+
+describe("D#587 bug 102: a person's loop pause outlives a restart", () => {
+  const lines: string[] = [];
+  const withStore = (state: string): Partial<TickerDeps> => ({ loopPause: openLoopPauseStore(state, uid, (line) => void lines.push(line)), log: (line) => void lines.push(line) });
+  beforeEach(() => {
+    lines.length = 0;
+    w.ticker.close();
+    rmSync(w.dir, { recursive: true, force: true });
+    w = setup(withStore);
+  });
+  /** A new ticker over the same state directory, as a restarted host or supervisor makes. */
+  const restart = (): void => {
+    w.ticker.close();
+    const { dir, state } = w;
+    w = setup(withStore, { dir, state });
+  };
+
+  it("pause_loop is saved (0600); a new ticker over the same directory starts paused and sends no loop tick; resume_loop is saved and the next restart is unpaused", () => {
+    w.settings = { loopMin: 5 };
+    w.ticker.start();
+    const pause = w.put("pause_loop");
+    w.ticker.poll();
+    expect(w.outcome(pause)).toEqual({ outcome: "applied" });
+    const file = path.join(w.state, LOOP_PAUSED_FILE);
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ paused: true });
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+
+    restart();
+    w.settings = { loopMin: 5 };
+    w.ticker.start();
+    expect(w.ticker.counts().paused).toBe(true);
+    advance(5 * MIN);
+    advance(5 * MIN);
+    expect(w.sent).toEqual([]);
+    const resume = w.put("resume_loop");
+    w.ticker.poll();
+    expect(w.outcome(resume)).toEqual({ outcome: "applied" });
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ paused: false });
+
+    restart();
+    w.settings = { loopMin: 5 };
+    w.ticker.start();
+    expect(w.ticker.counts().paused).toBe(false);
+    advance(5 * MIN);
+    expect(w.sent).toHaveLength(1);
+    expect(lines).toEqual([]);
+  });
+
+  it("no file (a created or fresh session: a new disk) starts unpaused, with no log line", () => {
+    expect(existsSync(path.join(w.state, LOOP_PAUSED_FILE))).toBe(false);
+    expect(w.ticker.counts().paused).toBe(false);
+    expect(lines).toEqual([]);
+  });
+
+  it("a file that cannot be read safely (not JSON, the wrong shape, a link, a loose mode) reads as paused, with one fixed line; the next resume_loop writes it again", () => {
+    const file = path.join(w.state, LOOP_PAUSED_FILE);
+    const cases: Array<[string, () => void]> = [
+      ["not json", () => writeFileSync(file, "{", { mode: 0o600 })],
+      ["wrong shape", () => writeFileSync(file, JSON.stringify({ paused: "yes" }), { mode: 0o600 })],
+      ["an array", () => writeFileSync(file, "[]", { mode: 0o600 })],
+      ["a link", () => { const target = path.join(w.dir, "elsewhere.json"); writeFileSync(target, JSON.stringify({ paused: false }), { mode: 0o600 }); symlinkSync(target, file); }],
+      ["a loose mode", () => { writeFileSync(file, JSON.stringify({ paused: false }), { mode: 0o600 }); chmodSync(file, 0o644); }],
+    ];
+    for (const [what, plant] of cases) {
+      rmSync(file, { force: true });
+      rmSync(path.join(w.dir, "elsewhere.json"), { force: true });
+      plant();
+      lines.length = 0;
+      restart();
+      expect(w.ticker.counts().paused, what).toBe(true);
+      expect(lines, what).toEqual([LOOP_PAUSE_UNREADABLE]);
+    }
+    rmSync(file, { force: true });
+    writeFileSync(file, "{", { mode: 0o600 });
+    restart();
+    const resume = w.put("resume_loop");
+    w.ticker.poll();
+    expect(w.outcome(resume)).toEqual({ outcome: "applied" });
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ paused: false });
+  });
+
+  it("a pause that cannot be saved still holds for this process, and says so in one fixed line (never the error text)", () => {
+    const blocked = path.join(w.dir, "not-a-dir");
+    writeFileSync(blocked, "x");
+    const store = openLoopPauseStore(path.join(blocked, "state"), uid, (line) => void lines.push(line));
+    expect(store.write(true)).toBe(false);
+    expect(lines).toEqual([LOOP_PAUSE_UNWRITABLE]);
+    lines.length = 0;
+    w.ticker.close();
+    const { dir, state } = w;
+    w = setup(() => ({ loopPause: { read: () => false, write: (p) => store.write(p) } }), { dir, state }); // nothing saved before; only the save fails
+    w.settings = { loopMin: 5 };
+    w.ticker.start();
+    const pause = w.put("pause_loop");
+    w.ticker.poll();
+    expect(w.outcome(pause)).toEqual({ outcome: "applied" });
+    expect(w.ticker.counts().paused).toBe(true);
+    expect(lines).toEqual([LOOP_PAUSE_UNWRITABLE]);
+    advance(5 * MIN);
+    expect(w.sent).toEqual([]);
   });
 });

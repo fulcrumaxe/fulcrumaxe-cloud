@@ -10,6 +10,7 @@
  */
 import { EngineCommand, isBridgeCommandKind, verifyEngineCommand, type EngineCommandAck, type JobKeyring } from "@fulcrumaxe/runner-protocol";
 import type { AnsweredStore } from "./answered.js";
+import type { LoopPauseStore } from "./loopPause.js";
 import type { Claimed, HostInbox } from "./hostInbox.js";
 import type { TeamLogPoller } from "./teamLogPoller.js";
 import { createTicker, type AgentEvent, type CredentialMode, type TickEvent, type Ticker, type TickSettings } from "./ticks.js";
@@ -38,6 +39,8 @@ export interface GuestTicksDeps {
   repoGhId: number;
   gate: () => "halted" | "operate_off" | undefined;
   answered: AnsweredStore;
+  /** D#587 bug 102: the person's loop pause, kept on the session's disk so a resumed session stays paused. Left out, it lives in this process only. */
+  loopPause?: LoopPauseStore | undefined;
   agentEvents: () => AgentEvent[];
   log: (line: string) => void;
   /** D#587 bug 98b: the engine's team-log poll, which turns a `needs-boss` team-log line into the `ask_raised` event (as on the machine engine host). Left out, no poll runs. */
@@ -68,7 +71,7 @@ export function createGuestTicks(deps: GuestTicksDeps): GuestTicks {
     hasOutcome: (name) => done.has(name),
     dropClaimed: () => undefined,
   };
-  const ticker = createTicker({ send: deps.send, touch: deps.touch, emit: deps.emit, now: deps.now, after: deps.after, settings: deps.settings, localClock: () => ({ date: new Date(deps.now()).toLocaleDateString("sv-SE"), hhmm: new Date(deps.now()).toTimeString().slice(0, 5) }), credentialMode: deps.credentialMode, repoGhId: deps.repoGhId, gate: deps.gate, inbox, answered: deps.answered, log: deps.log, agentEvents: deps.agentEvents, teamLogPoller: deps.teamLogPoller, raiseHostAsk: deps.raiseHostAsk });
+  const ticker = createTicker({ send: deps.send, touch: deps.touch, emit: deps.emit, now: deps.now, after: deps.after, settings: deps.settings, localClock: () => ({ date: new Date(deps.now()).toLocaleDateString("sv-SE"), hhmm: new Date(deps.now()).toTimeString().slice(0, 5) }), credentialMode: deps.credentialMode, repoGhId: deps.repoGhId, gate: deps.gate, inbox, answered: deps.answered, loopPause: deps.loopPause, log: deps.log, agentEvents: deps.agentEvents, teamLogPoller: deps.teamLogPoller, raiseHostAsk: deps.raiseHostAsk });
   return {
     ticker,
     submit(command) {
