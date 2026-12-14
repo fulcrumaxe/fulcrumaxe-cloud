@@ -64,6 +64,14 @@ describe("POST /api/machine-boot/report (FU-471)", () => {
     expect(r.queries[0]!.params).toEqual([HASH, "06-runner", "failed", "stage_failed"]);
   });
 
+  it("takes the two stages only a Scaleway server reports (the host firewall, the microVM install) and still refuses a number it does not know", async () => {
+    const r = rig();
+    await handleBootReport(req({ stage: "00-host-firewall", status: "started" }), r.deps);
+    await handleBootReport(req({ stage: "11-microvm", status: "failed", class: "stage_failed" }), r.deps);
+    await handleBootReport(req({ stage: "12-nope", status: "started" }), r.deps);
+    expect(r.queries.map((q) => q.params)).toEqual([[HASH, "00-host-firewall", "started", null], [HASH, "11-microvm", "failed", "stage_failed"]]);
+  });
+
   it("is no oracle: every kind of report gets the same answer, byte for byte, and the database failing changes nothing", async () => {
     const good = { stage: "02-user", status: "started" };
     const cases: Array<[string, () => NextRequest, Partial<Parameters<typeof rig>[0]>]> = [

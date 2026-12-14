@@ -76,6 +76,43 @@ export const SERVER_PACKAGES = ["git", "python3", "python3-venv", "python3-pip",
 /** The stages in order; each is a marker file `<STAGE_DIR>/<name>`, and `done` is written last. */
 export const STAGE_NAMES = ["01-metadata-drop", "02-user", "03-upgrades", "04-packages", "05-claude", "06-runner", "07-register", "08-service", "09-ssh", "10-verify", "done"] as const;
 
+/**
+ * D#587 (Scaleway Elastic Metal): where the server runs. `hetzner_cloud` is what every render was before this field existed and is the default: its output is byte-for-byte unchanged (a golden
+ * test pins it). `scaleway_elastic_metal` is a real bare-metal box with a public address and NO provider-side firewall, so its bootstrap adds a host firewall as the very first stage, and a
+ * microVM stage last (only where the box has KVM).
+ */
+export type ServerTarget = "hetzner_cloud" | "scaleway_elastic_metal";
+/** A Scaleway box is delivered and installed by Scaleway first (5 to 20 minutes), so its token lives 90 minutes. Everything else about the token (single use, IP bound, no repositories) is the same. */
+export const SCALEWAY_TOKEN_TTL_SECONDS = 90 * 60;
+/** The token life for a target, in seconds. Enforced where the token is made (`mintServerProvisioningToken`) and again in `renderUserData`. */
+export function serverTokenTtlSeconds(target: ServerTarget = "hetzner_cloud"): number {
+  return target === "scaleway_elastic_metal" ? SCALEWAY_TOKEN_TTL_SECONDS : SERVER_TOKEN_TTL_SECONDS;
+}
+/** The two stages only a Scaleway render has: the host firewall before everything, and the optional microVM install after the verify. */
+export const HOST_FIREWALL_STAGE = "00-host-firewall";
+export const MICROVM_STAGE = "11-microvm";
+/** The stages of a Scaleway render, in order. `11-microvm` runs after `07-register` and BEFORE `08-service` (nothing but the bootstrap runs as the runner user then), and is the only stage that can fail without failing the boot. */
+export const SCALEWAY_STAGE_NAMES = [HOST_FIREWALL_STAGE, ...STAGE_NAMES.slice(0, 7), MICROVM_STAGE, ...STAGE_NAMES.slice(7)] as const;
+/** What the Scaleway render writes the host firewall to. Debian's `nftables.service` loads this file at every boot. */
+export const NFT_RULES_FILE = "/etc/nftables.conf";
+export const NFT_TABLE = "fx_host";
+/**
+ * Scaleway's instance metadata address. Read on 2026-12-14 from cloud-init's own Scaleway datasource (cloudinit/sources/DataSourceScaleway.py, DS_BASE_URLS: http://169.254.42.42 and
+ * http://[fd00:42::42]). UNVERIFIED for Elastic Metal: Scaleway's docs refused every automated fetch, and that datasource is written for Scaleway's instances, so a bare-metal box may use another
+ * address or none. Dropping a route nothing uses is harmless. Confirm both addresses on the first live box (L5).
+ */
+export const SCALEWAY_METADATA_ADDRESS = "169.254.42.42";
+/** The same datasource's IPv6 metadata address. Dropped for non-root users by the host firewall (nft), where the IPv4 one is dropped by that and by the iptables unit. */
+export const SCALEWAY_METADATA_ADDRESS_V6 = "fd00:42::42";
+/** The sudoers file the microVM stage writes for the one root call `vm install` makes, and removes on every exit. */
+export const MICROVM_SUDOERS_FILE = "/etc/sudoers.d/90-fx-vm-install";
+/** Removes that sudoers file at every boot, in the tmpfiles setup that runs long before any user session (`user@.service`) can start the runner. */
+export const MICROVM_TMPFILES_FILE = "/etc/tmpfiles.d/fx-vm-install.conf";
+/** The root-owned copy of the runner program the install runs from and sudoers names: the one under the `fx` home is `fx`'s to overwrite. Removed with the sudoers file. */
+export const MICROVM_COPY_DIR = "/usr/local/libexec/fx-vm-install";
+/** Seconds the microVM install may take before the stage gives up (and the boot goes on without it). */
+export const MICROVM_INSTALL_TIMEOUT_SECONDS = 20 * 60;
+
 /** What the render's caller hands over: the secret and the two facts about how it was issued, which the render checks. */
 export interface IssuedServerToken {
   secret: string;
@@ -97,6 +134,8 @@ export interface UserDataInput {
    * no staged profile, exactly as before the step existed. Nothing in the product sets it yet; the consent step that does is a later change.
    */
   bwrapCopyConsent?: boolean;
+  /** D#587: where the server runs. Absent is `hetzner_cloud`, and the output is then exactly what it was before this field existed. */
+  target?: ServerTarget;
 }
 
 const ORIGIN = /^https:\/\/[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?(:[0-9]{1,5})?$/;
@@ -151,8 +190,9 @@ const TOKEN = new RegExp(`^${PROVISIONING_TOKEN_PREFIX}[A-Za-z0-9]{40}$`);
 const sh = (lines: string[]): string => lines.join("\n") + "\n";
 
 /** The metadata drop: a unit that runs before the network is up on EVERY boot, so a reboot does not lose it. Root keeps the address (cloud-init needs it). */
-function metadataDropUnit(): string {
-  const rule = `OUTPUT -d ${METADATA_ADDRESS} -m owner ! --uid-owner 0 -j DROP`;
+function metadataDropUnit(addresses: readonly string[] = [METADATA_ADDRESS]): string {
+  // One command per address, each idempotent (`-C` finds the rule, else `-I` adds it), so running the unit again, or a rule already in place, succeeds. One address gives exactly the text it always did.
+  const exec = addresses.map((a) => `iptables -C OUTPUT -d ${a} -m owner ! --uid-owner 0 -j DROP 2>/dev/null || iptables -I OUTPUT -d ${a} -m owner ! --uid-owner 0 -j DROP`).join("; ");
   return sh([
     "[Unit]",
     "Description=Keep every user but root away from the cloud metadata address",
@@ -164,7 +204,7 @@ function metadataDropUnit(): string {
     "[Service]",
     "Type=oneshot",
     "RemainAfterExit=yes",
-    `ExecStart=/bin/sh -c 'iptables -C ${rule} 2>/dev/null || iptables -I ${rule}'`,
+    `ExecStart=/bin/sh -c '${exec}'`,
     "",
     "[Install]",
     "WantedBy=multi-user.target",
@@ -216,7 +256,105 @@ function bwrapCopyStep(): string[] {
   ];
 }
 
-function bootstrapScript(origin: string, credentialMode: string, bypass: boolean, report: boolean, copyConsent: boolean): string {
+export const NFT_STAGING_FILE = "/root/.fx-nft-rules";
+/**
+ * The Scaleway host firewall. Scaleway Elastic Metal has no cloud firewall: the box answers on its public address from the first second, so this is the first stage. INPUT: default drop,
+ * with established and related replies (so the runner's outbound traffic and cloud-init's own calls home keep working), loopback, SSH (22) from anywhere, and the few things a box on a real
+ * network cannot do without: DHCP and DHCPv6 replies (a lease renewal is a reply from the server's port, and would be dropped after the first lease runs out), IPv6 neighbour and router
+ * discovery (IPv6 stops working without them), and rate-limited ping.
+ *
+ * OUTPUT: default accept, so nothing the runner or a project does is filtered, except two rules that keep every user but root away from Scaleway's metadata addresses (IPv4 and IPv6; the
+ * server's user_data, with the provisioning token and the report secret in it, is served there). FORWARD: default accept as well, with the same two addresses dropped for every sender: a microVM's
+ * traffic is routed through the host, never sent from a process of the host, so the output rule cannot see it. Nothing else is routed or filtered.
+ *
+ * The table is its own (`fx_host`), declared, deleted and declared again so loading the file twice gives the same state, and it never flushes anyone else's rules.
+ */
+export function hostFirewallRules(): string {
+  return sh([
+    "#!/usr/sbin/nft -f",
+    "# Written by cloud-init for a Scaleway Elastic Metal server, which has no cloud firewall. Inbound is dropped except what is listed; only the two metadata addresses are dropped on the way out.",
+    `add table inet ${NFT_TABLE}`,
+    `delete table inet ${NFT_TABLE}`,
+    `table inet ${NFT_TABLE} {`,
+    "  chain input {",
+    "    type filter hook input priority 0; policy drop",
+    "    ct state invalid drop",
+    "    ct state established,related accept",
+    '    iifname "lo" accept',
+    "    tcp dport 22 accept",
+    "    udp sport 67 udp dport 68 accept",
+    "    udp sport 547 udp dport 546 accept",
+    "    icmpv6 type { nd-router-solicit, nd-router-advert, nd-neighbor-solicit, nd-neighbor-advert } accept",
+    "    icmp type echo-request limit rate 10/second accept",
+    "    icmpv6 type echo-request limit rate 10/second accept",
+    "  }",
+    "  chain output {",
+    "    type filter hook output priority 0; policy accept",
+    `    ip daddr ${SCALEWAY_METADATA_ADDRESS} meta skuid != 0 drop`,
+    `    ip6 daddr ${SCALEWAY_METADATA_ADDRESS_V6} meta skuid != 0 drop`,
+    "  }",
+    "  chain forward {",
+    "    type filter hook forward priority 0; policy accept",
+    `    ip daddr ${SCALEWAY_METADATA_ADDRESS} drop`,
+    `    ip6 daddr ${SCALEWAY_METADATA_ADDRESS_V6} drop`,
+    "  }",
+    "}",
+  ]);
+}
+
+/**
+ * Stage 11 (Scaleway only): install the microVM isolation when the box can run it. It runs only where the KVM device exists and the machine is x86_64, and it can NEVER fail the boot:
+ * the body runs in a subshell, a failure is logged, reported as a failed `11-microvm` and leaves a `11-microvm.failed` file (not the `failed` file that marks a failed boot), and the function
+ * returns 0 whatever happened. The runner then stays on the standard tier and says so.
+ *
+ * `fx-runner vm install --yes` asks for no password and no answer, but its ONE root call is `sudo -- <the runner program> vm root-apply`, and the `fx` user has no sudo rights. For the length of
+ * this stage a sudoers file lets `fx` run exactly that command. That is a root grant for `fx` (`vm root-apply` takes its request, unit text and helper binary included, on stdin), so it is bounded
+ * three ways:
+ *  - WHEN: the stage runs after `07-register` and BEFORE `08-service`. Nothing but this script runs as `fx` then (no linger, no user manager, no runner), so nothing of the project's can use it.
+ *  - WHAT: the program named in the sudoers file is a ROOT-OWNED COPY of the runner (`/usr/local/libexec/fx-vm-install/fx-runner`, root:root 0755, in a root:root 0755 directory) which the install is run
+ *    from. The runner `fx` installed lives under its own home, where `fx` can overwrite it, so naming that one would hand `fx` root by replacing a file. A copy is simpler than a check-and-skip (the
+ *    installed program is always `fx`'s) and just as safe; the stage still refuses, with a logged reason, a program that is not a single ELF executable (a script could not be copied this way), and
+ *    a copy that is not root-owned afterwards.
+ *  - FOR HOW LONG: the sudoers file is removed at the top of this script, by the subshell's EXIT trap, again by the caller, at every boot by a tmpfiles `r` line (so a SIGKILL or a power cut mid-stage
+ *    cannot leave it), and `s_service` refuses to start the runner while it exists. The file is checked with `visudo -cf` before it is installed.
+ * `fx` is put in the `kvm` group here too, before the runner has ever started, so the runner's first start already has its groups (the install adds the helper's group the same way).
+ */
+function microvmStage(env: string, report: boolean): string[] {
+  const fx = "/home/fx/.local/bin/fx-runner";
+  const say = (stage: string, status: string, cls?: string): string => (report ? `report ${stage} ${status}${cls ? ` ${cls}` : ""}` : ":");
+  return [
+    "KVM_DEV=/dev/kvm",
+    `VM_COPY_DIR=${MICROVM_COPY_DIR}`,
+    "s_microvm_run() {",
+    '  real=$(readlink -f "' + fx + '") && [ -x "$real" ] || { echo "the runner program is not where the install put it"; return 1; }',
+    `  [ "$(head -c4 "$real")" = "$(printf '\\177ELF')" ] || { echo "the runner program is not a single executable, so it cannot be copied to a root-owned place; skipping the microVM install"; return 1; }`,
+    // A minimal Debian image may have no sudo (and so no visudo), which the install's one root call needs.
+    '  command -v visudo >/dev/null 2>&1 || apt-get install -y sudo || return 1',
+    '  install -d -m 0755 -o root -g root "$VM_COPY_DIR" && install -m 0755 -o root -g root "$real" "$VM_COPY_DIR/fx-runner" || { echo "could not make the root-owned copy of the runner program"; return 1; }',
+    '  [ "$(stat -c "%u %a" "$VM_COPY_DIR")" = "0 755" ] && [ "$(stat -c "%u %a" "$VM_COPY_DIR/fx-runner")" = "0 755" ] || { echo "the copy of the runner program is not root-owned and closed to the fx user"; return 1; }',
+    '  t=$(mktemp) || return 1',
+    '  printf "fx ALL=(root) NOPASSWD: %s vm root-apply\\n" "$VM_COPY_DIR/fx-runner" >"$t" && visudo -cf "$t" >/dev/null && install -m 0440 -o root -g root "$t" "$SUDOERS_FILE"; rc=$?; rm -f "$t"',
+    '  [ "$rc" = 0 ] || { echo "could not install the sudoers entry for the install"; return 1; }',
+    "  if getent group kvm >/dev/null; then usermod -aG kvm fx || return 1; fi",
+    `  timeout ${MICROVM_INSTALL_TIMEOUT_SECONDS} runuser -l fx -c "${env}$VM_COPY_DIR/fx-runner vm install --yes" </dev/null || { echo "fx-runner vm install failed"; return 1; }`,
+    // The doctor's lines go to the log; they are not what decides the outcome (the install's own exit status does).
+    `  runuser -l fx -c '${env}${fx} doctor' </dev/null || true`,
+    "}",
+    "microvm_stage() {",
+    '  [ -e "$STAGE/' + MICROVM_STAGE + '" ] && return 0',
+    '  if [ ! -e "$KVM_DEV" ] || [ "$(uname -m)" != x86_64 ]; then echo "' + MICROVM_STAGE + ': skipped (no KVM device, or not x86_64); the runner stays on the standard tier"; : >"$STAGE/' + MICROVM_STAGE + '"; return 0; fi',
+    `  ${say(MICROVM_STAGE, "started")}`,
+    '  if ( trap \'rm -f "$SUDOERS_FILE"; rm -rf "$VM_COPY_DIR"\' EXIT; s_microvm_run ); then : >"$STAGE/' + MICROVM_STAGE + '"; else',
+    '    echo "' + MICROVM_STAGE + ' failed; the server carries on without the microVM tier"; echo "' + MICROVM_STAGE + '" >"$STAGE/' + MICROVM_STAGE + '.failed"',
+    `    ${say(MICROVM_STAGE, "failed", BOOT_ERROR_CLASS)}`,
+    "  fi",
+    '  rm -f "$SUDOERS_FILE"; rm -rf "$VM_COPY_DIR"',
+    "  return 0",
+    "}",
+  ];
+}
+
+function bootstrapScript(origin: string, credentialMode: string, bypass: boolean, report: boolean, copyConsent: boolean, scaleway = false): string {
   const fx = "/home/fx/.local/bin/fx-runner";
   // Every runner command that calls the cloud gets the bypass file's PATH (never its content) as an assignment; absent, it is empty and the lines are the old ones.
   const env = bypass ? `${BYPASS_ENV_NAME}=${BYPASS_FILE} ` : "";
@@ -240,6 +378,16 @@ function bootstrapScript(origin: string, credentialMode: string, bypass: boolean
       ? `stage() { local name=$1; shift; [ -e "$STAGE/$name" ] && return 0; [ "$name" = done ] || report "$name" started; if "$@"; then : >"$STAGE/$name"; else echo "$name" >"$STAGE/failed"; echo "stage failed: $name"; report "$name" failed ${BOOT_ERROR_CLASS}; exit 1; fi; }`
       : 'stage() { local name=$1; shift; [ -e "$STAGE/$name" ] && return 0; if "$@"; then : >"$STAGE/$name"; else echo "$name" >"$STAGE/failed"; echo "stage failed: $name"; exit 1; fi; }',
     "export DEBIAN_FRONTEND=noninteractive",
+    ...(scaleway
+      ? [
+          // The microVM stage's sudoers file is gone before anything else runs, whatever a killed earlier run left (a tmpfiles line removes it at every boot as well).
+          `SUDOERS_FILE=${MICROVM_SUDOERS_FILE}`,
+          'rm -f "$SUDOERS_FILE"',
+          // The rules were staged by cloud-init (not written to the final path) so the package's own default file can never be what is loaded; the check runs before the load, the load before the enable.
+          `s_firewall() { apt-get update -y && apt-get install -y nftables && install -m 0755 -o root -g root ${NFT_STAGING_FILE} ${NFT_RULES_FILE} && rm -f ${NFT_STAGING_FILE} && nft -c -f ${NFT_RULES_FILE} && nft -f ${NFT_RULES_FILE} && systemctl enable nftables.service && fw="$(nft list chain inet ${NFT_TABLE} input)" && grep -q 'policy drop' <<<"$fw"; }`,
+          ...microvmStage(env, report),
+        ]
+      : []),
     "",
     `s_metadata_drop() { apt-get update -y && apt-get install -y iptables curl ca-certificates gnupg && systemctl daemon-reload && systemctl enable --now fx-metadata-drop.service; }`,
     bypass
@@ -291,11 +439,12 @@ function bootstrapScript(origin: string, credentialMode: string, bypass: boolean
       ? `s_runner() { runuser -l fx -c 'f=$(mktemp) && h=$(mktemp) && printf "${BYPASS_HEADER}: %s\\n" "$(cat ${BYPASS_FILE})" >"$h" && curl --proto =https --tlsv1.2 -fsSL -H @"$h" ${origin}/install.sh -o "$f" && sh "$f" --yes --non-interactive; rc=$?; rm -f "$f" "$h"; exit $rc'; }`
       : `s_runner() { runuser -l fx -c 'f=$(mktemp) && curl --proto =https --tlsv1.2 -fsSL ${origin}/install.sh -o "$f" && sh "$f" --yes --non-interactive; rc=$?; rm -f "$f"; exit $rc'; }`,
     `s_register() { runuser -l fx -c '${env}${fx} register --code-stdin --credential-mode ${credentialMode} --cloud-url ${origin}' <"$TOKEN_FILE" && rm -f "$TOKEN_FILE"; }`,
-    `s_service() { loginctl enable-linger fx && systemctl start "user@$(id -u fx).service" && runuser -l fx -c "XDG_RUNTIME_DIR=/run/user/$(id -u fx) ${env}${fx} service install" && runuser -l fx -c "XDG_RUNTIME_DIR=/run/user/$(id -u fx) systemctl --user daemon-reload" && runuser -l fx -c "XDG_RUNTIME_DIR=/run/user/$(id -u fx) systemctl --user enable --now ${RUNNER_UNIT}"; }`,
+    `s_service() { ${scaleway ? '[ ! -e "$SUDOERS_FILE" ] || { echo "refusing to start the runner while $SUDOERS_FILE exists"; false; } && ' : ""}loginctl enable-linger fx && systemctl start "user@$(id -u fx).service" && runuser -l fx -c "XDG_RUNTIME_DIR=/run/user/$(id -u fx) ${env}${fx} service install" && runuser -l fx -c "XDG_RUNTIME_DIR=/run/user/$(id -u fx) systemctl --user daemon-reload" && runuser -l fx -c "XDG_RUNTIME_DIR=/run/user/$(id -u fx) systemctl --user enable --now ${RUNNER_UNIT}"; }`,
     // `service install` only writes the unit and prints the start commands (the same two userServiceStartArgv gives), so they are run here. `ssh-keygen -A` creates only the missing SSH host keys (harmless when they exist, and it covers a first boot where cloud-init has not made them yet). The sshd and passwd output is captured and then grepped, never piped into `grep -q`: under `set -o pipefail`, grep exits on the first match, sshd dies of SIGPIPE (141) and the stage would fail.
     "s_ssh() { passwd -l root && ssh-keygen -A && systemctl try-reload-or-restart ssh.service && install -d -m u=rwx,go=rx /run/sshd && cfg=\"$(sshd -T)\" && grep -qi '^passwordauthentication no' <<<\"$cfg\"; }",
-    `s_verify() { ! runuser -u fx -- curl -s -m 3 -o /dev/null http://${METADATA_ADDRESS}/ && st="$(passwd -S root)" && grep -q ' L ' <<<"$st" && { runuser -l fx -c 'command -v gh >/dev/null' || { echo "verify failed: gh (the GitHub CLI) is not installed for the fx user"; false; }; } && runuser -l fx -c "XDG_RUNTIME_DIR=/run/user/$(id -u fx) systemctl --user is-active --quiet ${RUNNER_UNIT}"; }`,
+    `s_verify() { ! runuser -u fx -- curl -s -m 3 -o /dev/null http://${METADATA_ADDRESS}/ &&${scaleway ? ` ! runuser -u fx -- curl -s -m 3 -o /dev/null http://${SCALEWAY_METADATA_ADDRESS}/ && ! runuser -u fx -- curl -s -g -m 3 -o /dev/null "http://[${SCALEWAY_METADATA_ADDRESS_V6}]/" &&` : ""} st="$(passwd -S root)" && grep -q ' L ' <<<"$st" && { runuser -l fx -c 'command -v gh >/dev/null' || { echo "verify failed: gh (the GitHub CLI) is not installed for the fx user"; false; }; } && runuser -l fx -c "XDG_RUNTIME_DIR=/run/user/$(id -u fx) systemctl --user is-active --quiet ${RUNNER_UNIT}"; }`,
     "",
+    ...(scaleway ? [`stage ${HOST_FIREWALL_STAGE} s_firewall`] : []),
     "stage 01-metadata-drop s_metadata_drop",
     "stage 02-user s_user",
     "stage 03-upgrades s_upgrades",
@@ -303,6 +452,8 @@ function bootstrapScript(origin: string, credentialMode: string, bypass: boolean
     "stage 05-claude s_claude",
     "stage 06-runner s_runner",
     "stage 07-register s_register",
+    // After the register and BEFORE the service: nothing but this script runs as the runner user yet, so nothing of the project's can use the sudoers entry the stage holds.
+    ...(scaleway ? ["microvm_stage || true"] : []),
     "stage 08-service s_service",
     "stage 09-ssh s_ssh",
     "stage 10-verify s_verify",
@@ -314,7 +465,11 @@ function bootstrapScript(origin: string, credentialMode: string, bypass: boolean
 export function renderUserData(input: UserDataInput): string {
   if (!ORIGIN.test(input.origin)) throw new Error("renderUserData: the origin must be https://host[:port]");
   if (!TOKEN.test(input.token.secret)) throw new Error("renderUserData: the token is not a provisioning token");
-  if (input.token.ttlSeconds !== SERVER_TOKEN_TTL_SECONDS || input.token.repoCount !== SERVER_TOKEN_REPO_COUNT) throw new Error("renderUserData: a server's token lives 30 minutes and carries no repositories");
+  if (input.target !== undefined && input.target !== "hetzner_cloud" && input.target !== "scaleway_elastic_metal") throw new Error("renderUserData: unknown target");
+  const scaleway = input.target === "scaleway_elastic_metal";
+  if (input.token.ttlSeconds !== serverTokenTtlSeconds(input.target) || input.token.repoCount !== SERVER_TOKEN_REPO_COUNT) {
+    throw new Error(scaleway ? "renderUserData: a Scaleway server's token lives 90 minutes and carries no repositories" : "renderUserData: a server's token lives 30 minutes and carries no repositories");
+  }
   if (input.credentialMode !== "subscription" && input.credentialMode !== "api_key") throw new Error("renderUserData: unknown credential mode");
   // The refusal never names the value.
   if (input.protectionBypass !== undefined && !BYPASS_SECRET.test(input.protectionBypass)) throw new Error("renderUserData: the protection bypass secret is not in the expected form");
@@ -328,12 +483,14 @@ export function renderUserData(input: UserDataInput): string {
     ssh_pwauth: false,
     write_files: [
       { path: TOKEN_FILE, owner: "root:root", permissions: "0600", content: input.token.secret },
-      { path: "/etc/systemd/system/fx-metadata-drop.service", owner: "root:root", permissions: "0644", content: metadataDropUnit() },
+      ...(scaleway ? [{ path: MICROVM_TMPFILES_FILE, owner: "root:root", permissions: "0644", content: sh([`r ${MICROVM_SUDOERS_FILE}`]) }] : []),
+      ...(scaleway ? [{ path: NFT_STAGING_FILE, owner: "root:root", permissions: "0644", content: hostFirewallRules() }] : []),
+      { path: "/etc/systemd/system/fx-metadata-drop.service", owner: "root:root", permissions: "0644", content: metadataDropUnit(scaleway ? [METADATA_ADDRESS, SCALEWAY_METADATA_ADDRESS] : [METADATA_ADDRESS]) },
       { path: "/etc/apt/apt.conf.d/20auto-upgrades", owner: "root:root", permissions: "0644", content: sh(['APT::Periodic::Update-Package-Lists "1";', 'APT::Periodic::Unattended-Upgrade "1";']) },
       { path: "/etc/ssh/sshd_config.d/00-fx.conf", owner: "root:root", permissions: "0644", content: sh(["PasswordAuthentication no", "KbdInteractiveAuthentication no", "PermitRootLogin prohibit-password"]) },
       { path: BWRAP_APPARMOR_STAGING_FILE, owner: "root:root", permissions: "0644", content: sh(BWRAP_APPARMOR_PROFILE) },
       ...(copyConsent ? [{ path: BWRAP_COPY_PROFILE_STAGING_FILE, owner: "root:root", permissions: "0644", content: sh(BWRAP_COPY_PROFILE) }] : []),
-      { path: BOOTSTRAP_SCRIPT, owner: "root:root", permissions: "0700", content: bootstrapScript(input.origin, input.credentialMode, bypass, report, copyConsent) },
+      { path: BOOTSTRAP_SCRIPT, owner: "root:root", permissions: "0700", content: bootstrapScript(input.origin, input.credentialMode, bypass, report, copyConsent, scaleway) },
       ...(input.bootReportSecret !== undefined ? [{ path: BOOT_REPORT_FILE, owner: "root:root", permissions: "0600", content: input.bootReportSecret }] : []),
       ...(input.protectionBypass !== undefined ? [{ path: BYPASS_STAGING_FILE, owner: "root:root", permissions: "0600", content: input.protectionBypass }] : []),
     ],
