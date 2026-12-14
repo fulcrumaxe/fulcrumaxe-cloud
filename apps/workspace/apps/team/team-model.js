@@ -175,7 +175,7 @@ export const WORDS = {
   mergedWindow: "merged in the last 30 days",
   noEvents: "The engine is running but hasn't reported any activity. Its version may be too old to send events: update the engine.", noEventsGo: "Go to the engine update",
   noFigure: "no figure", noUsage: "No usage reported yet", usageMore: "More rows exist than are shown.", usageWindow: "Window: ",
-  allUsage: "API-equivalent for the window",
+  allUsage: "API-equivalent for the window", partialSome: (figure, n, more) => figure + " or more (partial: " + (more ? "at least " : "") + n + (n === 1 && !more ? " row has" : " rows have") + " no figure)", partialNone: (n, more) => "Unknown (" + (more ? "at least " : "") + n + (n === 1 && !more ? " row has" : " rows have") + " no figure yet)",
   sendRefusals: { repo_not_runner_local: "That repository isn't on one of your runners.", repo_visibility_unknown: "GitHub didn't say whether that repository is public or private. Try again in a minute.",
     operate_public_pending: "Operate isn't available for public repos yet. The engine can watch this repo, but won't act on it.", placement_busy: "Another change to this machine is in progress. Try again." },
 };
@@ -450,13 +450,29 @@ export function readUsage(raw) {
 }
 /** Each figure is drawn as sent; a row without one says why in the server's note or the state's words, and never reads $0. */
 export function usageView(u) {
-  const rows = u.items.map((i, n) => {
+  // D#587 bug 109: a row with no figure says why ONCE per model and reason, with how many it stands for (a standard-tier engine reports one row per tick), never once per row.
+  const rows = [], groups = new Map();
+  u.items.forEach((i, n) => {
     const model = typeof i.model === "string" && i.model !== "" ? i.model : "unknown model";
     const mode = Object.hasOwn(CREDENTIAL, i.credential_mode) ? " · on " + CREDENTIAL[i.credential_mode] : "";
     const note = typeof i.note === "string" && i.note !== "" ? i.note : "";
-    return { id: "u" + n, label: (i.subject_kind === "tick" ? "Tick" : "Agent") + " · " + model + mode, value: Number.isFinite(i.api_equivalent_usd) ? dollars(i.api_equivalent_usd) : note || (Object.hasOwn(USAGE_STATE, i.state) ? USAGE_STATE[i.state] : "") || WORDS.noFigure };
+    const kind = i.subject_kind === "tick" ? "Tick" : "Agent";
+    const label = kind + " · " + model + mode;
+    if (Number.isFinite(i.api_equivalent_usd)) { rows.push({ id: "u" + n, label, value: dollars(i.api_equivalent_usd) }); return; }
+    const value = note || (Object.hasOwn(USAGE_STATE, i.state) ? USAGE_STATE[i.state] : "") || WORDS.noFigure;
+    const key = [label, i.state, value].join("\u0000");
+    const g = groups.get(key);
+    if (g) { g.count += 1; return; }
+    const row = { id: "u" + n, label, value, count: 1, kind };
+    groups.set(key, row);
+    rows.push(row);
   });
-  return { headline: dollars(u.sent), headlineLabel: WORDS.allUsage, rows, empty: WORDS.noUsage, more: u.cursor ? WORDS.usageMore : "", window: u.from && u.to ? WORDS.usageWindow + u.from + " to " + u.to : "" };
+  for (const g of groups.values()) if (g.count > 1) g.label += " · " + g.count + (g.kind === "Tick" ? " ticks" : " agents");
+  let unpriced = 0;
+  for (const g of groups.values()) unpriced += g.count;
+  // A total that leaves rows out is partial: never a bare figure, and never a bare $0.00 (that would read as "this cost nothing").
+  const headline = unpriced === 0 ? dollars(u.sent) : u.sent > 0 ? WORDS.partialSome(dollars(u.sent), unpriced, !!u.cursor) : WORDS.partialNone(unpriced, !!u.cursor);
+  return { headline, headlineLabel: WORDS.allUsage, partial: unpriced > 0, rows, empty: WORDS.noUsage, more: u.cursor ? WORDS.usageMore : "", window: u.from && u.to ? WORDS.usageWindow + u.from + " to " + u.to : "" };
 }
 
 /**

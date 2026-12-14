@@ -1312,6 +1312,18 @@ test.describe("Team app", () => {
     await clean(page, errors);
   });
 
+  test("a command sent before the engine's current run started is labelled as an earlier run's, not as the engine's state now", async ({ page }) => {
+    const F = makeFixtures(Date.now());
+    const commands = [F.command({ id: "00000000-0000-4000-8000-000000000001", kind: "pause_loop", state: "applied", issued_at: F.iso(86400), acked_at: F.iso(86390) }), F.command({ id: "00000000-0000-4000-8000-000000000002", kind: "resume_loop", state: "applied", issued_at: F.iso(120), acked_at: F.iso(110) })];
+    const repo = F.repo({ session: { state: "running", last_start_mode: "created", last_start_at: F.iso(600), stopped_reason: null, state_at: F.iso(600) } });
+    const { errors } = await setup(page, operateOn({ commands: { commands }, repos: [repo] }));
+    await open(page);
+    await expect(t(page, "tm-cmd-state")).toHaveText(["Applied earlier", "Applied"]);
+    await expect(t(page, "tm-cmd").nth(0).locator('[data-testid="tm-cmd-detail"]')).toContainText("before the engine's current run started at");
+    await expect(t(page, "tm-cmd").nth(1).locator('[data-testid="tm-cmd-detail"]')).toHaveText("The engine did it.");
+    await clean(page, errors);
+  });
+
   test("a command waiting for the machine is read again within 15 s with no notice, and the reads stop once nothing waits", async ({ page }) => {
     const F = makeFixtures(Date.now());
     const mockData = operateOn({ commands: { commands: [F.command({ state: "pending" })] } });
@@ -2021,13 +2033,27 @@ test.describe("Team app", () => {
     const mock = fresh({ usage: F.usage({ items: [F.usageItem({ api_equivalent_usd: 1234.5 }), F.usageItem({ subject_kind: "tick", subject_id: "t1", model: null, credential_mode: null, tokens: null, api_equivalent_usd: null, state: "not_recorded", note: "Usage was not recorded for this tick. That is not the same as $0." })], totals: { api_equivalent_usd: 1235.5, tokens: { input: 1, output: 1, cache_read: 0, cache_write: 0 } } }) });
     const { errors } = await setup(page, mock);
     await open(page);
-    await expect(t(page, "tm-usage-headline")).toHaveText("$1,235.50"); // the route's own total, not the two rows added
+    await expect(t(page, "tm-usage-headline")).toHaveText("$1,235.50 or more (partial: 1 row has no figure)"); // the route's own total, not the two rows added, and partial while a row has no figure
     await expect(t(page, "tm-usage-value")).toHaveText(["$1,234.50", "Usage was not recorded for this tick. That is not the same as $0."]);
     await expect(t(page, "tm-usage-row").nth(0)).toContainText("Agent · sonnet-5 · on your Claude plan");
     await expect(t(page, "tm-usage-row").nth(1)).toContainText("Tick · unknown model");
     await expect(t(page, "tm-usage-asof")).toHaveText(/^As of \d\d:\d\d \(0 min ago\)$/);
     await expect(t(page, "tm-usage-window")).toHaveText(/^Window: \d{4}-\d\d-\d\d to \d{4}-\d\d-\d\d$/);
     expect((await t(page, "tm-usage").innerText()).replace(/That is not the same as \$0\./i, "")).not.toMatch(/\$0(?!\.\d*[1-9])/);
+    await clean(page, errors);
+  });
+
+  test("Cost: thirty unpriced ticks of one model show the notice once with a count, and the total never reads a bare $0.00", async ({ page }) => {
+    const F = makeFixtures(Date.now());
+    const note = "On your Claude plan: the tokens were recorded, but there is no API price for this run's model, so no dollar estimate is shown. That is not the same as $0.";
+    const items = Array.from({ length: 30 }, (_, n) => F.usageItem({ subject_kind: "tick", subject_id: "t" + n, model: "claude-opus-5-5", credential_mode: "subscription", tokens: null, api_equivalent_usd: null, state: "not_priced", note }));
+    const { errors } = await setup(page, fresh({ usage: F.usage({ items, totals: { api_equivalent_usd: 0, tokens: { input: 1, output: 1, cache_read: 0, cache_write: 0 } } }) }));
+    await open(page);
+    await expect(t(page, "tm-usage-row")).toHaveCount(1);
+    await expect(t(page, "tm-usage-row")).toContainText("Tick · claude-opus-5-5 · on your Claude plan · 30 ticks");
+    await expect(t(page, "tm-usage-value")).toHaveText(note);
+    await expect(t(page, "tm-usage-headline")).toHaveText("Unknown (30 rows have no figure yet)");
+    expect((await t(page, "tm-usage").innerText()).toLowerCase().split(note.slice(0, 40).toLowerCase()).length - 1).toBe(1); // the notice appears once, not thirty times
     await clean(page, errors);
   });
 

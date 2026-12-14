@@ -9,6 +9,8 @@ import { BRIDGE_REFUSAL_REASONS, ENGINE_STOP_REASONS } from '@fulcrumaxe/runner-
 /** The ingest definer's day caps (migration 1027 and every later `engine_events_ingest`): 5000 accepted events a session and 20000 a repo per UTC day. A test pins the migration text to these numbers. */
 export const SESSION_EVENT_QUOTA = 5000;
 export const REPO_EVENT_QUOTA = 20000;
+/** The same 180 s as `LIVE_WITHIN_S` in panels.ts (not imported: panels imports this file). A test pins the two together. */
+export const ENGINE_LIVE_WITHIN_S = 180;
 
 export type StopReasonWord = (typeof ENGINE_STOP_REASONS)[number];
 export type StartMode = 'created' | 'resumed' | 'fresh';
@@ -139,6 +141,9 @@ export async function readRepoSessionFacts(client: PoolClient, keys: SessionFact
             sb.state AS sandbox_state, sb.state_at AS sandbox_state_at, sb.stopped_reason, sb.last_start_mode, sb.last_start_at,
             ds.start_mode AS gone_start_mode, ds.ended_at AS gone_start_at, dx.kind AS gone_end_kind, dx.stop_reason AS gone_stop_reason, dx.ended_at AS gone_end_at,
             (rep.seen_at > COALESCE(dx.ended_at, ds.ended_at)) AS reported_after,
+            -- D#587 bug 108: the engine's OWN session (not the bridge's) was heard within the live window and after the start job ended: the engine is up, whatever the inventory says (the start job ends before the sandbox is first listed).
+            EXISTS (SELECT 1 FROM engine_sessions xs WHERE xs.account_id = k.account_id AND xs.repo_id = k.repo_id AND xs.session_kind = 'engine' AND xs.last_heard_at > COALESCE(dx.ended_at, ds.ended_at)
+                       AND xs.last_heard_at > now() - make_interval(secs => $4::float8)) AS engine_heard_since_start,
             pl.runner_id AS placed_runner, rs.name AS placed_name, COALESCE(NULLIF(ru.name, ''), NULLIF(ru.github_login, ''), $3) AS placed_registrant,
             he.kind AS host_kind, he.reason AS host_reason, he.received_at AS host_at,
             br.kind AS bridge_kind, br.reason AS bridge_reason, br.received_at AS bridge_at, br.beat_after AS bridge_beat_after,
@@ -187,7 +192,7 @@ export async function readRepoSessionFacts(client: PoolClient, keys: SessionFact
                                    ORDER BY x.session_kind, x.created_at DESC, x.id DESC) n) es ON true
        LEFT JOIN engine_repo_quota eq ON eq.account_id = k.account_id AND eq.repo_id = k.repo_id
       ORDER BY k.ord`,
-    [keys.map((k) => k.accountId), keys.map((k) => k.repoId), unnamedMember],
+    [keys.map((k) => k.accountId), keys.map((k) => k.repoId), unnamedMember, ENGINE_LIVE_WITHIN_S],
   );
   return rows.map((r, i): RepoSessionFacts => {
     const key = keys[i]!;
@@ -197,7 +202,7 @@ export async function readRepoSessionFacts(client: PoolClient, keys: SessionFact
     const sandboxState = (r.sandbox_state ?? null) as string | null;
     const hostStopped = sandboxState === null && hostStoppedOf(r.host_kind);
     // A deleted session has no sandbox to be "stopped": it reads as it did before (liveness), never as a stop.
-    const gone = sandboxState === null && !hostStopped && r.gone_start_at !== null && r.gone_end_kind !== 'engine_session_delete' && r.reported_after === true;
+    const gone = sandboxState === null && !hostStopped && r.gone_start_at !== null && r.gone_end_kind !== 'engine_session_delete' && r.reported_after === true && r.engine_heard_since_start !== true;
     const goneReason = gone && r.gone_stop_reason !== null && reasons.includes(r.gone_stop_reason) ? (r.gone_stop_reason as StopReasonWord) : null;
     return {
       machine_name: r.placed_runner === null ? key.runnerName : (r.placed_name ?? `Unnamed runner (${r.placed_registrant})`),

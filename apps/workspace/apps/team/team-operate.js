@@ -44,7 +44,7 @@ export const OP_WORDS = {
   startDay: "Start day", pause: "Pause loop", resume: "Resume loop", request: "Request agent", role: "Role", discussion: "Discussion number", send: "Send",
   stop: "Stop", stopPending: "A stop is already on its way.", stopTitle: "Stop this agent?", stopText: "It stops now, and work it has not finished can be lost.", stopYes: "Yes, stop it", cancel: "Cancel",
   dials: "Engine dials", dialClass: "Dial", level: "Level", levelHint: "Lower levels ask more often; higher levels ask less.", ttl: "Lasts", apply: "Apply", setDial: "Set a dial on the engine",
-  commands: "Commands", noCommands: "No commands have been sent.", noDials: "The engine dials aren't available.", listFailed: "This list couldn't be read.", noData: "no data yet",
+  commands: "Commands", earlierRun: (sentAt, startedAt) => "Sent " + sentAt + ", before the engine's current run started at " + startedAt + ". It reached an earlier run and says nothing about the engine now.", noCommands: "No commands have been sent.", noDials: "The engine dials aren't available.", listFailed: "This list couldn't be read.", noData: "no data yet",
   sent: "Sent. Waiting for the engine.", startingOn: "Engine starting on ", startingNoName: "Engine starting.", cancelled: "Command cancelled.", dialSaved: "Dial saved.", operateSaved: "Saved.", badSpawn: "Choose a role and enter a Discussion number of 1 or more.",
   badDial: "Choose a dial, a level from 1 to 5 and how long it lasts.", sendFailed: "That didn't send. Try again.", forbidden: "Only an owner or admin can send commands.", gone: "That repository or command no longer exists.",
   dialForbidden: "Only an owner or admin can change dials.", dialRefused: "That setting isn't allowed for this dial.", dialChanged: "A dial changed while you saved. Reload and try again.", dialFailed: "That dial didn't save. Try again.",
@@ -436,6 +436,7 @@ export function readFacts(r) {
   const bridge = isObj(br) && FACT_BRIDGE.includes(br.state) && stamp(br.at) !== null ? { state: br.state, reason: typeof br.reason === "string" && FACT_WORD.test(br.reason) ? br.reason : "", at: br.at, runner: typeof br.runner_name === "string" ? br.runner_name : "" } : null;
   return session || quota || bridge ? { machine: typeof r.machine_name === "string" ? r.machine_name : "", setup, session, quota, bridge } : null;
 }
+const dayClock = (iso) => { const t = stamp(iso); if (t === null) return ""; const d = new Date(t), p = (n) => String(n).padStart(2, "0"); return p(d.getMonth() + 1) + "-" + p(d.getDate()) + " " + p(d.getHours()) + ":" + p(d.getMinutes()); };
 const clock = (iso) => { const t = stamp(iso); if (t === null) return ""; const d = new Date(t), p = (n) => String(n).padStart(2, "0"); return p(d.getHours()) + ":" + p(d.getMinutes()); };
 /** Under a minute "in under a minute", under an hour "in N min", else "in N h"; each rounded up. */
 export function untilWords(iso, nowMs) {
@@ -571,7 +572,7 @@ export function agentWords(a) {
 export function readCommands(raw) {
   if (!isObj(raw) || !Array.isArray(raw.commands)) return null;
   return raw.commands.filter((c) => isObj(c) && typeof c.id === "string" && c.id !== "" && Object.hasOwn(KIND_WORD, c.kind) && Object.hasOwn(STATE_WORD, c.state)).map((c) => ({
-    id: c.id, kind: c.kind, args: isObj(c.args) ? c.args : {}, state: c.state, refusal: typeof c.refusal === "string" ? c.refusal : "", ackedAt: typeof c.acked_at === "string" ? c.acked_at : "", expiresAt: typeof c.expires_at === "string" ? c.expires_at : "",
+    id: c.id, kind: c.kind, args: isObj(c.args) ? c.args : {}, state: c.state, refusal: typeof c.refusal === "string" ? c.refusal : "", ackedAt: typeof c.acked_at === "string" ? c.acked_at : "", issuedAt: typeof c.issued_at === "string" ? c.issued_at : "", expiresAt: typeof c.expires_at === "string" ? c.expires_at : "",
   }));
 }
 /** The decision dials of the repo, narrowed to the engine's three. */
@@ -606,13 +607,18 @@ const argText = (c, agentName) => {
   return KIND_WORD[c.kind];
 };
 /** One command row: its sentence, its state word and the detail (a refusal in words), and whether it can still be cancelled. */
-export function commandRow(c, nowMs, agentName) {
+export function commandRow(c, nowMs, agentName, engineStartMs) {
   const exp = stamp(c.expiresAt);
+  const sent = stamp(c.issuedAt);
   let state = c.state;
   if (state === "applied" && c.ackedAt === "") state = "delivered"; // applied is the runner's own report: no report, no "Applied"
   if (state === "pending" && exp !== null && exp <= nowMs) state = "expired";
   const detail = state === "refused" ? (Object.hasOwn(REFUSALS, c.refusal) ? REFUSALS[c.refusal] : "The runner refused it.") : STATE_DETAIL[state];
-  return { id: c.id, text: argText(c, agentName), state, word: STATE_WORD[state], detail, cancel: state === "pending", refusal: state === "refused" && /^[a-z][a-z0-9_]{0,63}$/.test(c.refusal) ? c.refusal : "", refused: state === "refused" };
+  // D#587 bug 110: a command sent before the engine's current start reached an earlier run of it and says nothing of the engine now: it is labelled with when it was sent and never reads as the current state.
+  const earlier = Number.isFinite(engineStartMs) && engineStartMs > 0 && sent !== null && sent < engineStartMs && (state === "applied" || state === "delivered" || state === "not_confirmed");
+  const word = earlier ? STATE_WORD[state] + " earlier" : STATE_WORD[state];
+  const detailOut = earlier ? OP_WORDS.earlierRun(dayClock(c.issuedAt), dayClock(new Date(engineStartMs).toISOString())) : detail;
+  return { id: c.id, text: argText(c, agentName), state, word, detail: detailOut, earlier, cancel: state === "pending", refusal: state === "refused" && /^[a-z][a-z0-9_]{0,63}$/.test(c.refusal) ? c.refusal : "", refused: state === "refused" };
 }
 const pendingStops = (commands) => new Set((commands || []).filter((c) => c.kind === "stop_agent" && (c.state === "pending" || c.state === "delivered") && isAgentId(c.args.agent_id)).map((c) => c.args.agent_id));
 
@@ -651,7 +657,7 @@ export function describeOperate(st, nowMs, repo, asOf, agentRows) {
     // The question closes with its agent: once the agent is no longer a running one with a Stop control, there is nothing left to confirm.
     confirm: op.confirmStop && (!agentRows || agentRows.some((a) => a.stopId === op.confirmStop.id && a.stop))
       ? { id: op.confirmStop.id, title: OP_WORDS.stopTitle, who: agentWords((agentRows || []).find((a) => a.stopId === op.confirmStop.id)), text: OP_WORDS.stopText } : null,
-    commands: live && !removed ? list(op.commands, op.commandsAt, op.commandsFailed,OP_WORDS.noCommands, (items) => items.map((c) => commandRow(c, nowMs, agentName))) : null,
+    commands: live && !removed ? list(op.commands, op.commandsAt, op.commandsFailed,OP_WORDS.noCommands, (items) => items.map((c) => commandRow(c, nowMs, agentName, repo && repo.facts && repo.facts.session ? stamp(repo.facts.session.startAt) ?? 0 : 0))) : null,
     dials: live && !removed ? list(op.dials, op.dialsAt, op.dialsFailed, OP_WORDS.noDials, (items) => items) : null,
   };
 }
