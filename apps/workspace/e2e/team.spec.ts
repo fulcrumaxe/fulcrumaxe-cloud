@@ -1555,6 +1555,38 @@ test.describe("Team app", () => {
     await clean(page, errors);
   });
 
+  test("a halt stuck pending (D#587 bug 104): Send the stop again posts the halt once more with no question and no sign-in, beside Clear halt; the long wait says so in words; once confirmed the button is gone", async ({ page }) => {
+    const F = makeFixtures(Date.now());
+    const { mock, errors } = await setup(page, operateOn({ repos: [F.repo({ operate_enabled: true, halted: true, halt_pending: true, halted_at: F.iso(3600), session: { state: "running", last_start_mode: "created", last_start_at: F.iso(7200), stopped_reason: null, state_at: F.iso(7200) } })] }));
+    await open(page);
+    await expect(t(page, "tm-halt-chip")).toHaveText("Halting…");
+    await expect(t(page, "tm-chip")).not.toContainText("Halt"); // said once
+    await expect(t(page, "tm-halt-text")).toHaveText("Halting, and the machine has still not confirmed that the engine stopped. Send the stop again, or clear the halt.");
+    await expect(t(page, "tm-clear-btn")).toBeVisible();
+    await expect(t(page, "tm-halt-resend-why")).toContainText("needs no fresh sign-in");
+    expect(mock.halts).toEqual([]);
+    await press(t(page, "tm-halt-resend"));
+    await expect.poll(() => mock.halts).toEqual(["halt"]);
+    await expect(t(page, "tm-halt-confirm")).toHaveCount(0);
+    mock.repos = mock.repos.map((r) => ({ ...r, halt_pending: false }));
+    await page.reload();
+    await open(page);
+    await expect(t(page, "tm-halt-chip")).toHaveText("Halted");
+    await expect(t(page, "tm-halt-resend")).toHaveCount(0);
+    await clean(page, errors);
+  });
+
+  test("a halt pending on a machine host (D#587 bug 104): no Send the stop again button, and the long wait does not point at one; Clear halt stays", async ({ page }) => {
+    const F = makeFixtures(Date.now());
+    const { errors } = await setup(page, operateOn({ repos: [F.repo({ operate_enabled: true, halted: true, halt_pending: true, halted_at: F.iso(3600) })] }));
+    await open(page);
+    await expect(t(page, "tm-halt-chip")).toHaveText("Halting…");
+    await expect(t(page, "tm-halt-text")).toHaveText("Halting, and the machine has still not confirmed that the engine stopped. Check the machine itself, or clear the halt.");
+    await expect(t(page, "tm-halt-resend")).toHaveCount(0);
+    await expect(t(page, "tm-clear-btn")).toBeVisible();
+    await clean(page, errors);
+  });
+
   test("the halt applied: the chip reads Halted on the next read, said once; a clear asks first, says the engine is not started, and puts the app back", async ({ page }) => {
     const { mock, errors } = await setup(page, operateOn(), { clock: true });
     await open(page);
@@ -3492,10 +3524,12 @@ test.describe("Team app: an engine that has gone quiet, held-back log lines, one
     await expect(t(page, "tm-chip")).toHaveText("Engine connection: Live");
     await expect(t(page, "tm-halt-text")).not.toContainText("engine-host");
   });
-  test("halted: the header says Halted", async ({ page }) => {
+  test("halted: the header says Halted once, in the halt chip, and the connection chip is empty", async ({ page }) => {
     await setup(page, fresh({ settings: F.settings({ operate_enabled: true }), repos: [F.repo({ operate_enabled: true, liveness: "live", machine: "online", last_heard_at: F.iso(20), halted: true, halted_at: F.iso(60), halt_epoch: 1, session: session("halted", { state_at: F.iso(60) }) })] }));
     await open(page);
-    await expect(t(page, "tm-chip")).toHaveText("Engine connection: Halted");
+    await expect(t(page, "tm-halt-chip")).toHaveText("Halted");
+    await expect(t(page, "tm-chip")).toBeHidden(); // no second "Halted": the connection chip is empty while a halt is set
+    await expect(page.getByText("Halted", { exact: true })).toHaveCount(1);
   });
 
   test("log: 198 lines held on the machine and none uploaded: one story, and no loader that cannot load", async ({ page }) => {

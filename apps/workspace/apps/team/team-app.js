@@ -444,7 +444,11 @@ function mountApp(contentEl, launchArg) {
       hl.note === HALT_WORDS.reauth ? h("button", { type: "button", class: "tm-btn", "data-testid": "tm-reauth", "data-focus": "halt-reauth", onClick: signInAgain }, HALT_WORDS.signInAgain) : null,
       hl.why ? h("p", { class: "tm-muted", id: "tm-halt-why", "data-testid": "tm-halt-why" }, hl.why) : null,
       hl.confirm ? confirmNode(hl.confirm) : hl.canHalt ? haltBtn(HALT_WORDS.halt, "tm-halt-btn", hl, "halt") : hl.canClear ? haltBtn(HALT_WORDS.clear, "tm-clear-btn", hl, "clear") : null,
+      !hl.confirm && hl.canResend ? h("button", { type: "button", class: "tm-btn", "data-testid": "tm-halt-resend", "data-focus": "halt-resend", "aria-disabled": hl.locked ? "true" : "false", "aria-describedby": "tm-halt-resend-why",
+        onClick: (e) => { if (e.currentTarget.getAttribute("aria-disabled") !== "true") { want = "halt-resend"; ops.resendHalt(); } } }, HALT_WORDS.resend) : null,
+      !hl.confirm && hl.canResend ? h("p", { class: "tm-muted", id: "tm-halt-resend-why", "data-testid": "tm-halt-resend-why" }, hl.resendWhy) : null,
     ] : null));
+    if (want === "halt-resend" && !(hl && hl.canResend)) want = null; // the button is gone (the halt was confirmed or cleared): nothing to put focus back on
     // The state changed under an open question (another person halted or cleared): it closes, and focus goes to the control that replaced it.
     if (hl && hl.stale) {
       if (hadFocus) want = "halt-primary";

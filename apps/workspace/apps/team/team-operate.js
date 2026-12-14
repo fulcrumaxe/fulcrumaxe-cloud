@@ -57,6 +57,9 @@ const SEND_409 = {
 const CANCEL_409 = { already_delivered: "The runner already has this command, so it can't be cancelled.", expired: "That command has already expired.", already_cancelled: "That command is already cancelled." };
 export const HALT_WORDS = {
   halt: "Halt", clear: "Clear halt", yesHalt: "Yes, halt", yesClear: "Yes, clear it", cancel: "Cancel", head: "Halt", chipPending: "Halting…", chipHalted: "Halted",
+  resend: "Send the stop again", resendWhy: "Sends the halt to the machine once more. It asks nothing new of the person and needs no fresh sign-in.",
+  pendingLongHost: "Halting, and the machine has still not confirmed that the engine stopped. Check the machine itself, or clear the halt.",
+  pendingLong: "Halting, and the machine has still not confirmed that the engine stopped. Send the stop again, or clear the halt.",
   none: "The engine is not halted. A halt stops it now and refuses every command until a person clears it.",
   noneOwner: "The engine is not halted. A halt stops it now and refuses every command until a person clears it. If the engine was stopped on the machine itself, halting here and then clearing is how to end that stop from the cloud.",
   noneSilent: " The engine is not reporting. If it was stopped on the machine itself, the cloud cannot see that and shows no halt here; on the machine, fx-runner engine-host status says whether a person stopped it.",
@@ -679,6 +682,9 @@ function haltedBy(repo, nowMs) {
 }
 /** The engine has not reported for longer than the staleness figure (450 s, team-model's STALE_HEARD_S) while its machine is online: a stop done on the machine itself would look exactly like this. */
 const engineSilent = (repo, nowMs) => { const at = stamp(repo.lastHeard); return repo.machine === "online" && (repo.liveness === "stale" || (repo.liveness === "live" && at !== null && Number.isFinite(nowMs) && nowMs - at > STALE_HEARD_S * 1000)); };
+/** A pending halt older than this has waited long enough that the machine is probably not going to confirm by itself. */
+const PENDING_LONG_MS = 5 * 60 * 1000;
+const pendingLong = (repo, nowMs) => { const at = stamp(repo.haltedAt); return at !== null && Number.isFinite(nowMs) && nowMs - at > PENDING_LONG_MS; };
 export function describeHalt(st, repo, nowMs) {
   const s = st.settings;
   if (!s || !repo) return null;
@@ -693,8 +699,8 @@ export function describeHalt(st, repo, nowMs) {
     : { kind, title: HALT_WORDS.askClearTitle, parts: [HALT_WORDS.clearText], texts: [HALT_WORDS.clearLocal], yes: HALT_WORDS.yesClear }) : null;
   return {
     id: repo.id, by: haltedBy(repo, nowMs), state, chip: state === "pending" ? HALT_WORDS.chipPending : state === "halted" ? HALT_WORDS.chipHalted : "",
-    text: state === "pending" ? HALT_WORDS.pending : state === "halted" ? HALT_WORDS.halted : (can && !sessionEngine(repo) ? HALT_WORDS.noneOwner : HALT_WORDS.none) + (engineSilent(repo, nowMs) && !sessionEngine(repo) ? HALT_WORDS.noneSilent : ""),
-    canHalt: can && state === "none", canClear: can && state !== "none", locked: busy, why: busy ? HALT_WORDS.busy : "", note: can ? st.op.haltNote : "", confirm, stale: !!kind && !confirm,
+    text: state === "pending" ? (pendingLong(repo, nowMs) ? (sessionEngine(repo) ? HALT_WORDS.pendingLong : HALT_WORDS.pendingLongHost) : HALT_WORDS.pending) : state === "halted" ? HALT_WORDS.halted : (can && !sessionEngine(repo) ? HALT_WORDS.noneOwner : HALT_WORDS.none) + (engineSilent(repo, nowMs) && !sessionEngine(repo) ? HALT_WORDS.noneSilent : ""),
+    canHalt: can && state === "none", canClear: can && state !== "none", canResend: can && state === "pending" && sessionEngine(repo), resendWhy: HALT_WORDS.resendWhy, locked: busy, why: busy ? HALT_WORDS.busy : "", note: can ? st.op.haltNote : "", confirm, stale: !!kind && !confirm,
   };
 }
 
@@ -813,6 +819,8 @@ export function createOperate({ client, signal, get, set, refresh, aborted, assi
     askHalt(kind) { if ((kind === "halt" || kind === "clear") && haltable(kind === "clear")) patch({ confirmHalt: kind, confirmStop: null, haltNote: "" }); },
     cancelHalt: () => patch({ confirmHalt: null }),
     halt: () => run((id) => client.halt(id, signal), "", (e) => haltFailure(e, false), { isLocked: () => !haltable(false), refreshOnFail: true, note: "haltNote" }),
+    // The halt route runs the stopper again for a halt that is pending on an engine SESSION only (a machine host is halted through its bridge; a repeat POST does nothing there) (a waiting stop is returned, a fresh one is issued when the earlier one failed or never existed). Only a pending halt, so a halted one is not poked.
+    resendHalt: () => run((id) => client.halt(id, signal), "", (e) => haltFailure(e, false), { isLocked: () => { const st = get(), repo = st.repos.find((r) => r.id === st.selectedId); return !(repo && repo.halted && repo.haltPending && sessionEngine(repo) && st.settings && st.settings.canEdit && st.settings.watch) || !!st.op.saving || !!st.saving; }, refreshOnFail: true, note: "haltNote" }),
     clearHalt: () => run((id) => client.clearHalt(id, signal), "", (e) => haltFailure(e, true), { isLocked: () => !haltable(true), refreshOnFail: true, note: "haltNote" }),
     async retryStop() {
       const st = get();

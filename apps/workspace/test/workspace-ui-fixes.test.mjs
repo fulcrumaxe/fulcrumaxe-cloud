@@ -39,11 +39,11 @@ describe("the header word for the engine's connection", () => {
   it("silent from the server's own stale word with the machine online says so too", () => {
     expect(chipOf(repoOf({ liveness: "stale", machine: "online", last_heard_at: ago(3600), session: session("stale") }), NOW)).toBe("Engine silent since " + hm(ago(3600)));
   });
-  it("stopped, starting, halted and operate off keep their own words and are never Live", () => {
+  it("stopped, starting, halted and operate off keep their own words (a halt has none here) and are never Live", () => {
     expect(chipOf(repoOf({ liveness: "live", last_heard_at: ago(5), session: session("stopped", { stopped_reason: "person" }) }), NOW)).toBe("Stopped");
     expect(chipOf(repoOf({ liveness: "live", last_heard_at: ago(5), session: session("starting") }), NOW)).toBe("Starting");
-    expect(chipOf(repoOf({ liveness: "live", last_heard_at: ago(5), halted: true, session: session("halted") }), NOW)).toBe("Halted");
-    expect(chipOf(repoOf({ liveness: "live", last_heard_at: ago(5), halted: true, halt_pending: true, session: session("running") }), NOW)).toBe("Halting");
+    expect(chipOf(repoOf({ liveness: "live", last_heard_at: ago(5), halted: true, session: session("halted") }), NOW)).toBe(""); // the halt chip says Halted; this one never repeats it (bug 104)
+    expect(chipOf(repoOf({ liveness: "live", last_heard_at: ago(5), halted: true, halt_pending: true, session: session("running") }), NOW)).toBe("");
   });
   it("a call with no clock (an older caller) keeps the status word as it was", () => {
     expect(chipOf(repoOf({ liveness: "live", last_heard_at: ago(6 * 3600), session: session("running") }))).toBe("Live");
