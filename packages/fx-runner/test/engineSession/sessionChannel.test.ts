@@ -66,7 +66,7 @@ describe("a start with the channel", () => {
     expect(r.issued[0]?.every((b) => b === 0), "the runner's copy of the credential is zeroed").toBe(true);
     const machine = r.machines.get(NAME)!;
     const config = JSON.parse(readFileSync(path.join(machine.root, "sandbox", ".fx-engine", "session.json"), "utf8")) as Record<string, unknown>;
-    expect(config).toEqual({ repo_gh_id: "77", repo_checkout: machine.guest.paths.workspace, runner_id: RUNNER_ID, cloud_origin: "https://cloud.fictional.invalid" });
+    expect(config).toEqual({ repo_gh_id: "77", repo_checkout: machine.guest.paths.workspace, runner_id: RUNNER_ID, repo_slug: "acme/widgets", cloud_origin: "https://cloud.fictional.invalid" });
     expect(JSON.stringify(r.reports)).not.toContain(TOKEN);
     expect(r.log.join("\n")).not.toContain(TOKEN);
   });

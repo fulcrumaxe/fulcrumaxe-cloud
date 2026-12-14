@@ -31,6 +31,7 @@ import { keyringFor, type PinnedKeyrings } from "../keyring.js";
 import { openAnsweredStore } from "./answered.js";
 import { openLoopPauseStore } from "./loopPause.js";
 import { askLine } from "./askNet.js";
+import { fetchArgs, originArgs, repoHttpsUrl } from "./checkoutOrigin.js";
 import { ghConfigDirOf, wipeGhHosts, writeGhHosts } from "./ghConfig.js";
 import { prepareGhShim } from "./ghShim.js";
 import type { ProcessSpec } from "./inboxReader.js";
@@ -201,14 +202,15 @@ export function createGuestSession(options: GuestSessionOptions): GuestSession {
   };
   let ticks: GuestTicks | undefined;
   const outcomes = openHostLog(dir, rt.uid, SPOOL_MAX_BYTES, OUTCOMES_FILE);
-  const config = (): { repo_gh_id: string; repo_checkout: string; runner_id?: string; cloud_origin?: string } | undefined => {
+  const config = (): { repo_gh_id: string; repo_checkout: string; runner_id?: string; cloud_origin?: string; repo_slug?: string } | undefined => {
     try {
-      const raw = readJsonNoFollow(dir, SESSION_CONFIG_FILE, rt.uid) as { repo_gh_id?: unknown; repo_checkout?: unknown; runner_id?: unknown; cloud_origin?: unknown } | null | undefined;
+      const raw = readJsonNoFollow(dir, SESSION_CONFIG_FILE, rt.uid) as { repo_gh_id?: unknown; repo_checkout?: unknown; runner_id?: unknown; cloud_origin?: unknown; repo_slug?: unknown } | null | undefined;
       const id = raw?.repo_gh_id;
       const checkout = raw?.repo_checkout;
       const short = (v: unknown): string | undefined => (typeof v === "string" && v.length > 0 && v.length <= 256 ? v : undefined);
       const [runner, origin] = [short(raw?.runner_id), short(raw?.cloud_origin)];
-      return typeof id === "string" && isRepoGhId(id) && typeof checkout === "string" && path.isAbsolute(checkout) && path.normalize(checkout) === checkout ? { repo_gh_id: id, repo_checkout: checkout, ...(runner === undefined ? {} : { runner_id: runner }), ...(origin === undefined ? {} : { cloud_origin: origin }) } : undefined;
+      const slug = repoHttpsUrl(raw?.repo_slug) === undefined ? undefined : (raw?.repo_slug as string);
+      return typeof id === "string" && isRepoGhId(id) && typeof checkout === "string" && path.isAbsolute(checkout) && path.normalize(checkout) === checkout ? { repo_gh_id: id, repo_checkout: checkout, ...(slug === undefined ? {} : { repo_slug: slug }), ...(runner === undefined ? {} : { runner_id: runner }), ...(origin === undefined ? {} : { cloud_origin: origin }) } : undefined;
     } catch {
       // fx-swallow-ok: a config that cannot be read safely is no config; the tick answers `no_session_config` and nothing is started
       return undefined;
@@ -339,6 +341,27 @@ export function createGuestSession(options: GuestSessionOptions): GuestSession {
     return made;
   }
 
+  /**
+   * D#587 bug 113: the checkout gets its `origin`, tracking and credential helper (checkoutOrigin.ts) before the host starts, and then its real history in the background. A slug that is missing or not a plain one,
+   * or a runtime with no process runner, skips it with one fixed line; a step that fails is logged and never fails the start (the engine then reports the missing remote itself, as before).
+   */
+  async function giveOrigin(slug: string | undefined, checkout: string): Promise<void> {
+    const run = rt.runProcess;
+    const url = repoHttpsUrl(slug);
+    if (run === undefined || url === undefined) {
+      void log.write(`engine session origin: skipped (${run === undefined ? "no process runner" : "no valid repository name in the session config"})\n`);
+      return;
+    }
+    const spec = (made: { file: string; args: string[] }, timeoutMs: number): ProcessSpec => ({ ...made, cwd: checkout, env: hostEnv(), timeoutMs });
+    const ok = await run(spec(originArgs(url), 30_000)).catch(() => false);
+    void log.write(`engine session origin: ${ok ? "set" : "failed"}\n`);
+    if (!ok) return;
+    void run(spec(fetchArgs(), 15 * 60_000)).then(
+      (fetched) => void log.write(`engine session origin: history fetch ${fetched ? "done" : "failed"}\n`),
+      () => void log.write("engine session origin: history fetch failed\n"),
+    );
+  }
+
   async function tick(kind: (typeof TICK_KINDS)[number], name: string | undefined): Promise<ChannelReply> {
     if (!operating) return fail("stopped");
     if (ended !== undefined) return fail("host_ended", ended);
@@ -346,6 +369,7 @@ export function createGuestSession(options: GuestSessionOptions): GuestSession {
     if (!started) {
       const cfg = config();
       if (cfg === undefined) return fail("no_session_config");
+      await giveOrigin(cfg.repo_slug, cfg.repo_checkout);
       const result = await supervisor.start();
       if (!result.ok) return fail("refused", result.reason);
       started = first = true;

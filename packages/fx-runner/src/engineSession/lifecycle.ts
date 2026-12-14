@@ -402,6 +402,7 @@ export function createEngineSessionHandlers(deps: EngineSessionDeps): { engine_s
       const { name, port } = p;
       let made: "none" | "new" | "woken" = "none";
       let copy: SetupRepoCopy | undefined;
+      let slug: string | undefined; // D#587 bug 113: the repository's own `owner/name`, from the runner's lookup (never from the model), for the session config
       deps.sessions?.clear(job.repo_gh_id); // a start that does not reach `done` leaves no registered session behind (the disk it replaces is gone or stopped)
       try {
         await admit(job, p);
@@ -446,11 +447,16 @@ export function createEngineSessionHandlers(deps: EngineSessionDeps): { engine_s
         await guest.updateNetworkPolicy(engineSessionPolicy()).catch(() => p.fail("session_create", "vm_egress_unavailable", "policy"));
         await p.say("session_create", "ok");
 
-        if (mode === "resumed") await p.say("seed", "skipped");
-        else {
+        if (mode === "resumed") {
+          // a kept checkout may predate its origin: the slug is looked up again, and a lookup that fails only leaves the config without one (the supervisor then logs that it set no origin)
+          const known = await deps.repoOf(job.repo_gh_id).catch(() => undefined);
+          if (known !== undefined) slug = `${known.owner}/${known.name}`;
+          await p.say("seed", "skipped");
+        } else {
           await p.say("seed", "started");
           const who = await deps.repoOf(job.repo_gh_id);
           if (who === undefined) await p.fail("seed", "vm_workspace_failed", "repo");
+          slug = `${(who as { owner: string }).owner}/${(who as { name: string }).name}`;
           copy = await deps.repos.open({ repoId: job.repo_gh_id, owner: (who as { owner: string }).owner, name: (who as { name: string }).name, baseSha: job.args.at_sha, mode: "pr", signal }).catch(() => p.fail("seed", "vm_workspace_failed", "repo"));
           await sendWorkspace(guest, (copy as SetupRepoCopy).archive, deps.paths ?? DEFAULT_GUEST_PATHS).catch((error: unknown) => p.fail("seed", "vm_workspace_failed", error instanceof GuestWorkspaceError ? error.code : (error as { code?: unknown } | null)?.code === APPARMOR_BWRAP_PROFILE ? APPARMOR_BWRAP_PROFILE : "workspace"));
           await importCarry(p, guest, job);
@@ -484,7 +490,7 @@ export function createEngineSessionHandlers(deps: EngineSessionDeps): { engine_s
           }
           await p.say("credentials", "ok");
           await p.say("supervisor", "started");
-          const config = { repo_gh_id: String(job.repo_gh_id), repo_checkout: (deps.paths ?? DEFAULT_GUEST_PATHS).workspace, runner_id: deps.runnerId, ...(deps.cloudOrigin === undefined ? {} : { cloud_origin: deps.cloudOrigin }) };
+          const config = { repo_gh_id: String(job.repo_gh_id), repo_checkout: (deps.paths ?? DEFAULT_GUEST_PATHS).workspace, runner_id: deps.runnerId, ...(slug === undefined ? {} : { repo_slug: slug }), ...(deps.cloudOrigin === undefined ? {} : { cloud_origin: deps.cloudOrigin }) };
           await guest.writeFiles([{ path: `${deps.engineDir ?? GUEST_ENGINE_DIR}/session.json`, content: JSON.stringify(config), mode: 0o600 }]).catch(() => p.fail("supervisor", "vm_boot_failed", "config"));
           await p.channel.tick("loop").catch(() => p.fail("supervisor", "vm_boot_failed", "supervisor"));
           await p.say("supervisor", "ok");
