@@ -50,6 +50,12 @@ const ALLOWLIST: ReadonlyArray<{ fn: string; owner: string; reason: string }> = 
       "1133 (D#845 MC-6a1): the BEFORE INSERT trigger on machine_jobs that refuses an engine_session_start for a machine whose managed server is parking, park_failed, parked or starting. Every start (the person's, the four system causes, a move's) is one insert there, and the system issuer has no account in its session, so it must read managed_servers across accounts, which no tenant role may. SECURITY DEFINER, owned by the NOLOGIN role that holds that four-column read (the same shape as 1123's state_carry_start_guard), pinned search_path; called outside a trigger it only raises.",
   },
   {
+    fn: 'engine_halt_start_guard()',
+    owner: 'engine_start_definer',
+    reason:
+      "1220 (D#587 bug 102): the BEFORE INSERT trigger on machine_jobs that refuses an engine_session_start for a halted repo, for every writer (the system issuers have no account in their session, so it reads engine_repo_controls across accounts, which no tenant role may). SECURITY DEFINER, owned by the NOLOGIN role that holds that three-column read (the same shape as 1133's machine_park_start_guard), pinned search_path; called outside a trigger it only raises.",
+  },
+  {
     fn: 'project_drafts_from_public_derive()',
     owner: 'project_drafts_owner',
     reason:

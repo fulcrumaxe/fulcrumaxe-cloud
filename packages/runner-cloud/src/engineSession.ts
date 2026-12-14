@@ -5,6 +5,7 @@ import { markRunnerWork } from "@fx/core/src/pendingWork.js";
 import { lockEngineQuantity } from "@fx/core/src/onboarding/liveEngines.js";
 import { engineCoverageRefusal, readEngineCoverage } from "@fx/core/src/onboarding/engineCoverage.js";
 import { personalBindingHolds, readRepoGithubIdentity } from "@fx/db/src/repoGithubIdentity.js";
+import { lockEngineHaltForSession, readEngineHalts } from "@fx/db/src/engineHalt.js";
 import { readRepoVisibility } from "./repoPrivacy.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { RunnerHttpError, pgCode, type RunnerCloudDeps, type RunnerHttpResponse, type SessionPrincipal } from "./http.js";
@@ -23,6 +24,8 @@ import { carryPending, openCarry } from "./stateCarryMove.js";
  *
  * A START passes three gates, in this order, and is refused before anything is signed:
  *   1. coverage   402 `plan_required` (no engine plan, or the plan ended), 402 `account_held`. The engine already sits in the plan's count (it is placed), so `engine_quantity` is not a refusal at `live <= quantity`; above it (a downgrade) only a placement among the oldest `quantity` by `(placed_at, repo_id)` may start, any other gets 402 `engine_quantity`.
+ *   1b. halt      409 `halted` (D#587 bug 102): a halted repo is not started; a person clears the halt first. Read through the halt's own lock before the repo's advisory lock (the order the halt route takes them in), so a halt
+ *                 and a start are serialized: the start is refused, or it is issued first and the halt's stop job follows it.
  *   2. operate    409 `operate_off`. Operate is one switch per account, and a repo is operated only when watch, operate and the repo's own tick are all on. The issuer reads `operate_enabled` and `operate_epoch` with `SELECT ... FOR SHARE` on the account's settings row in the issuing transaction and signs
  *                 that epoch. An off takes the row lock, so an issue and an off are serialized: the start is refused, or it is issued first and the off's trigger supersedes it (migration 1066).
  *   3. the runner's own admission (one engine per machine, memory) is the runner's, on the signed job.
@@ -214,6 +217,7 @@ export async function issueEngineSessionStart(deps: RunnerCloudDeps, principal: 
     await requireOwnerOrAdmin(client);
     const target = await loadSessionTarget(client, accountId, repoId);
     await requireEngineCoverage(client, accountId, repoId);
+    if ((await readEngineHalts(client, [repoId])).get(repoId)?.halted === true) throw haltedRefusal();
     if (!(await readOperate(client, accountId, false)).enabled || !(await repoOperated(client, accountId, repoId))) throw refuse(409, "operate_off", "operate is off, so the engine cannot be started");
     // Bug 16: a start the machine would never be offered is refused now, by name, not issued to expire unseen.
     const cannot = await engineStartRefusal(client, target);
@@ -242,6 +246,8 @@ export async function issueEngineSessionStart(deps: RunnerCloudDeps, principal: 
   }
   const issued = await asPerson(() => tenant(async (client) => {
     await requireOwnerOrAdmin(client);
+    // D#587 bug 102: the halt, read through its lock and held until this start commits, BEFORE the repo's advisory lock: the halt route takes the marker first and the advisory lock second, so the two never wait on each other in a circle.
+    if (await lockEngineHaltForSession(client, repoId)) throw haltedRefusal();
     // One issuer per repo at a time, so two clicks issue one start.
     await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`engine_session:${accountId}:${repoId}`]);
     // FU-229: the switches and the ticked set are held for this transaction (the account's bridge lock, shared; every writer of either takes it exclusively), so an untick or an off either committed before the gates
@@ -288,6 +294,50 @@ export async function issueStopOrDeleteLocked(
   return { job_id: jobId, kind, operate_epoch: epoch, already_issued: false };
 }
 
+const haltedRefusal = (): RunnerHttpError => refuse(409, "halted", "the engine is halted; clear the halt before starting it");
+
+/**
+ * D#587 bug 102: the stop a halt sends to an engine SESSION. A session has no host process or halt file for the runner's kill path (its bridge's controls are a no-op), so a halt reaches it as an `engine_session_stop` with the reason
+ * `halt`: the runner wipes the credential, ends the supervisor and its host through the channel, then the unit or VM, and reports `done` only when nothing survived. Runs inside the halt's own tenant transaction, after the marker was set
+ * (the order the start gate also takes: marker, then the repo's advisory lock). Null, and nothing issued, when the repo is not placed, its machine was removed, or the machine never had a session of it (a machine host is halted
+ * through its bridge's controls instead). A stop already waiting is returned, not issued twice.
+ */
+export async function issueHaltStopLocked(client: PoolClient, deps: RunnerCloudDeps, signer: Awaited<ReturnType<typeof signerOf>>, accountId: string, repoId: string, opts: { repeat?: boolean } = {}): Promise<IssuedSessionJob | null> {
+  await lockEngineSession(client, accountId, repoId);
+  let target: SessionTarget;
+  try {
+    target = await loadSessionTarget(client, accountId, repoId);
+  } catch (error) {
+    if (error instanceof RunnerHttpError && error.status === 409) return null; // not placed, or its machine removed: no session to stop
+    throw error;
+  }
+  if (!(await hadSession(client, accountId, target))) return null;
+  // A repeat halt (the person pressed Halt again) retries only a halt that is not applied yet: once the placed machine's newest done session job is a stop or a delete that ended after the halt was set, nothing is issued.
+  if (opts.repeat === true && (await haltStopDone(client, accountId, target))) return null;
+  return issueStopOrDeleteLocked(client, deps, signer, accountId, target, "engine_session_stop", "halt");
+}
+
+/** True when the placed machine's newest done session job (start, stop or delete) is a stop or a delete that ended at or after the halt was set: the halt is applied (the same rule the repo list uses). */
+async function haltStopDone(client: PoolClient, accountId: string, t: SessionTarget): Promise<boolean> {
+  return (await client.query<{ done: boolean }>(
+    `SELECT COALESCE((SELECT j.kind IN ('engine_session_stop', 'engine_session_delete') AND j.ended_at >= c.halted_at
+                        FROM machine_jobs j WHERE j.account_id = $1 AND j.repo_id = $2 AND j.runner_id = $3 AND j.kind IN ('engine_session_start', 'engine_session_stop', 'engine_session_delete') AND j.state = 'done' AND j.ended_at IS NOT NULL
+                       ORDER BY j.ended_at DESC, j.id DESC LIMIT 1), false) AS done
+       FROM engine_repo_controls c WHERE c.account_id = $1 AND c.repo_id = $2 AND c.halted_at IS NOT NULL`,
+    [accountId, t.repoId, t.runnerId],
+  )).rows[0]?.done === true;
+}
+
+/** What the halt route runs inside its transaction for a session engine (`issueHaltStopLocked` with the signer bound). */
+export type SessionHaltStop = (client: PoolClient, accountId: string, repoId: string, opts?: { repeat?: boolean }) => Promise<IssuedSessionJob | null>;
+/** The halt route's stopper, with the signer looked up once, before the halt's transaction opens. Null when the cloud cannot sign a job now: the halt still sets its marker. */
+export async function sessionHaltStopper(deps: RunnerCloudDeps): Promise<SessionHaltStop | null> {
+  const signer = (await deps.engineCommandSigner?.()) ?? null;
+  if (signer?.signMachineJob === undefined) return null;
+  const bound = signer as Awaited<ReturnType<typeof signerOf>>;
+  return (client, accountId, repoId, opts = {}) => issueHaltStopLocked(client, deps, bound, accountId, repoId, opts);
+}
+
 /** The per-repo lock every issuer takes, so two clicks issue one job. */
 export const lockEngineSession = (client: PoolClient, accountId: string, repoId: string): Promise<unknown> =>
   client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`engine_session:${accountId}:${repoId}`]);
@@ -329,7 +379,7 @@ export const issueEngineSessionDelete = async (deps: RunnerCloudDeps, principal:
   (await issueStopOrDelete(deps, principal, repoId, "engine_session_delete", null)) as IssuedSessionJob;
 
 /**
- * POST /api/v1/engine/repos/:id/start. An owner or admin on a session (the route takes no token): issues `engine_session_start` for the repo's placed engine, behind the coverage and operate gates.
+ * POST /api/v1/engine/repos/:id/start. An owner or admin on a session (the route takes no token): issues `engine_session_start` for the repo's placed engine, behind the coverage, halt and operate gates.
  * 200 `{job_id, kind, operate_epoch, already_issued}`.
  */
 export async function startEngine(deps: RunnerCloudDeps, principal: SessionPrincipal, repoId: string): Promise<RunnerHttpResponse> {

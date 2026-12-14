@@ -617,6 +617,8 @@ describe('audit_write / audit_write_system: append-only, unforgeable audit_log (
         '1217_app_marketplace_submissions.sql',
         // 1218 (bug 93) adds a column and a column grant to 1035's machine_login_requests and 1070's machine_commands, so it goes with them.
         '1218_machine_login_purpose.sql',
+        // 1220 (D#587 bug 102) restates 1202's start issuers and listers, adds functions to 1100's role and a policy on 1031's engine_repo_controls, so it goes with them.
+        '1220_engine_start_halt_gate.sql',
       ];
       const AUDIT_WRITE_MIGRATIONS = allFiles.filter(
         (f) => BUILDS_ON_HELD_BACK.includes(f) || isAuditWriteMigration(readFileSync(path.join(DEFAULT_MIGRATIONS_DIR, f), 'utf8')),

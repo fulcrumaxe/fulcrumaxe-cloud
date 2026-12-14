@@ -425,7 +425,7 @@ function mountApp(contentEl, launchArg) {
     return h("li", { class: "runners-row", "data-testid": "runners-machine", "data-state": m.live ? "live" : "offline", "data-runner-id": m.id },
       h("h3", { class: "runners-name", "data-testid": "runners-machine-name" }, h("bdi", null, m.name)),
       h("p", { class: "runners-state" }, h("span", { "data-testid": "runners-machine-tier" }, tierText(m.tier, m.kvm)), " · ", h("span", { "data-testid": "runners-machine-live" }, m.live ? "Online" : "Offline")),
-      h("dl", { class: "runners-facts" }, ...line("Kind", m.kind), ...line(m.tier === "microvm" ? "Claude token" : "Claude", m.claude ? "yes" : "no"), ...line("Capacity", h("span", { "data-testid": "runners-machine-capacity" }, m.running === null ? "Free" : ["Running ", h("bdi", null, m.running)]))),
+      h("dl", { class: "runners-facts" }, ...line("Kind", m.kind), ...line(m.tier === "microvm" ? "Claude token" : "Claude", m.claude ? "yes" : "no"), ...line("Capacity", h("span", { "data-testid": "runners-machine-capacity" }, m.running === null ? "Free" : ["Used by ", h("bdi", null, m.running)]))),
       machineControls(m),
       n ? h("p", { class: n.bad ? "runners-error" : "runners-muted", role: n.bad ? "alert" : "status", "data-testid": "runners-machine-note" }, n.text) : null,
       needsVmInstall(m.tier, m.kvm) ? h("div", { class: "runners-vminstall", "data-testid": "runners-machine-vminstall" }, h("p", null, ...vmInstallNodes(h, m.name)),

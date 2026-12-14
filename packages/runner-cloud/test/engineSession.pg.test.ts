@@ -9,7 +9,7 @@ import {
   HELLO_PATH, issueEngineSessionDelete, issueEngineSessionStart, issueEngineSessionStop, machineJobClaimRun, runnerHello, startEngine,
   type RunnerCloudDeps, type RunPullRequestPort,
 } from "../src/index.js";
-import { hadSession, loadSessionTarget, pendingJob, readOperate } from "../src/engineSession.js";
+import { hadSession, issueHaltStopLocked, loadSessionTarget, pendingJob, readOperate, sessionHaltStopper } from "../src/engineSession.js";
 import { harness, newKey, registerKey, respond, signed, type Harness, type TestKey } from "./helpers.js";
 
 const HEAD = "d".repeat(40);
@@ -365,6 +365,73 @@ describe("engine session issuers and gates [pg]", () => {
       expect((await h.admin.query<{ state: string }>("SELECT state FROM machine_jobs WHERE id = $1", [issued.job_id])).rows[0]!.state).toBe("superseded");
       expect(await epochOf(r)).toBe(2);
       expect(await refusal(start(r))).toEqual({ status: 409, code: "operate_off" });
+    });
+  });
+
+  describe("D#587 bug 102: a halt stops an engine session, and a halted repo is not started", () => {
+    const haltMarker = (r: Rig) => h.admin.query("INSERT INTO engine_repo_controls (account_id, repo_id, halted_at, halt_action_id, halt_epoch) VALUES ($1, $2, now(), $3, 1)", [r.who.accountId, r.who.repoId, randomUUID()]);
+    const clearMarker = (r: Rig) => h.admin.query("UPDATE engine_repo_controls SET halted_at = NULL, halt_action_id = NULL WHERE repo_id = $1", [r.who.repoId]);
+    const finish = (id: string) => h.admin.query("UPDATE machine_jobs SET state = 'done', delivered_at = now(), last_progress_at = now(), last_seq = 1, last_step = 'done', ended_at = now() WHERE id = $1", [id]);
+    const asTenant = <T>(r: Rig, fn: (c: PoolClient) => Promise<T>) => withTenant(h.appPool, r.who.accountId, r.who.userId, fn);
+
+    it("start is refused 409 halted while the marker is set, before any job is signed; once cleared it starts", async () => {
+      const r = await rig();
+      await haltMarker(r);
+      const out = await start(r).then(() => null, (e: { status: number; code: string; message: string }) => e);
+      expect(out).toMatchObject({ status: 409, code: "halted" });
+      expect(out?.message).toContain("clear the halt");
+      expect(await jobsOf(r.who.accountId, "engine_session_start")).toEqual([]);
+      await clearMarker(r);
+      expect((await start(r)).kind).toBe("engine_session_start");
+    });
+
+    it("the halt's stop: a signed engine_session_stop with the reason halt for a repo whose machine had a session; a repeat returns the waiting stop", async () => {
+      const r = await rig();
+      const started = await start(r);
+      await finish(started.job_id);
+      const stopper = await sessionHaltStopper(depsFor());
+      expect(stopper).not.toBeNull();
+      const out = await asTenant(r, (c) => stopper!(c, r.who.accountId, r.who.repoId));
+      expect(out).toMatchObject({ kind: "engine_session_stop", already_issued: false });
+      expect(verifyMachineJob((await jobRow(out!.job_id)).job, keyring, r.runnerId)).toMatchObject({ kind: "engine_session_stop", repo_gh_id: r.ghRepoId, args: { reason: "halt" } });
+      const again = await asTenant(r, (c) => stopper!(c, r.who.accountId, r.who.repoId));
+      expect(again).toMatchObject({ job_id: out!.job_id, already_issued: true });
+      expect(await jobsOf(r.who.accountId, "engine_session_stop")).toHaveLength(1);
+    });
+
+    it("issues nothing for a repo that never had a session on its machine, an unplaced repo, or a removed machine; and no stopper without a signer", async () => {
+      const never = await rig();
+      const signer = (await depsFor().engineCommandSigner!()) as never;
+      expect(await asTenant(never, (c) => issueHaltStopLocked(c, depsFor(), signer, never.who.accountId, never.who.repoId))).toBeNull();
+      const unplaced = await rig({ place: false });
+      const stopper = (await sessionHaltStopper(depsFor()))!;
+      expect(await asTenant(unplaced, (c) => stopper(c, unplaced.who.accountId, unplaced.who.repoId))).toBeNull();
+      const gone = await rig();
+      await finish((await start(gone)).job_id);
+      await h.admin.query("UPDATE runners SET revoked_at = now() WHERE id = $1", [gone.runnerId]);
+      expect(await asTenant(gone, (c) => stopper(c, gone.who.accountId, gone.who.repoId))).toBeNull();
+      for (const x of [never, unplaced, gone]) expect(await jobsOf(x.who.accountId, "engine_session_stop")).toEqual([]);
+      expect(await sessionHaltStopper(depsFor({ engineCommandSigner: async () => null }))).toBeNull();
+    });
+
+    it("a start that holds the halt's lock makes a halt wait, and a halt that set the marker first makes the start refuse: the two are serialized", async () => {
+      const r = await rig();
+      const order: string[] = [];
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      // The start's own transaction is held open after its halt read (beforeInsert hook) while a halt tries to set the marker.
+      const startP = issueEngineSessionStart(depsFor(), as(r), r.who.repoId, { beforeInsert: async () => { order.push("start_inserted"); await held; } }).then(() => order.push("start_committed"));
+      await vi.waitFor(() => expect(order).toContain("start_inserted"));
+      const haltP = asTenant(r, async (c) => {
+        await c.query("SELECT halt_epoch FROM engine_halt_set($1::uuid)", [r.who.repoId]);
+        order.push("halt_set");
+      });
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      expect(order).toEqual(["start_inserted"]);
+      release();
+      await Promise.all([startP, haltP]);
+      expect(order).toEqual(["start_inserted", "start_committed", "halt_set"]);
+      expect(await refusal(start(r))).toEqual({ status: 409, code: "halted" });
     });
   });
 

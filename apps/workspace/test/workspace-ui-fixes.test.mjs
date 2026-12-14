@@ -77,6 +77,21 @@ describe("the remedy for a quiet engine names what is known", () => {
     expect(v.state).toBe("engine_quiet");
     expect(v.banner).not.toMatch(/restart the runner/i);
   });
+  it("D#587 bug 100: an engine session started from the cloud gets no engine-host advice in the halt section or the live banner; a machine host keeps it", () => {
+    const sess = { state: "stale", last_start_mode: "created", last_start_at: ago(7200), stopped_reason: null, state_at: ago(7200) };
+    const st = { settings: { canEdit: true }, op: { confirmHalt: null, haltNote: "", stopBusy: false } };
+    const repo = repoOf({ liveness: "live", last_heard_at: ago(3600), session: sess });
+    const halt = describeHalt(st, repo, NOW);
+    expect(halt.text).toBe(HALT_WORDS.none);
+    expect(halt.text).not.toMatch(/engine-host/);
+    const w = { repoId: repo.id, leaseId: "L", leaseUntil: NOW + 60000, startedAt: NOW - 120000, posting: false, command: "held", machine: "online", postedAt: NOW - 100000, cap: null, ended: false, summary: false, streamOpen: true, streamHealthy: true, leaseOk: true, polling: false, older: "", tickAt: 0 };
+    const v = watchView(w, repo, NOW);
+    expect(v.state).toBe("engine_quiet");
+    expect(v.banner).toBe(WATCH_WORDS.sessionQuiet(hm(ago(3600))));
+    expect(v.banner).not.toMatch(/engine-host/);
+    const host = repoOf({ liveness: "live", last_heard_at: ago(3600) });
+    expect(watchView({ ...w, repoId: host.id }, host, NOW).banner).toMatch(/engine-host status/);
+  });
 });
 
 describe("the log panel's held-back lines agree with what the loader can do", () => {

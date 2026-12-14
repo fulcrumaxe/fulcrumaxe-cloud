@@ -73,6 +73,7 @@ const exportsOf = (): string[] =>
 const ROUTE_ARRAYS = ['engine.ts#engineRoutes', 'engine-commands.ts#engineCommandRoutes', 'engine-bridge-connect.ts#engineBridgeConnectRoutes', 'engine-decisions.ts#engineDecisionRoutes', 'engine-halt.ts#engineHaltRoutes', 'enginePlan.ts#enginePlanRoutes', 'engine-watch.ts#engineWatchRoutes'];
 const HELPER_EXPORTS: Record<string, string> = {
   'engine.ts#engineSettingsDeps': 'the GitHub visibility seam, not a route',
+  'engine-halt.ts#engineHaltDeps': 'the session-stop seam the halt route calls (D#587 bug 102), not a route',
 };
 
 describe('engine route auth meta-test [pg]', () => {

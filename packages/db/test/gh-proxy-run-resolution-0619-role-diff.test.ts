@@ -97,6 +97,8 @@ describe('migration 0619: app_user and partner_user column privileges are unchan
     // 1202 (D#587 bug 16) restates 1138's and 1140's start issuers over 1100's role, so it goes with them.
     NEEDS_0619_COLUMNS.push('1202_engine_start_reissue.sql');
     NEEDS_0619_COLUMNS.push('1205_engine_update_completes.sql');
+    // 1220 (D#587 bug 102) restates 1202's start issuers and listers over 1100's role, so it goes with them.
+    NEEDS_0619_COLUMNS.push('1220_engine_start_halt_gate.sql');
     NEEDS_0619_COLUMNS.push('1150_column_scoped_writes.sql');
     NEEDS_0619_COLUMNS.push('1151_setup_install_fence.sql');
     // 1185 (PH-3.13 H6d) grants and polices every table with an account_id column, among them ones created by files held back above, so it runs after the partial database too.

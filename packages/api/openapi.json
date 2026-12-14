@@ -65573,7 +65573,7 @@
       "post": {
         "operationId": "haltEngineRepo",
         "summary": "Halt one repo's engine: it is stopped on the runner, every decide is refused, and only a person can clear it",
-        "description": "Sets the repo's halt marker and adds one to its `halt_epoch`, under a row lock, so a decide or start-like command in flight either committed before it or is refused after it. Writes `engine_halt.set` in the same transaction and wakes the account's runners. A repeat while halted answers 200 with the same epoch and writes nothing. Owner or admin, session only.",
+        "description": "Sets the repo's halt marker and adds one to its `halt_epoch`, under a row lock, so a decide or start-like command in flight either committed before it or is refused after it. For an engine session on its placed machine it also issues that session a stop with the reason `halt` in the same transaction. Writes `engine_halt.set` in the same transaction and wakes the account's runners. A repeat while halted answers 200 with the same epoch and writes no audit row; while the halt is not applied yet it issues the session's stop again if none is waiting (a stop that failed is retried this way). Owner or admin, session only.",
         "security": [
           {
             "session": []

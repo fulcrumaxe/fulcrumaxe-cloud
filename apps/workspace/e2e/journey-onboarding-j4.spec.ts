@@ -81,7 +81,7 @@ test("J4.1 /link?code= leaves the field empty, and the second machine is linked 
 test("J4.2 the new machine has 0 claimable jobs and no project", async ({ page }) => {
   await tab(page, "machines");
   await expect(fact(card(page, nameB), "Capacity")).toHaveText("Free");
-  await expect(fact(card(page, nameA), "Capacity")).toHaveText(`Running ${A}`);
+  await expect(fact(card(page, nameA), "Capacity")).toHaveText(`Used by ${A}`);
   await tab(page, "fleet");
   await expect(fact(runner(page, nameB), "Repos")).toHaveText("No repos");
   await expect(fact(runner(page, nameB), "Running now")).toHaveText("Nothing");
@@ -97,8 +97,8 @@ test("J4.3 project B goes to the second machine; each machine lists only its own
   await expect(ob(page, "ob-pick-placed")).toBeVisible();
   await reload(page, "runners");
   await tab(page, "machines");
-  await expect(fact(card(page, nameB), "Capacity")).toHaveText(`Running ${B}`);
-  await expect(fact(card(page, nameA), "Capacity")).toHaveText(`Running ${A}`);
+  await expect(fact(card(page, nameB), "Capacity")).toHaveText(`Used by ${B}`);
+  await expect(fact(card(page, nameA), "Capacity")).toHaveText(`Used by ${A}`);
   await tab(page, "fleet");
   await expect(fact(runner(page, nameB), "Repos")).toHaveText(B);
   await expect(fact(runner(page, nameA), "Repos")).toHaveText(A);
@@ -134,7 +134,7 @@ test("J4.4 a third placement on the J1 machine is not offered, the cloud answers
   ledger(J, "third_placement_machine_single_project", 1, "api");
   await reload(page, "runners");
   await tab(page, "machines");
-  await expect(fact(card(page, nameA), "Capacity")).toHaveText(`Running ${A}`);
+  await expect(fact(card(page, nameA), "Capacity")).toHaveText(`Used by ${A}`);
   await openApp(page, "onboarding");
   await expect(ob(page, "ob-pick-repo").filter({ hasText: C })).toHaveCount(1);
   ledger(J, "third_project_placed", false);

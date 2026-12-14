@@ -197,6 +197,7 @@ export async function readEngineRepos(client: PoolClient, accountId?: string): P
             a.heard_at, a.sessions, (rn.revoked_at IS NOT NULL) AS revoked, rs.name AS runner_set_name,
             COALESCE(NULLIF(ru.name, ''), NULLIF(ru.github_login, ''), $1) AS registrant, EXTRACT(EPOCH FROM (now() - a.heard_at))::float8 AS heard,
             (c.halted_at IS NOT NULL) AS halted, c.halted_at, COALESCE(c.halt_epoch, 0) AS halt_epoch, ap.applied_epoch,
+            (hj.kind IN ('engine_session_stop', 'engine_session_delete') AND hj.ended_at >= c.halted_at) AS halt_stopped,
             hm.user_id AS halted_by_id, COALESCE(NULLIF(hu.name, ''), NULLIF(hu.github_login, ''), $1) AS halted_by_name,
             COALESCE(gi.identity, 'app') AS github_identity, (gi.restart_pending_at IS NOT NULL) AS restart_pending, b.account_id, sj.job_kind, sj.job_state, sj.job_stop_reason, sj.job_failure_code, sj.job_failure_reason, sj.job_at, ${SANDBOX_UP_SQL} AS sandbox_up
        FROM engine_bridge_repos b
@@ -215,6 +216,13 @@ export async function readEngineRepos(client: PoolClient, accountId?: string): P
        -- The newest epoch the runner reported applying, from the repo's sessions (the bridge session carries it). Only looked up while halted.
        LEFT JOIN LATERAL (SELECT max((ev.body->>'halt_epoch')::int) AS applied_epoch FROM engine_events ev JOIN engine_sessions es ON es.id = ev.session_id
                            WHERE ev.account_id = b.account_id AND es.account_id = b.account_id AND c.halted_at IS NOT NULL AND es.repo_id = b.repo_id AND ev.kind = 'halt_applied') ap ON true
+       -- D#587 bug 102: an engine session is halted by a stop job (the halt route issues one), and its runner sends no halt_applied. The halt is applied once the repo's newest done session job is a stop or a delete that
+       -- ended after the halt was set, on the machine the repo is placed on: that machine has confirmed that nothing of the session runs, and nothing was started since. Only looked up while halted.
+       LEFT JOIN LATERAL (SELECT j.kind, j.ended_at FROM machine_jobs j
+                           WHERE j.account_id = b.account_id AND j.repo_id = b.repo_id AND c.halted_at IS NOT NULL AND j.kind IN ('engine_session_start', 'engine_session_stop', 'engine_session_delete')
+                             AND j.runner_id = (SELECT pl.runner_id FROM project_placements pl WHERE pl.account_id = b.account_id AND pl.repo_id = b.repo_id)
+                             AND j.state = 'done' AND j.ended_at IS NOT NULL
+                           ORDER BY j.ended_at DESC, j.id DESC LIMIT 1) hj ON true
        -- The repo's newest session job: a stop that failed or went unanswered shows as stop_failed while the sandbox is up. Nothing is stamped.
        ${SESSION_JOB_LATERAL}
       ORDER BY full_name NULLS LAST, r.id`,
@@ -251,7 +259,7 @@ export async function readEngineRepos(client: PoolClient, accountId?: string): P
     watch_enabled: r.watch_enabled ?? false,
     operate_enabled: r.operate_enabled ?? false,
     halted: r.halted === true,
-    halt_pending: haltPending({ halted: r.halted === true, halt_epoch: Number(r.halt_epoch) }, r.applied_epoch === null || r.applied_epoch === undefined ? null : Number(r.applied_epoch)),
+    halt_pending: haltPending({ halted: r.halted === true, halt_epoch: Number(r.halt_epoch) }, r.halt_stopped === true ? Number(r.halt_epoch) : r.applied_epoch === null || r.applied_epoch === undefined ? null : Number(r.applied_epoch)),
     halted_at: iso(r.halted_at),
     halted_by: r.halted_by_id === null || r.halted_by_id === undefined ? null : { id: r.halted_by_id, display_name: r.halted_by_name },
     halt_epoch: Number(r.halt_epoch),

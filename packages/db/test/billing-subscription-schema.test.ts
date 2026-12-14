@@ -53,6 +53,8 @@ AFTER_MIGRATION.push('1213_memory_sync_additions.sql');
 AFTER_MIGRATION.push('1215_twin_create_requests.sql');
 // 1217 (D#473 FA-17) restates 1215's account_purge_tables() and grants account_purger on its three new tables, so it goes with 1185.
 AFTER_MIGRATION.push('1217_app_marketplace_submissions.sql');
+// 1220 (D#587 bug 102) restates 1202's start issuers and listers over 1100's role, so it runs after 1100 here too.
+AFTER_MIGRATION.push('1220_engine_start_halt_gate.sql');
 
 describe('accounts subscription schema (D#69 migration 0660)', () => {
   let adminPool: Pool;

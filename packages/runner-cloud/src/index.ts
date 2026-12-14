@@ -267,11 +267,14 @@ export {
   issueEngineSessionStart,
   issueEngineSessionStop,
   issueEngineSessionStopWhile,
+  issueHaltStopLocked,
+  sessionHaltStopper,
   startEngine,
   type EngineStopReason,
   type IssuedSessionJob,
   type StopHold,
   type PersonStopReason,
+  type SessionHaltStop,
 } from "./engineSession.js";
 export { issueMemoryRestore, restoreMemories, type IssuedMemoryRestore } from "./memoryRestore.js";
 export { TWIN_CREATE_FAILURE_WORDS, checkTwinCreateReady, eligibleTwinMachines, issueTwinCreate, readTwinCreate, twinCreatePhase, twinCreateProgressRun, type IssuedTwinCreate, type TwinCreateInput, type TwinCreateMachine, type TwinCreateRead, type TwinCreateReady } from "./twinCreate.js";

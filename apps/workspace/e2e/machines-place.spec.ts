@@ -169,7 +169,7 @@ test.describe("D#845 ON-28a: Machines places, moves and removes a project", () =
     await expect(pk(page, "continues")).toHaveText("Its setup continues in Team.");
     expect(m.places).toEqual([{ repo: R1, kind: "existing", runner_id: M1 }]);
     await press(page.locator('[data-testid="runners-place-close"]'));
-    await expect(desktop.locator('[data-testid="runners-machine-capacity"]')).toHaveText("Running acme/api");
+    await expect(desktop.locator('[data-testid="runners-machine-capacity"]')).toHaveText("Used by acme/api");
     await expect(t(page, "runners-machine-place")).toHaveCount(0);
     await expect(t(page, "runners-machine-switch")).toBeVisible();
     // Remove: the Repos app's words, one confirm, then the machine is free.
@@ -225,7 +225,7 @@ test.describe("D#845 ON-28a: Machines places, moves and removes a project", () =
     const m = mock({ machines: [{ id: M1, name: "Desktop", live: true, running: null }, { id: M2, name: "Studio", live: true, running: { repo_id: R2, name: "acme/web" } }] });
     const errors = await setup(page, m);
     await openMachines(page);
-    await expect(row(page, "Studio").locator('[data-testid="runners-machine-capacity"]')).toHaveText("Running acme/web");
+    await expect(row(page, "Studio").locator('[data-testid="runners-machine-capacity"]')).toHaveText("Used by acme/web");
     await expect(row(page, "Studio").locator('[data-testid="runners-machine-switch"]')).toBeVisible();
     await expect(row(page, "Studio").locator('[data-testid="runners-machine-remove"]')).toBeVisible();
     await press(row(page, "Desktop").locator('[data-testid="runners-machine-place"]'));
@@ -239,7 +239,7 @@ test.describe("D#845 ON-28a: Machines places, moves and removes a project", () =
     expect(m.moves).toEqual([{ repo: R2, to_runner_id: M1 }]);
     expect(m.places).toEqual([]);
     await press(page.locator('[data-testid="runners-place-close"]'));
-    await expect(row(page, "Desktop").locator('[data-testid="runners-machine-capacity"]')).toHaveText("Running acme/web");
+    await expect(row(page, "Desktop").locator('[data-testid="runners-machine-capacity"]')).toHaveText("Used by acme/web");
     await expect(row(page, "Studio").locator('[data-testid="runners-machine-capacity"]')).toHaveText("Free");
     await clean(page, errors);
   });

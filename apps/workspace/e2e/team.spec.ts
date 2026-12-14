@@ -2985,13 +2985,32 @@ test.describe("Team app", () => {
     expect(mock.checkouts).toEqual([]);
   });
 
-  test("a halted engine says when it stopped, and Start engine sends one POST", async ({ page }) => {
+  // D#587 bug 100: a session a runner restart ended (the machine's report no longer lists it, and no stop job ran) reads as stopped with no time, beside a second repo on another machine that still runs;
+  // Start engine is offered and sends one POST for the stopped repo only.
+  test("a session a runner restart ended reads The engine is stopped, and Start engine starts that repo only", async ({ page }) => {
+    const F = makeFixtures(Date.now());
+    const mock = operateOn({ settings: F.settings({ operate_enabled: true }), repos: [
+      F.repo({ operate_enabled: true, liveness: "stale", machine: "online", last_heard_at: AT_ISO, machine_name: "Studio laptop", setup: setupDone, session: sess("stopped", { state_at: null }) }),
+      F.repo({ repo_id: REPO_B, full_name: "acme-labs/site", operate_enabled: true, machine_name: "Build box", setup: setupDone, session: sess("running") }),
+    ] });
+    const { errors } = await setup(page, mock);
+    await open(page);
+    await expect(nextText(page)).toHaveText("The engine is stopped.");
+    await expect(t(page, "tm-chip")).toContainText("Stopped");
+    await expect(page.locator(WIN)).not.toContainText("engine-host");
+    await press(t(page, "tm-next-start"));
+    await expect.poll(() => mock.starts).toEqual([REPO_A]);
+    await clean(page, errors);
+  });
+
+  // D#587 bug 102: a halted engine offers no Start (the cloud refuses one while halted); the card says the halt is cleared first.
+  test("a halted engine says to clear the halt, and shows no Start engine", async ({ page }) => {
     const mock = stepRepo({ halted: true, session: sess("halted") });
     await setup(page, mock);
     await open(page);
-    await expect(nextText(page)).toHaveText(`Stopped ${hhmm(AT_ISO)}`);
-    await press(t(page, "tm-next-start"));
-    await expect.poll(() => mock.starts).toEqual([REPO_A]);
+    await expect(nextText(page)).toHaveText("The engine is halted. Clear the halt to start it again.");
+    await expect(t(page, "tm-next-start")).toHaveCount(0);
+    expect(mock.starts).toEqual([]);
   });
 
   test("a start the cloud refuses says why in fixed words, never the server's", async ({ page }) => {
@@ -3318,11 +3337,13 @@ test.describe("Team app", () => {
       const { errors } = await setup(page, mock, { clock: true });
       await open(page);
       await page.clock.runFor(40_000); // the view has had its 20 s to hear from the engine
-      const quiet = `The engine on this machine has not reported since ${clockOf(heard)}, though the machine itself is online. Details appear when it reports again. The cloud cannot tell whether the engine host was stopped on the machine or has stopped reporting; on the machine, run fx-runner engine-host status, and fx-runner engine-host resume if it says a person stopped it. Commands sent now are carried out only when the engine reports again, and can expire first.`;
+      // D#587 bug 100: this engine is a session the cloud started (mode "created"), so neither line tells the person to run fx-runner engine-host on the machine.
+      const quiet = `The engine on this machine has not reported since ${clockOf(heard)}, though the machine itself is online. Details appear when it reports again. Commands sent now are carried out only when the engine reports again, and can expire first.`;
       await expect(t(page, "tm-watch-engine-quiet")).toHaveText(quiet);
       await expect(pill(page)).toHaveAttribute("data-state", "engine_quiet");
       await expect(t(page, "tm-chip")).toHaveText(`Engine connection: Engine silent since ${clockOf(heard)}`);
-      await expect(t(page, "tm-next-text")).toHaveText(`The engine on Studio laptop has not reported since ${clockOf(heard)}, though the machine is online. The cloud cannot tell whether the engine was stopped there or has stopped reporting. On the machine, run fx-runner engine-host status, and fx-runner engine-host resume if a person stopped it.`);
+      await expect(t(page, "tm-next-text")).toHaveText(`The engine on Studio laptop has not reported since ${clockOf(heard)}, though the machine is online and still lists the engine as running. Details appear when it reports again.`);
+      await expect(page.locator(WIN)).not.toContainText("engine-host");
       await expect(t(page, "tm-op-offline")).toHaveCount(0); // commands wait for a machine that is there: no expiry warning
       await expect(t(page, "tm-watch-offline")).toHaveCount(0);
       for (const gone of [/machine is offline/i, /Machine offline/, /Start the runner on/, /DETAILS APPEAR WHEN IT RECONNECTS/i]) await expect(page.locator(WIN)).not.toContainText(gone);
@@ -3448,6 +3469,14 @@ test.describe("Team app: an engine that has gone quiet, held-back log lines, one
     await expect(t(page, "tm-chip")).toHaveText(/^Engine connection: Engine silent since \d\d:\d\d$/);
     await expect(t(page, "tm-chip")).not.toContainText("Live");
     await expect(page.locator(WIN)).not.toContainText(/restart the runner/i);
+    // D#587 bug 100: this engine is a session the cloud started, so the Halt panel gives no engine-host advice.
+    await expect(t(page, "tm-halt-text")).not.toContainText("engine-host");
+    expect(errors).toEqual([]);
+  });
+  test("silent machine host: the Halt panel says how to see a local stop on the machine", async ({ page }) => {
+    const { errors } = await setup(page, quiet({ session: session("running", { last_start_mode: null, last_start_at: null }) }));
+    await open(page);
+    await expect(t(page, "tm-chip")).toHaveText(/^Engine connection: Engine silent since \d\d:\d\d$/);
     await expect(t(page, "tm-halt-text")).toContainText("fx-runner engine-host status");
     expect(errors).toEqual([]);
   });
