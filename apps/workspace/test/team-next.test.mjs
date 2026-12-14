@@ -4,6 +4,7 @@
 // every chip row's exact copy and its action, who gets the button, the quota countdown, "Started fresh at HH:MM", the chip word of a stopped or starting session, the exact request each
 // button makes and every refusal in fixed words, and a click on the real button (the page is driven on the built output in e2e/team.spec.ts).
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { describeHalt } from "../apps/team/team-operate.js";
 import { REPOS_URL, SETTINGS_URL, chipOf, createTeam, createTeamApi, describe as describeState, readRepos } from "../apps/team/team-model.js";
 import { NEXT_WORDS, NO_OP, createOperate, describeNext, nextFailure, nextNodes, readCarry, readFacts, untilWords } from "../apps/team/team-operate.js";
 import { REPO_A, RUNNER_A, RUNNER_B, makeFixtures } from "./fixtures/team/fixtures.mjs";
@@ -278,6 +279,35 @@ describe("the chip word", () => {
     expect(chipOf(readRepos([item({ liveness: "live", session: session("running") })])[0])).toBe("Live");
     expect(chipOf(readRepos([item({ liveness: "stale", session: session("stale"), last_heard_at: AT })])[0])).toBe("Engine silent since " + clock(AT)); // the machine is online (the fixture default): the engine is silent, not the machine
     expect(chipOf(readRepos([item({ liveness: "never", session: session("never") })])[0])).toBe("Never connected");
+  });
+  it("D#587 bug 104: a halt is said once: the connection chip has no word while a halt is set or pending, and the halt chip carries it", async () => {
+    const heard = new Date(NOW - 5000).toISOString();
+    const states = [["not halted", {}, "Live", ""], ["halt pending", { halted: true, halt_pending: true }, "", "Halting…"], ["halted", { halted: true }, "", "Halted"],
+      ["halted, engine silent", { halted: true, liveness: "stale" }, "", "Halted"], ["halt cleared", { halted: false, halt_pending: false }, "Live", ""]];
+    for (const [name, extra, conn, halt] of states) {
+      const r = await rig(item({ liveness: "live", last_heard_at: heard, session: session("running"), ...extra }));
+      const repo = readRepos([item({ liveness: "live", last_heard_at: heard, session: session("running"), ...extra })])[0];
+      expect([name, chipOf(repo, NOW)]).toEqual([name, conn]);
+      expect([name, describeHalt({ settings: { canEdit: true, watch: true }, op: {}, saving: false }, repo, NOW).chip]).toEqual([name, halt]);
+      expect(r).toBeTruthy();
+    }
+    // a stopped session and a removed runner keep their own words beside a halt: they say something the halt chip does not
+    expect(chipOf(readRepos([item({ halted: true, liveness: "live", session: session("stopped", { stopped_reason: "halt" }) })])[0], NOW)).toBe("Stopped");
+    expect(chipOf(readRepos([item({ halted: true, liveness: "runner_removed" })])[0], NOW)).toBe("Runner removed");
+  });
+  it("D#587 bug 104: a pending halt offers Send the stop again (to an owner only), says plainly after 5 minutes that the machine has not confirmed, and a confirmed halt does not", () => {
+    const st = { settings: { canEdit: true, watch: true }, op: {}, saving: false };
+    const mk = (extra) => readRepos([item({ liveness: "live", session: session("running"), ...extra })])[0];
+    const young = describeHalt(st, mk({ halted: true, halt_pending: true, halted_at: new Date(NOW - 60000).toISOString() }), NOW);
+    const old = describeHalt(st, mk({ halted: true, halt_pending: true, halted_at: new Date(NOW - 3600000).toISOString() }), NOW);
+    expect([young.canResend, young.canClear, young.text]).toEqual([true, true, "Halting. The machine has not yet confirmed that the engine and its agents are stopped. Every command is refused until a person clears the halt."]);
+    expect([old.canResend, old.text]).toEqual([true, "Halting, and the machine has still not confirmed that the engine stopped. Send the stop again, or clear the halt."]);
+    // a machine host (no session start mode) is halted through its bridge: a repeat POST does nothing, so no button, and the long text does not point at one
+    const host = describeHalt(st, mk({ halted: true, halt_pending: true, halted_at: new Date(NOW - 3600000).toISOString(), session: session("running", { last_start_mode: null }) }), NOW);
+    expect([host.canResend, host.text]).toEqual([false, "Halting, and the machine has still not confirmed that the engine stopped. Check the machine itself, or clear the halt."]);
+    expect(describeHalt(st, mk({ halted: true }), NOW).canResend).toBe(false);
+    expect(describeHalt(st, mk({}), NOW).canResend).toBe(false);
+    expect(describeHalt({ ...st, settings: { canEdit: false, watch: true } }, mk({ halted: true, halt_pending: true }), NOW).canResend).toBe(false);
   });
   it("D#587 bug 65: a machine host that stopped is Stopped with the existing words, though the bridge still keeps the repo heard (liveness live)", async () => {
     const heard = new Date(NOW - 5000).toISOString();

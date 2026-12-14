@@ -321,12 +321,14 @@ export function readSettings(raw) {
  * The header word for the engine's own connection. The list's `liveness` is the word at the moment the status was read, so a repo that has been quiet since
  * (`nowMs` given) is aged here, with the same 450 s figure every panel uses: the header never says Live for an engine that has not reported. With the machine online and
  * the engine silent it says so plainly ("Engine silent"), apart from a machine that is itself offline ("Stale"). The cloud is not told when a person stops the engine
- * host on the machine (`fx-runner engine-host stop`), so that case reads as silent and no cause is claimed.
+ * host on the machine (`fx-runner engine-host stop`), so that case reads as silent and no cause is claimed. A halted or halting project gets "" (the halt chip says it).
  */
 export function chipOf(repo, nowMs) {
   const own = sessionChip(repo); // a stopped or starting session is never "Live" or "Stale"
   if (own) return own;
-  if (repo.halted && repo.liveness !== "runner_removed") return repo.haltPending ? "Halting" : "Halted";
+  // A halt is said once, by the halt chip beside this one (team-operate's describeHalt). Saying it here too printed "Halting" and "Halting…" side by side, and a halted engine
+  // is silent on purpose, so "Engine silent" would be a false alarm: with a halt set or pending this chip has no word, and the halt chip carries it.
+  if (repo.halted && repo.liveness !== "runner_removed") return "";
   const quietFor = Number.isFinite(nowMs) ? unheardS(repo, nowMs) : null;
   const silent = repo.liveness === "stale" || (repo.liveness === "live" && quietFor !== null && quietFor > STALE_HEARD_S);
   if (silent) {
