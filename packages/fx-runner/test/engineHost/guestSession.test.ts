@@ -292,7 +292,7 @@ describe("events_read", () => {
 });
 
 /** D#587 bug 101: a gh stand-in that reads only `$GH_CONFIG_DIR/hosts.yml` (shell builtins only), as the real gh does: it prints the token it finds there, or `no-login`. */
-const PLAIN_GH = '#!/bin/sh\nt=""\nf="${GH_CONFIG_DIR:-/nonexistent}/hosts.yml"\nif [ -f "$f" ]; then while IFS= read -r line; do case "$line" in "    oauth_token: "*) t="${line#    oauth_token: }";; esac; done < "$f"; fi\nprintf "%s" "${t:-no-login}"\n';
+const PLAIN_GH = '#!/bin/sh\nt=""\nf="${GH_CONFIG_DIR:-/nonexistent}/hosts.yml"\nif [ -f "$f" ]; then while IFS= read -r line; do case "$line" in "    oauth_token: "*) t="${line#    oauth_token: }"; t="${t#\\"}"; t="${t%\\"}";; esac; done < "$f"; fi\nprintf "%s" "${t:-no-login}"\n';
 
 /** D#845 ON-18: `token_put github` keeps the repository token in ONE 0600 file on a tmpfs (a test's own directory here), never in the host's environment, replaced whole, zeroed and removed by every stop. */
 describe("token_put github (the repository token file)", () => {
