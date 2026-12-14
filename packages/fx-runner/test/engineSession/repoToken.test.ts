@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { RepoTokenResult } from "../../src/daemon/client.js";
-import { REPO_TOKEN_FIRST_MS, REPO_TOKEN_MAX_FAILURES, REPO_TOKEN_REDACT_MAX, REPO_TOKEN_REDACT_WINDOW_MS, REPO_TOKEN_REFRESH_MS, REPO_TOKEN_RETRY_MS, createRepoTokenRefresher } from "../../src/engineSession/repoToken.js";
+import { REPO_TOKEN_FIRST_MS, REPO_TOKEN_HELLO_WAIT_MS, REPO_TOKEN_MAX_FAILURES, REPO_TOKEN_REDACT_MAX, REPO_TOKEN_REDACT_WINDOW_MS, REPO_TOKEN_REFRESH_MS, REPO_TOKEN_RETRY_MS, createRepoTokenRefresher } from "../../src/engineSession/repoToken.js";
 
 /**
  * D#845 ON-18: the repo token's refresh loop. The clock is a list of timers the test fires by hand, the cloud is a queue of answers, and the guest is a function that records the bytes it was given (and the buffer, to
@@ -15,7 +15,7 @@ const noRoute: RepoTokenResult = { kind: "refused", status: 404 }; // an older c
 const unknownRepo: RepoTokenResult = { kind: "refused", status: 404, code: "not_found" };
 const down: RepoTokenResult = { kind: "error", status: 0, code: "network" };
 
-function rig(answers: Array<RepoTokenResult | Error>, opts: { enabled?: boolean; revokeFails?: boolean; report?: "reported" | "refused" | "throws" } = {}) {
+function rig(answers: Array<RepoTokenResult | Error>, opts: { enabled?: boolean; hello?: { on: boolean }; revokeFails?: boolean; report?: "reported" | "refused" | "throws" } = {}) {
   const reports: Array<[number, string]> = [];
   const revoked: string[] = [];
   const order: string[] = [];
@@ -50,7 +50,7 @@ function rig(answers: Array<RepoTokenResult | Error>, opts: { enabled?: boolean;
       exhausted.push(repo);
     },
     log: (line) => void lines.push(line),
-    ...(opts.enabled === undefined ? {} : { enabled: () => opts.enabled === true }),
+    ...(opts.hello !== undefined ? { enabled: () => opts.hello!.on } : opts.enabled === undefined ? {} : { enabled: () => opts.enabled === true }),
     revoke: async (t) => {
       order.push(`revoke:${t}`);
       revoked.push(t);
@@ -177,14 +177,29 @@ describe("the repo token refresh loop", () => {
     expect(r.asked).toEqual([[GH + 1, SESSION]]);
   });
 
-  it("starts no loop at all when the cloud did not accept the capability: nothing is asked, nothing stops", async () => {
+  it("a cloud that has not accepted the capability gets no ask and no strike, and the loop stays", async () => {
     const r = rig([token(), refused, refused, refused], { enabled: false });
     r.begin();
-    expect(r.live()).toEqual([]);
-    expect(await r.fire()).toBeUndefined();
+    for (let i = 0; i < 5; i++) expect(await r.fire()).toBe(i === 0 ? REPO_TOKEN_FIRST_MS : REPO_TOKEN_HELLO_WAIT_MS);
     expect(r.asked).toEqual([]);
     expect(r.exhausted).toEqual([]);
-    expect(r.lines).toEqual([]);
+    expect(r.lines).toHaveLength(1); // said once
+    expect(r.lines[0]).toContain("repo_token_waiting_for_hello");
+  });
+
+  // D#587 bug 114: a session that starts before the hello answer is in used to lose its loop for good, so no tick of it ever had a token.
+  it("a session started before the hello answer gets its token as soon as the hello accepts the capability", async () => {
+    const hello = { on: false };
+    const r = rig([token()], { hello });
+    r.begin();
+    await r.fire(); // the first look: the hello is not in yet
+    expect(r.asked).toEqual([]);
+    expect(r.put).toEqual([]);
+    hello.on = true;
+    expect(await r.fire()).toBe(REPO_TOKEN_HELLO_WAIT_MS);
+    expect(r.asked).toEqual([[GH, SESSION]]);
+    expect(r.put.map((p) => p.text)).toEqual([SECRET]);
+    expect(r.live()).toEqual([REPO_TOKEN_REFRESH_MS]); // then the 45 minute cadence, well before the token's hour
   });
 
   it("revokes the token a refresh replaces only after the new one is in the guest, and the current one when the loop ends", async () => {

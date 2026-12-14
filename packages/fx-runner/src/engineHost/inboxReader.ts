@@ -11,8 +11,10 @@
  * `engine-inbox/` itself and never applies anything from it: if the script is missing or fails, the files stay where they are and the bridge's timeout applies as
  * before. The ticker runs it only while no turn is in flight (a turn's own tick runs the reader) and sends no turn while it runs.
  */
-import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
+import type { EngineLayout } from "@fulcrumaxe/runner-protocol";
+import { engineScriptPath } from "./engineScripts.js";
 
 /** How long the engine's reader waits for its own lock (`<state>/engine-inbox.lock`) before it exits 0 having touched nothing. */
 export const READER_LOCK_WAIT_MS = 45_000;
@@ -48,6 +50,8 @@ export interface InboxReaderOptions {
   /** Runs one process to its end and kills it at the spec's timeout; resolves true only for exit code 0. Supplied by `bin/fx-runner.mjs` (nothing under src/ starts a process); left out, the reader cannot run. */
   runProcess?: ((spec: ProcessSpec) => Promise<boolean>) | undefined;
   scriptExists?: ((file: string) => boolean) | undefined;
+  /** The install's layout (engineScripts.ts); left out, read from the checkout's install record. */
+  layout?: ((checkout: string) => EngineLayout | null) | undefined;
   /** Whether the script takes the engine's reader lock; default: the script text names `engine-inbox.lock`. Never throws. */
   scriptHasLock?: ((file: string) => boolean) | undefined;
   log?: ((line: string) => void) | undefined;
@@ -55,8 +59,6 @@ export interface InboxReaderOptions {
 
 export function createInboxReader(options: InboxReaderOptions): InboxReader {
   const inbox = path.join(options.stateDir, "engine-inbox");
-  const script = path.join(options.checkout, "scripts", "engine-inbox.py");
-  const exists = options.scriptExists ?? existsSync;
   const runProcess = options.runProcess;
   const hasLock =
     options.scriptHasLock ??
@@ -88,8 +90,10 @@ export function createInboxReader(options: InboxReaderOptions): InboxReader {
       }
     },
     async run() {
-      if (options.checkout === "" || runProcess === undefined || !exists(script)) {
-        say("the engine's inbox reader script was not found; commands wait for the bridge's timeout");
+      // D#587 bug 116: `.fulcrumaxe/engine/scripts` first, then `scripts` (engineScripts.ts)
+      const script = engineScriptPath(options.checkout, "engine-inbox.py", { exists: options.scriptExists, layout: options.layout });
+      if (runProcess === undefined || script === undefined) {
+        say("the engine's inbox reader script was not found in .fulcrumaxe/engine/scripts or scripts; commands wait for the bridge's timeout");
         return false;
       }
       if (!warnedNoLock && !hasLock(script)) {

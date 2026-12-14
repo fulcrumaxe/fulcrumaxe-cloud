@@ -410,6 +410,8 @@ describe("CWE-426: host mode starts every child with a PATH that leaves out fold
   });
   const plantScripts = (): void => {
     mkdirSync(path.join(w.checkout, "scripts"));
+    mkdirSync(path.join(w.checkout, ".autonomous-team"), { recursive: true });
+    writeFileSync(path.join(w.checkout, ".autonomous-team", "engine-install.json"), "{\"layout\":1}", { mode: 0o600 });
     writeFileSync(path.join(w.checkout, "scripts", "engine-inbox.py"), "# engine-inbox.lock\n");
     writeFileSync(path.join(w.checkout, "scripts", "engine-team-log-poll.py"), "");
     writeFileSync(path.join(w.checkout, "scripts", "engine-plan-snapshot.py"), "");
@@ -509,6 +511,8 @@ describe("D#587 bug 90: the engine checkout's .venv is first on the host childre
   it("the inbox reader and the team-log poller (python3 children of the host) get the same PATH", async () => {
     const planted = plantInterpreterCase(w.dir, "claude", "env");
     const venvBin = makeVenv();
+    mkdirSync(path.join(w.checkout, ".autonomous-team"), { recursive: true });
+    writeFileSync(path.join(w.checkout, ".autonomous-team", "engine-install.json"), "{\"layout\":1}", { mode: 0o600 });
     mkdirSync(path.join(w.checkout, "scripts"));
     writeFileSync(path.join(w.checkout, "scripts", "engine-inbox.py"), "# engine-inbox.lock\n");
     writeFileSync(path.join(w.checkout, "scripts", "engine-team-log-poll.py"), "");

@@ -17,6 +17,8 @@ import type { RunnerClient } from "../daemon/client.js";
 export const REPO_TOKEN_FIRST_MS = 15_000;
 export const REPO_TOKEN_REFRESH_MS = 45 * 60_000;
 export const REPO_TOKEN_RETRY_MS = 60_000;
+/** D#587 bug 114: how long the loop waits between looks at "has the hello said the route exists", while it has not. */
+export const REPO_TOKEN_HELLO_WAIT_MS = 5_000;
 export const REPO_TOKEN_MAX_FAILURES = 3;
 /** How long a handed-over token stays in the redaction list: its hour of life plus a margin, counted from the moment it was handed out. Kept by time, never by count, because the list is shared by every repo on a runner: a count would push a still-valid token of one session out by the refreshes of the others. */
 export const REPO_TOKEN_REDACT_WINDOW_MS = 2 * 60 * 60_000;
@@ -88,15 +90,24 @@ export function createRepoTokenRefresher(deps: RepoTokenRefresherDeps): RepoToke
     redactValues: () => (prune(), recent.map((r) => r.token)),
     begin(repoGhId, sessionId, put) {
       end(repoGhId);
-      if (deps.enabled !== undefined && !deps.enabled()) return;
       const loop: { cancel: () => void; held?: string; personal?: boolean; reported?: Promise<void> } = { cancel: () => undefined };
       loops.set(repoGhId, loop);
       const live = (): boolean => loops.get(repoGhId) === loop;
       const schedule = (ms: number, failures: number): void => {
         loop.cancel = deps.after(ms, () => void attempt(failures));
       };
+      let waitingSaid = false;
       async function attempt(failures: number): Promise<void> {
         if (!live()) return;
+        // D#587 bug 114: a session that starts before the cloud's hello answer is in (a restarted runner) used to drop its loop here for good, so its tick never had a token. The loop now stays and asks again
+        // every few seconds, with no strike (nothing was asked), until the hello says the route exists.
+        if (deps.enabled !== undefined && !deps.enabled()) {
+          if (!waitingSaid) {
+            waitingSaid = true;
+            deps.log(`fx-runner: repository ${repoGhId} has no token yet: the cloud has not said it hands out repository tokens (repo_token_waiting_for_hello); asking again every few seconds`);
+          }
+          return schedule(REPO_TOKEN_HELLO_WAIT_MS, failures);
+        }
         let ok = false;
         let switchedBack = false;
         try {

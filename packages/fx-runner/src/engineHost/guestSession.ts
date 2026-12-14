@@ -35,6 +35,8 @@ import { fetchArgs, originArgs, repoHttpsUrl } from "./checkoutOrigin.js";
 import { ghConfigDirOf, wipeGhHosts, writeGhHosts } from "./ghConfig.js";
 import { prepareGhShim } from "./ghShim.js";
 import type { ProcessSpec } from "./inboxReader.js";
+import { engineScriptRel } from "./engineScripts.js";
+import { createTokenGate } from "./tokenGate.js";
 import { createTeamLogPoller, type TeamLogPoller } from "./teamLogPoller.js";
 import { engineVenvDirs } from "./venvPath.js";
 import { realUserTrust, withFrontPathDirs, type UserTrust } from "../sandbox/userOwnedTools.js";
@@ -79,6 +81,8 @@ export interface GuestRuntime {
   env: Record<string, string>;
   /** ON-18: where the repository token (`token_put github`) is kept: ONE file on a tmpfs, 0600, replaced whole and zeroed at every stop. Its path is the host's `FX_ENGINE_REPO_TOKEN_FILE`; left out, the guest takes no repository token. */
   repoTokenFile?: string;
+  /** D#587 bugs 107/114: how long a tick waits for the first repository token (tokenGate.ts); left out, `TOKEN_WAIT_MS`. A test seam. */
+  repoTokenWaitMs?: number;
   launch: (spec: HostSpawnSpec) => HostChild;
   /** D#587 bug 98b: runs one short process to its end (killed at the spec's timeout; true only for exit 0), for the engine's team-log poll and the ask script. Left out, neither runs. */
   runProcess?: ((spec: ProcessSpec) => Promise<boolean>) | undefined;
@@ -200,6 +204,7 @@ export function createGuestSession(options: GuestSessionOptions): GuestSession {
     secret = undefined;
     wipeRepoToken();
   };
+  const tokenGate = createTokenGate({ file: rt.repoTokenFile, now: rt.now, ...(rt.repoTokenWaitMs === undefined ? {} : { waitMs: rt.repoTokenWaitMs }), log: (line) => void log.write(`engine session ticker: ${line}\n`) });
   let ticks: GuestTicks | undefined;
   const outcomes = openHostLog(dir, rt.uid, SPOOL_MAX_BYTES, OUTCOMES_FILE);
   const config = (): { repo_gh_id: string; repo_checkout: string; runner_id?: string; cloud_origin?: string; repo_slug?: string } | undefined => {
@@ -311,7 +316,7 @@ export function createGuestSession(options: GuestSessionOptions): GuestSession {
   function startTicks(repoGhId: number, checkout: string): GuestTicks {
     const feed = createAgentFeed({ dir, uid: rt.uid });
     const made = createGuestTicks({
-      send: (text) => supervisor.send(text),
+      send: (text) => tokenGate.ready() && supervisor.send(text), // D#587 bugs 107/114: a tick waits (bounded) for the repository token (tokenGate.ts)
       touch: () => supervisor.touch(),
       emit: (e) => void spool.write(e),
       now: rt.now,
@@ -333,7 +338,7 @@ export function createGuestSession(options: GuestSessionOptions): GuestSession {
             teamLogPoller: sessionPoller(checkout, rt.runProcess),
             raiseHostAsk: (excerpt: string, done: (ok: boolean) => void): void => {
               const hhmm = new Date(rt.now()).toTimeString().slice(0, 5);
-              void (rt.runProcess as NonNullable<typeof rt.runProcess>)({ file: "bash", args: ["scripts/rotate-team-log.sh", "comment", askLine(hhmm, excerpt)], cwd: checkout, env: hostEnv(), timeoutMs: 60_000 }).then(done, () => done(false));
+              void (rt.runProcess as NonNullable<typeof rt.runProcess>)({ file: "bash", args: [engineScriptRel(checkout, "rotate-team-log.sh") ?? "scripts/rotate-team-log.sh", "comment", askLine(hhmm, excerpt)], cwd: checkout, env: hostEnv(), timeoutMs: 60_000 }).then(done, () => done(false));
             },
           }),
     });
