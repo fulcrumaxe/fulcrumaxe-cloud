@@ -282,6 +282,9 @@ packages/
                       the machine facts read model
   runner-protocol/    wire protocol between the cloud and a runner
   runtime/            model/runtime adapters: local, production, fake
+  scaleway/           typed, strict client for Scaleway Elastic Metal and IAM SSH keys,
+                      its MachineProvider, the read-only credential probe and a gated
+                      fake (not wired into the API yet)
   sitekit-checks/ sitekit-claims/ sitekit-pipeline/ sitekit-publish-gates/
   sitekit-template/   the site kit; sitekit-pipeline holds its workflows
                       around the model (extract, verify, preview)
