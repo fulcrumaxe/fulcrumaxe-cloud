@@ -26,6 +26,7 @@ import { SandboxNotFoundError, type SandboxComputeState } from "../sandbox/port.
 import { APPARMOR_BWRAP_PROFILE, APPARMOR_BWRAP_SENTENCE } from "../sandbox/nestedProbe.js";
 import { createHostGuest, ensureRunnerDir, HostGuestRefused, pathsOfRoot, removeRoot, rootNameOf, type HostGuest, type HostGuestDeps, type HostGuestScope } from "../setup/hostGuest.js";
 import { VmRegistry } from "../vm/jobLifecycle.js";
+import { MICROVM_NETWORK_ENV, REVERSE_HOSTS } from "../vm/sandboxd/guestEnv.js";
 import type { ResumableVmPort } from "../vm/sandboxd/vmPort.js";
 import type { GuestPaths } from "../vm/workspace/guestWorkspace.js";
 import { SESSION_PREFIX, SESSION_VM_LIMIT_MS, type createEngineSessionHandlers } from "./lifecycle.js";
@@ -87,15 +88,37 @@ export function bindRefused(bound: string, roots: { home: string; stateDir: stri
   return !path.isAbsolute(target) || all.length < 5 || all.some((root) => typeof root !== "string" || root === "" || covers(target, path.normalize(root)));
 }
 
+/** The four proxy names of the guest table (`MICROVM_NETWORK_ENV`): the standard tier's forwarder listens on the same loopback port as the microVM's CONNECT relay (`EGRESS_FORWARD_PORT`; a test holds them equal). */
+const PROXY_NAMES = ["HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"] as const;
+const noProxyValue = (): string => {
+  // the microVM value without its reverse-relay hosts (no hosts file points them at loopback here), plus the model relay's own host, so the CLI's plain-http model calls go straight to 5254
+  const loopback = (MICROVM_NETWORK_ENV["NO_PROXY"] ?? "").split(",").filter((host) => host !== "" && !REVERSE_HOSTS.includes(host));
+  return [...new Set([...loopback, new URL(STANDARD_MODEL_URL).hostname])].join(",");
+};
+/**
+ * D#587 bug 112: the network names a standard-tier engine session's supervisor is held with, and so what the engine host and every tool shell it starts inherit (the supervisor passes the guest table's names on by name).
+ * The sandbox has no network of its own; its one way out, the model aside, is the CONNECT forwarder on `127.0.0.1:5253` to the runner's egress proxy on `ENGINE_SESSION_NETWORK`. Without these names `gh`, `curl` and `git` try DNS
+ * in an empty network namespace and fail. Taken from the guest table, never re-typed:
+ *  - the proxy variables are the microVM's own values (the same port);
+ *  - `NO_PROXY` is loopback only (the model base host is `127.0.0.1`), so the model keeps going through the relay on 5254 and never through the CONNECT proxy;
+ *  - no git rewrite (`MICROVM_GIT_ENV`): it sends `github.com` to a plain-http reverse relay on loopback port 80 that only the microVM image serves. Here git follows the proxy variables and reaches `github.com:443` by CONNECT, which the
+ *    session policy allows; the rewrite would leave git with no route at all.
+ */
+export const STANDARD_SESSION_NETWORK_ENV: Readonly<Record<string, string>> = Object.freeze({
+  ...Object.fromEntries(PROXY_NAMES.map((name) => [name, MICROVM_NETWORK_ENV[name] as string])),
+  NO_PROXY: noProxyValue(),
+  no_proxy: noProxyValue(),
+});
+
 /**
  * The program a session's unit holds: the supervisor (the runner's own `__engine-supervise`, with the CLI's path in its environment) when `supervise` is given, else the idle holder. The supervisor is held in `supervisor` mode (the outer, unfiltered
  * sandbox level; every host it starts runs in an inner, filtered one, see `setup/hostGuest.ts`) with the CLI file readable. With the model relay (`relay`), the supervisor's own environment carries the one base URL the host's CLI is to use
- * (`ANTHROPIC_BASE_URL`, a constant of the runner, one of the names the supervisor passes on by name); no channel call can set it.
+ * (`ANTHROPIC_BASE_URL`, a constant of the runner, one of the names the supervisor passes on by name); no channel call can set it. It carries `STANDARD_SESSION_NETWORK_ENV` (bug 112) the same way.
  */
 export function heldProgram(self: readonly string[], supervise: { claudePath: string } | undefined, relay = false): { cmd: string; args: string[]; env: Record<string, string>; mode?: "supervisor"; readPaths: string[] } {
   if (supervise === undefined) return { cmd: "sh", args: ["-c", `echo ${READY}; exec sleep infinity`], env: {}, readPaths: [] };
   const claude = cliFile(supervise.claudePath);
-  return { cmd: self[0] ?? "", args: [...self.slice(1), "__engine-supervise"], env: { FX_ENGINE_CLAUDE: claude, ...(relay ? { ANTHROPIC_BASE_URL: STANDARD_MODEL_URL } : {}) }, mode: "supervisor", readPaths: [claude] };
+  return { cmd: self[0] ?? "", args: [...self.slice(1), "__engine-supervise"], env: { FX_ENGINE_CLAUDE: claude, ...STANDARD_SESSION_NETWORK_ENV, ...(relay ? { ANTHROPIC_BASE_URL: STANDARD_MODEL_URL } : {}) }, mode: "supervisor", readPaths: [claude] };
 }
 
 export interface StandardSessionDeps {
