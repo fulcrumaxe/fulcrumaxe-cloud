@@ -1,4 +1,4 @@
-import { MachineProviderError, type Machine, type MachineFirewall, type MachineProvider, type MachineSnapshot } from "../../src/provider.js";
+import { HETZNER_CAPABILITIES, MachineProviderError, type Machine, type MachineFirewall, type MachineProvider, type MachineSnapshot } from "../../src/provider.js";
 
 /** An in-memory provider that enforces what a real one does: one machine per key, and no deleting a firewall that is still applied. */
 export function fakeProvider(): MachineProvider & { machines: Map<string, Machine & { key: string; fw: string[] }>; firewalls: Map<string, MachineFirewall>; snapshots: Map<string, MachineSnapshot & { key: string; locked?: boolean }>; calls: string[] } {
@@ -10,7 +10,7 @@ export function fakeProvider(): MachineProvider & { machines: Map<string, Machin
   const strip = (m: Machine & { key: string; fw: string[] }): Machine => ({ id: m.id, name: m.name, state: m.state, type: m.type, location: m.location, ipv4: m.ipv4, ipv6: m.ipv6, labels: m.labels });
   const match = (labels: Record<string, string>, sel: string): boolean => sel.split(",").every((c) => { const [k, v] = c.split("="); return labels[k!] === v; });
   return {
-    machines, firewalls, snapshots, calls, kind: "fake",
+    machines, firewalls, snapshots, calls, kind: "fake", capabilities: HETZNER_CAPABILITIES,
     async quote(type, location) { return type === "small" && ["north", "south"].includes(location) ? { type, location, currency: "EUR", hourlyNet: "0.0100", hourlyGross: "0.0119", monthlyNet: "5.0000", monthlyGross: "5.9500", available: location === "north" } : null; },
     async create(s) {
       const same = [...machines.values()].find((m) => m.key === s.idempotencyKey);
