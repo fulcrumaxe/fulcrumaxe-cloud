@@ -10,13 +10,15 @@ import path from "node:path";
  *  - the microVM tier: the guest's supervisor, at every `token_put github` (`guestSession.ts`, through `writeGhHosts`).
  * The directory is always `<token file>.gh` (`ghConfigDirOf`), so the supervisor names the same place on both tiers without being told. What is written is gh's own format (checked against gh 2.101: a
  * `github.com` entry with `oauth_token`; read from a read-only directory, with no `config.yml`, gh writes nothing and migrates nothing). Only a token of GitHub's own alphabet is written as one (letters,
- * digits, `_`, as in `ghs_`, `github_pat_`), so no byte of it can change the YAML; anything else, and an empty token, makes an empty `hosts.yml`: gh then has no login, exactly as with no file.
+ * digits, `_`, `.` and `-`: `ghs_` and `github_pat_` tokens use `_`, and the newer, longer installation tokens carry `.` and `-` as well, seen live at 390 bytes, bug 103), and it is written as a YAML
+ * double-quoted scalar, so no byte of it can change the YAML (not a leading `-`, not a `.`); anything else, and an empty token, makes an empty `hosts.yml`: gh then has no login, exactly as with no file.
+ * `"` and `\` are outside the alphabet, so the quoted scalar needs no escapes. The other two token checks (the channel's `token_put`: printable ASCII; the gh shim: reads the file as it is) already accept this alphabet.
  */
 export const GH_CONFIG_SUFFIX = ".gh";
 export const GH_HOSTS_FILE = "hosts.yml";
 const TOKEN_MAX = 4096;
-/** Letters, digits and `_`, byte by byte (the token is never made into a string to be checked). */
-const inAlphabet = (byte: number): boolean => (byte >= 0x30 && byte <= 0x39) || (byte >= 0x41 && byte <= 0x5a) || (byte >= 0x61 && byte <= 0x7a) || byte === 0x5f;
+/** Letters, digits, `_`, `.` and `-`, byte by byte (the token is never made into a string to be checked). */
+const inAlphabet = (byte: number): boolean => (byte >= 0x30 && byte <= 0x39) || (byte >= 0x41 && byte <= 0x5a) || (byte >= 0x61 && byte <= 0x7a) || byte === 0x5f || byte === 0x2e || byte === 0x2d;
 
 /** The session's gh config directory: beside the token file, on the same tmpfs, in a directory of its own. */
 export const ghConfigDirOf = (repoTokenFile: string): string => `${repoTokenFile}${GH_CONFIG_SUFFIX}`;
@@ -33,7 +35,7 @@ export function ghHostsYaml(token: Buffer): Buffer {
   while (end > start && space(token[end - 1])) end--;
   const core = token.subarray(start, end);
   if (core.length === 0 || core.length > TOKEN_MAX || !core.every(inAlphabet)) return Buffer.alloc(0);
-  return Buffer.concat([Buffer.from("github.com:\n    oauth_token: "), core, Buffer.from("\n    git_protocol: https\n")]);
+  return Buffer.concat([Buffer.from('github.com:\n    oauth_token: "'), core, Buffer.from('"\n    git_protocol: https\n')]);
 }
 
 /** Every byte, or an error: half a file must never be renamed into place. */

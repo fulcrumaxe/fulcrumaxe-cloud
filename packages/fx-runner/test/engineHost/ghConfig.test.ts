@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { accessSync, chmodSync, constants, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { load } from "js-yaml";
 import { describe, expect, it } from "vitest";
 import { GH_HOSTS_FILE, ghConfigDirOf, ghHostsYaml, wipeGhHosts, writeGhHosts } from "../../src/engineHost/ghConfig.js";
 import { tempDir } from "../helpers/tempTree.js";
@@ -12,7 +13,12 @@ import { tempDir } from "../helpers/tempTree.js";
 const UID = process.getuid?.() as number;
 const TOKEN = "ghs_synthetic_ghconfig_token_0123456789";
 const mode = (target: string): number => lstatSync(target).mode & 0o777;
-const yamlOf = (token: string): string => `github.com:\n    oauth_token: ${token}\n    git_protocol: https\n`;
+/** A 390-byte installation token of the newer shape seen live (bug 103): `ghs_`, then segments with `.` and `-`. Built from parts, so no scanner sees one literal; every byte is synthetic. */
+const longToken = (): string => {
+  const seg = (ch: string, n: number): string => ch.repeat(n);
+  return ["ghs", seg("A", 40), seg("b", 90) + "-" + seg("C", 20) + "." + seg("d", 100), seg("E", 60) + "-" + seg("f", 30) + "." + seg("9", 31)].join("_").padEnd(390, "z").slice(0, 390);
+};
+const yamlOf = (token: string): string => `github.com:\n    oauth_token: "${token}"\n    git_protocol: https\n`;
 
 describe("the hosts.yml bytes", () => {
   it("is gh's github.com entry for a token of GitHub's alphabet (ghs_, github_pat_), without the surrounding whitespace", () => {
@@ -21,8 +27,25 @@ describe("the hosts.yml bytes", () => {
     expect(ghHostsYaml(Buffer.from(" github_pat_11AB_cd\r\n")).toString()).toBe(yamlOf("github_pat_11AB_cd"));
   });
 
+  it("accepts the 390-byte token with `.` and `-` (bug 103), and the YAML parses back to exactly that token under github.com", () => {
+    const token = longToken();
+    expect(token.length).toBe(390);
+    expect(token).toMatch(/[.]/);
+    expect(token).toMatch(/-/);
+    const out = ghHostsYaml(Buffer.from(token));
+    expect(out.toString()).toBe(yamlOf(token));
+    expect(load(out.toString())).toEqual({ "github.com": { oauth_token: token, git_protocol: "https" } });
+  });
+
+  it("a value that is only the new characters, or starts with `-`, `.` or a digit, still parses back as the same string", () => {
+    for (const text of ["-", "--", "-abc", ".", "...", "1.5", "123", "1e3", "-1", ".inf", "-.inf", ".nan", "a-b.c", "ghs_-.-"]) {
+      const out = ghHostsYaml(Buffer.from(text)).toString();
+      expect(load(out), JSON.stringify(text)).toEqual({ "github.com": { oauth_token: text, git_protocol: "https" } });
+    }
+  });
+
   it("is empty (no login) for an empty token and for any byte outside the alphabet, so nothing can change the YAML", () => {
-    for (const text of ["", "   \n", "ghs_a\nevil: 1", "ghs_a b", "ghs_a:b", "ghs_a#b", "ghs_'b", 'ghs_"b', "ghs-a", "ghs_é"]) expect(ghHostsYaml(Buffer.from(text)).length, JSON.stringify(text)).toBe(0);
+    for (const text of ["", "   \n", "ghs_a\nevil: 1", "ghs_a b", "ghs_a:b", "ghs_a#b", "ghs_'b", 'ghs_"b', "ghs_a\\b", "ghs_a\tb", "ghs_a\0b", "ghs_a,b", "ghs_a{b", "ghs_a=b", "ghs_a%b", "ghs_a/b", "ghs_a+b", "ghs_é"]) expect(ghHostsYaml(Buffer.from(text)).length, JSON.stringify(text)).toBe(0);
     expect(ghHostsYaml(Buffer.alloc(4097, 0x61)).length).toBe(0);
     expect(ghHostsYaml(Buffer.alloc(4096, 0x61)).length).toBeGreaterThan(4096);
   });
@@ -101,6 +124,30 @@ describe("the microVM writer", () => {
     wipeGhHosts(path.join(root, "never-made"));
   });
 
+  it("writes the 390-byte token with `.` and `-` into a 0700 directory and a 0600 file, and the file is not empty (bug 103)", () => {
+    const { dir } = setup();
+    const token = longToken();
+    const old = process.umask(0);
+    try {
+      writeGhHosts(dir, Buffer.from(token), UID);
+    } finally {
+      process.umask(old);
+    }
+    const file = path.join(dir, GH_HOSTS_FILE);
+    expect(mode(dir)).toBe(0o700);
+    expect(mode(file)).toBe(0o600);
+    expect(readFileSync(file, "utf8")).toBe(yamlOf(token));
+    expect(readdirSync(dir)).toEqual([GH_HOSTS_FILE]);
+  });
+
+  it("a token with an injection byte makes an empty hosts.yml, and nothing else is written", () => {
+    const { dir } = setup();
+    writeGhHosts(dir, Buffer.from(TOKEN), UID);
+    writeGhHosts(dir, Buffer.from(`${longToken().slice(0, 100)}"\nevil: 1`), UID);
+    expect(readFileSync(path.join(dir, GH_HOSTS_FILE), "utf8")).toBe("");
+    expect(readdirSync(dir)).toEqual([GH_HOSTS_FILE]);
+  });
+
   it("an empty token makes an empty hosts.yml (no login)", () => {
     const { dir } = setup();
     writeGhHosts(dir, Buffer.from(TOKEN), UID);
@@ -123,9 +170,21 @@ function realGh(): string | undefined {
   return undefined;
 }
 const GH = realGh();
-const mask = (text: string): string => text.replace(/gh[a-z]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+/g, "<token>");
+const mask = (text: string): string => text.replace(/gh[a-z]_[A-Za-z0-9_.-]+|github_pat_[A-Za-z0-9_.-]+/g, "<token>");
 
 describe.skipIf(GH === undefined)("the real gh reads the written config (dummy token, no network)", () => {
+  it("gh auth token answers the whole 390-byte token with `.` and `-` from the quoted hosts.yml (bug 103)", () => {
+    const root = tempDir("fx-ghcfg-real-long-");
+    const dir = ghConfigDirOf(path.join(root, "repo-token"));
+    const token = longToken();
+    writeGhHosts(dir, Buffer.from(token), UID);
+    mkdirSync(path.join(root, "home"));
+    const env = { HOME: path.join(root, "home"), PATH: path.dirname(GH as string), GH_CONFIG_DIR: dir, HTTPS_PROXY: "http://127.0.0.1:9", GH_NO_UPDATE_NOTIFIER: "1", GH_PROMPT_DISABLED: "1" };
+    const out = spawnSync(GH as string, ["auth", "token"], { env, encoding: "utf8", timeout: 20_000 });
+    expect(out.status, mask(out.stderr)).toBe(0);
+    expect(out.stdout.trim() === token, "gh auth token did not answer the written long token").toBe(true);
+  });
+
   it("gh auth token answers the token of hosts.yml from a read-only config directory, and gh auth status names that file as the token's source", () => {
     const root = tempDir("fx-ghcfg-real-");
     const dir = ghConfigDirOf(path.join(root, "repo-token"));

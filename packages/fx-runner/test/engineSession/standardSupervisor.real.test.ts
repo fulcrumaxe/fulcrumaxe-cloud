@@ -21,7 +21,7 @@ type Launch = ReturnType<typeof guestRuntime>["launch"];
 const relayed = (launch: Launch): Launch => (spec) => launch({ ...spec, file: "/bin/sh", args: ["-c", 'cmd="$FX_TEST_RELAY"; unset FX_TEST_RELAY; eval "exec $cmd"'], env: { ...spec.env, FX_TEST_RELAY: [spec.file, ...spec.args].map(quoted).join(" ") } });
 const sha =(bytes: Buffer): string => createHash("sha256").update(bytes).digest("hex");
 /** A gh stand-in: GH_TOKEN set (the shim) says so; otherwise the token in `$GH_CONFIG_DIR/hosts.yml`, read with shell builtins as the real gh reads its config. Only the rig's fake token is ever printed. */
-const GH_STANDIN = '#!/bin/sh\nif [ -n "${GH_TOKEN:-}" ]; then echo "gh-standin token"; exit 0; fi\nt=""\nf="${GH_CONFIG_DIR:-/nonexistent}/hosts.yml"\nif [ -f "$f" ]; then while IFS= read -r line; do case "$line" in "    oauth_token: "*) t="${line#    oauth_token: }";; esac; done < "$f"; fi\nif [ -n "$t" ]; then echo "gh-standin config-token $t"; else echo "gh-standin no-token"; fi\n';
+const GH_STANDIN = '#!/bin/sh\nif [ -n "${GH_TOKEN:-}" ]; then echo "gh-standin token"; exit 0; fi\nt=""\nf="${GH_CONFIG_DIR:-/nonexistent}/hosts.yml"\nif [ -f "$f" ]; then while IFS= read -r line; do case "$line" in "    oauth_token: "*) t="${line#    oauth_token: }"; t="${t#\\"}"; t="${t%\\"}";; esac; done < "$f"; fi\nif [ -n "$t" ]; then echo "gh-standin config-token $t"; else echo "gh-standin no-token"; fi\n';
 describeReal("the engine session's supervisor on the standard tier (real bubblewrap, real systemd user scope)", () => {
   it("1: the supervisor starts in its unit, says it is ready, and its channel socket is a socket of this user that a dial reaches", async () => {
     const w = world();
