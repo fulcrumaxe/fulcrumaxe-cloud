@@ -8,7 +8,7 @@
  */
 import { lstatSync, type Stats } from "node:fs";
 import path from "node:path";
-import { MODEL_ID_PATTERN } from "@fulcrumaxe/runner-protocol";
+import { ENGINE_DIR_V2, MODEL_ID_PATTERN } from "@fulcrumaxe/runner-protocol";
 import { DEFAULT_HOST_MODEL } from "../runnerSettings.js";
 import { ENGINE_HALT_FILE, ENGINE_HOST_FILE } from "../engineBridge/halt.js";
 import { ANSWERED_FILE } from "./answered.js";
@@ -159,6 +159,8 @@ export function hostDenyRules(i: HostPermissionInput): string[] {
     ...editAndWrite(`${C}/.git/**`),
     ...editAndWrite(`${C}/scripts/**`),
     ...editAndWrite(`${C}/hooks/**`),
+    // D#587 bug 116: the host runs the engine's poll, reader and ask scripts from here on a layout 2 install, outside the classifier: the host's file tools must not write them
+    ...editAndWrite(`${C}/${ENGINE_DIR_V2}/**`),
   );
   for (const d of dirs) for (const file of HOST_STATE_FILES) rules.push(...editAndWrite(`${d}/${file}`));
   // D#587 bug 98: the `gh` script the runner puts first on the host's PATH is the runner's, not the host's to rewrite (it runs with the repository token)

@@ -891,7 +891,7 @@ describe("the host log never keeps the repository token", () => {
   const turns = (r: Rig): number => r.events().filter((e) => e["kind"] === "usage_tick").length;
   it("redacts a token put after the host started, and the next one that replaces it, in what the host writes", async () => {
     const dir = tempDir("fx-gs-repolog-");
-    const r = rig("repoecho", (rt) => ({ ...rt, repoTokenFile: path.join(dir, "repo-token") }));
+    const r = rig("repoecho", (rt) => ({ ...rt, repoTokenFile: path.join(dir, "repo-token"), repoTokenWaitMs: 0 }));
     await r.ask({ op: "token_put", name: "claude", size: TOKEN.length }, tokenBody());
     await r.ask({ op: "tick", kind: "loop" });
     await until(() => turns(r) === 1, "the first turn");
@@ -908,6 +908,39 @@ describe("the host log never keeps the repository token", () => {
     expect(log).not.toContain(FIRST);
     expect(log).not.toContain(SECOND);
     expect(log.split("repo said [redacted] done").length - 1).toBe(2);
+  });
+});
+
+describe("a tick waits for the repository token (D#587 bugs 107 and 114)", () => {
+  const FIRST = "ghs_sentinel_repo_first_0123456789";
+  const turns = (r: Rig): number => r.events().filter((e) => e["kind"] === "usage_tick").length;
+
+  it("the first tick's turn is not sent while the token file is empty, and goes once `token_put github` has written it", async () => {
+    const dir = tempDir("fx-gs-gate-");
+    const r = rig("repoecho", (rt) => ({ ...rt, repoTokenFile: path.join(dir, "repo-token") }));
+    await r.ask({ op: "token_put", name: "claude", size: TOKEN.length }, tokenBody());
+    expect(await r.ask({ op: "tick", kind: "loop" })).toEqual({ ok: true, started: true });
+    await until(() => r.starts().length === 1, "the host to start");
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    expect(turns(r)).toBe(0); // held: no turn ran with an empty token
+    await r.ask({ op: "token_put", name: "github", size: FIRST.length }, tokenBody(FIRST));
+    await until(() => turns(r) === 1, "the held turn to go");
+    await r.ask({ op: "stop" });
+    const log = readFileSync(path.join(r.dir, HOST_LOG_FILE), "latin1");
+    expect(log).toContain("repo said [redacted] done"); // the turn saw the token
+    expect(log).not.toContain("repo_token_missing_at_tick");
+  });
+
+  it("with no token ever, the bounded wait ends and the turn goes, with one clear line in the log", async () => {
+    const dir = tempDir("fx-gs-gate-none-");
+    const r = rig("repoecho", (rt) => ({ ...rt, repoTokenFile: path.join(dir, "repo-token"), repoTokenWaitMs: 100 }));
+    await r.ask({ op: "token_put", name: "claude", size: TOKEN.length }, tokenBody());
+    await r.ask({ op: "tick", kind: "loop" });
+    await until(() => turns(r) === 1, "the turn to go after the wait");
+    await r.ask({ op: "stop" });
+    const log = readFileSync(path.join(r.dir, HOST_LOG_FILE), "latin1");
+    expect(log.split("repo_token_missing_at_tick").length - 1).toBe(1);
+    expect(log).toContain("repo said none done");
   });
 });
 
@@ -1151,8 +1184,10 @@ describe("needs-boss asks in an engine session", () => {
     const specs: Spec[] = [];
     const r = rig(mode, (rt) => {
       writeFileSync(path.join(rt.env["PATH"] as string, "gh"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-      return { ...rt, trust: scratchTrust(path.dirname(rt.env["PATH"] as string)), repoTokenFile: path.join(tempDir("fx-gs-ask-"), "repo-token"), runProcess: (spec: Spec) => (specs.push(spec), Promise.resolve(true)) };
+      return { ...rt, trust: scratchTrust(path.dirname(rt.env["PATH"] as string)), repoTokenFile: path.join(tempDir("fx-gs-ask-"), "repo-token"), repoTokenWaitMs: 0, runProcess: (spec: Spec) => (specs.push(spec), Promise.resolve(true)) };
     });
+    mkdirSync(path.join(r.scratch, "checkout", ".autonomous-team"), { recursive: true });
+    writeFileSync(path.join(r.scratch, "checkout", ".autonomous-team", "engine-install.json"), "{\"layout\":1}", { mode: 0o600 });
     mkdirSync(path.join(r.scratch, "checkout", "scripts"), { recursive: true });
     writeFileSync(path.join(r.scratch, "checkout", "scripts", "engine-team-log-poll.py"), "# stand-in\n");
     return { r, specs };

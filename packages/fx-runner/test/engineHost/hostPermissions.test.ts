@@ -125,14 +125,14 @@ describe("D#587 bug 23: the deny list", () => {
       "Edit(//var/runner/**)", "Write(//var/runner/**)", "Read(//var/runner/**)",
       "Edit(//home/p/.claude/settings.json)", "Write(//home/p/.claude/settings.local.json)", "Edit(//home/p/.claude.json)", "Read(//home/p/.claude/.credentials.json)",
       "Edit(//work/repo/.claude/settings.json)", "Write(//work/repo/.claude/settings.local.json)", "Edit(//work/repo/.mcp.json)", "Write(//work/repo/.mcp.json)",
-      "Edit(//work/repo/scripts/**)", "Write(//work/repo/hooks/**)", "NotebookEdit", "AskUserQuestion", "ExitPlanMode", "WebSearch",
+      "Edit(//work/repo/scripts/**)", "Write(//work/repo/hooks/**)", "Edit(//work/repo/.fulcrumaxe/engine/**)", "Write(//work/repo/.fulcrumaxe/engine/**)", "NotebookEdit", "AskUserQuestion", "ExitPlanMode", "WebSearch",
     ]) expect(deny).toContain(rule);
   });
 
   it("anchors at the checkout exactly: nothing reaches a worktree under it, and the engine's inbox directory is not denied", () => {
     const deny = hostDenyRules(IN);
     expect(deny.every((r) => !r.includes("worktrees"))).toBe(true);
-    expect(deny.every((r) => !/\/\*\*\)$/.test(r) || /\/(?:scripts|hooks|\.git)\/\*\*\)$|var\/runner\/\*\*\)$/.test(r))).toBe(true);
+    expect(deny.every((r) => !/\/\*\*\)$/.test(r) || /\/(?:scripts|hooks|\.git|\.fulcrumaxe\/engine)\/\*\*\)$|var\/runner\/\*\*\)$/.test(r))).toBe(true);
     expect(deny.some((r) => r.includes("engine-host-inbox"))).toBe(false);
   });
 

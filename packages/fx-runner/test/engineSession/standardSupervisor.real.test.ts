@@ -47,6 +47,7 @@ describeReal("the engine session's supervisor on the standard tier (real bubblew
       await begin(w);
       configure(w, { mode: "ok" });
       const channel = w.client();
+      await w.parts.putToken(w.name, Buffer.from("ghs_rig_token_0123456789")); // D#587 bug 114: a tick waits for the repository token, so the session has one before it ticks
       await expect(channel.tick("loop")).resolves.toEqual({ started: true });
       const lines = await until("the usage_tick", async () => {
         const read = await channel.eventsRead(0);

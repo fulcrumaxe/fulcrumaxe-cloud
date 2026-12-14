@@ -7,8 +7,8 @@
  * The same cycle runs the engine's `engine-plan-snapshot.py --if-changed`, which the loop tick also runs and which sends nothing when the plan has not changed.
  * Not covered here: the engine's `loop_tick` and `engine_heartbeat` rows (the host's own `tick_*` and `host_heartbeat` events stand in for them).
  */
-import { existsSync } from "node:fs";
-import path from "node:path";
+import type { EngineLayout } from "@fulcrumaxe/runner-protocol";
+import { engineScriptPath } from "./engineScripts.js";
 import type { ProcessSpec } from "./inboxReader.js";
 
 /** The loop tick's own limit for the poll. */
@@ -17,6 +17,8 @@ export const POLL_TIMEOUT_MS = 60_000;
 export const SNAPSHOT_TIMEOUT_MS = 10_000;
 /** The least time between two timed runs. */
 export const POLL_EVERY_MS = 90_000;
+/** D#587 bug 116: how often the "no engine script found" line is said again (it was said once, so a host that never found the script stayed quiet for good). */
+export const MISSING_SAY_EVERY_MS = 10 * 60_000;
 
 export interface TeamLogPoller {
   /** Runs the engine's poll once. True when it ran and exited 0; false when the script is missing, failed or timed out. Never throws. */
@@ -31,15 +33,18 @@ export interface TeamLogPollerOptions {
   env: Record<string, string>;
   runProcess?: ((spec: ProcessSpec) => Promise<boolean>) | undefined;
   scriptExists?: ((file: string) => boolean) | undefined;
+  /** The install's layout (engineScripts.ts); left out, read from the checkout's install record. */
+  layout?: ((checkout: string) => EngineLayout | null) | undefined;
   log?: ((line: string) => void) | undefined;
+  /** The clock of the missing-script line's rate limit. */
+  now?: (() => number) | undefined;
 }
 
 export function createTeamLogPoller(options: TeamLogPollerOptions): TeamLogPoller {
-  const script = path.join(options.checkout, "scripts", "engine-team-log-poll.py");
-  const snapshot = path.join(options.checkout, "scripts", "engine-plan-snapshot.py");
-  const exists = options.scriptExists ?? existsSync;
+  const lookup = { exists: options.scriptExists, layout: options.layout };
   const runProcess = options.runProcess;
-  let warnedMissing = false;
+  const now = options.now ?? Date.now;
+  let missingSaidAt: number | undefined;
   let warnedFailed = false;
   const say = (line: string): void => {
     try {
@@ -52,13 +57,16 @@ export function createTeamLogPoller(options: TeamLogPollerOptions): TeamLogPolle
   return {
     async run() {
       if (options.checkout === "" || runProcess === undefined) return false;
-      if (!exists(script)) {
-        if (!warnedMissing) {
-          warnedMissing = true;
-          say("this engine version does not turn team-log asks into Inbox items");
+      // looked up at each run: `.fulcrumaxe/engine/scripts` first, `scripts` second (engineScripts.ts)
+      const script = engineScriptPath(options.checkout, "engine-team-log-poll.py", lookup);
+      if (script === undefined) {
+        if (missingSaidAt === undefined || now() - missingSaidAt >= MISSING_SAY_EVERY_MS) {
+          missingSaidAt = now();
+          say("engine-team-log-poll.py is in the folder its recorded engine layout uses (.fulcrumaxe/engine/scripts, or scripts for layout 1), or the layout is unknown, so team-log asks do not become Inbox items (an older engine, or an install that is not finished)");
         }
         return false;
       }
+      const snapshot = engineScriptPath(options.checkout, "engine-plan-snapshot.py", lookup);
       let ok = false;
       try {
         ok = await runProcess({ file: "python3", args: [script], cwd: options.checkout, env, timeoutMs: POLL_TIMEOUT_MS });
@@ -69,7 +77,7 @@ export function createTeamLogPoller(options: TeamLogPollerOptions): TeamLogPolle
         warnedFailed = true;
         say("the engine's team-log poll failed or timed out; it is tried again later");
       }
-      if (exists(snapshot)) {
+      if (snapshot !== undefined) {
         try {
           await runProcess({ file: "python3", args: [snapshot, "--if-changed"], cwd: options.checkout, env, timeoutMs: SNAPSHOT_TIMEOUT_MS });
         } catch {

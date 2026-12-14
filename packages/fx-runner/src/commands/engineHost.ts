@@ -13,6 +13,7 @@ import { prepLine, prepareEngineCheckout } from "../engineBridge/checkoutPrep.js
 import { readHostname } from "../hostFacts.js";
 import { EngineStateError } from "../engineBridge/stateFiles.js";
 import { resolveHostStateDir, type StateDirSource } from "../engineBridge/stateDir.js";
+import { engineScriptRel } from "../engineHost/engineScripts.js";
 import { acquireHostLock, openHostLog, readBridgeState } from "../engineHost/hostFiles.js";
 import { credentialModeOf, tickSettingsFor } from "../engineHost/hostConfig.js";
 import { ENGINE_DURATION_S_MAX, MODEL_TIER_PATTERN } from "@fulcrumaxe/runner-protocol";
@@ -340,7 +341,7 @@ function hostInterpreterDirs(claudePath: string, rt: EngineHostRuntime): { ok: t
 
 /** The engine's own team-log script, run in the checkout as a short child of the host with the filtered environment (no credential). `done` gets true only for exit code 0. */
 export function runAskScript(rt: Pick<EngineHostRuntime, "launch" | "after">, env: Record<string, string>, checkout: string, line: string, done: (ok: boolean) => void): void {
-  const child = rt.launch({ file: "bash", args: ["scripts/rotate-team-log.sh", "comment", line], cwd: checkout, env });
+  const child = rt.launch({ file: "bash", args: [engineScriptRel(checkout, "rotate-team-log.sh") ?? "scripts/rotate-team-log.sh", "comment", line], cwd: checkout, env });
   child.onStdout(() => undefined); // read and dropped, so the pipe never fills
   child.onStderr(() => undefined);
   child.closeStdin();

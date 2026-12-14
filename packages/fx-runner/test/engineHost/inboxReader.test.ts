@@ -261,7 +261,7 @@ describe("createInboxReader", () => {
     mkdirSync(path.join(state, "engine-inbox"), { recursive: true, mode: 0o700 });
     const specs: ProcessSpec[] = [];
     const lines: string[] = [];
-    const reader = createInboxReader({ stateDir: state, checkout: "/work/engine", uid, env: { PATH: "/bin", HOME: "/h" }, runProcess: async (s) => (specs.push(s), true), scriptExists: () => true, scriptHasLock: () => true, log: (l) => lines.push(l), ...extra });
+    const reader = createInboxReader({ stateDir: state, checkout: "/work/engine", uid, env: { PATH: "/bin", HOME: "/h" }, runProcess: async (s) => (specs.push(s), true), scriptExists: (f) => f === "/work/engine/scripts/engine-inbox.py", layout: () => 1, scriptHasLock: () => true, log: (l) => lines.push(l), ...extra });
     return { reader, state, specs, lines };
   };
   afterEach(() => {
@@ -273,6 +273,22 @@ describe("createInboxReader", () => {
     expect(await reader.run()).toBe(true);
     expect(specs).toEqual([{ file: "python3", args: ["/work/engine/scripts/engine-inbox.py", "run"], cwd: "/work/engine", env: { PATH: "/bin", HOME: "/h", AUTONOMOUS_TEAM_STATE_DIR: state }, timeoutMs: READER_TIMEOUT_MS }]);
     expect(READER_TIMEOUT_MS).toBe(105_000); // the engine's 45 s lock wait plus the loop tick's 60 s pass
+  });
+  // D#587 bug 116: a cloud-installed engine (layout 2) keeps the reader under .fulcrumaxe/engine/scripts; there is no <checkout>/scripts.
+  it("layout 2: runs the reader from <checkout>/.fulcrumaxe/engine/scripts, reading the lock marker from there too", async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "fx-b116-r-"));
+    dirs.push(dir);
+    mkdirSync(path.join(dir, ".fulcrumaxe", "engine", "scripts"), { recursive: true });
+    const script = path.join(dir, ".fulcrumaxe", "engine", "scripts", "engine-inbox.py");
+    writeFileSync(script, "LOCK = 'engine-inbox.lock'\n");
+    const specs: ProcessSpec[] = [];
+    const lines: string[] = [];
+    mkdirSync(path.join(dir, ".autonomous-team"));
+    writeFileSync(path.join(dir, ".autonomous-team", "engine-install.json"), '{"layout":2}', { mode: 0o600 });
+    const reader = createInboxReader({ stateDir: dir, checkout: dir, uid, env: {}, runProcess: async (s) => (specs.push(s), true), log: (l) => lines.push(l) });
+    expect(await reader.run()).toBe(true);
+    expect(specs[0]?.args).toEqual([script, "run"]);
+    expect(lines).toEqual([]); // found, with its lock: nothing to say
   });
   it("an engine reader without the lock is logged once, in fixed words, and is still run", async () => {
     const { reader, specs, lines } = make({ scriptHasLock: () => false });
@@ -289,6 +305,8 @@ describe("createInboxReader", () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), "fx-b26x-s-"));
     dirs.push(dir);
     mkdirSync(path.join(dir, "scripts"));
+    mkdirSync(path.join(dir, ".autonomous-team"));
+    writeFileSync(path.join(dir, ".autonomous-team", "engine-install.json"), '{"layout":1}', { mode: 0o600 });
     const script = path.join(dir, "scripts", "engine-inbox.py");
     const run = async (text: string): Promise<string[]> => {
       writeFileSync(script, text);
