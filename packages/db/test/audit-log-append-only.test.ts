@@ -621,6 +621,8 @@ describe('audit_write / audit_write_system: append-only, unforgeable audit_log (
         '1220_engine_start_halt_gate.sql',
         // 1221 (D#587 Scaleway S1) rewrites checks and adds columns on 1035's machine_provider_credentials and managed_servers, so it goes with them.
         '1221_machine_provider_scaleway.sql',
+        // 1222 (D#587 S4a) restates 1158's boot-report function over 0786's provisioning role and widens its CHECK on 1035's managed_servers, so it goes with them.
+        '1222_boot_report_scaleway_stages.sql',
       ];
       const AUDIT_WRITE_MIGRATIONS = allFiles.filter(
         (f) => BUILDS_ON_HELD_BACK.includes(f) || isAuditWriteMigration(readFileSync(path.join(DEFAULT_MIGRATIONS_DIR, f), 'utf8')),

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { NextResponse, type NextRequest } from "next/server";
 import type { Pool } from "pg";
-import { BOOT_ERROR_CLASS, BOOT_REPORT_HEADER, BOOT_REPORT_SECRET } from "@fx/runner-cloud";
+import { BOOT_ERROR_CLASS, BOOT_REPORT_HEADER, BOOT_REPORT_SECRET, HOST_FIREWALL_STAGE, MICROVM_STAGE } from "@fx/runner-cloud";
 import { PgRateLimitStore, type RateLimitStore } from "@fx/api/src/ratelimit/store.js";
 import { bucketKeyForAnonIp, clientIpFromRequest } from "@fx/api/src/ratelimit/limits.js";
 import { reportError } from "@fx/telemetry";
@@ -24,7 +24,9 @@ export const BOOT_REPORT_LIMIT_PER_HASH_PER_MINUTE = 30;
 /** A report is a few dozen bytes; anything over this is ignored unread. */
 export const BOOT_REPORT_MAX_BODY_BYTES = 1024;
 
-const STAGES: ReadonlySet<string> = new Set(["01-metadata-drop", "02-user", "03-upgrades", "04-packages", "05-claude", "06-runner", "07-register", "08-service", "09-ssh", "10-verify"]);
+// The ten stages of every render, and the two only a Scaleway render has (the host firewall before everything, the optional microVM install after the verify). The definer
+// `machine_server_boot_report` and the `managed_servers.boot_stage` CHECK list the same twelve (migration 1222).
+const STAGES: ReadonlySet<string> = new Set(["01-metadata-drop", "02-user", "03-upgrades", "04-packages", "05-claude", "06-runner", "07-register", "08-service", "09-ssh", "10-verify", HOST_FIREWALL_STAGE, MICROVM_STAGE]);
 const STATUSES: ReadonlySet<string> = new Set(["started", "failed"]);
 const CLASSES: ReadonlySet<string> = new Set([BOOT_ERROR_CLASS]);
 const NO_STORE = { "cache-control": "no-store" } as const;
