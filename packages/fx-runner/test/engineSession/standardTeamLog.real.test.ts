@@ -239,6 +239,9 @@ describeReal("what the engine's scripts and the history fetch reach in a standar
       expect(events.filter((e) => e["kind"] === "ask_raised")).toHaveLength(1);
       expect(events.find((e) => e["kind"] === "ask_raised")).toMatchObject({ source: "team_log", discussion: 7, pr: 12 });
       expect(events.filter((e) => e["kind"] === "team_log_line")).toHaveLength(2);
+      // D#587 bug 119: the bridge reads that file through the channel's `engine` stream; it came back empty, so the cloud never got the ask (the stream looked beside the engine's state directory)
+      const viaChannel = await w.client().eventsRead(0, "engine");
+      expect(viaChannel.lines.some((l) => l.includes('"ask_raised"'))).toBe(true);
       // the calls went through the proxy to the upstream, with the token from the session's token file (the gh shim reads it at the call)
       const api = seen.filter((s) => s.host === "api.github.com");
       expect(api.some((s) => s.path === "/graphql")).toBe(true);

@@ -328,7 +328,8 @@ export function createGuestSession(options: GuestSessionOptions): GuestSession {
     };
   }
   function startTicks(repoGhId: number, checkout: string): GuestTicks {
-    const feed = createAgentFeed({ dir, uid: rt.uid });
+    // D#587 bug 119: the engine writes `engine-events.jsonl` into its state directory (`<dir>/team`, AUTONOMOUS_TEAM_STATE_DIR), not into the supervisor's own `dir`; both reads below named `dir` and found no file
+    const feed = createAgentFeed({ dir: stateDir, uid: rt.uid });
     const made = createGuestTicks({
       send: (text) => tokenGate.ready() && supervisor.send(text), // D#587 bugs 107/114: a tick waits (bounded) for the repository token (tokenGate.ts)
       touch: () => supervisor.touch(),
@@ -456,10 +457,11 @@ export function createGuestSession(options: GuestSessionOptions): GuestSession {
     return { ok: true, survivors: supervisor.survivors(), token_wiped: secret === undefined, pid: rt.ownPid };
   }
 
-  function eventsRead(after: number, file: string): ChannelReply {
+  function eventsRead(after: number, file: string, base: string = dir): ChannelReply {
     let fd = -1;
     try {
-      fd = openSync(path.join(dir, file), constants.O_RDONLY | constants.O_NOFOLLOW);
+      // O_NONBLOCK: a FIFO planted at the engine's file name must not hold this synchronous open (and the whole supervisor) until a writer comes; it is then refused by the regular-file check below
+      fd = openSync(path.join(base, file), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
       const st = fstatSync(fd);
       if (!st.isFile() || st.uid !== rt.uid || (st.mode & 0o022) !== 0) return { ok: true, lines: [], ends: [], next: 0, reset: false };
       const reset = after > st.size;
@@ -505,7 +507,7 @@ export function createGuestSession(options: GuestSessionOptions): GuestSession {
         }
         case "events_read": {
           const stream = h["stream"] ?? "events";
-          return isInt(h["after"], 0, Number.MAX_SAFE_INTEGER) && (stream === "events" || stream === "outcomes" || stream === "engine") ? eventsRead(h["after"], stream === "events" ? SPOOL_FILE : stream === "engine" ? ENGINE_EVENTS_FILE : OUTCOMES_FILE) : fail("bad_request");
+          return isInt(h["after"], 0, Number.MAX_SAFE_INTEGER) && (stream === "events" || stream === "outcomes" || stream === "engine") ? stream === "engine" ? eventsRead(h["after"], ENGINE_EVENTS_FILE, stateDir) : eventsRead(h["after"], stream === "events" ? SPOOL_FILE : OUTCOMES_FILE) : fail("bad_request");
         }
         case "token_put": {
           const size = h["size"];
