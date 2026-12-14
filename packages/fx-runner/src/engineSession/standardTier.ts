@@ -10,6 +10,7 @@
  *  - A scope this runner does not hold (it started before a restart) is never adopted: a resume ends it first, so the program in it never outlives the proxy it was given.
  *  - The repository token file is `$XDG_RUNTIME_DIR/fx-engine-session/<session id>/repo-token`: tmpfs only (a start refuses without it), directory 0700, file 0600, made empty and emptied again at every start and stop;
  *    ON-18 and ON-19 write its content. The path is the program's `FX_ENGINE_REPO_TOKEN_FILE`; the sandbox hides the user runtime directory and shows that one directory back read-only.
+ *    gh's own config with the same token (`repo-token.gh/hosts.yml`, D#587 bug 101, `engineHost/ghConfig.ts`) is written beside it at every write, the same way.
  *  - Nothing is read from the root: a link a session leaves in it is never followed (the host guest's no-follow file operations).
  */
 import { lstatSync, realpathSync, statfsSync } from "node:fs";
@@ -17,6 +18,7 @@ import path from "node:path";
 import type { SandboxInventoryRow } from "@fulcrumaxe/runner-protocol";
 import type { JobHandlerDeps } from "../daemon/jobHandler.js";
 import type { GitCapture } from "../daemon/git.js";
+import { GH_HOSTS_FILE, ghConfigDirOf, ghHostsYaml } from "../engineHost/ghConfig.js";
 import { SESSION_READY_LINE } from "../engineHost/guestSession.js";
 import { engineHostUnit } from "../engineHost/supervisor.js";
 import { USER_RUNTIME_ROOT } from "../sandbox/hostSandbox.js";
@@ -227,11 +229,26 @@ export function createStandardSessionParts(deps: StandardSessionDeps): StandardS
     if (!tmpfs(dir)) throw new StandardSessionRefused("runtime_dir_unusable");
     return dir;
   }
-  /** The token file, made empty (0600) in its own 0700 directory. */
+  /**
+   * D#587 bug 101: gh's own config for the session (`<token file>.gh/hosts.yml`, ghConfig.ts), written with the token file and in the same way (`writeTokenFile`: 0600, exclusive create, renamed into place),
+   * so a gh reached through any PATH reads the same token. Its directory is the runner's (0700, inside the token directory the sandbox shows read-only). The YAML buffer is zeroed after the write.
+   */
+  function writeGhConfig(name: string, token: Buffer): void {
+    const dir = ghConfigDirOf(path.join(tokenDirOf(name), TOKEN_FILE));
+    ensureRunnerDir(dir, deps.guest.uid);
+    const yaml = ghHostsYaml(token);
+    try {
+      writeTokenFile(path.join(dir, GH_HOSTS_FILE), yaml, deps.guest.uid as number);
+    } finally {
+      yaml.fill(0);
+    }
+  }
+  /** The token file, made empty (0600) in its own 0700 directory, and gh's config with it (an empty `hosts.yml`: no login). */
   function emptyToken(name: string): string {
     ensureRunnerDir(path.join(checkRuntime(), TOKEN_DIR), deps.guest.uid);
     ensureRunnerDir(tokenDirOf(name), deps.guest.uid);
     writeTokenFile(path.join(tokenDirOf(name), TOKEN_FILE), Buffer.alloc(0), deps.guest.uid as number);
+    writeGhConfig(name, Buffer.alloc(0));
     return path.join(tokenDirOf(name), TOKEN_FILE);
   }
   /** A guest over the session's root (made 0700 when it is new; a kept root that is not this user's, or not 0700, refuses). */
@@ -338,6 +355,7 @@ export function createStandardSessionParts(deps: StandardSessionDeps): StandardS
     if (kept.get(name)?.command === undefined || uid === undefined) throw new StandardSessionRefused("not_running");
     checkRuntime();
     writeTokenFile(path.join(tokenDirOf(name), TOKEN_FILE), token, uid);
+    writeGhConfig(name, token);
   };
   const inventory = async (): Promise<SandboxInventoryRow[]> => {
     const rows: SandboxInventoryRow[] = [];

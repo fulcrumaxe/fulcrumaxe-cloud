@@ -133,7 +133,9 @@ const out = (o) => process.stdout.write(JSON.stringify(o) + "\\n");
   // D#587 bug 99: what a plain \`gh\` resolves to from the host's PATH, and whether it runs (the shell is looked up by name too, as the engine's scripts do)
   if (cfg.whichGh) {
     const sh = (line) => { try { return require("child_process").execFileSync("sh", ["-c", line], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim(); } catch (e) { return "ERR:" + (e.status ?? e.code); } };
-    rec({ event: "gh", which: sh("command -v gh"), version: sh("gh --version"), names: Object.keys(process.env).sort() });
+    // D#587 bug 101: the engine's habit, a PATH of its own (with no shim on it) set in the same command that calls gh
+    const plain = typeof cfg.plainPath === "string" ? sh("export PATH='" + cfg.plainPath + "'; command -v gh; gh auth status") : null;
+    rec({ event: "gh", which: sh("command -v gh"), version: sh("gh --version"), plain, configDir: process.env.GH_CONFIG_DIR ?? null, names: Object.keys(process.env).sort() });
   }
   if (cfg.mode === "probe") await probe();
   out({ type: "system", subtype: "init", session_id: "${SID}", permissionMode: "auto", apiKeySource: "none" });

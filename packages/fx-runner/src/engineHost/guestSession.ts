@@ -30,6 +30,7 @@ import { ensurePrivateDir, readJsonNoFollow } from "../engineBridge/stateFiles.j
 import { keyringFor, type PinnedKeyrings } from "../keyring.js";
 import { openAnsweredStore } from "./answered.js";
 import { askLine } from "./askNet.js";
+import { ghConfigDirOf, wipeGhHosts, writeGhHosts } from "./ghConfig.js";
 import { prepareGhShim } from "./ghShim.js";
 import type { ProcessSpec } from "./inboxReader.js";
 import { createTeamLogPoller, type TeamLogPoller } from "./teamLogPoller.js";
@@ -163,6 +164,7 @@ export function createGuestSession(options: GuestSessionOptions): GuestSession {
     if (file === undefined) return;
     wipeOne(file);
     wipeOne(`${file}.new`);
+    wipeGhHosts(ghConfigDirOf(file)); // D#587 bug 101: the gh config holds the same token (on the standard tier this view is read-only, and the runner empties it itself)
   };
   /** The token goes to a new file first (created exclusively, never followed, 0600) and replaces the old whole, so the engine never reads half of it. Whatever fails after the file exists removes it again. */
   const putRepoToken = (token: Buffer): void => {
@@ -228,7 +230,9 @@ export function createGuestSession(options: GuestSessionOptions): GuestSession {
     else ghEnv["PATH"] = `${shim.shimDir}:${rt.env["PATH"]}`;
   } else if (rt.repoTokenFile !== undefined) void log.write("fx-engine-supervisor: gh_shim_skipped (the session has no PATH)\n"); // D#587 bug 99: this skip was silent, and a live session ran 19 ticks on a gh with no login
   // The host's environment, also the poll's and the ask script's: the `gh` they call is the shim (PATH first), so it signs in with the repository token file at each call.
-  const baseEnv: Record<string, string> = { ...rt.env, AUTONOMOUS_TEAM_STATE_DIR: stateDir, ...(rt.repoTokenFile === undefined ? {} : { FX_ENGINE_REPO_TOKEN_FILE: rt.repoTokenFile, ...ghEnv }) };
+  // D#587 bug 101: GH_CONFIG_DIR names the gh config beside the token file (ghConfig.ts), so a gh reached through ANY PATH (the engine's own `export PATH=...; gh ...`) reads the same token. It is set after
+  // the given names, so no value of the given environment moves it.
+  const baseEnv: Record<string, string> = { ...rt.env, AUTONOMOUS_TEAM_STATE_DIR: stateDir, ...(rt.repoTokenFile === undefined ? {} : { FX_ENGINE_REPO_TOKEN_FILE: rt.repoTokenFile, GH_CONFIG_DIR: ghConfigDirOf(rt.repoTokenFile), ...ghEnv }) };
   // D#587 bug 90, as on the machine host: the engine checkout's `.venv/bin` goes first on the PATH of the host and of the engine scripts it runs (the poll, the ask), when it exists, is trusted and lies inside the checkout.
   // Looked up at each use: the checkout's own deps step may make it after the session starts.
   const hostEnv = (): Record<string, string> => {
@@ -431,6 +435,13 @@ export function createGuestSession(options: GuestSessionOptions): GuestSession {
           if (name === "github") {
             if (rt.repoTokenFile === undefined) return fail("refused");
             putRepoToken(body);
+            // D#587 bug 101: the same token as gh's own login, so a gh reached through any PATH is signed in. The shim works without it, so a failure is logged (fixed words) and the put stands.
+            try {
+              writeGhHosts(ghConfigDirOf(rt.repoTokenFile), body, rt.uid);
+            } catch {
+              // fx-swallow-ok: the fixed line below is the whole failure; the token file (and the shim that reads it) is already in place
+              void log.write("fx-engine-supervisor: gh_config_failed (the gh config directory could not be written; only the gh shim signs in)\n");
+            }
             repoTokensSeen.push(body.toString("latin1"));
             if (repoTokensSeen.length > 4) repoTokensSeen.shift();
             return { ok: true };

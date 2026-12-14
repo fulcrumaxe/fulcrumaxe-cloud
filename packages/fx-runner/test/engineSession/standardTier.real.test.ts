@@ -267,7 +267,13 @@ describe.skipIf(!usable)("an engine session on the standard tier (real bubblewra
     expect(lstatSync(tokenFile).ino).not.toBe(first); // replaced, never written in place
     expect(readFileSync(tokenFile, "utf8")).toBe("FX-ON18B-SECOND");
     expect(lstatSync(tokenFile).mode & 0o777).toBe(0o600);
-    expect(readdirSync(path.dirname(tokenFile))).toEqual(["repo-token"]);
+    // D#587 bug 101: gh's config beside it, the runner's own directory; a token outside GitHub's alphabet is no login (an empty hosts.yml)
+    expect(readdirSync(path.dirname(tokenFile)).sort()).toEqual(["repo-token", "repo-token.gh"]);
+    const hosts = path.join(`${tokenFile}.gh`, "hosts.yml");
+    expect(readdirSync(`${tokenFile}.gh`)).toEqual(["hosts.yml"]);
+    expect(lstatSync(`${tokenFile}.gh`).mode & 0o777).toBe(0o700);
+    expect(lstatSync(hosts).mode & 0o777).toBe(0o600);
+    expect(readFileSync(hosts, "utf8")).toBe("");
 
     // the engine's side: the sandbox shows the directory read-only and the new content
     const probe = await ((await w.parts.vm.guestOf({ runId: "", sandboxName: NAME, sessionId: "" })) as unknown as { hold(p: unknown): Promise<Held> }).hold({
@@ -283,9 +289,16 @@ describe.skipIf(!usable)("an engine session on the standard tier (real bubblewra
     expect(said).toContain("FX-ON18B-SECOND");
     expect(said).toContain("READ_ONLY");
 
+    // D#587 bug 101: a token of GitHub's alphabet becomes gh's login, replaced with every put
+    const third = "ghs_on18b_third";
+    await puts[0]!(Buffer.from(third));
+    expect(readFileSync(hosts, "utf8")).toBe(`github.com:\n    oauth_token: ${third}\n    git_protocol: https\n`);
+    expect(lstatSync(hosts).mode & 0o777).toBe(0o600);
+
     w.last();
     await w.go(stop());
     expect(readFileSync(tokenFile, "utf8")).toBe(""); // the token's content does not outlive the session
+    expect(readFileSync(hosts, "utf8")).toBe(""); // nor gh's copy of it
     expect(await w.parts.inventory()).toEqual([]);
     await expect(puts[0]!(Buffer.from("FX-ON18B-LATE"))).rejects.toMatchObject({ code: "not_running" });
     expect(readFileSync(tokenFile, "utf8")).toBe("");
