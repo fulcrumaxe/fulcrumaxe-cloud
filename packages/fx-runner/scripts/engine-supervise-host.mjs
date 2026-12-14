@@ -8,6 +8,7 @@ import path from "node:path";
 import { createGuestSession, CHANNEL_SOCKET, SESSION_READY_LINE } from "../src/engineHost/guestSession.ts";
 import { trustBelowJudgedRoot } from "../src/engineHost/venvPath.ts";
 import { realUserTrust } from "../src/sandbox/userOwnedTools.ts";
+import { STDERR_KEEP } from "../src/engineHost/inboxReader.ts";
 import { MICROVM_ENV_NAMES } from "../src/vm/sandboxd/guestEnv.ts";
 
 const statFields = (pid) => {
@@ -97,26 +98,47 @@ export function runInGuest(spec, inner) {
   return new Promise((resolve) => {
     let child;
     let timer;
-    const finish = (ok) => {
+    let timedOut = false;
+    let stderr = "";
+    // D#587 bug 118: with `spec.report` the error output is read (its last STDERR_KEEP characters), and the report says how the run ended; without it the output is discarded as before
+    const errorOut = spec.report === undefined ? "ignore" : "pipe";
+    let reported = false;
+    const finish = (ok, code) => {
       clearTimeout(timer);
+      if (!reported && spec.report !== undefined) {
+        reported = true;
+        try {
+          spec.report({ code: code ?? null, timedOut, stderr });
+        } catch {
+          // fx-swallow-ok: a report that cannot be taken must not change the run's answer
+        }
+      }
       resolve(ok);
     };
     try {
-      if (inner === undefined) child = spawn(spec.file, spec.args, { cwd: spec.cwd, env: spec.env, detached: true, stdio: "ignore", windowsHide: true });
+      if (inner === undefined) child = spawn(spec.file, spec.args, { cwd: spec.cwd, env: spec.env, detached: true, stdio: ["ignore", "ignore", errorOut], windowsHide: true });
       else {
         if (sha256(readFileSync(inner.bw)) !== inner.bwSha) throw new Error("engine launch: the inner sandbox program changed");
-        child = spawn(inner.bw, [...INNER_ARGS, spec.file, ...spec.args], { cwd: spec.cwd, env: spec.env, detached: true, stdio: ["ignore", "ignore", "ignore", "pipe"], windowsHide: true });
+        child = spawn(inner.bw, [...INNER_ARGS, spec.file, ...spec.args], { cwd: spec.cwd, env: spec.env, detached: true, stdio: ["ignore", "ignore", errorOut, "pipe"], windowsHide: true });
         child.stdio[3].on("error", () => undefined);
         child.stdio[3].end(inner.filter);
       }
     } catch {
       // fx-swallow-ok: a program that could not be started (or whose sandbox check failed) is the answer false; the poll and the ask treat it as a failed run
-      resolve(false);
+      finish(false, null);
       return;
     }
-    child.on("error", () => finish(false));
-    child.on("close", (code) => finish(code === 0));
+    if (child.stderr !== null && child.stderr !== undefined) {
+      child.stderr.setEncoding("utf8");
+      child.stderr.on("data", (text) => {
+        stderr = (stderr + text).slice(-STDERR_KEEP);
+      });
+      child.stderr.on("error", () => undefined);
+    }
+    child.on("error", () => finish(false, null));
+    child.on("close", (code) => finish(code === 0, code));
     timer = setTimeout(() => {
+      timedOut = true;
       const tree = inner === undefined ? [] : descendantsOf(child.pid);
       signalGroup(child.pid, "SIGKILL");
       for (const pid of tree) signalPid(pid, "SIGKILL");

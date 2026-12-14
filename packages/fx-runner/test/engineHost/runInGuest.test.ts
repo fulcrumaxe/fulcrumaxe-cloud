@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { STDERR_KEEP } from "../../src/engineHost/inboxReader.js";
 import { guestRuntime, loadInnerLaunch, runInGuest } from "../../scripts/engine-supervise-host.mjs";
 import { tempDir } from "../helpers/tempTree.js";
 
@@ -60,6 +61,46 @@ describe("runInGuest on the standard tier (an inner level)", () => {
     const began = Date.now();
     expect(await runInGuest(slow.spec({ timeoutMs: 300 }), slow.inner)).toBe(false);
     expect(Date.now() - began).toBeLessThan(10_000);
+  });
+});
+
+describe("runInGuest's report of how a run ended (D#587 bug 118)", () => {
+  type Report = { code: number | null; timedOut: boolean; stderr: string };
+  const reports = (): { got: Report[]; report: (r: Report) => void } => {
+    const got: Report[] = [];
+    return { got, report: (r) => void got.push(r) };
+  };
+
+  it("through the inner level: the exit code and the error output of the program come back, once, and the output is bounded to its last STDERR_KEEP characters", async () => {
+    const quiet = rig('echo "gh said no" >&2; exit 4');
+    const a = reports();
+    expect(await runInGuest(quiet.spec({ report: a.report }), quiet.inner)).toBe(false);
+    expect(a.got).toEqual([{ code: 4, timedOut: false, stderr: "gh said no\n" }]);
+    const loud = rig('i=0; while [ $i -lt 1234 ]; do echo "line-$i-padding-padding" >&2; i=$((i+1)); done; exit 0');
+    const b = reports();
+    expect(await runInGuest(loud.spec({ report: b.report }), loud.inner)).toBe(true);
+    expect(b.got).toHaveLength(1);
+    expect(b.got[0]?.code).toBe(0);
+    expect(b.got[0]?.stderr).toHaveLength(STDERR_KEEP);
+    expect(b.got[0]?.stderr.endsWith("line-1233-padding-padding\n")).toBe(true);
+  });
+
+  it("a run killed at its timeout reports timedOut with no exit code; one that cannot start reports no code", async () => {
+    const slow = rig("sleep 30");
+    const a = reports();
+    expect(await runInGuest(slow.spec({ timeoutMs: 300, report: a.report }), slow.inner)).toBe(false);
+    expect(a.got).toEqual([{ code: null, timedOut: true, stderr: "" }]);
+    const none = reports();
+    const dir = tempDir("fx-runingest-report-");
+    expect(await runInGuest({ file: "no-such-program-fx", args: [], cwd: dir, env: { PATH: process.env["PATH"] ?? "" }, timeoutMs: 5000, report: none.report }, undefined)).toBe(false);
+    expect(none.got).toHaveLength(1);
+    expect(none.got[0]).toMatchObject({ code: null, timedOut: false });
+  });
+
+  it("without a report the error output is discarded as before, and a report that throws changes no answer", async () => {
+    const r = rig('echo "x" >&2; exit 0');
+    expect(await runInGuest(r.spec(), r.inner)).toBe(true);
+    expect(await runInGuest(r.spec({ report: () => { throw new Error("boom"); } }), r.inner)).toBe(true);
   });
 });
 
