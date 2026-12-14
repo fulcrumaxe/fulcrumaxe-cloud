@@ -20,6 +20,8 @@ const quoted = (word: string): string => `'${word.replace(/'/g, "'\\''")}'`;
 type Launch = ReturnType<typeof guestRuntime>["launch"];
 const relayed = (launch: Launch): Launch => (spec) => launch({ ...spec, file: "/bin/sh", args: ["-c", 'cmd="$FX_TEST_RELAY"; unset FX_TEST_RELAY; eval "exec $cmd"'], env: { ...spec.env, FX_TEST_RELAY: [spec.file, ...spec.args].map(quoted).join(" ") } });
 const sha =(bytes: Buffer): string => createHash("sha256").update(bytes).digest("hex");
+/** A gh stand-in: GH_TOKEN set (the shim) says so; otherwise the token in `$GH_CONFIG_DIR/hosts.yml`, read with shell builtins as the real gh reads its config. Only the rig's fake token is ever printed. */
+const GH_STANDIN = '#!/bin/sh\nif [ -n "${GH_TOKEN:-}" ]; then echo "gh-standin token"; exit 0; fi\nt=""\nf="${GH_CONFIG_DIR:-/nonexistent}/hosts.yml"\nif [ -f "$f" ]; then while IFS= read -r line; do case "$line" in "    oauth_token: "*) t="${line#    oauth_token: }";; esac; done < "$f"; fi\nif [ -n "$t" ]; then echo "gh-standin config-token $t"; else echo "gh-standin no-token"; fi\n';
 describeReal("the engine session's supervisor on the standard tier (real bubblewrap, real systemd user scope)", () => {
   it("1: the supervisor starts in its unit, says it is ready, and its channel socket is a socket of this user that a dial reaches", async () => {
     const w = world();
@@ -280,17 +282,18 @@ describeReal("the engine session's supervisor on the standard tier (real bubblew
     }
   }, 120_000);
 
-  it("10 (D#587 bug 99): the host the real __engine-supervise starts gets a PATH of the checkout's .venv/bin, then the gh shim, then the runner's PATH; a plain gh resolves to the shim and runs with the token file's token", async () => {
+  it("10 (D#587 bug 99): the host the real __engine-supervise starts gets a PATH of the checkout's .venv/bin, then the gh shim, then the runner's PATH; a plain gh resolves to the shim and runs with the token file's token; (bug 101) a command that sets its own PATH still reaches a signed-in gh through GH_CONFIG_DIR", async () => {
     // a PATH of its own for this case: the private programs plus a gh STAND-IN (the rig never reaches a real gh); the stand-in says only whether GH_TOKEN was set, never a value
     const ghBin = mkdtempSync(path.join(base, "gh-bin-"));
     for (const name of readdirSync(privateBin)) symlinkSync(readlinkSync(path.join(privateBin, name)), path.join(ghBin, name));
-    writeFileSync(path.join(ghBin, "gh"), '#!/bin/sh\nif [ -n "${GH_TOKEN:-}" ]; then echo "gh-standin token"; else echo "gh-standin no-token"; fi\n', { mode: 0o755 });
+    // D#587 bug 101: with no GH_TOKEN it reads $GH_CONFIG_DIR/hosts.yml as the real gh does (shell builtins only) and says whether a token is there, and which
+    writeFileSync(path.join(ghBin, "gh"), GH_STANDIN, { mode: 0o755 });
     const w = world({ searchPath: ghBin });
     try {
       await begin(w);
-      configure(w, { mode: "ok", whichGh: true });
+      configure(w, { mode: "ok", whichGh: true, plainPath: ghBin });
       mkdirSync(path.join(w.work, ".venv", "bin"), { recursive: true });
-      await w.parts.putToken(w.name, Buffer.from("rig-fake-repo-token"));
+      await w.parts.putToken(w.name, Buffer.from("rig_fake_repo_token"));
       await expect(w.client().tick("loop")).resolves.toEqual({ started: true });
       const gh = await until("the gh record", () => records(w.work).find((r) => r["event"] === "gh"));
       const start = records(w.work).find((r) => r["event"] === "start");
@@ -306,6 +309,11 @@ describeReal("the engine session's supervisor on the standard tier (real bubblew
       const names = gh["names"] as string[];
       expect(names).toContain("FX_ENGINE_REPO_TOKEN_FILE");
       for (const name of ["FX_ENGINE_HOST_PATH", "FX_ENGINE_TRUSTED_ROOT", "GH_TOKEN", "FX_ENGINE_LAUNCH_BW"]) expect(names).not.toContain(name);
+      // D#587 bug 101: inside the inner sandbox, a command that sets its own PATH (no shim on it) reaches the plain gh, and that gh is still signed in through GH_CONFIG_DIR, the runner's read-only config beside the token file
+      const tokenFile = path.join(XDG as string, "fx-engine-session", w.name, "repo-token");
+      expect(gh["configDir"]).toBe(`${tokenFile}.gh`);
+      expect(gh["plain"]).toBe(`${path.join(ghBin, "gh")}\ngh-standin config-token rig_fake_repo_token`);
+      expect(names).toContain("GH_CONFIG_DIR");
     } finally {
       await finish(w);
     }

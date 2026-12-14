@@ -36,6 +36,11 @@ describe("the host environment __engine-supervise builds (D#587 bug 99)", () => 
     expect(env).toEqual({ PATH: "/home/fx/.fx-runner/tool-shims:/usr/bin:/bin", HOME: "/h", TMPDIR: "/t", LC_CTYPE: "C.UTF-8" });
   });
 
+  it("D#587 bug 101: passes no gh name from outside (GH_CONFIG_DIR is the supervisor's own, beside the token file; no token travels as a value)", () => {
+    const given: Record<string, string> = { HOME: "/h", GH_CONFIG_DIR: "/elsewhere", GH_TOKEN: "ghs_x", GITHUB_TOKEN: "ghs_y", GH_ENTERPRISE_TOKEN: "ghs_z", GH_HOST: "evil.example", GH_REPO: "o/n", GIT_ASKPASS: "/a" };
+    expect(engineSuperviseEnv((name) => given[name], undefined)).toEqual({ HOME: "/h" });
+  });
+
   it("without the runner's name keeps whatever PATH the process still has (none: none), and refuses a value with a control character", () => {
     const of = (e: Record<string, string>) => (name: string): string | undefined => e[name];
     expect(engineSuperviseEnv(of({ HOME: "/h" }), undefined)).toEqual({ HOME: "/h" });

@@ -226,6 +226,7 @@ export const ALLOWED_BUILTINS: Readonly<Record<string, readonly string[]>> = {
   "src/sandbox/hostSandbox.ts": ["fs", "path"],
   "src/sandbox/platform.ts": ["os"],
   "src/sandbox/select.ts": ["fs", "path"],
+  "src/engineHost/ghConfig.ts": ["fs", "path"], // D#587 bug 101: gh's config beside the session's token file (one hosts.yml, written and wiped with no-follow calls); it reads no environment and starts no program
   "src/engineHost/ghShim.ts": ["fs", "path"], // D#587 bug 98: the engine session's own directory with one `gh` script (made and replaced with no-follow calls); the PATH it searches is a value the caller hands in; it starts no program
   "src/sandbox/toolShims.ts": ["fs", "os", "path"], // CWE-426: the runner's own directory of two links (bwrap, socat) under its private state directory, made and read with no-follow calls; the owner check reads this process's user id; it starts no program
   "src/sandbox/probe.ts": ["path"], // the sandbox probe (`doctor`): paths for the probe's rules; the machine itself is reached only through its host argument

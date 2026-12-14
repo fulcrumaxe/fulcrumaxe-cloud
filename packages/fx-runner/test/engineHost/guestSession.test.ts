@@ -281,6 +281,9 @@ describe("events_read", () => {
   });
 });
 
+/** D#587 bug 101: a gh stand-in that reads only `$GH_CONFIG_DIR/hosts.yml` (shell builtins only), as the real gh does: it prints the token it finds there, or `no-login`. */
+const PLAIN_GH = '#!/bin/sh\nt=""\nf="${GH_CONFIG_DIR:-/nonexistent}/hosts.yml"\nif [ -f "$f" ]; then while IFS= read -r line; do case "$line" in "    oauth_token: "*) t="${line#    oauth_token: }";; esac; done < "$f"; fi\nprintf "%s" "${t:-no-login}"\n';
+
 /** D#845 ON-18: `token_put github` keeps the repository token in ONE 0600 file on a tmpfs (a test's own directory here), never in the host's environment, replaced whole, zeroed and removed by every stop. */
 describe("token_put github (the repository token file)", () => {
   const REPO_TOKEN = "ghs_sentinel_repo_token_0123456789";
@@ -306,7 +309,7 @@ describe("token_put github (the repository token file)", () => {
     expect(await r.ask(...github("ghs_sentinel_repo_second"))).toEqual({ ok: true });
     expect(readFileSync(file, "utf8")).toBe("ghs_sentinel_repo_second");
     expect(statSync(file).mode & 0o777).toBe(0o600);
-    expect(readdirSync(dir)).toEqual(["repo-token"]);
+    expect(readdirSync(dir).sort()).toEqual(["repo-token", "repo-token.gh"]);
   });
 
   it("D#587 bug 98: the host's PATH starts with a gh that signs in with the file, and the token is not in the host's environment", async () => {
@@ -345,6 +348,80 @@ describe("token_put github (the repository token file)", () => {
     expect(readFileSync(path.join(r.dir, HOST_LOG_FILE), "latin1")).toContain("gh_shim_skipped (the session has no PATH)");
   });
 
+  it("D#587 bug 101: the host's GH_CONFIG_DIR is gh's own config beside the token file, so a gh reached through a PATH without the shim reads the token; refreshed at every put, emptied at stop", async () => {
+    const dir = tempDir("fx-gs-ghcfg-");
+    const file = path.join(dir, "repo-token");
+    // a gh stand-in in a directory of its own that knows nothing of the shim: it says whether $GH_CONFIG_DIR/hosts.yml names a token, and which one
+    const plain = tempDir("fx-gs-plaingh-");
+    writeFileSync(path.join(plain, "gh"), PLAIN_GH, { mode: 0o755 });
+    const r = rig("ok", (rt) => ({ ...rt, env: { ...rt.env, GH_CONFIG_DIR: "/somewhere/else" }, repoTokenFile: file }));
+    await r.ask({ op: "token_put", name: "claude", size: TOKEN.length }, tokenBody());
+    await r.ask(...github());
+    await r.ask({ op: "tick", kind: "loop" });
+    await until(() => r.starts().length === 1, "the host to start");
+    const configDir = `${file}.gh`;
+    expect(lstatSync(configDir).mode & 0o777).toBe(0o700);
+    expect(lstatSync(path.join(configDir, "hosts.yml")).mode & 0o777).toBe(0o600);
+    expect(readdirSync(configDir)).toEqual(["hosts.yml"]);
+    // the engine's habit: it sets its own PATH, with no shim on it, and calls gh; GH_CONFIG_DIR is the one the host was given
+    const env = { PATH: `${path.join(r.dir, "gh-shim")}:${plain}`, GH_CONFIG_DIR: configDir };
+    expect(execFileSync("sh", ["-c", `export PATH=${plain}; gh`], { env: { ...env, PATH: process.env["PATH"] ?? "" }, encoding: "utf8" })).toBe(REPO_TOKEN);
+    const plainGh = (): string => execFileSync(path.join(plain, "gh"), [], { env, encoding: "utf8" });
+    await r.ask(...github("ghs_sentinel_repo_second"));
+    expect(plainGh()).toBe("ghs_sentinel_repo_second");
+    await r.ask({ op: "stop" });
+    expect(plainGh()).toBe("no-login");
+    expect(existsSync(path.join(configDir, "hosts.yml"))).toBe(false);
+    expect(readFileSync(path.join(r.dir, HOST_LOG_FILE), "latin1")).not.toContain("ghs_sentinel_repo");
+  });
+
+  it("D#587 bug 101: the host's environment names GH_CONFIG_DIR (the session's own) and no token; a session with no token file sets no GH_CONFIG_DIR", async () => {
+    const dir = tempDir("fx-gs-ghenv-");
+    const file = path.join(dir, "repo-token");
+    const seen: Array<Record<string, string>> = [];
+    const r = rig("ok", (rt) => ({ ...rt, env: { ...rt.env, GH_CONFIG_DIR: "/somewhere/else" }, repoTokenFile: file, launch: (spec) => (seen.push({ ...spec.env }), rt.launch(spec)) }));
+    await r.ask({ op: "token_put", name: "claude", size: TOKEN.length }, tokenBody());
+    await r.ask(...github());
+    await r.ask({ op: "tick", kind: "loop" });
+    await until(() => r.starts().length === 1, "the host to start");
+    expect(seen[0]?.["GH_CONFIG_DIR"]).toBe(`${file}.gh`);
+    expect(Object.values(seen[0] ?? {}).some((v) => v.includes(REPO_TOKEN))).toBe(false);
+    await r.ask({ op: "stop" });
+
+    const none: Array<Record<string, string>> = [];
+    const plain = rig("ok", (rt) => ({ ...rt, launch: (spec) => (none.push({ ...spec.env }), rt.launch(spec)) }));
+    await plain.ask({ op: "token_put", name: "claude", size: TOKEN.length }, tokenBody());
+    await plain.ask({ op: "tick", kind: "loop" });
+    await until(() => plain.starts().length === 1, "the host to start");
+    expect(Object.hasOwn(none[0] ?? {}, "GH_CONFIG_DIR")).toBe(false);
+    await plain.ask({ op: "stop" });
+  });
+
+  it("D#587 bug 101: a link planted at hosts.yml or at the config directory is replaced, never written through; a config that cannot be written is logged and the put still stands", async () => {
+    const { dir, file, r } = withFile();
+    const decoyDir = path.join(dir, "decoy-dir");
+    mkdirSync(decoyDir);
+    const decoy = path.join(dir, "decoy");
+    writeFileSync(decoy, "untouched");
+    symlinkSync(decoyDir, `${file}.gh`);
+    expect(await r.ask(...github())).toEqual({ ok: true });
+    expect(lstatSync(`${file}.gh`).isDirectory()).toBe(true);
+    expect(readdirSync(decoyDir)).toEqual([]);
+    rmSync(path.join(`${file}.gh`, "hosts.yml"));
+    symlinkSync(decoy, path.join(`${file}.gh`, "hosts.yml"));
+    symlinkSync(decoy, path.join(`${file}.gh`, "hosts.yml.new"));
+    expect(await r.ask(...github("ghs_sentinel_repo_second"))).toEqual({ ok: true });
+    expect(lstatSync(path.join(`${file}.gh`, "hosts.yml")).isSymbolicLink()).toBe(false);
+    expect(readFileSync(path.join(`${file}.gh`, "hosts.yml"), "utf8")).toContain("ghs_sentinel_repo_second");
+    expect(readFileSync(decoy, "utf8")).toBe("untouched");
+    // a directory at hosts.yml's temporary name with content cannot be cleared by the no-follow wipe: the gh config fails, the token file is still put
+    mkdirSync(path.join(`${file}.gh`, "hosts.yml.new", "x"), { recursive: true });
+    expect(await r.ask(...github("ghs_sentinel_repo_third"))).toEqual({ ok: true });
+    expect(readFileSync(file, "utf8")).toBe("ghs_sentinel_repo_third");
+    expect(readFileSync(path.join(r.dir, HOST_LOG_FILE), "latin1")).toContain("gh_config_failed");
+    expect(readFileSync(path.join(r.dir, HOST_LOG_FILE), "latin1")).not.toContain("ghs_sentinel_repo");
+  });
+
   it("refuses a bad body (size mismatch, a space, too long) and leaves the file as it was", async () => {
     const { file, r } = withFile();
     await r.ask(...github());
@@ -376,7 +453,7 @@ describe("token_put github (the repository token file)", () => {
     const { dir, file, r } = withFile();
     mkdirSync(file);
     expect(await r.ask(...github())).toEqual({ ok: false, code: "internal" });
-    expect(readdirSync(dir)).toEqual(["repo-token"]);
+    expect(readdirSync(dir)).toEqual(["repo-token"]); // the gh config is written only after the token file is in place
     expect(readdirSync(file)).toEqual([]);
     rmSync(file, { recursive: true });
     expect(await r.ask(...github())).toEqual({ ok: true });
@@ -399,7 +476,7 @@ describe("token_put github (the repository token file)", () => {
     writeFileSync(`${file}.new`, "old");
     expect(await r.ask(...github())).toEqual({ ok: true });
     expect(readFileSync(file, "utf8")).toBe(REPO_TOKEN);
-    expect(readdirSync(dir)).toEqual(["repo-token"]);
+    expect(readdirSync(dir).sort()).toEqual(["repo-token", "repo-token.gh"]);
   });
 
   it("writeAll keeps writing until every byte is out, and refuses a write that takes nothing", () => {
