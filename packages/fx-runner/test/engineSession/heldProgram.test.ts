@@ -5,7 +5,10 @@ import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli.js";
 import { SESSION_READY_LINE } from "../../src/engineHost/guestSession.js";
 import { innerLaunchOf, loadInnerLaunch } from "../../scripts/engine-supervise-host.mjs";
-import { bindRefused, cliFile, heldProgram } from "../../src/engineSession/standardTier.js";
+import { bindRefused, cliFile, heldProgram, STANDARD_SESSION_NETWORK_ENV } from "../../src/engineSession/standardTier.js";
+import { STANDARD_MODEL_URL } from "../../src/engineSession/standardRelay.js";
+import { EGRESS_FORWARD_PORT } from "../../src/setup/egressServe.js";
+import { MICROVM_ENV_NAMES, MICROVM_GIT_ENV, MICROVM_NETWORK_ENV, REVERSE_HOSTS } from "../../src/vm/sandboxd/guestEnv.js";
 import { PACKAGE_DIR } from "../helpers/srcFiles.js";
 
 /** D#845 ON-13b1, the standard tier: the session's unit holds the supervisor (the runner's own hidden command) in place of the idle holder. */
@@ -14,11 +17,28 @@ describe("the program a standard-tier session's unit holds", () => {
     expect(heldProgram(["/opt/fictional-runner/node", "/opt/fictional-runner/fx-runner.mjs"], { claudePath: "/opt/fictional-bin/claude" })).toEqual({
       cmd: "/opt/fictional-runner/node",
       args: ["/opt/fictional-runner/fx-runner.mjs", "__engine-supervise"],
-      env: { FX_ENGINE_CLAUDE: "/opt/fictional-bin/claude" },
+      env: { FX_ENGINE_CLAUDE: "/opt/fictional-bin/claude", ...STANDARD_SESSION_NETWORK_ENV },
       mode: "supervisor",
       readPaths: ["/opt/fictional-bin/claude"],
     });
     expect(heldProgram(["/opt/fictional-runner/fx-runner"], { claudePath: "/c" }).args).toEqual(["__engine-supervise"]);
+  });
+
+  it("D#587 bug 112: the supervisor is held with the guest table's proxy variables (the CONNECT forwarder's loopback port) and a loopback-only NO_PROXY, with or without the model relay", () => {
+    const relay = `http://127.0.0.1:${String(EGRESS_FORWARD_PORT)}`;
+    expect(STANDARD_SESSION_NETWORK_ENV).toEqual({ HTTPS_PROXY: relay, HTTP_PROXY: relay, https_proxy: relay, http_proxy: relay, NO_PROXY: "127.0.0.1,localhost", no_proxy: "127.0.0.1,localhost" });
+    // the same values as the microVM table's (one table, not a copy of its literals)
+    for (const name of ["HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy"]) expect(STANDARD_SESSION_NETWORK_ENV[name], name).toBe(MICROVM_NETWORK_ENV[name]);
+    // the model base host is in NO_PROXY, so the CLI's model calls go to the relay on 5254 and never through the CONNECT proxy
+    expect(STANDARD_SESSION_NETWORK_ENV["NO_PROXY"]?.split(",")).toContain(new URL(STANDARD_MODEL_URL).hostname);
+    // GitHub is NOT in it (it would also match api.github.com, which gh reaches through the proxy), and neither is the microVM's reverse-relayed model host
+    for (const host of REVERSE_HOSTS) expect(STANDARD_SESSION_NETWORK_ENV["NO_PROXY"]?.split(","), host).not.toContain(host);
+    const held = heldProgram(["/x/node", "/x/fx"], { claudePath: "/c" }, true);
+    expect(held.env).toEqual({ FX_ENGINE_CLAUDE: "/c", ...STANDARD_SESSION_NETWORK_ENV, ANTHROPIC_BASE_URL: STANDARD_MODEL_URL });
+    // no git rewrite: it points github.com at a loopback port-80 relay only the microVM image serves; git follows the proxy variables here
+    for (const name of Object.keys(MICROVM_GIT_ENV)) expect(Object.keys(held.env), name).not.toContain(name);
+    // every name is one the supervisor passes on to the host by name
+    for (const name of Object.keys(held.env).filter((n) => n !== "FX_ENGINE_CLAUDE")) expect(MICROVM_ENV_NAMES.has(name), name).toBe(true);
   });
 
   it("is the idle holder only when no supervisor is asked for, and says the same ready line the supervisor says", () => {

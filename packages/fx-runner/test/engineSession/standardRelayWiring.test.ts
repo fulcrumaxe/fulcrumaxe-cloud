@@ -3,7 +3,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli.js";
 import { STANDARD_MODEL_URL } from "../../src/engineSession/standardRelay.js";
-import { heldProgram } from "../../src/engineSession/standardTier.js";
+import { heldProgram, STANDARD_SESSION_NETWORK_ENV } from "../../src/engineSession/standardTier.js";
 import { MICROVM_ENV_NAMES } from "../../src/vm/sandboxd/guestEnv.js";
 import { egressServeCommand, egressWaitCommand } from "../../src/setup/egressServe.js";
 import { PACKAGE_DIR } from "../helpers/srcFiles.js";
@@ -14,8 +14,9 @@ const read = (...parts: string[]): string => readFileSync(path.join(PACKAGE_DIR,
 describe("the supervisor's environment", () => {
   it("carries the model URL only when the runner has a relay, and never a token", () => {
     const withRelay = heldProgram(["fx"], { claudePath: "/x/claude" }, true);
-    expect(withRelay.env).toEqual({ FX_ENGINE_CLAUDE: "/x/claude", ANTHROPIC_BASE_URL: STANDARD_MODEL_URL });
-    expect(heldProgram(["fx"], { claudePath: "/x/claude" }).env).toEqual({ FX_ENGINE_CLAUDE: "/x/claude" });
+    // D#587 bug 112: the network names ride along either way (the model base host is in their NO_PROXY)
+    expect(withRelay.env).toEqual({ FX_ENGINE_CLAUDE: "/x/claude", ...STANDARD_SESSION_NETWORK_ENV, ANTHROPIC_BASE_URL: STANDARD_MODEL_URL });
+    expect(heldProgram(["fx"], { claudePath: "/x/claude" }).env).toEqual({ FX_ENGINE_CLAUDE: "/x/claude", ...STANDARD_SESSION_NETWORK_ENV });
     expect(heldProgram(["fx"], undefined, true).env).toEqual({}); // the idle holder never gets it
   });
 

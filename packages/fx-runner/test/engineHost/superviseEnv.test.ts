@@ -3,6 +3,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { HOST_PATH_VAR, TRUSTED_ROOT_VAR, engineSuperviseEnv, engineSuperviseTrust } from "../../scripts/engine-supervise-host.mjs";
 import { engineVenvDirs, trustBelowJudgedRoot } from "../../src/engineHost/venvPath.js";
+import { STANDARD_SESSION_NETWORK_ENV } from "../../src/engineSession/standardTier.js";
 import type { UserTrust } from "../../src/sandbox/userOwnedTools.js";
 import { supervisorJudgedEnv } from "../../src/setup/hostGuest.js";
 import { PACKAGE_DIR } from "../helpers/srcFiles.js";
@@ -34,6 +35,12 @@ describe("the host environment __engine-supervise builds (D#587 bug 99)", () => 
     const given: Record<string, string> = { [HOST_PATH_VAR]: "/home/fx/.fx-runner/tool-shims:/usr/bin:/bin", [TRUSTED_ROOT_VAR]: ROOT, HOME: "/h", TMPDIR: "/t", LC_CTYPE: "C.UTF-8", FX_ENGINE_CLAUDE: "/c", FX_ENGINE_LAUNCH_BW: "/bw", SECRET_THING: "x" };
     const env = engineSuperviseEnv((name) => given[name], given[HOST_PATH_VAR]);
     expect(env).toEqual({ PATH: "/home/fx/.fx-runner/tool-shims:/usr/bin:/bin", HOME: "/h", TMPDIR: "/t", LC_CTYPE: "C.UTF-8" });
+  });
+
+  it("D#587 bug 112: passes the standard session's network names on to the host (the proxy variables and NO_PROXY the runner held it with), so the engine and its tool shells have a route", () => {
+    const given: Record<string, string> = { HOME: "/h", ...STANDARD_SESSION_NETWORK_ENV, ALL_PROXY: "socks5://evil.example:1080" };
+    expect(engineSuperviseEnv((name) => given[name], undefined)).toEqual({ HOME: "/h", ...STANDARD_SESSION_NETWORK_ENV });
+    expect(Object.keys(STANDARD_SESSION_NETWORK_ENV).length).toBe(6);
   });
 
   it("D#587 bug 101: passes no gh name from outside (GH_CONFIG_DIR is the supervisor's own, beside the token file; no token travels as a value)", () => {
