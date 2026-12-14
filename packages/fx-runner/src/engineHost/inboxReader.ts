@@ -32,12 +32,24 @@ export interface InboxReader {
   run(): Promise<boolean>;
 }
 
+/** D#587 bug 118: how one short process ended, for the host log line that says why a run failed. `stderr` is the LAST `STDERR_KEEP` characters, raw: the caller redacts the whole of it and only then cuts it to a log line (the raw cut is far larger than a log line, so a secret it splits sits at the far end and never reaches the line). */
+export interface ProcessReport {
+  /** The exit code; null when the process was killed by a signal (the timeout) or never started. */
+  code: number | null;
+  timedOut: boolean;
+  stderr: string;
+}
+/** The most error output a report carries. */
+export const STDERR_KEEP = 16_384;
+
 export interface ProcessSpec {
   file: string;
   args: string[];
   cwd: string;
   env: Record<string, string>;
   timeoutMs: number;
+  /** Called once when the process has ended (or could not start). When it is given, the process's error output is read (bounded); left out, it is discarded as before. */
+  report?: ((report: ProcessReport) => void) | undefined;
 }
 
 export interface InboxReaderOptions {

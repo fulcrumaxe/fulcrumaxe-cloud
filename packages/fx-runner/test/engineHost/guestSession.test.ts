@@ -1180,12 +1180,12 @@ describe("D#587 bug 23: the guest's host runs under the runner's permission sett
 /** D#587 bug 98b: a session has the same two ways to an Inbox ask the machine engine host has: the engine's team-log poll, and the host's net for a question left in a reply. The process runner is a recorder here (the engine's real scripts are not run). */
 describe("needs-boss asks in an engine session", () => {
   type Spec = { file: string; args: string[]; cwd: string; env: Record<string, string>; timeoutMs: number };
-  const withRunner = (mode: string) => {
+  const withRunner = (mode: string, session: Record<string, unknown> = {}) => {
     const specs: Spec[] = [];
     const r = rig(mode, (rt) => {
       writeFileSync(path.join(rt.env["PATH"] as string, "gh"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
       return { ...rt, trust: scratchTrust(path.dirname(rt.env["PATH"] as string)), repoTokenFile: path.join(tempDir("fx-gs-ask-"), "repo-token"), repoTokenWaitMs: 0, runProcess: (spec: Spec) => (specs.push(spec), Promise.resolve(true)) };
-    });
+    }, true, undefined, { session });
     mkdirSync(path.join(r.scratch, "checkout", ".autonomous-team"), { recursive: true });
     writeFileSync(path.join(r.scratch, "checkout", ".autonomous-team", "engine-install.json"), "{\"layout\":1}", { mode: 0o600 });
     mkdirSync(path.join(r.scratch, "checkout", "scripts"), { recursive: true });
@@ -1204,6 +1204,48 @@ describe("needs-boss asks in an engine session", () => {
     expect(poll.env["AUTONOMOUS_TEAM_STATE_DIR"]).toBe(path.join(r.dir, "team"));
     expect(poll.env["PATH"]?.split(":")[0]).toBe(path.join(r.dir, "gh-shim"));
     expect(poll.env["GH_TOKEN"]).toBeUndefined(); // the token is read by the shim at the call, never put in an environment
+  });
+
+  it("D#587 bug 118: the poll and the ask script get the repository name (AUTONOMOUS_TEAM_REPO, the runner's validated slug), because a layout 2 engine root holds no config.json; a bad or missing slug sets nothing", async () => {
+    const { r, specs } = withRunner("ok", { repo_slug: "acme/widgets" });
+    await r.ask({ op: "token_put", name: "claude", size: TOKEN.length }, tokenBody());
+    await r.ask({ op: "tick", kind: "loop" });
+    await until(() => specs.some((s) => s.args[0]?.endsWith("engine-team-log-poll.py")), "the team-log poll");
+    expect((specs.find((s) => s.args[0]?.endsWith("engine-team-log-poll.py")) as Spec).env["AUTONOMOUS_TEAM_REPO"]).toBe("acme/widgets");
+    for (const session of [{}, { repo_slug: "../evil" }, { repo_slug: "a/b/c" }, { repo_slug: 5 }]) {
+      const bad = withRunner("ok", session);
+      await bad.r.ask({ op: "token_put", name: "claude", size: TOKEN.length }, tokenBody());
+      await bad.r.ask({ op: "tick", kind: "loop" });
+      await until(() => bad.specs.some((s) => s.args[0]?.endsWith("engine-team-log-poll.py")), "the team-log poll");
+      expect((bad.specs.find((s) => s.args[0]?.endsWith("engine-team-log-poll.py")) as Spec).env["AUTONOMOUS_TEAM_REPO"]).toBeUndefined();
+    }
+  });
+
+  it("D#587 bug 118: a poll that fails logs how it ended and the redacted last of its error output; no token of the session appears", async () => {
+    const REPO = "plainsentinelrepotoken0123456789"; // NO known prefix: only the session's own token list can remove it
+    const specs: Spec[] = [];
+    const r = rig("ok", (rt) => {
+      writeFileSync(path.join(rt.env["PATH"] as string, "gh"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+      type Reporting = Spec & { report?: (x: { code: number | null; timedOut: boolean; stderr: string }) => void };
+      return {
+        ...rt,
+        trust: scratchTrust(path.dirname(rt.env["PATH"] as string)),
+        repoTokenFile: path.join(tempDir("fx-gs-ask-"), "repo-token"),
+        repoTokenWaitMs: 0,
+        runProcess: (spec: Reporting) => (specs.push(spec), spec.report?.({ code: 1, timedOut: false, stderr: `boom ${REPO} and tok_plain_secret_77\nsecond line` }), Promise.resolve(false)),
+      };
+    });
+    mkdirSync(path.join(r.scratch, "checkout", ".autonomous-team"), { recursive: true });
+    writeFileSync(path.join(r.scratch, "checkout", ".autonomous-team", "engine-install.json"), "{\"layout\":1}", { mode: 0o600 });
+    mkdirSync(path.join(r.scratch, "checkout", "scripts"), { recursive: true });
+    writeFileSync(path.join(r.scratch, "checkout", "scripts", "engine-team-log-poll.py"), "# stand-in\n");
+    await r.ask({ op: "token_put", name: "github", size: REPO.length }, tokenBody(REPO));
+    await r.ask({ op: "token_put", name: "claude", size: TOKEN.length }, tokenBody());
+    await r.ask({ op: "tick", kind: "loop" });
+    await until(() => readFileSync(path.join(r.dir, HOST_LOG_FILE), "latin1").includes("team-log poll"), "the poll's failure line");
+    const log = readFileSync(path.join(r.dir, HOST_LOG_FILE), "latin1");
+    expect(log).toContain("engine session team-log poll: the engine's team-log poll failed or timed out (it exited with code 1; its error output: boom [redacted] and tok_plain_secret_77 second line); it is tried again later");
+    expect(log).not.toContain(REPO);
   });
 
   it("raises an ask through the engine's own script for a reply that holds a needs-boss question and posted none", async () => {
@@ -1256,10 +1298,11 @@ describe("needs-boss asks in an engine session", () => {
 
 /** D#587 bug 113: before the host starts, the session gives its checkout `origin` (checkoutOrigin.ts), then fetches the history in the background. The process runner is a recorder here; the real scripts run in checkoutOrigin.test.ts and the real-sandbox test. */
 describe("the checkout's origin in an engine session", () => {
-  type Spec = { file: string; args: string[]; cwd: string; env: Record<string, string>; timeoutMs: number };
-  const withOrigin = (session: Record<string, unknown>, answer: (spec: Spec) => boolean = () => true) => {
+  type Spec = { file: string; args: string[]; cwd: string; env: Record<string, string>; timeoutMs: number; report?: (x: { code: number | null; timedOut: boolean; stderr: string }) => void };
+  // `repoTokenWaitMs: 0`: the history fetch does not wait for the repository token (the older tests' shape); a test of the wait passes its own
+  const withOrigin = (session: Record<string, unknown>, answer: (spec: Spec) => boolean = () => true, tune: Partial<GuestRuntime> = {}) => {
     const specs: Spec[] = [];
-    const r = rig("ok", (rt) => ({ ...rt, repoTokenFile: path.join(tempDir("fx-gs-origin-"), "repo-token"), runProcess: (spec: Spec) => (specs.push(spec), Promise.resolve(answer(spec))) }), true, undefined, { session });
+    const r = rig("ok", (rt) => ({ ...rt, repoTokenFile: path.join(tempDir("fx-gs-origin-"), "repo-token"), repoTokenWaitMs: 0, runProcess: (spec: Spec) => (specs.push(spec), Promise.resolve(answer(spec))), ...tune }), true, undefined, { session });
     return { r, specs };
   };
   const origin = (specs: Spec[]) => specs.filter((s) => s.args[2] === "fx-origin");
@@ -1279,6 +1322,42 @@ describe("the checkout's origin in an engine session", () => {
     expect(JSON.stringify(specs)).not.toContain(TOKEN);
     expect(specs.indexOf(o)).toBeLessThan(specs.indexOf(fetches(specs)[0] as Spec));
     await until(() => r.starts().length > 0, "the host start");
+  });
+
+  it("D#587 bug 118: the history fetch waits for the repository token (the runner's first token_put comes after the start) and runs only once the file holds one", async () => {
+    const { r, specs } = withOrigin({ repo_slug: "acme/widgets" }, () => true, { repoTokenWaitMs: 30_000 });
+    await r.ask({ op: "token_put", name: "claude", size: TOKEN.length }, tokenBody());
+    await r.ask({ op: "tick", kind: "loop" });
+    await until(() => origin(specs).length > 0, "the origin script");
+    await new Promise((resolve) => setTimeout(resolve, 1500)); // longer than the fetch's own look-again interval
+    expect(fetches(specs)).toEqual([]); // no token yet: the credential helper would have found an empty file
+    const repoToken = "ghs_sentinel_repo_token_0123456789";
+    await r.ask({ op: "token_put", name: "github", size: repoToken.length }, tokenBody(repoToken));
+    await until(() => fetches(specs).length > 0, "the history fetch after the token", 5000);
+    await until(() => r.starts().length > 0, "the host start"); // the wait never held the host's start back
+  });
+
+  it("D#587 bug 118: a history fetch that fails says how it ended and the redacted last of the tool's error output, then is tried again, three times in all", async () => {
+    const { r, specs } = withOrigin(
+      { repo_slug: "acme/widgets" },
+      (spec) => {
+        if (spec.args[2] === "fx-fetch") spec.report?.({ code: 128, timedOut: false, stderr: "fatal: could not read Password for 'https://x-access-token:ghs_sentinel_repo_token_0123456789@github.com' with plainfetchsentineltoken98765\nsecond" });
+        return spec.args[2] !== "fx-fetch";
+      },
+      { historyRetryMs: 20 },
+    );
+    const plain = "plainfetchsentineltoken98765"; // no known prefix
+    await r.ask({ op: "token_put", name: "github", size: plain.length }, tokenBody(plain));
+    await r.ask({ op: "token_put", name: "claude", size: TOKEN.length }, tokenBody());
+    await r.ask({ op: "tick", kind: "loop" });
+    await until(() => fetches(specs).length === 3, "three fetch tries");
+    await until(() => readFileSync(path.join(r.dir, HOST_LOG_FILE), "latin1").includes("attempt 3 of 3"), "the last failure line");
+    const log = readFileSync(path.join(r.dir, HOST_LOG_FILE), "latin1");
+    expect(log).toContain("engine session origin: history fetch failed (it exited with code 128; its error output: fatal: could not read Password for 'https://[redacted]@github.com' with [redacted] second); attempt 1 of 3");
+    expect(log).not.toContain("ghs_sentinel_repo");
+    expect(log).not.toContain("plainfetchsentineltoken");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(fetches(specs)).toHaveLength(3);
   });
 
   it("a slug that is not a plain owner/name (or none) sets no origin and still starts the host", async () => {

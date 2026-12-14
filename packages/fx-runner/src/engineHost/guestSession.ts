@@ -34,10 +34,10 @@ import { askLine } from "./askNet.js";
 import { fetchArgs, originArgs, repoHttpsUrl } from "./checkoutOrigin.js";
 import { ghConfigDirOf, wipeGhHosts, writeGhHosts } from "./ghConfig.js";
 import { prepareGhShim } from "./ghShim.js";
-import type { ProcessSpec } from "./inboxReader.js";
+import type { ProcessReport, ProcessSpec } from "./inboxReader.js";
 import { engineScriptRel } from "./engineScripts.js";
 import { createTokenGate } from "./tokenGate.js";
-import { createTeamLogPoller, type TeamLogPoller } from "./teamLogPoller.js";
+import { createTeamLogPoller, endingOf, loggableTail, type TeamLogPoller } from "./teamLogPoller.js";
 import { engineVenvDirs } from "./venvPath.js";
 import { realUserTrust, withFrontPathDirs, type UserTrust } from "../sandbox/userOwnedTools.js";
 import { credentialModeOf, tickSettingsOf } from "./hostConfig.js";
@@ -49,6 +49,11 @@ import { createSupervisor, type HostChild, type HostSpawnSpec, type StopReason, 
 
 /** The guest vsock port `engine-bridge.py` listens on (the agent's is 5252, the two relays' 5253 and 5254). */
 export const CHANNEL_PORT = 5255;
+/** D#587 bug 118: how long the background history fetch waits for the repository token, how often it looks, how many fetches it tries and how far apart. */
+export const HISTORY_TOKEN_WAIT_MS = 5 * 60_000;
+export const HISTORY_TOKEN_POLL_MS = 1_000;
+export const HISTORY_FETCH_TRIES = 3;
+export const HISTORY_RETRY_MS = 5 * 60_000;
 export const CHANNEL_OPS = ["tick", "command", "stop", "events_read", "token_put"] as const;
 export type ChannelOp = (typeof CHANNEL_OPS)[number];
 export const TICK_KINDS = ["loop", "start_day", "checkin"] as const;
@@ -83,6 +88,8 @@ export interface GuestRuntime {
   repoTokenFile?: string;
   /** D#587 bugs 107/114: how long a tick waits for the first repository token (tokenGate.ts); left out, `TOKEN_WAIT_MS`. A test seam. */
   repoTokenWaitMs?: number;
+  /** D#587 bug 118: how long the background history fetch waits before trying again after a failure; left out, `HISTORY_RETRY_MS`. A test seam. */
+  historyRetryMs?: number;
   launch: (spec: HostSpawnSpec) => HostChild;
   /** D#587 bug 98b: runs one short process to its end (killed at the spec's timeout; true only for exit 0), for the engine's team-log poll and the ask script. Left out, neither runs. */
   runProcess?: ((spec: ProcessSpec) => Promise<boolean>) | undefined;
@@ -140,6 +147,7 @@ export function createGuestSession(options: GuestSessionOptions): GuestSession {
   // Every repository token put in this session, newest last, kept only so the host log can match a copy of one (an older one may still be in output the host is writing). Not cleared by `wipe`: the host's last output
   // is written after it, and this program ends with the session.
   const repoTokensSeen: string[] = [];
+  const redactTokens = (text: string): string => repoTokensSeen.reduce((acc, token) => (token === "" ? acc : acc.split(token).join("[redacted]")), text);
   let operating = true;
   let started = false;
   let ended: StopReason | undefined;
@@ -245,12 +253,18 @@ export function createGuestSession(options: GuestSessionOptions): GuestSession {
   // Looked up at each use: the checkout's own deps step may make it after the session starts.
   const hostEnv = (): Record<string, string> => {
     let checkout: string | undefined;
+    let slug: string | undefined;
     try {
-      checkout = config()?.repo_checkout;
+      const cfg = config();
+      checkout = cfg?.repo_checkout;
+      slug = cfg?.repo_slug;
     } catch {
-      // fx-swallow-ok: a config that cannot be read adds no venv; the tick answers `no_session_config` on its own
+      // fx-swallow-ok: a config that cannot be read adds no venv and no repository name; the tick answers `no_session_config` on its own
     }
-    return withFrontPathDirs(baseEnv, engineVenvDirs(checkout, rt.trust ?? realUserTrust()));
+    const env = withFrontPathDirs(baseEnv, engineVenvDirs(checkout, rt.trust ?? realUserTrust()));
+    // D#587 bug 118: the engine's scripts name the repository from `<engine root>/.autonomous-team/config.json` and then `AUTONOMOUS_TEAM_REPO`. On a layout 2 install the engine root is `.fulcrumaxe/engine`, which has no config.json (the
+    // project's is at the checkout's `.autonomous-team`), so the team-log poll found no repository and exited before its first `gh` call. The runner already holds a validated slug (the session config), a name and not a credential.
+    return slug === undefined ? env : { ...env, AUTONOMOUS_TEAM_REPO: slug };
   };
   const supervisor: Supervisor = createSupervisor({
     stateDir: dir,
@@ -308,7 +322,7 @@ export function createGuestSession(options: GuestSessionOptions): GuestSession {
     return {
       run: () => {
         const env = hostEnv();
-        if (made === undefined || made.path !== env["PATH"]) made = { path: env["PATH"], poller: createTeamLogPoller({ stateDir, checkout, env, runProcess, log: (line) => void log.write(`engine session team-log poll: ${line}\n`) }) };
+        if (made === undefined || made.path !== env["PATH"]) made = { path: env["PATH"], poller: createTeamLogPoller({ stateDir, checkout, env, runProcess, redact: redactTokens, log: (line) => void log.write(`engine session team-log poll: ${line}\n`) }) };
         return made.poller.run();
       },
     };
@@ -361,10 +375,45 @@ export function createGuestSession(options: GuestSessionOptions): GuestSession {
     const ok = await run(spec(originArgs(url), 30_000)).catch(() => false);
     void log.write(`engine session origin: ${ok ? "set" : "failed"}\n`);
     if (!ok) return;
-    void run(spec(fetchArgs(), 15 * 60_000)).then(
-      (fetched) => void log.write(`engine session origin: history fetch ${fetched ? "done" : "failed"}\n`),
-      () => void log.write("engine session origin: history fetch failed\n"),
-    );
+    void fetchHistory(run, spec);
+  }
+
+  /**
+   * D#587 bug 118: the history fetch is the first thing that needs the repository token, and the program starts it before the runner's first `token_put github` (about 15 s after the start), so with a fetch started at once the
+   * credential helper found an empty file and git failed with no way to ask. It now waits (bounded, `HISTORY_TOKEN_WAIT_MS`) for the token file to hold something, then fetches; a fetch that fails is tried again
+   * (`HISTORY_FETCH_TRIES` in all, `HISTORY_RETRY_MS` apart), and each outcome is one log line that says how it ended and the last of git's own error output (redacted). A session that stops ends the loop.
+   */
+  async function fetchHistory(run: NonNullable<GuestRuntime["runProcess"]>, spec: (made: { file: string; args: string[] }, timeoutMs: number) => ProcessSpec): Promise<void> {
+    const sleepFor = (ms: number): Promise<void> => new Promise((resolve) => void rt.after(ms, resolve));
+    const tokenThere = (): boolean => {
+      const file = rt.repoTokenFile;
+      if (file === undefined) return true;
+      try {
+        const info = lstatSync(file, { throwIfNoEntry: false });
+        return info !== undefined && info.isFile() && info.size > 0;
+      } catch {
+        // fx-swallow-ok: a file that cannot be examined is the same as no token; the bounded wait below and its one line say so
+        return false;
+      }
+    };
+    const waitStart = rt.now();
+    while (!tokenThere() && rt.now() - waitStart < (rt.repoTokenWaitMs ?? HISTORY_TOKEN_WAIT_MS)) {
+      if (!operating || ended !== undefined) return;
+      await sleepFor(HISTORY_TOKEN_POLL_MS);
+    }
+    if (!tokenThere()) void log.write("engine session origin: history fetch goes ahead with no repository token (none arrived in time)\n");
+    for (let attempt = 1; attempt <= HISTORY_FETCH_TRIES; attempt++) {
+      if (!operating || ended !== undefined) return;
+      let report: ProcessReport | undefined;
+      const fetched = await run({ ...spec(fetchArgs(), 15 * 60_000), report: (r) => void (report = r) }).catch(() => false);
+      if (fetched) {
+        void log.write("engine session origin: history fetch done\n");
+        return;
+      }
+      const tail = report === undefined ? "" : loggableTail(report.stderr, redactTokens);
+      void log.write(`engine session origin: history fetch failed (${endingOf(report)}${tail === "" ? "" : `; its error output: ${tail}`}); attempt ${String(attempt)} of ${String(HISTORY_FETCH_TRIES)}\n`);
+      if (attempt < HISTORY_FETCH_TRIES) await sleepFor(rt.historyRetryMs ?? HISTORY_RETRY_MS);
+    }
   }
 
   async function tick(kind: (typeof TICK_KINDS)[number], name: string | undefined): Promise<ChannelReply> {
