@@ -1,0 +1,5 @@
+{"_source":"sdk-derived","_kind":"offers","_note":"Written from scaleway-sdk-go (baremetal v1), NOT captured from the live API. Replace with recordings in fixtures/recorded/ at the read-only live step.",
+ "body":{"offers":[
+  {"id":"00000000-0000-4000-000a-000000000001","name":"EM-A115X-SSD","stock":"available","enable":true,"subscription_period":"hourly","price_per_hour":{"currency_code":"EUR","units":0,"nanos":91000000},"price_per_month":{"currency_code":"EUR","units":65},"fee":{"currency_code":"EUR"},"quota_name":"EM-A115X-SSD","cpus":[{"name":"Intel Xeon E-2386G","core_count":6,"thread_count":12,"frequency":3500}],"memories":[{"capacity":34359738368,"type":"DDR4"}],"incompatible_os_ids":[],"tags":[],"future_field":{"x":1}},
+  {"id":"00000000-0000-4000-000a-000000000002","name":"EM-NEW-STOCK","stock":"brand_new_value","enable":false,"subscription_period":"weekly"}
+ ],"total_count":2}}

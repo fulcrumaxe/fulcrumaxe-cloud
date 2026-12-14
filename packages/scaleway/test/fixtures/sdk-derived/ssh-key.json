@@ -1,0 +1,2 @@
+{"_source":"sdk-derived","_kind":"ssh_key","_note":"Written from scaleway-sdk-go (iam v1alpha1), NOT captured from the live API.",
+ "body":{"id":"00000000-0000-4000-000f-000000000001","name":"k","public_key":"ssh-ed25519 AAAA","fingerprint":"SHA256:x","project_id":"00000000-0000-4000-0001-000000000001","disabled":false}}

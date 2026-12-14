@@ -1,0 +1,2 @@
+{"_source":"sdk-derived","_kind":"server","_note":"Only the required fields: every optional one missing (proto3 JSON drops empty values).",
+ "body":{"id":"00000000-0000-4000-000d-000000000002","name":"fx-min","project_id":"00000000-0000-4000-0001-000000000001","offer_id":"00000000-0000-4000-000a-000000000001","zone":"fr-par-2","status":"some_future_status"}}

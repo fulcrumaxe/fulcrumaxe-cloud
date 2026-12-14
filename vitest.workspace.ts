@@ -96,6 +96,7 @@ export default defineWorkspace([
   "packages/runner-cloud",
   "packages/runner-protocol",
   "packages/runtime",
+  "packages/scaleway",
   "packages/sitekit-checks",
   "packages/sitekit-claims",
   "packages/sitekit-pipeline",

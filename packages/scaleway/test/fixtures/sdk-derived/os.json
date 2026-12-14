@@ -1,0 +1,5 @@
+{"_source":"sdk-derived","_kind":"os","_note":"Written from scaleway-sdk-go (baremetal v1), NOT captured from the live API.",
+ "body":{"os":[
+  {"id":"00000000-0000-4000-000b-000000000001","name":"Debian","version":"13","enabled":true,"allowed":true,"cloud_init_supported":true,"ssh":{"required":true}},
+  {"id":"00000000-0000-4000-000b-000000000002","name":"Windows","enabled":false}
+ ],"total_count":2}}
