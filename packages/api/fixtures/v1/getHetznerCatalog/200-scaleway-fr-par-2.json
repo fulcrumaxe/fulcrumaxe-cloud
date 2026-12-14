@@ -1,0 +1,41 @@
+{
+  "provider": "scaleway_elastic_metal",
+  "price_basis": "unverified",
+  "currency": "EUR",
+  "location": "fr-par-2",
+  "presets": {
+    "small": "EM-A115X-SSD",
+    "medium": null
+  },
+  "locations": [
+    {
+      "name": "fr-par-2",
+      "description": "Paris 2",
+      "city": "Paris",
+      "country": "FR"
+    }
+  ],
+  "server_types": [
+    {
+      "name": "EM-A115X-SSD",
+      "description": "Intel Xeon E-2386G",
+      "cores": 6,
+      "memory_gb": 32,
+      "disk_gb": 0,
+      "architecture": "x86",
+      "cpu_type": "dedicated",
+      "locations": [
+        {
+          "location": "fr-par-2",
+          "available": true,
+          "hourly_gross": "0.091",
+          "monthly_gross": "66.43",
+          "ipv4_monthly_gross": "0.00",
+          "stock": "low",
+          "setup_fee": "0.00"
+        }
+      ]
+    }
+  ],
+  "fetched_at": "2026-01-01T00:00:00.000Z"
+}

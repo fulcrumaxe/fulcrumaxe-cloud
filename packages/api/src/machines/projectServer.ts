@@ -71,14 +71,14 @@ export { DELETE_RUN_MAX_MINUTES };
  * delete, and removing it is the way to replace it. Checked at the removal; the delete's own start looks at the token again after it marks the server, so the two can both pass only
  * inside the same few milliseconds.
  */
-export async function refuseWhileDeleting(ctx: Pick<ServerCtx, "pool" | "principal">): Promise<void> {
+export async function refuseWhileDeleting(ctx: Pick<ServerCtx, "pool" | "principal">, provider: "hetzner_cloud" | "scaleway_elastic_metal" = "hetzner_cloud"): Promise<void> {
   const { accountId, userId } = ctx.principal;
   const busy = await withTenant(ctx.pool, accountId, userId, async (c) => (await c.query(
     `SELECT 1 FROM managed_servers s
        JOIN machine_provider_credentials k ON k.account_id = s.account_id AND k.id = s.credential_id
       WHERE s.account_id = $1 AND s.status = 'deleting' AND s.status_at > now() - make_interval(mins => $2::int)
-        AND k.status = 'ok' AND k.removed_at IS NULL LIMIT 1`, [accountId, DELETE_RUN_MAX_MINUTES])).rows.length > 0);
-  if (busy) throw new ApiError(409, "credential_in_use", "A server is being deleted with this Hetzner token. Wait for the delete to finish, then remove the token");
+        AND k.status = 'ok' AND k.removed_at IS NULL AND k.provider = $3 LIMIT 1`, [accountId, DELETE_RUN_MAX_MINUTES, provider])).rows.length > 0);
+  if (busy) throw new ApiError(409, "credential_in_use", provider === "hetzner_cloud" ? "A server is being deleted with this Hetzner token. Wait for the delete to finish, then remove the token" : "A server is being deleted with this Scaleway key. Wait for the delete to finish, then remove the key");
 }
 
 /** The run's first step. A repo that is already gone (an earlier try got that far) is fine; one that moved to another machine in the meantime is refused, never removed. */

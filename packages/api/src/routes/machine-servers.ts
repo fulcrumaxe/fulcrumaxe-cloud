@@ -2,12 +2,13 @@ import { z } from "zod";
 import type { RouteContext, RouteEntry } from "../registry.js";
 import { SESSION_LIMITS } from "../ratelimit/session.js";
 import { ApiError } from "../errors.js";
-import { createServer, getServer, listServers, quoteServer, type ServerCtx } from "../machines/servers.js";
+import { createServer, getServer, listServers, quoteScalewayServer, quoteServer, type ServerCtx } from "../machines/servers.js";
 import { getCatalog } from "../machines/catalog.js";
 import { deleteManagedServer, markDeleteFailed } from "../machines/lifecycle.js";
 import { deleteOrphan, keepOrphan, rebootManagedServer } from "../machines/actions.js";
 import { startProjectServerDelete } from "../machines/projectServer.js";
 import { mapError } from "./machine-credential.js";
+import { mapScalewayError } from "./machine-credential-scaleway.js";
 
 /**
  * D#845 MC-4: quote and create a Hetzner Cloud server. All three routes are session-only (`principals` omitted: an API token gets 403) and owner or admin.
@@ -15,6 +16,8 @@ import { mapError } from "./machine-credential.js";
  */
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MONEY = /^[0-9]{1,6}(\.[0-9]{1,6})?$/;
+/** Scaleway money has up to 9 decimals (nanos); Hetzner's MONEY above is untouched. */
+const SCALEWAY_MONEY = /^[0-9]{1,6}(\.[0-9]{1,9})?$/;
 const TYPE = /^[a-z0-9][a-z0-9._-]{0,31}$/;
 const LOCATION = /^[a-z0-9][a-z0-9._-]{0,15}$/;
 /** Hetzner server names are host names. */
@@ -28,8 +31,11 @@ const createBody = z.strictObject({
   ssh_key_id: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
   quoted: priceSchema,
 });
-const quoteQuery = z.strictObject({ server_type: z.string().regex(TYPE), location: z.string().regex(LOCATION) });
-const catalogQuery = z.strictObject({ location: z.string().regex(LOCATION).optional() });
+/** Scaleway offer names are upper case (`EM-A115X-SSD`) and longer than Hetzner's. */
+const SCALEWAY_TYPE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,47}$/;
+const PROVIDER = z.enum(["hetzner_cloud", "scaleway_elastic_metal"]).optional();
+const quoteQuery = z.strictObject({ server_type: z.string(), location: z.string().regex(LOCATION), provider: PROVIDER }).refine((q) => (q.provider === "scaleway_elastic_metal" ? SCALEWAY_TYPE : TYPE).test(q.server_type), { path: ["server_type"], message: "not a server type of this provider" });
+const catalogQuery = z.strictObject({ location: z.string().regex(LOCATION).optional(), provider: PROVIDER });
 const idParams = z.object({ id: z.string() });
 const deleteQuery = z.strictObject({ remove_projects: z.enum(["true", "false"]).optional() });
 export const rebootResultSchema = z.object({ id: z.string().uuid(), status: z.string(), rebooting: z.literal(true) });
@@ -40,12 +46,20 @@ const deleteWithProjectResult = z.object({ id: z.string().uuid(), repo_id: z.str
 export const deleteResultSchema = z.object({ id: z.string().uuid(), status: z.literal("deleted"), already_deleted: z.boolean() });
 
 export const serverQuoteSchema = priceSchema.extend({
-  tier: z.literal("standard"),
+  // A Scaleway price has up to 9 decimals; every Hetzner price fits this too, and the create body's `quoted` keeps the stricter MONEY.
+  hourly_gross: z.string().regex(SCALEWAY_MONEY),
+  monthly_gross: z.string().regex(SCALEWAY_MONEY),
+  tier: z.enum(["standard", "kvm_unconfirmed"]),
   tier_notice: z.string(),
   billed_by: z.string(),
   server_type: z.string(),
   location: z.string(),
   available: z.boolean(),
+  provider: z.literal("scaleway_elastic_metal").optional(),
+  price_period: z.literal("hourly").optional(),
+  price_basis: z.literal("unverified").optional(),
+  price_note: z.string().optional(),
+  setup_fee: z.string().regex(SCALEWAY_MONEY).optional(),
 });
 export const serverSchema = z.object({
   id: z.string().uuid(),
@@ -73,8 +87,10 @@ export const serverSchema = z.object({
   unsynced_memories: z.object({ count: z.number().int().nullable(), as_of: z.string().nullable() }).optional(),
 });
 
-const catalogPriceSchema = z.object({ location: z.string(), available: z.boolean(), hourly_gross: z.string(), monthly_gross: z.string(), ipv4_monthly_gross: z.string() });
+const catalogPriceSchema = z.object({ location: z.string(), available: z.boolean(), hourly_gross: z.string(), monthly_gross: z.string(), ipv4_monthly_gross: z.string(), stock: z.enum(["low", "available"]).optional(), setup_fee: z.string().optional() });
 export const catalogSchema = z.object({
+  provider: z.enum(["hetzner_cloud", "scaleway_elastic_metal"]),
+  price_basis: z.literal("unverified").optional(),
   currency: z.string(),
   location: z.string().nullable(),
   presets: z.object({ small: z.string().nullable(), medium: z.string().nullable() }),
@@ -130,9 +146,9 @@ export const machineServerRoutes: RouteEntry[] = [
     async handler(ctx, input) {
       const q = input.query as z.infer<typeof catalogQuery>;
       try {
-        return await getCatalog(serverCtx(ctx), q.location === undefined ? {} : { location: q.location });
+        return await getCatalog(serverCtx(ctx), { ...(q.location === undefined ? {} : { location: q.location }), ...(q.provider === undefined ? {} : { provider: q.provider }) });
       } catch (err) {
-        throw mapError(err);
+        throw q.provider === "scaleway_elastic_metal" ? mapScalewayError(err) : mapError(err);
       }
     },
   },
@@ -152,9 +168,10 @@ export const machineServerRoutes: RouteEntry[] = [
     async handler(ctx, input) {
       const q = input.query as z.infer<typeof quoteQuery>;
       try {
-        return await quoteServer(serverCtx(ctx), { serverType: q.server_type, location: q.location });
+        const input = { serverType: q.server_type, location: q.location };
+        return q.provider === "scaleway_elastic_metal" ? await quoteScalewayServer(serverCtx(ctx), input) : await quoteServer(serverCtx(ctx), input);
       } catch (err) {
-        throw mapError(err);
+        throw q.provider === "scaleway_elastic_metal" ? mapScalewayError(err) : mapError(err);
       }
     },
   },

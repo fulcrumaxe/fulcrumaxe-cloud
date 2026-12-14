@@ -1756,6 +1756,39 @@ export interface Operations {
     body: undefined;
     response: null;
   };
+  getScalewayCredential: {
+    path: undefined;
+    query: undefined;
+    body: undefined;
+    response: {
+      status: "connected" | "invalid" | "none";
+      token_hint: string | null;
+      project_id: string | null;
+      unlabelled_server_count: (number) | (null);
+    };
+  };
+  connectScalewayCredential: {
+    path: undefined;
+    query: undefined;
+    body: {
+      secret_key: string;
+      project_id: string;
+    };
+    response: {
+      id: string;
+      status: "ok" | "invalid";
+      token_hint: string;
+      project_id: string;
+      unlabelled_server_count: number;
+      created_at: string;
+    };
+  };
+  removeScalewayCredential: {
+    path: undefined;
+    query: undefined;
+    body: undefined;
+    response: null;
+  };
   listHetznerServers: {
     path: undefined;
     query: {
@@ -1879,9 +1912,12 @@ export interface Operations {
     path: undefined;
     query: {
       location?: string;
+      provider?: "hetzner_cloud" | "scaleway_elastic_metal";
     };
     body: undefined;
     response: {
+      provider: "hetzner_cloud" | "scaleway_elastic_metal";
+      price_basis?: "unverified";
       currency: string;
       location: string | null;
       presets: {
@@ -1908,6 +1944,8 @@ export interface Operations {
           hourly_gross: string;
           monthly_gross: string;
           ipv4_monthly_gross: string;
+          stock?: "low" | "available";
+          setup_fee?: string;
         }>;
       }>;
       fetched_at: string;
@@ -1918,6 +1956,7 @@ export interface Operations {
     query: {
       server_type: string;
       location: string;
+      provider?: "hetzner_cloud" | "scaleway_elastic_metal";
     };
     body: undefined;
     response: {
@@ -1925,12 +1964,17 @@ export interface Operations {
       hourly_gross: string;
       monthly_gross: string;
       ipv4_monthly_gross: string;
-      tier: "standard";
+      tier: "standard" | "kvm_unconfirmed";
       tier_notice: string;
       billed_by: string;
       server_type: string;
       location: string;
       available: boolean;
+      provider?: "scaleway_elastic_metal";
+      price_period?: "hourly";
+      price_basis?: "unverified";
+      price_note?: string;
+      setup_fee?: string;
     };
   };
   getHetznerServer: {
@@ -9028,6 +9072,39 @@ export const operations = {
     queryParams: [],
     hasBody: false,
   },
+  getScalewayCredential: {
+    method: "GET",
+    path: "/api/v1/machine-credentials/scaleway",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: [],
+    queryParams: [],
+    hasBody: false,
+  },
+  connectScalewayCredential: {
+    method: "POST",
+    path: "/api/v1/machine-credentials/scaleway",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: [],
+    queryParams: [],
+    hasBody: true,
+  },
+  removeScalewayCredential: {
+    method: "DELETE",
+    path: "/api/v1/machine-credentials/scaleway",
+    tokenAccess: false,
+    scope: null,
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: [],
+    queryParams: [],
+    hasBody: false,
+  },
   listHetznerServers: {
     method: "GET",
     path: "/api/v1/machine-servers",
@@ -9058,7 +9135,7 @@ export const operations = {
     tokenSelfOnly: false,
     idempotency: "never",
     pathParams: [],
-    queryParams: ["location"],
+    queryParams: ["location","provider"],
     hasBody: false,
   },
   quoteHetznerServer: {
@@ -9069,7 +9146,7 @@ export const operations = {
     tokenSelfOnly: false,
     idempotency: "never",
     pathParams: [],
-    queryParams: ["server_type","location"],
+    queryParams: ["server_type","location","provider"],
     hasBody: false,
   },
   getHetznerServer: {

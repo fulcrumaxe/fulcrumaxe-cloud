@@ -32,10 +32,10 @@ describe('machine_ops is the only code path that touches the machine key and the
     expect(filesMatching(/server\.unsealed/)).toEqual([MACHINE_OPS]);
   });
 
-  it('is imported only by the package index, the credential route, the server routes and the runner-route deps (each a named caller)', () => {
-    const users = filesMatching(/machineOps|machineKekSource|withHetznerToken|withManagedServer|connectHetznerCredential|removeHetznerCredential|createMachineLoginSealer/);
+  it('is imported only by the package index, the credential routes, the server routes and the runner-route deps (each a named caller)', () => {
+    const users = filesMatching(/machineOps|machineKekSource|withHetznerToken|withManagedServer|connectHetznerCredential|removeHetznerCredential|connectScalewayCredential|removeScalewayCredential|withScalewayCredential|createMachineLoginSealer/);
     // routeSurfaces.ts, like api-client/src/generated.ts, only names the two credential operationIds in a map; it imports nothing from this package.
-    expect(users).toEqual([MACHINE_OPS, 'apps/web/lib/runnerRoutes.ts', 'packages/api-client/src/generated.ts', 'packages/api/src/routeSurfaces.ts', 'packages/api/src/machines/servers.ts', 'packages/api/src/routes/machine-credential.ts', 'packages/model-connection/src/index.ts'].sort());
+    expect(users).toEqual([MACHINE_OPS, 'apps/web/lib/runnerRoutes.ts', 'packages/api-client/src/generated.ts', 'packages/api/src/routeSurfaces.ts', 'packages/api/src/machines/servers.ts', 'packages/api/src/routes/machine-credential.ts', 'packages/api/src/routes/machine-credential-scaleway.ts', 'packages/model-connection/src/index.ts'].sort());
   });
 
   it('D#845 MC-8a: the sealed sign-in columns are read through their two definers in the one runner-cloud file, and the sealer is built in the runner routes alone', () => {
@@ -54,6 +54,14 @@ describe('machine_ops is the only code path that touches the machine key and the
   it('Forge FA-11b: the app-secret sealer is built in the runner routes alone, and the sealed app secrets reach the database through their one definer in the one runner-cloud file', () => {
     expect(filesMatching(/createAppSecretSealer\(/)).toEqual([MACHINE_OPS, 'apps/web/lib/runnerRoutes.ts'].sort());
     expect(filesMatching(/app_backend_secrets|app_install_secrets/)).toEqual(['packages/runner-cloud/src/appBackendPull.ts']);
+  });
+
+  it('D#587 S3a: the Scaleway key is sealed and opened under its own purpose, the Hetzner purpose is unchanged, and the two never share a string', () => {
+    const text = readFileSync(path.join(ROOT, MACHINE_OPS), 'utf8');
+    expect(text).toContain("SCALEWAY_SECRET_PURPOSE = 'scaleway_secret'");
+    expect(text).toContain("HETZNER_TOKEN_PURPOSE = 'hetzner_token'");
+    // the one unseal path picks the purpose from the provider it was asked for; no other place builds an AAD for a credential
+    expect(text.match(/aadFor\(/g)?.length).toBe(3);
   });
 
   it('the guard can fail: the scan finds the three words in machineOps.ts, so an empty result is not a broken scan', () => {

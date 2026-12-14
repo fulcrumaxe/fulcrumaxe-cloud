@@ -156,3 +156,4 @@ v1/setups/[id]/install/summary/route.ts
 v1/setups/[id]/layout/route.ts
 v1/setups/[id]/survey/retry/route.ts
 v1/setups/[id]/survey/start/route.ts
+%5Ffake/scaleway/[...path]/route.ts
