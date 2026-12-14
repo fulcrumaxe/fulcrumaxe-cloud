@@ -4,7 +4,7 @@ import type { Pool } from "pg";
 export class FakeProviderStateFull extends Error {}
 
 /** D#845 MC-13a: the `fake_provider_state` table (migration 1064), platform_ops only. One JSON document per fake provider, changed under a row lock so two requests never lose each other's write. */
-export async function withFakeProviderState<S extends object, T>(pool: Pick<Pool, "connect">, provider: "hetzner", empty: () => S, fn: (state: S) => T): Promise<T> {
+export async function withFakeProviderState<S extends object, T>(pool: Pick<Pool, "connect">, provider: "hetzner" | "scaleway", empty: () => S, fn: (state: S) => T): Promise<T> {
   const client = await pool.connect();
   try {
     await client.query("BEGIN");

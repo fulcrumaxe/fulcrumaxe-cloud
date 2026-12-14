@@ -33,6 +33,27 @@ export interface MachineFromSnapshotSpec {
   idempotencyKey: string;
 }
 
+/** The ids a provider's credentials and servers are stored under (`machine_provider_credentials.provider`, `managed_servers.kind`). */
+export type ProviderKind = "hetzner_cloud" | "scaleway_elastic_metal";
+
+/** What a provider can and cannot do, so a caller asks the provider instead of testing for a name. */
+export interface ProviderCapabilities {
+  /** A machine can be saved as a snapshot and made again from it (park and unpark). */
+  readonly snapshots: boolean;
+  /** The provider has a firewall object that is applied to a machine from outside it. When false the machine must filter its own traffic. */
+  readonly firewalls: boolean;
+  /** A machine can be powered off without being deleted. */
+  readonly stop: boolean;
+  /** A powered-off machine is still billed until it is deleted. */
+  readonly poweredOffBills: boolean;
+  /** Whether a machine has hardware virtualisation: `never` for a virtual server, `unknown` for hardware where only the machine itself can say. */
+  readonly kvm: "never" | "unknown";
+  /** The machine can be given a boot script at create. */
+  readonly userData: boolean;
+  /** How a machine's hours are counted for the bill. */
+  readonly hourlyBilling: "per_started_hour";
+}
+
 /** The closed set of errors a provider shows the caller. A provider's own code goes in `extra.providerCode`; callers switch on `code` only. */
 export type MachineErrorCode = "unavailable" | "not_found" | "conflict" | "rate_limited" | "invalid_input" | "unauthorized" | "in_use" | "mismatch";
 export class MachineProviderError extends Error {
@@ -49,6 +70,7 @@ export class MachineProviderError extends Error {
 /** Every method throws a `MachineProviderError` (or a programming error), never a provider's own error type. */
 export interface MachineProvider {
   readonly kind: string;
+  readonly capabilities: ProviderCapabilities;
   /** The price of one machine, or null when the type or location is unknown. `available: false` means it cannot be created there now. */
   quote(type: string, location: string): Promise<MachineQuote | null>;
   /** Idempotent by key. `reused` means the machine already existed; `settled` is false while the provider is still building it. */
@@ -72,6 +94,9 @@ export interface MachineProvider {
   /** The same create path and key adoption as `create`, from a snapshot's id. */
   createFromSnapshot(spec: MachineFromSnapshotSpec): Promise<{ machine: Machine; reused: boolean; settled: boolean }>;
 }
+
+/** Hetzner Cloud: servers are virtual (no hardware virtualisation), have a firewall object and snapshots, and a powered-off server is still billed. */
+export const HETZNER_CAPABILITIES: ProviderCapabilities = Object.freeze({ snapshots: true, firewalls: true, stop: true, poweredOffBills: true, kvm: "never", userData: true, hourlyBilling: "per_started_hour" });
 
 const STATE: Record<string, MachineState> = { initializing: "starting", starting: "starting", running: "running", off: "stopped", stopping: "stopped", deleting: "deleting" };
 const machine = (s: Server): Machine => ({ id: String(s.id), name: s.name, state: STATE[s.status] ?? "unknown", type: s.serverType.name, location: s.location.name, ipv4: s.ipv4, ipv6: s.ipv6, labels: s.labels });
@@ -101,6 +126,7 @@ export function createHetznerProvider(client: HetznerClient): MachineProvider {
   const p = hetznerMachines(client);
   return {
     kind: p.kind,
+    capabilities: p.capabilities,
     quote: (t, l) => guarded(() => p.quote(t, l)), create: (s) => guarded(() => p.create(s)), get: (id) => guarded(() => p.get(id)), delete: (id) => guarded(() => p.delete(id)),
     listByLabel: (s) => guarded(() => p.listByLabel(s)), createFirewall: (i) => guarded(() => p.createFirewall(i)), listFirewalls: (s) => guarded(() => p.listFirewalls(s)), deleteFirewall: (id) => guarded(() => p.deleteFirewall(id)),
     createSnapshot: (m, s) => guarded(() => p.createSnapshot(m, s)), waitForAction: (a, o) => guarded(() => p.waitForAction(a, o)), listSnapshots: (s) => guarded(() => p.listSnapshots(s)),
@@ -110,6 +136,7 @@ export function createHetznerProvider(client: HetznerClient): MachineProvider {
 function hetznerMachines(client: HetznerClient): MachineProvider {
   return {
     kind: "hetzner",
+    capabilities: HETZNER_CAPABILITIES,
     async quote(type, location) {
       const [types, pricing] = await Promise.all([client.listServerTypes(), client.getPricing()]);
       const t = types.find((x) => x.name === type);
