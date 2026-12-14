@@ -306,6 +306,22 @@ describe.skipIf(!usable)("an engine session on the standard tier (real bubblewra
     expect(existsSync(path.dirname(tokenFile))).toBe(false);
   }, 120_000);
 
+  it("D#587 bug 102: the stop a halt sends (reason halt) ends the whole scope for real: cgroup.procs is empty, the state is stopped, the inventory lists nothing, and the report says done", async () => {
+    const w = world();
+    const unit = engineSessionUnit(77);
+    await w.go(start(w.repo.commit, false));
+    w.last();
+    expect((await procsOf(unit)).length).toBeGreaterThanOrEqual(3);
+    await w.go(stopOf(1, "halt", ANY));
+    const steps = w.last();
+    expect(steps.at(-1)).toBe("done:ok");
+    expect(steps.some((s) => s.startsWith("session_stop:ok"))).toBe(true);
+    expect(await procsOf(unit)).toEqual([]);
+    expect(await w.parts.state(NAME)).toBe("stopped");
+    expect(await w.parts.inventory()).toEqual([]);
+    await w.go(del());
+  }, 120_000);
+
   it("a resume of a session nothing was kept for takes the fresh start", async () => {
     const w = world();
     await w.go(start(w.repo.commit, true));

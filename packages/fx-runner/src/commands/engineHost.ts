@@ -18,6 +18,7 @@ import { credentialModeOf, tickSettingsFor } from "../engineHost/hostConfig.js";
 import { ENGINE_DURATION_S_MAX, MODEL_TIER_PATTERN } from "@fulcrumaxe/runner-protocol";
 import { createAgentFeed, createEventSpool, type EventSpool, type UsageTickEvent } from "../engineHost/hostFeeds.js";
 import { openAnsweredStore } from "../engineHost/answered.js";
+import { openLoopPauseStore } from "../engineHost/loopPause.js";
 import { openHostInbox } from "../engineHost/hostInbox.js";
 import { openSessionStore } from "../engineHost/session.js";
 import { askLine } from "../engineHost/askNet.js";
@@ -499,6 +500,7 @@ async function hostCycle(dir: string, ctx: CommandContext, deps: HaltDeps, rt: E
     gate,
     inbox: openHostInbox(dir, deps.uid),
     answered: openAnsweredStore(dir, deps.uid, (line) => void log.write(`engine host ticker: ${line}\n`)),
+    loopPause: openLoopPauseStore(dir, deps.uid, (line) => void log.write(`engine host ticker: ${line}\n`)),
     log: (line) => log.write(`${line}\n`),
     agentEvents: feed.poll,
     pendingWork,

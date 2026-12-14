@@ -33,6 +33,7 @@
 import { EngineCommand, ROW_KEY_PATTERN, type EngineCommandAck } from "@fulcrumaxe/runner-protocol";
 import { EngineStateError } from "../engineBridge/stateFiles.js";
 import type { AnsweredStore } from "./answered.js";
+import type { LoopPauseStore } from "./loopPause.js";
 import type { Claimed, HostInbox } from "./hostInbox.js";
 import type { InboxReader } from "./inboxReader.js";
 import { POLL_EVERY_MS, type TeamLogPoller } from "./teamLogPoller.js";
@@ -98,6 +99,8 @@ export interface TickerDeps {
   inbox: HostInbox;
   /** The asks already answered (EB-12c); left out, they are remembered for this process only. */
   answered?: AnsweredStore | undefined;
+  /** D#587 bug 102: where a person's loop pause is kept across restarts (`loopPause.ts`); left out, the pause lives in this process only. */
+  loopPause?: LoopPauseStore | undefined;
   /** One fixed line for the host log; never an error's text. Left out, nothing is logged. */
   log?: ((line: string) => void) | undefined;
   /** How long a tick's turn may take; default `TURN_MAX_MS`. */
@@ -180,7 +183,8 @@ export function createTicker(deps: TickerDeps): Ticker {
   let timedOut = 0;
   const turnMs = deps.turnTimeoutMs ?? TURN_MAX_MS;
   const waiting = new Map<string, { confirm: Confirm; cancel: () => void }>();
-  let paused = false;
+  // D#587 bug 102: a pause a person set outlives a restart of the host or its supervisor (read once, here).
+  let paused = deps.loopPause?.read() === true;
   let closed = false;
   let readerRunning = false;
   let readerNextAt = 0;
@@ -436,6 +440,7 @@ export function createTicker(deps: TickerDeps): Ticker {
         case "pause_loop":
         case "resume_loop":
           paused = cmd.kind === "pause_loop";
+          deps.loopPause?.write(paused); // a failed write says so itself and keeps the pause for this process
           if (paused) for (let i = queue.length - 1; i >= 0; i--) if (queue[i]!.kind === "loop" || queue[i]!.kind === "checkin") queue.splice(i, 1);
           return settle(c.name, { outcome: "applied" });
         case "start_day":

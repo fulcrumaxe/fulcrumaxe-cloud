@@ -29,6 +29,7 @@ import type { EngineHostHandle } from "../engineBridge/halt.js";
 import { ensurePrivateDir, readJsonNoFollow } from "../engineBridge/stateFiles.js";
 import { keyringFor, type PinnedKeyrings } from "../keyring.js";
 import { openAnsweredStore } from "./answered.js";
+import { openLoopPauseStore } from "./loopPause.js";
 import { askLine } from "./askNet.js";
 import { ghConfigDirOf, wipeGhHosts, writeGhHosts } from "./ghConfig.js";
 import { prepareGhShim } from "./ghShim.js";
@@ -319,6 +320,7 @@ export function createGuestSession(options: GuestSessionOptions): GuestSession {
       // the VM or the unit is the boundary; what can stop a command here is the session's own end (a halt is a stop of the session: nothing is applied after it)
       gate: () => (operating ? undefined : "operate_off"),
       answered: openAnsweredStore(dir, rt.uid),
+      loopPause: openLoopPauseStore(dir, rt.uid, (line) => void log.write(`engine session ticker: ${line}\n`)),
       agentEvents: feed.poll,
       log: (line) => void log.write(`${line}\n`),
       outcome: (name, ack: EngineCommandAck) => outcomes.write(`${JSON.stringify({ name, ack })}\n`),
