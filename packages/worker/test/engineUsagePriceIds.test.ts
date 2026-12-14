@@ -17,6 +17,7 @@ describe("engine usage is priced from the model id the CLI reports", () => {
     const data = JSON.parse(saved!) as { pricing: { claude: Record<string, Record<string, number>> } };
     const base = data.pricing.claude["sonnet-5"]!;
     data.pricing.claude["sonnet-5.5"] = Object.fromEntries(Object.entries(base).map(([k, v]) => [k, typeof v === "number" ? v * 2 : v]));
+    data.pricing.claude["opus-5.5"] = Object.fromEntries(Object.entries(data.pricing.claude["opus-5"]!).map(([k, v]) => [k, typeof v === "number" ? v * 3 : v]));
     delete data.pricing.claude["opus-4.8"];
     process.env.FX_PLAN_DATA = JSON.stringify(data);
     resetPlanDataCache();
@@ -33,6 +34,15 @@ describe("engine usage is priced from the model id the CLI reports", () => {
     expect(priceUsageTotals(totals("claude-sonnet-5-5"))).toEqual({ usd: want, version: pricingFetchedAt() });
     expect(priceUsageTotals(totals("sonnet-5.5"))?.usd).toBe(want);
     expect(want).not.toBe(priceUsageTotals(totals("claude-sonnet-5"))!.usd);
+  });
+
+  it("D#587 bug 109: prices claude-opus-5-5 with the opus-5.5 row, never with opus-5's, and a model with no row stays unpriced", () => {
+    const rate = priceFor("claude-code", "opus-5.5");
+    expect(rate, "the test plan data carries an opus-5.5 row").toBeDefined();
+    const want = computeUsd(rate!, { inputTokens: 1000, outputTokens: 200, cacheReadTokens: 5000, cacheWriteTokens: 300 });
+    expect(priceUsageTotals(totals("claude-opus-5-5"))).toEqual({ usd: want, version: pricingFetchedAt() });
+    expect(want).not.toBe(priceUsageTotals(totals("claude-opus-5"))!.usd);
+    expect(priceUsageTotals(totals("claude-haiku-5-5"))).toBeNull(); // no haiku-5.5 row in this data
   });
 
   it("leaves an id with no price row unpriced, and never prices it as a sibling", () => {

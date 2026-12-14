@@ -8,8 +8,8 @@ import { createPool } from '@fx/db/src/pool.js';
 import { nextGhInstallationId } from '@fx/db/test/helpers/seed.js';
 import { insertRunner } from '@fx/db/test/helpers/runnerFixtures.js';
 import { withTenant } from '../src/tenancy/withTenant.js';
-import { readEngineRepos } from '../src/engine/panels.js';
-import { readRepoSessionFacts, REPO_EVENT_QUOTA, SESSION_EVENT_QUOTA } from '../src/engine/sessionFacts.js';
+import { LIVE_WITHIN_S, readEngineRepos } from '../src/engine/panels.js';
+import { ENGINE_LIVE_WITHIN_S, readRepoSessionFacts, REPO_EVENT_QUOTA, SESSION_EVENT_QUOTA } from '../src/engine/sessionFacts.js';
 
 /**
  * [pg] D#845 ON-14b: the session, setup and quota facts on the engine repos read, against the real schema with the real roles and row security forced. Each state is built from rows the real writers produce
@@ -341,6 +341,43 @@ describe('engine repo session facts [pg]', () => {
       const s = (await read(r)).session;
       expect(s).toMatchObject({ state: 'stopped', last_start_mode: 'resumed', stopped_reason: null, state_at: null });
       expect(Math.abs(Date.parse(s.last_start_at!) - (Date.now() - 120 * 60_000))).toBeLessThan(30_000);
+    });
+
+    it('bug 108: a start job done, an inventory report that does not list the session yet, and the engine\'s own heartbeat after the start: running, never stopped', async () => {
+      const r = await rig();
+      await place(r);
+      await job(r, 'engine_session_start', { agoMin: 3, mode: 'created' });
+      await reported(r, 1);
+      await session(r, { heardAgoS: 10 }); // the engine's own session, heard after the start ended
+      expect((await read(r)).session).toMatchObject({ state: 'running' });
+      // the bridge session's beat alone is not the engine's: it still reads stopped (bug 100)
+      const bridgeOnly = await rig();
+      await place(bridgeOnly);
+      await job(bridgeOnly, 'engine_session_start', { agoMin: 3, mode: 'created' });
+      await reported(bridgeOnly, 1);
+      await session(bridgeOnly, { heardAgoS: 10, kind: 'bridge' });
+      expect((await read(bridgeOnly)).session.state).toBe('stopped');
+      // an engine heartbeat from before the start ended, or one older than the live window, proves nothing
+      const old = await rig();
+      await place(old);
+      await job(old, 'engine_session_start', { agoMin: 3, mode: 'created' });
+      await reported(old, 1);
+      await session(old, { heardAgoS: 600 });
+      expect((await read(old)).session.state).toBe('stopped');
+    });
+
+    it('bug 108: an engine beat inside the live window BEFORE a stop job finished does not hide the stop', async () => {
+      const r = await rig();
+      await place(r);
+      await job(r, 'engine_session_start', { agoMin: 60 });
+      await session(r, { heardAgoS: 150 });
+      await job(r, 'engine_session_stop', { agoMin: 2, reason: 'person' });
+      await reported(r, 1);
+      expect((await read(r)).session).toMatchObject({ state: 'stopped', stopped_reason: 'person' });
+    });
+
+    it('the engine live window of the session facts is the liveness window of the panels', () => {
+      expect(ENGINE_LIVE_WITHIN_S).toBe(LIVE_WITHIN_S);
     });
 
     it('bug 100: a report from before the start says nothing yet (stale), and no report at all says nothing (stale)', async () => {

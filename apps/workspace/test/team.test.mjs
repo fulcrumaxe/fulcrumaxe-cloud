@@ -980,7 +980,7 @@ describe("cost (EB-6b.6): the server's figures, as sent, through the one formatt
     await t.load();
     const u = t.view().usage;
     expect(u).toMatchObject({ failed: false, asOf: expect.stringMatching(/^As of \d\d:\d\d \(0 min ago\)$/) });
-    expect(u.view.headline).toBe("$12.3456");
+    expect(u.view.headline).toBe("$12.3456 or more (partial: 1 row has no figure)"); // a row with no price makes the total partial, never a bare figure
     expect(u.view.rows.map((r) => [r.label, r.value])).toEqual([
       ["Agent · sonnet-5 · on your Claude plan", "$1.2345"],
       ["Tick · unknown model", "No API price for this model. That is not the same as $0."],
@@ -995,6 +995,29 @@ describe("cost (EB-6b.6): the server's figures, as sent, through the one formatt
     expect(rows({ state: null, note: null })).toBe("no figure");
     expect(rows({ state: "weird", note: null })).toBe("no figure");
     expect(rows({ state: "recorded", note: null })).not.toMatch(/^\$0/);
+  });
+  it("D#587 bug 109: thirty unpriced ticks of one model say why once, with the count, and the total is partial, never a bare $0.00", () => {
+    const note = "On your Claude plan: the tokens were recorded, but there is no API price for this run's model, so no dollar estimate is shown. That is not the same as $0.";
+    const ticks = Array.from({ length: 30 }, (_, n) => F.usageItem({ subject_id: "t" + n, subject_kind: "tick", model: "claude-opus-5-5", credential_mode: "subscription", api_equivalent_usd: null, state: "not_priced", note }));
+    const v = usageView(readUsage(F.usage({ items: ticks, totals: { api_equivalent_usd: 0, tokens: {} } })));
+    expect(v.rows).toHaveLength(1);
+    expect(v.rows[0]).toMatchObject({ label: "Tick · claude-opus-5-5 · on your Claude plan · 30 ticks", value: note });
+    expect(v.headline).toBe("Unknown (30 rows have no figure yet)");
+    expect(v.partial).toBe(true);
+    expect(v.headline).not.toMatch(/^\$0/);
+    const mixed = usageView(readUsage(F.usage({ items: [...ticks.slice(0, 2), F.usageItem({ api_equivalent_usd: 1.5 })], totals: { api_equivalent_usd: 1.5, tokens: {} } })));
+    expect(mixed.headline).toBe("$1.50 or more (partial: 2 rows have no figure)");
+    expect(mixed.rows.map((r) => r.value)).toEqual([note, "$1.50"]);
+    const other = usageView(readUsage(F.usage({ items: [ticks[0], { ...ticks[1], model: "claude-fable-5-2" }], totals: { api_equivalent_usd: 0, tokens: {} } })));
+    expect(other.rows).toHaveLength(2); // one notice per model
+  });
+  it("with more pages than shown, the unpriced count says at least", () => {
+    const item = F.usageItem({ api_equivalent_usd: null, state: "not_priced", note: "n" });
+    expect(usageView(readUsage(F.usage({ items: [item], next_cursor: "c", totals: { api_equivalent_usd: 0, tokens: {} } }))).headline).toBe("Unknown (at least 1 rows have no figure yet)");
+  });
+  it("a total with every row priced stays a plain figure, $0.00 included", () => {
+    const v = usageView(readUsage(F.usage({ items: [F.usageItem({ api_equivalent_usd: 0 })], totals: { api_equivalent_usd: 0, tokens: {} } })));
+    expect(v).toMatchObject({ headline: "$0.00", partial: false });
   });
   it("echoes the server's numbers one for one through the shared formatter", async () => {
     for (const [sent, shown] of [[0, "$0.00"], [0.0042, "$0.0042"], [1234.5, "$1,234.50"], [12.3456, "$12.3456"], [7, "$7.00"]]) {
@@ -1286,6 +1309,17 @@ describe("operate: the command list and what became of each command", () => {
       expect(r.word).toBe(word);
       expect(r.detail).not.toBe("");
     }
+  });
+  it("D#587 bug 110: a command sent before the engine's current run started is labelled as an earlier run's, never as the current state", () => {
+    const start = Date.parse(F.iso(600));
+    const mk = (over) => readCommands(F.commands([F.command({ kind: "pause_loop", ...over })]))[0];
+    const old = commandRow(mk({ state: "applied", issued_at: F.iso(86400), acked_at: F.iso(86390) }), NOW, () => "", start);
+    expect(old).toMatchObject({ word: "Applied earlier", earlier: true });
+    expect(old.detail).toMatch(/^Sent \d\d-\d\d \d\d:\d\d, before the engine's current run started at \d\d-\d\d \d\d:\d\d\. It reached an earlier run and says nothing about the engine now\.$/);
+    expect(old.detail).not.toMatch(/The engine did it/);
+    expect(commandRow(mk({ state: "applied", issued_at: F.iso(60), acked_at: F.iso(50) }), NOW, () => "", start)).toMatchObject({ word: "Applied", earlier: false, detail: "The engine did it." });
+    expect(commandRow(mk({ state: "applied", issued_at: F.iso(86400), acked_at: F.iso(86390) }), NOW, () => "", 0).word).toBe("Applied"); // no known start: nothing is relabelled
+    expect(commandRow(mk({ state: "refused", refusal: "halted", issued_at: F.iso(86400) }), NOW, () => "", start).earlier).toBe(false); // a refusal is its own answer
   });
   it("Applied needs the runner's report: an applied row with no acked_at reads Delivered", () => {
     expect(row({ state: "applied", acked_at: null }).word).toBe("Delivered");

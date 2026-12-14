@@ -133,6 +133,20 @@ describe('loadPlanData', () => {
     expect(fail(neg).message).toContain('pricing.claude.sonnet-5.5.inputUsdPerMTok');
   });
 
+  it('pricing.claude opus-5.5, haiku-5.5 and fable-5.2 are optional and, when present, strict', () => {
+    for (const key of ['opus-5.5', 'haiku-5.5', 'fable-5.2'] as const) {
+      expect(fixture().pricing.claude[key]).toBeUndefined();
+      const ok = fixture();
+      ok.pricing.claude[key] = { ...ok.pricing.claude['opus-5'], inputUsdPerMTok: 4 };
+      process.env.FX_PLAN_DATA = JSON.stringify(ok);
+      resetPlanDataCache();
+      expect(loadPlanData().pricing.claude[key]?.inputUsdPerMTok).toBe(4);
+      const extra = fixture();
+      extra.pricing.claude[key] = { ...extra.pricing.claude['opus-5'], surprise: 1 };
+      expect(fail(extra).message).toContain('pricing.claude.' + key + '.surprise');
+    }
+  });
+
   it('rejects negative numbers, naming the path', () => {
     const d = fixture();
     d.caps.featureUsd = -1;

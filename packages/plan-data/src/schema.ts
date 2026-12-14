@@ -143,10 +143,11 @@ export const planDataSchema = z
       .object({
         fetchedAt: z.string().min(1),
         // 'sonnet-5.5' is optional: data that predates its row still loads, and the gateway's default model is unpriced (refused) until the row exists.
+        // 'opus-5.5', 'haiku-5.5' and 'fable-5.2' (D#587 bug 109) are optional the same way: the Claude CLI reports claude-opus-5-5 as the key opus-5.5, and with no row its tokens are kept and its figure stays empty (never priced as a sibling).
         // 'deepseek-v4-flash-vision' is the Visual QA experiment's model: optional the same way, and with no row its calls are refused as unpriced.
         // 'gemini-nano-banana-3' is the desktop wallpaper image model (D#955): optional the same way, and with no row its calls are refused as unpriced.
         // 'muse-ember-1.1' is the wallpaper prompt writer ("Surprise me", D#955): optional the same way. Its catalog price is $0 (promotional), so the row is a non-zero CEILING and a missing or zero row refuses the Surprise path as unpriced.
-        claude: z.object({ 'haiku-4.5': modelRate, 'sonnet-5': modelRate, 'sonnet-5.5': modelRate.optional(), 'deepseek-v4-flash-vision': modelRate.optional(), 'gemini-nano-banana-3': modelRate.optional(), 'muse-ember-1.1': modelRate.optional(), 'opus-5': modelRate }).strict(),
+        claude: z.object({ 'haiku-4.5': modelRate, 'sonnet-5': modelRate, 'sonnet-5.5': modelRate.optional(), 'opus-5.5': modelRate.optional(), 'haiku-5.5': modelRate.optional(), 'fable-5.2': modelRate.optional(), 'deepseek-v4-flash-vision': modelRate.optional(), 'gemini-nano-banana-3': modelRate.optional(), 'muse-ember-1.1': modelRate.optional(), 'opus-5': modelRate }).strict(),
         openai: z.object({ 'gpt-5.3-codex': sourcedModelRate }).strict(),
         sandbox: z
           .object({ cpuUsdPerHour: usd, memUsdPerGbHour: usd, dataTransferUsdPerGb: usd })
