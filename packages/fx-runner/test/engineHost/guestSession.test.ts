@@ -1218,3 +1218,51 @@ describe("needs-boss asks in an engine session", () => {
     expect(session).toMatch(/raiseHostAsk: \(excerpt/);
   });
 });
+
+/** D#587 bug 113: before the host starts, the session gives its checkout `origin` (checkoutOrigin.ts), then fetches the history in the background. The process runner is a recorder here; the real scripts run in checkoutOrigin.test.ts and the real-sandbox test. */
+describe("the checkout's origin in an engine session", () => {
+  type Spec = { file: string; args: string[]; cwd: string; env: Record<string, string>; timeoutMs: number };
+  const withOrigin = (session: Record<string, unknown>, answer: (spec: Spec) => boolean = () => true) => {
+    const specs: Spec[] = [];
+    const r = rig("ok", (rt) => ({ ...rt, repoTokenFile: path.join(tempDir("fx-gs-origin-"), "repo-token"), runProcess: (spec: Spec) => (specs.push(spec), Promise.resolve(answer(spec))) }), true, undefined, { session });
+    return { r, specs };
+  };
+  const origin = (specs: Spec[]) => specs.filter((s) => s.args[2] === "fx-origin");
+  const fetches = (specs: Spec[]) => specs.filter((s) => s.args[2] === "fx-fetch");
+
+  it("runs the origin script in the checkout with the URL built from the slug, before the host starts, then the history fetch", async () => {
+    const { r, specs } = withOrigin({ repo_slug: "acme/widgets" });
+    await r.ask({ op: "token_put", name: "claude", size: TOKEN.length }, tokenBody());
+    await r.ask({ op: "tick", kind: "loop" });
+    await until(() => fetches(specs).length > 0, "the history fetch");
+    expect(origin(specs)).toHaveLength(1);
+    const o = origin(specs)[0] as Spec;
+    expect(o.file).toBe("sh");
+    expect(o.args[3]).toBe("https://github.com/acme/widgets.git");
+    expect(o.cwd).toBe(path.join(r.scratch, "checkout"));
+    expect(o.env["FX_ENGINE_REPO_TOKEN_FILE"]).toBeDefined(); // the helper reads the file named here, at each call
+    expect(JSON.stringify(specs)).not.toContain(TOKEN);
+    expect(specs.indexOf(o)).toBeLessThan(specs.indexOf(fetches(specs)[0] as Spec));
+    await until(() => r.starts().length > 0, "the host start");
+  });
+
+  it("a slug that is not a plain owner/name (or none) sets no origin and still starts the host", async () => {
+    for (const session of [{}, { repo_slug: "../evil" }, { repo_slug: "a/b/c" }, { repo_slug: 5 }]) {
+      const { r, specs } = withOrigin(session);
+      await r.ask({ op: "token_put", name: "claude", size: TOKEN.length }, tokenBody());
+      expect((await r.ask({ op: "tick", kind: "loop" })).ok).toBe(true);
+      expect(origin(specs)).toEqual([]);
+      expect(fetches(specs)).toEqual([]);
+      await until(() => r.starts().length > 0, "the host start");
+    }
+  });
+
+  it("an origin script that fails skips the fetch and does not stop the host from starting", async () => {
+    const { r, specs } = withOrigin({ repo_slug: "acme/widgets" }, (spec) => spec.args[2] !== "fx-origin");
+    await r.ask({ op: "token_put", name: "claude", size: TOKEN.length }, tokenBody());
+    expect((await r.ask({ op: "tick", kind: "loop" })).ok).toBe(true);
+    expect(origin(specs)).toHaveLength(1);
+    expect(fetches(specs)).toEqual([]);
+    await until(() => r.starts().length > 0, "the host start");
+  });
+});

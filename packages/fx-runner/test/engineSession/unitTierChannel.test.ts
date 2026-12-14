@@ -1,3 +1,5 @@
+import { readFileSync, rmSync } from "node:fs";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { MODEL_PLACEHOLDER } from "../../src/engineSession/modelRelay.js";
 import { fakeChannel, type FakeChannel } from "../helpers/fakeChannel.js";
@@ -180,5 +182,27 @@ describe("with the supervise flag off (a unit port with no channel)", () => {
     expect(r.sessions.list()).toEqual([]);
     await begun[0]!(Buffer.from("t"));
     expect(files).toEqual([NAME]);
+  });
+});
+
+/** D#587 bug 113: the runner writes the repository's own `owner/name` (its lookup, never model input) into the session config the supervisor builds `origin` from, at a fresh start and again at a resume of a kept checkout. */
+describe("the session config names the repository (bug 113)", () => {
+  const configOf = (r: Rig): Record<string, unknown> => JSON.parse(readFileSync(path.join((r.machines.get(NAME) as { root: string }).root, "sandbox", ".fx-engine", "session.json"), "utf8")) as Record<string, unknown>;
+  it("a fresh start writes repo_slug from the lookup, and a resume writes it again", async () => {
+    const { r } = unit();
+    await r.run(start(r.repo.commit, false));
+    expect(configOf(r)["repo_slug"]).toBe("acme/widgets");
+    await r.run(stop());
+    rmSync(path.join((r.machines.get(NAME) as { root: string }).root, "sandbox", ".fx-engine", "session.json"));
+    await r.run(start(r.repo.commit, true));
+    expect(configOf(r)["repo_slug"]).toBe("acme/widgets");
+  });
+  it("a resume whose lookup fails writes no slug (the supervisor then sets no origin and says so)", async () => {
+    const { r } = unit();
+    await r.run(start(r.repo.commit, false));
+    await r.run(stop());
+    r.fail.repoOf = true;
+    await r.run(start(r.repo.commit, true));
+    expect("repo_slug" in configOf(r)).toBe(false);
   });
 });
