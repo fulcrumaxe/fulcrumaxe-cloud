@@ -76,12 +76,17 @@ describe("the chip rows: exact copy and action", () => {
     ["never + setup done, operate off", { liveness: "never", operate_enabled: false, setup: setup("done"), session: session("never") }, "Operate is off, so the engine isn't running on Studio laptop", "operate", "Turn on operate", NEXT_WORDS.ask.turnOn],
     ["never + setup done, operate on", { liveness: "never", setup: setup("done"), session: session("never") }, "The engine isn't running on Studio laptop", "start", "Start engine", NEXT_WORDS.ask.start],
     ["stale, machine offline", { liveness: "stale", machine: "offline", session: session("stale") }, "Start the runner on Studio laptop", "machines", "Open Machines", ""],
-    ["stale, machine online: the engine is quiet, not the machine", { liveness: "stale", machine: "online", last_heard_at: AT, session: session("stale") }, "The engine on Studio laptop has not reported since " + clock(AT) + ", though the machine is online. The cloud cannot tell whether the engine was stopped there or has stopped reporting. On the machine, run fx-runner engine-host status, and fx-runner engine-host resume if a person stopped it.", "machines", "Open Machines", ""],
+    // D#587 bug 100: an engine started from here (a session) gets no engine-host advice; a machine host (no start mode) keeps it.
+    ["stale session, machine online: still listed, no engine-host advice", { liveness: "stale", machine: "online", last_heard_at: AT, session: session("stale") }, "The engine on Studio laptop has not reported since " + clock(AT) + ", though the machine is online and still lists the engine as running. Details appear when it reports again.", "machines", "Open Machines", ""],
+    ["stale, machine online: the engine is quiet, not the machine", { liveness: "stale", machine: "online", last_heard_at: AT, session: session("stale", { last_start_mode: null }) }, "The engine on Studio laptop has not reported since " + clock(AT) + ", though the machine is online. The cloud cannot tell whether the engine was stopped there or has stopped reporting. On the machine, run fx-runner engine-host status, and fx-runner engine-host resume if a person stopped it.", "machines", "Open Machines", ""],
     ["stale, no machine at all", { liveness: "stale", machine: "none", session: session("stale") }, "Start the runner on Studio laptop", "machines", "Open Machines", ""],
     ["runner_removed", { liveness: "runner_removed", session: session("runner_removed") }, "Its machine was removed", "move", "Move to another machine", NEXT_WORDS.ask.move],
+    // D#587 bug 100: a session a runner restart ended has no stop reason and no time the cloud knows; it is still startable.
+    ["session ended by a runner restart", { session: session("stopped", { state_at: null }) }, "The engine is stopped.", "start", "Start engine", NEXT_WORDS.ask.start],
     ["session stopped by a person", { session: session("stopped", { stopped_reason: "person" }) }, "Stopped " + clock(AT), "start", "Start engine", NEXT_WORDS.ask.start],
     ["session stopped by a halt", { session: session("stopped", { stopped_reason: "halt" }) }, "Stopped " + clock(AT), "start", "Start engine", NEXT_WORDS.ask.start],
-    ["session halted", { halted: true, session: session("halted") }, "Stopped " + clock(AT), "start", "Start engine", NEXT_WORDS.ask.start],
+    // D#587 bug 102: a halted engine is never started from the card; the halt is cleared first (the Halt panel, a fresh sign-in).
+    ["session halted", { halted: true, session: session("halted") }, NEXT_WORDS.halted, null, "", NEXT_WORDS.ask.clearHalt],
     ["session stopped, operate off", { session: session("stopped", { stopped_reason: "operate_off" }) }, "Stopped at " + clock(AT) + " because operate was turned off", "operate", "Turn on operate", NEXT_WORDS.ask.turnOn],
     ["session stopped, plan ended", { session: session("stopped", { stopped_reason: "plan" }) }, "Plan ended: the engine is stopped", "renew", "Renew", NEXT_WORDS.ask.renew],
     ["session starting", { session: session("starting") }, "Starting the engine on Studio laptop…", null, "", ""],
@@ -135,7 +140,7 @@ describe("operate off while a cloud session is listed", () => {
     expect(r.t.view().chip).toBe("Operate off");
   });
   it("a stale session on a machine that is up says the engine is quiet, never that it waits for the machine", async () => {
-    const r = await rig(off({ liveness: "stale", machine: "online", last_heard_at: AT, session: session("stale") }));
+    const r = await rig(off({ liveness: "stale", machine: "online", last_heard_at: AT, session: session("stale", { last_start_mode: null }) }));
     expect(r.t.view().next.text).toBe("The engine on Studio laptop has not reported since " + clock(AT) + ", though the machine is online. The cloud cannot tell whether the engine was stopped there or has stopped reporting. On the machine, run fx-runner engine-host status, and fx-runner engine-host resume if a person stopped it.");
     expect(r.t.view().next.text).not.toMatch(/comes back/);
   });
@@ -606,7 +611,7 @@ describe("the runner's refusal of the engine", () => {
     expect((await rig(silent(bridge("refused", "unsafe_manifest"), { machine_name: null }))).t.view().next.text).toBe("The runner on this machine won't start the engine.");
   });
   it("a halted or removed session keeps its own word, and a repo with no refusal has no Why", async () => {
-    expect((await rig(silent(bridge("refused", "unsafe_manifest"), { halted: true, session: session("halted") }))).t.view().next.text).toBe("Stopped " + clock(AT));
+    expect((await rig(silent(bridge("refused", "unsafe_manifest"), { halted: true, session: session("halted") }))).t.view().next.text).toBe(NEXT_WORDS.halted);
     expect((await rig(silent(bridge("refused", "unsafe_manifest"), { liveness: "runner_removed", session: session("runner_removed") }))).t.view().next.text).toBe("Its machine was removed");
     expect((await rig(silent(null))).t.view().next.why).toBeNull();
   });

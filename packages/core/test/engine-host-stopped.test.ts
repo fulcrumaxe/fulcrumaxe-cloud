@@ -15,6 +15,14 @@ describe('machine host stopped (bug 65)', () => {
     expect(sessionStateOf({ liveness: 'live', halted: false, sandbox: null })).toBe('running');
   });
 
+  it('D#587 bug 100: a session the machine no longer lists is stopped, whatever its liveness; halt, a removed runner and a listed sandbox still win', () => {
+    for (const liveness of ['live', 'stale', 'never'] as const) expect(sessionStateOf({ liveness, halted: false, sandbox: null, sessionGone: true })).toBe('stopped');
+    expect(sessionStateOf({ liveness: 'live', halted: true, sandbox: null, sessionGone: true })).toBe('halted');
+    expect(sessionStateOf({ liveness: 'runner_removed', halted: false, sandbox: null, sessionGone: true })).toBe('runner_removed');
+    expect(sessionStateOf({ liveness: 'live', halted: false, sandbox: 'running', sessionGone: true })).toBe('running');
+    expect(sessionStateOf({ liveness: 'stale', halted: false, sandbox: null, sessionGone: false })).toBe('stale');
+  });
+
   it('keeps the order of every other state: removed runner, halt, a listed sandbox and a never-seen repo win or stay as they were', () => {
     expect(sessionStateOf({ liveness: 'runner_removed', halted: false, sandbox: null, hostStopped: true })).toBe('runner_removed');
     expect(sessionStateOf({ liveness: 'live', halted: true, sandbox: null, hostStopped: true })).toBe('halted');

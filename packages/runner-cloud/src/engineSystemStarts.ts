@@ -16,7 +16,7 @@ import { RunPullRequestError, type RunPullRequestPort } from "./runPullRequest.j
 export type SystemStartCause = "first_start" | "operate_on" | "engine_update" | "state_carry" | "identity_switched";
 export type SystemStartResult =
   | "issued" | "cause_gone" | "plan" | "busy" | "epoch_moved" | "not_placed"
-  | "github_unavailable" | "github_refused" | "default_branch_empty" | "hosted_engine_unavailable" | "carry_gone" | "import_failed" | "machine_parking" | "machine_cannot_start" | "engine_start_reissued" | "error";
+  | "github_unavailable" | "github_refused" | "default_branch_empty" | "hosted_engine_unavailable" | "carry_gone" | "import_failed" | "machine_parking" | "machine_cannot_start" | "engine_start_reissued" | "halted" | "error";
 
 type HeadReader = Pick<RunPullRequestPort, "defaultBranch" | "branchState">;
 

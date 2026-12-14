@@ -1,10 +1,10 @@
-import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { generateKeyPairSync, randomUUID } from 'node:crypto';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import type { Pool, PoolClient } from 'pg';
 import { createPool } from '@fx/db/src/pool.js';
 import { insertApiToken } from '@fx/core/src/tokens/service.js';
 import { SESSION_COOKIE_NAME, signSession } from '@fx/core/src/auth/session.js';
-import { ENGINE_COMMAND_KINDS } from '@fulcrumaxe/runner-protocol';
+import { ENGINE_COMMAND_KINDS, signMachineJob, verifyMachineJob, type MachineJob } from '@fulcrumaxe/runner-protocol';
 import { generateToken } from '../src/tokens/format.js';
 import { hashToken } from '../src/tokens/resolve.js';
 import { handleApiRequest } from '../src/handler.js';
@@ -12,6 +12,10 @@ import { runnerWorkKeyFor, setPendingHooks } from '@fx/core/src/pendingWork.js';
 import { ROUTES } from '../src/routes/index.js';
 import { readEngineRepos } from '@fx/core/src/engine/panels.js';
 import { seedAccountWithMember, seedUser } from './helpers/seed.js';
+import { insertRunner } from '@fx/db/test/helpers/runnerFixtures.js';
+import { withTenant } from '@fx/db/src/withTenant.js';
+import { sessionHaltStopper, type RunnerCloudDeps } from '@fx/runner-cloud';
+import { engineHaltDeps } from '../src/routes/engine-halt.js';
 
 interface Identity {
   accountId: string;
@@ -458,6 +462,118 @@ describe('EB-11a: engine halt routes', () => {
       const items = await readEngineRepos(admin);
       expect(items.find((i) => i.repo_id === f.repoId)).toMatchObject({ halted: true, halt_pending: true, halt_epoch: 1 });
       expect(items.find((i) => i.repo_id === otherRepo)).toMatchObject({ halted: true, halt_pending: false, halt_epoch: 1 });
+    });
+  });
+
+  /**
+   * D#587 bug 102: the halt of an engine session, through the real route, the real stopper of @fx/runner-cloud (real Ed25519 signature, the real definers) and the real repo list. The halt issues the session a stop
+   * with the reason `halt` in its own transaction; the list counts the halt applied once that stop is done; a stopper that fails never undoes the halt.
+   */
+  describe('D#587 bug 102: a halt stops an engine session', () => {
+    const jobKeys = generateKeyPairSync('ed25519');
+    const keyring = { 'job-key-1': jobKeys.publicKey };
+    const deps = (): RunnerCloudDeps => ({
+      appUserPool, origin: 'https://runner.example.test', failRunnerLeases: null, surfaceOn: async () => true,
+      engineCommandSigner: async () => ({ keyId: 'job-key-1', signMachineJob: (job: MachineJob) => signMachineJob(job, 'job-key-1', jobKeys.privateKey) }) as never,
+    }) as unknown as RunnerCloudDeps;
+    /** A repo placed on a machine that ran a session of it (a done start), as the start issuer and the runner's reply leave it. */
+    async function placedSession(accountId: string, userId: string, repoId: string): Promise<{ runnerId: string; ghRepoId: number }> {
+      await admin.query(`UPDATE repos SET gh_owner = 'acme', gh_name = 'widgets' WHERE id = $1`, [repoId]);
+      const ghRepoId = Number((await admin.query<{ gh_repo_id: string }>('SELECT gh_repo_id FROM repos WHERE id = $1', [repoId])).rows[0]!.gh_repo_id);
+      const runnerId = await insertRunner(admin, accountId, userId);
+      await admin.query(`INSERT INTO project_placements (repo_id, account_id, runner_id, placed_by) VALUES ($1, $2, $3, 'person')`, [repoId, accountId, runnerId]);
+      const id = randomUUID();
+      const issued = new Date(Date.now() - 3_600_000);
+      const job = signMachineJob({ v: 1, job_id: id, runner_id: runnerId, repo_gh_id: ghRepoId, requires_engine: 'any', issued_at: issued.toISOString(), expires_at: new Date(issued.getTime() + 25 * 60_000).toISOString(), kind: 'engine_session_start', args: { at_sha: 'e'.repeat(40), resume: false, operate_epoch: 1 } } as MachineJob, 'job-key-1', jobKeys.privateKey);
+      await admin.query(
+        `INSERT INTO machine_jobs (id, account_id, runner_id, repo_id, kind, job, state, issued_at, expires_at, delivered_at, ended_at, last_step, start_mode) VALUES ($1, $2, $3, $4, 'engine_session_start', $5::jsonb, 'done', $6, $7, $6, $8, 'done', 'created')`,
+        [id, accountId, runnerId, repoId, JSON.stringify(job), issued, new Date(issued.getTime() + 25 * 60_000), new Date(issued.getTime() + 60_000)],
+      );
+      return { runnerId, ghRepoId };
+    }
+    const stops = async (repoId: string) =>
+      (await admin.query<{ id: string; state: string; stop_reason: string | null; job: { job: MachineJob; key_id: string } }>(`SELECT id, state, stop_reason, job FROM machine_jobs WHERE repo_id = $1 AND kind = 'engine_session_stop' ORDER BY issued_at, id`, [repoId])).rows;
+    const pending = async (who: Identity, repoId: string) => (await withTenant(appUserPool, who.accountId, who.userId, (c) => readEngineRepos(c, who.accountId))).find((i) => i.repo_id === repoId)?.halt_pending;
+    const bridgeRow = (accountId: string, repoId: string) => admin.query('INSERT INTO engine_bridge_repos (account_id, repo_id) VALUES ($1, $2) ON CONFLICT DO NOTHING', [accountId, repoId]);
+    afterEach(() => { delete engineHaltDeps.sessionHaltStop; });
+
+    it('the halt issues one signed stop with the reason halt, in its own transaction; the list shows it pending until the stop is done; a repeat halt issues no second stop; a clear issues nothing', async () => {
+      const f = await fixture();
+      await bridgeRow(f.owner.accountId, f.repoId);
+      const { runnerId, ghRepoId } = await placedSession(f.owner.accountId, f.owner.userId, f.repoId);
+      engineHaltDeps.sessionHaltStop = () => sessionHaltStopper(deps());
+      const res = await call(f.owner, 'POST', `/engine/repos/${f.repoId}/halt`);
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ halt_epoch: 1, halted: true, applied: false });
+      const rows = await stops(f.repoId);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ state: 'issued', stop_reason: 'halt' });
+      expect(verifyMachineJob(rows[0]!.job, keyring, runnerId)).toMatchObject({ kind: 'engine_session_stop', repo_gh_id: ghRepoId, args: { reason: 'halt' } });
+      expect(await pending(f.owner, f.repoId)).toBe(true);
+
+      expect((await call(f.owner, 'POST', `/engine/repos/${f.repoId}/halt`)).status).toBe(200);
+      expect(await stops(f.repoId)).toHaveLength(1);
+
+      await admin.query(`UPDATE machine_jobs SET state = 'done', delivered_at = now(), last_progress_at = now(), last_seq = 1, last_step = 'session_stop', ended_at = now() WHERE id = $1`, [rows[0]!.id]);
+      expect(await pending(f.owner, f.repoId)).toBe(false);
+      expect(await pending(f.member, f.repoId)).toBe(false);
+
+      expect((await callAged(f.adminUser, 60_000, 'POST', `/engine/repos/${f.repoId}/halt/clear`)).status).toBe(200);
+      expect(await stops(f.repoId)).toHaveLength(1);
+    });
+
+    it('a repeat halt while the halt is not applied retries a stop that failed (one new stop, the runner woken); once a stop is done after the halt, a repeat issues nothing', async () => {
+      const f = await fixture();
+      await bridgeRow(f.owner.accountId, f.repoId);
+      await placedSession(f.owner.accountId, f.owner.userId, f.repoId);
+      engineHaltDeps.sessionHaltStop = () => sessionHaltStopper(deps());
+      expect((await call(f.owner, 'POST', `/engine/repos/${f.repoId}/halt`)).status).toBe(200);
+      const first = await stops(f.repoId);
+      expect(first).toHaveLength(1);
+      // The machine could not stop it: the halt is still pending.
+      await admin.query(`UPDATE machine_jobs SET state = 'failed', delivered_at = now(), last_progress_at = now(), last_seq = 1, last_step = 'admission', failure_code = 'vm_teardown_incomplete', ended_at = now() WHERE id = $1`, [first[0]!.id]);
+      expect(await pending(f.owner, f.repoId)).toBe(true);
+      expect((await call(f.owner, 'POST', `/engine/repos/${f.repoId}/halt`)).status).toBe(200);
+      const second = await stops(f.repoId);
+      expect(second).toHaveLength(2);
+      expect(second[1]).toMatchObject({ state: 'issued', stop_reason: 'halt' });
+      expect((await audits(f.owner.accountId)).map((a) => a.action)).toEqual(['engine_halt.set']);
+      // That one is done: applied, and a third press issues nothing.
+      await admin.query(`UPDATE machine_jobs SET state = 'done', delivered_at = now(), last_progress_at = now(), last_seq = 1, last_step = 'session_stop', ended_at = now() WHERE id = $1`, [second[1]!.id]);
+      expect(await pending(f.owner, f.repoId)).toBe(false);
+      expect((await call(f.owner, 'POST', `/engine/repos/${f.repoId}/halt`)).status).toBe(200);
+      expect(await stops(f.repoId)).toHaveLength(2);
+    });
+
+    it('a repo with no session on its machine (a machine host, or never started) gets no stop: the halt reaches it through the pull, as before', async () => {
+      const f = await fixture();
+      await bridgeRow(f.owner.accountId, f.repoId);
+      const runnerId = await insertRunner(admin, f.owner.accountId, f.owner.userId);
+      await admin.query(`INSERT INTO project_placements (repo_id, account_id, runner_id, placed_by) VALUES ($1, $2, $3, 'person')`, [f.repoId, f.owner.accountId, runnerId]);
+      engineHaltDeps.sessionHaltStop = () => sessionHaltStopper(deps());
+      expect((await call(f.owner, 'POST', `/engine/repos/${f.repoId}/halt`)).status).toBe(200);
+      expect(await stops(f.repoId)).toEqual([]);
+      expect(await marker(f.repoId)).toEqual({ halted: true, halt_epoch: 1 });
+    });
+
+    it('a stopper that fails, or a signer lookup that fails, never undoes the halt: the marker and its audit row commit, and the failed stop leaves no row', async () => {
+      const f = await fixture();
+      await bridgeRow(f.owner.accountId, f.repoId);
+      await placedSession(f.owner.accountId, f.owner.userId, f.repoId);
+      engineHaltDeps.sessionHaltStop = async () => async (client) => {
+        await client.query(`INSERT INTO engine_bridge_settings (account_id, watch_enabled, operate_enabled) VALUES ($1, true, true) ON CONFLICT (account_id) DO NOTHING`, [f.owner.accountId]).catch(() => undefined);
+        throw new Error('signing failed');
+      };
+      const res = await call(f.owner, 'POST', `/engine/repos/${f.repoId}/halt`);
+      expect(res.status).toBe(200);
+      expect(await marker(f.repoId)).toEqual({ halted: true, halt_epoch: 1 });
+      expect((await audits(f.owner.accountId)).map((r) => r.action)).toEqual(['engine_halt.set']);
+      expect(await stops(f.repoId)).toEqual([]);
+
+      const g = await fixture();
+      engineHaltDeps.sessionHaltStop = () => Promise.reject(new Error('worker unavailable'));
+      expect((await call(g.owner, 'POST', `/engine/repos/${g.repoId}/halt`)).status).toBe(200);
+      expect(await marker(g.repoId)).toEqual({ halted: true, halt_epoch: 1 });
     });
   });
 });

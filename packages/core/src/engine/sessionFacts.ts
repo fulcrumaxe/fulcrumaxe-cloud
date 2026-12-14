@@ -65,13 +65,15 @@ export interface RepoSessionFacts {
 }
 
 /** Pure. The sandbox states a runner reports: `creating`, `running`, `stopped`, `snapshotted` (read as stopped) and `error`, which says nothing about the engine and falls through to liveness. */
-export function sessionStateOf(i: { liveness: 'live' | 'stale' | 'runner_removed' | 'never'; halted: boolean; sandbox: string | null; hostStopped?: boolean }): SessionState {
+export function sessionStateOf(i: { liveness: 'live' | 'stale' | 'runner_removed' | 'never'; halted: boolean; sandbox: string | null; hostStopped?: boolean; sessionGone?: boolean }): SessionState {
   if (i.liveness === 'runner_removed') return 'runner_removed';
   if (i.halted) return 'halted';
   if (i.sandbox === 'stopped' || i.sandbox === 'snapshotted') return 'stopped';
   if (i.sandbox === 'creating') return 'starting';
   // D#587 live bug 65: a machine host (no listed sandbox) whose newest word is "stopped" is stopped, however lively the bridge beside it still is: the bridge's own heartbeats must not read as a running engine.
   if (i.sandbox === null && i.hostStopped === true) return 'stopped';
+  // D#587 bug 100: an engine session the machine started, and whose inventory reported since then no longer lists, is not running (a runner restart ended it, or a stop on the standard tier, which lists only running sessions).
+  if (i.sandbox === null && i.sessionGone === true) return 'stopped';
   if (i.liveness === 'live') return 'running';
   if (i.liveness === 'stale') return 'stale';
   return i.sandbox === 'running' ? 'starting' : 'never';
@@ -135,6 +137,8 @@ export async function readRepoSessionFacts(client: PoolClient, keys: SessionFact
   const { rows } = await client.query(
     `SELECT k.ord, ps.phase AS setup_phase, ps.sub_step AS setup_sub_step, ps.state AS setup_state, ps.failure_code AS setup_failure_code,
             sb.state AS sandbox_state, sb.state_at AS sandbox_state_at, sb.stopped_reason, sb.last_start_mode, sb.last_start_at,
+            ds.start_mode AS gone_start_mode, ds.ended_at AS gone_start_at, dx.kind AS gone_end_kind, dx.stop_reason AS gone_stop_reason, dx.ended_at AS gone_end_at,
+            (rep.seen_at > COALESCE(dx.ended_at, ds.ended_at)) AS reported_after,
             pl.runner_id AS placed_runner, rs.name AS placed_name, COALESCE(NULLIF(ru.name, ''), NULLIF(ru.github_login, ''), $3) AS placed_registrant,
             he.kind AS host_kind, he.reason AS host_reason, he.received_at AS host_at,
             br.kind AS bridge_kind, br.reason AS bridge_reason, br.received_at AS bridge_at, br.beat_after AS bridge_beat_after,
@@ -149,6 +153,15 @@ export async function readRepoSessionFacts(client: PoolClient, keys: SessionFact
        -- The repo's sandbox listing: the placed runner's first (a repo moved between machines can list two, and a late change on the old machine's leftover must not win), then the newest.
        LEFT JOIN LATERAL (SELECT e.state, e.state_at, e.stopped_reason, e.last_start_mode, e.last_start_at FROM engine_session_sandboxes e
                            WHERE e.account_id = k.account_id AND e.repo_id = k.repo_id ORDER BY (e.runner_id = pl.runner_id) DESC NULLS LAST, e.state_at DESC, e.sandbox_name LIMIT 1) sb ON true
+       -- D#587 bug 100: the newest done start of the repo on its placed machine, the newest done stop or delete after it, and when that machine last reported its sandbox inventory. A machine that reported after
+       -- both and lists no sandbox of the repo is not running its session (the standard tier lists only running sessions; a runner restart ends them).
+       LEFT JOIN LATERAL (SELECT j.start_mode, j.ended_at FROM machine_jobs j
+                           WHERE j.account_id = k.account_id AND j.repo_id = k.repo_id AND j.runner_id = pl.runner_id AND j.kind = 'engine_session_start' AND j.state = 'done' AND j.ended_at IS NOT NULL
+                           ORDER BY j.ended_at DESC, j.id DESC LIMIT 1) ds ON true
+       LEFT JOIN LATERAL (SELECT j.kind, j.stop_reason, j.ended_at FROM machine_jobs j
+                           WHERE j.account_id = k.account_id AND j.repo_id = k.repo_id AND j.runner_id = pl.runner_id AND j.kind IN ('engine_session_stop', 'engine_session_delete') AND j.state = 'done' AND j.ended_at > ds.ended_at
+                           ORDER BY j.ended_at DESC, j.id DESC LIMIT 1) dx ON true
+       LEFT JOIN runner_sandbox_reports rep ON rep.account_id = pl.account_id AND rep.runner_id = pl.runner_id
        LEFT JOIN runners rn ON rn.account_id = pl.account_id AND rn.id = pl.runner_id
        LEFT JOIN runner_settings rs ON rs.account_id = rn.account_id AND rs.runner_id = rn.id
        LEFT JOIN users ru ON ru.id = rn.registered_by
@@ -183,15 +196,19 @@ export async function readRepoSessionFacts(client: PoolClient, keys: SessionFact
     const reasons = ENGINE_STOP_REASONS as readonly string[];
     const sandboxState = (r.sandbox_state ?? null) as string | null;
     const hostStopped = sandboxState === null && hostStoppedOf(r.host_kind);
+    // A deleted session has no sandbox to be "stopped": it reads as it did before (liveness), never as a stop.
+    const gone = sandboxState === null && !hostStopped && r.gone_start_at !== null && r.gone_end_kind !== 'engine_session_delete' && r.reported_after === true;
+    const goneReason = gone && r.gone_stop_reason !== null && reasons.includes(r.gone_stop_reason) ? (r.gone_stop_reason as StopReasonWord) : null;
     return {
       machine_name: r.placed_runner === null ? key.runnerName : (r.placed_name ?? `Unnamed runner (${r.placed_registrant})`),
       setup: status === 'none' ? { status, phase: null, sub_step: null, state: null, failure_code: null } : { status, phase, sub_step: r.setup_sub_step, state: r.setup_state, failure_code: r.setup_failure_code },
       session: {
-        state: sessionStateOf({ liveness: key.liveness, halted: key.halted, sandbox: sandboxState, hostStopped }),
-        last_start_mode: r.last_start_mode ?? null,
-        last_start_at: iso(r.last_start_at ?? null),
-        stopped_reason: hostStopped ? (r.host_kind === 'host_resumed' ? null : hostStopReasonOf(r.host_reason, key.operateOn !== false)) : r.stopped_reason !== null && r.stopped_reason !== undefined && reasons.includes(r.stopped_reason) ? (r.stopped_reason as StopReasonWord) : null,
-        state_at: hostStopped ? iso(r.host_at ?? null) : iso(r.sandbox_state_at ?? null),
+        state: sessionStateOf({ liveness: key.liveness, halted: key.halted, sandbox: sandboxState, hostStopped, sessionGone: gone }),
+        last_start_mode: gone ? (r.gone_start_mode ?? null) : (r.last_start_mode ?? null),
+        last_start_at: gone ? iso(r.gone_start_at) : iso(r.last_start_at ?? null),
+        stopped_reason: gone ? goneReason : hostStopped ? (r.host_kind === 'host_resumed' ? null : hostStopReasonOf(r.host_reason, key.operateOn !== false)) : r.stopped_reason !== null && r.stopped_reason !== undefined && reasons.includes(r.stopped_reason) ? (r.stopped_reason as StopReasonWord) : null,
+        // A session that ended with no stop job (a runner restart) has no time the cloud knows: null, never the time it was noticed.
+        state_at: gone ? iso(r.gone_end_at ?? null) : hostStopped ? iso(r.host_at ?? null) : iso(r.sandbox_state_at ?? null),
       },
       quota: quotaOf({ today: r.today, sessionDay: r.today, sessionCount: Number(r.session_count), repoDay: r.repo_day, repoCount: Number(r.repo_count), resetsAt: new Date(r.resets_at) }),
       bridge: bridgeFactsOf({ kind: r.bridge_kind, reason: r.bridge_reason, at: r.bridge_at, beatAfter: r.bridge_beat_after === true, runnerName: r.bridge_runner_name ?? null }),

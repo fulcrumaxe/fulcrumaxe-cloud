@@ -370,17 +370,21 @@ export const NEXT_WORDS = {
   idleOperateOff: ["Operate is off, so the engine isn't running on ", ""], idle: ["The engine isn't running on ", ""], starting: ["Starting the engine on ", "…"], runner: ["Start the runner on ", ""],
   // The machine is up but its engine has gone quiet: a fact about the engine, apart from the machine's own liveness (the Machines list).
   engineQuiet: (m, at) => ["The engine on ", { bdi: m || "this machine" }, at ? " has not reported since " + at + ", though the machine is online. The cloud cannot tell whether the engine was stopped there or has stopped reporting. On the machine, run fx-runner engine-host status, and fx-runner engine-host resume if a person stopped it." : " has not reported yet."],
+  // D#587 bug 100: an engine SESSION (started from here) has no engine host to ask on the machine; the machine still lists the session as running, so the cloud says only that.
+  sessionQuiet: (m, at) => ["The engine on ", { bdi: m || "this machine" }, at ? " has not reported since " + at + ", though the machine is online and still lists the engine as running. Details appear when it reports again." : " has not reported yet."],
+  // D#587 bug 102: a halted engine is never started from here; a person clears the halt first (the Halt panel), which needs a fresh sign-in.
+  halted: "The engine is halted. Clear the halt to start it again.",
   // D#587 bug 78: the runner's own refusal to connect the engine; the sentence that says why is in team-why.js (BRIDGE_REFUSED), behind the Why? link.
   bridgeRefused: (m) => ["The runner on ", { bdi: m || "this machine" }, " won't start the engine."], bridgeBack: (at) => "The runner can use the engine again" + (at ? " (since " + at + ")." : "."),
   fresh: (at) => "Started fresh at " + at, quota: (inw) => "Today's event limit is reached. Updates resume at 00:00 UTC (" + inw + ")",
-  ask: { carry: ASK("start without the memory"), turnOn: ASK("turn on operate"), start: ASK("start the engine"), setup: ASK("set up the engine"), renew: "Ask an owner to renew the plan", move: ASK("move it") },
+  ask: { clearHalt: ASK("clear the halt"), carry: ASK("start without the memory"), turnOn: ASK("turn on operate"), start: ASK("start the engine"), setup: ASK("set up the engine"), renew: "Ask an owner to renew the plan", move: ASK("move it") },
   phases: { survey: "surveying the project", plan: "writing the plan", install: "installing the engine", await_merge: "waiting for the install pull request", finish: "finishing the install" },
   sent: "Asked the machine to start the engine.", already: "A start is already on its way.", moved: "Moved. The engine starts on the new machine.", held: "You already have the Engine plan.", added: "Engine added. This updates when the provider confirms the change.",
   alias: { project_not_placed: "not_placed" },
   errors: {
     signedOut: "Your session has ended. Sign in again.", other: "That didn't go through. Try again.", forbidden: "Only an owner or admin can do that.", notFound: "That repository or machine no longer exists.",
     plan_required: "The engine needs the Engine plan. Choose it in Budget & billing.", engine_quantity: "Every engine on your plan is in use. Add an engine in Budget & billing.", plan_ended: "The Engine plan ended. Renew it first.",
-    account_held: "This account is on hold.", operate_off: "Operate is off. Turn it on first.", start_pending: "A start is already waiting for the machine.", not_placed: "This project isn't on a machine.",
+    account_held: "This account is on hold.", operate_off: "Operate is off. Turn it on first.", halted: "The engine is halted. Clear the halt first.", start_pending: "A start is already waiting for the machine.", not_placed: "This project isn't on a machine.",
     machine_cannot_start: "This machine can't start the engine yet. Run fx-runner doctor on it to see what is missing.",
     machine_not_eligible: "That machine can't take the project right now. Pick another.", machine_single_project: "One project per machine: that machine is already running a project. Pick another.",
     carry_pending: "The team's memory is still being moved. Wait for it, or start without it.", no_carry: "That was already settled. Reload the page.", carry_not_failed: "The team's memory is still on its way.",
@@ -436,6 +440,8 @@ export function untilWords(iso, nowMs) {
   if (left < 60000) return "in under a minute";
   return left < 3600000 ? "in " + Math.ceil(left / 60000) + " min" : "in " + Math.ceil(left / 3600000) + " h";
 }
+/** D#587 bug 100: the engine is a session the cloud started (its newest start has a mode), not a machine host a person runs with `fx-runner engine-host`: the machine-host advice never applies to it. */
+export const sessionEngine = (repo) => !!(repo && repo.facts && repo.facts.session && repo.facts.session.mode !== "");
 /** The chip's own word while the session is stopped or starting: never "Live" or "Stale" for an engine that is not running. */
 export const sessionChip = (repo) => {
   const s = repo && repo.facts ? repo.facts.session : null;
@@ -467,14 +473,14 @@ export function describeNext(st, repo, nowMs) {
     parts = W.bridgeRefused(f.bridge.runner || m); // the refusing runner's own name first: an unplaced repo with no live session has no machine name, and the generic words would not say which machine
     why = { group: "bridge_refused", code: f.bridge.reason };
   } else if (winding) {
-    if (s.state === "stale" && repo.machine === "online") parts = W.engineQuiet(m, clock(repo.lastHeard));
+    if (s.state === "stale" && repo.machine === "online") parts = (sessionEngine(repo) ? W.sessionQuiet : W.engineQuiet)(m, clock(repo.lastHeard));
     else if (s.state === "stale") parts = m ? ["Stopping when ", { bdi: m }, " comes back"] : ["Stopping when the machine comes back"];
     else if (s.state === "stopped" && s.reason === "operate_off") { parts = [W.operateOff(clock(s.at))]; act("operate", "Turn on operate", "turnOn"); }
     else if (s.state === "runner_removed") { parts = ["Its machine was removed, and operate is off"]; act("operate", "Turn on operate", "turnOn"); }
     else { parts = named(W.idleOperateOff) || ["Operate is off, so the engine isn't running"]; act("operate", "Turn on operate", "turnOn"); }
   } else if (s) {
     if (s.state === "runner_removed") { parts = ["Its machine was removed"]; act("move", W.move, "move"); }
-    else if (s.state === "halted") { parts = [s.at ? W.stopped(clock(s.at)) : "The engine is halted."]; act("start", "Start engine", "start"); }
+    else if (s.state === "halted") { parts = [W.halted]; if (!can) ask = W.ask.clearHalt; }
     else if (s.state === "stopped") {
       if (s.reason === "operate_off") { parts = [W.operateOff(clock(s.at))]; act("operate", "Turn on operate", "turnOn"); }
       else if (s.reason === "plan") { parts = ["Plan ended: the engine is stopped"]; act("renew", "Renew", "renew"); }
@@ -484,7 +490,7 @@ export function describeNext(st, repo, nowMs) {
     else if (s.state === "never" && f.setup.status === "none") { parts = ["This repo isn't set up on a machine yet"]; act("setup", "Set up the engine", "setup"); }
     else if (s.state === "never" && f.setup.status === "done") {
       if (repo.operate) { parts = named(W.idle) || ["The engine isn't running"]; act("start", "Start engine", "start"); } else { parts = named(W.idleOperateOff) || ["Operate is off, so the engine isn't running"]; act("operate", "Turn on operate", "turnOn"); }
-    } else if (s.state === "stale" && repo.machine === "online") { parts = W.engineQuiet(m, clock(repo.lastHeard)); action = { id: "machines", label: "Open Machines" };
+    } else if (s.state === "stale" && repo.machine === "online") { parts = (sessionEngine(repo) ? W.sessionQuiet : W.engineQuiet)(m, clock(repo.lastHeard)); action = { id: "machines", label: "Open Machines" };
     } else if (s.state === "stale") { parts = named(W.runner) || ["Start the runner on your machine"]; action = { id: "machines", label: "Open Machines" }; }
   }
   const fresh = s && s.state === "running" && s.mode === "fresh" && clock(s.startAt) ? W.fresh(clock(s.startAt)) : "";
@@ -687,7 +693,7 @@ export function describeHalt(st, repo, nowMs) {
     : { kind, title: HALT_WORDS.askClearTitle, parts: [HALT_WORDS.clearText], texts: [HALT_WORDS.clearLocal], yes: HALT_WORDS.yesClear }) : null;
   return {
     id: repo.id, by: haltedBy(repo, nowMs), state, chip: state === "pending" ? HALT_WORDS.chipPending : state === "halted" ? HALT_WORDS.chipHalted : "",
-    text: state === "pending" ? HALT_WORDS.pending : state === "halted" ? HALT_WORDS.halted : (can ? HALT_WORDS.noneOwner : HALT_WORDS.none) + (engineSilent(repo, nowMs) ? HALT_WORDS.noneSilent : ""),
+    text: state === "pending" ? HALT_WORDS.pending : state === "halted" ? HALT_WORDS.halted : (can && !sessionEngine(repo) ? HALT_WORDS.noneOwner : HALT_WORDS.none) + (engineSilent(repo, nowMs) && !sessionEngine(repo) ? HALT_WORDS.noneSilent : ""),
     canHalt: can && state === "none", canClear: can && state !== "none", locked: busy, why: busy ? HALT_WORDS.busy : "", note: can ? st.op.haltNote : "", confirm, stale: !!kind && !confirm,
   };
 }

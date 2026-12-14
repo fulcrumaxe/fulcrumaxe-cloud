@@ -345,6 +345,8 @@ export const WATCH_WORDS = {
   polling: "Updating every minute",
   offline: "The machine is offline. Details appear when it reconnects.",
   engineQuiet: (at) => "The engine on this machine has not reported since " + at + ", though the machine itself is online. Details appear when it reports again. The cloud cannot tell whether the engine host was stopped on the machine or has stopped reporting; on the machine, run fx-runner engine-host status, and fx-runner engine-host resume if it says a person stopped it. Commands sent now are carried out only when the engine reports again, and can expire first.",
+  // D#587 bug 100: an engine session the cloud started has no engine host to ask on the machine (the next-step card says whether it is still listed as running).
+  sessionQuiet: (at) => "The engine on this machine has not reported since " + at + ", though the machine itself is online. Details appear when it reports again. Commands sent now are carried out only when the engine reports again, and can expire first.",
   cap: (inUse, limit, cap) => (cap === "account" ? "Your account has " + inUse + " live views open" : "Live view is in use by " + inUse + " people on this repo") + " (your plan allows " + limit + "). You're seeing the summary; it refreshes every 2 minutes.",
   tryAgain: "Try again",
   ended: "The live view has ended. You're seeing the summary.",
@@ -404,7 +406,7 @@ export function watchView(w, repo, nowMs) {
   else if (offline) { state = "offline"; banner = WATCH_WORDS.offline; }
   else if (w.command === "runner_too_old") banner = WATCH_WORDS.tooOld;
   // The machine is up (the Machines list's word) but the engine on it last reported long ago: said apart from "offline". A view only just opened gets 20 s to hear from it first.
-  else if (w.leaseId !== "" && heardS !== null && heardS > ENGINE_QUIET_S && nowMs - w.startedAt > ENGINE_QUIET_GRACE_MS) { state = "engine_quiet"; banner = WATCH_WORDS.engineQuiet(clockOf(heardMs)); }
+  else if (w.leaseId !== "" && heardS !== null && heardS > ENGINE_QUIET_S && nowMs - w.startedAt > ENGINE_QUIET_GRACE_MS) { state = "engine_quiet"; banner = (repo.facts && repo.facts.session && repo.facts.session.mode ? WATCH_WORDS.sessionQuiet : WATCH_WORDS.engineQuiet)(clockOf(heardMs)); }
   else if (w.leaseId !== "" && !streaming) { state = "connecting"; pill = WATCH_WORDS.connecting; }
   else if (w.leaseId !== "" && held && streaming && w.streamHealthy && heardS !== null && heardS < INGEST_LIVE_S) { state = "live"; pill = WATCH_WORDS.live; }
   return { state, pill, banner, retry, older: w.older };

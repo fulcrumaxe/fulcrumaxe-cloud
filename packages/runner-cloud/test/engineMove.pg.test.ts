@@ -4,6 +4,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { MACHINE_JOB_CLAIM_PATH, signMachineJob, verifyMachineJob, type MachineJob } from "@fulcrumaxe/runner-protocol";
 import { seedAccount, type SeedRefs } from "@fx/db/test/helpers/seed.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
+import { setEngineHalt } from "@fx/db/src/engineHalt.js";
 import {
   CLAIM_PATH, HELLO_PATH, cleanupOpen, claimRun, issueDueCleanups, issueEngineSessionStart, issueEngineSessionStop, machineJobClaimRun, moveEngineProject, readRepoRemovals, removeProjectIn, runnerHello, toResponse,
   type RunnerCloudDeps, type RunnerLeaseOps, type RunPullRequestPort,
@@ -132,6 +133,18 @@ describe("moving an engine to another machine [pg]", () => {
   const byKind = (rows: Row[], kind: string) => rows.filter((j) => j.kind === kind);
 
   describe("the move", () => {
+    it("D#587 bug 102: a halted repo is not moved: 409 halted, and nothing changes (placement, cleanups, jobs, lists); cleared, the same move goes through", async () => {
+      const r = await rig();
+      const to = await machine(r.who);
+      await withTenant(h.appPool, r.who.accountId, r.who.userId, (c) => setEngineHalt(c, r.who.repoId));
+      const before = await snapshot(r);
+      expect(await refusal(move(r, to.runnerId))).toBe("409 halted");
+      expect(await snapshot(r)).toBe(before);
+      expect(byKind(await jobs(r), "engine_session_start")).toEqual([]);
+      await withTenant(h.appPool, r.who.accountId, r.who.userId, (c) => c.query("SELECT engine_halt_clear($1::uuid)", [r.who.repoId]));
+      expect(await move(r, to.runnerId)).toMatchObject({ to_runner_id: to.runnerId });
+    });
+
     it("moves the placement, starts the new machine at the default branch head with no resume, and leaves the old machine a move request, with no stop or delete signed yet", async () => {
       const r = await rig();
       const to = await machine(r.who);

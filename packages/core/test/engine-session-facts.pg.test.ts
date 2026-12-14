@@ -70,10 +70,10 @@ describe('engine repo session facts [pg]', () => {
       [o.runnerId ?? r.runnerId, (o.ghRepoId ?? r.ghRepoId) % 150, r.accountId, `fx-engine-${o.ghRepoId ?? r.ghRepoId}`, state, o.usedAgoMin ?? 5],
     );
   /** A session job as the definers would have written it, signed for real. */
-  async function job(r: Rig, kind: 'engine_session_start' | 'engine_session_stop', o: { reason?: string; mode?: string; agoMin: number; repoId?: string; ghRepoId?: number }): Promise<void> {
+  async function job(r: Rig, kind: 'engine_session_start' | 'engine_session_stop' | 'engine_session_delete', o: { reason?: string; mode?: string; agoMin: number; repoId?: string; ghRepoId?: number }): Promise<void> {
     const id = randomUUID();
     const issued = new Date(Date.now() - o.agoMin * 60_000 - 60_000);
-    const args = kind === 'engine_session_stop' ? { reason: o.reason ?? 'person', operate_epoch: 1 } : { at_sha: 'e'.repeat(40), resume: false, operate_epoch: 1 };
+    const args = kind === 'engine_session_stop' ? { reason: o.reason ?? 'person', operate_epoch: 1 } : kind === 'engine_session_delete' ? { operate_epoch: 1 } : { at_sha: 'e'.repeat(40), resume: false, operate_epoch: 1 };
     const signed = signMachineJob({ v: 1, job_id: id, runner_id: r.runnerId, repo_gh_id: o.ghRepoId ?? r.ghRepoId, requires_engine: 'any', issued_at: issued.toISOString(), expires_at: new Date(issued.getTime() + 25 * 60_000).toISOString(), kind, args } as MachineJob, 'job-key-1', keys.privateKey);
     await admin.query(
       `INSERT INTO machine_jobs (id, account_id, runner_id, repo_id, kind, job, state, issued_at, expires_at, delivered_at, ended_at, last_step, start_mode)
@@ -324,6 +324,104 @@ describe('engine repo session facts [pg]', () => {
       await sandbox(r, 'stopped', { usedAgoMin: 500 });
       await sandbox(r, 'running', { runnerId: old, usedAgoMin: 1 });
       expect((await read(r)).session.state).toBe('stopped');
+    });
+  });
+
+  describe('D#587 bugs 100 and 102: a session the machine no longer lists, and a halt applied by a stop job', () => {
+    /** The machine's sandbox inventory report, `agoMin` minutes ago (the standard tier lists only sessions that are running). */
+    const reported = (r: Rig, agoMin: number) =>
+      admin.query(`INSERT INTO runner_sandbox_reports (runner_id, account_id, seen_at, row_count) VALUES ($1, $2, now() - make_interval(mins => $3), 0) ON CONFLICT (runner_id) DO UPDATE SET seen_at = EXCLUDED.seen_at`, [r.runnerId, r.accountId, agoMin]);
+
+    it('bug 100: a started session that a report after the start no longer lists is stopped, with its start mode, no reason and no time; a stale heartbeat does not hide it', async () => {
+      const r = await rig();
+      await place(r);
+      await session(r, { heardAgoS: 3600 });
+      await job(r, 'engine_session_start', { agoMin: 120, mode: 'resumed' });
+      await reported(r, 2);
+      const s = (await read(r)).session;
+      expect(s).toMatchObject({ state: 'stopped', last_start_mode: 'resumed', stopped_reason: null, state_at: null });
+      expect(Math.abs(Date.parse(s.last_start_at!) - (Date.now() - 120 * 60_000))).toBeLessThan(30_000);
+    });
+
+    it('bug 100: a report from before the start says nothing yet (stale), and no report at all says nothing (stale)', async () => {
+      const early = await rig();
+      await place(early);
+      await session(early, { heardAgoS: 3600 });
+      await job(early, 'engine_session_start', { agoMin: 30 });
+      await reported(early, 45);
+      expect((await read(early)).session.state).toBe('stale');
+      const none = await rig();
+      await place(none);
+      await session(none, { heardAgoS: 3600 });
+      await job(none, 'engine_session_start', { agoMin: 30 });
+      expect((await read(none)).session.state).toBe('stale');
+    });
+
+    it('bug 100: a stop job done after the start, then a report, reads stopped with that stop\'s reason and time; a delete after it reads as before (no sandbox to be stopped)', async () => {
+      const r = await rig();
+      await place(r);
+      await job(r, 'engine_session_start', { agoMin: 60 });
+      await job(r, 'engine_session_stop', { agoMin: 10, reason: 'halt' });
+      await reported(r, 1);
+      const s = (await read(r)).session;
+      expect(s).toMatchObject({ state: 'stopped', stopped_reason: 'halt' });
+      expect(Math.abs(Date.parse(s.state_at!) - (Date.now() - 10 * 60_000))).toBeLessThan(30_000);
+      const del = await rig();
+      await place(del);
+      await job(del, 'engine_session_start', { agoMin: 60 });
+      await job(del, 'engine_session_delete', { agoMin: 10 });
+      await reported(del, 1);
+      expect((await read(del)).session.state).toBe('never');
+    });
+
+    it('bug 100: a listed sandbox keeps its own state, and a start on another machine (before a move) is not this machine\'s session', async () => {
+      const r = await rig();
+      await place(r);
+      await sandbox(r, 'running');
+      await session(r, { heardAgoS: 10 });
+      await job(r, 'engine_session_start', { agoMin: 60 });
+      await reported(r, 1);
+      expect((await read(r)).session.state).toBe('running');
+      const moved = await rig();
+      const other = await insertRunner(admin, moved.accountId, moved.ownerId);
+      await place(moved, moved.repoId, other);
+      await job(moved, 'engine_session_start', { agoMin: 60 }); // on moved.runnerId, not the placed machine
+      await admin.query(`INSERT INTO runner_sandbox_reports (runner_id, account_id, seen_at, row_count) VALUES ($1, $2, now(), 0)`, [other, moved.accountId]);
+      expect((await read(moved)).session.state).toBe('never');
+    });
+
+    it('bug 102: a halt is pending until a stop or delete done after it is the repo\'s newest session job; a start done after that stop makes it pending again', async () => {
+      const r = await rig();
+      await place(r);
+      await job(r, 'engine_session_start', { agoMin: 60 });
+      await admin.query(`INSERT INTO engine_repo_controls (account_id, repo_id, halted_at, halt_action_id, halt_epoch) VALUES ($1, $2, now() - interval '20 minutes', $3, 1)`, [r.accountId, r.repoId, randomUUID()]);
+      expect((await read(r)).halt_pending).toBe(true);
+      await job(r, 'engine_session_stop', { agoMin: 30, reason: 'person' }); // ended before the halt: not the halt's stop
+      expect((await read(r)).halt_pending).toBe(true);
+      await job(r, 'engine_session_stop', { agoMin: 5, reason: 'halt' });
+      const row = await read(r);
+      expect(row.halt_pending).toBe(false);
+      expect(row.session.state).toBe('halted');
+      // A start written before the halt that the machine finished after the halt's stop (migration 1220's trigger refuses any start row written while halted, so the marker is lifted for the insert).
+      await admin.query(`UPDATE engine_repo_controls SET halted_at = NULL, halt_action_id = NULL WHERE repo_id = $1`, [r.repoId]);
+      await job(r, 'engine_session_start', { agoMin: 2 });
+      await admin.query(`UPDATE engine_repo_controls SET halted_at = now() - interval '20 minutes', halt_action_id = $2 WHERE repo_id = $1`, [r.repoId, randomUUID()]);
+      expect((await read(r)).halt_pending).toBe(true);
+      await job(r, 'engine_session_delete', { agoMin: 1 });
+      expect((await read(r)).halt_pending).toBe(false);
+    });
+
+    it('bug 102: a member reads the same derived halt and session facts (row security allows the job and report reads)', async () => {
+      const r = await rig();
+      await place(r);
+      await job(r, 'engine_session_start', { agoMin: 60 });
+      await reported(r, 1);
+      await admin.query(`INSERT INTO engine_repo_controls (account_id, repo_id, halted_at, halt_action_id, halt_epoch) VALUES ($1, $2, now() - interval '20 minutes', $3, 1)`, [r.accountId, r.repoId, randomUUID()]);
+      await job(r, 'engine_session_stop', { agoMin: 5, reason: 'halt' });
+      const owner = await read(r);
+      const member = await read(r, 'member');
+      expect(member.halt_pending).toBe(false);
+      expect(member.session).toEqual(owner.session);
     });
   });
 

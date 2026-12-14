@@ -776,7 +776,7 @@ test.describe("D#845 MC-10a: the Machines app", () => {
     await expect(rows).toHaveCount(3);
     await expect(rows.nth(0)).toContainText("MicroVM isolation");
     await expect(rows.nth(0)).toContainText("Online");
-    await expect(rows.nth(0)).toContainText("Running acme/web");
+    await expect(rows.nth(0)).toContainText("Used by acme/web");
     await expect(rows.nth(1)).toContainText("Unnamed machine");
     await expect(rows.nth(1)).toContainText("Standard isolation (no KVM)");
     await expect(rows.nth(1)).toContainText("Offline");
@@ -2065,7 +2065,7 @@ test.describe("D#845 FU-427: use this machine for another project", () => {
     await press(yes(page));
     await expect(dlg).toHaveCount(0);
     expect(mock.hz.acts.at(-1)).toEqual({ method: "POST", path: `/api/runners/repos/${REPO_WEB}/switch`, body: { runner_id: R1, to_repo_id: REPO_DOCS } });
-    await expect(t(page, "runners-machine-capacity")).toHaveText("Running acme/docs");
+    await expect(t(page, "runners-machine-capacity")).toHaveText("Used by acme/docs");
     await clean(page, errors);
   });
 

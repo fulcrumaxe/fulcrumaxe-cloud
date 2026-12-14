@@ -38,12 +38,12 @@ describe('state_carry_start_issue takes the engine count lock [pg]', () => {
     expect(after.filter((l) => before.includes(l))).toEqual(before);
   });
 
-  it('1202 is the newest definition (it carries the lock forward and adds the re-issue of an expired start): a later restate must carry both forward, and then moves this pin', () => {
+  it('1220 is the newest definition (it carries the lock and 1202\'s re-issue forward and adds the halt check): a later restate must carry all of them forward, and then moves this pin', () => {
     const restaters = readdirSync(MIGRATIONS)
       .filter((f) => f.endsWith('.sql'))
       .filter((f) => readFileSync(join(MIGRATIONS, f), 'utf8').includes('CREATE OR REPLACE FUNCTION public.state_carry_start_issue'))
       .sort();
-    expect(restaters.at(-1)).toBe('1202_engine_start_reissue.sql');
+    expect(restaters.at(-1)).toBe('1220_engine_start_halt_gate.sql'); // 1220 carries 1202's body forward with the halt check after its locks
   });
 
   it('the live definition takes engine_session, then engine_bridge, then engine_quantity, before it reads the carry, the placement or the plan', async () => {

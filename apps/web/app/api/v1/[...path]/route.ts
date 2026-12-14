@@ -39,6 +39,8 @@ import { dequeueQueuedItem } from "../../../../lib/mergeQueue";
 import { createAppPrStateReader } from "../../../../lib/github/revertPrState";
 import { getAuthorCheck } from "../../../../lib/github/authorCheck";
 import { engineSettingsDeps } from "@fx/api/src/routes/engine.js";
+import { engineHaltDeps } from "@fx/api/src/routes/engine-halt.js";
+import { sessionHaltStopper } from "@fx/runner-cloud";
 import { engineSeen } from "@fx/core/src/engine/panels.js";
 import { runnerSeenFromCache } from "../../../../lib/runnerSeenCache";
 import { createAppRepoVisibility } from "../../../../lib/github/repoVisibility";
@@ -98,6 +100,8 @@ let engineIsNew: ReturnType<typeof createAppRepoIsNew> | undefined;
 engineSettingsDeps.getIsNew = () => (accountId, repoId) => (engineIsNew ??= createAppRepoIsNew()).isNew({ accountId, repoId });
 // D#845 (push, not poll): operate switched on, or a repo ticked while it is on, starts that account's queued sessions right after the response; the reconcile tick is the backstop.
 engineSettingsDeps.afterOperateOn = (accountId) => operateOnNow(undefined, accountId);
+// D#587 bug 102: a halt of an engine session also stops that session (a signed stop with the reason `halt`, in the halt's own transaction); null until a worker can sign it.
+engineHaltDeps.sessionHaltStop = () => sessionHaltStopper(runnerDeps());
 // D#893 G8: the repo preflight reads the repo's settings through the App's read-only installation token (Metadata read), one client per call.
 repoPreflightDeps.open = (target) => openInstallationHttp("read", target);
 // The engine panels count the runner's wake check (`seen:<rid>`) as hearing from it, so a quiet runner that uploads every 5 minutes still reads live.

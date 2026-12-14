@@ -103,6 +103,8 @@ const READERS: Record<string, { fns: Array<[keyof typeof SRC, string]>; notRead?
   usage: { fns: [['read', 'readEngineUsage']], notRead: { agent_started: 'it lists agents that STOPPED with no usage row (stopped_at is set); a start has none' } },
   status: { fns: [['panels', 'readEngineRepos']] },
 };
+/** `machine_jobs.kind` values a reader names (D#587 bug 102: the repo list reads the newest session job to tell whether a halt is applied). They are job kinds, not engine event kinds or tables: no event writes them. */
+const MACHINE_JOB_KINDS = new Set(['engine_session_start', 'engine_session_stop', 'engine_session_delete']);
 /** A kind the reader reads only when its body carries usage; the SQL kind map cannot see the body, so the ingest adds the panel (engine_panels_union's flag). */
 const WHEN_USAGE_BEARING: Record<string, string> = { tick_ended: 'usage' };
 
@@ -113,8 +115,8 @@ function readKinds(panel: string): Set<string> {
   const kinds = new Set<string>();
   for (const [file, name] of def.fns) {
     const src = fnSource(file, name);
-    for (const k of kindLiterals(src)) kinds.add(k);
-    for (const t of new Set([...src.matchAll(/\b(engine_[a-z_]+)\b/g)].map((m) => m[1]!))) {
+    for (const k of kindLiterals(src)) if (!MACHINE_JOB_KINDS.has(k)) kinds.add(k);
+    for (const t of new Set([...src.matchAll(/\b(engine_[a-z_]+)\b/g)].map((m) => m[1]!).filter((t) => !MACHINE_JOB_KINDS.has(t)))) {
       if (writers.has(t)) for (const k of writers.get(t)!) kinds.add(k);
       else expect(NOT_KIND_WRITTEN, `${name} reads ${t}, which no event kind writes and is not declared as such`).toContain(t);
     }

@@ -1,4 +1,5 @@
 import type { PoolClient } from "pg";
+import { lockEngineHaltForSession, readEngineHalts } from "@fx/db/src/engineHalt.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { RunnerHttpError, pgCode, type RunnerCloudDeps, type SessionPrincipal } from "./http.js";
 import { markRunnerWork } from "@fx/core/src/pendingWork.js";
@@ -25,11 +26,12 @@ import {
  *
  * Gates, before anything is signed or written: 403 `forbidden`; 404 `not_found` (a repo or machine that is not the account's); 409 `project_not_placed`, `machine_not_eligible`, `machine_single_project`, `removal_pending`
  * (the target still has to finish removing or moving off this repo), `operate_off`, `session_changed`, `default_branch_empty`; 402 `plan_required`, `account_held`, `engine_quantity`; 409 `state_carry_unavailable` (with a `reason`) and
- * `carry_pending`; 503 `not_configured`, `github_unavailable`; 502 `github_refused`. Every query names the account itself, on top of row security.
+ * `carry_pending`; 409 `halted` (D#587 bug 102: a halted project is not moved, since the move would start it on the new machine; a person clears the halt first); 503 `not_configured`, `github_unavailable`; 502 `github_refused`. Every query names the account itself, on top of row security.
  */
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SHA40 = /^[0-9a-f]{40}$/;
 const refuse = (status: number, code: string, message: string): RunnerHttpError => new RunnerHttpError(status, code, message);
+const haltedRefusal = (): RunnerHttpError => refuse(409, "halted", "the engine is halted; clear the halt before moving it");
 
 export interface MovedEngine {
   from_runner_id: string;
@@ -87,6 +89,7 @@ export async function moveEngineProject(deps: RunnerCloudDeps, principal: Sessio
     await requireOwnerOrAdmin(client);
     const placed = await placedOn(client, accountId, repoId);
     await requireEngineCoverage(client, accountId, repoId);
+    if ((await readEngineHalts(client, [repoId])).get(repoId)?.halted === true) throw haltedRefusal();
     if (!(await readOperate(client, accountId, false)).enabled || !(await repoOperated(client, accountId, repoId))) throw refuse(409, "operate_off", "operate is off, so the engine cannot be started on the new machine");
     return placed;
   }));
@@ -100,6 +103,8 @@ export async function moveEngineProject(deps: RunnerCloudDeps, principal: Sessio
   // 40P01: a deadlock with another change to the same account or machine ended this transaction, which wrote nothing. Retrying is safe, so it is a closed refusal, not a 500.
   const moved = await asPerson(() => tenant(async (client) => {
     await requireOwnerOrAdmin(client);
+    // D#587 bug 102: the halt, read through its lock and held until this move commits, BEFORE the repo's advisory lock (the order the Start route and the halt route take them in).
+    if (await lockEngineHaltForSession(client, repoId)) throw haltedRefusal();
     // The lock every session issuer takes, so a start, a stop and a move of this repo never interleave, and two clicks make one move.
     await client.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [`engine_session:${accountId}:${repoId}`]);
     const placed = await placedOn(client, accountId, repoId);

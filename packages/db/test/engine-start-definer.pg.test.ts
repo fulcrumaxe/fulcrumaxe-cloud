@@ -66,6 +66,8 @@ describe('engine_start_definer [pg]', () => {
          FROM pg_proc p WHERE p.proowner = 'engine_start_definer'::regrole ORDER BY 1`)).rows;
     const pinned = ['search_path=pg_catalog, public, pg_temp'];
     expect(rows).toEqual([
+      // 1220: the halt's start guard (a trigger function on machine_jobs, 1133's shape).
+      { proname: 'engine_halt_start_guard', prosecdef: true, proconfig: pinned, app: true, ops: false, pub: false },
       // 1137: the lister of the restart that follows a switch of the GitHub identity back to the app, and the reader both it and the issuer share (no grant).
       { proname: 'engine_identity_restart_due', prosecdef: false, proconfig: pinned, app: false, ops: false, pub: false },
       { proname: 'engine_identity_switch_starts_due', prosecdef: true, proconfig: pinned, app: false, ops: true, pub: false },
@@ -77,6 +79,8 @@ describe('engine_start_definer [pg]', () => {
       { proname: 'engine_start_covered', prosecdef: true, proconfig: pinned, app: false, ops: true, pub: false },
       // 1202: the two internal readers of an expired undelivered start (no grant, not SECURITY DEFINER) and the lister of its re-issues (platform_ops only).
       { proname: 'engine_start_expired_run', prosecdef: false, proconfig: pinned, app: false, ops: false, pub: false },
+      // 1220: the plain reader of the halt marker (no grant, not SECURITY DEFINER) the issuers, the listers and the halt's start guard share.
+      { proname: 'engine_start_halted', prosecdef: false, proconfig: pinned, app: false, ops: false, pub: false },
       { proname: 'engine_start_reissue_cause', prosecdef: false, proconfig: pinned, app: false, ops: false, pub: false },
       { proname: 'engine_start_reissues_due', prosecdef: true, proconfig: pinned, app: false, ops: true, pub: false },
       // 1130: the reader of the engine version a system start carries.
