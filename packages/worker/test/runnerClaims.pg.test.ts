@@ -344,7 +344,7 @@ describe("runner claim, heartbeat and events [pg]", () => {
         const fresh = await newRunner({ roles: [] });
         expect((await admin.query("SELECT allowed_roles FROM runners WHERE id = $1", [fresh])).rows[0].allowed_roles).toEqual([]);
         // D#483 S4-b2c: the claim verifier also needs the capability on the runner's latest hello (its own tests are below).
-        await capable(fresh, ["proposal_verifier", "discovery_analyst", "browser_chrome_v1", "survey_v1"]);
+        await capable(fresh, ["proposal_verifier", "discovery_analyst", "browser_chrome_v1", "survey_v1", "ux_designer_v1"]);
         for (const role of RUNNER_ELIGIBLE_ROLES) {
           const id = await pending({ role });
           // D#845 ON-10b1: a survey is offered only to the machine its repo is placed on, with its setup waiting for exactly this run.
@@ -398,6 +398,26 @@ describe("runner claim, heartbeat and events [pg]", () => {
         await admin.query("UPDATE agent_runs SET status = 'succeeded' WHERE id = $1", [id]);
         const next = await pending({ role: "discovery-analyst", mode: "runner_verified" });
         expect((await claim(analyst)).kind).toBe("idle");
+        expect((await row(next)).status).toBe("pending");
+      });
+
+      // Bug 135: the UX designer seat is gated by `ux_designer_v1`. A runner built before the role parses the claim reply strictly and would fail the whole reply on such a job (`invalid_reply`),
+      // so the cloud never offers it to a runner that did not list the capability, and the other gated roles' capabilities do not stand in for it.
+      it("the ux-designer seat is offered only to a runner whose latest hello advertised ux_designer_v1; no other role's capability stands in for it, and losing it on a later hello takes it away", async () => {
+        const id = await pending({ role: "ux-designer" });
+        const older = await newRunner({ roles: [] });
+        await capable(older, ["proposal_verifier", "discovery_analyst", "survey_v1", "engine_token_login_v1"]);
+        const none = await newRunner({ roles: [] });
+        expect((await claim(none)).kind).toBe("idle");
+        expect((await claim(older)).kind).toBe("idle");
+        expect((await row(id)).status).toBe("pending");
+        const updated = await newRunner({ roles: [] });
+        await capable(updated, ["ux_designer_v1"]);
+        expect(await claim(updated)).toMatchObject({ kind: "claimed", runId: id });
+        await capable(updated, []);
+        await admin.query("UPDATE agent_runs SET status = 'succeeded' WHERE id = $1", [id]);
+        const next = await pending({ role: "ux-designer" });
+        expect((await claim(updated)).kind).toBe("idle");
         expect((await row(next)).status).toBe("pending");
       });
 

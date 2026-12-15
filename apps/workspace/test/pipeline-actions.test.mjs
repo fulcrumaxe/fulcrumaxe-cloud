@@ -79,6 +79,13 @@ describe("which run gets which control", () => {
     expect(controlsFor(run, [run])).toEqual({ cancel, retry });
   });
 
+  it("a run refused because its role can never run on the runner has no Retry; another refusal still does", () => {
+    const never = { id: "r2", role: "researcher", status: "refused_spend", failure_reason: "role_not_runner_eligible" };
+    expect(controlsFor(never, [never])).toEqual({ cancel: false, retry: false });
+    const spend = { id: "r3", role: "researcher", status: "refused_spend", failure_reason: "model_budget_exceeded" };
+    expect(controlsFor(spend, [spend])).toEqual({ cancel: false, retry: true });
+  });
+
   it("Retry goes only to the newest run of its role, and nothing is offered while an action is pending", () => {
     expect(controlsFor(REVIEW_FAILED, WORK.data).retry).toBe(true);
     expect(controlsFor(BUILD_OLD, WORK.data).retry).toBe(false); // the live build run is newer

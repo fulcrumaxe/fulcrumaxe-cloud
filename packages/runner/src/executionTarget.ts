@@ -182,6 +182,8 @@ export type AdmitDenyReason =
   | "repo_visibility_unknown"
   | "role_not_runner_eligible"
   | "verified_review_not_wired"
+  /** Bug 135: no runner of the account that covers the repository and the role lists the capability the role needs (`RUNNER_CAPABILITY_FOR_ROLE`); the person updates or pairs one. */
+  | "no_capable_runner"
   /** D#845 ON-10b1: the project survey runs on the person's own machine only; our sandbox never takes it (Ruling 88 item 1, door 4 of 4). */
   | "role_runner_only";
 
@@ -189,7 +191,7 @@ export type AdmitDenyReason =
  * D#599 PL-2: why a run was refused before its row was written. The target's own `AdmitDenyReason`s that need no money or row to decide, plus
  * the repository's stored cloud-verified consent no longer being the current wording. A closed set: it reaches a person as a code.
  */
-export type TargetPrecheckReason = Extract<AdmitDenyReason, "backend_not_selectable" | "public_repo" | "repo_visibility_unknown" | "role_not_runner_eligible" | "verified_review_not_wired" | "role_runner_only">;
+export type TargetPrecheckReason = Extract<AdmitDenyReason, "backend_not_selectable" | "public_repo" | "repo_visibility_unknown" | "role_not_runner_eligible" | "verified_review_not_wired" | "role_runner_only" | "no_capable_runner">;
 export type PrecheckDenyReason = TargetPrecheckReason | "verified_consent_stale";
 
 /** What a target's `precheck` is given: the facts of a run that exist before its row does. */
@@ -219,6 +221,7 @@ const ADMIT_DENY_REASON_SET: Readonly<Record<AdmitDenyReason, true>> = {
   role_not_runner_eligible: true,
   verified_review_not_wired: true,
   role_runner_only: true,
+  no_capable_runner: true,
 };
 export const isAdmitDenyReason = (reason: unknown): reason is AdmitDenyReason =>
   typeof reason === "string" && Object.hasOwn(ADMIT_DENY_REASON_SET, reason);

@@ -2,6 +2,7 @@ import { CHROME_TOOL_PREFIX, DEPLOY_VERIFIER_BROWSER_TOOLS, DEPLOY_VERIFIER_ROLE
 import { roleToolsDigest as cloudDigest, runnerToolsForRole as toolsForRole } from "@fx/runner";
 import { describe, expect, it } from "vitest";
 import { ROLE_TOOLS, UnknownRoleError, roleToolsDigest, roleToolsFor } from "../src/job/roleTools.js";
+import { PUSHING_ROLES } from "../src/daemon/gitPath.js";
 
 // D#749 V2b: the one MCP tools a runner grants are the deploy verifier's browser tools; for every other role an MCP tool is as banned as before.
 const banned = (tool: string, role?: string): boolean => tool === "WebFetch" || tool === "WebSearch" || (isMcpToolName(tool) && !(role === DEPLOY_VERIFIER_ROLE && DEPLOY_VERIFIER_BROWSER_TOOLS.includes(tool)));
@@ -37,6 +38,20 @@ describe("role table", () => {
     const editing = (role: string) => roleToolsFor(role).filter((tool) => ["Edit", "MultiEdit", "Write", "NotebookEdit"].includes(tool));
     expect(editing("executor").length).toBe(4);
     for (const role of RUNNER_ELIGIBLE_ROLES.filter((r) => r !== "executor")) expect(editing(role), role).toEqual([]);
+  });
+});
+
+// Bug 135: the UX designer reads and answers like the other panel seats; the researcher needs web tools a runner never grants, so it has no entry.
+describe("ux-designer and researcher", () => {
+  it("ux-designer holds the same look-only tools as the other panel seats, and no edit, write, web or plain Bash tool", () => {
+    expect(roleToolsFor("ux-designer")).toEqual(roleToolsFor("product-owner"));
+    expect(roleToolsFor("ux-designer").filter((t) => ["Edit", "MultiEdit", "Write", "NotebookEdit", "WebFetch", "WebSearch", "Bash"].includes(t))).toEqual([]);
+  });
+  it("ux-designer pushes nothing", () => {
+    expect(PUSHING_ROLES.has("ux-designer")).toBe(false);
+  });
+  it("researcher still has no entry", () => {
+    expect(() => roleToolsFor("researcher")).toThrow(UnknownRoleError);
   });
 });
 

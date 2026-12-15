@@ -25,4 +25,11 @@ describe("capacityFreeSlots (D#6 C43-2b)", () => {
     expect(LIGHT_JOB_ROLES).not.toContain("executor");
     expect(LIGHT_JOB_ROLES).not.toContain("acceptance-tester");
   });
+  // Bug 135: the UX designer is a panel seat that only reads and answers; it is runner-eligible and light. The researcher needs web tools a runner never grants, so it stays out.
+  it("ux-designer is runner-eligible and light; researcher is not runner-eligible", () => {
+    expect(RUNNER_ELIGIBLE_ROLES).toContain("ux-designer");
+    expect(JOB_CLASS_BY_ROLE["ux-designer"]).toBe("light");
+    expect(LIGHT_JOB_ROLES).toContain("ux-designer");
+    expect(RUNNER_ELIGIBLE_ROLES as readonly string[]).not.toContain("researcher");
+  });
 });

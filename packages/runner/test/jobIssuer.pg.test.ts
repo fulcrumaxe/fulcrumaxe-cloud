@@ -1011,7 +1011,7 @@ describe("JobIssuer [pg]", () => {
       it("a read-only job carries no check, and needs no protocol floor for it, though the repo has one approved", async () => {
         const w = await world();
         await approveCheck(w, 1, [NPM], 900, CHECK);
-        const readOnly = ["project-manager", "technical-architect", "product-owner", "cost-analyst", "performance-expert", "security-expert", "accessibility-reviewer", "code-reviewer", "security-reviewer", "acceptance-tester", "debater"];
+        const readOnly = ["project-manager", "technical-architect", "product-owner", "cost-analyst", "performance-expert", "security-expert", "accessibility-reviewer", "ux-designer", "code-reviewer", "security-reviewer", "acceptance-tester", "debater"];
         for (const role of readOnly) {
           const { run, job } = await issue(w, role);
           expect("check" in job, role).toBe(false);

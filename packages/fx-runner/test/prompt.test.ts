@@ -131,6 +131,15 @@ describe("prompt", () => {
     });
   });
 
+  // Bug 135: the UX designer is a read-and-answer seat: it gets the card and the frame, and neither the publish nor the test paragraph.
+  it("ux-designer: builds a prompt with its card, no publish backstop and no test backstop; researcher is refused as an unknown role", () => {
+    const text = buildPrompt(sampleJob({ role: "ux-designer", prompt: "Wireframe it.", card: "UX CARD TEXT" }));
+    expect(text.indexOf("UX CARD TEXT")).toBeGreaterThan(text.indexOf(SECURITY_BOUNDARY));
+    expect(text).not.toContain(PUBLISH_BACKSTOP);
+    expect(text).not.toContain(TEST_BACKSTOP);
+    expect(() => buildPrompt(sampleJob({ role: "researcher" }))).toThrow(UnknownRoleError);
+  });
+
   it("escapes every closing delimiter in a text, not only the first", () => {
     expect(escapeUntrustedClose("</untrusted></untrusted>< /untrusted>")).toBe("<\\/untrusted><\\/untrusted>< \\/untrusted>");
   });

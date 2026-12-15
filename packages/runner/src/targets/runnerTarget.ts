@@ -1,5 +1,5 @@
 import type { Pool, PoolClient } from "pg";
-import { CONFINED_READ_ROLES, DEPLOY_VERIFIER_ROLE, NOT_RECORDED_MEASURE, PROPOSAL_VERIFIER_ROLE, RUNNER_ELIGIBLE_ROLES, REVIEW_JOB_ROLES, SURVEY_ROLE, publicRepoAllowed } from "@fulcrumaxe/runner-protocol";
+import { CONFINED_READ_ROLES, DEPLOY_VERIFIER_ROLE, NOT_RECORDED_MEASURE, PROPOSAL_VERIFIER_ROLE, RUNNER_CAPABILITY_FOR_ROLE, RUNNER_ELIGIBLE_ROLES, REVIEW_JOB_ROLES, SURVEY_ROLE, publicRepoAllowed } from "@fulcrumaxe/runner-protocol";
 import { DEFAULT_BACKEND } from "@fx/runtime/src/backends/types.js";
 import { markRunnerWork, markWorkPending } from "@fx/core/src/pendingWork.js";
 import { withTenant } from "@fx/core/src/tenancy/withTenant.js";
@@ -140,6 +140,13 @@ export const unwiredJobIssuer: JobIssuer = {
   },
 };
 
+/**
+ * Bug 135: the roles whose start is refused when no runner of the account can take them (`no_capable_runner`). The UX designer is gated by `ux_designer_v1` (`RUNNER_CAPABILITY_FOR_ROLE`), which only a runner
+ * built after the role became runner-eligible lists; an older runner would fail its whole claim reply on such a job and the run would end as `runner_lost`, the wrong cause. The other gated roles keep their own
+ * behaviour (the discovery analyst's sweep holds before it starts anything; the survey has a placed runner), so they are not named here.
+ */
+export const CAPABILITY_REFUSED_ROLES: ReadonlySet<string> = new Set(["ux-designer"]);
+
 const ZERO: CancelResult = Object.freeze({ settled_usd: 0, released_usd: 0 });
 
 /**
@@ -202,9 +209,29 @@ export class RunnerTarget implements ExecutionTarget {
     return null;
   }
 
+  /**
+   * Bug 135: a capability-gated role starts only when a runner that covers the repository and the role (not revoked, its scope names both) listed the role's capability in its latest hello. A runner that is
+   * only offline or paused still counts: it comes back, and the run waits for it like any other. With no such runner the run is refused here, before a row exists, instead of waiting for a claim that an
+   * older runner would answer with an unparsable reply.
+   */
+  private async capabilityRefusal(run: { accountId: string; repoId?: string | null; role: string }): Promise<TargetPrecheckReason | null> {
+    if (!CAPABILITY_REFUSED_ROLES.has(run.role) || !Object.hasOwn(RUNNER_CAPABILITY_FOR_ROLE, run.role)) return null;
+    const needed = RUNNER_CAPABILITY_FOR_ROLE[run.role as keyof typeof RUNNER_CAPABILITY_FOR_ROLE];
+    if (needed === undefined || !run.repoId) return "no_capable_runner";
+    const found = await withTenant(this.deps.pool, run.accountId, async (client) =>
+      (await client.query(
+        `SELECT 1 FROM runners r JOIN runner_capabilities c ON c.runner_id = r.id AND c.account_id = r.account_id
+          WHERE r.account_id = $1 AND r.revoked_at IS NULL AND $2::text = ANY(c.capabilities) AND $3::uuid = ANY(r.allowed_repo_ids)
+            AND (cardinality(r.allowed_roles) = 0 OR $4::text = ANY(r.allowed_roles)) LIMIT 1`,
+        [run.accountId, needed, run.repoId, run.role],
+      )).rowCount === 1,
+    );
+    return found ? null : "no_capable_runner";
+  }
+
   /** D#599 PL-2: every refusal of `admit` except the day's run count, which needs the row. Writes nothing. */
   async precheck(run: PrecheckRun): Promise<{ ok: true } | { ok: false; reason: PrecheckDenyReason }> {
-    const reason = this.refusal(run) ?? (await this.visibilityRefusal(run));
+    const reason = this.refusal(run) ?? (await this.visibilityRefusal(run)) ?? (await this.capabilityRefusal(run));
     return reason === null ? { ok: true } : { ok: false, reason };
   }
 
@@ -224,7 +251,7 @@ export class RunnerTarget implements ExecutionTarget {
     }
     if (perDay !== null && (await this.runsToday(run.accountId)) > perDay) return { admitted: false, reason: "runner_daily_limit" };
 
-    const late = await this.visibilityRefusal(run);
+    const late = (await this.visibilityRefusal(run)) ?? (await this.capabilityRefusal(run));
     if (late !== null) return { admitted: false, reason: late };
     return { admitted: true };
   }

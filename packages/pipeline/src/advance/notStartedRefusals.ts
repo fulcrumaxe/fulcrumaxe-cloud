@@ -43,6 +43,8 @@ export const NOT_STARTED_CLASS = Object.freeze({
   limits_exceed_sandbox: "person_fixable",
   verified_consent_stale: "person_fixable",
   job_too_large: "person_fixable",
+  // Bug 135: no paired runner that covers this repository lists the capability the role needs (a runner build older than the role); the person updates or pairs one.
+  no_capable_runner: "person_fixable",
   // permanent
   invalid_input: "permanent",
   spec_changed: "permanent",

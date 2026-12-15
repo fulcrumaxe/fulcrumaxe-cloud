@@ -31,13 +31,14 @@ describe("engine_carry_v1 (D#845 MC-9b2)", () => {
     // D#845 ON-13b2 (Ruling 128.2): `engine_session_v1` is newer than all of them and is the last name; checked by index.
     expect(RUNNER_CAPABILITIES.indexOf("engine_session_v1")).toBe(RUNNER_CAPABILITIES.indexOf("gh_login_v1") + 1);
     // Forge FA-11a and FA-10b2: `app_backend_v1` and `app_publish_v1` and `engine_migrate_layout_v1` (D#893 NS-C-B3) are the newest names, in that order; no runner build lists app_backend_v1 yet.
-    expect(RUNNER_CAPABILITIES.indexOf("engine_session_v1")).toBe(RUNNER_CAPABILITIES.length - 8);
+    expect(RUNNER_CAPABILITIES.indexOf("engine_session_v1")).toBe(RUNNER_CAPABILITIES.length - 9);
     // D#601 memory sync: `mem_restore_v1` is the newest, after `mem_sync_v1`, which is after `engine_two_repo_v1` (TR-3), which is after `engine_migrate_layout_v1`.
-    // D#587 bug 93: `engine_token_login_v1` is newer than all of them.
-    expect(RUNNER_CAPABILITIES.at(-1)).toBe("engine_token_login_v1");
-    expect(RUNNER_CAPABILITIES.at(-2)).toBe("mem_restore_v1");
-    expect(RUNNER_CAPABILITIES.at(-3)).toBe("mem_sync_v1");
-    expect(RUNNER_CAPABILITIES.at(-4)).toBe("engine_two_repo_v1");
+    // D#587 bug 93: `engine_token_login_v1` is newer than all of them; bug 135: `ux_designer_v1` is the newest of all.
+    expect(RUNNER_CAPABILITIES.at(-1)).toBe("ux_designer_v1");
+    expect(RUNNER_CAPABILITIES.at(-2)).toBe("engine_token_login_v1");
+    expect(RUNNER_CAPABILITIES.at(-3)).toBe("mem_restore_v1");
+    expect(RUNNER_CAPABILITIES.at(-4)).toBe("mem_sync_v1");
+    expect(RUNNER_CAPABILITIES.at(-5)).toBe("engine_two_repo_v1");
     expect(RUNNER_CAPABILITIES.indexOf(ENGINE_CARRY_CAPABILITY)).toBeGreaterThan(RUNNER_CAPABILITIES.indexOf(TWIN_CAPABILITY));
     expect(RUNNER_CAPABILITIES.indexOf(ENGINE_CARRY_CAPABILITY)).toBeGreaterThan(RUNNER_CAPABILITIES.indexOf(PLATFORM_FACT_HELLO_CAPABILITY));
   });
