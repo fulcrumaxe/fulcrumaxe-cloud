@@ -50,6 +50,7 @@ describe('recordDriverEvent wakes the slot wake on a person-only stop [pg]', () 
     ['pr_opened', 'stopped', 'reviewer_environment'],
     ['changes_requested', 'escalated', 'reviewer_fail'],
     ['review_passed', 'stopped', 'not_started_no_model'],
+    ['review_passed', 'merge_gate', 'ready_human_merges'],
   ] as const)('a %s item with a %s fact (%s) marks the sweep pending', async (stage, kind, code) => {
     await write(await item(stage), kind, code);
     expect(pending()).toEqual(['pending:stage-resume-sweep']);

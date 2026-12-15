@@ -88,6 +88,11 @@ describe("a stopped pull request releases its build slot", () => {
       ["changes_requested", "escalated", "reviewer_fail", true],
       ["review_passed", "stopped", "review_key_missing", true],
       ["review_passed", "stopped", "merge_gate", false],
+      ["review_passed", "merge_gate", "ready_human_merges", true],
+      ["pr_opened", "merge_gate", "ready_human_merges", true],
+      ["review_passed", "merge_gate", "ready_to_merge", false],
+      ["review_passed", "merge_gate", null, false],
+      ["review_passed", "stopped", "ready_human_merges", false],
       ["pr_opened", "stopped", "review", false],
       ["pr_opened", "stopped", "not_started_no_model", true],
       ["pr_opened", "stopped", "build_wait_timeout", false],
@@ -122,6 +127,42 @@ describe("a stopped pull request releases its build slot", () => {
     await item(a, r, "pr_opened");
     expect(await canStart(a, r)).toBe(true);
     await item(a, r, "review_passed");
+    expect(await canStart(a, r)).toBe(false);
+  });
+});
+
+describe("an item waiting at review_passed for a person to merge releases its build slot (live bug 145)", () => {
+  it("holds no slot: a second item on a one-build runner repository claims", async () => {
+    const a = await account();
+    const r = await clampedRepo(a);
+    const waiting = await item(a, r, "review_passed");
+    await fact(a, waiting, "review_started", null);
+    await fact(a, waiting, "merge_gate", "ready_human_merges");
+    const next = await item(a, r, "spec_ready");
+    expect(await readFreeBuildSlots(h.runWriterPool, a, next)).toBe(1);
+    expect((await claim(a, next)).granted).toBe(true);
+    expect((await h.admin.query<{ stage: string }>("SELECT stage FROM work_items WHERE id = $1", [waiting])).rows[0]!.stage).toBe("review_passed");
+  });
+
+  it("a later driver fact (a new head, a review started) counts it again; a sweep note does not", async () => {
+    for (const later of ["pr_head_pushed", "review_started"]) {
+      const a = await account();
+      const r = await clampedRepo(a);
+      const waiting = await item(a, r, "review_passed");
+      await fact(a, waiting, "merge_gate", "ready_human_merges");
+      await fact(a, waiting, "platform_check", "no_activity");
+      expect(await canStart(a, r), "before").toBe(true);
+      await fact(a, waiting, later, null);
+      expect(await canStart(a, r), later).toBe(false);
+    }
+  });
+
+  it("a merge gate answer with another code, newest, keeps the slot", async () => {
+    const a = await account();
+    const r = await clampedRepo(a);
+    const holder = await item(a, r, "review_passed");
+    await fact(a, holder, "merge_gate", "ready_human_merges");
+    await fact(a, holder, "merge_gate", "merge_order_pending");
     expect(await canStart(a, r)).toBe(false);
   });
 });
