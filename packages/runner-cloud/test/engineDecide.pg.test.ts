@@ -235,7 +235,7 @@ describe("engine decide route [pg]", () => {
           expect(r.status).toBe(200);
           expect((r.body as { disposition: string }).disposition).toBe(expected[type]![preset]);
           const [row] = await receipts();
-          expect(row).toMatchObject({ decision_type: type, disposition: expected[type]![preset], preset, catalogue_version: 11, resolved_via: null });
+          expect(row).toMatchObject({ decision_type: type, disposition: expected[type]![preset], preset, catalogue_version: 12, resolved_via: null });
         });
       }
     }

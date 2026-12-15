@@ -30,6 +30,7 @@ const VALID_CLASSES: readonly DecisionClass[] = [
 
 /** Frozen v1 catalogue (DP1 criterion 1). A change here is deliberate. */
 const EXPECTED_V1_IDS = [
+  "approve_spec_build",
   "dependency_patch_bump",
   "engine_merge",
   "engine_spawn",

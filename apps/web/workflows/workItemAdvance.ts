@@ -691,7 +691,8 @@ export async function workItemAdvanceWorkflow(started: AdvanceStartArgs): Promis
     // D#483 S5-b2b: a re-spec to a single pull request on a parent that already has children is not started as a build. The build start refuses it with a fixed stop
     // (`parent_has_children`, a card sentence); the start gate is skipped because it would only ask or reserve for a build that cannot happen.
     if (loaded.hasChildren === true) return buildPhase(args, pinned(loaded.specVersion));
-    const gate = await startGatePhase(args, workItemId, { mode: "build", category: null, cameInAs: null });
+    // D#587: a restart nobody clicked (the sweep) on a repository whose `approve_spec_build` dial is `act`: the dial already answered "build this Spec", so the start gate is not asked again.
+    const gate = args.specBuildByDial === true ? null : await startGatePhase(args, workItemId, { mode: "build", category: null, cameInAs: null });
     return gate ?? buildPhase(args, pinned(loaded.specVersion));
   }
   // Build again, for an item at Needs a person: a fresh build, unless a pull request is still open for the issue's branch.
@@ -851,7 +852,12 @@ async function specPhase(args: AdvanceStartArgs, rootId: string, firstAttempt: n
   }
   if (spec.status === "published") {
     await advanceLogStep("advance.spec_ready", { work_item_id: rootId, at: "spec", version: spec.version, stage: spec.stage });
-    return { status: "spec_ready" };
+    // D#587: the repository's `approve_spec_build` dial, read by the Spec step itself (it recorded the fact). Under `act` (Autonomous) the person's one approval of the item carries on into
+    // the build, pinned to this Spec; under `ask` the item waits at Spec ready for "Approve the Spec and build". A split Spec, an outside item and a halt are never `buildByDial`.
+    if (spec.buildByDial !== true) return { status: "spec_ready" };
+    await advanceLogStep("advance.spec_build_by_dial", { work_item_id: rootId, at: "spec", version: spec.version });
+    const { startAttempt: _spent, ...forBuild } = args;
+    return buildPhase({ ...forBuild, workItemId: rootId }, spec.version ?? null);
   }
   await advanceLogStep(spec.status === "refused" ? "advance.failed" : "advance.stopped", { work_item_id: rootId, at: "spec", status: spec.status, reason: spec.reason });
   if (isHaltReason(spec.reason)) return haltedEnd(args, "spec");

@@ -14,6 +14,7 @@ export const DECISION_LABELS: Readonly<Record<string, string>> = {
   start_work_bug: "Starting a bug fix",
   start_work_doc: "Starting a documentation change",
   launch_sub_item: "Starting one part of a larger piece of work",
+  approve_spec_build: "Building a feature once its Spec is written",
   publish_deprecation_notice: "Publishing a deprecation notice",
   publish_release_artifact: "Publishing a release",
   external_paid_api_call: "Calling a paid outside service",

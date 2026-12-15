@@ -8,6 +8,7 @@ import { resolveBuildIdentity } from "@fx/core/src/work-items/buildIdentity.js";
 import { NO_VERDICT_ESCALATION_CODE, readBranchAnswerRound, readReviewHold } from "@fx/core/src/work-items/reviewHold.js";
 import { VERDICT_ROLES } from "@fx/core/src/work-items/verdictRoles.js";
 import { IllegalStageTransitionError, WorkItemHaltedError as StageHaltedError, hasLivePlannedChildSql, readsOwnSpecSql, specOfItemSql } from "@fx/core/src/work-items/stages.js";
+import { decideSpecBuild } from "@fx/core/src/decisions/specBuildDial.js";
 import { MAX_WAITING_ATTEMPT, SPEC_LIST_UNREADABLE_CODE, assertDriverEvent, recordDriverEvent, type DriverEventInput } from "@fx/core/src/work-items/driverEvents.js";
 import { markRunnerWork, markWorkPending } from "@fx/core/src/pendingWork.js";
 import { createRunnerPlaneMergeStore, PLANE_MERGE_OPEN_STATES, type PlaneMergeOrder, type RunnerPlaneMergeStore } from "./runnerPlaneMerge.js";
@@ -140,6 +141,11 @@ export interface AdvanceStartArgs {
    */
   personFiled?: boolean;
   /**
+   * D#587: set only by the parked-stage sweep's Spec-build pass, which has just read the repository's `approve_spec_build` dial as `act` (and every fixed rule). The build entry then does
+   * not ask the start gate again: the dial already answered "build this Spec". Absent everywhere else.
+   */
+  specBuildByDial?: boolean;
+  /**
    * D#483 S5-b1a-2: true when the start was filed by the dial (the auto-start sweep files it as a session request for the person who confirmed the weekly limit,
    * under the idempotency key `dial:<receipt>`). Such a start is never a person's click: `personFiled` is false, and the triage gate learns the kind the dial
    * started the item as from the sweep's own start-gate row, not from a label.
@@ -180,6 +186,8 @@ export interface AdvanceStepResult {
   missingRoles?: string[];
   round2Ran?: boolean;
   replayed?: boolean;
+  /** D#587: the Spec step published and the repository's `approve_spec_build` dial says go: the workflow carries on into the build with no second approval. */
+  buildByDial?: true;
 }
 
 /**
@@ -1453,6 +1461,15 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
     // SPEC-REFUSED-SILENT: a first Spec whose file list could not be read (even after the step's one automatic retry) is a recorded stop, so the card says why in place of
     // "Nothing is running" and "No Spec yet". Same kind of fact as a Re-spec's `respec_list_unreadable`; the card reads it while the item is still Discussing.
     if (out.status === "refused" && out.reason === "invalid_file_scope") await writeEvent(who, { kind: "stopped", dedupeKey: `spec:${attempt ?? "none"}`, code: SPEC_LIST_UNREADABLE_CODE });
+    // D#587: a Spec that was just published (or is already, on a replay) at Spec ready. The dial decides whether the build follows with no second click; the fixed rules (an outside
+    // item, a halt, a split Spec, a hold on the start) are read by the same function and answer no whatever the dial says. The fact is written before the build can start.
+    if (out.status === "published" && typeof out.version === "number") {
+      const decision = await decideSpecBuild(runnerPool, who.accountId, who.workItemId);
+      if (decision.go) {
+        await writeEvent(who, { kind: "spec_build_by_dial", dedupeKey: `specbuild:v${out.version}`, code: "dial_act" });
+        return { ...out, buildByDial: true };
+      }
+    }
     return out;
   }
 

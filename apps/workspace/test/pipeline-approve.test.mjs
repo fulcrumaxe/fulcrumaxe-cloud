@@ -405,6 +405,15 @@ describe("approveView", () => {
     expect(byTest(el, "pl-approve-hint").textContent).toBe(NOTES.spec_ready);
   });
 
+  it("D#587: where the dial asks (Balanced, Cautious) the Spec-ready card of a feature, critical item or any other buildable kind shows the button and the sentence that names the setting that skips it", () => {
+    for (const kind of ["feature", "critical", "small", "bug", "doc"]) {
+      const el = approveView({ ...ITEM, stage: "spec_ready", kind }, make({ call: fakeCall({}) }));
+      expect(byTest(el, "pl-approve-btn").textContent, kind).toBe(APPROVE_BUILD_LABEL);
+      expect(byTest(el, "pl-approve-btn").getAttribute("disabled"), kind).toBeNull();
+      expect(byTest(el, "pl-approve-hint").textContent, kind).toContain("Building a feature once its Spec is written");
+    }
+  });
+
   it("at In progress the button reads Check the build and the note says what the check does", () => {
     const a = make({ call: fakeCall({}) });
     const el = approveView({ ...ITEM, stage: "in_progress", kind: "feature" }, a);

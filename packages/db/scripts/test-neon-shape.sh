@@ -3460,15 +3460,16 @@ check_runner_notice_lister_role_shape() {
   fi
 }
 
-# D#483 S5-k1b (0845): the one SECURITY DEFINER function owned by stage_resume_lister, the cross-tenant list of items parked at a stage
-# (0845). Prints its oid when it is exactly 'work_item_list_parked_stage(text,text[],text[],integer,integer)' (matched by regprocedure),
+# D#483 S5-k1b (0845): the two SECURITY DEFINER functions owned by stage_resume_lister, the cross-tenant lists of items parked at a stage
+# (0845) and of items at Spec ready whose repository's dial builds them (1224). Prints their oids when each is exactly 'work_item_list_parked_stage(text,text[],text[],integer,integer)' or
+# 'work_item_list_spec_build_due(integer)' (matched by regprocedure),
 # pinned to search_path=pg_catalog, public, pg_temp, with an ACL that holds agent_run_writer and nobody else but the owner (no PUBLIC, no
 # platform_ops, no app_user), with no grant option; SHAPE_FAIL:<count> when any function the role owns is not; nothing when it owns none.
 check_stage_resume_lister_exception_shape() {
   local dbname="$1" row rc=0 oids bad
   row="$("${PSQL[@]}" -U fx_migrator -d "$dbname" -tA -F'|' -c "
     SELECT coalesce(string_agg(oid::text, ', ') FILTER (WHERE ok), ''), count(*) FILTER (WHERE NOT ok) FROM (
-      SELECT p.oid, (p.oid = 'public.work_item_list_parked_stage(text,text[],text[],integer,integer)'::regprocedure
+      SELECT p.oid, (p.oid IN ('public.work_item_list_parked_stage(text,text[],text[],integer,integer)'::regprocedure, 'public.work_item_list_spec_build_due(integer)'::regprocedure)
         AND p.proconfig = ARRAY['search_path=pg_catalog, public, pg_temp'] AND p.proacl IS NOT NULL
         AND NOT EXISTS (SELECT 1 FROM aclexplode(p.proacl) a WHERE a.is_grantable)
         AND (SELECT array_agg(DISTINCT pg_get_userbyid(a.grantee)::text) FROM aclexplode(p.proacl) a WHERE a.grantee <> p.proowner AND a.grantee <> 0) = ARRAY['agent_run_writer']
@@ -3487,12 +3488,12 @@ check_stage_resume_lister_exception_shape() {
 }
 
 # D#483 S5-k1b (0845): role shape of stage_resume_lister. A no-op when the role does not exist. Every problem is named: NOLOGIN
-# and unprivileged, no member but the migration role and no live membership for it, a member of no role, privileges exactly the 12
-# granted by 0845 (column SELECT on work_items and work_item_driver_events, USAGE on public; nothing table-wide), owning exactly its one function and
+# and unprivileged, no member but the migration role and no live membership for it, a member of no role, privileges exactly the 19
+# granted by 0845 and 1224 (column SELECT on work_items, work_item_driver_events and decision_settings, USAGE on public; nothing table-wide), owning exactly its two functions and
 # nothing else.
 check_stage_resume_lister_role_shape() {
   local dbname="$1" out rc=0 problems
-  local expected="'column work_items.id SELECT','column work_items.account_id SELECT','column work_items.stage SELECT','column work_items.halted_at SELECT','column work_item_driver_events.account_id SELECT','column work_item_driver_events.work_item_id SELECT','column work_item_driver_events.kind SELECT','column work_item_driver_events.code SELECT','column work_item_driver_events.stage SELECT','column work_item_driver_events.seq SELECT','column work_item_driver_events.created_at SELECT','schema public USAGE'"
+  local expected="'column work_items.id SELECT','column work_items.account_id SELECT','column work_items.stage SELECT','column work_items.halted_at SELECT','column work_item_driver_events.account_id SELECT','column work_item_driver_events.work_item_id SELECT','column work_item_driver_events.kind SELECT','column work_item_driver_events.code SELECT','column work_item_driver_events.stage SELECT','column work_item_driver_events.seq SELECT','column work_item_driver_events.created_at SELECT','schema public USAGE','column work_items.repo_id SELECT','column work_items.provenance SELECT','column decision_settings.account_id SELECT','column decision_settings.repo_id SELECT','column decision_settings.decision_type SELECT','column decision_settings.disposition SELECT','column decision_settings.version SELECT'"
   out="$("${PSQL[@]}" -U fx_migrator -d "$dbname" -tA -c "
     WITH r AS (SELECT * FROM pg_roles WHERE rolname = 'stage_resume_lister'),
     held AS (
@@ -3507,9 +3508,9 @@ check_stage_resume_lister_role_shape() {
       CASE WHEN coalesce((SELECT bool_or(inherit_option OR set_option) FROM pg_auth_members WHERE roleid = r.oid AND member = 'fx_migrator'::regrole), false)
                 OR pg_has_role('fx_migrator', 'stage_resume_lister', 'USAGE') THEN 'fx_migrator holds a live membership' END,
       CASE WHEN EXISTS (SELECT 1 FROM pg_auth_members WHERE member = r.oid) THEN 'is a member of another role' END,
-      CASE WHEN (SELECT count(*) FROM held) <> 12 OR EXISTS (SELECT 1 FROM held WHERE x <> ALL (ARRAY[$expected])) THEN 'privileges are not exactly the 12 granted by 0845' END,
-      CASE WHEN (SELECT count(*) FROM mine) <> 1
-              OR EXISTS (SELECT 1 FROM mine WHERE oid <> 'public.work_item_list_parked_stage(text,text[],text[],integer,integer)'::regprocedure::oid)
+      CASE WHEN (SELECT count(*) FROM held) <> 19 OR EXISTS (SELECT 1 FROM held WHERE x <> ALL (ARRAY[$expected])) THEN 'privileges are not exactly the 19 granted by 0845 and 1224' END,
+      CASE WHEN (SELECT count(*) FROM mine) <> 2
+              OR EXISTS (SELECT 1 FROM mine WHERE oid NOT IN ('public.work_item_list_parked_stage(text,text[],text[],integer,integer)'::regprocedure::oid, 'public.work_item_list_spec_build_due(integer)'::regprocedure::oid))
               OR EXISTS (SELECT 1 FROM pg_class c WHERE c.relowner = r.oid) OR EXISTS (SELECT 1 FROM pg_namespace n WHERE n.nspowner = r.oid)
               OR EXISTS (SELECT 1 FROM pg_type t WHERE t.typowner = r.oid) THEN 'does not own exactly its one function and nothing else' END,
       CASE WHEN has_schema_privilege('stage_resume_lister', 'public', 'CREATE') THEN 'still has CREATE on public' END)

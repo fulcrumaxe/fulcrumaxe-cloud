@@ -240,6 +240,8 @@ export const decisionSettingRoutes: RouteEntry[] = [
         });
         // D#483 S5-b1a-2: a looser dial can let a waiting proposal start; the auto-start pass wakes now instead of at the backstop.
         if (out.moved.length > 0) void markWorkPending("proposal-verify-sweep");
+        // D#587: a dial that now says `act` for "build once the Spec is written" lets an item already parked at Spec ready go on: the parked-stage sweep wakes now, not at the backstop.
+        if (out.moved.some((m) => m.decision_type === "approve_spec_build" && m.to === "act")) void markWorkPending("stage-resume-sweep", { kick: true });
         return out;
       } catch (error) {
         throw mapWriteError(error);
@@ -284,6 +286,7 @@ export const decisionSettingRoutes: RouteEntry[] = [
           return view(repoId, role === "owner" || role === "admin", await currentRows(client, repoId));
         });
         if (body.disposition !== "ask") void markWorkPending("proposal-verify-sweep");
+        if (entry.id === "approve_spec_build" && body.disposition === "act") void markWorkPending("stage-resume-sweep", { kick: true });
         return out;
       } catch (error) {
         throw mapWriteError(error);

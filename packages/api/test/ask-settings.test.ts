@@ -55,6 +55,7 @@ const ASKED = [
   'start_work_bug',
   'start_work_doc',
   'launch_sub_item',
+  'approve_spec_build',
   'tool_call',
   'run_extension',
   'merge_after_reviews',
