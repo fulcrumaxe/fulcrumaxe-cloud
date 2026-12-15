@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { Pool } from "pg";
 import { COPY, checkNotRunReason } from "@fulcrumaxe/runner-protocol";
 import { withTenant } from "@fx/core/src/tenancy/withTenant.js";
-import { FILE_LIST_NOTICE_COPY_KEY, REVIEW_STOP_COPY_KEY, getWorkItemActivity } from "@fx/core/src/work-items/activity.js";
+import { FILE_LIST_NOTICE_COPY_KEY, REVIEW_STOP_COPY_KEY, SPLIT_BUDGET_SHORT_CODE, getWorkItemActivity } from "@fx/core/src/work-items/activity.js";
 import { PUBLIC_CHANGE_STATES } from "@fx/core/src/repos/publicChangeCopy.js";
 import { VERIFY_DETAIL_CODES, VERIFY_HOLD_REASONS, VERIFY_METHODS, VERIFY_REASON_CODES, VERIFY_ROW_STATUSES } from "@fx/core/src/verify/rows.js";
 import { JOURNEY_REASONS, JOURNEY_STATUSES, STEP_RESULTS, readVerifyAttempt } from "@fx/core/src/work-items/verifyDetail.js";
@@ -11,6 +11,9 @@ import { STACKED_WAIT_STATES, readConflictState, readMergeGateStop, readMergeQue
 import { statusSentence } from "@fx/core/src/setup-requests/copy.js";
 import { readChildLaunch } from "@fx/core/src/decisions/childLaunch.js";
 import { RUNNER_DAILY_LIMIT_SENTENCE, SELF_CLEARING_WAIT_SENTENCES, isSelfClearingReviewWait, mergeQueue } from "@fx/pipeline";
+import { firstRunTerms } from "@fx/pipeline/estimate";
+import { remainingAccountBudgetUsd } from "@fx/spend";
+import { envelopeDeps } from "./proposal-envelopes.js";
 import { setupRequestDeps } from "./setupRequests.js";
 import { engineSettingsDeps } from "./engine.js";
 import type { RouteEntry } from "../registry.js";
@@ -194,6 +197,16 @@ export const activityResponseSchema = z.object({
   ),
 });
 
+/** D#587 live bug 141: why a split Spec's pull requests are not made yet. The numbers are read at the request; without them the sentence still says what is needed. */
+export function splitBudgetSentence(money: { left: number; need: number; budget: "model" | "compute" } | null): string {
+  const fmt = (n: number): string => `$${n.toFixed(2)}`;
+  const made = "The pull requests of this Spec are made as soon as it allows it.";
+  if (money === null) return `This month's budget is below what the first run needs. ${made} Raise it in Budget & Billing.`;
+  // Compute is the plan's allowance (the run's model is paid by the operator's or the member's own plan), so the advice is about the plan, not a model budget.
+  if (money.budget === "compute") return `This month's compute allowance has ${fmt(money.left)} left; the first run needs ${fmt(money.need)} of it. ${made} See Budget & Billing for the plan's allowance.`;
+  return `This month's budget has ${fmt(money.left)} left; the first run needs ${fmt(money.need)}. ${made} Raise the monthly model budget in Budget & Billing.`;
+}
+
 /** D#483: the sentence for a build that waits for a slot. Fixed words around a wait code and an issue number; nothing from the item's own text. */
 export function buildWaitSentence(code: string, holder: { issue_number: number | null; stage: string } | null, autoStart = true): string {
   // What happens once the slot is free depends on the item: with a person's approval standing the build starts by itself; without it a person has to start it.
@@ -264,6 +277,17 @@ export const workItemActivityRoutes: RouteEntry[] = [
       // A build the runner ended at its memory limit: the same sentence the run's own line has, naming the cap when the runner sent one. The raw end never leaves.
       if (n !== null && n.kind === "needs_human" && n.ended !== undefined) return { ...activity, notice: { kind: n.kind, reason: runEndedSentence(n.ended) ?? n.reason } };
       if (n !== null && n.kind === "review_limit_wait") return { ...activity, notice: { kind: n.kind, reason: isSelfClearingReviewWait(n.reason) ? SELF_CLEARING_WAIT_SENTENCES[n.reason] : RUNNER_DAILY_LIMIT_SENTENCE, ...(n.resetsAt === undefined ? {} : { resets_at: n.resetsAt }) } };
+      if (n !== null && n.kind === "build_slot_wait" && n.reason === SPLIT_BUDGET_SHORT_CODE) {
+        // Read now, never stored: the numbers move when the budget is raised or a run spends. The first run's reservation is the one the envelope writer enforces.
+        const money = await withTenant(ctx.pool, accountId, userId, tokenId, async (client) => {
+          const repoId = (await client.query<{ repo_id: string | null }>("SELECT repo_id FROM work_items WHERE id = $1::uuid", [input.params.id!])).rows[0]?.repo_id ?? null;
+          if (repoId === null) return null;
+          // The budget that actually limits this item: what admit would charge the account on this repository's run path (an operator account or a runner repo pays no model).
+          const terms = await firstRunTerms(client, { accountId, repoId, operator: envelopeDeps.isOperatorAccount(accountId) });
+          return { left: await remainingAccountBudgetUsd(client, accountId, new Date(), { modelPaidByAccount: terms.modelPaidByAccount }), need: terms.accountPaidUsd, budget: terms.modelPaidByAccount ? ("model" as const) : ("compute" as const) };
+        });
+        return { ...activity, notice: { kind: n.kind, reason: splitBudgetSentence(money) } };
+      }
       if (n !== null && n.kind === "build_slot_wait") return { ...activity, notice: { kind: n.kind, reason: buildWaitSentence(n.reason, n.holder ?? null, n.autoStart !== false) } };
       if (n !== null && (n.kind === "no_file_list" || n.kind === "respec_failed")) return { ...activity, notice: { kind: n.kind, reason: COPY[FILE_LIST_NOTICE_COPY_KEY[n.kind]] } };
       // The review stops of a cloud-verified item do the same (D#6 R5b-2b-i).

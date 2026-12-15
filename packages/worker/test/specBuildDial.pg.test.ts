@@ -6,6 +6,11 @@ import { seedAccount, type SeedRefs } from "@fx/db/test/helpers/seed.js";
 import { PARKED_STAGE_REGISTRY } from "@fx/pipeline";
 import type { ExecutionTargetRegistry } from "@fx/runner";
 import { decideSpecBuild } from "@fx/core/src/decisions/specBuildDial.js";
+import { withTenant } from "@fx/db/src/withTenant.js";
+import { firstRunReservationUsd } from "@fx/pipeline/estimate";
+import { currentEnvelope } from "@fx/spend";
+import { getWorkItemActivity, SPLIT_BUDGET_SHORT_CODE } from "@fx/core/src/work-items/activity.js";
+import { splitBudgetSentence } from "@fx/api/src/routes/work-item-activity.js";
 import { makeSplitChildrenByDial } from "../src/splitSpecChildren.js";
 import { createStageResume } from "../src/stageResume.js";
 import { createAdvanceModule, type AdvanceModuleDeps, type AdvanceStartArgs } from "../src/advance.js";
@@ -203,6 +208,119 @@ describe("the Spec-approval dial [pg]", { timeout: 60_000 }, () => {
       expect(await approvals(w.id)).toHaveLength(1);
       expect(await factsOf(w.id)).toHaveLength(1);
       expect((await admin.query("SELECT envelope_id FROM work_items WHERE id = $1", [w.id])).rows[0].envelope_id).toBe(env);
+    });
+
+    // D#587 live bug 141: the spend limit planned for a split parent is the estimate with the margin, capped at what the account can spend, and never under the first run's
+    // reservation while the account can afford that. The seeded account's first run (project-manager per-run cap 20 plus its compute) reserves 45.92; the repo has 17 left with no model budget.
+    const envelopeOf = async (a: SeedRefs, id: string) => {
+      const envId = (await admin.query("SELECT envelope_id FROM work_items WHERE id = $1", [id])).rows[0].envelope_id as string | null;
+      return envId === null ? null : withTenant(writerPool, a.accountId, (c) => currentEnvelope(c, a.accountId, envId));
+    };
+    const firstRun = (a: SeedRefs) => withTenant(writerPool, a.accountId, (c) => firstRunReservationUsd(c, { accountId: a.accountId, repoId: a.repoId }));
+    const noticeOf = async (a: SeedRefs, id: string) => (await getWorkItemActivity({ pool: adminPool, principal: { accountId: a.accountId, userId: a.userId } }, id)).notice;
+
+    it("a split parent whose priced limit is below the first run's reservation gets a limit of at least the reservation, and its children", async () => {
+      const a = await seedAccount(admin, randomUUID());
+      await dial(a, "act");
+      const w = await splitParent(a);
+      // A small item (110.60 x 1.37 = 151.52) under a project-manager cap of 200 (reservation 225.92): the margin-priced limit is under what the first run reserves.
+      await admin.query("UPDATE work_items SET kind = 'small' WHERE id = $1", [w.id]);
+      await admin.query("INSERT INTO run_limits (account_id, role, per_run_usd) VALUES ($1, 'project-manager', 200)", [a.accountId]);
+      const need = await firstRun(a);
+      expect(need).toBeGreaterThan(151.52);
+      const out = await sweeper([]).sweepSpecBuildDue(entry, 1);
+      expect(out.failed).toBe(0);
+      expect(await kids(w.id)).toHaveLength(3);
+      expect((await envelopeOf(a, w.id))!.amountUsd).toBe(need);
+    });
+
+    it("a feature parent priced above the reservation keeps its priced limit (margin included)", async () => {
+      const a = await seedAccount(admin, randomUUID());
+      await dial(a, "act");
+      const w = await splitParent(a);
+      await sweeper([]).sweepSpecBuildDue(entry, 1);
+      expect((await envelopeOf(a, w.id))!.amountUsd).toBeCloseTo(422.1244, 3);
+    });
+
+    it("an account whose budget is below the first run: no children, ONE fact, no error on any pass, and the card says what is needed; raising the budget makes the children", async () => {
+      const a = await seedAccount(admin, randomUUID());
+      await dial(a, "act");
+      const w = await splitParent(a);
+      await admin.query("UPDATE accounts SET model_budget_usd_month = 0 WHERE id = $1", [a.accountId]);
+      const logs: string[] = [];
+      const s = createStageResume(writerPool, { resolveRunSeat: async () => { throw new Error("no seat is asked"); }, startAdvance: async () => undefined, log: (l) => void logs.push(l) });
+      for (const bucket of [1, 2, 3]) expect((await s.sweepSpecBuildDue(entry, bucket)).failed).toBe(0);
+      expect(await kids(w.id)).toEqual([]);
+      expect(await approvals(w.id)).toEqual([]);
+      expect(await envelopeOf(a, w.id)).toBeNull();
+      // The Spec-build claim was undone with the rest; the one fact is the stop.
+      expect(await factsOf(w.id)).toEqual([]);
+      expect((await admin.query("SELECT code FROM work_item_driver_events WHERE work_item_id = $1 AND kind = 'stopped'", [w.id])).rows).toEqual([{ code: SPLIT_BUDGET_SHORT_CODE }]);
+      expect(logs.filter((l) => l.includes("item_failed"))).toEqual([]);
+      expect(await noticeOf(a, w.id)).toMatchObject({ kind: "build_slot_wait", reason: SPLIT_BUDGET_SHORT_CODE });
+      const need = await firstRun(a);
+      expect(splitBudgetSentence({ left: 17, need, budget: "model" })).toContain(`This month's budget has $17.00 left; the first run needs $${need.toFixed(2)}.`);
+      // The person raises the budget: the next pass makes the children, and the notice goes with them.
+      await admin.query("UPDATE accounts SET model_budget_usd_month = 600 WHERE id = $1", [a.accountId]);
+      expect((await s.sweepSpecBuildDue(entry, 4)).failed).toBe(0);
+      expect(await kids(w.id)).toHaveLength(3);
+      expect((await envelopeOf(a, w.id))!.amountUsd).toBeGreaterThanOrEqual(need);
+      expect(await noticeOf(a, w.id)).toBeNull();
+    });
+
+    // Live bug 141 (review): an operator account's runs and a runner repo's runs draw no model money from the account, so a model budget of 0 must not hold the children.
+    const operatorSweeper = (operator: boolean) => createStageResume(writerPool, { resolveRunSeat: async () => { throw new Error("no seat is asked"); }, startAdvance: async () => undefined, isOperatorAccount: () => operator, log: () => undefined });
+    const noModelBudget = (a: SeedRefs) => admin.query("UPDATE accounts SET model_budget_usd_month = 0 WHERE id = $1", [a.accountId]);
+
+    it("an operator account with no model budget: its compute covers the first run, so the parent gets its limit and its children with no person step", async () => {
+      const a = await seedAccount(admin, randomUUID());
+      await dial(a, "act");
+      const w = await splitParent(a);
+      await noModelBudget(a);
+      const out = await operatorSweeper(true).sweepSpecBuildDue(entry, 1);
+      expect(out.failed).toBe(0);
+      expect(await kids(w.id)).toHaveLength(3);
+      // The limit counts the model part at the API rate, as always: the priced limit, not a cap by a model budget the account never spends.
+      expect((await envelopeOf(a, w.id))!.amountUsd).toBeGreaterThanOrEqual(await firstRun(a));
+      expect(await noticeOf(a, w.id)).toBeNull();
+    });
+
+    it("a runner_local repository with no model budget: nothing of the first run is the account's, so the parent gets its limit and its children", async () => {
+      const a = await seedAccount(admin, randomUUID());
+      await dial(a, "act");
+      const w = await splitParent(a);
+      await noModelBudget(a);
+      await admin.query("UPDATE repos SET execution_mode = 'runner_local' WHERE id = $1", [a.repoId]);
+      const out = await operatorSweeper(false).sweepSpecBuildDue(entry, 1);
+      expect(out.failed).toBe(0);
+      expect(await kids(w.id)).toHaveLength(3);
+      expect(await envelopeOf(a, w.id)).not.toBeNull();
+    });
+
+    it("an operator account short on COMPUTE waits with one fact, and the card names the compute allowance with its real numbers", async () => {
+      const a = await seedAccount(admin, randomUUID());
+      await dial(a, "act");
+      const w = await splitParent(a);
+      await noModelBudget(a);
+      // No paid hosted plan: no compute allowance (0) against the first run's compute (1.92).
+      await admin.query("UPDATE accounts SET hosted_plan_paid = false WHERE id = $1", [a.accountId]);
+      const s = operatorSweeper(true);
+      for (const bucket of [1, 2]) expect((await s.sweepSpecBuildDue(entry, bucket)).failed).toBe(0);
+      expect(await kids(w.id)).toEqual([]);
+      expect((await admin.query("SELECT code FROM work_item_driver_events WHERE work_item_id = $1 AND kind = 'stopped'", [w.id])).rows).toEqual([{ code: SPLIT_BUDGET_SHORT_CODE }]);
+      expect(await noticeOf(a, w.id)).toMatchObject({ kind: "build_slot_wait", reason: SPLIT_BUDGET_SHORT_CODE });
+      const sentence = splitBudgetSentence({ left: 0, need: 1.92, budget: "compute" });
+      expect(sentence).toContain("compute allowance has $0.00 left; the first run needs $1.92");
+      expect(sentence).not.toContain("model budget");
+    });
+
+    it("an operator account's model budget is not compute: with 600 of model budget and no compute allowance it still waits", async () => {
+      const a = await seedAccount(admin, randomUUID());
+      await dial(a, "act");
+      const w = await splitParent(a);
+      await admin.query("UPDATE accounts SET hosted_plan_paid = false WHERE id = $1", [a.accountId]);
+      expect((await operatorSweeper(true).sweepSpecBuildDue(entry, 1)).failed).toBe(0);
+      expect(await kids(w.id)).toEqual([]);
     });
 
     it("a parent that already has children (a person approved it) gets no second set and no second approval, even with the fact missing", async () => {

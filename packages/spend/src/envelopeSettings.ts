@@ -114,7 +114,7 @@ export interface EnvelopeChange {
  */
 export async function changeEnvelope(
   client: PoolClient,
-  input: { accountId: string; envelopeId: string; amountUsd: number; firstRunUsd: (repoId: string) => Promise<number> },
+  input: { accountId: string; envelopeId: string; amountUsd: number; firstRunUsd: (repoId: string) => Promise<number>; operator?: boolean },
 ): Promise<EnvelopeChange> {
   const { accountId, envelopeId, amountUsd } = input;
   const { rows } = await client.query<{ scope: EnvelopeScope; repo_id: string | null; version: number; amount_usd: string }>(
@@ -132,6 +132,7 @@ export async function changeEnvelope(
     repoId: current.repo_id,
     amountUsd,
     ...(minAmountUsd === undefined ? {} : { minAmountUsd }),
+    ...(input.operator === undefined ? {} : { operator: input.operator }),
   });
   await audit(client, 'envelope.changed', {
     envelope_id: envelopeId,

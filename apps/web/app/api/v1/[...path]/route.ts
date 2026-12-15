@@ -3,6 +3,7 @@ import { handleApiHeadRequest, handleApiRequest } from "@fx/api/src/handler.js";
 import { appUserPool, platformOpsPool } from "@fx/api/src/sse/pools.js";
 import { runActionDeps } from "@fx/api/src/routes/run-actions.js";
 import { onboardingDeps } from "@fx/api/src/routes/onboarding.js";
+import { envelopeDeps } from "@fx/api/src/routes/proposal-envelopes.js";
 import { memoryEditDeps } from "@fx/api/src/routes/memory.js";
 import { publicChangeDeps, queueActionDeps } from "@fx/api/src/routes/work-item-actions.js";
 import { setupRequestDeps } from "@fx/api/src/routes/setupRequests.js";
@@ -164,6 +165,8 @@ onboardingDeps.projectPreviewResult = parsePreviewResult;
 onboardingDeps.previewAvailable = previewEnabled;
 // The operator exception: an operator account needs no model connection of its own for a preview (the same decision the worker takes).
 onboardingDeps.isOperatorAccount = (accountId) => operatorMode(process.env, accountId).active;
+// The same decision prices a limit by what the account really pays: an operator account pays no model, so its model budget does not cap a limit (packages/api proposal-envelopes.ts).
+envelopeDeps.isOperatorAccount = (accountId) => operatorMode(process.env, accountId).active;
 // Forge FA-14: the apps relay signs its per-call token here, because packages/api never holds a key.
 relayDeps.mintToken = createRelayTokenMinter(process.env);
 

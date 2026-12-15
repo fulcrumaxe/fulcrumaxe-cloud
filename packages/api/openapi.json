@@ -52800,7 +52800,7 @@
       "get": {
         "operationId": "estimateProposals",
         "summary": "The priced estimate of some proposals, with the margin, the remaining budget and the envelope pre-fill",
-        "description": "`ids` is a comma-separated list of up to 50 proposal ids of this repository. Each is priced for the whole pipeline it will go through (`basis` is `history` or `seed`), or has `basis: none` when it cannot be priced (a question, or no category). `prefill_usd` is the sum times (1 + `margin_pct`), capped at `remaining_budget_usd`; it is null while any proposal has no estimate, and `needs_amount` is then true. With no margin configured the pre-fill is the bare estimate. `first_run_usd` is the smallest limit that could start the item. Reads only; any member, session or read token.",
+        "description": "`ids` is a comma-separated list of up to 50 proposal ids of this repository. Each is priced for the whole pipeline it will go through (`basis` is `history` or `seed`), or has `basis: none` when it cannot be priced (a question, or no category). `prefill_usd` is the sum times (1 + `margin_pct`), capped at `remaining_budget_usd` (not capped where the account pays no model for the repository's runs); it is null while any proposal has no estimate, and `needs_amount` is then true. With no margin configured the pre-fill is the bare estimate. `first_run_usd` is the smallest limit that could start the item. Reads only; any member, session or read token.",
         "security": [
           {
             "session": []
@@ -53028,7 +53028,7 @@
       "post": {
         "operationId": "approveProposalBatch",
         "summary": "Approve a set of proposals under one batch envelope",
-        "description": "Session only, owner or admin; a token is refused. `Idempotency-Key` is required: a replay with the same key answers the same envelope and work items and creates nothing. Every proposal must be `new` and product-owned, and belong to this repository; one that is not refuses the whole set (409) and nothing is written. The set shares ONE `batch` envelope of `amount_usd`, or, when it is omitted, of the pre-fill (the sum of the estimates times (1 + margin), capped at the remaining budget). A set holding a proposal that cannot be priced needs an explicit `amount_usd` (400 `amount_required`). A limit below the first run's reservation is refused 409 `envelope_below_first_run` (the smallest limit that would be accepted is in `data.minimum_usd`), and one above the remaining budget 409 `over_account_budget`. Each work item is created and its start requested exactly as a single approve does it. If a start cannot be requested (no worker is registered) nothing is written and the answer is 503.",
+        "description": "Session only, owner or admin; a token is refused. `Idempotency-Key` is required: a replay with the same key answers the same envelope and work items and creates nothing. Every proposal must be `new` and product-owned, and belong to this repository; one that is not refuses the whole set (409) and nothing is written. The set shares ONE `batch` envelope of `amount_usd`, or, when it is omitted, of the pre-fill (the sum of the estimates times (1 + margin), capped at the remaining budget). A set holding a proposal that cannot be priced needs an explicit `amount_usd` (400 `amount_required`). A limit below the first run's reservation is refused 409 `envelope_below_first_run` (the smallest limit that would be accepted is in `data.minimum_usd`), and one above the remaining budget 409 `over_account_budget`.Where the account's own money pays no model for the repository's runs (an operator account, or a runner repository on a member's own plan), the limit is not held to the model budget: only compute is the account's, and the first run is refused `over_account_budget` only when that compute is not available. Each work item is created and its start requested exactly as a single approve does it. If a start cannot be requested (no worker is registered) nothing is written and the answer is 503.",
         "security": [
           {
             "session": []
@@ -53617,7 +53617,7 @@
       "put": {
         "operationId": "putEnvelope",
         "summary": "Change an item or batch envelope's limit: a new version, with one audit row naming both amounts",
-        "description": "Writes the next version of the envelope; the earlier versions stay as they were and no row is ever updated. The new amount may not be below what the item's first step reserves (409 `envelope_below_first_run`) or above what the account can still spend this month (409 `over_account_budget`). Lowering below what is already spent pauses the item at its next run boundary; nothing running is stopped. The weekly auto-start envelope is changed through its own route (409 `envelope_scope`). Owner or admin, session only: a plain member is 403 and a token `session_required`.",
+        "description": "Writes the next version of the envelope; the earlier versions stay as they were and no row is ever updated. The new amount may not be below what the item's first step reserves (409 `envelope_below_first_run`) or above what the account can still spend this month (409 `over_account_budget`; an account that pays no model for the repository's runs, an operator account or a runner repository, is held to its compute alone, not to its model budget). Lowering below what is already spent pauses the item at its next run boundary; nothing running is stopped. The weekly auto-start envelope is changed through its own route (409 `envelope_scope`). Owner or admin, session only: a plain member is 403 and a token `session_required`.",
         "security": [
           {
             "session": []
@@ -53955,7 +53955,7 @@
       "put": {
         "operationId": "putAutostartEnvelope",
         "summary": "Set, change or turn off the weekly auto-start envelope. A person confirms it",
-        "description": "A positive `amount_usd` needs `confirm: true` (400 `confirmation_required` without it): nothing auto-starts until a person has confirmed the weekly limit. `amount_usd` of 0, or null, turns auto-start off (a new version of 0) and needs no confirmation; the same amount again writes nothing. One new version and one audit row per real change. An amount above what the account can still spend this month is refused 409 `over_account_budget`. Owner or admin, session only.",
+        "description": "A positive `amount_usd` needs `confirm: true` (400 `confirmation_required` without it): nothing auto-starts until a person has confirmed the weekly limit. `amount_usd` of 0, or null, turns auto-start off (a new version of 0) and needs no confirmation; the same amount again writes nothing. One new version and one audit row per real change. An amount above what the account can still spend this month is refused 409 `over_account_budget` (an operator account or a runner repository is held to its compute alone). Owner or admin, session only.",
         "security": [
           {
             "session": []

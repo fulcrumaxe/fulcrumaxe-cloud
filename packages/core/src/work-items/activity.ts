@@ -24,7 +24,7 @@ import { SCOPE_REFUSAL_EVENT, parseScopeRefusal, scopeRefusalSentence } from './
 import { openPrStopSentence } from './baseSync.js';
 import { republishFailedReason } from '../repos/publicChangeCopy.js';
 import { UNVERIFIABLE_ESCALATION_CODE } from './reviewHold.js';
-import { SPEC_LIST_UNREADABLE_CODE } from './driverEvents.js';
+import { SPEC_LIST_UNREADABLE_CODE, SPLIT_BUDGET_SHORT_CODE } from './driverEvents.js';
 import { buildStartsByItself } from './stageApprovalGate.js';
 import { readUnverifiable } from './unverifiable.js';
 import { BACK_TO_DISCUSSION_REF_PREFIX, REQUEST_CHANGES_NOTE_MAX, REQUEST_CHANGES_REF_PREFIX, closeOnGithub, operatorActionsFor, operatorVerdict, readOperatorFacts, type OperatorAction } from './operatorActions.js';
@@ -698,6 +698,24 @@ async function readBuildWaitNotice(client: PoolClient, workItemId: string, stage
   return { kind: 'build_slot_wait', reason: fact.code, holder: holder ? { issue_number: holder.gh_number === null ? null : Number(holder.gh_number), stage: holder.stage } : null, autoStart };
 }
 
+export { SPLIT_BUDGET_SHORT_CODE };
+
+/**
+ * Whether a split parent is waiting on the account's budget: its fact is there and it still has no spend limit and no planned-PR child. DERIVED from those rows, never
+ * stamped: the first pass after the budget is raised makes the children and the notice goes by itself (a person's own Approve does the same).
+ */
+async function readSplitBudgetWait(client: PoolClient, workItemId: string, stage: string, halted: boolean): Promise<boolean> {
+  if (stage !== 'spec_ready' || halted) return false;
+  const found = await client.query(
+    `SELECT 1 FROM work_items w
+      WHERE w.id = $1::uuid AND w.envelope_id IS NULL
+        AND NOT EXISTS (SELECT 1 FROM work_items c WHERE c.parent_id = w.id AND c.planned_pr_key IS NOT NULL)
+        AND EXISTS (SELECT 1 FROM work_item_driver_events e WHERE e.work_item_id = w.id AND e.kind = 'stopped' AND e.code = $2::text)`,
+    [workItemId, SPLIT_BUDGET_SHORT_CODE],
+  );
+  return found.rowCount === 1;
+}
+
 /**
  * D#6 R4d-5b (C34 section 2): why an item at Spec ready or Needs a person cannot be built (or Re-spec'd) for want of a file list. Only while the newest unerased
  * Spec has no readable list (a Re-spec that succeeds publishes a version that has one, and the notice goes). The newest of two recorded facts since that Spec was
@@ -895,7 +913,8 @@ export async function getWorkItemActivity(ctx: ActivityCtx, workItemId: string):
     ).rows[0];
     const fileListNotice = await readFileListNotice(client, workItemId, item.stage, specRow);
     const waitNotice = pm || fileListNotice ? null : await readBuildWaitNotice(client, workItemId, item.stage, item.halted, item.repo_id);
-    const reviewWait = pm || fileListNotice || waitNotice ? null : await readReviewLimitWait(client, workItemId, item.stage, item.halted);
+    const splitBudgetWait = pm || fileListNotice || waitNotice ? false : await readSplitBudgetWait(client, workItemId, item.stage, item.halted);
+    const reviewWait = pm || fileListNotice || waitNotice || splitBudgetWait ? null : await readReviewLimitWait(client, workItemId, item.stage, item.halted);
     const supersededRoot = item.stage === 'closed' ? await readSupersededRoot(client, workItemId) : null;
     if (supersededRoot !== null) {
       notice = { kind: 'superseded', reason: supersededRoot };
@@ -906,6 +925,9 @@ export async function getWorkItemActivity(ctx: ActivityCtx, workItemId: string):
       notice = fileListNotice;
     } else if (waitNotice) {
       notice = waitNotice;
+    } else if (splitBudgetWait) {
+      // Not a stop: the children are made by themselves once the budget allows. The API route words it with the live numbers.
+      notice = { kind: 'build_slot_wait', reason: SPLIT_BUDGET_SHORT_CODE, holder: null, autoStart: true };
     } else if (reviewWait) {
       notice = reviewWait;
     } else if (RESUME_REFUSAL_STAGES.includes(item.stage) && (resumeCode = await readResumeRefusal(client, workItemId)) !== null) {

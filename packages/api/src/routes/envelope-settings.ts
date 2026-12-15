@@ -18,7 +18,7 @@ import {
 } from "@fx/spend";
 import type { RouteEntry } from "../registry.js";
 import { ApiError, EnvelopeBelowFirstRunError, OverAccountBudgetError } from "../errors.js";
-import { amountField } from "./proposal-envelopes.js";
+import { amountField, envelopeDeps } from "./proposal-envelopes.js";
 
 /**
  * D#483 S5-e2: editing an envelope, the weekly auto-start envelope, and the default margin.
@@ -125,7 +125,7 @@ export const envelopeSettingRoutes: RouteEntry[] = [
     summary: "Change an item or batch envelope's limit: a new version, with one audit row naming both amounts",
     description:
       "Writes the next version of the envelope; the earlier versions stay as they were and no row is ever updated. The new amount may not be below what the item's first step reserves (409 `envelope_below_first_run`) " +
-      "or above what the account can still spend this month (409 `over_account_budget`). Lowering below what is already spent pauses the item at its next run boundary; nothing running is stopped. " +
+      "or above what the account can still spend this month (409 `over_account_budget`; an account that pays no model for the repository's runs, an operator account or a runner repository, is held to its compute alone, not to its model budget). Lowering below what is already spent pauses the item at its next run boundary; nothing running is stopped. " +
       "The weekly auto-start envelope is changed through its own route (409 `envelope_scope`). Owner or admin, session only: a plain member is 403 and a token `session_required`.",
     // principals omitted -> session-only.
     minRole: "admin",
@@ -142,7 +142,7 @@ export const envelopeSettingRoutes: RouteEntry[] = [
       const body = input.body as z.infer<typeof putEnvelopeBody>;
       try {
         const out = await withTenant(ctx.pool, accountId, userId, (client) =>
-          changeEnvelope(client, { accountId, envelopeId: id.toLowerCase(), amountUsd: body.amount_usd, firstRunUsd: (repoId) => firstRunReservationUsd(client, { accountId, repoId }) }),
+          changeEnvelope(client, { accountId, envelopeId: id.toLowerCase(), amountUsd: body.amount_usd, firstRunUsd: (repoId) => firstRunReservationUsd(client, { accountId, repoId }), operator: envelopeDeps.isOperatorAccount(accountId) }),
         );
         return { envelope_id: out.envelopeId, scope: out.scope as "item" | "batch", version: out.version, amount_usd: out.amountUsd, from_amount_usd: out.fromAmountUsd, from_version: out.fromVersion };
       } catch (error) {
@@ -175,7 +175,7 @@ export const envelopeSettingRoutes: RouteEntry[] = [
     description:
       "A positive `amount_usd` needs `confirm: true` (400 `confirmation_required` without it): nothing auto-starts until a person has confirmed the weekly limit. " +
       "`amount_usd` of 0, or null, turns auto-start off (a new version of 0) and needs no confirmation; the same amount again writes nothing. One new version and one audit row per real change. " +
-      "An amount above what the account can still spend this month is refused 409 `over_account_budget`. Owner or admin, session only.",
+      "An amount above what the account can still spend this month is refused 409 `over_account_budget` (an operator account or a runner repository is held to its compute alone). Owner or admin, session only.",
     minRole: "admin",
     idempotency: "never",
     rateClass: "write",

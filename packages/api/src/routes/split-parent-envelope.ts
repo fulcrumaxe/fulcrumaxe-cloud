@@ -17,7 +17,7 @@ const PRICED_KINDS: ReadonlySet<string> = new Set(["critical", "feature", "small
  *
  * Returns the attached envelope id, or null when nothing was attached (the item already has an envelope, it is not a split parent, or it cannot be priced).
  */
-export async function attachSplitParentEnvelope(client: PoolClient, input: { accountId: string; workItemId: string }): Promise<string | null> {
+export async function attachSplitParentEnvelope(client: PoolClient, input: { accountId: string; workItemId: string; operator?: boolean }): Promise<string | null> {
   const { rows } = await client.query<{ repo_id: string | null; title: string; kind: string; discussion_kind: string | null; envelope_id: string | null; children: string }>(
     `SELECT w.repo_id, w.title, w.kind, (SELECT d.kind FROM discussions d WHERE d.id = w.discussion_id) AS discussion_kind, w.envelope_id,
             (SELECT count(*) FROM work_items c
@@ -30,7 +30,7 @@ export async function attachSplitParentEnvelope(client: PoolClient, input: { acc
   if (!item || item.envelope_id !== null || item.repo_id === null || Number(item.children) < 2) return null;
   const category = PRICED_KINDS.has(item.kind) ? item.kind : item.discussion_kind;
   try {
-    const attach = await planEnvelope({ accountId: input.accountId, scope: "item" })(client, [
+    const attach = await planEnvelope({ accountId: input.accountId, scope: "item", operator: input.operator })(client, [
       { id: input.workItemId, repo_id: item.repo_id, title: item.title, summary: null, category_hint: category },
     ]);
     return (await attach(client, input.workItemId)).envelope_id;

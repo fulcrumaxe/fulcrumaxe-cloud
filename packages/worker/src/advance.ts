@@ -1476,7 +1476,7 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
         // A Spec that plans several pull requests: the parent never builds. The dial gives it what the person's approval would, its children, made as the person who started this
         // advance (splitSpecChildren.ts). A refusal or a fault leaves the item at Spec ready; the sweep's pass tries again.
         try {
-          await makeSplitChildrenByDial(runnerPool, { accountId: who.accountId, userId: who.userId, workItemId: who.workItemId });
+          await makeSplitChildrenByDial(runnerPool, { accountId: who.accountId, userId: who.userId, workItemId: who.workItemId, ...(deps.isOperatorAccount ? { isOperatorAccount: deps.isOperatorAccount } : {}) });
         } catch (err) {
           // fx-swallow-ok: the publish stands; the sweep's Spec-build pass makes the children on its next pass, and the fault is reported
           reportError(err, { stage: "advance.spec_split_children" });
