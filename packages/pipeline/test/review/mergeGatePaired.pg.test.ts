@@ -195,6 +195,23 @@ describe("a paired item: the gate merges the public pull request", () => {
     expect(w.priv.merges).toEqual([]);
   });
 
+  // Live bug 138: the fact is keyed by heads and outcome, so a second stop on the same heads with other reasons used to be dropped and the card read the first one's reasons.
+  it("the stop for a person is recorded again when its reasons change on the same heads, and the newest fact holds the current reasons", async () => {
+    const red = [{ name: "build", status: "completed", conclusion: "failure" }];
+    const w = await world({ stamp: OTHER, pubChecks: { [PUB_HEAD]: red } });
+    const first = await gate(w);
+    expect(first).toMatchObject({ outcome: "ready_human_merges" });
+    expect(first.outcome === "ready_human_merges" && first.reasons).toContain("ci_not_green");
+    w.pub.checks[PUB_HEAD] = green;
+    expect(await gate(w)).toMatchObject({ outcome: "ready_human_merges", reasons: ["public_head_unrecorded"] });
+    const rows = (await h.admin.query("SELECT reasons FROM work_item_driver_events WHERE work_item_id = $1 AND kind = 'merge_gate' ORDER BY seq", [w.workItemId])).rows;
+    expect(rows).toHaveLength(2);
+    expect(rows[1].reasons).toEqual(["public_head_unrecorded"]);
+    // The same answer asked again is still one fact.
+    await gate(w);
+    expect((await h.admin.query("SELECT 1 FROM work_item_driver_events WHERE work_item_id = $1 AND kind = 'merge_gate'", [w.workItemId])).rows).toHaveLength(2);
+  });
+
   it("D#598 P1g-3a: after a confirmed Replace and before the update, the person's head is not merged and not blessed: public_head_unrecorded, no status, no merge", async () => {
     // The stamp is still the platform's older head; the live head is the person's, and it is exactly the head the authorization names.
     const w = await world({ stamp: OTHER, pubHead: PUB_HEAD, authorized: PUB_HEAD });

@@ -340,3 +340,21 @@ export async function readSiblingConflict(client: Pick<PoolClient, 'query'>, acc
   }
   return null;
 }
+
+/**
+ * Live bug 138: where the merge gate ended when it left the pull request for a person. The gate files every such stop as a `merge_gate` driver fact with code
+ * `ready_human_merges` and its reasons; the card used to read them only from the run-action outcomes, which an advance never fills with the gate's answer, so the
+ * card kept saying "Ready to merge ... auto-merge will do it" over a stop that only a person could end. This reads that stored fact: the item's NEWEST merge-gate fact,
+ * only when it is a person's stop and no head push was recorded after it (a new head makes the answer stale, and the gate is asked again). Null otherwise.
+ */
+export async function readMergeGateStop(client: Pick<PoolClient, 'query'>, accountId: string, workItemId: string): Promise<{ reasons: string[]; at: Date } | null> {
+  const { rows } = await client.query<{ seq: string; code: string | null; reasons: string[] | null; created_at: Date }>(
+    `SELECT seq::text, code, reasons, created_at FROM work_item_driver_events WHERE account_id = $1 AND work_item_id = $2 AND kind = 'merge_gate' ORDER BY seq DESC LIMIT 1`,
+    [accountId, workItemId],
+  );
+  const gate = rows[0];
+  if (!gate || gate.code !== 'ready_human_merges') return null;
+  const pushed = await client.query(`SELECT 1 FROM work_item_driver_events WHERE account_id = $1 AND work_item_id = $2 AND kind = 'pr_head_pushed' AND seq > $3::bigint LIMIT 1`, [accountId, workItemId, gate.seq]);
+  if (pushed.rows.length > 0) return null;
+  return { reasons: [...(gate.reasons ?? [])], at: gate.created_at };
+}

@@ -286,8 +286,6 @@ describe("the Ready to merge banner is honest about what still blocks the merge"
     ["no_branch_protection", "The base branch has no protection rules yet"],
     ["head_sha_malformed", "The pull request's latest commit could not be read"],
     ["run_timestamp_invalid", "A review has an invalid time, so it can't be counted yet"],
-    ["public_head_unrecorded", "The public pull request's latest commit isn't the one the platform pushed"],
-    ["public_head_not_reviewed", "The public pull request doesn't hold exactly what was reviewed"],
     ["stacked_on_open_pr", "It builds on a pull request that hasn't merged yet"],
     ["stacked_on_pr_40", "It builds on a pull request that hasn't merged yet"],
     ["merge_call_refused", "GitHub refused the merge"],

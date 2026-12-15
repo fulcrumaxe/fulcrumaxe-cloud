@@ -137,6 +137,20 @@ describe('R6: what counts as stalled', () => {
     expect(classifyStall(facts(base))!.why).toContain('The merge check ran before the pull request was ready (');
   });
 
+  it('live bug 138: an unrecorded or unreviewed public head is a stop for a person, worded like the card, never "not asked again"', () => {
+    const aged = 61 * MIN;
+    for (const reason of ['public_head_unrecorded', 'public_head_not_reviewed']) {
+      const s = classifyStall(facts({ stage: 'review_passed', judgedPr: 839, last: last('merge_gate', 'ready_human_merges', [reason], aged), lastActivity: ago(aged) }));
+      expect(s).toMatchObject({ code: 'gate_not_ready' });
+      expect(s!.why).toContain('A person has to merge public pull request #839 on GitHub.');
+      expect(s!.why).not.toContain('not asked again');
+      expect(s!.why).not.toMatch(/[_]/);
+    }
+    expect(classifyStall(facts({ stage: 'review_passed', last: last('merge_gate', 'ready_human_merges', ['public_head_unrecorded'], aged), lastActivity: ago(aged) }))!.why).toContain('A person has to merge it on GitHub.');
+    // The other waits keep the old wording.
+    expect(classifyStall(facts({ stage: 'review_passed', last: last('merge_gate', 'ready_human_merges', ['ci_not_green'], aged), lastActivity: ago(aged) }))!.why).toContain('it was not asked again');
+  });
+
   it('D#483 S5-j2a1: an item that gave up waiting on a busy repository is on the stalled list, with its own words, and is a transient answer the gate may be asked again on', () => {
     const aged = 61 * MIN;
     const s = classifyStall(facts({ stage: 'review_passed', last: last('merge_gate', 'ready_human_merges', ['merge_repo_busy'], aged), lastActivity: ago(aged) }));

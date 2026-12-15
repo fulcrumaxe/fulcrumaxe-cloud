@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { Pool } from "pg";
 import { PLANE_MERGE_ORDER_DEADLINE_MINUTES } from "@fulcrumaxe/runner-protocol";
 import { withTenant } from "@fx/core/src/tenancy/withTenant.js";
@@ -595,6 +596,8 @@ export async function runMergeGateForItem(deps: MergeGateRunDeps, input: MergeGa
   // A go phase's answer is one per ORDER, not one per head: a second order on the same head (the person asked again) must leave its own fact, or the reroute that reads "the gate's answer at or after this order" finds nothing. A go call
   // with no order named (a caller outside the plane merge) keeps the head-only key.
   const goKey = go === undefined ? "" : go.orderId !== undefined ? `go:${go.orderId}:` : "go:";
+  // The key carries a short hash of the reasons of a stop for a person: a later answer on the same heads with other reasons (live bug 138: CI went green, the public head stayed unrecorded) is its own fact, not dropped behind the first.
+  const reasonKey = out.outcome === "ready_human_merges" && reasons.length > 0 ? `:r${createHash("sha1").update([...reasons].sort().join(",")).digest("hex").slice(0, 8)}` : "";
   // Migration 0990: the version the gate read is written on its own facts, so a receipt written later names it instead of re-reading the dial by time.
   const dialFact = dialRead ? { dialVersion: mergeDial.version } : {};
   await withTenant(pool, accountId, async (client) => {
@@ -602,7 +605,7 @@ export async function runMergeGateForItem(deps: MergeGateRunDeps, input: MergeGa
       ...dialFact,
       workItemId,
       kind: "merge_gate",
-      dedupeKey: `${keyHead}:${goKey}${out.outcome}${policyHold ? ":policy_hold" : ""}${busy ? (out.outcome === "ready_human_merges" && out.reasons.includes("ordered_resource_unreadable") ? ":merge_repo_busy_unreadable" : ":merge_repo_busy") : ""}`,
+      dedupeKey: `${keyHead}:${goKey}${out.outcome}${policyHold ? ":policy_hold" : ""}${reasonKey}${busy ? (out.outcome === "ready_human_merges" && out.reasons.includes("ordered_resource_unreadable") ? ":merge_repo_busy_unreadable" : ":merge_repo_busy") : ""}`,
       code: toCode(out.outcome),
       reasons: reasons.map((r) => toCode(r)),
       headSha: headForRow,
