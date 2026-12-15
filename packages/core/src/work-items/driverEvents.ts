@@ -283,7 +283,7 @@ export async function recordDriverEvent(client: PoolClient, accountId: string, e
   // rather than at its next pass (a hint, as in recordStage: the sweep reads the rows). Only the first write of the fact does; a replay wakes nothing.
   if (r.rowCount === 1 && isPersonOnlyStop(e.kind, e.code ?? null)) {
     const at = await client.query('SELECT stage FROM work_items WHERE id = $1 AND account_id = $2', [e.workItemId, accountId]);
-    if (at.rows[0] !== undefined && SLOT_RELEASE_STAGES.includes(at.rows[0].stage)) void markWorkPending('stage-resume-sweep');
+    if (at.rows[0] !== undefined && SLOT_RELEASE_STAGES.includes(at.rows[0].stage)) void markWorkPending('stage-resume-sweep', { kick: true });
   }
   return { recorded: r.rowCount === 1 };
 }

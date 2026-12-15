@@ -14,6 +14,7 @@ describe('recordDriverEvent wakes the slot wake on a person-only stop [pg]', () 
   let appPool: Pool;
   let refs: SeedRefs;
   let markers: Map<string, number>;
+  let kicks: string[];
   beforeAll(async () => {
     adminPool = createPool(process.env.DATABASE_URL!);
     admin = await adminPool.connect();
@@ -27,7 +28,8 @@ describe('recordDriverEvent wakes the slot wake on a person-only stop [pg]', () 
   });
   beforeEach(() => {
     markers = new Map();
-    setPendingHooks({ store: { get: async (k) => markers.get(k) ?? null, set: async (k, v) => void markers.set(k, v), delete: async (k) => void markers.delete(k) } });
+    kicks = [];
+    setPendingHooks({ store: { get: async (k) => markers.get(k) ?? null, set: async (k, v) => void markers.set(k, v), delete: async (k) => void markers.delete(k) }, kick: (name) => void kicks.push(name) });
   });
   afterEach(() => setPendingHooks(null));
 
@@ -51,6 +53,7 @@ describe('recordDriverEvent wakes the slot wake on a person-only stop [pg]', () 
   ] as const)('a %s item with a %s fact (%s) marks the sweep pending', async (stage, kind, code) => {
     await write(await item(stage), kind, code);
     expect(pending()).toEqual(['pending:stage-resume-sweep']);
+    expect(kicks).toEqual(['stage-resume-sweep']); // a freed slot kicks the sweep, not only marks it
   });
 
   it('a replay of the same fact wakes nothing', async () => {

@@ -3,6 +3,7 @@ import type { PoolClient } from "pg";
 import { isManifestRole } from "@fx/core/src/repos/read.js";
 import { withTenant } from "@fx/core/src/tenancy/withTenant.js";
 import { assertActiveMembership } from "@fx/core/src/tenancy/scopedAccess.js";
+import { markWorkPending } from "@fx/core/src/pendingWork.js";
 import { NotFoundError } from "@fx/core/src/tenancy/errors.js";
 import {
   ACCOUNT_DEFAULT_ROLE,
@@ -166,6 +167,8 @@ export const runLimitRoutes: RouteEntry[] = [
       const body = input.body as z.infer<typeof putBodySchema>;
       const values = Object.fromEntries(Object.entries(body).filter(([, v]) => v !== undefined));
       await setRunLimits({ pool: ctx.pool, principal: ctx.principal }, { role, values });
+      // An item parked because a run limit denied its start waits for the stage-resume sweep; a changed limit may let it go, so the sweep looks now (a hint: the sweep reads the rows).
+      void markWorkPending("stage-resume-sweep", { kick: true });
       const { accountId, userId } = ctx.principal;
       const rows = await withTenant(ctx.pool, accountId, userId, (client) => readRows(client, accountId));
       return entry(role, rows);

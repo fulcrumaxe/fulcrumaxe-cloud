@@ -26,6 +26,12 @@ export async function register(): Promise<void> {
     // BEFORE the error-reporter block below, which returns early when DATABASE_URL_APP_USER is unset.
     const { installPendingWork } = await import("./lib/pendingWorkStore");
     installPendingWork();
+    // The first process of a new deployment wakes the stage-resume and proposal-verify sweeps once (a deploy can fix what items were waiting on).
+    // Outside Vercel there is no deployment id and nothing happens.
+    const { wakeSweepsOnDeploy } = await import("@fx/core/src/deployWake");
+    void wakeSweepsOnDeploy(process.env.VERCEL_DEPLOYMENT_ID).catch(() => {
+      // fx-swallow-ok: a lost wake costs only the wait for the sweeps' own ticks; the function already reports its store failures
+    });
 
     const { configureErrorReporter } = await import("@fx/telemetry");
     const url = process.env.DATABASE_URL_APP_USER;

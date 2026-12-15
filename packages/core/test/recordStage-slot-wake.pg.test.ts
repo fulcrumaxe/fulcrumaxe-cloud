@@ -18,6 +18,7 @@ describe('recordStage wakes the slot wake when a build slot frees [pg]', () => {
   let appPool: Pool;
   let refs: SeedRefs;
   let markers: Map<string, number>;
+  let kicks: string[];
   beforeAll(async () => {
     adminPool = createPool(process.env.DATABASE_URL!);
     admin = await adminPool.connect();
@@ -31,7 +32,8 @@ describe('recordStage wakes the slot wake when a build slot frees [pg]', () => {
   });
   beforeEach(() => {
     markers = new Map();
-    setPendingHooks({ store: { get: async (k) => markers.get(k) ?? null, set: async (k, v) => void markers.set(k, v), delete: async (k) => void markers.delete(k) } });
+    kicks = [];
+    setPendingHooks({ store: { get: async (k) => markers.get(k) ?? null, set: async (k, v) => void markers.set(k, v), delete: async (k) => void markers.delete(k) }, kick: (name) => void kicks.push(name) });
   });
   afterEach(() => setPendingHooks(null));
 
@@ -57,6 +59,7 @@ describe('recordStage wakes the slot wake when a build slot frees [pg]', () => {
   ] as const)('a move from %s to %s marks the sweep pending', async (from, to) => {
     await move(await item(from), to);
     expect(pending()).toEqual(['pending:stage-resume-sweep']);
+    expect(kicks).toContain('stage-resume-sweep'); // a freed slot kicks the sweep, not only marks it
   });
 
   it('D#483 S5-b2c-2: a planned PR child that merges wakes the auto-start sweep (a sibling may now launch); an ordinary item that merges does not', async () => {

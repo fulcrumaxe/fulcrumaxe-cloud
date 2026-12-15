@@ -82,4 +82,15 @@ export {
   verifySweepKickerFromEnv,
   type VerifySweepKickerOptions,
 } from './verifyKick.js';
+export {
+  STAGE_RESUME_KICK_HEADER,
+  STAGE_RESUME_KICK_BODY,
+  STAGE_RESUME_KICK_PATH,
+  stageResumeKickKey,
+  stageResumeKickHeader,
+  verifyStageResumeKick,
+  createStageResumeKicker,
+  stageResumeKickerFromEnv,
+  type StageResumeKickerOptions,
+} from './stageResumeKick.js';
 export { BYPASS_HEADER, bypassSecretFor, ownHosts, readBypassSecret, reportRefusedKick } from './ownHostBypass.js';

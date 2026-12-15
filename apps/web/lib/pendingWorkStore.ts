@@ -1,6 +1,6 @@
 import { getCache, waitUntil } from "@vercel/functions";
 import { setPendingHooks, type PendingHooks, type PendingStore } from "@fx/core/src/pendingWork";
-import { apiSweepKickerFromEnv, verifySweepKickerFromEnv } from "@fx/webhooks";
+import { apiSweepKickerFromEnv, stageResumeKickerFromEnv, verifySweepKickerFromEnv } from "@fx/webhooks";
 import { createErrorReporter } from "@fx/telemetry";
 
 /**
@@ -42,6 +42,7 @@ function reportError(err: unknown, stage: string): void {
 export function installPendingWork(): void {
   const kicker = apiSweepKickerFromEnv(process.env, reportError);
   const verifyKicker = verifySweepKickerFromEnv(process.env, reportError);
+  const stageResumeKicker = stageResumeKickerFromEnv(process.env, reportError);
   const keepAlive = (work: Promise<unknown>): void => {
     try {
       waitUntil(work);
@@ -58,6 +59,7 @@ export function installPendingWork(): void {
     kick: (name) => {
       if (name === "api-sweep" && kicker) keepAlive(kicker.kick());
       if (name === "proposal-verify-sweep" && verifyKicker) keepAlive(verifyKicker.kick());
+      if (name === "stage-resume-sweep" && stageResumeKicker) keepAlive(stageResumeKicker.kick());
     },
   };
   setPendingHooks(hooks);
