@@ -2,6 +2,7 @@ import type { Pool } from 'pg';
 import { assertActiveMembership } from '../tenancy/scopedAccess.js';
 import { withTenant } from '../tenancy/withTenant.js';
 import { advanceActionFor } from './advance.js';
+import { CONFLICT_ROUND_UNAVAILABLE_SENTENCE } from './conflictRound.js';
 import { CI_MISSING_PREFIX, CI_RUNNING_PREFIX } from './driverEvents.js';
 import { blockingReasons, isQueuedSql, removedByPerson } from './mergeReadiness.js';
 import { CLOSE_ON_GITHUB_STAGES } from './operatorActions.js';
@@ -103,6 +104,7 @@ export const STOP_WORDS: Readonly<Record<string, string>> = Object.freeze({
   reviewer_environment: 'A reviewer could not run the tests, so the review stopped. This item gives up its build slot while it waits; continue the review from this card, and it counts toward the limit again.',
   wait_timeout: 'A fix round ran out of time and was stopped.',
   halted: 'The work was halted.',
+  conflict_round_unavailable: CONFLICT_ROUND_UNAVAILABLE_SENTENCE,
   stack_parent_no_pull_request: 'The item this work builds on has no pull request yet, so this did not start. Build that item until it has a pull request, then start this one again.',
   stack_parent_closed: 'The pull request this work builds on was closed without merging, so this did not start. Reopen that pull request on GitHub, then start this one again.',
   stack_parent_merged_off_main: "The pull request this work builds on was merged into a branch other than main, so this did not start. Nothing can be done from here on this item: plan the change again as a new item once that work is in main.",

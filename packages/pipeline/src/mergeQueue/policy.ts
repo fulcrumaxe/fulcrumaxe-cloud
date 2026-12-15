@@ -3,6 +3,7 @@
  * (the Spec's "Required settings"). MQ3 (refresh, CI wait) and MQ4 (fix rounds) read the rest; MQ2 itself reads the lease and
  * the round bound.
  */
+import { CONFLICT_ROUNDS_MAX } from "@fx/core/src/work-items/conflictRound.js";
 
 /**
  * How long a holder of the merge slot keeps it without renewing. Every queue step renews it, so a step may sleep for less than this
@@ -21,7 +22,7 @@ export const MAX_REFRESHES = 5;
  * Conflict and renumber fix rounds per entry (MQ4, MQ5), separate from review's MAX_FIX_ROUNDS. A `renumber` round counts against the
  * same bound as a `conflict` round; a `delta_review` round does not count.
  */
-export const MAX_CONFLICT_ROUNDS = 2;
+export const MAX_CONFLICT_ROUNDS = CONFLICT_ROUNDS_MAX;
 
 /** The repos one sweep looks at (the database function clamps it to 200). */
 export const MERGE_QUEUE_SWEEP_LIMIT = 100;

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import { withTenant } from "@fx/db/src/withTenant.js";
+import { CONFLICT_ROUND_UNAVAILABLE, conflictRoundUnavailable, readConflictRoundFacts } from "@fx/core/src/work-items/conflictRound.js";
 import { advanceActionFor, type AdvanceAction } from "@fx/core/src/work-items/advance.js";
 import { parseAcceptanceScope } from "@fx/core/src/specs/acceptanceScope.js";
 import { recordStage } from "@fx/core/src/work-items/recordStage.js";
@@ -892,6 +893,11 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
       if (parseAcceptanceScope(item.acceptance_files).kind === "known") return refused("spec_has_file_list");
     }
     if (read.live > 0) return refused("already_running");
+    // Bug 132: Check the merge on a conflicting pull request that no update round can start for starts nothing, so it is refused here, before the workflow is launched, and never answered "started".
+    if (verdict.action === "review" && item.stage === "review_passed") {
+      const facts = await withTenant(runnerPool, accountId, userId, (client) => readConflictRoundFacts(client, accountId, workItemId));
+      if (conflictRoundUnavailable(facts)) return refused(CONFLICT_ROUND_UNAVAILABLE);
+    }
 
     // Every refusal that costs nothing is answered NOW, so the Approve sentence can say it: a role with no card, a model
     // with no key, an unset model budget, no usable GitHub installation. The seat resolver is read-only; it starts nothing.

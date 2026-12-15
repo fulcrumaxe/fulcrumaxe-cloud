@@ -21,12 +21,12 @@ vi.mock("workflow/api", () => ({ resumeHook: vi.fn(), start: vi.fn() }));
 // so every test below keeps the direct gate it always had.
 const queue = vi.hoisted(() => ({ queued: false, looks: [{ state: "waiting" }] as Array<Record<string, unknown>>, enqueues: [] as unknown[], waits: 0 }));
 // D#519 MQ4-e1-a: the two steps of a merge-conflict round for an item with no queue entry are scripted the same way (bodies: lib/mergeQueueWait.test.ts).
-const conflict = vi.hoisted(() => ({ start: [{ state: "not_applicable" }] as Array<Record<string, unknown>>, looks: [{ state: "waiting" }] as Array<Record<string, unknown>>, starts: 0, waits: 0, runner: [{ state: "not_applicable" }] as Array<Record<string, unknown>>, runnerStarts: 0, reroute: [{ state: "not_applicable" }] as Array<Record<string, unknown>>, reroutes: [] as string[], pins: [] as unknown[], orderReroute: [{ state: "not_applicable" }] as Array<Record<string, unknown>>, orderReroutes: 0 }));
+const conflict = vi.hoisted(() => ({ start: [{ state: "not_applicable" }] as Array<Record<string, unknown>>, looks: [{ state: "waiting" }] as Array<Record<string, unknown>>, starts: 0, reviewed: [] as unknown[], waits: 0, runner: [{ state: "not_applicable" }] as Array<Record<string, unknown>>, runnerStarts: 0, reroute: [{ state: "not_applicable" }] as Array<Record<string, unknown>>, reroutes: [] as string[], pins: [] as unknown[], orderReroute: [{ state: "not_applicable" }] as Array<Record<string, unknown>>, orderReroutes: 0 }));
 vi.mock("../lib/mergeQueueWait", async (orig) => ({
   ...(await orig<typeof import("../lib/mergeQueueWait")>()),
   // The gate asked again for a round's merge commit: its CI rule (the round's first head's signals) is tested in lib/mergeQueueEntryless.test.ts; here it is the worker's gate.
   conflictGateBody: async (w: { advanceMergeGate(who: unknown, pr: number, signals?: string[]): Promise<unknown> }, who: unknown, pr: number) => w.advanceMergeGate(who, pr, ["conflict-gate-stub"]),
-  conflictStartBody: async (_w: unknown, _who: unknown, expectedHead: unknown) => (conflict.starts++, conflict.pins.push(expectedHead), conflict.start.length > 1 ? conflict.start.shift()! : conflict.start[0]!),
+  conflictStartBody: async (_w: unknown, _who: unknown, expectedHead: unknown, reviewedHead?: unknown) => (conflict.starts++, conflict.pins.push(expectedHead), conflict.reviewed.push(reviewedHead), conflict.start.length > 1 ? conflict.start.shift()! : conflict.start[0]!),
   // D#519 MQ4-e2-b: the start from a runner_local order's stored verdict (body: lib/mergeQueueWait.test.ts).
   runnerConflictBody: async () => (conflict.runnerStarts++, conflict.runner.length > 1 ? conflict.runner.shift()! : conflict.runner[0]!),
   // D#483 S5-j2e: the start of the round an overlap or an out-of-order number is re-routed into (body: lib/mergeQueueWait.test.ts).
@@ -248,7 +248,7 @@ let logs: Array<Record<string, unknown>>;
 beforeEach(() => {
   world.sleeps = 0;
   Object.assign(queue, { queued: false, looks: [{ state: "waiting" }], enqueues: [], waits: 0 });
-  Object.assign(conflict, { orderReroute: [{ state: "not_applicable" }], orderReroutes: 0, start: [{ state: "not_applicable" }], looks: [{ state: "waiting" }], starts: 0, waits: 0, runner: [{ state: "not_applicable" }], runnerStarts: 0, reroute: [{ state: "not_applicable" }], reroutes: [], pins: [] });
+  Object.assign(conflict, { orderReroute: [{ state: "not_applicable" }], orderReroutes: 0, start: [{ state: "not_applicable" }], looks: [{ state: "waiting" }], starts: 0, reviewed: [], waits: 0, runner: [{ state: "not_applicable" }], runnerStarts: 0, reroute: [{ state: "not_applicable" }], reroutes: [], pins: [] });
   logs = [];
   vi.spyOn(console, "info").mockImplementation((line: unknown) => void logs.push(JSON.parse(String(line))));
 });
@@ -2434,6 +2434,28 @@ describe("a merge-conflict round for an item with no queue entry", () => {
     expect(conflict.starts).toBe(1);
     expect(conflict.waits).toBe(0);
     expect(t.worker.advanceMergeGate).toHaveBeenCalledTimes(1);
+  });
+
+  // Bug 132: ending on the gate's own fact alone left a card that said "Started" and showed nothing; the end is now a recorded stop with a fixed code of its own.
+  it("bug 132: a conflict no round applies to is recorded as a stop (conflict_round_unavailable), on the pull request's head, so a repeat press leaves a trace", async () => {
+    const t = setup(fresh({ gates: [dirty] }));
+    expect(await workItemAdvanceWorkflow(ARGS)).toEqual({ status: "ready_human_merges", detail: "merge_conflict" });
+    expect(t.worker.advanceRecordEvent).toHaveBeenCalledWith(WHO, expect.objectContaining({ kind: "stopped", code: "conflict_round_unavailable" }));
+  });
+
+  it("bug 132: a round that starts records no such stop", async () => {
+    conflict.start = [{ state: "started" }];
+    conflict.looks = [{ state: "merged" }];
+    const t = setup(fresh({ gates: [dirty] }));
+    await workItemAdvanceWorkflow(ARGS);
+    expect(t.worker.advanceRecordEvent).not.toHaveBeenCalledWith(WHO, expect.objectContaining({ code: "conflict_round_unavailable" }));
+  });
+
+  it("bug 132: the start is told the head the gate judged and the private head the reviewers cleared", async () => {
+    setup(fresh({ gates: [{ ...dirty, headSha: H2 }] }));
+    await workItemAdvanceWorkflow(ARGS);
+    expect(conflict.pins).toEqual([H2]);
+    expect(conflict.reviewed).toEqual([H1]);
   });
 
   it("C12-e1b-1: the run a removal from GitHub's merge queue wakes (the same review-stage workflow) asks the gate, sees the conflict and starts the round: no merge order, no enqueue, no second gate ask before the round ends", async () => {
