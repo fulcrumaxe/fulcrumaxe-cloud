@@ -639,6 +639,10 @@ export interface Operations {
       sibling_conflict?: {
         after_pr: number;
       };
+      merge_gate_stop?: {
+        reasons: Array<string>;
+        at: string;
+      };
       setup_pause?: ({
         state: "open" | "withdrawn";
         sentence: string | null;

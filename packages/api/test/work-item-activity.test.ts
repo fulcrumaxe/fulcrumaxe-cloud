@@ -255,6 +255,34 @@ describe('GET /api/v1/work-items/{id}/activity (D#483 P4)', { timeout: 60_000 },
     expect((await of(itemId, mine)).sibling_conflict).toBeUndefined();
   });
 
+  // Live bug 138: the merge gate's stop for a person is a stored fact, and the activity read says so (the card words it).
+  it('merge_gate_stop: the newest gate fact when it is a stop for a person, gone after a new head or another outcome, for the item\'s own account only', async () => {
+    const mine = await seedAccountWithMember(admin, { role: 'owner' });
+    const theirs = await seedAccountWithMember(admin, { role: 'owner' });
+    const { itemId } = await seedItem(mine.accountId, { stage: 'review_passed' });
+    const of = async (id: string, who: { accountId: string; userId: string }) => (await (await get(id, who)).json()) as Activity & { merge_gate_stop?: { reasons: string[]; at: string } };
+    const event = (kind: string, code: string, reasons: string[], key: string) =>
+      admin.query(`INSERT INTO work_item_driver_events (account_id, work_item_id, kind, code, reasons, dedupe_key, head_sha, pr_number) VALUES ($1, $2, $3, $4, $5::text[], $6, $7, 9)`, [mine.accountId, itemId, kind, code, reasons, key, 'a'.repeat(40)]);
+    expect((await of(itemId, mine)).merge_gate_stop).toBeUndefined();
+    await event('merge_gate', 'ready_human_merges', ['public_head_unrecorded'], `${'a'.repeat(40)}:ready_human_merges`);
+    const answer = await of(itemId, mine);
+    expect(answer.merge_gate_stop?.reasons).toEqual(['public_head_unrecorded']);
+    expect(activityResponseSchema.parse(answer)).toBeTruthy();
+    expect((await get(itemId, theirs)).status).toBe(404);
+    // A head pushed after the answer makes it stale.
+    await event('pr_head_pushed', 'observed', [], 'push:1');
+    expect((await of(itemId, mine)).merge_gate_stop).toBeUndefined();
+    // A newer gate answer replaces it; one that is not a stop for a person says nothing.
+    await event('merge_gate', 'ready_human_merges', ['ci_not_green'], 'gate:2');
+    expect((await of(itemId, mine)).merge_gate_stop?.reasons).toEqual(['ci_not_green']);
+    await event('merge_gate', 'merge_enqueued', [], 'gate:3');
+    expect((await of(itemId, mine)).merge_gate_stop).toBeUndefined();
+    // Not at a pull-request stage: nothing is offered from the old fact.
+    await event('merge_gate', 'ready_human_merges', ['public_head_unrecorded'], 'gate:4');
+    await admin.query(`UPDATE work_items SET stage = 'merged' WHERE id = $1`, [itemId]);
+    expect((await of(itemId, mine)).merge_gate_stop).toBeUndefined();
+  });
+
   // MQ5-c1-6 through the route and the real `mergeQueue.countAhead`: two accounts, a repository of the same name each, a different number of entries ahead in each.
   it('queue_wait: each caller\'s `ahead` counts only its own account\'s entries, and the other account\'s item answers 404', async () => {
     const accts = [await seedAccountWithMember(admin, { role: 'owner' }), await seedAccountWithMember(admin, { role: 'owner' })];

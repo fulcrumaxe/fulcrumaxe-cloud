@@ -2294,7 +2294,7 @@ export function createApprove({ call = api, onChange = () => {}, sleep = pause, 
      * appear. A run that was live and has ended clears the sentence (the card says what happened). A start with no run after the grace becomes a plain stopped
      * sentence and the button is back. A build waiting for a slot and a click on waiting runs are not starts and stay as they are.
      */
-    effective(item, liveRun = false) {
+    effective(item, liveRun = false, gateNote = null) {
       if (!item || st.itemId !== item.id || st.phase !== "started" || st.forRuns || st.text === APPROVE_SENTENCES.waiting_for_slot) return st;
       if (liveRun === true) {
         sawLive = true;
@@ -2304,7 +2304,8 @@ export function createApprove({ call = api, onChange = () => {}, sleep = pause, 
         st = { itemId: item.id, phase: "idle", text: "" };
         return st;
       }
-      if (now() - startedAt > STARTED_GRACE_MS) st = { itemId: item.id, phase: "stopped", text: APPROVE_SENTENCES.start_stopped };
+      // Live bug 138: a start that ended at the merge gate's own stop for a person (the card has the fact) is not "nothing started": say where it ended.
+      if (now() - startedAt > STARTED_GRACE_MS) st = { itemId: item.id, phase: "stopped", text: typeof gateNote === "string" && gateNote !== "" ? gateNote : APPROVE_SENTENCES.start_stopped };
       return st;
     },
     /** True while the note below the button belongs to a click on waiting runs rather than to a stage start. */
@@ -2346,8 +2347,8 @@ export function createApprove({ call = api, onChange = () => {}, sleep = pause, 
 }
 
 /** The button and its sentence for the open card. */
-export function approveView(item, approver, liveRun = false, waiting = null) {
-  const st = approver.effective(item, liveRun);
+export function approveView(item, approver, liveRun = false, waiting = null, gateNote = null) {
+  const st = approver.effective(item, liveRun, gateNote);
   const mine = st.itemId === item.id ? st : { phase: "idle", text: "" };
   // Runner runs wait for this person (`waiting` is the runs panel): the same button approves them. With none left, only the answer stays.
   if (waiting && (waiting.approvableCount() > 0 || mine.forRuns)) {

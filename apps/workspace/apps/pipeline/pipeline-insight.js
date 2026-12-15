@@ -929,6 +929,8 @@ function newestGateIndex(steps) {
 
 /** The reasons of the newest gate answer "a person decides" among the steps, or null when no step carries one. */
 function newestGateReasons(data) {
+  // Live bug 138: the stored merge-gate fact (the server's `merge_gate_stop`) is the gate's own answer; the steps are run-action outcomes, which an advance never fills with it.
+  if (isObj(data.merge_gate_stop) && Array.isArray(data.merge_gate_stop.reasons)) return data.merge_gate_stop.reasons.filter((r) => typeof r === "string");
   const steps = Array.isArray(data.steps) ? data.steps : [];
   const i = newestGateIndex(steps);
   if (i < 0) return null;
@@ -1084,11 +1086,37 @@ export function siblingConflictLine(data) {
   return { text: SIBLING_CONFLICT_SENTENCE(s.after_pr) };
 }
 
+/**
+ * Live bug 138: the gate reasons that no later step of the pipeline clears, so a person has to merge: the public pull request holds a commit the platform did not push, or not what was reviewed.
+ * (The cloud will not record such a head for itself: the stamp is what binds the public branch to the platform's own push.)
+ */
+export const PERSON_MUST_MERGE_REASONS = ["public_head_unrecorded", "public_head_not_reviewed"];
+
+/**
+ * The stop that needs a person's merge, from the stored gate fact: `{ why, detail, note, url }`, or null when the gate's newest answer is not one. `why` is the reason in words, `detail` the banner's
+ * sentence, `note` the sentence under the Check the merge button, `url` the public pull request on GitHub (else the item's own pull request). Fixed words only; never "auto-merge".
+ */
+export function personMergeStop(data) {
+  if (!data || data.stage !== "review_passed" || queuedToMerge(data)) return null;
+  const blocked = mergeBlockSentence(data);
+  if (blocked === null || !PERSON_MUST_MERGE_REASONS.some((r) => BLOCKING_SENTENCES[r] === blocked)) return null;
+  const why = blocked.charAt(0).toLowerCase() + blocked.slice(1);
+  const pub = publicChangeView(data);
+  return {
+    why,
+    detail: "The cloud won't merge this itself, so a person has to: " + why + ". Open the pull request on GitHub, check it, and merge it there.",
+    note: "The merge check finished. A person has to merge this on GitHub: " + why + ".",
+    url: pub !== null && pub.prUrl !== null ? pub.prUrl : pullUrl(data),
+  };
+}
+
 /** The "Ready to merge" banner, only at review_passed, with the repo's real auto-merge setting. When something still blocks the merge it says what, in fixed words, and offers no link. */
 export function readyBanner(data) {
   if (!data || data.stage !== "review_passed") return null;
   // D#694 B6-3: waiting in GitHub's merge queue is not "ready for you to merge": nothing is left for a person to press.
   if (queuedToMerge(data)) return { blocked: false, queued: true, title: QUEUED_TO_MERGE_LABEL, detail: QUEUED_TO_MERGE_SUBTITLE, autoMerge: false, autoMergeText: "", url: pullUrl(data) };
+  const stop = personMergeStop(data);
+  if (stop !== null) return { blocked: true, personMerges: true, title: "A person needs to merge this", detail: stop.detail, autoMerge: false, autoMergeText: "", url: stop.url };
   const blocked = mergeBlockSentence(data);
   if (blocked !== null) return { blocked: true, title: "Not ready to merge yet", detail: bannerDetail(blocked), autoMerge: false, autoMergeText: "", url: null };
   return {
@@ -1474,7 +1502,7 @@ export function createInsightPanel(deps) {
 
   function banner(b, queueText) {
     // When the queue status carries this very sentence it is the only status; the banner shows the same words without a role.
-    if (b.blocked) return h("div", { class: "pl-ins-ready", "data-testid": "pl-ready-blocked", role: queueText !== "" && b.detail === queueText ? null : "status" },h("strong", null, b.title + ". "), b.detail);
+    if (b.blocked) return h("div", { class: "pl-ins-ready", "data-testid": "pl-ready-blocked", role: queueText !== "" && b.detail === queueText ? null : "status" },h("strong", null, b.title + ". "), b.detail + (b.url ? " " : ""), b.url ? h("a", { href: b.url, target: "_blank", rel: "noopener noreferrer", "data-testid": "pl-blocked-link" }, "Open the pull request on GitHub") : null);
     if (b.queued) {
       return h(
         "div",

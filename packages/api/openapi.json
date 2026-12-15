@@ -5116,6 +5116,25 @@
                       ],
                       "additionalProperties": false
                     },
+                    "merge_gate_stop": {
+                      "type": "object",
+                      "properties": {
+                        "reasons": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "at": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "reasons",
+                        "at"
+                      ],
+                      "additionalProperties": false
+                    },
                     "setup_pause": {
                       "anyOf": [
                         {

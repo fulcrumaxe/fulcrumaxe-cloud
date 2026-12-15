@@ -44,6 +44,12 @@ export const SILENT_MS = 150 * 60_000;
  */
 export const TRANSIENT_GATE_REASONS: readonly string[] = Object.freeze(['pr_draft', 'ci_not_green', 'public_pr_not_open', 'public_head_unrecorded', 'merge_queue_unreadable', 'pr_author_unverified', 'merge_repo_busy', 'ordered_resource_unreadable']);
 
+/** The gate stops that only a person ends (the card's banner words them the same way). Still in TRANSIENT_GATE_REASONS, because the gate is asked again when a push moves the stamp. */
+const PERSON_HEAD_WORDS: Readonly<Record<string, string>> = Object.freeze({
+  public_head_unrecorded: "the public pull request's latest commit isn't the one the platform pushed",
+  public_head_not_reviewed: "the public pull request doesn't hold exactly what was reviewed",
+});
+
 /** D#694 B5: gate reasons with a sentence of their own (every other code is shown with its underscores as spaces). */
 const GATE_REASON_WORDS: Readonly<Record<string, string>> = Object.freeze({
   merge_queue_unreadable: "GitHub's merge queue state could not be read; try again or merge by hand",
@@ -220,6 +226,11 @@ export function classifyStall(f: StallFacts): Stall | null {
   }
   if (last !== null && last.kind === 'merge_gate' && last.code === 'ready_human_merges') {
     const transient = blockingReasons(last.reasons);
+    // Live bug 138: a public head the platform did not push (or that is not what was reviewed) is not a wait. Nothing asks again for it, and the cloud never records such a head for itself: a person merges on GitHub.
+    const personHead = transient.find((r) => PERSON_HEAD_WORDS[r] !== undefined);
+    if (personHead !== undefined) {
+      return { code: 'gate_not_ready', why: `The merge check stopped for a person: ${PERSON_HEAD_WORDS[personHead]}. A person has to merge${f.judgedPr !== undefined ? ' public pull request #' + String(f.judgedPr) : ' it'} on GitHub.`, since: last.at };
+    }
     if (transient.length > 0) {
       return {
         code: 'gate_not_ready',
