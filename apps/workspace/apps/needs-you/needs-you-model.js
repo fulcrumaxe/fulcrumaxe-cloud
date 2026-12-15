@@ -68,6 +68,17 @@ export const NOTE_MAX = 500;
 // unpaired surrogates and every format character (zero width, byte order mark, tag characters).
 const NOTE_REFUSED = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]|\p{Cs}|\p{Cf}/u;
 export const ASK_ID = /^[0-9a-f]{16}$/;
+/** D#587 bug 121: the most characters of the engine's own words about an ask that this page shows. */
+export const ASK_SUMMARY_MAX = 300;
+/** The label in front of the engine's words, so a person can tell them from the cloud's own sentence. */
+export const ASK_SUMMARY_LABEL = "The engine asked:";
+/**
+ * The engine's own words about an ask, or null. The runner already redacts and checks them; this page checks again (a string of 1 to 300 characters with no line break, control,
+ * direction or format character, by the same rule as the note) and shows nothing when the check fails, rather than a cut or cleaned copy. Only ever used as a text node.
+ */
+export function askSummary(v) {
+  return typeof v === "string" && v.length >= 1 && v.length <= ASK_SUMMARY_MAX && !NOTE_REFUSED.test(v) ? v : null;
+}
 export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** How often a sent command is looked at again while it waits, in ms. */
 export const COMMAND_POLL_MS = 3000;
@@ -605,6 +616,7 @@ export function readEngineAsk(repo, env, a, readAt) {
     reason: "",
     state: "open",
     sentence: decision ?decisionWords(a.decision_type, a.pr, a.discussion, a.ask_kind) : engineKindWords(a.ask_kind),
+    summary: askSummary(a.summary),
     means: engineMeaning(decision ? "decision" : a.ask_kind, a.pr, decision ? a.decision_type : undefined),
     links: [engineLink(repo.full_name, "discussions", a.discussion), engineLink(repo.full_name, "pull", a.pr)].filter(Boolean),
     // EB-13b: what answering needs. The switches and the halt are the repo's, read with the list; `decisionId` is the id of the decision receipt when the ask carries one.

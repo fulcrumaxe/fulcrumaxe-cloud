@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import {
   ASKS_FIRST_URL, ENGINE_CHANGED, ENGINE_DEBOUNCE_MS, ENGINE_KIND_WORDS, ENGINE_MAX_REPOS, ENGINE_REPOS_URL, LIST_URL, MERGE_URL, NEEDS_HUMAN_URL, SIGN_IN_URL, STALLED_URL, WORDS,
-  ageWords, arrangeRows, createNeedsYou, engineAsksUrl, engineChangeWords, engineKindWords, engineLink, engineMeaning, engineWords, insertEngine, readAll, readEngine, readEngineAsk,
+  ASK_SUMMARY_LABEL, ageWords, arrangeRows, askSummary, createNeedsYou, engineAsksUrl, engineChangeWords, engineKindWords, engineLink, engineMeaning, engineWords, insertEngine, readAll, readEngine, readEngineAsk,
 } from "../apps/needs-you/needs-you-model.js";
 
 const NOW = Date.parse("2026-11-16T10:00:00.000Z");
@@ -127,6 +127,26 @@ describe("what the buttons do, per kind of ask", () => {
     const row = readEngineAsk(repo(), envelope([]), ask({ ask_kind: "merge_blocked", pr: 11, discussion: null }), NOW);
     expect(row.means).toBe(engineMeaning("merge_blocked", 11));
     expect(row.links.map((l) => [l.text, l.href])).toEqual([["PR #11", "https://github.com/acme-labs/widgets/pull/11"]]);
+  });
+});
+
+describe("the engine's own words about an ask (bug 121)", () => {
+  it("keeps a clean string of 1 to 300 characters as it is", () => {
+    expect(askSummary("Merge PR 11 needs your go: CI is green.")).toBe("Merge PR 11 needs your go: CI is green.");
+    expect(askSummary("a")).toBe("a");
+    expect(askSummary("a".repeat(300))).toBe("a".repeat(300));
+    expect(ASK_SUMMARY_LABEL).toBe("The engine asked:");
+  });
+  it("shows nothing, not a cleaned copy, for anything else", () => {
+    for (const bad of [undefined, null, 5, {}, ["a"], "", "a".repeat(301), "a\nb", "a\rb", "a\tb", "a\u2028b", "a\u202eb", "a\u2066b", "a\u200bb", "a\u0085b"]) expect(askSummary(bad), JSON.stringify(bad)).toBeNull();
+  });
+  it("the row carries it, and null when the ask has none", () => {
+    expect(readEngineAsk(repo(), envelope([]), ask({ summary: "Needs a key" }), NOW).summary).toBe("Needs a key");
+    expect(readEngineAsk(repo(), envelope([]), ask({}), NOW).summary).toBeNull();
+    expect(readEngineAsk(repo(), envelope([]), ask({ summary: "x\ny" }), NOW).summary).toBeNull();
+  });
+  it("a decision ask has none of its own", () => {
+    expect(readEngineAsk(repo(), envelope([]), ask({ ask_kind: "decision", source: "decide", decision_id: "123e4567-e89b-42d3-a456-426614174000", decision_type: "engine_merge", pr: 5, summary: null }), NOW).summary).toBeNull();
   });
 });
 

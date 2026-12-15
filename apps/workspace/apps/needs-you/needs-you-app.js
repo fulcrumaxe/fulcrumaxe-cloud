@@ -5,7 +5,7 @@
 // second press is ignored. When a row changes under the person, focus goes to the same control, else to the row's heading.
 import { h } from "../_lib/dom.js";
 import { on, onRefresh } from "../../core/cloud-live.js";
-import { WORDS, canMarkDone, confirmWords, createNeedsYou, engineWords, isBranchRow, notShownWords, nowAtWords, waitingHolderWords } from "./needs-you-model.js";
+import { ASK_SUMMARY_LABEL, WORDS, canMarkDone, confirmWords, createNeedsYou, engineWords, isBranchRow, notShownWords, nowAtWords, waitingHolderWords } from "./needs-you-model.js";
 import { answerView } from "./needs-you-answer.js";
 
 const FULC = window.FULC;
@@ -193,6 +193,7 @@ function mountApp(contentEl) {
       { class: "ny-row", "data-testid": "ny-row", "data-kind": "engine", "data-id": row.id, "data-state": row.state },
       h("h3", { id: headId, class: "ny-row-title", tabindex: "-1", "data-testid": "ny-title" }, h("bdi", null, row.title)),
       h("p", { class: "ny-sentence", "data-testid": "ny-sentence" }, row.sentence),
+      row.summary ? h("p", { class: "ny-summary", "data-testid": "ny-summary" }, ASK_SUMMARY_LABEL + " \u201c", h("bdi", null, row.summary), "\u201d") : null,
       h("p", { class: "ny-means", "data-testid": "ny-means" }, row.means),
       row.links.length > 0
         ? h("p", { class: "ny-refs", "data-testid": "ny-refs" }, row.links.map((l, i) => h("a", { class: "ny-link", href: l.href, target: "_blank", rel: "noopener noreferrer", "aria-describedby": headId, "data-act": "link-" + i, "data-testid": "ny-engine-link-" + i }, l.text, h("span", { class: "ny-sr", "data-testid": "ny-engine-link-hint-" + i }, " (opens in a new tab)"))))

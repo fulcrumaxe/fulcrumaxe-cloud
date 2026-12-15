@@ -364,6 +364,18 @@ describe("engine events ingest [pg]", () => {
     expect(notes[0].payload.panels).toEqual(["agents", "lanes", "gates", "asks", "stats", "usage", "status"]);
   });
 
+  it("stores an ask's summary beside it, leaves NULL for an ask without one, and refuses a bad summary with nothing written (D#587 bug 121)", async () => {
+    const ev = (seq: number, f: object) => ({ v: 1, seq, ts: T, kind: "ask_raised", engine_instance_id: instance, ask_kind: "merge_blocked", source: "team_log", ...f });
+    const recorded = JSON.parse(readFileSync(new URL("../../runner-protocol/test/fixtures/engine-events/valid/ask_raised_summary.json", import.meta.url), "utf8"));
+    expect((await post(batch([{ ...recorded, seq: 0, engine_instance_id: instance }, ev(1, { ask_id: "1111111111111111" })]))).status).toBe(200);
+    const read = async () => (await h.admin.query(`SELECT ask_id, summary FROM engine_asks WHERE account_id = $1 ORDER BY ask_id`, [A.accountId])).rows;
+    expect(await read()).toEqual([{ ask_id: recorded.ask_id, summary: recorded.summary }, { ask_id: "1111111111111111", summary: null }]);
+    for (const [i, bad] of ["a".repeat(301), "", "one\ntwo", "a\u202eb"].entries()) {
+      expect((await post(batch([ev(2 + i, { ask_id: "22222222222222" + String(i).padStart(2, "0"), summary: bad })]))).status, JSON.stringify(bad.slice(0, 8))).toBe(400);
+    }
+    expect(await read()).toHaveLength(2);
+  });
+
   it("a recorded agent_stopped payload from the engine stores the pull request on the agent row (the field the Team app links)", async () => {
     const recorded = JSON.parse(readFileSync(new URL("../../runner-protocol/test/fixtures/engine-events/valid/agent_stopped.json", import.meta.url), "utf8"));
     const res = await post(batch([{ ...recorded, seq: 0, engine_instance_id: instance }]));

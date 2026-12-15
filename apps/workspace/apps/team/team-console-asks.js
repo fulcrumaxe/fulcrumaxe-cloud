@@ -5,7 +5,7 @@
 //  - Reads follow notices (the live stream's refresh, the decision events, `engine.changed` for this repo), never a timer: the model's refresh timer is replaced by one that does nothing.
 //  - An owner or admin sees Approve, Decline and Defer (a decision ask: Approve and Decline) with the cleaned note; anyone else sees the card and one sentence, with no control.
 import { h } from "../_lib/dom.js";
-import { ENGINE_CHANGED, WORDS, createNeedsYou, engineWords } from "../needs-you/needs-you-model.js";
+import { ASK_SUMMARY_LABEL, ENGINE_CHANGED, WORDS, createNeedsYou, engineWords } from "../needs-you/needs-you-model.js";
 import { answerView } from "../needs-you/needs-you-answer.js";
 
 export const AWORDS = {
@@ -30,6 +30,7 @@ export function mountAsks(host, { signal, subscribe, listen, hidden = () => fals
     const w = engineWords(row, Date.now()), headId = "tc-ask-h-" + i;
     return h("li", { class: "tm-item tc-ask ny-row", "data-testid": "tc-ask", "data-kind": "engine", "data-id": row.id },
       h("p", { class: "ny-sentence", id: headId, "data-testid": "tc-ask-sentence" }, h("bdi", null, row.sentence)),
+      row.summary ? h("p", { class: "ny-summary", "data-testid": "tc-ask-summary" }, ASK_SUMMARY_LABEL + " \u201c", h("bdi", null, row.summary), "\u201d") : null,
       h("p", { class: "ny-means", "data-testid": "tc-ask-means" }, row.means),
       row.links.length ? h("p", { class: "ny-refs", "data-testid": "tc-ask-refs" }, row.links.map((l) => h("a", { class: "ny-link", href: l.href, target: "_blank", rel: "noopener noreferrer", "aria-describedby": headId }, l.text, h("span", { class: "tc-sr" }, " (opens in a new tab)")))) : null,
       h("p", { class: "tm-muted", "data-testid": "tc-ask-age" }, w.raised + (w.stale ? ". " + w.stale : "") + (w.machine ? ". " + w.machine : "")),

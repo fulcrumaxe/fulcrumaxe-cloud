@@ -30,6 +30,10 @@ export const ENGINE_VERSION_PATTERN = /^\d{1,6}\.\d{1,6}\.\d{1,6}$/;
 export const AgentId = z.string().regex(AGENT_ID_PATTERN);
 export const SpawnId = z.string().regex(SPAWN_ID_PATTERN);
 export const AskId = z.string().regex(ASK_ID_PATTERN);
+/** D#587 bug 121: the engine's own one-line words about an ask, already redacted by the runner's patterns. 1 to 300 characters, no CR, LF, U+2028 or U+2029, and no control, bidirectional or other format character. The cloud's `engine_value_ok('text300')` is the same rule. */
+export const ASK_SUMMARY_MAX = 300;
+const ASK_SUMMARY_REFUSED = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]|\p{Cs}|\p{Cf}/u;
+export const AskSummary = z.string().min(1).max(ASK_SUMMARY_MAX).refine((v) => !ASK_SUMMARY_REFUSED.test(v), { message: "the summary holds a line break, control, bidirectional or invisible character" });
 export const LineId = z.string().regex(LINE_ID_PATTERN);
 export const Sha40 = z.string().regex(SHA40_PATTERN);
 export const RowKey = z.string().regex(ROW_KEY_PATTERN);
@@ -94,7 +98,7 @@ const KIND_SCHEMAS = [
     items: z.array(z.object({ discussion: ghNumber, ordinal: count, state: z.enum(["planned", "in_progress", "pr_open", "merged", "blocked", "dropped"]) }).strict()).max(300),
     roadmap: z.array(z.object({ row_key: RowKey.or(z.literal("")), discussion: ghNumber.optional(), status: z.enum(ROADMAP_STATUSES), planned_prs: count }).strict()).max(500),
   }),
-  kind("ask_raised", { ask_id: AskId, ask_kind: z.enum(["owner_decision", "merge_blocked", "credential", "budget", "review_blocked", "other"]), source: z.enum(["team_log", "discussion_label", "issue_label"]), discussion: ghNumber.optional(), pr: ghNumber.optional() }),
+  kind("ask_raised", { ask_id: AskId, ask_kind: z.enum(["owner_decision", "merge_blocked", "credential", "budget", "review_blocked", "other"]), source: z.enum(["team_log", "discussion_label", "issue_label"]), discussion: ghNumber.optional(), pr: ghNumber.optional(), summary: AskSummary.optional() }),
   kind("ask_cleared", { ask_id: AskId, how: z.enum(["answered_cloud", "answered_github", "withdrawn", "expired"]) }),
   HostEvent("host_started"),
   HostEvent("host_stopped"),

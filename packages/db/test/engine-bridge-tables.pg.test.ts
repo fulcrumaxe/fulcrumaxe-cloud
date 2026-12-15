@@ -109,6 +109,15 @@ describe('engine bridge tables [pg]', () => {
     });
 
     it('refuses a key that is not declared for the kind, a missing required key, and a wrong type or enum value', async () => {
+      // D#587 bug 121: an ask's optional summary is 1 to 300 characters with no line break, control, bidirectional or format character; absent is fine.
+      const ask = { ask_id: '0123456789abcdef', ask_kind: 'other', source: 'team_log' };
+      expect(await closed('ask_raised', ask)).toBe(true);
+      expect(await closed('ask_raised', { ...ask, summary: 'a' })).toBe(true);
+      expect(await closed('ask_raised', { ...ask, summary: 'a'.repeat(300) })).toBe(true);
+      for (const bad of ['', 'a'.repeat(301), 'a\nb', 'a\rb', 'a\tb', 'a\u2028b', 'a\u2029b', 'a\u202eb', 'a\u2066b', 'a\u200bb', 'a\ufeffb', 'a\u0085b', 5, null]) {
+        expect(await closed('ask_raised', { ...ask, summary: bad }), JSON.stringify(bad)).toBe(false);
+      }
+      expect(await closed('ask_cleared', { ask_id: '0123456789abcdef', how: 'withdrawn', summary: 'x' })).toBe(false);
       expect(await closed('merged', { pr: 1, closes: true, extra: 1 })).toBe(false);
       expect(await closed('merged', { pr: 1 })).toBe(false);
       expect(await closed('merged', { pr: '1', closes: true })).toBe(false);
@@ -484,6 +493,21 @@ describe('engine bridge tables [pg]', () => {
       expect(f.session_id).toBe(real);
       expect(f.session_id).not.toBe(future);
       expect(f.source_ages_s).toEqual({ loop: 3 });
+    });
+  });
+
+  describe("an ask's summary column (D#587 bug 121)", () => {
+    const sid = randomUUID();
+    const put = (summary: string | null, id: string) =>
+      admin.query(`INSERT INTO engine_asks (account_id, session_id, ask_id, ask_kind, source, summary, raised_at) VALUES ($1, $2, $3, 'other', 'team_log', $4, now())`, [a.accountId, sid, id, summary]);
+    it('is nullable, holds 1 to 300 characters, and refuses 0 or 301 in the table itself', async () => {
+      await admin.query(`INSERT INTO engine_sessions (id, account_id, runner_id, repo_id, engine_instance_id, engine_version) VALUES ($1, $2, $3, $4, $5, '1.2.3')`, [sid, a.accountId, ids.a.runner, a.repoId, randomUUID()]);
+      await put(null, 'aaaaaaaaaaaaaaa1');
+      await put('a'.repeat(300), 'aaaaaaaaaaaaaaa2');
+      await expect(put('', 'aaaaaaaaaaaaaaa3')).rejects.toThrow(/check/i);
+      await expect(put('a'.repeat(301), 'aaaaaaaaaaaaaaa4')).rejects.toThrow(/check/i);
+      expect((await admin.query(`SELECT count(*)::int AS n FROM engine_asks WHERE session_id = $1`, [sid])).rows[0].n).toBe(2);
+      await admin.query(`DELETE FROM engine_sessions WHERE id = $1`, [sid]);
     });
   });
 

@@ -63926,6 +63926,12 @@
                               "null"
                             ]
                           },
+                          "summary": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
                           "decision_id": {
                             "anyOf": [
                               {
@@ -63963,6 +63969,7 @@
                           "raised_at",
                           "cleared_at",
                           "how",
+                          "summary",
                           "decision_id",
                           "decision_type"
                         ],
