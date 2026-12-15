@@ -26,7 +26,7 @@ import { api, isBillingRedirect, isRateLimited } from "../_lib/api.js";
 import { NEEDS_YOU_APP, createInsightPanel, createPlan } from "./pipeline-insight.js";
 // One source for the count: the Needs you app's own reads and row rules (D#37 C47). Nothing of them is copied here.
 import { LIVE_EVENTS, entryLabel, readNeedsYouCount } from "../needs-you/needs-you-model.js";
-import { approveView, canApprove, createApprove, createInbox } from "./pipeline-actions.js";
+import { approveView, canApprove, createApprove, createInbox, whyNoBuildButton } from "./pipeline-actions.js";
 import { createRepoLoader, getAllPages } from "./pipeline-storage.js";
 
 // ---- Account notices (FU-562, D#845) ---- kept in this file, not a file of its own, because the boot budget allows an app five files.
@@ -414,7 +414,7 @@ function mountApp(contentEl, launchArg) {
     // Runner runs waiting for this person's go-ahead also make the button show: it approves them (a pending run counts as live, so canApprove alone hid it).
     const waiting = !!runs && (runs.approvableCount() > 0 || (approver.forRuns && approver.state.itemId === (openItem && openItem.id)));
     // dom-insert-ok: approveView always returns an element
-    approveSlot.replaceChildren(...(openItem && (waiting || canApprove(openItem, live)) ? [approveView(openItem, approver, live, waiting ? runs : null)] : []));
+    approveSlot.replaceChildren(...(openItem && (waiting || canApprove(openItem, live)) ? [approveView(openItem, approver, live, waiting ? runs : null)] : whyNoBuildButton(openItem, live) ? [h("p", { class: "pl-muted", "data-testid": "pl-approve-why" }, whyNoBuildButton(openItem, live))] : []));
   }
 
   // The action buttons live in a slot of their own, like the approve button, so a redraw of the Runs section beside it

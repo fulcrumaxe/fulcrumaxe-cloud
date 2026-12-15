@@ -137,7 +137,7 @@ export function createStageResume(runnerPool: Pool, deps: StageResumeDeps) {
   const log = deps.log ?? ((line: string) => console.info(line));
 
   /** Everything the restart depends on, read under the item's own tenant. The decision is @fx/core's `stageApprovalGate`, which the build card's sentence calls too. */
-  async function planFor(entry: ParkedStageEntryInput, accountId: string, workItemId: string, opts: { specChangeOk?: boolean; splitParentOk?: boolean } = {}): Promise<PlanOrSkip> {
+  async function planFor(entry: ParkedStageEntryInput, accountId: string, workItemId: string, opts: { specChangeOk?: boolean; splitParentOk?: boolean; proposalApprovalOk?: boolean } = {}): Promise<PlanOrSkip> {
     return withTenant(runnerPool, accountId, async (client) => {
       // A stage that waits on one head of an open change resumes only for that head. The head, the pull request and the re-review round are on the waiting fact
       // (the workflow and every refresh write them); a push seen since the wait began, to a different head, ends the parking: the review of a new head is a new ask.
@@ -464,7 +464,7 @@ export function createStageResume(runnerPool: Pool, deps: StageResumeDeps) {
           log(JSON.stringify({ event: "spec_build.skipped", work_item_id: c.work_item_id, reason: decision.why }));
           continue;
         }
-        const planned = await planFor(entry, c.account_id, c.work_item_id, { specChangeOk: true, splitParentOk: decision.split });
+        const planned = await planFor(entry, c.account_id, c.work_item_id, { specChangeOk: true, splitParentOk: decision.split, proposalApprovalOk: true });
         if ("skip" in planned) {
           log(JSON.stringify({ event: "spec_build.skipped", work_item_id: c.work_item_id, reason: planned.skip }));
           continue;

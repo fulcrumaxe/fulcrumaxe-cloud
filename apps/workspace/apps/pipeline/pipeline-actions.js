@@ -2211,6 +2211,18 @@ export function canApprove(item, liveRun = false) {
   return item.stage === "spec_ready" && typeof item.kind === "string" && item.kind !== "" && !NOT_BUILT.includes(item.kind);
 }
 
+/**
+ * Live bug 140: a card at Spec ready never leaves a person with nothing. When the button is not offered, one plain sentence says which of the rules above holds, so the card is
+ * never a dead end. Null when the button is offered (or the item is not at Spec ready, or a run is live: the Runs section says that).
+ */
+export function whyNoBuildButton(item, liveRun = false) {
+  if (!item || item.stage !== "spec_ready" || liveRun === true || canApprove(item, liveRun)) return null;
+  if (item.provenance !== "internal") return "This item came from someone outside your team, so a person has to move it from GitHub.";
+  if (typeof item.repo_id !== "string" || item.repo_id === "") return "This item isn't linked to a repository, so nothing can be built from it.";
+  if (!hasIssue(item)) return "This item has no GitHub issue behind it, so the build can't start. Close it and approve the proposal again.";
+  return "Nothing is built from this kind of Spec. Close the item, or send it back to the panel.";
+}
+
 /** The route's path. The id is encoded; no body goes with it. */
 export const approvePath = (id) => "/api/v1/work-items/" + encodeURIComponent(id) + "/approve";
 /** Where the request's outcome is read. */
