@@ -10,6 +10,7 @@ import { NO_VERDICT_ESCALATION_CODE, readBranchAnswerRound, readReviewHold } fro
 import { VERDICT_ROLES } from "@fx/core/src/work-items/verdictRoles.js";
 import { IllegalStageTransitionError, WorkItemHaltedError as StageHaltedError, hasLivePlannedChildSql, readsOwnSpecSql, specOfItemSql } from "@fx/core/src/work-items/stages.js";
 import { decideSpecBuild } from "@fx/core/src/decisions/specBuildDial.js";
+import { makeSplitChildrenByDial } from "./splitSpecChildren.js";
 import { MAX_WAITING_ATTEMPT, SPEC_LIST_UNREADABLE_CODE, assertDriverEvent, recordDriverEvent, type DriverEventInput } from "@fx/core/src/work-items/driverEvents.js";
 import { markRunnerWork, markWorkPending } from "@fx/core/src/pendingWork.js";
 import { createRunnerPlaneMergeStore, PLANE_MERGE_OPEN_STATES, type PlaneMergeOrder, type RunnerPlaneMergeStore } from "./runnerPlaneMerge.js";
@@ -1470,7 +1471,19 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
     // D#587: a Spec that was just published (or is already, on a replay) at Spec ready. The dial decides whether the build follows with no second click; the fixed rules (an outside
     // item, a halt, a split Spec, a hold on the start) are read by the same function and answer no whatever the dial says. The fact is written before the build can start.
     if (out.status === "published" && typeof out.version === "number") {
-      const decision = await decideSpecBuild(runnerPool, who.accountId, who.workItemId);
+      const decision = await decideSpecBuild(runnerPool, who.accountId, who.workItemId, { allowSplit: true });
+      if (decision.go && decision.split) {
+        // A Spec that plans several pull requests: the parent never builds. The dial gives it what the person's approval would, its children, made as the person who started this
+        // advance (splitSpecChildren.ts). A refusal or a fault leaves the item at Spec ready; the sweep's pass tries again.
+        try {
+          await makeSplitChildrenByDial(runnerPool, { accountId: who.accountId, userId: who.userId, workItemId: who.workItemId });
+        } catch (err) {
+          // fx-swallow-ok: the publish stands; the sweep's Spec-build pass makes the children on its next pass, and the fault is reported
+          reportError(err, { stage: "advance.spec_split_children" });
+          console.warn(JSON.stringify({ event: "advance.spec_split_children_failed", work_item_id: who.workItemId, code: (err as { code?: string }).code ?? "error" }));
+        }
+        return out;
+      }
       if (decision.go) {
         await writeEvent(who, { kind: "spec_build_by_dial", dedupeKey: `specbuild:v${out.version}`, code: "dial_act" });
         return { ...out, buildByDial: true };

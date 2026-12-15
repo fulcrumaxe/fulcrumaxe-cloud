@@ -5,6 +5,7 @@ import { checkHeadroom } from "@fx/spend";
 import { headroomSpendFor } from "./panelHeadroom.js";
 import { STAGE_TERMINAL_STATUSES, stageApprovalGate } from "@fx/core/src/work-items/stageApprovalGate.js";
 import { readSpecBuildDecision } from "@fx/core/src/decisions/specBuildDial.js";
+import { makeSplitChildrenByDial } from "./splitSpecChildren.js";
 import { reportError } from "@fx/telemetry";
 import type { SeatRequest, SeatResult } from "./seat.js";
 import type { AdvanceStartArgs } from "./advance.js";
@@ -136,7 +137,7 @@ export function createStageResume(runnerPool: Pool, deps: StageResumeDeps) {
   const log = deps.log ?? ((line: string) => console.info(line));
 
   /** Everything the restart depends on, read under the item's own tenant. The decision is @fx/core's `stageApprovalGate`, which the build card's sentence calls too. */
-  async function planFor(entry: ParkedStageEntryInput, accountId: string, workItemId: string, opts: { specChangeOk?: boolean } = {}): Promise<PlanOrSkip> {
+  async function planFor(entry: ParkedStageEntryInput, accountId: string, workItemId: string, opts: { specChangeOk?: boolean; splitParentOk?: boolean } = {}): Promise<PlanOrSkip> {
     return withTenant(runnerPool, accountId, async (client) => {
       // A stage that waits on one head of an open change resumes only for that head. The head, the pull request and the re-review round are on the waiting fact
       // (the workflow and every refresh write them); a push seen since the wait began, to a different head, ends the parking: the review of a new head is a new ask.
@@ -458,14 +459,25 @@ export function createStageResume(runnerPool: Pool, deps: StageResumeDeps) {
     out.listed = listed.length;
     for (const c of listed) {
       try {
-        const decision = await withTenant(runnerPool, c.account_id, (client) => readSpecBuildDecision(client, c.account_id, c.work_item_id));
+        const decision = await withTenant(runnerPool, c.account_id, (client) => readSpecBuildDecision(client, c.account_id, c.work_item_id, { allowSplit: true }));
         if (!decision.go) {
           log(JSON.stringify({ event: "spec_build.skipped", work_item_id: c.work_item_id, reason: decision.why }));
           continue;
         }
-        const planned = await planFor(entry, c.account_id, c.work_item_id, { specChangeOk: true });
+        const planned = await planFor(entry, c.account_id, c.work_item_id, { specChangeOk: true, splitParentOk: decision.split });
         if ("skip" in planned) {
           log(JSON.stringify({ event: "spec_build.skipped", work_item_id: c.work_item_id, reason: planned.skip }));
+          continue;
+        }
+        if (decision.split) {
+          // A Spec that plans several pull requests: the parent is never built. What a person's approval gives it is its children, made here as that approver (see splitSpecChildren.ts).
+          const made = await makeSplitChildrenByDial(runnerPool, { accountId: c.account_id, userId: planned.plan.userId, workItemId: c.work_item_id });
+          if ("made" in made) {
+            out.started += 1;
+            log(JSON.stringify({ event: "spec_build.children_made", work_item_id: c.work_item_id, children: made.made }));
+          } else {
+            log(JSON.stringify({ event: "spec_build.skipped", work_item_id: c.work_item_id, reason: `split_${made.skip}` }));
+          }
           continue;
         }
         const { plan } = planned;

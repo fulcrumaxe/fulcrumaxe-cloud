@@ -60,8 +60,9 @@ export async function stageApprovalGate<H extends { sha: string }>(
   /**
    * D#587: `specChangeOk` is true only when the repository's `approve_spec_build` dial says `act`: the person decided, by setting the dial, that a Spec written after their
    * approval needs no second look. It lifts the `spec_changed` stop and nothing else (the approval, its person, halts, live runs and earlier runs are all still checked).
+   * `splitParentOk` (D#587): lifts the `parent_splits` skip so the dial's pass can read the approver of a split parent (to make its children); the caller never builds the parent.
    */
-  opts: { specChangeOk?: boolean } = {},
+  opts: { specChangeOk?: boolean; splitParentOk?: boolean } = {},
 ): Promise<StageGateResult<H>> {
   const item = (
     await client.query<{ stage: string; provenance: string; halted: boolean; halt_epoch: number; version: number | null; spec_at: Date | null; changed_at: Date | null; is_child: boolean; planned_count: number | null }>(
@@ -85,7 +86,7 @@ export async function stageApprovalGate<H extends { sha: string }>(
   // A parent whose newest Spec plans two or more pull requests never builds (its workflow answers `children_launched`), so it has no build to restart. A waiting
   // fact it left before it stopped waiting would otherwise wake it every pass, and as the older item in the queue it would take the repository's one start each
   // time, ahead of the children that do wait for the slot.
-  if (entry.stage === 'build' && !item.is_child && Number(item.planned_count ?? 0) >= 2) return { skip: 'parent_splits' };
+  if (entry.stage === 'build' && !item.is_child && opts.splitParentOk !== true && Number(item.planned_count ?? 0) >= 2) return { skip: 'parent_splits' };
   // A review re-entered from Needs a person parks there. Only an item still held for a missing verdict is that review: any other cause of Needs a person is a build to
   // run again, and the workflow would start that instead of the review the old waiting fact was for.
   if (entry.stage === 'review' && item.stage === 'needs_human' && !(await readReviewHold(client, workItemId))) return { skip: 'not_parked_here' };
