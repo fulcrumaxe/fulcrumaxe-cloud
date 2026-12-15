@@ -3,7 +3,7 @@ import type { Pool, PoolClient } from "pg";
 import { withTenant } from "@fx/core/src/tenancy/withTenant.js";
 import { emitDomainEvent } from "@fx/core/src/domain-events/emit.js";
 import { markWorkPending } from "@fx/core/src/pendingWork.js";
-import { VERIFY_TESTER_ROLE, isTerminalRunStatus, wakeVerifyStage } from "@fx/core/src/verify/wake.js";
+import { DISCOVERY_ANALYST_RUN_ROLE, PROPOSAL_VERIFIER_RUN_ROLE, VERIFY_TESTER_ROLE, isTerminalRunStatus, wakeVerifyStage } from "@fx/core/src/verify/wake.js";
 import { setDeferredRoleEventWriter } from "@fx/core/src/memory/deferredRole.js";
 import { redactEventPayload } from "@fx/core/src/events/redact.js";
 // A relative import: @fx/features is not a dependency of this package and this
@@ -955,7 +955,9 @@ async function surveyRunEndDetail(client: PoolClient, params: Pick<WriteRunStatu
 async function onRunEnded(client: PoolClient, params: Pick<WriteRunStatusParams, "accountId" | "runId" | "from" | "to" | "failureReason">): Promise<void> {
   const { rows } = await client.query<{ role: string }>(`SELECT role FROM agent_runs WHERE account_id = $1 AND id = $2`, [params.accountId, params.runId]);
   const role = rows[0]?.role;
-  if (role === VERIFY_TESTER_ROLE) wakeVerifyStage();
+  // A finished claim-verifier run is what a proposal in "Being checked" waits on: the same wake runs the sweep now (its settle records exactly this run's answer under the
+  // proposal lock, so a kick racing the cron records once) instead of leaving the person looking at "Being checked" until the 15-minute tick. wakeVerifyStage never throws.
+  if (role === VERIFY_TESTER_ROLE || role === PROPOSAL_VERIFIER_RUN_ROLE || role === DISCOVERY_ANALYST_RUN_ROLE) wakeVerifyStage();
   if (role !== SURVEY_ROLE) return;
   // The runner's closed detail is read only for the one move it can change (a stored `run_ended` of this run, written in the same transaction).
   const detail = params.to === "failed" && params.from === "running" && params.failureReason === "runner_setup_failed" ? await surveyRunEndDetail(client, params) : null;

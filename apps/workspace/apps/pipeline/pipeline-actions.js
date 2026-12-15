@@ -660,7 +660,7 @@ export function approvalParts(run, approvals) {
  */
 export const FILTERS = [
   { key: "new", label: "New", query: "state=new&owner=product&section=new", empty: "Nothing is waiting for a decision. New proposals appear here once they've been checked." },
-  { key: "being_checked", label: "Being checked", query: "state=new&owner=product&section=being_checked", intro: "We're checking these against your repository. They move to New when the check is done.", empty: "Nothing is being checked right now." },
+  { key: "being_checked", label: "Being checked", query: "state=new&owner=product&section=being_checked", intro: "We're checking these against your repository. They move to New when the check is done. Usually done in about a minute.", empty: "Nothing is being checked right now." },
   { key: "couldnt_confirm", label: "Couldn't confirm", query: "state=new&owner=product&section=couldnt_confirm", intro: "We couldn't confirm these against your repository. Read what didn't match before you approve one.", empty: "Nothing here. Every proposal we checked was confirmed." },
   { key: "not_checked", label: "Not checked", query: "state=new&owner=product&section=not_checked", empty: "Every proposal has been checked or is being checked." },
   { key: "approved", label: "Approved", query: "state=approved", empty: "Nothing has been approved yet." },
@@ -947,6 +947,43 @@ const isRecent = (iso) => {
   return age >= 0 && age <= AUTO_NOTICE_MS;
 };
 
+/** How often the Being checked list is read again while it shows a proposal (milliseconds). The server records an answer within seconds of the run ending; this only has to notice. */
+export const CHECK_WATCH_MS = 8000;
+export const CHECK_DONE_SENTENCE = "A check finished. Those proposals moved to New.";
+
+/**
+ * Re-reads one list while it is worth watching: `active()` says so (the Being checked filter, ready, with rows). Each tick reads, hands the answer to `apply`, and
+ * schedules the next only while `active()` still holds, so it stops on its own once the list is empty or the person leaves. Skipped while the page is hidden. A failed
+ * read keeps what is showing and is tried again. No DOM: timers and visibility are injected.
+ */
+export function createCheckWatch({ read, apply, active, every = CHECK_WATCH_MS, setT = setTimeout, clearT = clearTimeout, hidden = () => typeof document !== "undefined" && document.hidden }) {
+  let timer = null;
+  let stopped = false;
+  const schedule = () => {
+    if (timer === null && !stopped && active()) timer = setT(tick, every);
+  };
+  async function tick() {
+    timer = null;
+    if (stopped || !active()) return;
+    if (!hidden()) {
+      try {
+        apply(await read());
+      } catch {
+        // fx-swallow-ok: a failed read leaves the list showing as it is; the next tick asks again
+      }
+    }
+    schedule();
+  }
+  return {
+    start: schedule,
+    stop() {
+      stopped = true;
+      if (timer !== null) clearT(timer);
+      timer = null;
+    },
+  };
+}
+
 export function createInbox({ call = api, getRepo, onOpenWorkItem = () => {} }) {
   const view = h("div", { class: "pl-inbox-view" });
   const live = h("p", { class: "pl-sr", role: "status", "aria-live": "polite", "data-testid": "pl-inbox-live" });
@@ -973,6 +1010,29 @@ export function createInbox({ call = api, getRepo, onOpenWorkItem = () => {} }) 
   let loadedFor = null; // the repo id the rows belong to
   let autoStarted = []; // D#483 S5-b1a-2: items the repo's dial started on its own and announced, newest first: [{ id, title, workItemId }]
   let autostartOff = null; // D#483 S5-b1a-2: the server's own sentence while the weekly auto-start limit is off; null when it is on or could not be read
+
+  // While Being checked shows a proposal, its answer arrives on the server without any event this page hears: read the list again, quietly, until it empties.
+  const sig = (list) => list.map((r) => r.id + "|" + stampOf(r)).join(",");
+  const watch = createCheckWatch({
+    active: () => !destroyed && filter === "being_checked" && status === "ready" && rows.length > 0,
+    read: async () => {
+      const repo = getRepo();
+      const mine = seq;
+      if (!repo) return null;
+      const body = await call("GET", "/api/v1/proposals?repo_id=" + encodeURIComponent(repo.id) + "&" + query());
+      return mine === seq && repo.id === loadedFor ? body : null;
+    },
+    apply: (body) => {
+      if (!body || destroyed || filter !== "being_checked") return;
+      const next = Array.isArray(body.proposals) ? body.proposals.filter(validProposal) : [];
+      if (sig(next) === sig(rows)) return;
+      const left = rows.some((r) => !next.some((n) => n.id === r.id));
+      rows = next;
+      cursor = typeof body.next_cursor === "string" && body.next_cursor !== "" ? body.next_cursor : null;
+      paint();
+      if (left) announce(CHECK_DONE_SENTENCE);
+    },
+  });
 
   const gate = createRetryGate({
     onChange: (remaining) => {
@@ -1036,6 +1096,7 @@ export function createInbox({ call = api, getRepo, onOpenWorkItem = () => {} }) 
     }
     paint();
     if (status === "ready") {
+      watch.start();
       void loadEstimates(repo, mine);
       void loadAutostart(mine);
       void loadAutoStarted(repo, mine);
@@ -1469,6 +1530,7 @@ export function createInbox({ call = api, getRepo, onOpenWorkItem = () => {} }) 
     load: () => load(),
     destroy() {
       destroyed = true;
+      watch.stop();
       if (ac) ac.abort();
       gate.cancel();
       view.replaceChildren();

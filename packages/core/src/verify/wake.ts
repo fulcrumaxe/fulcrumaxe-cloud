@@ -13,6 +13,12 @@ export function wakeVerifyStage(): void {
   void markWorkPending('proposal-verify-sweep', { kick: true });
 }
 
+/** The claim verifier's run role (runner-protocol PROPOSAL_VERIFIER_ROLE): a proposal waits in "Being checked" until the sweep records this run's answer. */
+export const PROPOSAL_VERIFIER_RUN_ROLE = 'proposal-verifier';
+
+/** The discovery analyst's run role (runner-protocol DISCOVERY_ANALYST_ROLE): the docs-and-code analysis pass of the same sweep tick reads its answer. */
+export const DISCOVERY_ANALYST_RUN_ROLE = 'discovery-analyst';
+
 /** True for the run status moves that end a run. */
 export function isTerminalRunStatus(status: string): boolean {
   return status === 'succeeded' || status === 'failed' || status === 'timed_out' || status === 'killed_spend' || status === 'cancelled' || status === 'refused_spend';

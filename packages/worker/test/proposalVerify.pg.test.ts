@@ -505,6 +505,35 @@ describe("the proposal verifier sweep [pg]", { timeout: 120_000 }, () => {
     await ended(id);
   });
 
+  it("a kicked pass and a cron pass that overlap on a finished run record the proposal exactly once", async () => {
+    const { a, repoId } = await target();
+    const id = await proposal(a, repoId, "internal");
+    envelope = GOOD;
+    expect((await sweep()).started).toBeGreaterThanOrEqual(1);
+    await ended(id);
+    let recordCalls = 0;
+    // Hold the first pass inside its record step so the second one starts while it is still working on the same run.
+    beforeRecord = async () => {
+      recordCalls += 1;
+      await new Promise((r) => setTimeout(r, 300));
+    };
+    let both: ProposalVerifyCounts[];
+    try {
+      both = await Promise.all([sweep(), new Promise<void>((r) => setTimeout(r, 100)).then(() => sweep())]);
+    } finally {
+      beforeRecord = null;
+    }
+    expect(both.reduce((n, c) => n + c.recorded, 0)).toBe(1);
+    expect(recordCalls).toBe(1);
+    const p = await row(id);
+    expect(p).toMatchObject({ state: "new", verification: "partly_verified", verify_attempts: 0 });
+    const claims = (await admin.query("SELECT count(*)::int AS n FROM proposal_claims WHERE proposal_id = $1", [id])).rows[0].n;
+    // A pass after both changes nothing.
+    expect(await sweep()).toMatchObject({ recorded: 0 });
+    expect((await admin.query("SELECT count(*)::int AS n FROM proposal_claims WHERE proposal_id = $1", [id])).rows[0].n).toBe(claims);
+    expect(await runsOf(id)).toHaveLength(1);
+  });
+
   /** A verifier run of the repository started today holding `usd`: settled in the ledger, or still an open reservation. */
   async function spentToday(a: SeedRefs, repoId: string, usd: number, as: "ledger" | "open" | "settled_and_ledger"): Promise<void> {
     // Its proposal is internal-loop, so the sweep never lists it; only its run counts against the repository's day.
