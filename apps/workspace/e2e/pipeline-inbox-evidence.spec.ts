@@ -41,7 +41,7 @@ test.describe("D#483 S4-h: sections", () => {
     await expect(tid(page, "pl-inbox-empty")).toHaveText("Nothing is waiting for a decision. New proposals appear here once they've been checked.");
     await expect(tid(page, "pl-inbox-intro")).toHaveCount(0);
     const cases = [
-      ["being_checked", "We're checking these against your repository. They move to New when the check is done.", "Nothing is being checked right now."],
+      ["being_checked", "We're checking these against your repository. They move to New when the check is done. Usually done in about a minute.", "Nothing is being checked right now."],
       ["couldnt_confirm", "We couldn't confirm these against your repository. Read what didn't match before you approve one.", "Nothing here. Every proposal we checked was confirmed."],
       ["not_checked", null, "Every proposal has been checked or is being checked."],
     ] as const;

@@ -50,10 +50,32 @@ describe("a run reaching a terminal status (writeRunStatusOn)", () => {
     expect(kicks.filter((k) => k === "proposal-verify-sweep")).toEqual(["proposal-verify-sweep"]);
   });
 
-  it.each(["executor", "code-reviewer", "proposal-verifier", "discovery-analyst"])("a %s run that ends does nothing for the verify stage", async (role) => {
+  it.each(["executor", "code-reviewer"])("a %s run that ends does nothing for the verify stage", async (role) => {
     await finish(role, "succeeded");
     expect(entries.has("pending:proposal-verify-sweep")).toBe(false);
     expect(kicks).not.toContain("proposal-verify-sweep");
+  });
+
+  it.each(["succeeded", "failed", "timed_out", "cancelled"] as const)("a proposal-verifier run that ends %s marks and kicks the verify sweep", async (to) => {
+    await finish("proposal-verifier", to);
+    expect(entries.get("pending:proposal-verify-sweep")).toBe(NOW);
+    expect(kicks.filter((k) => k === "proposal-verify-sweep")).toEqual(["proposal-verify-sweep"]);
+  });
+
+  it.each(["succeeded", "failed", "timed_out", "cancelled"] as const)("a discovery-analyst run that ends %s marks and kicks the verify sweep", async (to) => {
+    await finish("discovery-analyst", to);
+    expect(entries.get("pending:proposal-verify-sweep")).toBe(NOW);
+    expect(kicks.filter((k) => k === "proposal-verify-sweep")).toEqual(["proposal-verify-sweep"]);
+  });
+
+  it("a proposal-verifier run that starts does not wake the sweep", async () => {
+    await finish("proposal-verifier", "running", "pending");
+    expect(kicks).not.toContain("proposal-verify-sweep");
+  });
+
+  it("a kick or store that throws never fails the status move for a proposal-verifier run", async () => {
+    setPendingHooks({ store: { get: async () => { throw new Error("down"); }, set: async () => { throw new Error("down"); }, delete: async () => {} }, kick: () => { throw new Error("down"); } });
+    await expect(finish("proposal-verifier", "succeeded")).resolves.toBeUndefined();
   });
 
   it("a deploy-verifier run that starts (not terminal) does not wake the stage", async () => {
