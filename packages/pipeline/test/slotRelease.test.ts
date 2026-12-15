@@ -23,6 +23,7 @@ describe("slot release (a stopped pull request holds no build slot)", () => {
     expect(sql).not.toMatch(/\$\d/);
     expect(holdsSlotSql("h", "$3::text[]")).toContain("h.stage = ANY($3::text[])");
     expect(sql).toContain("x.work_item_id = h.id");
+    expect(sql).toContain("nf.kind = 'merge_gate' AND nf.code = 'ready_human_merges'");
   });
 });
 
@@ -33,6 +34,9 @@ describe("the releasing stop codes", () => {
     expect(isPersonOnlyStop("escalated", "reviewer_fail")).toBe(true);
     for (const c of ["review", "reviewer_not_started", "merge_gate", "build_wait_timeout"]) expect(isPersonOnlyStop("stopped", c), c).toBe(false);
     expect(isPersonOnlyStop("stopped", null)).toBe(false);
+    expect(isPersonOnlyStop("merge_gate", "ready_human_merges")).toBe(true);
+    for (const c of ["merge_order_pending", "ready_to_merge", "merged", null]) expect(isPersonOnlyStop("merge_gate", c), String(c)).toBe(false);
+    expect(isPersonOnlyStop("stopped", "ready_human_merges")).toBe(false);
     expect(isPersonOnlyStop("review_started", "reviewer_environment")).toBe(false);
   });
 });

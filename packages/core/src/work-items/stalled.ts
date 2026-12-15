@@ -225,6 +225,7 @@ export function classifyStall(f: StallFacts): Stall | null {
   if (last !== null && last.kind === 'merge_dequeued' && (removedByPerson(last.reasons) || f.now.getTime() - last.at.getTime() > STALE_WAIT_MS)) {
     return { code: 'dequeued', why: DEQUEUED_SENTENCE, since: last.at };
   }
+  // The same answer frees the item's build slot (slotRelease.ts), so an item waiting here for a person never blocks other builds; the card and the slot agree that nothing the pipeline does moves it.
   if (last !== null && last.kind === 'merge_gate' && last.code === 'ready_human_merges') {
     const transient = blockingReasons(last.reasons);
     // Live bug 138: a public head the platform did not push (or that is not what was reviewed) is not a wait. Nothing asks again for it, and the cloud never records such a head for itself: a person merges on GitHub.

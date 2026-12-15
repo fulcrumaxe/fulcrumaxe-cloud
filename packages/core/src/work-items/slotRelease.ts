@@ -1,6 +1,10 @@
 /**
  * An item whose pull request is stopped for a person holds no build slot.
  *
+ * Three facts count as that stop: `escalated`, a `stopped` fact with one of the codes below, and the merge check's answer `ready_human_merges` (only a person can merge
+ * it, on GitHub). The last one is what an item at `review_passed` writes while it waits for that person, sometimes for weeks; before it counted, such an item held the
+ * only build slot of a runner repository and every other item on it waited (live bug 145).
+ *
  * A slot is for work that is moving. At the review stages (`pr_opened`, `changes_requested`, `review_passed`) the item normally waits on reviewers or on the merge
  * check; when the driver has stopped there and only a person can restart it, the slot would sit idle (on a runner repository held to one build, that stops every other
  * build on the repository). So such an item stops counting toward the repository and account limits while its stop is the newest thing on its record.
@@ -24,6 +28,7 @@ export const SLOT_RELEASING_STOP_CODES: readonly string[] = Object.freeze([
 
 /** True for a driver fact that only a person can restart (the facts `slotReleasedSql` looks for). */
 export function isPersonOnlyStop(kind: string, code: string | null): boolean {
+  if (kind === 'merge_gate' && code === 'ready_human_merges') return true;
   return kind === 'escalated' || (kind === 'stopped' && code !== null && (SLOT_RELEASING_STOP_CODES.includes(code) || code.startsWith('not_started_')));
 }
 
@@ -34,7 +39,7 @@ const quoted = (xs: readonly string[]): string => xs.map((x) => `'${x}'`).join('
 
 /**
  * SQL (a boolean expression) that is true when the work item row `alias` is released: at a release stage and its newest driver fact (not a sweep note) is either an
- * `escalated` fact (handed to a person) or a `stopped` fact with one of the codes above. `alias` is a trusted identifier from the caller's own query, never input.
+ * `escalated` fact (handed to a person), a `merge_gate` fact `ready_human_merges` (a person merges) or a `stopped` fact with one of the codes above. `alias` is a trusted identifier from the caller's own query, never input.
  * The expression takes no parameters.
  */
 export function slotReleasedSql(alias: string): string {
@@ -44,7 +49,7 @@ export function slotReleasedSql(alias: string): string {
        WHERE x.account_id = ${alias}.account_id AND x.work_item_id = ${alias}.id AND x.kind NOT IN (${quoted(SWEEP_ONLY_KINDS)})
        ORDER BY x.seq DESC LIMIT 1
     ) nf
-     WHERE nf.kind = 'escalated' OR (nf.kind = 'stopped' AND (nf.code IN (${quoted(SLOT_RELEASING_STOP_CODES)}) OR nf.code LIKE 'not\\_started\\_%'))
+     WHERE nf.kind = 'escalated' OR (nf.kind = 'merge_gate' AND nf.code = 'ready_human_merges') OR (nf.kind = 'stopped' AND (nf.code IN (${quoted(SLOT_RELEASING_STOP_CODES)}) OR nf.code LIKE 'not\\_started\\_%'))
   ))`;
 }
 
