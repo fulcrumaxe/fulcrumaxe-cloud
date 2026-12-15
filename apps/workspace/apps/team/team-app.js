@@ -657,10 +657,12 @@ function mountApp(contentEl, launchArg) {
     swap("op-dials", opDials, o.dials && { ...o.dials, asOf: "" }, () => (o.dials ? [listHead(OP_WORDS.dials, o.dials, "dials-head", "tm-dials-asof"),
       o.dials.failed ? h("p", { class: "tm-muted", "data-testid": "tm-dials-failed" }, OP_WORDS.listFailed) : null,
       o.dials.rows.length ? h("ul", { class: "tm-list", role: "list" }, o.dials.rows.map((r) => {
-        const choose = h("select", { class: "tm-select", "data-gate": "1", "data-testid": "tm-dial-select", "data-focus": "dial-" + r.type, "aria-label": r.label }, r.options.map((x) => h("option", { value: x.value, selected: x.value === r.value }, x.label)));
+        const choose = h("select", { class: "tm-select", "data-gate": "1", "data-testid": "tm-dial-select", "data-focus": "dial-" + r.type, "aria-label": r.label, onChange: () => paint() }, r.options.map((x) => h("option", { value: x.value, selected: x.value === r.value }, x.label)));
         const now = r.options.find((x) => x.value === r.value);
-        return h("li", { class: "tm-item", "data-testid": "tm-dial", "data-dial": r.type }, h("span", { class: "tm-role" }, r.label), " ",
-          r.adjustable ? [choose, gated({ "data-testid": "tm-dial-apply", "data-focus": "apply-" + r.type, "aria-label": OP_WORDS.apply + ": " + r.label }, () => ops.saveDial(r.type, choose.value), OP_WORDS.apply)] : h("span", { class: "tm-state" }, now ? now.label : r.value));
+        return h("li", { class: "tm-item", "data-testid": "tm-dial", "data-dial": r.type, "data-saved": r.value }, h("span", { class: "tm-role" }, r.label), " ",
+          r.adjustable ? [choose, gated({ "data-testid": "tm-dial-apply", "data-focus": "apply-" + r.type, "aria-label": OP_WORDS.apply + ": " + r.label }, () => ops.saveDial(r.type, choose.value), OP_WORDS.apply),
+            h("span", { class: "tm-muted", id: "tm-dial-same-" + r.type, hidden: true }, OP_WORDS.dialSame),
+            h("span", { class: "tm-muted", "data-testid": "tm-dial-status", "aria-live": "polite" })] : h("span", { class: "tm-state" }, now ? now.label : r.value));
       })) : o.dials.failed ? null : h("p", { class: "tm-muted", "data-testid": "tm-dials-empty" }, o.dials.empty)] : null));
     // The as-of words tick every minute; they are set in place, so a list is not rebuilt (and an unapplied choice in it not lost) just for the clock.
     for (const [part, key, id] of [[o.commands, opCmds, "tm-cmds-asof"], [o.dials, opDials, "tm-dials-asof"]]) {
@@ -681,6 +683,22 @@ function mountApp(contentEl, launchArg) {
       }
     }
     for (const el of opWrap.querySelectorAll("[data-sw]")) el.setAttribute("aria-disabled", o.sw.why || o.saving ? "true" : "false");
+    // Per dial row, set in place so an unapplied choice is never rebuilt away: the status of the row just applied, and Apply held while the choice is the saved one.
+    lastDialRow = o.dialRow;
+    syncDials(!!o.reason || o.saving);
+  }
+  let lastDialRow = null;
+  function syncDials(saving) {
+    for (const li of opDials.querySelectorAll("[data-dial]")) {
+      const btn = li.querySelector('[data-testid="tm-dial-apply"]'), sel = li.querySelector("select"), st = li.querySelector('[data-testid="tm-dial-status"]');
+      if (!btn || !sel || !st) continue;
+      const type = li.getAttribute("data-dial"), row = lastDialRow && lastDialRow.type === type ? lastDialRow : null;
+      setText(st, row ? row.text : "");
+      const same = sel.value === li.getAttribute("data-saved");
+      if (same || (row && row.busy)) btn.setAttribute("aria-disabled", "true");
+      if (same && !saving) btn.setAttribute("aria-describedby", "tm-dial-same-" + type);
+      if (row && row.busy) btn.setAttribute("aria-busy", "true"); else btn.removeAttribute("aria-busy");
+    }
   }
 
   for (const ev of ["pointerdown", "keydown", "wheel"]) root.addEventListener(ev, () => team.watch.touch(), { passive: true, signal: ac.signal }); // real input keeps the live view's idle clock running

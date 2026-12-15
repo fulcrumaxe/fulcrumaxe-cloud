@@ -1413,6 +1413,20 @@ describe("operate: the three engine dials", () => {
     const refused = await operating({ ["POST " + dialUrl(REPO_A)]: fail(422, "validation_failed") });
     await refused.t.operate.saveDial("engine_spec_ready", "announce");
     expect(refused.t.state.op.notice).toBe(OP_WORDS.dialRefused);
+    // The row beside Apply says the same: saved on success, the failure sentence on a refusal, and it names the row applied.
+    expect(t.view().operate.dialRow).toEqual({ type: "engine_merge", text: OP_WORDS.dialRowSaved, busy: false });
+    expect(refused.t.view().operate.dialRow).toEqual({ type: "engine_spec_ready", text: OP_WORDS.dialRefused, busy: false });
+  });
+  it("while a dial saves its row says so and is busy; a press that is locked out leaves the row alone", async () => {
+    let release;
+    const { t } = await operating({ ["POST " + dialUrl(REPO_A)]: () => new Promise((r) => { release = () => r(F.dials()); }) });
+    const p = t.operate.saveDial("engine_merge", "act");
+    await Promise.resolve();
+    expect(t.view().operate.dialRow).toEqual({ type: "engine_merge", text: OP_WORDS.dialRowSaving, busy: true });
+    expect(await t.operate.saveDial("engine_spawn", "act")).toBe(false); // one save at a time
+    expect(t.view().operate.dialRow.type).toBe("engine_merge");
+    release();
+    await p;
   });
   it("a dial the server will not let this person move shows its value and no control", async () => {
     const { t } = await operating({ ["GET " + dialsUrl(REPO_A)]: F.dials({ dials: [F.dial("engine_merge", { adjustable: false })] }) });
