@@ -591,6 +591,36 @@ describe('D#483 P1: approve route', () => {
     });
   });
 
+  it('bug 136: an old open start with no live run is answered failed (never started), is announced again, and keeps its row; a live run or a young row is untouched', async () => {
+    const p = await person('owner');
+    const item = await seedIssueItem(p.accountId);
+    const r1 = await post(p, `/work-items/${item}/approve`);
+    const first = (await r1.json()) as Accepted;
+    expect(r1.status).toBe(202);
+    const getAction = async () =>
+      (await handleApiRequest(new Request(`http://localhost/api/v1/run-actions/${first.action_id}`, { headers: { cookie: `${SESSION_COOKIE_NAME}=${await signSession(p)}` } }), appUserPool, platformOpsPool, ROUTES).then((r) => r.json())) as { state: string; error_code: string | null };
+    expect((await getAction()).state).toBe('accepted');
+    await admin.query(`SELECT set_config('session_replication_role', 'replica', false)`);
+    await admin.query(`UPDATE run_action_requests SET created_at = now() - interval '40 minutes' WHERE id = $1`, [first.action_id]);
+    await admin.query(`SELECT set_config('session_replication_role', 'origin', false)`);
+    // old, but a run of the item is live: still a start
+    const run = await seedRun(p.accountId, item, 'running');
+    expect((await getAction()).state).toBe('accepted');
+    const live = await post(p, `/work-items/${item}/approve`);
+    expect(live.status).toBe(409);
+    await admin.query(`UPDATE agent_runs SET status = 'failed' WHERE id = $1`, [run]);
+    // old, no live run: failed / start_stale on the read, and the press announces the same row again and answers failed
+    expect(await getAction()).toMatchObject({ state: 'failed', error_code: 'start_stale' });
+    signal.sent.length = 0;
+    const again = await post(p, `/work-items/${item}/approve`);
+    expect(((await again.json()) as Accepted)).toEqual({ action_id: first.action_id, state: 'failed' });
+    expect(signal.sent.map((m) => m.actionId)).toEqual([first.action_id]);
+    // nothing was written: the row still says accepted, and no second request or audit row exists
+    expect((await admin.query<{ state: string }>('SELECT state FROM run_action_requests WHERE id = $1', [first.action_id])).rows[0]!.state).toBe('accepted');
+    expect(await rowCount(p.accountId)).toBe(1);
+    expect(await auditCount(p.accountId)).toBe(1);
+  });
+
   it('a second approval while the first is still live returns the same action_id and writes nothing new', async () => {
     const p = await person('owner');
     const item = await seedIssueItem(p.accountId);

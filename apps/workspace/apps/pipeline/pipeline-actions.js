@@ -2118,6 +2118,8 @@ approveSay("Started. Reviewers are checking the pull request now, and the card m
 // D#483: the build was accepted but has no build slot yet. The card's own banner says why and what holds the slot.
 approveSay("Approved, but the build has not started: it is waiting for a build slot. The reason is on this card, and the build starts by itself when a slot is free.", "waiting_for_slot");
 approveSay("The agents are already working on this one.", "already_running");
+// Bug 136: a start that no run or round ever followed. Never "Started": nothing is running, and the button is back.
+approveSay("Nothing is running for this. The start did not begin a run. Press the button to try again; if it can't start, the card says why.", "start_stopped", "start_stale");
 approveSay("This item can't be started from here any more. It has already moved on, or it has no GitHub issue behind it.", "not_approvable", "not_found");
 approveSay("This item isn't linked to a repository, so nothing can be started.", "no_repo");
 approveSay("This pull request conflicts with its base branch and the cloud can't update it itself: its update rounds are used up, or the public copy is not one the cloud can update. Nothing was started. Update the branch on GitHub, or merge or close the pull request there.", "conflict_round_unavailable");
@@ -2216,6 +2218,8 @@ export const actionPath = (id) => "/api/v1/run-actions/" + encodeURIComponent(id
 export const FOLLOW_POLLS = 8;
 export const FOLLOW_GAP_MS = 700;
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+/** Bug 136: how long a "Started" may stand with no run of the item live. A run appears within seconds of an accepted start; past this, the start began nothing. */
+export const STARTED_GRACE_MS = 120000;
 
 /**
  * What the worker answered for an accepted request: `refusal` is the error code it refused with (or null: done, or still going after the reads; a failed read is
@@ -2245,10 +2249,19 @@ export async function followAccepted(call, sleep, accepted) {
 }
 
 /** The logic (no DOM): one state per open card, `phase` idle | sending | started | error. */
-export function createApprove({ call = api, onChange = () => {}, sleep = pause } = {}) {
+export function createApprove({ call = api, onChange = () => {}, sleep = pause, now = Date.now, schedule = setTimeout } = {}) {
   let st = { itemId: null, phase: "idle", text: "" };
+  // Bug 136: when this card's "Started" was shown, and whether a run of the item has been live since. Kept beside `st`, not in it.
+  let startedAt = 0;
+  let sawLive = false;
   const set = (next) => {
     st = next;
+    if (next.phase === "started" && !next.forRuns) {
+      startedAt = now();
+      sawLive = false;
+      // Repaint once the grace is over, so a start no run followed does not stand until something else redraws the card.
+      schedule(() => onChange(), STARTED_GRACE_MS + 50);
+    }
     onChange();
   };
 
@@ -2261,6 +2274,24 @@ export function createApprove({ call = api, onChange = () => {}, sleep = pause }
     /** A different card was opened (or the card was closed): start fresh. */
     reset(itemId = null) {
       st = { itemId, phase: "idle", text: "" };
+    },
+    /**
+     * Bug 136: what the card shows, with "Started" counted only while a run of the item is live (`liveRun`), or while the start is young enough for its run to
+     * appear. A run that was live and has ended clears the sentence (the card says what happened). A start with no run after the grace becomes a plain stopped
+     * sentence and the button is back. A build waiting for a slot and a click on waiting runs are not starts and stay as they are.
+     */
+    effective(item, liveRun = false) {
+      if (!item || st.itemId !== item.id || st.phase !== "started" || st.forRuns || st.text === APPROVE_SENTENCES.waiting_for_slot) return st;
+      if (liveRun === true) {
+        sawLive = true;
+        return st;
+      }
+      if (sawLive) {
+        st = { itemId: item.id, phase: "idle", text: "" };
+        return st;
+      }
+      if (now() - startedAt > STARTED_GRACE_MS) st = { itemId: item.id, phase: "stopped", text: APPROVE_SENTENCES.start_stopped };
+      return st;
     },
     /** True while the note below the button belongs to a click on waiting runs rather than to a stage start. */
     get forRuns() {
@@ -2302,7 +2333,7 @@ export function createApprove({ call = api, onChange = () => {}, sleep = pause }
 
 /** The button and its sentence for the open card. */
 export function approveView(item, approver, liveRun = false, waiting = null) {
-  const st = approver.state;
+  const st = approver.effective(item, liveRun);
   const mine = st.itemId === item.id ? st : { phase: "idle", text: "" };
   // Runner runs wait for this person (`waiting` is the runs panel): the same button approves them. With none left, only the answer stays.
   if (waiting && (waiting.approvableCount() > 0 || mine.forRuns)) {

@@ -410,6 +410,7 @@ function mountApp(contentEl, launchArg) {
   const approveSlot = h("div", { "data-testid": "pl-approve-slot" });
   function syncApprove() {
     const live = !!runs && runs.hasLive();
+    if (openItem) approver.effective(openItem, live); // a "Started" counts only while a run is live (bug 136); the live flag is read here even while the button is hidden
     // Runner runs waiting for this person's go-ahead also make the button show: it approves them (a pending run counts as live, so canApprove alone hid it).
     const waiting = !!runs && (runs.approvableCount() > 0 || (approver.forRuns && approver.state.itemId === (openItem && openItem.id)));
     // dom-insert-ok: approveView always returns an element

@@ -11,6 +11,7 @@ import { SESSION_LIMITS } from "../ratelimit/session.js";
 import { maxFixRounds } from "@fx/spend";
 import { advanceActionFor, FOLLOW_UP_CHILD_START_SUPPORTED } from "@fx/core/src/work-items/advance.js";
 import { specOfItemSql } from "@fx/core/src/work-items/stages.js";
+import { START_STALE_CODE, isStaleStart } from "@fx/core/src/runActions/staleStart.js";
 import { SubItemApprovalError } from "@fx/core/src/decisions/approveSubItem.js";
 import { readReviewHold } from "@fx/core/src/work-items/reviewHold.js";
 import {
@@ -77,6 +78,20 @@ const ACCEPTED_TEXT =
   "Answers 202 `{ action_id, state }`, not a 200 with settled amounts: the final state arrives as the `run.status_changed` event and through `GET /api/v1/run-actions/{id}`. " +
   "A second cancel of the same live target returns the same `action_id`. A request carrying an `Idempotency-Key` that was already used replays its original `action_id` (with `Idempotent-Replayed: true`) and current `state`, even after the target has stopped. ";
 const STOPPED_TEXT = "409 `not_cancellable`: nothing left to cancel. Clients should treat it as already stopped. ";
+
+/**
+ * Bug 136: the open start request of an item, when it is a stale one (an old row nothing took up, with no run of the item live). Read at answer time; nothing is written.
+ * `null` for any other row, so a live start is answered exactly as before.
+ */
+async function staleStartCode(ctx: RouteContext, row: { kind: string; state: string; target_id: string; created_at: Date }): Promise<typeof START_STALE_CODE | null> {
+  if (row.state !== "accepted" && row.state !== "claimed") return null;
+  const { accountId, userId, tokenId } = ctx.principal;
+  const live = await withTenant(ctx.pool, accountId, userId, tokenId, async (client) => {
+    const { rows } = await client.query<{ n: string }>("SELECT count(*) AS n FROM agent_runs WHERE work_item_id = $1 AND NOT (status = ANY($2::text[]))", [row.target_id, TERMINAL_RUN_STATUSES]);
+    return Number(rows[0]!.n);
+  });
+  return isStaleStart({ kind: row.kind, state: row.state, createdAt: row.created_at }, live, new Date()) ? START_STALE_CODE : null;
+}
 
 export const notFound = () => new NotFoundError("not found");
 
@@ -303,6 +318,16 @@ async function approve(ctx: RouteContext, id: string) {
     { signal },
   ).catch(mapDbError);
   if (result.replayed) ctx.markReplayed?.();
+  // Bug 136: a press that was answered with an old open request nothing took up. Ask the worker to perform it again (it settles it: a round, or a closed refusal),
+  // and answer it as stopped now, never as started.
+  if (result.replayed && (result.state === "accepted" || result.state === "claimed")) {
+    const open = await withTenant(ctx.pool, accountId, userId, tokenId, async (client) => (await client.query<{ kind: string; state: string; target_id: string; created_at: Date }>("SELECT kind, state, target_id, created_at FROM run_action_requests WHERE id = $1", [result.actionId])).rows[0]);
+    if (open && (await staleStartCode(ctx, open)) !== null) {
+      const { announceNewRunAction } = await import("@fx/core/src/runActions/index.js");
+      await announceNewRunAction({ signal }, { actionId: result.actionId, accountId, kind: "advance_work_item" });
+      return { action_id: result.actionId, state: "failed" as (typeof STATES)[number] };
+    }
+  }
   // A split parent's approval starts its planned PRs that can start now, in this person's name (the parent never builds). Best-effort: the approval has
   // committed and stands whatever this does, so every step of it (the imports, the approver, the launches) is inside this one try. Loaded here:
   // subItemApprovals.ts imports this file. The approver is asked for only once a ready planned PR is found.
@@ -431,13 +456,15 @@ export const runActionRoutes: RouteEntry[] = [
         return rows[0];
       });
       if (!row) throw notFound();
+      // Bug 136: an old start nothing took up reads as failed, with a closed code, whatever the row still says.
+      const stale = await staleStartCode(ctx, row);
       return {
         action_id: row.id,
         kind: row.kind,
         target_id: row.target_id,
-        state: row.state,
+        state: stale === null ? row.state : "failed",
         outcome: row.outcome,
-        error_code: row.error_code,
+        error_code: stale ?? row.error_code,
         created_at: row.created_at.toISOString(),
         finished_at: row.finished_at?.toISOString() ?? null,
       };
