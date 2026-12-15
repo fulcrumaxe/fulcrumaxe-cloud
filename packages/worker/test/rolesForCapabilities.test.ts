@@ -17,3 +17,12 @@ describe("rolesForCapabilities and the deploy verifier", () => {
     }
   });
 });
+
+/** Bug 135: the UX designer seat is a capability-gated role, so routing (which peer may take a held run) never lists it for a runner that did not advertise `ux_designer_v1`. */
+describe("rolesForCapabilities and the ux-designer seat", () => {
+  const roles = ["ux-designer", "executor"];
+  it("keeps it only for a runner listing ux_designer_v1", () => {
+    expect(rolesForCapabilities(roles, ["ux_designer_v1"])).toEqual(["ux-designer", "executor"]);
+    for (const caps of [[], ["proposal_verifier", "discovery_analyst", "survey_v1"], null, undefined]) expect(rolesForCapabilities(roles, caps), String(caps)).toEqual(["executor"]);
+  });
+});

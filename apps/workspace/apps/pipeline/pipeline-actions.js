@@ -19,6 +19,8 @@ import { apiFetch, createSseParser } from "../../core/cloud-live.js";
 
 export const LIVE_STATUSES = ["pending", "running", "paused"];
 export const RETRYABLE_STATUSES = ["failed", "timed_out", "killed_spend", "refused_spend", "cancelled"];
+/** Refusal codes no retry can ever change: the role can never run on this runner. The run stays in the list with its words, with no Retry button (bug 135). */
+export const NEVER_RETRY_REASONS = ["role_not_runner_eligible"];
 const TERMINAL = ["succeeded", ...RETRYABLE_STATUSES];
 export const STATUS_WORDS = {
   pending: "Waiting to start", running: "Running", paused: "Paused", succeeded: "Succeeded", failed: "Failed",
@@ -104,7 +106,7 @@ export function controlsFor(run, runs, pending = false) {
   const newest = runs.find((r) => r.role === run.role);
   return {
     cancel: LIVE_STATUSES.includes(run.status),
-    retry: RETRYABLE_STATUSES.includes(run.status) && !!newest && newest.id === run.id,
+    retry: RETRYABLE_STATUSES.includes(run.status) && !NEVER_RETRY_REASONS.includes(run.failure_reason) && !!newest && newest.id === run.id,
   };
 }
 

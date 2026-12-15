@@ -12,7 +12,8 @@ import {
   unwiredRunnerLimits,
   type RepoVisibility,
 } from "../src/targets/runnerTarget.js";
-import { seedAccount, seedRepo } from "./helpers/seed.js";
+import { insertRunner } from "@fx/db/test/helpers/runnerFixtures.js";
+import { seedAccount, seedMember, seedRepo } from "./helpers/seed.js";
 import { createFakeJobIssuer, createFakeRunnerLimits, createFakeVisibility } from "./helpers/runnerTargetFakes.js";
 import { pgHarness } from "./helpers/pgHarness.js";
 
@@ -72,6 +73,54 @@ describe("RunnerTarget [pg]", () => {
       },
     );
 
+    // Bug 135: the UX designer seat is gated by `ux_designer_v1`. A runner built before the role parses the claim reply strictly and fails it whole, so the run would end as `runner_lost`; with no runner
+    // that listed the capability (and covers this repo and role) the start is refused up front as `no_capable_runner`, before a row exists, and precheck and admit agree.
+    describe("the ux-designer seat needs a runner that listed ux_designer_v1", () => {
+      async function runnerOf(w: { accountId: string; repoId: string }, o: { caps: string[] | null; repos?: string[]; roles?: string[]; revoked?: boolean }): Promise<void> {
+        const userId = randomUUID();
+        await seedMember(db.admin, w.accountId, userId);
+        const id = await insertRunner(db.admin, w.accountId, userId);
+        await db.admin.query("UPDATE runners SET allowed_repo_ids = $2::uuid[], allowed_roles = $3::text[], revoked_at = CASE WHEN $4::boolean THEN now() ELSE NULL END WHERE id = $1", [id, o.repos ?? [w.repoId], o.roles ?? [], o.revoked === true]);
+        if (o.caps !== null) await db.admin.query("INSERT INTO runner_capabilities (runner_id, account_id, capabilities) VALUES ($1, $2, $3::text[])", [id, w.accountId, o.caps]);
+      }
+      const both = async (w: { accountId: string; repoId: string }) => {
+        const t = target(db.runWriterPool).target;
+        const run = await insertRun(w, { role: "ux-designer" });
+        return { pre: await t.precheck({ accountId: w.accountId, repoId: w.repoId, role: "ux-designer" }), admit: await t.admit(run, db.admin) };
+      };
+
+      it("is admitted when a runner of the account that covers the repo and the role listed ux_designer_v1, and precheck agrees", async () => {
+        const w = await world();
+        await runnerOf(w, { caps: ["proposal_verifier", "ux_designer_v1"] });
+        expect(await both(w)).toEqual({ pre: { ok: true }, admit: { admitted: true } });
+      });
+
+      it.each([
+        ["no runner at all", () => []],
+        ["a runner with no capability row (it never said hello)", () => [{ caps: null }]],
+        ["a runner that listed the other gated roles but not this one", () => [{ caps: ["proposal_verifier", "discovery_analyst", "survey_v1"] }]],
+        ["a revoked runner that listed it", () => [{ caps: ["ux_designer_v1"], revoked: true }]],
+        ["a runner whose roles leave the seat out", () => [{ caps: ["ux_designer_v1"], roles: ["executor"] }]],
+        ["a runner whose repos leave this repo out", () => [{ caps: ["ux_designer_v1"], repos: [randomUUID()] }]],
+      ])("is refused as no_capable_runner with %s, before a row is written and before any spend", async (_name, runners) => {
+        const w = await world();
+        for (const r of runners()) await runnerOf(w, r as { caps: string[] | null });
+        const { pre, admit } = await both(w);
+        expect(pre).toEqual({ ok: false, reason: "no_capable_runner" });
+        expect(admit).toEqual({ admitted: false, reason: "no_capable_runner" });
+        expect(isAdmitDenyReason("no_capable_runner")).toBe(true);
+      });
+
+      it("another account's capable runner does not count, and a role with no gate (docs-writer) never asks", async () => {
+        const w = await world();
+        const other = await world();
+        await runnerOf(other, { caps: ["ux_designer_v1"], repos: [w.repoId] });
+        expect((await both(w)).admit).toEqual({ admitted: false, reason: "no_capable_runner" });
+        const t = target(db.runWriterPool).target;
+        expect(await t.admit(await insertRun(w, { role: "docs-writer" }), db.admin)).toEqual({ admitted: true });
+      });
+    });
+
     it.each(["researcher", "browser-tester", "feedback-scanner", "incident-commander"])("%s is refused as role_not_runner_eligible, before the repo is asked about", async (role) => {
       const w = await world();
       const run = await insertRun(w, { role });
@@ -96,7 +145,7 @@ describe("RunnerTarget [pg]", () => {
       expect([...RUNNER_TARGET_ROLES].sort()).toEqual(
         [
           "executor", "project-manager", "technical-architect", "product-owner", "cost-analyst", "performance-expert",
-          "security-expert", "docs-writer", "accessibility-reviewer",
+          "security-expert", "docs-writer", "accessibility-reviewer", "ux-designer",
           "code-reviewer", "security-reviewer", "acceptance-tester", "debater", "proposal-verifier", "discovery-analyst", "deploy-verifier", "project-surveyor",
         ].sort(),
       );
@@ -227,7 +276,7 @@ describe("RunnerTarget [pg]", () => {
     });
 
     it("every reason admit can give is a member of the closed AdmitDenyReason set", () => {
-      for (const reason of ["runner_daily_limit", "public_repo", "repo_visibility_unknown", "role_not_runner_eligible"]) {
+      for (const reason of ["runner_daily_limit", "public_repo", "repo_visibility_unknown", "role_not_runner_eligible", "no_capable_runner"]) {
         expect(isAdmitDenyReason(reason), reason).toBe(true);
       }
     });

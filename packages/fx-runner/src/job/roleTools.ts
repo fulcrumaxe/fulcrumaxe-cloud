@@ -34,6 +34,7 @@ const ENTRY_FOR_ROLE: Readonly<Record<(typeof RUNNER_ELIGIBLE_ROLES)[number], re
   "security-expert": LOOK_ONLY,
   "docs-writer": LOOK_ONLY,
   "accessibility-reviewer": LOOK_ONLY,
+  "ux-designer": LOOK_ONLY,
   "code-reviewer": REVIEWER,
   "security-reviewer": REVIEWER,
   "acceptance-tester": REVIEWER,

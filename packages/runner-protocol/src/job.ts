@@ -45,7 +45,7 @@ export const MAX_JOB_MEMORY_BYTES = 8192;
  */
 export const RUNNER_ELIGIBLE_ROLES = [
   "executor", "project-manager", "technical-architect", "product-owner", "cost-analyst",
-  "performance-expert", "security-expert", "docs-writer", "accessibility-reviewer",
+  "performance-expert", "security-expert", "docs-writer", "accessibility-reviewer", "ux-designer",
   "code-reviewer", "security-reviewer", "acceptance-tester", "debater", PROPOSAL_VERIFIER_ROLE,
   DISCOVERY_ANALYST_ROLE, DEPLOY_VERIFIER_ROLE, SURVEY_ROLE,
 ] as const;
@@ -74,7 +74,7 @@ export const jobCarriesPinnedCommit = (role: string): boolean => PINNED_COMMIT_J
  * role out for a runner that did not advertise the capability on its latest hello. A role not named here needs none.
  * D#6 RUNNER-WAKE R3a: `wake_v1` gates no role. It tells the cloud the runner can read a `wake` grant on its hello and claim replies (wake.ts).
  */
-export const RUNNER_CAPABILITIES = ["proposal_verifier", "wake_v1", "plane_merge_v1", "memory_limit_v1", "plane_merge_queue_v1", "discovery_analyst", "conflict_facts_v1", "ordered_facts_v1", "tip_publish_v1", "mem_proposal_v1", BROWSER_CHROME_CAPABILITY, DEPLOY_ORDER_CAPABILITY, BROWSER_PLAYWRIGHT_CAPABILITY, "overlap_facts_v1", "engine_bridge_v1", "sandbox_commands_v1", "device_register_v1", "project_setup_v1", "survey_v1", "machine_login_v1", "repo_token_refresh_v1", "watch_mode_v1", "kvm_fact_v1", "preflight_v1", "heartbeat_inventory_v1", "engine_lease_v1", "survey_public_v1", "twin_v1", "platform_fact_v1", "engine_carry_v1", "gh_login_v1", "engine_session_v1", "app_backend_v1", "app_publish_v1", "engine_migrate_layout_v1", "engine_two_repo_v1", "mem_sync_v1", "mem_restore_v1", "engine_token_login_v1"] as const;
+export const RUNNER_CAPABILITIES = ["proposal_verifier", "wake_v1", "plane_merge_v1", "memory_limit_v1", "plane_merge_queue_v1", "discovery_analyst", "conflict_facts_v1", "ordered_facts_v1", "tip_publish_v1", "mem_proposal_v1", BROWSER_CHROME_CAPABILITY, DEPLOY_ORDER_CAPABILITY, BROWSER_PLAYWRIGHT_CAPABILITY, "overlap_facts_v1", "engine_bridge_v1", "sandbox_commands_v1", "device_register_v1", "project_setup_v1", "survey_v1", "machine_login_v1", "repo_token_refresh_v1", "watch_mode_v1", "kvm_fact_v1", "preflight_v1", "heartbeat_inventory_v1", "engine_lease_v1", "survey_public_v1", "twin_v1", "platform_fact_v1", "engine_carry_v1", "gh_login_v1", "engine_session_v1", "app_backend_v1", "app_publish_v1", "engine_migrate_layout_v1", "engine_two_repo_v1", "mem_sync_v1", "mem_restore_v1", "engine_token_login_v1", "ux_designer_v1"] as const;
 /** D#587 B-7b: a runner that lists it can receive signed sandbox commands on its claim reply and ack them on its next claim (sandboxCommands.ts). It gates no role and needs protocol 21. */
 export const SANDBOX_COMMAND_CAPABILITY = "sandbox_commands_v1" as const;
 /**
@@ -214,8 +214,14 @@ export const ENGINE_TOKEN_LOGIN_CAPABILITY = "engine_token_login_v1" as const;
  * its build registers the handler, so a runner that can sync memories up but cannot yet restore them is never handed the job (it would hold its one delivered job until it expired). It needs `mem_sync_v1` and protocol 22.
  */
 export const MEM_RESTORE_CAPABILITY = "mem_restore_v1" as const;
+/**
+ * Bug 135: `ux_designer_v1` gates the `ux-designer` panel seat (`RUNNER_CAPABILITY_FOR_ROLE`). A runner built before the role was runner-eligible parses the whole claim reply strictly and refuses a job whose `role`
+ * is not in its closed enum (`invalid_reply`), so the cloud offers the role only to a runner whose latest hello listed this, and a cloud older than the value refuses the hello and the runner drops it.
+ * It is a hello capability, not a protocol bump: the protocol version does not move.
+ */
+export const UX_DESIGNER_CAPABILITY = "ux_designer_v1" as const;
 export type RunnerCapability = (typeof RUNNER_CAPABILITIES)[number];
-export const RUNNER_CAPABILITY_FOR_ROLE: Readonly<Partial<Record<(typeof RUNNER_ELIGIBLE_ROLES)[number], RunnerCapability>>> = Object.freeze({ [PROPOSAL_VERIFIER_ROLE]: "proposal_verifier", [DISCOVERY_ANALYST_ROLE]: "discovery_analyst", [SURVEY_ROLE]: SURVEY_CAPABILITY });
+export const RUNNER_CAPABILITY_FOR_ROLE: Readonly<Partial<Record<(typeof RUNNER_ELIGIBLE_ROLES)[number], RunnerCapability>>> = Object.freeze({ [PROPOSAL_VERIFIER_ROLE]: "proposal_verifier", [DISCOVERY_ANALYST_ROLE]: "discovery_analyst", [SURVEY_ROLE]: SURVEY_CAPABILITY, "ux-designer": UX_DESIGNER_CAPABILITY });
 /**
  * D#749 V2c-1: a role that needs ANY ONE of several capabilities. The deploy verifier runs with either browser method, so a runner that lists neither never sees the role. Which of the two a given
  * job needs is the job's own signed `browser_method` (`BROWSER_CAPABILITY_FOR_METHOD`), which the claim's candidate query compares with the runner's list.
@@ -239,6 +245,8 @@ export const JOB_CLASS_BY_ROLE: Readonly<Record<(typeof RUNNER_ELIGIBLE_ROLES)[n
   "security-expert": "light",
   "docs-writer": "light",
   "accessibility-reviewer": "light",
+  // Bug 135: a panel seat on a UI discussion. It reads the checkout and answers with a comment (wireframe text), so it is light like the other seats.
+  "ux-designer": "light",
   // Heavy: the code reviewer runs the changed packages' test suites (its role card makes that mandatory), like the acceptance tester.
   // Live OOM 10-24: a code-reviewer run under the 2 GB light budget was killed at ~2 GB peak. The security reviewer only reads (635 MB peak), so it stays light.
   "code-reviewer": "heavy",
