@@ -161,6 +161,8 @@ export function hostDenyRules(i: HostPermissionInput): string[] {
     ...editAndWrite(`${C}/hooks/**`),
     // D#587 bug 116: the host runs the engine's poll, reader and ask scripts from here on a layout 2 install, outside the classifier: the host's file tools must not write them
     ...editAndWrite(`${C}/${ENGINE_DIR_V2}/**`),
+    // CWE-427: the checkout's `.venv/bin` leads the PATH of the python3 children the host runs (venvPath.ts), and python loads `.pth` files, `sitecustomize` and `pyvenv.cfg` from the venv, so a write there would run code outside the classifier. It is the only checkout path that feeds those children (no PYTHONPATH or node_modules/.bin is set)
+    ...editAndWrite(`${C}/.venv/**`),
   );
   for (const d of dirs) for (const file of HOST_STATE_FILES) rules.push(...editAndWrite(`${d}/${file}`));
   // D#587 bug 98: the `gh` script the runner puts first on the host's PATH is the runner's, not the host's to rewrite (it runs with the repository token)

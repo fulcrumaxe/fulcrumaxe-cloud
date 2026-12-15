@@ -79,12 +79,12 @@ export function createTeamLogPoller(options: TeamLogPollerOptions): TeamLogPolle
   return {
     async run() {
       if (options.checkout === "" || runProcess === undefined) return false;
-      // looked up at each run: `.fulcrumaxe/engine/scripts` first, `scripts` second (engineScripts.ts)
+      // looked up at each run, in the one folder the install's recorded layout uses: `.fulcrumaxe/engine/scripts` for layout 2, `scripts` for layout 1 (engineScripts.ts)
       const script = engineScriptPath(options.checkout, "engine-team-log-poll.py", lookup);
       if (script === undefined) {
         if (missingSaidAt === undefined || now() - missingSaidAt >= MISSING_SAY_EVERY_MS) {
           missingSaidAt = now();
-          say("engine-team-log-poll.py is in the folder its recorded engine layout uses (.fulcrumaxe/engine/scripts, or scripts for layout 1), or the layout is unknown, so team-log asks do not become Inbox items (an older engine, or an install that is not finished)");
+          say("engine-team-log-poll.py is not in the folder its recorded engine layout uses (.fulcrumaxe/engine/scripts, or scripts for layout 1), or the layout is unknown, so team-log asks do not become Inbox items (an older engine, or an install that is not finished)");
         }
         return false;
       }
