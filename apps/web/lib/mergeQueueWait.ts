@@ -107,14 +107,19 @@ export type ConflictStartOut = { state: "not_applicable" | "started" | "running"
  * `expectedHead` is the head the direct gate read. A round starts from the subject's live head and the platform's proof covers only the commits that touch the conflicting files, so a
  * start for a head the gate never read is answered `in_review` (review the new head) and nothing starts. Asked again on every capacity-wait poll.
  */
-export async function conflictStartBody(worker: QueueWorker | null, who: StepWho, expectedHead: string): Promise<ConflictStartOut> {
+export async function conflictStartBody(worker: QueueWorker | null, who: StepWho, expectedHead: string, reviewedHead: string): Promise<ConflictStartOut> {
   if (!worker?.withRunnerPool) return { state: "not_applicable" };
   return worker.withRunnerPool(async (pool) => {
     if ((await haltState(pool, who)).stale) return { state: "halted" };
     const base = { pool, worker, open: openInstallationHttp };
     const subject = await readEntrylessSubject(base, who.accountId, who.workItemId);
     if (!("id" in subject)) return { state: "not_applicable" };
-    if (subject.headSha !== expectedHead) return { state: "in_review" };
+    // Bug 132: a paired item's gate judges its PUBLIC pull request, so `expectedHead` is the public head and can never equal the private head the round starts from; comparing them
+    // answered `in_review` for every paired item and no round ever started. The public head must be the one the platform recorded, and the private head the one the reviewers cleared.
+    const paired = await readPublicPullRequest(pool)(who.accountId, who.workItemId);
+    if (paired?.pr != null) {
+      if (paired.pr.stampedHead !== expectedHead || subject.headSha !== reviewedHead) return { state: "in_review" };
+    } else if (subject.headSha !== expectedHead) return { state: "in_review" };
     const github = await openQueueGitHub(pool, openInstallationHttp, subject);
     // A `runner_local` repository is never started from here: this decision reads the pull request's commits and compares, which the fence has no document for. Its round is started
     // from the runner's own stored facts (`runnerConflictBody`) and followed through the adapter (`conflictWaitBody`); the hosted sandbox starter is never reached (R-519-C15-7).

@@ -2120,6 +2120,7 @@ approveSay("Approved, but the build has not started: it is waiting for a build s
 approveSay("The agents are already working on this one.", "already_running");
 approveSay("This item can't be started from here any more. It has already moved on, or it has no GitHub issue behind it.", "not_approvable", "not_found");
 approveSay("This item isn't linked to a repository, so nothing can be started.", "no_repo");
+approveSay("This pull request conflicts with its base branch and the cloud can't update it itself: its update rounds are used up, or the public copy is not one the cloud can update. Nothing was started. Update the branch on GitHub, or merge or close the pull request there.", "conflict_round_unavailable");
 approveSay("This item came from someone outside your team, so a person has to move it.", "external_requires_human");
 // The refusals that cost nothing, answered before anything is started: the first agent's seat.
 approveSay("This account isn't set up to start this work. Check the repository's roles and its GitHub connection, then try again.", "unknown_role", "no_card", "no_installation", "installation_not_writable", "limits_exceed_sandbox", "account_not_found", "seat_refused");

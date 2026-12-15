@@ -309,34 +309,55 @@ describe("conflictStartBody", () => {
   it("starts the round for the item's own subject, and reports the start's answer (started, running, waiting, or a stop with its fixed code)", async () => {
     for (const outcome of ["started", "running", "waiting"]) {
       h.startOut = { outcome };
-      expect(await conflictStartBody(worker, WHO, HEAD)).toEqual({ state: outcome });
+      expect(await conflictStartBody(worker, WHO, HEAD, HEAD)).toEqual({ state: outcome });
     }
     h.startOut = { outcome: "stopped", reason: "refused_spend" };
-    expect(await conflictStartBody(worker, WHO, HEAD)).toEqual({ state: "stopped", reason: "refused_spend" });
+    expect(await conflictStartBody(worker, WHO, HEAD, HEAD)).toEqual({ state: "stopped", reason: "refused_spend" });
     expect(h.started).toHaveLength(4);
     expect(h.started[0]).toBe(h.subject);
   });
 
   it("not this path's item (a public copy, no pull request, a repository the cloud does not read), or no worker: nothing starts", async () => {
     h.subject = { reason: "conflict_public_copy" };
-    expect(await conflictStartBody(worker, WHO, HEAD)).toEqual({ state: "not_applicable" });
+    expect(await conflictStartBody(worker, WHO, HEAD, HEAD)).toEqual({ state: "not_applicable" });
     h.subject = { id: "item", headSha: "c".repeat(40) };
     h.github = null;
-    expect(await conflictStartBody(worker, WHO, HEAD)).toEqual({ state: "not_applicable" });
-    expect(await conflictStartBody(null, WHO, HEAD)).toEqual({ state: "not_applicable" });
+    expect(await conflictStartBody(worker, WHO, HEAD, HEAD)).toEqual({ state: "not_applicable" });
+    expect(await conflictStartBody(null, WHO, HEAD, HEAD)).toEqual({ state: "not_applicable" });
     expect(h.started).toEqual([]);
   });
 
   it("D#483 S5-j2e: the round starts only from the head the gate read; a head that moved since is review-again and starts nothing", async () => {
-    expect(await conflictStartBody(worker, WHO, MOVED)).toEqual({ state: "in_review" });
+    expect(await conflictStartBody(worker, WHO, MOVED, HEAD)).toEqual({ state: "in_review" });
     expect(h.started).toEqual([]);
-    expect(await conflictStartBody(worker, WHO, HEAD)).toEqual({ state: "started" });
+    expect(await conflictStartBody(worker, WHO, HEAD, HEAD)).toEqual({ state: "started" });
     expect(h.started).toHaveLength(1);
+  });
+
+  // Bug 132: a paired item's gate judges the PUBLIC pull request, so the head it names is the public head, never the private head the round starts from.
+  describe("a paired item (pr_opened public copy) whose gate named the public head", () => {
+    const PUBLIC = "e".repeat(40);
+    const pairedCopy = (over: Record<string, unknown> = {}) => ({ paired: true, pr: { owner: "o", name: "n", number: 981, branch: "fx/p", stampedHead: PUBLIC, pushState: "pr_opened", sourceHead: HEAD, overlayGlobs: [], managedByPerson: false, ...over } });
+
+    it("starts the round: the public head is compared with the recorded public head, the private head with the reviewed one", async () => {
+      h.paired = pairedCopy();
+      expect(await conflictStartBody(worker, WHO, PUBLIC, HEAD)).toEqual({ state: "started" });
+      expect(h.started).toHaveLength(1);
+    });
+
+    it("a public head that is not the recorded one (someone pushed to the public branch), or a private head that moved since the review, starts nothing and is review-again", async () => {
+      h.paired = pairedCopy();
+      expect(await conflictStartBody(worker, WHO, MOVED, HEAD)).toEqual({ state: "in_review" });
+      expect(await conflictStartBody(worker, WHO, PUBLIC, MOVED)).toEqual({ state: "in_review" });
+      h.paired = pairedCopy({ stampedHead: null });
+      expect(await conflictStartBody(worker, WHO, PUBLIC, HEAD)).toEqual({ state: "in_review" });
+      expect(h.started).toEqual([]);
+    });
   });
 
   it("a halted item starts nothing", async () => {
     h.halt = { halted: true, halt_epoch: 0 };
-    expect(await conflictStartBody(worker, WHO, HEAD)).toEqual({ state: "halted" });
+    expect(await conflictStartBody(worker, WHO, HEAD, HEAD)).toEqual({ state: "halted" });
     expect(h.started).toEqual([]);
   });
 });
@@ -433,7 +454,7 @@ describe("conflictWaitBody", () => {
 describe("the subject readers' seams", () => {
   it("the wait follows a round that is open, so it reads the subject in the 'ended' mode (the stored-row fallback); the start never does", async () => {
     await conflictWaitBody(worker, WHO);
-    await conflictStartBody(worker, WHO, HEAD);
+    await conflictStartBody(worker, WHO, HEAD, HEAD);
     expect(h.subjectCalls).toEqual([["acct", "item", true], ["acct", "item"]]);
   });
 
@@ -546,7 +567,7 @@ describe("D#519 MQ4-e2-c3 (C18-14, C18-15): what the constant touches, and a run
 
   it("conflictStartBody (the direct gate's hosted decision) never starts a runner_local repository: no hosted client, so nothing starts", async () => {
     h.github = null;
-    expect(await conflictStartBody(worker, WHO, HEAD)).toEqual({ state: "not_applicable" });
+    expect(await conflictStartBody(worker, WHO, HEAD, HEAD)).toEqual({ state: "not_applicable" });
     expect(h.started).toEqual([]);
     expect(h.runnerStarts).toEqual([]);
   });

@@ -527,9 +527,9 @@ export async function advanceMergeQueueWaitStep(accountId: string, userId: strin
 }
 
 /** D#519 MQ4-e1-a: starts the merge-conflict fix round of an item with no queue entry, after the direct gate answered `merge_conflict`. */
-export async function advanceConflictStartStep(accountId: string, userId: string, workItemId: string, haltEpoch: number, expectedHead: string): Promise<ConflictStartOut> {
+export async function advanceConflictStartStep(accountId: string, userId: string, workItemId: string, haltEpoch: number, expectedHead: string, reviewedHead: string): Promise<ConflictStartOut> {
   "use step";
-  return conflictStartBody(await getWorker(), { accountId, userId, workItemId, haltEpoch }, expectedHead);
+  return conflictStartBody(await getWorker(), { accountId, userId, workItemId, haltEpoch }, expectedHead, reviewedHead);
 }
 
 /** D#483 S5-j2e: starts the round for an item with no queue entry after the direct gate answered `overlap_unreviewed` (the conflict round: the agent merges the default branch) or `ordered_resource_out_of_order` (the renumber round). */
@@ -1950,8 +1950,11 @@ async function mergeAfterPass(args: AdvanceStartArgs, pr: { number: number; head
   // The round starts from the head the gate read: a start (and every capacity-wait poll) for a different head answers review-again.
   const gateHead = gate.headSha ?? pr.headSha;
   if (gate.outcome === "ready_human_merges" && gate.reasons.includes("merge_conflict")) {
-    const round = await conflictRound(args, pr, reentries, (accountId, userId, workItemId, haltEpoch) => advanceConflictStartStep(accountId, userId, workItemId, haltEpoch, gateHead), mergeAfterPass);
+    const round = await conflictRound(args, pr, reentries, (accountId, userId, workItemId, haltEpoch) => advanceConflictStartStep(accountId, userId, workItemId, haltEpoch, gateHead, pr.headSha), mergeAfterPass);
     if (round !== "not_applicable") return round;
+    // Bug 132: the pull request conflicts and no round applies to this item. Ending here with only the gate's fact showed "Started" on the card and left nothing running, so
+    // the end is recorded as a stop with its own fixed sentence (the gate's own fact is deduped per head, and a second press would have left no trace at all).
+    await stopped(args, "merge_conflict", "conflict_round_unavailable", { head: pr.headSha, pr: pr.number });
   }
   // D#483 S5-j2e: a clean overlap with what the default branch gained, or a migration number out of order, goes into the same round, but only when ordering is the SOLE stop: any other
   // reason (a reviewer, CI, a person's merge setting, the author, a draft, a stacked item) keeps the gate's own stop, so no paid round or platform push runs for an item held for a person.

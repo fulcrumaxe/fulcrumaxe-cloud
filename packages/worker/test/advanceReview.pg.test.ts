@@ -191,6 +191,102 @@ describe("advance: reviews, fix rounds and the merge gate [pg]", { timeout: 60_0
       expect(started).toHaveLength(1);
     });
 
+    // Bug 132: Check the merge on a conflicting pull request that no update round can start for is refused before the workflow is launched.
+    describe("Check the merge on a conflicting pull request (bug 132)", () => {
+      async function conflicting(o: { rounds?: number; open?: boolean; pushedAfter?: boolean; paired?: "pr_opened" | "managed" | "pr_opened_managed" | null; reasons?: string[]; runnerLocal?: boolean; queueEntry?: boolean } = {}) {
+        const a = await seedAccount(admin, randomUUID());
+        const w = await item(a, { stage: "review_passed" });
+        await admin.query("INSERT INTO work_item_driver_events (account_id, work_item_id, kind, code, reasons, dedupe_key) VALUES ($1, $2, 'merge_gate', 'ready_human_merges', $3::text[], 'gate-1')", [a.accountId, w, o.reasons ?? ["merge_conflict"]]);
+        if (o.pushedAfter) await admin.query("INSERT INTO work_item_driver_events (account_id, work_item_id, kind, code, head_sha, dedupe_key) VALUES ($1, $2, 'pr_head_pushed', 'x', $3, 'push-1')", [a.accountId, w, HEAD]);
+        for (let n = 1; n <= (o.rounds ?? 0); n++) {
+          await admin.query(
+            `INSERT INTO merge_conflict_rounds (account_id, repo_id, work_item_id, entry_id, round, from_sha, base_sha, base_ref, conflict_files, outcome) VALUES ($1, $2, $3, NULL, $4, $5, $5, 'main', ARRAY['a.ts'], $6)`,
+            [a.accountId, a.repoId, w, n, HEAD, o.open && n === o.rounds ? null : "resolved"],
+          );
+        }
+        if (o.runnerLocal) await admin.query("UPDATE repos SET execution_mode = 'runner_local' WHERE id = $1", [a.repoId]);
+        if (o.queueEntry) {
+          await admin.query("INSERT INTO merge_queue_entries (account_id, repo_id, work_item_id, pr_number, head_sha, approved_at, state) VALUES ($1, $2, $3, 7, $4, now(), 'queued')", [a.accountId, a.repoId, w, HEAD]);
+        }
+        if (o.paired) {
+          await admin.query("INSERT INTO repo_pairing (repo_id, account_id, code_repo, overlay_globs) VALUES ($1, $2, 'acme/widgets-public', ARRAY['docs/ops/'])", [a.repoId, a.accountId]);
+          const digest = pairingDigest({ codeRepo: "acme/widgets-public", overlayGlobs: ["docs/ops/"], identifierRulesPath: null, planDataRulesPath: null });
+          await admin.query(
+            `INSERT INTO plane_pushes (account_id, work_item_id, repo_id, code_repo, pairing_digest, state, head_sha, tip_sha, pr_number, pr_url, source_head, managed_by_person_at)
+             VALUES ($1, $2, $3, 'acme/widgets-public', $4, $5, $6, $6, 981, 'https://github.com/acme/widgets-public/pull/981', $7, $8)`,
+            [a.accountId, w, a.repoId, digest, o.paired === "managed" ? "managed_by_person" : "pr_opened", "e".repeat(40), HEAD, o.paired === "managed" || o.paired === "pr_opened_managed" ? new Date() : null],
+          );
+        }
+        return { a, w };
+      }
+      const press = async (t: { a: SeedRefs; w: string }) => {
+        const started: unknown[] = [];
+        const m = build({ startAdvance: async (args) => void started.push(args) });
+        return { out: await m.module.performAdvanceWorkItem(await action(t.a, t.w)), started };
+      };
+
+      it("rounds used up: refused with the closed code, nothing launched, never 'started'", async () => {
+        const { out, started } = await press(await conflicting({ rounds: 2 }));
+        expect(out).toEqual({ result: "refused", errorCode: "conflict_round_unavailable" });
+        expect(started).toEqual([]);
+      });
+
+      it("a paired copy a person took over cannot be updated by a round: refused", async () => {
+        const { out, started } = await press(await conflicting({ paired: "managed" }));
+        expect(out).toEqual({ result: "refused", errorCode: "conflict_round_unavailable" });
+        expect(started).toEqual([]);
+      });
+
+      it("a pr_opened copy whose managed_by_person_at is set (a person took it over) cannot be updated by a round: refused", async () => {
+        const { out, started } = await press(await conflicting({ paired: "pr_opened_managed" }));
+        expect(out).toEqual({ result: "refused", errorCode: "conflict_round_unavailable" });
+        expect(started).toEqual([]);
+      });
+
+      it("a runner_local repository is never refused here, even with the rounds used up (its round starts from the runner's own verdict)", async () => {
+        const { out, started } = await press(await conflicting({ rounds: 2, runnerLocal: true }));
+        expect(out).toMatchObject({ result: "done" });
+        expect(started).toHaveLength(1);
+      });
+
+      it("a live merge-queue entry is never refused here, even with the rounds used up (the queue owns the conflict)", async () => {
+        const { out, started } = await press(await conflicting({ rounds: 2, queueEntry: true }));
+        expect(out).toMatchObject({ result: "done" });
+        expect(started).toHaveLength(1);
+      });
+
+      it("a paired copy whose code repository no longer matches the pairing is not an open copy: refused, as the round's start reads it", async () => {
+        const t = await conflicting({ paired: "pr_opened" });
+        await admin.query("UPDATE repo_pairing SET code_repo = 'acme/other-public' WHERE repo_id = $1", [t.a.repoId]);
+        const { out, started } = await press(t);
+        expect(out).toEqual({ result: "refused", errorCode: "conflict_round_unavailable" });
+        expect(started).toEqual([]);
+      });
+
+      it("a paired pr_opened copy with a round left (the live shape of the bug): the workflow is launched", async () => {
+        const { out, started } = await press(await conflicting({ paired: "pr_opened", rounds: 0 }));
+        expect(out).toEqual({ result: "done", outcome: expect.objectContaining({ advance: "started" }) });
+        expect(started).toHaveLength(1);
+      });
+
+      it.each([
+        ["a head pushed after the gate answer", { rounds: 2, pushedAfter: true }],
+        ["a round still open", { rounds: 2, open: true }],
+        ["another gate reason", { rounds: 2, reasons: ["ci_not_green"] }],
+      ])("%s: the workflow is launched", async (_n, o) => {
+        const { out, started } = await press(await conflicting(o));
+        expect(out).toMatchObject({ result: "done" });
+        expect(started).toHaveLength(1);
+      });
+
+      it("a stage other than Review passed is not checked (the pre-check is for Check the merge only)", async () => {
+        const t = await conflicting({ rounds: 2 });
+        await admin.query("UPDATE work_items SET stage = 'pr_opened' WHERE id = $1", [t.w]);
+        const { out } = await press(t);
+        expect(out).toMatchObject({ result: "done" });
+      });
+    });
+
     it("the approval carries the Spec version it was performed against, so the build and the review are pinned to it", async () => {
       const a = await seedAccount(admin, randomUUID());
       const w = await item(a, { stage: "pr_opened" });
