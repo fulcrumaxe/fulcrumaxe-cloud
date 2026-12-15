@@ -43,6 +43,8 @@ export interface RunnerSettings {
   sandboxEngine?: SandboxEngine | "invalid";
   /** D#587 B-6a: the microvm limits. Only the ones that are set and in range are here; `os_sandbox` ignores them. */
   microvm?: PartialMicrovmCaps;
+  /** Bug 135 part 2: the owner turned the researcher's web access on (`researcher.web on`). Absent is OFF: no `researcher_web_v1` in the hello, and a researcher job that arrives anyway is refused. */
+  researcherWeb?: true;
   /** D#587 B-5b-3a: the file exists but could not be read as settings (unparseable, not an object, oversized, not a regular file, unreadable). Never written back; claiming stops with `engine_setting_invalid`. A missing file is not this. */
   unreadable?: true;
 }
@@ -136,7 +138,8 @@ export const DEFAULT_HOST_MODEL = "claude-opus-5-5";
 const ENGINE_HOST_KEYS = [ENGINE_LOOP_MINUTES_KEY, ENGINE_START_DAY_KEY, ENGINE_MODEL_KEY] as const;
 export const ENGINE_LOOP_MINUTES_RANGE: readonly [number, number] = [5, 60];
 const START_DAY_AT = /^([01]\d|2[0-3]):[0-5]\d$/;
-export const SETTING_KEYS: readonly string[] = ["concurrency.total", "concurrency.heavy", "reserve-gb", "cpu-reserve", "workspace-retention-days", ...BUDGET_KEYS, ...VERIFY_KEYS, ...ENGINE_HOST_KEYS, SANDBOX_ENGINE_KEY, ...MICROVM_KEYS];
+export const RESEARCHER_WEB_KEY = "researcher.web";
+export const SETTING_KEYS: readonly string[] = [RESEARCHER_WEB_KEY, "concurrency.total", "concurrency.heavy", "reserve-gb", "cpu-reserve", "workspace-retention-days", ...BUDGET_KEYS, ...VERIFY_KEYS, ...ENGINE_HOST_KEYS, SANDBOX_ENGINE_KEY, ...MICROVM_KEYS];
 const isVmKey = (key: string): boolean => key === SANDBOX_ENGINE_KEY || (MICROVM_KEYS as readonly string[]).includes(key);
 
 const RANGES: Readonly<Record<string, readonly [number, number]>> = {
@@ -216,6 +219,7 @@ export function loadSettings(stateDir: string): RunnerSettings {
     const startDayAt = typeof host?.["startDayAt"] === "string" && START_DAY_AT.test(host["startDayAt"]) ? host["startDayAt"] : undefined;
     const model = typeof host?.["model"] === "string" && MODEL_ID_PATTERN.test(host["model"]) ? host["model"] : undefined;
     if (loopMin !== undefined || startDayAt !== undefined || model !== undefined) settings.engineHost = { ...(loopMin === undefined ? {} : { loopMin }), ...(startDayAt === undefined ? {} : { startDayAt }), ...(model === undefined ? {} : { model }) };
+    if (parsed["researcherWeb"] === true) settings.researcherWeb = true;
     if ("sandboxEngine" in parsed) settings.sandboxEngine = (SANDBOX_ENGINES as readonly unknown[]).includes(parsed["sandboxEngine"]) ? (parsed["sandboxEngine"] as SandboxEngine) : "invalid";
     const savedVm = parsed["microvm"] as Record<string, unknown> | null | undefined;
     const caps: Record<string, number | string> = {};
@@ -330,6 +334,14 @@ function unsetVm(stateDir: string, key: string): string {
 
 /** Validates and saves one setting. A value out of range or not a whole number is refused with a message and nothing is written. */
 export function setSetting(stateDir: string, key: string, text: string): string {
+  if (key === RESEARCHER_WEB_KEY) {
+    if (text !== "on" && text !== "off") throw new CliError(`${key} takes on or off`, 2);
+    const settings = loadForWrite(stateDir);
+    if (text === "on") settings.researcherWeb = true;
+    else delete settings.researcherWeb;
+    writePrivateFile(stateDir, SETTINGS_FILE, serialize(settings));
+    return `${key} set to ${text}; it applies from the next claim`;
+  }
   if (isVmKey(key)) return setVm(stateDir, key, text);
   if ((VERIFY_KEYS as readonly string[]).includes(key)) return setVerify(stateDir, key as (typeof VERIFY_KEYS)[number], text);
   if ((ENGINE_HOST_KEYS as readonly string[]).includes(key)) {
@@ -373,6 +385,7 @@ export function setSetting(stateDir: string, key: string, text: string): string 
 
 /** Returns one setting to its automatic default (the ceilings to their maxima, the reserve to 25% of RAM with a 2 GB minimum, the CPU reserve to 20% of the cores, the heavy memory budget to the one derived from measured footprints). */
 export function unsetSetting(stateDir: string, key: string): string {
+  if (key === RESEARCHER_WEB_KEY) return setSetting(stateDir, key, "off");
   if (isVmKey(key)) return unsetVm(stateDir, key);
   if (RANGES[key] === undefined && !(VERIFY_KEYS as readonly string[]).includes(key) && !(ENGINE_HOST_KEYS as readonly string[]).includes(key)) throw new CliError(`unknown setting ${key.slice(0, 40)}`, 2);
   if ((ENGINE_HOST_KEYS as readonly string[]).includes(key)) {

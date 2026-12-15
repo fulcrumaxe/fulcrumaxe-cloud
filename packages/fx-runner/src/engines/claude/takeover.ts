@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { SESSION_ID_PATTERN, type BrowserMethod } from "@fulcrumaxe/runner-protocol";
-import { roleToolsFor } from "../../job/roleTools.js";
+import { roleToolsFor, webToolsFor } from "../../job/roleTools.js";
 import { holdOnDisk } from "../../job/workspaceHolds.js";
 import { isPrunableName } from "../../job/workspacePrune.js";
 import { baseToolNames } from "./argv.js";
@@ -65,7 +65,7 @@ export function takeoverCommand(input: { stateDir: string; runId: string; role: 
     "--strict-mcp-config",
     "--mcp-config", mcpPath,
     "--tools", baseToolNames(roleToolsFor(input.role, input.browserMethod)).join(","),
-    "--disallowedTools", "WebFetch", "WebSearch",
+    ...(webToolsFor(input.role) ? [] : ["--disallowedTools", "WebFetch", "WebSearch"]),
     "--disable-slash-commands",
     "--permission-mode", "default",
     // A playwright job drives the fxverify server in its MCP file; the person's own "Chrome on by default" setting must not add the extension's tools to it (as in the job's own command line).

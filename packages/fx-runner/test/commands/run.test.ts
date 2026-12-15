@@ -209,6 +209,20 @@ describe("1-hello. the machine's facts are sent once on start (D#605 FL-2)", () 
     expect(await stop(run)).toMatchObject({ code: 0 });
   });
 
+  // Bug 135 part 2 (condition 4): the researcher's web access is a per-runner opt-in, default OFF.
+  it("researcher_web_v1 is not listed by default and is listed once `researcher.web` is on", async () => {
+    const off = start();
+    await until(() => claims() >= 1);
+    expect(HelloMessage.parse(hellos()[0]!.body).capabilities).not.toContain("researcher_web_v1");
+    expect(await stop(off)).toMatchObject({ code: 0 });
+    cloud.seen.length = 0;
+    setSetting(stateDir, "researcher.web", "on");
+    const on = start();
+    await until(() => claims() >= 1);
+    expect(HelloMessage.parse(hellos()[0]!.body).capabilities).toContain("researcher_web_v1");
+    expect(await stop(on)).toMatchObject({ code: 0 });
+  });
+
   it("project_setup_v1 (which carries engine updates) is listed on a Linux host and not on a macOS host with no microVM", async () => {
     const linux = start();
     await until(() => claims() >= 1);
