@@ -24,7 +24,8 @@ export function createHandoffCloudTarget(deps: { pool: Pool; env: NodeJS.Process
   const resolve = createSeatResolver({ pool: deps.pool, isOperatorAccount: (id) => operatorMode(deps.env, id).active });
   return {
     async seat({ accountId, workItemId, role }) {
-      const seated = await resolve({ accountId, role, workItemId });
+      // The run is being moved INTO the sandbox, so it is priced for the sandbox whatever side the item is on now (its placement changes after this seat).
+      const seated = await resolve({ accountId, role, workItemId, expectedExecutionMode: "sandbox" });
       if (!seated.ok) return { ok: false, reason: seated.reason };
       const operator = operatorMode(deps.env, accountId).active;
       const spend = { ...seated.seat.spend, ...(operator && { estimateModelUsd: 0, modelBrokeredBy: "operator_subscription" as const }) };

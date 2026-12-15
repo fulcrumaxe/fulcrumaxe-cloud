@@ -18,13 +18,15 @@ export const ROUND_TERMS_DIFFER = "round_terms_differ";
 /** The fields a round adds up or asks per seat; every other spend field is a term the seats must share. */
 const SUMMED_OR_PER_SEAT: ReadonlySet<string> = new Set(["estimateModelUsd", "estimateComputeUsd", "envelopeFloorUsd", "perSpawnCapUsd"]);
 
+/** A run that draws no model money from the account (the operator's subscription, or a member's own plan): what the seat sets and what `reserve()`/`headroom` read. Only previews read `modelBrokeredBy`; setting it on a runner-mode run changes nothing else. */
+export const NO_MODEL_MONEY_SPEND = { estimateModelUsd: 0, modelBrokeredBy: "operator_subscription" as const };
+
 /**
- * The spend terms a read-only headroom check should ask for. A run on the operator's own subscription reserves no model money when it really starts (the execution
- * target sets `estimateModelUsd: 0` and `modelBrokeredBy: "operator_subscription"`), so the check must not charge the seat's per-run model cap against a monthly
- * model budget the account never needed to set. Anyone else is asked as the seat resolved.
+ * The spend terms a read-only headroom check should ask for. The seat already prices an own-plan or operator run at no model money, so this only repeats the
+ * operator rule of admit (an operator run, a preview included, reserves no model money). Anyone else is asked as the seat resolved.
  */
 export function headroomSpendFor<T extends Omit<HeadroomParams, "accountId">>(spend: T, operator: boolean): T {
-  return operator ? { ...spend, estimateModelUsd: 0, modelBrokeredBy: "operator_subscription" as const } : spend;
+  return operator ? { ...spend, ...NO_MODEL_MONEY_SPEND } : spend;
 }
 
 export async function checkRoundHeadroom(runnerPool: Pool, resolveRunSeat: (request: SeatRequest) => Promise<SeatResult>, who: { accountId: string; workItemId: string }, roles: readonly string[], isOperatorAccount?: (accountId: string) => boolean): Promise<RoundHeadroom> {

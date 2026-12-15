@@ -447,6 +447,9 @@ export class SandboxTarget implements ExecutionTarget {
       ...run.spend,
       // Never taken from the run's own spend facts: only the operator decision above can set it.
       modelBrokeredBy: undefined,
+      // A zero the seat set for a no-model-money run (it read the mode when it seated) is not taken on trust: this sandbox admit pays the model from the payer's budget
+      // unless the payer is an operator, so the run is priced at its per-run cap here (the mode may have changed between the seat and this admit).
+      ...(!operator && run.spend.modelBrokeredBy === "operator_subscription" && { estimateModelUsd: run.spend.perSpawnCapUsd ?? run.spend.estimateModelUsd }),
       ...(operator && { estimateModelUsd: 0, modelBrokeredBy: "operator_subscription" as const }),
     });
     if (result.decision === "deny") {

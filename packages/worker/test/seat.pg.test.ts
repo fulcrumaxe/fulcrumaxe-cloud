@@ -381,4 +381,91 @@ describe("seat resolver [pg]", () => {
     const a = await team();
     for (const result of [await resolve(request(a)), await resolve({ ...request(a), role: "no-such-role" })]) expect(structuredClone(result)).toEqual(result);
   });
+
+  // Bug 142: a run on the member's own plan draws no model money from the account, so the seat neither asks for a model budget nor prices the run against one.
+  describe("who pays the model (bug 142)", () => {
+    const setMode = (a: SeedRefs, mode: string) => admin.query("UPDATE repos SET execution_mode = $2 WHERE id = $1", [a.repoId, mode]);
+    const place = (a: SeedRefs, placement: string | null) => admin.query("UPDATE work_items SET placement = $2 WHERE id = $1", [a.workItemId, placement]);
+
+    it("a non-operator account at model budget 0 on a runner_local or runner_verified repository gets a seat that reserves no model money, and the headroom check passes", async () => {
+      const { checkHeadroom } = await import("@fx/spend");
+      for (const mode of ["runner_local", "runner_verified"]) {
+        const a = await team({ budget: 0 });
+        await setMode(a, mode);
+        const seat = await okSeat(request(a, "executor"));
+        expect(seat.spend).toMatchObject({ estimateModelUsd: 0, modelBrokeredBy: "operator_subscription", monthlyModelBudgetUsd: 0 });
+        expect(seat.capUsd).toBeGreaterThan(0);
+        const answer = await checkHeadroom(adminPool, { accountId: a.accountId, ...seat.spend });
+        expect(answer.decision).toBe("admit");
+      }
+    });
+
+    it("the same account on a sandbox repository is still refused model_budget_unset", async () => {
+      const a = await team({ budget: 0 });
+      await refusedWith(a, request(a, "executor"), "model_budget_unset");
+    });
+
+    it("the effective mode decides: an item placed in the sandbox in a runner repository is refused, an item placed on the runner in a sandbox repository is not", async () => {
+      const a = await team({ budget: 0 });
+      await setMode(a, "runner_local");
+      await place(a, "cloud");
+      await refusedWith(a, request(a, "executor"), "model_budget_unset");
+      await place(a, null);
+      expect((await okSeat(request(a, "executor"))).spend.estimateModelUsd).toBe(0);
+      const b = await team({ budget: 0 });
+      await place(b, "runner");
+      expect((await okSeat(request(b, "executor"))).spend.estimateModelUsd).toBe(0);
+    });
+
+    it("a budgeted account on a runner repository is priced at no model money too; on a sandbox repository it keeps the per-run cap", async () => {
+      const a = await team();
+      const sandbox = await okSeat(request(a, "executor"));
+      expect(sandbox.spend.estimateModelUsd).toBe(sandbox.capUsd);
+      expect(sandbox.spend).not.toHaveProperty("modelBrokeredBy");
+      await setMode(a, "runner_local");
+      expect((await okSeat(request(a, "executor"))).spend).toMatchObject({ estimateModelUsd: 0, modelBrokeredBy: "operator_subscription" });
+    });
+
+    it("a runner_verified repository runs its review roles in our sandbox on the account's own key: a reviewer keeps its cap and is refused at budget 0, while the executor stays on the member's plan", async () => {
+      const broke = await team({ budget: 0 });
+      await setMode(broke, "runner_verified");
+      await refusedWith(broke, request(broke, "code-reviewer"), "model_budget_unset");
+      expect((await okSeat(request(broke, "executor"))).spend).toMatchObject({ estimateModelUsd: 0, modelBrokeredBy: "operator_subscription" });
+      const funded = await team();
+      await setMode(funded, "runner_verified");
+      const reviewer = await okSeat(request(funded, "code-reviewer"));
+      expect(reviewer.spend.estimateModelUsd).toBe(reviewer.capUsd);
+      expect(reviewer.capUsd).toBeGreaterThan(0);
+      expect(reviewer.spend).not.toHaveProperty("modelBrokeredBy");
+      // runner_local has no sandbox roles: its reviewer is own-plan too.
+      await setMode(funded, "runner_local");
+      expect((await okSeat(request(funded, "code-reviewer"))).spend.estimateModelUsd).toBe(0);
+    });
+
+    it("a preview and a verifier keep their caps and their budget rule in a runner repository", async () => {
+      const a = await team({ budget: 0 });
+      await setMode(a, "runner_local");
+      await setKind(a, "team_readonly");
+      await refusedWith(a, previewRequest(a), "model_budget_unset");
+      await refusedWith(a, { accountId: a.accountId, role: "proposal-verifier", repoId: a.repoId, purpose: "verify", capUsd: 0.25 }, "model_budget_unset");
+      await admin.query("UPDATE accounts SET model_budget_usd_month = 500 WHERE id = $1", [a.accountId]);
+      const preview = await okSeat(previewRequest(a));
+      expect(preview.spend).toMatchObject({ purpose: "preview", estimateModelUsd: PREVIEW_MODEL_CAP_USD });
+      expect(preview.spend).not.toHaveProperty("modelBrokeredBy");
+      const verify = await okSeat({ accountId: a.accountId, role: "proposal-verifier", repoId: a.repoId, purpose: "verify", capUsd: 0.25 });
+      expect(verify.spend).toMatchObject({ estimateModelUsd: 0.25 });
+      expect(verify.spend).not.toHaveProperty("modelBrokeredBy");
+    });
+
+    it("an operator account at budget 0 gets the same no-model-money seat on a sandbox repository", async () => {
+      const a = await team({ budget: 0 });
+      const seats = createSeatResolver({ pool: writerPool, isOperatorAccount: (id) => id === a.accountId });
+      const result = await seats(request(a, "executor"));
+      expect(result.ok && result.seat.spend).toMatchObject({ estimateModelUsd: 0, modelBrokeredBy: "operator_subscription" });
+      // Its preview keeps the cap, as before.
+      await setKind(a, "team_readonly");
+      const preview = await seats(previewRequest(a));
+      expect(preview.ok && preview.seat.spend).toMatchObject({ purpose: "preview", estimateModelUsd: PREVIEW_MODEL_CAP_USD });
+    });
+  });
 });
