@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { cleanEnv } from "../src/job/cleanEnv.js";
 import { jobEnvFor } from "../src/sandbox/allowances.js";
 
@@ -15,7 +15,11 @@ const probe = spawnSync("pnpm", ["--version"], { encoding: "utf8", timeout: 30_0
 const hasPnpm = probe.status === 0 && /^\d+\.\d+\.\d+/.test(probe.stdout.trim());
 const major = hasPnpm ? Number(probe.stdout.trim().split(".")[0]) : 0;
 
-const scratch = mkdtempSync(path.join(tmpdir(), "fx-r7e-pnpm-"));
+// Made in beforeAll, not at module level: vitest runs neither hook when every test in the file is skipped, so a skipped file creates (and leaks) nothing.
+let scratch = "";
+beforeAll(() => {
+  scratch = mkdtempSync(path.join(tmpdir(), "fx-r7e-pnpm-"));
+});
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
 function pnpmGet(env: Record<string, string>, key: string): string {
@@ -25,7 +29,10 @@ function pnpmGet(env: Record<string, string>, key: string): string {
 }
 
 describe.skipIf(!hasPnpm || major < 11)("R7e B6: the job environment's package store settings are read by the real pnpm", () => {
-  const store = path.join(scratch, "pnpm-store", "repo-id-1");
+  let store = "";
+  beforeAll(() => {
+    store = path.join(scratch, "pnpm-store", "repo-id-1");
+  });
 
   it("a job env makes pnpm report the per-repo store and turns store integrity checks on", () => {
     const env = cleanEnv({ mode: "subscription" }, { jobEnv: jobEnvFor({ tempDir: path.join(scratch, "rn-1"), store, commandTimeoutS: 1800 }) });

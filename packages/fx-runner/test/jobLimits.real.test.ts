@@ -7,7 +7,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { closeSync, mkdtempSync, openSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterAll, afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { GitCapture } from "../src/daemon/git.js";
 import { findTool } from "../src/daemon/nixShell.js";
 import { createCloserLimits, createScopeLimits, detectCloser, detectScopeSupport, scopedLaunch, type JobLimits } from "../src/sandbox/jobLimits.js";
@@ -47,7 +47,11 @@ const support = await detectScopeSupport({
 /** Every unit a test started: a child that cannot get a thread under a tight TasksMax hangs instead of failing, so each scope is stopped at the end of its test. */
 const started: string[] = [];
 /** A process that cannot get a thread aborts and may leave a core file in its working directory: that directory is a throw-away one, never the package. */
-const scratch = mkdtempSync(path.join(tmpdir(), "c435-real-"));
+// Made in beforeAll, not at module level: vitest runs neither hook when every test in the file is skipped, so a skipped file creates (and leaks) nothing.
+let scratch = "";
+beforeAll(() => {
+  scratch = mkdtempSync(path.join(tmpdir(), "c435-real-"));
+});
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 afterEach(async () => {
   if (!support.ok) return;
