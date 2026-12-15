@@ -64,6 +64,12 @@ describe("createTeamLogPoller", () => {
     for (const secret of ["ghp_abcdef", "sekrit-value-1", "abcdefgh12345678", "hunter2", "github_pat_11", "11ABCDEFG0xyz", "s3cr3tpw", "deploy:"]) expect(logs.join("\n")).not.toContain(secret);
   });
 
+  it("loggableTail redacts a bare x-access-token:<plain value> outside any URL", () => {
+    const line = loggableTail("fatal: auth failed for x-access-token:plainSecretValue123 on push");
+    expect(line).not.toContain("plainSecretValue123");
+    expect(line).toContain("[redacted]");
+  });
+
   it("loggableTail redacts the whole text BEFORE it cuts, so the cut can never leave half a token", () => {
     const token = `ghp_${"A1b2C3d4E5".repeat(4)}`;
     // the token ends 270 characters before the end, so a cut to the last 300 characters would keep 30 of its characters if the cut came first
@@ -95,7 +101,8 @@ describe("createTeamLogPoller", () => {
     expect(specs).toEqual([]);
     expect(logs).toHaveLength(1);
     expect(logs[0]).toContain(".fulcrumaxe/engine/scripts");
-    expect(logs[0]).toContain("engine-team-log-poll.py");
+    expect(logs[0]).toContain("engine-team-log-poll.py is not in the folder");
+    expect(logs[0]).not.toMatch(/both|first|second/);
     clock.t += MISSING_SAY_EVERY_MS - 1;
     await poller.run();
     expect(logs).toHaveLength(1);

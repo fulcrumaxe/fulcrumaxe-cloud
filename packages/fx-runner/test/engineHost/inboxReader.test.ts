@@ -322,6 +322,8 @@ describe("createInboxReader", () => {
     expect(await missing.reader.run()).toBe(false);
     expect(missing.specs).toEqual([]);
     expect(missing.lines).toHaveLength(1);
+    expect(missing.lines[0]).toContain("recorded engine layout uses");
+    expect(missing.lines[0]).not.toContain(" or scripts;");
     const failing = make({ runProcess: async () => false });
     expect(await failing.reader.run()).toBe(false);
     const throwing = make({ runProcess: async () => { throw new Error("/secret/path"); } });

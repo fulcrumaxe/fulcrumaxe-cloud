@@ -102,10 +102,10 @@ export function createInboxReader(options: InboxReaderOptions): InboxReader {
       }
     },
     async run() {
-      // D#587 bug 116: `.fulcrumaxe/engine/scripts` first, then `scripts` (engineScripts.ts)
+      // D#587 bug 116: the one folder the install's recorded layout uses: `.fulcrumaxe/engine/scripts` for layout 2, `scripts` for layout 1 (engineScripts.ts)
       const script = engineScriptPath(options.checkout, "engine-inbox.py", { exists: options.scriptExists, layout: options.layout });
       if (runProcess === undefined || script === undefined) {
-        say("the engine's inbox reader script was not found in .fulcrumaxe/engine/scripts or scripts; commands wait for the bridge's timeout");
+        say("the engine's inbox reader script was not found in the folder its recorded engine layout uses (.fulcrumaxe/engine/scripts, or scripts for layout 1), or the layout is unknown; commands wait for the bridge's timeout");
         return false;
       }
       if (!warnedNoLock && !hasLock(script)) {
