@@ -132,12 +132,21 @@ describe("prompt", () => {
   });
 
   // Bug 135: the UX designer is a read-and-answer seat: it gets the card and the frame, and neither the publish nor the test paragraph.
-  it("ux-designer: builds a prompt with its card, no publish backstop and no test backstop; researcher is refused as an unknown role", () => {
+  it("ux-designer: builds a prompt with its card, no publish backstop and no test backstop", () => {
     const text = buildPrompt(sampleJob({ role: "ux-designer", prompt: "Wireframe it.", card: "UX CARD TEXT" }));
     expect(text.indexOf("UX CARD TEXT")).toBeGreaterThan(text.indexOf(SECURITY_BOUNDARY));
     expect(text).not.toContain(PUBLISH_BACKSTOP);
     expect(text).not.toContain(TEST_BACKSTOP);
-    expect(() => buildPrompt(sampleJob({ role: "researcher" }))).toThrow(UnknownRoleError);
+  });
+
+  // Bug 135 part 2: the researcher gets its card and the question, and nothing of the repository or the person: no map, no pinned file, no memory, no excluded paths, no runner note.
+  it("researcher: the card and the task only, whatever else the runner holds for the job", () => {
+    const job = { ...sampleJob({ role: "researcher", prompt: "What changed in v2?", card: "RESEARCHER CARD" }), memory: { person: "PERSON-NOTE", fenced: "FENCED-NOTE" }, excludes: ["secret/**"] };
+    const text = buildPrompt(job, ["NOTE: a checkout note"], { version: "1", text: "MAP-PATH.ts" }, undefined, [{ path: "PIN.md", text: "PIN-TEXT" }]);
+    expect(text).toContain("RESEARCHER CARD");
+    expect(text).toContain("What changed in v2?");
+    for (const never of ["PERSON-NOTE", "FENCED-NOTE", "secret/**", "a checkout note", "MAP-PATH.ts", "PIN-TEXT", "PIN.md"]) expect(text, never).not.toContain(never);
+    expect(buildPrompt({ ...job, role: "ux-designer" }, ["NOTE: a checkout note"])).toContain("a checkout note");
   });
 
   it("escapes every closing delimiter in a text, not only the first", () => {

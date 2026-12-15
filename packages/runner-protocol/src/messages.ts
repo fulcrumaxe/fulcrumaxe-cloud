@@ -121,6 +121,8 @@ export const RUNNER_SETUP_DETAILS = [
   "git_ticket_unavailable",
   // D#749 V2b (additive under C8 section 6; the cloud deploys first): a browser job (the deploy verifier) was claimed on a machine whose Chrome is not up, the Claude in Chrome extension is not connected, or no test account is configured. The run ended before the agent began.
   "browser_not_connected",
+  // Bug 135 part 2 (additive under C8 section 6; the cloud deploys first): a researcher job reached a runner whose owner has not turned its web access on (or that runs the microVM engine, which has no web-only job): the run ended before anything started.
+  "researcher_web_off",
   // The branch a fix round continues is behind the default branch and the merge conflicts: the run ended before the agent started and no check was spent on a stale base. Additive under C8 section 6; the cloud deploys first.
   "base_conflict",
   // D#749 (additive under C8 section 6; the cloud deploys first): the three named ends of a playwright deploy verifier job that could not check anything. `verify_signin_missing`: the

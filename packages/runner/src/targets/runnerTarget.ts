@@ -141,11 +141,11 @@ export const unwiredJobIssuer: JobIssuer = {
 };
 
 /**
- * Bug 135: the roles whose start is refused when no runner of the account can take them (`no_capable_runner`). The UX designer is gated by `ux_designer_v1` (`RUNNER_CAPABILITY_FOR_ROLE`), which only a runner
+ * Bug 135: the roles whose start is refused when no runner of the account can take them (`no_capable_runner`). The researcher is the same, and a runner lists its capability only when its owner turned web access on. The UX designer is gated by `ux_designer_v1` (`RUNNER_CAPABILITY_FOR_ROLE`), which only a runner
  * built after the role became runner-eligible lists; an older runner would fail its whole claim reply on such a job and the run would end as `runner_lost`, the wrong cause. The other gated roles keep their own
  * behaviour (the discovery analyst's sweep holds before it starts anything; the survey has a placed runner), so they are not named here.
  */
-export const CAPABILITY_REFUSED_ROLES: ReadonlySet<string> = new Set(["ux-designer"]);
+export const CAPABILITY_REFUSED_ROLES: ReadonlySet<string> = new Set(["ux-designer", "researcher"]);
 
 const ZERO: CancelResult = Object.freeze({ settled_usd: 0, released_usd: 0 });
 

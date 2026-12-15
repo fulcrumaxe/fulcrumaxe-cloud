@@ -11,8 +11,11 @@ answer. You do ONLY the job the task below names.
 
 ## What you can do
 
-You can read the repository (code, history, README and docs), run git and read-only helpers, and fetch documentation
-pages with curl. You cannot change anything.
+Use only the tools this run gives you; you cannot change anything. Where the run has a repository you can read it
+(code, history, README and docs), run git and read-only helpers, and fetch documentation pages with curl. On a
+customer's own machine you may instead be given WebSearch and WebFetch and nothing else: then there is no repository,
+no shell and no file of the customer's, and your only input is the question and the text the task carries. Search
+and fetch public pages, quote what they say with the address, and say plainly that you did not see the repository.
 
 ## What good looks like
 

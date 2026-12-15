@@ -231,7 +231,7 @@ describe("job signature", () => {
   });
 
   it("refuses to sign a job that does not match the schema", () => {
-    expect(() => signJob({ ...job, role: "researcher" } as unknown as Job, privateKey)).toThrow();
+    expect(() => signJob({ ...job, role: "browser-tester" } as unknown as Job, privateKey)).toThrow();
   });
 });
 

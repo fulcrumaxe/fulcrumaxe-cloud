@@ -61,7 +61,9 @@ describe("C44-5: plain Bash in the role tables", () => {
     expect(roleToolsFor("project-surveyor")).toEqual(["Read", "Glob", "Grep", "LS"]);
     // D#749 V2b: the deploy verifier holds the same three and the browser tools (no Bash, no Edit, no Write).
     expect(roleToolsFor("deploy-verifier")).toEqual(["Read", "Glob", "Grep", ...DEPLOY_VERIFIER_BROWSER_TOOLS]);
-    const others = RUNNER_ELIGIBLE_ROLES.filter((role) => !(PLAIN_BASH_ROLES as readonly string[]).includes(role) && role !== "proposal-verifier" && role !== "discovery-analyst" && role !== "deploy-verifier" && role !== "project-surveyor");
+    // Bug 135 part 2: the researcher holds the web pair and a Read of its own scratch, no shell.
+    expect(roleToolsFor("researcher")).toEqual(["WebFetch", "WebSearch", "Read"]);
+    const others = RUNNER_ELIGIBLE_ROLES.filter((role) => !(PLAIN_BASH_ROLES as readonly string[]).includes(role) && role !== "proposal-verifier" && role !== "discovery-analyst" && role !== "deploy-verifier" && role !== "project-surveyor" && role !== "researcher");
     expect(others.length).toBeGreaterThan(0);
     for (const role of others) {
       const tools = roleToolsFor(role);

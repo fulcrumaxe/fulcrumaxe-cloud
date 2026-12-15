@@ -72,7 +72,7 @@ describe(`the ${ROLE} settings file`, () => {
   });
 
   it("every other role still runs with all hooks off (the confined read-only roles are the only exception)", () => {
-    for (const role of Object.keys(ROLE_TOOLS).filter((r) => !CONFINED_READ_ROLES.has(r))) {
+    for (const role of Object.keys(ROLE_TOOLS).filter((r) => !CONFINED_READ_ROLES.has(r) && r !== "researcher")) {
       const file = settingsFor(role, SANDBOX, WS, PROTECTED) as Settings;
       expect(file.disableAllHooks, role).toBe(true);
       expect(file, role).not.toHaveProperty("hooks");

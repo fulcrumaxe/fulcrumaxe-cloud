@@ -1,11 +1,12 @@
 import { CHROME_TOOL_PREFIX, DEPLOY_VERIFIER_BROWSER_TOOLS, DEPLOY_VERIFIER_ROLE, RUNNER_ELIGIBLE_ROLES, isMcpToolName } from "@fulcrumaxe/runner-protocol";
 import { roleToolsDigest as cloudDigest, runnerToolsForRole as toolsForRole } from "@fx/runner";
 import { describe, expect, it } from "vitest";
-import { ROLE_TOOLS, UnknownRoleError, roleToolsDigest, roleToolsFor } from "../src/job/roleTools.js";
+import { ROLE_TOOLS, UnknownRoleError, roleToolsDigest, roleToolsFor, webToolsFor } from "../src/job/roleTools.js";
 import { PUSHING_ROLES } from "../src/daemon/gitPath.js";
 
 // D#749 V2b: the one MCP tools a runner grants are the deploy verifier's browser tools; for every other role an MCP tool is as banned as before.
-const banned = (tool: string, role?: string): boolean => tool === "WebFetch" || tool === "WebSearch" || (isMcpToolName(tool) && !(role === DEPLOY_VERIFIER_ROLE && DEPLOY_VERIFIER_BROWSER_TOOLS.includes(tool)));
+// Bug 135 part 2: the researcher is the one role that holds the web pair.
+const banned = (tool: string, role?: string): boolean => ((tool === "WebFetch" || tool === "WebSearch") && role !== "researcher") || (isMcpToolName(tool) && !(role === DEPLOY_VERIFIER_ROLE && DEPLOY_VERIFIER_BROWSER_TOOLS.includes(tool)));
 
 describe("role table", () => {
   it("has exactly the runner-eligible roles as keys", () => {
@@ -41,7 +42,7 @@ describe("role table", () => {
   });
 });
 
-// Bug 135: the UX designer reads and answers like the other panel seats; the researcher needs web tools a runner never grants, so it has no entry.
+// Bug 135: the UX designer reads and answers like the other panel seats. Part 2: the researcher holds the web pair and a Read of its own scratch directory, nothing else.
 describe("ux-designer and researcher", () => {
   it("ux-designer holds the same look-only tools as the other panel seats, and no edit, write, web or plain Bash tool", () => {
     expect(roleToolsFor("ux-designer")).toEqual(roleToolsFor("product-owner"));
@@ -50,8 +51,17 @@ describe("ux-designer and researcher", () => {
   it("ux-designer pushes nothing", () => {
     expect(PUSHING_ROLES.has("ux-designer")).toBe(false);
   });
-  it("researcher still has no entry", () => {
-    expect(() => roleToolsFor("researcher")).toThrow(UnknownRoleError);
+  it("researcher holds exactly web search, web fetch and Read: no shell (so no git or curl), no edit, no write, no search of a checkout", () => {
+    expect([...roleToolsFor("researcher")]).toEqual(["WebFetch", "WebSearch", "Read"]);
+    expect(roleToolsFor("researcher").filter((t) => t.startsWith("Bash") || ["Edit", "MultiEdit", "Write", "NotebookEdit", "Glob", "Grep", "LS"].includes(t))).toEqual([]);
+    expect(PUSHING_ROLES.has("researcher")).toBe(false);
+  });
+  it("only the researcher's job may use the web: every other role keeps the web pair disallowed and holds neither tool", () => {
+    for (const role of Object.keys(ROLE_TOOLS)) {
+      expect(webToolsFor(role), role).toBe(role === "researcher");
+      if (role !== "researcher") expect(roleToolsFor(role).filter((t) => t === "WebFetch" || t === "WebSearch"), role).toEqual([]);
+    }
+    for (const never of ["", "Researcher", "researcher ", "constructor", "__proto__"]) expect(webToolsFor(never), never).toBe(false);
   });
 });
 

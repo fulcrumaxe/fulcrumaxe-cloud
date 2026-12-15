@@ -82,9 +82,9 @@ describe("job schema", () => {
     // D#483 S4-b2c: and the claim verifier.
     expect(RUNNER_ELIGIBLE_ROLES).toContain("proposal-verifier");
     expect(RUNNER_ELIGIBLE_ROLES).toContain("discovery-analyst");
-    expect(RUNNER_ELIGIBLE_ROLES).toHaveLength(18);
+    expect(RUNNER_ELIGIBLE_ROLES).toHaveLength(19);
     expect(RUNNER_ELIGIBLE_ROLES).toContain("deploy-verifier");
-    for (const role of ["researcher", "browser-tester", "root", ""]) {
+    for (const role of ["feedback-scanner", "browser-tester", "root", ""]) {
       expect(JobSchema.safeParse(sampleJob({ role })).success, role).toBe(false);
     }
     expect(JobSchema.safeParse(sampleJob({ mode: "remote" })).success).toBe(false);
@@ -245,10 +245,10 @@ describe("job.review (D#6 R4d-4a, C33)", () => {
     expect(Object.keys(JOB_CLASS_BY_ROLE).sort()).toEqual([...RUNNER_ELIGIBLE_ROLES].sort());
   });
 
-  it("C43-2a: executor, acceptance-tester and code-reviewer are heavy, and so is the deploy verifier (a browser job counts as heavy), the other fourteen (the claim verifier, the discovery analyst and the surveyor included) are light, an unknown role is heavy", () => {
+  it("C43-2a: executor, acceptance-tester and code-reviewer are heavy, and so is the deploy verifier (a browser job counts as heavy), the other fifteen (the claim verifier, the discovery analyst and the surveyor included) are light, an unknown role is heavy", () => {
     const heavy = RUNNER_ELIGIBLE_ROLES.filter((r) => jobClassOfRole(r) === "heavy");
     expect([...heavy].sort()).toEqual(["acceptance-tester", "code-reviewer", "deploy-verifier", "executor"]);
-    expect(RUNNER_ELIGIBLE_ROLES.filter((r) => jobClassOfRole(r) === "light")).toHaveLength(14);
+    expect(RUNNER_ELIGIBLE_ROLES.filter((r) => jobClassOfRole(r) === "light")).toHaveLength(15);
     // Live OOM 10-24: a code-reviewer run (it runs the affected test suites) was killed at the 2 GB light budget. It must stay heavy.
     expect(jobClassOfRole("code-reviewer")).toBe("heavy");
     expect(LIGHT_JOB_ROLES).not.toContain("code-reviewer");
