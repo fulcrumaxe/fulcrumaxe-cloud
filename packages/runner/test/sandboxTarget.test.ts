@@ -44,6 +44,19 @@ describe("SandboxTarget", () => {
     };
   }
 
+  it("bug 142: a zero model estimate the seat marked as no-model-money is re-priced at the per-run cap for a payer who is not an operator, and kept for an operator", async () => {
+    for (const operator of [false, true]) {
+      const harness = createSandboxTargetHarness(db.runWriterPool);
+      const target = new SandboxTarget({ ...harness.deps, ...(operator ? { operatorToken: () => "sk-ant-oat01-FAKE-OPERATOR-TOKEN-FOR-TEST-ONLY" } : {}) });
+      const run = await seedRun();
+      await db.admin.query("UPDATE accounts SET model_budget_usd_month = 500 WHERE id = $1", [run.accountId]);
+      const seated = { ...run, spend: { ...run.spend, estimateModelUsd: 0, perSpawnCapUsd: 5, monthlyModelBudgetUsd: 500, modelBrokeredBy: "operator_subscription" as const } };
+      expect(await target.admit(seated, db.admin)).toEqual({ admitted: true });
+      const model = await db.admin.query(`SELECT usd_reserved::float AS usd FROM spend_reservations WHERE account_id = $1 AND run_id = $2 AND budget = 'model'`, [run.accountId, run.id]);
+      expect(model.rows.map((r) => r.usd), `operator=${operator}`).toEqual(operator ? [] : [5]);
+    }
+  });
+
   it("resumes the hook exactly once, with dispatch's own hookToken and a succeeded report", async () => {
     const harness = createSandboxTargetHarness(db.runWriterPool, [
       { runId: "ignored", role: "code-reviewer", seq: 1, type: "result", ts: new Date().toISOString(), text: "ok", agentOutput: { verdict: "pass" } },

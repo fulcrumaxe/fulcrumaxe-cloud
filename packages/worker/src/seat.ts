@@ -12,6 +12,7 @@ import { DEPLOY_VERIFIER_ROLE, SURVEY_MAX_RUN_MS, SURVEY_ROLE } from "@fulcrumax
 import { RUNNER_SIGN_IN_KIND_SQL, type RunnerSignInKind } from "@fx/db/src/runnerSignIn.js";
 import { DISCOVERY_ANALYST_ROLE, PROPOSAL_VERIFIER_ROLE, effectiveModeSql, runsInOurSandbox, RUN_TIME_CEILING_MS, SANDBOX_MAX_TIMEOUT_MS, boundedLimit, runnerLimitsFrom, sandboxComputeUsdFor, sandboxTimeFor, type Product, type RunLimitsInput, type StartAgentRunInput } from "@fx/runner";
 import { isClaudeModelId, TIER_TO_MODEL_ID, type PlanId } from "@fx/spend";
+import { NO_MODEL_MONEY_SPEND } from "./panelHeadroom.js";
 import { estimateRunModelUsd } from "@fx/core/src/role-settings/runPrice.js";
 
 /**
@@ -217,7 +218,13 @@ export function createSeatResolver(deps: SeatDeps): (request: SeatRequest) => Pr
       // A subscription survey costs the account nothing metered, so no budget is needed for it (88.0).
       const freeSurvey = survey && signIn === "subscription";
       // An operator account runs on our own subscription, which no account budget pays for: it needs none set.
-      if (!freeSurvey && !(monthlyModelBudgetUsd > 0) && !(deps.isOperatorAccount?.(accountId) ?? false)) return refuse(survey && signIn === "unknown" ? "survey_sign_in_unknown" : "model_budget_unset");
+      // The mode here is the one the caller seats FOR (`expectedExecutionMode`, e.g. a handoff to the cloud seats for the sandbox it is moving to), else the item's EFFECTIVE one
+      // (placement, else the repository's), so an item placed in our sandbox in a runner repository is still budgeted.
+      // A run on the member's own plan (a runner mode) draws no model money either (`runsInOurSandbox`: a runner_verified repository still runs its review roles in our sandbox on the account's own key, so those keep the budget rule and the cap); a metered survey, a preview and a verifier keep the budget rule and their caps.
+      const operator = deps.isOperatorAccount?.(accountId) ?? false;
+      const ownPlan = !runsInOurSandbox(cardMode, role) && !survey && !preview && !verify;
+      const noModelMoney = operator || ownPlan;
+      if (!freeSurvey && !(monthlyModelBudgetUsd > 0) && !noModelMoney) return refuse(survey && signIn === "unknown" ? "survey_sign_in_unknown" : "model_budget_unset");
 
       const resolved = runnerLimitsFrom(await resolveRunLimits(client, { accountId, role }));
       // A preview (and a verifier, read the same way) must end by its own limit inside the invocation that reads its stream, and takes no extension.
@@ -254,6 +261,7 @@ export function createSeatResolver(deps: SeatDeps): (request: SeatRequest) => Pr
             purpose: preview ? "preview" : "run",
             trigger: "foreground",
             estimateModelUsd: capUsd,
+            ...(noModelMoney && !preview && !verify && NO_MODEL_MONEY_SPEND),
             estimateComputeUsd,
             // D#845 ON-22a (ruling 42): the plan the spend is sized on is the entry tier unless the account carries a paid hosted plan item (reserve() refuses hosted spend without it anyway).
             plan: effectivePlan(account, "starter" as PlanId),

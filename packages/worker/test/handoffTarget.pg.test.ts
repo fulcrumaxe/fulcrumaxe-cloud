@@ -73,6 +73,19 @@ describe("handoff cloud target [pg]", () => {
     expect((await rows(a.accountId)).length).toBe(2);
   });
 
+  it("bug 142: a move from a runner repository into the sandbox is priced as the sandbox it goes to: refused at model budget 0, and a model hold of the cap at 500", async () => {
+    const broke = await team(0);
+    await admin.query("UPDATE repos SET execution_mode = 'runner_local' WHERE id = $1", [broke.repoId]);
+    expect(await target().seat({ accountId: broke.accountId, role: "executor", workItemId: broke.workItemId })).toEqual({ ok: false, reason: "model_budget_unset" });
+    const funded = await team(500);
+    await admin.query("UPDATE repos SET execution_mode = 'runner_local' WHERE id = $1", [funded.repoId]);
+    const seated = await target().seat({ accountId: funded.accountId, role: "executor", workItemId: funded.workItemId });
+    if (!seated.ok) throw new Error(`seat refused: ${seated.reason}`);
+    expect((await withTenant(appPool, funded.accountId, (client) => seated.reserve(client))).ok).toBe(true);
+    const model = (await rows(funded.accountId)).find((r) => r.budget === "model");
+    expect(model?.usd).toBeGreaterThan(0);
+  });
+
   it("a seat that cannot be made is a fixed word, and nothing is written", async () => {
     const noBudget = await team(0);
     expect(await target().seat({ accountId: noBudget.accountId, role: "code-reviewer", workItemId: noBudget.workItemId })).toEqual({ ok: false, reason: "model_budget_unset" });
