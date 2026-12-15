@@ -99,6 +99,8 @@ describe("the proposal verifier sweep [pg]", { timeout: 120_000 }, () => {
   let beforeRecord: ((envelope: unknown) => Promise<void>) | null = null;
   /** Runs inside the writing transaction, right before the answer is written: a proposal can be sent back from another connection in that window. */
   let beforeWrite: (() => Promise<void>) | null = null;
+  /** Every proposal id a pass took the proposal lock on or wrote an answer for, in order: the sweep lists every due proposal in the shared database, so a test counts its own. */
+  const settleTouches: { fn: "hold" | "write"; id: unknown }[] = [];
   /** The sweep's pool, with a hook on the statement that writes an answer. */
   const hookedPool = (pool: Pool): Pool =>
     new Proxy(pool, {
@@ -113,6 +115,11 @@ describe("the proposal verifier sweep [pg]", { timeout: 120_000 }, () => {
             get(c, k) {
               if (k === "query") {
                 return async (...args: unknown[]) => {
+                  if (typeof args[0] === "string") {
+                    const params = args[1] as unknown[] | undefined;
+                    if (args[0].includes("proposal_hold_verification")) settleTouches.push({ fn: "hold", id: params?.[0] });
+                    if (args[0].includes("proposal_record_verification")) settleTouches.push({ fn: "write", id: params?.[0] });
+                  }
                   if (typeof args[0] === "string" && args[0].includes("proposal_record_verification") && beforeWrite) {
                     const hook = beforeWrite;
                     beforeWrite = null;
@@ -511,25 +518,44 @@ describe("the proposal verifier sweep [pg]", { timeout: 120_000 }, () => {
     envelope = GOOD;
     expect((await sweep()).started).toBeGreaterThanOrEqual(1);
     await ended(id);
-    let recordCalls = 0;
-    // Hold the first pass inside its record step so the second one starts while it is still working on the same run.
+    // The sweep lists every due proposal in the shared database, so a proposal an earlier test left with a run that ended after its own pass is settled by
+    // the first pass below too. Count only this proposal's settles, never the passes' totals.
+    settleTouches.length = 0;
+    // A barrier, not a timer: the first pass is parked inside its record step (lock taken, answer not yet written) until the second pass has run to its end.
+    let parked!: () => void;
+    const inRecord = new Promise<void>((r) => (parked = r));
+    let letGo!: () => void;
+    const gate = new Promise<void>((r) => (letGo = r));
     beforeRecord = async () => {
-      recordCalls += 1;
-      await new Promise((r) => setTimeout(r, 300));
+      beforeRecord = null;
+      parked();
+      await gate;
     };
-    let both: ProposalVerifyCounts[];
+    let first: Promise<ProposalVerifyCounts> | undefined;
+    let second: ProposalVerifyCounts;
     try {
-      both = await Promise.all([sweep(), new Promise<void>((r) => setTimeout(r, 100)).then(() => sweep())]);
+      first = sweep();
+      await Promise.race([inRecord, first.then(() => Promise.reject(new Error("the first pass ended before it recorded anything")))]);
+      second = await sweep();
     } finally {
       beforeRecord = null;
+      letGo();
     }
-    expect(both.reduce((n, c) => n + c.recorded, 0)).toBe(1);
-    expect(recordCalls).toBe(1);
+    const firstCounts = await first;
+    // The second pass met the first one's lock and did nothing; the first recorded this proposal.
+    expect(second).toMatchObject({ idle: "busy", listed: 0, recorded: 0 });
+    expect(firstCounts.recorded).toBeGreaterThanOrEqual(1);
+    expect(settleTouches.filter((t) => t.id === id)).toEqual([
+      { fn: "hold", id },
+      { fn: "write", id },
+    ]);
     const p = await row(id);
     expect(p).toMatchObject({ state: "new", verification: "partly_verified", verify_attempts: 0 });
     const claims = (await admin.query("SELECT count(*)::int AS n FROM proposal_claims WHERE proposal_id = $1", [id])).rows[0].n;
     // A pass after both changes nothing.
-    expect(await sweep()).toMatchObject({ recorded: 0 });
+    settleTouches.length = 0;
+    await sweep();
+    expect(settleTouches.filter((t) => t.id === id)).toEqual([]);
     expect((await admin.query("SELECT count(*)::int AS n FROM proposal_claims WHERE proposal_id = $1", [id])).rows[0].n).toBe(claims);
     expect(await runsOf(id)).toHaveLength(1);
   });
