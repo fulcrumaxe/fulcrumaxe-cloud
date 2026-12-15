@@ -40,7 +40,7 @@ const GATE_ENTRY: StageGateEntry = Object.freeze({
 });
 
 /** Facts that say the review or a fix moved on after the gate answered: the gate's answer is then not the newest word on the item. */
-const MOVED_ON_KINDS: readonly string[] = Object.freeze(["pr_head_pushed", "review_started", "review_verdicts", "fix_round_started", "escalated", "stopped", "merged_by_gate"]);
+export const MOVED_ON_KINDS: readonly string[] = Object.freeze(["pr_head_pushed", "review_started", "review_verdicts", "fix_round_started", "escalated", "stopped", "merged_by_gate"]);
 
 export type GateReaskOutcome = { started: true } | { started: false; reason: string };
 

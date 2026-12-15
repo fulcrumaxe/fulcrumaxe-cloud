@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { SLOT_RELEASE_STAGES, SLOT_RELEASING_STOP_CODES, holdsSlotSql, isPersonOnlyStop, slotReleasedSql } from "@fx/core/src/work-items/slotRelease.js";
+import { GATE_ANSWER_MOVED_ON_KINDS, SLOT_RELEASE_STAGES, SLOT_RELEASING_STOP_CODES, holdsSlotSql, isPersonOnlyStop, slotReleasedSql } from "@fx/core/src/work-items/slotRelease.js";
 import { STOP_WORDS } from "@fx/core/src/work-items/stalled.js";
 import { BUILD_SLOT_STAGES } from "../src/advance/buildSlots.js";
 
@@ -24,6 +24,22 @@ describe("slot release (a stopped pull request holds no build slot)", () => {
     expect(holdsSlotSql("h", "$3::text[]")).toContain("h.stage = ANY($3::text[])");
     expect(sql).toContain("x.work_item_id = h.id");
     expect(sql).toContain("nf.kind = 'merge_gate' AND nf.code = 'ready_human_merges'");
+    expect(sql).toContain("g.kind = 'merge_gate'");
+    expect(sql).toContain(`y.kind IN (${GATE_ANSWER_MOVED_ON_KINDS.map((k) => `'${k}'`).join(", ")})`);
+  });
+
+  it("the whole expression is one parenthesised group, so the NOT in holdsSlotSql covers both clauses", () => {
+    const sql = slotReleasedSql("h");
+    expect(sql.startsWith("((h.stage IN")).toBe(true);
+    expect(sql.endsWith(")))")).toBe(true);
+    let depth = 0;
+    for (let i = 0; i < sql.length; i += 1) {
+      if (sql[i] === "(") depth += 1;
+      if (sql[i] === ")") depth -= 1;
+      expect(depth > 0 || i === sql.length - 1, `depth reached 0 at ${i}`).toBe(true);
+    }
+    expect(depth).toBe(0);
+    expect(holdsSlotSql("h", "$3::text[]")).toContain(`NOT ${sql}`);
   });
 });
 

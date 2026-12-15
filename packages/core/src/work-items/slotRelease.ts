@@ -35,22 +35,42 @@ export function isPersonOnlyStop(kind: string, code: string | null): boolean {
 /** Written only by the platform sweep: never a sign the item moved, so it is skipped when finding the newest fact. */
 const SWEEP_ONLY_KINDS: readonly string[] = Object.freeze(['platform_check']);
 
+/**
+ * Driver facts that mean the item moved after the merge check answered `ready_human_merges`. A repeated answer from the gate writes no fact (it is deduped), so a waiting note
+ * (`stage_waiting`) after the answer is not movement; these five are. The worker's gateReask.ts keeps a longer list (it also has `escalated` and `stopped`, which the
+ * newest-fact rule above already decides); a test in packages/worker pins this list equal to that one without those two.
+ */
+export const GATE_ANSWER_MOVED_ON_KINDS: readonly string[] = Object.freeze(['pr_head_pushed', 'review_started', 'review_verdicts', 'fix_round_started', 'merged_by_gate']);
+
 const quoted = (xs: readonly string[]): string => xs.map((x) => `'${x}'`).join(', ');
 
 /**
  * SQL (a boolean expression) that is true when the work item row `alias` is released: at a release stage and its newest driver fact (not a sweep note) is either an
  * `escalated` fact (handed to a person), a `merge_gate` fact `ready_human_merges` (a person merges) or a `stopped` fact with one of the codes above. `alias` is a trusted identifier from the caller's own query, never input.
- * The expression takes no parameters.
+ * It is also true when the newest `merge_gate` fact is `ready_human_merges` and no fact in GATE_ANSWER_MOVED_ON_KINDS came after it (live bug 146: the sibling-conflict wake
+ * writes `stage_waiting` and asks the gate again, the gate gives the same answer, the answer is deduped, and the waiting note must not take the slot back).
+ * The whole expression is wrapped in one more pair of parentheses because `holdsSlotSql` puts NOT in front of it. The expression takes no parameters.
  */
 export function slotReleasedSql(alias: string): string {
-  return `(${alias}.stage IN (${quoted(SLOT_RELEASE_STAGES)}) AND EXISTS (
+  return `((${alias}.stage IN (${quoted(SLOT_RELEASE_STAGES)}) AND EXISTS (
     SELECT 1 FROM (
       SELECT x.kind, x.code FROM work_item_driver_events x
        WHERE x.account_id = ${alias}.account_id AND x.work_item_id = ${alias}.id AND x.kind NOT IN (${quoted(SWEEP_ONLY_KINDS)})
        ORDER BY x.seq DESC LIMIT 1
     ) nf
      WHERE nf.kind = 'escalated' OR (nf.kind = 'merge_gate' AND nf.code = 'ready_human_merges') OR (nf.kind = 'stopped' AND (nf.code IN (${quoted(SLOT_RELEASING_STOP_CODES)}) OR nf.code LIKE 'not\\_started\\_%'))
-  ))`;
+  )) OR (${alias}.stage IN (${quoted(SLOT_RELEASE_STAGES)}) AND EXISTS (
+    SELECT 1 FROM (
+      SELECT g.seq, g.code FROM work_item_driver_events g
+       WHERE g.account_id = ${alias}.account_id AND g.work_item_id = ${alias}.id AND g.kind = 'merge_gate'
+       ORDER BY g.seq DESC LIMIT 1
+    ) lg
+     WHERE lg.code = 'ready_human_merges' AND NOT EXISTS (
+       SELECT 1 FROM work_item_driver_events y
+        WHERE y.account_id = ${alias}.account_id AND y.work_item_id = ${alias}.id AND y.seq > lg.seq
+          AND y.kind IN (${quoted(GATE_ANSWER_MOVED_ON_KINDS)})
+     )
+  )))`;
 }
 
 /** SQL: the item holds a slot: it sits at one of `stagesParam` (a `text[]` parameter, e.g. `$3::text[]`) and is not released. */

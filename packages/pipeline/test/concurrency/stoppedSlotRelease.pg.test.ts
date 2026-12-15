@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import type { PoolClient } from "pg";
 import { recordStage } from "@fx/core/src/work-items/recordStage.js";
+import { holdsSlotSql, slotReleasedSql } from "@fx/core/src/work-items/slotRelease.js";
 import { readFreeBuildSlots, takeBuildSlot } from "../../src/advance/buildSlots.js";
 import { seedAccount } from "../build/helpers/seed.js";
 import { pgHarness } from "../helpers/pgHarness.js";
@@ -29,7 +30,11 @@ async function item(accountId: string, repoId: string, stage: string): Promise<s
   return id;
 }
 async function fact(accountId: string, workItemId: string, kind: string, code: string | null): Promise<void> {
-  await h.admin.query(`INSERT INTO work_item_driver_events (account_id, work_item_id, kind, code, dedupe_key) VALUES ($1, $2, $3, $4, $5)`, [accountId, workItemId, kind, code, randomUUID()]);
+  // A waiting note names the driver stage it waits at and an attempt (a table check); the sibling-conflict wake writes `review`, attempt 0.
+  await h.admin.query(
+    `INSERT INTO work_item_driver_events (account_id, work_item_id, kind, code, stage, attempt, dedupe_key) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+    [accountId, workItemId, kind, code, kind === "stage_waiting" ? "review" : null, kind === "stage_waiting" ? 0 : null, randomUUID()],
+  );
 }
 const claim = (accountId: string, id: string) =>
   takeBuildSlot(h.runWriterPool, accountId, id, (client: PoolClient) => recordStage(client, { workItemId: id, toStage: "in_progress", at: new Date(), source: "control_plane", sourceRef: `release-test:${randomUUID()}` }));
@@ -164,5 +169,80 @@ describe("an item waiting at review_passed for a person to merge releases its bu
     await fact(a, holder, "merge_gate", "ready_human_merges");
     await fact(a, holder, "merge_gate", "merge_order_pending");
     expect(await canStart(a, r)).toBe(false);
+  });
+});
+
+describe("a repeated gate answer that wrote no fact does not take the slot back (live bug 146)", () => {
+  it("ready_human_merges, then a waiting note from the sibling-conflict wake: still released", async () => {
+    const a = await account();
+    const r = await clampedRepo(a);
+    const waiting = await item(a, r, "review_passed");
+    await fact(a, waiting, "merge_gate", "ready_human_merges");
+    await fact(a, waiting, "stage_waiting", "sibling_merged");
+    expect(await canStart(a, r)).toBe(true);
+    // Sweep notes on top change nothing either.
+    await fact(a, waiting, "platform_check", "no_activity");
+    expect(await canStart(a, r)).toBe(true);
+  });
+
+  it("ready_human_merges, then any fact that moves the item: held again", async () => {
+    for (const later of ["review_started", "pr_head_pushed", "review_verdicts", "fix_round_started", "merged_by_gate"]) {
+      const a = await account();
+      const r = await clampedRepo(a);
+      const waiting = await item(a, r, "review_passed");
+      await fact(a, waiting, "merge_gate", "ready_human_merges");
+      await fact(a, waiting, "stage_waiting", "sibling_merged");
+      expect(await canStart(a, r), `before ${later}`).toBe(true);
+      await fact(a, waiting, later, null);
+      expect(await canStart(a, r), later).toBe(false);
+    }
+  });
+
+  it("a moving fact before the answer does not hold it; the newest gate fact with another code does", async () => {
+    const a = await account();
+    const r = await clampedRepo(a);
+    const before = await item(a, r, "review_passed");
+    await fact(a, before, "review_started", null);
+    await fact(a, before, "merge_gate", "ready_human_merges");
+    await fact(a, before, "stage_waiting", "sibling_merged");
+    expect(await canStart(a, r)).toBe(true);
+
+    const a2 = await account();
+    const r2 = await clampedRepo(a2);
+    const other = await item(a2, r2, "review_passed");
+    await fact(a2, other, "merge_gate", "ready_human_merges");
+    await fact(a2, other, "merge_gate", "merge_order_pending");
+    await fact(a2, other, "stage_waiting", "sibling_merged");
+    expect(await canStart(a2, r2)).toBe(false);
+  });
+
+  it("only at the release stages: a live build (in_progress) that has such a gate answer in its history keeps its slot", async () => {
+    const a = await account();
+    const r = await clampedRepo(a);
+    const building = await item(a, r, "in_progress");
+    await fact(a, building, "merge_gate", "ready_human_merges");
+    await fact(a, building, "stage_waiting", "sibling_merged");
+    expect(await canStart(a, r)).toBe(false);
+  });
+
+  it("holdsSlotSql is the negation of slotReleasedSql: false for a released item, true for a held one, and not by operator precedence", async () => {
+    const a = await account();
+    const r = await clampedRepo(a);
+    const released = await item(a, r, "review_passed");
+    await fact(a, released, "merge_gate", "ready_human_merges");
+    await fact(a, released, "stage_waiting", "sibling_merged");
+    const held = await item(a, r, "review_passed");
+    await fact(a, held, "merge_gate", "ready_human_merges");
+    await fact(a, held, "review_started", null);
+    // An item at a stage the caller does not count is not held, whatever its facts: the stage test sits outside the NOT.
+    const elsewhere = await item(a, r, "spec_ready");
+    const { rows } = await h.admin.query<{ id: string; held: boolean; released: boolean }>(
+      `SELECT w.id, ${holdsSlotSql("w", "$2::text[]")} AS held, ${slotReleasedSql("w")} AS released FROM work_items w WHERE w.account_id = $1 AND w.id = ANY($3::uuid[])`,
+      [a, ["review_passed"], [released, held, elsewhere]],
+    );
+    const by = new Map(rows.map((x) => [x.id, x]));
+    expect(by.get(released)).toMatchObject({ held: false, released: true });
+    expect(by.get(held)).toMatchObject({ held: true, released: false });
+    expect(by.get(elsewhere)).toMatchObject({ held: false, released: false });
   });
 });
