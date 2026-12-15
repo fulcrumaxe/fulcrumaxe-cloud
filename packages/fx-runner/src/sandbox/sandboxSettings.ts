@@ -30,6 +30,8 @@ export const PERSISTENCE_TARGETS: readonly string[] = Object.freeze([
 export interface ProtectedPaths {
   readonly noAccess: readonly string[];
   readonly noEdit: readonly string[];
+  /** The home directory the lists were built from (the caller's, never read from the host here). */
+  readonly home?: string;
 }
 
 export function protectedPaths(input: { home: string; stateDir: string; binaryDir: string }): ProtectedPaths {
@@ -37,6 +39,7 @@ export function protectedPaths(input: { home: string; stateDir: string; binaryDi
   return {
     noAccess: [...CREDENTIAL_FLOOR.map((entry) => path.join(input.home, entry)), path.normalize(input.stateDir), path.normalize(input.binaryDir)],
     noEdit: PERSISTENCE_TARGETS.map((entry) => path.join(input.home, entry)),
+    home: input.home,
   };
 }
 

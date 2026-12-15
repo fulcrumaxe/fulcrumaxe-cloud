@@ -15,6 +15,8 @@ export interface ArgvInput {
    * browser tools to a job that does not hold them.
    */
   chrome?: boolean;
+  /** Bug 135 part 2: true only for the researcher's job (`webToolsFor`). The command line then does not disallow WebFetch and WebSearch; every other caller leaves it out and keeps the disallow. */
+  web?: boolean;
   /** Present on a resume. */
   resumeSessionId?: string;
   /** D#6 RUNNER-STRUCTURED-OUTPUT: the JSON Schema of a role with one fixed answer shape. The CLI then returns its answer as `structured_output` on the result line. Absent: no flag. */
@@ -71,7 +73,7 @@ export function claudeArgv(input: ArgvInput): string[] {
     input.chrome === true ? "--chrome" : "--no-chrome",
     "--tools", baseToolNames(input.roleTools).join(","),
     ...(input.allowRules.length === 0 ? [] : ["--allowedTools", ...input.allowRules]),
-    "--disallowedTools", "WebFetch", "WebSearch",
+    ...(input.web === true ? [] : ["--disallowedTools", "WebFetch", "WebSearch"]),
     "--permission-prompts", "none",
     "--disable-slash-commands",
     "--model", input.cliModel,

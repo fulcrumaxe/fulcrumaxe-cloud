@@ -16,6 +16,7 @@ import type { GitCapture } from "../../src/daemon/git.js";
 import { itNeedsHostSockets } from "../helpers/needsHostSockets.js";
 import { fakeSandboxHost } from "../helpers/fakeSandboxHost.js";
 import { takeoverCommand } from "../../src/engines/claude/takeover.js";
+import { ROLE_TOOLS } from "../../src/job/roleTools.js";
 import { EventEmitter } from "node:events";
 import { createClaudeKit } from "../../src/engines/claude/kit.js";
 import type { SpawnFn } from "../../src/engines/claude/capture.js";
@@ -301,6 +302,15 @@ describe("the interactive resume of a taken-over run", () => {
     expect(argv).not.toContain("-p");
     expect(argv).not.toContain("--permission-prompts");
     expect(argv).not.toContain("--dangerously-skip-permissions");
+  });
+
+  // Bug 135 part 2: a taken-over run disallows the web pair for every role but the researcher, as the run's own command line does.
+  it("a taken-over run keeps the web pair disallowed for every role but the researcher", async () => {
+    await jobFiles([JSON.stringify({ kind: "meta", line: "{}" }), init]);
+    for (const role of Object.keys(ROLE_TOOLS).filter((r) => r !== "survey")) {
+      const { argv } = takeoverCommand({ stateDir, runId: RUN_A, role });
+      expect(argv.includes("--disallowedTools"), role).toBe(role !== "researcher");
+    }
   });
 
   it("the engine kit holds the workspace for the whole interactive session, so a prune of it never runs under the person's session (D#587 FU-318)", async () => {

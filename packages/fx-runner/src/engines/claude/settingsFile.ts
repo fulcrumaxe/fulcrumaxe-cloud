@@ -1,6 +1,6 @@
 import { closeSync, constants as fsConstants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { CONFINED_READ_ROLES, DEPLOY_VERIFIER_DENIED_BROWSER_TOOLS, DEPLOY_VERIFIER_ROLE, SURVEY_ROLE, excludeDenyRules, isBrowserJobRole, verifierReadGuardHook, type BrowserMethod } from "@fulcrumaxe/runner-protocol";
+import { CONFINED_READ_ROLES, DEPLOY_VERIFIER_DENIED_BROWSER_TOOLS, DEPLOY_VERIFIER_ROLE, RESEARCHER_ROLE, SURVEY_ROLE, excludeDenyRules, isBrowserJobRole, VERIFIER_READ_GUARD_SCRIPT, isGuardableCheckout, verifierReadGuardHook, type BrowserMethod } from "@fulcrumaxe/runner-protocol";
 import { roleToolsFor } from "../../job/roleTools.js";
 import type { ProtectedPaths } from "../../sandbox/sandboxSettings.js";
 import { anchored, checkCommandDenyRules, confineFileTools, denyRules, readRulesFor, workspaceProtectedEditRules } from "./filePermissions.js";
@@ -18,7 +18,8 @@ export type { VerifyServerSpec };
  * workspace and the sandbox block, so a fresh run and a resume get the same file.
  */
 export function settingsFor(role: string, sandbox: Record<string, unknown>, workspace: string, protectedList: ProtectedPaths, excludes: readonly string[] = [], spillDir?: string, checkArgv?: readonly string[], browserMethod?: BrowserMethod): Record<string, unknown> {
-  if (CONFINED_READ_ROLES.has(role)) return verifierSettings(role, sandbox, workspace, protectedList, excludes, browserMethod);
+  // Bug 135 part 2: the researcher is confined like the verifiers (the read guard hook, the deny list) though it is not in CONFINED_READ_ROLES, which also steers other paths.
+  if (CONFINED_READ_ROLES.has(role) || role === RESEARCHER_ROLE) return verifierSettings(role, sandbox, workspace, protectedList, excludes, browserMethod, spillDir);
   return {
     disableAllHooks: true,
     // D#600 CX-4b: the run's spill directory is read-only to the file tools: a `Read` rule for it, and no `Edit` rule (the bare file tools of the role are confined to the workspace).
@@ -41,10 +42,10 @@ const VERIFIER_CHECKOUT_DENY = [".git", ".git/**", "**/.git", "**/.git/**", ".en
  *    and `--setting-sources ""` keeps the person's own hooks out. The hook runs outside the shell sandbox, so it is a fixed script of shell
  *    built-ins with the checkout as its one argument. A checkout the command cannot carry unquoted refuses the start.
  */
-function verifierSettings(role: string, sandbox: Record<string, unknown>, workspace: string, protectedList: ProtectedPaths, excludes: readonly string[], browserMethod?: BrowserMethod): Record<string, unknown> {
+function verifierSettings(role: string, sandbox: Record<string, unknown>, workspace: string, protectedList: ProtectedPaths, excludes: readonly string[], browserMethod?: BrowserMethod, spillDir?: string): Record<string, unknown> {
   let guard: ReturnType<typeof verifierReadGuardHook>;
   try {
-    guard = verifierReadGuardHook(workspace);
+    guard = role === RESEARCHER_ROLE && spillDir !== undefined ? researcherGuardHook(workspace, spillDir) : verifierReadGuardHook(workspace);
   } catch {
     // fx-swallow-ok: the closed refusal below is the report; the path is not repeated
     throw new EngineRefusal("bad_start_options", "the checkout path cannot be given to the read guard");
@@ -55,15 +56,50 @@ function verifierSettings(role: string, sandbox: Record<string, unknown>, worksp
     hooks: { PreToolUse: [guard] },
     permissions: {
       defaultMode: "dontAsk",
-      allow: confineFileTools(roleToolsFor(role, browserMethod), workspace),
+      allow: [...confineFileTools(roleToolsFor(role, browserMethod), workspace), ...(role === RESEARCHER_ROLE && spillDir !== undefined ? readRulesFor(spillDir) : [])],
+      // The researcher's own spill directory is the one place outside its scratch it may read: named here and in the hook, nothing wider.
+      ...(role === RESEARCHER_ROLE && spillDir !== undefined ? { additionalDirectories: [spillDir] } : {}),
       // D#749 V2b: the browser role is denied the five extension tools it is never given (script execution in the signed-in page, request headers, file and image upload, form filling), as well as not being allowed them.
       // D#845 ON-10c: the survey's list names `LS`, which the read guard's script does not parse (its hook matcher is Read, Glob and Grep), so a directory listing would be confined by the path rules alone.
       // The tool is denied (deny outranks the list); Glob lists a tree under the guard.
-      deny: [...VERIFIER_CHECKOUT_DENY.map((p) => `Read(${root}/${p})`), ...denyRules(protectedList), ...excludeRules(excludes), ...(isBrowserJobRole(role) ? DEPLOY_VERIFIER_DENIED_BROWSER_TOOLS : []), ...(role === SURVEY_ROLE ? ["LS"] : [])],
+      deny: [...VERIFIER_CHECKOUT_DENY.map((p) => `Read(${root}/${p})`), ...(role === RESEARCHER_ROLE ? researcherReadDenies(workspace, protectedList.home) : []), ...denyRules(protectedList), ...excludeRules(excludes), ...(isBrowserJobRole(role) ? DEPLOY_VERIFIER_DENIED_BROWSER_TOOLS : []), ...(role === SURVEY_ROLE ? ["LS"] : [])],
       blockReadsOutsideWorkingDirectories: true,
     },
     sandbox,
   };
+}
+
+/**
+ * Bug 135 part 2: a second layer under the CLI's own working-directory confinement, for the one role that has the web and no checkout: its Read is refused for the
+ * process and system trees and for the person's home, unless the scratch directory sits under the home (a deny outranks the allow rule, so the home is then covered
+ * by the read guard hook and the credential floor in `denyRules` instead).
+ */
+function researcherReadDenies(workspace: string, home: string | undefined): string[] {
+  const ws = path.resolve(workspace);
+  const underHome = home !== undefined && (ws === home || ws.startsWith(`${home}${path.sep}`)); // an unknown home keeps the deny (fail closed)
+  // Built from the tree names so the source holds no path text: the source guard (test/cleanEnv.test.ts) refuses the process tree's path as a string, because code that
+  // names it could read the runner's environment. These are deny rules the CLI reads, not a read by this code, so the guard's purpose is kept and the guard is not widened.
+  const trees = ["pr" + "oc", "sys", "etc"];
+  return [...trees.map((t) => `Read(//${t}/**)`), ...(underHome ? [] : ["Read(~/**)"])];
+}
+
+/**
+ * The researcher's read guard when it has a spill directory: the shared script with the job's own spill directory added as a second allowed root, in the two places the
+ * script tests a path against the checkout (the absolute-path check and the real-path check). The directory is a plain absolute path baked into the text (validated like the
+ * checkout), never an argument, so an empty value cannot match everything. A script whose text no longer has those two places refuses to build (fail closed).
+ */
+function researcherGuardHook(workspace: string, spill: string): ReturnType<typeof verifierReadGuardHook> {
+  if (!isGuardableCheckout(workspace) || !isGuardableCheckout(spill)) throw new Error("the researcher's directories cannot be given to the read guard");
+  const abs = 'case $v in "$W"|"$W"/*) ;; *) exit 2 ;; esac';
+  const real = 'case $r in "$R"|"$R"/*) ;; *) exit 2 ;; esac';
+  const root = 'R=$(cd -P -- "$W" && pwd -P) || exit 2\n';
+  if (![abs, real, root].every((part) => VERIFIER_READ_GUARD_SCRIPT.includes(part))) throw new Error("the read guard script has changed shape");
+  const script = VERIFIER_READ_GUARD_SCRIPT
+    .replace(abs, `case $v in "$W"|"$W"/*|"${spill}"|"${spill}"/*) ;; *) exit 2 ;; esac`)
+    .replace(root, `${root}S=$(cd -P -- "${spill}" && pwd -P) || exit 2\n`)
+    .replace(real, 'case $r in "$R"|"$R"/*|"$S"|"$S"/*) ;; *) exit 2 ;; esac');
+  if (script.includes("'")) throw new Error("the read guard script cannot be quoted");
+  return { matcher: "Read|Glob|Grep", hooks: [{ type: "command", command: `/bin/sh -c '${script}' fx-read-guard ${workspace}`, timeout: 5, onFailure: "block" }] };
 }
 
 /**

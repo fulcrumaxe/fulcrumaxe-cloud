@@ -6,6 +6,7 @@ import { outcomeOf } from "../../../src/engines/claude/engine.js";
 import { storedBinarySource } from "../../../src/engines/claude/pin.js";
 import { FULL_HELP, ON_BLOCK, RUN_ID, helpWithout, authText, engineFor, makeFake, makeRig, streamWith } from "./rig.js";
 import { testLaunch } from "../../helpers/launch.js";
+import { ROLE_TOOLS } from "../../../src/job/roleTools.js";
 
 describe("engine preflight: each refusal happens before the job's process exists", () => {
   it("a stored path that is gone is claude_binary_missing with zero spawns", async () => {
@@ -100,6 +101,54 @@ describe("engine run", () => {
       expect(argv, role).toContain("--strict-mcp-config");
     }
     expect(resumed.slice(-2)).toEqual(["--resume", "sess-0001"]);
+  });
+
+  // Bug 135 part 2: WebFetch and WebSearch are disallowed on the command line the engine really spawns, on a start and on a resume, for EVERY role but the researcher (whose job is web-only).
+  it.each(Object.keys(ROLE_TOOLS).filter((role) => role !== "survey"))("%s: the spawned command line disallows the web pair unless the role is the researcher", async (role) => {
+    const rig = makeRig();
+    const engine = engineFor(rig);
+    const first = await engine.start(rig.startOptions({ role }));
+    await outcomeOf(first.handle);
+    const started = rig.fake.argv();
+    const second = await engine.resume(first.handle, "sess-0001", "next prompt");
+    await outcomeOf(second.handle);
+    for (const argv of [started, rig.fake.argv()]) {
+      const web = role === "researcher";
+      expect(argv.includes("--disallowedTools"), role).toBe(!web);
+      if (!web) expect(argv.slice(argv.indexOf("--disallowedTools") + 1, argv.indexOf("--disallowedTools") + 3), role).toEqual(["WebFetch", "WebSearch"]);
+      const tools = argv[argv.indexOf("--tools") + 1]!.split(",");
+      expect(tools.includes("WebFetch") && tools.includes("WebSearch"), role).toBe(web);
+    }
+  });
+
+  it("the researcher's settings file allows the web pair and a Read of its own workspace only (no Bash rule, no edit rule)", async () => {
+    const rig = makeRig();
+    const { handle } = await engineFor(rig).start(rig.startOptions({ role: "researcher" }));
+    await outcomeOf(handle);
+    const argv = rig.fake.argv();
+    const settings = JSON.parse(readFileSync(argv[argv.indexOf("--settings") + 1]!, "utf8")) as { permissions: { allow: string[] } };
+    expect(settings.permissions.allow).toEqual(["WebFetch", "WebSearch", `Read(//${rig.workdir.slice(1)})`, `Read(//${rig.workdir.slice(1)}/**)`]);
+  });
+
+  it("the researcher's Read has three layers: explicit denies for the system trees, the read guard hook, and the CLI's own working-directory block", async () => {
+    const rig = makeRig();
+    const { handle } = await engineFor(rig).start(rig.startOptions({ role: "researcher" }));
+    await outcomeOf(handle);
+    const argv = rig.fake.argv();
+    const settings = JSON.parse(readFileSync(argv[argv.indexOf("--settings") + 1]!, "utf8")) as { disableAllHooks: boolean; hooks?: { PreToolUse?: unknown[] }; permissions: { deny: string[]; blockReadsOutsideWorkingDirectories?: boolean } };
+    expect(settings.permissions.deny).toEqual(expect.arrayContaining(["Read(//proc/**)", "Read(//sys/**)", "Read(//etc/**)"]));
+    expect(settings.permissions.deny.some((r) => r.includes(".git"))).toBe(true);
+    expect(settings.permissions.blockReadsOutsideWorkingDirectories).toBe(true);
+    expect(settings.disableAllHooks).toBe(false);
+    expect(JSON.stringify(settings.hooks?.PreToolUse)).toMatch(/Read/);
+    // an unconfined role keeps its hooks off and gains none of these denies
+    const other = makeRig();
+    const started = await engineFor(other).start(other.startOptions({ role: "executor" }));
+    await outcomeOf(started.handle);
+    const oargv = other.fake.argv();
+    const osettings = JSON.parse(readFileSync(oargv[oargv.indexOf("--settings") + 1]!, "utf8")) as { disableAllHooks: boolean; permissions: { deny: string[] } };
+    expect(osettings.disableAllHooks).toBe(true);
+    expect(osettings.permissions.deny).not.toContain("Read(//proc/**)");
   });
 
   it("the version is on the run: in the outcome, the local log and the first uploaded event", async () => {
