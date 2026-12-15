@@ -12,6 +12,8 @@ import { handleApiRequest } from '../src/handler.js';
 import { ROUTES } from '../src/routes/index.js';
 import { activityResponseSchema, verifyAttemptSchema, workItemActivityRoutes } from '../src/routes/work-item-activity.js';
 import { engineSettingsDeps } from '../src/routes/engine.js';
+import { envelopeDeps } from '../src/routes/proposal-envelopes.js';
+import { SPLIT_BUDGET_SHORT_CODE } from '@fx/core/src/work-items/driverEvents.js';
 import { seedAccountWithMember } from './helpers/seed.js';
 import { withTenant } from '@fx/core/src/tenancy/withTenant.js';
 
@@ -321,6 +323,38 @@ describe('GET /api/v1/work-items/{id}/activity (D#483 P4)', { timeout: 60_000 },
       expect(activityResponseSchema.parse(body)).toEqual(body);
       return body.notice;
     };
+
+    it('a split parent waiting on the account (live bug 141): the sentence names the budget that really limits, with the real numbers, and goes once the item has a spend limit', async () => {
+      const read = async (accountId: string, userId: string, itemId: string) => (await noticeOf(accountId, userId, itemId))!;
+      const waiting = async (mode: string | null, operator: boolean) => {
+        const { accountId, userId } = await seedAccountWithMember(admin);
+        const { itemId, repoId } = await seedItem(accountId, { stage: 'spec_ready' });
+        if (mode !== null) await admin.query('UPDATE repos SET execution_mode = $2 WHERE id = $1', [repoId, mode]);
+        await admin.query(`INSERT INTO work_item_driver_events (account_id, work_item_id, kind, code, dedupe_key) VALUES ($1, $2, 'stopped', $3, 'splitenv:v1')`, [accountId, itemId, SPLIT_BUDGET_SHORT_CODE]);
+        envelopeDeps.isOperatorAccount = () => operator;
+        return { accountId, userId, itemId };
+      };
+      try {
+        // An account that pays the model: the model budget sentence, with what is left and what the first run needs.
+        const paid = await waiting(null, false);
+        const model = await read(paid.accountId, paid.userId, paid.itemId);
+        expect(model.kind).toBe('build_slot_wait');
+        expect(model.reason).toMatch(/^This month's budget has \$\d+\.\d{2} left; the first run needs \$\d+\.\d{2}\. .*Raise the monthly model budget in Budget & Billing\.$/);
+        // An operator account, and a runner repository: the compute sentence, never a model budget to raise.
+        for (const [mode, operator] of [[null, true], ['runner_local', false]] as const) {
+          const w = await waiting(mode, operator);
+          const n = await read(w.accountId, w.userId, w.itemId);
+          expect(n.kind).toBe('build_slot_wait');
+          expect(n.reason).toMatch(/^This month's compute allowance has \$\d+\.\d{2} left; the first run needs \$\d+\.\d{2} of it\./);
+          expect(n.reason).not.toContain('model budget');
+        }
+        // A spend limit appears (the children were made): the wait is gone.
+        await admin.query(`UPDATE work_items SET envelope_id = $2 WHERE id = $1`, [paid.itemId, (await admin.query(`INSERT INTO approval_envelopes (id, account_id, scope, amount_usd, version, created_by) VALUES ($1, $2, 'item', 100, 1, $3) RETURNING id`, [randomUUID(), paid.accountId, paid.userId])).rows[0].id]);
+        expect(await noticeOf(paid.accountId, paid.userId, paid.itemId)).toBeNull();
+      } finally {
+        envelopeDeps.isOperatorAccount = () => false;
+      }
+    });
 
     it('not_feasible: the project manager\'s reason, read from its stored envelope, as plain text', async () => {
       const { accountId, userId } = await seedAccountWithMember(admin);

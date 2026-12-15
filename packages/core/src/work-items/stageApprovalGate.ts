@@ -1,5 +1,6 @@
 import type { PoolClient } from 'pg';
 import { readReviewHold } from './reviewHold.js';
+import { SPLIT_BUDGET_SHORT_CODE } from './driverEvents.js';
 import { readsOwnSpecSql, specOfItemSql } from './stages.js';
 
 /**
@@ -144,9 +145,11 @@ export async function stageApprovalGate<H extends { sha: string }>(
   const refusedAfterWait = await client.query(
     `SELECT 1 FROM work_item_driver_events e
       WHERE e.account_id = $1 AND e.work_item_id = $2 AND e.kind = ANY($3::text[])
+        -- A split parent waiting on the account's budget (live bug 141) is waiting, not refused: the first pass after the budget is raised makes its children.
+        AND NOT (e.kind = 'stopped' AND e.code = $4::text)
         AND e.seq > COALESCE((SELECT max(w.seq) FROM work_item_driver_events w WHERE w.account_id = $1 AND w.work_item_id = $2 AND w.kind IN ('stage_waiting', 'build_waiting')), 0)
       LIMIT 1`,
-    [accountId, workItemId, [...(entry.progressKinds ?? DEFAULT_PROGRESS_KINDS)]],
+    [accountId, workItemId, [...(entry.progressKinds ?? DEFAULT_PROGRESS_KINDS)], SPLIT_BUDGET_SHORT_CODE],
   );
   if (refusedAfterWait.rows.length > 0) return { skip: entry.progressKinds === undefined ? 'refused_after_wait' : 'moved_on_after_wait' };
 

@@ -5,9 +5,9 @@ import { AskAnswerError, answerAsk } from "@fx/core/src/decisions/index.js";
 import { createPool } from "@fx/db/src/pool.js";
 import { seedAccount, type SeedRefs } from "@fx/db/test/helpers/seed.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
-import { currentEnvelope, envelopeAdmits } from "@fx/spend";
+import { changeEnvelope, currentEnvelope, envelopeAdmits } from "@fx/spend";
 import { createEnvelopeAsk } from "../src/envelopeAsk.js";
-import { raiseItemEnvelope } from "../src/envelopeRaise.js";
+import { createItemEnvelopeRaiser, raiseItemEnvelope } from "../src/envelopeRaise.js";
 
 /** Answering "raise the limit" on a spend_past_envelope ask writes the new envelope version, up to the figure the person was shown and no further. */
 const INVOKER_LOGIN = "fx_envelope_raise_invoker_test";
@@ -34,7 +34,7 @@ describe("answering the envelope ask applies the raise [pg]", { timeout: 60_000 
   async function askedItem(a: SeedRefs, runUsd: number) {
     const itemId = randomUUID();
     const envelopeId = randomUUID();
-    await admin.query(`INSERT INTO approval_envelopes (id, account_id, scope, amount_usd, version, created_by) VALUES ($1, $2, 'item', 0.5, 1, $3)`, [envelopeId, a.accountId, a.userId]);
+    await admin.query(`INSERT INTO approval_envelopes (id, account_id, scope, repo_id, amount_usd, version, created_by) VALUES ($1, $2, 'item', $4, 0.5, 1, $3)`, [envelopeId, a.accountId, a.userId, a.repoId]);
     await admin.query(`INSERT INTO work_items (id, account_id, repo_id, kind, provenance, stage, envelope_id) VALUES ($1, $2, $3, 'issue', 'internal', 'spec_ready', $4)`, [itemId, a.accountId, a.repoId, envelopeId]);
     const runId = randomUUID();
     await admin.query(`INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, status, ended_at) VALUES ($1, $2, $3, 'project-manager', 'local', 'succeeded', now())`, [runId, a.accountId, itemId]);
@@ -177,5 +177,38 @@ describe("answering the envelope ask applies the raise [pg]", { timeout: 60_000 
       expect((await admin.query(`SELECT 1 FROM audit_log WHERE account_id = $1 AND action = 'envelope.changed'`, [a.accountId])).rows).toHaveLength(0);
       expect((await admin.query(`SELECT state FROM decision_asks WHERE id = $1`, [s.askId])).rows[0].state).toBe("open");
     }
+  });
+
+  // Live bug 141 (recheck): an account whose runs draw no model money from it is not held to its model budget when a limit is RAISED or EDITED either. Model budget 0 throughout.
+  it("a raise to a figure far above the account's model budget is applied on a runner_local repository, and refused on a sandbox repository", async () => {
+    const run = await seedAccount(admin, randomUUID());
+    await admin.query("UPDATE repos SET execution_mode = 'runner_local' WHERE id = $1", [run.repoId]);
+    const onRunner = await askedItem(run, 900);
+    await answerAsk(ctx(run), { askId: onRunner.askId, choice: "raise_limit" });
+    expect((await versions(run, onRunner.envelopeId)).map((v) => v.version)).toEqual([1, 2]);
+    const sandbox = await seedAccount(admin, randomUUID());
+    const onSandbox = await askedItem(sandbox, 900);
+    await expect(answerAsk(ctx(sandbox), { askId: onSandbox.askId, choice: "raise_limit" })).rejects.toMatchObject({ code: "raise_over_budget" });
+  });
+
+  it("a raise on an operator account's sandbox repository is applied (the operator decision is the caller's)", async () => {
+    const a = await seedAccount(admin, randomUUID());
+    const s = await askedItem(a, 900);
+    await answerAsk({ ...ctx(a), envelopeRaise: createItemEnvelopeRaiser(() => true) }, { askId: s.askId, choice: "raise_limit" });
+    expect((await versions(a, s.envelopeId)).map((v) => v.version)).toEqual([1, 2]);
+  });
+
+  it("a settings edit of a runner repository's limit above the model budget, and then below it, is accepted", async () => {
+    const a = await seedAccount(admin, randomUUID());
+    await admin.query("UPDATE repos SET execution_mode = 'runner_local' WHERE id = $1", [a.repoId]);
+    const envelopeId = randomUUID();
+    await admin.query(`INSERT INTO approval_envelopes (id, account_id, scope, repo_id, amount_usd, version, created_by) VALUES ($1, $2, 'item', $3, 422, 1, $4)`, [envelopeId, a.accountId, a.repoId, a.userId]);
+    const edit = (amountUsd: number) => withTenant(receiptPool, a.accountId, a.userId, (c) => changeEnvelope(c, { accountId: a.accountId, envelopeId, amountUsd, firstRunUsd: async () => 1 }));
+    await edit(500);
+    await edit(100);
+    expect((await versions(a, envelopeId)).map((v) => v.amount)).toEqual([422, 500, 100]);
+    // The same edit on a sandbox repository is held to the account's money.
+    await admin.query("UPDATE repos SET execution_mode = 'sandbox' WHERE id = $1", [a.repoId]);
+    await expect(edit(500)).rejects.toMatchObject({ code: "over_account_budget" });
   });
 });

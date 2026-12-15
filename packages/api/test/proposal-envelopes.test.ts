@@ -186,6 +186,14 @@ describe('proposal envelopes (D#483 S5-e1)', () => {
       expect(prefill(10, 20, 12)).toEqual({ amountUsd: 12, capped: false });
       expect(prefill(10, 20, -5)).toEqual({ amountUsd: 0, capped: true });
     });
+    // Live bug 141: a priced limit under the first run's reservation could never start the item (the proposal approval and the split parent both plan from this).
+    it('is raised to the first run reservation when the priced limit is under it and the account can afford it', () => {
+      expect(prefill(10, 20, 1000, 45.92)).toEqual({ amountUsd: 45.92, capped: false });
+      expect(prefill(100, 20, 1000, 45.92)).toEqual({ amountUsd: 120, capped: false });
+    });
+    it('is the cap, not an invented limit, when the account cannot afford the first run (the writer then refuses it)', () => {
+      expect(prefill(10, 20, 17, 45.92)).toEqual({ amountUsd: 17, capped: true });
+    });
   });
 
   describe('GET /repos/{id}/proposals/estimate', () => {

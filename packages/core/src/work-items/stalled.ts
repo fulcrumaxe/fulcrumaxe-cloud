@@ -67,6 +67,7 @@ const JOB_TOO_LARGE_SHRINK = "Shrink the Spec's file list or the context it pull
 
 /** Code words that read badly as a sentence; every other code is shown with its underscores as spaces. */
 export const STOP_WORDS: Readonly<Record<string, string>> = Object.freeze({
+  split_envelope_short: "Waiting for the account's budget to cover the first run. The pull requests of this Spec are made as soon as it does.",
   not_started_runner_daily_limit: "A reviewer couldn't start because the runner's daily limit was reached, so the review stopped before it could finish.",
   not_started_account_not_active: "A reviewer couldn't start because the account is not active, so the review stopped before it could finish. Make the account active again, then continue the review from this card.",
   not_started_model_connection_not_ok: "A reviewer couldn't start because the model connection is not working, so the review stopped before it could finish. Reconnect or replace the model key, then continue the review from this card.",

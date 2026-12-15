@@ -3,6 +3,8 @@ import { withTenant } from "@fx/db/src/withTenant.js";
 import { recordDriverEvent } from "@fx/core/src/work-items/driverEvents.js";
 import { markWorkPending } from "@fx/core/src/pendingWork.js";
 import { readSpecBuildDecision } from "@fx/core/src/decisions/specBuildDial.js";
+import { SPLIT_BUDGET_SHORT_CODE } from "@fx/core/src/work-items/activity.js";
+import { EnvelopeBelowFirstRunError, OverAccountBudgetError } from "@fx/api/src/errors.js";
 
 /**
  * D#587: a split parent (its newest Spec plans two or more pull requests) on a repository whose `approve_spec_build` dial is `act`.
@@ -18,9 +20,9 @@ import { readSpecBuildDecision } from "@fx/core/src/decisions/specBuildDial.js";
  *
  * Idempotent: a parent that already has any planned-PR child gets nothing (a re-spec of a split parent is the person's re-approval, never this).
  */
-export type SplitChildrenResult = { made: number } | { skip: "has_children" | "no_spec" | "already_done" | "not_go" };
+export type SplitChildrenResult = { made: number } | { skip: "has_children" | "no_spec" | "already_done" | "not_go" | "budget_short" };
 
-export async function makeSplitChildrenByDial(pool: Pool, input: { accountId: string; userId: string; workItemId: string }): Promise<SplitChildrenResult> {
+export async function makeSplitChildrenByDial(pool: Pool, input: { accountId: string; userId: string; workItemId: string; isOperatorAccount?: (accountId: string) => boolean }): Promise<SplitChildrenResult> {
   const { accountId, userId, workItemId } = input;
   const out = await withTenant(pool, accountId, userId, async (client): Promise<SplitChildrenResult> => {
     // The caller read the decision in an earlier transaction. A halt, a hold, a stage move or a dial change can land in between, so it is read again here, in the transaction
@@ -32,13 +34,30 @@ export async function makeSplitChildrenByDial(pool: Pool, input: { accountId: st
     const spec = await client.query<{ version: number }>("SELECT version FROM spec_versions WHERE account_id = $1 AND work_item_id = $2 AND erased_at IS NULL ORDER BY version DESC LIMIT 1", [accountId, workItemId]);
     const version = spec.rows[0]?.version;
     if (version === undefined) return { skip: "no_spec" };
-    // The claim and the readable fact in one, per Spec version. It commits or rolls back with the children.
-    const claimed = await recordDriverEvent(client, accountId, { workItemId, kind: "spec_build_by_dial", code: "dial_act", dedupeKey: `specsplit:v${version}` });
-    if (!claimed.recorded) return { skip: "already_done" };
-    await client.query("SELECT * FROM work_item_approval_record($1::uuid, 'work_item_approve')", [workItemId]);
-    // The same spend limit the person's click attaches to a parent that has none (nothing when it has one).
-    const { attachSplitParentEnvelope } = await import("@fx/api/src/routes/split-parent-envelope.js");
-    await attachSplitParentEnvelope(client, { accountId, workItemId });
+    // Everything below is one unit: the claim, the approval, the children and the spend limit. If the account cannot afford the limit the first run needs, the unit is undone
+    // as a whole (below), so the next pass starts clean once the budget is raised.
+    await client.query("SAVEPOINT split_by_dial");
+    try {
+      // The claim and the readable fact in one, per Spec version. It commits or rolls back with the children.
+      const claimed = await recordDriverEvent(client, accountId, { workItemId, kind: "spec_build_by_dial", code: "dial_act", dedupeKey: `specsplit:v${version}` });
+      if (!claimed.recorded) {
+        await client.query("RELEASE SAVEPOINT split_by_dial");
+        return { skip: "already_done" };
+      }
+      await client.query("SELECT * FROM work_item_approval_record($1::uuid, 'work_item_approve')", [workItemId]);
+      // The same spend limit the person's click attaches to a parent that has none (nothing when it has one).
+      const { attachSplitParentEnvelope } = await import("@fx/api/src/routes/split-parent-envelope.js");
+      await attachSplitParentEnvelope(client, { accountId, workItemId, ...(input.isOperatorAccount ? { operator: input.isOperatorAccount(accountId) } : {}) });
+      await client.query("RELEASE SAVEPOINT split_by_dial");
+    } catch (err) {
+      // The account's remaining budget this month is below the first run's reservation (or the limit was refused as over what it can spend): no limit can be planned that
+      // would start anything. That is a state of the account, not a fault. Undo the unit, write ONE fact (per Spec version, so every later pass finds it and writes nothing,
+      // and no error is reported), and wait: the card says what is needed, and the first pass after the budget is raised makes the children.
+      if (!(err instanceof EnvelopeBelowFirstRunError) && !(err instanceof OverAccountBudgetError)) throw err;
+      await client.query("ROLLBACK TO SAVEPOINT split_by_dial");
+      await recordDriverEvent(client, accountId, { workItemId, kind: "stopped", code: SPLIT_BUDGET_SHORT_CODE, dedupeKey: `splitenv:v${version}` });
+      return { skip: "budget_short" };
+    }
     const made = await client.query<{ n: string }>("SELECT count(*) AS n FROM work_items WHERE account_id = $1 AND parent_id = $2 AND planned_pr_key IS NOT NULL", [accountId, workItemId]);
     const n = Number(made.rows[0]?.n ?? 0);
     // The Spec planned several pull requests, so none made means the table was refused by the database (it raised above) or is not a plan: roll the fact back with it.

@@ -471,7 +471,7 @@ export function createStageResume(runnerPool: Pool, deps: StageResumeDeps) {
         }
         if (decision.split) {
           // A Spec that plans several pull requests: the parent is never built. What a person's approval gives it is its children, made here as that approver (see splitSpecChildren.ts).
-          const made = await makeSplitChildrenByDial(runnerPool, { accountId: c.account_id, userId: planned.plan.userId, workItemId: c.work_item_id });
+          const made = await makeSplitChildrenByDial(runnerPool, { accountId: c.account_id, userId: planned.plan.userId, workItemId: c.work_item_id, ...(deps.isOperatorAccount ? { isOperatorAccount: deps.isOperatorAccount } : {}) });
           if ("made" in made) {
             out.started += 1;
             log(JSON.stringify({ event: "spec_build.children_made", work_item_id: c.work_item_id, children: made.made }));

@@ -95,6 +95,13 @@ export const DRIVER_EVENT_KINDS = [
 ] as const;
 
 /**
+ * D#587 live bug 141: the `stopped` fact a split parent's children were NOT made for, because the account's budget left this month is below what the first run reserves.
+ * One fact per Spec version (the writer dedupes), so a pass that finds it again writes nothing and reports nothing. It is a wait, not a refusal: the stage gate does not
+ * count it as one, and the first pass after the budget is raised makes the children.
+ */
+export const SPLIT_BUDGET_SHORT_CODE = 'split_envelope_short';
+
+/**
  * D#519 MQ4-b (C7): the `fix_round_started` events that count against the review side's fix-round limit. A merge-conflict round writes the same event kind, with a
  * `fix:<head>:<action>:c<round>` key; it is bounded by the queue entry's own conflict-round limit and must not use up a review fix round. The events carry no round
  * kind of their own, so the `:c<round>` suffix of the key (right after the action id, which is a UUID) is what tells them apart. `alias` is the table alias in the query.

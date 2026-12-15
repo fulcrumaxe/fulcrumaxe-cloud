@@ -6,14 +6,30 @@ import { monthToDateUsd } from './reserve.js';
 import type { PlanId } from './types.js';
 
 /**
+ * The execution modes whose agents run on a member's own machine and plan. The same two words as `RUNNER_MODES` in @fx/runner (this package cannot import it: the
+ * runner depends on this one); a test in the runner package holds the two lists equal.
+ */
+export const OWN_PLAN_EXECUTION_MODES: readonly string[] = ['runner_local', 'runner_verified'];
+
+/**
+ * Who pays for the model of a repository's runs, the way admit decides it: an operator account (our own subscription, `estimateModelUsd: 0`) and a runner repository
+ * (a member's own plan, no `reserve()` call) draw no model money from the account; only compute is ever its own. Everything else pays the model from its model budget.
+ * The ONE predicate: the first-run terms, the planned limit and every envelope write read it.
+ */
+export function modelPaidFor(executionMode: string | null | undefined, operator: boolean): boolean {
+  return !operator && !OWN_PLAN_EXECUTION_MODES.includes(executionMode ?? 'sandbox');
+}
+
+/**
  * What the account can still spend this month: the model budget left plus the foreground compute allowance left, each floored at zero, counting open
  * reservations as spent (the same totals reserve() reads). Envelopes draw on the foreground budget, so that is the compute side.
  */
-export async function remainingAccountBudgetUsd(client: PoolClient, accountId: string, now: Date = new Date()): Promise<number> {
+export async function remainingAccountBudgetUsd(client: PoolClient, accountId: string, now: Date = new Date(), opts: { modelPaidByAccount?: boolean } = {}): Promise<number> {
   const { rows } = await client.query<{ plan: PlanId; budget: string | null; hosted_plan_paid: boolean }>('SELECT plan, hosted_plan_paid, model_budget_usd_month::text AS budget FROM accounts WHERE id = $1', [accountId]);
   const account = rows[0];
   if (!account) return 0;
-  const model = Math.max(0, Number(account.budget ?? 0) - (await monthToDateUsd(client, accountId, 'model', now)));
+  // Live bug 141: an operator account's runs and a runner repo's runs draw no model money from the account (admit reserves none), so the model budget is not what it can spend there.
+  const model = opts.modelPaidByAccount === false ? 0 : Math.max(0, Number(account.budget ?? 0) - (await monthToDateUsd(client, accountId, 'model', now)));
   const compute = Math.max(0, (account.hosted_plan_paid === true ? foregroundBudgetUsd(account.plan) : 0) - (await monthToDateUsd(client, accountId, 'foreground_compute', now)));
   return model + compute;
 }
@@ -44,6 +60,12 @@ export interface EnvelopeWrite {
    */
   minAmountUsd?: number;
   /**
+   * Whether the account is an operator account (the caller's answer; the deploy setting is not readable here). The writer itself decides, from `repoId`, whether the account
+   * pays this repository's model (`modelPaidFor`): when it does not, the limit is not bounded by the account's model budget (the envelope counts the API-equivalent model part
+   * by itself) and only compute is the account's. Omitted means not an operator, which is the stricter reading for money.
+   */
+  operator?: boolean;
+  /**
    * Write the version after THIS one, not after whatever is newest now. A caller that decided on a version it read earlier (a raise bound to the version its
    * question was asked at) passes it, so an edit that committed in between collides on the version key and is refused `version_conflict` instead of being overwritten.
    */
@@ -56,10 +78,18 @@ export interface EnvelopeWrite {
  * requires an owner or admin. An amount above what the account can still spend this month is refused `over_account_budget` and nothing is written.
  * Returns the envelope's id and the version written. Two writers racing to the same next version: the loser gets `version_conflict`.
  */
+/** `modelPaidFor` for a repository read from its row; an envelope with no repository (a batch, the weekly auto-start) is the account's own to pay. */
+export async function modelPaidForRepo(client: PoolClient, accountId: string, repoId: string | null | undefined, operator: boolean): Promise<boolean> {
+  if (repoId === null || repoId === undefined) return true;
+  const mode = (await client.query<{ execution_mode: string | null }>('SELECT execution_mode FROM repos WHERE id = $1 AND account_id = $2', [repoId, accountId])).rows[0]?.execution_mode;
+  return modelPaidFor(mode, operator);
+}
+
 export async function writeEnvelopeVersion(client: PoolClient, w: EnvelopeWrite): Promise<{ envelopeId: string; version: number }> {
   if (!Number.isFinite(w.amountUsd) || w.amountUsd < 0) throw new EnvelopeWriteError('invalid_amount');
   if (w.minAmountUsd !== undefined && w.amountUsd < w.minAmountUsd) throw new EnvelopeWriteError('envelope_below_first_run', w.minAmountUsd);
-  if (w.amountUsd > (await remainingAccountBudgetUsd(client, w.accountId, w.now))) throw new EnvelopeWriteError('over_account_budget');
+  const paid = await modelPaidForRepo(client, w.accountId, w.repoId, w.operator === true);
+  if (paid && w.amountUsd > (await remainingAccountBudgetUsd(client, w.accountId, w.now))) throw new EnvelopeWriteError('over_account_budget');
   const envelopeId = w.envelopeId ?? randomUUID();
   let version = 1;
   if (w.envelopeId !== undefined) {

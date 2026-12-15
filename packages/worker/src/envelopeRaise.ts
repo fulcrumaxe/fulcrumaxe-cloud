@@ -14,7 +14,7 @@ import type { EnvelopeScope } from "@fx/spend";
  * - It writes the same `envelope.changed` audit row a settings edit writes (both versions, both amounts; the actor is the session's).
  * - Losing the race for the next version to a settings edit is `conflict`, not a crash.
  */
-export const raiseItemEnvelope: EnvelopeRaiser = async (client, facts) => {
+export const createItemEnvelopeRaiser = (isOperatorAccount: (accountId: string) => boolean): EnvelopeRaiser => async (client, facts) => {
   const envelopeId = await itemEnvelopeId(client, facts.accountId, facts.workItemId);
   const current = envelopeId === null ? null : await currentEnvelope(client, facts.accountId, envelopeId);
   if (envelopeId === null || current === null) return "no_envelope";
@@ -27,7 +27,7 @@ export const raiseItemEnvelope: EnvelopeRaiser = async (client, facts) => {
   if (!row) return "no_envelope";
   let written: { version: number };
   try {
-    written = await writeEnvelopeVersion(client, { accountId: facts.accountId, envelopeId, scope: row.scope, repoId: row.repo_id, amountUsd: facts.limitUsd, fromVersion: current.version });
+    written = await writeEnvelopeVersion(client, { accountId: facts.accountId, envelopeId, scope: row.scope, repoId: row.repo_id, amountUsd: facts.limitUsd, fromVersion: current.version, operator: isOperatorAccount(facts.accountId) });
   } catch (err) {
     if (err instanceof EnvelopeWriteError && err.code === "over_account_budget") return "over_account_budget";
     if (err instanceof EnvelopeWriteError && err.code === "version_conflict") return "conflict";
@@ -44,3 +44,6 @@ export const raiseItemEnvelope: EnvelopeRaiser = async (client, facts) => {
   });
   return "raised";
 };
+
+/** The raiser for a caller that has no operator setting to read (the tests): an account is then not an operator, the stricter reading for money. The composition root uses the factory. */
+export const raiseItemEnvelope: EnvelopeRaiser = createItemEnvelopeRaiser(() => false);
