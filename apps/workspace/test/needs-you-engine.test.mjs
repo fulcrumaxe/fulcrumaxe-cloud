@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import {
   ASKS_FIRST_URL, ENGINE_CHANGED, ENGINE_DEBOUNCE_MS, ENGINE_KIND_WORDS, ENGINE_MAX_REPOS, ENGINE_REPOS_URL, LIST_URL, MERGE_URL, NEEDS_HUMAN_URL, SIGN_IN_URL, STALLED_URL, WORDS,
-  ageWords, arrangeRows, createNeedsYou, engineAsksUrl, engineChangeWords, engineKindWords, engineLink, engineWords, insertEngine, readAll, readEngine, readEngineAsk,
+  ageWords, arrangeRows, createNeedsYou, engineAsksUrl, engineChangeWords, engineKindWords, engineLink, engineMeaning, engineWords, insertEngine, readAll, readEngine, readEngineAsk,
 } from "../apps/needs-you/needs-you-model.js";
 
 const NOW = Date.parse("2026-11-16T10:00:00.000Z");
@@ -83,6 +83,50 @@ describe("links built from the cloud's own repo name", () => {
       expect(engineLink(name, "pull", 7), String(name)).toBeNull();
     }
     for (const n of [0, -1, 1.5, NaN, "7", null, undefined]) expect(engineLink("a/b", "pull", n), String(n)).toBeNull();
+  });
+});
+
+describe("what the buttons do, per kind of ask", () => {
+  it("a blocked merge names its PR and says what Approve and Decline do", () => {
+    expect(engineMeaning("merge_blocked", 11)).toContain("The engine wants to merge PR #11, but a check blocks it.");
+    expect(engineMeaning("merge_blocked", null)).toContain("merge a pull request, but a check blocks it");
+  });
+  it("every kind has its own words, none shows the enum, and an unknown kind reads as other", () => {
+    const kinds = ["owner_decision", "merge_blocked", "credential", "budget", "review_blocked", "other"];
+    const all = kinds.map((k) => engineMeaning(k, 3));
+    expect(new Set(all).size).toBe(kinds.length);
+    for (const [i, w] of all.entries()) { expect(w).not.toContain(kinds[i]); expect(w).toMatch(/Approve/); }
+    for (const k of ["__proto__", "zzz", null, undefined, 5]) expect(engineMeaning(k, 3)).toBe(engineMeaning("other", 3));
+  });
+  it("the words claim only that the engine is told: nothing is forced", () => {
+    const tell = "the engine decides how, and nothing is forced.";
+    expect(engineMeaning("merge_blocked", 11)).toBe("The engine wants to merge PR #11, but a check blocks it. Approve tells the engine you are fine with merging despite the check; " + tell + " Decline tells it not to. Defer leaves it open for now.");
+    expect(engineMeaning("budget", null)).toContain("Approve tells the engine you are fine with it carrying on past the limit; " + tell);
+    expect(engineMeaning("review_blocked", 4)).toContain("Approve tells the engine you are fine with going ahead without the review; " + tell);
+    for (const k of ["merge_blocked", "budget", "review_blocked"]) expect(engineMeaning(k, 4)).not.toMatch(/lets it|anyway|keeps it blocked|keeps it stopped/);
+  });
+  it("the credential sentence is exact, and does not say the engine has or saved a key", () => {
+    const w = engineMeaning("credential", null);
+    expect(w).toBe("The engine needs a login or a key from you. Giving it happens on the engine's machine or on GitHub, not here. Approve tells the engine to go ahead; Decline tells it not to. Defer leaves it open for now.");
+    expect(w).not.toMatch(/has your key|provided|saved/);
+  });
+  it("a decision ask with an unknown or missing type has no Defer in its words", () => {
+    for (const t of [undefined, null, "engine_new", "__proto__"]) {
+      const w = engineMeaning("decision", 5, t);
+      expect(w, String(t)).not.toMatch(/Defer/);
+      expect(w).toMatch(/Approve/);
+    }
+    const row = readEngineAsk(repo(), envelope([]), ask({ ask_kind: "decision", source: "decide", decision_id: "123e4567-e89b-42d3-a456-426614174000", decision_type: null, pr: 5 }), NOW);
+    expect(row.means).not.toMatch(/Defer/);
+  });
+  it("a decision ask has no Defer, and its words follow the decision type", () => {
+    expect(engineMeaning("decision", 9, "engine_merge")).toBe("Approve lets the engine merge PR #9. Decline keeps it from merging.");
+    expect(engineMeaning("decision", null, "engine_spawn")).not.toMatch(/Defer/);
+  });
+  it("the row carries the words and the PR link wherever pr is set", () => {
+    const row = readEngineAsk(repo(), envelope([]), ask({ ask_kind: "merge_blocked", pr: 11, discussion: null }), NOW);
+    expect(row.means).toBe(engineMeaning("merge_blocked", 11));
+    expect(row.links.map((l) => [l.text, l.href])).toEqual([["PR #11", "https://github.com/acme-labs/widgets/pull/11"]]);
   });
 });
 

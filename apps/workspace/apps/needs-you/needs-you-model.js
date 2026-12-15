@@ -294,6 +294,27 @@ export const ENGINE_KIND_WORDS = {
 export const engineKindWords = (kind) => (typeof kind === "string" && Object.hasOwn(ENGINE_KIND_WORDS, kind) ? ENGINE_KIND_WORDS[kind] : ENGINE_KIND_WORDS.other);
 
 /**
+ * What each button does for an ask, in words picked from a closed list (never the engine's own text, which the cloud does not receive). `pr` is the ask's pull request number
+ * when it has one; a missing or unusable number is left out. Defer keeps the ask open for later. A decision ask has no Defer.
+ */
+export function engineMeaning(kind, pr, decisionType) {
+  const n = Number.isInteger(pr) && pr >= 1 ? " PR #" + pr : " a pull request";
+  const defer = " Defer leaves it open for now.";
+  if (decisionType === "engine_spawn") return "Approve lets the engine start the agent. Decline stops it from starting.";
+  if (decisionType === "engine_merge") return "Approve lets the engine merge" + n + ". Decline keeps it from merging.";
+  if (decisionType === "engine_spec_ready") return "Approve lets the engine mark the Discussion ready. Decline keeps it as it is.";
+  switch (kind) {
+    case "merge_blocked": return "The engine wants to merge" + n + ", but a check blocks it. Approve tells the engine you are fine with merging despite the check; the engine decides how, and nothing is forced. Decline tells it not to." + defer;
+    case "owner_decision": return "The engine needs your decision. Approve tells it yes and Decline tells it no." + defer;
+    case "credential": return "The engine needs a login or a key from you. Giving it happens on the engine's machine or on GitHub, not here. Approve tells the engine to go ahead; Decline tells it not to." + defer;
+    case "budget": return "The engine stopped on a spending limit. Approve tells the engine you are fine with it carrying on past the limit; the engine decides how, and nothing is forced. Decline tells it to stay stopped." + defer;
+    case "review_blocked": return "A review of" + n + " is blocked. Approve tells the engine you are fine with going ahead without the review; the engine decides how, and nothing is forced. Decline tells it to wait for the review." + defer;
+    case "decision": return "Approve tells the engine yes and Decline tells it no. The engine decides how, and nothing is forced.";
+    default: return "Approve tells the engine yes, Decline tells it no, and Defer leaves it open for now. Open the item on GitHub to see what it asks.";
+  }
+}
+
+/**
  * What a decision ask is, in words (the decision type is a closed list, so nothing the engine wrote is shown). A missing pull request or Discussion number is left out
  * rather than printed; a spawn decision has neither. A type this page does not know reads as the kind's own sentence.
  */
@@ -584,6 +605,7 @@ export function readEngineAsk(repo, env, a, readAt) {
     reason: "",
     state: "open",
     sentence: decision ?decisionWords(a.decision_type, a.pr, a.discussion, a.ask_kind) : engineKindWords(a.ask_kind),
+    means: engineMeaning(decision ? "decision" : a.ask_kind, a.pr, decision ? a.decision_type : undefined),
     links: [engineLink(repo.full_name, "discussions", a.discussion), engineLink(repo.full_name, "pull", a.pr)].filter(Boolean),
     // EB-13b: what answering needs. The switches and the halt are the repo's, read with the list; `decisionId` is the id of the decision receipt when the ask carries one.
     repoId: repo.repo_id,
