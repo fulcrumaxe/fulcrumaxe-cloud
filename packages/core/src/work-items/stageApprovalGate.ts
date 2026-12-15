@@ -60,9 +60,12 @@ export async function stageApprovalGate<H extends { sha: string }>(
   /**
    * D#587: `specChangeOk` is true only when the repository's `approve_spec_build` dial says `act`: the person decided, by setting the dial, that a Spec written after their
    * approval needs no second look. It lifts the `spec_changed` stop and nothing else (the approval, its person, halts, live runs and earlier runs are all still checked).
+   * `proposalApprovalOk` (D#587, live bug 140): the dial's pass also counts the "Approve and start" a person gave the PROPOSAL this item came from. That click is filed on the card the
+   * proposal first made; triage then retires that card and carries on in a new root (`work_item_supersedes`, and the proposal's link moves to the root), so the root itself never
+   * holds a click. Only a retired card of an APPROVED proposal that now points at this item counts, in the same account (the record is written only by a definer that also demands the same repository).
    * `splitParentOk` (D#587): lifts the `parent_splits` skip so the dial's pass can read the approver of a split parent (to make its children); the caller never builds the parent.
    */
-  opts: { specChangeOk?: boolean; splitParentOk?: boolean } = {},
+  opts: { specChangeOk?: boolean; splitParentOk?: boolean; proposalApprovalOk?: boolean } = {},
 ): Promise<StageGateResult<H>> {
   const item = (
     await client.query<{ stage: string; provenance: string; halted: boolean; halt_epoch: number; version: number | null; spec_at: Date | null; changed_at: Date | null; is_child: boolean; planned_count: number | null }>(
@@ -99,6 +102,15 @@ export async function stageApprovalGate<H extends { sha: string }>(
     // the app can write, so it is never read here.
     const origin = await client.query<{ old_work_item_id: string }>('SELECT old_work_item_id FROM work_item_supersedes WHERE account_id = $1 AND root_work_item_id = $2', [accountId, workItemId]);
     targets.push(...origin.rows.map((r) => r.old_work_item_id));
+  }
+  if (opts.proposalApprovalOk === true && entry.approval.from === 'self') {
+    const born = await client.query<{ old_work_item_id: string }>(
+      `SELECT s.old_work_item_id FROM work_item_supersedes s
+         JOIN proposals p ON p.account_id = s.account_id AND p.work_item_id = s.root_work_item_id AND p.state = 'approved'
+        WHERE s.account_id = $1 AND s.root_work_item_id = $2`,
+      [accountId, workItemId],
+    );
+    targets.push(...born.rows.map((r) => r.old_work_item_id));
   }
   // Any request of this kind that is still waiting to be performed means a person is acting right now: leave it to them.
   const open = await client.query("SELECT 1 FROM run_action_requests WHERE account_id = $1 AND target_id = ANY($2::uuid[]) AND kind IN ('advance_work_item', 'respec_work_item') AND state IN ('accepted', 'claimed') LIMIT 1", [accountId, targets]);

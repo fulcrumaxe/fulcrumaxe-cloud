@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { APPROVE_BUILD_LABEL, APPROVE_LABEL, FOLLOW_POLLS, LABELS, STARTED_GRACE_MS, NOTES, SENDING, APPROVE_SENTENCES as SENTENCES, actionPath, anyLiveRun, approvePath, approveView, canApprove, createApprove, labelFor, approveSentenceFor as sentenceFor } from "../apps/pipeline/pipeline-actions.js";
+import { APPROVE_BUILD_LABEL, APPROVE_LABEL, FOLLOW_POLLS, LABELS, STARTED_GRACE_MS, NOTES, SENDING, APPROVE_SENTENCES as SENTENCES, actionPath, anyLiveRun, approvePath, approveView, canApprove, createApprove, labelFor, whyNoBuildButton, approveSentenceFor as sentenceFor } from "../apps/pipeline/pipeline-actions.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ID = "22222222-2222-4222-8222-222222222222";
@@ -592,5 +592,20 @@ describe("a start no run followed (bug 136)", () => {
     await a.approve(REVIEW_PASSED);
     expect(a.state).toEqual({ itemId: ID, phase: "error", text: SENTENCES.start_stopped });
     expect(sentenceFor("start_stale")).toBe(SENTENCES.start_stopped);
+  });
+});
+
+describe("whyNoBuildButton (live bug 140: a Spec ready card is never a dead end)", () => {
+  const SPEC = { ...ITEM, stage: "spec_ready", kind: "feature" };
+  it("the button is offered, so there is nothing to explain; a live run and other stages say nothing here", () => {
+    expect(canApprove(SPEC)).toBe(true);
+    expect(whyNoBuildButton(SPEC)).toBeNull();
+    expect(whyNoBuildButton({ ...SPEC, issue_number: null }, true)).toBeNull();
+    expect(whyNoBuildButton({ ...SPEC, stage: "triaged", issue_number: null })).toBeNull();
+  });
+  it("each reason the button is hidden at Spec ready is one plain sentence, never empty", () => {
+    const said = [{ provenance: "external" }, { repo_id: null }, { issue_number: null }, { kind: "project" }].map((over) => whyNoBuildButton({ ...SPEC, ...over }));
+    for (const t of said) expect(typeof t === "string" && t.length > 20).toBe(true);
+    expect(new Set(said).size).toBe(4);
   });
 });
