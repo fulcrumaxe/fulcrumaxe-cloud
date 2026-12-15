@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Pool, PoolClient } from 'pg';
 import { createPool } from '@fx/db/src/pool.js';
 import { loadPlanData, resetPlanDataCache } from '@fx/plan-data';
+import { setPendingHooks, type SweepName } from '@fx/core/src/pendingWork.js';
 import { insertApiToken, type Scope } from '@fx/core/src/tokens/service.js';
 import { SESSION_COOKIE_NAME, signSession } from '@fx/core/src/auth/session.js';
 import { generateToken } from '../src/tokens/format.js';
@@ -171,6 +172,22 @@ describe('D#31 API-8d: run limits', () => {
     const body = await list(owner);
     expect(body.roles.map((r) => r.role)).toEqual(['executor']);
     expect(body.default.resolved.per_run_usd).toBe(loadPlanData().caps.perSpawnUsd);
+  });
+
+  it('D#587: a changed limit wakes the parked-stage sweep at once (marker and kick); a refused change does not', async () => {
+    const sets: string[] = [];
+    const kicks: SweepName[] = [];
+    setPendingHooks({ store: { get: async () => null, set: async (key) => void sets.push(key), delete: async () => {} }, kick: (name) => void kicks.push(name) });
+    try {
+      const owner = await seedAccountWithMember(admin, { role: 'owner' });
+      expect((await call(owner, 'PUT', '/run-limits/default', { max_turns: 'x' })).status).toBe(422);
+      expect(kicks).toEqual([]);
+      expect((await call(owner, 'PUT', '/run-limits/default', { max_turns: 250 })).status).toBe(200);
+      expect(sets).toContain('pending:stage-resume-sweep');
+      expect(kicks).toEqual(['stage-resume-sweep']);
+    } finally {
+      setPendingHooks(null);
+    }
   });
 
   it('PUT merges: an omitted key is unchanged and null returns it to inheriting', async () => {

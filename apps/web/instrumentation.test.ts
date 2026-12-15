@@ -106,3 +106,24 @@ describe("instrumentation register(): hosted plan price ids at boot (Ruling 135)
     expect(await requiredFor("staging")).toBe(true);
   });
 });
+
+describe("instrumentation register(): the deploy wake", () => {
+  it("register() wakes this deployment once, so a later start of the same deployment (any instance) finds the record and does not", async () => {
+    const { resetDeployWakeMemo, wakeSweepsOnDeploy } = await import("@fx/core/src/deployWake");
+    resetDeployWakeMemo();
+    const saved = process.env.VERCEL_DEPLOYMENT_ID;
+    process.env.VERCEL_DEPLOYMENT_ID = "dpl_register_test";
+    delete process.env.DATABASE_URL_APP_USER;
+    try {
+      await register();
+      await vi.waitFor(async () => expect(await getPendingHooks()!.store.get("deploy-wake:dpl_register_test")).not.toBeNull());
+      expect(await wakeSweepsOnDeploy("dpl_register_test")).toBe(false); // same process: memo
+      resetDeployWakeMemo();
+      expect(await wakeSweepsOnDeploy("dpl_register_test")).toBe(false); // another instance: the shared record
+      expect(await wakeSweepsOnDeploy("dpl_register_test_next")).toBe(true); // a new deployment wakes again
+    } finally {
+      if (saved === undefined) delete process.env.VERCEL_DEPLOYMENT_ID;
+      else process.env.VERCEL_DEPLOYMENT_ID = saved;
+    }
+  });
+});

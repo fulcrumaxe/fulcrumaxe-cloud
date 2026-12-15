@@ -189,12 +189,16 @@ describe("installPendingWork: the kick wiring", () => {
     expect(await sentBy({ RUN_ACTION_KICK_URL: KICK_URL, CRON_SECRET: SECRET }, (kick) => kick("proposal-verify-sweep"))).toEqual(["https://x.test/api/cron/proposal-verify-sweep"]);
   });
 
+  it("kick('stage-resume-sweep') posts to the stage-resume sweep route (it was a silent no-op before)", async () => {
+    expect(await sentBy({ RUN_ACTION_KICK_URL: KICK_URL, CRON_SECRET: SECRET }, (kick) => kick("stage-resume-sweep"))).toEqual(["https://x.test/api/cron/stage-resume-sweep"]);
+  });
+
   it("kick('api-sweep') still posts only to the api sweep route, and no other sweep name posts anything", async () => {
     const env = { RUN_ACTION_KICK_URL: KICK_URL, CRON_SECRET: SECRET };
     expect(await sentBy(env, (kick) => kick("api-sweep"))).toEqual(["https://x.test/api/cron/api-sweep"]);
     vi.restoreAllMocks();
     setPendingHooks(null);
-    expect(await sentBy(env, (kick) => { kick("reconcile"); kick("stage-resume-sweep"); kick("merge-queue-sweep"); })).toEqual([]);
+    expect(await sentBy(env, (kick) => { kick("reconcile"); kick("merge-queue-sweep"); })).toEqual([]);
   });
 
   it("sends nothing when the kick URL or the cron secret is missing", async () => {

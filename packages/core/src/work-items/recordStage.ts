@@ -178,7 +178,7 @@ export async function recordStage(
   // A move out of a stage that holds a build slot frees it. An item waiting for that slot whose workflow is gone has nothing left that asks again, so this wakes
   // the parked-stage sweep (a hint, as above: the sweep reads the rows). A replay is a duplicate and returned before this line, so it wakes nothing.
   if (SLOT_HOLDING_STAGES.has(fromStage) && !SLOT_HOLDING_STAGES.has(toStage)) {
-    void markWorkPending('stage-resume-sweep');
+    void markWorkPending('stage-resume-sweep', { kick: true });
   }
 
   return { recorded: true, transitionId };
