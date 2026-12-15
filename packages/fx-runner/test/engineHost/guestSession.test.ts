@@ -113,6 +113,13 @@ interface Rig {
   events: () => Array<Record<string, unknown>>;
 }
 
+/**
+ * The stand-in and the supervisor append one JSON line at a time to files this test reads while they are still being written (a poll in `until`). A read can land between the
+ * start of an append and its end and see a last line without its newline; parsing it threw "Unterminated string in JSON" and failed the case on a loaded CI host. Only lines that
+ * ended with a newline are whole, so the unterminated tail is left for the next poll.
+ */
+const completeLines = (text: string): string => text.slice(0, text.lastIndexOf("\n") + 1);
+
 const rigs: Rig[] = [];
 /** A session over a fresh state directory, a checkout, the stand-in CLI and a PRIVATE PATH. `tune` may replace the clock and the timers. */
 function rig(mode: string, tune: (rt: GuestRuntime) => GuestRuntime = (rt) => rt, config = true, model?: string, extra: { keyrings?: PinnedKeyrings; session?: Record<string, unknown> } = {}): Rig {
@@ -135,7 +142,7 @@ function rig(mode: string, tune: (rt: GuestRuntime) => GuestRuntime = (rt) => rt
   if (config) {
     writeFileSync(path.join(dir, SESSION_CONFIG_FILE), JSON.stringify({ repo_gh_id: "424242", repo_checkout: checkout, ...extra.session }), { mode: 0o600 });
   }
-  const read = (file: string): string => (existsSync(file) ? readFileSync(file, "utf8") : "");
+  const read = (file: string): string => completeLines(existsSync(file) ? readFileSync(file, "utf8") : "");
   const r: Rig = {
     dir,
     scratch,
@@ -162,6 +169,17 @@ afterEach(async () => {
 });
 
 const tokenBody = (t = TOKEN): Buffer => Buffer.from(t, "latin1");
+
+describe("reading a file that is still being appended to", () => {
+  it("leaves an unterminated last line for the next poll and keeps every whole line", () => {
+    const whole = `${JSON.stringify({ event: "user", content: "a" })}\n`;
+    const torn = JSON.stringify({ event: "user", content: "second" }).slice(0, 20);
+    expect(completeLines(whole + torn)).toBe(whole);
+    expect(completeLines(torn)).toBe("");
+    expect(completeLines("")).toBe("");
+    expect(completeLines(whole)).toBe(whole);
+  });
+});
 
 describe("the stand-in's isolation", () => {
   it("runs with a private PATH that reaches no claude, gh or git credential helper", () => {
