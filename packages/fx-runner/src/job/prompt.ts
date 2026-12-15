@@ -1,4 +1,4 @@
-import { EXCLUDE_PROMPT_LINE, isReviewJobRole, pinnedSectionText, type Job } from "@fulcrumaxe/runner-protocol";
+import { EXCLUDE_PROMPT_LINE, NO_CHECKOUT_ROLES, isReviewJobRole, pinnedSectionText, type Job } from "@fulcrumaxe/runner-protocol";
 import { TEST_ROLES } from "./depsRegistry.js";
 import { repoMapHeading } from "./repoMap.js";
 import { roleToolsFor } from "./roleTools.js";
@@ -136,8 +136,14 @@ export type PromptJob = Pick<Job, "role" | "task" | "role_card"> & Partial<Pick<
  * block. This function only builds a string: nothing in this package runs text from a job, and it is never put in an
  * argument list. An unknown role throws.
  */
-export function buildPrompt(job: PromptJob, notes: readonly string[] = [], repoMap?: { version: string; text: string }, taskPrompt: string = job.task.prompt, pinned: readonly { path: string; text: string }[] = []): string {
-  roleToolsFor(job.role, job.browser_method);
+export function buildPrompt(rawJob: PromptJob, rawNotes: readonly string[] = [], rawRepoMap?: { version: string; text: string }, taskPrompt: string = rawJob.task.prompt, rawPinned: readonly { path: string; text: string }[] = []): string {
+  roleToolsFor(rawJob.role, rawJob.browser_method);
+  // Bug 135 part 2: a no-checkout role (the researcher) gets its card and the task only: no map, pin, runner note, memory or excluded path.
+  const bare = NO_CHECKOUT_ROLES.has(rawJob.role);
+  const job: PromptJob = bare ? { role: rawJob.role, task: rawJob.task, role_card: rawJob.role_card } : rawJob;
+  const notes = bare ? [] : rawNotes;
+  const repoMap = bare ? undefined : rawRepoMap;
+  const pinned = bare ? [] : rawPinned;
   return [
     `You are a ${job.role} agent in the autonomous development team.`,
     "",

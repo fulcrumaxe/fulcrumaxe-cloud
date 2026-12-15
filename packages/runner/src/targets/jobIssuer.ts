@@ -19,6 +19,7 @@ import {
   JobConflictRoundSchema,
   CONTEXT_WINDOW_JOB_MIN_PROTOCOL,
   ITEM_PR_BRANCH,
+  RESEARCHER_ROLE,
   REVIEW_JOB_ROLES,
   SURVEY_ROLE,
   publicRepoAllowed,
@@ -612,7 +613,7 @@ export function createJobIssuer(deps: JobIssuerDeps): JobIssuer {
         // D#6 SCOPE-IN-JOB: omitted (never null, never empty) when the role pushes nothing or the pinned Spec has no readable list, so such a job's signed bytes are unchanged.
         ...(scope ? { scope } : {}),
         // D#601 MEM-3b: the memory the pipeline recalled, as it split it. Omitted when the run has none (never null, never an empty pair), so such a job's signed bytes are unchanged.
-        ...(run.jobMemory && (run.jobMemory.person !== "" || run.jobMemory.fenced !== "") ? { memory: { person: run.jobMemory.person, fenced: run.jobMemory.fenced } } : {}),
+        ...(role !== RESEARCHER_ROLE && run.jobMemory && (run.jobMemory.person !== "" || run.jobMemory.fenced !== "") ? { memory: { person: run.jobMemory.person, fenced: run.jobMemory.fenced } } : {}),
         // D#600 CX-5c: omitted when the item has none (never null, never empty), so such a job's signed bytes are unchanged.
         ...(excludes.length > 0 ? { excludes } : {}),
         // D#600 CX-5c2: omitted when the run has no pins (never null, never empty). Paths and one figure, never file text.

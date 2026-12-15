@@ -26,3 +26,12 @@ describe("rolesForCapabilities and the ux-designer seat", () => {
     for (const caps of [[], ["proposal_verifier", "discovery_analyst", "survey_v1"], null, undefined]) expect(rolesForCapabilities(roles, caps), String(caps)).toEqual(["executor"]);
   });
 });
+
+/** Bug 135 part 2: the researcher seat is gated by `researcher_web_v1` the same way, and the UX designer's capability does not stand in for it. */
+describe("rolesForCapabilities and the researcher seat", () => {
+  const roles = ["researcher", "executor"];
+  it("keeps it only for a runner listing researcher_web_v1", () => {
+    expect(rolesForCapabilities(roles, ["researcher_web_v1"])).toEqual(["researcher", "executor"]);
+    for (const caps of [[], ["ux_designer_v1", "proposal_verifier", "survey_v1"], null, undefined]) expect(rolesForCapabilities(roles, caps), String(caps)).toEqual(["executor"]);
+  });
+});

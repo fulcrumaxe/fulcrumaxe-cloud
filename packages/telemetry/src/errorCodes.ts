@@ -462,6 +462,8 @@ export const OWN_ERROR_CODES: readonly string[] = [
   "git_ticket_unavailable",
   // D#749 V2b: a browser job was claimed on a machine whose Chrome or Claude in Chrome extension is not connected; the run ended before the agent began.
   "browser_not_connected",
+  // Bug 135 part 2: a researcher job reached a runner whose web access is off; the run ended before anything started.
+  "researcher_web_off",
   // D#6 R5b-3: the key file holds something that is not a key, or is a link, or belongs to another user or is open to other users.
   "api_key_format",
   "api_key_unsafe",

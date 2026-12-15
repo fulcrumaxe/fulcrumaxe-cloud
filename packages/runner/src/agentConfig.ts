@@ -18,7 +18,7 @@
  * nor use a tool its role was not given. The boundary that matters is still the sandbox VM, the egress firewall and the
  * gh-proxy's push and PR rules; these lists are least privilege on top of them, not a replacement.
  */
-import { CONFINED_READ_ROLES, CONTEXT_WARNING_CODE, CONTEXT_WARNING_TEXT, CONTEXT_WARN_PCT, DEPLOY_VERIFIER_ROLE, DISCOVERY_ANALYST_ROLE, PROPOSAL_VERIFIER_ROLE, PROPOSAL_VERIFIER_RUNNER_TOOLS, SURVEY_ROLE, deployVerifierToolsFor, excludeDenyRules, verifierReadGuardHook, type BrowserMethod } from "@fulcrumaxe/runner-protocol";
+import { CONFINED_READ_ROLES, CONTEXT_WARNING_CODE, CONTEXT_WARNING_TEXT, CONTEXT_WARN_PCT, DEPLOY_VERIFIER_ROLE, DISCOVERY_ANALYST_ROLE, PROPOSAL_VERIFIER_ROLE, PROPOSAL_VERIFIER_RUNNER_TOOLS, RESEARCHER_ROLE, RESEARCHER_RUNNER_TOOLS, SURVEY_ROLE, deployVerifierToolsFor, excludeDenyRules, verifierReadGuardHook, type BrowserMethod } from "@fulcrumaxe/runner-protocol";
 // D#600 CX-5c: the exclude helpers live in the protocol package, so the local runner writes the very same rules. Re-exported here under the names this package always had.
 export { EXCLUDE_PROMPT_LINE, MAX_EXCLUDE_RULES, disabledToolsFor, escapeRulePath, excludeDenyRules } from "@fulcrumaxe/runner-protocol";
 
@@ -145,6 +145,8 @@ export function toolsForRole(role: string): readonly string[] {
 export function runnerToolsForRole(role: string, browserMethod?: BrowserMethod): readonly string[] {
   // D#749 V2c-1: the deploy verifier's list depends on how it drives its browser (no method: the Chrome list).
   if (role === DEPLOY_VERIFIER_ROLE) return deployVerifierToolsFor(browserMethod);
+  // Bug 135 part 2: the researcher's runner job is signed with web and a Read of its own scratch only (the sandbox's `toolsForRole` list is unchanged).
+  if (role === RESEARCHER_ROLE) return RESEARCHER_RUNNER_TOOLS;
   return CONFINED_READ_ROLES.has(role) && role !== SURVEY_ROLE ? PROPOSAL_VERIFIER_RUNNER_TOOLS : toolsForRole(role);
 }
 

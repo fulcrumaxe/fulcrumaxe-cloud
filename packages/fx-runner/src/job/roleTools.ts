@@ -1,4 +1,4 @@
-import { DEPLOY_VERIFIER_ROLE, DEPLOY_VERIFIER_RUNNER_TOOLS, DISCOVERY_ANALYST_ROLE, PROPOSAL_VERIFIER_ROLE, PROPOSAL_VERIFIER_RUNNER_TOOLS, RUNNER_ELIGIBLE_ROLES, SURVEY_ROLE, canonicalJson, deployVerifierToolsFor, sha256Text, type BrowserMethod } from "@fulcrumaxe/runner-protocol";
+import { DEPLOY_VERIFIER_ROLE, DEPLOY_VERIFIER_RUNNER_TOOLS, DISCOVERY_ANALYST_ROLE, PROPOSAL_VERIFIER_ROLE, PROPOSAL_VERIFIER_RUNNER_TOOLS, RESEARCHER_ROLE, RESEARCHER_RUNNER_TOOLS, RUNNER_ELIGIBLE_ROLES, SURVEY_ROLE, canonicalJson, deployVerifierToolsFor, sha256Text, type BrowserMethod } from "@fulcrumaxe/runner-protocol";
 
 /**
  * The tools each runner-eligible role may use on a customer's machine.
@@ -35,6 +35,8 @@ const ENTRY_FOR_ROLE: Readonly<Record<(typeof RUNNER_ELIGIBLE_ROLES)[number], re
   "docs-writer": LOOK_ONLY,
   "accessibility-reviewer": LOOK_ONLY,
   "ux-designer": LOOK_ONLY,
+  // Bug 135 part 2: web and a Read of its own empty scratch directory (the settings confine it); the one role that holds the web pair.
+  [RESEARCHER_ROLE]: RESEARCHER_RUNNER_TOOLS,
   "code-reviewer": REVIEWER,
   "security-reviewer": REVIEWER,
   "acceptance-tester": REVIEWER,
@@ -51,6 +53,9 @@ const ENTRY_FOR_ROLE: Readonly<Record<(typeof RUNNER_ELIGIBLE_ROLES)[number], re
 export const ROLE_TOOLS: Readonly<Record<string, readonly string[]>> = Object.freeze(
   Object.fromEntries(Object.entries(ENTRY_FOR_ROLE).map(([role, tools]) => [role, Object.freeze([...tools])])),
 );
+
+/** Only the researcher's job may use the web tools; every other role keeps `--disallowedTools WebFetch WebSearch` (argv.ts, takeover.ts). */
+export const webToolsFor = (role: string): boolean => role === RESEARCHER_ROLE;
 
 /** Thrown for a role this runner has no entry for. A job with such a role is refused before anything is spawned. */
 export class UnknownRoleError extends Error {

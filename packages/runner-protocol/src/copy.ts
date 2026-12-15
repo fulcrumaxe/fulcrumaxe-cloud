@@ -150,6 +150,7 @@ export const GIT_PATH_LINES = {
   base_conflict: "The branch this run continues is behind the default branch and the two conflict, so the runner did not start the agent or run the check on a stale base. Resolve the conflict in the branch (or Build again), then retry.",
   sandbox_stub_committed: COPY.sandboxStubCommitted,
   review_sha_not_in_mirror: "The runner's copy of the repository does not have the commit to review on any branch, so the review did not start. If the pull request comes from a fork, it cannot be reviewed on your machine. Otherwise, review again.",
+  researcher_web_off: "This runner is not set up for the researcher: its owner has not turned on web access for it (fx-runner config set researcher.web on), or it uses the microVM engine, which cannot run a web-only job. Nothing was run. Turn it on, or run the lookup on a runner that has it.",
   context_spill_unwritable: "The runner could not save the longer text this run's prompt points to, so it did not start the agent with a reference to a file that is not there. Check the disk space and folder permissions on that machine, then Build again.",
   sandbox_unusable: "The sandbox on the runner machine could not start the agent's shell, so the run was stopped before the agent began. Update fx-runner and the Claude Code install on that machine, then Build again.",
   // D#845 ON-10c: a project survey that changed the working copy.

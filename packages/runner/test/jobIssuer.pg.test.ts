@@ -814,9 +814,22 @@ describe("JobIssuer [pg]", () => {
 
   it("refuses a role no runner may run, before reading anything", async () => {
     const w = await world();
-    const run = { ...(await runnerRun(w)), role: "researcher" as never };
+    const run = { ...(await runnerRun(w)), role: "browser-tester" as never };
     const i = issuer();
     expect(await codeOf(i.issuer.issue({ run }))).toBe("role_not_runner_eligible");
+  });
+
+  // Bug 135 part 2: the researcher's job is signed with the web-only tool list (the digest the runner computes from its own table) and carries none of the person's recalled memory, whatever the run recalled.
+  it("a researcher job is signed with the web pair and a Read, and no memory", async () => {
+    const w = await world();
+    const run = { ...(await runnerRun(w, "researcher")), jobMemory: { person: "PLANTED-person-memory", fenced: "PLANTED-fenced-memory" } };
+    await issuer().issuer.issue({ run });
+    const stored = (await db.admin.query<{ job_signed: unknown }>("SELECT job_signed FROM agent_runs WHERE id = $1", [run.id])).rows[0]!.job_signed;
+    const job = verifyJob(stored, { "job-key-1": publicKey }, { now: NOW });
+    expect(job.role).toBe("researcher");
+    expect(job.role_tools_sha256).toBe(createHash("sha256").update(JSON.stringify(["Read", "WebFetch", "WebSearch"])).digest("hex"));
+    expect("memory" in job).toBe(false);
+    expect(JSON.stringify(stored)).not.toContain("PLANTED");
   });
 
   it("refuses a run with no repo, and a repo with no GitHub coordinates", async () => {

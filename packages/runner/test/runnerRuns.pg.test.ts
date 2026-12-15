@@ -196,7 +196,14 @@ describe("runner runs through startAgentRun [pg]", () => {
     it("a role no runner may run is refused as role_not_runner_eligible", async () => {
       const w = await world();
       const { registry } = registryOf();
-      await expect(startAgentRun(db.runWriterPool, registry, inputOf(w, { role: "researcher" }))).rejects.toMatchObject({ code: "run_precheck_refused", reason: "role_not_runner_eligible" });
+      await expect(startAgentRun(db.runWriterPool, registry, inputOf(w, { role: "browser-tester" }))).rejects.toMatchObject({ code: "run_precheck_refused", reason: "role_not_runner_eligible" });
+      expect((await db.admin.query(`SELECT 1 FROM agent_runs WHERE account_id = $1`, [w.accountId])).rows).toHaveLength(0);
+    });
+
+    it("the researcher is runner-eligible, so with no runner that opted in to web research it is refused as no_capable_runner, and no run is written", async () => {
+      const w = await world();
+      const { registry } = registryOf();
+      await expect(startAgentRun(db.runWriterPool, registry, inputOf(w, { role: "researcher" }))).rejects.toMatchObject({ code: "run_precheck_refused", reason: "no_capable_runner" });
       expect((await db.admin.query(`SELECT 1 FROM agent_runs WHERE account_id = $1`, [w.accountId])).rows).toHaveLength(0);
     });
 
