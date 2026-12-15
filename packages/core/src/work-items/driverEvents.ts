@@ -58,6 +58,8 @@ import { ACTOR_YOU, PERSON_REQUEUE_REASON, QUEUE_AGAIN_ACTION, queueAuditAtSql }
  *   verify_started       D#6 V1 (migration 1003): the post-merge verify stage started checking the merged item (run_id: the tester run; head_sha: the merge commit; pr_number). Written with the row's move.
  *   verify_passed         every journey of the item's verify row passed with evidence.
  *   verify_failed         a journey found a defect. reasons: the failing journey ids as codes (c1, s_sign_in).
+ *   spec_build_by_dial    D#587 (migration 1224): the repository's `approve_spec_build` dial (`act`) let the build follow the published Spec with no second click. code: the dial's value (dial_act);
+ *                         attempt/reasons empty. One row per item and Spec version (dedupe key), written by the start gate before the build starts.
  *   verify_unverified     the check could not be made. code: the closed reason (no_browser, deploy_failed, commit_not_deployed, ...); never a pass.
  */
 export const DRIVER_EVENT_KINDS = [
@@ -89,6 +91,7 @@ export const DRIVER_EVENT_KINDS = [
   'verify_passed',
   'verify_failed',
   'verify_unverified',
+  'spec_build_by_dial',
 ] as const;
 
 /**

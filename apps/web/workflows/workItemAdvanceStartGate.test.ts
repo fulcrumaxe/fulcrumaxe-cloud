@@ -37,6 +37,8 @@ interface Options {
   category?: string;
   triage?: Record<string, unknown>;
   gate?: (input: StartGateStepInput) => StartGateStepOut;
+  /** D#587: what the Spec step answers (default: published, no `buildByDial`, as under Balanced and Cautious). */
+  spec?: AdvanceStepResult;
   labels?: Labels;
 }
 
@@ -48,7 +50,7 @@ function build(o: Options = {}) {
     advanceRunOutcome: vi.fn(async () => outcome),
     advanceTriage: vi.fn(async () => o.triage ?? { status: "triaged", stage: "triaged", workItemId: ROOT, category: o.category ?? "small" }),
     advancePanel: vi.fn(async (): Promise<AdvanceStepResult> => ({ status: "completed", complete: true, missingRoles: [], round2Ran: false })),
-    advanceSpec: vi.fn(async (..._args: unknown[]): Promise<AdvanceStepResult> => ({ status: "published", stage: "spec_ready", version: 1 })),
+    advanceSpec: vi.fn(async (..._args: unknown[]): Promise<AdvanceStepResult> => o.spec ?? { status: "published", stage: "spec_ready", version: 1 }),
     advanceBuild: vi.fn(async (..._args: unknown[]): Promise<AdvanceStepResult> => ({ status: "refused", reason: "no_model" })),
     advanceBuildFailed: vi.fn(async (): Promise<AdvanceStepResult> => ({ status: "recorded", stage: "needs_human" })),
     advanceRecordEvent: vi.fn(async (..._args: unknown[]) => ({ recorded: true })),
@@ -192,7 +194,7 @@ describe("an item that came in small and that triage found larger", () => {
     expect(w.advancePanel).toHaveBeenCalledTimes(1);
   });
 
-  it("a feature that did not come in small is not asked at triage (its start is the Spec's build click)", async () => {
+  it("a feature that did not come in small is not asked at triage (its build is the Spec-approval dial's, or a person's Approve the Spec and build)", async () => {
     const w = build({ category: "feature", triage: larger });
     await workItemAdvanceWorkflow(ARGS);
     expect(w.advanceStartGate).not.toHaveBeenCalled();
@@ -279,5 +281,35 @@ describe("the other entries: the short Spec, the spec step and the build", () =>
     const w = build({ item: { ...buildItem, stage: "needs_human" } });
     await workItemAdvanceWorkflow({ ...ARGS, specVersion: 4 }).catch(() => undefined);
     expect(w.advanceStartGate).not.toHaveBeenCalled();
+  });
+});
+
+describe("D#587: the build after a published Spec, under the repository's approve_spec_build dial", () => {
+  const larger = { status: "triaged", stage: "discussing", workItemId: ROOT, category: "feature" };
+  const PUBLISHED_ACT: AdvanceStepResult = { status: "published", stage: "spec_ready", version: 3, buildByDial: true };
+
+  it("Autonomous (act): the Spec step says go, so the build starts in the same workflow, pinned to that Spec, with no start question", async () => {
+    const w = build({ category: "feature", triage: larger, spec: PUBLISHED_ACT });
+    await workItemAdvanceWorkflow(ARGS);
+    expect(w.advanceBuild).toHaveBeenCalledTimes(1);
+    expect(w.advanceBuild.mock.calls[0]).toEqual([WHO(ROOT), ARGS.actionId, 3]);
+    expect(w.advanceStartGate).not.toHaveBeenCalled();
+    expect(logs).toContainEqual(expect.objectContaining({ event: "advance.spec_build_by_dial", work_item_id: ROOT, version: 3 }));
+  });
+
+  it("Balanced and Cautious (ask): the workflow ends at Spec ready and starts no build", async () => {
+    const w = build({ category: "feature", triage: larger });
+    expect(await workItemAdvanceWorkflow(ARGS)).toEqual({ status: "spec_ready" });
+    expect(w.advanceBuild).not.toHaveBeenCalled();
+  });
+
+  it("the sweep's restart for a parked item (specBuildByDial) builds without asking the start gate again; any other restart still does", async () => {
+    const w = build({ item: buildItem });
+    await workItemAdvanceWorkflow({ ...NOT_FILED, specVersion: 4, specBuildByDial: true });
+    expect(w.advanceBuild).toHaveBeenCalledTimes(1);
+    expect(gateInputs(w)).toEqual([]);
+    const other = build({ item: buildItem });
+    await workItemAdvanceWorkflow({ ...NOT_FILED, specVersion: 4 });
+    expect(gateInputs(other)).toEqual([{ mode: "build", category: null, cameInAs: null, origin: "unattended" }]);
   });
 });

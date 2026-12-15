@@ -30,6 +30,7 @@ const APPROVED: Record<string, string> = {
   engine_spawn: "Letting the engine start an agent",
   engine_merge: "Letting the engine merge a pull request",
   engine_spec_ready: "Letting the engine mark a Spec ready to build",
+  approve_spec_build: "Building a feature once its Spec is written",
 };
 
 describe("decision labels", () => {

@@ -8,9 +8,9 @@ import type { Disposition, PresetName } from "../src/types.js";
 /** What a preset writes as the repo's dial for a decision: the entry resolved under that preset. */
 const dialUnder = (type: EngineDecisionType, preset: PresetName): Disposition => decide(getCatalogueEntry(type), { preset }, { type } as never).disposition;
 
-describe("EB-9a.1: catalogue v11 holds the engine's three entries", () => {
-  it("is version 11, and each entry is class 2, internal, no data, stop-and-flag, 24 h", () => {
-    expect(CATALOGUE_VERSION).toBe(11);
+describe("EB-9a.1: catalogue v12 holds the engine's three entries", () => {
+  it("is version 12, and each entry is class 2, internal, no data, stop-and-flag, 24 h", () => {
+    expect(CATALOGUE_VERSION).toBe(12);
     for (const id of ENGINE_DECISION_TYPES) {
       const e = CATALOGUE.find((c) => c.id === id)!;
       expect(e.class, id).toBe("human_over_the_loop");

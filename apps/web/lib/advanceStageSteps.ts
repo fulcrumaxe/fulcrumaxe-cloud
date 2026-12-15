@@ -31,6 +31,8 @@ export interface StepOutcome {
   complete: boolean | null;
   missing: number | null;
   runId: string | null;
+  /** D#587: present (true) only when the Spec step published and the repository's `approve_spec_build` dial says the build follows with no second approval. */
+  buildByDial?: true;
 }
 
 function outcomeOf(out: AdvanceStepResult): StepOutcome {
@@ -42,6 +44,7 @@ function outcomeOf(out: AdvanceStepResult): StepOutcome {
     complete: out.complete ?? null,
     missing: out.missingRoles?.length ?? null,
     runId: out.runId ?? null,
+    ...(out.buildByDial === true ? { buildByDial: true as const } : {}),
   };
 }
 const refused = (reason: string): StepOutcome => ({ status: "refused", reason, stage: null, version: null, complete: null, missing: null, runId: null });

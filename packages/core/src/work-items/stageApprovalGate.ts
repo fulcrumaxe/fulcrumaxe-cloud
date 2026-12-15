@@ -57,6 +57,11 @@ export async function stageApprovalGate<H extends { sha: string }>(
   workItemId: string,
   entry: StageGateEntry,
   head?: () => Promise<{ skip: string } | { head: H }>,
+  /**
+   * D#587: `specChangeOk` is true only when the repository's `approve_spec_build` dial says `act`: the person decided, by setting the dial, that a Spec written after their
+   * approval needs no second look. It lifts the `spec_changed` stop and nothing else (the approval, its person, halts, live runs and earlier runs are all still checked).
+   */
+  opts: { specChangeOk?: boolean } = {},
 ): Promise<StageGateResult<H>> {
   const item = (
     await client.query<{ stage: string; provenance: string; halted: boolean; halt_epoch: number; version: number | null; spec_at: Date | null; changed_at: Date | null; is_child: boolean; planned_count: number | null }>(
@@ -112,7 +117,7 @@ export async function stageApprovalGate<H extends { sha: string }>(
   const who = SESSION_RE.exec(approval.requested_by);
   if (!who || approval.principal_kind !== 'session') return { skip: 'no_approval' };
   // The Spec the person approved is the newest one: one written after the approval was performed is a different Spec, and the person decides about it.
-  if (entry.needsSpec && item.changed_at !== null && item.changed_at.getTime() > approval.finished_at.getTime()) return { skip: 'spec_changed' };
+  if (opts.specChangeOk !== true && entry.needsSpec && item.changed_at !== null && item.changed_at.getTime() > approval.finished_at.getTime()) return { skip: 'spec_changed' };
   const member = await client.query<{ role: string }>('SELECT role FROM account_members WHERE account_id = $1 AND user_id = $2', [accountId, who[1]]);
   const role = member.rows[0]?.role;
   if (role !== 'owner' && role !== 'admin') return { skip: 'approver_gone' };

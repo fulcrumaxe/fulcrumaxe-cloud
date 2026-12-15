@@ -63,8 +63,8 @@ which re-exports:
 
 ## How it works
 
-`catalogue.ts`'s `CATALOGUE` is a fixed array of 24 entries at `CATALOGUE_VERSION` 11 (2 in
-`automated_with_monitoring`, 16 in `human_over_the_loop`, 6 in
+`catalogue.ts`'s `CATALOGUE` is a fixed array of 25 entries at `CATALOGUE_VERSION` 12 (2 in
+`automated_with_monitoring`, 17 in `human_over_the_loop`, 6 in
 `human_in_the_loop`). `test/catalogue-version.test.ts` pins a hash of the catalogue and the presets next to that number, so changing either without bumping it fails. The receipt writer stamps the version on every receipt. The entries added after the first fifteen include seven for starting work: `start_work_small`,
 `start_work_bug`, `start_work_doc` and `launch_sub_item` (class 2, default
 `ask`), and `start_parent_item`, `spend_past_envelope` and
@@ -146,6 +146,17 @@ uses, not for this resolution step.
 ### A person's approval of a split parent
 
 A person's "Approve the Spec and build" on a split parent (a Spec that plans two or more pull requests) starts its planned PRs that are ready now, even when `launch_sub_item` is set to ask. "Ready" means no launch blocker, and a planned PR that waits on a sibling is not ready. Each start is that person's own launch of the planned PR: the same checks and the same `launch_sub_item` receipt as an Approve on the child's card. The receipt also carries `approval_id`, which names the parent's approval it came from, so the two kinds of launch can be told apart. The dial still governs every start that happens without a click, including a planned PR that becomes ready later.
+
+### Building a feature once its Spec is written (`approve_spec_build`)
+
+A feature, critical or other panel-Spec item stops at Spec ready. A person's one approval of the item started the panel and the Spec; the build is a second step, "Approve the Spec and build". The `approve_spec_build` dial (class 2, allows `act` and `ask`, no row is `ask`) says whether that second step needs a click. Autonomous writes `act`; Balanced and Cautious are `ask` (Balanced's `announce` is not offered for this dial, so it clamps to `ask`).
+
+Under `act`:
+
+- the Spec step reads the dial right after it publishes (`decideSpecBuild`, `packages/core/src/decisions/specBuildDial.ts`) and answers `buildByDial`; the workflow carries on into the build pinned to that Spec, and a `spec_build_by_dial` driver fact is written first (one per Spec version);
+- an item already parked at Spec ready (published before the dial said `act`) is built by the parked-stage sweep under the approval it already has, with the one `spec_changed` stop lifted. Setting the dial to `act`, or applying Autonomous, marks that sweep pending, so it runs now and not at the backstop.
+
+What the dial never moves, read first by the same function: an item that is not internal (`external_needs_approval`), one the repository's own loop owns, a halted item, a Spec that plans two or more pull requests (its approval makes the children), and a hold or open question on the item's start. The spend limits, the build slot, the executor seat and the write installation are checked by the build start itself and still refuse or wait. Turning the dial back to `ask` stops it: the newest version decides.
 
 ## The declared-classes guard
 

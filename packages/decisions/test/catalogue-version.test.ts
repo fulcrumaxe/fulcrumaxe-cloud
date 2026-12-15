@@ -27,8 +27,8 @@ function fingerprint(catalogue: readonly CatalogueEntry[], presets: readonly Pre
  * "we shipped a new dial" is never indistinguishable from "nothing happened".
  */
 const PINNED = {
-  version: 11,
-  sha256: "d44f51cc6e0518ed099b0592504e503d4b9360d38e4d97ebe253d9f8559e7179",
+  version: 12,
+  sha256: "4182eddaa81c1d3e609d49db4b58c92a037b1d971c5c0336ccbcb7b4e186907f",
 };
 
 describe("DP3b-7: CATALOGUE_VERSION is pinned to the catalogue and presets", () => {

@@ -2149,7 +2149,7 @@ export const NOTES = {
   triaged:
     "Starts the pipeline for this issue. The agents read it and decide what kind of work it is. Critical, feature and project work then goes to the panel, which writes a Spec. Nothing is built until you approve that Spec. Small, bug and doc work gets a short Spec from the project manager and is built straight away; if the project manager judges the request cannot be built as written, it stops there, and its reason is in the run.",
   discussing: "This runs the panel and the Spec again. If the item already has a Spec, the new one supersedes it.",
-  spec_ready: "Starts the build. An agent implements the Spec on its own branch, runs the tests and opens a pull request. The card moves when the pull request opens.",
+  spec_ready: "Starts the build and opens a pull request. To skip this click, set Building a feature once its Spec is written to act in Autonomy.",
   in_progress:
     "Checks whether the build opened a pull request. If it did, the reviewers run on it. If it did not, the card moves to Needs a person, with the agent's own account of why.",
   pr_opened:

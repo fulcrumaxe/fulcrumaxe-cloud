@@ -4,6 +4,7 @@ import { recordDriverEvent, type WaitingStage } from "@fx/core/src/work-items/dr
 import { checkHeadroom } from "@fx/spend";
 import { headroomSpendFor } from "./panelHeadroom.js";
 import { STAGE_TERMINAL_STATUSES, stageApprovalGate } from "@fx/core/src/work-items/stageApprovalGate.js";
+import { readSpecBuildDecision } from "@fx/core/src/decisions/specBuildDial.js";
 import { reportError } from "@fx/telemetry";
 import type { SeatRequest, SeatResult } from "./seat.js";
 import type { AdvanceStartArgs } from "./advance.js";
@@ -135,7 +136,7 @@ export function createStageResume(runnerPool: Pool, deps: StageResumeDeps) {
   const log = deps.log ?? ((line: string) => console.info(line));
 
   /** Everything the restart depends on, read under the item's own tenant. The decision is @fx/core's `stageApprovalGate`, which the build card's sentence calls too. */
-  async function planFor(entry: ParkedStageEntryInput, accountId: string, workItemId: string): Promise<PlanOrSkip> {
+  async function planFor(entry: ParkedStageEntryInput, accountId: string, workItemId: string, opts: { specChangeOk?: boolean } = {}): Promise<PlanOrSkip> {
     return withTenant(runnerPool, accountId, async (client) => {
       // A stage that waits on one head of an open change resumes only for that head. The head, the pull request and the re-review round are on the waiting fact
       // (the workflow and every refresh write them); a push seen since the wait began, to a different head, ends the parking: the review of a new head is a new ask.
@@ -160,7 +161,7 @@ export function createStageResume(runnerPool: Pool, deps: StageResumeDeps) {
               if (moved.rows.length > 0) return { skip: "head_moved" };
               return { head: { sha: latest.head_sha, prNumber: latest.pr_number, rereview: latest.round ?? 0 } };
             };
-      const gate = await stageApprovalGate(client, accountId, workItemId, entry, readHead);
+      const gate = await stageApprovalGate(client, accountId, workItemId, entry, readHead, opts);
       if ("skip" in gate) return gate;
       let attempt = entry.nextAttempt(gate.keys);
       if (entry.attemptAfterFacts === true) {
@@ -322,6 +323,10 @@ export function createStageResume(runnerPool: Pool, deps: StageResumeDeps) {
     let slotRecheckAt: number | null = null;
     for (const entry of entries) {
       if (entry.stage !== "build") continue;
+      const due = await sweepSpecBuildDue(entry, bucket);
+      counts.listed += due.listed;
+      counts.resumed += due.started;
+      counts.failed += due.failed;
       const slots = await sweepSlotWaiters(entry);
       counts.slotListed = slots.listed;
       counts.slotStarted = slots.started;
@@ -430,7 +435,67 @@ export function createStageResume(runnerPool: Pool, deps: StageResumeDeps) {
     return out;
   }
 
-  return { sweepParkedStages, sweepSlotWaiters };
+  /**
+   * D#587: the build of an item parked at Spec ready on a repository whose `approve_spec_build` dial is `act`. The workflow that published the Spec starts the build itself under
+   * the dial; this pass is for the item that was parked BEFORE the dial said go (a Spec published under Balanced, then the repository chose Autonomous), and for a workflow that
+   * ended after the publish. It starts the build under the approval the item already has (the person's own, read by `planFor`), with the one `spec_changed` stop lifted (the
+   * dial is the person's decision that a Spec written after their approval needs no second look). Everything else `planFor` demands still holds: a performed approval by an
+   * owner or admin who still is one, no halt, no live run, no earlier started build and no refusal since. The outside-item, owner and split rules are read again here.
+   * It schedules no pass of its own: the dial being set to `act` marks the sweep pending (the decision-settings routes), and a publish under `act` needs no pass.
+   */
+  async function sweepSpecBuildDue(entry: ParkedStageEntryInput, bucket: number): Promise<{ listed: number; started: number; failed: number }> {
+    const out = { listed: 0, started: 0, failed: 0 };
+    if (entry.stage !== "build" || deps.startAdvance === null) return out;
+    let listed: { account_id: string; work_item_id: string }[];
+    try {
+      listed = (await runnerPool.query<{ account_id: string; work_item_id: string }>("SELECT account_id, work_item_id FROM work_item_list_spec_build_due($1)", [LIST_LIMIT])).rows;
+    } catch (err) {
+      out.failed += 1;
+      reportError(err, { stage: "advance.spec_build_list" });
+      log(JSON.stringify({ event: "spec_build.list_failed", code: (err as { code?: string }).code ?? "error" }));
+      return out;
+    }
+    out.listed = listed.length;
+    for (const c of listed) {
+      try {
+        const decision = await withTenant(runnerPool, c.account_id, (client) => readSpecBuildDecision(client, c.account_id, c.work_item_id));
+        if (!decision.go) {
+          log(JSON.stringify({ event: "spec_build.skipped", work_item_id: c.work_item_id, reason: decision.why }));
+          continue;
+        }
+        const planned = await planFor(entry, c.account_id, c.work_item_id, { specChangeOk: true });
+        if ("skip" in planned) {
+          log(JSON.stringify({ event: "spec_build.skipped", work_item_id: c.work_item_id, reason: planned.skip }));
+          continue;
+        }
+        const { plan } = planned;
+        // The claim and the readable fact in one: one per approval, Spec version, attempt and pass, so two passes at once start one workflow.
+        const claimed = await withTenant(runnerPool, c.account_id, async (client) =>
+          (await recordDriverEvent(client, c.account_id, { workItemId: c.work_item_id, kind: "spec_build_by_dial", code: "dial_act", dedupeKey: `specbuild:v${plan.specVersion ?? 0}:${plan.actionId}:${plan.attempt}:${bucket}` })).recorded,
+        );
+        if (!claimed) continue;
+        await deps.startAdvance({
+          accountId: c.account_id,
+          userId: plan.userId,
+          workItemId: c.work_item_id,
+          actionId: plan.actionId,
+          haltEpoch: plan.haltEpoch,
+          specVersion: plan.specVersion,
+          specBuildByDial: true,
+          ...(plan.attempt > 0 ? { startAttempt: plan.attempt } : {}),
+        });
+        out.started += 1;
+        log(JSON.stringify({ event: "spec_build.started", work_item_id: c.work_item_id, attempt: plan.attempt }));
+      } catch (err) {
+        out.failed += 1;
+        reportError(err, { stage: "advance.spec_build_item" });
+        log(JSON.stringify({ event: "spec_build.item_failed", work_item_id: c.work_item_id, code: (err as { code?: string }).code ?? "error" }));
+      }
+    }
+    return out;
+  }
+
+  return { sweepParkedStages, sweepSlotWaiters, sweepSpecBuildDue };
 }
 
 export type StageResume = ReturnType<typeof createStageResume>;

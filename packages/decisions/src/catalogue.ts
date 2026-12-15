@@ -31,7 +31,7 @@ import type { CatalogueEntry } from "./types.js";
  * three presets next to this number: changing either without bumping it
  * (and updating the pin) fails that test.
  */
-export const CATALOGUE_VERSION = 11;
+export const CATALOGUE_VERSION = 12;
 
 /**
  * How long a class-2 or class-3 decision stays free to reverse, in hours (D#7 C23: a per-entry catalogue field, 24 h, the same on every
@@ -160,6 +160,20 @@ export const CATALOGUE: readonly CatalogueEntry[] = [
     customerProximity: "internal_only",
     dataSensitivity: "none",
     // Ruling R-7-DP12a1-4: starting work belongs to the person or the auto-start toggle, never to a timeout, so stop-and-flag only.
+    timeoutOutcomes: ["stop_and_flag"],
+    reversalWindowHours: DEFAULT_REVERSAL_WINDOW_HOURS,
+  },
+  {
+    // D#587: building a Feature, Project or Critical item once its Spec is written and published. The person's one approval of the item started the panel and
+    // the Spec; this dial says whether the build then follows with no second click. Only Autonomous goes on by itself: Balanced's `announce` clamps to `ask`, so
+    // Balanced and Cautious keep asking ("Approve the Spec and build"). Outside text, the spend limits and a halt are checked after this dial, never skipped by it.
+    id: "approve_spec_build",
+    class: "human_over_the_loop",
+    defaultDisposition: "ask",
+    allowedDispositions: ["act", "ask"],
+    reversal: { availability: "reversible_before_build" },
+    customerProximity: "internal_only",
+    dataSensitivity: "none",
     timeoutOutcomes: ["stop_and_flag"],
     reversalWindowHours: DEFAULT_REVERSAL_WINDOW_HOURS,
   },
