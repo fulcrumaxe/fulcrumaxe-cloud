@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { generateKeyPairSync, randomUUID } from "node:crypto";
-import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, closeSync, constants, existsSync, openSync, writeSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { LOOP_PAUSED_FILE } from "../../src/engineHost/loopPause.js";
 import net from "node:net";
 import path from "node:path";
@@ -253,7 +253,10 @@ describe("events_read", () => {
 
   it("`engine` reads the engine's own events file inside the guest, with the exact end of each line, and no other stream reads it", async () => {
     const r = rig("ok");
-    const file = path.join(r.dir, "engine-events.jsonl");
+    const file = path.join(r.dir, ENGINE_STATE_SUBDIR, "engine-events.jsonl");
+    expect(await r.ask({ op: "events_read", after: 0, stream: "engine" })).toEqual({ ok: true, lines: [], ends: [], next: 0, reset: false });
+    // D#587 bug 119: the engine writes into its state directory (AUTONOMOUS_TEAM_STATE_DIR), so a file of that name beside the supervisor's own files is not the engine's and reads as nothing
+    writeFileSync(path.join(r.dir, "engine-events.jsonl"), `{"wrong":1}\n`, { mode: 0o600 });
     expect(await r.ask({ op: "events_read", after: 0, stream: "engine" })).toEqual({ ok: true, lines: [], ends: [], next: 0, reset: false });
     writeFileSync(file, `{"a":1}\n{"é":2}\npartial`, { mode: 0o600 });
     const second = 8 + Buffer.byteLength('{"é":2}') + 1;
@@ -268,9 +271,33 @@ describe("events_read", () => {
     expect(await r.ask({ op: "events_read", after: 0, stream: "engine" })).toEqual({ ok: true, lines: [], ends: [], next: 0, reset: false });
   });
 
+  it("D#587 bug 119: the engine stream refuses a symlink, a FIFO and a directory at the engine's file name (no-follow, regular files only, and the open never blocks)", async () => {
+    const r = rig("ok");
+    const target = path.join(r.dir, ENGINE_STATE_SUBDIR, "engine-events.jsonl");
+    const empty = { ok: true, lines: [], ends: [], next: 0, reset: false };
+    const real = path.join(r.scratch, "elsewhere.jsonl");
+    writeFileSync(real, `{"a":1}\n`, { mode: 0o600 });
+    symlinkSync(real, target);
+    expect(await r.ask({ op: "events_read", after: 0, stream: "engine" })).toEqual(empty);
+    rmSync(target);
+    execFileSync("mkfifo", [target]);
+    expect(await r.ask({ op: "events_read", after: 0, stream: "engine" })).toEqual(empty);
+    // a FIFO with a writer and a line waiting is still not a file to read events from
+    const writer = openSync(target, constants.O_RDWR);
+    try {
+      writeSync(writer, `{"a":1}\n`);
+      expect(await r.ask({ op: "events_read", after: 0, stream: "engine" })).toEqual(empty);
+    } finally {
+      closeSync(writer);
+    }
+    rmSync(target);
+    mkdirSync(target);
+    expect(await r.ask({ op: "events_read", after: 0, stream: "engine" })).toEqual(empty);
+  });
+
   it("keeps the true byte end of a line that is not valid UTF-8, and hands over a window with no line end as one junk line", async () => {
     const r = rig("ok");
-    const file = path.join(r.dir, "engine-events.jsonl");
+    const file = path.join(r.dir, ENGINE_STATE_SUBDIR, "engine-events.jsonl");
     writeFileSync(file, Buffer.concat([Buffer.from([0xff, 0xfe, 0x0a]), Buffer.from("ok\n")]), { mode: 0o600 });
     const got = (await r.ask({ op: "events_read", after: 0, stream: "engine" })) as unknown as { lines: string[]; ends: number[]; next: number };
     expect(got.ends).toEqual([3, 6]);
@@ -1106,6 +1133,39 @@ describe("signed commands, checked again in the guest", () => {
     expect(await outcomes(r)).toEqual([{ name: (reply as unknown as { name: string }).name, ack: { outcome: "applied" } }]);
     expect(r.users()).toHaveLength(2);
   });
+
+  const spawnCommand = (): unknown => signedCommand({ kind: "request_spawn", args: { role: "executor", discussion: 1 }, command_seq: 3 });
+  const startedLine = (seq: number): string => `${JSON.stringify({ v: 1, engine_instance_id: "533e14ff-9177-4b3f-ab42-28b554f2aca4", seq, ts: new Date().toISOString(), kind: "agent_started", spawn_id: `toolu_${seq}`, role: "executor", discussion: 1, background: true, isolation: "worktree" })}\n`;
+
+  it("D#587 bug 119: an agent_started line in the engine's state directory settles a pending spawn command as applied", async () => {
+    const r = rig("ok", (rt) => rt, true, undefined, sessionExtra);
+    const file = path.join(r.dir, ENGINE_STATE_SUBDIR, "engine-events.jsonl");
+    writeFileSync(file, "", { mode: 0o600 });
+    await r.ask({ op: "tick", kind: "loop" });
+    await until(() => r.users().length === 1, "the first tick");
+    expect(await r.ask({ op: "command", command: spawnCommand() })).toMatchObject({ ok: true });
+    // the feed's first look only finds the end of the file, so a line is written until the spawn settles
+    let seq = 0;
+    await until(async () => {
+      appendFileSync(file, startedLine(seq++));
+      return (await outcomes(r)).length === 1;
+    }, "the spawn outcome", 800);
+    expect((await outcomes(r))[0]?.ack).toEqual({ outcome: "applied" });
+  }, 40_000);
+
+  it("D#587 bug 119: the same line in the supervisor's own directory is not the engine's and settles nothing", async () => {
+    const r = rig("ok", (rt) => rt, true, undefined, sessionExtra);
+    const decoy = path.join(r.dir, "engine-events.jsonl");
+    writeFileSync(decoy, "", { mode: 0o600 });
+    await r.ask({ op: "tick", kind: "loop" });
+    await until(() => r.users().length === 1, "the first tick");
+    expect(await r.ask({ op: "command", command: spawnCommand() })).toMatchObject({ ok: true });
+    for (let seq = 0; seq < 14; seq++) {
+      appendFileSync(decoy, startedLine(seq));
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+    }
+    expect((await outcomes(r)).filter((o) => o.ack.outcome === "applied")).toEqual([]);
+  }, 40_000);
 
   it("a forged signature, a tampered body, a stranger's key, an unsigned or expired command, another runner's or repository's, and a bridge kind are all command_unverified and reach nothing", async () => {
     const r = rig("ok", (rt) => rt, true, undefined, sessionExtra);
