@@ -6,6 +6,7 @@ import { seedAccount, type SeedRefs } from "@fx/db/test/helpers/seed.js";
 import { PARKED_STAGE_REGISTRY } from "@fx/pipeline";
 import type { ExecutionTargetRegistry } from "@fx/runner";
 import { decideSpecBuild } from "@fx/core/src/decisions/specBuildDial.js";
+import { makeSplitChildrenByDial } from "../src/splitSpecChildren.js";
 import { createStageResume } from "../src/stageResume.js";
 import { createAdvanceModule, type AdvanceModuleDeps, type AdvanceStartArgs } from "../src/advance.js";
 
@@ -39,7 +40,7 @@ describe("the Spec-approval dial [pg]", { timeout: 60_000 }, () => {
   async function parked(a: SeedRefs, o: { provenance?: string; halted?: boolean; specAfter?: boolean; planned?: number } = {}): Promise<{ id: string; approval: string }> {
     const id = randomUUID();
     await admin.query("INSERT INTO work_items (id, account_id, repo_id, kind, provenance, stage, gh_number, halted_at, halt_action_id) VALUES ($1, $2, $3, 'feature', $4, 'spec_ready', $5, $6, $7)", [id, a.accountId, a.repoId, o.provenance ?? "internal", n++, o.halted === true ? new Date() : null, o.halted === true ? randomUUID() : null]);
-    const fm = o.planned === undefined ? "{}" : JSON.stringify({ planned_prs: Array.from({ length: o.planned }, (_, i) => ({ key: `p${i}` })) });
+    const fm = o.planned === undefined ? "{}" : JSON.stringify({ planned_prs: Array.from({ length: o.planned }, (_, i) => ({ key: `p${i}`, title: `Page ${i}` })) });
     await admin.query("INSERT INTO spec_versions (account_id, work_item_id, version, body, body_sha256, frontmatter, created_by_kind) VALUES ($1, $2, 1, 'spec', encode(sha256(convert_to('spec', 'UTF8')), 'hex'), $3::jsonb, 'system')", [a.accountId, id, fm]);
     const approval = randomUUID();
     await admin.query(
@@ -53,6 +54,7 @@ describe("the Spec-approval dial [pg]", { timeout: 60_000 }, () => {
   }
   const sweeper = (started: AdvanceStartArgs[]) => createStageResume(writerPool, { resolveRunSeat: async () => { throw new Error("no seat is asked"); }, startAdvance: async (args) => void started.push(args), log: () => undefined });
   const mine = (started: AdvanceStartArgs[], a: SeedRefs) => started.filter((s) => s.accountId === a.accountId);
+  const who = (a: SeedRefs, w: string) => ({ accountId: a.accountId, userId: a.userId, workItemId: w, haltEpoch: 0 });
   const factsOf = async (id: string) => (await admin.query("SELECT kind, code FROM work_item_driver_events WHERE work_item_id = $1 AND kind = 'spec_build_by_dial'", [id])).rows;
 
   describe("a parked item (the sweep)", () => {
@@ -107,11 +109,10 @@ describe("the Spec-approval dial [pg]", { timeout: 60_000 }, () => {
       expect(mine(started, a)).toEqual([]);
     });
 
-    it("a halted item, a Spec that plans several pull requests, and an item with no approval are left alone", async () => {
+    it("a halted item and an item with no approval are left alone", async () => {
       const a = await seedAccount(admin, randomUUID());
       await dial(a, "act");
       await parked(a, { halted: true });
-      await parked(a, { planned: 2 });
       const noApproval = await parked(a);
       await admin.query("DELETE FROM run_action_requests WHERE target_id = $1", [noApproval.id]);
       const started: AdvanceStartArgs[] = [];
@@ -149,12 +150,146 @@ describe("the Spec-approval dial [pg]", { timeout: 60_000 }, () => {
       expect(await why({ provenance: "external" })).toEqual({ go: false, why: "external_needs_approval" });
       expect(await why({ halted: true })).toEqual({ go: false, why: "halted" });
       expect(await why({ planned: 2 })).toEqual({ go: false, why: "parent_splits" });
-      expect(await why({})).toEqual({ go: true, dialVersion: 1 });
+      expect(await why({})).toEqual({ go: true, dialVersion: 1, split: false });
+      // A caller that makes the children (and never builds) asks for the split answer; every other rule still stands for it.
+      const asSplit = async (o: Parameters<typeof parked>[1]) => decideSpecBuild(writerPool, a.accountId, (await parked(a, o)).id, { allowSplit: true });
+      expect(await asSplit({ planned: 2 })).toEqual({ go: true, dialVersion: 1, split: true });
+      expect(await asSplit({ planned: 2, halted: true })).toEqual({ go: false, why: "halted" });
+      expect(await asSplit({ planned: 2, provenance: "external" })).toEqual({ go: false, why: "external_needs_approval" });
       const held = await parked(a);
       await admin.query("INSERT INTO start_gate (account_id, work_item_id, decision_type, preset, dial_version, outcome, ask_id) VALUES ($1, $2, 'start_parent_item', 'autonomous', 1, 'asked', $3)", [a.accountId, held.id, randomUUID()]);
       expect(await decideSpecBuild(writerPool, a.accountId, held.id)).toEqual({ go: false, why: "start_held" });
       const b = await seedAccount(admin, randomUUID());
       expect(await decideSpecBuild(writerPool, b.accountId, (await parked(b)).id)).toEqual({ go: false, why: "dial_ask" });
+    });
+  });
+
+
+  describe("a split parent (a Spec that plans several pull requests): the dial makes the children, as the person's approval does", () => {
+    const FOUR = { status: "published", stage: "spec_ready", version: 2 };
+    /** A split parent whose newest Spec (version 2) plans three pull requests, over a first Spec (version 1) that planned two. */
+    async function splitParent(a: SeedRefs) {
+      // The account can spend: the envelope a person's approval gives a parent that has none is priced against what the account can still spend this month.
+      await admin.query("UPDATE accounts SET model_budget_usd_month = 600 WHERE id = $1", [a.accountId]);
+      const w = await parked(a, { planned: 2 });
+      const fm = JSON.stringify({ planned_prs: [0, 1, 2].map((i) => ({ key: `n${i}`, title: `Newer ${i}` })) });
+      await admin.query("INSERT INTO spec_versions (account_id, work_item_id, version, body, body_sha256, frontmatter, created_by_kind) VALUES ($1, $2, 2, 'spec 2', encode(sha256(convert_to('spec 2', 'UTF8')), 'hex'), $3::jsonb, 'system')", [a.accountId, w.id, fm]);
+      return w;
+    }
+    const kids = async (id: string) => (await admin.query("SELECT w.planned_pr_key, w.stage, s.version FROM work_items w JOIN spec_versions s ON s.id = w.planned_pr_spec_version_id WHERE w.parent_id = $1 ORDER BY w.planned_pr_key", [id])).rows;
+    const approvals = async (id: string) => (await admin.query("SELECT approved_by, source FROM work_item_approvals WHERE work_item_id = $1", [id])).rows;
+    const stageOf = async (id: string) => (await admin.query("SELECT stage FROM work_items WHERE id = $1", [id])).rows[0].stage;
+    const splitModule = (published: { status: string; stage: string; version: number }) =>
+      createAdvanceModule(writerPool, { starter: { start: async () => ({ runId: randomUUID() }) }, resolveRunSeat: vi.fn(async () => ({ ok: false, reason: "unused" }) as never), startAdvance: async () => undefined, triage: null, spec: (async () => published) as never, registry: {} as unknown as ExecutionTargetRegistry });
+
+    it("the sweep (Autonomous): children are made once from the NEWEST Spec, in the approver's name, the parent is not built, and a rerun adds nothing", async () => {
+      const a = await seedAccount(admin, randomUUID());
+      await dial(a, "act");
+      const w = await splitParent(a);
+      const started: AdvanceStartArgs[] = [];
+      const s = sweeper(started);
+      await s.sweepSpecBuildDue(entry, 1);
+      expect(mine(started, a)).toEqual([]);
+      expect(await kids(w.id)).toEqual([0, 1, 2].map((i) => ({ planned_pr_key: `n${i}`, stage: "triaged", version: 2 })));
+      expect(await approvals(w.id)).toEqual([{ approved_by: a.userId, source: "work_item_approve" }]);
+      expect(await factsOf(w.id)).toEqual([{ kind: "spec_build_by_dial", code: "dial_act" }]);
+      expect(await stageOf(w.id)).toBe("spec_ready");
+      // The parent had no spend limit: it got one, as the person's approval would give it, and its children draw on it.
+      const env = (await admin.query("SELECT envelope_id FROM work_items WHERE id = $1", [w.id])).rows[0].envelope_id;
+      expect(env).not.toBeNull();
+      await s.sweepSpecBuildDue(entry, 2);
+      await s.sweepSpecBuildDue(entry, 3);
+      expect(await kids(w.id)).toHaveLength(3);
+      expect(await approvals(w.id)).toHaveLength(1);
+      expect(await factsOf(w.id)).toHaveLength(1);
+      expect((await admin.query("SELECT envelope_id FROM work_items WHERE id = $1", [w.id])).rows[0].envelope_id).toBe(env);
+    });
+
+    it("a parent that already has children (a person approved it) gets no second set and no second approval, even with the fact missing", async () => {
+      const a = await seedAccount(admin, randomUUID());
+      await dial(a, "act");
+      const w = await splitParent(a);
+      await sweeper([]).sweepSpecBuildDue(entry, 1);
+      // The Spec is rewritten with other keys and the fact is gone: only the children guard stands between this pass and a second set.
+      await admin.query("INSERT INTO spec_versions (account_id, work_item_id, version, body, body_sha256, frontmatter, created_by_kind) VALUES ($1, $2, 3, 'spec 3', encode(sha256(convert_to('spec 3', 'UTF8')), 'hex'), $3::jsonb, 'system')", [a.accountId, w.id, JSON.stringify({ planned_prs: [{ key: 'z0', title: 'Z0' }, { key: 'z1', title: 'Z1' }] })]);
+      await admin.query("DELETE FROM work_item_driver_events WHERE work_item_id = $1 AND kind = 'spec_build_by_dial'", [w.id]);
+      await sweeper([]).sweepSpecBuildDue(entry, 2);
+      expect(await kids(w.id)).toHaveLength(3);
+      expect(await approvals(w.id)).toHaveLength(1);
+      expect(await factsOf(w.id)).toEqual([]);
+    });
+
+    it("Balanced and Cautious (no row, or ask): nothing is made", async () => {
+      for (const d of [null, "ask"] as const) {
+        const a = await seedAccount(admin, randomUUID());
+        await dial(a, d);
+        const w = await splitParent(a);
+        await sweeper([]).sweepSpecBuildDue(entry, 1);
+        expect(await kids(w.id)).toEqual([]);
+        expect(await approvals(w.id)).toEqual([]);
+        expect(await factsOf(w.id)).toEqual([]);
+      }
+    });
+
+    it("a hold on the start, a halt and an outside item stand: nothing is made", async () => {
+      const a = await seedAccount(admin, randomUUID());
+      await dial(a, "act");
+      const held = await splitParent(a);
+      await admin.query("INSERT INTO start_gate (account_id, work_item_id, decision_type, preset, dial_version, outcome, ask_id) VALUES ($1, $2, 'start_parent_item', 'autonomous', 1, 'asked', $3)", [a.accountId, held.id, randomUUID()]);
+      const halted = await parked(a, { planned: 2, halted: true });
+      const outside = await parked(a, { planned: 2, provenance: "external" });
+      await sweeper([]).sweepSpecBuildDue(entry, 1);
+      for (const w of [held, halted, outside]) {
+        expect(await kids(w.id)).toEqual([]);
+        expect(await approvals(w.id)).toEqual([]);
+      }
+    });
+
+    it("a halt (or a hold) that lands after the decision was read but before the write: no children, no approval, no fact", async () => {
+      const a = await seedAccount(admin, randomUUID());
+      await dial(a, "act");
+      const w = await splitParent(a);
+      // The caller's earlier read said go; the item is halted (and, for the second, held) before the writing transaction starts.
+      await admin.query("UPDATE work_items SET halted_at = now(), halt_action_id = $2 WHERE id = $1", [w.id, randomUUID()]);
+      expect(await makeSplitChildrenByDial(writerPool, { accountId: a.accountId, userId: a.userId, workItemId: w.id })).toEqual({ skip: "not_go" });
+      const h = await splitParent(a);
+      await admin.query("INSERT INTO start_gate (account_id, work_item_id, decision_type, preset, dial_version, outcome, ask_id) VALUES ($1, $2, 'start_parent_item', 'autonomous', 1, 'asked', $3)", [a.accountId, h.id, randomUUID()]);
+      expect(await makeSplitChildrenByDial(writerPool, { accountId: a.accountId, userId: a.userId, workItemId: h.id })).toEqual({ skip: "not_go" });
+      for (const x of [w, h]) {
+        expect(await kids(x.id)).toEqual([]);
+        expect(await approvals(x.id)).toEqual([]);
+        expect(await factsOf(x.id)).toEqual([]);
+      }
+    });
+
+    it("an item with no approval of its own is left alone (the dial only carries a person's approval on)", async () => {
+      const a = await seedAccount(admin, randomUUID());
+      await dial(a, "act");
+      const w = await splitParent(a);
+      await admin.query("DELETE FROM run_action_requests WHERE target_id = $1", [w.id]);
+      await sweeper([]).sweepSpecBuildDue(entry, 1);
+      expect(await kids(w.id)).toEqual([]);
+    });
+
+    it("the Spec step's publish (Autonomous): the children are made at once, the answer is a plain Spec ready (no build), and a replay adds none", async () => {
+      const a = await seedAccount(admin, randomUUID());
+      await dial(a, "act");
+      const w = await splitParent(a);
+      const m = splitModule(FOUR);
+      expect(await m.advanceSpec(who(a, w.id))).toEqual(FOUR);
+      expect(await kids(w.id)).toHaveLength(3);
+      expect(await factsOf(w.id)).toHaveLength(1);
+      expect(await m.advanceSpec(who(a, w.id))).toEqual(FOUR);
+      expect(await kids(w.id)).toHaveLength(3);
+      expect(await approvals(w.id)).toHaveLength(1);
+    });
+
+    it("the Spec step's publish on ask makes nothing", async () => {
+      const a = await seedAccount(admin, randomUUID());
+      await dial(a, "ask");
+      const w = await splitParent(a);
+      expect(await splitModule(FOUR).advanceSpec(who(a, w.id))).toEqual(FOUR);
+      expect(await kids(w.id)).toEqual([]);
     });
   });
 
@@ -170,7 +305,6 @@ describe("the Spec-approval dial [pg]", { timeout: 60_000 }, () => {
       };
       return createAdvanceModule(writerPool, deps);
     }
-    const who = (a: SeedRefs, w: string) => ({ accountId: a.accountId, userId: a.userId, workItemId: w, haltEpoch: 0 });
     const PUBLISHED = { status: "published", stage: "spec_ready", version: 1 };
 
     it("Autonomous (act): publishing the Spec answers buildByDial and records the fact the card can show", async () => {
@@ -202,12 +336,10 @@ describe("the Spec-approval dial [pg]", { timeout: 60_000 }, () => {
       }
     });
 
-    it("an external item, a split Spec and a halted item wait even under act", async () => {
+    it("an external item, a halted item wait even under act (a split Spec builds nothing either, and makes children: see below)", async () => {
       const a = await seedAccount(admin, randomUUID());
       await dial(a, "act");
-      const split = await parked(a, { planned: 2 });
       const halted = await parked(a, { halted: true });
-      expect(await module(PUBLISHED).advanceSpec(who(a, split.id))).toEqual(PUBLISHED);
       expect(await module(PUBLISHED).advanceSpec(who(a, halted.id))).toEqual({ status: "refused", reason: expect.any(String) });
       const ext = await parked(a, { provenance: "external" });
       expect(await module(PUBLISHED).advanceSpec(who(a, ext.id))).toEqual({ status: "refused", reason: "external_requires_human" });
