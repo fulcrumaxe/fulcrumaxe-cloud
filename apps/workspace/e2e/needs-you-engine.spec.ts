@@ -152,6 +152,19 @@ async function axeSeriousOrCritical(page: Page) {
 const focusedAct = (page: Page) => page.evaluate(() => document.activeElement?.getAttribute("data-act") ?? "");
 
 test.describe("EB-6c: engine asks in Needs you", () => {
+  test("an ask's own summary shows as text in its own isolated run above the button words, labelled as the engine's; one without a summary shows none", async ({ page }) => {
+    const HTML = "<img src=x onerror=alert(1)> & <b>bold</b>";
+    await setup(page, { asks: { [R1]: [ask({ summary: HTML }), ask({ ask_id: "fedcba9876543210" })] } });
+    await open(page);
+    await countIs(page, 2);
+    const row = t(page, "ny-row").first();
+    await expect(row.locator('[data-testid="ny-summary"]')).toHaveText("The engine asked: \u201c" + HTML + "\u201d");
+    await expect(row.locator('[data-testid="ny-summary"] bdi')).toHaveText(HTML);
+    await expect(row.locator('[data-testid="ny-summary"] img, [data-testid="ny-summary"] b')).toHaveCount(0);
+    expect(await row.evaluate((r) => r.querySelector('[data-testid="ny-summary"]')!.nextElementSibling!.getAttribute("data-testid"))).toBe("ny-means");
+    await expect(t(page, "ny-row").nth(1).locator('[data-testid="ny-summary"]')).toHaveCount(0);
+  });
+
   test("an open ask shows the repo, a sentence for its kind, its D# and PR # links, how long ago, and the data's age; with operate off its buttons are locked", async ({ page }) => {
     const { errors } = await setup(page, { repos: [repo({ operate_enabled: false })] });
     await open(page);

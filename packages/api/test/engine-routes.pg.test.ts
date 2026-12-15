@@ -274,6 +274,22 @@ describe('engine read routes and settings [pg]', () => {
     expect(freeText(running)).toEqual([]);
   });
 
+  it("asks: an ask's own summary is served, null when it sent none, and a decision ask never has one (D#587 bug 121)", async () => {
+    await q(`DELETE FROM engine_decisions WHERE account_id = $1`, [A.accountId]);
+    const ins = (id: string, summary: string | null, agoS: number) =>
+      q(`INSERT INTO engine_asks (account_id, session_id, ask_id, ask_kind, source, discussion, summary, raised_at) VALUES ($1, $2, $3, 'owner_decision', 'team_log', 842, $4, $5)`, [A.accountId, engineSession, id.repeat(16), summary, ago(agoS)]);
+    await ins('a', 'Merge needs your go: CI is green.', 20);
+    await ins('b', null, 10);
+    await q(`INSERT INTO engine_decisions (account_id, repo_id, decision_type, request_key, subject, disposition, catalogue_version, preset, created_at) VALUES ($1, $2, 'engine_merge', 'sum-1', '{"pr":5}'::jsonb, 'ask', 11, 'default', $3)`, [A.accountId, A.repoId, ago(5)]);
+    const items = (await call(owner(), 'GET', `/engine/repos/${A.repoId}/asks?state=open`)).body.items as Json[];
+    const dec = items.find((i) => i.decision_id)!;
+    expect(dec.summary).toBeNull();
+    expect(items.find((i) => i.ask_id === 'a'.repeat(16))!.summary).toBe('Merge needs your go: CI is green.');
+    expect(items.find((i) => i.ask_id === 'b'.repeat(16))!.summary).toBeNull();
+    await q(`DELETE FROM engine_decisions WHERE account_id = $1`, [A.accountId]);
+    await q(`DELETE FROM engine_asks WHERE account_id = $1 AND ask_id IN ($2, $3)`, [A.accountId, 'a'.repeat(16), 'b'.repeat(16)]);
+  });
+
   it('asks: decision asks sit beside team-log asks in one keyset order, an answer clears them, and receipts that were not asked never appear', async () => {
     await q(`DELETE FROM engine_decisions WHERE account_id = $1`, [A.accountId]);
     const tl = (n: string, agoS: number) =>

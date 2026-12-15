@@ -105,7 +105,7 @@ const agentItem = z.object({
 });
 const laneItem = z.object({ pr: num, discussion: nnum, state: z.string(), updated_at: z.string() });
 const gateItem = z.object({ pr: num, gate: z.string(), result: z.string(), head_sha: z.string(), at: z.string() });
-const askItem = z.object({ ask_id: z.string(), ask_kind: z.string(), source: z.string(), discussion: nnum, pr: nnum, raised_at: z.string(), cleared_at: nstr, how: nstr,
+const askItem = z.object({ ask_id: z.string(), ask_kind: z.string(), source: z.string(), discussion: nnum, pr: nnum, raised_at: z.string(), cleared_at: nstr, how: nstr, summary: nstr,
   decision_id: z.string().uuid().nullable(), decision_type: z.enum(["engine_spawn", "engine_merge", "engine_spec_ready"]).nullable(),
 });
 const logItem = z.object({ line_id: z.string(), actor_role: z.string(), category: z.string(), discussion: nnum, pr: nnum, ts: z.string() });

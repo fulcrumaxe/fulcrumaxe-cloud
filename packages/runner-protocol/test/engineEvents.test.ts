@@ -388,3 +388,23 @@ describe("EngineEventsMessage", () => {
     }
   });
 });
+
+describe("ask_raised summary (D#587 bug 121)", () => {
+  const base = valid("ask_raised");
+  it("is optional: an ask without one still parses, and the key stays absent", () => {
+    expect("summary" in base).toBe(false);
+    expect(ok(base)).toBe(true);
+    expect(EngineEvent.parse(base)).not.toHaveProperty("summary");
+  });
+  it("accepts 1 to 300 characters and refuses 0, 301, a line break, a control and a bidirectional or format character", () => {
+    expect(ok({ ...base, summary: "a" })).toBe(true);
+    expect(ok({ ...base, summary: "a".repeat(300) })).toBe(true);
+    expect(ok({ ...base, summary: "" })).toBe(false);
+    expect(ok({ ...base, summary: "a".repeat(301) })).toBe(false);
+    for (const bad of ["a\nb", "a\rb", "a\u2028b", "a\u2029b", "a\tb", "a\u0085b", "a\u202eb", "a\u2066b", "a\u200bb", "a\u00adb", "a\ufeffb", "a\u{e0041}b"]) expect(ok({ ...base, summary: bad }), JSON.stringify(bad)).toBe(false);
+    expect(ok({ ...base, summary: 5 })).toBe(false);
+  });
+  it("is still a strict object: no other prose key rides along", () => {
+    expect(ok({ ...base, summary: "x", text: "x" })).toBe(false);
+  });
+});

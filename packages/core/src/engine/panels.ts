@@ -408,6 +408,8 @@ export interface AskItem {
   raised_at: string;
   cleared_at: string | null;
   how: string | null;
+  /** The engine's own one-line words about the ask (already redacted by the runner, 1 to 300 characters); null when it sent none and for a decision ask. */
+  summary: string | null;
   /** The receipt id of a decision the engine asked about (answered through the decision answer route); null for a team-log ask. */
   decision_id: string | null;
   decision_type: 'engine_spawn' | 'engine_merge' | 'engine_spec_ready' | null;
@@ -435,12 +437,12 @@ export async function readAsks(client: PoolClient, repoId: string, which: 'open'
   const after = decodeCursor(cursor, 3);
   const { rows } = await client.query(
     `SELECT u.*, ${us('u.raised_at')} AS k FROM (
-        SELECT a.ask_id, a.ask_kind, a.source, a.discussion, a.pr, a.raised_at, a.cleared_at, a.how, a.session_id, NULL::uuid AS decision_id, NULL::text AS decision_type
+        SELECT a.ask_id, a.ask_kind, a.source, a.discussion, a.pr, a.raised_at, a.cleared_at, a.how, a.summary, a.session_id, NULL::uuid AS decision_id, NULL::text AS decision_type
           FROM engine_asks a JOIN engine_sessions s ON s.id = a.session_id
          WHERE a.account_id = $7 AND s.account_id = $7 AND s.repo_id = $1
         UNION ALL
         SELECT d.id::text, 'owner_decision', 'decide', (d.subject ->> 'discussion')::bigint, (d.subject ->> 'pr')::bigint, d.created_at,
-               COALESCE(w.created_at, c.closed_at), CASE WHEN w.decision_id IS NOT NULL THEN 'answered_cloud' WHEN c.closed_at IS NOT NULL THEN 'withdrawn' END,
+               COALESCE(w.created_at, c.closed_at), CASE WHEN w.decision_id IS NOT NULL THEN 'answered_cloud' WHEN c.closed_at IS NOT NULL THEN 'withdrawn' END, NULL::text,
                '${NIL_SESSION}'::uuid, d.id, d.decision_type
           FROM engine_decisions d LEFT JOIN engine_decision_answers w ON w.account_id = d.account_id AND w.decision_id = d.id
           LEFT JOIN LATERAL (${MERGE_ASK_CLOSED}) c ON true
@@ -460,6 +462,7 @@ export async function readAsks(client: PoolClient, repoId: string, which: 'open'
     raised_at: iso(r.raised_at)!,
     cleared_at: iso(r.cleared_at),
     how: r.how,
+    summary: r.summary,
     decision_id: r.decision_id,
     decision_type: r.decision_type,
   }));

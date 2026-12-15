@@ -748,6 +748,9 @@
         },
         "pr": {
           "$ref": "#/$defs/gh_number"
+        },
+        "summary": {
+          "$ref": "#/$defs/ask_summary"
         }
       }
     },
@@ -1368,6 +1371,11 @@
     }
   ],
   "$defs": {
+    "ask_summary": {
+      "description": "The engine's own one-line words about an ask, already redacted: 1 to 300 characters, no control, line-break or format character.",
+      "type": "string",
+      "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029\\p{Cf}]{1,300}$"
+    },
     "agent_id": {
       "type": "string",
       "pattern": "^[A-Za-z0-9_-]{1,64}$"
