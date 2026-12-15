@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { APPROVE_BUILD_LABEL, APPROVE_LABEL, FOLLOW_POLLS, LABELS, NOTES, SENDING, APPROVE_SENTENCES as SENTENCES, actionPath, anyLiveRun, approvePath, approveView, canApprove, createApprove, labelFor, approveSentenceFor as sentenceFor } from "../apps/pipeline/pipeline-actions.js";
+import { APPROVE_BUILD_LABEL, APPROVE_LABEL, FOLLOW_POLLS, LABELS, STARTED_GRACE_MS, NOTES, SENDING, APPROVE_SENTENCES as SENTENCES, actionPath, anyLiveRun, approvePath, approveView, canApprove, createApprove, labelFor, approveSentenceFor as sentenceFor } from "../apps/pipeline/pipeline-actions.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ID = "22222222-2222-4222-8222-222222222222";
@@ -497,5 +497,100 @@ describe("the source", () => {
     expect(app).toMatch(/\(waiting \|\| canApprove\(openItem, live\)\)\s*\?\s*\[approveView\(openItem, approver, live, waiting \? runs : null\)\]/);
     // the slot is redrawn on its own: a change of "a run is live" never rebuilds the Runs section (and the focus held in it)
     expect(app).toMatch(/onChange: \(\) => \{\s*paint\(\);\s*syncApprove\(\);/);
+  });
+});
+
+// Bug 136: Check the merge was pressed, the server answered with a start, and no run ever began. "Started" must not stand and the button must come back.
+describe("a start no run followed (bug 136)", () => {
+  const REVIEW_PASSED = { ...ITEM, stage: "review_passed" };
+  const clock = (t = { v: 1000 }) => ({ t, now: () => t.v });
+  beforeEach(() => {
+    vi.stubGlobal("Node", FakeNode);
+    vi.stubGlobal("document", { createElement: (t) => new FakeEl(t), createTextNode: (text) => ({ text }) });
+  });
+  afterEach(() => vi.unstubAllGlobals());
+  /** The stuck request: the server keeps answering "accepted" and no run is ever live. */
+  const stuck = (c) => make({ call: fakeCall({ action_id: "a1", state: "accepted" }, { state: "accepted" }), now: c.now, schedule: () => {} });
+
+  it("within the grace the card says started (a run is on its way) and the button is disabled", async () => {
+    const c = clock();
+    const a = stuck(c);
+    a.reset(ID);
+    await a.approve(REVIEW_PASSED);
+    c.t.v += 1000;
+    const el = approveView(REVIEW_PASSED, a);
+    expect(byTest(el, "pl-approve-btn").getAttribute("disabled")).toBe("true");
+    expect(byTest(el, "pl-approve-note").textContent).toBe(SENTENCES.started_review);
+  });
+
+  it("past the grace with no run: a plain stopped sentence, never Started, and the button is enabled again", async () => {
+    const c = clock();
+    const a = stuck(c);
+    a.reset(ID);
+    await a.approve(REVIEW_PASSED);
+    c.t.v += STARTED_GRACE_MS + 1;
+    const el = approveView(REVIEW_PASSED, a);
+    expect(byTest(el, "pl-approve-btn").getAttribute("disabled")).toBeNull();
+    expect(byTest(el, "pl-approve-note").textContent).toBe(SENTENCES.start_stopped);
+    expect(byTest(el, "pl-approve-note").textContent).not.toMatch(/Started/);
+  });
+
+  it("the stopped card can be pressed again: that sends a new request", async () => {
+    const c = clock();
+    const call = fakeCall({ action_id: "a1", state: "accepted" }, { state: "accepted" });
+    const a = make({ call, now: c.now, schedule: () => {} });
+    a.reset(ID);
+    await a.approve(REVIEW_PASSED);
+    c.t.v += STARTED_GRACE_MS + 1;
+    a.effective(REVIEW_PASSED, false);
+    await a.approve(REVIEW_PASSED);
+    expect(posts(call)).toHaveLength(2);
+  });
+
+  it("a run that was live and has ended clears the sentence (nothing false is left standing)", async () => {
+    const c = clock();
+    const a = stuck(c);
+    a.reset(ID);
+    await a.approve(REVIEW_PASSED);
+    a.effective(REVIEW_PASSED, true);
+    c.t.v += 5000;
+    expect(a.effective(REVIEW_PASSED, false)).toEqual({ itemId: ID, phase: "idle", text: "" });
+  });
+
+  it("a run that stays live keeps the started sentence past the grace", async () => {
+    const c = clock();
+    const a = stuck(c);
+    a.reset(ID);
+    await a.approve(REVIEW_PASSED);
+    c.t.v += STARTED_GRACE_MS * 3;
+    expect(a.effective(REVIEW_PASSED, true).phase).toBe("started");
+  });
+
+  it("a build waiting for a slot is not a start: it is not turned into the stopped sentence", async () => {
+    const c = clock();
+    const SPEC = { ...ITEM, stage: "spec_ready", kind: "feature" };
+    const a = make({ call: fakeCall({ action_id: "a1", state: "accepted" }, { state: "done", outcome: { advance: "waiting" } }), now: c.now, schedule: () => {} });
+    a.reset(ID);
+    await a.approve(SPEC);
+    c.t.v += STARTED_GRACE_MS * 3;
+    expect(a.effective(SPEC, false).text).toBe(SENTENCES.waiting_for_slot);
+  });
+
+  it("the grace ends with a repaint, so the card is not left saying Started until something else redraws it", async () => {
+    const c = clock();
+    const timers = [];
+    const a = make({ call: fakeCall({ action_id: "a1", state: "accepted" }, { state: "accepted" }), now: c.now, schedule: (f, ms) => timers.push([f, ms]) });
+    a.reset(ID);
+    await a.approve(REVIEW_PASSED);
+    expect(timers).toHaveLength(1);
+    expect(timers[0][1]).toBeGreaterThan(STARTED_GRACE_MS);
+  });
+
+  it("the server's start_stale answer (a request old and nothing took it up) reads as the stopped sentence, with the button back", async () => {
+    const a = make({ call: fakeCall({ action_id: "a1", state: "failed" }, { state: "failed", error_code: "start_stale" }) });
+    a.reset(ID);
+    await a.approve(REVIEW_PASSED);
+    expect(a.state).toEqual({ itemId: ID, phase: "error", text: SENTENCES.start_stopped });
+    expect(sentenceFor("start_stale")).toBe(SENTENCES.start_stopped);
   });
 });
