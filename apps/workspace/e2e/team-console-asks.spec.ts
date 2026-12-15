@@ -87,6 +87,8 @@ test.describe("Console: asks and decisions", () => {
     await expect(t(page, "tc-ask")).toHaveCount(2);
     await expect(page.locator(`${WIN} #tc-asks-h`)).toHaveText("Needs you (2 open asks)");
     const c = card(page, "command"), d = card(page, "decision");
+    await expect(c.locator("[data-testid='tc-ask-means']")).toHaveText("The engine needs your decision. Approve tells the engine yes and Decline tells it no. The engine decides how, and nothing is forced. Defer leaves it open for now.");
+    await expect(d.locator("[data-testid='tc-ask-means']")).toHaveText("Approve tells the engine yes and Decline tells it no. The engine decides how, and nothing is forced.");
     await expect(c.locator("[data-act^='choice-']")).toHaveText(["Approve", "Decline", "Defer"]);
     await expect(c.locator("input.ny-note")).toHaveCount(1);
     await expect(d.locator("[data-act^='choice-']")).toHaveText(["Approve", "Decline"]);

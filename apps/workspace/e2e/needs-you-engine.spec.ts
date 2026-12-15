@@ -160,6 +160,7 @@ test.describe("EB-6c: engine asks in Needs you", () => {
     await expect(row).toHaveAttribute("data-kind", "engine");
     await expect(row.locator('[data-testid="ny-title"]')).toHaveText("acme-labs/widgets");
     await expect(row.locator('[data-testid="ny-sentence"]')).toHaveText("The engine is waiting for you to decide something.");
+    await expect(row.locator('[data-testid="ny-means"]')).toHaveText("The engine needs your decision. Approve tells the engine yes and Decline tells it no. The engine decides how, and nothing is forced. Defer leaves it open for now.");
     await expect(t(page, "ny-engine-link-0")).toHaveText("D#42 (opens in a new tab)");
     await expect(t(page, "ny-engine-link-0")).toHaveAttribute("href", "https://github.com/acme-labs/widgets/discussions/42");
     await expect(t(page, "ny-engine-link-1")).toHaveText("PR #7 (opens in a new tab)");
