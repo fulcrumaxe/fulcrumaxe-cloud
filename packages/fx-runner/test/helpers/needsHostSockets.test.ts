@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 import { existsSync, readFileSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
-import { inRunnerJob, ownGroupIsInit, rootOwnedFilesHidden, socketsRefusedHere, unixSocketsEperm, unixSocketsRefused } from "./needsHostSockets.js";
-import { SANDBOX_NOROOT_FILES, SANDBOX_NOROOT_TESTS, SANDBOX_PIDNS_TESTS, SANDBOX_SOCKET_FILES, SANDBOX_SOCKET_TESTS } from "./sandboxSocketFiles.js";
+import { inRunnerJob, nixStoreUnusable, ownGroupIsInit, rootOwnedFilesHidden, socketsRefusedHere, unixSocketsEperm, unixSocketsRefused } from "./needsHostSockets.js";
+import { SANDBOX_NIXSTORE_TESTS, SANDBOX_NOROOT_FILES, SANDBOX_NOROOT_TESTS, SANDBOX_PIDNS_TESTS, SANDBOX_SOCKET_FILES, SANDBOX_SOCKET_TESTS } from "./sandboxSocketFiles.js";
 import { tmpRoot } from "./tmpRoot.js";
 
 describe("the test helpers for a runner job's sandbox", () => {
@@ -40,11 +40,14 @@ describe("the test helpers for a runner job's sandbox", () => {
 
   it("every file in the sandbox-socket list exists, once, and the list is how the runner skips it", () => {
     const root = path.resolve(import.meta.dirname, "../..");
-    const listed = [...SANDBOX_SOCKET_FILES, ...Object.keys(SANDBOX_SOCKET_TESTS), ...SANDBOX_NOROOT_FILES, ...Object.keys(SANDBOX_NOROOT_TESTS), ...Object.keys(SANDBOX_PIDNS_TESTS)];
-    expect(new Set(listed).size, "a file is listed once, in one group, whole or by test").toBe(listed.length);
+    // a file can have tests in more than one per-test group (each group is a different reason), but never twice in one
+    const perGroup = [SANDBOX_SOCKET_TESTS, SANDBOX_NOROOT_TESTS, SANDBOX_PIDNS_TESTS, SANDBOX_NIXSTORE_TESTS].flatMap((g) => Object.values(g).flat());
+    expect(new Set(perGroup).size, "a listed test name is in one group only").toBe(perGroup.length);
+    const whole = [...SANDBOX_SOCKET_FILES, ...SANDBOX_NOROOT_FILES];
+    expect(new Set(whole).size, "a file is listed whole once").toBe(whole.length);
     expect(new Set(SANDBOX_SOCKET_FILES).size).toBe(SANDBOX_SOCKET_FILES.length);
     for (const file of SANDBOX_SOCKET_FILES) expect(SANDBOX_SOCKET_TESTS[file], `${file} is listed whole and by test`).toBeUndefined();
-    for (const file of [...SANDBOX_SOCKET_FILES, ...Object.keys(SANDBOX_SOCKET_TESTS), ...SANDBOX_NOROOT_FILES, ...Object.keys(SANDBOX_NOROOT_TESTS), ...Object.keys(SANDBOX_PIDNS_TESTS)]) expect(existsSync(path.join(root, file)), file).toBe(true);
+    for (const file of [...SANDBOX_SOCKET_FILES, ...Object.keys(SANDBOX_SOCKET_TESTS), ...SANDBOX_NOROOT_FILES, ...Object.keys(SANDBOX_NOROOT_TESTS), ...Object.keys(SANDBOX_PIDNS_TESTS), ...Object.keys(SANDBOX_NIXSTORE_TESTS)]) expect(existsSync(path.join(root, file)), file).toBe(true);
   });
 
   it("every test title in the sandbox lists still appears in its file, so a renamed or removed test cannot drop out of the skip list unseen", () => {
@@ -62,7 +65,7 @@ describe("the test helpers for a runner job's sandbox", () => {
       return [text, ...imported.flatMap((base) => [".ts", ".tsx"].map((ext) => path.join(root, base + ext)).filter((f) => existsSync(f)).map((f) => readFileSync(f, "utf8")))];
     };
     const missing: string[] = [];
-    for (const group of [SANDBOX_SOCKET_TESTS, SANDBOX_NOROOT_TESTS, SANDBOX_PIDNS_TESTS]) {
+    for (const group of [SANDBOX_SOCKET_TESTS, SANDBOX_NOROOT_TESTS, SANDBOX_PIDNS_TESTS, SANDBOX_NIXSTORE_TESTS]) {
       for (const [file, names] of Object.entries(group)) {
         const patterns = sourcesOf(file).flatMap(literals);
         for (const name of names) for (const segment of name.split(" > ")) if (!patterns.some((re) => re.test(segment))) missing.push(`${file}: ${segment}`);
@@ -104,5 +107,18 @@ describe("the test helpers for a runner job's sandbox", () => {
       expect(ownGroupIsInit(env, () => { throw new Error("no stat"); })).toBe(false);
     }
     expect(ownGroupIsInit({}, inInit)).toBe(false);
+  });
+
+  it("the nix store counts as unusable only with a sandbox marker, nix present, and a failed evaluation that says Permission denied", () => {
+    const denied = () => ({ status: 1, stderr: 'error: opening lock file "/nix/var/nix/db/big-lock": Permission denied' });
+    for (const env of [{ FX_RUNNER_CHECK: "1" }, { FX_RUNNER_JOB: "1" }]) {
+      expect(nixStoreUnusable(env, denied)).toBe(true);
+      expect(nixStoreUnusable(env, () => ({ status: 0, stderr: "" }))).toBe(false);
+      expect(nixStoreUnusable(env, () => ({ status: 1, stderr: "error: syntax error" }))).toBe(false);
+      expect(nixStoreUnusable(env, () => ({ error: new Error("ENOENT"), status: null, stderr: "" }))).toBe(false);
+    }
+    let ran = false;
+    expect(nixStoreUnusable({}, () => ((ran = true), { status: 1, stderr: "Permission denied" }))).toBe(false);
+    expect(ran).toBe(false);
   });
 });
