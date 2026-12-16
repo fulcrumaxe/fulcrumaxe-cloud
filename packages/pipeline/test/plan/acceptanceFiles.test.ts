@@ -19,6 +19,11 @@ describe("ACCEPTANCE_FILES_RULES (F3)", () => {
     }
   });
 
+  it("teaches the search for guard tests that enumerate the surface (routes, non-JSON GETs, error codes, migrations, consumer lists, snapshots)", () => {
+    for (const word of ["search the repository's tests", "lists of routes or operations", "non-JSON GET", "error codes", "migrations", "consumer or allow lists", "snapshot or manifest"]) expect(ACCEPTANCE_FILES_RULES).toContain(word);
+    for (const prompt of [panelPrompt, lightPrompt]) expect(prompt).toContain("search the repository's tests");
+  });
+
   it("both prompts show acceptance_files in their AGENT_OUTPUT example", () => {
     for (const prompt of [panelPrompt, lightPrompt]) {
       const block = prompt.slice(prompt.lastIndexOf("<!-- AGENT_OUTPUT -->"));
