@@ -34,7 +34,7 @@
 import { createHash } from "node:crypto";
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, rmdirSync, rmSync, unlinkSync, writeSync, type Stats } from "node:fs";
 import path from "node:path";
-import { CHECK_FAILED_FILE_CHARS, CHECK_HEADER_END, OUT_OF_SCOPE_FILES_PREFIX, isWidenableTestFile, type OutOfScopeChangeKind, CHECK_FAILED_FILES_MAX, CHECK_SUMMARY_MAX_BYTES, redactShapes, type Check, type CheckNotRunReason, type DoneCheck } from "@fulcrumaxe/runner-protocol";
+import { CHECK_FAILED_FILE_CHARS, CHECK_HEADER_END, OUT_OF_SCOPE_FILES_PREFIX, type OutOfScopeChangeKind, CHECK_FAILED_FILES_MAX, CHECK_SUMMARY_MAX_BYTES, redactShapes, type Check, type CheckNotRunReason, type DoneCheck } from "@fulcrumaxe/runner-protocol";
 import type { InstallCapture } from "./engineKit.js";
 import { GitPathError, guardConfigEnv, type GitCapture } from "./git.js";
 import { gitEnv, type CleanEnvOptions } from "../job/cleanEnv.js";
@@ -274,7 +274,7 @@ export type ChangeKinds = ReadonlyMap<string, OutOfScopeChangeKind | "other">;
 
 /**
  * Bug 150: the summary line naming the out-of-scope paths of a check the runner did not run: `out of scope files (N): modified a.test.ts, added b.ts (and K more)`. The same closed shape as
- * `changedFilesLine`: only a plain name (`NAMED_FILE`) of a test file (`isWidenableTestFile`: no other path name leaves the machine, it is only counted) that survives redaction unchanged and whose kind is `modified` or `added` is named, sorted, at most `CHANGED_FILES_MAX` of them and
+ * `changedFilesLine`: only a plain name (`NAMED_FILE`) of a path (bug 162: any path, not only a test file, so a person can see which file to add to the Spec; the cloud widens a scope only for test files) that survives redaction unchanged and whose kind is `modified` or `added` is named, sorted, at most `CHANGED_FILES_MAX` of them and
  * `CHANGED_FILES_BYTES` bytes; every other path is counted in `(and K more)`, N counting all of them. A path whose redacted form differs from itself is never named (a name the cloud could not match).
  * "" when there is nothing outside.
  */
@@ -285,7 +285,7 @@ export function outOfScopeFilesLine(outside: readonly string[], kinds: ChangeKin
   let bytes = 0;
   for (const file of all) {
     const kind = kinds?.get(file);
-    if ((kind !== "modified" && kind !== "added") || !isWidenableTestFile(file) || !NAMED_FILE.test(file) || shown.length >= CHANGED_FILES_MAX || redactShapes(file) !== file) continue;
+    if ((kind !== "modified" && kind !== "added") || !NAMED_FILE.test(file) || shown.length >= CHANGED_FILES_MAX || redactShapes(file) !== file) continue;
     bytes += Buffer.byteLength(file) + kind.length + 3;
     if (bytes > CHANGED_FILES_BYTES) break;
     shown.push(`${kind} ${file}`);

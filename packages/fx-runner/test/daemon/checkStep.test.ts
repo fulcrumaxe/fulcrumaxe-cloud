@@ -334,17 +334,25 @@ describe("the files the branch changed, named in the summary's header of a faile
     expect(Object.fromEntries(parseRawChangeKinds(raw))).toEqual({ "test/sub": "other", "test/was-file": "other", "test/l": "other", "test/ok.test.ts": "modified" });
     expect(kinds!.get("test/link.test.ts")).toBe("other");
     const all = new Map<string, "modified" | "added" | "other">([...kinds!, ["packages/a/.github/test/x.test.ts", "modified"], ["packages/a/.GitHub/y.test.ts", "added"]]);
-    expect(outOfScopeFilesLine([...all.keys()], all)).toBe("out of scope files (4): modified test/real.test.ts (and 3 more)\n");
+    expect(outOfScopeFilesLine([...all.keys()], all)).toBe("out of scope files (4): added packages/a/.GitHub/y.test.ts, modified packages/a/.github/test/x.test.ts, modified test/real.test.ts (and 1 more)\n");
   });
 
   it("bug 150: createChangeKinds answers null for an unknown base, never an empty map", async () => {
     expect(await createChangeKinds(gitCapture, {})(ws, "f".repeat(40))).toBeNull();
   });
 
-  it("bug 150: outOfScopeFilesLine names only test files that are modified or added, counts the rest, and is empty when nothing is outside", () => {
+  it("bug 162: a modified non-test file is named, not only counted (it was the lone count with no name)", () => {
+    const kinds = new Map<string, "modified" | "added" | "other">([["src/routes/x.ts", "modified"]]);
+    expect(outOfScopeFilesLine(["src/routes/x.ts"], kinds)).toBe("out of scope files (1): modified src/routes/x.ts\n");
+    // a path the kinds do not know (a deleted file) and no kinds at all are only counted, and the line is still there
+    expect(outOfScopeFilesLine(["gone.ts"], new Map([["gone.ts", "other" as const]]))).toBe("out of scope files (1): (and 1 more)\n");
+    expect(outOfScopeFilesLine(["a.ts"], null)).toBe("out of scope files (1): (and 1 more)\n");
+  });
+
+  it("bug 150: outOfScopeFilesLine names paths that are modified or added, counts the rest, and is empty when nothing is outside", () => {
     const kinds = new Map<string, "modified" | "added" | "other">([["a/test/x.ts", "modified"], ["b.test.ts", "added"], ["c.ts", "modified"], ["d.test.ts", "other"], ["odd name.test.ts", "modified"]]);
-    expect(outOfScopeFilesLine(["b.test.ts", "a/test/x.ts", "c.ts", "d.test.ts", "odd name.test.ts"], kinds)).toBe("out of scope files (5): modified a/test/x.ts, added b.test.ts (and 3 more)\n");
-    expect(outOfScopeFilesLine(["c.ts"], kinds)).toBe("out of scope files (1): (and 1 more)\n");
+    expect(outOfScopeFilesLine(["b.test.ts", "a/test/x.ts", "c.ts", "d.test.ts", "odd name.test.ts"], kinds)).toBe("out of scope files (5): modified a/test/x.ts, added b.test.ts, modified c.ts (and 2 more)\n");
+    expect(outOfScopeFilesLine(["c.ts"], kinds)).toBe("out of scope files (1): modified c.ts\n");
     expect(outOfScopeFilesLine([], kinds)).toBe("");
     // no kinds read: every path is only counted
     expect(outOfScopeFilesLine(["a/test/x.ts"], null)).toBe("out of scope files (1): (and 1 more)\n");

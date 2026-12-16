@@ -1495,6 +1495,11 @@ describe('GET /api/v1/work-items/{id}/activity (D#483 P4)', { timeout: 60_000 },
         expect(notice.reason as string).not.toContain('apps/a/test');
       });
 
+      it('bug 162: a count with no name still reaches the card as an empty list and the count', async () => {
+        const notice = await stopped('check_not_run_out_of_scope', "the check was not run: 1 changed file is outside the Spec's file list\nout of scope files (1): (and 1 more)\n");
+        expect(notice).toEqual({ kind: 'needs_human', reason: SENTENCE, out_of_scope_files: [], out_of_scope_files_more: 1 });
+      });
+
       it('omits the more-count when nothing was left unnamed', async () => {
         const notice = await stopped('check_not_run_out_of_scope', 'out of scope files (1): added packages/b/src/y.ts');
         expect(notice).toEqual({ kind: 'needs_human', reason: SENTENCE, out_of_scope_files: [{ path: 'packages/b/src/y.ts', kind: 'added' }] });

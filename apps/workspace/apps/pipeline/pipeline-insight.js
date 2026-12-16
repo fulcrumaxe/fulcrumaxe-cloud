@@ -401,13 +401,16 @@ export const NOTICE_OUT_OF_SCOPE_LABEL = "Files outside the Spec's list:";
  */
 export function noticeOutOfScopeFiles(n) {
   const list = n && n.out_of_scope_files;
+  const more = Number.isInteger(n && n.out_of_scope_files_more) && n.out_of_scope_files_more > 0 ? n.out_of_scope_files_more : 0;
+  // Bug 162: a count with no name still says how many files were outside the list.
+  if (Array.isArray(list) && list.length === 0 && more > 0) return { outside: [], outsideMore: more };
   if (!Array.isArray(list) || list.length === 0 || list.length > 20) return {};
   const outside = [];
   for (const f of list) {
     if (!f || typeof f.path !== "string" || f.path === "" || (f.kind !== "modified" && f.kind !== "added")) return {};
     outside.push({ path: f.path, kind: f.kind });
   }
-  return { outside, outsideMore: Number.isInteger(n.out_of_scope_files_more) && n.out_of_scope_files_more > 0 ? n.out_of_scope_files_more : 0 };
+  return { outside, outsideMore: more };
 }
 
 /** The opening of the Needs-a-person card: when the item already has a pull request the build is not "without" one, so the card names it. */

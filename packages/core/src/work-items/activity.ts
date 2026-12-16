@@ -1068,7 +1068,7 @@ export async function getWorkItemActivity(ctx: ActivityCtx, workItemId: string):
       if (branchStop && rebuildStop?.code === CHECK_NOT_RUN_OUT_OF_SCOPE && ex && notice !== null) {
         const skipped = (await client.query<{ summary: string | null }>(`SELECT left(summary, 4096) AS summary FROM run_checks WHERE run_id = $1::uuid AND reason = 'out_of_scope'`, [ex.id])).rows[0];
         const outside = readOutOfScopeFiles(skipped?.summary);
-        if (outside !== null && outside.files.length > 0) {
+        if (outside !== null) {
           // The runner names up to 40; the wire and the card carry at most CHECK_FAILURE_FILES_MAX, the rest are counted.
           const shown = outside.files.slice(0, CHECK_FAILURE_FILES_MAX);
           notice = { ...notice, outOfScopeFiles: { files: shown, more: outside.more + (outside.files.length - shown.length) } };

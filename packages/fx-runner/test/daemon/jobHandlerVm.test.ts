@@ -106,7 +106,7 @@ function recordingPort(name: string, log: string[], starts: StartDetachedOptions
   } as SandboxPort & { guestOf: () => Promise<never> };
 }
 
-function rig(over: { portTimeouts?: number[]; portRunIds?: string[]; wallClockMs?: number; engine?: "microvm" | "os_sandbox"; noHost?: boolean; noVm?: boolean; withCheck?: boolean; tip?: string | null; bundle?: Buffer; collectError?: string; persistent?: boolean; faults?: Faults; maxVms?: number; shutdown?: AbortSignal; token?: { needed: () => boolean; slot: (vm: string, log: string[]) => { deliver(): Promise<void>; wipe(): Promise<void> } | undefined }; resume?: boolean; fresh?: "pass" | "fail" | "none"; changed?: string[] | null; derived?: { table: unknown; files: Record<string, string> }; steps?: string[]; sleeps?: number[]; lockSeen?: Array<{ manifest: string | null; placeholderPresent: boolean }> } = {}) {
+function rig(over: { portTimeouts?: number[]; portRunIds?: string[]; wallClockMs?: number; engine?: "microvm" | "os_sandbox"; noHost?: boolean; noVm?: boolean; withCheck?: boolean; tip?: string | null; bundle?: Buffer; collectError?: string; persistent?: boolean; faults?: Faults; maxVms?: number; shutdown?: AbortSignal; token?: { needed: () => boolean; slot: (vm: string, log: string[]) => { deliver(): Promise<void>; wipe(): Promise<void> } | undefined }; resume?: boolean; fresh?: "pass" | "fail" | "none"; changed?: string[] | null; kinds?: Record<string, "modified" | "added" | "other">; derived?: { table: unknown; files: Record<string, string> }; steps?: string[]; sleeps?: number[]; lockSeen?: Array<{ manifest: string | null; placeholderPresent: boolean }> } = {}) {
   const key = generateRunnerKey();
   cloud.trust(key.publicJwk);
   const client = createRunnerClient({ origin: cloud.origin, key, now: () => new Date(), fetchFn: fetch });
@@ -195,6 +195,7 @@ function rig(over: { portTimeouts?: number[]; portRunIds?: string[]; wallClockMs
       baseFile: async (_dir: string, _base: string, relative: string) => (over.derived !== undefined && relative === ".fulcrumaxe/derived-files.json" ? Buffer.from(JSON.stringify(over.derived.table)) : null),
     } : {}),
     ...(over.derived === undefined ? {} : { headBlob: async (_workspace: string, relative: string) => (over.derived?.files[relative] === undefined ? null : Buffer.from(over.derived.files[relative] as string)), indexHidesChanges: async () => false }),
+    ...(over.kinds === undefined ? {} : { changeKinds: async (workspace: string) => (log.push(`kinds:${workspace}`), new Map(Object.entries(over.kinds!))) }),
     ...(over.changed === undefined ? {} : { changedFiles: async (workspace: string, base: string) => (base === "HEAD" ? [] : (log.push(`changed:${workspace}`), over.changed ?? null)) }),
   };
   return {
@@ -352,9 +353,11 @@ describe("the approved check in a microVM job runs in a fresh VM, after the host
   });
 
   it("the host steps read the host copy the commits were brought into: a VM job whose commits change a file outside the Spec's list ends out_of_scope and no check is run", async () => {
-    const r = rig({ withCheck: true, bundle: BUNDLE, changed: ["src/a.ts", "infra/prod/plan.tf"] });
+    const r = rig({ withCheck: true, bundle: BUNDLE, changed: ["src/a.ts", "infra/prod/plan.tf"], kinds: { "infra/prod/plan.tf": "added" } });
     await r.handler(await r.claim(jobFor({ check: CHECK, scope: ["src/**"] })));
-    expect(bodies("/done")[0]?.check).toMatchObject({ reason: "out_of_scope", summary: "the check was not run: 1 changed file is outside the Spec's file list" });
+    // bug 162: the VM path shares the host path's summary code, so the file is named from the host copy's change kinds
+    expect(bodies("/done")[0]?.check).toMatchObject({ reason: "out_of_scope", summary: "the check was not run: 1 changed file is outside the Spec's file list\nout of scope files (1): added infra/prod/plan.tf\n" });
+    expect(r.log.find((l) => l.startsWith("kinds:"))).toContain(path.join(root, "work"));
     expect(r.freshChecks).toEqual([]);
     // the listing was made after the commits were brought in, on the host workspace
     expect(r.log.findIndex((l) => l.startsWith("changed:"))).toBeGreaterThan(r.log.indexOf("apply"));
@@ -375,7 +378,7 @@ describe("the approved check in a microVM job runs in a fresh VM, after the host
     expect(r.freshChecks).toEqual([]);
     expect(r.log).not.toContain("check");
     expect(steps.some((l) => l.includes("generated files not lifted"))).toBe(true);
-    expect(bodies("/done")[0]?.check).toMatchObject({ reason: "out_of_scope", summary: "the check was not run: 1 changed file is outside the Spec's file list" });
+    expect(bodies("/done")[0]?.check).toMatchObject({ reason: "out_of_scope", summary: "the check was not run: 1 changed file is outside the Spec's file list\nout of scope files (1): (and 1 more)\n" });
   });
 
   it("a review-fix round that did commit is not no_change (the tip is read after the commits came in); one that did not is", async () => {

@@ -17,6 +17,9 @@ describe('readOutOfScopeFiles', () => {
   it('reads kinds and plain paths, sorted as given, with the unnamed count', () => {
     expect(readOutOfScopeFiles(line('(3): modified a/test/x.ts, added b.test.ts (and 1 more)'))).toEqual({ count: 3, files: [{ path: 'a/test/x.ts', kind: 'modified' }, { path: 'b.test.ts', kind: 'added' }], more: 1 });
     expect(readOutOfScopeFiles(line('(2): (and 2 more)'))).toEqual({ count: 2, files: [], more: 2 });
+    // bug 162: one non-test file, named; and the lone count with no name the runner used to send
+    expect(readOutOfScopeFiles(line('(1): modified src/routes/x.ts'))).toEqual({ count: 1, files: [{ path: 'src/routes/x.ts', kind: 'modified' }], more: 0 });
+    expect(readOutOfScopeFiles(line('(1): (and 1 more)'))).toEqual({ count: 1, files: [], more: 1 });
   });
 
   it('refuses everything it cannot read in full: no line, two lines, a bad kind, a bad path, a repeat, or a count that disagrees', () => {

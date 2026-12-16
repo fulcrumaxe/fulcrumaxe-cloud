@@ -388,7 +388,7 @@ describe("a job with a check whose Spec lists a route (#751)", () => {
     const r = rig({ changed: changed(), steps, derived: { table: TABLE, files: FILES, generated: { "gen-openapi": "doc\n", "gen-client": "other client\n" }, ran } });
     await r.handle(await r.claim(scoped()));
     expect(r.order).not.toContain("check");
-    expect(bodies("/done")[0]!.check).toMatchObject({ reason: "out_of_scope", summary: "the check was not run: 1 changed file is outside the Spec's file list" });
+    expect(bodies("/done")[0]!.check).toMatchObject({ reason: "out_of_scope", summary: "the check was not run: 1 changed file is outside the Spec's file list\nout of scope files (1): (and 1 more)\n" });
     expect(bodies("/done")[0]!.check).not.toHaveProperty("derived_fresh");
   });
 
@@ -399,7 +399,7 @@ describe("a job with a check whose Spec lists a route (#751)", () => {
     await r.handle(await r.claim(scoped()));
     expect(steps.some((l) => l.endsWith("generated files not lifted (rules 0, candidates 0, reason no_rules)"))).toBe(true);
     expect(ran).toEqual([]);
-    expect(bodies("/done")[0]!.check).toMatchObject({ reason: "out_of_scope", summary: "the check was not run: 2 changed files are outside the Spec's file list" });
+    expect(bodies("/done")[0]!.check).toMatchObject({ reason: "out_of_scope", summary: "the check was not run: 2 changed files are outside the Spec's file list\nout of scope files (2): (and 2 more)\n" });
   });
 
   it("a file missing from the workspace is not vouched for", async () => {
@@ -438,7 +438,7 @@ describe("a job with a check whose Spec lists a route (#751)", () => {
     const r = rig({ changed: c, derived: { table: TABLE, files: { ".fulcrumaxe/derived-files.json": JSON.stringify(evil), "secrets/out.json": "x" }, generated: { "gen-evil": "x" }, ran } });
     await r.handle(await r.claim(scoped()));
     expect(ran).toEqual([]);
-    expect(bodies("/done")[0]!.check).toMatchObject({ reason: "out_of_scope", summary: "the check was not run: 1 changed file is outside the Spec's file list" });
+    expect(bodies("/done")[0]!.check).toMatchObject({ reason: "out_of_scope", summary: "the check was not run: 1 changed file is outside the Spec's file list\nout of scope files (1): (and 1 more)\n" });
   });
 
   it("a check that fails after the files were checked vouches for nothing", async () => {
@@ -608,7 +608,7 @@ describe("a job with a check and the Spec's file scope (D#6 SCOPE-IN-JOB)", () =
     // A check that did not pass leaves the public-push hook alone, as for any failed check.
     expect(r.order).not.toContain("hook");
     expect(bodies("/done")).toHaveLength(1);
-    expect(bodies("/done")[0]!.check).toEqual({ exit_code: null, duration_ms: 0, timed_out: false, skipped_tests: null, summary: "the check was not run: 2 changed files are outside the Spec's file list", reason: "out_of_scope" });
+    expect(bodies("/done")[0]!.check).toEqual({ exit_code: null, duration_ms: 0, timed_out: false, skipped_tests: null, summary: "the check was not run: 2 changed files are outside the Spec's file list\nout of scope files (2): (and 2 more)\n", reason: "out_of_scope" });
     expect(runEnded().map((e) => e.reason)).toEqual(["check_failed"]);
     expect(steps.some((l) => l.includes("check not run (out_of_scope, 2 files)"))).toBe(true);
     // Nothing from the changed paths is written anywhere the cloud or the journal sees.
@@ -616,27 +616,33 @@ describe("a job with a check and the Spec's file scope (D#6 SCOPE-IN-JOB)", () =
     expect(steps.join("\n")).not.toContain("secret-plan");
   });
 
-  it("bug 150: with the change kinds, done names the out-of-scope TEST files (modified or added) and only counts every other path", async () => {
+  it("bug 150: with the change kinds, done names every out-of-scope path that is modified or added (bug 162: not only test files)", async () => {
     const r = rig({
       changed: changed(["src/a.ts", "apps/live-e2e/test/walk-packs.test.ts", "apps/x/new.test.ts", "infra/prod/secret-plan.tf"]),
       kinds: { "apps/live-e2e/test/walk-packs.test.ts": "modified", "apps/x/new.test.ts": "added", "infra/prod/secret-plan.tf": "modified" },
     });
     await r.handle(await r.claim(scoped()));
     const summary = (bodies("/done")[0]!.check as DoneCheck).summary;
-    expect(summary).toBe("the check was not run: 3 changed files are outside the Spec's file list\nout of scope files (3): modified apps/live-e2e/test/walk-packs.test.ts, added apps/x/new.test.ts (and 1 more)\n");
-    expect(summary).not.toContain("secret-plan");
+    expect(summary).toBe("the check was not run: 3 changed files are outside the Spec's file list\nout of scope files (3): modified apps/live-e2e/test/walk-packs.test.ts, added apps/x/new.test.ts, modified infra/prod/secret-plan.tf\n");
   });
 
-  it("bug 150: a kinds read that throws names nothing: the summary only counts, as before", async () => {
+  it("bug 150: a kinds read that throws names nothing: the summary only counts (bug 162: and still carries the count line)", async () => {
     const r = rig({ changed: changed(["README.md"]), kinds: "throws" });
     await r.handle(await r.claim(scoped()));
-    expect((bodies("/done")[0]!.check as DoneCheck).summary).toBe("the check was not run: 1 changed file is outside the Spec's file list");
+    expect((bodies("/done")[0]!.check as DoneCheck).summary).toBe("the check was not run: 1 changed file is outside the Spec's file list\nout of scope files (1): (and 1 more)\n");
   });
 
   it("one file outside the list reads in the singular", async () => {
     const r = rig({ changed: changed(["README.md"]) });
     await r.handle(await r.claim(scoped()));
-    expect((bodies("/done")[0]!.check as DoneCheck).summary).toBe("the check was not run: 1 changed file is outside the Spec's file list");
+    expect((bodies("/done")[0]!.check as DoneCheck).summary).toBe("the check was not run: 1 changed file is outside the Spec's file list\nout of scope files (1): (and 1 more)\n");
+  });
+
+  it("bug 162: the exact failing shape, one non-test file outside the list, is named in the summary", async () => {
+    const r = rig({ changed: changed(["lib/export.ts"]), kinds: { "lib/export.ts": "modified" } });
+    await r.handle(await r.claim(scoped()));
+    const summary = (bodies("/done")[0]!.check as DoneCheck).summary;
+    expect(summary).toContain("out of scope files (1): modified lib/export.ts\n");
   });
 
   it("uses the shared matcher: the root lockfile follows a manifest in the list, and is outside when no manifest is", async () => {
