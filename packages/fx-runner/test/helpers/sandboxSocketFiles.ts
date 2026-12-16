@@ -251,3 +251,16 @@ export const SANDBOX_PIDNS_TESTS: Readonly<Record<string, readonly string[]>> = 
     "killEngineHost, group only (the macOS path, and Linux without a scope) > a pid that is not the leader of its own group (pgid !== pid) is not signalled, and the outcome is none with 1 survivor",
   ],
 };
+
+/*
+ * The fourth group: tests that run `nix-instantiate` or `nix eval`, which cannot lock the Nix store in the check's sandbox (`nixStoreUnusable` in needsHostSockets.ts). Found by running
+ * the file through the production `checkLaunch` (the real check's view): the three nix-instantiate cases fail there with "opening lock file ... big-lock: Permission denied". The three
+ * `nix eval` cases of the same file are listed with the socket group, whose probe also fires in the check.
+ */
+export const SANDBOX_NIXSTORE_TESTS: Readonly<Record<string, readonly string[]>> = {
+  "test/vm/nixModule.test.ts": [
+    "the NixOS module services.fx-vmhelper > generates, through nix-instantiate, the Go golden unit for every case",
+    "the NixOS module services.fx-vmhelper > follows the pinned file, not constants: a changed file gives the same text as the TypeScript renderer",
+    "the NixOS module services.fx-vmhelper > refuses a parameter that could add a directive",
+  ],
+};

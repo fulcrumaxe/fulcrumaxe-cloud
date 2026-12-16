@@ -89,6 +89,25 @@ export const PID_NAMESPACE_SKIP_REASON = "this sandbox's process-id namespace pu
 /** Decided once per worker, at import. */
 export const groupIsInitHere = ownGroupIsInit();
 
+/**
+ * The check's sandbox shows the Nix store and its database as root's files read-only, in a user namespace where root is another user, so `nix-instantiate` and `nix eval` stop at
+ * `opening lock file ".../db/big-lock": Permission denied` (it takes the store for a single-user install it cannot write). The probe is the fact: with a sandbox marker set and nix
+ * installed, does the smallest evaluation fail with "Permission denied"? A developer host and CI (the evaluation works, or there is no nix) never skip.
+ */
+export function nixStoreUnusable(env: NodeJS.ProcessEnv = process.env, evaluate: () => { error?: Error; status: number | null; stderr: string } = () => {
+  const r = spawnSync("nix-instantiate", ["--eval", "--expr", "1"], { encoding: "utf8", timeout: 60_000, env: process.env });
+  return { ...(r.error === undefined ? {} : { error: r.error }), status: r.status, stderr: r.stderr ?? "" };
+}): boolean {
+  if (!(env.FX_RUNNER_CHECK === "1" || inRunnerJob(env))) return false;
+  const r = evaluate();
+  return r.error === undefined && r.status !== 0 && /Permission denied/.test(r.stderr);
+}
+
+export const NIX_STORE_SKIP_REASON = "this sandbox gives nix a store it cannot lock (its user namespace shows the store's owner as another user, read-only), so the cases that evaluate with nix skip here and run on a developer host and in CI";
+
+/** Decided once per worker, at import. */
+export const nixStoreUnusableHere = nixStoreUnusable();
+
 /** `it` for a case that listens on a real Unix socket: skipped, with the reason printed, only where a sandbox marker is set and a socket really cannot be made. */
 export function itUnixSockets(name: string, fn: () => unknown, timeout?: number): void {
   (socketsRefusedHere ? it.skip : it)(name, fn as () => Promise<void> | void, timeout);

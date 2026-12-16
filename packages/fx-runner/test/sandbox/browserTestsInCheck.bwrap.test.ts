@@ -35,6 +35,8 @@ const FILES = [
   "test/verifyBrowser/browser.real.test.ts",
   "test/verifyBrowser/entry.real.test.ts",
   "test/verifyBrowser/https.real.test.ts",
+  // the nix-instantiate cases cannot lock the Nix store in the check: they skip with their own reason (nixStoreUnusable)
+  "test/vm/nixModule.test.ts",
 ];
 
 const kit = createClaudeKit(spawn, { launch: testLaunch() });

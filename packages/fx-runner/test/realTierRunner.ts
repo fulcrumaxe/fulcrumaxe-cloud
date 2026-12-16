@@ -3,8 +3,8 @@ import path from "node:path";
 import { VitestTestRunner } from "vitest/runners";
 import { inject, type File } from "vitest";
 import { recordFor, skipReasonOf, skippedTests, type TaskLike } from "./helpers/realTier.js";
-import { SANDBOX_NOROOT_FILES, SANDBOX_NOROOT_TESTS, SANDBOX_PIDNS_TESTS, SANDBOX_SOCKET_FILES, SANDBOX_SOCKET_TESTS } from "./helpers/sandboxSocketFiles.js";
-import { PID_NAMESPACE_SKIP_REASON, ROOT_HIDDEN_SKIP_REASON, UNIX_SOCKETS_SKIP_REASON, groupIsInitHere, rootHiddenHere, socketsRefusedHere } from "./helpers/needsHostSockets.js";
+import { SANDBOX_NIXSTORE_TESTS, SANDBOX_NOROOT_FILES, SANDBOX_NOROOT_TESTS, SANDBOX_PIDNS_TESTS, SANDBOX_SOCKET_FILES, SANDBOX_SOCKET_TESTS } from "./helpers/sandboxSocketFiles.js";
+import { NIX_STORE_SKIP_REASON, PID_NAMESPACE_SKIP_REASON, ROOT_HIDDEN_SKIP_REASON, UNIX_SOCKETS_SKIP_REASON, groupIsInitHere, nixStoreUnusableHere, rootHiddenHere, socketsRefusedHere } from "./helpers/needsHostSockets.js";
 
 /**
  * Worker side of the skip record (see helpers/realTier.ts and realTierGlobal.ts): the vitest runner for this package. It is the same runner vitest uses, plus two things:
@@ -54,6 +54,7 @@ export default class RealTierRunner extends VitestTestRunner {
         { on: socketsRefusedHere, files: SANDBOX_SOCKET_FILES, tests: SANDBOX_SOCKET_TESTS, reason: UNIX_SOCKETS_SKIP_REASON },
         { on: rootHiddenHere, files: SANDBOX_NOROOT_FILES, tests: SANDBOX_NOROOT_TESTS, reason: ROOT_HIDDEN_SKIP_REASON },
         { on: groupIsInitHere, files: [] as readonly string[], tests: SANDBOX_PIDNS_TESTS, reason: PID_NAMESPACE_SKIP_REASON },
+        { on: nixStoreUnusableHere, files: [] as readonly string[], tests: SANDBOX_NIXSTORE_TESTS, reason: NIX_STORE_SKIP_REASON },
       ];
       for (const group of groups) {
         if (!group.on) continue;
