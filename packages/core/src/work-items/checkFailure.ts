@@ -35,7 +35,7 @@ function packageOf(path: string): string | null {
 export const CHECK_NOT_RUN_OUT_OF_SCOPE = 'check_not_run_out_of_scope';
 
 export const CHECK_NOT_RUN_OUT_OF_SCOPE_SENTENCE =
-  "The check was not run: the last change touched files outside the Spec's file list, so another fix round would not help. Nothing was started. Look at the changed files in the run, then press Build again once the change stays inside the list, or change the Spec's file list.";
+  "The check was not run: the last change touched files outside the Spec's file list, so the check did not run. Nothing was started. Build again starts a new build from the same Spec and list. If the extra files are needed, Close this item and file the work again so a new Spec can list them.";
 
 export const CHECK_FAILED_OUTSIDE_CHANGE_SENTENCE =
   "The check failed in parts of the repo this change didn't touch, so a fix round would not help: the failure comes from the environment or from code that is already on the base branch. Nothing was started. Look at the check's output in the run, then press Build again if it was a one-off, or fix the base branch.";
