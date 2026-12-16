@@ -41,6 +41,11 @@ function inSandbox(script: string): { code: number | null; stdout: string; stder
   return { code: out.status, stdout: out.stdout, stderr: out.stderr };
 }
 
+/** What a failed assertion on a sandbox run prints: the exit status and what bubblewrap and the shell said (cut short), so a flake shows its own cause. */
+function said(out: { code: number | null; stdout: string; stderr: string }): string {
+  return `exit ${String(out.code)}; stderr: ${out.stderr.slice(0, 400)}; stdout: ${out.stdout.slice(0, 200)}`;
+}
+
 function build(allowances: Array<{ kind: "path" | "domain" | "loopback"; value: string; access: "read" | "write" | "connect" | "bind"; reason: string }>): Record<string, unknown> {
   const grants = grantsOf(allowances);
   return sandboxSettings({
@@ -80,11 +85,13 @@ describe.skipIf(!usable)("R7b: the allowances in a real bubblewrap sandbox", () 
   afterAll(() => rmSync(root, { recursive: true, force: true }));
 
   it("control: the sandbox runs, a write allowance is writable and the job's own places still work", () => {
-    expect(inSandbox("echo ok").stdout.trim()).toBe("ok");
+    const ok = inSandbox("echo ok");
+    expect(ok.stdout.trim(), said(ok)).toBe("ok");
     const wrote = inSandbox(`echo allowed > ${scratch}/f && cat ${scratch}/f`);
-    expect(wrote.stdout.trim()).toBe("allowed");
+    expect(wrote.stdout.trim(), said(wrote)).toBe("allowed");
     expect(readFileSync(path.join(scratch, "f"), "utf8").trim()).toBe("allowed");
-    expect(inSandbox(`echo x > ${workspace}/w && echo y > ${tempDir}/xdg-cache/c`).code).toBe(0);
+    const own = inSandbox(`echo x > ${workspace}/w && echo y > ${tempDir}/xdg-cache/c`);
+    expect(own.code, said(own)).toBe(0);
   });
 
   it("control: without the allowance the same write fails and leaves nothing (the allowance is what lets it through)", () => {
@@ -98,8 +105,10 @@ describe.skipIf(!usable)("R7b: the allowances in a real bubblewrap sandbox", () 
   });
 
   it("control: the repo's store is writable and holds its data, and a read allowance is readable", () => {
-    expect(inSandbox(`echo pkg > ${store}/pkg && cat ${store}/pkg`).stdout.trim()).toBe("pkg");
-    expect(inSandbox(`cat ${readOnlyDir}/data.txt`).stdout).toBe("readable-data");
+    const pkg = inSandbox(`echo pkg > ${store}/pkg && cat ${store}/pkg`);
+    expect(pkg.stdout.trim(), said(pkg)).toBe("pkg");
+    const data = inSandbox(`cat ${readOnlyDir}/data.txt`);
+    expect(data.stdout, said(data)).toBe("readable-data");
   });
 
   it("a read allowance is read-only: a write into it fails", () => {
@@ -138,7 +147,8 @@ describe.skipIf(!usable)("R7b: the allowances in a real bubblewrap sandbox", () 
 
   it("no process of the job outlives it (--die-with-parent)", () => {
     const marker = `sleep ${3000 + (process.pid % 900)}`;
-    expect(inSandbox(`${marker} & sleep 0.3; echo started`).stdout.trim()).toBe("started");
+    const started = inSandbox(`${marker} & sleep 0.3; echo started`);
+    expect(started.stdout.trim(), said(started)).toBe("started");
     expect(spawnSync("pgrep", ["-f", marker], { encoding: "utf8" }).stdout.trim()).toBe("");
   });
 
