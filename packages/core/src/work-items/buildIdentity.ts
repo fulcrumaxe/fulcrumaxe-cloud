@@ -21,6 +21,13 @@ import type { PoolClient } from "pg";
  * Everything is derived on read from current rows. Nothing is stamped.
  */
 
+/**
+ * SQL for "does this item (alias `w`) have a GitHub issue behind it", with the parent (alias `p`) joined as `LEFT JOIN work_items p ON p.account_id = w.account_id AND p.id = w.parent_id
+ * AND w.planned_pr_key IS NOT NULL`: a top-level item's own number, or for ANY child (a planned PR child or a follow-up child, both carry a planned PR key and a database CHECK keeps
+ * their own `gh_number` null) its parent's. The only place a caller asks which issue an item builds on without the rest of `BuildIdentity` (a card's facts, never a build or a branch).
+ */
+export const hasIssueSql = (w = 'w', p = 'p'): string => `(CASE WHEN ${w}.planned_pr_key IS NULL THEN ${w}.gh_number IS NOT NULL ELSE ${p}.gh_number IS NOT NULL END)`;
+
 /** The branch a sandbox build of a top-level item pushes. */
 export const branchFor = (number: number): string => `fx/issue-${number}`;
 
