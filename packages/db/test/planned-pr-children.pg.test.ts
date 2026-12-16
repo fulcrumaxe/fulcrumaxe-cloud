@@ -353,4 +353,92 @@ describe('migration 0919: planned PR children [pg]', () => {
       await expect(withTenant(appPool, t.accountId, t.userId, (c) => c.query(insertForged, [t.accountId, t.repoId, w, v]))).rejects.toMatchObject({ code: PG_ERROR.INSUFFICIENT_PRIVILEGE });
     });
   });
+
+  describe('migration 1228: a stopped child follows the re-approved Spec (bug 159) [pg]', () => {
+    const KEYS = ['needs', 'live', 'fresh', 'working', 'review', 'finished'];
+    const reapprove = (t: SeedRefs, w: string) => approve(t, t.userId, w, 'reapprove_after_respec');
+    const pins = async (w: string) => new Map((await children(w)).map((k) => [k.planned_pr_key as string, k.planned_pr_spec_version_id as string]));
+    const run = (t: SeedRefs, itemId: string, status: string) =>
+      admin.query(`INSERT INTO agent_runs (account_id, work_item_id, role, runtime, status) VALUES ($1, $2, 'executor', 'local', $3)`, [t.accountId, itemId, status]);
+    /** A parent with six children on v1, in the stages the tests need, and a v2 with the same six keys waiting for approval. */
+    async function scene(t: SeedRefs) {
+      const w = await item(t);
+      const v1 = await spec(t, w, 1, KEYS.map((k) => row(k)));
+      await approve(t, t.userId, w);
+      const id = new Map((await children(w)).map((k) => [k.planned_pr_key as string, k.id as string]));
+      const stage = (k: string, s: string) => admin.query('UPDATE work_items SET stage = $2 WHERE id = $1', [id.get(k), s]);
+      await stage('needs', 'needs_human');
+      await run(t, id.get('needs')!, 'failed');
+      await run(t, id.get('needs')!, 'cancelled');
+      await stage('live', 'needs_human');
+      await run(t, id.get('live')!, 'failed');
+      await run(t, id.get('live')!, 'running');
+      await stage('working', 'in_progress');
+      await stage('review', 'pr_opened');
+      await stage('finished', 'merged');
+      const v2 = await spec(t, w, 2, KEYS.map((k) => row(k)));
+      return { w, v1, v2, id };
+    }
+
+    it('re-pins a needs_human child that has only ended runs, and still re-pins a never-run triaged child', async () => {
+      const t = await seedAccount(admin, randomUUID());
+      const { w, v2 } = await scene(t);
+      await reapprove(t, w);
+      const p = await pins(w);
+      expect(p.get('needs')).toBe(v2);
+      expect(p.get('fresh')).toBe(v2);
+    });
+
+    it('does not re-pin a stopped child that has a live (running) run, or one with a pending run', async () => {
+      const t = await seedAccount(admin, randomUUID());
+      const { w, v1, v2, id } = await scene(t);
+      await admin.query('UPDATE work_items SET stage = $2 WHERE id = $1', [id.get('fresh'), 'needs_human']);
+      await run(t, id.get('fresh')!, 'pending');
+      await reapprove(t, w);
+      const p = await pins(w);
+      expect(p.get('live')).toBe(v1);
+      expect(p.get('fresh')).toBe(v1);
+      expect(p.get('needs')).toBe(v2);
+    });
+
+    it('leaves children in progress, with an open PR or merged on the version they have', async () => {
+      const t = await seedAccount(admin, randomUUID());
+      const { w, v1 } = await scene(t);
+      await reapprove(t, w);
+      const p = await pins(w);
+      for (const k of ['working', 'review', 'finished']) expect(p.get(k)).toBe(v1);
+    });
+
+    it("leaves another account's stopped children alone", async () => {
+      const t = await seedAccount(admin, randomUUID());
+      const other = await seedAccount(admin, randomUUID());
+      const mine = await scene(t);
+      const theirs = await scene(other);
+      await reapprove(t, mine.w);
+      const p = await pins(theirs.w);
+      for (const k of KEYS) expect(p.get(k)).toBe(theirs.v1);
+    });
+
+    it('keeps the pin of a triaged child that has started (only ended runs): R11 still holds', async () => {
+      const t = await seedAccount(admin, randomUUID());
+      const { w, v1, id } = await scene(t);
+      await run(t, id.get('fresh')!, 'succeeded');
+      await reapprove(t, w);
+      expect((await pins(w)).get('fresh')).toBe(v1);
+    });
+
+    it('mutation: with the needs_human branch removed, the stopped child keeps the old version', async () => {
+      const t = await seedAccount(admin, randomUUID());
+      const { w, v1, v2 } = await scene(t);
+      const stale = await mutated('planned_pr_children_create(uuid,uuid)', `c.stage = 'needs_human' AND NOT EXISTS`, `c.stage = 'never_matches' AND NOT EXISTS`, async () => {
+        await asApp(t, t.userId);
+        await admin.query(`SELECT * FROM work_item_approval_record($1, 'reapprove_after_respec')`, [w]);
+        return (await admin.query('SELECT planned_pr_spec_version_id AS v FROM work_items WHERE parent_id = $1 AND planned_pr_key = $2', [w, 'needs'])).rows[0].v;
+      });
+      expect(stale).toBe(v1);
+      expect(v2).not.toBe(v1);
+      await reapprove(t, w);
+      expect((await pins(w)).get('needs')).toBe(v2);
+    });
+  });
 });
