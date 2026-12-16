@@ -1,0 +1,51 @@
+{
+  "stage": "needs_human",
+  "halted": false,
+  "waiting_on_answer": false,
+  "repo": {
+    "owner": "acme",
+    "name": "docs"
+  },
+  "issue_number": 42,
+  "pr_number": null,
+  "auto_merge": false,
+  "comments": [],
+  "comments_truncated": false,
+  "spec": null,
+  "runs": [
+    {
+      "id": "66666666-6666-4666-8666-000000000012",
+      "role": "executor",
+      "status": "succeeded",
+      "usd": 0.9,
+      "created_at": "2026-10-03T09:30:00.000Z",
+      "summary": "The Spec asks for a file that cannot exist, so I opened no pull request.",
+      "lines": []
+    }
+  ],
+  "runs_truncated": false,
+  "steps": [],
+  "notice": {
+    "kind": "needs_human",
+    "reason": "The check was not run: the last change touched files outside the Spec's file list, so the check did not run. Nothing was started. Build again starts a new build from the same Spec and list. If the extra files are needed, Close this item and file the work again so a new Spec can list them.",
+    "out_of_scope_files": [
+      {
+        "path": "apps/workspace/test/sample-card.test.mjs",
+        "kind": "modified"
+      },
+      {
+        "path": "apps/workspace/apps/pipeline/sample-new.js",
+        "kind": "added"
+      }
+    ],
+    "out_of_scope_files_more": 2
+  },
+  "actions": [
+    "build_again",
+    "back_to_discussion",
+    "close"
+  ],
+  "close_on_github": false,
+  "request_changes_blocked": null,
+  "change_requests": []
+}

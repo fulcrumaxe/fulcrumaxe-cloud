@@ -19,7 +19,7 @@ import { readVerifyAttempt, type VerifyAttemptDetail } from './verifyDetail.js';
 import { MONTHLY_BUDGET_PARKED_STOP, RUN_LIMIT_PARKED_STOP, continuationStopSentence } from './continuationStops.js';
 import { BASE_SYNC_CONFLICT, BASE_SYNC_UNAVAILABLE, BASE_SYNC_UNAVAILABLE_SENTENCE, FIX_ROUND_REFUSAL_FALLBACK_SENTENCE, FIX_ROUND_STOP_SENTENCE, fixRoundRefusalSentence, REPUBLISH_BASE_MISSING, REPUBLISH_BRANCH_MOVED, REPUBLISH_FAILED, REPUBLISH_FAILED_SENTENCE, REPUBLISH_NO_CHANGE, REPUBLISH_REPLACE_NO_CHANGE, REPUBLISH_REPLACE_FAILED, REPUBLISH_REPLACE_TIP_MOVED, REPUBLISH_PAIRING_OFF, REPUBLISH_PR_CLOSED, REPUBLISH_PR_MERGED, REPUBLISH_STACKED_UNSUPPORTED, REPUBLISH_STACK_PARENT_ENDED, REPUBLISH_STACK_PARENT_CLOSED, REPUBLISH_STACK_PARENT_OPEN, REPUBLISH_STACK_PARENT_OFF_MAIN, REPUBLISH_STACK_PARENT_NO_PULL_REQUEST, REPUBLISH_TIP_MOVED, republishFailedSentence } from './baseSync.js';
 import { PUBLIC_BRANCH_MOVED, PUBLIC_BRANCH_MOVED_SENTENCE, PUBLIC_HEAD_UNAVAILABLE, PUBLIC_HEAD_UNAVAILABLE_SENTENCE } from '../repos/planePushRecord.js';
-import { CHECK_FAILED_OUTSIDE_CHANGE, CHECK_FAILED_OUTSIDE_CHANGE_SENTENCE, CHECK_NOT_RUN_OUT_OF_SCOPE, CHECK_NOT_RUN_OUT_OF_SCOPE_SENTENCE, SCOPE_WIDENED_EVENT, checkFailureFiles, type CheckFailureFiles } from './checkFailure.js';
+import { CHECK_FAILED_OUTSIDE_CHANGE, CHECK_FAILED_OUTSIDE_CHANGE_SENTENCE, CHECK_NOT_RUN_OUT_OF_SCOPE, CHECK_NOT_RUN_OUT_OF_SCOPE_SENTENCE, SCOPE_WIDENED_EVENT, readOutOfScopeFiles, checkFailureFiles, CHECK_FAILURE_FILES_MAX, type CheckFailureFiles, type OutOfScopeFiles } from './checkFailure.js';
 import { SCOPE_REFUSAL_EVENT, parseScopeRefusal, scopeRefusalSentence } from './scopeRefusal.js';
 import { openPrStopSentence } from './baseSync.js';
 import { republishFailedReason } from '../repos/publicChangeCopy.js';
@@ -140,6 +140,8 @@ export interface ActivityStep {
 export interface ActivityNotice {
   /** `needs_human` only, on the outside-only check stop: the failing test files (repo-relative, capped) with each one's `Run:` hint. The API route maps it to `failed_files`. */
   failedFiles?: CheckFailureFiles;
+  /** `needs_human` only, on the check-not-run `out_of_scope` stop: the files outside the Spec's list (each modified or added, capped) and how many more were left unnamed. The API route maps it to `out_of_scope_files`. */
+  outOfScopeFiles?: { files: OutOfScopeFiles['files']; more: number };
   /** `needs_human` only, and only for an executor run the runner ended `resource_limit`: how it ended. The API route puts the memory-limit sentence in `reason` and drops this; it never leaves the API. */
   ended?: RunEndedWhy;
   kind: 'not_feasible' | 'needs_human' | 'check_failed' | 'no_file_list' | 'respec_failed' | 'build_slot_wait' | 'resume_refused' | 'spec_refused' | 'superseded' | 'review_limit_wait' | 'public_update_stopped';
@@ -1061,6 +1063,16 @@ export async function getWorkItemActivity(ctx: ActivityCtx, workItemId: string):
         const failedCheck = (await client.query<{ summary: string | null }>(`SELECT left(summary, 4096) AS summary FROM run_checks WHERE run_id = $1::uuid AND exit_code IS NOT NULL AND exit_code <> 0 AND NOT timed_out`, [ex.id])).rows[0];
         const named = checkFailureFiles(failedCheck?.summary);
         if (named !== null) notice = { ...notice, failedFiles: named };
+      }
+      // Bug 160: the check-not-run `out_of_scope` stop names the files outside the Spec's list (the runner's `out of scope files` line in the recorded check summary), so a person can amend the Spec. The sentence is unchanged.
+      if (branchStop && rebuildStop?.code === CHECK_NOT_RUN_OUT_OF_SCOPE && ex && notice !== null) {
+        const skipped = (await client.query<{ summary: string | null }>(`SELECT left(summary, 4096) AS summary FROM run_checks WHERE run_id = $1::uuid AND reason = 'out_of_scope'`, [ex.id])).rows[0];
+        const outside = readOutOfScopeFiles(skipped?.summary);
+        if (outside !== null && outside.files.length > 0) {
+          // The runner names up to 40; the wire and the card carry at most CHECK_FAILURE_FILES_MAX, the rest are counted.
+          const shown = outside.files.slice(0, CHECK_FAILURE_FILES_MAX);
+          notice = { ...notice, outOfScopeFiles: { files: shown, more: outside.more + (outside.files.length - shown.length) } };
+        }
       }
     } else if (item.stage === 'in_progress' || item.stage === 'pr_opened' || item.stage === 'changes_requested' || item.stage === 'review_passed') {
       // "Check the build" could not decide: its newest recorded stop names why, by a fixed code.

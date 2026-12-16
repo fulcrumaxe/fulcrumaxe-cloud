@@ -585,6 +585,11 @@ export interface Operations {
           hint?: string;
         }>;
         failed_files_more?: number;
+        out_of_scope_files?: Array<{
+          path: string;
+          kind: "modified" | "added";
+        }>;
+        out_of_scope_files_more?: number;
       }) | (null);
       review_recheck?: ({
         kind: "merge_only";

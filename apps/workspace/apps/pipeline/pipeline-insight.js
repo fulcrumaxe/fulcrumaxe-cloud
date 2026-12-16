@@ -393,6 +393,23 @@ export function noticeFailedFiles(n) {
   return { files, filesMore: Number.isInteger(n.failed_files_more) && n.failed_files_more > 0 ? n.failed_files_more : 0 };
 }
 
+/** The outside-the-list files heading on a needs-a-person card (bug 160). */
+export const NOTICE_OUT_OF_SCOPE_LABEL = "Files outside the Spec's list:";
+/**
+ * The files outside the Spec's list a notice carries (repo-relative path and modified/added, at most 20), drawn as text only. A malformed list draws nothing, so an odd payload never hides the sentence.
+ * `{}` when there is nothing to show.
+ */
+export function noticeOutOfScopeFiles(n) {
+  const list = n && n.out_of_scope_files;
+  if (!Array.isArray(list) || list.length === 0 || list.length > 20) return {};
+  const outside = [];
+  for (const f of list) {
+    if (!f || typeof f.path !== "string" || f.path === "" || (f.kind !== "modified" && f.kind !== "added")) return {};
+    outside.push({ path: f.path, kind: f.kind });
+  }
+  return { outside, outsideMore: Number.isInteger(n.out_of_scope_files_more) && n.out_of_scope_files_more > 0 ? n.out_of_scope_files_more : 0 };
+}
+
 /** The opening of the Needs-a-person card: when the item already has a pull request the build is not "without" one, so the card names it. */
 function needsPersonLead(data) {
   const pr = data && data.pr_number;
@@ -409,7 +426,7 @@ export function noticeBanner(data) {
   if (!n || typeof n.reason !== "string") return null;
   if (n.kind === "not_feasible") return { kind: "not_feasible", title: "Stopped before building. ", lead: "The project manager says this can't be built as written: ", tail: " Edit the issue on GitHub and approve again, or close it.", reason: n.reason };
   if (n.kind === "check_failed") return { kind: "check_failed", title: "Couldn't check the build. ", lead: "", tail: "", reason: n.reason };
-  if (n.kind === "needs_human") return { kind: "needs_human", title: "Needs a person. ", lead: needsPersonLead(data), tail: "", reason: n.reason, ...noticeFailedFiles(n) };
+  if (n.kind === "needs_human") return { kind: "needs_human", title: "Needs a person. ", lead: needsPersonLead(data), tail: "", reason: n.reason, ...noticeFailedFiles(n), ...noticeOutOfScopeFiles(n) };
   // D#6 R4d-5b: the server sends the whole sentence (the runner protocol's copy); the card adds no words of its own around it.
   if (n.kind === "no_file_list" || n.kind === "respec_failed" || n.kind === "build_slot_wait" || n.kind === "public_update_stopped") return { kind: n.kind, title: "", lead: "", tail: "", reason: n.reason };
   if (n.kind === "review_limit_wait") return { kind: n.kind, title: "", lead: "", tail: limitResetTail(n.resets_at), reason: n.reason };
@@ -1545,6 +1562,7 @@ export function createInsightPanel(deps) {
       needsHuman ? text(n.reason) : h("span", { "data-testid": "pl-notice-reason" }, n.reason),
       n.tail,
       n.files ? h("div", { "data-testid": "pl-notice-failed-files" }, h("p", null, NOTICE_FAILED_FILES_LABEL), h("ul", null, n.files.map((f) => h("li", { "data-testid": "pl-notice-failed-file" }, h("code", null, f.name), f.hint ? [" Run: ", h("code", { "data-testid": "pl-notice-failed-hint" }, f.hint)] : null)), n.filesMore ? h("li", { "data-testid": "pl-notice-failed-more" }, NOTICE_FAILED_FILES_MORE(n.filesMore)) : null)) : null,
+      n.outside ? h("div", { "data-testid": "pl-notice-out-of-scope" }, h("p", null, NOTICE_OUT_OF_SCOPE_LABEL), h("ul", null, n.outside.map((f) => h("li", { "data-testid": "pl-notice-out-of-scope-file" }, f.kind + " ", h("code", null, f.path))), n.outsideMore ? h("li", { "data-testid": "pl-notice-out-of-scope-more" }, NOTICE_FAILED_FILES_MORE(n.outsideMore)) : null)) : null,
       n.rootId && deps.onOpenItem ? [" ", h("button", { type: "button", class: "pl-act", "data-testid": "pl-superseded-link", onClick: () => deps.onOpenItem(n.rootId) }, SUPERSEDED_LINK_LABEL)] : null
     );
   }
