@@ -978,6 +978,75 @@ describe("H14b merge gate: table [pg]", () => {
       expect(github.mergeCalls).toEqual([]);
     });
 
+    describe("Bug 147: a conflicting pull request reaches the conflict round whatever person-merge or head-record stop holds", () => {
+      const conflicting = { mergeability: { mergeable: false, mergeableState: "dirty" } } as const;
+      const stops: Array<[string, Partial<MergeGateInput>, MergeBlockReason]> = [
+        ["the operator's human-merge lock", { humanMergeOnly: true }, "human_merge_only"],
+      ];
+
+      it.each(stops)("%s: merge_conflict joins the stop, nothing is merged or enqueued", async (_n, over, stop) => {
+        const { world, github } = await ready({ ...conflicting, queueMode: "queue" });
+        const result = await runMergeGate(makeDeps(github, undefined, []), { ...inputFor(world, {}), ...over });
+        expect(result).toEqual({ outcome: "ready_human_merges", headSha: HEAD, reasons: [stop, "merge_conflict"] });
+        expect(github.humanMarks).toEqual([{ headSha: HEAD, reasons: [stop, "merge_conflict"] }]);
+        expect(github.mergeCalls).toEqual([]);
+        expect(github.enqueueCalls).toEqual([]);
+      });
+
+      it("auto-merge not allowed takes the same path", async () => {
+        const { world, github } = await ready({ ...conflicting });
+        const deps = { ...makeDeps(github, undefined, []), isAutoMergeAllowed: async () => false };
+        expect(await runMergeGate(deps, inputFor(world, {}))).toEqual({ outcome: "ready_human_merges", headSha: HEAD, reasons: ["auto_merge_not_allowed", "merge_conflict"] });
+      });
+
+      it("public_head_unrecorded is NOT given merge_conflict: the round's start refuses an unrecorded head, so today's answer stands", async () => {
+        const { world, github } = await ready({ ...conflicting });
+        const result = await runMergeGate(makeDeps(github, undefined, []), { ...inputFor(world, {}), extraBlockReasons: ["public_head_unrecorded"] });
+        expect(result).toEqual({ outcome: "ready_human_merges", headSha: HEAD, reasons: ["public_head_unrecorded"] });
+      });
+
+      it("a read that names another head is not a conflict of the gated head", async () => {
+        const { world, github } = await ready({ ...conflicting });
+        github.getMergeability = async () => ({ headSha: NEW, state: "open", merged: false, mergeable: false, mergeableState: "dirty" });
+        const result = await runMergeGate(makeDeps(github, undefined, []), { ...inputFor(world, {}), humanMergeOnly: true });
+        expect(result).toEqual({ outcome: "ready_human_merges", headSha: HEAD, reasons: ["human_merge_only"] });
+      });
+
+      it.each(["blocked", "behind", "unstable", "unknown"] as const)("mergeable:false with state %s (not dirty) is not a conflict", async (state) => {
+        const { world, github } = await ready({ mergeability: { mergeable: false, mergeableState: state } });
+        const result = await runMergeGate(makeDeps(github, undefined, []), { ...inputFor(world, {}), humanMergeOnly: true });
+        expect(result).toEqual({ outcome: "ready_human_merges", headSha: HEAD, reasons: ["human_merge_only"] });
+      });
+
+      it("a mergeability read that throws leaves the stop as it was (never a conflict)", async () => {
+        const { world, github } = await ready({ ...conflicting });
+        github.getMergeability = async () => {
+          throw new Error("github down");
+        };
+        const result = await runMergeGate(makeDeps(github, undefined, []), { ...inputFor(world, {}), humanMergeOnly: true });
+        expect(result).toEqual({ outcome: "ready_human_merges", headSha: HEAD, reasons: ["human_merge_only"] });
+      });
+
+      it("the same stop on a pull request that merges cleanly is unchanged (no merge_conflict)", async () => {
+        const { world, github } = await ready();
+        const result = await runMergeGate(makeDeps(github, undefined, []), { ...inputFor(world, {}), humanMergeOnly: true });
+        expect(result).toEqual({ outcome: "ready_human_merges", headSha: HEAD, reasons: ["human_merge_only"] });
+      });
+
+      it("a stop that is not a person-merge or head-record stop keeps the gate's own answer even when conflicting (CI red, author, draft)", async () => {
+        const { world, github } = await ready({ ...conflicting, ciBySha: { [HEAD]: snap(HEAD, [], []) } });
+        const result = await runMergeGate(makeDeps(github, undefined, []), { ...inputFor(world, {}), humanMergeOnly: true });
+        expect(result.outcome === "ready_human_merges" && result.reasons).toContain("ci_not_green");
+        expect(result.outcome === "ready_human_merges" && result.reasons).not.toContain("merge_conflict");
+      });
+
+      it("a mergeability read that cannot say (still computing) leaves the stop as it was", async () => {
+        const { world, github } = await ready({ mergeability: { mergeable: null, mergeableState: "unknown" } });
+        const result = await runMergeGate(makeDeps(github, undefined, []), { ...inputFor(world, {}), humanMergeOnly: true });
+        expect(result).toEqual({ outcome: "ready_human_merges", headSha: HEAD, reasons: ["human_merge_only"] });
+      });
+    });
+
     it("the caller's own stop (mergeUnavailableReason) comes before the queue", async () => {
       const { world, github } = await ready({ queueMode: "queue" });
       const result = await runMergeGate(makeDeps(github, undefined, []), { ...inputFor(world, {}), mergeUnavailableReason: "runner_merge_unavailable" });

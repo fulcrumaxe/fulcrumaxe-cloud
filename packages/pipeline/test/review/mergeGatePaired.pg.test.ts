@@ -195,6 +195,18 @@ describe("a paired item: the gate merges the public pull request", () => {
     expect(w.priv.merges).toEqual([]);
   });
 
+  // Bug 147 (live: work item #833, public PR #981): the public head was not the stamped one AND the pull request conflicted after a sibling merged. The gate stopped at
+  // public_head_unrecorded before it looked at mergeability, so the conflict fix round (the sibling-merge wake's whole point) never started.
+  it("Bug 147: a conflicting public pull request under public_head_unrecorded keeps today's answer (the round's start refuses an unrecorded head, so merge_conflict would loop the review)", async () => {
+    const w = await world({ stamp: OTHER });
+    w.pub.mergeable = false;
+    w.pub.mergeableState = "dirty";
+    const out = await gate(w);
+    expect(out).toMatchObject({ outcome: "ready_human_merges", reasons: ["public_head_unrecorded"], status: "skipped" });
+    expect(w.pub.merges).toEqual([]);
+    expect(w.priv.merges).toEqual([]);
+  });
+
   // Live bug 138: the fact is keyed by heads and outcome, so a second stop on the same heads with other reasons used to be dropped and the card read the first one's reasons.
   it("the stop for a person is recorded again when its reasons change on the same heads, and the newest fact holds the current reasons", async () => {
     const red = [{ name: "build", status: "completed", conclusion: "failure" }];

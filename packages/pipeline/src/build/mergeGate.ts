@@ -1013,6 +1013,9 @@ async function runMergeGateLeased(deps: MergeGateDeps, input: MergeGateInput, le
   // default branch is stopped above (`stacked_on_open_pr`) and is judged against the default branch once it is retargeted.
   if (!reasons.includes("stacked_on_open_pr")) for (const r of await mergeOrderReasons(deps, input, headSha)) if (!reasons.includes(r)) reasons.push(r);
 
+  // Bug 147: a pull request GitHub reports as conflicting gets the automatic conflict round even when a stop that only a person (or a head record) can clear also holds. Before this, such a stop
+  // returned here and the merge call that would have discovered the conflict was never reached, so the conflict fix round never started. The reason is added to the stops, never in place of one.
+  if (reasons.length > 0 && !reasons.includes("merge_conflict") && reasons.every((r) => CONFLICT_FIRST_STOPS.includes(r)) && (await isConflicting(deps.github, input.pr, headSha))) reasons.push("merge_conflict");
   if (reasons.length > 0) {
     return markHuman(deps, input.pr, headSha, reasons);
   }
@@ -1058,6 +1061,24 @@ async function runMergeGateLeased(deps: MergeGateDeps, input: MergeGateInput, le
   // A 409 with an unmoved head, or any refusal on a head other than the one gated, is not explained by what was read.
   if (status === 409 || after.headSha !== headSha) return markHuman(deps, input.pr, headSha, ["merge_call_refused"]);
   return markHuman(deps, input.pr, headSha, [await classifyRefusal(deps.github, input.pr, headSha, after)]);
+}
+
+/**
+ * Bug 147: the stops under which a conflicting pull request is still sent to the conflict round: the ones whose only cure is a person's merge setting, and which a conflict
+ * fix does not make worse. `public_head_unrecorded` is NOT here: the round's start answers review-again for a public head that is not the stamped one, so it would start nothing and loop the review. Every other stop (a reviewer, CI, the author, a draft, a stacked item, a person-managed branch, an unreviewed public head, order, a busy repository) keeps the gate's own
+ * answer: no paid round runs for an item held for those. The stop itself stays in the reasons; the gate runs all its checks again once the round has put a new head up.
+ */
+const CONFLICT_FIRST_STOPS: readonly MergeBlockReason[] = ["human_merge_only", "auto_merge_not_allowed", "public_repo_clamp"];
+
+/** Bug 147: whether GitHub now calls the pull request conflicting at the gated head. Only a clear `dirty` with `mergeable: false` counts; a read that fails or is not settled is "no" (the stop stands as it was). */
+async function isConflicting(github: MergeGateGitHubPort, pr: PullRequestRef, headSha: string): Promise<boolean> {
+  try {
+    const m = await github.getMergeability(pr, { gatedHeadSha: headSha });
+    return m.headSha === headSha && m.state === "open" && m.merged !== true && m.mergeable === false && m.mergeableState === "dirty";
+  } catch {
+    // fx-swallow-ok: an unreadable mergeability leaves the gate's own stop exactly as it was; the next ask reads again
+    return false;
+  }
 }
 
 /** D#598 P1d-1: the stop for the author of the pull request that merges. No port, a throw or an unknown answer is `unverified`, never trusted. */
