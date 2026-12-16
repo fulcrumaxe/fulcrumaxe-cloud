@@ -1086,6 +1086,7 @@ async function buildPhase(args: AdvanceStartArgs, pinned: number | null): Promis
   // the worker refuses a round past the plan's `maxFixRounds()` (`escalated`), and the item then goes to Needs human. Bounded here as well, so the loop cannot run on.
   for (let round = 1; round <= CHECK_FIX_ROUNDS_CEILING && outcome.done && outcome.status === "failed" && outcome.failureReason === "check_failed"; round++) {
     // A check that was never run because the changed files lie outside the Spec's list: no round can help, so nothing is asked and nothing starts (the worker refuses it as well).
+    // The outcome carries `checkNotRun` only when the check-fix step could not widen the job either (bug 153: `scopeWidening` is the one rule); a widenable one falls through to the round below.
     if (outcome.checkNotRun === "out_of_scope") return stopOutsideScope(args, runId, outcome.tailRunId, "check_fix");
     // D#483 S5-b2a part 3: the dial decides whether THIS check fix round (the failed run it resumes) starts. An ask ends the workflow waiting; the answer files an advance that comes back here.
     const checkGate = await fixGatePhase(args, outcome.tailRunId);

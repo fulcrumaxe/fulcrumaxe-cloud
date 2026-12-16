@@ -39,7 +39,7 @@ import { advanceContinue as advanceContinueCore, type AdvanceContinueOut } from 
 import type { ContinuationSite } from "./continuation.js";
 import { readVerifiedReviewGate, type VerifiedReviewGate } from "./verifiedReviewGate.js";
 import type { SeatRequest, SeatResult } from "./seat.js";
-import { startCheckFixRound } from "./checkFix.js";
+import { scopeWidening, startCheckFixRound } from "./checkFix.js";
 import { CAPACITY_WAIT, CapacityWaitingError, REPO_GONE_REFUSALS, createCapacityGate, type CapacityPort } from "./capacityGate.js";
 import { BASE_SYNCED_PROMPT_LINE, BASE_SYNCED_STAGE, FIX_BASE_EVENT, awaitsFirstPublish, checkFixBeforeStart, hasPublicCopy, recordBaseSyncUnavailable, republishGate, syncRunBranch } from "./fixRoundBase.js";
 import { BRANCH_MOVED_STAGE, checkPrivateHead, checkPublicBranch, refreshWaitingBranch, type FixRoundHeadPorts } from "./fixRoundHeads.js";
@@ -1336,10 +1336,19 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
         }
         // A run that ended `check_failed` because its check was never run (the changed files lie outside the Spec's list) says so, from the stored reason (never from text), so the
         // driver can stop before it asks for a fix round that would only change more files outside the list. Absent while the check's record has not arrived yet.
-        const notRun =
-          row.status === "failed" && reason === "check_failed"
-            ? (await client.query<{ reason: string | null }>("SELECT reason FROM run_checks WHERE account_id = $1 AND run_id = $2", [accountId, currentId])).rows[0]?.reason === "out_of_scope"
-            : false;
+        let notRun = false;
+        if (row.status === "failed" && reason === "check_failed") {
+          const chk = (
+            await client.query<{ reason: string | null; summary: string | null; timed_out: boolean | null; proto: number | null; work_item_id: string }>(
+              "SELECT c.reason, c.summary, c.timed_out, ar.runner_protocol_version AS proto, ar.work_item_id FROM run_checks c JOIN agent_runs ar ON ar.account_id = c.account_id AND ar.id = c.run_id WHERE c.account_id = $1 AND c.run_id = $2",
+              [accountId, currentId],
+            )
+          ).rows[0];
+          notRun = chk?.reason === "out_of_scope";
+          // Bug 153: a check not run whose out-of-scope files the check-fix step may widen is NOT a person stop here. It is decided by the one rule the round itself uses (`scopeWidening`), on this
+          // read's own transaction, so the driver falls through to the check-fix step, where `startCheckFixRound` makes the real decision (cap, crowd-out) and stops the item itself on refusal.
+          if (notRun && chk && (await scopeWidening(client, { accountId, workItemId: chk.work_item_id }, { runner_protocol: chk.proto, summary: chk.summary, timed_out: chk.timed_out })) !== null) notRun = false;
+        }
         const envelope = row.envelope !== null && typeof row.envelope === "object" && !Array.isArray(row.envelope) ? (row.envelope as Record<string, unknown>) : null;
         return { status: row.status, done: TERMINAL.has(row.status), envelope, ...(notRun ? { checkNotRun: "out_of_scope" as const } : {}), runtime: row.runtime, ...(row.runtime === "runner" ? { runningMs: row.running_ms === null ? null : Math.max(Number(row.running_ms), 0) } : {}), tailRunId: currentId, failureReason: reason };
       }
