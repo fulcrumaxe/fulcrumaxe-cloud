@@ -95,7 +95,7 @@ export const activityResponseSchema = z.object({
       finished_at: z.string().nullable(),
     }),
   ),
-  notice: z.object({ kind: z.enum(["not_feasible", "needs_human", "check_failed", "no_file_list", "respec_failed", "build_slot_wait", "resume_refused", "spec_refused", "superseded", "review_limit_wait", "public_update_stopped"]), reason: z.string(), resets_at: z.string().optional(), failed_files: z.array(z.object({ name: z.string(), hint: z.string().optional() })).max(20).optional(), failed_files_more: z.number().int().min(1).optional() }).nullable(),
+  notice: z.object({ kind: z.enum(["not_feasible", "needs_human", "check_failed", "no_file_list", "respec_failed", "build_slot_wait", "resume_refused", "spec_refused", "superseded", "review_limit_wait", "public_update_stopped"]), reason: z.string(), resets_at: z.string().optional(), failed_files: z.array(z.object({ name: z.string(), hint: z.string().optional() })).max(20).optional(), failed_files_more: z.number().int().min(1).optional(), out_of_scope_files: z.array(z.object({ path: z.string(), kind: z.enum(["modified", "added"]) })).max(20).optional(), out_of_scope_files_more: z.number().int().min(1).optional() }).nullable(),
   // D#598 P7c: present only while the newest review round was a merge-only re-check; `sentence` is the approved line.
   review_recheck: z.object({ kind: z.literal("merge_only"), sentence: z.string() }).nullable().optional(),
   // D#598 P1f-6a: the item's change to its paired public repo; absent when the item has none. `sentence` is fixed words; `actions` is empty until the actions ship.
@@ -297,6 +297,11 @@ export const workItemActivityRoutes: RouteEntry[] = [
       if (n !== null && n.failedFiles !== undefined) {
         const { failedFiles, ...bare } = n;
         return { ...activity, notice: { kind: bare.kind, reason: bare.reason, failed_files: failedFiles.files, ...(failedFiles.more > 0 ? { failed_files_more: failedFiles.more } : {}) } };
+      }
+      // Bug 160: the out-of-scope stop carries the files outside the Spec's list, mapped to the wire names.
+      if (n !== null && n.outOfScopeFiles !== undefined) {
+        const { outOfScopeFiles } = n;
+        return { ...activity, notice: { kind: n.kind, reason: n.reason, out_of_scope_files: outOfScopeFiles.files, ...(outOfScopeFiles.more > 0 ? { out_of_scope_files_more: outOfScopeFiles.more } : {}) } };
       }
       return activity;
     },

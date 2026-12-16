@@ -1471,6 +1471,64 @@ describe('GET /api/v1/work-items/{id}/activity (D#483 P4)', { timeout: 60_000 },
       expect(((await (await get(itemId, { accountId, userId })).json()) as Activity).notice).toEqual({ kind: 'needs_human', reason: expect.stringContaining("this change didn't touch") });
     });
 
+    // Bug 160: the out_of_scope stop names the files outside the Spec's list, from the executor run's recorded (not run) check.
+    describe('bug 160: out_of_scope stop names the files outside the list', () => {
+      async function stopped(code: string, summary: string | null, reason: string | null = 'out_of_scope') {
+        const { accountId, userId } = await seedAccountWithMember(admin, { role: 'owner' });
+        const { itemId } = await seedItem(accountId, { stage: 'in_progress' });
+        if (summary !== null) {
+          const runId = randomUUID();
+          await admin.query(`INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, execution_mode, status, envelope, created_at, ended_at) VALUES ($1, $2, $3, 'executor', 'runner', 'runner_local', 'failed', '{}'::jsonb, now(), now())`, [runId, accountId, itemId]);
+          await admin.query(`INSERT INTO run_checks (account_id, run_id, exit_code, duration_ms, timed_out, skipped_tests, summary, reason) VALUES ($1, $2, NULL, 0, false, NULL, $3, $4)`, [accountId, runId, summary, reason]);
+        }
+        expect(await markBuildNeedsHuman(appUserPool, accountId, itemId, null, code, `attempt-${code}`)).toEqual({ status: 'recorded', stage: 'needs_human' });
+        await admin.query(`INSERT INTO work_item_driver_events (account_id, work_item_id, kind, code, dedupe_key) VALUES ($1, $2, 'stopped', $3, 'build:oos')`, [accountId, itemId, code]);
+        const body = (await (await get(itemId, { accountId, userId })).json()) as Activity;
+        expect(activityResponseSchema.parse(body)).toEqual(body);
+        return body.notice as unknown as Record<string, unknown>;
+      }
+      const SENTENCE = expect.stringContaining('outside the Spec');
+
+      it('carries the named files and the more-count, and leaves the sentence unchanged', async () => {
+        const notice = await stopped('check_not_run_out_of_scope', 'out of scope files (3): modified apps/a/test/x.test.ts, added packages/b/src/y.ts (and 1 more)\ncheck not run');
+        expect(notice).toEqual({ kind: 'needs_human', reason: SENTENCE, out_of_scope_files: [{ path: 'apps/a/test/x.test.ts', kind: 'modified' }, { path: 'packages/b/src/y.ts', kind: 'added' }], out_of_scope_files_more: 1 });
+        expect(notice.reason as string).not.toContain('apps/a/test');
+      });
+
+      it('omits the more-count when nothing was left unnamed', async () => {
+        const notice = await stopped('check_not_run_out_of_scope', 'out of scope files (1): added packages/b/src/y.ts');
+        expect(notice).toEqual({ kind: 'needs_human', reason: SENTENCE, out_of_scope_files: [{ path: 'packages/b/src/y.ts', kind: 'added' }] });
+      });
+
+      it('caps the list at 20 and counts the rest, still matching the response schema', async () => {
+        const names = Array.from({ length: 25 }, (_, n) => `packages/b/src/f${String(n)}.ts`);
+        const notice = await stopped('check_not_run_out_of_scope', `out of scope files (27): ${names.map((f) => `added ${f}`).join(', ')} (and 2 more)`);
+        expect(notice.out_of_scope_files).toEqual(names.slice(0, 20).map((path) => ({ path, kind: 'added' })));
+        expect(notice.out_of_scope_files_more).toBe(7);
+      });
+
+      it.each([
+        ['a malformed line', 'out of scope files (2): modified apps/a.ts'],
+        ['an unknown kind', 'out of scope files (1): deleted apps/a.ts'],
+        ['no such line', 'check not run'],
+      ])('%s names nothing: the plain sentence', async (_n, summary) => {
+        expect(await stopped('check_not_run_out_of_scope', summary)).toEqual({ kind: 'needs_human', reason: SENTENCE });
+      });
+
+      it('no recorded check at all names nothing', async () => {
+        expect(await stopped('check_not_run_out_of_scope', null)).toEqual({ kind: 'needs_human', reason: SENTENCE });
+      });
+
+      it('a check recorded for another reason is not read', async () => {
+        expect(await stopped('check_not_run_out_of_scope', 'out of scope files (1): added packages/b/src/y.ts', 'other')).toEqual({ kind: 'needs_human', reason: SENTENCE });
+      });
+
+      it('other stop codes are unaffected even when the run carries the line', async () => {
+        const notice = await stopped('check_failed_outside_change', 'out of scope files (1): added packages/b/src/y.ts', 'out_of_scope');
+        expect(notice).not.toHaveProperty('out_of_scope_files');
+      });
+    });
+
     // D#6 CARD-OOM-CAUSE-WORDS: a build the runner ended at its memory limit says so on the card, and names the cap when the runner sent a valid one.
     describe('an executor run the runner ended at its memory limit', () => {
       const GIB = 1024 ** 3;

@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { noticeBanner, noticeFailedFiles, NOTICE_FAILED_FILES_LABEL, NOTICE_FAILED_FILES_MORE } from "../apps/pipeline/pipeline-insight.js";
+import { noticeBanner, noticeFailedFiles, noticeOutOfScopeFiles, NOTICE_FAILED_FILES_LABEL, NOTICE_FAILED_FILES_MORE, NOTICE_OUT_OF_SCOPE_LABEL } from "../apps/pipeline/pipeline-insight.js";
 import { checkView } from "../apps/runs/runs-detail.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -29,6 +29,35 @@ describe("noticeBanner: failing files on the outside-only stop", () => {
       expect(noticeFailedFiles({ failed_files: bad })).toEqual({});
     }
     expect(noticeBanner({ notice: { kind: "needs_human", reason: "x", failed_files: [{ name: 5 }] } })).toMatchObject({ reason: "x" });
+  });
+});
+
+const oosFixture = JSON.parse(readFileSync(join(here, "..", "..", "..", "packages", "api", "fixtures", "v1", "getWorkItemActivity", "200-needs-human-check-not-run-out-of-scope.json"), "utf8"));
+
+describe("noticeBanner: files outside the Spec's list on the check-not-run stop (bug 160)", () => {
+  it("carries the files, their kinds and the cut count from the contract fixture, and no failing-files list", () => {
+    const b = noticeBanner(oosFixture);
+    expect(b.kind).toBe("needs_human");
+    expect(b.reason).toContain("outside the Spec's file list");
+    expect(b.outside).toEqual([{ path: "apps/workspace/test/sample-card.test.mjs", kind: "modified" }, { path: "apps/workspace/apps/pipeline/sample-new.js", kind: "added" }]);
+    expect(b.outsideMore).toBe(2);
+    expect(b.files).toBeUndefined();
+    expect(NOTICE_OUT_OF_SCOPE_LABEL).toBe("Files outside the Spec's list:");
+  });
+
+  it("keeps a full 20-file list and its more-count", () => {
+    const list = Array.from({ length: 20 }, (_, n) => ({ path: "f" + n + ".ts", kind: "added" }));
+    const b = noticeBanner({ notice: { kind: "needs_human", reason: "x", out_of_scope_files: list, out_of_scope_files_more: 5 } });
+    expect(b.outside).toHaveLength(20);
+    expect(b.outsideMore).toBe(5);
+  });
+
+  it("draws nothing extra for a missing or malformed list, and never hides the sentence", () => {
+    expect(noticeBanner({ notice: { kind: "needs_human", reason: "x" } }).outside).toBeUndefined();
+    for (const bad of [[], [{ path: 5, kind: "added" }], [{ path: "a", kind: "deleted" }], [{ path: "", kind: "added" }], [null], Array.from({ length: 21 }, (_, n) => ({ path: "f" + n, kind: "added" })), "apps/a"]) {
+      expect(noticeOutOfScopeFiles({ out_of_scope_files: bad })).toEqual({});
+    }
+    expect(noticeBanner({ notice: { kind: "needs_human", reason: "x", out_of_scope_files: [{ path: 5 }] } })).toMatchObject({ reason: "x" });
   });
 });
 
