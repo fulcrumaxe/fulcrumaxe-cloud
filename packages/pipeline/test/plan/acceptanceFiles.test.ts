@@ -125,13 +125,15 @@ describe("the Spec body's file section (F8)", () => {
 /** #751: files the repository's generators require beside a listed one are added by the pipeline, in the list the person approves and the one the guards hold a run to. */
 describe("validAcceptanceFiles adds the derived files", () => {
   const ROUTE = "packages/api/src/routes/runs.ts";
+  // The operation surface map and its count test: companions of a route module (bug 154).
+  const SURFACE_COMPANIONS = ["packages/api/src/routeSurfaces.ts", "packages/api/test/routeSurfaces.test.ts"];
 
   it("a Spec that adds a route gets the OpenAPI document and the client", () => {
-    expect(validAcceptanceFiles([ROUTE, "packages/api/test/runs.test.ts"])).toEqual([ROUTE, "packages/api/test/runs.test.ts", "packages/api/openapi.json", "packages/api-client/src/generated.ts"]);
+    expect(validAcceptanceFiles([ROUTE, "packages/api/test/runs.test.ts"])).toEqual([ROUTE, "packages/api/test/runs.test.ts", "packages/api/openapi.json", "packages/api-client/src/generated.ts", ...SURFACE_COMPANIONS]);
   });
 
   it("a Spec that lists them already is returned as given, and a Spec with no input is untouched", () => {
-    const full = [ROUTE, "packages/api/openapi.json", "packages/api-client/src/generated.ts"];
+    const full = [ROUTE, "packages/api/openapi.json", "packages/api-client/src/generated.ts", ...SURFACE_COMPANIONS];
     expect(validAcceptanceFiles(full)).toEqual(full);
     expect(validAcceptanceFiles(["src/app/page.tsx"])).toEqual(["src/app/page.tsx"]);
   });
