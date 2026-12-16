@@ -19,6 +19,13 @@ const SOURCE: unknown = {
       ],
     },
     { id: 'error-codes', kind: 'companion', inputs: ['packages/*/src/errors.ts', 'packages/core/src/*/errors.ts'], outputs: ['packages/telemetry/src/errorCodes.ts'] },
+    {
+      id: 'web-route-inventory',
+      kind: 'companion',
+      inputs: ['apps/web/app/api/*/route.ts', 'apps/web/app/api/*/*/route.ts', 'apps/web/app/api/*/*/*/route.ts', 'apps/web/app/api/*/*/*/*/route.ts', 'apps/web/app/api/*/*/*/*/*/route.ts', 'apps/web/app/api/*/*/*/*/*/*/route.ts'],
+      outputs: ['apps/web/app/api/ROUTES.allowlist', 'packages/features/src/surfaceClassification.ts'],
+    },
+    { id: 'api-operation-surface', kind: 'companion', inputs: ['packages/api/src/routes/*.ts'], outputs: ['packages/api/src/routeSurfaces.ts', 'packages/api/test/routeSurfaces.test.ts'] },
   ],
 };
 
