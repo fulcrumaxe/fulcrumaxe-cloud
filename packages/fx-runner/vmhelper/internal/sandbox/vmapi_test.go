@@ -4,6 +4,7 @@ package sandbox
 
 import (
 	"errors"
+	"fx-vmhelper/internal/socktest"
 	"io"
 	"net"
 	"net/http"
@@ -34,6 +35,7 @@ type fakeFC struct {
 }
 
 func newFakeFC(t *testing.T, dir string) *fakeFC {
+	socktest.SkipIfUnixSocketsBlocked(t)
 	t.Helper()
 	f := &fakeFC{sock: filepath.Join(dir, "fc.sock")}
 	ln, err := net.Listen("unix", f.sock)
@@ -226,6 +228,7 @@ func newTree(t *testing.T) tree {
 }
 
 func listen(t *testing.T, p string) net.Listener {
+	socktest.SkipIfUnixSocketsBlocked(t)
 	t.Helper()
 	ln, err := net.Listen("unix", p)
 	if err != nil {
@@ -246,6 +249,7 @@ func listen(t *testing.T, p string) net.Listener {
 
 // The socket is reached only when its peer is the launched process: its pid and its uid.
 func TestDialAPIChecksThePeer(t *testing.T) {
+	socktest.SkipIfUnixSocketsBlocked(t)
 	tr := newTree(t)
 	listen(t, tr.run+"/firecracker.socket")
 	if c, err := tr.l.dialAPI(tr.s, os.Getpid()); err != nil {
@@ -264,6 +268,7 @@ func TestDialAPIChecksThePeer(t *testing.T) {
 
 // Every directory of the walk is opened without following a symlink, and a missing socket is "not yet".
 func TestDialAPIDoesNotFollowSymlinksAndReportsNotThereYet(t *testing.T) {
+	socktest.SkipIfUnixSocketsBlocked(t)
 	tr := newTree(t)
 	if _, err := tr.l.dialAPI(tr.s, os.Getpid()); !errors.Is(err, syscall.ENOENT) {
 		t.Errorf("no socket: %v", err)
@@ -287,6 +292,7 @@ func TestDialAPIDoesNotFollowSymlinksAndReportsNotThereYet(t *testing.T) {
 // A symlink at the socket's own name is refused before any connect: the target (here a live listener that
 // counts connections) is never reached, and the error is neither "not there yet" nor a peer mismatch.
 func TestDialAPIRefusesASymlinkAtTheSocketName(t *testing.T) {
+	socktest.SkipIfUnixSocketsBlocked(t)
 	tr := newTree(t)
 	target := shortDir(t) + "/target.sock"
 	ln, err := net.Listen("unix", target)
@@ -321,6 +327,7 @@ func TestDialAPIRefusesASymlinkAtTheSocketName(t *testing.T) {
 
 // A regular file at the socket's name is no socket of the sandbox.
 func TestDialAPIRefusesAFileThatIsNotASocket(t *testing.T) {
+	socktest.SkipIfUnixSocketsBlocked(t)
 	tr := newTree(t)
 	if err := os.WriteFile(tr.run+"/firecracker.socket", nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -332,6 +339,7 @@ func TestDialAPIRefusesAFileThatIsNotASocket(t *testing.T) {
 
 // A capability the unit did not grant is refused before any connection is made.
 func TestDialAPIRefusesACapabilityItDoesNotHold(t *testing.T) {
+	socktest.SkipIfUnixSocketsBlocked(t)
 	if os.Geteuid() == 0 {
 		t.Skip("root holds it")
 	}
@@ -345,6 +353,7 @@ func TestDialAPIRefusesACapabilityItDoesNotHold(t *testing.T) {
 
 // The handover changes only a socket of the sandbox uid, reached without following a symlink.
 func TestHandOverSocketOnlyTouchesASocketOfTheSandbox(t *testing.T) {
+	socktest.SkipIfUnixSocketsBlocked(t)
 	mk := func() (*JailerLauncher, Spec) {
 		dir := shortDir(t)
 		u, g := me()
