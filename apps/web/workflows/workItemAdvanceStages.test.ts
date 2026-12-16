@@ -497,6 +497,14 @@ describe("the build for an item at Spec ready", () => {
       expect(logs.at(-1)).toMatchObject({ event: "advance.failed", at: "check_fix", reason: "check_not_run_out_of_scope" });
     });
 
+    it("bug 153: an outcome without checkNotRun (a widenable out_of_scope check) goes on to the dial and the check-fix step instead of the person stop", async () => {
+      const w = setup({ item: AT_SPEC, buildOutcomes: [checkFailed("run-b")], outcomeFor: (id) => (id === "run-fix-1" ? { status: "succeeded", done: true, envelope: { summary: "Fixed." } } : undefined) });
+      expect(await workItemAdvanceWorkflow(ARGS)).toEqual(REVIEW_STOPS);
+      expect(w.advanceFixGate).toHaveBeenCalled();
+      expect(w.advanceStartCheckFix).toHaveBeenCalledTimes(1);
+      expect(w.advanceBuildFailed).not.toHaveBeenCalled();
+    });
+
     it("the same stop on a later round: a fix round whose own check was not run ends the chain at that round", async () => {
       const outside: AdvanceRunOutcome = { ...checkFailed("run-fix-1"), checkNotRun: "out_of_scope" };
       const w = setup({ item: AT_SPEC, buildOutcomes: [checkFailed("run-b")], outcomeFor: (id) => (id === "run-fix-1" ? outside : undefined) });

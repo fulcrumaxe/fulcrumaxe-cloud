@@ -111,14 +111,13 @@ function failedFilesOf(row: { failed_files: unknown; failed_files_more: unknown 
  * Bug 150: the paths a check not run for `out_of_scope` may be widened by, or null (a person stop). All of: the runner that ran it spoke the protocol that names paths (the cloud's own record of the
  * claim, never the summary), the check was not timed out, the line reads in full with count and names agreeing, EVERY path is `modified` (present on the default branch at the run's base) and a test file
  * by the one rule, and the item has not been widened before (no `run.scope_widened` event on any run of the item). Reads only; the receipt is written by the round's own start.
+ * Exported because the driver's outcome read (`advanceRunOutcome`) asks this same function whether an out_of_scope check is a person stop, so the two can never disagree.
  */
-async function scopeWidening(pool: Pool, who: { accountId: string; workItemId: string }, row: { runner_protocol: number | null; summary: string | null; timed_out: boolean | null }): Promise<string[] | null> {
+export async function scopeWidening(client: Pick<PoolClient, "query">, who: { accountId: string; workItemId: string }, row: { runner_protocol: number | null; summary: string | null; timed_out: boolean | null }): Promise<string[] | null> {
   if (typeof row.runner_protocol !== "number" || row.runner_protocol < OUT_OF_SCOPE_FILES_PROTOCOL || row.timed_out === true) return null;
   const paths = widenablePaths(readOutOfScopeFiles(row.summary));
   if (paths === null) return null;
-  const used = await withTenant(pool, who.accountId, (client) =>
-    client.query("SELECT 1 FROM run_events e JOIN agent_runs a ON a.account_id = e.account_id AND a.id = e.run_id WHERE e.account_id = $1 AND a.work_item_id = $2 AND e.kind = $3 LIMIT 1", [who.accountId, who.workItemId, SCOPE_WIDENED_EVENT]),
-  );
+  const used = await client.query("SELECT 1 FROM run_events e JOIN agent_runs a ON a.account_id = e.account_id AND a.id = e.run_id WHERE e.account_id = $1 AND a.work_item_id = $2 AND e.kind = $3 LIMIT 1", [who.accountId, who.workItemId, SCOPE_WIDENED_EVENT]);
   return (used.rowCount ?? 0) > 0 ? null : paths;
 }
 
@@ -176,7 +175,7 @@ export async function startCheckFixRound(deps: CheckFixDeps, who: { accountId: s
   // Anything else, including a runner too old to name them, is the person stop it always was.
   let widenPaths: string[] | null = null;
   if (facts.row.check_reason === "out_of_scope") {
-    widenPaths = await scopeWidening(deps.pool, who, facts.row);
+    widenPaths = await withTenant(deps.pool, who.accountId, (client) => scopeWidening(client, who, facts.row));
     if (widenPaths === null) return { ok: false, reason: CHECK_NOT_RUN_OUT_OF_SCOPE };
   }
   if (widenPaths === null && facts.row.timed_out !== true && failedOutsideChange(facts.row.summary, facts.rootSummary)) return { ok: false, reason: CHECK_FAILED_OUTSIDE_CHANGE };

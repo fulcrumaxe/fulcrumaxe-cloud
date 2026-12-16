@@ -1,4 +1,5 @@
 import { generateKeyPairSync, randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import type { Pool, PoolClient } from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { CHECK_HEADER_END, ITEM_PR_BRANCH, sha256Text, signJob, type Job } from "@fulcrumaxe/runner-protocol";
@@ -487,6 +488,57 @@ describe("check fix round [pg]", () => {
     it("more than the cap of paths, or paths the union would crowd out, is a person stop", async () => {
       const many = Array.from({ length: 21 }, (_, i) => `modified packages/p/test/f${String(i).padStart(2, "0")}.test.ts`).join(", ");
       await refused(await ended({ reason: "check_failed", summary: line(many), exit: null, checkReason: "out_of_scope", protocol: 31 }));
+    });
+  });
+
+  describe("bug 153: the driver's outcome read and the check-fix round decide an out_of_scope check by the same rule", () => {
+    const sentence = "the check was not run: 1 changed file is outside the Spec's file list";
+    const line = (entries: string, count = entries === "" ? 0 : entries.split(", ").length) => `${sentence}\nout of scope files (${String(count)}): ${entries}\n`;
+    const GUARD = "apps/live-e2e/test/walk-packs.test.ts";
+    const module = () => createAdvanceModule(writerPool, { starter: deps().starter as never, resolveRunSeat: async () => ({ ok: false, reason: "no_model" }) as never, startAdvance: async () => undefined, triage: null, registry: never });
+
+    it("a widenable out_of_scope outcome carries no checkNotRun, so the driver reaches the check-fix step, and that step then starts the round", async () => {
+      const failed = await ended({ reason: "check_failed", summary: line(`modified ${GUARD}`), exit: null, checkReason: "out_of_scope", protocol: 31 });
+      const outcome = await module().advanceRunOutcome(A.accountId, failed);
+      expect(outcome).toMatchObject({ status: "failed", done: true, failureReason: "check_failed" });
+      expect(outcome).not.toHaveProperty("checkNotRun");
+      expect((await startCheckFixRound(deps(), who(), failed)).ok).toBe(true);
+    });
+
+    it("every refusal keeps checkNotRun, and the round refuses it the same way", async () => {
+      const cases: Array<[string, Parameters<typeof ended>[0]]> = [
+        ["a runner too old to name paths (protocol 30)", { reason: "check_failed", summary: line(`modified ${GUARD}`), exit: null, checkReason: "out_of_scope", protocol: 30 }],
+        ["a check stopped at its time limit", { reason: "check_failed", summary: line(`modified ${GUARD}`), exit: null, timedOut: true, checkReason: "out_of_scope", protocol: 31 }],
+        ["an added test file", { reason: "check_failed", summary: line("added apps/x/test/new.test.ts"), exit: null, checkReason: "out_of_scope", protocol: 31 }],
+        ["a .github path", { reason: "check_failed", summary: line("modified .github/workflows/ci.yml"), exit: null, checkReason: "out_of_scope", protocol: 31 }],
+        ["a count that disagrees with the names", { reason: "check_failed", summary: line(`modified ${GUARD}`, 3), exit: null, checkReason: "out_of_scope", protocol: 31 }],
+      ];
+      for (const [name, o] of cases) {
+        const failed = await ended(o);
+        expect(await module().advanceRunOutcome(A.accountId, failed), name).toMatchObject({ checkNotRun: "out_of_scope" });
+        expect(await startCheckFixRound(deps(), who(), failed), name).toEqual({ ok: false, reason: CHECK_NOT_RUN_OUT_OF_SCOPE });
+      }
+    });
+
+    it("an item already widened once keeps checkNotRun on its next out_of_scope check", async () => {
+      const first = await ended({ reason: "check_failed", summary: line(`modified ${GUARD}`), exit: null, checkReason: "out_of_scope", protocol: 31 });
+      const round = await startCheckFixRound(deps(), who(), first);
+      expect(round.ok).toBe(true);
+      const again = await ended({ reason: "check_failed", parent: (round as { runId: string }).runId, summary: line("modified packages/z/test/z.test.ts"), exit: null, checkReason: "out_of_scope", protocol: 31 });
+      expect(await module().advanceRunOutcome(A.accountId, again)).toMatchObject({ checkNotRun: "out_of_scope" });
+      expect(await startCheckFixRound(deps(), who(), again)).toEqual({ ok: false, reason: CHECK_NOT_RUN_OUT_OF_SCOPE });
+    });
+
+    it("both paths call the one exported rule, and neither restates it", () => {
+      const read = (f: string) => readFileSync(new URL(f, import.meta.url), "utf8");
+      const advance = read("../src/advance.ts");
+      const fix = read("../src/checkFix.ts");
+      expect(advance).toMatch(/import \{[^}]*\bscopeWidening\b[^}]*\} from "\.\/checkFix\.js"/);
+      expect(advance).toContain("await scopeWidening(client,");
+      expect(fix).toContain("scopeWidening(client, who, facts.row)");
+      // The rule's parts live only in checkFix.ts: the driver's read does not restate the protocol, the widenable-path or the once-per-item check.
+      expect(advance).not.toMatch(/OUT_OF_SCOPE_FILES_PROTOCOL|widenablePaths|SCOPE_WIDENED_EVENT/);
+      expect(fix.match(/OUT_OF_SCOPE_FILES_PROTOCOL\b/g)?.length).toBe(2);
     });
   });
 
