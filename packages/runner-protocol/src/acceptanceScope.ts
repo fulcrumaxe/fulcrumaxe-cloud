@@ -143,6 +143,20 @@ export function isTestShapedFile(path: string): boolean {
   return segments.slice(0, -1).some((s) => s === "test" || s === "tests" || s === "__tests__") || /\.(test|spec)\./.test(name);
 }
 
+/** Bug 150: a line of the summary of a check the runner did not run for `out_of_scope`: `out of scope files (N): modified a.test.ts, added b.ts (and K more)`. N counts every out-of-scope path. */
+export const OUT_OF_SCOPE_FILES_PREFIX = "out of scope files (";
+/** The change kinds the line may name; anything else the runner saw (deleted, type change) is counted but never named. */
+export const OUT_OF_SCOPE_CHANGE_KINDS = ["modified", "added"] as const;
+export type OutOfScopeChangeKind = (typeof OUT_OF_SCOPE_CHANGE_KINDS)[number];
+
+/**
+ * Bug 150: the ONE rule for a path an automatic widening may allow: a test file by `isTestShapedFile`, and not under any `.github` directory (workflow changes are opt-in, never automatic; any case, any depth).
+ * The runner names only such paths on the out-of-scope line and the cloud widens only a set made of them. (Submodule entries and symbolic links are excluded by change kind where it is read, on the runner.)
+ */
+export function isWidenableTestFile(path: string): boolean {
+  return isTestShapedFile(path) && !path.split("/").some((seg) => seg.toLowerCase() === ".github");
+}
+
 /** The most files one check-fix round may add to its job's scope, over every round of its chain. Equal to the check's own failed-files cap. */
 export const CHECK_FIX_SCOPE_EXTRA_MAX = 20;
 

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { CHECK_HEADER_END, CHECK_NOT_RUN_REASONS } from "@fulcrumaxe/runner-protocol";
-import { changedFilesLine, createBaseFile, createChangedFiles, createCheckStep, createFailedFiles, createImportScope, createTrackedFiles, createVcsState, normalised, skippedTests, type CheckStepInput } from "../../src/daemon/checkStep.js";
+import { changedFilesLine, createBaseFile, createChangedFiles, createChangeKinds, outOfScopeFilesLine, parseRawChangeKinds, createCheckStep, createFailedFiles, createImportScope, createTrackedFiles, createVcsState, normalised, skippedTests, type CheckStepInput } from "../../src/daemon/checkStep.js";
 import { runCapture, runInstall } from "../../src/engines/claude/capture.js";
 import { testLaunch } from "../helpers/launch.js";
 import { GitPathError } from "../../src/daemon/git.js";
@@ -303,6 +303,56 @@ describe("the files the branch changed, named in the summary's header of a faile
     put("src/untracked.ts");
     expect((await changedFiles(ws, mid))?.sort()).toEqual(["src/keep.ts", "src/moved.ts", "src/untracked.ts", "src/new.ts"].sort());
     expect((await changedFiles(ws, base))?.sort()).toEqual([".gitignore", "src/moved.ts", "src/untracked.ts", "src/new.ts"].sort());
+  });
+
+  it("bug 150: createChangeKinds says modified for a tracked file the base holds, added for a new committed, staged or untracked one, and other for a delete", async () => {
+    put("test/keep.test.ts");
+    put("test/gone.test.ts");
+    const mid = commit("more");
+    put("test/keep.test.ts", "changed\n");
+    put("test/new.test.ts");
+    git("add", "test/new.test.ts");
+    put("test/untracked.test.ts");
+    rmSync(path.join(ws, "test/gone.test.ts"));
+    const kinds = await createChangeKinds(gitCapture, {})(ws, mid);
+    expect(Object.fromEntries(kinds!)).toEqual({ "test/keep.test.ts": "modified", "test/new.test.ts": "added", "test/untracked.test.ts": "added", "test/gone.test.ts": "other" });
+    // a file the base does not hold is added even when the branch already committed it
+    const later = await createChangeKinds(gitCapture, {})(ws, base);
+    expect(later!.get("test/keep.test.ts")).toBe("added");
+  });
+
+  it("bug 150: a submodule entry (160000) and a symbolic link are `other` whatever their status, so they are counted and never named; a .github test path is never named either", async () => {
+    put("test/real.test.ts");
+    symlinkSync("real.test.ts", path.join(ws, "test/link.test.ts"));
+    const mid = commit("with a submodule entry and a link");
+    rmSync(path.join(ws, "test/link.test.ts"));
+    put("test/link.test.ts", "now a file\n");
+    put("test/real.test.ts", "changed\n");
+    const kinds = await createChangeKinds(gitCapture, {})(ws, mid);
+    expect(kinds!.get("test/real.test.ts")).toBe("modified");
+    const raw = [":160000 160000 " + "1".repeat(40) + " " + "2".repeat(40) + " M", "test/sub", ":100644 160000 " + "0".repeat(40) + " " + "2".repeat(40) + " T", "test/was-file", ":120000 100644 " + "1".repeat(40) + " " + "2".repeat(40) + " T", "test/l", ":100644 100644 " + "1".repeat(40) + " " + "2".repeat(40) + " M", "test/ok.test.ts", ""].join("\0");
+    expect(Object.fromEntries(parseRawChangeKinds(raw))).toEqual({ "test/sub": "other", "test/was-file": "other", "test/l": "other", "test/ok.test.ts": "modified" });
+    expect(kinds!.get("test/link.test.ts")).toBe("other");
+    const all = new Map<string, "modified" | "added" | "other">([...kinds!, ["packages/a/.github/test/x.test.ts", "modified"], ["packages/a/.GitHub/y.test.ts", "added"]]);
+    expect(outOfScopeFilesLine([...all.keys()], all)).toBe("out of scope files (4): modified test/real.test.ts (and 3 more)\n");
+  });
+
+  it("bug 150: createChangeKinds answers null for an unknown base, never an empty map", async () => {
+    expect(await createChangeKinds(gitCapture, {})(ws, "f".repeat(40))).toBeNull();
+  });
+
+  it("bug 150: outOfScopeFilesLine names only test files that are modified or added, counts the rest, and is empty when nothing is outside", () => {
+    const kinds = new Map<string, "modified" | "added" | "other">([["a/test/x.ts", "modified"], ["b.test.ts", "added"], ["c.ts", "modified"], ["d.test.ts", "other"], ["odd name.test.ts", "modified"]]);
+    expect(outOfScopeFilesLine(["b.test.ts", "a/test/x.ts", "c.ts", "d.test.ts", "odd name.test.ts"], kinds)).toBe("out of scope files (5): modified a/test/x.ts, added b.test.ts (and 3 more)\n");
+    expect(outOfScopeFilesLine(["c.ts"], kinds)).toBe("out of scope files (1): (and 1 more)\n");
+    expect(outOfScopeFilesLine([], kinds)).toBe("");
+    // no kinds read: every path is only counted
+    expect(outOfScopeFilesLine(["a/test/x.ts"], null)).toBe("out of scope files (1): (and 1 more)\n");
+    const many = Array.from({ length: 100 }, (_, i) => `packages/some-long-package-name/test/file-number-${String(i).padStart(3, "0")}.test.ts`);
+    const line = outOfScopeFilesLine(many, new Map(many.map((m) => [m, "modified" as const])));
+    expect(line).toMatch(/^out of scope files \(100\): modified packages\//);
+    expect(line).toMatch(/\(and \d+ more\)\n$/);
+    expect(Buffer.byteLength(line)).toBeLessThan(1200);
   });
 
   it("createChangedFiles answers null when git cannot say (an unknown base), never an empty list", async () => {

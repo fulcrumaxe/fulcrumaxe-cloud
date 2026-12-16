@@ -55,7 +55,7 @@ afterEach(async () => {
 const clock: Clock = { now: () => new Date(), sleep: (ms, signal) => new Promise<void>((resolve) => { if (signal.aborted) return resolve(); const t = setTimeout(resolve, Math.min(ms, 1)); signal.addEventListener("abort", () => { clearTimeout(t); resolve(); }, { once: true }); }) };
 const withShell: NixShellStep = { prepare: async () => ({ ok: true, env: { PATH: "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-node/bin" } }) } as unknown as NixShellStep;
 
-function rig(over: { agentFails?: unknown; apiKey?: string; home?: string; startBase?: string; publishPushes?: boolean; tip?: string | null | "throws"; tipCalls?: string[]; updatedTo?: string; prepareThrows?: GitPathError; lockfile?: { outcome: LockSyncOutcome | "throws"; inputs: Array<{ base: string; registryHost: string | undefined }>; stubSeen?: boolean[]; stopFails?: boolean }; outcome?: CheckOutcome; shell?: boolean; wired?: boolean; onCheck?: () => void; pin?: string | null; skipHook?: boolean; steps?: string[]; hangUntilStopped?: { onStart: () => void; seen: { aborted?: boolean } }; heartbeatMs?: number; recordStop?: boolean; changed?: { files: string[] | null | "throws"; calls: Array<{ workspace: string; base: string }> }; derived?: { table: object; files: Record<string, string>; generated: Record<string, string>; ran: string[]; dirty?: string[]; head?: Record<string, string | null>; hidden?: boolean } } = {}) {
+function rig(over: { kinds?: Record<string, "modified" | "added" | "other"> | "throws"; agentFails?: unknown; apiKey?: string; home?: string; startBase?: string; publishPushes?: boolean; tip?: string | null | "throws"; tipCalls?: string[]; updatedTo?: string; prepareThrows?: GitPathError; lockfile?: { outcome: LockSyncOutcome | "throws"; inputs: Array<{ base: string; registryHost: string | undefined }>; stubSeen?: boolean[]; stopFails?: boolean }; outcome?: CheckOutcome; shell?: boolean; wired?: boolean; onCheck?: () => void; pin?: string | null; skipHook?: boolean; steps?: string[]; hangUntilStopped?: { onStart: () => void; seen: { aborted?: boolean } }; heartbeatMs?: number; recordStop?: boolean; changed?: { files: string[] | null | "throws"; calls: Array<{ workspace: string; base: string }> }; derived?: { table: object; files: Record<string, string>; generated: Record<string, string>; ran: string[]; dirty?: string[]; head?: Record<string, string | null>; hidden?: boolean } } = {}) {
   const key = generateRunnerKey();
   cloud.trust(key.publicJwk);
   const client = createRunnerClient({ origin: cloud.origin, key, now: () => new Date(), fetchFn: fetch });
@@ -92,6 +92,7 @@ function rig(over: { agentFails?: unknown; apiKey?: string; home?: string; start
     recordSession: (id, workspace) => recordSession(path.join(root, "sessions.json"), id, workspace), heartbeatMs: over.heartbeatMs ?? 1e9, flushMs: 1e9, runJobFn: runJob,
     ...(over.steps === undefined ? {} : { onStep: (line: string) => over.steps!.push(line) }),
     ...(over.shell === false ? {} : { nix: withShell }),
+    ...(over.kinds === undefined ? {} : { changeKinds: async () => { if (over.kinds === "throws") throw new Error("boom"); return new Map(Object.entries(over.kinds!)); } }),
     ...(over.changed === undefined ? {} : { changedFiles: async (workspace: string, base: string) => {
       // #751: the listing against HEAD (what the working tree holds that the pushed commit does not).
       if (base === "HEAD") return over.derived?.dirty ?? [];
@@ -613,6 +614,23 @@ describe("a job with a check and the Spec's file scope (D#6 SCOPE-IN-JOB)", () =
     // Nothing from the changed paths is written anywhere the cloud or the journal sees.
     expect(JSON.stringify(cloud.seen)).not.toContain("secret-plan");
     expect(steps.join("\n")).not.toContain("secret-plan");
+  });
+
+  it("bug 150: with the change kinds, done names the out-of-scope TEST files (modified or added) and only counts every other path", async () => {
+    const r = rig({
+      changed: changed(["src/a.ts", "apps/live-e2e/test/walk-packs.test.ts", "apps/x/new.test.ts", "infra/prod/secret-plan.tf"]),
+      kinds: { "apps/live-e2e/test/walk-packs.test.ts": "modified", "apps/x/new.test.ts": "added", "infra/prod/secret-plan.tf": "modified" },
+    });
+    await r.handle(await r.claim(scoped()));
+    const summary = (bodies("/done")[0]!.check as DoneCheck).summary;
+    expect(summary).toBe("the check was not run: 3 changed files are outside the Spec's file list\nout of scope files (3): modified apps/live-e2e/test/walk-packs.test.ts, added apps/x/new.test.ts (and 1 more)\n");
+    expect(summary).not.toContain("secret-plan");
+  });
+
+  it("bug 150: a kinds read that throws names nothing: the summary only counts, as before", async () => {
+    const r = rig({ changed: changed(["README.md"]), kinds: "throws" });
+    await r.handle(await r.claim(scoped()));
+    expect((bodies("/done")[0]!.check as DoneCheck).summary).toBe("the check was not run: 1 changed file is outside the Spec's file list");
   });
 
   it("one file outside the list reads in the singular", async () => {

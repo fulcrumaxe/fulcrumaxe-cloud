@@ -21,7 +21,7 @@ import { CONFINED_READ_ROLES, DONE_RETRY_AFTER_SECONDS, NO_CHECKOUT_ROLES, SURVE
 import { CHECKPOINT_MAX_TURN_MS, runCheckpointTurn } from "./checkpointTurn.js";
 import type { CheckpointNote } from "../job/checkpoint.js";
 import type { NixDetail, NixFromDefault, NixResult, NixShellStep, NixSkip, NixSource } from "./nixShell.js";
-import type { CheckLaunch, CheckOutcome, CheckRefused, CheckStepInput } from "./checkStep.js";
+import { outOfScopeFilesLine, type ChangeKinds, type CheckLaunch, type CheckOutcome, type CheckRefused, type CheckStepInput } from "./checkStep.js";
 import { depsDetail, registryHostOf, TEST_ROLES, type DepsDetail } from "../job/depsRegistry.js";
 import { repoMapDigest } from "../job/repoMap.js";
 import { pinLedgerSections, readJobPins, type JobPinsRead } from "../job/pinFiles.js";
@@ -227,6 +227,8 @@ export interface JobHandlerDeps {
    * D#6 SCOPE-IN-JOB: lists the files the workspace changed against a base (`createChangedFiles`), for the job's `scope` test that runs before the check. Absent: no scope test, the check runs as before.
    */
   changedFiles?: ChangedFiles;
+  /** Bug 150: how each changed path stands against a base (`createChangeKinds`), so a check not run for `out_of_scope` names its out-of-scope paths with `modified` or `added`. Absent: the summary only counts. */
+  changeKinds?: (workspace: string, base: string) => Promise<ChangeKinds | null>;
   /** #751: a file's bytes in the workspace's HEAD commit, from the object database (`createHeadBlob`); null when HEAD holds none. With `indexHidesChanges`, what lets the runner vouch for a generated file: absent, nothing is verified. */
   headBlob?: (workspace: string, relative: string) => Promise<Buffer | null>;
   /** #751: whether the index hides working-tree changes anywhere (assume-unchanged or skip-worktree entries; `createIndexHidesChanges`). */
@@ -873,13 +875,16 @@ export function createJobHandler(deps: JobHandlerDeps): (claimed: Claimed) => Pr
               return ran.body.timed_out ? "timeout" : ran.body.exit_code === null ? "refused" : "nonzero";
             };
             const rules = job.scope === undefined ? [] : await readDerivedRules(baseFile, mirror, pin);
-            const verdict = await scopeVerdict({ scope: job.scope, changedFiles: deps.changedFiles, workspace, base: pin, rules, verifyDerived: deps.headBlob === undefined || deps.indexHidesChanges === undefined ? undefined : (rules, paths, changedNow, note) => verifyDerivedOutputs({ workspace, rules, paths, run: generate, ...(note === undefined ? {} : { note }), dirty: async () => deps.changedFiles!(workspace, "HEAD"), changed: changedNow, headBlob: async (relative) => deps.headBlob!(workspace, relative), hidden: async () => deps.indexHidesChanges!(workspace) }) });
+            const outsideNames: string[] = [];
+            const verdict = await scopeVerdict({ onOutside: (names) => { outsideNames.splice(0, outsideNames.length, ...names); }, scope: job.scope, changedFiles: deps.changedFiles, workspace, base: pin, rules, verifyDerived: deps.headBlob === undefined || deps.indexHidesChanges === undefined ? undefined : (rules, paths, changedNow, note) => verifyDerivedOutputs({ workspace, rules, paths, run: generate, ...(note === undefined ? {} : { note }), dirty: async () => deps.changedFiles!(workspace, "HEAD"), changed: changedNow, headBlob: async (relative) => deps.headBlob!(workspace, relative), hidden: async () => deps.indexHidesChanges!(workspace) }) });
             const outside = verdict === null ? null : verdict.outside;
             if (verdict !== null && verdict.derivedFresh.length > 0) step(`generated files checked against a fresh run (${String(verdict.derivedFresh.length)} equal)`);
             const notLifted = verdict?.derivedWhy === undefined ? "" : `generated files not lifted (rules ${String(verdict.derivedWhy.rules)}, candidates ${String(verdict.derivedWhy.candidates)}, reason ${verdict.derivedWhy.reason})`;
             if (notLifted !== "" && outside !== null && outside > 0) step(notLifted);
             if (outside !== null && outside > 0) {
-              checkHeld.outcome = closed(`the check was not run: ${String(outside)} changed ${outside === 1 ? "file is" : "files are"} outside the Spec's file list`, "out_of_scope"); step(`check not run (out_of_scope, ${String(outside)} ${outside === 1 ? "file" : "files"})`);
+              // Bug 150: the out-of-scope paths with their change kind ride on the summary, so the cloud can tell a modified test file from anything else. A kinds read that fails names nothing (the line then only counts).
+              const kinds = deps.changeKinds === undefined ? null : await deps.changeKinds(workspace, pin).catch(() => null);
+              checkHeld.outcome = closed(`the check was not run: ${String(outside)} changed ${outside === 1 ? "file is" : "files are"} outside the Spec's file list${kinds === null ? "" : `\n${outOfScopeFilesLine(outsideNames, kinds)}`}`, "out_of_scope"); step(`check not run (out_of_scope, ${String(outside)} ${outside === 1 ? "file" : "files"})`);
               return;
             }
             return async (checkVm) => {

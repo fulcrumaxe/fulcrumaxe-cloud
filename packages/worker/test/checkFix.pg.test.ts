@@ -12,6 +12,7 @@ import type { BranchSyncOutcome } from "@fx/github";
 import { createStackBasePort } from "@fx/pipeline";
 import { BASE_SYNCED_PROMPT_LINE, checkFixBeforeStart } from "../src/fixRoundBase.js";
 import { createAdvanceModule } from "../src/advance.js";
+import { readRunLines } from "@fx/core/src/work-items/activity.js";
 const withSync = (beforeStart: ReturnType<typeof checkFixBeforeStart>) => ({ beforeStart, baseSync: () => beforeStart.state });
 import { CHECK_FAILED_OUTSIDE_CHANGE, CHECK_NOT_RUN_OUT_OF_SCOPE, CHECK_FIX_BRANCH_UNKNOWN, CHECK_ROUNDS_USED, checkFixPrompt, FAILED_FILES_PROMPT_LEAD, startCheckFixRound, type CheckFixDeps } from "../src/checkFix.js";
 
@@ -106,7 +107,7 @@ describe("check fix round [pg]", () => {
   });
 
   /** A finished executor run: `reason` is its failure reason (null: succeeded). `parent` makes it a fix round of that run. */
-  async function ended(o: { checkReason?: string; reason: string | null; parent?: string | null; summary?: string; exit?: number | null; timedOut?: boolean; check?: boolean; onItemBranch?: { pr: number; bound: boolean }; runBranch?: string; noMode?: boolean; sandbox?: boolean; jobScope?: string[]; checkFix?: boolean; protocol?: number | null; laterProtocol?: number; unrecorded?: boolean }): Promise<string> {
+  async function ended(o: { specVersionId?: string; checkReason?: string; reason: string | null; parent?: string | null; summary?: string; exit?: number | null; timedOut?: boolean; check?: boolean; onItemBranch?: { pr: number; bound: boolean }; runBranch?: string; noMode?: boolean; sandbox?: boolean; jobScope?: string[]; checkFix?: boolean; protocol?: number | null; laterProtocol?: number; unrecorded?: boolean }): Promise<string> {
     const id = randomUUID();
     // The runner that ran the check, as the cloud recorded it at hello: protocol 19 (it writes the end-of-header line) unless a test says otherwise; null: no runner on record. The claim writes that protocol on the run (below);
     // `laterProtocol` is a hello after the claim, `unrecorded` a run whose column the claim never set (claimed before the column existed).
@@ -120,9 +121,9 @@ describe("check fix round [pg]", () => {
       ...(o.checkFix ? { fix_round_kind: "check_fix" as const } : {}),
     };
     await admin.query(
-      `INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, status, execution_mode, dispatch_repo_id, parent_run_id, job_signed, cc_session_id, runner_id)
-       VALUES ($1, $2, $3, 'executor', CASE WHEN $10::boolean THEN 'production' ELSE 'runner' END, $4, CASE WHEN $9::boolean THEN NULL WHEN $10::boolean THEN 'sandbox' ELSE 'runner_local' END, $5, $6, CASE WHEN $10::boolean THEN NULL ELSE $7::jsonb END, $8, NULL)`,
-      [id, A.accountId, A.workItemId, o.reason === null ? "succeeded" : "failed", A.repoId, o.parent ?? null, JSON.stringify(signJob(job, signing)), `sess-${id.slice(0, 8)}`, o.noMode === true, o.sandbox === true],
+      `INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, status, execution_mode, dispatch_repo_id, parent_run_id, job_signed, cc_session_id, runner_id, spec_version_id)
+       VALUES ($1, $2, $3, 'executor', CASE WHEN $10::boolean THEN 'production' ELSE 'runner' END, $4, CASE WHEN $9::boolean THEN NULL WHEN $10::boolean THEN 'sandbox' ELSE 'runner_local' END, $5, $6, CASE WHEN $10::boolean THEN NULL ELSE $7::jsonb END, $8, NULL, $11::uuid)`,
+      [id, A.accountId, A.workItemId, o.reason === null ? "succeeded" : "failed", A.repoId, o.parent ?? null, JSON.stringify(signJob(job, signing)), `sess-${id.slice(0, 8)}`, o.noMode === true, o.sandbox === true, o.specVersionId ?? null],
     );
     if (runnerId) {
       // What the claim does in one UPDATE: bind the runner and record its stored protocol (the column's guard refuses any other value).
@@ -374,6 +375,118 @@ describe("check fix round [pg]", () => {
       const b = await ended({ reason: "check_failed", summary: graph([LINKED, "packages/worker/test/*.test.ts"], [LINKED, "packages/worker/test/*.test.ts"]) });
       expect((await startCheckFixRound(deps(), who(), b)).ok).toBe(true);
       expect(resumed[0]!.scopeExtra).toBeUndefined();
+    });
+  });
+
+  describe("bug 150: an out_of_scope check whose every path is a modified existing test file widens the round's job, once", () => {
+    const sentence = "the check was not run: 1 changed file is outside the Spec's file list";
+    const line = (entries: string, count = entries === "" ? 0 : entries.split(", ").length, more = "") => `${sentence}\nout of scope files (${String(count)}): ${entries}${more}\n`;
+    const GUARD = "apps/live-e2e/test/walk-packs.test.ts";
+    const refused = async (failed: string) => {
+      expect(await startCheckFixRound(deps(), who(), failed)).toEqual({ ok: false, reason: CHECK_NOT_RUN_OUT_OF_SCOPE });
+      expect(resumed).toHaveLength(0);
+      expect((await admin.query("SELECT count(*)::int AS n FROM run_events WHERE account_id = $1 AND kind = 'run.scope_widened'", [A.accountId])).rows[0].n).toBe(0);
+    };
+    const specVersions = async () => (await admin.query("SELECT count(*)::int AS n FROM spec_versions WHERE account_id = $1", [A.accountId])).rows[0].n as number;
+
+    it("widens the round's job by exactly the named paths, writes the receipt on the new run, publishes no Spec version, and tells the agent", async () => {
+      const before = await specVersions();
+      const failed = await ended({ reason: "check_failed", summary: line(`modified ${GUARD}, modified packages/a/test/b.spec.ts`), exit: null, checkReason: "out_of_scope", protocol: 31 });
+      const out = await startCheckFixRound(deps(), who(), failed);
+      expect(out.ok).toBe(true);
+      expect(resumed).toHaveLength(1);
+      expect(resumed[0]!.scopeExtra).toEqual(["apps/live-e2e/test/walk-packs.test.ts", "packages/a/test/b.spec.ts"]);
+      expect(resumed[0]!.prompt).toContain(`These are now allowed for this round: ${GUARD}, packages/a/test/b.spec.ts`);
+      const runId = (out as { runId: string }).runId;
+      const receipt = (await admin.query("SELECT payload FROM run_events WHERE run_id = $1 AND kind = 'run.scope_widened'", [runId])).rows;
+      expect(receipt).toHaveLength(1);
+      expect(receipt[0].payload).toMatchObject({ paths: ["apps/live-e2e/test/walk-packs.test.ts", "packages/a/test/b.spec.ts"], from_run: failed });
+      expect(receipt[0].payload.text).toBe("Added 2 existing test files to this build's file list: apps/live-e2e/test/walk-packs.test.ts, packages/a/test/b.spec.ts. The check had not run because the change touched them; a new round was started so it runs now.");
+      expect(await specVersions()).toBe(before);
+      // Replaying the step finds the run it started and writes no second receipt.
+      expect(await startCheckFixRound(deps(), who(), failed)).toEqual({ ok: true, runId });
+      expect((await admin.query("SELECT count(*)::int AS n FROM run_events WHERE kind = 'run.scope_widened' AND account_id = $1", [A.accountId])).rows[0].n).toBe(1);
+    });
+
+    it("the item's activity shows the widening in plain words on the new run", async () => {
+      const failed = await ended({ reason: "check_failed", summary: line(`modified ${GUARD}`), exit: null, checkReason: "out_of_scope", protocol: 31 });
+      const out = (await startCheckFixRound(deps(), who(), failed)) as { runId: string };
+      await admin.query("SELECT set_config('app.account_id', $1, false)", [A.accountId]);
+      try {
+        const lines = (await readRunLines(admin, [out.runId])).linesByRun.get(out.runId)!;
+        expect(lines.map((l) => l.text)).toContain("Added 1 existing test file to this build's file list: apps/live-e2e/test/walk-packs.test.ts. The check had not run because the change touched it; a new round was started so it runs now.");
+      } finally {
+        await admin.query("RESET app.account_id");
+      }
+    });
+
+    it("a second widening on the same item is a person stop (once per item), even with a valid line", async () => {
+      const failed = await ended({ reason: "check_failed", summary: line(`modified ${GUARD}`), exit: null, checkReason: "out_of_scope", protocol: 31 });
+      const round = (await startCheckFixRound(deps(), who(), failed)) as { runId: string };
+      const again = await ended({ reason: "check_failed", parent: round.runId, summary: line("modified packages/z/test/z.test.ts"), exit: null, checkReason: "out_of_scope", protocol: 31 });
+      expect(await startCheckFixRound(deps(), who(), again)).toEqual({ ok: false, reason: CHECK_NOT_RUN_OUT_OF_SCOPE });
+      expect(resumed).toHaveLength(1);
+    });
+
+    it("every refusal is the person stop, starts nothing and writes no receipt", async () => {
+      const cases: Array<[string, Parameters<typeof ended>[0]]> = [
+        ["a non-test file", { reason: "check_failed", summary: line("modified src/app/page.tsx"), exit: null, checkReason: "out_of_scope", protocol: 31 }],
+        ["one non-test file among test files", { reason: "check_failed", summary: line(`modified ${GUARD}, modified src/app/page.tsx`), exit: null, checkReason: "out_of_scope", protocol: 31 }],
+        ["a new (added) test file", { reason: "check_failed", summary: line("added apps/x/test/new.test.ts"), exit: null, checkReason: "out_of_scope", protocol: 31 }],
+        ["an added test file among modified ones", { reason: "check_failed", summary: line(`modified ${GUARD}, added apps/x/test/new.test.ts`), exit: null, checkReason: "out_of_scope", protocol: 31 }],
+        ["a cut list", { reason: "check_failed", summary: line(`modified ${GUARD}`, 2, " (and 1 more)"), exit: null, checkReason: "out_of_scope", protocol: 31 }],
+        ["a count that disagrees with the names", { reason: "check_failed", summary: line(`modified ${GUARD}`, 3), exit: null, checkReason: "out_of_scope", protocol: 31 }],
+        ["no line at all (a runner that only counts)", { reason: "check_failed", summary: sentence, exit: null, checkReason: "out_of_scope", protocol: 31 }],
+        ["a runner too old to name paths", { reason: "check_failed", summary: line(`modified ${GUARD}`), exit: null, checkReason: "out_of_scope", protocol: 30 }],
+        ["a run with no recorded runner protocol", { reason: "check_failed", summary: line(`modified ${GUARD}`), exit: null, checkReason: "out_of_scope", unrecorded: true }],
+        ["a name that is not a plain path", { reason: "check_failed", summary: line("modified apps/x/test/[id].test.ts"), exit: null, checkReason: "out_of_scope", protocol: 31 }],
+        ["a test runner's own config file", { reason: "check_failed", summary: line("modified apps/x/test/vitest.config.ts"), exit: null, checkReason: "out_of_scope", protocol: 31 }],
+        ["a line only in the text of a check that did run (reason is not out_of_scope)", { reason: "check_failed", summary: `FAIL x\n${line(`modified ${GUARD}`)}`, exit: 1, protocol: 31 }],
+      ];
+      for (const [name, o] of cases) {
+        const failed = await ended(o);
+        const out = await startCheckFixRound(deps(), who(), failed);
+        // The last case is an ordinary failing check and starts its ordinary round; every other one is the person stop.
+        if (name.startsWith("a line only in the text")) {
+          expect(out.ok, name).toBe(true);
+          resumed.length = 0;
+          continue;
+        }
+        expect(out, name).toEqual({ ok: false, reason: CHECK_NOT_RUN_OUT_OF_SCOPE });
+        expect(resumed, name).toHaveLength(0);
+      }
+      expect((await admin.query("SELECT count(*)::int AS n FROM run_events WHERE account_id = $1 AND kind = 'run.scope_widened'", [A.accountId])).rows[0].n).toBe(0);
+    });
+
+    it("a check stopped at its time limit that carries a valid line is a person stop (partial output decides nothing)", async () => {
+      await refused(await ended({ reason: "check_failed", summary: line(`modified ${GUARD}`), exit: null, timedOut: true, checkReason: "out_of_scope", protocol: 31 }));
+    });
+
+    it("paths the union with earlier rounds' files would crowd out of the job's list are a person stop: nothing starts, no receipt, and no prompt says they are allowed", async () => {
+      const earlier = Array.from({ length: 20 }, (_, i) => `aa/test/f${String(i).padStart(2, "0")}.test.ts`);
+      await refused(await ended({ reason: "check_failed", summary: line("modified zz/test/w.test.ts"), exit: null, checkReason: "out_of_scope", protocol: 31, checkFix: true, jobScope: earlier }));
+    });
+
+    it("the job's scope is one bounded list: the room left after the Spec's own entries is the cap, and a widening that does not fit is a person stop; one that fits starts", async () => {
+      // 17 entries of 60 alternatives each expand to 1020 patterns (the list holds at most 500 entries and 1024 patterns).
+      const held = Array.from({ length: 17 }, (_, e) => `s${String(e)}/{${Array.from({ length: 60 }, (_, a) => `c${String(a).padStart(2, "0")}`).join(",")}}.ts`);
+      await admin.query("INSERT INTO spec_versions (account_id, work_item_id, version, body, body_sha256, frontmatter, created_by_kind) VALUES ($1, $2, 1, 'spec', encode(sha256(convert_to('spec', 'UTF8')), 'hex'), $3::jsonb, 'system')", [A.accountId, A.workItemId, JSON.stringify({ acceptance_files: held })]);
+      const specId = (await admin.query("SELECT id FROM spec_versions WHERE work_item_id = $1", [A.workItemId])).rows[0].id as string;
+      const withSpec = async (entries: string) => {
+        return ended({ reason: "check_failed", summary: line(entries), exit: null, checkReason: "out_of_scope", protocol: 31, specVersionId: specId });
+      };
+      // 1020 of 1024 slots are the Spec's: five widened paths do not fit.
+      await refused(await withSpec(Array.from({ length: 5 }, (_, i) => `modified t/test/n${String(i)}.test.ts`).join(", ")));
+      // four do, and the round's job holds exactly those four (and the prompt names exactly them).
+      const out = await startCheckFixRound(deps(), who(), await withSpec(Array.from({ length: 4 }, (_, i) => `modified t/test/n${String(i)}.test.ts`).join(", ")));
+      expect(out.ok).toBe(true);
+      expect(resumed[0]!.scopeExtra).toEqual(["t/test/n0.test.ts", "t/test/n1.test.ts", "t/test/n2.test.ts", "t/test/n3.test.ts"]);
+      expect(resumed[0]!.prompt).toContain("t/test/n0.test.ts, t/test/n1.test.ts, t/test/n2.test.ts, t/test/n3.test.ts");
+    });
+
+    it("more than the cap of paths, or paths the union would crowd out, is a person stop", async () => {
+      const many = Array.from({ length: 21 }, (_, i) => `modified packages/p/test/f${String(i).padStart(2, "0")}.test.ts`).join(", ");
+      await refused(await ended({ reason: "check_failed", summary: line(many), exit: null, checkReason: "out_of_scope", protocol: 31 }));
     });
   });
 
