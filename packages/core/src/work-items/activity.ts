@@ -19,7 +19,7 @@ import { readVerifyAttempt, type VerifyAttemptDetail } from './verifyDetail.js';
 import { MONTHLY_BUDGET_PARKED_STOP, RUN_LIMIT_PARKED_STOP, continuationStopSentence } from './continuationStops.js';
 import { BASE_SYNC_CONFLICT, BASE_SYNC_UNAVAILABLE, BASE_SYNC_UNAVAILABLE_SENTENCE, FIX_ROUND_REFUSAL_FALLBACK_SENTENCE, FIX_ROUND_STOP_SENTENCE, fixRoundRefusalSentence, REPUBLISH_BASE_MISSING, REPUBLISH_BRANCH_MOVED, REPUBLISH_FAILED, REPUBLISH_FAILED_SENTENCE, REPUBLISH_NO_CHANGE, REPUBLISH_REPLACE_NO_CHANGE, REPUBLISH_REPLACE_FAILED, REPUBLISH_REPLACE_TIP_MOVED, REPUBLISH_PAIRING_OFF, REPUBLISH_PR_CLOSED, REPUBLISH_PR_MERGED, REPUBLISH_STACKED_UNSUPPORTED, REPUBLISH_STACK_PARENT_ENDED, REPUBLISH_STACK_PARENT_CLOSED, REPUBLISH_STACK_PARENT_OPEN, REPUBLISH_STACK_PARENT_OFF_MAIN, REPUBLISH_STACK_PARENT_NO_PULL_REQUEST, REPUBLISH_TIP_MOVED, republishFailedSentence } from './baseSync.js';
 import { PUBLIC_BRANCH_MOVED, PUBLIC_BRANCH_MOVED_SENTENCE, PUBLIC_HEAD_UNAVAILABLE, PUBLIC_HEAD_UNAVAILABLE_SENTENCE } from '../repos/planePushRecord.js';
-import { CHECK_FAILED_OUTSIDE_CHANGE, CHECK_FAILED_OUTSIDE_CHANGE_SENTENCE, CHECK_NOT_RUN_OUT_OF_SCOPE, CHECK_NOT_RUN_OUT_OF_SCOPE_SENTENCE, checkFailureFiles, type CheckFailureFiles } from './checkFailure.js';
+import { CHECK_FAILED_OUTSIDE_CHANGE, CHECK_FAILED_OUTSIDE_CHANGE_SENTENCE, CHECK_NOT_RUN_OUT_OF_SCOPE, CHECK_NOT_RUN_OUT_OF_SCOPE_SENTENCE, SCOPE_WIDENED_EVENT, checkFailureFiles, type CheckFailureFiles } from './checkFailure.js';
 import { SCOPE_REFUSAL_EVENT, parseScopeRefusal, scopeRefusalSentence } from './scopeRefusal.js';
 import { openPrStopSentence } from './baseSync.js';
 import { republishFailedReason } from '../repos/publicChangeCopy.js';
@@ -516,10 +516,11 @@ export async function readRunLines(
     reset_at: string | null;
     handoff_state: string | null;
     handoff_branch: string | null;
+    widened_text: string | null;
   }>(
     // D#6 C42-3: besides the progress kinds, a runner run's own states: the `runner.waiting` notice and the three `runner.event` types that say
     // where the run stands. A `runner.event` of any other type (a tool use can be 2,000 per run) is not selected, so it cannot crowd the newest rows out.
-    `SELECT e.run_id, e.seq, e.kind, e.created_at, e.tool, e.path, e.pattern, e.stage, e."to", e.command, e.type, e.reason, e.detail, e.size_mb, e.memory_limit_bytes, e.reset_at, e.handoff_state, e.handoff_branch
+    `SELECT e.run_id, e.seq, e.kind, e.created_at, e.tool, e.path, e.pattern, e.stage, e."to", e.command, e.type, e.reason, e.detail, e.size_mb, e.memory_limit_bytes, e.reset_at, e.handoff_state, e.handoff_branch, e.widened_text
        FROM unnest($1::uuid[]) AS r(id)
       CROSS JOIN LATERAL (
         SELECT run_id, seq, kind, created_at,
@@ -529,17 +530,18 @@ export async function readRunLines(
                CASE WHEN kind = $5::text THEN left(payload->>'detail', 64) END AS detail, CASE WHEN kind = $5::text THEN left(payload->>'size_mb', 6) END AS size_mb,
                CASE WHEN kind = $5::text THEN left(payload->>'memory_limit_bytes', 14) END AS memory_limit_bytes,
                CASE WHEN kind = $5::text THEN left(payload->>'reset_at', 40) END AS reset_at,
-               CASE WHEN kind = $7::text THEN left(payload->>'state', 32) END AS handoff_state, CASE WHEN kind = $7::text THEN left(payload->>'branch', 80) END AS handoff_branch
+               CASE WHEN kind = $7::text THEN left(payload->>'state', 32) END AS handoff_state, CASE WHEN kind = $7::text THEN left(payload->>'branch', 80) END AS handoff_branch,
+               CASE WHEN kind = $8::text THEN left(payload->>'text', 700) END AS widened_text
           FROM run_events
          WHERE run_id = r.id
-           AND (kind = ANY($2::text[]) OR kind = $4::text OR kind = $7::text OR (kind = $5::text AND payload->>'type' = ANY($6::text[])))
+           AND (kind = ANY($2::text[]) OR kind = $4::text OR kind = $7::text OR kind = $8::text OR (kind = $5::text AND payload->>'type' = ANY($6::text[])))
          ORDER BY seq DESC LIMIT $3::int
       ) e`,
-    [runIds, [...PROGRESS_EVENT_KINDS], ACTIVITY_LIMITS.maxEventsPerRun, RUNNER_WAITING_KIND, RUNNER_EVENT_KIND, [...RUNNER_STATE_TYPES], HANDOFF_KIND],
+    [runIds, [...PROGRESS_EVENT_KINDS], ACTIVITY_LIMITS.maxEventsPerRun, RUNNER_WAITING_KIND, RUNNER_EVENT_KIND, [...RUNNER_STATE_TYPES], HANDOFF_KIND, SCOPE_WIDENED_EVENT],
   );
   for (const e of ev.rows) {
     const list = eventsByRun.get(e.run_id) ?? [];
-    list.push({ seq: Number(e.seq), kind: e.kind, at: e.created_at, fields: { tool: e.tool, path: e.path, pattern: e.pattern, stage: e.stage, to: e.to, type: e.type, reason: e.reason, detail: e.detail, size_mb: e.size_mb, reset_at: e.reset_at, handoff_state: e.handoff_state, handoff_branch: e.handoff_branch } });
+    list.push({ seq: Number(e.seq), kind: e.kind, at: e.created_at, fields: { tool: e.tool, path: e.path, pattern: e.pattern, stage: e.stage, to: e.to, type: e.type, reason: e.reason, detail: e.detail, size_mb: e.size_mb, reset_at: e.reset_at, handoff_state: e.handoff_state, handoff_branch: e.handoff_branch, widened_text: e.widened_text } });
     if (e.kind === RUNNER_EVENT_KIND && e.type === 'run_ended' && e.reason !== null && CODE_RE.test(e.reason)) {
       const size = e.size_mb !== null && /^[0-9]{1,6}$/.test(e.size_mb) ? Number(e.size_mb) : null;
       endedBySeq.set(`${e.run_id}:${Number(e.seq)}`, { reason: e.reason, detail: e.detail !== null && CODE_RE.test(e.detail) ? e.detail : null, size_mb: size, memory_limit_bytes: memoryLimitOf(e.memory_limit_bytes) });
@@ -552,12 +554,16 @@ export async function readRunLines(
   for (const id of runIds) {
     const evs = eventsByRun.get(id) ?? [];
     if (evs.length >= ACTIVITY_LIMITS.maxEventsPerRun) capped.add(id);
+    // Bug 150: a widening of the build's file list is a plain line of its own, in the order it happened (its text is written by the platform from validated paths; nothing else is shown for it).
+    const widened = evs.filter((e) => e.kind === SCOPE_WIDENED_EVENT && e.fields.widened_text).map((e) => ({ seq: e.seq, at: e.at.toISOString(), text: e.fields.widened_text! }));
     linesByRun.set(
       id,
-      buildFeed(evs, null).map((l) => {
-        const ended = endedBySeq.get(`${id}:${l.seq}`);
-        return { at: l.at, text: commandBySeq.get(`${id}:${l.seq}`) ?? l.text, ...(ended ? { ended } : {}) };
-      }),
+      [...buildFeed(evs, null), ...widened]
+        .sort((a, b) => a.seq - b.seq)
+        .map((l) => {
+          const ended = endedBySeq.get(`${id}:${l.seq}`);
+          return { at: l.at, text: commandBySeq.get(`${id}:${l.seq}`) ?? l.text, ...(ended ? { ended } : {}) };
+        }),
     );
   }
   return { linesByRun, capped };

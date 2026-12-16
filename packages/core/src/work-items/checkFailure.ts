@@ -16,7 +16,7 @@
  * or no failed file at all is "not decided here". Only the header at the very top of the summary is read, never the output tail below it. (A test script can print
  * those lines in the tail, but the tail is not read; and even if it were, the only effect of such text is to send the item to a person, never to hide a failure.)
  */
-import { CHECK_FIX_SCOPE_EXTRA_MAX, CHECK_HEADER_END, checkFixScopeExtra } from '@fulcrumaxe/runner-protocol';
+import { CHECK_FIX_SCOPE_EXTRA_MAX, CHECK_HEADER_END, OUT_OF_SCOPE_CHANGE_KINDS, OUT_OF_SCOPE_FILES_PREFIX, checkFixScopeExtra, isPlainScopeFile, isWidenableTestFile, type OutOfScopeChangeKind } from '@fulcrumaxe/runner-protocol';
 
 export const CHECK_FAILED_OUTSIDE_CHANGE = 'check_failed_outside_change';
 
@@ -205,4 +205,66 @@ export function checkFailureFiles(summary: string | null | undefined): CheckFail
     files: shown.map((name) => (hints.has(name) ? { name, hint: hints.get(name)! } : { name })),
     more: Math.max(0, failed.count - shown.length),
   };
+}
+
+/** Bug 150: what the runner's `out of scope files (N): ...` line says. `more` is the count it left unnamed (cut, odd name, deleted file). */
+export interface OutOfScopeFiles {
+  count: number;
+  files: { path: string; kind: OutOfScopeChangeKind }[];
+  more: number;
+}
+
+/**
+ * Bug 150: reads the one `out of scope files (N): modified a, added b (and K more)` line of the summary of a check that was not run for `out_of_scope`. Strict: exactly one such line at a line
+ * start, N and K plain positive integers, every named entry `modified` or `added` plus a plain repo path (`isPlainScopeFile`), no repeats, and N equal to the named entries plus K. Anything
+ * else (no line, two lines, a malformed entry, a count that disagrees with the names) is null: the caller then never widens anything. The caller has already established that the stored
+ * reason is `out_of_scope` and what protocol the runner spoke; this reads text only.
+ */
+export function readOutOfScopeFiles(summary: string | null | undefined): OutOfScopeFiles | null {
+  if (typeof summary !== 'string') return null;
+  const lines = summary.split('\n').filter((l) => l.startsWith(OUT_OF_SCOPE_FILES_PREFIX));
+  if (lines.length !== 1) return null;
+  const m = /^out of scope files \(([1-9][0-9]{0,5})\): (.*)$/.exec(lines[0]!);
+  if (m === null) return null;
+  const count = Number(m[1]);
+  let rest = m[2]!;
+  let more = 0;
+  const tail = /(?:^| )\(and ([1-9][0-9]{0,5}) more\)$/.exec(rest);
+  if (tail !== null) {
+    more = Number(tail[1]);
+    rest = rest.slice(0, tail.index);
+  }
+  const files: OutOfScopeFiles['files'] = [];
+  if (rest !== '') {
+    for (const entry of rest.split(', ')) {
+      const parts = entry.split(' ');
+      const kind = parts[0] as OutOfScopeChangeKind;
+      const path = parts[1];
+      if (parts.length !== 2 || !(OUT_OF_SCOPE_CHANGE_KINDS as readonly string[]).includes(kind) || !isPlainScopeFile(path) || files.some((f) => f.path === path)) return null;
+      files.push({ path, kind });
+    }
+  }
+  if (files.length + more !== count) return null;
+  return { count, files, more };
+}
+
+/**
+ * Bug 150: the paths a fix round may be allowed on top of the Spec's list, or null when any condition fails: the line was read in full (count and named paths agree, so no path is unnamed), at least one
+ * path, at most `CHECK_FIX_SCOPE_EXTRA_MAX`, EVERY path `modified` (it exists on the default branch at the run's base: the runner reads that from the merge-base) and EVERY path a widenable test file by the one
+ * rule (`isWidenableTestFile`: a test file, never under `.github`). One bad path refuses the whole set.
+ */
+export function widenablePaths(read: OutOfScopeFiles | null): string[] | null {
+  if (read === null || read.files.length === 0 || read.files.length !== read.count || read.files.length > CHECK_FIX_SCOPE_EXTRA_MAX) return null;
+  if (!read.files.every((f) => f.kind === 'modified' && isWidenableTestFile(f.path))) return null;
+  return read.files.map((f) => f.path).sort();
+}
+
+/** The run event that records one widening of a build's file list: its receipt, and the marker that the item has used its one. */
+export const SCOPE_WIDENED_EVENT = 'run.scope_widened';
+
+/** Bug 150: the plain sentence a person reads for a widening, in activity. `paths` are test files already validated. */
+export function scopeWidenedSentence(paths: readonly string[]): string {
+  const shown = paths.slice(0, 10).join(', ');
+  const more = paths.length > 10 ? ` (and ${String(paths.length - 10)} more)` : '';
+  return `Added ${String(paths.length)} existing test ${paths.length === 1 ? 'file' : 'files'} to this build's file list: ${shown}${more}. The check had not run because the change touched ${paths.length === 1 ? 'it' : 'them'}; a new round was started so it runs now.`;
 }

@@ -315,11 +315,11 @@ describe("the overlap facts (overlap_facts_v1)", () => {
   const ordered = (over: Record<string, unknown> = {}) => ({ verdict: "ok", tip_sha: A, behind: true, overlap: true, ...over });
   const facts = (over: Record<string, unknown> = {}) => ({ verdict: "conflict_platform", paths: ["src/a.ts"], base_sha: A, base_ref: "main", ...over });
   const ok = (over: Record<string, unknown>) => PlaneMergeVerifyMessage.safeParse(verify(over)).success;
-  it("is a hello capability, once, and the protocol version does not move", () => {
+  it("is a hello capability, once, and the protocol version is the current one (31)", () => {
     expect(OVERLAP_FACTS_CAPABILITY).toBe("overlap_facts_v1");
     expect(RUNNER_CAPABILITIES).toContain(OVERLAP_FACTS_CAPABILITY);
     // 20 after the engine bridge.
-    expect(CURRENT_PROTOCOL_VERSION).toBe(30);
+    expect(CURRENT_PROTOCOL_VERSION).toBe(31);
     const hello = { protocol_version: 1, binary_version: "0.1.0", model_auth_present: true, isolation: "container" };
     expect(HelloMessage.safeParse({ ...hello, capabilities: ["ordered_facts_v1", "overlap_facts_v1"] }).success).toBe(true);
     expect(HelloMessage.safeParse({ ...hello, capabilities: ["overlap_facts_v1", "overlap_facts_v1"] }).success).toBe(false);

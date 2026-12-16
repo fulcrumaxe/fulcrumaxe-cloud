@@ -34,7 +34,7 @@
 import { createHash } from "node:crypto";
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, rmdirSync, rmSync, unlinkSync, writeSync, type Stats } from "node:fs";
 import path from "node:path";
-import { CHECK_FAILED_FILE_CHARS, CHECK_HEADER_END, CHECK_FAILED_FILES_MAX, CHECK_SUMMARY_MAX_BYTES, redactShapes, type Check, type CheckNotRunReason, type DoneCheck } from "@fulcrumaxe/runner-protocol";
+import { CHECK_FAILED_FILE_CHARS, CHECK_HEADER_END, OUT_OF_SCOPE_FILES_PREFIX, isWidenableTestFile, type OutOfScopeChangeKind, CHECK_FAILED_FILES_MAX, CHECK_SUMMARY_MAX_BYTES, redactShapes, type Check, type CheckNotRunReason, type DoneCheck } from "@fulcrumaxe/runner-protocol";
 import type { InstallCapture } from "./engineKit.js";
 import { GitPathError, guardConfigEnv, type GitCapture } from "./git.js";
 import { gitEnv, type CleanEnvOptions } from "../job/cleanEnv.js";
@@ -267,6 +267,65 @@ export function changedFilesLine(files: readonly string[] | null): string {
   }
   const left = all.length - shown.length;
   return `changed files (${String(all.length)}): ${shown.join(", ")}${left === 0 ? "" : `${shown.length === 0 ? "" : " "}(and ${String(left)} more)`}\n`;
+}
+
+/** What the runner knows of a changed path: `modified` (it exists at the base and still does), `added` (it is new), anything else (deleted, a type change) is only counted. */
+export type ChangeKinds = ReadonlyMap<string, OutOfScopeChangeKind | "other">;
+
+/**
+ * Bug 150: the summary line naming the out-of-scope paths of a check the runner did not run: `out of scope files (N): modified a.test.ts, added b.ts (and K more)`. The same closed shape as
+ * `changedFilesLine`: only a plain name (`NAMED_FILE`) of a test file (`isWidenableTestFile`: no other path name leaves the machine, it is only counted) that survives redaction unchanged and whose kind is `modified` or `added` is named, sorted, at most `CHANGED_FILES_MAX` of them and
+ * `CHANGED_FILES_BYTES` bytes; every other path is counted in `(and K more)`, N counting all of them. A path whose redacted form differs from itself is never named (a name the cloud could not match).
+ * "" when there is nothing outside.
+ */
+export function outOfScopeFilesLine(outside: readonly string[], kinds: ChangeKinds | null): string {
+  const all = [...new Set(outside)].sort();
+  if (all.length === 0) return "";
+  const shown: string[] = [];
+  let bytes = 0;
+  for (const file of all) {
+    const kind = kinds?.get(file);
+    if ((kind !== "modified" && kind !== "added") || !isWidenableTestFile(file) || !NAMED_FILE.test(file) || shown.length >= CHANGED_FILES_MAX || redactShapes(file) !== file) continue;
+    bytes += Buffer.byteLength(file) + kind.length + 3;
+    if (bytes > CHANGED_FILES_BYTES) break;
+    shown.push(`${kind} ${file}`);
+  }
+  const left = all.length - shown.length;
+  return `${OUT_OF_SCOPE_FILES_PREFIX}${String(all.length)}): ${shown.join(", ")}${left === 0 ? "" : `${shown.length === 0 ? "" : " "}(and ${String(left)} more)`}\n`;
+}
+
+/**
+ * Bug 150: reads `git diff --raw -z --no-renames` into change kinds: `:OLDMODE NEWMODE OLDSHA NEWSHA STATUS` NUL PATH NUL, repeated. A submodule entry (mode 160000) or a symbolic link (120000) on either side is
+ * `other`, so it is counted and never named (a workspace holding a nested repository is refused by the guarded git before this is reached; this keeps a gitlink out of a widening even so). M is modified, A added.
+ */
+export function parseRawChangeKinds(raw: string): Map<string, OutOfScopeChangeKind | "other"> {
+  const out = new Map<string, OutOfScopeChangeKind | "other">();
+  const parts = raw.split("\0");
+  for (let i = 0; i + 1 < parts.length; i += 2) {
+    const header = parts[i]!.match(/^:(\d{6}) (\d{6}) [0-9a-f]+ [0-9a-f]+ ([A-Z])\d*$/);
+    const name = parts[i + 1]!;
+    if (header === null || name === "") continue;
+    const special = [header[1]!, header[2]!].some((mode) => mode === "160000" || mode === "120000");
+    out.set(name, special ? "other" : header[3] === "M" ? "modified" : header[3] === "A" ? "added" : "other");
+  }
+  return out;
+}
+
+/**
+ * Bug 150: how each changed path stands against `base` (`git diff --raw`: M modified, A added; an untracked new file is added; D, T, a submodule entry and a symbolic link are `other`), read with the daemon's guarded git like
+ * `createChangedFiles`. Null when a call fails, times out or its listing may be cut. A path the base holds and the workspace still holds is `modified`: "existing" is the merge-base's own answer.
+ */
+export function createChangeKinds(capture: GitCapture, envOptions: CleanEnvOptions): (workspace: string, base: string) => Promise<ChangeKinds | null> {
+  return async (workspace, base) => {
+    const session = new HostReadSession();
+    const tracked = await readWorkspaceGit(capture, envOptions, workspace, hostGit("diff", "--raw", "-z", "--no-renames", "--no-ext-diff", "--no-textconv", base, "--"), 30_000, session);
+    const fresh = await readWorkspaceGit(capture, envOptions, workspace, hostGit("ls-files", "-z", "--others", "--exclude-standard"), 30_000, session);
+    if (tracked.code !== 0 || tracked.timedOut || fresh.code !== 0 || fresh.timedOut) return null;
+    if (tracked.stdout.length >= LISTING_CAP_GUARD || fresh.stdout.length >= LISTING_CAP_GUARD) return null;
+    const out = parseRawChangeKinds(tracked.stdout);
+    for (const name of fresh.stdout.split("\0")) if (name !== "") out.set(name, "added");
+    return out;
+  };
 }
 
 /** The workspace's changed paths against `base`, read with the daemon's guarded git (the same guard as `createVcsState`). Null when a call fails or its listing was cut. */

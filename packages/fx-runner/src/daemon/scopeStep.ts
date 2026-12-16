@@ -15,13 +15,13 @@ export interface DerivedWhy { rules: number; candidates: number; reason: string 
  * cloud uses, run again here; nothing is re-expanded), no way to list the changes, a listing git could not give, or a throw. Zero when every changed path is inside it.
  *
  * The matcher is the shared one (`pathsOutsideScope`), never a pattern library of the runner's own. The answer is a hint for the cloud, which judges the pull request itself and stays authoritative:
- * a wrong "outside" costs a skipped check and a run that ends without a pull request, never a pass. Only the count leaves this function; no path is kept or sent.
+ * a wrong "outside" costs a skipped check and a run that ends without a pull request, never a pass. The result is only the count. Bug 150: `onOutside` is told the outside paths in the same call; the job handler names only the test files among them (modified or added) on the summary of the check it did not run, and counts every other path.
  *
  * #751: a changed generated file (the OpenAPI document and client beside a route) is not counted when `verifyDerived` finds it equal to a fresh generator run on the result and its rule's input
  * is in scope; those paths come back in `derivedFresh` so `done` can vouch for them. Without `verifyDerived`, or when it throws or the generators change anything else, nothing is lifted.
  * After a verification the workspace is listed again and the count comes from that second listing, so a generator that wrote an extra file is counted like any other change.
  */
-export async function scopeVerdict(input: { scope: readonly string[] | undefined; changedFiles: ChangedFiles | undefined; workspace: string; base: string; rules?: readonly DerivedFileRule[] | undefined; verifyDerived?: VerifyDerived | undefined }): Promise<{ outside: number; derivedFresh: string[]; derivedWhy?: DerivedWhy } | null> {
+export async function scopeVerdict(input: { scope: readonly string[] | undefined; changedFiles: ChangedFiles | undefined; workspace: string; base: string; rules?: readonly DerivedFileRule[] | undefined; verifyDerived?: VerifyDerived | undefined; onOutside?: ((paths: readonly string[]) => void) | undefined }): Promise<{ outside: number; derivedFresh: string[]; derivedWhy?: DerivedWhy } | null> {
   if (input.scope === undefined || input.changedFiles === undefined) return null;
   const parsed = parseAcceptanceScope([...input.scope]);
   if (parsed.kind !== "known") return null;
@@ -48,6 +48,7 @@ export async function scopeVerdict(input: { scope: readonly string[] | undefined
   };
   const unlifted = (count: number, reason: string): { outside: number; derivedFresh: string[]; derivedWhy?: DerivedWhy } => {
     const w = why(count, count === 0 && rules.length > 0 ? "inputs_not_in_scope" : reason);
+    input.onOutside?.(outside);
     return { outside: outside.length, derivedFresh: [], ...(w === undefined ? {} : { derivedWhy: w }) };
   };
   if (candidates === null || candidates.paths.length === 0) return unlifted(0, "inputs_not_in_scope");
@@ -65,6 +66,7 @@ export async function scopeVerdict(input: { scope: readonly string[] | undefined
   if (second === null) return unlifted(candidates.paths.length, "unreadable");
   const left = pathsOutsideScopeFresh(input.rules ?? [], parsed, second, fresh);
   const derivedFresh = fresh.filter((p) => second.includes(p));
+  input.onOutside?.(left);
   if (derivedFresh.length > 0 || left.length === 0) return { outside: left.length, derivedFresh };
   const w = why(candidates.paths.length, noted ?? "not_equal");
   return { outside: left.length, derivedFresh, ...(w === undefined ? {} : { derivedWhy: w }) };
