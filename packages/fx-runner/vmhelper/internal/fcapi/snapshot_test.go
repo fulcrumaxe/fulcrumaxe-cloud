@@ -2,6 +2,7 @@ package fcapi
 
 import (
 	"encoding/json"
+	"fx-vmhelper/internal/socktest"
 	"io"
 	"net"
 	"net/http"
@@ -20,6 +21,7 @@ type snapFC struct {
 }
 
 func (f *snapFC) serve(t *testing.T) net.Conn {
+	socktest.SkipIfUnixSocketsBlocked(t)
 	t.Helper()
 	dir, _ := filepath.Abs(t.TempDir())
 	ln, err := net.Listen("unix", filepath.Join(dir, "fc.sock"))

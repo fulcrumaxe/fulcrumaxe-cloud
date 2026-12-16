@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"fx-vmhelper/internal/socktest"
 	"net"
 	"os"
 	"path/filepath"
@@ -97,6 +98,7 @@ type rig struct {
 }
 
 func start(t *testing.T, mut func(*Server)) rig {
+	socktest.SkipIfUnixSocketsBlocked(t)
 	t.Helper()
 	dir, err := os.MkdirTemp("", "fxvm") // short: a unix socket path is limited to 108 bytes
 	if err != nil {
@@ -121,6 +123,7 @@ func start(t *testing.T, mut func(*Server)) rig {
 }
 
 func dial(t *testing.T, sock string) net.Conn {
+	socktest.SkipIfUnixSocketsBlocked(t)
 	t.Helper()
 	c, err := net.Dial("unix", sock)
 	if err != nil {
@@ -154,6 +157,7 @@ func code(c protocol.Code) string {
 
 // The peer uid read through a real socket pair is the process's own uid. This needs no root.
 func TestPeerUIDThroughARealSocketPair(t *testing.T) {
+	socktest.SkipIfUnixSocketsBlocked(t)
 	fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -475,6 +479,7 @@ func TestJournalHasOneCleanLinePerRequest(t *testing.T) {
 }
 
 func TestListenChecksTheDirectoryAndTheSocketPath(t *testing.T) {
+	socktest.SkipIfUnixSocketsBlocked(t)
 	me := uint32(os.Getuid())
 	dir, err := os.MkdirTemp("", "fxl")
 	if err != nil {
@@ -541,6 +546,7 @@ func TestListenChecksTheDirectoryAndTheSocketPath(t *testing.T) {
 // of the same name: all of them must survive, and so must the helper's own socket (the next start
 // replaces a stale one).
 func TestCloseNeverUnlinksAFileInAnUnrelatedDirectory(t *testing.T) {
+	socktest.SkipIfUnixSocketsBlocked(t)
 	me := uint32(os.Getuid())
 	base, err := os.MkdirTemp("", "fxc")
 	if err != nil {
@@ -607,6 +613,7 @@ func (f *flaky) Accept() (net.Conn, error) {
 }
 
 func serveOn(t *testing.T, ln net.Listener) (rig, chan error) {
+	socktest.SkipIfUnixSocketsBlocked(t)
 	t.Helper()
 	lb := &lockedBuf{}
 	be := newFake()
@@ -620,6 +627,7 @@ func serveOn(t *testing.T, ln net.Listener) (rig, chan error) {
 
 // EMFILE (or another passing shortage) on accept does not end the service: it backs off and carries on.
 func TestTemporaryAcceptErrorIsRetried(t *testing.T) {
+	socktest.SkipIfUnixSocketsBlocked(t)
 	dir, err := os.MkdirTemp("", "fxa")
 	if err != nil {
 		t.Fatal(err)
@@ -650,6 +658,7 @@ func TestTemporaryAcceptErrorIsRetried(t *testing.T) {
 
 // An accept error that a retry cannot fix still ends the service, so systemd restarts it.
 func TestPermanentAcceptErrorEndsTheService(t *testing.T) {
+	socktest.SkipIfUnixSocketsBlocked(t)
 	dir, err := os.MkdirTemp("", "fxa")
 	if err != nil {
 		t.Fatal(err)

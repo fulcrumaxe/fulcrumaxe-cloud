@@ -3,6 +3,7 @@ package fcapi
 import (
 	"encoding/json"
 	"errors"
+	"fx-vmhelper/internal/socktest"
 	"io"
 	"net"
 	"net/http"
@@ -26,6 +27,7 @@ type fakeFC struct {
 }
 
 func (f *fakeFC) serve(t *testing.T) net.Conn {
+	socktest.SkipIfUnixSocketsBlocked(t)
 	t.Helper()
 	dir, err := filepath.Abs(t.TempDir())
 	if err != nil {
@@ -132,6 +134,7 @@ func TestConfigureRefusesNonPositiveSizesWithoutSending(t *testing.T) {
 
 // raw answers every connection with fixed bytes after reading one request head.
 func raw(t *testing.T, reply string, hold time.Duration) net.Conn {
+	socktest.SkipIfUnixSocketsBlocked(t)
 	t.Helper()
 	dir, _ := filepath.Abs(t.TempDir())
 	ln, err := net.Listen("unix", filepath.Join(dir, "raw.sock"))
