@@ -2526,6 +2526,19 @@ describe("a merge-conflict round for an item with no queue entry", () => {
     expect(world.sleeps).toBe(1);
   });
 
+  // Bug 147: the gate now adds merge_conflict next to a person-merge stop on a conflicting pull request; the round must really start and the stop must still hold after it.
+  it("bug 147: a conflict next to the operator's human-merge lock starts the round through the start step, and after the round the gate stops on the lock again (nothing merges)", async () => {
+    const lockedDirty = { outcome: "ready_human_merges", reasons: ["human_merge_only", "merge_conflict"], status: "posted" };
+    const locked = { outcome: "ready_human_merges", reasons: ["human_merge_only"], status: "posted" };
+    conflict.start = [{ state: "started" }];
+    conflict.looks = [{ state: "passed", headSha: H2 }];
+    const t = setup(fresh({ gates: [lockedDirty, locked] }));
+    expect(await workItemAdvanceWorkflow(ARGS)).toEqual({ status: "ready_human_merges", detail: "human_merge_only" });
+    expect(conflict.starts).toBe(1);
+    expect(t.worker.advanceMergeGate).toHaveBeenCalledTimes(2);
+    expect(events()).toContain("advance.merge_conflict");
+  });
+
   it("other gate stops are untouched: only merge_conflict starts a round", async () => {
     conflict.start = [{ state: "started" }];
     setup(fresh({ gates: [{ outcome: "ready_human_merges", reasons: ["branch_behind"], status: "posted" }] }));
