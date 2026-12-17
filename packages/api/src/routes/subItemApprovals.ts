@@ -6,7 +6,8 @@ import { SubItemApprovalError, type SubItemApprovalResult } from "@fx/core/src/d
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { ApiError } from "../errors.js";
 import type { RouteEntry } from "../registry.js";
-import { UUID_RE, idParamsSchema, notFound } from "./run-actions.js";
+import { announceNewRunAction } from "@fx/core/src/runActions/request.js";
+import { UUID_RE, idParamsSchema, notFound, runActionDeps } from "./run-actions.js";
 
 /** What approving a sub-item needs from the worker: it runs on the receipt login's pool, which this package never holds. */
 export type SubItemApprover = (input: {
@@ -107,6 +108,13 @@ export const subItemApprovalRoutes: RouteEntry[] = [
       try {
         const done = await approve({ principal: { accountId, userId, ...(tokenId ? { tokenId } : {}) }, workItemId: id, key });
         if (done.replayed) ctx.markReplayed?.();
+        // D#587 bug 169: an Approve that filed a start (a planned PR's launch, a fix round's re-entry) wrote a run-action row inside the worker's transaction. Nothing else tells the
+        // run-action sweep: its gate skips until the 30-minute backstop unless the marker is set or the kick arrives. Announce it like every other path that files one (a hint after the commit).
+        if (done.advanceActionId !== null) {
+          const signal = runActionDeps.getRunActionSignal();
+          if (signal) await announceNewRunAction({ signal }, { actionId: done.advanceActionId, accountId, kind: "advance_work_item" });
+          else void markWorkPending("run-action-sweep");
+        }
         return { work_item_id: id, key, receipt_id: done.receiptId, spec_version_id: done.specVersionId, withdrawn_asks: done.withdrawnAsks };
       } catch (error) {
         if (error instanceof SubItemApprovalError) throw new ApiError(error.status, error.code, MESSAGES[error.code] ?? "this approval is not available");
