@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Pool, PoolClient } from 'pg';
 import { createPool } from '@fx/db/src/pool.js';
-import { setPendingHooks } from '@fx/core/src/pendingWork.js';
+import { finishTick, readTickGate, setPendingHooks } from '@fx/core/src/pendingWork.js';
 import { seedAccount, type SeedRefs } from '@fx/db/test/helpers/seed.js';
 import { plannedFixture } from '@fx/db/test/helpers/plannedChildren.js';
 import { approveSubItem } from '@fx/core/src/decisions/approveSubItem.js';
@@ -215,6 +215,39 @@ describe('D#483 S5-b2a: approval routes', () => {
       expect(Number((await admin.query(`SELECT count(*) n FROM decision_receipts WHERE work_item_id = $1 AND sub_item_key = 'api'`, [p.parent])).rows[0].n)).toBe(0);
       // A missing Idempotency-Key is still a 400 first, and a member or token is still refused before the guard.
       expect((await approveSub(owner, p.parent, 'api', { key: null })).status).toBe(400);
+    });
+
+    /** D#587 bug 169 (staging 12-17): the card's Start answered 200 "Started" and the run waited for the 30-minute backstop, because nothing told the run-action sweep's gate. */
+    describe.each([['with the run-action signal', true], ['with no signal registered', false]])('a planned PR start %s', (_label, withSignal) => {
+      it('makes the run-action sweep connect on its next tick (the gate reads a marker)', async () => {
+        const marks = new Map<string, number>();
+        setPendingHooks({ store: { get: async (key) => marks.get(key) ?? null, set: async (key, value) => { marks.set(key, value); }, delete: async (key) => { marks.delete(key); } } });
+        const prevApprover = subItemApprovalDeps.getApprover;
+        const prevSignal = runActionDeps.getRunActionSignal;
+        const room = async () => ({ fits: true, remainingUsd: 100, priceUsd: 1 });
+        subItemApprovalDeps.getApprover = async () => (input) => approveSubItem({ pool: receiptPool, principal: input.principal, child: { buildSupported: true, room } }, { workItemId: input.workItemId, key: input.key });
+        if (!withSignal) runActionDeps.getRunActionSignal = () => null;
+        try {
+          const p = await plannedFixture(admin, appUserPool);
+          const owner: Identity = { accountId: p.t.accountId, userId: p.t.userId };
+          // The sweep connected a moment ago and nothing is pending: the real gate skips (this is what the staging log showed every tick).
+          const now = Date.now();
+          await finishTick(await readTickGate('run-action-sweep', now - 1000), null, now - 1000);
+          expect(await readTickGate('run-action-sweep', now)).toMatchObject({ connect: false, reason: 'none', marker: 'miss' });
+
+          signals.length = 0;
+          const res = await approveSub(owner, p.parent, 'api');
+          expect(res.status).toBe(200);
+          const rows = (await admin.query(`SELECT id FROM run_action_requests WHERE account_id = $1 AND kind = 'advance_work_item' AND target_id = $2`, [p.t.accountId, p.kids.api])).rows;
+          expect(rows).toHaveLength(1);
+          expect(await readTickGate('run-action-sweep', Date.now() + 1000)).toMatchObject({ connect: true, reason: 'marker', marker: 'hit' });
+          if (withSignal) expect(signals).toHaveLength(1);
+        } finally {
+          subItemApprovalDeps.getApprover = prevApprover;
+          runActionDeps.getRunActionSignal = prevSignal;
+          setPendingHooks(null);
+        }
+      });
     });
 
     it('is a 503 while no worker is available', async () => {
