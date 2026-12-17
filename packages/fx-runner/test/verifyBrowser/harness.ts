@@ -1,6 +1,7 @@
 import { PassThrough } from "node:stream";
 import { ToolError, type DriverConfig, type PageDriver } from "../../src/verifyBrowser/driver.js";
 import { startVerifyBrowserServer, type ServerOptions } from "../../src/verifyBrowser/server.js";
+import type { DownloadProof } from "../../src/verifyBrowser/download.js";
 import type { RawElement } from "../../src/verifyBrowser/snapshot.js";
 import { tmpRoot } from "../helpers/tmpRoot.js";
 import { tempDir } from "../helpers/tempTree.js";
@@ -8,7 +9,7 @@ import { tempDir } from "../helpers/tempTree.js";
 export const BASE = "https://app.example.test";
 
 export interface FakePage {
-  elements: Array<Partial<RawElement> & { name: string; goes?: string }>;
+  elements: Array<Partial<RawElement> & { name: string; goes?: string; proof?: DownloadProof }>;
   text: string;
 }
 
@@ -74,6 +75,14 @@ export class FakeDriver implements PageDriver {
       this.refs.clear();
     }
   }
+  /** A download control answers with the proof it was given; one without a proof is a control that downloads nothing. A file picker is refused, as in the real driver. */
+  async downloadCheck(ref: string): Promise<DownloadProof> {
+    const e = this.el(ref);
+    this.calls.push(`download_check ${ref}`);
+    if (e.type === "file") throw new ToolError("refused_element");
+    if (e.proof === undefined) throw new ToolError("no_download_seen");
+    return e.proof;
+  }
   async fill(ref: string, _text: string): Promise<void> {
     const e = this.el(ref);
     if (["password", "file", "hidden"].includes(e.type ?? "")) throw new ToolError("refused_element");
@@ -92,6 +101,16 @@ export class FakeDriver implements PageDriver {
   }
   async textOf(ref: string): Promise<string> {
     return this.el(ref).name;
+  }
+  /** Writes the fake app saw; a test sets it, as the real driver's route would count them. */
+  writeCount = 0;
+  /** What the fake app's page did that a write count cannot see; a test sets it. */
+  act = { socketEvents: 0, socketsOpen: 0, inFlight: 0, lastWriteAgoMs: null as number | null };
+  activity(): { socketEvents: number; socketsOpen: number; inFlight: number; lastWriteAgoMs: number | null } {
+    return this.act;
+  }
+  writes(): number {
+    return this.writeCount;
   }
   blocked(): { requests: number; navigations: number } {
     return { requests: this.blockedReq, navigations: this.blockedNav };

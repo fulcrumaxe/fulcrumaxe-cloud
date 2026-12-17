@@ -64,6 +64,11 @@ export interface JourneyResult {
   console_errors: number;
   undo_checked: boolean;
   reloaded: boolean;
+  /**
+   * Bug 175 (D#587): how many state-changing requests (POST, PUT, PATCH, DELETE) the app saw from the verify browser while this journey was checked, counted by the runner's own browser driver and
+   * written into the answer by its server, never by the model. Absent means not observed (an older runner, another browser method, no browser): the text classification decides then, as before.
+   */
+  writes_seen?: number;
 }
 
 /** The moves a row may make: the same graph the table's trigger holds. A finished row has none. */
@@ -424,12 +429,18 @@ export async function finishVerifyRow(client: PoolClient, accountId: string, row
 }
 
 /**
- * A pass that shows its work: some step states what the tester did and either the page fact that showed it or a number, with an undo check and, unless the journey is view-only, a reload.
+ * A pass that shows its work: some step states what the tester did and either the page fact that showed it or a number, with an undo check and, unless nothing could have been saved, a reload.
  * A number or a page fact without a stated action is not evidence. The one definition; the answer rules and the store both use it.
+ *
+ * Whether a reload is needed is decided by what the journey DID when the runner observed it (bug 175): `writes_seen` is the count of state-changing requests the browser sent to the app. 0 means
+ * nothing was written, so there is nothing a reload could show (a filter, a window, a download): no reload is needed. Any more than 0, even a POST that only reads (a search or GraphQL call), needs
+ * the reload, which errs safe. When the count was not observed (an older runner, another browser method, a stored answer from before the field) the text classification decides as it always did
+ * (D#749): a view-only journey needs no reload, any other classification, or none, is persisted and needs one.
  */
 export function isEvidencedPass(r: JourneyResult, persistence?: unknown): boolean {
-  // D#749: a view-only journey (a filter, a sort, a reading) cannot give reload evidence, so it needs none. Any other classification, or none, is persisted: a reload is required.
-  return r.result === 'pass' && r.undo_checked === true && (readPersistence(persistence) === 'view_only' || r.reloaded === true)
+  const observed = typeof r.writes_seen === 'number' && Number.isInteger(r.writes_seen) && r.writes_seen >= 0;
+  const needsReload = observed ? r.writes_seen! > 0 : readPersistence(persistence) !== 'view_only';
+  return r.result === 'pass' && r.undo_checked === true && (!needsReload || r.reloaded === true)
     && r.steps.some((s) => s.did.trim() !== '' && (s.dom_fact.trim() !== '' || typeof s.number === 'number'));
 }
 

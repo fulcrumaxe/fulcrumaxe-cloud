@@ -7,7 +7,7 @@ import { JOURNEY_RESULTS, type JourneyResult, type JourneyResultWord } from '@fx
  *   { "journeys": [ { "id": "c1", "result": "pass" | "fail" | "blocked", "steps": [ { "did": "...", "dom_fact": "...", "number": 3 } ],
  *                    "console_errors": 0, "undo_checked": true, "reloaded": true } ] }
  *
- * Every key is required except a step's `number` and the top-level `signed_in_as` (a string of 1 to 100 characters with no control character, written only by the trusted verify server) and `signed_in_as_unavailable` (the one word `sign_in_expired`, the same writer, never beside `signed_in_as`); any other key, at any depth, rejects the whole envelope. An answer over one megabyte is rejected unread.
+ * Every key is required except a step's `number`, the top-level `writes_seen` (an object of journey id to the whole number of state-changing requests the verify server's browser saw, written only by it) and the top-level `signed_in_as` (a string of 1 to 100 characters with no control character, written only by the trusted verify server) and `signed_in_as_unavailable` (the one word `sign_in_expired`, the same writer, never beside `signed_in_as`); any other key, at any depth, rejects the whole envelope. An answer over one megabyte is rejected unread.
  * What a page showed (`did`, `dom_fact`) is data: it is cut, stripped of control and invisible characters and markdown links, and kept as text. It never
  * decides anything and nothing here forwards it to a prompt.
  */
@@ -22,7 +22,9 @@ export type ParsedEnvelope = { ok: true; journeys: JourneyResult[]; signedInAs?:
 
 const TOP_REQUIRED = ['journeys'];
 /** `signed_in_as` is optional and written only by the trusted verify server (the account it read from the signed-in browser), never by the model. */
-const TOP_KEYS = ['journeys', 'signed_in_as', 'signed_in_as_unavailable'];
+const TOP_KEYS = ['journeys', 'signed_in_as', 'signed_in_as_unavailable', 'writes_seen'];
+/** Bug 175: `writes_seen` is optional and written only by the trusted verify server: for each journey it names, the count of state-changing requests its browser sent to the app (a whole number, at most this). */
+export const MAX_WRITES_SEEN = 1_000_000_000;
 /** The only value `signed_in_as_unavailable` may hold (D#749 VERIFY-SIGNIN-EXPIRY): written only by the trusted verify server when the app's identity route gave the saved sign-in no account. */
 export const SIGNED_IN_AS_UNAVAILABLE = 'sign_in_expired';
 export const MAX_SIGNED_IN_AS = 100;
@@ -108,6 +110,14 @@ export function parseEnvelope(raw: unknown): ParsedEnvelope {
       cleanSteps.push(out);
     }
     journeys.push({ id, result: result as JourneyResultWord, steps: cleanSteps, console_errors: consoleErrors as number, undo_checked: undoChecked, reloaded });
+  }
+  if (Object.hasOwn(value, 'writes_seen')) {
+    const w = value.writes_seen;
+    if (!isObject(w)) return { ok: false, rejection: 'bad_value' };
+    for (const [id, n] of Object.entries(w)) {
+      if (!seen.has(id) || typeof n !== 'number' || !Number.isInteger(n) || n < 0 || n > MAX_WRITES_SEEN) return { ok: false, rejection: 'bad_value' };
+    }
+    for (const j of journeys) if (Object.hasOwn(w, j.id)) j.writes_seen = w[j.id] as number;
   }
   return { ok: true, journeys, ...(signedInAs === undefined ? {} : { signedInAs }), ...(signInUnavailable ? { signInUnavailable: true as const } : {}) };
 }

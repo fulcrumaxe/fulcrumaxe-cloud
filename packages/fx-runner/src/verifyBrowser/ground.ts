@@ -12,6 +12,8 @@ const MAX_STEP_TEXT = 300;
 const MAX_CONSOLE_ERRORS = 100_000;
 const JOURNEY_ID = /^[a-z][a-z0-9_]{0,39}$/;
 const RESULTS = ["pass", "fail", "blocked"];
+/** The most writes one journey may report (the cloud's parse holds the same bound). */
+const MAX_WRITES_SEEN = 1_000_000_000;
 const JOURNEY_KEYS = ["id", "result", "steps", "console_errors", "undo_checked", "reloaded"];
 
 /** The signed-in account's GitHub login, as the server recorded it: 1 to 100 characters, no control character. */
@@ -66,7 +68,13 @@ export function groundAnswer(raw: unknown, trace: Pick<Trace, "sawFact" | "sawNu
     if (opts.signedInAs !== true) return { ok: false, reason: "signed_in_as_unavailable_not_allowed" };
     if (value.signed_in_as_unavailable !== SIGNED_IN_AS_UNAVAILABLE || Object.hasOwn(value, "signed_in_as")) return { ok: false, reason: "bad_value" };
   }
-  if (!isObject(value) || !onlyKeys(value, ["journeys", "signed_in_as", "signed_in_as_unavailable"], ["journeys"]) || !Array.isArray(value.journeys) || value.journeys.length > MAX_JOURNEYS) return { ok: false, reason: "bad_shape" };
+  // Bug 175: the count of writes per journey is the server's, like the account: the model's own answer never carries one, the runner's reader of the finished file accepts it.
+  if (isObject(value) && Object.hasOwn(value, "writes_seen")) {
+    if (opts.signedInAs !== true) return { ok: false, reason: "writes_seen_not_allowed" };
+    const w = value.writes_seen;
+    if (!isObject(w) || Object.entries(w).some(([id, n]) => !JOURNEY_ID.test(id) || typeof n !== "number" || !Number.isInteger(n) || n < 0 || n > MAX_WRITES_SEEN)) return { ok: false, reason: "bad_value" };
+  }
+  if (!isObject(value) || !onlyKeys(value, ["journeys", "signed_in_as", "signed_in_as_unavailable", "writes_seen"], ["journeys"]) || !Array.isArray(value.journeys) || value.journeys.length > MAX_JOURNEYS) return { ok: false, reason: "bad_shape" };
   const seen = new Set<string>();
   for (const [j, entry] of value.journeys.entries()) {
     if (!isObject(entry) || !onlyKeys(entry, JOURNEY_KEYS, JOURNEY_KEYS)) return { ok: false, reason: `journey ${j}: bad_shape` };

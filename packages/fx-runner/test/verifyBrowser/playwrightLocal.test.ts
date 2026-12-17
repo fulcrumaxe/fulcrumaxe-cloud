@@ -3,7 +3,7 @@ import path from "node:path";
 import { PassThrough } from "node:stream";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { parseEnvelope } from "../../../pipeline/src/verify/envelope.js";
-import { BROWSER_PLAYWRIGHT_CAPABILITY, DEPLOY_VERIFIER_DENIED_BROWSER_TOOLS, DEPLOY_VERIFIER_PLAYWRIGHT_BROWSER_TOOLS, DEPLOY_VERIFIER_ROLE, type BrowserMethod } from "@fulcrumaxe/runner-protocol";
+import { BROWSER_PLAYWRIGHT_CAPABILITY, DEPLOY_VERIFIER_DENIED_BROWSER_TOOLS, DEPLOY_VERIFIER_PLAYWRIGHT_BROWSER_TOOLS, DEPLOY_VERIFIER_PLAYWRIGHT_EXTRA_TOOLS, DEPLOY_VERIFIER_ROLE, type BrowserMethod } from "@fulcrumaxe/runner-protocol";
 import { runCli } from "../../src/cli.js";
 import { readSignInState } from "../../src/daemon/signInState.js";
 import { verifyLoginCommand, type VerifyLoginHost } from "../../src/commands/verifyLogin.js";
@@ -83,7 +83,7 @@ describe("the MCP file and the command line, per method and role", () => {
   it("the playwright job's settings allow the twelve fxverify tools, and still deny the five Chrome extension tools", () => {
     const ws = path.join(root, "ws");
     const s = settingsFor(DEPLOY_VERIFIER_ROLE, SANDBOX, ws, protectedList, [], undefined, undefined, "playwright_runner") as { permissions: { allow: string[]; deny: string[] } };
-    expect(s.permissions.allow).toEqual([...DEPLOY_VERIFIER_PLAYWRIGHT_BROWSER_TOOLS]);
+    expect(s.permissions.allow).toEqual([...DEPLOY_VERIFIER_PLAYWRIGHT_BROWSER_TOOLS, ...DEPLOY_VERIFIER_PLAYWRIGHT_EXTRA_TOOLS]);
     expect(s.permissions.allow.join(" ")).not.toMatch(/claude-in-chrome|Bash|Edit|Write/);
     expect(s.permissions.deny).toEqual(expect.arrayContaining([...DEPLOY_VERIFIER_DENIED_BROWSER_TOOLS]));
   });

@@ -6,7 +6,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { buildSync } from "esbuild";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { DEPLOY_VERIFIER_PLAYWRIGHT_BROWSER_TOOLS, DEPLOY_VERIFIER_ROLE, FXVERIFY_TOOL_PREFIX } from "@fulcrumaxe/runner-protocol";
+import { DEPLOY_VERIFIER_PLAYWRIGHT_BROWSER_TOOLS, DEPLOY_VERIFIER_PLAYWRIGHT_EXTRA_TOOLS, DEPLOY_VERIFIER_ROLE, FXVERIFY_TOOL_PREFIX } from "@fulcrumaxe/runner-protocol";
 import { readVerifyAnswer } from "../../src/daemon/answerFile.js";
 import { mcpConfigFor } from "../../src/engines/claude/settingsFile.js";
 import { findChromium } from "../../src/verifyBrowser/driver.js";
@@ -127,7 +127,8 @@ describe.skipIf(EXE === undefined)("the fxverify server started from the MCP ent
     const init = await rpc("initialize", { protocolVersion: "2025-06-18" });
     expect(init).toMatchObject({ result: { serverInfo: { name: "fxverify" } } });
     const names = (await rpc("tools/list")).result!.tools!.map((t) => `${FXVERIFY_TOOL_PREFIX}${t.name}`);
-    expect([...names].sort()).toEqual([...DEPLOY_VERIFIER_PLAYWRIGHT_BROWSER_TOOLS].sort());
+    // The twelve signed tools, plus the runner-only `download_check` (bug 175), which is outside the signed list on purpose.
+    expect([...names].sort()).toEqual([...DEPLOY_VERIFIER_PLAYWRIGHT_BROWSER_TOOLS, ...DEPLOY_VERIFIER_PLAYWRIGHT_EXTRA_TOOLS].sort());
   });
 
   it.skipIf(NO_SANDBOX)("drives a real page through the tools and produces a grounded answer.json the daemon's reader accepts", async () => {
@@ -151,12 +152,14 @@ describe.skipIf(EXE === undefined)("the fxverify server started from the MCP ent
     expect(existsSync(path.join(jobDir, "answer.json"))).toBe(false);
 
     const grounded = { journeys: [{ id: "orders", result: "pass", steps: [{ did: "added one and reloaded", dom_fact: "Total: 4", number: 4 }], console_errors: 0, undo_checked: false, reloaded: true }] };
+    // A write seen under 500 ms before the answer is not yet settled, so the count would be unknown; let it settle first.
+    await new Promise((resolve) => setTimeout(resolve, 700));
     expect(await call("submit_answer", { envelope: grounded })).toEqual({ text: "answer accepted", isError: false });
     expect(statSync(path.join(jobDir, "answer.json")).mode & 0o777).toBe(0o600);
     // The daemon's reader takes that file as the job's answer, and the cookie of the storage state is what let the page load.
     // The server recorded the account itself, through the browser context's request API, which carried the saved session's cookie (the model never sent a signed_in_as).
-    expect(JSON.parse(readFileSync(path.join(jobDir, "answer.json"), "utf8"))).toEqual({ ...grounded, signed_in_as: "octo-cat" });
-    expect(readVerifyAnswer(jobsDir, RUN, process.getuid?.())).toEqual({ ...grounded, signed_in_as: "octo-cat" });
+    expect(JSON.parse(readFileSync(path.join(jobDir, "answer.json"), "utf8"))).toEqual({ ...grounded, signed_in_as: "octo-cat", writes_seen: { orders: 1 } });
+    expect(readVerifyAnswer(jobsDir, RUN, process.getuid?.())).toEqual({ ...grounded, signed_in_as: "octo-cat", writes_seen: { orders: 1 } });
     expect(total).toBe(4);
   }, 60_000);
 

@@ -4,6 +4,7 @@ import type { Browser, BrowserContext, Page } from "playwright-core";
 import type { LoginSession } from "../commands/verifyLogin.js";
 import { identityGetter, signedInAs } from "./identity.js";
 import { loadPlaywright } from "./loadPlaywright.js";
+import { isDownloadResponse, proofFromHeaders, type DownloadProof } from "./download.js";
 import { readScopedState } from "./stateScope.js";
 import { headersWithBypass } from "./bypass.js";
 import { hostRulesArg, isAllowedUrl, type BasePin } from "./pin.js";
@@ -52,6 +53,8 @@ export const NAVIGATION_MS = 30_000;
 const ENV_ALLOWLIST = ["PATH", "LANG", "LC_ALL", "TZ", "FONTCONFIG_FILE", "FONTCONFIG_PATH"];
 const KEYS = new Set(["Enter", "Escape", "Tab"]);
 const REF = /^e[1-9]\d{0,3}$/;
+/** The methods that change state on the server. A POST that only reads (a search or GraphQL call) counts too: it errs on the side of asking for a reload. */
+const WRITE_METHODS: ReadonlySet<string> = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 /** No window.open, target=_blank link or form target opens a page: a second page would have no redirect check of its own. */
 export const NO_POPUPS_FLAG = "--block-new-web-contents";
 /** Loopback goes through the proxy too (the browser would otherwise bypass it for 127.0.0.1, localhost and ::1). */
@@ -77,10 +80,26 @@ export interface PageDriver {
   choose(ref: string, option: string): Promise<void>;
   press(key: string): Promise<void>;
   reload(): Promise<void>;
+  /**
+   * Bug 175: clicks a download control and reports what the HEADERS of the file response said (status, media type, file name, length). Same-origin responses only; the response is aborted once its
+   * headers are in, so no body is read and no file is saved. Throws `no_download_seen` when no download response comes.
+   */
+  downloadCheck(ref: string): Promise<DownloadProof>;
   waitText(text: string, ms: number): Promise<boolean | string>;
   textOf(ref: string): Promise<string>;
   /** Requests the route refused: all of them, and the ones that were page navigations. */
   blocked(): { requests: number; navigations: number };
+  /**
+   * Bug 175: how many state-changing requests (POST, PUT, PATCH, DELETE) the page has sent to the app since the browser started, counted by the driver's own request route, never from page or model
+   * text. Page loads, script and style fetches and every other GET or HEAD are not writes. A request to another origin is refused and counted as blocked, not here.
+   */
+  writes(): number;
+  /**
+   * What the write count cannot see, for the server to mark a journey's count unknown (bug 175): `socketEvents` rises when a same-origin WebSocket is opened or a worker starts or a frame is sent through one (a socket
+   * can save without any request the route counts), `socketsOpen` is how many such channels are open now (same-origin sockets, and every dedicated or service worker that is alive, since a worker can open channels the driver does not see), `inFlight` is the app requests started and not yet finished, and `lastWriteAgoMs` is the time
+   * since the last counted write (null if none).
+   */
+  activity(): { socketEvents: number; socketsOpen: number; inFlight: number; lastWriteAgoMs: number | null };
   /** The GitHub login the saved session is signed in as, from the app's own identity route (identity.ts), or undefined when the lookup gives nothing usable. Never throws. */
   identity(): Promise<string | undefined>;
   close(): Promise<void>;
@@ -205,6 +224,11 @@ export async function launchDriver(cfg: DriverConfig): Promise<PageDriver> {
     context.setDefaultTimeout(ACTION_MS);
     context.setDefaultNavigationTimeout(NAVIGATION_MS);
     let blockedRequests = 0;
+    let writesSeen = 0;
+    let lastWriteAt: number | undefined;
+    let socketEvents = 0;
+    let socketsOpen = 0;
+    const inFlight = new Set<unknown>();
     let blockedNavigations = 0;
     const recordBlocked = (pageLoad: boolean): void => {
       blockedRequests += 1;
@@ -213,17 +237,63 @@ export async function launchDriver(cfg: DriverConfig): Promise<PageDriver> {
     await context.addInitScript(NO_WEBRTC_SCRIPT);
     await context.route("**/*", async (route) => {
       const request = route.request();
-      if (isAllowedUrl(request.url(), cfg.base)) return cfg.bypassSecret === undefined ? route.continue() : route.continue({ headers: headersWithBypass(request.headers(), request.url(), cfg.base, cfg.bypassSecret) });
+      if (isAllowedUrl(request.url(), cfg.base)) {
+        if (WRITE_METHODS.has(request.method())) {
+          writesSeen += 1;
+          lastWriteAt = Date.now();
+        }
+        return cfg.bypassSecret === undefined ? route.continue() : route.continue({ headers: headersWithBypass(request.headers(), request.url(), cfg.base, cfg.bypassSecret) });
+      }
       recordBlocked(request.isNavigationRequest());
       return route.abort("blockedbyclient");
     });
     // A WebSocket is not a request the route sees. Its address is judged here as the http(s) origin it would be, and nothing else is connected.
+    context.on("request", (r) => void inFlight.add(r));
+    context.on("requestfinished", (r) => void inFlight.delete(r));
+    context.on("requestfailed", (r) => void inFlight.delete(r));
     await context.routeWebSocket(/.*/, (socket) => {
-      if (isAllowedUrl(socket.url().replace(/^ws/, "http"), cfg.base)) return void socket.connectToServer();
+      if (isAllowedUrl(socket.url().replace(/^ws/, "http"), cfg.base)) {
+        // Frames are forwarded by hand so each one the page sends is seen: a frame may be a save, and the count of writes cannot tell.
+        socketEvents += 1;
+        socketsOpen += 1;
+        let closed = false;
+        const closeOnce = (): void => {
+          if (!closed) {
+            closed = true;
+            socketsOpen -= 1;
+          }
+        };
+        const server = socket.connectToServer();
+        socket.onMessage((m) => {
+          socketEvents += 1;
+          server.send(m);
+        });
+        server.onMessage((m) => socket.send(m));
+        socket.onClose((code, reason) => {
+          closeOnce();
+          void server.close({ code, reason }).catch(() => undefined);
+        });
+        server.onClose((code, reason) => {
+          closeOnce();
+          void socket.close({ code, reason }).catch(() => undefined);
+        });
+        return;
+      }
       recordBlocked(false);
       return void socket.close();
     });
+    // A worker can open sockets and make requests the driver cannot fully see (a socket opened inside a dedicated worker does not pass routeWebSocket), so while any worker is alive the
+    // channels are not fully seen: it counts as an open channel until it closes, and its start is an event. A service worker (blocked, so defensive) is counted the same way.
+    const watchWorker = (worker: { on(event: "close", cb: () => void): unknown }): void => {
+      socketEvents += 1;
+      socketsOpen += 1;
+      worker.on("close", () => {
+        socketsOpen -= 1;
+      });
+    };
+    context.on("serviceworker", watchWorker);
     const page: Page = await context.newPage();
+    page.on("worker", watchWorker);
     // Second layer behind the flag: any other page is closed at once, and every tool acts on this first page only.
     context.on("page", (other) => {
       if (other !== page) void other.close().catch(() => undefined);
@@ -232,7 +302,29 @@ export async function launchDriver(cfg: DriverConfig): Promise<PageDriver> {
     // response stage, before any body is read, and a redirect is judged from its status and Location header alone: one to another origin fails the request, and the
     // browser never makes it. No body passes through this process.
     const cdp = await context.newCDPSession(page);
+    // Bug 175: while `download_check` waits, the first same-origin file response (an attachment) is recorded from its headers and then failed at once: its body is never asked for.
+    // An error status on a same-origin request of the same kinds is remembered too, as the answer when no file comes.
+    interface Capture {
+      file?: DownloadProof;
+      failure?: DownloadProof;
+      settle(): void;
+    }
+    let capture: Capture | undefined;
     cdp.on("Fetch.requestPaused", (e) => {
+      const status = e.responseStatusCode ?? 0;
+      if (capture !== undefined && ["Document", "XHR", "Fetch", "Other"].includes(e.resourceType) && isAllowedUrl(e.request.url, cfg.base) && status >= 200 && !(status >= 300 && status < 400)) {
+        const headers = e.responseHeaders ?? [];
+        if (capture.file === undefined && isDownloadResponse(headers)) {
+          capture.file = proofFromHeaders(status, headers);
+          capture.settle();
+          cdp.send("Fetch.failRequest", { requestId: e.requestId, errorReason: "Aborted" }).catch(() => undefined);
+          return;
+        }
+        if (status >= 400 && capture.failure === undefined) {
+          capture.failure = proofFromHeaders(status, headers);
+          setTimeout(capture.settle, 1500).unref();
+        }
+      }
       const location = e.responseHeaders?.find((h) => h.name.toLowerCase() === "location")?.value;
       const redirect = (e.responseStatusCode ?? 0) >= 300 && (e.responseStatusCode ?? 0) < 400 && location !== undefined;
       let allowed = true;
@@ -311,6 +403,30 @@ export async function launchDriver(cfg: DriverConfig): Promise<PageDriver> {
           if (!KEYS.has(key)) throw new ToolError("refused_key");
           await page.keyboard.press(key);
         }),
+      downloadCheck: (ref) =>
+        guard(async () => {
+          const loc = await target(ref);
+          // The one control kind refused here is a file picker; a `download` link is the point of this tool (it is never saved: see `capture`).
+          if (((await loc.getAttribute("type")) ?? "").toLowerCase() === "file") throw new ToolError("refused_element");
+          if (capture !== undefined) throw new ToolError("action_failed");
+          let settle!: () => void;
+          const settled = new Promise<void>((resolve) => (settle = resolve));
+          const mine: Capture = { settle };
+          capture = mine;
+          try {
+            const clicked = loc.click({ noWaitAfter: true }).catch((error: unknown) => {
+              // A click that failed after the file response was seen is the abort showing; before it, the click failed.
+              if (mine.file === undefined && mine.failure === undefined) throw error;
+            });
+            await Promise.race([settled, new Promise<void>((resolve) => setTimeout(resolve, ACTION_MS).unref())]);
+            await Promise.race([clicked, new Promise<void>((resolve) => setTimeout(resolve, 1000).unref())]);
+          } finally {
+            capture = undefined;
+          }
+          const proof = mine.file ?? mine.failure;
+          if (proof === undefined) throw new ToolError("no_download_seen");
+          return proof;
+        }),
       reload: () => guard(async () => void (await page.reload({ waitUntil: "domcontentloaded" }))),
       waitText: async (text, ms) => {
         try {
@@ -334,6 +450,8 @@ export async function launchDriver(cfg: DriverConfig): Promise<PageDriver> {
         }
       },
       textOf: (ref) => guard(async () => (await target(ref)).innerText()),
+      writes: () => writesSeen,
+      activity: () => ({ socketEvents, socketsOpen, inFlight: inFlight.size, lastWriteAgoMs: lastWriteAt === undefined ? null : Date.now() - lastWriteAt }),
       blocked: () => ({ requests: blockedRequests + (proxy?.refused() ?? 0), navigations: blockedNavigations }),
       // One GET with no redirect followed and a short time limit; the context's request API carries the saved session's cookies.
       identity: () => signedInAs(identityGetter((url, options) => context.request.get(url, options), cfg.base, cfg.bypassSecret, ACTION_MS), cfg.base),
