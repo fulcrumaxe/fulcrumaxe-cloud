@@ -6,6 +6,7 @@ import { approveSubItem } from "@fx/core/src/decisions/approveSubItem.js";
 import { readChildLaunch, type ChildLaunchDeps } from "@fx/core/src/decisions/childLaunch.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { childEnvelopeRoom } from "@fx/spend";
+import { ensureSpecAnchorRun } from "@fx/runner";
 import { createAutoStartSweep } from "../src/autoStartSweep.js";
 
 /**
@@ -38,13 +39,20 @@ describe("a waiting planned sibling after a re-approved amend [pg]", { timeout: 
 
   const TABLE2 = [row("api", "The API"), row("ui", "The screen", ["api"])];
   /** Parent approved at v1, Spec amended to v2 and approved again (the anchor run for v2 as the publish records it), `api` built by a person's click. */
-  async function shape(weeklyUsd: number | null, dial: "act" | "announce" | "ask" = "act"): Promise<PlannedFixture> {
+  async function shape(weeklyUsd: number | null, dial: "act" | "announce" | "ask" = "act", anchorV2 = true): Promise<PlannedFixture> {
     const f = await plannedFixture(admin, appPool, { envelopeUsd: 20, table: TABLE2, dial, weeklyUsd });
+    const build = async () => {
+      const built = await approveSubItem({ pool: receiptPool, principal: { accountId: f.t.accountId, userId: f.t.userId }, child }, { workItemId: f.parent, key: "api", viaParentApproval: true });
+      expect(built.childLaunchedId).toBe(f.kids.api);
+    };
+    // Without a v2 anchor the first PR was built at v1, before the amendment (as on staging); the amended version records no anchor run of its own.
+    if (!anchorV2) await build();
     const v2 = await addSpec(admin, f.t, f.parent, 2, TABLE2);
     await reapprove(appPool, f);
-    await admin.query(`INSERT INTO agent_runs (account_id, work_item_id, role, runtime, status, spec_version_id) VALUES ($1, $2, 'project-manager', 'local', 'succeeded', $3)`, [f.t.accountId, f.parent, v2]);
-    const built = await approveSubItem({ pool: receiptPool, principal: { accountId: f.t.accountId, userId: f.t.userId }, child }, { workItemId: f.parent, key: "api", viaParentApproval: true });
-    expect(built.childLaunchedId).toBe(f.kids.api);
+    if (anchorV2) {
+      await admin.query(`INSERT INTO agent_runs (account_id, work_item_id, role, runtime, status, spec_version_id) VALUES ($1, $2, 'project-manager', 'local', 'succeeded', $3)`, [f.t.accountId, f.parent, v2]);
+      await build();
+    }
     return f;
   }
   const merge = (f: PlannedFixture) => admin.query(`UPDATE work_items SET stage = 'merged' WHERE id = $1`, [f.kids.api]);
@@ -133,5 +141,37 @@ describe("a waiting planned sibling after a re-approved amend [pg]", { timeout: 
     expect(early).toMatchObject({ code: null, sentence: null, offers: "start", warning: { code: "waiting_on_planned_pr" } });
     // The dial's own read (not a person) is unchanged.
     expect(await withTenant(receiptPool, f.t.accountId, (c) => readChildLaunch(c, { accountId: f.t.accountId, childId: f.kids.ui, deps: { room } }))).toMatchObject({ code: null, offers: null });
+  });
+
+  /** D#587 bug 164 (staging 12-17): the parent's per-item limit was used up by the first PR's runs, the first PR merged, the second stayed Triaged with nothing in the log. */
+  describe("a parent whose spending limit is used up", () => {
+    const lines: string[] = [];
+    const logged = () => createAutoStartSweep({ receiptPool, firstRunUsd: async () => PRICE, child, warn: (l) => lines.push(l), ensureAnchor: (i) => ensureSpecAnchorRun(adminPool, i) });
+    const useUp = (f: PlannedFixture) => admin.query(`INSERT INTO approval_envelopes (id, account_id, repo_id, scope, amount_usd, version, created_by) SELECT id, account_id, repo_id, scope, 0.5, version + 1, created_by FROM approval_envelopes WHERE id = $1 ORDER BY version DESC LIMIT 1`, [f.envelope]);
+    it("the card does not offer Start and says the parent's limit holds it; the sweep logs the hold and asks the person once", async () => {
+      const f = await shape(null);
+      await merge(f);
+      // The limit was used up by the first PR: the envelope's newest version no longer covers one more run.
+      await useUp(f);
+      const read = await withTenant(receiptPool, f.t.accountId, (c) => readChildLaunch(c, { accountId: f.t.accountId, childId: f.kids.ui, person: true, deps: { room } }));
+      expect(read).toMatchObject({ code: "parent_envelope_reached", offers: null });
+      expect(read.start).toBeUndefined();
+      expect(read.sentence).toContain("spending limit");
+
+      lines.length = 0;
+      expect(await logged().releaseChild(f.t.accountId, f.kids.ui)).toBe("held");
+      expect(lines.map((l) => JSON.parse(l))).toContainEqual({ event: "auto_start.released_held", outcome: "no_room", reason: "parent_envelope_reached" });
+      expect(await requests(f, "ui")).toHaveLength(0);
+      const asks = async () => (await admin.query(`SELECT 1 FROM envelope_pause_asks WHERE account_id = $1 AND work_item_id = $2`, [f.t.accountId, f.parent])).rowCount;
+      expect(await asks()).toBe(1);
+      expect(await logged().releaseChild(f.t.accountId, f.kids.ui)).toBe("held");
+      expect(await asks()).toBe(1);
+    });
+
+    it("an amended Spec with no anchor run for its version still releases the child (the person's own approval needs none)", async () => {
+      const f = await shape(null, "act", false);
+      await merge(f);
+      expect(await logged().releaseChild(f.t.accountId, f.kids.ui)).toBe("started");
+    });
   });
 });

@@ -56,6 +56,7 @@ import {
   type SweepResult as ComputeSettleSweepResult,
   type VercelSandboxSdk,
 } from "@fx/runner";
+import { ensureSpecAnchorRun } from "@fx/runner";
 import { createExtensionPolicyFor } from "./extensionPolicy.js";
 import { createVercelKeepAlive, slotWaitUntil } from "./keepAlive.js";
 import { createConnectionStatusPort, createDecryptTenantKey, createModelConnectionPort } from "./ports.js";
@@ -519,7 +520,7 @@ export async function buildWorker(options: BuildWorkerOptions): Promise<BuiltWor
       ? createVerifyStageSweep({ pool: pools.runnerPool, host: options.verifyStage.host, health: options.verifyStage.health, ...(stageReady ? { ready: stageReady } : {}), ...(stageSettle ? { settle: stageSettle } : {}) })
       : async (): Promise<VerifyStageCounts> => ({ idle: "not_configured", listed: 0, opened: 0, ordered: 0, waiting: 0, ready: 0, started: 0, held: 0, settled: 0, unverified: 0, no_merge_commit: 0, failed: 0, active: 0 });
     const autoStart = options.autoStart
-      ? createAutoStartSweep({ receiptPool: pools.receiptPool, firstRunUsd: options.autoStart.firstRunUsd, ...(options.autoStart.child ? { child: options.autoStart.child } : {}), ...(options.autoStart.followUp ? { followUp: options.autoStart.followUp } : {}) }).sweepAutoStart
+      ? createAutoStartSweep({ receiptPool: pools.receiptPool, ensureAnchor: (input) => ensureSpecAnchorRun(pools.runnerPool, input), firstRunUsd: options.autoStart.firstRunUsd, ...(options.autoStart.child ? { child: options.autoStart.child } : {}), ...(options.autoStart.followUp ? { followUp: options.autoStart.followUp } : {}) }).sweepAutoStart
       : async (): Promise<AutoStartCounts> => ({ idle: "not_configured", listed: 0, started: 0, asked: 0, held_by_rule: 0, no_room: 0, not_ready: 0, replayed: 0, failed: 0 });
     // D#483 S5-k1b: the parked-stage sweep restarts a stage whose workflow gave up waiting for a spending limit, once the limit allows it.
     const stageResume = createStageResume(pools.runnerPool, { resolveRunSeat, isOperatorAccount: (accountId) => operatorMode(env, accountId).active, startAdvance, buildWaitReason: options.advance?.buildWaitReason ? (accountId, workItemId) => options.advance!.buildWaitReason!(pools.runnerPool, accountId, workItemId) : null, buildFreeSlots: options.advance?.buildFreeSlots ? (accountId, workItemId) => options.advance!.buildFreeSlots!(pools.runnerPool, accountId, workItemId) : null });
