@@ -154,6 +154,38 @@ describe("D#749 V4b: verify section states", () => {
     expect(noTime.hold).toBe(VERIFY_HOLD_SENTENCES.unconfigured);
   });
 
+  it("bug 176: a row that waits for its turn or for a sibling shows the server's sentence as given, in place of the bare waiting", () => {
+    const turn = verifySection(fx("200-verify-waits-for-turn.json"));
+    expect(turn).toMatchObject({ status: "waiting", text: fx("200-verify-waits-for-turn.json").verify.waits_for.sentence, together: null });
+    expect(turn.text).toMatch(/^Waits for issue #4242's check to finish\./);
+    const sib = verifySection(fx("200-verify-waits-for-sibling.json"));
+    expect(sib).toMatchObject({ status: "waiting", text: fx("200-verify-waits-for-sibling.json").verify.waits_for_sibling.sentence });
+    // Both present: the turn comes first. Held rows only; a started or finished row keeps its own words.
+    expect(verifySection(row({ status: "pending", reason: null, waits_for: { pr_number: 1, issue_number: null, sentence: "A." }, waits_for_sibling: { pr_number: null, key: "k", sentence: "B." } })).text).toBe("A.");
+    for (const status of ["running", "verified", "failed", "unverified"]) {
+      expect(verifySection(row({ status, waits_for: { pr_number: 1, issue_number: 2, sentence: "A." } })).text, status).not.toBe("A.");
+    }
+    // Unreadable values draw nothing: the row reads as it does without the field.
+    for (const bad of [null, "x", 3, {}, { sentence: "" }, { sentence: "  " }, { sentence: 5 }, { sentence: "x".repeat(301) }]) {
+      const s = verifySection(row({ status: "pending", reason: null, waits_for: bad, waits_for_sibling: bad, with_sibling: bad }));
+      expect(s.text, JSON.stringify(bad)).toBe("Waiting to start.");
+      expect(s.together, JSON.stringify(bad)).toBeNull();
+    }
+  });
+
+  it("bug 176: a child checked with its sibling shows the shared verdict and the together sentence; absent, nothing is added", () => {
+    const f = fx("200-verify-with-sibling.json");
+    const s = verifySection(f);
+    expect(s.together).toBe(f.verify.with_sibling.sentence);
+    expect(s.together).toBe("Checked together with #58, which merged last and included this merge.");
+    expect(s).toMatchObject({ status: "verified", counts: "2 of 2 steps passed." });
+    expect(s.text.startsWith("Verified on the deployed app.")).toBe(true);
+    const plain = verifySection(fx("200-verify-verified.json"));
+    expect(plain.together).toBeNull();
+    expect(plain.text).toBe(verifySection({ verify: { ...fx("200-verify-verified.json").verify, waits_for: undefined } }).text);
+    expect(verifySection(fx("200-verify-waiting.json")).text).toBe("Waiting to start.");
+  });
+
   it("a running row says it is being checked and shows its method", () => {
     expect(verifySection(fx("200-verify-running.json"))).toMatchObject({ status: "running", reason: null, method: { id: "playwright_runner" } });
     expect(verifySection(fx("200-verify-running.json")).text.startsWith("Being checked now.")).toBe(true);

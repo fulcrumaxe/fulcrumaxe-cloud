@@ -691,6 +691,10 @@ export function verifyAttemptView(d) {
   return { attempt: d.attempt, title: "Attempt " + d.attempt, times: times.length > 0 ? times.join(". ") + ". " + VERIFY_TIMES_NOTE : null, journeys, attempts };
 }
 const countOf = (n) => (Number.isInteger(n) && n >= 0 ? n : null);
+/** Bug 176: the server's own fixed sentence from a `{ sentence }` object (`verify.waits_for`, `waits_for_sibling`, `with_sibling`), shown as given; anything else draws nothing. */
+export function verifyOwnSentence(o) {
+  return isObj(o) && typeof o.sentence === "string" && o.sentence.trim() !== "" && o.sentence.length <= 300 ? o.sentence : null;
+}
 export function verifySection(data) {
   const v = data && data.verify;
   if (!isObj(v) || typeof v.status !== "string" || !Object.hasOwn(VERIFY_STATUS_WORDS, v.status)) return null;
@@ -704,10 +708,13 @@ export function verifySection(data) {
   const when = !held && typeof v.at === "string" ? formatWhen(v.at) : "";
   const holdWhy = held && isObj(v.hold) && typeof v.hold.reason === "string" && Object.hasOwn(VERIFY_HOLD_SENTENCES, v.hold.reason) ? VERIFY_HOLD_SENTENCES[v.hold.reason] : null;
   const holdWhen = holdWhy !== null && typeof v.hold.since === "string" ? formatWhen(v.hold.since) : "";
+  // A waiting row says what it waits for in the server's sentence instead of the bare "Waiting to start."; a row folded into a sibling's check says so beside the shared verdict.
+  const waitsFor = held ? (verifyOwnSentence(v.waits_for) ?? verifyOwnSentence(v.waits_for_sibling)) : null;
   return {
     heading: VERIFY_HEADING,
     status: held ? "waiting" : v.status,
-    text: VERIFY_STATUS_WORDS[v.status] + (when !== "" ? " " + when + "." : ""),
+    text: waitsFor !== null ? waitsFor : VERIFY_STATUS_WORDS[v.status] + (when !== "" ? " " + when + "." : ""),
+    together: verifyOwnSentence(v.with_sibling),
     reason,
     detail: v.status === "unverified" && typeof v.detail === "string" && Object.hasOwn(VERIFY_DETAIL_SENTENCES, v.detail) ? VERIFY_DETAIL_SENTENCES[v.detail] : null,
     hold: holdWhy === null ? null : holdWhy + (holdWhen !== "" ? " Waiting since " + holdWhen + "." : ""),
@@ -1466,6 +1473,7 @@ export function createInsightPanel(deps) {
       { class: "pl-ins-verify", "data-testid": "pl-verify", "data-status": v.status },
       h("h3", { class: "pl-detail-sub", "data-testid": "pl-verify-heading" }, v.heading),
       h("p", { role: "status", "data-testid": "pl-verify-status" }, v.text, v.method ? [" ", h("span", { class: "pl-verify-badge", "data-testid": "pl-verify-method", "data-method": v.method.id }, v.method.label)] : null),
+      v.together ? h("p", { "data-testid": "pl-verify-together" }, v.together) : null,
       v.reason ? h("p", { "data-testid": "pl-verify-reason" }, v.reason) : null,
       v.detail ? h("p", { class: "pl-muted", "data-testid": "pl-verify-detail" }, v.detail) : null,
       v.hold ? h("p", { "data-testid": "pl-verify-hold" }, v.hold) : null,
