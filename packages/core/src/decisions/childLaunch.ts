@@ -362,7 +362,7 @@ export function childGateOutcomeOfError(err: unknown): ChildGateResult {
  * `dial_launch_child` both refuse one). Anything this does not recognise ends in `not_ready` or an ask, never a start. A refusal at the database rolls the whole
  * transaction back (the caller maps it with `childGateOutcomeOfError`), so a half launch cannot exist.
  */
-async function gateChildLaunchInner(client: PoolClient, input: { accountId: string; childId: string; deps: ChildLaunchDeps | undefined; /** The follow-up launch (D#483 S5-b2d-2b): its own rule and definer, the parent's approved version in place of a pinned one. */ followUp?: boolean; /** D#587 bug 163: stop where the dial would write its receipt and answer `go: true`, writing nothing (an ask IS raised, as the dial would). The released-children pass then starts the child in the approver's name. */ decideOnly?: boolean }): Promise<ChildGateResult> {
+async function gateChildLaunchInner(client: PoolClient, input: { accountId: string; childId: string; deps: ChildLaunchDeps | undefined; /** Keep the reason words and ids on a non-start answer (the dial pass's log and its limit ask) without deciding only. */ withReasons?: boolean; /** The follow-up launch (D#483 S5-b2d-2b): its own rule and definer, the parent's approved version in place of a pinned one. */ followUp?: boolean; /** D#587 bug 163: stop where the dial would write its receipt and answer `go: true`, writing nothing (an ask IS raised, as the dial would). The released-children pass then starts the child in the approver's name. */ decideOnly?: boolean }): Promise<ChildGateResult> {
   const { accountId, childId, deps } = input;
   const followUp = input.followUp === true;
   await lockChild(client, accountId, childId);
@@ -434,7 +434,7 @@ async function gateChildLaunchInner(client: PoolClient, input: { accountId: stri
 export async function gateChildLaunch(client: PoolClient, input: Parameters<typeof gateChildLaunchInner>[1]): Promise<ChildGateResult> {
   const r = await gateChildLaunchInner(client, input);
   // The reason words and ids are for the decision-only read (the released pass's log and its limit ask); the dial's own callers get the shape they always had.
-  if (input.decideOnly === true) return r;
+  if (input.decideOnly === true || input.withReasons === true) return r;
   const rest: ChildGateResult = { ...r };
   delete rest.why; delete rest.parentId; delete rest.priceUsd; delete rest.specVersionId;
   return rest;

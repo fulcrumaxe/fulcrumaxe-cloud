@@ -252,17 +252,39 @@ export function createAutoStartSweep(deps: AutoStartDeps) {
     }
   }
 
+  /**
+   * D#587 bugs 164 and 166: what a pass does with a decision that is not a start. Every one says so with a fixed reason word (never an id or a value); a child the parent's
+   * spending limit has no room for raises the item's one "raise the limit or stop it" ask (once per limit version). Shared by the released pass and the dial pass.
+   */
+  async function reportHold(event: string, accountId: string, decided: ChildGateResult): Promise<void> {
+    if (decided.outcome !== "asked") warn(JSON.stringify({ event, outcome: decided.outcome, reason: decided.why ?? decided.code ?? null }));
+    if (decided.outcome === "no_room" && decided.parentId !== undefined && decided.priceUsd !== undefined) {
+      const asked = await raiseLimitAsk({ accountId, workItemId: decided.parentId, runUsd: decided.priceUsd });
+      warn(JSON.stringify({ event: "auto_start.released_limit_ask", result: asked }));
+    }
+  }
+
   /** One planned PR child through the dial, in one transaction. Tests call it for children the lister would not name. */
   async function gateChild(accountId: string, childId: string, followUp = false): Promise<{ outcome: ChildGateOutcome; code?: ChildLaunchCode }> {
-    try {
-      return await withTenant(deps.receiptPool, accountId, (client) => gateChildLaunch(client, { accountId, childId, deps: deps.child, followUp }));
-    } catch (err) { // fx-swallow-ok: a definer's fixed refusal is an outcome (rolled back, nothing left); anything else is rethrown by childGateOutcomeOfError
-      // The definers' fixed refusals leave nothing behind (the whole transaction rolled back); anything else is a fault and is rethrown. A refusal that means
-      // "not ready" is logged as a fixed line (its SQLSTATE and the definer's fixed code, never a value), so a missing grant shows up.
-      const result = childGateOutcomeOfError(err);
-      if (result.outcome === "not_ready") warn(JSON.stringify({ event: "auto_start.child_refused", sqlstate: (err as { code?: string } | null)?.code ?? null, reason: (err as { message?: string } | null)?.message?.slice(0, 64) ?? null }));
-      return result;
+    const attempt = async (): Promise<ChildGateResult> => {
+      try {
+        return await withTenant(deps.receiptPool, accountId, (client) => gateChildLaunch(client, { accountId, childId, deps: deps.child, followUp, withReasons: true }));
+      } catch (err) { // fx-swallow-ok: a definer's fixed refusal is an outcome (rolled back, nothing left); anything else is rethrown by childGateOutcomeOfError
+        // The definers' fixed refusals leave nothing behind (the whole transaction rolled back); anything else is a fault and is rethrown. A refusal that means
+        // "not ready" is logged as a fixed line (its SQLSTATE and the definer's fixed code, never a value), so a missing grant shows up.
+        const result = childGateOutcomeOfError(err);
+        if (result.outcome === "not_ready") warn(JSON.stringify({ event: "auto_start.child_refused", sqlstate: (err as { code?: string } | null)?.code ?? null, reason: (err as { message?: string } | null)?.message?.slice(0, 64) ?? null }));
+        return result;
+      }
+    };
+    let res = await attempt();
+    // An amended Spec recorded no anchor run of its own: record it, then decide again, once (as the released pass does).
+    if (!followUp && res.why === "no_anchor_run" && res.parentId !== undefined && res.specVersionId !== undefined && deps.ensureAnchor) {
+      await deps.ensureAnchor({ accountId, workItemId: res.parentId, specVersionId: res.specVersionId });
+      res = await attempt();
     }
+    if (res.outcome !== "started" && res.outcome !== "replayed" && res.why !== undefined) await reportHold("auto_start.child_held", accountId, res);
+    return res.code === undefined ? { outcome: res.outcome } : { outcome: res.outcome, code: res.code };
   }
 
   /** The child pass; with `followUp`, the launch pass for follow-up children (its own lister, the same gate). */
@@ -348,14 +370,7 @@ export function createAutoStartSweep(deps: AutoStartDeps) {
     }
     if (decided.go !== true) {
       const result = decided.outcome === "asked" ? "asked" : decided.outcome === "not_ready" ? "not_ready" : "held";
-      // D#587 bug 164: every non-start outcome says so, with a fixed reason word (never an id or a value), so a held child is visible in the log.
-      if (result !== "asked") warn(JSON.stringify({ event: "auto_start.released_held", outcome: decided.outcome, reason: decided.why ?? decided.code ?? null }));
-      // D#587 bug 164: a child the parent's spending limit has no room for waits for a person, so the person is asked (the item's one "raise the limit or stop it" ask, once per limit
-      // version), not left with a Triaged card and nothing to act on. A fault in the ask is logged by the caller as a failed child.
-      if (decided.outcome === "no_room" && decided.parentId !== undefined && decided.priceUsd !== undefined) {
-        const asked = await raiseLimitAsk({ accountId, workItemId: decided.parentId, runUsd: decided.priceUsd });
-        warn(JSON.stringify({ event: "auto_start.released_limit_ask", result: asked }));
-      }
+      await reportHold("auto_start.released_held", accountId, decided);
       return result;
     }
     const who = await withTenant(deps.receiptPool, accountId, async (client) =>
