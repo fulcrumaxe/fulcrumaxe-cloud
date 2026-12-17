@@ -1030,6 +1030,8 @@ export function createAdvanceModule(runnerPool: Pool, deps: AdvanceModuleDeps): 
       for (const item of items) await withTenant(runnerPool, accountId, userId, (client) => markCorrectionApplied(client, { id: item.id, runId: null }));
       amended += items.length;
       lastVersion = out.version ?? lastVersion;
+      // D#587 bug 164: an amended Spec that plans several pull requests records its anchor run like a published one (a receipt or an ask for a child names it). A replay finds it.
+      if (typeof out.version === "number") await specPlansSplit({ accountId, userId, workItemId, haltEpoch: 0 }, out.version);
       // The loop reads again: an amendment accepted while this one published joined this (already claimed) request and would otherwise wait for a later accept.
     }
     console.info(JSON.stringify({ event: "advance.amended", work_item_id: workItemId, version: lastVersion, amended }));

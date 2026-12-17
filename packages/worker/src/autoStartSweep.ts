@@ -7,10 +7,11 @@ import { attachStartGate, claimStartGate, writeStartReceipt } from "@fx/db/src/s
 import { withTenant } from "@fx/db/src/withTenant.js";
 import { resolveStart, type StartCategory, type StartInput } from "@fx/core/src/autonomy/resolveStart.js";
 import { cleanWorkItemTitle } from "@fx/core/src/work-items/title.js";
-import { childGateOutcomeOfError, gateChildLaunch, type ChildGateOutcome, type ChildLaunchCode, type ChildLaunchDeps } from "@fx/core/src/decisions/childLaunch.js";
+import { childGateOutcomeOfError, gateChildLaunch, type ChildGateOutcome, type ChildGateResult, type ChildLaunchCode, type ChildLaunchDeps } from "@fx/core/src/decisions/childLaunch.js";
 import { approveSubItemIn, SubItemApprovalError } from "@fx/core/src/decisions/approveSubItem.js";
 import { autostartRoom, weekStartUtc } from "@fx/spend";
 import { reportError } from "@fx/telemetry";
+import { createEnvelopeAsk } from "./envelopeAsk.js";
 import { markWorkPending } from "@fx/core/src/pendingWork.js";
 
 /**
@@ -119,6 +120,10 @@ export interface AutoStartDeps {
   followUp?: { childStartSupported: boolean };
   now?(): Date;
   warn?(line: string): void;
+  /** D#587 bug 164: raises the parent's "raise the limit or stop it" ask (default: the real one, on the receipt pool). */
+  /** D#587 bug 164: records the anchor run of a Spec version that has none (an amendment published before it recorded one). Absent, such a child is held and logged. */
+  ensureAnchor?(input: { accountId: string; workItemId: string; specVersionId: string }): Promise<void>;
+  raiseEnvelopeAsk?(input: { accountId: string; workItemId: string; runUsd: number }): Promise<string>;
 }
 
 export interface Facts {
@@ -231,6 +236,7 @@ function startInput(p: Facts, preset: PresetName): StartInput {
 export function createAutoStartSweep(deps: AutoStartDeps) {
   const warn = deps.warn ?? ((line: string) => console.warn(line));
   const now = deps.now ?? (() => new Date());
+  const raiseLimitAsk = deps.raiseEnvelopeAsk ?? createEnvelopeAsk(deps.receiptPool);
 
   /** One proposal through the gate, in one transaction. The sweep calls it for what the lister names; tests call it for rows the lister would never name. */
   async function gateProposal(accountId: string, proposalId: string): Promise<AutoStartOutcome> {
@@ -323,20 +329,44 @@ export function createAutoStartSweep(deps: AutoStartDeps) {
    * session, the person's own approval path starts it and the audit row says an automated pass did it on their behalf. Tests call it for children the lister would not name.
    */
   async function releaseChild(accountId: string, childId: string): Promise<keyof Omit<ReleasedPassCounts, "listed" | "failed">> {
-    if (deps.child?.buildSupported !== true) return "not_ready";
-    let decided: { outcome: ChildGateOutcome; go?: boolean };
-    try {
-      decided = await withTenant(deps.receiptPool, accountId, (client) => gateChildLaunch(client, { accountId, childId, deps: deps.child, decideOnly: true }));
-    } catch (err) { // fx-swallow-ok: a definer's fixed refusal is an outcome; anything else is rethrown by childGateOutcomeOfError
-      decided = childGateOutcomeOfError(err);
+    if (deps.child?.buildSupported !== true) {
+      warn(JSON.stringify({ event: "auto_start.released_held", outcome: "not_ready", reason: "build_unsupported" }));
+      return "not_ready";
     }
-    if (decided.go !== true) return decided.outcome === "asked" ? "asked" : decided.outcome === "not_ready" ? "not_ready" : "held";
+    const decide = async (): Promise<ChildGateResult> => {
+      try {
+        return await withTenant(deps.receiptPool, accountId, (client) => gateChildLaunch(client, { accountId, childId, deps: deps.child, decideOnly: true }));
+      } catch (err) { // fx-swallow-ok: a definer's fixed refusal is an outcome; anything else is rethrown by childGateOutcomeOfError
+        return childGateOutcomeOfError(err);
+      }
+    };
+    let decided = await decide();
+    // An amended Spec recorded no anchor run of its own (before this fix): record it, then decide again, once.
+    if (decided.why === "no_anchor_run" && decided.parentId !== undefined && decided.specVersionId !== undefined && deps.ensureAnchor) {
+      await deps.ensureAnchor({ accountId, workItemId: decided.parentId, specVersionId: decided.specVersionId });
+      decided = await decide();
+    }
+    if (decided.go !== true) {
+      const result = decided.outcome === "asked" ? "asked" : decided.outcome === "not_ready" ? "not_ready" : "held";
+      // D#587 bug 164: every non-start outcome says so, with a fixed reason word (never an id or a value), so a held child is visible in the log.
+      if (result !== "asked") warn(JSON.stringify({ event: "auto_start.released_held", outcome: decided.outcome, reason: decided.why ?? decided.code ?? null }));
+      // D#587 bug 164: a child the parent's spending limit has no room for waits for a person, so the person is asked (the item's one "raise the limit or stop it" ask, once per limit
+      // version), not left with a Triaged card and nothing to act on. A fault in the ask is logged by the caller as a failed child.
+      if (decided.outcome === "no_room" && decided.parentId !== undefined && decided.priceUsd !== undefined) {
+        const asked = await raiseLimitAsk({ accountId, workItemId: decided.parentId, runUsd: decided.priceUsd });
+        warn(JSON.stringify({ event: "auto_start.released_limit_ask", result: asked }));
+      }
+      return result;
+    }
     const who = await withTenant(deps.receiptPool, accountId, async (client) =>
       (await client.query<{ parent_id: string; key: string; user_id: string | null }>(
         `SELECT w.parent_id, w.planned_pr_key AS key,
                 (SELECT a.approved_by FROM work_item_approvals a WHERE a.account_id = w.account_id AND a.work_item_id = w.parent_id ORDER BY a.created_at DESC, a.id DESC LIMIT 1) AS user_id
            FROM work_items w WHERE w.account_id = $1::uuid AND w.id = $2::uuid`, [accountId, childId])).rows[0]);
-    if (who === undefined || who.user_id === null) return "not_ready";
+    if (who === undefined || who.user_id === null) {
+      warn(JSON.stringify({ event: "auto_start.released_held", outcome: "not_ready", reason: who === undefined ? "child_not_found" : "no_approver" }));
+      return "not_ready";
+    }
     const userId = who.user_id;
     try {
       const done = await withTenant(deps.receiptPool, accountId, userId, undefined, async (client) => {
@@ -345,6 +375,7 @@ export function createAutoStartSweep(deps: AutoStartDeps) {
         if (r.childLaunchedId && r.advanceActionId) await client.query("SELECT child_launch_release_audit($1::uuid, $2::uuid)", [childId, r.advanceActionId]);
         return r;
       });
+      if (!done.childLaunchedId) warn(JSON.stringify({ event: "auto_start.released_held", outcome: "not_ready", reason: "approval_started_nothing" }));
       return done.childLaunchedId ? "started" : "not_ready";
     } catch (err) {
       // A fixed refusal ("not this one, not now"; the transaction rolled back) is an outcome; anything else is a fault for the caller to report.

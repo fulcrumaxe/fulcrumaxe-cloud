@@ -327,6 +327,13 @@ export interface ChildGateResult {
   code?: ChildLaunchCode;
   /** With `decideOnly`: the dial's decision is to start (act or announce) and nothing was written. */
   go?: boolean;
+  /** D#587 bug 164: a fixed word for why this was not a start (never a value or an id), so a pass that holds a child can say so in its log. */
+  why?: string;
+  /** With `no_room`: the parent and the first run's price, so a pass that cannot start the child can ask the person to raise the limit. */
+  parentId?: string;
+  priceUsd?: number;
+  /** With `why: 'no_anchor_run'`: the Spec version no run of the parent is pinned to. */
+  specVersionId?: string;
 }
 
 export const CHILD_ASK_START_LABEL = 'Start it';
@@ -355,22 +362,22 @@ export function childGateOutcomeOfError(err: unknown): ChildGateResult {
  * `dial_launch_child` both refuse one). Anything this does not recognise ends in `not_ready` or an ask, never a start. A refusal at the database rolls the whole
  * transaction back (the caller maps it with `childGateOutcomeOfError`), so a half launch cannot exist.
  */
-export async function gateChildLaunch(client: PoolClient, input: { accountId: string; childId: string; deps: ChildLaunchDeps | undefined; /** The follow-up launch (D#483 S5-b2d-2b): its own rule and definer, the parent's approved version in place of a pinned one. */ followUp?: boolean; /** D#587 bug 163: stop where the dial would write its receipt and answer `go: true`, writing nothing (an ask IS raised, as the dial would). The released-children pass then starts the child in the approver's name. */ decideOnly?: boolean }): Promise<ChildGateResult> {
+async function gateChildLaunchInner(client: PoolClient, input: { accountId: string; childId: string; deps: ChildLaunchDeps | undefined; /** The follow-up launch (D#483 S5-b2d-2b): its own rule and definer, the parent's approved version in place of a pinned one. */ followUp?: boolean; /** D#587 bug 163: stop where the dial would write its receipt and answer `go: true`, writing nothing (an ask IS raised, as the dial would). The released-children pass then starts the child in the approver's name. */ decideOnly?: boolean }): Promise<ChildGateResult> {
   const { accountId, childId, deps } = input;
   const followUp = input.followUp === true;
   await lockChild(client, accountId, childId);
   const child = await readChild(client, accountId, childId, followUp);
-  if (child === null) return { outcome: 'not_ready' };
+  if (child === null) return { outcome: 'not_ready', why: 'child_not_found' };
   const blocker = await blockerOf(client, childId, false, false, followUp);
   if (blocker === 'work_started') return { outcome: 'replayed' };
-  if (blocker !== null) return isChildCode(blocker) ? { outcome: 'held_by_rule', code: blocker } : { outcome: 'not_ready' };
+  if (blocker !== null) return isChildCode(blocker) ? { outcome: 'held_by_rule', code: blocker, why: blocker } : { outcome: 'not_ready', why: 'blocker_unknown' };
   // The reasons are derived above; nothing below this line writes until the build supports a child.
-  if (deps === undefined || deps.buildSupported !== true) return { outcome: 'not_ready' };
-  if (child.parent_id === null || child.repo_id === null || (!followUp && child.planned_pr_spec_version_id === null)) return { outcome: 'not_ready' };
+  if (deps === undefined || deps.buildSupported !== true) return { outcome: 'not_ready', why: 'build_unsupported' };
+  if (child.parent_id === null || child.repo_id === null || (!followUp && child.planned_pr_spec_version_id === null)) return { outcome: 'not_ready', why: 'child_unpinned' };
 
   const parentId = child.parent_id;
   const envelopeId = await parentEnvelope(client, accountId, parentId);
-  if (envelopeId === null) return { outcome: 'held_by_rule', code: 'parent_no_envelope' };
+  if (envelopeId === null) return { outcome: 'held_by_rule', code: 'parent_no_envelope', why: 'parent_no_envelope' };
   const facts = (await client.query<{ approval_id: string; approved_id: string; approved_version: number; current_version: number; keys: string[]; owner_process: string | null }>(
     `SELECT a.id AS approval_id, av.id AS approved_id, av.version AS approved_version, cv.version AS current_version,
             COALESCE((SELECT array_agg(e ->> 'key') FROM jsonb_array_elements(CASE WHEN jsonb_typeof(av.frontmatter -> 'planned_prs') = 'array' THEN av.frontmatter -> 'planned_prs' ELSE '[]'::jsonb END) e), ARRAY[]::text[]) AS keys,
@@ -379,10 +386,10 @@ export async function gateChildLaunch(client: PoolClient, input: { accountId: st
        JOIN spec_versions av ON av.account_id = a.account_id AND av.id = a.spec_version_id
        JOIN LATERAL (SELECT s.version FROM spec_versions s WHERE s.account_id = a.account_id AND s.work_item_id = a.work_item_id AND s.erased_at IS NULL ORDER BY s.version DESC LIMIT 1) cv ON true
       WHERE a.account_id = $1::uuid AND a.work_item_id = $2::uuid ORDER BY a.created_at DESC, a.id DESC LIMIT 1`, [accountId, parentId])).rows[0];
-  if (facts === undefined) return { outcome: 'held_by_rule', code: 'respec_needs_approval' };
+  if (facts === undefined) return { outcome: 'held_by_rule', code: 'respec_needs_approval', why: 'no_approval' };
 
   const room = await deps.room(client, { accountId, repoId: child.repo_id, envelopeId, childId });
-  if (!Number.isFinite(room.priceUsd) || room.priceUsd <= 0) return { outcome: 'not_ready' };
+  if (!Number.isFinite(room.priceUsd) || room.priceUsd <= 0) return { outcome: 'not_ready', why: 'price_unknown' };
   const dial = await getCurrentDialSetting(client, child.repo_id, 'launch_sub_item');
   const decision = resolveSubItemLaunch({
     preset: presetOf(dial?.disposition),
@@ -397,17 +404,18 @@ export async function gateChildLaunch(client: PoolClient, input: { accountId: st
     asNewItem: { verification: 'verified', freePreview: false, hasWriteInstall: true },
   });
   // Case (d): a key the approved version does not list is never a new item. A follow-up child that is not small widens scope: a person decides, nothing starts.
-  if (decision.outcome === 'new_item') return followUp ? { outcome: 'not_ready' } : { outcome: 'held_by_rule', code: 'key_not_in_approved_spec' };
-  if (decision.outcome === 'wait') return { outcome: 'no_room', code: 'parent_envelope_reached' };
-  if (decision.outcome === 'refused') return { outcome: 'not_ready' };
-  if (decision.outcome === 'ask' && decision.reason !== 'dial') return { outcome: 'not_ready' };
+  if (decision.outcome === 'new_item') return followUp ? { outcome: 'not_ready', why: 'new_item' } : { outcome: 'held_by_rule', code: 'key_not_in_approved_spec', why: 'key_not_in_approved_spec' };
+  if (decision.outcome === 'wait') return { outcome: 'no_room', code: 'parent_envelope_reached', why: 'parent_envelope_reached', parentId, priceUsd: room.priceUsd };
+  if (decision.outcome === 'refused') return { outcome: 'not_ready', why: `refused_${decision.reason}` };
+  if (decision.outcome === 'ask' && decision.reason !== 'dial') return { outcome: 'not_ready', why: `ask_${decision.reason}` };
+
 
   // The run that published the approved version anchors both the receipt and an ask: the project manager's, else any run of this parent on that version.
   const specVersionId = followUp ? facts.approved_id : child.planned_pr_spec_version_id!;
   const anchor = (await client.query<{ id: string }>(
     `SELECT id FROM agent_runs WHERE account_id = $1::uuid AND work_item_id = $2::uuid AND spec_version_id = $3::uuid
       ORDER BY (role = 'project-manager') DESC, created_at DESC, id DESC LIMIT 1`, [accountId, parentId, specVersionId])).rows[0]?.id;
-  if (anchor === undefined) return { outcome: 'not_ready' };
+  if (anchor === undefined) return { outcome: 'not_ready', why: 'no_anchor_run', parentId, specVersionId };
 
   if (decision.outcome === 'ask') return askForChild(client, { accountId, parentId, child, anchor, preset: presetOf(dial?.disposition), noun: followUp ? 'follow-up' : 'planned PR' });
 
@@ -421,6 +429,15 @@ export async function gateChildLaunch(client: PoolClient, input: { accountId: st
   if (!followUp) await linkOrRefuse(client, childId);
   const launched = (await client.query<{ replayed: boolean }>(`SELECT replayed FROM ${followUp ? 'dial_launch_follow_up_child' : 'dial_launch_child'}($1::uuid, $2::uuid)`, [childId, receipt.id])).rows[0]!;
   return { outcome: launched.replayed ? 'replayed' : 'started' };
+}
+
+export async function gateChildLaunch(client: PoolClient, input: Parameters<typeof gateChildLaunchInner>[1]): Promise<ChildGateResult> {
+  const r = await gateChildLaunchInner(client, input);
+  // The reason words and ids are for the decision-only read (the released pass's log and its limit ask); the dial's own callers get the shape they always had.
+  if (input.decideOnly === true) return r;
+  const rest: ChildGateResult = { ...r };
+  delete rest.why; delete rest.parentId; delete rest.priceUsd; delete rest.specVersionId;
+  return rest;
 }
 
 /** One ask per (parent, key): "Start planned PR: <cleaned title>?", anchored on the run that published the approved version. A second pass finds it and raises none. */

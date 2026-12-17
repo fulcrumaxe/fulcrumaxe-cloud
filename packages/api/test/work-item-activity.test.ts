@@ -344,6 +344,15 @@ describe('GET /api/v1/work-items/{id}/activity (D#483 P4)', { timeout: 60_000 },
     }
   });
 
+  it('child_launch (D#587 bug 164): a child the parent\'s spending limit has no room for names the limit and offers no Start (the approve route would refuse it)', async () => {
+    const f = await plannedFixture(admin, appUserPool, { envelopeUsd: 20 });
+    await admin.query(`INSERT INTO approval_envelopes (id, account_id, repo_id, scope, amount_usd, version, created_by) SELECT id, account_id, repo_id, scope, 0.0001, version + 1, created_by FROM approval_envelopes WHERE id = $1 ORDER BY version DESC LIMIT 1`, [f.envelope]);
+    const read = (await (await get(f.kids.api!, { userId: f.t.userId, accountId: f.t.accountId })).json()) as { child_launch?: { code: string | null; sentence: string | null; offers: string | null; start?: unknown } };
+    expect(read.child_launch).toMatchObject({ code: 'parent_envelope_reached', offers: null });
+    expect(read.child_launch?.start).toBeUndefined();
+    expect(read.child_launch?.sentence).toContain('spending limit');
+  });
+
   it('child_launch (D#587 bug 163): a planned PR child nothing holds back offers Start with the approve route target and a fixed sentence; one that started, and an ordinary item, carry none', async () => {
     const f = await plannedFixture(admin, appUserPool, { envelopeUsd: 20 });
     const read = async (id: string) => ((await (await get(id, { userId: f.t.userId, accountId: f.t.accountId })).json()) as { child_launch?: { code: string | null; sentence: string | null; offers: string | null; start?: { work_item_id: string; key: string }; warning: unknown } }).child_launch;

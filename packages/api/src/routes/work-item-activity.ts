@@ -12,7 +12,8 @@ import { statusSentence } from "@fx/core/src/setup-requests/copy.js";
 import { readChildLaunch } from "@fx/core/src/decisions/childLaunch.js";
 import { RUNNER_DAILY_LIMIT_SENTENCE, SELF_CLEARING_WAIT_SENTENCES, isSelfClearingReviewWait, mergeQueue } from "@fx/pipeline";
 import { firstRunTerms } from "@fx/pipeline/estimate";
-import { remainingAccountBudgetUsd } from "@fx/spend";
+import { childEnvelopeRoom, remainingAccountBudgetUsd } from "@fx/spend";
+import { childFirstRunUsd } from "@fx/pipeline";
 import { envelopeDeps } from "./proposal-envelopes.js";
 import { setupRequestDeps } from "./setupRequests.js";
 import { engineSettingsDeps } from "./engine.js";
@@ -260,10 +261,18 @@ export const workItemActivityRoutes: RouteEntry[] = [
           sentence: pause.request === null ? null : statusSentence(pause.request, { checksAvailable: setupRequestDeps.getEnvSource().available }),
         },
       };
+      // D#587 bug 164: the same room check the approve route makes, so the card never offers a Start that the parent's spending limit would refuse.
+      const childRoomRead = async (client: Parameters<typeof childFirstRunUsd>[0], i: { accountId: string; repoId: string; envelopeId: string; childId: string }) => {
+        // fx-swallow-ok: a price that cannot be read is "unknown" here: the card keeps what it showed before, and the approve route decides at the click
+        const price = await childFirstRunUsd(client, { accountId: i.accountId, repoId: i.repoId }).catch(() => null);
+        if (price === null) return { fits: true, remainingUsd: Number.POSITIVE_INFINITY, priceUsd: 0 };
+        const room = await childEnvelopeRoom(client, { accountId: i.accountId, envelopeId: i.envelopeId, childId: i.childId, firstRunUsd: price });
+        return { fits: room.fits, remainingUsd: room.remainingUsd, priceUsd: price };
+      };
       // A planned PR child that has not started: why it does not launch yet, read now from the rows (nothing stored). Read as a person's Approve reads it (the sibling hold is a warning).
       const { accountId, userId, tokenId } = ctx.principal;
       const launch = read.stage === "triaged"
-        ? await withTenant(ctx.pool, accountId, userId, tokenId, (client) => readChildLaunch(client, { accountId, childId: input.params.id!, person: true }))
+        ? await withTenant(ctx.pool, accountId, userId, tokenId, (client) => readChildLaunch(client, { accountId, childId: input.params.id!, person: true, deps: { room: childRoomRead } }))
         : null;
       // D#587 bug 163: Start is for an owner or admin (the approve route is); a member reads the reasons and the warning but is offered nothing, as with every other action on this read.
       const mayStart = ctx.principal.role === "owner" || ctx.principal.role === "admin";
