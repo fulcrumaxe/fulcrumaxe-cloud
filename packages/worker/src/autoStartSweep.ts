@@ -76,6 +76,8 @@ export interface AutoStartCounts {
   replayed: number;
   failed: number;
   idle?: "not_configured";
+  /** D#587 bug 169: proposals the pass did not reach because its time budget ran out (at least: later pages were not read). Absent when it finished. */
+  cut_short?: number;
   /** D#483 S5-b2c-1: the child pass (absent when the proposal pass used the whole time budget). */
   children?: ChildPassCounts;
   /** D#587 bug 163: the pass for planned PR children of an account with no confirmed weekly limit, launched in the name of the person who approved the parent (absent when the time budget was used up). */
@@ -100,14 +102,18 @@ export interface ChildPassCounts {
   replayed: number;
   failed: number;
   held: Partial<Record<ChildLaunchCode, number>>;
+  /** D#587 bug 169: children the pass had listed but did not get to because its time budget ran out (0 when it finished the list). */
+  cut_short?: number;
 }
 export const AUTOSTART_CHILD_LIST_PAGE = 50;
+/** The most children one pass reads from a lister (names only). More than this and the rest wait for a pass that starts elsewhere in the list. */
+export const AUTOSTART_CHILD_LIST_CAP = 2000;
 
 /** D#587 bug 163: the released-children pass's counts. `held` is a child that still has a blocker (a sibling not merged, the Spec changed, no envelope room, the approver is no longer an admin). */
-export interface ReleasedPassCounts { listed: number; started: number; asked: number; held: number; not_ready: number; failed: number }
+export interface ReleasedPassCounts { listed: number; started: number; asked: number; held: number; not_ready: number; failed: number; cut_short?: number }
 
 /** D#483 S5-b2d-2a: the follow-up pass's counts. `made` is children created now; `existing` is a follow-up whose child was already there (a replay). */
-export interface FollowUpPassCounts { listed: number; made: number; existing: number; not_ready: number; failed: number }
+export interface FollowUpPassCounts { listed: number; made: number; existing: number; not_ready: number; failed: number; cut_short?: number }
 
 export interface AutoStartDeps {
   /** The RECEIPT login's pool: the only login that can call the list and the two dial definers. */
@@ -120,6 +126,8 @@ export interface AutoStartDeps {
   followUp?: { childStartSupported: boolean };
   now?(): Date;
   warn?(line: string): void;
+  /** D#587 bug 169: where in a lister's list a pass starts (0 up to just under 1). Absent: random, so held children at the front of the list cannot keep the later ones out of every pass's time budget. */
+  random?(): number;
   /** D#587 bug 164: raises the parent's "raise the limit or stop it" ask (default: the real one, on the receipt pool). */
   /** D#587 bug 164: records the anchor run of a Spec version that has none (an amendment published before it recorded one). Absent, such a child is held and logged. */
   ensureAnchor?(input: { accountId: string; workItemId: string; specVersionId: string }): Promise<void>;
@@ -287,32 +295,53 @@ export function createAutoStartSweep(deps: AutoStartDeps) {
     return res.code === undefined ? { outcome: res.outcome } : { outcome: res.outcome, code: res.code };
   }
 
-  /** The child pass; with `followUp`, the launch pass for follow-up children (its own lister, the same gate). */
-  async function sweepChildren(counts: AutoStartCounts, startedAt: number, followUp = false): Promise<void> {
-    if (followUp && deps.followUp?.childStartSupported !== true) return;
-    const c: ChildPassCounts = { listed: 0, started: 0, asked: 0, held_by_rule: 0, no_room: 0, not_ready: 0, replayed: 0, failed: 0, held: {} };
-    counts[followUp ? "follow_up_launches" : "children"] = c;
-    const list = followUp ? "follow_up_child_launch_list_due" : "planned_pr_child_list_due";
+  /**
+   * D#587 bug 169: reads a lister to the end (names only; bounded by the cap) and returns the rows starting at a random place, wrapping round. A pass has a time budget and
+   * every held child costs part of it each pass, so a fixed order let the same earliest children use the whole budget and keep a later one out of every pass, with no line
+   * in the log (the budget stop was silent). Starting elsewhere each pass gives every child a turn.
+   */
+  async function listChildren<T extends { child_id: string }>(sql: string): Promise<T[]> {
+    const all: T[] = [];
     let after: [string | null, string | null] = [null, null];
     for (;;) {
-      const { rows } = await deps.receiptPool.query<{ account_id: string; child_id: string; created_at: Date }>(`SELECT account_id, child_id, created_at FROM ${list}($1::integer, $2::timestamptz, $3::uuid)`, [AUTOSTART_CHILD_LIST_PAGE, ...after]);
-      for (const r of rows) {
-        c.listed += 1;
-        if (now().getTime() - startedAt > AUTOSTART_PASS_BUDGET_MS) return;
-        try {
-          const res = await gateChild(r.account_id, r.child_id, followUp);
-          c[res.outcome] += 1;
-          if (res.code !== undefined) c.held[res.code] = (c.held[res.code] ?? 0) + 1;
-        } catch (err) {
-          // One child that cannot be gated never holds up the rest; it is listed again next pass.
-          reportError(err, { stage: "auto_start.child" });
-          warn(JSON.stringify({ event: "auto_start.child_failed" }));
-          c.failed += 1;
-        }
-      }
-      if (rows.length < AUTOSTART_CHILD_LIST_PAGE) return;
+      const { rows } = await deps.receiptPool.query<T & { created_at: Date }>(sql, [AUTOSTART_CHILD_LIST_PAGE, ...after]);
+      all.push(...rows);
+      if (rows.length < AUTOSTART_CHILD_LIST_PAGE || all.length >= AUTOSTART_CHILD_LIST_CAP) break;
       const last = rows[rows.length - 1]!;
       after = [last.created_at.toISOString(), last.child_id];
+    }
+    const offset = all.length === 0 ? 0 : Math.min(all.length - 1, Math.floor((deps.random ?? Math.random)() * all.length));
+    return [...all.slice(offset), ...all.slice(0, offset)];
+  }
+
+  /** The line a pass that ran out of time leaves: how many it did not reach, and never an id. */
+  const reportCutShort = (pass: string, left: number): void => warn(JSON.stringify({ event: "auto_start.pass_cut_short", pass, not_reached: left }));
+
+  /** The child pass; with `followUp`, the launch pass for follow-up children (its own lister, the same gate). Its time budget is its own: the proposal pass before it cannot use it up. */
+  async function sweepChildren(counts: AutoStartCounts, followUp = false): Promise<void> {
+    if (followUp && deps.followUp?.childStartSupported !== true) return;
+    const c: ChildPassCounts = { listed: 0, started: 0, asked: 0, held_by_rule: 0, no_room: 0, not_ready: 0, replayed: 0, failed: 0, held: {}, cut_short: 0 };
+    counts[followUp ? "follow_up_launches" : "children"] = c;
+    const list = followUp ? "follow_up_child_launch_list_due" : "planned_pr_child_list_due";
+    const rows = await listChildren<{ account_id: string; child_id: string }>(`SELECT account_id, child_id, created_at FROM ${list}($1::integer, $2::timestamptz, $3::uuid)`);
+    c.listed = rows.length;
+    const passStart = now().getTime();
+    for (const [i, r] of rows.entries()) {
+      if (now().getTime() - passStart > AUTOSTART_PASS_BUDGET_MS) {
+        c.cut_short = rows.length - i;
+        reportCutShort(followUp ? "follow_up_launches" : "children", c.cut_short);
+        return;
+      }
+      try {
+        const res = await gateChild(r.account_id, r.child_id, followUp);
+        c[res.outcome] += 1;
+        if (res.code !== undefined) c.held[res.code] = (c.held[res.code] ?? 0) + 1;
+      } catch (err) {
+        // One child that cannot be gated never holds up the rest; it is listed again next pass.
+        reportError(err, { stage: "auto_start.child" });
+        warn(JSON.stringify({ event: "auto_start.child_failed" }));
+        c.failed += 1;
+      }
     }
   }
 
@@ -322,26 +351,25 @@ export function createAutoStartSweep(deps: AutoStartDeps) {
    * the rule (`planned_pr_child_blocker`, siblings included) lets it go, it is launched through a person's own approval of the planned PR (`viaParentApproval`) in the name of the
    * person who approved the parent: the same launch rules, receipt and request as a click, never the dial's. A refusal rolls back and leaves the child as it was.
    */
-  async function sweepReleased(counts: AutoStartCounts, startedAt: number): Promise<void> {
-    const c: ReleasedPassCounts = { listed: 0, started: 0, asked: 0, held: 0, not_ready: 0, failed: 0 };
+  async function sweepReleased(counts: AutoStartCounts): Promise<void> {
+    const c: ReleasedPassCounts = { listed: 0, started: 0, asked: 0, held: 0, not_ready: 0, failed: 0, cut_short: 0 };
     counts.released = c;
-    let after: [string | null, string | null] = [null, null];
-    for (;;) {
-      const { rows } = await deps.receiptPool.query<{ account_id: string; child_id: string; created_at: Date }>("SELECT account_id, child_id, created_at FROM planned_pr_child_list_released($1::integer, $2::timestamptz, $3::uuid)", [AUTOSTART_CHILD_LIST_PAGE, ...after]);
-      for (const r of rows) {
-        c.listed += 1;
-        if (now().getTime() - startedAt > AUTOSTART_PASS_BUDGET_MS) return;
-        try {
-          c[await releaseChild(r.account_id, r.child_id)] += 1;
-        } catch (err) {
-          reportError(err, { stage: "auto_start.released" });
-          warn(JSON.stringify({ event: "auto_start.released_failed" }));
-          c.failed += 1;
-        }
+    const rows = await listChildren<{ account_id: string; child_id: string }>("SELECT account_id, child_id, created_at FROM planned_pr_child_list_released($1::integer, $2::timestamptz, $3::uuid)");
+    c.listed = rows.length;
+    const passStart = now().getTime();
+    for (const [i, r] of rows.entries()) {
+      if (now().getTime() - passStart > AUTOSTART_PASS_BUDGET_MS) {
+        c.cut_short = rows.length - i;
+        reportCutShort("released", c.cut_short);
+        return;
       }
-      if (rows.length < AUTOSTART_CHILD_LIST_PAGE) return;
-      const last = rows[rows.length - 1]!;
-      after = [last.created_at.toISOString(), last.child_id];
+      try {
+        c[await releaseChild(r.account_id, r.child_id)] += 1;
+      } catch (err) {
+        reportError(err, { stage: "auto_start.released" });
+        warn(JSON.stringify({ event: "auto_start.released_failed" }));
+        c.failed += 1;
+      }
     }
   }
 
@@ -418,28 +446,28 @@ export function createAutoStartSweep(deps: AutoStartDeps) {
     }
   }
 
-  async function sweepFollowUps(counts: AutoStartCounts, startedAt: number): Promise<void> {
+  async function sweepFollowUps(counts: AutoStartCounts): Promise<void> {
     if (deps.followUp?.childStartSupported !== true) return;
-    const c: FollowUpPassCounts = { listed: 0, made: 0, existing: 0, not_ready: 0, failed: 0 };
+    const c: FollowUpPassCounts = { listed: 0, made: 0, existing: 0, not_ready: 0, failed: 0, cut_short: 0 };
     counts.follow_ups = c;
-    let after: [string | null, string | null] = [null, null];
-    for (;;) {
-      const { rows } = await deps.receiptPool.query<{ account_id: string; follow_up_id: string; created_at: Date }>("SELECT account_id, follow_up_id, created_at FROM follow_up_child_list_due($1::integer, $2::timestamptz, $3::uuid)", [AUTOSTART_CHILD_LIST_PAGE, ...after]);
-      for (const r of rows) {
-        c.listed += 1;
-        if (now().getTime() - startedAt > AUTOSTART_PASS_BUDGET_MS) return;
-        try {
-          c[await makeFollowUpChild(r.account_id, r.follow_up_id)] += 1;
-        } catch (err) {
-          // One follow-up that cannot be made never holds up the rest; it is listed again next pass.
-          reportError(err, { stage: "auto_start.follow_up" });
-          warn(JSON.stringify({ event: "auto_start.follow_up_failed" }));
-          c.failed += 1;
-        }
+    // The lister names the follow-up as `follow_up_id`; the shared reader keys on `child_id`.
+    const rows = await listChildren<{ account_id: string; child_id: string }>("SELECT account_id, follow_up_id AS child_id, created_at FROM follow_up_child_list_due($1::integer, $2::timestamptz, $3::uuid)");
+    c.listed = rows.length;
+    const passStart = now().getTime();
+    for (const [i, r] of rows.entries()) {
+      if (now().getTime() - passStart > AUTOSTART_PASS_BUDGET_MS) {
+        c.cut_short = rows.length - i;
+        reportCutShort("follow_ups", c.cut_short);
+        return;
       }
-      if (rows.length < AUTOSTART_CHILD_LIST_PAGE) return;
-      const last = rows[rows.length - 1]!;
-      after = [last.created_at.toISOString(), last.follow_up_id];
+      try {
+        c[await makeFollowUpChild(r.account_id, r.child_id)] += 1;
+      } catch (err) {
+        // One follow-up that cannot be made never holds up the rest; it is listed again next pass.
+        reportError(err, { stage: "auto_start.follow_up" });
+        warn(JSON.stringify({ event: "auto_start.follow_up_failed" }));
+        c.failed += 1;
+      }
     }
   }
 
@@ -448,13 +476,21 @@ export function createAutoStartSweep(deps: AutoStartDeps) {
     const startedAt = now().getTime();
     const full = new Set<string>();
     let after: [string | null, string | null] = [null, null];
+    let cut = false;
     // Every page is read until a short one comes back or the pass budget runs out: a fixed number of pages would let one account's old rows that always
     // ask keep every later account out of reach. (No cursor is kept between passes: the cron is stateless, and the budget bounds the work.)
+    // D#587 bug 169: running out of time here says so, and never skips the child passes below: each has its own budget.
     for (;;) {
       const { rows } = await deps.receiptPool.query<{ account_id: string; proposal_id: string; verified_at: Date }>("SELECT account_id, proposal_id, verified_at FROM proposal_gate_list_due($1::integer, $2::timestamptz, $3::uuid)", [AUTOSTART_LIST_PAGE, ...after]);
-      for (const r of rows) {
+      for (const [i, r] of rows.entries()) {
+        if (now().getTime() - startedAt > AUTOSTART_PASS_BUDGET_MS) {
+          // At least the rest of this page: later pages were not read.
+          counts.cut_short = rows.length - i;
+          reportCutShort("proposals", counts.cut_short);
+          cut = true;
+          break;
+        }
         counts.listed += 1;
-        if (now().getTime() - startedAt > AUTOSTART_PASS_BUDGET_MS) return finish(counts);
         // An account whose limit has no room has none for the rest of this pass either.
         if (full.has(r.account_id)) { counts.no_room += 1; continue; }
         try {
@@ -468,18 +504,25 @@ export function createAutoStartSweep(deps: AutoStartDeps) {
           counts.failed += 1;
         }
       }
-      if (rows.length < AUTOSTART_LIST_PAGE) break;
+      if (cut || rows.length < AUTOSTART_LIST_PAGE) break;
       const last = rows[rows.length - 1]!;
       after = [last.verified_at.toISOString(), last.proposal_id];
     }
-    await sweepChildren(counts, startedAt);
-    await sweepReleased(counts, startedAt);
-    await sweepFollowUps(counts, startedAt);
-    await sweepChildren(counts, startedAt, true);
+    await sweepChildren(counts);
+    await sweepReleased(counts);
+    await sweepFollowUps(counts);
+    await sweepChildren(counts, true);
     return finish(counts);
   }
 
   function finish(counts: AutoStartCounts): AutoStartCounts {
+    // D#587 bug 169: one line per pass with how many each part listed and what became of them (counts only, never an id), so a pass that started nothing says why or says it saw nothing.
+    const part = (c: ChildPassCounts | undefined) => (c === undefined ? null : { listed: c.listed, started: c.started, asked: c.asked, held_by_rule: c.held_by_rule, no_room: c.no_room, not_ready: c.not_ready, replayed: c.replayed, failed: c.failed, cut_short: c.cut_short ?? 0 });
+    warn(JSON.stringify({
+      event: "auto_start.pass",
+      proposals: { cut_short: counts.cut_short ?? 0, listed: counts.listed, started: counts.started, asked: counts.asked, held_by_rule: counts.held_by_rule, no_room: counts.no_room, not_ready: counts.not_ready, replayed: counts.replayed, failed: counts.failed },
+      children: part(counts.children), released: counts.released ?? null, follow_ups: counts.follow_ups ?? null, follow_up_launches: part(counts.follow_up_launches),
+    }));
     // A start the dial filed is an advance request row written by a definer, which sends no kick: without the marker the gated run-action cron would leave it
     // for its half-hour backstop.
     if (counts.started > 0 || (counts.children?.started ?? 0) > 0 || (counts.released?.started ?? 0) > 0 || (counts.follow_up_launches?.started ?? 0) > 0) void markWorkPending("run-action-sweep");
