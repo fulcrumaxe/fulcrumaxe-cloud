@@ -166,6 +166,10 @@ export interface ListRunsInput {
   limit: number;
   /** Already decoded by `packages/api/src/pagination.ts`'s `decodeCursor`. `createdAt` is the raw full-precision text (fix round 1) -- never a JS `Date`. */
   cursor?: { createdAt: string; id: string };
+  /** Already resolved by `packages/api/src/window.ts`'s `resolveRunsWindow`. Inclusive lower bound. */
+  from?: Date | string;
+  /** Already resolved by `packages/api/src/window.ts`'s `resolveRunsWindow`. Strictly-exclusive upper bound. */
+  to?: Date | string;
 }
 
 export interface ListRunsResult {
@@ -179,21 +183,44 @@ export interface ListRunsResult {
  * descending -- ties on `created_at` are broken by `id`, so no row is
  * ever duplicated or skipped across pages. Fetches `limit + 1` rows to
  * learn whether a next page exists without a separate COUNT query.
+ *
+ * `work_item_id`/`status`/`role`/`repo_id` keep the `($n::type IS NULL OR
+ * ...)` idiom unchanged -- an equality filter is never an index boundary.
+ * The keyset cursor and the `created_at` window are different: each is
+ * emitted only when present, as a plain `</>=` comparison with no cast or
+ * function on the column itself, so a deep in-window page still gets an
+ * index boundary on `agent_runs_account_created_idx` rather than a filter.
  */
 export async function listRuns(ctx: RunsReadCtx, input: ListRunsInput): Promise<ListRunsResult> {
   const { accountId, userId } = ctx.principal;
-  const { workItemId, repoId, status, role, limit, cursor } = input;
+  const { workItemId, repoId, status, role, limit, cursor, from, to } = input;
   return withTenant(ctx.pool, accountId, userId, async (client) => {
+    const params: unknown[] = [workItemId ?? null, status ?? null, repoId ?? null, role ?? null];
+    const conditions = [
+      '($1::uuid IS NULL OR work_item_id = $1::uuid)',
+      '($2::text IS NULL OR status = $2::text)',
+      '($3::uuid IS NULL OR work_item_id IN (SELECT w.id FROM work_items w WHERE w.repo_id = $3::uuid))',
+      '($4::text IS NULL OR role = $4::text)',
+    ];
+    if (cursor !== undefined) {
+      params.push(cursor.createdAt, cursor.id);
+      conditions.push(`(created_at, id) < ($${params.length - 1}::timestamptz, $${params.length}::uuid)`);
+    }
+    if (from !== undefined) {
+      params.push(from);
+      conditions.push(`created_at >= $${params.length}::timestamptz`);
+    }
+    if (to !== undefined) {
+      params.push(to);
+      conditions.push(`created_at < $${params.length}::timestamptz`);
+    }
+    params.push(limit + 1);
     const { rows } = await client.query<RunRow>(
       `SELECT ${RUN_COLUMNS} FROM agent_runs
-        WHERE ($1::uuid IS NULL OR work_item_id = $1::uuid)
-          AND ($2::text IS NULL OR status = $2::text)
-          AND ($3::timestamptz IS NULL OR (created_at, id) < ($3::timestamptz, $4::uuid))
-          AND ($6::uuid IS NULL OR work_item_id IN (SELECT w.id FROM work_items w WHERE w.repo_id = $6::uuid))
-          AND ($7::text IS NULL OR role = $7::text)
+        WHERE ${conditions.join(' AND ')}
         ORDER BY created_at DESC, id DESC
-        LIMIT $5::int`,
-      [workItemId ?? null, status ?? null, cursor?.createdAt ?? null, cursor?.id ?? null, limit + 1, repoId ?? null, role ?? null],
+        LIMIT $${params.length}::int`,
+      params,
     );
     const hasMore = rows.length > limit;
     const page = hasMore ? rows.slice(0, limit) : rows;

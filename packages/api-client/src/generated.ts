@@ -129,6 +129,8 @@ export interface Operations {
       role?: string;
       limit?: string;
       cursor?: string;
+      from?: string;
+      to?: string;
     };
     body: undefined;
     response: {
@@ -173,6 +175,8 @@ export interface Operations {
     query: {
       status?: string;
       role?: string;
+      from?: string;
+      to?: string;
     };
     body: undefined;
     response: unknown;
@@ -8464,7 +8468,7 @@ export const operations = {
     tokenSelfOnly: false,
     idempotency: "never",
     pathParams: [],
-    queryParams: ["work_item_id","status","role","limit","cursor"],
+    queryParams: ["work_item_id","status","role","limit","cursor","from","to"],
     hasBody: false,
   },
   exportRuns: {
@@ -8475,7 +8479,7 @@ export const operations = {
     tokenSelfOnly: false,
     idempotency: "never",
     pathParams: [],
-    queryParams: ["status","role"],
+    queryParams: ["status","role","from","to"],
     hasBody: false,
   },
   getRun: {

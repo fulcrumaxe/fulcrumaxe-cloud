@@ -1223,6 +1223,22 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -1551,7 +1567,7 @@
       "get": {
         "operationId": "exportRuns",
         "summary": "Download the caller's own runs as CSV",
-        "description": "The newest 10,000 runs matching the same `role` and `status` filters, and the same account scoping, as `GET /api/v1/runs` -- there is no `created_from`/`created_to`, so this is never \"this month\", only the newest matching runs. The body is `run_id,role,status,created_at,started_at,ended_at,work_item_id,work_item_number,usd,runner_api_equivalent_usd`, one row per run, newest first; `started_at`/`ended_at` are empty for a run still going, and `work_item_id`/`work_item_number` are empty for a run with no work item. When more than 10000 runs match, the last line begins with `#` and says older matching rows were left out; that line is never a data row.",
+        "description": "The newest 10,000 runs matching the same `role` and `status` filters, the optional `from`/`to` created_at window, and the same account scoping, as `GET /api/v1/runs`. The body is `run_id,role,status,created_at,started_at,ended_at,work_item_id,work_item_number,usd,runner_api_equivalent_usd`, one row per run, newest first; `started_at`/`ended_at` are empty for a run still going, and `work_item_id`/`work_item_number` are empty for a run with no work item. When more than 10000 runs match, the last line begins with `#` and says older matching rows (in the window, when one was given) were left out; that line is never a data row.",
         "security": [
           {
             "session": []
@@ -1582,6 +1598,22 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -1589,7 +1621,7 @@
             "description": "Download the caller's own runs as CSV",
             "headers": {
               "Content-Disposition": {
-                "description": "attachment; filename=\"runs-<role>-<status>-<YYYY-MM-DD>.csv\"",
+                "description": "attachment; filename=\"runs-<role>-<status>-<YYYY-MM-DD>.csv\" with no from/to given; filename=\"runs-<role>-<status>-<from>-to-<to>.csv\" with both; filename=\"runs-<role>-<status>-from-<from>.csv\" or filename=\"runs-<role>-<status>-to-<to>.csv\" with one.",
                 "schema": {
                   "type": "string"
                 }
@@ -1635,7 +1667,7 @@
             }
           },
           "422": {
-            "description": "Error",
+            "description": "`invalid_request`: a malformed `from` or `to`, with `details` naming the field. `invalid_window`: a resolved `from` at or after a resolved `to`.",
             "content": {
               "application/json": {
                 "schema": {

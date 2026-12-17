@@ -216,6 +216,70 @@ describe('reads: GET /api/v1/runs, /api/v1/work-items (D#31 API-3a)', () => {
     });
   });
 
+  describe('created_at window (from/to)', () => {
+    async function seedRunAt(accountId: string, createdAt: string, opts: { role?: string; status?: string } = {}): Promise<string> {
+      const id = randomUUID();
+      await admin.query(
+        `INSERT INTO agent_runs (id, account_id, role, runtime, status, created_at) VALUES ($1, $2, $3, 'local', $4, $5)`,
+        [id, accountId, opts.role ?? 'executor', opts.status ?? 'succeeded', createdAt],
+      );
+      return id;
+    }
+
+    it('only runs whose created_at falls in the window come back, composed with role and status', async () => {
+      const { accountId, userId } = await seedAccountWithMember(admin);
+      const inWindow = await seedRunAt(accountId, '2026-12-05T00:00:00Z', { role: 'executor', status: 'succeeded' });
+      await seedRunAt(accountId, '2026-11-01T00:00:00Z', { role: 'executor', status: 'succeeded' });
+      await seedRunAt(accountId, '2026-12-05T00:00:00Z', { role: 'code-reviewer', status: 'succeeded' });
+
+      const res = await dispatch(
+        await sessionRequest('http://localhost/api/v1/runs?from=2026-12-01&to=2026-12-15&role=executor&status=succeeded', {
+          accountId,
+          userId,
+        }),
+      );
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as { data: { id: string }[] };
+      expect(body.data.map((r) => r.id)).toEqual([inWindow]);
+    });
+
+    it('a bare to=YYYY-MM-DD covers through the end of that UTC day, and from=to=D is a valid one-day window', async () => {
+      const { accountId, userId } = await seedAccountWithMember(admin);
+      const lateOnDay = await seedRunAt(accountId, '2026-12-15T23:59:59.999Z');
+      const res = await dispatch(await sessionRequest('http://localhost/api/v1/runs?from=2026-12-15&to=2026-12-15', { accountId, userId }));
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as { data: { id: string }[] };
+      expect(body.data.map((r) => r.id)).toEqual([lateOnDay]);
+    });
+
+    it('a window returns a subset of what the same request without it returns -- never a row outside the window', async () => {
+      const { accountId, userId } = await seedAccountWithMember(admin);
+      await seedRunAt(accountId, '2026-12-05T00:00:00Z');
+      await seedRunAt(accountId, '2026-06-01T00:00:00Z');
+      const unwindowed = await dispatch(await sessionRequest('http://localhost/api/v1/runs', { accountId, userId }));
+      const windowed = await dispatch(await sessionRequest('http://localhost/api/v1/runs?from=2026-12-01&to=2026-12-15', { accountId, userId }));
+      const unwindowedIds = ((await unwindowed.json()) as { data: { id: string }[] }).data.map((r) => r.id);
+      const windowedIds = ((await windowed.json()) as { data: { id: string }[] }).data.map((r) => r.id);
+      expect(windowedIds.length).toBeLessThan(unwindowedIds.length);
+      expect(windowedIds.every((id) => unwindowedIds.includes(id))).toBe(true);
+    });
+
+    it('an unparseable from or to is 422 invalid_request naming the field; from at or after to is 422 invalid_window', async () => {
+      const { accountId, userId } = await seedAccountWithMember(admin);
+      const badFrom = await dispatch(await sessionRequest('http://localhost/api/v1/runs?from=not-a-date', { accountId, userId }));
+      expect(badFrom.status).toBe(422);
+      const badFromBody = (await badFrom.json()) as { error: { code: string }; details?: { path: string; code: string }[] };
+      expect(badFromBody.error.code).toBe('invalid_request');
+      expect(badFromBody.details).toEqual([{ path: 'from', code: 'invalid_string' }]);
+
+      const badOrder = await dispatch(
+        await sessionRequest('http://localhost/api/v1/runs?from=2026-12-16&to=2026-12-15', { accountId, userId }),
+      );
+      expect(badOrder.status).toBe(422);
+      expect(((await badOrder.json()) as { error: { code: string } }).error.code).toBe('invalid_window');
+    });
+  });
+
   describe('limit and cursor validation (criterion 4)', () => {
     // "no limit -> 50 rows returned" is already proven above: the
     // pagination-volume test's page-1 request carries no `limit` param
