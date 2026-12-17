@@ -10,6 +10,7 @@ import { withTenant } from '../tenancy/withTenant.js';
 import { reviewFixRoundsSql } from '../work-items/driverEvents.js';
 import { VERDICT_ROLES } from '../work-items/verdictRoles.js';
 import { resolveBuildIdentity } from '../work-items/buildIdentity.js';
+import { isStaleStart } from '../runActions/staleStart.js';
 
 /**
  * D#483 S5-b2a part 1: a person's Approve on one sub-item of an approved parent (a fix round, later a planned PR). One transaction on the
@@ -78,6 +79,11 @@ export interface SubItemApprovalResult {
   advanceActionId: string | null;
   /** For a planned PR key: the child this approval launched (null when it was already started, or the key is not a planned PR's). */
   childLaunchedId?: string | null;
+  /**
+   * D#587 bug 171: for a planned PR key that was NOT launched because an earlier start request is still open, true when that request is an old one nothing took up and no run of the
+   * child is live (`isStaleStart`). Nothing is running and this approval filed nothing, so the route must not answer "started".
+   */
+  childStartStale?: boolean;
 }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -212,6 +218,15 @@ export async function approveSubItemIn(client: PoolClient, who: { accountId: str
   }
   // A planned PR: the child draws on its parent's envelope and starts, filed in the person's own name (a person's click, never the dial's).
   let childLaunchedId: string | null = null;
+  let childStartStale = false;
+  if (childId !== null && childPlan?.launch === false) {
+    const open = (await client.query<{ kind: string; state: string; created_at: Date; live: string }>(
+      `SELECT q.kind, q.state, q.created_at,
+              (SELECT count(*) FROM agent_runs r WHERE r.account_id = q.account_id AND r.work_item_id = q.target_id AND r.status NOT IN ('succeeded', 'failed', 'cancelled'))::text AS live
+         FROM run_action_requests q WHERE q.account_id = $1::uuid AND q.kind = 'advance_work_item' AND q.target_id = $2::uuid AND q.state IN ('accepted', 'claimed')
+        ORDER BY q.created_at DESC LIMIT 1`, [accountId, childId])).rows[0];
+    childStartStale = open !== undefined && isStaleStart({ kind: open.kind, state: open.state, createdAt: open.created_at }, Number(open.live), new Date());
+  }
   if (childId !== null && childPlan?.launch === true) {
     try {
       advanceActionId = await fileChildLaunch(client, { accountId, childId, holdSiblings: input.viaParentApproval === true, ...(input.idempotencyKey !== undefined ? { idempotencyKey: input.idempotencyKey } : {}) });
@@ -221,5 +236,5 @@ export async function approveSubItemIn(client: PoolClient, who: { accountId: str
     }
     childLaunchedId = childId;
   }
-  return { receiptId: receipt.id, replayed: receipt.replayed, specVersionId: spec.id, withdrawnAsks: withdrawn, advanceActionId, childLaunchedId };
+  return { receiptId: receipt.id, replayed: receipt.replayed, specVersionId: spec.id, withdrawnAsks: withdrawn, advanceActionId, childLaunchedId, ...(childStartStale ? { childStartStale } : {}) };
 }

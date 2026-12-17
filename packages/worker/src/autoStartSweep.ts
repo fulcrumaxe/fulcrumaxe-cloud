@@ -291,6 +291,13 @@ export function createAutoStartSweep(deps: AutoStartDeps) {
       await deps.ensureAnchor({ accountId, workItemId: res.parentId, specVersionId: res.specVersionId });
       res = await attempt();
     }
+    // D#587 bug 171: the receipt of an earlier start answered "replayed" for a start that was refused before any run began. The gate now says so (and, when the refusal may have cleared,
+    // that one fresh start is due): file it in the approver's name, as the released pass does. A refusal that still holds is logged by its code and holds, never loops.
+    if (!followUp && res.retryRefused === true) {
+      const started = await startInApproversName(accountId, childId, "auto_start.child_held");
+      warn(JSON.stringify({ event: "auto_start.refused_start_retried", result: started, reason: res.why ?? null }));
+      if (started === "started") return { outcome: "started" };
+    }
     if (res.outcome !== "started" && res.outcome !== "replayed" && res.why !== undefined) await reportHold("auto_start.child_held", accountId, res);
     return res.code === undefined ? { outcome: res.outcome } : { outcome: res.outcome, code: res.code };
   }
@@ -401,13 +408,21 @@ export function createAutoStartSweep(deps: AutoStartDeps) {
       await reportHold("auto_start.released_held", accountId, decided);
       return result;
     }
+    return startInApproversName(accountId, childId, "auto_start.released_held");
+  }
+
+  /**
+   * The person's own approval path, in the name of the person who approved the parent, in ONE transaction (the released pass, and the dial's one retry of a start refused before any
+   * run began). A refusal rolls back and leaves the child as it was.
+   */
+  async function startInApproversName(accountId: string, childId: string, heldEvent: string): Promise<"started" | "not_ready" | "held"> {
     const who = await withTenant(deps.receiptPool, accountId, async (client) =>
       (await client.query<{ parent_id: string; key: string; user_id: string | null }>(
         `SELECT w.parent_id, w.planned_pr_key AS key,
                 (SELECT a.approved_by FROM work_item_approvals a WHERE a.account_id = w.account_id AND a.work_item_id = w.parent_id ORDER BY a.created_at DESC, a.id DESC LIMIT 1) AS user_id
            FROM work_items w WHERE w.account_id = $1::uuid AND w.id = $2::uuid`, [accountId, childId])).rows[0]);
     if (who === undefined || who.user_id === null) {
-      warn(JSON.stringify({ event: "auto_start.released_held", outcome: "not_ready", reason: who === undefined ? "child_not_found" : "no_approver" }));
+      warn(JSON.stringify({ event: heldEvent, outcome: "not_ready", reason: who === undefined ? "child_not_found" : "no_approver" }));
       return "not_ready";
     }
     const userId = who.user_id;
@@ -418,7 +433,7 @@ export function createAutoStartSweep(deps: AutoStartDeps) {
         if (r.childLaunchedId && r.advanceActionId) await client.query("SELECT child_launch_release_audit($1::uuid, $2::uuid)", [childId, r.advanceActionId]);
         return r;
       });
-      if (!done.childLaunchedId) warn(JSON.stringify({ event: "auto_start.released_held", outcome: "not_ready", reason: "approval_started_nothing" }));
+      if (!done.childLaunchedId) warn(JSON.stringify({ event: heldEvent, outcome: "not_ready", reason: "approval_started_nothing" }));
       return done.childLaunchedId ? "started" : "not_ready";
     } catch (err) {
       // A fixed refusal ("not this one, not now"; the transaction rolled back) is an outcome; anything else is a fault for the caller to report.
@@ -429,6 +444,7 @@ export function createAutoStartSweep(deps: AutoStartDeps) {
       throw err;
     }
   }
+
 
   /** One follow-up becomes a work item, in the tenant's own transaction. A refusal of the definer ("not this one now") is an outcome; anything else is a fault. */
   async function makeFollowUpChild(accountId: string, followUpId: string): Promise<"made" | "existing" | "not_ready"> {

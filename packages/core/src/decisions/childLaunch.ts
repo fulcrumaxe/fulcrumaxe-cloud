@@ -10,6 +10,7 @@ import type { StartCategory } from '../autonomy/resolveStart.js';
 import { cleanWorkItemTitle } from '../work-items/title.js';
 import { readStackParent, setStackParent } from '../work-items/stackParent.js';
 import { FIX_ASK_HOLD, FIX_ASK_START, presetOf } from './fixRoundGate.js';
+import { STOP_WORDS } from '../work-items/stalled.js';
 
 /**
  * D#483 S5-b2c-1: when a planned PR child may launch, in ONE place. The rule itself is the database's (`planned_pr_child_blocker`, migration 0920, which the dial's
@@ -173,6 +174,8 @@ export interface ChildLaunchState {
   /** For a person's launch: the child still waits on a sibling (the card warns; a person may start it out of order). */
   warning: { code: 'waiting_on_planned_pr'; sentence: string } | null;
   started: boolean;
+  /** D#587 bug 171: the refusal code of the child's last start, when it was refused before any run began (the sentence says it). */
+  refusedStart?: string;
 }
 
 const OFFERS: Readonly<Partial<Record<ChildLaunchCode, 'close' | 'parent'>>> = {
@@ -230,6 +233,49 @@ export async function linkStackParentAtLaunch(client: PoolClient, childId: strin
 }
 
 /**
+ * D#587 bug 171: a start that was performed and then refused before any run began (`build_refused`, a fixed code) leaves the child at `triaged` with no run and no live request,
+ * so the launch rule reads it as "may launch". The keyed launch receipt, though, is one row per (parent, key, Spec version) whoever wrote it, so the dial read the earlier
+ * start as "already done" for ever. This is that refusal, derived from the rows as they are now (nothing is stored): the child's newest `build_refused` fact, when no run began
+ * after it. `retry` is the rule for the dial's one automatic fresh start; a person's Start always files one.
+ *
+ * The retry rule (sources: the sentences of `STOP_WORDS` in stalled.ts, and a bound of once per refusal):
+ *   - a code whose sentence says nothing can be done (`stack_parent_merged_off_main`, `stack_parent_branch_unusable`) is never retried;
+ *   - a code that waits on the pull request this one builds on (`stack_runtime_unsupported`, `stack_parent_no_pull_request`) is retried once that dependency has merged (no open dependency is left);
+ *   - a code that clears by itself ("again in a few minutes", the pull request settled) is retried;
+ *   - every other code (no key, a spending limit, a Spec problem, anything unknown) holds for a person, with its sentence on the card;
+ *   - a retry is made once per refusal: once any start request is newer than the refusal fact, the dial holds again and only a person's Start files the next one.
+ */
+const RETRY_WHEN_MERGED: ReadonlySet<string> = new Set(['stack_runtime_unsupported', 'stack_parent_no_pull_request']);
+const RETRY_ANY_TIME: ReadonlySet<string> = new Set(['stack_parent_head_moved', 'stack_parent_unreadable', 'stack_base_unavailable']);
+
+export interface RefusedStart {
+  /** The fixed refusal code the build start named. */
+  code: string;
+  /** The dial may file one fresh start now. */
+  retry: boolean;
+  sentence: string;
+}
+
+const REFUSED_FALLBACK = 'The last start of this planned PR was refused and no run began. You can start it again.';
+
+export async function readRefusedStart(client: PoolClient, accountId: string, childId: string): Promise<RefusedStart | null> {
+  const { rows } = await client.query<{ code: string | null; retried: boolean; open_deps: string[] | null }>(
+    `SELECT e.code,
+            EXISTS (SELECT 1 FROM run_action_requests q WHERE q.account_id = e.account_id AND q.kind = 'advance_work_item' AND q.target_id = e.work_item_id AND q.created_at > e.created_at) AS retried,
+            planned_pr_child_open_deps(e.work_item_id) AS open_deps
+       FROM work_item_driver_events e
+      WHERE e.account_id = $1::uuid AND e.work_item_id = $2::uuid AND e.kind = 'build_refused'
+        AND NOT EXISTS (SELECT 1 FROM agent_runs r WHERE r.account_id = e.account_id AND r.work_item_id = e.work_item_id AND r.created_at > e.created_at)
+      ORDER BY e.seq DESC LIMIT 1`, [accountId, childId]);
+  const r = rows[0];
+  if (r === undefined) return null;
+  const code = r.code ?? 'refused';
+  const merged = (r.open_deps ?? []).length === 0;
+  const retry = !r.retried && (RETRY_ANY_TIME.has(code) || (RETRY_WHEN_MERGED.has(code) && merged));
+  return { code, retry, sentence: STOP_WORDS[code] ?? REFUSED_FALLBACK };
+}
+
+/**
  * The child card's read: why the child does not launch (the fixed sentence), or that it may. `person` reads it the way a person's Approve does: the sibling hold is
  * a warning, not a block, and an external child is not held. `deps` adds the envelope check; without it that one check (8) is not made.
  * Must run in a `withTenant` transaction.
@@ -257,7 +303,9 @@ export async function readChildLaunch(client: PoolClient, input: { accountId: st
   }
   if (code === null && person && child.parent_id !== null) {
     // Nothing holds it back: a person may start it now. The sentence is only for a child with no sibling warning (the warning says its own thing).
-    return { ...none, sentence: warning === null ? CHILD_LAUNCH_SENTENCES.ready_to_start : null, offers: 'start', start: { workItemId: child.parent_id, key: child.planned_pr_key }, warning };
+    // D#587 bug 171: a start that was refused before any run began is named here, never "nothing holds this back"; Start still files a fresh one.
+    const refused = await readRefusedStart(client, accountId, childId);
+    return { ...none, sentence: refused !== null ? refused.sentence : warning === null ? CHILD_LAUNCH_SENTENCES.ready_to_start : null, offers: 'start', start: { workItemId: child.parent_id, key: child.planned_pr_key }, warning, ...(refused === null ? {} : { refusedStart: refused.code }) };
   }
   if (code === null || !isChildCode(code)) return { ...none, warning };
   return { code, sentence: childLaunchSentence(sentenceKeyOf(code, titles), titles), offers: OFFERS[code] ?? null, warning, started: false };
@@ -336,6 +384,8 @@ export interface ChildGateResult {
   priceUsd?: number;
   /** With `why: 'no_anchor_run'`: the Spec version no run of the parent is pinned to. */
   specVersionId?: string;
+  /** D#587 bug 171: with `why: 'start_refused_<code>'`: the dial's one fresh start is due (see `readRefusedStart`); the pass files it in the approver's name. */
+  retryRefused?: boolean;
 }
 
 export const CHILD_ASK_START_LABEL = 'Start it';
@@ -427,7 +477,13 @@ async function gateChildLaunchInner(client: PoolClient, input: { accountId: stri
     runId: anchor, workItemId: parentId, key: child.planned_pr_key, specVersionId, approvalId: facts.approval_id,
     chosen: decision.outcome === 'announce' ? 'announce' : 'launch', dialVersion: dial?.version ?? DIAL_VERSION_CATALOGUE_DEFAULT,
   });
-  if (receipt.replayed) return { outcome: 'replayed' };
+  if (receipt.replayed) {
+    // The receipt is one row per (parent, key, Spec version) whoever wrote it, so it says a start was decided, not that one is running. The launch rule above found nothing live: a start
+    // that was refused before any run began is named (and retried once, when it may have cleared) instead of being read as "already started" for ever.
+    const refused = followUp ? null : await readRefusedStart(client, accountId, childId);
+    if (refused !== null) return { outcome: 'not_ready', why: `start_refused_${refused.code}`, ...(refused.retry ? { retryRefused: true } : {}) };
+    return { outcome: 'replayed' };
+  }
   if (!followUp) await linkOrRefuse(client, childId);
   const launched = (await client.query<{ replayed: boolean }>(`SELECT replayed FROM ${followUp ? 'dial_launch_follow_up_child' : 'dial_launch_child'}($1::uuid, $2::uuid)`, [childId, receipt.id])).rows[0]!;
   return { outcome: launched.replayed ? 'replayed' : 'started' };
@@ -438,7 +494,7 @@ export async function gateChildLaunch(client: PoolClient, input: Parameters<type
   // The reason words and ids are for the decision-only read (the released pass's log and its limit ask); the dial's own callers get the shape they always had.
   if (input.decideOnly === true || input.withReasons === true) return r;
   const rest: ChildGateResult = { ...r };
-  delete rest.why; delete rest.parentId; delete rest.priceUsd; delete rest.specVersionId;
+  delete rest.why; delete rest.parentId; delete rest.priceUsd; delete rest.specVersionId; delete rest.retryRefused;
   return rest;
 }
 

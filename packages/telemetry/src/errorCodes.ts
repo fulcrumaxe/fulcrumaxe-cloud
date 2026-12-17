@@ -202,6 +202,7 @@ export const OWN_ERROR_CODES: readonly string[] = [
   "sub_item_approval_unavailable",
   "follow_up_items_unavailable",
   "wrong_round",
+  "start_stale",
   "estimate_changed",
   "reversal_unavailable",
   "not_retryable",
