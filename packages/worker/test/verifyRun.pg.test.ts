@@ -988,6 +988,25 @@ describe("the verify stage's run hand-offs [pg]", { timeout: 180_000 }, () => {
       expect(await reread(a, row.id)).toMatchObject({ status: "running", hold_reason: null, hold_since: null });
     });
 
+    // Bug 173: a row behind a parked one (it was let past by the stage) must not start a job the saved sign-in cannot serve either.
+    it("a row behind a row parked for the sign-in waits on the same one: no job, its wait starts at the park, and one newer report lets both go", async () => {
+      const first = await deployingRow(a, repo, 7, sha("c"));
+      await report("ok", "6 hours");
+      await admin.query(`UPDATE verify_rows SET hold_reason = 'needs_sign_in', hold_since = now() - interval '5 hours' WHERE id = $1`, [first.row.id]);
+      const parkedSince = (await reread(a, first.row.id))!.hold_since!;
+      const second = await deployingRow(a, repo, 8, sha("d"));
+      // The old good report is from before the park, so it does not count for either row.
+      expect(await run().ready(readyInput(a, repo, second.row))).toBe("held");
+      expect(starter.calls).toHaveLength(0);
+      const held = (await reread(a, second.row.id))!;
+      expect(held).toMatchObject({ status: "deploying", hold_reason: "needs_sign_in" });
+      expect(held.hold_since!.getTime()).toBe(parkedSince.getTime());
+      // A report after the park: the second row starts, and the first row is free to as well.
+      await report("expiring_soon");
+      expect(await run().ready(readyInput(a, repo, held))).toBe("started");
+      expect(starter.calls).toHaveLength(1);
+    });
+
     it("an old runner (protocol 17, or no address set) never said anything: the row starts as before and nothing is written about a sign-in", async () => {
       const { row } = await deployingRow(a, repo);
       expect((await admin.query("SELECT verify_sign_in FROM runners WHERE id = $1", [runnerId])).rows[0].verify_sign_in).toBeNull();

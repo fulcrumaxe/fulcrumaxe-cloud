@@ -9,6 +9,7 @@ import { MAX_SIGN_IN_PARKS, SIGN_IN_WAIT_HOURS, finishVerifyRow, isVerifyDetailC
 import { RUNNER_EVENT_KIND } from "@fx/core/src/onboarding/previewProgress.js";
 import { readVerifySettings } from "@fx/core/src/verify/settings.js";
 import { readSignInReports, signInGate } from "@fx/core/src/verify/signIn.js";
+import { readVerifyTurn } from "@fx/core/src/verify/queue.js";
 import { cancelOpenOrders } from "@fx/core/src/verify/orders.js";
 import { VERIFIER_WORKDIR, isRunnerMode, readExecutionMode, type StartAgentRunInput } from "@fx/runner";
 import { reportError } from "@fx/telemetry";
@@ -105,9 +106,9 @@ export function createVerifyRun(deps: VerifyRunDeps): Required<Pick<VerifyStageD
    * Writes why this row is waiting (or, with null, that it no longer waits on one of the three limits) so the card can say so. A write that fails is reported and never changes what the pass does:
    * the hold itself (nothing starts) is decided before and independent of this note.
    */
-  async function noteHold(accountId: string, rowId: string, reason: VerifyHoldReason | null): Promise<void> {
+  async function noteHold(accountId: string, rowId: string, reason: VerifyHoldReason | null, since?: Date): Promise<void> {
     try {
-      await tenant(accountId, (client) => setVerifyHold(client, accountId, rowId, reason));
+      await tenant(accountId, (client) => setVerifyHold(client, accountId, rowId, reason, since));
     } catch (err) {
       reportError(err, { stage: "verify_run.hold_note" });
     }
@@ -146,13 +147,17 @@ export function createVerifyRun(deps: VerifyRunDeps): Required<Pick<VerifyStageD
     if (state.current === null || state.current.status !== "deploying") return "held";
     // D#749 VERIFY-SIGNIN-EXPIRY: the runners' saved sign-in is gone (every runner that said anything says expired or missing): the job would only come back without an account, so the row waits for a
     // new one. A wait that stood 24 hours ends the row. Nothing is read from a runner but its closed state word; a runner that never said one (an older build) does not hold the row.
-    const heldForSignIn = state.current.hold_reason === "needs_sign_in" && state.current.hold_since !== null ? { since: state.current.hold_since } : null;
+    // A row behind another row of the repository that is parked for the sign-in waits on the same one (the park's start): the saved sign-in is as gone for this row's job, and a report newer
+    // than that park lets both go. Without it every merge behind a parked row would start a job that comes back without an account.
+    const ownHold = state.current.hold_reason === "needs_sign_in" && state.current.hold_since !== null ? state.current.hold_since : null;
+    const parkedBefore = ownHold !== null ? null : (await tenant(accountId, (client) => readVerifyTurn(client, accountId, repoId))).parked.find((p) => p.id !== row.id)?.hold_since ?? null;
+    const heldForSignIn = ownHold !== null || parkedBefore !== null ? { since: ownHold ?? parkedBefore! } : null;
     if (signInGate(await tenant(accountId, (client) => readSignInReports(client, accountId)), heldForSignIn) === "park") {
       if (heldForSignIn !== null && Date.now() - heldForSignIn.since.getTime() > SIGN_IN_WAIT_HOURS * 3_600_000) {
         await endUnverified(accountId, row.id, "sign_in_expired");
         return "ended";
       }
-      await noteHold(accountId, row.id, "needs_sign_in");
+      await noteHold(accountId, row.id, "needs_sign_in", parkedBefore ?? undefined);
       return "held";
     }
     if (state.over) {

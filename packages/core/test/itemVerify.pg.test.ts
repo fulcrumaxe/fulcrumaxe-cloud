@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Pool, PoolClient } from 'pg';
 import { createPool } from '@fx/db/src/pool.js';
 import { seedAccount, type SeedRefs } from '@fx/db/test/helpers/seed.js';
+import { insertRunner } from '@fx/db/test/helpers/runnerFixtures.js';
 import { withTenant } from '../src/tenancy/withTenant.js';
 import { fileBugItem } from '../src/verify/bugItem.js';
 import { finishVerifyRow, openVerifyRow, saveVerifySettings, setVerifyHold, startDeploying, startRunning, VERIFY_REASON_CODES, type JourneyResult } from '../src/verify/rows.js';
@@ -106,6 +107,38 @@ describe('item verify section [pg]', { timeout: 120_000 }, () => {
     expect(await read(item)).toMatchObject({ status: 'deploying', hold: { reason: 'daily_cap', since: since.toISOString() } });
     await worker((c) => startRunning(c, a.accountId, row, { method: 'playwright_runner', deployedCommit: sha('a') }));
     expect((await read(item))?.hold).toBeUndefined();
+  });
+
+  // Bug 173: the repository's checks run one at a time, so a row behind another item's row says whose check it waits for, derived on the read.
+  it('a row behind another item\'s row names that item; the head, a finished row and a row parked for a sign-in do not', async () => {
+    const repo = await newRepo(true);
+    const first = await newItem(repo);
+    const second = await newItem(repo);
+    await admin.query(`UPDATE work_items SET gh_number = 4242 WHERE id = $1`, [first]);
+    const rowFirst = await open(first, sha('a'), 61);
+    await new Promise((r) => setTimeout(r, 5));
+    await open(second, sha('b'), 62);
+    await worker((c) => startDeploying(c, a.accountId, rowFirst, true));
+    expect((await read(first))?.waits_for).toBeUndefined();
+    expect((await read(second))?.waits_for).toEqual({ pr_number: 61, issue_number: 4242 });
+    // An item with no issue number is named by its pull request in the API's sentence; here the number is null.
+    await admin.query(`UPDATE work_items SET gh_number = NULL WHERE id = $1`, [first]);
+    expect((await read(second))?.waits_for).toEqual({ pr_number: 61, issue_number: null });
+    // The head parks for a sign-in no runner has reported (its own item shows the hold): the line moves on and the second row waits for nobody.
+    const runner = await insertRunner(admin, a.accountId, a.userId, { protocolVersion: 18 });
+    await admin.query(`UPDATE runners SET verify_sign_in = 'expired', verify_sign_in_at = now() - interval '6 hours' WHERE id = $1`, [runner]);
+    await admin.query(`UPDATE verify_rows SET hold_reason = 'needs_sign_in', hold_since = now() - interval '5 hours' WHERE id = $1`, [rowFirst]);
+    expect(await read(first)).toMatchObject({ status: 'deploying', hold: { reason: 'needs_sign_in' } });
+    expect((await read(first))?.waits_for).toBeUndefined();
+    expect((await read(second))?.waits_for).toBeUndefined();
+    // A runner reports a good sign-in after the park: the first row is back in the line, ahead of the second (deployed rows go before pending ones).
+    await admin.query(`UPDATE runners SET verify_sign_in = 'ok', verify_sign_in_at = now() WHERE id = $1`, [runner]);
+    expect((await read(second))?.waits_for).toEqual({ pr_number: 61, issue_number: null });
+    await admin.query(`UPDATE runners SET revoked_at = now() WHERE id = $1`, [runner]);
+    // Finished rows wait for nobody.
+    await worker((c) => finishVerifyRow(c, a.accountId, rowFirst, { status: 'unverified', reason: 'deploy_failed' }));
+    expect((await read(second))?.waits_for).toBeUndefined();
+    expect((await read(first))?.waits_for).toBeUndefined();
   });
 
   it('defence in depth: a hold on a row that is not waiting is never sent, whatever the row says', async () => {

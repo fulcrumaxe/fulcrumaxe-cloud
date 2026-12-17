@@ -1,0 +1,86 @@
+import type { PoolClient } from 'pg';
+import { SIGN_IN_WAIT_HOURS } from './rows.js';
+import { readSignInReports, signInGate, type SignInReport } from './signIn.js';
+
+/**
+ * Whose turn it is to use a repository's staging app. The stage works one row at a time (one deploy, then one browser check, never two at once; verifyStage.ts), so every
+ * unfinished row of a repository stands in one line. The line is derived on each read, never stored, and the stage and the item's card read the same one.
+ *
+ *  - A row parked for a sign-in only a runner can report (`hold_reason = needs_sign_in`, `pending` or `deploying`) whose gate still says `park` gives up its turn: it is not in the line and
+ *    the rows behind it go on. It comes back into the line the moment a runner reports a good sign-in newer than its park (the same `signInGate` the stage and the starter use).
+ *  - The line: a `running` row first (the tester has the app); then a `deploying` row with an open deploy order (a deploy is in flight); then the other `deploying` rows (deployed, waiting
+ *    for the app's commit or a check); then `pending` rows. Inside each group the older row goes first. A deploy order is placed only by the row at the head of a line that has none of the
+ *    first three groups, so two deploys never overlap and a deploy never starts under a running check.
+ */
+export interface QueueRow {
+  id: string;
+  work_item_id: string;
+  pr_number: number;
+  status: 'pending' | 'deploying' | 'running';
+  hold_reason: string | null;
+  hold_since: Date | null;
+  created_at: Date;
+  /** True when the row has a deploy order that no runner has finished (`pending` or `claimed`). */
+  open_order: boolean;
+}
+
+export async function readUnfinishedRows(client: Pick<PoolClient, 'query'>, accountId: string, repoId: string): Promise<QueueRow[]> {
+  const { rows } = await client.query<QueueRow>(
+    `SELECT r.id, r.work_item_id, r.pr_number, r.status, r.hold_reason, r.hold_since, r.created_at,
+            EXISTS (SELECT 1 FROM verify_deploy_orders o WHERE o.account_id = r.account_id AND o.verify_row_id = r.id AND o.state IN ('pending', 'claimed')) AS open_order
+       FROM verify_rows r
+      WHERE r.account_id = $1 AND r.repo_id = $2 AND r.status IN ('pending', 'deploying', 'running')`,
+    [accountId, repoId],
+  );
+  return rows;
+}
+
+/** Pure: is this row parked, out of the line, for a sign-in that has not been reported yet? */
+export function isParkedForSignIn(row: Pick<QueueRow, 'status' | 'hold_reason' | 'hold_since'>, reports: readonly SignInReport[]): boolean {
+  if (row.status === 'running' || row.hold_reason !== 'needs_sign_in' || row.hold_since === null) return false;
+  return signInGate(reports, { since: row.hold_since }) === 'park';
+}
+
+/** Has a sign-in wait stood longer than the stage allows? (Such a row ends `unverified: sign_in_expired`.) */
+export function signInWaitExpired(row: Pick<QueueRow, 'hold_since'>, nowMs: number): boolean {
+  return row.hold_since !== null && nowMs - row.hold_since.getTime() > SIGN_IN_WAIT_HOURS * 3_600_000;
+}
+
+const groupOf = (r: QueueRow): number => (r.status === 'running' ? 0 : r.status === 'deploying' ? (r.open_order ? 1 : 2) : 3);
+
+/** Pure: the rows in the line, in turn order, with the parked ones left out. */
+export function lineOf(rows: readonly QueueRow[], parkedIds: ReadonlySet<string>): QueueRow[] {
+  return rows
+    .filter((r) => !parkedIds.has(r.id))
+    .sort((a, b) => groupOf(a) - groupOf(b) || a.created_at.getTime() - b.created_at.getTime() || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+}
+
+export interface VerifyTurn {
+  /** Rows whose turn is given up for a sign-in, oldest first. */
+  parked: QueueRow[];
+  /** The line, head first. */
+  line: QueueRow[];
+}
+
+export function turnOf(rows: readonly QueueRow[], reports: readonly SignInReport[]): VerifyTurn {
+  const parked = rows.filter((r) => isParkedForSignIn(r, reports)).sort((a, b) => a.created_at.getTime() - b.created_at.getTime());
+  return { parked, line: lineOf(rows, new Set(parked.map((r) => r.id))) };
+}
+
+export async function readVerifyTurn(client: Pick<PoolClient, 'query'>, accountId: string, repoId: string): Promise<VerifyTurn> {
+  const [rows, reports] = await Promise.all([readUnfinishedRows(client, accountId, repoId), readSignInReports(client, accountId)]);
+  return turnOf(rows, reports);
+}
+
+/**
+ * The item a row waits behind, for its card: the row at the head of the line when it is not this one. Null when this row is the head, is parked (it shows its own hold), or is not in the line.
+ * Returns the head row's pull request number and its item's issue number (null when the item has none).
+ */
+export async function readWaitsFor(client: Pick<PoolClient, 'query'>, accountId: string, repoId: string, rowId: string): Promise<{ pr_number: number; issue_number: number | null } | null> {
+  const { line } = await readVerifyTurn(client, accountId, repoId);
+  const head = line[0];
+  if (head === undefined || head.id === rowId || !line.some((r) => r.id === rowId)) return null;
+  const issue = await client.query<{ gh_number: string | null }>(`SELECT gh_number FROM work_items WHERE account_id = $1 AND id = $2`, [accountId, head.work_item_id]);
+  const n = issue.rows[0]?.gh_number;
+  return { pr_number: head.pr_number, issue_number: n === null || n === undefined ? null : Number(n) };
+}

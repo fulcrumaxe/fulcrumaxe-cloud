@@ -638,4 +638,125 @@ describe("the verify stage sweep [pg]", { timeout: 120_000 }, () => {
     expect(counts.not_qualified).toEqual({});
     expect(JSON.stringify(counts)).not.toContain(A_SHA);
   });
+  // Bug 173 (D#587): a row parked for a sign-in only a runner can report (hold needs_sign_in) gives up the repository's turn, so one parked row never holds up every merge behind it. The fakes are the
+  // same strict ones as above; the runner's report is written straight to the row the claim's `runner_verify_sign_in_record` writes (covered against the real claim route in runner-cloud's suite).
+  describe("a row parked for a sign-in gives up its turn to the merges behind it", () => {
+    let runnerId: string;
+    beforeAll(async () => {
+      runnerId = await insertRunner(admin, a.accountId, a.userId, { protocolVersion: 18 });
+    });
+    beforeEach(async () => {
+      await admin.query("UPDATE runners SET verify_sign_in = NULL, verify_sign_in_at = NULL WHERE id = $1", [runnerId]);
+    });
+    const report = (state: string, ago = "0 seconds") => admin.query(`UPDATE runners SET verify_sign_in = $2::text, verify_sign_in_at = now() - $3::interval WHERE id = $1`, [runnerId, state, ago]);
+    const park = (rowId: string, ago: string) => admin.query(`UPDATE verify_rows SET hold_reason = 'needs_sign_in', hold_since = now() - $2::interval WHERE id = $1`, [rowId, ago]);
+    const status = async (repo: string) => (await rowsOf(repo)).map((r) => r.status);
+    /** The shape of the live bug: an older merge deployed and parked for a sign-in 5 hours ago; a newer merge has just arrived behind it. */
+    async function parkedOlderThenNewer(o: { parkAgo?: string } = {}) {
+      const repo = await newRepo(a);
+      const older = sha("d");
+      const newer = sha("e");
+      await mergedItem(a, repo, 10, { mergeSha: older });
+      await sweep();
+      await succeed((await ordersOf(repo))[0]!.id);
+      await report("expired", "6 hours");
+      const olderRow = (await rowsOf(repo))[0]!;
+      await park(olderRow.id, o.parkAgo ?? "5 hours");
+      await new Promise((r) => setTimeout(r, 5));
+      await mergedItem(a, repo, 11, { mergeSha: newer });
+      return { repo, older, newer, olderRow };
+    }
+
+    it("the newer merge deploys while the older row waits for a sign-in, and the older row keeps its hold on its own item", async () => {
+      const { repo, olderRow } = await parkedOlderThenNewer();
+      const counts = await sweep();
+      expect(counts).toMatchObject({ opened: 1, ordered: 1 });
+      expect(await status(repo)).toEqual(["deploying", "deploying"]);
+      expect(await ordersOf(repo)).toHaveLength(2);
+      const held = (await admin.query(`SELECT hold_reason, status FROM verify_rows WHERE id = $1`, [olderRow.id])).rows[0];
+      expect(held).toMatchObject({ hold_reason: "needs_sign_in", status: "deploying" });
+      // The parked row still counts as active, so the tick keeps coming for it.
+      expect(counts.active).toBe(2);
+      expect(readyCalls).toEqual([]);
+    });
+
+    it("never overlaps: while the newer row's deploy is in flight the older row, even with its sign-in back, starts nothing and places nothing", async () => {
+      const { repo, older } = await parkedOlderThenNewer();
+      await sweep();
+      await report("ok");
+      healthAnswer = { kind: "ok", commit: older };
+      const counts = await sweep();
+      expect(readyCalls).toEqual([]);
+      expect(counts).toMatchObject({ ordered: 0, ready: 0 });
+      expect(await ordersOf(repo)).toHaveLength(2);
+      expect((await ordersOf(repo)).filter((o) => o.state === "pending" || o.state === "claimed")).toHaveLength(1);
+    });
+
+    it("a running check keeps the repository: nothing is deployed behind it, and a row whose sign-in came back does not start under it", async () => {
+      const { repo, older, olderRow } = await parkedOlderThenNewer();
+      await sweep();
+      const newerRow = (await rowsOf(repo))[1]!;
+      await succeed((await ordersOf(repo))[1]!.id);
+      await admin.query(`UPDATE verify_rows SET status = 'running', method = 'chrome_runner', deployed_commit = $2, started_at = now(), hold_reason = NULL, hold_since = NULL WHERE id = $1`, [newerRow.id, sha("e")]);
+      await report("ok");
+      healthAnswer = { kind: "ok", commit: older };
+      const counts = await sweep();
+      expect(readyCalls).toEqual([]);
+      expect(counts).toMatchObject({ ordered: 0, ready: 0, waiting: 1 });
+      expect((await admin.query(`SELECT status FROM verify_rows WHERE id = $1`, [olderRow.id])).rows[0].status).toBe("deploying");
+    });
+
+    it("the parked row resumes by itself once a runner reports a good sign-in newer than its park, and not before; nothing is pressed", async () => {
+      const { repo, older, newer, olderRow } = await parkedOlderThenNewer();
+      await sweep();
+      await succeed((await ordersOf(repo))[1]!.id);
+      // Still expired (or a good report from BEFORE the park): the newer row goes ahead, the older one is not handed to the tester.
+      await report("ok", "6 hours");
+      healthAnswer = { kind: "ok", commit: newer };
+      await sweep();
+      expect(readyCalls.map((c) => c.deployedCommit)).toEqual([newer]);
+      expect(readyCalls[0]!.rowId).not.toBe(olderRow.id);
+      readyCalls.length = 0;
+      // The runner's next claim reports a good sign-in after the park: the older row is the head again and is handed on, with the app's commit.
+      await report("expiring_soon");
+      healthAnswer = { kind: "ok", commit: older };
+      await sweep();
+      expect(readyCalls).toEqual([{ rowId: olderRow.id, deployedCommit: older }]);
+    });
+
+    it("a wait that stood 24 hours ends the parked row, even a deployed one the starter is never asked about, and frees the line", async () => {
+      const { repo, olderRow } = await parkedOlderThenNewer({ parkAgo: "25 hours" });
+      const counts = await sweep();
+      expect(counts.unverified).toBe(1);
+      expect((await admin.query(`SELECT status, reason_code FROM verify_rows WHERE id = $1`, [olderRow.id])).rows[0]).toMatchObject({ status: "unverified", reason_code: "sign_in_expired" });
+      expect(await ordersOf(repo)).toHaveLength(2);
+    });
+
+    it("a parked row that was running (back to pending) also gives up its turn, and when its sign-in returns it is not put ahead of a row that is deployed", async () => {
+      const repo = await newRepo(a);
+      await mergedItem(a, repo, 10, { mergeSha: sha("d") });
+      await sweep();
+      await succeed((await ordersOf(repo))[0]!.id);
+      const olderRow = (await rowsOf(repo))[0]!;
+      await admin.query("ALTER TABLE verify_rows DISABLE TRIGGER verify_rows_guard");
+      try {
+        await admin.query(`UPDATE verify_rows SET status = 'pending', hold_reason = 'needs_sign_in', hold_since = now() - interval '5 hours' WHERE id = $1`, [olderRow.id]);
+      } finally {
+        await admin.query("ALTER TABLE verify_rows ENABLE TRIGGER verify_rows_guard");
+      }
+      await report("expired", "6 hours");
+      await new Promise((r) => setTimeout(r, 5));
+      await mergedItem(a, repo, 11, { mergeSha: sha("e") });
+      await sweep();
+      expect(await status(repo)).toEqual(["pending", "deploying"]);
+      expect(await ordersOf(repo)).toHaveLength(2);
+      // The sign-in is back: the older row is behind the deployed row until that one has been checked.
+      await succeed((await ordersOf(repo))[1]!.id);
+      await report("ok");
+      healthAnswer = { kind: "ok", commit: sha("e") };
+      await sweep();
+      expect(readyCalls.map((c) => c.deployedCommit)).toEqual([sha("e")]);
+      expect((await rowsOf(repo))[0]!.status).toBe("pending");
+    });
+  });
 });
