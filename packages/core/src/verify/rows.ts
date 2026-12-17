@@ -4,6 +4,7 @@ import { specOfItemSql } from '../work-items/stages.js';
 import { cancelOpenOrders } from './orders.js';
 import { readPersistence } from './criteria.js';
 import { planJourneys, VerifyInputError, type Journey } from './journeys.js';
+import { resolveVerifyHome, siblingGateOpenSql } from './siblings.js';
 import { isEligible, readVerifySettings, writeVerifySettings, type VerifySettings, type VerifySettingsPatch } from './settings.js';
 
 /**
@@ -177,7 +178,7 @@ export function streakOf(rows: readonly StreakInput[]): number {
 
 export type OpenRowResult =
   | { opened: true; rowId: string; batchId: string; journeys: Journey[] }
-  | { opened: false; reason: 'no_item' | 'no_repo' | 'not_merged' | 'verify_off' | 'not_eligible' | 'already_open'; rowId?: string };
+  | { opened: false; reason: 'no_item' | 'no_repo' | 'not_merged' | 'verify_off' | 'not_eligible' | 'already_open' | 'sibling_wait'; rowId?: string };
 
 export interface OpenRowInput {
   workItemId: string;
@@ -189,7 +190,7 @@ export interface OpenRowInput {
 
 /**
  * Opens the row for a merged item, once. Refuses (with a reason, not an error) an item that is not in `merged`, a repository with verification off or
- * not eligible for this merge. A replay of the same merge finds the row it made. Two creators at once make one row: the second waits on the first's lock.
+ * not eligible for this merge, or a child of a split parent that is not the last of its finished family (`sibling_wait`). A replay of the same merge finds the row it made. Two creators at once make one row: the second waits on the first's lock.
  * The batch is opened and closed by this row (size one): the only closure built.
  */
 export async function openVerifyRow(client: PoolClient, accountId: string, input: OpenRowInput): Promise<OpenRowResult> {
@@ -206,6 +207,9 @@ export async function openVerifyRow(client: PoolClient, accountId: string, input
   const settings = await readVerifySettings(client, repoId);
   if (!settings.enabled) return { opened: false, reason: 'verify_off' };
   if (!isEligible(settings, input.changedPaths ?? null)) return { opened: false, reason: 'not_eligible' };
+  // Bug 174: a child of a split parent is checked once, on the last-merged child's row, when every sibling is finished (siblings.ts).
+  const gate = await client.query<{ open: boolean }>(`SELECT ${siblingGateOpenSql('w')} AS open FROM work_items w WHERE w.id = $1 AND w.account_id = $2`, [input.workItemId, accountId]);
+  if (gate.rows[0]?.open !== true) return { opened: false, reason: 'sibling_wait' };
 
   return insertRow(client, accountId, { workItemId: input.workItemId, repoId, prNumber: input.prNumber, mergeSha: input.mergeSha, settings, attempt: 1 });
 }
@@ -251,7 +255,9 @@ export interface VerifyAgainTarget {
   /** The attempt number the new row would take. */
   nextAttempt: number;
 }
-export async function readVerifyAgain(client: Pick<PoolClient, 'query'>, workItemId: string): Promise<VerifyAgainTarget | null> {
+export async function readVerifyAgain(client: Pick<PoolClient, 'query'>, itemId: string): Promise<VerifyAgainTarget | null> {
+  // Bug 174: a child of a split family that was checked together with its sibling has no row of its own; its "Verify again" is the shared row's, on the item that holds it.
+  const workItemId = (await resolveVerifyHome(client, itemId)).homeId;
   const { rows } = await client.query<{ repo_id: string; pr_number: number; merge_sha: string; status: VerifyRowStatus; next_attempt: number }>(
     `SELECT r.repo_id, r.pr_number, r.merge_sha, r.status,
             (SELECT max(o.attempt) + 1 FROM verify_rows o WHERE o.account_id = r.account_id AND o.work_item_id = r.work_item_id AND o.merge_sha = r.merge_sha)::int AS next_attempt
@@ -276,7 +282,9 @@ export type VerifyAgainResult = { opened: true; rowId: string; batchId: string; 
  * table's partial unique index is the backstop). The journeys are planned afresh, carrying the failures of the newest failed row, and the row keeps the criteria left to the checks. The new row is `pending` and the sweep
  * takes it from there exactly as a first row; it is a person step for the streak (see `readStreak`). The caller writes the audit row and marks the sweep's hint.
  */
-export async function openVerifyAgainRow(client: PoolClient, accountId: string, workItemId: string): Promise<VerifyAgainResult> {
+export async function openVerifyAgainRow(client: PoolClient, accountId: string, itemId: string): Promise<VerifyAgainResult> {
+  // Bug 174: on a child that mirrors a shared row, the new attempt belongs to the item that holds that row (never a lone row for the mirror).
+  const workItemId = (await resolveVerifyHome(client, itemId)).homeId;
   const first = await readVerifyAgain(client, workItemId);
   if (first === null) return { opened: false, reason: 'not_available' };
   await client.query(`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, [`verify_row:${workItemId}:${first.mergeSha}`]);

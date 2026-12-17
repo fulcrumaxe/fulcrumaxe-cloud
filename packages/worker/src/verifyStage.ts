@@ -5,6 +5,7 @@ import { genuineSyncCommit, qualifyDeployedCommit, type CommitFacts, type Commit
 import { finishVerifyRow, openVerifyRow, readVerifyRow, startDeploying, type VerifyReasonCode, type VerifyRow } from "@fx/core/src/verify/rows.js";
 import { readVerifySettings } from "@fx/core/src/verify/settings.js";
 import { readVerifyTurn, signInWaitExpired } from "@fx/core/src/verify/queue.js";
+import { PRODUCT_MERGE_KINDS_SQL, siblingGateOpenSql } from "@fx/core/src/verify/siblings.js";
 import { reportError } from "@fx/telemetry";
 
 /**
@@ -14,6 +15,8 @@ import { reportError } from "@fx/telemetry";
  *
  *  1. `verify_stage_list_enabled` (migration 1005) names the enabled repositories (account and repository ids, nothing else). Everything after runs under that account's tenant.
  *  2. Per repository, serially (one deploy and check at a time):
+ *     - Bug 174, the sibling gate: a child of a split parent (planned pull requests, two or more) is not taken while any sibling is unfinished; when every sibling is finished
+ *       (merged, closed or closed unmerged) the LAST-merged child alone gets the row, with the parent's whole criteria list, and the earlier ones mirror it (core's verify/siblings.ts).
  *     - Intake: a merged item the product merged (a `merged_by_gate` or `merged_via_queue` fact names its pull request) that merged after verification was last switched on
  *       (`verify_settings.enabled_since`, stamped on the off -> on move alone, never by another save) and within the lookback, and has no row, gets its row (`openVerifyRow`: V1's rules,
  *       replay-safe). The merge commit is read from the host. A merge whose commit the host does not name after INTAKE_HOST_TRIES asks is passed over for this pass (counted in
@@ -151,9 +154,10 @@ export function createVerifyStageSweep(deps: VerifyStageDeps): () => Promise<Ver
            FROM verify_settings s
            JOIN work_items w ON w.account_id = s.account_id AND w.repo_id = s.repo_id AND w.stage = 'merged'
            JOIN LATERAL (SELECT t.created_at FROM work_item_transitions t WHERE t.account_id = w.account_id AND t.work_item_id = w.id AND t.to_stage = 'merged' ORDER BY t.created_at DESC LIMIT 1) m ON true
-           JOIN LATERAL (SELECT d.pr_number FROM work_item_driver_events d WHERE d.account_id = w.account_id AND d.work_item_id = w.id AND d.kind IN ('merged_by_gate', 'merged_via_queue') AND d.pr_number IS NOT NULL ORDER BY d.created_at DESC, d.seq DESC LIMIT 1) e ON true
+           JOIN LATERAL (SELECT d.pr_number FROM work_item_driver_events d WHERE d.account_id = w.account_id AND d.work_item_id = w.id AND d.kind IN (${PRODUCT_MERGE_KINDS_SQL}) AND d.pr_number IS NOT NULL ORDER BY d.created_at DESC, d.seq DESC LIMIT 1) e ON true
           WHERE s.account_id = $1 AND s.repo_id = $2 AND s.enabled AND m.created_at >= GREATEST(s.enabled_since, now() - make_interval(hours => $3::int))
             AND NOT EXISTS (SELECT 1 FROM verify_rows r WHERE r.account_id = w.account_id AND r.work_item_id = w.id)
+            AND ${siblingGateOpenSql("w")}
           ORDER BY m.created_at, w.id LIMIT $4::int`,
         [accountId, repoId, INTAKE_LOOKBACK_HOURS, INTAKE_SCAN_MAX],
       )).rows,

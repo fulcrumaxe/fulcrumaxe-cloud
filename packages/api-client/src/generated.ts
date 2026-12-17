@@ -720,6 +720,16 @@ export interface Operations {
           issue_number: (number) | (null);
           sentence: string;
         };
+        waits_for_sibling?: {
+          pr_number: (number) | (null);
+          key: string;
+          sentence: string;
+        };
+        with_sibling?: {
+          pr_number: (number) | (null);
+          key: string;
+          sentence: string;
+        };
         bug_item_id: (string) | (null);
         pr_number: number;
         at: string;
