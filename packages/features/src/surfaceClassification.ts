@@ -347,6 +347,7 @@ export const WEB_ROUTE_RULES: readonly WebRouteRule[] = [
   { match: "v1/events/", surface: "always" },
   { match: "v1/openapi.json/", surface: "always", note: "Later filtered to the surfaces that are on." },
   { match: "v1/runs/[id]/events/", surface: "always" },
+  { match: "v1/runs/export/", surface: "always", note: "Its own route file for the longer time limit; the dispatcher classifies it by operationId (exportRuns is always)." },
 ];
 
 /** First matching rule for an allowlist entry such as `runners/[id]/pause/route.ts`, or undefined. */

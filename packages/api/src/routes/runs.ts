@@ -1,8 +1,11 @@
 import { z } from "zod";
 import { getRun, listRuns } from "@fx/core/src/runs/read.js";
-import type { RouteEntry } from "../registry.js";
+import { exportRunRows, RUNS_EXPORT_CAP, type ExportRunRow } from "@fx/core/src/runs/exportRuns.js";
+import { csvLine } from "@fx/core/src/runs/csv.js";
+import { RawBody, type RouteEntry } from "../registry.js";
 import { assertBoundRepo, boundListRepo } from "../boundRepo.js";
 import { decodeCursor, encodeCursor, parseLimit } from "../pagination.js";
+import { SESSION_LIMITS } from "../ratelimit/session.js";
 
 /** D#6 R2b-5a: the API-equivalent usage of a run on the person's own machine. `api_equivalent_usd` is null for a model with no price row. */
 export const runnerUsageSchema = z.object({
@@ -59,6 +62,62 @@ const listRunsQuerySchema = z.object({
 
 const runIdParamsSchema = z.object({ id: z.string() });
 
+const exportRunsQuerySchema = z.object({
+  status: z.string().optional(),
+  role: z.string().optional(),
+});
+
+/** Test seam: the clock the export's filename reads. */
+export const exportRunsDeps = { now: (): number => Date.now() };
+
+const EXPORT_HEADER_CELLS = [
+  "run_id",
+  "role",
+  "status",
+  "created_at",
+  "started_at",
+  "ended_at",
+  "work_item_id",
+  "work_item_number",
+  "usd",
+  "runner_api_equivalent_usd",
+];
+
+const TRUNCATED_LINE = `# truncated: the newest ${RUNS_EXPORT_CAP} matching runs are listed; older matching runs were left out.\r\n`;
+
+/** A filter value, reduced to `[a-z0-9-]`; `all` when the filter was not asked for. */
+function exportFilenameSegment(raw: string | undefined): string {
+  return raw === undefined ? "all" : raw.replace(/[^a-z0-9-]/g, "");
+}
+
+function exportRunLine(row: ExportRunRow): string {
+  return csvLine([
+    row.id,
+    row.role,
+    row.status,
+    row.createdAt,
+    row.startedAt ?? "",
+    row.endedAt ?? "",
+    row.workItemId ?? "",
+    row.workItemNumber === null ? "" : String(row.workItemNumber),
+    row.usd === null ? "" : String(row.usd),
+    row.runnerApiEquivalentUsd === null ? "" : String(row.runnerApiEquivalentUsd),
+  ]);
+}
+
+/** The CSV body: the header line, every row, then -- only when the generator says the cap cut matching rows -- the trailing `#` line. */
+async function* exportRunsBody(rows: AsyncGenerator<ExportRunRow, boolean>): AsyncGenerator<string> {
+  yield csvLine(EXPORT_HEADER_CELLS);
+  for (;;) {
+    const next = await rows.next();
+    if (next.done) {
+      if (next.value) yield TRUNCATED_LINE;
+      return;
+    }
+    yield exportRunLine(next.value);
+  }
+}
+
 /** "The v1 contract" > route table: `GET /api/v1/runs`, `/api/v1/runs/{id}` | S+T(read), member | API-3a. */
 export const runRoutes: RouteEntry[] = [
   {
@@ -97,6 +156,44 @@ export const runRoutes: RouteEntry[] = [
         data: result.data,
         next_cursor: result.nextCursor ? encodeCursor(result.nextCursor.createdAt, result.nextCursor.id) : null,
       };
+    },
+  },
+  {
+    // Must stay ahead of /api/v1/runs/{id} below: matchRoute is first-match-wins with no
+    // literal-over-param precedence, so appended after it this path would resolve to getRun
+    // with params.id === "export" -- a quiet 404 -- instead of this entry.
+    method: "GET",
+    path: "/api/v1/runs/export",
+    operationId: "exportRuns",
+    summary: "Download the caller's own runs as CSV",
+    description:
+      "The newest 10,000 runs matching the same `role` and `status` filters, and the same account scoping, as `GET /api/v1/runs` -- there is no `created_from`/`created_to`, so this is never \"this month\", only the newest matching runs. " +
+      "The body is `run_id,role,status,created_at,started_at,ended_at,work_item_id,work_item_number,usd,runner_api_equivalent_usd`, one row per run, newest first; `started_at`/`ended_at` are empty for a run still going, and `work_item_id`/`work_item_number` are empty for a run with no work item. " +
+      `When more than ${RUNS_EXPORT_CAP} runs match, the last line begins with \`#\` and says older matching rows were left out; that line is never a data row.`,
+    principals: ["session", "token"],
+    tokens: ["api", "delegation"],
+    minRole: "member",
+    scope: "read",
+    idempotency: "never",
+    rateClass: "read",
+    startsRun: false,
+    sessionLimit: SESSION_LIMITS.runsExport,
+    querySchema: exportRunsQuerySchema,
+    responseSchema: z.string(),
+    rawResponse: {
+      contentType: "text/csv; charset=utf-8",
+      description:
+        "CSV, newest run first, capped at 10,000 rows: `run_id,role,status,created_at,started_at,ended_at,work_item_id,work_item_number,usd,runner_api_equivalent_usd`. " +
+        "A trailing line starting `#` means the cap cut off older matching runs; it is never a data row.",
+      headers: { "Content-Disposition": 'attachment; filename="runs-<role>-<status>-<YYYY-MM-DD>.csv"' },
+    },
+    async handler(ctx, input) {
+      const query = (input.query ?? {}) as z.infer<typeof exportRunsQuerySchema>;
+      const repoId = boundListRepo(ctx.principal, undefined);
+      const date = new Date(exportRunsDeps.now()).toISOString().slice(0, 10);
+      const filename = `runs-${exportFilenameSegment(query.role)}-${exportFilenameSegment(query.status)}-${date}.csv`;
+      const rows = exportRunRows({ pool: ctx.pool, principal: ctx.principal }, { repoId, status: query.status, role: query.role });
+      return new RawBody("text/csv; charset=utf-8", { "Content-Disposition": `attachment; filename="${filename}"` }, exportRunsBody(rows));
     },
   },
   {

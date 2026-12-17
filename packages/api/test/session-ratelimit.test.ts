@@ -405,6 +405,7 @@ describe('session rate limits', () => {
         putRepoContextSettings: 'context-rule-write',
         putRepoRoleContextBudget: 'context-rule-write',
         putWorkItemContextBudget: 'context-rule-write',
+        exportRuns: 'runs-export',
       });
     });
   });

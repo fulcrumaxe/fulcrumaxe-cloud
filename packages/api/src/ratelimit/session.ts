@@ -177,6 +177,8 @@ export const SESSION_LIMITS = {
   rumClientError: { name: "rum-client-error", account: [{ limit: 30, seconds: 60 }] },
   /** Redeeming an invitation token: a guessing path, so capped per user as well as per account. */
   invitationAccept: { name: "invitation-accept", account: TEN_PER_MINUTE, user: TEN_PER_MINUTE },
+  /** D#31 API-3a follow-up: the runs export streams up to 10,000 rows per call; a session cap of its own, like every other expensive read in this table. */
+  runsExport: { name: "runs-export", account: [{ limit: 5, seconds: 60 }, { limit: 60, seconds: 3600 }] },
 } as const satisfies Record<string, SessionLimit>;
 
 /**
