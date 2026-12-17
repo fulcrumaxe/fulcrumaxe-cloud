@@ -4,6 +4,7 @@ import { markWorkPending } from "@fx/core/src/pendingWork.js";
 import type { Pool } from "pg";
 import { withTenant } from "@fx/core/src/tenancy/withTenant.js";
 import { NotFoundError } from "@fx/core/src/tenancy/errors.js";
+import { DISPATCH_REFUSED_EVENT } from "@fx/core/src/work-items/dispatchRefusal.js";
 import { CLOUD_VERIFIED_COPY_SHA256, effectiveModeSql } from "./effectiveMode.js";
 import {
   resolveExecutionTarget,
@@ -21,7 +22,7 @@ import {
   type PrecheckDenyReason,
 } from "./executionTarget.js";
 import { defaultResolvePayer, type RunFunding } from "./funding.js";
-import { insertAgentRun, writeRunStatus, type InsertAgentRunParams } from "./runStatusWriter.js";
+import { insertAgentRun, insertRunEvent, writeRunStatus, type InsertAgentRunParams } from "./runStatusWriter.js";
 import { providerCapacityOf } from "./providerCapacity.js";
 import type { RunStatus } from "./statusTransitions.js";
 import type { Product, Role } from "./types.js";
@@ -371,6 +372,22 @@ export async function endProviderCapacity(pool: Pool, accountId: string, runId: 
 }
 
 /**
+ * The job issuer's closed refusal, read by shape: this file does not import the targets (see the import-boundary rule above). `retryable` is true only for a refusal
+ * that may pass (GitHub could not be reached to read a continuation's branch); every other code is final.
+ */
+function jobIssueOf(err: unknown): { code: string; retryable: boolean } | null {
+  const e = err as { name?: unknown; code?: unknown; retryable?: unknown } | null;
+  if (e === null || typeof e !== "object" || e.name !== "JobIssueError" || typeof e.code !== "string" || !/^[a-z][a-z0-9_]{0,63}$/.test(e.code)) return null;
+  return { code: e.code, retryable: e.retryable === true };
+}
+
+/**
+ * How a retryable job-issue refusal is asked again before the run is failed: one wait per further try. A refusal of this kind recorded nothing (no job, no event), so
+ * asking again is safe. Exported so a test can shorten it; the last wait is the last try.
+ */
+export const DISPATCH_RETRY = { delaysMs: [1_000, 4_000, 10_000] as number[] };
+
+/**
  * PR #85 fix round item 3 (CWE-772): wraps `target.dispatch` so a
  * REJECTION -- e.g. a `modelConnection.get` failure AFTER `createSandbox`
  * already created a real sandbox -- can never leak that sandbox or the
@@ -391,44 +408,64 @@ async function dispatchOrCleanup(
   accountId: string,
   runId: string,
 ): Promise<DispatchResult> {
-  try {
-    return await target.dispatch(run);
-  } catch (err) {
-    if (err instanceof DispatchAbortedError) {
-      await target.cancel(run).catch(() => {});
-      throw err;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await target.dispatch(run);
+    } catch (err) {
+      if (err instanceof DispatchAbortedError) {
+        await target.cancel(run).catch(() => {});
+        throw err;
+      }
+      // A refusal that may pass (GitHub could not be read just now) is asked again, a few times, before the run is failed for it.
+      const delay = DISPATCH_RETRY.delaysMs[attempt];
+      if (jobIssueOf(err)?.retryable === true && delay !== undefined) {
+        console.warn(JSON.stringify({ event: "run.dispatch_retry", run_id: runId, code: jobIssueOf(err)!.code, attempt: attempt + 1 }));
+        await new Promise((resolve) => setTimeout(resolve, delay));
+        continue;
+      }
+      return await failDispatch(target, run, pool, accountId, runId, err);
     }
-    // D#483 S5-k3b-2c: the provider had no room. The attempt ends `cancelled` / `provider_capacity` (an attempt the platform ended, like `placement_changed`), not failed;
-    // the caller puts the item back in the capacity queue. The cancel releases the reservation as it does for any other failure.
-    if (providerCapacityOf(err) !== null) {
-      await endProviderCapacity(pool, accountId, runId);
-      await target.cancel(run).catch(() => {});
-      throw new DispatchFailedError(runId, err, "provider_capacity");
-    }
-    // An agent that never started has its own fixed reason; everything else stays an internal error.
-    const failureReason = err instanceof AgentStartError ? err.failureReason : "internal_error";
-    // Why the start failed, as fixed fields only (the error's class, operation and status; never its message).
-    const e = err as { name?: unknown; operation?: unknown; status?: unknown } | null;
-    console.warn(
-      JSON.stringify({
-        event: "run.dispatch_failed",
-        run_id: runId,
-        failure_reason: failureReason,
-        error: typeof e?.name === "string" ? e.name : null,
-        operation: typeof e?.operation === "string" ? e.operation : null,
-        status: typeof e?.status === "number" ? e.status : null,
-      }),
-    );
-    await writeRunStatus(pool, {
-      accountId,
-      runId,
-      from: "pending",
-      to: "failed",
-      failureReason,
-    }).catch(() => {});
-    await target.cancel(run).catch(() => {});
-    throw new DispatchFailedError(runId, err, failureReason);
   }
+}
+
+async function failDispatch(target: ExecutionTarget, run: ExecutionRun, pool: Pool, accountId: string, runId: string, err: unknown): Promise<never> {
+  // D#483 S5-k3b-2c: the provider had no room. The attempt ends `cancelled` / `provider_capacity` (an attempt the platform ended, like `placement_changed`), not failed;
+  // the caller puts the item back in the capacity queue. The cancel releases the reservation as it does for any other failure.
+  if (providerCapacityOf(err) !== null) {
+    await endProviderCapacity(pool, accountId, runId);
+    await target.cancel(run).catch(() => {});
+    throw new DispatchFailedError(runId, err, "provider_capacity");
+  }
+  // An agent that never started has its own fixed reason; everything else stays an internal error.
+  const failureReason = err instanceof AgentStartError ? err.failureReason : "internal_error";
+  // Why the start failed, as fixed fields only (the error's class, the issuer's closed code, operation and status; never its message).
+  const e = err as { name?: unknown; operation?: unknown; status?: unknown } | null;
+  const issue = jobIssueOf(err);
+  console.warn(
+    JSON.stringify({
+      event: "run.dispatch_failed",
+      run_id: runId,
+      failure_reason: failureReason,
+      error: typeof e?.name === "string" ? e.name : null,
+      code: issue?.code ?? null,
+      retryable: issue?.retryable ?? null,
+      operation: typeof e?.operation === "string" ? e.operation : null,
+      status: typeof e?.status === "number" ? e.status : null,
+    }),
+  );
+  const written = await writeRunStatus(pool, {
+    accountId,
+    runId,
+    from: "pending",
+    to: "failed",
+    failureReason,
+  }).catch(() => undefined);
+  // The issuer's code goes on the run, after the status move that ended it, so the card can say why in words (a write that fails changes nothing else).
+  if (issue !== null && written?.updated === true) {
+    await withTenant(pool, accountId, (client) => insertRunEvent(client, accountId, runId, DISPATCH_REFUSED_EVENT, { code: issue.code })).catch(() => {});
+  }
+  await target.cancel(run).catch(() => {});
+  throw new DispatchFailedError(runId, err, failureReason);
 }
 
 export async function startAgentRun(

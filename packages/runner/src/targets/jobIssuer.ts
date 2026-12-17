@@ -220,11 +220,21 @@ export function createPgJobContext(pool: Pool): JobContextPort {
           discussion_number: string | null;
           work_item_id: string | null;
         }>(
-          `SELECT r.gh_owner, r.gh_name, sv.version, sv.body, sv.body_sha256, d.number AS discussion_number, ar.work_item_id
+          `SELECT r.gh_owner, r.gh_name, sv.version, sv.body, sv.body_sha256, COALESCE(d.number, anc.number) AS discussion_number, ar.work_item_id
              FROM agent_runs ar
              LEFT JOIN repos r ON r.account_id = ar.account_id AND r.id = $3
              LEFT JOIN work_items w ON w.account_id = ar.account_id AND w.id = ar.work_item_id
              LEFT JOIN discussions d ON d.account_id = ar.account_id AND d.id = w.discussion_id
+             -- A follow-up child has its own Spec and no discussion of its own (0961 makes it with no discussion_id): the job names the discussion of the nearest
+             -- item above it that has one (the item the follow-up was filed on, or the root that item descends from). Only a follow-up child reads this; the depth is bounded.
+             LEFT JOIN LATERAL (
+               WITH RECURSIVE up(parent_id, discussion_id, depth) AS (
+                 SELECT p.parent_id, p.discussion_id, 1 FROM work_items p WHERE p.account_id = ar.account_id AND p.id = w.parent_id
+                 UNION ALL
+                 SELECT g.parent_id, g.discussion_id, up.depth + 1 FROM up JOIN work_items g ON g.account_id = ar.account_id AND g.id = up.parent_id WHERE up.discussion_id IS NULL AND up.depth < 8
+               )
+               SELECT u.number FROM up JOIN discussions u ON u.account_id = ar.account_id AND u.id = up.discussion_id ORDER BY up.depth LIMIT 1
+             ) anc ON w.discussion_id IS NULL AND w.follow_up_id IS NOT NULL
              LEFT JOIN LATERAL (
                SELECT s.version, s.body, s.body_sha256 FROM spec_versions s
                 WHERE s.account_id = ar.account_id AND s.work_item_id = ar.work_item_id AND s.erased_at IS NULL
