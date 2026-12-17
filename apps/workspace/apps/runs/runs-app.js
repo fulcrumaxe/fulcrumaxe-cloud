@@ -14,7 +14,7 @@ import { refusalLabel } from "../_lib/api.js";
 import { createAssistantPanel } from "../pipeline/pipeline-actions.js";
 import { contextBanner, exportLink, foldBox, guardToolName, headLinks, headMeta, readContext, readInsight, renderInsight, ROLE_OPTIONS, runnerEventLine, runnerHeadTotal, runnerNotes, titleOf, workItemLineText } from "./runs-detail.js";
 import {
-  EVENT_CAP, matchesFilters, STATUS_LABELS, STATUS_OPTIONS, approvalLine, approveRunnerRun, coalesce, loadRunApproval, formatUsd, isLiveStatus, isTruncated, isUuid, launchRunId, loadRun, loadWorkItemRepoId, loadRunContext, loadRunDetail, loadRunEvent, loadRunInsight, loadRunsPage, mergeFirstPage, upsertRow, watchAccount,
+  EVENT_CAP, matchesFilters, STATUS_LABELS, STATUS_OPTIONS, approvalLine, approveRunnerRun, coalesce, exportRunsUrl, loadRunApproval, formatUsd, isLiveStatus, isTruncated, isUuid, launchRunId, loadRun, loadWorkItemRepoId, loadRunContext, loadRunDetail, loadRunEvent, loadRunInsight, loadRunsPage, mergeFirstPage, upsertRow, watchAccount,
 } from "./runs-storage.js";
 
 const FULC = window.FULC;
@@ -111,6 +111,8 @@ function eventItems(events) {
   });
 }
 const APPROVE_FAILED = "That didn't work. Nothing was changed.";
+const WINDOW_INVALID = "From must be on or before To.";
+const DOWNLOAD_LABEL = "Download this list (up to 10,000 rows)";
 
 /**
  * D#6 R2b-4b: the open run's approval. The waiting or automatic line (words from the server's copy), what the last click did, and,
@@ -154,8 +156,8 @@ function mountApp(contentEl, launchArg) {
   let extended = false; // Show more ran: a refresh keeps its cursor
   let queued = false;
   const liveAc = new AbortController(); // every live GET
-  // D#37 (issue #828): "" means All; in-memory only, so a reopened window starts clear.
-  const filters = { role: "", status: "" };
+  // D#37 (issue #828): "" means All; in-memory only, so a reopened window starts clear. issue #976: from/to are raw YYYY-MM-DD picker values, "" means unbounded.
+  const filters = { role: "", status: "", from: "", to: "" };
 
   const status = h("p", { class: "runs-status", role: "status", "data-testid": "runs-status" });
   const list = h("ul", { class: "runs-list", "data-testid": "runs-list" });
@@ -171,6 +173,12 @@ function mountApp(contentEl, launchArg) {
     h("option", { value: "" }, "All"),
     STATUS_OPTIONS.map((s) => h("option", { value: s }, STATUS_LABELS[s]))
   );
+  // issue #976: the created_at window, UTC-labelled (a date-only `to` covers the whole UTC day server-side).
+  const fromInput = h("input", { type: "date", id: "runs-f-from", class: "runs-input", "data-testid": "runs-filter-from", onChange: onFilterChange });
+  const toInput = h("input", { type: "date", id: "runs-f-to", class: "runs-input", "data-testid": "runs-filter-to", onChange: onFilterChange });
+  const clearBtn = h("button", { type: "button", class: "runs-more", "data-testid": "runs-filter-clear", onClick: onClear }, "Clear");
+  const windowErr = h("p", { class: "runs-muted runs-window-error", role: "status", "data-testid": "runs-window-error", hidden: true }, WINDOW_INVALID);
+  const downloadLink = h("a", { class: "runs-link", href: exportRunsUrl(filters), "aria-disabled": "false", "data-testid": "runs-download" }, DOWNLOAD_LABEL);
   const moreBtn = h("button", { type: "button", class: "runs-more", "data-testid": "runs-more", hidden: true, onClick: showMore }, "Show more");
   const moreErr = h("p", { class: "runs-muted", role: "status", "data-testid": "runs-more-error", hidden: true }, "Couldn't load more runs. Try again.");
   const pane = h("aside", { class: "runs-detail", "aria-label": "Run detail", "data-testid": "runs-detail", hidden: true });
@@ -181,7 +189,17 @@ function mountApp(contentEl, launchArg) {
       "div",
       { class: "runs-main" },
       h("h2", { class: "runs-title" }, "Runs"),
-      h("div", { class: "runs-filters" }, h("label", { for: "runs-f-role" }, "Role"), roleSel, h("label", { for: "runs-f-status" }, "Status"), statusSel),
+      h(
+        "div",
+        { class: "runs-filters" },
+        h("label", { for: "runs-f-role" }, "Role"), roleSel,
+        h("label", { for: "runs-f-status" }, "Status"), statusSel,
+        h("label", { for: "runs-f-from" }, "From (UTC)"), fromInput,
+        h("label", { for: "runs-f-to" }, "To (UTC)"), toInput,
+        clearBtn,
+        downloadLink
+      ),
+      windowErr,
       status,
       list,
       moreBtn,
@@ -214,7 +232,7 @@ function mountApp(contentEl, launchArg) {
 
   function paintList() {
     const focusId = contentEl.contains(document.activeElement) && document.activeElement.dataset ? document.activeElement.dataset.id : null;
-    const filtered = filters.role !== "" || filters.status !== "";
+    const filtered = filters.role !== "" || filters.status !== "" || filters.from !== "" || filters.to !== "";
     status.textContent =
       listState === "loading" ? "Loading runs…"
       : listState === "error" ? "Runs aren't available right now."
@@ -230,10 +248,32 @@ function mountApp(contentEl, launchArg) {
     }
   }
 
-  // Changing either picker: drop any list request in flight, clear the loaded rows and cursor, reset Show more, reload page 1.
+  // issue #976: From after To is never sent -- the error line shows, the download control goes inert, and the list keeps the rows it had.
+  function windowInvalid() {
+    return fromInput.value !== "" && toInput.value !== "" && fromInput.value > toInput.value;
+  }
+
+  function syncDownload(invalid) {
+    if (invalid) {
+      downloadLink.removeAttribute("href");
+      downloadLink.setAttribute("aria-disabled", "true");
+    } else {
+      downloadLink.setAttribute("href", exportRunsUrl({ role: roleSel.value, status: statusSel.value, from: fromInput.value, to: toInput.value }));
+      downloadLink.setAttribute("aria-disabled", "false");
+    }
+  }
+
+  // Changing a picker: drop any list request in flight, clear the loaded rows and cursor, reset Show more, reload page 1.
+  // An invalid From/To window sends no request and leaves the list as it was (criterion 14).
   function onFilterChange() {
+    const invalid = windowInvalid();
+    windowErr.hidden = !invalid;
+    syncDownload(invalid);
+    if (invalid) return;
     filters.role = roleSel.value;
     filters.status = statusSel.value;
+    filters.from = fromInput.value;
+    filters.to = toInput.value;
     if (listAc) listAc.abort();
     if (more) { more.abort(); more = null; }
     rows = [];
@@ -242,6 +282,12 @@ function mountApp(contentEl, launchArg) {
     listState = "loading";
     paintList();
     loadFirst();
+  }
+
+  function onClear() {
+    fromInput.value = "";
+    toInput.value = "";
+    onFilterChange();
   }
 
   function loadFirst() {
@@ -373,7 +419,7 @@ function mountApp(contentEl, launchArg) {
         const hadFocus = contentEl.contains(document.activeElement) && document.activeElement.dataset && document.activeElement.dataset.id === id;
         const wasListed = rows.some((r) => r.id === id);
         if (matchesFilters(run, filters)) {
-          rows = upsertRow(rows, run);
+          rows = upsertRow(rows, run, filters.from !== "" || filters.to !== "", next !== "");
           paintList();
         } else if (wasListed) {
           rows = rows.filter((r) => r.id !== id);

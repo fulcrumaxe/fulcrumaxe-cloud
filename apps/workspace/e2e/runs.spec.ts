@@ -259,6 +259,64 @@ test.describe("D#37 WS-F2a: Runs app (mocked API)", () => {
     await expect(tid(page, "runs-filter-status")).toHaveValue("");
   });
 
+  // issue #976 criterion 12: From/To pickers beside Role/Status, labelled as UTC.
+  test("From/To pickers sit beside Role and Status, labelled as UTC, with a Clear control", async ({ page }) => {
+    await setup(page);
+    await expect(tid(page, "runs-filter-from")).toHaveAttribute("type", "date");
+    await expect(tid(page, "runs-filter-to")).toHaveAttribute("type", "date");
+    await expect(page.locator(`${WIN} label[for="runs-f-from"]`)).toHaveText("From (UTC)");
+    await expect(page.locator(`${WIN} label[for="runs-f-to"]`)).toHaveText("To (UTC)");
+    await expect(tid(page, "runs-filter-clear")).toBeVisible();
+  });
+
+  // issue #976 criteria 13, 15: the window reaches the list request and the Download link, and Clear empties both.
+  test("setting From and To reloads the list with the window, carries it to Download, and Clear empties both", async ({ page }) => {
+    const { mock } = await setup(page);
+    expect(mock.requests).toEqual(["GET /api/v1/runs?limit=50"]);
+
+    await tid(page, "runs-filter-from").fill("2026-12-01");
+    await expect.poll(() => mock.requests.at(-1)).toBe("GET /api/v1/runs?limit=50&from=2026-12-01");
+    await expect(tid(page, "runs-download")).toHaveAttribute("href", "/api/v1/runs/export?from=2026-12-01");
+
+    await tid(page, "runs-filter-to").fill("2026-12-15");
+    await expect.poll(() => mock.requests.at(-1)).toBe("GET /api/v1/runs?limit=50&from=2026-12-01&to=2026-12-15");
+    await expect(tid(page, "runs-download")).toHaveAttribute("href", "/api/v1/runs/export?from=2026-12-01&to=2026-12-15");
+    await expect(tid(page, "runs-download")).not.toHaveAttribute("download");
+
+    await press(page, tid(page, "runs-filter-clear"));
+    await expect.poll(() => mock.requests.at(-1)).toBe("GET /api/v1/runs?limit=50");
+    await expect(tid(page, "runs-filter-from")).toHaveValue("");
+    await expect(tid(page, "runs-filter-to")).toHaveValue("");
+    await expect(tid(page, "runs-download")).toHaveAttribute("href", "/api/v1/runs/export");
+  });
+
+  // issue #976 criterion 14: From after To never reloads, never requests, and makes the download inert.
+  test("From after To shows an error, sends no request, keeps the rows it had, and makes Download inert", async ({ page }) => {
+    const { mock } = await setup(page);
+    await expect(tid(page, "runs-row")).toHaveCount(1);
+    await tid(page, "runs-filter-to").fill("2026-12-01");
+    await expect.poll(() => mock.requests.at(-1)).toBe("GET /api/v1/runs?limit=50&to=2026-12-01");
+    const before = mock.requests.length;
+
+    await tid(page, "runs-filter-from").fill("2026-12-15");
+    await expect(tid(page, "runs-window-error")).toHaveText("From must be on or before To.");
+    await expect(tid(page, "runs-row")).toHaveCount(1); // the list it had, untouched
+    expect(mock.requests).toHaveLength(before); // no new request
+    await expect(tid(page, "runs-download")).not.toHaveAttribute("href");
+    await expect(tid(page, "runs-download")).toHaveAttribute("aria-disabled", "true");
+  });
+
+  // issue #976 criterion 18: a window that matches nothing says so, not "No runs yet.".
+  test("a window with no matching runs shows 'No runs match these filters.'", async ({ page }) => {
+    await setup(page);
+    await page.route((u) => u.pathname === "/api/v1/runs" && u.search.includes("from="), (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ data: [], next_cursor: null }) })
+    );
+    await tid(page, "runs-filter-from").fill("2026-12-01");
+    await expect(tid(page, "runs-status")).toHaveText("No runs match these filters.");
+    await expect(tid(page, "runs-row")).toHaveCount(0);
+  });
+
   test("detail: one run request, JSON events, header, and each kind drawn as text", async ({ page }) => {
     const { w, mock } = await setup(page);
     await openFirstRun(page);

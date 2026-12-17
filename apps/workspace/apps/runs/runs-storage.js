@@ -26,13 +26,55 @@ export const isUuid = (v) => typeof v === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-
 /** D#37 (issue #828): the Status picker's options, in `STATUS_LABELS`' own order. */
 export const STATUS_OPTIONS = Object.keys(STATUS_LABELS);
 
-/** True when a filter is empty, or matches the run's own (string) value exactly; false when the filter is set but the run's field is missing or not a string. */
+/**
+ * A `from` or `to` bound (a bare `YYYY-MM-DD` from the date picker, or any Date-parseable text) as epoch ms, matching the server's own
+ * `resolveRunsWindow`: `from` is the start of that UTC day, a bare `to` is the start of the day AFTER it (the window stays half-open).
+ * undefined for an empty or unparseable value.
+ */
+function windowBoundMs(raw, isTo) {
+  if (!raw) return undefined;
+  const bare = /^\d{4}-\d\d-\d\d$/.test(raw);
+  const ms = Date.parse(bare ? raw + "T00:00:00.000Z" : raw);
+  if (Number.isNaN(ms)) return undefined;
+  return bare && isTo ? ms + 86400000 : ms;
+}
+
+/** True when a run's created_at falls in the half-open [from, to) window; an unparseable created_at never matches a set bound. */
+function inWindow(run, from, to) {
+  const created = typeof run?.created_at === "string" ? Date.parse(run.created_at) : NaN;
+  if (Number.isNaN(created)) return false;
+  const fromMs = windowBoundMs(from, false);
+  const toMs = windowBoundMs(to, true);
+  if (fromMs !== undefined && created < fromMs) return false;
+  if (toMs !== undefined && created >= toMs) return false;
+  return true;
+}
+
+/** True when a filter is empty, or matches the run's own (string) value exactly; false when the filter is set but the run's field is missing or not a string. The `from` and `to` window (criterion 16) keeps a run only when its created_at falls inside it. */
 export function matchesFilters(run, filters) {
   const role = (filters && filters.role) || "";
   const status = (filters && filters.status) || "";
+  const from = (filters && filters.from) || "";
+  const to = (filters && filters.to) || "";
   if (role && (typeof run?.role !== "string" || run.role !== role)) return false;
   if (status && (typeof run?.status !== "string" || run.status !== status)) return false;
+  if ((from || to) && !inWindow(run, from, to)) return false;
   return true;
+}
+
+/** `GET /api/v1/runs/export`'s URL for the role/status/from/to on screen (criterion 15); no `download=` -- the server names the file. */
+export function exportRunsUrl(filters) {
+  const role = (filters && filters.role) || "";
+  const status = (filters && filters.status) || "";
+  const from = (filters && filters.from) || "";
+  const to = (filters && filters.to) || "";
+  const params = [
+    role && "role=" + encodeURIComponent(role),
+    status && "status=" + encodeURIComponent(status),
+    from && "from=" + encodeURIComponent(from),
+    to && "to=" + encodeURIComponent(to),
+  ].filter(Boolean);
+  return "/api/v1/runs/export" + (params.length ? "?" + params.join("&") : "");
 }
 
 /** "$1.25", or an em dash when the run has no cost yet. Small amounts keep 4 places so they don't read as free. */
@@ -41,14 +83,18 @@ export function formatUsd(usd) {
   return "$" + (usd !== 0 && Math.abs(usd) < 0.01 ? usd.toFixed(4) : usd.toFixed(2));
 }
 
-/** One page of runs. `cursor` is the previous page's next_cursor, or empty for the first page. `filters.role`/`filters.status` are sent only when chosen (empty means All). */
+/** One page of runs. `cursor` is the previous page's next_cursor, or empty for the first page. `filters.role`, `filters.status`, `filters.from` and `filters.to` are sent only when chosen (empty means All/unbounded). */
 export async function loadRunsPage(cursor, get = api, signal, filters = {}) {
   const role = (filters && filters.role) || "";
   const status = (filters && filters.status) || "";
+  const from = (filters && filters.from) || "";
+  const to = (filters && filters.to) || "";
   const url = "/api/v1/runs?limit=" + LIST_LIMIT
     + (cursor ? "&cursor=" + encodeURIComponent(cursor) : "")
     + (role ? "&role=" + encodeURIComponent(role) : "")
-    + (status ? "&status=" + encodeURIComponent(status) : "");
+    + (status ? "&status=" + encodeURIComponent(status) : "")
+    + (from ? "&from=" + encodeURIComponent(from) : "")
+    + (to ? "&to=" + encodeURIComponent(to) : "");
   const body = await get("GET", url, undefined, signal);
   const rows = body && Array.isArray(body.data) ? body.data.filter((r) => r && isUuid(r.id)).slice(0, LIST_LIMIT) : [];
   const next = body && typeof body.next_cursor === "string" && body.next_cursor !== "" && body.next_cursor !== cursor ? body.next_cursor : "";
@@ -119,8 +165,25 @@ export const loadRunContext = (id, get = api, signal) => get("GET", "/api/v1/run
 /** One run for a list row. */
 export const loadRun = (id, get = api, signal) => get("GET", "/api/v1/runs/" + encodeURIComponent(id), undefined, signal);
 
-/** A changed run replaces its row, or goes on top when absent. */
-export const upsertRow = (rows, run) => (rows.some((r) => r.id === run.id) ? rows.map((r) => (r.id === run.id ? run : r)) : [run, ...rows]);
+/** Descending (created_at, id), the same order the server's own window-aware query keeps. */
+function cmpRunDesc(a, b) {
+  if (a.created_at !== b.created_at) return a.created_at > b.created_at ? -1 : 1;
+  if (a.id !== b.id) return a.id > b.id ? -1 : 1;
+  return 0;
+}
+
+/**
+ * A changed run replaces its row in place. With no window (criterion 17's unchanged case) an absent run goes on top. With a window set
+ * (`hasWindow`), an absent run is inserted at its (created_at, id) descending position among the loaded rows, and is dropped rather than
+ * inserted when it would sort after the last loaded row while `hasNext` is true: it belongs to a page not yet loaded.
+ */
+export function upsertRow(rows, run, hasWindow = false, hasNext = false) {
+  if (rows.some((r) => r.id === run.id)) return rows.map((r) => (r.id === run.id ? run : r));
+  if (!hasWindow) return [run, ...rows];
+  const idx = rows.findIndex((r) => cmpRunDesc(run, r) < 0);
+  if (idx !== -1) return [...rows.slice(0, idx), run, ...rows.slice(idx)];
+  return hasNext && rows.length > 0 ? rows : [...rows, run];
+}
 
 /** A fresh first page on top; rows loaded by Show more stay below it. */
 export const mergeFirstPage = (rows, fresh) => fresh.concat(rows.filter((r) => !fresh.some((f) => f.id === r.id)));

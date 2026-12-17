@@ -64,6 +64,10 @@
 }
 .runs-input:focus-visible { outline: 2px solid var(--accent, #1aff80); outline-offset: 2px; }
 
+/* issue #976: the From/To window error, and the download control while the window is invalid. */
+.runs-window-error { color: #ff6b6b; }
+.runs-link[aria-disabled="true"] { opacity: 0.6; pointer-events: none; }
+
 .runs-chip { padding: 0 6px; border: 1px solid var(--border, rgba(26, 255, 128, 0.3)); font-size: 0.78rem; white-space: nowrap; }
 .runs-chip-running { color: var(--accent, #1aff80); border-color: var(--accent, #1aff80); }
 .runs-chip-failed,
