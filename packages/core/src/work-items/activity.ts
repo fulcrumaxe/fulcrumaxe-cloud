@@ -20,6 +20,7 @@ import { MONTHLY_BUDGET_PARKED_STOP, RUN_LIMIT_PARKED_STOP, continuationStopSent
 import { BASE_SYNC_CONFLICT, BASE_SYNC_UNAVAILABLE, BASE_SYNC_UNAVAILABLE_SENTENCE, FIX_ROUND_REFUSAL_FALLBACK_SENTENCE, FIX_ROUND_STOP_SENTENCE, fixRoundRefusalSentence, REPUBLISH_BASE_MISSING, REPUBLISH_BRANCH_MOVED, REPUBLISH_FAILED, REPUBLISH_FAILED_SENTENCE, REPUBLISH_NO_CHANGE, REPUBLISH_REPLACE_NO_CHANGE, REPUBLISH_REPLACE_FAILED, REPUBLISH_REPLACE_TIP_MOVED, REPUBLISH_PAIRING_OFF, REPUBLISH_PR_CLOSED, REPUBLISH_PR_MERGED, REPUBLISH_STACKED_UNSUPPORTED, REPUBLISH_STACK_PARENT_ENDED, REPUBLISH_STACK_PARENT_CLOSED, REPUBLISH_STACK_PARENT_OPEN, REPUBLISH_STACK_PARENT_OFF_MAIN, REPUBLISH_STACK_PARENT_NO_PULL_REQUEST, REPUBLISH_TIP_MOVED, republishFailedSentence } from './baseSync.js';
 import { PUBLIC_BRANCH_MOVED, PUBLIC_BRANCH_MOVED_SENTENCE, PUBLIC_HEAD_UNAVAILABLE, PUBLIC_HEAD_UNAVAILABLE_SENTENCE } from '../repos/planePushRecord.js';
 import { CHECK_FAILED_OUTSIDE_CHANGE, CHECK_FAILED_OUTSIDE_CHANGE_SENTENCE, CHECK_NOT_RUN_OUT_OF_SCOPE, CHECK_NOT_RUN_OUT_OF_SCOPE_SENTENCE, SCOPE_WIDENED_EVENT, readOutOfScopeFiles, checkFailureFiles, CHECK_FAILURE_FILES_MAX, type CheckFailureFiles, type OutOfScopeFiles } from './checkFailure.js';
+import { DISPATCH_REFUSED_EVENT, dispatchRefusalSentence } from './dispatchRefusal.js';
 import { SCOPE_REFUSAL_EVENT, parseScopeRefusal, scopeRefusalSentence } from './scopeRefusal.js';
 import { openPrStopSentence } from './baseSync.js';
 import { republishFailedReason } from '../repos/publicChangeCopy.js';
@@ -1037,6 +1038,10 @@ export async function getWorkItemActivity(ctx: ActivityCtx, workItemId: string):
             )
           ).rows.length > 0
         : false;
+      // A build whose job the runner issuer refused ended before any runner saw it: the card says why, from the issuer's closed code recorded on the run.
+      const dispatchCode = ex && ex.status === 'failed'
+        ? (await client.query<{ code: string | null }>(`SELECT left(payload->>'code', 64) AS code FROM run_events WHERE run_id = $1::uuid AND kind = $2::text ORDER BY seq DESC LIMIT 1`, [ex.id, DISPATCH_REFUSED_EVENT])).rows[0]?.code ?? null
+        : null;
       const memoryEnd: RunEndedWhy | undefined = exEnd?.reason === 'resource_limit' ? { reason: 'resource_limit', detail: null, size_mb: null, memory_limit_bytes: memoryLimitOf(exEnd.memory_limit_bytes) } : undefined;
       const summary = ex?.summary?.trim() ? safeModelText(ex.summary, ACTIVITY_LIMITS.maxNoticeChars) : null;
       notice = rebuildSentence
@@ -1051,6 +1056,8 @@ export async function getWorkItemActivity(ctx: ActivityCtx, workItemId: string):
           ? { kind: 'needs_human', reason: noVerdictSentence }
           : scopeRefusal
           ? { kind: 'needs_human', reason: scopeRefusalSentence(scopeRefusal, { recordEnded }) }
+          : dispatchCode !== null
+          ? { kind: 'needs_human', reason: dispatchRefusalSentence(dispatchCode) }
           : memoryEnd
           ? { kind: 'needs_human', reason: endedSentence(ex!.status, prNumber), ended: memoryEnd }
           : {

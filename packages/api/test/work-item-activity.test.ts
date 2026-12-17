@@ -1610,6 +1610,34 @@ describe('GET /api/v1/work-items/{id}/activity (D#483 P4)', { timeout: 60_000 },
       });
     });
 
+    // The runner job issuer refused a build's job: the run ended before any runner saw it, and the card says why in plain words (never the code, never "failed without a pull request").
+    describe('an executor run whose job the issuer refused', () => {
+      async function cardFor(code: string | null) {
+        const { accountId, userId } = await seedAccountWithMember(admin, { role: 'owner' });
+        const { itemId } = await seedItem(accountId, { stage: 'needs_human' });
+        const runId = randomUUID();
+        await admin.query(
+          `INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, execution_mode, status, envelope, created_at, ended_at)
+           VALUES ($1, $2, $3, 'executor', 'runner', 'runner_local', 'failed', '{}'::jsonb, now(), now())`,
+          [runId, accountId, itemId],
+        );
+        if (code !== null) await seedEvent(accountId, runId, 1, 'run.dispatch_refused', { code });
+        return (await (await get(itemId, { accountId, userId })).json()) as Activity;
+      }
+
+      it('says why in words for a known code, and with a plain fallback for one it does not know', async () => {
+        expect((await cardFor('spec_without_discussion')).notice).toEqual({ kind: 'needs_human', reason: 'The build did not start because its Spec could not be tied to the discussion it came from. Nothing was run. Ask for help: the item needs to be linked to its discussion.' });
+        const unknown = (await cardFor('some_future_code')).notice;
+        expect(unknown?.kind).toBe('needs_human');
+        expect(unknown?.reason).toContain('could not be handed to a runner');
+        expect(unknown?.reason).not.toContain('some_future_code');
+      });
+
+      it('leaves a failed run with no refusal on the generic sentence', async () => {
+        expect((await cardFor(null)).notice).toEqual({ kind: 'needs_human', reason: 'The executor run failed without a pull request.' });
+      });
+    });
+
     it('FIXROUND-BASE-SYNC: a review fix round that found the branch in conflict with its base leaves the item at Needs a person with the escalation and its sentence', async () => {
       const { accountId, userId } = await seedAccountWithMember(admin, { role: 'owner' });
       const { itemId } = await seedItem(accountId, { stage: 'needs_human' });
