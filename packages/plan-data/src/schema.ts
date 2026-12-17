@@ -161,7 +161,17 @@ export const planDataSchema = z
      * D#483 S5-e1: the default margin an envelope adds to the priced estimate, in percent (0 to 500, the same bound the margin setting will have).
      * Optional: data that predates it loads, and a missing figure means the pre-fill is the bare estimate (fail closed, never a made-up margin).
      */
-    envelope: z.object({ defaultMarginPct: z.number().finite().min(0).max(500) }).strict().optional(),
+    envelope: z
+      .object({
+        defaultMarginPct: z.number().finite().min(0).max(500),
+        /**
+         * How many fix rounds an item's limit is sized to cover (each is one more executor, code-reviewer and acceptance-tester run). Optional; absent means 1.
+         * Distinct from `caps.maxFixRounds`, which is the most the pipeline allows, not what a typical item uses.
+         */
+        expectedFixRounds: z.number().int().min(0).max(10).optional(),
+      })
+      .strict()
+      .optional(),
     /**
      * D#483 S4-b: the discovery and verification limits. Optional, and a missing block means discovery and verification are OFF for every
      * repo (fail closed, reported as `discovery_unconfigured`); no figure has a default. `perRepoDailyUsd` caps one repo's discovery and

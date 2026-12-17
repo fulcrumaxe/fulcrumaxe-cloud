@@ -7,6 +7,7 @@ import {
   modelRunPrice,
   type RoleModelResolvers,
 } from "@fx/core/src/role-settings/runPrice.js";
+import { envelopeExpectedFixRounds } from "@fx/spend";
 import { isRunnerMode, roleRunComputeUpperBoundUsd } from "@fx/runner";
 import { debaterEnabledFor, tierOfKind } from "../review/reviewPlan.js";
 import { runPlanFor, type NoEstimateReason, type PlannedRun } from "./runPlan.js";
@@ -135,6 +136,10 @@ export interface EstimateItemInput {
   title?: string;
   summary?: string;
   resolvers?: RoleModelResolvers;
+  /** Price only the executor and review runs: a planned-PR child of a split parent builds on the parent's Spec. */
+  slotPhaseOnly?: boolean;
+  /** The fix rounds to price in; omitted, the plan data's `envelope.expectedFixRounds` (default 1). `null` prices the bare plan (no fix rounds, no extra acceptance run). */
+  fixRounds?: number | null;
 }
 
 /** Must run inside a `withTenant` transaction for `input.accountId` (RLS scopes every read; the WHEREs name the account too). */
@@ -153,6 +158,8 @@ export async function estimateItem(client: PoolClient, input: EstimateItemInput)
     ...(input.title !== undefined && { title: input.title }),
     ...(input.summary !== undefined && { summary: input.summary }),
     debaterEnabled: debaterEnabledFor(debaterMode, tierOfKind(input.category) ?? "small"),
+    ...(input.fixRounds !== null && { fixRounds: input.fixRounds ?? envelopeExpectedFixRounds() }),
+    ...(input.slotPhaseOnly === true && { slotPhaseOnly: true }),
   });
   if (!plan.ok) return { total_usd: 0, slot_phase_usd: 0, basis: "none", reason: plan.reason, modelPartEstimated: false };
 
