@@ -52,6 +52,13 @@ describe("noticeBanner: files outside the Spec's list on the check-not-run stop 
     expect(b.outsideMore).toBe(5);
   });
 
+  it("bug 162: an empty list with a count still says how many files were outside the list", () => {
+    const b = noticeBanner({ notice: { kind: "needs_human", reason: "x", out_of_scope_files: [], out_of_scope_files_more: 1 } });
+    expect(b.outside).toEqual([]);
+    expect(b.outsideMore).toBe(1);
+    expect(noticeOutOfScopeFiles({ out_of_scope_files: [] })).toEqual({});
+  });
+
   it("draws nothing extra for a missing or malformed list, and never hides the sentence", () => {
     expect(noticeBanner({ notice: { kind: "needs_human", reason: "x" } }).outside).toBeUndefined();
     for (const bad of [[], [{ path: 5, kind: "added" }], [{ path: "a", kind: "deleted" }], [{ path: "", kind: "added" }], [null], Array.from({ length: 21 }, (_, n) => ({ path: "f" + n, kind: "added" })), "apps/a"]) {

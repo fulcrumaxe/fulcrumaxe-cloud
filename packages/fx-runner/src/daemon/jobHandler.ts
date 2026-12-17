@@ -884,7 +884,7 @@ export function createJobHandler(deps: JobHandlerDeps): (claimed: Claimed) => Pr
             if (outside !== null && outside > 0) {
               // Bug 150: the out-of-scope paths with their change kind ride on the summary, so the cloud can tell a modified test file from anything else. A kinds read that fails names nothing (the line then only counts).
               const kinds = deps.changeKinds === undefined ? null : await deps.changeKinds(workspace, pin).catch(() => null);
-              checkHeld.outcome = closed(`the check was not run: ${String(outside)} changed ${outside === 1 ? "file is" : "files are"} outside the Spec's file list${kinds === null ? "" : `\n${outOfScopeFilesLine(outsideNames, kinds)}`}`, "out_of_scope"); step(`check not run (out_of_scope, ${String(outside)} ${outside === 1 ? "file" : "files"})`);
+              checkHeld.outcome = closed(`the check was not run: ${String(outside)} changed ${outside === 1 ? "file is" : "files are"} outside the Spec's file list\n${outOfScopeFilesLine(outsideNames, kinds)}`, "out_of_scope"); step(`check not run (out_of_scope, ${String(outside)} ${outside === 1 ? "file" : "files"})`);
               return;
             }
             return async (checkVm) => {
