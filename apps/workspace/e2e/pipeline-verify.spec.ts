@@ -318,6 +318,34 @@ test.describe("D#749 V4b: the verify section on the item card (mocked API)", () 
     expect(errors).toEqual([]);
   });
 
+  test("bug 176: a row waiting for its turn, or for a sibling, says so in the server's sentence instead of a bare waiting", async ({ page }) => {
+    const { mock, errors } = await setup(page, activityOf("waits-for-turn"));
+    await expect(tid(page, "pl-verify")).toHaveAttribute("data-status", "waiting");
+    await expect(tid(page, "pl-verify-status")).toHaveText("Waits for issue #4242's check to finish. This repository's checks run one at a time.");
+    await expect(tid(page, "pl-verify")).not.toContainText("Waiting to start");
+    await reload(page);
+    await expect(tid(page, "pl-verify-status")).toContainText("Waits for issue #4242's check");
+    mock.activity = activityOf("waits-for-sibling");
+    await page.clock.runFor(10_000);
+    await expect(tid(page, "pl-verify-status")).toHaveText(/^Checks once the "ui" pull request merges\.$/);
+    expect(errors).toEqual([]);
+  });
+
+  test("bug 176: a child checked with its last sibling shows the shared verdict and the sentence saying so", async ({ page }) => {
+    const { errors } = await setup(page, activityOf("with-sibling"));
+    await expect(tid(page, "pl-verify-status")).toContainText("Verified on the deployed app.");
+    await expect(tid(page, "pl-verify-together")).toHaveText("Checked together with #58, which merged last and included this merge.");
+    await reload(page);
+    await expect(tid(page, "pl-verify-together")).toHaveCount(1);
+    expect(errors).toEqual([]);
+  });
+
+  test("bug 176: with none of the three fields the section has no together line and reads as before", async ({ page }) => {
+    await setup(page, activityOf("verified"));
+    await expect(tid(page, "pl-verify-together")).toHaveCount(0);
+    await expect(tid(page, "pl-verify-status")).toContainText("Verified on the deployed app.");
+  });
+
   test("a row moves from waiting to running to verified on the next refreshes", async ({ page }) => {
     const { mock } = await setup(page, activityOf("waiting"));
     await expect(tid(page, "pl-verify-status")).toHaveText("Waiting to start.");
