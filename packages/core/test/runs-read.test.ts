@@ -436,4 +436,136 @@ describe('runs/read (D#31 API-3a)', () => {
       expect((await getRun({ pool: appUserPool, principal: refsA }, withNoItem)).work_item).toBeNull();
     });
   });
+
+  /** API-3a follow-up (created_at window): listRuns' own `from`/`to`, already-resolved Dates from `packages/api/src/window.ts`. */
+  describe('listRuns: created_at window (from/to)', () => {
+    /**
+     * Captures every `client.query(text, values)` call a `withTenant` client makes while `fn` runs. The pg `Pool`
+     * reuses the same underlying client object across separate `connect()` calls once released, so this stashes
+     * the TRUE original `query` on the client the first time it's seen (`__capturingBaseQuery`) and always wraps
+     * THAT, never a previous call's own wrapper -- otherwise reusing a client N times would nest N wrappers and
+     * each real query would be recorded more than once.
+     */
+    function capturingPool(pool: Pool): { pool: Pool; queries: () => { text: string; values: unknown[] }[] } {
+      const calls: { text: string; values: unknown[] }[] = [];
+      const real = pool.connect.bind(pool) as () => Promise<PoolClient>;
+      const wrapped = Object.create(pool) as Pool;
+      wrapped.connect = (async () => {
+        const client = await real();
+        const withBase = client as unknown as { query: (...a: unknown[]) => unknown; __capturingBaseQuery?: (...a: unknown[]) => unknown };
+        const baseQuery = withBase.__capturingBaseQuery ?? withBase.query.bind(client);
+        withBase.__capturingBaseQuery = baseQuery;
+        withBase.query = (...qArgs: unknown[]) => {
+          const [text, values] = qArgs as [unknown, unknown[] | undefined];
+          if (typeof text === 'string') calls.push({ text, values: values ?? [] });
+          return baseQuery(...qArgs);
+        };
+        return client;
+      }) as Pool['connect'];
+      return { pool: wrapped, queries: () => calls };
+    }
+
+    function whereClauseOf(text: string): string {
+      return /FROM agent_runs\s+WHERE([\s\S]*?)ORDER BY/.exec(text)?.[1] ?? '';
+    }
+
+    /** A fresh work item per test, so this describe's broad (unfiltered-by-status) windows never pick up another test's rows. */
+    async function freshWorkItem(): Promise<string> {
+      const id = randomUUID();
+      await admin.query(`INSERT INTO work_items (id, account_id, repo_id, kind, provenance) VALUES ($1, $2, $3, 'feature', 'internal')`, [
+        id,
+        refsA.accountId,
+        refsA.repoId,
+      ]);
+      return id;
+    }
+
+    async function seedRunAt(workItemId: string, createdAt: Date, opts: { role?: string } = {}): Promise<string> {
+      const id = randomUUID();
+      await admin.query(
+        `INSERT INTO agent_runs (id, account_id, work_item_id, role, runtime, status, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, 'local', 'succeeded', $5, $5)`,
+        [id, refsA.accountId, workItemId, opts.role ?? 'build', createdAt],
+      );
+      return id;
+    }
+
+    it('only runs whose created_at falls in [from, to) come back', async () => {
+      const workItemId = await freshWorkItem();
+      const inWindow = await seedRunAt(workItemId, new Date('2026-12-05T00:00:00Z'));
+      await seedRunAt(workItemId, new Date('2026-11-01T00:00:00Z'));
+      await seedRunAt(workItemId, new Date('2026-12-16T00:00:00Z')); // at the exclusive upper bound: left out
+      const result = await listRuns(
+        { pool: appUserPool, principal: refsA },
+        { workItemId, limit: 50, from: new Date('2026-12-01T00:00:00Z'), to: new Date('2026-12-16T00:00:00Z') },
+      );
+      expect(result.data.map((r) => r.id)).toEqual([inWindow]);
+    });
+
+    it('composes with role: both narrow together, neither alone would', async () => {
+      const workItemId = await freshWorkItem();
+      const match = await seedRunAt(workItemId, new Date('2026-12-05T00:00:00Z'), { role: 'executor' });
+      await seedRunAt(workItemId, new Date('2026-12-05T00:00:00Z'), { role: 'code-reviewer' }); // right window, wrong role
+      await seedRunAt(workItemId, new Date('2026-06-01T00:00:00Z'), { role: 'executor' }); // right role, wrong window
+      const result = await listRuns(
+        { pool: appUserPool, principal: refsA },
+        { workItemId, role: 'executor', limit: 50, from: new Date('2026-12-01T00:00:00Z'), to: new Date('2026-12-16T00:00:00Z') },
+      );
+      expect(result.data.map((r) => r.id)).toEqual([match]);
+    });
+
+    it('a deep in-window page still pages correctly: the cursor and the window apply together, no duplicate and no gap', async () => {
+      const workItemId = await freshWorkItem();
+      const ids: string[] = [];
+      for (let i = 0; i < 5; i++) {
+        ids.push(await seedRunAt(workItemId, new Date(Date.parse('2026-12-10T00:00:00Z') - i * 1000)));
+      }
+      const seen: string[] = [];
+      let cursor: { createdAt: string; id: string } | undefined;
+      for (let guard = 0; guard < 10; guard++) {
+        const page = await listRuns(
+          { pool: appUserPool, principal: refsA },
+          { workItemId, limit: 2, cursor, from: new Date('2026-12-01T00:00:00Z'), to: new Date('2026-12-16T00:00:00Z') },
+        );
+        seen.push(...page.data.map((r) => r.id));
+        if (!page.nextCursor) break;
+        cursor = page.nextCursor;
+      }
+      expect(seen).toEqual(ids);
+    });
+
+    it('neither bound given: the emitted SQL has no window or cursor comparison at all, and the existing filters are unchanged', async () => {
+      const { pool, queries } = capturingPool(appUserPool);
+      await listRuns({ pool, principal: refsA }, { limit: 5 });
+      const q = queries().find((c) => c.text.includes('FROM agent_runs'))!;
+      const where = whereClauseOf(q.text);
+      expect(where).not.toMatch(/created_at/);
+      expect(where).toContain('work_item_id = $1::uuid');
+      expect(where).toContain('status = $2::text');
+      expect(where).toContain('role = $4::text');
+    });
+
+    it('a window and a cursor are each a plain, present-only comparison -- never "IS NULL OR", never a cast or function on the column itself', async () => {
+      const { pool, queries } = capturingPool(appUserPool);
+      await listRuns(
+        { pool, principal: refsA },
+        {
+          limit: 5,
+          from: new Date('2026-12-01T00:00:00Z'),
+          to: new Date('2026-12-16T00:00:00Z'),
+          cursor: { createdAt: '2026-12-10T00:00:00.000000Z', id: randomUUID() },
+        },
+      );
+      const q = queries().find((c) => c.text.includes('FROM agent_runs'))!;
+      const where = whereClauseOf(q.text);
+      expect(where).toMatch(/created_at >= \$\d+::timestamptz/);
+      expect(where).toMatch(/created_at < \$\d+::timestamptz/);
+      expect(where).toMatch(/\(created_at, id\) < \(\$\d+::timestamptz, \$\d+::uuid\)/);
+      expect(where).not.toMatch(/IS NULL OR \(created_at/);
+      expect(where).not.toMatch(/IS NULL OR created_at/);
+      expect(where).not.toMatch(/created_at::/);
+      expect(where).not.toMatch(/created_at\)/);
+      expect(where).not.toContain('AT TIME ZONE');
+    });
+  });
 });

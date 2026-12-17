@@ -2,39 +2,13 @@ import { z } from "zod";
 import { getStats, getWorkItemTimeline } from "@fx/core/src/stats/read.js";
 import type { RouteEntry } from "../registry.js";
 import { ApiError } from "../errors.js";
+import { checkWindowOrder, parseTimestamp } from "../window.js";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-// "ISO 8601 with an offset" (S3 criterion 2): a full date-time, a literal
-// "Z" or a numeric +hh:mm/-hh:mm offset -- never a bare, offset-less local
-// time, which Postgres's own timestamptz input also refuses to treat as
-// unambiguous.
-const ISO_OFFSET_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?(Z|[+-]\d{2}:\d{2})$/;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_WINDOW_DAYS = 30;
 const MAX_WINDOW_DAYS = 366;
-
-/**
- * S3 criterion 2: a malformed `from`/`to`/`repo_id` is 422 `invalid_request`;
- * `from >= to` or a span over 366 days is 422 `invalid_window`. Both are
- * distinct from the generic `validation_failed` a bare zod `.datetime()`/
- * `.uuid()` would produce, so `statsQuerySchema` below stays untyped
- * strings and this function owns both the format and the semantic checks.
- */
-function parseTimestamp(raw: string, path: "from" | "to"): Date {
-  if (!ISO_OFFSET_RE.test(raw)) {
-    throw new ApiError(422, "invalid_request", `${path} must be an ISO 8601 timestamp with an offset, got: ${raw}`, [
-      { path, code: "invalid_string" },
-    ]);
-  }
-  const value = new Date(raw);
-  if (Number.isNaN(value.getTime())) {
-    throw new ApiError(422, "invalid_request", `${path} is not a valid timestamp: ${raw}`, [
-      { path, code: "invalid_string" },
-    ]);
-  }
-  return value;
-}
 
 function parseRepoId(raw: string): string {
   if (!UUID_RE.test(raw)) {
@@ -50,9 +24,7 @@ export function resolveWindow(query: { from?: string; to?: string }, now: Date):
   const from = query.from
     ? parseTimestamp(query.from, "from")
     : new Date(to.getTime() - DEFAULT_WINDOW_DAYS * DAY_MS);
-  if (from.getTime() >= to.getTime()) {
-    throw new ApiError(422, "invalid_window", "from must be earlier than to");
-  }
+  checkWindowOrder(from, to);
   if (to.getTime() - from.getTime() > MAX_WINDOW_DAYS * DAY_MS) {
     throw new ApiError(422, "invalid_window", `window must not span more than ${MAX_WINDOW_DAYS} days`);
   }

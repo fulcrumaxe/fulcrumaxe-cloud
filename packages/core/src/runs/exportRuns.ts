@@ -18,6 +18,10 @@ export interface ExportRunsInput {
   repoId?: string;
   status?: string;
   role?: string;
+  /** Already resolved by `packages/api/src/window.ts`'s `resolveRunsWindow`. Inclusive lower bound. */
+  from?: Date | string;
+  /** Already resolved by `packages/api/src/window.ts`'s `resolveRunsWindow`. Strictly-exclusive upper bound. */
+  to?: Date | string;
 }
 
 /** One row of `GET /api/v1/runs/export`, in the export's own column order. */
@@ -64,10 +68,38 @@ const FROM_CLAUSE = `FROM agent_runs ar
     LEFT JOIN work_items wi ON wi.id = ar.work_item_id
     LEFT JOIN runner_run_usage uu ON uu.account_id = ar.account_id AND uu.run_id = ar.id`;
 
-const WHERE_CLAUSE = `WHERE ($1::text IS NULL OR ar.status = $1::text)
-    AND ($2::text IS NULL OR ar.role = $2::text)
-    AND ($3::timestamptz IS NULL OR (ar.created_at, ar.id) < ($3::timestamptz, $4::uuid))
-    AND ($5::uuid IS NULL OR wi.repo_id = $5::uuid)`;
+/**
+ * `status`/`role`/`repo_id` keep the `($n::type IS NULL OR ...)` idiom unchanged -- an equality filter is never an
+ * index boundary. The keyset cursor and the `created_at` window are different: each is emitted only when
+ * present, as a plain `</>=` comparison with no cast or function on the column itself, so a deep in-window page
+ * (and the past-the-cap probe below, which calls this with the same cursor) still gets an index boundary on
+ * `agent_runs_account_created_idx` rather than a filter. One function feeds both call sites, so the probe always
+ * carries the window too.
+ */
+function buildWhere(
+  input: Pick<ExportRunsInput, 'status' | 'role' | 'repoId' | 'from' | 'to'>,
+  cursor: { createdAt: string; id: string } | undefined,
+): { clause: string; params: unknown[] } {
+  const params: unknown[] = [input.status ?? null, input.role ?? null, input.repoId ?? null];
+  const conditions = [
+    '($1::text IS NULL OR ar.status = $1::text)',
+    '($2::text IS NULL OR ar.role = $2::text)',
+    '($3::uuid IS NULL OR wi.repo_id = $3::uuid)',
+  ];
+  if (cursor !== undefined) {
+    params.push(cursor.createdAt, cursor.id);
+    conditions.push(`(ar.created_at, ar.id) < ($${params.length - 1}::timestamptz, $${params.length}::uuid)`);
+  }
+  if (input.from !== undefined) {
+    params.push(input.from);
+    conditions.push(`ar.created_at >= $${params.length}::timestamptz`);
+  }
+  if (input.to !== undefined) {
+    params.push(input.to);
+    conditions.push(`ar.created_at < $${params.length}::timestamptz`);
+  }
+  return { clause: `WHERE ${conditions.join(' AND ')}`, params };
+}
 
 const EXPORT_COLUMNS = `ar.id, ar.role, ar.status, ar.created_at, ar.started_at, ar.ended_at,
     wi.id AS work_item_id, wi.gh_number AS work_item_number, ar.usd, uu.api_equivalent_usd AS runner_api_equivalent_usd,
@@ -102,20 +134,21 @@ function toExportRunRow(row: ExportRunDbRow): ExportRunRow {
  */
 export async function* exportRunRows(ctx: RunsExportCtx, input: ExportRunsInput): AsyncGenerator<ExportRunRow, boolean> {
   const { accountId, userId } = ctx.principal;
-  const { repoId, status, role } = input;
+  const { repoId, status, role, from, to } = input;
   let cursor: { createdAt: string; id: string } | undefined;
   let count = 0;
   for (;;) {
     const limit = Math.min(EXPORT_PAGE_SIZE, RUNS_EXPORT_CAP - count);
     if (limit <= 0) break;
     const rows = await withTenant(ctx.pool, accountId, userId, async (client) => {
+      const { clause, params } = buildWhere({ status, role, repoId, from, to }, cursor);
       const { rows } = await client.query<ExportRunDbRow>(
         `SELECT ${EXPORT_COLUMNS}
            ${FROM_CLAUSE}
-           ${WHERE_CLAUSE}
+           ${clause}
            ORDER BY ar.created_at DESC, ar.id DESC
-           LIMIT $6::int`,
-        [status ?? null, role ?? null, cursor?.createdAt ?? null, cursor?.id ?? null, repoId ?? null, limit],
+           LIMIT $${params.length + 1}::int`,
+        [...params, limit],
       );
       return rows;
     });
@@ -128,12 +161,13 @@ export async function* exportRunRows(ctx: RunsExportCtx, input: ExportRunsInput)
     cursor = { createdAt: last.created_at_cursor, id: last.id };
   }
   const probe = await withTenant(ctx.pool, accountId, userId, async (client) => {
+    const { clause, params } = buildWhere({ status, role, repoId, from, to }, cursor);
     const { rows } = await client.query(
       `SELECT 1
          ${FROM_CLAUSE}
-         ${WHERE_CLAUSE}
+         ${clause}
          LIMIT 1`,
-      [status ?? null, role ?? null, cursor?.createdAt ?? null, cursor?.id ?? null, repoId ?? null],
+      params,
     );
     return rows;
   });

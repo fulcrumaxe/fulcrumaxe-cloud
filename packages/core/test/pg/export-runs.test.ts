@@ -216,6 +216,126 @@ describe('runs/exportRuns: exportRunRows', () => {
     expect(code.match(/runner_run_usage/g)?.length ?? 0).toBeLessThanOrEqual(1);
   });
 
+  /**
+   * Captures every `client.query(text, values)` call a `withTenant` client makes while `fn` runs. The pg `Pool`
+   * reuses the same underlying client object across separate `connect()` calls once released, so this stashes the
+   * TRUE original `query` on the client the first time it's seen (`__capturingBaseQuery`) and always wraps THAT,
+   * never a previous call's own wrapper -- otherwise reusing a client N times would nest N nested wrappers and
+   * each real query would be recorded more than once.
+   */
+  function capturingPool(pool: Pool): { pool: Pool; queries: () => { text: string; values: unknown[] }[] } {
+    const calls: { text: string; values: unknown[] }[] = [];
+    const real = pool.connect.bind(pool) as () => Promise<PoolClient>;
+    const wrapped = Object.create(pool) as Pool;
+    wrapped.connect = (async () => {
+      const client = await real();
+      const withBase = client as unknown as { query: (...a: unknown[]) => unknown; __capturingBaseQuery?: (...a: unknown[]) => unknown };
+      const baseQuery = withBase.__capturingBaseQuery ?? withBase.query.bind(client);
+      withBase.__capturingBaseQuery = baseQuery;
+      withBase.query = (...qArgs: unknown[]) => {
+        const [text, values] = qArgs as [unknown, unknown[] | undefined];
+        if (typeof text === 'string') calls.push({ text, values: values ?? [] });
+        return baseQuery(...qArgs);
+      };
+      return client;
+    }) as Pool['connect'];
+    return { pool: wrapped, queries: () => calls };
+  }
+
+  function whereClauseOf(text: string): string {
+    return /FROM agent_runs ar[\s\S]*?WHERE([\s\S]*?)(?:ORDER BY|LIMIT)/.exec(text)?.[1] ?? '';
+  }
+
+  describe('created_at window (from/to)', () => {
+    it('only rows whose created_at falls in [from, to) come back, composed with role/status', async () => {
+      const refs = await seedAccount(admin, randomUUID());
+      const inWindow = await seedRun(refs.accountId, { role: 'executor', status: 'succeeded', createdAt: new Date('2026-12-05T00:00:00Z') });
+      await seedRun(refs.accountId, { role: 'executor', status: 'succeeded', createdAt: new Date('2026-11-01T00:00:00Z') });
+      await seedRun(refs.accountId, { role: 'executor', status: 'succeeded', createdAt: new Date('2026-12-16T00:00:00Z') }); // at the exclusive upper bound
+      await seedRun(refs.accountId, { role: 'code-reviewer', status: 'succeeded', createdAt: new Date('2026-12-05T00:00:00Z') }); // wrong role
+      const { rows } = await collect(
+        { pool: appUserPool, principal: refs },
+        { role: 'executor', status: 'succeeded', from: new Date('2026-12-01T00:00:00Z'), to: new Date('2026-12-16T00:00:00Z') },
+      );
+      expect(rows.map((r) => r.id)).toEqual([inWindow]);
+    });
+
+    it('a window returns a subset of what the same request without it returns', async () => {
+      const refs = await seedAccount(admin, randomUUID());
+      await seedRun(refs.accountId, { createdAt: new Date('2026-12-05T00:00:00Z') });
+      await seedRun(refs.accountId, { createdAt: new Date('2026-06-01T00:00:00Z') });
+      const unwindowed = await collect({ pool: appUserPool, principal: refs }, {});
+      const windowed = await collect(
+        { pool: appUserPool, principal: refs },
+        { from: new Date('2026-12-01T00:00:00Z'), to: new Date('2026-12-16T00:00:00Z') },
+      );
+      expect(windowed.rows.length).toBeLessThan(unwindowed.rows.length);
+      const unwindowedIds = new Set(unwindowed.rows.map((r) => r.id));
+      expect(windowed.rows.every((r) => unwindowedIds.has(r.id))).toBe(true);
+    });
+
+    it('neither bound given: the emitted SQL has no window or cursor comparison at all, and the existing filters are unchanged', async () => {
+      const refs = await seedAccount(admin, randomUUID());
+      const { pool, queries } = capturingPool(appUserPool);
+      await collect({ pool, principal: refs }, {});
+      const q = queries().find((c) => c.text.includes('SELECT ar.id'))!;
+      const where = whereClauseOf(q.text);
+      expect(where).not.toMatch(/created_at/);
+      expect(where).toContain('ar.status = $1::text');
+      expect(where).toContain('ar.role = $2::text');
+    });
+
+    it('a window and a cursor are each a plain, present-only comparison -- never "IS NULL OR", never a cast or function on the column itself', async () => {
+      const refs = await seedAccount(admin, randomUUID());
+      // EXPORT_PAGE_SIZE + a few rows forces a second page, so the second page's query carries a real cursor.
+      await admin.query(
+        `INSERT INTO agent_runs (id, account_id, role, runtime, status, created_at)
+         SELECT gen_random_uuid(), $1, 'executor', 'local', 'pending', '2026-12-01T00:00:00Z'::timestamptz + (s || ' seconds')::interval
+         FROM generate_series(0, $2::int - 1) AS s`,
+        [refs.accountId, EXPORT_PAGE_SIZE + 5],
+      );
+      const { pool, queries } = capturingPool(appUserPool);
+      await collect({ pool, principal: refs }, { from: new Date('2026-12-01T00:00:00Z'), to: new Date('2026-12-31T00:00:00Z') });
+      const pageQueries = queries().filter((c) => c.text.includes('SELECT ar.id'));
+      expect(pageQueries.length).toBeGreaterThanOrEqual(2);
+      const secondPage = pageQueries[1]!;
+      const where = whereClauseOf(secondPage.text);
+      expect(where).toMatch(/ar\.created_at >= \$\d+::timestamptz/);
+      expect(where).toMatch(/ar\.created_at < \$\d+::timestamptz/);
+      expect(where).toMatch(/\(ar\.created_at, ar\.id\) < \(\$\d+::timestamptz, \$\d+::uuid\)/);
+      expect(where).not.toMatch(/IS NULL OR \(ar\.created_at/);
+      expect(where).not.toMatch(/IS NULL OR ar\.created_at/);
+      expect(where).not.toMatch(/ar\.created_at::/);
+      expect(where).not.toContain('AT TIME ZONE');
+    });
+
+    it('with the cap reached, the probe carries the window, and its parameter numbering matches the page query minus the trailing LIMIT', async () => {
+      const refs = await seedAccount(admin, randomUUID());
+      await admin.query(
+        `INSERT INTO agent_runs (id, account_id, role, runtime, status, created_at)
+         SELECT gen_random_uuid(), $1, 'executor', 'local', 'pending', '2026-12-01T00:00:00Z'::timestamptz + (s || ' seconds')::interval
+         FROM generate_series(0, $2::int - 1) AS s`,
+        [refs.accountId, RUNS_EXPORT_CAP + 3],
+      );
+      const { pool, queries } = capturingPool(appUserPool);
+      const { rows, truncated } = await collect(
+        { pool, principal: refs },
+        { from: new Date('2026-12-01T00:00:00Z'), to: new Date('2026-12-31T00:00:00Z') },
+      );
+      expect(rows).toHaveLength(RUNS_EXPORT_CAP);
+      expect(truncated).toBe(true);
+      const pageQueries = queries().filter((c) => c.text.includes('SELECT ar.id'));
+      const probeQueries = queries().filter((c) => c.text.includes('SELECT 1'));
+      expect(probeQueries).toHaveLength(1);
+      const lastPage = pageQueries[pageQueries.length - 1]!;
+      const probe = probeQueries[0]!;
+      expect(probe.values.length).toBe(lastPage.values.length - 1); // the probe has no LIMIT param
+      const probeWhere = whereClauseOf(probe.text);
+      expect(probeWhere).toMatch(/ar\.created_at >= \$\d+::timestamptz/);
+      expect(probeWhere).toMatch(/ar\.created_at < \$\d+::timestamptz/);
+    });
+  });
+
   it('the (account_id, created_at DESC, id DESC) index exists on agent_runs after migration', async () => {
     const { rows } = await admin.query<{ indexdef: string }>(
       `SELECT indexdef FROM pg_indexes WHERE tablename = 'agent_runs' AND indexname = 'agent_runs_account_created_idx'`,
