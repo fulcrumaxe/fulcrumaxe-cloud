@@ -279,6 +279,27 @@ describe('migration 0920: the child launch gate [pg]', () => {
       await expect(opsPool.query('SELECT * FROM planned_pr_child_list_due(10)')).rejects.toMatchObject({ code: PG_ERROR.INSUFFICIENT_PRIVILEGE });
       await expect(opsPool.query('SELECT * FROM dial_launch_child($1, $2)', [f.kids.api, randomUUID()])).rejects.toMatchObject({ code: PG_ERROR.INSUFFICIENT_PRIVILEGE });
     });
+    it('D#587 bug 163 (1231): the released-children lister has the same shape: owned by the lister role, a pinned definer, EXECUTE for the receipt role only, refused for platform_ops', async () => {
+      const fn = 'planned_pr_child_list_released(integer,timestamp with time zone,uuid)';
+      for (const role of ['app_user', 'platform_ops']) expect((await admin.query(`SELECT has_function_privilege($1, $2::regprocedure, 'EXECUTE') AS x`, [role, fn])).rows[0].x, role).toBe(false);
+      expect((await admin.query(`SELECT has_function_privilege('receipt_writer_invoker', $1::regprocedure, 'EXECUTE') AS x`, [fn])).rows[0].x).toBe(true);
+      const meta = (await admin.query(`SELECT pg_get_userbyid(proowner) AS o, prosecdef, proconfig FROM pg_proc WHERE proname = 'planned_pr_child_list_released'`)).rows;
+      expect(meta).toEqual([{ o: 'planned_pr_child_lister', prosecdef: true, proconfig: ['search_path=pg_catalog, public, pg_temp'] }]);
+      await expect(opsPool.query('SELECT * FROM planned_pr_child_list_released(10)')).rejects.toMatchObject({ code: PG_ERROR.INSUFFICIENT_PRIVILEGE });
+      await expect(receiptPool.query('SELECT * FROM planned_pr_child_list_released(0)')).rejects.toMatchObject({ code: '22023' });
+    });
+    it('D#587 bug 163 (1231): the release audit writer is a pinned definer owned by dial_start_definer, EXECUTE for the receipt role only, and refuses a call with no person in the session or for a request that is not the person\'s own', async () => {
+      const fn = 'child_launch_release_audit(uuid,uuid)';
+      for (const role of ['app_user', 'platform_ops']) expect((await admin.query(`SELECT has_function_privilege($1, $2::regprocedure, 'EXECUTE') AS x`, [role, fn])).rows[0].x, role).toBe(false);
+      expect((await admin.query(`SELECT has_function_privilege('receipt_writer_invoker', $1::regprocedure, 'EXECUTE') AS x`, [fn])).rows[0].x).toBe(true);
+      expect((await admin.query(`SELECT pg_get_userbyid(proowner) AS o, prosecdef, proconfig FROM pg_proc WHERE proname = 'child_launch_release_audit'`)).rows).toEqual([{ o: 'dial_start_definer', prosecdef: true, proconfig: ['search_path=pg_catalog, public, pg_temp'] }]);
+      const f = await fixture();
+      // No person in the session (the dial's own login shape): refused.
+      await expect(withTenant(receiptPool, f.t.accountId, (c) => c.query('SELECT child_launch_release_audit($1, $2)', [f.kids.api, randomUUID()]))).rejects.toMatchObject({ code: PG_ERROR.INSUFFICIENT_PRIVILEGE });
+      // A person, but no advance request of theirs for this child: refused, and no row is written.
+      await expect(withTenant(receiptPool, f.t.accountId, f.t.userId, undefined, (c) => c.query('SELECT child_launch_release_audit($1, $2)', [f.kids.api, randomUUID()]))).rejects.toMatchObject({ message: 'no_such_request' });
+      expect((await admin.query(`SELECT 1 FROM audit_log WHERE account_id = $1 AND action = 'child_launch.released'`, [f.t.accountId])).rowCount).toBe(0);
+    });
     it('the new lister role is NOLOGIN, unprivileged and a member of nothing; the RLS inventory has no violation', async () => {
       const { rows } = await admin.query(`SELECT rolcanlogin, rolsuper, rolcreatedb, rolcreaterole, rolreplication, rolbypassrls FROM pg_roles WHERE rolname = 'planned_pr_child_lister'`);
       expect(rows[0]).toEqual({ rolcanlogin: false, rolsuper: false, rolcreatedb: false, rolcreaterole: false, rolreplication: false, rolbypassrls: false });

@@ -15,6 +15,7 @@ import { engineSettingsDeps } from '../src/routes/engine.js';
 import { envelopeDeps } from '../src/routes/proposal-envelopes.js';
 import { SPLIT_BUDGET_SHORT_CODE } from '@fx/core/src/work-items/driverEvents.js';
 import { seedAccountWithMember } from './helpers/seed.js';
+import { plannedFixture } from '@fx/db/test/helpers/plannedChildren.js';
 import { withTenant } from '@fx/core/src/tenancy/withTenant.js';
 
 const FX_SESSION_SECRET = 's'.repeat(32);
@@ -341,6 +342,32 @@ describe('GET /api/v1/work-items/{id}/activity (D#483 P4)', { timeout: 60_000 },
       await admin.query('UPDATE work_items SET halted_at = NULL, halt_action_id = NULL WHERE id = $1', [itemId]);
       expect(((await (await get(itemId, { accountId, userId })).json()) as Activity & { halted: boolean }).halted).toBe(false);
     }
+  });
+
+  it('child_launch (D#587 bug 163): a planned PR child nothing holds back offers Start with the approve route target and a fixed sentence; one that started, and an ordinary item, carry none', async () => {
+    const f = await plannedFixture(admin, appUserPool, { envelopeUsd: 20 });
+    const read = async (id: string) => ((await (await get(id, { userId: f.t.userId, accountId: f.t.accountId })).json()) as { child_launch?: { code: string | null; sentence: string | null; offers: string | null; start?: { work_item_id: string; key: string }; warning: unknown } }).child_launch;
+    // `api` has no dependency: ready. `ui` waits on `api`: Start is still offered (a person may go out of order) with the sibling warning and no ready sentence.
+    expect(await read(f.kids.api!)).toEqual({ code: null, sentence: 'Nothing holds this planned PR back. If it has not started on its own, you can start it now.', offers: 'start', start: { work_item_id: f.parent, key: 'api' }, warning: null });
+    expect(await read(f.kids.ui!)).toMatchObject({ code: null, sentence: null, offers: 'start', start: { work_item_id: f.parent, key: 'ui' }, warning: { code: 'waiting_on_planned_pr' } });
+    // A member is offered nothing (the approve route is owner or admin): no button, no target, no "you can start it" sentence; the sibling warning still shows. An admin gets it.
+    const memberId = randomUUID();
+    await admin.query('INSERT INTO users (id, email) VALUES ($1, $2)', [memberId, `${memberId}@example.test`]);
+    await admin.query(`INSERT INTO account_members (account_id, user_id, role) VALUES ($1, $2, 'member')`, [f.t.accountId, memberId]);
+    const readAs = async (id: string, userId: string) => ((await (await get(id, { userId, accountId: f.t.accountId })).json()) as { child_launch?: Record<string, unknown> }).child_launch;
+    expect(await readAs(f.kids.api!, memberId)).toBeUndefined();
+    expect(await readAs(f.kids.ui!, memberId)).toEqual({ code: null, sentence: null, offers: null, warning: expect.objectContaining({ code: 'waiting_on_planned_pr' }) });
+    expect(await readAs(f.kids.api!, f.t.userId)).toMatchObject({ offers: 'start' });
+    const adminId = randomUUID();
+    await admin.query('INSERT INTO users (id, email) VALUES ($1, $2)', [adminId, `${adminId}@example.test`]);
+    await admin.query(`INSERT INTO account_members (account_id, user_id, role) VALUES ($1, $2, 'admin')`, [f.t.accountId, adminId]);
+    expect(await readAs(f.kids.api!, adminId)).toMatchObject({ offers: 'start', start: { key: 'api' } });
+    // Started (a live run): the read carries none.
+    await admin.query(`INSERT INTO agent_runs (account_id, work_item_id, role, runtime, status) VALUES ($1, $2, 'executor', 'production', 'running')`, [f.t.accountId, f.kids.api]);
+    expect(await read(f.kids.api!)).toBeUndefined();
+    // An ordinary item at Triaged has none.
+    const { itemId } = await seedItem(f.t.accountId, { stage: 'triaged' });
+    expect(await read(itemId)).toBeUndefined();
   });
 
   describe('notice: why the pipeline stopped (restored from the live driver)', () => {

@@ -68,12 +68,14 @@ const NOT_YET = "Planned PRs can't start yet.";
  * dependency that cannot be built on (its pull request is halted, in a person's hands, or cannot be linked): that one waits for the merge.
  */
 export type WaitingSentence = 'waiting_for_pull_request' | 'waiting_for_merge_then_build';
+/** D#587 bug 163: the sentence for a child nothing holds back that a person may start by hand (an automatic start may be off, or not yet run). */
+export type ReadySentence = 'ready_to_start';
 
 /**
  * The one map from a reason to its sentence. `<sibling title>` and `<parent title>` stand for the CLEANED title of that item (`childLaunchSentence` fills them);
  * no sentence prints an id, a stored title as it was typed, or a database message.
  */
-export const CHILD_LAUNCH_SENTENCES: Readonly<Record<ChildLaunchCode | (typeof DIAL_LAUNCH_CHILD_ERROR_CODES)[number] | WaitingSentence, string>> = Object.freeze({
+export const CHILD_LAUNCH_SENTENCES: Readonly<Record<ChildLaunchCode | (typeof DIAL_LAUNCH_CHILD_ERROR_CODES)[number] | WaitingSentence | ReadySentence, string>> = Object.freeze({
   child_orphaned: 'The item this planned PR belonged to was deleted.',
   parent_closed: 'The item this planned PR belongs to is closed.',
   respec_needs_approval: 'The Spec changed. It needs approval again before more planned PRs start.',
@@ -87,6 +89,7 @@ export const CHILD_LAUNCH_SENTENCES: Readonly<Record<ChildLaunchCode | (typeof D
   parent_envelope_reached: "This item's spending limit is used up. Nothing more starts until you raise the limit or stop the item.",
   child_build_unsupported: NOT_YET,
   child_closed: 'This planned PR was closed.',
+  ready_to_start: 'Nothing holds this planned PR back. If it has not started on its own, you can start it now.',
   // The definer's own refusals that a person never needs to act on: the planned PR waits and the next pass looks again.
   account_not_active: NOT_YET,
   receipt_not_in_transaction: NOT_YET,
@@ -164,7 +167,9 @@ export interface ChildLaunchState {
   code: ChildLaunchCode | null;
   sentence: string | null;
   /** What the card offers with the sentence. */
-  offers: 'close' | 'parent' | null;
+  offers: 'close' | 'parent' | 'start' | null;
+  /** With `offers: 'start'`: where a person's Start goes (the parent item and this child's key, the sub-item approve route). */
+  start?: { workItemId: string; key: string };
   /** For a person's launch: the child still waits on a sibling (the card warns; a person may start it out of order). */
   warning: { code: 'waiting_on_planned_pr'; sentence: string } | null;
   started: boolean;
@@ -248,6 +253,10 @@ export async function readChildLaunch(client: PoolClient, input: { accountId: st
   if (person && code === null && (await blockerOf(client, childId, false, true)) === 'waiting_on_planned_pr') {
     warning = { code: 'waiting_on_planned_pr', sentence: childLaunchSentence(titles.sentence, titles) };
   }
+  if (code === null && person && child.parent_id !== null) {
+    // Nothing holds it back: a person may start it now. The sentence is only for a child with no sibling warning (the warning says its own thing).
+    return { ...none, sentence: warning === null ? CHILD_LAUNCH_SENTENCES.ready_to_start : null, offers: 'start', start: { workItemId: child.parent_id, key: child.planned_pr_key }, warning };
+  }
   if (code === null || !isChildCode(code)) return { ...none, warning };
   return { code, sentence: childLaunchSentence(sentenceKeyOf(code, titles), titles), offers: OFFERS[code] ?? null, warning, started: false };
 }
@@ -316,6 +325,8 @@ export interface ChildGateResult {
   outcome: ChildGateOutcome;
   /** With `held_by_rule` (and `no_room`): the section 2 reason. */
   code?: ChildLaunchCode;
+  /** With `decideOnly`: the dial's decision is to start (act or announce) and nothing was written. */
+  go?: boolean;
 }
 
 export const CHILD_ASK_START_LABEL = 'Start it';
@@ -344,7 +355,7 @@ export function childGateOutcomeOfError(err: unknown): ChildGateResult {
  * `dial_launch_child` both refuse one). Anything this does not recognise ends in `not_ready` or an ask, never a start. A refusal at the database rolls the whole
  * transaction back (the caller maps it with `childGateOutcomeOfError`), so a half launch cannot exist.
  */
-export async function gateChildLaunch(client: PoolClient, input: { accountId: string; childId: string; deps: ChildLaunchDeps | undefined; /** The follow-up launch (D#483 S5-b2d-2b): its own rule and definer, the parent's approved version in place of a pinned one. */ followUp?: boolean }): Promise<ChildGateResult> {
+export async function gateChildLaunch(client: PoolClient, input: { accountId: string; childId: string; deps: ChildLaunchDeps | undefined; /** The follow-up launch (D#483 S5-b2d-2b): its own rule and definer, the parent's approved version in place of a pinned one. */ followUp?: boolean; /** D#587 bug 163: stop where the dial would write its receipt and answer `go: true`, writing nothing (an ask IS raised, as the dial would). The released-children pass then starts the child in the approver's name. */ decideOnly?: boolean }): Promise<ChildGateResult> {
   const { accountId, childId, deps } = input;
   const followUp = input.followUp === true;
   await lockChild(client, accountId, childId);
@@ -399,6 +410,8 @@ export async function gateChildLaunch(client: PoolClient, input: { accountId: st
   if (anchor === undefined) return { outcome: 'not_ready' };
 
   if (decision.outcome === 'ask') return askForChild(client, { accountId, parentId, child, anchor, preset: presetOf(dial?.disposition), noun: followUp ? 'follow-up' : 'planned PR' });
+
+  if (input.decideOnly === true) return { outcome: 'started', go: true };
 
   const receipt = await writeSubItemPolicyReceipt(client, {
     runId: anchor, workItemId: parentId, key: child.planned_pr_key, specVersionId, approvalId: facts.approval_id,

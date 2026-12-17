@@ -140,7 +140,9 @@ export const activityResponseSchema = z.object({
     .object({
       code: z.string().nullable(),
       sentence: z.string().nullable(),
-      offers: z.enum(["close", "parent"]).nullable(),
+      offers: z.enum(["close", "parent", "start"]).nullable(),
+      // With offers "start": the sub-item approve route's target (POST /work-items/{work_item_id}/sub-items/{key}/approve).
+      start: z.object({ work_item_id: z.string(), key: z.string() }).optional(),
       warning: z.object({ code: z.literal("waiting_on_planned_pr"), sentence: z.string() }).nullable(),
     })
     .optional(),
@@ -263,7 +265,10 @@ export const workItemActivityRoutes: RouteEntry[] = [
       const launch = read.stage === "triaged"
         ? await withTenant(ctx.pool, accountId, userId, tokenId, (client) => readChildLaunch(client, { accountId, childId: input.params.id!, person: true }))
         : null;
-      const childLaunch = launch === null || launch.started || (launch.code === null && launch.warning === null) ? {} : { child_launch: { code: launch.code, sentence: launch.sentence, offers: launch.offers, warning: launch.warning } };
+      // D#587 bug 163: Start is for an owner or admin (the approve route is); a member reads the reasons and the warning but is offered nothing, as with every other action on this read.
+      const mayStart = ctx.principal.role === "owner" || ctx.principal.role === "admin";
+      const shown = launch !== null && launch.offers === "start" && !mayStart ? { ...launch, offers: null, sentence: null, start: undefined } : launch;
+      const childLaunch = shown === null || shown.started || (shown.code === null && shown.warning === null && shown.offers === null) ? {} : { child_launch: { code: shown.code, sentence: shown.sentence, offers: shown.offers, ...(shown.start ? { start: { work_item_id: shown.start.workItemId, key: shown.start.key } } : {}), warning: shown.warning } };
       const queued = ["review_passed", "pr_opened", "changes_requested", "needs_human"].includes(read.stage);
       const queueState = queued ? await withTenant(ctx.pool, accountId, userId, tokenId, (client) => readMergeQueueState(client, accountId, input.params.id!)) : null;
       const stackedWait = queued ? await withTenant(ctx.pool, accountId, userId, tokenId, (client) => readStackedWait(client, accountId, input.params.id!)) : null;

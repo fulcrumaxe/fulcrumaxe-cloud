@@ -169,7 +169,8 @@ export async function recordStage(
   // D#483 S5-b2c-2: a planned PR that merged may release a sibling that waits on it (`depends_on`). Wake the auto-start sweep (a hint; the sweep reads the rows).
   if (toStage === 'merged') {
     const child = await client.query('SELECT 1 FROM work_items WHERE id = $1 AND planned_pr_key IS NOT NULL', [workItemId]);
-    if (child.rows.length > 0) void markWorkPending('proposal-verify-sweep');
+    // D#587 bug 163: kicked, not only marked: the sibling is released within seconds of the merge, not at the next 15-minute tick.
+    if (child.rows.length > 0) void markWorkPending('proposal-verify-sweep', { kick: true });
     // D#749 V3a: a merge in a repository whose post-merge verification is on wakes the same tick: its verify pass opens the row. Only a hint (off by default; the pass reads the rows).
     const verifies = await client.query('SELECT 1 FROM verify_settings s JOIN work_items w ON w.account_id = s.account_id AND w.repo_id = s.repo_id WHERE w.id = $1 AND s.enabled', [workItemId]);
     if (verifies.rows.length > 0) void markWorkPending('proposal-verify-sweep', { kick: true });

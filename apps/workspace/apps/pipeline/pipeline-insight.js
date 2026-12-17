@@ -598,6 +598,10 @@ export const VERIFY_HOLD_SENTENCES = {
   needs_sign_in: "The check is waiting for a new sign-in of the checking account on the runner. It runs again once the runner has a fresh one.",
 };
 export const VERIFY_BUG_LABEL = "Open the bug item";
+/** D#587 bug 163: the planned PR child's Start button (offered while the server says nothing holds the child back). */
+export const CHILD_START_LABEL = "Start this planned PR";
+export const CHILD_START_STARTED = "Started. The first run will appear here shortly.";
+
 /** Verify again: drawn in this section only while the server lists `verify_again` among the item's actions (a finished check that ended failed or not verified). */
 export const VERIFY_AGAIN_LABEL = "Verify again";
 export const VERIFY_AGAIN_NOTE = "Verify again checks the deployed app once more for the same merge. This result stays in the history, and a merge that needed it does not count as a hands-free pass.";
@@ -832,8 +836,11 @@ export function childLaunchLine(data) {
   if (!isObj(c)) return null;
   const sentence = typeof c.sentence === "string" ? c.sentence.trim() : "";
   const w = isObj(c.warning) && typeof c.warning.sentence === "string" ? c.warning.sentence.trim() : "";
-  if (sentence === "" && w === "") return null;
-  return { blocked: sentence !== "", text: sentence !== "" ? sentence : "", warning: w, offers: c.offers === "close" || c.offers === "parent" ? c.offers : null };
+  const st = isObj(c.start) && typeof c.start.work_item_id === "string" && typeof c.start.key === "string" ? { workItemId: c.start.work_item_id, key: c.start.key } : null;
+  // D#587 bug 163: "start" is offered only with a target for the sub-item approve route.
+  const offers = c.offers === "close" || c.offers === "parent" ? c.offers : c.offers === "start" && st !== null ? "start" : null;
+  if (sentence === "" && w === "" && offers !== "start") return null;
+  return { blocked: sentence !== "" && offers !== "start", text: sentence !== "" ? sentence : "", warning: w, offers, start: offers === "start" ? st : null };
 }
 
 /**
@@ -1282,6 +1289,7 @@ export function createInsightPanel(deps) {
   const fresh = new Map(); // receipt id -> the live estimate a 409 estimate_changed named; shown and sent in place of an older figure
   const busy = new Set();
   let vAgain = { phase: "idle", text: "" }; // the Verify again press: idle | sending | started | error
+  let cStart = { phase: "idle", text: "" }; // D#587 bug 163: the planned PR child's Start press: idle | sending | started | error
   let skeleton = null; // { body, live, rest } of the full section; null whenever a loading or error sentence replaced it
   /** Sections the person opened (true) or closed (false); a section not in here follows its default. */
   const toggled = new Map();
@@ -1317,6 +1325,25 @@ export function createInsightPanel(deps) {
       h("p", { class: "pl-muted", "data-testid": "pl-public-change-where" }, c.repo, c.branch ? " · " + c.branch : "", c.prText ? " · " + c.prText : ""),
       c.prUrl ? h("a", { href: c.prUrl, target: "_blank", rel: "noopener noreferrer", "data-testid": "pl-public-change-link" }, "Open the public pull request on GitHub") : null
     );
+  }
+
+  async function startChildCall(target) {
+    const id = itemId;
+    if (id === null || cStart.phase === "sending") return;
+    // The approve route requires an Idempotency-Key. The same key is kept across a press that ended with an unknown outcome, so a retry is a replay, never a second start.
+    const key = cStart.key || crypto.randomUUID();
+    cStart = { phase: "sending", text: "", key };
+    render();
+    try {
+      await deps.call("POST", "/api/v1/work-items/" + encodeURIComponent(target.workItemId) + "/sub-items/" + encodeURIComponent(target.key) + "/approve", undefined, undefined, { idempotencyKey: key });
+      if (itemId !== id) return;
+      cStart = { phase: "started", text: CHILD_START_STARTED };
+    } catch (e) {
+      if (itemId !== id) return;
+      cStart = { phase: "error", text: approveSentenceFor(e && e.status === 429 ? "rate_limited" : e && e.code), key };
+    }
+    render();
+    load();
   }
 
   async function verifyAgainCall() {
@@ -1677,6 +1704,8 @@ export function createInsightPanel(deps) {
       m.startDecision ? h("p", { class: "pl-ins-notice", role: "status", "data-testid": "pl-start-decision", "data-state": m.startDecision.state }, m.startDecision.text) : [],
       m.childLaunch && m.childLaunch.text !== "" ? h("p", { class: "pl-ins-notice", role: "status", "data-testid": "pl-child-launch", "data-offers": m.childLaunch.offers || "" }, m.childLaunch.text) : [],
       m.childLaunch && m.childLaunch.warning !== "" ? h("p", { class: "pl-ins-notice", role: "status", "data-testid": "pl-child-launch-warning" }, m.childLaunch.warning) : [],
+      m.childLaunch && m.childLaunch.start ? h("button", { type: "button", class: "pl-act", "data-testid": "pl-child-start", "aria-disabled": cStart.phase === "sending" ? "true" : "false", onClick: () => cStart.phase !== "sending" && startChildCall(m.childLaunch.start) }, CHILD_START_LABEL) : [],
+      cStart.text !== "" ? h("p", { role: "status", "data-testid": "pl-child-start-say", "data-phase": cStart.phase }, cStart.text) : [],
       m.banner ? banner(m.banner, queueText) : [],
       m.queueLine ? h("p", { class: "pl-ins-notice", role: "status", "data-testid": "pl-queue-line", "data-kind": m.queueLine.kind }, m.queueLine.text) : [],
       m.queueChip ? h("p", { class: "pl-ins-notice", "data-testid": "pl-queue-chip" }, m.queueChip.text) : [],
@@ -1792,6 +1821,7 @@ export function createInsightPanel(deps) {
       notes.clear();
       busy.clear();
       vAgain = { phase: "idle", text: "" };
+      cStart = { phase: "idle", text: "" };
       vPick = null;
       signature = "";
       state = { status: "loading", data: null, stale: false };
