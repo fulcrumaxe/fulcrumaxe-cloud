@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createLive } from "../shell/core/cloud-live.js";
-import { EVENT_CAP, LIST_LIMIT, coalesce, formatUsd, isLiveStatus, isTruncated, isUuid, loadRun, loadRunDetail, loadRunEvent, loadRunEvents, loadRunsPage, matchesFilters, mergeFirstPage, upsertRow, watchAccount } from "../apps/runs/runs-storage.js";
+import { EVENT_CAP, LIST_LIMIT, coalesce, exportRunsUrl, formatUsd, isLiveStatus, isTruncated, isUuid, loadRun, loadRunDetail, loadRunEvent, loadRunEvents, loadRunsPage, matchesFilters, mergeFirstPage, upsertRow, watchAccount } from "../apps/runs/runs-storage.js";
 
 const V1 = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "packages", "api", "fixtures", "v1");
 const fx = (...p) => JSON.parse(readFileSync(join(V1, ...p), "utf8"));
@@ -77,6 +77,17 @@ describe("loadRunsPage", () => {
     await loadRunsPage("", get, undefined, { role: "executor", status: "running" });
     expect(get.calls[4]).toBe("GET /api/v1/runs?limit=50&role=executor&status=running");
   });
+
+  // issue #976 criterion 13: from/to sent only when chosen, URL-encoded, after role and status.
+  it("sends from and to only when chosen, URL-encoded, after role and status", async () => {
+    const get = fakeGet(() => LIST);
+    await loadRunsPage("", get, undefined, { from: "2026-12-01" });
+    expect(get.calls[0]).toBe("GET /api/v1/runs?limit=50&from=2026-12-01");
+    await loadRunsPage("", get, undefined, { to: "2026-12-15" });
+    expect(get.calls[1]).toBe("GET /api/v1/runs?limit=50&to=2026-12-15");
+    await loadRunsPage("", get, undefined, { role: "executor", status: "running", from: "2026-12-01", to: "2026-12-15" });
+    expect(get.calls[2]).toBe("GET /api/v1/runs?limit=50&role=executor&status=running&from=2026-12-01&to=2026-12-15");
+  });
 });
 
 describe("matchesFilters", () => {
@@ -93,6 +104,31 @@ describe("matchesFilters", () => {
     expect(matchesFilters({ status: "running" }, { role: "executor", status: "" })).toBe(false);
     expect(matchesFilters({ role: "executor" }, { role: "", status: "running" })).toBe(false);
     expect(matchesFilters({}, {})).toBe(true);
+  });
+
+  // issue #976 criterion 16: the created_at window, half-open [from, to), to's bare date covering the whole UTC day.
+  it("a from/to window keeps only a run whose created_at falls inside it", () => {
+    const run = (at) => ({ role: "executor", status: "running", created_at: at });
+    expect(matchesFilters(run("2026-12-01T00:00:00.000Z"), { from: "2026-12-01", to: "2026-12-15" })).toBe(true);
+    expect(matchesFilters(run("2026-12-15T23:59:59.999Z"), { from: "2026-12-01", to: "2026-12-15" })).toBe(true); // to's bare date covers the whole UTC day
+    expect(matchesFilters(run("2026-11-30T23:59:59.999Z"), { from: "2026-12-01", to: "2026-12-15" })).toBe(false);
+    expect(matchesFilters(run("2026-12-16T00:00:00.000Z"), { from: "2026-12-01", to: "2026-12-15" })).toBe(false);
+    expect(matchesFilters(run("2026-12-05T00:00:00.000Z"), { from: "2026-12-01", to: "" })).toBe(true);
+    expect(matchesFilters(run("2025-01-01T00:00:00.000Z"), { from: "2026-12-01", to: "" })).toBe(false);
+    expect(matchesFilters({ role: "executor", status: "running" }, { from: "2026-12-01", to: "" })).toBe(false); // no created_at
+    expect(matchesFilters(run("not-a-date"), { from: "2026-12-01", to: "" })).toBe(false);
+  });
+});
+
+describe("exportRunsUrl", () => {
+  // issue #976 criterion 15: the Download control's href, role/status/from/to only when chosen, never a download= attribute (that is set by the caller, never here).
+  it("builds /api/v1/runs/export with only the filters chosen, role and status before from and to", () => {
+    expect(exportRunsUrl({})).toBe("/api/v1/runs/export");
+    expect(exportRunsUrl({ role: "", status: "", from: "", to: "" })).toBe("/api/v1/runs/export");
+    expect(exportRunsUrl({ from: "2026-12-01", to: "2026-12-15" })).toBe("/api/v1/runs/export?from=2026-12-01&to=2026-12-15");
+    expect(exportRunsUrl({ role: "code reviewer", status: "running", from: "2026-12-01", to: "2026-12-15" })).toBe(
+      "/api/v1/runs/export?role=code%20reviewer&status=running&from=2026-12-01&to=2026-12-15"
+    );
   });
 });
 
@@ -238,6 +274,43 @@ describe("row helpers", () => {
     expect(upsertRow(rows, { id: "b", status: "succeeded" })).toEqual([a, { id: "b", status: "succeeded" }]);
     expect(upsertRow(rows, { id: "c" })).toEqual([{ id: "c" }, a, b]);
     expect(rows).toEqual([a, b]);
+  });
+
+  // issue #976 criterion 17: with a window set, an absent run is inserted at its (created_at, id) descending position, never prepended.
+  describe("upsertRow with a window set", () => {
+    const r1 = { id: "zzzz", created_at: "2026-12-10T00:00:00.000Z" };
+    const r2 = { id: "aaaa", created_at: "2026-12-05T00:00:00.000Z" };
+    const rows = [r1, r2];
+
+    it("replaces a listed row in place, same as with no window", () => {
+      expect(upsertRow(rows, { id: "zzzz", created_at: "2026-12-10T00:00:00.000Z", status: "succeeded" }, true, false))
+        .toEqual([{ ...r1, status: "succeeded" }, r2]);
+    });
+
+    it("inserts an absent run at its descending (created_at, id) position, not at the top", () => {
+      const mid = { id: "mmmm", created_at: "2026-12-07T00:00:00.000Z" };
+      expect(upsertRow(rows, mid, true, false)).toEqual([r1, mid, r2]);
+    });
+
+    it("ties on created_at break by id, descending", () => {
+      const tie = { id: "bbbb", created_at: "2026-12-05T00:00:00.000Z" }; // newer id than r2's "aaaa"
+      expect(upsertRow(rows, tie, true, false)).toEqual([r1, tie, r2]);
+    });
+
+    it("is dropped when it sorts after the last loaded row while a next cursor remains: it belongs to a page not yet loaded", () => {
+      const older = { id: "0000", created_at: "2026-12-01T00:00:00.000Z" };
+      expect(upsertRow(rows, older, true, true)).toEqual(rows);
+    });
+
+    it("is appended at the end when it sorts after the last loaded row and there is no next cursor", () => {
+      const older = { id: "0000", created_at: "2026-12-01T00:00:00.000Z" };
+      expect(upsertRow(rows, older, true, false)).toEqual([r1, r2, older]);
+    });
+
+    it("with no window, still prepends regardless of hasNext", () => {
+      const newRun = { id: "new", created_at: "2026-12-20T00:00:00.000Z" };
+      expect(upsertRow(rows, newRun, false, true)).toEqual([newRun, r1, r2]);
+    });
   });
   it("mergeFirstPage puts the fresh page on top and keeps rows Show more had added", () => {
     const fresh = [{ id: "n" }, { id: "a", status: "succeeded" }];
