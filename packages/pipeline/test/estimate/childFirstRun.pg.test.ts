@@ -48,7 +48,7 @@ describe("the child's first run is priced as one executor run", () => {
     expect(await inTenant(a, (c) => childFirstRunUsd(c, { accountId: a, repoId: r }))).toBe(3);
     // The estimate of a small item counts exactly one executor run at that same price (its slot phase is the executor plus the reviews).
     for (const role of ["code-reviewer", "acceptance-tester"]) await runs(a, role, 10, { model: 1 });
-    const est = await inTenant(a, (c) => estimateItem(c, { accountId: a, repoId: r, category: "small" }));
+    const est = await inTenant(a, (c) => estimateItem(c, { accountId: a, repoId: r, category: "small", fixRounds: null }));
     const reviewers = (await inTenant(a, (c) => rolePriceUsd(c, { accountId: a, repoId: r, role: "code-reviewer" }))).usd + (await inTenant(a, (c) => rolePriceUsd(c, { accountId: a, repoId: r, role: "acceptance-tester" }))).usd;
     expect(est.slot_phase_usd).toBeCloseTo(3 + reviewers, 6);
   });

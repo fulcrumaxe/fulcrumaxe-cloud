@@ -51,7 +51,7 @@ async function setting(accountId: string, repoId: string | null, maxBuilds: numb
 
 const preview = (accountId: string, scope: { kind: "account" } | { kind: "repo"; repoId: string }, to: number) =>
   withTenant(h.pureAppUserPool, accountId, (client) => computeConcurrencyPreview(client, accountId, scope, to));
-const smallPrice = (accountId: string, repoId: string) => withTenant(h.pureAppUserPool, accountId, (client) => estimateItem(client, { accountId, repoId, category: "small" }));
+const smallPrice = (accountId: string, repoId: string) => withTenant(h.pureAppUserPool, accountId, (client) => estimateItem(client, { accountId, repoId, category: "small", fixRounds: null }));
 const versions = async (accountId: string, repoId: string | null) =>
   (await h.admin.query<{ max_builds: number; version: number; changed_by: string; preview: Record<string, unknown> }>(
     "SELECT max_builds, version, changed_by, preview FROM build_concurrency_settings WHERE account_id = $1 AND repo_id IS NOT DISTINCT FROM $2::uuid ORDER BY version",

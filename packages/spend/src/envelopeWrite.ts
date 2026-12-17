@@ -60,6 +60,12 @@ export interface EnvelopeWrite {
    */
   minAmountUsd?: number;
   /**
+   * Money the item has already spent that this limit includes (a split parent's panel and Spec, spent before the limit exists). It is in `amountUsd` so the children
+   * keep their full sized budget, but the account's room check leaves it out: that money is already out of the room, so counting it again would refuse a limit the
+   * account can afford.
+   */
+  carriedUsd?: number;
+  /**
    * Whether the account is an operator account (the caller's answer; the deploy setting is not readable here). The writer itself decides, from `repoId`, whether the account
    * pays this repository's model (`modelPaidFor`): when it does not, the limit is not bounded by the account's model budget (the envelope counts the API-equivalent model part
    * by itself) and only compute is the account's. Omitted means not an operator, which is the stricter reading for money.
@@ -87,9 +93,10 @@ export async function modelPaidForRepo(client: PoolClient, accountId: string, re
 
 export async function writeEnvelopeVersion(client: PoolClient, w: EnvelopeWrite): Promise<{ envelopeId: string; version: number }> {
   if (!Number.isFinite(w.amountUsd) || w.amountUsd < 0) throw new EnvelopeWriteError('invalid_amount');
-  if (w.minAmountUsd !== undefined && w.amountUsd < w.minAmountUsd) throw new EnvelopeWriteError('envelope_below_first_run', w.minAmountUsd);
+  // The floor is about the money still to spend: a carried part (already spent) cannot start the first run, so it does not count toward it.
+  if (w.minAmountUsd !== undefined && w.amountUsd - Math.max(0, w.carriedUsd ?? 0) < w.minAmountUsd) throw new EnvelopeWriteError('envelope_below_first_run', w.minAmountUsd);
   const paid = await modelPaidForRepo(client, w.accountId, w.repoId, w.operator === true);
-  if (paid && w.amountUsd > (await remainingAccountBudgetUsd(client, w.accountId, w.now))) throw new EnvelopeWriteError('over_account_budget');
+  if (paid && w.amountUsd - Math.max(0, w.carriedUsd ?? 0) > (await remainingAccountBudgetUsd(client, w.accountId, w.now))) throw new EnvelopeWriteError('over_account_budget');
   const envelopeId = w.envelopeId ?? randomUUID();
   let version = 1;
   if (w.envelopeId !== undefined) {

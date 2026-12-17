@@ -317,7 +317,7 @@ export async function computeConcurrencyPreview(client: PoolClient, accountId: s
     const key = `${f.repo_id}|${f.kind ?? ""}|${f.kind === "feature" || f.kind === "critical" ? (f.title ?? "") : ""}`;
     let e = cache.get(key);
     if (e === undefined) {
-      e = await estimateItem(client, { accountId, repoId: f.repo_id, category: f.kind, ...(f.title !== null && { title: f.title }) });
+      e = await estimateItem(client, { accountId, repoId: f.repo_id, category: f.kind, fixRounds: null, ...(f.title !== null && { title: f.title }) });
       cache.set(key, e);
     }
     return e;

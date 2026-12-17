@@ -78,13 +78,13 @@ export interface PricedSet {
 }
 
 /** Prices a set of proposals of one repo. Must run inside a `withTenant` transaction for `accountId`. */
-export async function priceProposals(client: PoolClient, input: { accountId: string; repoId: string; proposals: ProposalToApprove[]; operator?: boolean }): Promise<PricedSet> {
+export async function priceProposals(client: PoolClient, input: { accountId: string; repoId: string; proposals: ProposalToApprove[]; operator?: boolean; slotPhaseOnly?: boolean }): Promise<PricedSet> {
   const { accountId, repoId } = input;
   const terms = await firstRunTerms(client, { accountId, repoId, operator: input.operator ?? envelopeDeps.isOperatorAccount(accountId) });
   const accountLeftUsd = await remainingAccountBudgetUsd(client, accountId, new Date(), { modelPaidByAccount: terms.modelPaidByAccount });
   const items: PricedProposal[] = [];
   for (const p of input.proposals) {
-    const estimate = await estimateItem(client, { accountId, repoId, category: p.category_hint, title: p.title, ...(p.summary ? { summary: p.summary } : {}) });
+    const estimate = await estimateItem(client, { accountId, repoId, category: p.category_hint, title: p.title, ...(p.summary ? { summary: p.summary } : {}), ...(input.slotPhaseOnly === true && { slotPhaseOnly: true }) });
     items.push({ proposal_id: p.id, estimate });
   }
   const needsAmount = items.some((i) => i.estimate.basis === "none");
@@ -126,19 +126,31 @@ export function mapEnvelopeError(err: unknown): unknown {
  * The planner the approve routes hand to core: prices the set, decides the amount (the caller's, else the pre-fill), writes version 1 of the envelope, and
  * returns what attaches it to each new work item. Runs before any proposal is approved, so a refusal leaves nothing behind.
  */
-export function planEnvelope(input: { accountId: string; scope: "item" | "batch"; amountUsd?: number | undefined; operator?: boolean | undefined }): PlanEnvelope {
+export function planEnvelope(input: {
+  accountId: string;
+  scope: "item" | "batch";
+  amountUsd?: number | undefined;
+  operator?: boolean | undefined;
+  /** Price only the executor and review runs of each proposal: they are planned-PR children of a split parent, which builds on the parent's Spec. */
+  slotPhaseOnly?: boolean | undefined;
+  /** Spend the item has already made, added on top of the sized amount (outside the account-room cap, which bounds only the new money). */
+  carriedUsd?: number | undefined;
+}): PlanEnvelope {
   return async (client, proposals) => {
     // Core guarantees one repository for the set: a single approve has one proposal, a batch refuses any other repo's before this runs.
     const repoId = proposals[0]!.repo_id;
-    const priced = await priceProposals(client, { accountId: input.accountId, repoId, proposals, ...(input.operator === undefined ? {} : { operator: input.operator }) });
+    const priced = await priceProposals(client, { accountId: input.accountId, repoId, proposals, ...(input.operator === undefined ? {} : { operator: input.operator }), ...(input.slotPhaseOnly === true && { slotPhaseOnly: true }) });
     // An account that pays no model cannot be short on the model budget; it can still be short on the compute the first run draws.
     if (!priced.terms.modelPaidByAccount && !priced.firstRunAffordable) throw new OverAccountBudgetError();
+    let carriedUsd = 0;
     let amountUsd: number;
     let marginPct: number | null = null;
     if (input.amountUsd !== undefined) amountUsd = input.amountUsd;
     else if (priced.needsAmount) throw new AmountRequiredError(input.scope);
     else {
-      amountUsd = prefill(priced.totalUsd, priced.marginPct, priced.remainingUsd, priced.firstRunUsd).amountUsd;
+      // Only a limit the planner sized carries the item's spend so far; a limit a person typed is theirs, as typed.
+      carriedUsd = Math.max(0, input.carriedUsd ?? 0);
+      amountUsd = round4(prefill(priced.totalUsd, priced.marginPct, priced.remainingUsd, priced.firstRunUsd).amountUsd + carriedUsd);
       marginPct = priced.marginPct;
     }
     const estimateUsd = priced.needsAmount ? null : priced.totalUsd;
@@ -150,6 +162,7 @@ export function planEnvelope(input: { accountId: string; scope: "item" | "batch"
       estimateUsd,
       marginPct,
       minAmountUsd: priced.firstRunUsd,
+      ...(carriedUsd > 0 && { carriedUsd }),
       operator: input.operator ?? envelopeDeps.isOperatorAccount(input.accountId),
     }).catch((err: unknown) => {
       throw mapEnvelopeError(err);

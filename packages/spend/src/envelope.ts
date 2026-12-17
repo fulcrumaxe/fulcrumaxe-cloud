@@ -46,29 +46,36 @@ export async function currentEnvelope(client: PoolClient, accountId: string, env
  *    never both in the sum. A finished run with neither keeps its estimate, so the sum stays on the safe side (fail closed).
  * A charge counts only while its run started or may still start.
  */
-const SPENT_SQL = `SELECT COALESCE(SUM(x.usd), 0) AS sum FROM (
+/** `$2` is the envelope, or (`byItem`) the work item whose own runs are summed whatever envelope they drew on. */
+const spentSql = (byItem: boolean): string => {
+  const onItem = byItem ? 'w.id = $2' : 'w.envelope_id = $2';
+  const onCharge = byItem ? 'r.work_item_id = $2' : 'c.envelope_id = $2';
+  return `SELECT COALESCE(SUM(x.usd), 0) AS sum FROM (
        SELECT l.usd FROM ledger l
          JOIN agent_runs r ON r.account_id = l.account_id AND r.id = l.run_id
          JOIN work_items w ON w.account_id = r.account_id AND w.id = r.work_item_id
-        WHERE l.account_id = $1 AND w.envelope_id = $2 AND l.created_at >= $3::timestamptz
+        WHERE l.account_id = $1 AND ${onItem} AND l.created_at >= $3::timestamptz
        UNION ALL
        SELECT s.usd_reserved FROM spend_reservations s
          JOIN agent_runs r ON r.account_id = s.account_id AND r.id = s.run_id
          JOIN work_items w ON w.account_id = r.account_id AND w.id = r.work_item_id
-        WHERE s.account_id = $1 AND s.state = 'open' AND w.envelope_id = $2 AND s.created_at >= $3::timestamptz
+        WHERE s.account_id = $1 AND s.state = 'open' AND ${onItem} AND s.created_at >= $3::timestamptz
        UNION ALL
        SELECT u.api_equivalent_usd FROM runner_run_usage u
          JOIN agent_runs r ON r.account_id = u.account_id AND r.id = u.run_id
          JOIN work_items w ON w.account_id = r.account_id AND w.id = r.work_item_id
-        WHERE u.account_id = $1 AND w.envelope_id = $2 AND u.api_equivalent_usd IS NOT NULL AND u.recorded_at >= $3::timestamptz
+        WHERE u.account_id = $1 AND ${onItem} AND u.api_equivalent_usd IS NOT NULL AND u.recorded_at >= $3::timestamptz
        UNION ALL
        SELECT c.usd FROM envelope_run_charges c
          JOIN agent_runs r ON r.account_id = c.account_id AND r.id = c.run_id
-        WHERE c.account_id = $1 AND c.envelope_id = $2 AND c.created_at >= $3::timestamptz AND NOT (r.status = 'refused_spend' OR (r.status = 'cancelled' AND r.started_at IS NULL))
+        WHERE c.account_id = $1 AND ${onCharge} AND c.created_at >= $3::timestamptz AND NOT (r.status = 'refused_spend' OR (r.status = 'cancelled' AND r.started_at IS NULL))
           AND NOT (r.status NOT IN ('pending', 'running')
                    AND (EXISTS (SELECT 1 FROM ledger lm WHERE lm.account_id = c.account_id AND lm.run_id = c.run_id AND lm.kind = 'model' AND lm.usd > 0)
                         OR EXISTS (SELECT 1 FROM runner_run_usage ru WHERE ru.account_id = c.account_id AND ru.run_id = c.run_id AND ru.api_equivalent_usd IS NOT NULL)))
      ) x`;
+};
+const SPENT_SQL = spentSql(false);
+const SPENT_BY_ITEM_SQL = spentSql(true);
 
 /**
  * D#483 S5-e2: the Monday 00:00 UTC at or before `now`, the start of the week the weekly auto-start envelope is counted over. Pure; uses no local time zone.
@@ -87,6 +94,15 @@ export function weekStartUtc(now: Date): Date {
 export async function spendSince(client: PoolClient, accountId: string, envelopeId: string, now: Date): Promise<string> {
   const { rows } = await client.query<{ scope: EnvelopeScope }>('SELECT scope FROM approval_envelopes WHERE account_id = $1 AND id = $2 LIMIT 1', [accountId, envelopeId]);
   return rows[0]?.scope === 'weekly_autostart' ? weekStartUtc(now).toISOString() : '-infinity';
+}
+
+/**
+ * What a work item's own runs have spent or hold, whatever envelope (if any) they drew on: the same sum as `envelopeSpentUsd` with the item in place of the envelope.
+ * A split parent's panel and Spec run before it has an envelope; this is what they cost, so the envelope attached afterwards can carry it (see `EnvelopeWrite.carriedUsd`).
+ */
+export async function itemSpentUsd(client: PoolClient, accountId: string, workItemId: string): Promise<number> {
+  const { rows } = await client.query<{ sum: string }>(`SELECT sum::text FROM (${SPENT_BY_ITEM_SQL}) t`, [accountId, workItemId, '-infinity']);
+  return Number(rows[0]!.sum);
 }
 
 /** What the envelope has spent or holds right now, for display. The admission check below never uses this number: it compares inside the database. */

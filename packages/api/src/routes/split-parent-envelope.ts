@@ -1,5 +1,6 @@
 import type { PoolClient } from "pg";
 import { AmountRequiredError } from "../errors.js";
+import { itemSpentUsd } from "@fx/spend";
 import { planEnvelope } from "./proposal-envelopes.js";
 
 /** The kinds `estimateItem` can price; a work item's own `kind` is one of them once triage has run, else its discussion's kind is. */
@@ -12,8 +13,8 @@ const PRICED_KINDS: ReadonlySet<string> = new Set(["critical", "feature", "small
  * place a person can attach one, and by then the item is past Triaged, which the setter normally refuses; the setter (migration 0929) lets exactly this
  * call through: the item has no envelope, and the approval was written in this same transaction with at least two children.
  *
- * The amount is the batch approval's rule: every planned pull request of the approved Spec version is priced by `estimateItem` (its own kind as the category, else the
- * discussion's), the estimates are summed, times (1 + the account's margin), capped at what the account can still spend this month. A parent with N planned pull requests
+ * The amount is the batch approval's rule: every planned pull request of the approved Spec version is priced by `estimateItem` for its build and review runs only (its own kind as the category, else the
+ * discussion's), the estimates are summed, the parent's own spend so far (its panel and Spec) is added on top, times (1 + the account's margin), capped at what the account can still spend this month. A parent with N planned pull requests
  * thus gets room for all N, not for the first one. Runs inside the approval's transaction, so a refusal rolls the approval back.
  *
  * Returns the attached envelope id, or null when nothing was attached (the item already has an envelope, it is not a split parent, or it cannot be priced).
@@ -37,11 +38,28 @@ export async function attachSplitParentEnvelope(client: PoolClient, input: { acc
   const repoId = item.repo_id;
   const planned = children.map((c) => ({ id: c.id, repo_id: repoId, title: c.title, summary: null, category_hint: PRICED_KINDS.has(c.kind) ? c.kind : item.discussion_kind }));
   try {
-    const attach = await planEnvelope({ accountId: input.accountId, scope: "item", operator: input.operator })(client, planned);
+    const attach = await planSplitParentEnvelope(client, { accountId: input.accountId, workItemId: input.workItemId, operator: input.operator, planned });
     return (await attach(client, input.workItemId)).envelope_id;
   } catch (err) {
     // An item that cannot be priced has no pre-fill and this click takes no amount: the approval stands, as it did before, and the children stay held.
     if (err instanceof AmountRequiredError) return null;
     throw err;
   }
+}
+
+/**
+ * Sizes and writes the split parent's envelope (not yet attached to the item): the children's build and review runs, with the fix rounds the plan data expects, plus
+ * what the parent has already spent.
+ *
+ * The children build on the parent's Spec, so each is priced for its executor and reviews only (`slotPhaseOnly`), not for a panel and a Spec of its own.
+ * The parent's own panel and Spec ran before this envelope existed, yet the spend sum counts every run of the item against its envelope. Taking that out of the
+ * amount would leave the children less than they were sized for, so the item's spend so far is added on top (`carriedUsd`): the children keep their full budget, and the
+ * account's room still bounds only the new money.
+ */
+export async function planSplitParentEnvelope(
+  client: PoolClient,
+  input: { accountId: string; workItemId: string; operator?: boolean | undefined; planned: Array<{ id: string; repo_id: string; title: string; summary: null; category_hint: string | null }> },
+): ReturnType<ReturnType<typeof planEnvelope>> {
+  const carriedUsd = await itemSpentUsd(client, input.accountId, input.workItemId);
+  return planEnvelope({ accountId: input.accountId, scope: "item", operator: input.operator, slotPhaseOnly: true, carriedUsd })(client, input.planned);
 }

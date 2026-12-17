@@ -169,3 +169,25 @@ describe("slot hold helpers", () => {
     expect(SLOT_HOLD_SEED_MINUTES).toBe(60);
   });
 });
+
+describe("bug 167: fix rounds and children in the run plan", () => {
+  const total = (input: Parameters<typeof runPlanFor>[0]): number => {
+    const plan = runPlanFor(input);
+    if (!plan.ok) throw new Error("expected a plan");
+    return priceRunPlan(plan.runs, priceOf).total_usd;
+  };
+  it("a fix round adds an executor, a code review and an acceptance run; the plan adds one more acceptance run", () => {
+    // small: bare 2 + 10 + 20 + 30; one round adds 10 + 20 + 30, the extra acceptance run adds 30
+    expect(total({ category: "small" })).toBe(62);
+    expect(total({ category: "small", fixRounds: 0 })).toBe(62 + 30);
+    expect(total({ category: "small", fixRounds: 1 })).toBe(62 + 60 + 30);
+    expect(total({ category: "small", fixRounds: 2 })).toBe(62 + 120 + 30);
+  });
+  it("a planned-PR child is priced for its build and reviews only, and all of that is the slot phase", () => {
+    const plan = runPlanFor({ category: "feature", slotPhaseOnly: true });
+    if (!plan.ok) throw new Error("expected a plan");
+    expect(plan.runs.map((r) => r.role)).toEqual(["executor", "code-reviewer", "acceptance-tester"]);
+    expect(plan.runs.every((r) => r.slotPhase)).toBe(true);
+    expect(total({ category: "feature", slotPhaseOnly: true, fixRounds: 1 })).toBe(10 * 2 + 20 * 2 + 30 * 3);
+  });
+});

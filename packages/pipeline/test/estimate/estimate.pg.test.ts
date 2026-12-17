@@ -33,7 +33,7 @@ async function runs(accountId: string, role: string, n: number, spend: { model: 
   }
 }
 const estimate = (accountId: string, repoId: string, category: string | null, extra: { title?: string } = {}) =>
-  withTenant(h.pureAppUserPool, accountId, (client) => estimateItem(client, { accountId, repoId, category, ...extra }));
+  withTenant(h.pureAppUserPool, accountId, (client) => estimateItem(client, { accountId, repoId, category, fixRounds: null, ...extra }));
 const modelPrice = (accountId: string, role: string) =>
   withTenant(h.pureAppUserPool, accountId, async (client) => modelRunPrice(await loadModelRunMedians(client, accountId), role, effectiveRoleModel(role, null)));
 

@@ -7,8 +7,9 @@ import { PARKED_STAGE_REGISTRY } from "@fx/pipeline";
 import type { ExecutionTargetRegistry } from "@fx/runner";
 import { decideSpecBuild } from "@fx/core/src/decisions/specBuildDial.js";
 import { withTenant } from "@fx/db/src/withTenant.js";
-import { firstRunReservationUsd } from "@fx/pipeline/estimate";
-import { currentEnvelope, remainingAccountBudgetUsd } from "@fx/spend";
+import { estimateItem, firstRunReservationUsd } from "@fx/pipeline/estimate";
+import { effectiveRoleModel } from "@fx/core/src/role-settings/runPrice.js";
+import { currentEnvelope, itemSpentUsd, remainingAccountBudgetUsd } from "@fx/spend";
 import { getWorkItemActivity, SPLIT_BUDGET_SHORT_CODE } from "@fx/core/src/work-items/activity.js";
 import { splitBudgetSentence } from "@fx/api/src/routes/work-item-activity.js";
 import { makeSplitChildrenByDial } from "../src/splitSpecChildren.js";
@@ -223,27 +224,42 @@ describe("the Spec-approval dial [pg]", { timeout: 60_000 }, () => {
       const a = await seedAccount(admin, randomUUID());
       await dial(a, "act");
       const w = await splitParent(a);
-      // A small item (110.60 x 1.37 = 151.52) under a project-manager cap of 200 (reservation 225.92): the margin-priced limit is under what the first run reserves.
+      // The children are priced for their build and reviews only, with the expected fix round, from the account's own run history: ten cheap finished runs per role make the
+      // plan come to far less than the first run's reservation (a project-manager cap of 200: 225.92), so the margin-priced limit is under what the first run reserves.
       await admin.query("UPDATE work_items SET kind = 'small' WHERE id = $1", [w.id]);
       await admin.query("INSERT INTO run_limits (account_id, role, per_run_usd) VALUES ($1, 'project-manager', 200)", [a.accountId]);
+      for (const role of ["executor", "code-reviewer", "acceptance-tester"]) {
+        await admin.query("INSERT INTO run_limits (account_id, role, per_run_usd) VALUES ($1, $2, 1)", [a.accountId, role]);
+        for (let i = 0; i < 10; i++) {
+          const runId = randomUUID();
+          await admin.query("INSERT INTO agent_runs (id, account_id, role, runtime, status, model) VALUES ($1, $2, $3, 'production', 'succeeded', $4)", [runId, a.accountId, role, effectiveRoleModel(role, null)]);
+          await admin.query("INSERT INTO ledger (account_id, kind, source, usd, run_id) VALUES ($1, 'model', 'customer_gateway', 2, $2)", [a.accountId, runId]);
+        }
+      }
       const need = await firstRun(a);
-      expect(need).toBeGreaterThan(151.52);
+      const child = await withTenant(writerPool, a.accountId, (c) => estimateItem(c, { accountId: a.accountId, repoId: a.repoId, category: "small", slotPhaseOnly: true }));
+      expect(3 * child.total_usd).toBeLessThan(need);
       const out = await sweeper([]).sweepSpecBuildDue(entry, 1);
       expect(out.failed).toBe(0);
       expect(await kids(w.id)).toHaveLength(3);
-      // The limit covers the plan: three small items (3 x 110.60 x 1.37), above the reservation, not the single item's 151.52.
-      expect((await envelopeOf(a, w.id))!.amountUsd).toBeCloseTo(3 * 151.522, 3);
+      // The limit is raised to the reservation (the new money must be able to start the first run), plus what the parent had already spent; it is not the plan's own figure.
+      const carried = await withTenant(writerPool, a.accountId, (c) => itemSpentUsd(c, a.accountId, w.id));
+      expect((await envelopeOf(a, w.id))!.amountUsd).toBeCloseTo(need + carried, 3);
     });
 
     it("a feature parent's limit is three items' estimates times the margin, capped at what the account can still spend", async () => {
       const a = await seedAccount(admin, randomUUID());
       await dial(a, "act");
       const w = await splitParent(a);
+      // Three children priced for build and reviews come to 429.2484 with the margin; a smaller monthly budget puts the account's room below that, so the room is the cap.
+      await admin.query("UPDATE accounts SET model_budget_usd_month = 300 WHERE id = $1", [a.accountId]);
       await sweeper([]).sweepSpecBuildDue(entry, 1);
-      // One feature item is 422.1244 with the margin; three would be 1266.3732, above the room, so the room is the limit.
       const room = await withTenant(writerPool, a.accountId, (c) => remainingAccountBudgetUsd(c, a.accountId, new Date(), { modelPaidByAccount: true }));
-      expect(room).toBeLessThan(3 * 422.1244);
-      expect((await envelopeOf(a, w.id))!.amountUsd).toBeCloseTo(Math.floor(room * 1e4) / 1e4, 3);
+      expect(room).toBeLessThan(429.2484);
+      expect(room).toBeGreaterThan(await firstRun(a));
+      // The cap bounds the new money; the parent's own spend so far rides on top of it.
+      const carried = await withTenant(writerPool, a.accountId, (c) => itemSpentUsd(c, a.accountId, w.id));
+      expect((await envelopeOf(a, w.id))!.amountUsd).toBeCloseTo(Math.floor(room * 1e4) / 1e4 + carried, 3);
     });
 
     it("an account whose budget is below the first run: no children, ONE fact, no error on any pass, and the card says what is needed; raising the budget makes the children", async () => {

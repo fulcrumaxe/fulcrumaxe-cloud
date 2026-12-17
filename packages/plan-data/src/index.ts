@@ -92,6 +92,19 @@ export function envelopeDefaultMarginPct(): number | null {
   }
 }
 
+/** The fix rounds an envelope is sized for when plan data names none. */
+export const DEFAULT_EXPECTED_FIX_ROUNDS = 1;
+
+/** `envelope.expectedFixRounds`, else `DEFAULT_EXPECTED_FIX_ROUNDS`; the default also when plan data is unavailable (the pre-fill itself then fails closed elsewhere). Never throws for a missing file. */
+export function envelopeExpectedFixRounds(): number {
+  try {
+    return loadPlanData().envelope?.expectedFixRounds ?? DEFAULT_EXPECTED_FIX_ROUNDS;
+  } catch (error) {
+    if (error instanceof PlanDataMissingError) return DEFAULT_EXPECTED_FIX_ROUNDS;
+    throw error;
+  }
+}
+
 export type DiscoverySettings =
   | { on: true; perRepoDailyUsd: number; verifyPerProposalUsd: number; externalVerifiesPerRepoPerDay: number; analysisPerRunUsd?: number; deployVerifyPerRunUsd?: number; deployVerifyPerRepoDailyUsd?: number }
   | { on: false; code: 'discovery_unconfigured' };

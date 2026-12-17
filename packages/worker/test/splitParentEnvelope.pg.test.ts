@@ -6,7 +6,7 @@ import { withTenant } from "@fx/db/src/withTenant.js";
 import { seedAccount, type SeedRefs } from "@fx/db/test/helpers/seed.js";
 import { createRecordingRunActionSignal } from "@fx/core/src/runActions/index.js";
 import { SESSION_COOKIE_NAME, signSession } from "@fx/core/src/auth/session.js";
-import { remainingAccountBudgetUsd } from "@fx/spend";
+import { itemSpentUsd, remainingAccountBudgetUsd } from "@fx/spend";
 import { publishLightSpec } from "../../pipeline/src/advance/lightSpec.js";
 import { runTriageStep } from "../../pipeline/src/plan/step.js";
 import { OWNER, fixtureClassifier } from "../../pipeline/test/plan/helpers/panelFixtures.js";
@@ -83,17 +83,18 @@ describe("a split parent's envelope is priced for every planned pull request [pg
     return r.rows[0] ? Number(r.rows[0].amount_usd) : null;
   };
 
-  /** What the batch approval's pricing says for these planned pull requests: each priced alone, summed, times (1 + margin), capped. */
-  async function expected(a: SeedRefs, workItemId: string, children: number): Promise<{ one: number; all: number; capped: boolean; estimate: number }> {
+  /** What the split parent's pricing says for these planned pull requests: each priced for its build and reviews with the expected fix rounds, summed, times (1 + margin), capped, plus the parent's own spend. */
+  async function expected(a: SeedRefs, workItemId: string, children: number): Promise<{ one: number; all: number; capped: boolean; estimate: number; carried: number }> {
     return withTenant(appPool, a.accountId, a.userId, async (c) => {
       const kids = (await c.query<{ id: string; title: string; kind: string }>("SELECT id, title, kind FROM work_items WHERE parent_id = $1 AND planned_pr_key IS NOT NULL ORDER BY planned_pr_key", [workItemId])).rows;
       expect(kids).toHaveLength(children);
       const asProposal = (k: { id: string; title: string; kind: string }) => ({ id: k.id, repo_id: a.repoId, title: k.title, summary: null, category_hint: k.kind });
-      const pricedAll = await priceProposals(c, { accountId: a.accountId, repoId: a.repoId, proposals: kids.map(asProposal) });
-      const pricedOne = await priceProposals(c, { accountId: a.accountId, repoId: a.repoId, proposals: [asProposal(kids[0]!)] });
+      const pricedAll = await priceProposals(c, { accountId: a.accountId, repoId: a.repoId, proposals: kids.map(asProposal), slotPhaseOnly: true });
+      const pricedOne = await priceProposals(c, { accountId: a.accountId, repoId: a.repoId, proposals: [asProposal(kids[0]!)], slotPhaseOnly: true });
+      const carried = await itemSpentUsd(c, a.accountId, workItemId);
       const all = prefill(pricedAll.totalUsd, pricedAll.marginPct, pricedAll.remainingUsd, pricedAll.firstRunUsd);
       const one = prefill(pricedOne.totalUsd, pricedOne.marginPct, pricedOne.remainingUsd, pricedOne.firstRunUsd);
-      return { one: one.amountUsd, all: all.amountUsd, capped: all.capped, estimate: pricedAll.totalUsd };
+      return { one: one.amountUsd, all: all.amountUsd + carried, capped: all.capped, estimate: pricedAll.totalUsd, carried };
     });
   }
 
@@ -119,7 +120,7 @@ describe("a split parent's envelope is priced for every planned pull request [pg
     expect(want.capped).toBe(true);
     const got = (await amountOf(workItemId))!;
     expect(got).toBeCloseTo(want.all, 4);
-    expect(got).toBeLessThanOrEqual(Math.floor(room * 1e4) / 1e4 + 1e-6);
+    expect(got).toBeLessThanOrEqual(Math.floor(room * 1e4) / 1e4 + want.carried + 1e-6);
     expect(got).toBeLessThan(full);
   });
 

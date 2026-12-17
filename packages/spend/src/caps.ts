@@ -30,3 +30,6 @@ export type FixRoundDecision = 'allow' | 'escalate';
 export function checkFixRound(roundNumber: number): FixRoundDecision {
   return roundNumber > maxFixRounds() ? 'escalate' : 'allow';
 }
+
+/** The fix rounds an item limit is sized to cover (plan data envelope.expectedFixRounds, default 1). Not maxFixRounds: that is the ceiling, this is the expectation. */
+export { envelopeExpectedFixRounds } from "@fx/plan-data";
