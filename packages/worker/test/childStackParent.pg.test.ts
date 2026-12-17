@@ -204,6 +204,70 @@ describe("a planned PR child stacks on its open dependency at launch [pg]", { ti
     });
   });
 
+  describe("a child that runs on a runner never stacks (bug 170b)", () => {
+    const setMode = (f: PlannedFixture, mode: string) => admin.query("UPDATE repos SET execution_mode = $2 WHERE id = $1", [f.t.repoId, mode]);
+    const receipts = async (accountId: string) => Number((await admin.query("SELECT count(*) n FROM decision_receipts WHERE account_id = $1", [accountId])).rows[0].n);
+
+    it("an open sibling pull request: the child is held with the plain sentence, not linked, not started by the dial, whatever the sibling's stage", async () => {
+      for (const mode of ["runner_local", "runner_verified"]) {
+        for (const stage of ["pr_opened", "changes_requested", "review_passed", "in_progress"]) {
+          const f = await fixture();
+          await setMode(f, mode);
+          await setStage(f.kids.api, stage);
+          const before = await receipts(f.t.accountId);
+          expect(await sweep.gateChild(f.t.accountId, f.kids.ui), `${mode} ${stage}`).toEqual(HELD);
+          expect(await card(f, "ui")).toMatchObject({ code: "waiting_on_planned_pr", sentence: "Waits for The API to merge." });
+          expect(await linkOf(f.kids.ui)).toBeNull();
+          expect(await requests(f.kids.ui)).toBe(0);
+          expect(await receipts(f.t.accountId)).toBe(before);
+        }
+      }
+    });
+
+    it("two open dependencies also get the plain sentence (it will not build on either)", async () => {
+      const f = await fixture({ table: THREE });
+      await setMode(f, "runner_local");
+      await setStage(f.kids.a, "pr_opened");
+      await setStage(f.kids.b, "pr_opened");
+      expect(await card(f, "c")).toMatchObject({ code: "waiting_on_planned_pr", sentence: "Waits for Alpha to merge." });
+    });
+
+    it("the sibling merges: the child is released and starts from the default branch (no link)", async () => {
+      const f = await fixture();
+      await setMode(f, "runner_local");
+      await setStage(f.kids.api, "pr_opened");
+      expect(await sweep.gateChild(f.t.accountId, f.kids.ui)).toEqual(HELD);
+      await setStage(f.kids.api, "merged");
+      expect(await card(f, "ui")).toMatchObject({ code: null });
+      expect(await sweep.gateChild(f.t.accountId, f.kids.ui)).toEqual({ outcome: "started" });
+      expect(await linkOf(f.kids.ui)).toBeNull();
+      expect(await requests(f.kids.ui)).toBe(1);
+    });
+
+    it("the item's placement wins over the repository's mode, both ways", async () => {
+      const onRunner = await fixture();
+      await admin.query("UPDATE work_items SET placement = 'runner' WHERE id = $1", [onRunner.kids.ui]);
+      await setStage(onRunner.kids.api, "pr_opened");
+      expect(await sweep.gateChild(onRunner.t.accountId, onRunner.kids.ui)).toEqual(HELD);
+      expect(await linkOf(onRunner.kids.ui)).toBeNull();
+
+      const onCloud = await fixture();
+      await setMode(onCloud, "runner_local");
+      await admin.query("UPDATE work_items SET placement = 'cloud' WHERE id = $1", [onCloud.kids.ui]);
+      await setStage(onCloud.kids.api, "pr_opened");
+      expect(await sweep.gateChild(onCloud.t.accountId, onCloud.kids.ui)).toEqual({ outcome: "started" });
+      expect(await linkOf(onCloud.kids.ui)).toBe(onCloud.kids.api);
+    });
+
+    it("the sandbox repository still stacks exactly as before", async () => {
+      const f = await fixture();
+      await setStage(f.kids.api, "pr_opened");
+      expect((await admin.query("SELECT execution_mode FROM repos WHERE id = $1", [f.t.repoId])).rows[0].execution_mode).toBe("sandbox");
+      expect(await sweep.gateChild(f.t.accountId, f.kids.ui)).toEqual({ outcome: "started" });
+      expect(await linkOf(f.kids.ui)).toBe(f.kids.api);
+    });
+  });
+
   it("no sentence prints null, undefined or an id, whatever the siblings' titles", async () => {
     const f = await fixture({ table: THREE });
     await admin.query("UPDATE work_items SET title = NULL WHERE id = ANY($1)", [[f.kids.a, f.kids.b]]);

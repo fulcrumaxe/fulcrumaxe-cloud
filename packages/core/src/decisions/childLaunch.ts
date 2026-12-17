@@ -198,7 +198,9 @@ async function titlesFor(client: PoolClient, accountId: string, child: ChildRow)
   const parent = child.parent_id
     ? (await client.query<{ title: string | null }>('SELECT title FROM work_items WHERE account_id = $1::uuid AND id = $2::uuid', [accountId, child.parent_id])).rows[0]?.title ?? null
     : null;
-  const sentence = deps.length >= 2 ? 'waiting_for_merge_then_build' : first !== undefined && BEFORE_PULL_REQUEST.has(first.stage) ? 'waiting_for_pull_request' : 'waiting_on_planned_pr';
+  // A runner child never builds on a sibling (the database says so: `planned_pr_child_runs_on_runner`), so whatever it waits on it waits for the merge: the plain sentence.
+  const runner = deps.length > 0 && (await client.query<{ r: boolean | null }>('SELECT planned_pr_child_runs_on_runner($1::uuid) AS r', [child.id])).rows[0]?.r === true;
+  const sentence = runner ? 'waiting_on_planned_pr' : deps.length >= 2 ? 'waiting_for_merge_then_build' : first !== undefined && BEFORE_PULL_REQUEST.has(first.stage) ? 'waiting_for_pull_request' : 'waiting_on_planned_pr';
   return { siblingTitle: first?.title ?? null, otherTitle: second?.title ?? null, parentTitle: parent, sentence };
 }
 
@@ -217,7 +219,7 @@ async function linkOrRefuse(client: PoolClient, childId: string): Promise<void> 
 }
 
 /**
- * D#598 P3d: at a launch, build on the one open dependency that has an open pull request (the database says which: `planned_pr_child_stack_target`). Nothing is set for a
+ * D#598 P3d: at a launch, build on the one open dependency that has an open pull request (the database says which: `planned_pr_child_stack_target`, NULL for a child that runs on a runner: D#587 bug 170b). Nothing is set for a
  * child with no open dependency, one that waits, or one that already has a link of its own. `setStackParent` is the one write path and refuses a cycle or another repo.
  */
 export async function linkStackParentAtLaunch(client: PoolClient, childId: string): Promise<string | null> {
