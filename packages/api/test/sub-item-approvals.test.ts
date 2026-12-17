@@ -250,6 +250,26 @@ describe('D#483 S5-b2a: approval routes', () => {
       });
     });
 
+    it('answers 409 start_stale, not started, when an old start of the planned PR was never taken up and nothing runs', async () => {
+      const prevApprover = subItemApprovalDeps.getApprover;
+      const room = async () => ({ fits: true, remainingUsd: 100, priceUsd: 1 });
+      subItemApprovalDeps.getApprover = async () => (input) => approveSubItem({ pool: receiptPool, principal: input.principal, child: { buildSupported: true, room } }, { workItemId: input.workItemId, key: input.key });
+      try {
+        const p = await plannedFixture(admin, appUserPool);
+        const owner: Identity = { accountId: p.t.accountId, userId: p.t.userId };
+        expect((await approveSub(owner, p.parent, 'api')).status).toBe(200);
+        // A fresh open request is a live start: the second press is still a plain 200.
+        expect((await approveSub(owner, p.parent, 'api')).status).toBe(200);
+        await admin.query(`UPDATE run_action_requests SET created_at = now() - interval '3 hours' WHERE target_id = $1`, [p.kids.api]);
+        const res = await approveSub(owner, p.parent, 'api');
+        expect(res.status).toBe(409);
+        expect(await code(res)).toBe('start_stale');
+        expect(Number((await admin.query(`SELECT count(*) n FROM run_action_requests WHERE target_id = $1 AND kind = 'advance_work_item'`, [p.kids.api])).rows[0].n)).toBe(1);
+      } finally {
+        subItemApprovalDeps.getApprover = prevApprover;
+      }
+    });
+
     it('is a 503 while no worker is available', async () => {
       const f = await fixture();
       const prev = subItemApprovalDeps.getApprover;

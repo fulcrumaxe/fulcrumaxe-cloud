@@ -56,6 +56,7 @@ export const MESSAGES: Record<string, string> = {
   no_spec: "the work item has no published Spec",
   no_anchor_run: "there is no finished run this approval can hang on",
   wrong_round: "only the next fix round can be approved",
+  start_stale: "an earlier start of this planned PR was never taken up and nothing is running; it is being settled, press Start again in a few minutes",
   // The planned PR child's sentences come from the one map in @fx/core. A sentence that names a title gets its fixed fallback here: this route has none to give.
   child_build_unsupported: childLaunchSentence("child_build_unsupported"),
   child_orphaned: childLaunchSentence("child_orphaned"),
@@ -83,7 +84,7 @@ export const subItemApprovalRoutes: RouteEntry[] = [
       "The same key under the same Spec version answers the same receipt; a new Spec version makes an earlier approval stop counting. " +
       "For the key of a planned PR child it also starts that child, in the person's own name, once the parent's envelope has room for its first run; the sibling a planned PR waits for is a warning on its card, not a block. " +
       "404 for an unknown work item; 409 `parent_not_approved` (no person has approved the work item), `respec_needs_approval` (the Spec changed since: use reapprove), `no_spec`, `no_anchor_run` or `wrong_round` (a fix round other than the next one), " +
-      "and for a planned PR `child_build_unsupported`, `child_orphaned`, `parent_closed`, `key_not_in_approved_spec`, `parent_no_envelope`, `parent_envelope_reached` or `child_closed`; 422 `invalid_key`; 503 `sub_item_approval_unavailable` while no worker is available.",
+      "and for a planned PR `child_build_unsupported`, `child_orphaned`, `parent_closed`, `key_not_in_approved_spec`, `parent_no_envelope`, `parent_envelope_reached` or `child_closed`, `start_stale` (an earlier start of the planned PR was never taken up and nothing is running); 422 `invalid_key`; 503 `sub_item_approval_unavailable` while no worker is available.",
     principals: ["session"],
     minRole: "admin",
     idempotency: "required",
@@ -93,7 +94,7 @@ export const subItemApprovalRoutes: RouteEntry[] = [
     extraResponses: {
       "403": "Error `session_required` or `insufficient_role` (owner or admin only).",
       "404": "No such work item in this account.",
-      "409": "Error `parent_not_approved`, `respec_needs_approval`, `no_spec`, `no_anchor_run`, `wrong_round`, or for a planned PR `child_build_unsupported`, `child_orphaned`, `parent_closed`, `key_not_in_approved_spec`, `parent_no_envelope`, `parent_envelope_reached` or `child_closed`.",
+      "409": "Error `parent_not_approved`, `respec_needs_approval`, `no_spec`, `no_anchor_run`, `wrong_round`, or for a planned PR `child_build_unsupported`, `child_orphaned`, `parent_closed`, `key_not_in_approved_spec`, `parent_no_envelope`, `parent_envelope_reached`, `child_closed` or `start_stale`.",
       "422": "Error `invalid_key`.",
       "503": "Approvals are not available yet (`sub_item_approval_unavailable`).",
     },
@@ -108,6 +109,9 @@ export const subItemApprovalRoutes: RouteEntry[] = [
       try {
         const done = await approve({ principal: { accountId, userId, ...(tokenId ? { tokenId } : {}) }, workItemId: id, key });
         if (done.replayed) ctx.markReplayed?.();
+        // D#587 bug 171: a planned PR's earlier start request is still open, nothing took it up and no run is live: this press filed nothing and nothing is running, so it is not "started".
+        // The run-action sweep settles the old request; the person is told, and a press after that files a fresh start.
+        if (done.childStartStale === true) throw new ApiError(409, "start_stale", MESSAGES.start_stale!);
         // D#587 bug 169: an Approve that filed a start (a planned PR's launch, a fix round's re-entry) wrote a run-action row inside the worker's transaction. Nothing else tells the
         // run-action sweep: its gate skips until the 30-minute backstop unless the marker is set or the kick arrives. Announce it like every other path that files one (a hint after the commit).
         if (done.advanceActionId !== null) {
