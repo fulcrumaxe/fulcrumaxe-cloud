@@ -87,6 +87,7 @@ describe('token-inventory: generic session-only and scope enforcement over the r
     const EXPECTED_DELEGATION_ROUTES = [
       'GET /api/v1/repos/{id}/plan',
       'GET /api/v1/runs',
+      'GET /api/v1/runs/export',
       'GET /api/v1/runs/{id}',
       'GET /api/v1/runs/{id}/events',
       'GET /api/v1/work-items',
@@ -199,7 +200,7 @@ describe('token-inventory: write scopes open only the routes that declare them',
       (r) => `${r.operationId}:${r.tokenSelfOnly ? 'self' : r.scope}`,
     );
     const read = [
-      'getAccount', 'listRuns', 'getRun', 'listWorkItems', 'listDecisionAsks', 'getWorkItem', 'getStats', 'getWorkItemTimeline',
+      'getAccount', 'listRuns', 'exportRuns', 'getRun', 'listWorkItems', 'listDecisionAsks', 'getWorkItem', 'getStats', 'getWorkItemTimeline',
       'listWebhookEndpoints', 'getWebhookEndpoint', 'listWebhookDeliveries', 'listEvents', 'listRunEvents',
       'getModelConnection', 'getVercelConnection', 'listRepos', 'getRepo', 'getRepoGithubIdentity', 'getRepoSettings', 'getRepoPairing', 'listRoles', 'getUsage', 'getBudgets',
       'getRunLimits', 'getRunAction', 'exportRunEvents', 'listDiscussions', 'getDiscussion',

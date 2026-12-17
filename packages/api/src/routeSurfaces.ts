@@ -209,6 +209,7 @@ export const OPERATION_SURFACES: Readonly<Record<string, Target>> = {
   // runs (always)
   getRun: "always",
   listRuns: "always",
+  exportRuns: "always",
   // action-rules (pipeline)
   appendActionAccountRules: "pipeline",
   appendActionRepoRules: "pipeline",

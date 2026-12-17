@@ -29,6 +29,7 @@ const ADDED_APP_OPERATIONS = [
   "disconnectAllAccount",
   "deleteWallpaper",
   "exportAccountData",
+  "exportRuns",
   "getAppModelLimits",
   "generateWallpaper",
   "getEngineRepo",

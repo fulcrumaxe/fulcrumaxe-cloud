@@ -168,6 +168,15 @@ export interface Operations {
       next_cursor: string | null;
     };
   };
+  exportRuns: {
+    path: undefined;
+    query: {
+      status?: string;
+      role?: string;
+    };
+    body: undefined;
+    response: unknown;
+  };
   getRun: {
     path: {
       id: string;
@@ -8452,6 +8461,17 @@ export const operations = {
     idempotency: "never",
     pathParams: [],
     queryParams: ["work_item_id","status","role","limit","cursor"],
+    hasBody: false,
+  },
+  exportRuns: {
+    method: "GET",
+    path: "/api/v1/runs/export",
+    tokenAccess: true,
+    scope: "read",
+    tokenSelfOnly: false,
+    idempotency: "never",
+    pathParams: [],
+    queryParams: ["status","role"],
     hasBody: false,
   },
   getRun: {

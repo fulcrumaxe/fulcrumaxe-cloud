@@ -1547,6 +1547,135 @@
         }
       }
     },
+    "/api/v1/runs/export": {
+      "get": {
+        "operationId": "exportRuns",
+        "summary": "Download the caller's own runs as CSV",
+        "description": "The newest 10,000 runs matching the same `role` and `status` filters, and the same account scoping, as `GET /api/v1/runs` -- there is no `created_from`/`created_to`, so this is never \"this month\", only the newest matching runs. The body is `run_id,role,status,created_at,started_at,ended_at,work_item_id,work_item_number,usd,runner_api_equivalent_usd`, one row per run, newest first; `started_at`/`ended_at` are empty for a run still going, and `work_item_id`/`work_item_number` are empty for a run with no work item. When more than 10000 runs match, the last line begins with `#` and says older matching rows were left out; that line is never a data row.",
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "token": [
+              "read"
+            ]
+          }
+        ],
+        "x-fx-tokens": [
+          "api",
+          "delegation"
+        ],
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "role",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Download the caller's own runs as CSV",
+            "headers": {
+              "Content-Disposition": {
+                "description": "attachment; filename=\"runs-<role>-<status>-<YYYY-MM-DD>.csv\"",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "content": {
+              "text/csv; charset=utf-8": {
+                "schema": {
+                  "type": "string",
+                  "description": "CSV, newest run first, capped at 10,000 rows: `run_id,role,status,created_at,started_at,ended_at,work_item_id,work_item_number,usd,runner_api_equivalent_usd`. A trailing line starting `#` means the cap cut off older matching runs; it is never a data row."
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Error `rate_limited`: this account or user made too many calls to this operation in a short time. Carries an integer `Retry-After` in seconds; nothing was done.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before trying again.",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/runs/{id}": {
       "get": {
         "operationId": "getRun",

@@ -300,6 +300,7 @@ describe('D#597 CC-4: delegation token and device link', () => {
       'DELETE /api/v1/tokens/{id}',
       'GET /api/v1/repos/{id}/plan',
       'GET /api/v1/runs',
+      'GET /api/v1/runs/export',
       'GET /api/v1/runs/{id}',
       'GET /api/v1/runs/{id}/events',
       'GET /api/v1/work-items',

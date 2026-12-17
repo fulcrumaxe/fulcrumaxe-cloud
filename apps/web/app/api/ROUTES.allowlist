@@ -145,6 +145,7 @@ v1/memory/repos/[id]/restore/route.ts
 v1/openapi.json/route.ts
 v1/runs/[id]/events/route.ts
 v1/runs/[id]/handoff/route.ts
+v1/runs/export/route.ts
 v1/repos/[id]/plan-imports/route.ts
 v1/setups/[id]/adopt-engine/route.ts
 v1/setups/[id]/draft/[action]/route.ts
