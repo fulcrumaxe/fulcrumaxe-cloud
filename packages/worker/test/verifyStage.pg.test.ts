@@ -6,6 +6,8 @@ import { withTenant } from "@fx/db/src/withTenant.js";
 import { seedAccount, type SeedRefs } from "@fx/db/test/helpers/seed.js";
 import { insertRunner } from "@fx/db/test/helpers/runnerFixtures.js";
 import { saveVerifySettings } from "@fx/core/src/verify/rows.js";
+import { readItemVerify } from "@fx/core/src/work-items/itemVerify.js";
+import { plannedFixture, row as planRow, type PlannedFixture } from "@fx/db/test/helpers/plannedChildren.js";
 import { configureErrorReporter } from "@fx/telemetry";
 import type { CommitFacts, CommitRelation } from "@fx/core/src/verify/qualify.js";
 import { createVerifyStageSweep, INTAKE_HOST_TRIES, INTAKE_PER_PASS, READINESS_CAP_MINUTES, type HealthRead, type VerifyHostPort, type VerifyStageCounts, type VerifyTarget } from "../src/verifyStage.js";
@@ -757,6 +759,123 @@ describe("the verify stage sweep [pg]", { timeout: 120_000 }, () => {
       await sweep();
       expect(readyCalls.map((c) => c.deployedCommit)).toEqual([sha("e")]);
       expect((await rowsOf(repo))[0]!.status).toBe("pending");
+    });
+  });
+  /**
+   * Bug 174: the sibling gate, through the real sweep. The family is built the way the product builds one (the approval definer makes the children); a merge is the pair of facts a
+   * product merge leaves. The live shape: the API child merged first (PR 1910), the UI child later (PR 1918), and the first used to be checked against the UI's date pickers at once.
+   */
+  describe("a split family is checked once, on the last merged child (bug 174)", () => {
+    let appPool: Pool;
+    beforeAll(async () => {
+      appPool = createPool(process.env.WORKER_DATABASE_URL_APP_USER!);
+    });
+    afterAll(async () => {
+      await appPool.end();
+    });
+    const SPEC = "1. The page shows the From date picker\n2. The page shows the To date picker";
+    async function family(keys: string[]): Promise<PlannedFixture> {
+      const f = await plannedFixture(admin, appPool, { table: keys.map((k) => planRow(k)) });
+      await admin.query("ALTER TABLE spec_versions DISABLE TRIGGER USER");
+      try {
+        await admin.query(`UPDATE spec_versions SET body = $2, body_sha256 = encode(sha256(convert_to($2, 'UTF8')), 'hex') WHERE id = $1`, [f.specV1, SPEC]);
+      } finally {
+        await admin.query("ALTER TABLE spec_versions ENABLE TRIGGER USER");
+      }
+      await admin.query(`UPDATE repos SET gh_owner = 'acme', gh_name = $2 WHERE id = $1`, [f.t.repoId, `fam-${f.t.repoId.slice(0, 8)}`]);
+      await admin.query(`INSERT INTO verify_settings (repo_id, account_id, enabled, base_url, eligibility) VALUES ($1, $2, true, $3, 'all')`, [f.t.repoId, f.t.accountId, BASE_URL]);
+      await forceSince(f.t.repoId, "now() - interval '1 hour'");
+      return f;
+    }
+    async function mergeKid(f: PlannedFixture, key: string, pr: number, mergeSha: string, minutesAgo: number): Promise<void> {
+      const id = f.kids[key]!;
+      await admin.query(`UPDATE work_items SET stage = 'merged' WHERE id = $1`, [id]);
+      await admin.query(`INSERT INTO work_item_transitions (account_id, work_item_id, from_stage, to_stage, at, created_at, source, source_ref) VALUES ($1, $2, 'review_passed', 'merged', now(), now(), 'webhook', $3)`, [f.t.accountId, id, `d-${id}`]);
+      // The table stamps its own clock on insert; the merge time the case needs is set with the triggers off for this one transaction.
+      await admin.query("BEGIN");
+      try {
+        await admin.query("SET LOCAL session_replication_role = replica");
+        await admin.query(`UPDATE work_item_transitions SET at = now() - make_interval(mins => $2), created_at = now() - make_interval(mins => $2) WHERE work_item_id = $1 AND to_stage = 'merged'`, [id, minutesAgo]);
+        await admin.query("COMMIT");
+      } catch (err) {
+        await admin.query("ROLLBACK");
+        throw err;
+      }
+      await admin.query(`INSERT INTO work_item_driver_events (account_id, work_item_id, kind, code, head_sha, pr_number, dedupe_key) VALUES ($1, $2, 'merged_by_gate', 'merged', $3, $4, 'k')`, [f.t.accountId, id, sha("1"), pr]);
+      host.merges.set(`${f.t.repoId}#${pr}`, mergeSha);
+    }
+    const familyRows = async (f: PlannedFixture) => (await admin.query(`SELECT id, work_item_id, status, pr_number, merge_sha, journeys FROM verify_rows WHERE repo_id = $1 ORDER BY created_at, id`, [f.t.repoId])).rows;
+    const card = (f: PlannedFixture, key: string) => withTenant(appPool, f.t.accountId, f.t.userId, (c) => readItemVerify(c, f.kids[key]!));
+
+    it("the API child merges first, the UI child later: no row (and no deploy order) until the second merges, then one row on the second, whole list, and the first mirrors it", async () => {
+      const f = await family(["api", "ui"]);
+      await mergeKid(f, "api", 1910, sha("a"), 30);
+      const first = await sweep();
+      // Before the fix: opened 1, ordered 1 with the whole list. Now nothing: the pass does not even ask the host for the merge commit.
+      expect(first).toMatchObject({ opened: 0, ordered: 0, active: 0 });
+      expect(await familyRows(f)).toEqual([]);
+      expect(await ordersOf(f.t.repoId)).toEqual([]);
+      expect(host.calls).toEqual([]);
+      expect(await card(f, "api")).toMatchObject({ status: "pending", waits_for_sibling: { key: "ui" } });
+      await sweep();
+      expect(await familyRows(f)).toEqual([]);
+
+      await mergeKid(f, "ui", 1918, sha("b"), 5);
+      const second = await sweep();
+      expect(second).toMatchObject({ opened: 1, ordered: 1 });
+      const rows = await familyRows(f);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ work_item_id: f.kids.ui, pr_number: 1918, merge_sha: sha("b"), status: "deploying" });
+      expect(rows[0].journeys.map((j: { id: string }) => j.id)).toEqual(["c1", "c2"]);
+      expect(await ordersOf(f.t.repoId)).toEqual([{ id: expect.any(String), state: "pending", merge_sha: sha("b"), verify_row_id: rows[0].id }]);
+      // More passes never open a row for the first child, and its card mirrors the shared row.
+      await sweep();
+      await sweep();
+      expect(await familyRows(f)).toHaveLength(1);
+      expect(await card(f, "api")).toMatchObject({ status: "deploying", pr_number: 1918, with_sibling: { pr_number: 1918, key: "ui" } });
+      expect(await card(f, "ui")).toMatchObject({ status: "deploying", pr_number: 1918 });
+    });
+
+    it("a sibling closed without merging: the merged child opens its row once the sibling is closed", async () => {
+      const f = await family(["api", "ui"]);
+      await mergeKid(f, "api", 1910, sha("a"), 30);
+      expect(await sweep()).toMatchObject({ opened: 0 });
+      await admin.query(`UPDATE work_items SET stage = 'closed_unmerged' WHERE id = $1`, [f.kids.ui]);
+      expect(await sweep()).toMatchObject({ opened: 1 });
+      const rows = await familyRows(f);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ work_item_id: f.kids.api, pr_number: 1910 });
+      // The unmerged sibling's criterion is still on the row (the list is unchanged): it will be blocked, never marked verified.
+      expect(rows[0].journeys.map((j: { id: string }) => j.id)).toEqual(["c1", "c2"]);
+    });
+
+    it("three children: nothing opens until all three are finished, then one row on the last merged", async () => {
+      const f = await family(["api", "ui", "docs"]);
+      await mergeKid(f, "api", 1901, sha("a"), 60);
+      await mergeKid(f, "docs", 1903, sha("c"), 40);
+      expect(await sweep()).toMatchObject({ opened: 0 });
+      await mergeKid(f, "ui", 1902, sha("b"), 10);
+      expect(await sweep()).toMatchObject({ opened: 1 });
+      const rows = await familyRows(f);
+      expect(rows.map((r) => [r.work_item_id, r.pr_number])).toEqual([[f.kids.ui, 1902]]);
+      expect(await card(f, "api")).toMatchObject({ with_sibling: { key: "ui" } });
+      expect(await card(f, "docs")).toMatchObject({ with_sibling: { key: "ui" } });
+    });
+
+    it("waiting children do not use up the intake's scan window: items that are not in a family still open beside them", async () => {
+      const f = await family(["api", "ui"]);
+      await mergeKid(f, "api", 1910, sha("a"), 600);
+      for (let i = 0; i < 3; i++) {
+        const id = randomUUID();
+        await admin.query(`INSERT INTO work_items (id, account_id, repo_id, kind, provenance, stage) VALUES ($1, $2, $3, 'feature', 'internal', 'merged')`, [id, f.t.accountId, f.t.repoId]);
+        await admin.query(`INSERT INTO spec_versions (account_id, work_item_id, version, body, body_sha256, created_by_kind) VALUES ($1, $2, 1, $3, encode(sha256(convert_to($3, 'UTF8')), 'hex'), 'agent')`, [f.t.accountId, id, SPEC]);
+        await admin.query(`INSERT INTO work_item_transitions (account_id, work_item_id, from_stage, to_stage, at, source, source_ref) VALUES ($1, $2, 'review_passed', 'merged', now(), 'webhook', $3)`, [f.t.accountId, id, `d-${id}`]);
+        await admin.query(`INSERT INTO work_item_driver_events (account_id, work_item_id, kind, code, head_sha, pr_number, dedupe_key) VALUES ($1, $2, 'merged_by_gate', 'merged', $3, $4, 'k')`, [f.t.accountId, id, sha("1"), 2000 + i]);
+        host.merges.set(`${f.t.repoId}#${2000 + i}`, sha("d"));
+      }
+      const counts = await sweep();
+      expect(counts.opened).toBe(3);
+      expect((await familyRows(f)).every((r) => r.work_item_id !== f.kids.api)).toBe(true);
     });
   });
 });

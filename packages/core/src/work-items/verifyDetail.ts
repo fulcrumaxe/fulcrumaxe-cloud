@@ -1,5 +1,6 @@
 import type { PoolClient } from 'pg';
 import { cleanVerifyText, JOURNEY_ID_RE } from '../verify/journeys.js';
+import { resolveVerifyHome } from '../verify/siblings.js';
 import { isEvidencedPass, VERIFY_METHODS, VERIFY_REASON_CODES, VERIFY_ROW_STATUSES, type JourneyResult, type VerifyMethod, type VerifyReasonCode, type VerifyRowStatus } from '../verify/rows.js';
 
 /**
@@ -130,7 +131,9 @@ function viewJourney(held: { id?: unknown; source?: unknown; persistence?: unkno
  * The item's newest merge's attempt `attempt` (default: the newest attempt), or null when verification is off for the repository, the item has no row, or no such attempt exists.
  * The tenant's row-level security scopes the account; a member may read.
  */
-export async function readVerifyAttempt(client: Pick<PoolClient, 'query'>, workItemId: string, attempt?: number): Promise<VerifyAttemptDetail | null> {
+export async function readVerifyAttempt(client: Pick<PoolClient, 'query'>, itemId: string, attempt?: number): Promise<VerifyAttemptDetail | null> {
+  // Bug 174: a child checked together with its sibling shows the shared row's attempts.
+  const workItemId = (await resolveVerifyHome(client, itemId)).homeId;
   const { rows } = await client.query<Row>(
     `SELECT r.attempt, r.status, r.reason_code, r.method, r.started_at, r.finished_at, r.created_at, r.result, r.journeys
        FROM verify_rows r

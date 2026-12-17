@@ -1,5 +1,6 @@
 import type { PoolClient } from 'pg';
 import { readWaitsFor } from '../verify/queue.js';
+import { readFamily, resolveVerifyHome, unfinishedSibling, type FamilyMember } from '../verify/siblings.js';
 import { ACCOUNT_CHECKS, VERIFY_HOLD_REASONS, VERIFY_METHODS, VERIFY_REASON_CODES, VERIFY_ROW_STATUSES, isVerifyDetailCode, type AccountCheck, type JourneyResult, type VerifyDetailCode, type VerifyHoldReason, type VerifyMethod, type VerifyReasonCode, type VerifyRowStatus } from '../verify/rows.js';
 
 /**
@@ -50,6 +51,17 @@ export interface ItemVerify {
    * sign-in shows its `hold` instead, since it gave up its turn.
    */
   waits_for?: { pr_number: number; issue_number: number | null };
+  /**
+   * Bug 174: present only on a merged child of a split parent that merged BEFORE its last sibling. It has no check of its own: the family is checked once, on the row of the child that
+   * merged last, and this card mirrors that row (the status, reason, journeys and the rest above are the shared row's, never a status of its own). Names that child by its pull request
+   * and its plan key (a planned child never has an issue number). Derived on each read.
+   */
+  with_sibling?: { pr_number: number | null; key: string };
+  /**
+   * Bug 174: present only on a merged child of a split parent while a sibling is still unfinished (not merged, closed or closed unmerged): no check opens until it is, and the status
+   * above is then `pending` without a row. Names the sibling the child waits for: its pull request number (null while it has none) and its plan key.
+   */
+  waits_for_sibling?: { pr_number: number | null; key: string };
   /** The bug item a failed row filed, or null. */
   bug_item_id: string | null;
   pr_number: number;
@@ -94,8 +106,54 @@ function countJourneys(result: JourneyResult[] | null): ItemVerify['journeys'] {
   return { total: result.length, passed, failed, other: result.length - passed - failed };
 }
 
-/** The item's newest verify row, or null when verification is off for its repository or the item has no row (the answer then carries no `verify`). */
+/**
+ * The item's newest verify row, or null when verification is off for its repository or the item has no row (the answer then carries no `verify`). Bug 174: a merged child of a
+ * split parent with no row of its own shows the family's shared row (`with_sibling`), or, while a sibling is unfinished, a `pending` section naming it (`waits_for_sibling`).
+ */
 export async function readItemVerify(client: Pick<PoolClient, 'query'>, workItemId: string): Promise<ItemVerify | null> {
+  const home = await resolveVerifyHome(client, workItemId);
+  if (!home.mirrored) {
+    const own = await readRowVerify(client, workItemId);
+    return own ?? (await readSiblingWait(client, workItemId));
+  }
+  const shared = await readRowVerify(client, home.homeId);
+  if (shared === null) return null;
+  const family = await readFamily(client, workItemId);
+  const holder = family?.find((m) => m.id === home.homeId);
+  return { ...shared, with_sibling: { pr_number: shared.pr_number, key: holder?.key ?? '' } };
+}
+
+/** A merged child whose sibling has not finished: no row yet, and none until it does. Needs verification ON for the repository, like every section; null otherwise. */
+async function readSiblingWait(client: Pick<PoolClient, 'query'>, workItemId: string): Promise<ItemVerify | null> {
+  const item = await client.query<{ merged_at: Date | null; pr_number: number | null }>(
+    `SELECT (SELECT max(t.created_at) FROM work_item_transitions t WHERE t.account_id = w.account_id AND t.work_item_id = w.id AND t.to_stage = 'merged') AS merged_at,
+            (SELECT d.pr_number FROM work_item_driver_events d WHERE d.account_id = w.account_id AND d.work_item_id = w.id AND d.pr_number IS NOT NULL ORDER BY (d.kind IN ('merged_by_gate', 'merged_via_queue')) DESC, d.created_at DESC, d.seq DESC LIMIT 1) AS pr_number
+       FROM work_items w
+       JOIN verify_settings s ON s.account_id = w.account_id AND s.repo_id = w.repo_id AND s.enabled
+      WHERE w.id = $1::uuid AND w.stage = 'merged'`,
+    [workItemId],
+  );
+  const me = item.rows[0];
+  if (me === undefined || me.merged_at === null || me.pr_number === null) return null;
+  const family = await readFamily(client, workItemId);
+  const other: FamilyMember | null = family === null ? null : unfinishedSibling(family, workItemId);
+  if (other === null) return null;
+  return {
+    status: 'pending',
+    reason: null,
+    detail: null,
+    method: null,
+    journeys: null,
+    account: null,
+    criteria: { browser: [], checks: [] },
+    waits_for_sibling: { pr_number: other.pr_number, key: other.key },
+    bug_item_id: null,
+    pr_number: me.pr_number,
+    at: me.merged_at.toISOString(),
+  };
+}
+
+async function readRowVerify(client: Pick<PoolClient, 'query'>, workItemId: string): Promise<ItemVerify | null> {
   const { rows } = await client.query<Row>(
     `SELECT r.id, r.account_id, r.repo_id, r.status, r.method, r.reason_code, r.result, r.bug_item_id, r.pr_number, r.finished_at, r.created_at, r.account_check, r.journeys, r.checks_only, r.hold_reason, r.hold_since,
             (SELECT e.reasons[1] FROM work_item_driver_events e
